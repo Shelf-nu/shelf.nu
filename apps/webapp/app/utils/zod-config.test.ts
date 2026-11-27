@@ -146,6 +146,20 @@ const CASES: Array<[string, z.ZodType, unknown, string]> = [
     INVALID_VALUE_MESSAGE,
   ],
 
+  // Fractional bounds keep every digit
+  [
+    "a number under a small fractional minimum",
+    z.number().min(0.0001),
+    0,
+    "Must be at least 0.0001",
+  ],
+  [
+    "a miss of a small fractional divisor",
+    z.number().multipleOf(0.0001),
+    0.00005,
+    "Must be a multiple of 0.0001",
+  ],
+
   // Everything else
   [
     "a multiple-of miss",

@@ -37,13 +37,19 @@ type RawIssue = z.core.$ZodRawIssue;
 /**
  * Formats a bound for display, so a limit of 10000 reads "10,000".
  *
+ * Only whole numbers are grouped. A fractional bound is shown exactly as
+ * written, because locale formatting rounds to three decimals and would turn a
+ * minimum of 0.0001 into "0".
+ *
  * @param value - A numeric bound taken from a schema check
  * @returns The bound as text; a non-number is returned as its string form
  */
 function formatBound(value: unknown): string {
-  return typeof value === "number" || typeof value === "bigint"
-    ? value.toLocaleString("en-US")
-    : String(value);
+  if (typeof value === "bigint") return value.toLocaleString("en-US");
+  if (typeof value === "number" && Number.isInteger(value)) {
+    return value.toLocaleString("en-US");
+  }
+  return String(value);
 }
 
 /**
