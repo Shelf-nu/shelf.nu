@@ -845,7 +845,8 @@ model ReportFound {
 // report, so the text is never kept where its history line is gone.
 model ProblemReport {
   id      String @id @default(cuid())
-  // The text as the member typed it, line breaks included
+  // The text as the member typed it, line breaks included. Rows copied from
+  // a history note that had no report hold the note's one-line text instead.
   content String
 
   // Datetime

@@ -409,9 +409,10 @@ async function lockMemberProblemReports(
  * actor of, never from the report rows or their history notes: an event is
  * written with every report, holds no report text, and stays when the note,
  * the report or the asset is deleted, so the count does not depend on
- * anything a member can remove. Report notes that have no row are added: a
- * report saved as a note only (by a version of the app that wrote neither
- * row nor event) counts until the backfill gives it both.
+ * anything a member can remove. Report notes that have no `ProblemReport`
+ * row are added, because such a note has no event of its own. That half
+ * reads every note the member wrote, so it is the costly part of the count:
+ * it can go once no database can hold a report note without a row.
  *
  * The count holds across servers and covers the web form and the mobile
  * route alike. Run it inside the transaction that writes the report, after
