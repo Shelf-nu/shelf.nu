@@ -19,9 +19,14 @@ import { requirePermission } from "~/utils/roles.server";
 import { assertCanUseBookings } from "~/utils/subscription.server";
 import { MAX_LIST_ITEMS } from "~/utils/zod";
 
-export const ExportBookingsSchema = z.object({
-  bookingIds: z.array(z.string()).max(MAX_LIST_ITEMS).min(1),
-});
+/**
+ * The booking ids an export is asked for, once `?bookingsIds=` is split on its
+ * commas. A "select all" export sends the select-all marker as its only entry.
+ */
+const ExportBookingIdsSchema = z
+  .array(z.string().min(1, "No bookings selected"))
+  .min(1, "No bookings selected")
+  .max(MAX_LIST_ITEMS);
 
 /** Exports the requested bookings as a CSV download. */
 export const loader = async ({
@@ -54,10 +59,25 @@ export const loader = async ({
       });
     }
 
+    const requestedIds = ExportBookingIdsSchema.safeParse(
+      bookingsIds.split(",")
+    );
+
+    if (!requestedIds.success) {
+      throw new ShelfError({
+        cause: requestedIds.error,
+        message:
+          requestedIds.error.issues[0]?.message ?? "No bookings selected",
+        label: "Booking",
+        status: 400,
+        shouldBeCaptured: false,
+      });
+    }
+
     /** Join the rows with a new line */
     const csvString = await exportBookingsFromIndexToCsv({
       request,
-      bookingsIds: bookingsIds.split(","),
+      bookingsIds: requestedIds.data,
       userId,
       canSeeAllBookings: access.bookings.seeAll,
       canSeeAllCustody: access.custody.seeAll,
