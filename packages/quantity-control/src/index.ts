@@ -34,7 +34,8 @@
  * @see {@link file://./stock-status.ts}, the derived Stock status verdict.
  * @see {@link file://./dispositions.ts} — check-in disposition arithmetic and
  *   the shared release-category predicate.
- * @see {@link file://./format.ts} — unit-count formatting.
+ * @see {@link file://./format.ts} unit-count formatting.
+ * @see {@link file://./units-held.ts} the units one person holds of a pool.
  * @see {@link file://./custody-source.ts} custody source picker values,
  *   options, defaults and source wording.
  * @see {@link file://./audit-count.ts}, the audit count bound and what the
@@ -48,5 +49,6 @@ export * from "./low-stock";
 export * from "./stock-status";
 export * from "./dispositions";
 export * from "./format";
+export * from "./units-held";
 export * from "./custody-source";
 export * from "./audit-count";

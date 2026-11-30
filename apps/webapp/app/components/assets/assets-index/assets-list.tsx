@@ -28,7 +28,10 @@ import { useAssetIndexColumns } from "~/hooks/use-asset-index-columns";
 import { useAssetIndexView } from "~/hooks/use-asset-index-view";
 import { useCurrentOrganization } from "~/hooks/use-current-organization";
 import { useDisabled } from "~/hooks/use-disabled";
-import { useIsUserAssetsPage } from "~/hooks/use-is-user-assets-page";
+import {
+  useIsUserAssetsPage,
+  useUserAssetsPageHolderId,
+} from "~/hooks/use-is-user-assets-page";
 import {
   type ListContextLinkState,
   useListContextLinkState,
@@ -63,6 +66,7 @@ import { AssetIndexFilters } from "./filters";
 import { ListItemTagsColumn } from "./list-item-tags-column";
 import BookSelectedModelsDropdown from "./model-booking/book-selected-models-dropdown";
 import { getUnselectableModelRows } from "./model-booking/unselectable-model-rows";
+import { resolveQuantityCellText } from "./quantity-cell-text";
 import { useAssetAvailabilityData } from "./use-asset-availability-data";
 import { LazyAvailabilityCalendar } from "../../availability-calendar/availability-calendar.lazy";
 import { ResourceTitleLink } from "../../availability-calendar/resource-title-link";
@@ -148,9 +152,10 @@ export const AssetsList = ({
     () => ({ columns, linkState }),
     [columns, linkState]
   );
+  const holderUserId = useUserAssetsPageHolderId();
   const simpleExtraProps = useMemo(
-    () => (linkState ? { linkState } : undefined),
-    [linkState]
+    () => (linkState || holderUserId ? { linkState, holderUserId } : undefined),
+    [linkState, holderUserId]
   );
   const { isMd } = useViewportHeight();
   const isUserPage = useIsUserAssetsPage();
@@ -584,8 +589,12 @@ export const ListAssetContent = ({
   item: AssetsFromViewItem;
   bulkActions?: ReactNode;
   isUserPage?: boolean;
-  /** History state for the title link, so the asset page can step through this list. */
-  extraProps?: { linkState?: ListContextLinkState };
+  /**
+   * `linkState`: history state for the title link, so the asset page can step
+   * through this list. `holderUserId`: the person whose Assets tab this is, so
+   * the Quantity cell shows the units they hold.
+   */
+  extraProps?: { linkState?: ListContextLinkState; holderUserId?: string };
 }) => {
   const { category, tags, custody: custodyArray } = item;
   // Render only the single primary-location badge in the list column —
@@ -766,8 +775,12 @@ export const ListAssetContent = ({
       <Td>
         {isQuantityTracked(item) && item.quantity != null ? (
           <span>
-            {item.quantity}
-            {item.unitOfMeasure ? ` ${item.unitOfMeasure}` : ""}
+            {resolveQuantityCellText({
+              quantity: item.quantity,
+              unitOfMeasure: item.unitOfMeasure,
+              custody: custodyArray,
+              holderUserId: extraProps?.holderUserId,
+            })}
           </span>
         ) : (
           <EmptyTableValue />

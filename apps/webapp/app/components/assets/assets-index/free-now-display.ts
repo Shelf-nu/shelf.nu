@@ -9,6 +9,7 @@
  *
  * @see {@link file://./advanced-asset-columns.tsx} - the cell that renders this.
  */
+import { formatCountOfTotal } from "@shelf/quantity-control";
 
 /**
  * Formats a quantity pool's free count with what it is out of.
@@ -27,7 +28,5 @@ export function resolveFreeNowText({
   total: number | null | undefined;
   unitOfMeasure: string | null | undefined;
 }): string {
-  if (total == null) return `${available}`;
-  const unit = unitOfMeasure?.trim() ? ` ${unitOfMeasure.trim()}` : "";
-  return `${available} of ${total}${unit}`;
+  return formatCountOfTotal({ count: available, total, unitOfMeasure });
 }
