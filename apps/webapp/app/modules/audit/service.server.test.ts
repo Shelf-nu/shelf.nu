@@ -284,7 +284,11 @@ function answerMembershipLockFromFixture() {
         return Promise.resolve([]);
       }
       const [organizationId, ids] = values as [string, { values: string[] }];
-      return mockDb.userOrganization.findMany({
+      // The mock is typed as a bare vi.fn(); call it through its signature.
+      const findMembers = mockDb.userOrganization.findMany as unknown as (
+        args: unknown
+      ) => Promise<{ userId: string }[]>;
+      return findMembers({
         where: { organizationId, userId: { in: ids.values } },
         select: { userId: true },
       });
