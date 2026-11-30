@@ -84,7 +84,7 @@ import {
   getLocation,
   updateLocationAssets,
 } from "~/modules/location/service.server";
-import { getUnitsAtLocation } from "~/modules/location/utils";
+import { getPoolUnitsAtLocation } from "~/modules/location/utils";
 import {
   getTeamMemberForCustodianFilter,
   scopeCustodianFilterIdsWithoutCustodyKept,
@@ -573,10 +573,10 @@ const ListAssetContent = ({
     tags?: Tag[];
     location?: Location;
     /**
-     * The pivot row for the current location, included by `getLocation`'s
-     * `assetLocations: { where: { locationId: id } }` filter. Always
-     * length-1 in this page's data — the row for the location the user
-     * is viewing.
+     * This asset's placement rows at the current location, from
+     * `getLocation`'s `assetLocations: { where: { locationId: id } }` filter:
+     * at most one manual row, plus one kit-driven row per kit slice placed
+     * here.
      */
     assetLocations: Array<{
       locationId: string;
@@ -685,21 +685,19 @@ const ListAssetContent = ({
                        *
                        * An asset can have both a manual row and one or
                        * more kit-driven rows at the same location. They
-                       * describe the same physical units, each capped at
-                       * the pool on its own, so the count goes through
-                       * `getUnitsAtLocation`: summed, never more than the
-                       * pool. It is the figure the location's value is
-                       * built on.
+                       * describe the same physical units, so the count
+                       * goes through `getPoolUnitsAtLocation`: summed,
+                       * never more than the pool. It is the figure the
+                       * location's value is built on.
                        */
                       const unit = item.unitOfMeasure || "units";
                       const rowsAtThisLocation = item.assetLocations.filter(
                         (al) => al.locationId === locationId
                       );
-                      const atLocation = getUnitsAtLocation({
-                        stock: item.quantity,
-                        placedQuantities: rowsAtThisLocation.map(
-                          (al) => al.quantity ?? 0
-                        ),
+                      const atLocation = getPoolUnitsAtLocation({
+                        quantity: item.quantity,
+                        assetLocations: item.assetLocations,
+                        locationId,
                       });
                       // An asset can have multiple kit-driven rows at
                       // the same location (one per AssetKit) — see the

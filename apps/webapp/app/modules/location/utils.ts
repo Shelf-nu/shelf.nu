@@ -48,6 +48,39 @@ export function getUnitsAtLocation({
   return Math.min(stock ?? 1, placed);
 }
 
+/**
+ * Units of a quantity-tracked asset that one location holds, from the asset's
+ * placement rows: the "N units at this location" a location page prints.
+ *
+ * Only the rows at `locationId` count, and they follow
+ * {@link getUnitsAtLocation}: summed, never more than the pool. A pool with no
+ * quantity recorded has nothing to cap against, so its placed units are shown
+ * as they are (it is not an individual asset, which is what a null stock
+ * means to `getUnitsAtLocation`).
+ *
+ * @param args.quantity - `Asset.quantity`, the pool's total
+ * @param args.assetLocations - The asset's placement rows, at any location
+ * @param args.locationId - The location being viewed
+ * @returns The units at that location
+ */
+export function getPoolUnitsAtLocation({
+  quantity,
+  assetLocations,
+  locationId,
+}: {
+  quantity: number | null;
+  assetLocations: { locationId: string; quantity: number | null }[];
+  locationId: string | undefined;
+}): number {
+  const placedQuantities = assetLocations
+    .filter((row) => row.locationId === locationId)
+    .map((row) => row.quantity ?? 0);
+  if (quantity == null) {
+    return placedQuantities.reduce((sum, placed) => sum + placed, 0);
+  }
+  return getUnitsAtLocation({ stock: quantity, placedQuantities });
+}
+
 /** Helper to safely display a value, showing a dash if empty */
 export function safeDisplay(value?: string | null) {
   return value?.trim() || "—";
