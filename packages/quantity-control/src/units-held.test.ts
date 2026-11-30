@@ -63,3 +63,12 @@ test("unitsHeldByUser: the nested user decides when a row carries both ids", () 
   assert.equal(unitsHeldByUser(rows, "user-sam"), 4);
   assert.equal(unitsHeldByUser(rows, "user-alex"), 0);
 });
+
+test("unitsHeldByUser: 0 for a single holder object in place of the rows", () => {
+  // Typed as rows, but a caller's data can carry one object instead.
+  const notRows = {
+    custodian: { user: { id: "user-sam" } },
+  } as unknown as Parameters<typeof unitsHeldByUser>[0];
+
+  assert.equal(unitsHeldByUser(notRows, "user-sam"), 0);
+});

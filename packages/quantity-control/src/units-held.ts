@@ -38,7 +38,10 @@ export function unitsHeldByUser(
   rows: readonly HeldUnitsRow[] | null | undefined,
   userId: string | null | undefined
 ): number {
-  if (!rows || !userId) return 0;
+  // `Array.isArray`, not a truthiness check: a list item can carry a single
+  // holder object where the rows should be (the web index's booking-derived
+  // custody), and iterating that throws. No rows means no custody units.
+  if (!Array.isArray(rows) || !userId) return 0;
   let held = 0;
   for (const row of rows) {
     const holderId = row.custodian?.user?.id ?? row.custodian?.userId;
