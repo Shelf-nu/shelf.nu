@@ -3021,6 +3021,30 @@ describe("createAsset custody for a custodian", () => {
     expect(createdCustody()).toBeUndefined();
   });
 
+  it("refuses a custodian from outside the workspace", async () => {
+    // why: a miss is how the org-scoped lookup says the team member is not
+    // in this workspace.
+    vi.mocked(db.teamMember.findFirst).mockResolvedValue(null);
+
+    await expect(
+      createAsset({
+        title: "Chairs",
+        description: "",
+        userId: "user-1",
+        categoryId: null,
+        valuation: null,
+        organizationId: "org-1",
+        custodian: "tm-other-org",
+        type: "QUANTITY_TRACKED",
+        consumptionType: "TWO_WAY",
+        quantity: 40,
+      })
+    ).rejects.toMatchObject({
+      message: "The selected team member could not be found in your workspace.",
+    });
+    expect(db.asset.create).not.toHaveBeenCalled();
+  });
+
   it("leaves an individual asset's custody at its one unit", async () => {
     await createAsset({
       title: "Sofa",

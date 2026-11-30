@@ -1448,6 +1448,16 @@ export async function createAsset({
           await assertLocationBelongsToOrg({ locationId, organizationId }, tx);
         }
 
+        // SECURITY (cross-org IDOR): the custodian id is connected by the
+        // nested custody create above with no org scoping of its own. Prove
+        // the team member belongs to this org before the write.
+        if (custodian && !hasKit) {
+          await assertTeamMemberBelongsToOrg(
+            { teamMemberId: custodian, organizationId },
+            tx
+          );
+        }
+
         // SECURITY (cross-org IDOR): the tag ids come from form/CSV input and
         // are connected by the nested create above with no org scoping of
         // their own. Prove they belong to this org before the write, so every
