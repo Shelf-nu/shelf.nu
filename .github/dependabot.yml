@@ -1,13 +1,18 @@
 # Dependabot version updates.
 #
-# Security alerts for npm packages work without this file. It only opens
-# version-bump PRs for the Node.js base image in the webapp Dockerfiles, which
-# pin an exact patch (node:24.x.y-bookworm-slim) and therefore do not pick up
-# Node security releases on their own.
+# Security alerts for npm packages work without this file. It opens
+# version-bump PRs for two things that pin an exact version and therefore do
+# not pick up new releases on their own:
 #
-# A bump PR changes only the FROM lines. Update `.nvmrc` and `engines.node` in
-# the root and apps/webapp package.json to the same version in that PR, so CI
-# tests the version that ships.
+# - The Node.js base image in the webapp Dockerfiles
+#   (node:24.x.y-bookworm-slim). A bump PR changes only the FROM lines. Update
+#   `.nvmrc` and `engines.node` in the root and apps/webapp package.json to
+#   the same version in that PR, so CI tests the version that ships.
+# - The GitHub Actions the workflows use. Every `uses:` reference is pinned to
+#   a full commit SHA, with the version in a trailing comment, because a tag
+#   can be moved to different code and a SHA cannot. Dependabot updates the SHA
+#   and the comment together. Reviewing and merging its PR is how new action
+#   code gets approved, so pin any new action the same way.
 version: 2
 updates:
   - package-ecosystem: docker
@@ -18,5 +23,16 @@ updates:
       # Stay on the current LTS line; a Node major is a deliberate upgrade.
       - dependency-name: node
         update-types: ["version-update:semver-major"]
+    labels:
+      - dependencies
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # One PR a week for all actions, not one per action.
+    groups:
+      actions:
+        patterns: ["*"]
     labels:
       - dependencies
