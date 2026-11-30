@@ -1,5 +1,5 @@
 /**
- * Tests for the units one person holds of a pool, and the "3 of 14 pcs" text.
+ * Tests for the units one person holds of a pool.
  *
  * @see ./units-held.ts
  */
@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { formatCountOfTotal, unitsHeldByUser } from "./units-held";
+import { unitsHeldByUser } from "./units-held";
 
 test("unitsHeldByUser: counts only the holder's own rows", () => {
   const rows = [
@@ -52,27 +52,14 @@ test("unitsHeldByUser: 0 without rows, without a user, or without a count", () =
   );
 });
 
-test("formatCountOfTotal: count, total and unit", () => {
-  assert.equal(
-    formatCountOfTotal({ count: 3, total: 14, unitOfMeasure: "pcs" }),
-    "3 of 14 pcs"
-  );
-});
+test("unitsHeldByUser: the nested user decides when a row carries both ids", () => {
+  const rows = [
+    {
+      quantity: 4,
+      custodian: { userId: "user-alex", user: { id: "user-sam" } },
+    },
+  ];
 
-test("formatCountOfTotal: no unit when there is none or it is blank", () => {
-  assert.equal(
-    formatCountOfTotal({ count: 3, total: 14, unitOfMeasure: null }),
-    "3 of 14"
-  );
-  assert.equal(
-    formatCountOfTotal({ count: 3, total: 14, unitOfMeasure: "  " }),
-    "3 of 14"
-  );
-});
-
-test("formatCountOfTotal: the count alone when the total is unknown", () => {
-  assert.equal(
-    formatCountOfTotal({ count: 3, total: null, unitOfMeasure: "pcs" }),
-    "3"
-  );
+  assert.equal(unitsHeldByUser(rows, "user-sam"), 4);
+  assert.equal(unitsHeldByUser(rows, "user-alex"), 0);
 });

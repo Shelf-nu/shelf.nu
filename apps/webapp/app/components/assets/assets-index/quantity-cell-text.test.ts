@@ -46,6 +46,42 @@ describe("resolveQuantityCellText", () => {
     ).toBe("6 of 14");
   });
 
+  it("falls back to the total when the person's row carries no count", () => {
+    expect(
+      resolveQuantityCellText({
+        quantity: 14,
+        unitOfMeasure: "pcs",
+        custody: [{ custodian: { user: { id: "user-sam" } } }],
+        holderUserId: "user-sam",
+      })
+    ).toBe("14 pcs");
+  });
+
+  it("trims the unit, and leaves a blank one out, in both forms", () => {
+    expect(
+      resolveQuantityCellText({
+        quantity: 14,
+        unitOfMeasure: " pcs ",
+        custody: CUSTODY,
+      })
+    ).toBe("14 pcs");
+    expect(
+      resolveQuantityCellText({
+        quantity: 14,
+        unitOfMeasure: "  ",
+        custody: CUSTODY,
+      })
+    ).toBe("14");
+    expect(
+      resolveQuantityCellText({
+        quantity: 14,
+        unitOfMeasure: " pcs ",
+        custody: CUSTODY,
+        holderUserId: "user-sam",
+      })
+    ).toBe("3 of 14 pcs");
+  });
+
   it("falls back to the total when the person holds no custody units", () => {
     expect(
       resolveQuantityCellText({

@@ -42,5 +42,6 @@ export function resolveQuantityCellText({
   if (held > 0) {
     return formatCountOfTotal({ count: held, total: quantity, unitOfMeasure });
   }
-  return `${quantity}${unitOfMeasure ? ` ${unitOfMeasure}` : ""}`;
+  const unit = unitOfMeasure?.trim();
+  return unit ? `${quantity} ${unit}` : `${quantity}`;
 }

@@ -13,9 +13,9 @@ import { Image } from "expo-image";
 import { pushIntoTab } from "@/lib/navigation";
 import { useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import { formatCountOfTotal, unitsHeldByUser } from "@shelf/quantity-control";
 import { api, type AssetListItem } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
+import { custodyRowLabel, heldUnitsText } from "@/lib/custody-held-units";
 import { useOrg } from "@/lib/org-context";
 import {
   formatStatus,
@@ -205,15 +205,7 @@ function MyCustodyContent() {
       // Units this person holds of a quantity-tracked asset, out of the
       // pool: "3 of 14 pcs". Null for an individual asset, and on a server
       // that sends no custody list.
-      const heldUnits = unitsHeldByUser(item.custodyList, user?.id);
-      const heldText =
-        heldUnits > 0 && item.type === "QUANTITY_TRACKED"
-          ? formatCountOfTotal({
-              count: heldUnits,
-              total: item.quantity,
-              unitOfMeasure: item.unitOfMeasure,
-            })
-          : null;
+      const heldText = heldUnitsText(item, user?.id);
 
       return (
         <TouchableOpacity
@@ -222,11 +214,13 @@ function MyCustodyContent() {
             pushIntoTab("/(tabs)/assets", `/(tabs)/assets/${item.id}`)
           }
           activeOpacity={0.6}
-          accessibilityLabel={`${item.title}, ${formatStatus(item.status)}${
-            heldText ? `, you hold ${heldText}` : ""
-          }${item.category ? `, ${item.category.name}` : ""}${
-            item.location ? `, ${item.location.name}` : ""
-          }`}
+          accessibilityLabel={custodyRowLabel({
+            title: item.title,
+            statusText: formatStatus(item.status),
+            heldText,
+            categoryName: item.category?.name,
+            locationName: item.location?.name,
+          })}
           accessibilityRole="button"
         >
           {item.thumbnailImage || item.mainImage ? (

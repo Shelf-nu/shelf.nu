@@ -7,7 +7,8 @@
  * pool's total (`Asset.quantity`). Both apps read it here so the web tabs and
  * the phone's Custody tab agree.
  *
- * @see {@link file://./format.ts} unit-count formatting.
+ * @see {@link file://./format.ts} `formatCountOfTotal`, the "3 of 14 pcs" text
+ *   the lists pair this count with.
  */
 
 /**
@@ -44,27 +45,4 @@ export function unitsHeldByUser(
     if (holderId === userId) held += row.quantity ?? 0;
   }
   return held;
-}
-
-/**
- * Formats a count with the total it is out of: "3 of 14 pcs". The total gives
- * the count its meaning, and the unit says what is being counted.
- *
- * @param args.count - The units counted
- * @param args.total - What the count is out of; without it the count stands alone
- * @param args.unitOfMeasure - The pool's unit, when it has one
- * @returns "3 of 14 pcs", "3 of 14", or "3"
- */
-export function formatCountOfTotal({
-  count,
-  total,
-  unitOfMeasure,
-}: {
-  count: number;
-  total: number | null | undefined;
-  unitOfMeasure: string | null | undefined;
-}): string {
-  if (total == null) return `${count}`;
-  const unit = unitOfMeasure?.trim() ? ` ${unitOfMeasure.trim()}` : "";
-  return `${count} of ${total}${unit}`;
 }
