@@ -15,6 +15,7 @@ import { z } from "zod";
 import type { SortingDirection } from "~/components/list/filters/sort-by";
 import type { ExtendedPrismaClient } from "~/database/db.server";
 import { db } from "~/database/db.server";
+import { LONG_TRANSACTION_OPTIONS } from "~/database/transaction-options.server";
 import { ASSET_MODEL_IMAGE_SELECT } from "~/modules/asset/image-select";
 import {
   ASSET_IMAGE_RESIGN_LIMITS,
@@ -700,6 +701,18 @@ export async function createAuditSession(
         createdAuditAssets.map((aa) => [aa.assetId, aa.id])
       );
 
+      // One note on each asset's own timeline, in this transaction so a
+      // failure rolls the audit back instead of leaving it half recorded.
+      await createAssetNotesForAuditAddition(
+        {
+          assetIds: assets.map((asset) => asset.id),
+          userId: createdById,
+          organizationId,
+          audit: { id: session.id, name: session.name },
+        },
+        tx
+      );
+
       return {
         session: sessionWithAssignments,
         expectedAssets: assets.map((asset) => ({
@@ -714,23 +727,9 @@ export async function createAuditSession(
       } satisfies CreateAuditSessionResult;
     },
     // The asset rows, the membership check, the assignee events and the
-    // creation note all share this transaction; a large audit outgrows the
-    // 5s default.
+    // notes all share this transaction; a large audit outgrows the 5s default.
     { timeout: 15_000 }
   );
-
-  // Create asset notes outside the transaction
-  if (assets.length > 0) {
-    await createAssetNotesForAuditAddition({
-      assetIds: assets.map((a) => a.id),
-      userId: createdById,
-      organizationId,
-      audit: {
-        id: result.session.id,
-        name: result.session.name,
-      },
-    });
-  }
 
   return result;
 }
@@ -3906,8 +3905,8 @@ export async function addAssetsToAudit({
   addedCount: number;
   skippedCount: number;
 }> {
-  return db
-    .$transaction(async (tx) => {
+  return db.$transaction(
+    async (tx) => {
       // Verify audit exists and is PENDING
       const audit = await tx.auditSession.findUnique({
         where: { id: auditId, organizationId },
@@ -3953,7 +3952,7 @@ export async function addAssetsToAudit({
       // Create new audit asset entries
       if (newAssetIds.length > 0) {
         // why: assetIds come from request input. Prove every one belongs to the
-        // caller's org before connecting them to the audit — otherwise an
+        // caller's org before connecting them to the audit; otherwise an
         // attacker could attach another tenant's assets to their own audit
         // (cross-org IDOR on the create path; the singular createAuditSession
         // already org-validates its assets, this is bulk parity).
@@ -3983,7 +3982,7 @@ export async function addAssetsToAudit({
           })),
         });
 
-        // Update audit session counts — only while it is still pending.
+        // Update audit session counts, only while it is still pending.
         await updateAuditSessionWhileInStatus(tx, {
           auditSessionId: auditId,
           organizationId,
@@ -4009,7 +4008,7 @@ export async function addAssetsToAudit({
           tx,
         });
 
-        // Activity events — one AUDIT_ASSETS_ADDED per asset, inside the tx.
+        // Activity events: one AUDIT_ASSETS_ADDED per asset, inside the tx.
         await recordEvents(
           newAssetIds.map((assetId) => ({
             organizationId,
@@ -4022,26 +4021,19 @@ export async function addAssetsToAudit({
           })),
           tx
         );
+
+        await createAssetNotesForAuditAddition(
+          { assetIds: newAssetIds, userId, organizationId, audit },
+          tx
+        );
       }
 
-      return { addedCount, skippedCount, newAssetIds, audit };
-    })
-    .then(async (result) => {
-      // Create asset notes outside the transaction
-      if (result.addedCount > 0) {
-        await createAssetNotesForAuditAddition({
-          assetIds: result.newAssetIds,
-          userId,
-          organizationId,
-          audit: result.audit,
-        });
-      }
-
-      return {
-        addedCount: result.addedCount,
-        skippedCount: result.skippedCount,
-      };
-    });
+      return { addedCount, skippedCount };
+    },
+    // The body grows with the asset list: audit rows, one event and one note
+    // per asset. Large selections outgrow the 5s default.
+    LONG_TRANSACTION_OPTIONS
+  );
 }
 
 /**
@@ -4061,139 +4053,132 @@ export async function removeAssetFromAudit({
   organizationId: string;
   userId: string;
 }): Promise<void> {
-  return db
-    .$transaction(async (tx) => {
-      // Verify audit exists and is PENDING
-      const audit = await tx.auditSession.findUnique({
-        where: { id: auditId, organizationId },
-        select: { id: true, name: true, status: true },
-      });
-
-      if (!audit) {
-        throw new ShelfError({
-          cause: null,
-          message: "Audit not found",
-          additionalData: { auditId, organizationId },
-          label,
-          status: 404,
-        });
-      }
-
-      if (audit.status !== AuditStatus.PENDING) {
-        throw new ShelfError({
-          cause: null,
-          message: "Can only remove assets from pending audits",
-          additionalData: { auditId, status: audit.status },
-          label,
-          status: 400,
-        });
-      }
-
-      // SECURITY (cross-tenant IDOR): scope the lookup to THIS audit.
-      //
-      // `auditAssetId` arrives from the request body. `AuditAsset` carries no
-      // `organizationId` of its own — it inherits the tenant purely through
-      // `auditSession` — so `auditSessionId` is the only thing that can scope
-      // it, and an id-only `findUnique` matched any row in the table. Proving
-      // the AUDIT is org-owned above does not help: nothing tied the audit
-      // asset to that audit. A caller could delete another organization's
-      // audit rows (cascading to their scans), and the count decrement below
-      // would then corrupt their OWN audit's totals as well.
-      const auditAsset = await tx.auditAsset.findFirst({
-        where: { id: auditAssetId, auditSessionId: auditId },
-        select: { assetId: true, expected: true },
-      });
-
-      if (!auditAsset) {
-        throw new ShelfError({
-          cause: null,
-          // Deliberately does not distinguish "no such row" from "belongs to
-          // another audit" — the id is caller-supplied and the difference is
-          // an existence oracle.
-          message: "Audit asset not found in this audit",
-          additionalData: { auditAssetId, auditId },
-          label,
-          status: 404,
-          shouldBeCaptured: false,
-        });
-      }
-
-      // Delete the audit asset. `AuditScan.auditAsset` is SetNull, so any scan
-      // of this asset SURVIVES with its `auditAssetId` emptied — the row stays
-      // in the audit's scan history while ceasing to be part of the audit.
-      // `getAuditScans` relies on that distinction. Scoped
-      // again rather than by id alone: defence in depth, so the write cannot
-      // outlive a future refactor of the check above.
-      const removed = await tx.auditAsset.deleteMany({
-        where: { id: auditAssetId, auditSessionId: auditId },
-      });
-
-      // `deleteMany` reports zero rows where `delete` would have thrown
-      // P2025, so the count has to be checked explicitly or the scoping change
-      // above would have quietly cost us a concurrency guard: two simultaneous
-      // removals of the same asset would both pass the read, the second would
-      // delete nothing, and it would still decrement the counters and write a
-      // second note. Throwing here rolls the whole transaction back.
-      if (removed.count !== 1) {
-        throw new ShelfError({
-          cause: null,
-          message: "Audit asset not found in this audit",
-          additionalData: { auditAssetId, auditId },
-          label,
-          status: 404,
-          shouldBeCaptured: false,
-        });
-      }
-
-      // Update audit session counts, which move only for an expected asset.
-      // Written unconditionally — a zero delta for an unexpected one — so the
-      // removal is refused whenever the audit is no longer pending.
-      const expectedDelta = auditAsset.expected ? 1 : 0;
-      await updateAuditSessionWhileInStatus(tx, {
-        auditSessionId: auditId,
-        organizationId,
-        allowedStatuses: [AuditStatus.PENDING],
-        data: {
-          expectedAssetCount: { decrement: expectedDelta },
-          missingAssetCount: { decrement: expectedDelta },
-        },
-      });
-
-      // Create activity note
-      await createAssetRemovedFromAuditNote({
-        auditSessionId: auditId,
-        assetId: auditAsset.assetId,
-        organizationId,
-        userId,
-        tx,
-      });
-
-      // Activity event — AUDIT_ASSETS_REMOVED (single asset).
-      await recordEvent(
-        {
-          organizationId,
-          actorUserId: userId,
-          action: "AUDIT_ASSETS_REMOVED",
-          entityType: "AUDIT",
-          entityId: auditId,
-          auditSessionId: auditId,
-          auditAssetId,
-          assetId: auditAsset.assetId,
-        },
-        tx
-      );
-
-      return { assetId: auditAsset.assetId, audit };
-    })
-    .then(async (result) => {
-      // Create asset note outside the transaction
-      await createAssetNotesForAuditRemoval({
-        assetIds: [result.assetId],
-        userId,
-        organizationId,
-        audit: result.audit,
-      });
+  return db.$transaction(async (tx) => {
+    // Verify audit exists and is PENDING
+    const audit = await tx.auditSession.findUnique({
+      where: { id: auditId, organizationId },
+      select: { id: true, name: true, status: true },
     });
+
+    if (!audit) {
+      throw new ShelfError({
+        cause: null,
+        message: "Audit not found",
+        additionalData: { auditId, organizationId },
+        label,
+        status: 404,
+      });
+    }
+
+    if (audit.status !== AuditStatus.PENDING) {
+      throw new ShelfError({
+        cause: null,
+        message: "Can only remove assets from pending audits",
+        additionalData: { auditId, status: audit.status },
+        label,
+        status: 400,
+      });
+    }
+
+    // SECURITY (cross-tenant IDOR): scope the lookup to THIS audit.
+    //
+    // `auditAssetId` arrives from the request body. `AuditAsset` carries no
+    // `organizationId` of its own: it inherits the tenant purely through
+    // `auditSession`, so `auditSessionId` is the only thing that can scope
+    // it, and an id-only `findUnique` matched any row in the table. Proving
+    // the AUDIT is org-owned above does not help: nothing tied the audit
+    // asset to that audit. A caller could delete another organization's
+    // audit rows (cascading to their scans), and the count decrement below
+    // would then corrupt their OWN audit's totals as well.
+    const auditAsset = await tx.auditAsset.findFirst({
+      where: { id: auditAssetId, auditSessionId: auditId },
+      select: { assetId: true, expected: true },
+    });
+
+    if (!auditAsset) {
+      throw new ShelfError({
+        cause: null,
+        // Deliberately does not distinguish "no such row" from "belongs to
+        // another audit": the id is caller-supplied and the difference is
+        // an existence oracle.
+        message: "Audit asset not found in this audit",
+        additionalData: { auditAssetId, auditId },
+        label,
+        status: 404,
+        shouldBeCaptured: false,
+      });
+    }
+
+    // Delete the audit asset. `AuditScan.auditAsset` is SetNull, so any scan
+    // of this asset SURVIVES with its `auditAssetId` emptied: the row stays
+    // in the audit's scan history while ceasing to be part of the audit.
+    // `getAuditScans` relies on that distinction. Scoped
+    // again rather than by id alone: defence in depth, so the write cannot
+    // outlive a future refactor of the check above.
+    const removed = await tx.auditAsset.deleteMany({
+      where: { id: auditAssetId, auditSessionId: auditId },
+    });
+
+    // `deleteMany` reports zero rows where `delete` would have thrown
+    // P2025, so the count has to be checked explicitly or the scoping change
+    // above would have quietly cost us a concurrency guard: two simultaneous
+    // removals of the same asset would both pass the read, the second would
+    // delete nothing, and it would still decrement the counters and write a
+    // second note. Throwing here rolls the whole transaction back.
+    if (removed.count !== 1) {
+      throw new ShelfError({
+        cause: null,
+        message: "Audit asset not found in this audit",
+        additionalData: { auditAssetId, auditId },
+        label,
+        status: 404,
+        shouldBeCaptured: false,
+      });
+    }
+
+    // Update audit session counts, which move only for an expected asset.
+    // Written unconditionally (a zero delta for an unexpected one) so the
+    // removal is refused whenever the audit is no longer pending.
+    const expectedDelta = auditAsset.expected ? 1 : 0;
+    await updateAuditSessionWhileInStatus(tx, {
+      auditSessionId: auditId,
+      organizationId,
+      allowedStatuses: [AuditStatus.PENDING],
+      data: {
+        expectedAssetCount: { decrement: expectedDelta },
+        missingAssetCount: { decrement: expectedDelta },
+      },
+    });
+
+    // Create activity note
+    await createAssetRemovedFromAuditNote({
+      auditSessionId: auditId,
+      assetId: auditAsset.assetId,
+      organizationId,
+      userId,
+      tx,
+    });
+
+    // Activity event: AUDIT_ASSETS_REMOVED (single asset).
+    await recordEvent(
+      {
+        organizationId,
+        actorUserId: userId,
+        action: "AUDIT_ASSETS_REMOVED",
+        entityType: "AUDIT",
+        entityId: auditId,
+        auditSessionId: auditId,
+        auditAssetId,
+        assetId: auditAsset.assetId,
+      },
+      tx
+    );
+
+    await createAssetNotesForAuditRemoval(
+      { assetIds: [auditAsset.assetId], userId, organizationId, audit },
+      tx
+    );
+  });
 }
 
 /**
@@ -4213,8 +4198,8 @@ export async function removeAssetsFromAudit({
   organizationId: string;
   userId: string;
 }): Promise<{ removedCount: number }> {
-  return db
-    .$transaction(async (tx) => {
+  return db.$transaction(
+    async (tx) => {
       // Verify audit exists and is PENDING
       const audit = await tx.auditSession.findUnique({
         where: { id: auditId, organizationId },
@@ -4242,7 +4227,7 @@ export async function removeAssetsFromAudit({
       }
 
       // SECURITY (cross-tenant IDOR): same unscoped lookup as the singular
-      // path — see the comment there. The current web caller happens to
+      // path; see the comment there. The current web caller happens to
       // resolve these ids itself from `auditSessionId`, so it is safe by
       // construction, but that is the CALLER's property and not this
       // function's. Scoping here is what makes it true for every caller.
@@ -4252,14 +4237,14 @@ export async function removeAssetsFromAudit({
       });
 
       if (auditAssets.length === 0) {
-        return { removedCount: 0, assetIds: [], audit };
+        return { removedCount: 0 };
       }
 
       const assetIds = auditAssets.map((aa) => aa.assetId);
       const expectedCount = auditAssets.filter((aa) => aa.expected).length;
 
       // Delete only the rows just PROVEN to belong to this audit, rather than
-      // the caller's original id list — a foreign id in the input must not
+      // the caller's original id list: a foreign id in the input must not
       // reach the delete even though it was filtered out of the counts above.
       const provenAuditAssetIds = auditAssets.map((aa) => aa.id);
       const removed = await tx.auditAsset.deleteMany({
@@ -4268,7 +4253,7 @@ export async function removeAssetsFromAudit({
 
       // Same reasoning as the singular path. `expectedCount` was derived from
       // the READ, so if a concurrent removal took some of these rows first,
-      // decrementing by it would overshoot — and the `expected` flag needed to
+      // decrementing by it would overshoot, and the `expected` flag needed to
       // pick the right counter cannot be recovered from a row that is already
       // gone. Aborting and letting the caller retry keeps the counters honest;
       // silently proceeding would corrupt audit totals, which is the thing
@@ -4277,7 +4262,7 @@ export async function removeAssetsFromAudit({
         throw new ShelfError({
           cause: null,
           message:
-            "Some of those assets were removed by someone else while this request was running. Nothing was changed — please reload the audit and try again.",
+            "Some of those assets were removed by someone else while this request was running. Nothing was changed. Please reload the audit and try again.",
           additionalData: {
             auditId,
             expected: provenAuditAssetIds.length,
@@ -4289,8 +4274,8 @@ export async function removeAssetsFromAudit({
         });
       }
 
-      // Update audit session counts. Written unconditionally — a zero delta
-      // when only unexpected assets were removed — so the removal is refused
+      // Update audit session counts. Written unconditionally (a zero delta
+      // when only unexpected assets were removed) so the removal is refused
       // whenever the audit is no longer pending.
       await updateAuditSessionWhileInStatus(tx, {
         auditSessionId: auditId,
@@ -4311,7 +4296,7 @@ export async function removeAssetsFromAudit({
         tx,
       });
 
-      // Activity events — one AUDIT_ASSETS_REMOVED per asset, inside the tx.
+      // Activity events: one AUDIT_ASSETS_REMOVED per asset, inside the tx.
       await recordEvents(
         auditAssets.map((aa) => ({
           organizationId,
@@ -4326,21 +4311,18 @@ export async function removeAssetsFromAudit({
         tx
       );
 
-      return { removedCount: auditAssets.length, assetIds, audit };
-    })
-    .then(async (result) => {
-      // Create asset notes outside the transaction
-      if (result.removedCount > 0) {
-        await createAssetNotesForAuditRemoval({
-          assetIds: result.assetIds,
-          userId,
-          organizationId,
-          audit: result.audit,
-        });
-      }
+      await createAssetNotesForAuditRemoval(
+        { assetIds, userId, organizationId, audit },
 
-      return { removedCount: result.removedCount };
-    });
+        tx
+      );
+
+      return { removedCount: auditAssets.length };
+    },
+    // The body grows with the asset list: audit rows, one event and one note
+    // per asset. Large selections outgrow the 5s default.
+    LONG_TRANSACTION_OPTIONS
+  );
 }
 
 /**

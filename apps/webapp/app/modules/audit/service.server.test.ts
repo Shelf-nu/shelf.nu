@@ -2,10 +2,15 @@ import { AuditStatus } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { db } from "~/database/db.server";
+import { LONG_TRANSACTION_OPTIONS } from "~/database/transaction-options.server";
 import {
   recordEvent,
   recordEvents,
 } from "~/modules/activity-event/service.server";
+import {
+  createAssetNotesForAuditAddition,
+  createAssetNotesForAuditRemoval,
+} from "~/modules/note/service.server";
 import { recordAuditScanNonFatal } from "~/modules/scan/service.server";
 import { ShelfError } from "~/utils/error";
 import { ALL_SELECTED_KEY } from "~/utils/list";
@@ -81,6 +86,13 @@ vi.mock("~/modules/activity-event/service.server", () => ({
 
 // why: the asset's scan record writes to the database; what it records is
 // covered in modules/scan/record-scan.test.ts. Here we assert the audit asks.
+// why: the asset-note helpers have their own suite; these tests check that
+// each audit change hands them its transaction client.
+vi.mock("~/modules/note/service.server", () => ({
+  createAssetNotesForAuditAddition: vi.fn(),
+  createAssetNotesForAuditRemoval: vi.fn(),
+}));
+
 vi.mock("~/modules/scan/service.server", () => ({
   recordAuditScanNonFatal: vi.fn().mockResolvedValue(null),
 }));
@@ -478,6 +490,16 @@ describe("audit service", () => {
       },
     ]);
     expect(result.session.assignments).toHaveLength(1);
+
+    // The asset notes commit with the audit: mockDb is the transaction client.
+    expect(createAssetNotesForAuditAddition).toHaveBeenCalledWith(
+      expect.objectContaining({
+        assetIds: ["asset-1", "asset-2"],
+        userId: "user-1",
+        organizationId: "org-1",
+      }),
+      mockDb
+    );
   });
 
   it("refuses an assignee who is not a member of the workspace", async () => {
@@ -923,6 +945,18 @@ describe("audit service", () => {
         addedCount: 2,
         skippedCount: 0,
       });
+
+      // The asset notes are written in the transaction that adds the assets.
+      expect(createAssetNotesForAuditAddition).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: "user-1", organizationId: "org-1" }),
+        mockDb
+      );
+
+      // The body grows with the asset list, so it gets the long budget.
+      expect(mockDb.$transaction).toHaveBeenCalledWith(
+        expect.any(Function),
+        LONG_TRANSACTION_OPTIONS
+      );
     });
 
     it("filters out duplicate assets", async () => {
@@ -1049,6 +1083,11 @@ describe("audit service", () => {
           missingAssetCount: { decrement: 1 },
         },
       });
+
+      expect(createAssetNotesForAuditRemoval).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: "user-1", organizationId: "org-1" }),
+        mockDb
+      );
     });
 
     it("removes unexpected asset without decrementing counts", async () => {
@@ -1182,6 +1221,17 @@ describe("audit service", () => {
       });
 
       expect(result).toEqual({ removedCount: 3 });
+
+      expect(createAssetNotesForAuditRemoval).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: "user-1", organizationId: "org-1" }),
+        mockDb
+      );
+
+      // The body grows with the asset list, so it gets the long budget.
+      expect(mockDb.$transaction).toHaveBeenCalledWith(
+        expect.any(Function),
+        LONG_TRANSACTION_OPTIONS
+      );
     });
 
     it("returns zero when no assets found", async () => {
