@@ -6,8 +6,12 @@ on:
   push:
     branches: [main]
     paths: [apps/docs/**, CONTRIBUTING.md]
+  # The root package.json (overrides) and the lockfile decide which VitePress
+  # and vite versions the docs build with, so a PR that changes either must
+  # build the docs. They stay out of the `push` filter above on purpose: that
+  # arm deploys, and a dependency change alone does not change the docs.
   pull_request:
-    paths: [apps/docs/**, CONTRIBUTING.md]
+    paths: [apps/docs/**, CONTRIBUTING.md, package.json, pnpm-lock.yaml]
 
 jobs:
   deploy:
