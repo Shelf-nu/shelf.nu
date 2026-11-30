@@ -2,6 +2,7 @@ import { AuditStatus } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { db } from "~/database/db.server";
+import { LONG_TRANSACTION_OPTIONS } from "~/database/transaction-options.server";
 import {
   recordEvent,
   recordEvents,
@@ -950,6 +951,12 @@ describe("audit service", () => {
         expect.objectContaining({ userId: "user-1", organizationId: "org-1" }),
         mockDb
       );
+
+      // The body grows with the asset list, so it gets the long budget.
+      expect(mockDb.$transaction).toHaveBeenCalledWith(
+        expect.any(Function),
+        LONG_TRANSACTION_OPTIONS
+      );
     });
 
     it("filters out duplicate assets", async () => {
@@ -1218,6 +1225,12 @@ describe("audit service", () => {
       expect(createAssetNotesForAuditRemoval).toHaveBeenCalledWith(
         expect.objectContaining({ userId: "user-1", organizationId: "org-1" }),
         mockDb
+      );
+
+      // The body grows with the asset list, so it gets the long budget.
+      expect(mockDb.$transaction).toHaveBeenCalledWith(
+        expect.any(Function),
+        LONG_TRANSACTION_OPTIONS
       );
     });
 

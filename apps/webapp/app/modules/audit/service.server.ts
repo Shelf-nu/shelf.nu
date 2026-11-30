@@ -15,6 +15,7 @@ import { z } from "zod";
 import type { SortingDirection } from "~/components/list/filters/sort-by";
 import type { ExtendedPrismaClient } from "~/database/db.server";
 import { db } from "~/database/db.server";
+import { LONG_TRANSACTION_OPTIONS } from "~/database/transaction-options.server";
 import { ASSET_MODEL_IMAGE_SELECT } from "~/modules/asset/image-select";
 import {
   ASSET_IMAGE_RESIGN_LIMITS,
@@ -3904,130 +3905,135 @@ export async function addAssetsToAudit({
   addedCount: number;
   skippedCount: number;
 }> {
-  return db.$transaction(async (tx) => {
-    // Verify audit exists and is PENDING
-    const audit = await tx.auditSession.findUnique({
-      where: { id: auditId, organizationId },
-      select: { id: true, name: true, status: true, scopeMeta: true },
-    });
-
-    if (!audit) {
-      throw new ShelfError({
-        cause: null,
-        message: "Audit not found",
-        additionalData: { auditId, organizationId },
-        label,
-        status: 404,
+  return db.$transaction(
+    async (tx) => {
+      // Verify audit exists and is PENDING
+      const audit = await tx.auditSession.findUnique({
+        where: { id: auditId, organizationId },
+        select: { id: true, name: true, status: true, scopeMeta: true },
       });
-    }
 
-    if (audit.status !== AuditStatus.PENDING) {
-      throw new ShelfError({
-        cause: null,
-        message: "Can only add assets to pending audits",
-        additionalData: { auditId, status: audit.status },
-        label,
-        status: 400,
-      });
-    }
+      if (!audit) {
+        throw new ShelfError({
+          cause: null,
+          message: "Audit not found",
+          additionalData: { auditId, organizationId },
+          label,
+          status: 404,
+        });
+      }
 
-    // Fetch existing audit assets to filter out duplicates
-    const existingAuditAssets = await tx.auditAsset.findMany({
-      where: {
-        auditSessionId: auditId,
-        assetId: { in: assetIds },
-      },
-      select: { assetId: true },
-    });
+      if (audit.status !== AuditStatus.PENDING) {
+        throw new ShelfError({
+          cause: null,
+          message: "Can only add assets to pending audits",
+          additionalData: { auditId, status: audit.status },
+          label,
+          status: 400,
+        });
+      }
 
-    const existingAssetIds = new Set(
-      existingAuditAssets.map((aa) => aa.assetId)
-    );
-
-    // Filter out assets already in audit
-    const newAssetIds = assetIds.filter((id) => !existingAssetIds.has(id));
-
-    // Create new audit asset entries
-    if (newAssetIds.length > 0) {
-      // why: assetIds come from request input. Prove every one belongs to the
-      // caller's org before connecting them to the audit; otherwise an
-      // attacker could attach another tenant's assets to their own audit
-      // (cross-org IDOR on the create path; the singular createAuditSession
-      // already org-validates its assets, this is bulk parity).
-      await assertAssetsBelongToOrg(
-        { assetIds: newAssetIds, organizationId },
-        tx
-      );
-
-      const newAssets = await tx.asset.findMany({
-        // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: reads the unit snapshot of assets already proven to be in the org; an archived asset added to an audit is counted like any other
-        where: { id: { in: newAssetIds }, organizationId },
-        select: { id: true, type: true, quantity: true },
-      });
-      const expectedQuantityById = await snapshotExpectedQuantities(
-        newAssets,
-        auditUnitScope(audit.scopeMeta),
-        tx
-      );
-
-      await tx.auditAsset.createMany({
-        data: newAssetIds.map((assetId) => ({
+      // Fetch existing audit assets to filter out duplicates
+      const existingAuditAssets = await tx.auditAsset.findMany({
+        where: {
           auditSessionId: auditId,
-          assetId,
-          expected: true,
-          status: AuditAssetStatus.PENDING,
-          expectedQuantity: expectedQuantityById.get(assetId) ?? null,
-        })),
-      });
-
-      // Update audit session counts, only while it is still pending.
-      await updateAuditSessionWhileInStatus(tx, {
-        auditSessionId: auditId,
-        organizationId,
-        allowedStatuses: [AuditStatus.PENDING],
-        data: {
-          expectedAssetCount: { increment: newAssetIds.length },
-          missingAssetCount: { increment: newAssetIds.length },
+          assetId: { in: assetIds },
         },
-      });
-    }
-
-    const addedCount = newAssetIds.length;
-    const skippedCount = assetIds.length - addedCount;
-
-    // Create activity note with asset details
-    if (addedCount > 0) {
-      await createAssetsAddedToAuditNote({
-        auditSessionId: auditId,
-        userId,
-        addedAssetIds: newAssetIds,
-        organizationId,
-        skippedCount,
-        tx,
+        select: { assetId: true },
       });
 
-      // Activity events: one AUDIT_ASSETS_ADDED per asset, inside the tx.
-      await recordEvents(
-        newAssetIds.map((assetId) => ({
-          organizationId,
-          actorUserId: userId,
-          action: "AUDIT_ASSETS_ADDED",
-          entityType: "AUDIT",
-          entityId: auditId,
+      const existingAssetIds = new Set(
+        existingAuditAssets.map((aa) => aa.assetId)
+      );
+
+      // Filter out assets already in audit
+      const newAssetIds = assetIds.filter((id) => !existingAssetIds.has(id));
+
+      // Create new audit asset entries
+      if (newAssetIds.length > 0) {
+        // why: assetIds come from request input. Prove every one belongs to the
+        // caller's org before connecting them to the audit; otherwise an
+        // attacker could attach another tenant's assets to their own audit
+        // (cross-org IDOR on the create path; the singular createAuditSession
+        // already org-validates its assets, this is bulk parity).
+        await assertAssetsBelongToOrg(
+          { assetIds: newAssetIds, organizationId },
+          tx
+        );
+
+        const newAssets = await tx.asset.findMany({
+          // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: reads the unit snapshot of assets already proven to be in the org; an archived asset added to an audit is counted like any other
+          where: { id: { in: newAssetIds }, organizationId },
+          select: { id: true, type: true, quantity: true },
+        });
+        const expectedQuantityById = await snapshotExpectedQuantities(
+          newAssets,
+          auditUnitScope(audit.scopeMeta),
+          tx
+        );
+
+        await tx.auditAsset.createMany({
+          data: newAssetIds.map((assetId) => ({
+            auditSessionId: auditId,
+            assetId,
+            expected: true,
+            status: AuditAssetStatus.PENDING,
+            expectedQuantity: expectedQuantityById.get(assetId) ?? null,
+          })),
+        });
+
+        // Update audit session counts, only while it is still pending.
+        await updateAuditSessionWhileInStatus(tx, {
           auditSessionId: auditId,
-          assetId,
-        })),
-        tx
-      );
+          organizationId,
+          allowedStatuses: [AuditStatus.PENDING],
+          data: {
+            expectedAssetCount: { increment: newAssetIds.length },
+            missingAssetCount: { increment: newAssetIds.length },
+          },
+        });
+      }
 
-      await createAssetNotesForAuditAddition(
-        { assetIds: newAssetIds, userId, organizationId, audit },
-        tx
-      );
-    }
+      const addedCount = newAssetIds.length;
+      const skippedCount = assetIds.length - addedCount;
 
-    return { addedCount, skippedCount };
-  });
+      // Create activity note with asset details
+      if (addedCount > 0) {
+        await createAssetsAddedToAuditNote({
+          auditSessionId: auditId,
+          userId,
+          addedAssetIds: newAssetIds,
+          organizationId,
+          skippedCount,
+          tx,
+        });
+
+        // Activity events: one AUDIT_ASSETS_ADDED per asset, inside the tx.
+        await recordEvents(
+          newAssetIds.map((assetId) => ({
+            organizationId,
+            actorUserId: userId,
+            action: "AUDIT_ASSETS_ADDED",
+            entityType: "AUDIT",
+            entityId: auditId,
+            auditSessionId: auditId,
+            assetId,
+          })),
+          tx
+        );
+
+        await createAssetNotesForAuditAddition(
+          { assetIds: newAssetIds, userId, organizationId, audit },
+          tx
+        );
+      }
+
+      return { addedCount, skippedCount };
+    },
+    // The body grows with the asset list: audit rows, one event and one note
+    // per asset. Large selections outgrow the 5s default.
+    LONG_TRANSACTION_OPTIONS
+  );
 }
 
 /**
@@ -4192,126 +4198,131 @@ export async function removeAssetsFromAudit({
   organizationId: string;
   userId: string;
 }): Promise<{ removedCount: number }> {
-  return db.$transaction(async (tx) => {
-    // Verify audit exists and is PENDING
-    const audit = await tx.auditSession.findUnique({
-      where: { id: auditId, organizationId },
-      select: { id: true, name: true, status: true },
-    });
-
-    if (!audit) {
-      throw new ShelfError({
-        cause: null,
-        message: "Audit not found",
-        additionalData: { auditId, organizationId },
-        label,
-        status: 404,
+  return db.$transaction(
+    async (tx) => {
+      // Verify audit exists and is PENDING
+      const audit = await tx.auditSession.findUnique({
+        where: { id: auditId, organizationId },
+        select: { id: true, name: true, status: true },
       });
-    }
 
-    if (audit.status !== AuditStatus.PENDING) {
-      throw new ShelfError({
-        cause: null,
-        message: "Can only remove assets from pending audits",
-        additionalData: { auditId, status: audit.status },
-        label,
-        status: 400,
+      if (!audit) {
+        throw new ShelfError({
+          cause: null,
+          message: "Audit not found",
+          additionalData: { auditId, organizationId },
+          label,
+          status: 404,
+        });
+      }
+
+      if (audit.status !== AuditStatus.PENDING) {
+        throw new ShelfError({
+          cause: null,
+          message: "Can only remove assets from pending audits",
+          additionalData: { auditId, status: audit.status },
+          label,
+          status: 400,
+        });
+      }
+
+      // SECURITY (cross-tenant IDOR): same unscoped lookup as the singular
+      // path; see the comment there. The current web caller happens to
+      // resolve these ids itself from `auditSessionId`, so it is safe by
+      // construction, but that is the CALLER's property and not this
+      // function's. Scoping here is what makes it true for every caller.
+      const auditAssets = await tx.auditAsset.findMany({
+        where: { id: { in: auditAssetIds }, auditSessionId: auditId },
+        select: { id: true, assetId: true, expected: true },
       });
-    }
 
-    // SECURITY (cross-tenant IDOR): same unscoped lookup as the singular
-    // path; see the comment there. The current web caller happens to
-    // resolve these ids itself from `auditSessionId`, so it is safe by
-    // construction, but that is the CALLER's property and not this
-    // function's. Scoping here is what makes it true for every caller.
-    const auditAssets = await tx.auditAsset.findMany({
-      where: { id: { in: auditAssetIds }, auditSessionId: auditId },
-      select: { id: true, assetId: true, expected: true },
-    });
+      if (auditAssets.length === 0) {
+        return { removedCount: 0 };
+      }
 
-    if (auditAssets.length === 0) {
-      return { removedCount: 0 };
-    }
+      const assetIds = auditAssets.map((aa) => aa.assetId);
+      const expectedCount = auditAssets.filter((aa) => aa.expected).length;
 
-    const assetIds = auditAssets.map((aa) => aa.assetId);
-    const expectedCount = auditAssets.filter((aa) => aa.expected).length;
-
-    // Delete only the rows just PROVEN to belong to this audit, rather than
-    // the caller's original id list: a foreign id in the input must not
-    // reach the delete even though it was filtered out of the counts above.
-    const provenAuditAssetIds = auditAssets.map((aa) => aa.id);
-    const removed = await tx.auditAsset.deleteMany({
-      where: { id: { in: provenAuditAssetIds }, auditSessionId: auditId },
-    });
-
-    // Same reasoning as the singular path. `expectedCount` was derived from
-    // the READ, so if a concurrent removal took some of these rows first,
-    // decrementing by it would overshoot, and the `expected` flag needed to
-    // pick the right counter cannot be recovered from a row that is already
-    // gone. Aborting and letting the caller retry keeps the counters honest;
-    // silently proceeding would corrupt audit totals, which is the thing
-    // this whole path exists to keep accurate.
-    if (removed.count !== provenAuditAssetIds.length) {
-      throw new ShelfError({
-        cause: null,
-        message:
-          "Some of those assets were removed by someone else while this request was running. Nothing was changed. Please reload the audit and try again.",
-        additionalData: {
-          auditId,
-          expected: provenAuditAssetIds.length,
-          removed: removed.count,
-        },
-        label,
-        status: 409,
-        shouldBeCaptured: false,
+      // Delete only the rows just PROVEN to belong to this audit, rather than
+      // the caller's original id list: a foreign id in the input must not
+      // reach the delete even though it was filtered out of the counts above.
+      const provenAuditAssetIds = auditAssets.map((aa) => aa.id);
+      const removed = await tx.auditAsset.deleteMany({
+        where: { id: { in: provenAuditAssetIds }, auditSessionId: auditId },
       });
-    }
 
-    // Update audit session counts. Written unconditionally (a zero delta
-    // when only unexpected assets were removed) so the removal is refused
-    // whenever the audit is no longer pending.
-    await updateAuditSessionWhileInStatus(tx, {
-      auditSessionId: auditId,
-      organizationId,
-      allowedStatuses: [AuditStatus.PENDING],
-      data: {
-        expectedAssetCount: { decrement: expectedCount },
-        missingAssetCount: { decrement: expectedCount },
-      },
-    });
+      // Same reasoning as the singular path. `expectedCount` was derived from
+      // the READ, so if a concurrent removal took some of these rows first,
+      // decrementing by it would overshoot, and the `expected` flag needed to
+      // pick the right counter cannot be recovered from a row that is already
+      // gone. Aborting and letting the caller retry keeps the counters honest;
+      // silently proceeding would corrupt audit totals, which is the thing
+      // this whole path exists to keep accurate.
+      if (removed.count !== provenAuditAssetIds.length) {
+        throw new ShelfError({
+          cause: null,
+          message:
+            "Some of those assets were removed by someone else while this request was running. Nothing was changed. Please reload the audit and try again.",
+          additionalData: {
+            auditId,
+            expected: provenAuditAssetIds.length,
+            removed: removed.count,
+          },
+          label,
+          status: 409,
+          shouldBeCaptured: false,
+        });
+      }
 
-    // Create activity note
-    await createAssetsRemovedFromAuditNote({
-      auditSessionId: auditId,
-      assetIds,
-      organizationId,
-      userId,
-      tx,
-    });
-
-    // Activity events: one AUDIT_ASSETS_REMOVED per asset, inside the tx.
-    await recordEvents(
-      auditAssets.map((aa) => ({
-        organizationId,
-        actorUserId: userId,
-        action: "AUDIT_ASSETS_REMOVED",
-        entityType: "AUDIT",
-        entityId: auditId,
+      // Update audit session counts. Written unconditionally (a zero delta
+      // when only unexpected assets were removed) so the removal is refused
+      // whenever the audit is no longer pending.
+      await updateAuditSessionWhileInStatus(tx, {
         auditSessionId: auditId,
-        auditAssetId: aa.id,
-        assetId: aa.assetId,
-      })),
-      tx
-    );
+        organizationId,
+        allowedStatuses: [AuditStatus.PENDING],
+        data: {
+          expectedAssetCount: { decrement: expectedCount },
+          missingAssetCount: { decrement: expectedCount },
+        },
+      });
 
-    await createAssetNotesForAuditRemoval(
-      { assetIds, userId, organizationId, audit },
+      // Create activity note
+      await createAssetsRemovedFromAuditNote({
+        auditSessionId: auditId,
+        assetIds,
+        organizationId,
+        userId,
+        tx,
+      });
 
-      tx
-    );
+      // Activity events: one AUDIT_ASSETS_REMOVED per asset, inside the tx.
+      await recordEvents(
+        auditAssets.map((aa) => ({
+          organizationId,
+          actorUserId: userId,
+          action: "AUDIT_ASSETS_REMOVED",
+          entityType: "AUDIT",
+          entityId: auditId,
+          auditSessionId: auditId,
+          auditAssetId: aa.id,
+          assetId: aa.assetId,
+        })),
+        tx
+      );
 
-    return { removedCount: auditAssets.length };
-  });
+      await createAssetNotesForAuditRemoval(
+        { assetIds, userId, organizationId, audit },
+
+        tx
+      );
+
+      return { removedCount: auditAssets.length };
+    },
+    // The body grows with the asset list: audit rows, one event and one note
+    // per asset. Large selections outgrow the 5s default.
+    LONG_TRANSACTION_OPTIONS
+  );
 }
 
 /**
