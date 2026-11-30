@@ -26,6 +26,7 @@ import type {
 } from "~/modules/note/load-user-for-notes.server";
 export type { BasicUserName } from "~/modules/note/load-user-for-notes.server";
 import { NOTE_TYPE_FILTER_MAP } from "~/modules/note/note-filters";
+import { USER_NAME_SELECT } from "~/modules/user/fields";
 import {
   formatUnitCount,
   sanitizeUnitOfMeasureLabel,
@@ -995,49 +996,70 @@ export async function createAssetValuationChangeNote({
 }
 
 /**
- * Create asset notes when assets are added to an audit
+ * The transaction client the audit asset-note helpers write through: the note
+ * client plus the user lookup that names the actor.
  */
-export async function createAssetNotesForAuditAddition({
-  assetIds,
-  userId,
-  audit,
-  organizationId,
-}: {
+export type AuditAssetNotesTxClient = NotesTxClient & {
+  user: {
+    findUnique: (args: {
+      where: { id: string };
+      select: { id: true } & typeof USER_NAME_SELECT;
+    }) => Promise<(UserNameFields & { id: string }) | null>;
+  };
+};
+
+/** Arguments shared by the audit asset-note helpers. */
+type AuditAssetNotesArgs = {
   assetIds: Asset["id"][];
   userId: User["id"];
   audit: Pick<AuditSession, "id" | "name">;
-  /** Caller's validated org — propagated to the note's asset ownership check */
+  /** Caller's validated org, propagated to the note's asset ownership check */
   organizationId: string;
-}) {
+};
+
+/**
+ * Writes one note per asset saying the user added it to, or removed it from,
+ * an audit. Writes nothing for an empty list or an unknown user.
+ */
+async function createAuditAssetNotes(
+  {
+    assetIds,
+    userId,
+    audit,
+    organizationId,
+    change,
+  }: AuditAssetNotesArgs & { change: "added" | "removed" },
+  tx?: AuditAssetNotesTxClient
+) {
   try {
-    const user = await db.user.findUnique({
+    const client = tx ?? db;
+    const user = await client.user.findUnique({
       where: { id: userId },
-      select: { id: true, firstName: true, lastName: true, displayName: true },
+      select: { id: true, ...USER_NAME_SELECT },
     });
 
     if (!user || assetIds.length === 0) return;
 
     const userLink = wrapUserLinkForNote(user);
-
     const auditLink = wrapLinkForNote(
       `/audits/${audit.id}/overview`,
       audit.name
     );
+    const content =
+      change === "added"
+        ? `${userLink} added asset to audit ${auditLink}.`
+        : `${userLink} removed asset from audit ${auditLink}.`;
 
-    const content = `${userLink} added asset to audit ${auditLink}.`;
-
-    await createNotes({
-      content,
-      type: "UPDATE",
-      userId,
-      assetIds,
-      organizationId,
-    });
+    await createNotes(
+      { content, type: "UPDATE", userId, assetIds, organizationId },
+      tx
+    );
   } catch (cause) {
     throw new ShelfError({
       cause,
-      message:
-        "Something went wrong while creating asset notes for audit addition",
+      message: `Something went wrong while creating asset notes for audit ${
+        change === "added" ? "addition" : "removal"
+      }`,
       additionalData: { userId, assetIds, auditId: audit.id },
       label,
     });
@@ -1045,53 +1067,33 @@ export async function createAssetNotesForAuditAddition({
 }
 
 /**
- * Create asset notes when assets are removed from an audit
+ * Creates asset notes when assets are added to an audit.
+ *
+ * @param args - The assets, the acting user, the audit and the workspace
+ * @param tx - The transaction that adds the assets, so the notes commit or
+ *   roll back with it; defaults to the global `db`
+ * @throws {ShelfError} If an asset is outside the workspace or the write fails
  */
-export async function createAssetNotesForAuditRemoval({
-  assetIds,
-  userId,
-  audit,
-  organizationId,
-}: {
-  assetIds: Asset["id"][];
-  userId: User["id"];
-  audit: Pick<AuditSession, "id" | "name">;
-  /** Caller's validated org — propagated to the note's asset ownership check */
-  organizationId: string;
-}) {
-  try {
-    const user = await db.user.findUnique({
-      where: { id: userId },
-      select: { id: true, firstName: true, lastName: true, displayName: true },
-    });
+export function createAssetNotesForAuditAddition(
+  args: AuditAssetNotesArgs,
+  tx?: AuditAssetNotesTxClient
+) {
+  return createAuditAssetNotes({ ...args, change: "added" }, tx);
+}
 
-    if (!user || assetIds.length === 0) return;
-
-    const userLink = wrapUserLinkForNote(user);
-
-    const auditLink = wrapLinkForNote(
-      `/audits/${audit.id}/overview`,
-      audit.name
-    );
-
-    const content = `${userLink} removed asset from audit ${auditLink}.`;
-
-    await createNotes({
-      content,
-      type: "UPDATE",
-      userId,
-      assetIds,
-      organizationId,
-    });
-  } catch (cause) {
-    throw new ShelfError({
-      cause,
-      message:
-        "Something went wrong while creating asset notes for audit removal",
-      additionalData: { userId, assetIds, auditId: audit.id },
-      label,
-    });
-  }
+/**
+ * Creates asset notes when assets are removed from an audit.
+ *
+ * @param args - The assets, the acting user, the audit and the workspace
+ * @param tx - The transaction that removes the assets, so the notes commit or
+ *   roll back with it; defaults to the global `db`
+ * @throws {ShelfError} If an asset is outside the workspace or the write fails
+ */
+export function createAssetNotesForAuditRemoval(
+  args: AuditAssetNotesArgs,
+  tx?: AuditAssetNotesTxClient
+) {
+  return createAuditAssetNotes({ ...args, change: "removed" }, tx);
 }
 
 /** Human-readable label for ConsumptionType values */
