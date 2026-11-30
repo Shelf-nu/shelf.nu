@@ -84,6 +84,7 @@ import {
   getLocation,
   updateLocationAssets,
 } from "~/modules/location/service.server";
+import { getUnitsAtLocation } from "~/modules/location/utils";
 import {
   getTeamMemberForCustodianFilter,
   scopeCustodianFilterIdsWithoutCustodyKept,
@@ -677,28 +678,29 @@ const ListAssetContent = ({
                   ? (() => {
                       /**
                        * Render `· N units at this location` for qty-
-                       * tracked rows. `AssetLocation.quantity` is the
-                       * source of truth — the picker writes it, the
-                       * orthogonal-MAX formula reads it, the DEFERRED
-                       * trigger enforces the sum. Surface the
-                       * location-specific count only; the asset's total
-                       * is irrelevant on the location page. Mirrors
-                       * `kits.$kitId.assets.tsx`'s `· N units in kit`.
+                       * tracked rows: the location-specific count only,
+                       * the asset's total is not this page's subject.
+                       * Mirrors `kits.$kitId.assets.tsx`'s
+                       * `· N units in kit`.
                        *
-                       * An asset can have both a manual row and one
-                       * or more kit-driven rows at the same location,
-                       * so SUM across all rows for this asset at this
-                       * location. Track whether any row is kit-driven
-                       * to surface the "via kit" badge inline.
+                       * An asset can have both a manual row and one or
+                       * more kit-driven rows at the same location. They
+                       * describe the same physical units, each capped at
+                       * the pool on its own, so the count goes through
+                       * `getUnitsAtLocation`: summed, never more than the
+                       * pool. It is the figure the location's value is
+                       * built on.
                        */
                       const unit = item.unitOfMeasure || "units";
                       const rowsAtThisLocation = item.assetLocations.filter(
                         (al) => al.locationId === locationId
                       );
-                      const atLocation = rowsAtThisLocation.reduce(
-                        (sum, al) => sum + (al.quantity ?? 0),
-                        0
-                      );
+                      const atLocation = getUnitsAtLocation({
+                        stock: item.quantity,
+                        placedQuantities: rowsAtThisLocation.map(
+                          (al) => al.quantity ?? 0
+                        ),
+                      });
                       // An asset can have multiple kit-driven rows at
                       // the same location (one per AssetKit) — see the
                       // schema comment on `AssetLocation.assetKitId`.
