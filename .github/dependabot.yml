@@ -30,9 +30,16 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    # One PR a week for all actions, not one per action.
+    # A release must be a week old before it is proposed, so one that turns
+    # out to be compromised is usually withdrawn before it reaches a PR here.
+    cooldown:
+      default-days: 7
+    # Minor and patch bumps arrive as one PR a week, not one per action. A
+    # major bump stays out of the group and gets its own PR: it can change
+    # behaviour, so it is reviewed on its own.
     groups:
       actions:
         patterns: ["*"]
+        update-types: [minor, patch]
     labels:
       - dependencies
