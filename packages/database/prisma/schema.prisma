@@ -865,10 +865,10 @@ model ProblemReport {
   reporter   User?   @relation(fields: [reporterId], references: [id], onDelete: SetNull, onUpdate: Cascade)
   reporterId String?
 
-  // The asset history line written with the report. Deleting it deletes
-  // the report.
-  note   Note?   @relation(fields: [noteId], references: [id], onDelete: Cascade, onUpdate: Cascade)
-  noteId String? @unique
+  // The asset history line written with the report. Required: a report
+  // never exists without its line, and deleting the line deletes the report.
+  note   Note   @relation(fields: [noteId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  noteId String @unique
 
   // Indexes for foreign keys
   @@index([assetId])
