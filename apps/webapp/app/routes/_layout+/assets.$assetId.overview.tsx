@@ -14,6 +14,7 @@ import {
   LAST_AUDIT_CARD_RECENT_LIMIT,
 } from "~/components/assets/asset-last-audit-card";
 import { CustomFieldsCard } from "~/components/assets/asset-overview-custom-fields";
+import { AssetProblemReportsCard } from "~/components/assets/asset-problem-reports-card";
 import { AssetReminderCards } from "~/components/assets/asset-reminder-cards";
 import { AssetsFilterLink } from "~/components/assets/assets-filter-link";
 import { CategoryBadge } from "~/components/assets/category-badge";
@@ -86,6 +87,7 @@ import { getCustodyCardHolderUserId } from "~/modules/custody/utils";
 import { getActiveCustomFields } from "~/modules/custom-field/service.server";
 import { moveAssetKitUnits } from "~/modules/kit/service.server";
 import { getLinkTitles } from "~/modules/link-preview/service.server";
+import { getOpenProblemReportsForAsset } from "~/modules/problem-report/list.server";
 import { generateQrObj } from "~/modules/qr/utils.server";
 import { getLastScanForViewer } from "~/modules/scan/service.server";
 import { getTeamMembersForQuantityCustody } from "~/modules/team-member/service.server";
@@ -239,6 +241,28 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       entity: PermissionEntity.asset,
       action: PermissionAction.update,
     });
+
+    /**
+     * The asset's open problem reports, for members who may read reports.
+     * Checked here, on the server: `asset: read` opens this page for every
+     * role, and the report text must not ride along in the payload for a
+     * member the card is hidden from. `null` means "may not read"; the card
+     * renders nothing for it.
+     */
+    const canReadProblemReports = await hasPermission({
+      userId,
+      organizationId,
+      roles,
+      workspace: access.workspaceGrants,
+      entity: PermissionEntity.problemReport,
+      action: PermissionAction.read,
+    });
+    const openProblemReports = canReadProblemReports
+      ? await getOpenProblemReportsForAsset({
+          assetId: asset.id,
+          organizationId,
+        })
+      : null;
 
     const reminders = await getRemindersForOverviewPage({
       assetId: id,
@@ -528,6 +552,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       timeZone,
       qrObj,
       reminders,
+      openProblemReports,
       quantityData,
       overCommitment,
       teamMembers,
@@ -1533,6 +1558,8 @@ export default function AssetOverview() {
               </fetcher.Form>
             </Card>
           </When>
+
+          <AssetProblemReportsCard className="my-2" />
 
           <AssetReminderCards className="my-2" />
 

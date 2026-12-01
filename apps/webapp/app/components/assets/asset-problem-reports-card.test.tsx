@@ -1,0 +1,168 @@
+/**
+ * Tests for {@link AssetProblemReportsCard}.
+ *
+ * The card shows an asset's open reports to members the loader sent them to,
+ * nothing to everyone else, and keeps the confirmation on screen after the
+ * last report is resolved.
+ *
+ * @see {@link file://./asset-problem-reports-card.tsx}
+ */
+import type { ReactNode } from "react";
+import { act, render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { AssetProblemReportsCard } from "./asset-problem-reports-card";
+
+type Report = {
+  id: string;
+  content: string;
+  createdAt: string;
+  resolvedAt: null;
+  reporter: {
+    id: string;
+    firstName: string;
+    lastName: string;
+    displayName: string | null;
+    profilePicture: null;
+  } | null;
+};
+
+let loaderData: {
+  asset: { id: string; title: string };
+  openProblemReports: { reports: Report[]; total: number } | null;
+};
+
+/** The `onChanged` of each rendered status button, by report id. */
+const announcers = new Map<string, (message: string) => void>();
+
+// why: the card reads the asset overview's loader data; no data router is
+// mounted here, and link buttons need a router context to render
+vi.mock("react-router", async () => {
+  const actual = await vi.importActual<Record<string, unknown>>("react-router");
+  return {
+    ...actual,
+    useLoaderData: () => loaderData,
+    Link: ({ to, children }: { to: string; children: ReactNode }) => (
+      <a href={to}>{children}</a>
+    ),
+  };
+});
+
+// why: the button's own behaviour is pinned in `status-button.test.tsx`;
+// here it only has to exist per report and hand back its success callback
+vi.mock("../problem-report/status-button", () => ({
+  ProblemReportStatusButton: ({
+    reportId,
+    onChanged,
+  }: {
+    reportId: string;
+    onChanged: (message: string) => void;
+  }) => {
+    announcers.set(reportId, onChanged);
+    return <button type="button">Mark resolved {reportId}</button>;
+  },
+}));
+
+// why: dates render through the member's format preferences, read from the
+// root loader; the date text is not under test
+vi.mock("../shared/date", () => ({
+  DateS: ({ date }: { date: string }) => <time>{date}</time>,
+}));
+
+function report(id: string, content: string, reporter = true): Report {
+  return {
+    id,
+    content,
+    createdAt: "2026-12-01T09:00:00.000Z",
+    resolvedAt: null,
+    reporter: reporter
+      ? {
+          id: "user-base",
+          firstName: "Bea",
+          lastName: "Base",
+          displayName: "Bea B.",
+          profilePicture: null,
+        }
+      : null,
+  };
+}
+
+beforeEach(() => {
+  announcers.clear();
+  loaderData = {
+    asset: { id: "asset-1", title: "ZZ Camera" },
+    openProblemReports: null,
+  };
+});
+
+describe("AssetProblemReportsCard", () => {
+  it("renders nothing for a member the loader sent no reports to", () => {
+    const { container } = render(<AssetProblemReportsCard />);
+
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("shows no card when the asset has no open reports", () => {
+    loaderData.openProblemReports = { reports: [], total: 0 };
+
+    render(<AssetProblemReportsCard />);
+
+    expect(screen.queryByRole("region")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Open problem reports/)).not.toBeInTheDocument();
+  });
+
+  it("lists each open report with its text, reporter and a resolve button", () => {
+    loaderData.openProblemReports = {
+      reports: [
+        report("report-2", "The lens is cracked\nSecond line"),
+        report("report-1", "Battery door is loose", false),
+      ],
+      total: 2,
+    };
+
+    render(<AssetProblemReportsCard />);
+
+    expect(
+      screen.getByRole("region", { name: "Open problem reports" })
+    ).toBeInTheDocument();
+    expect(screen.getByText("Open problem reports (2)")).toBeInTheDocument();
+    expect(screen.getByText(/The lens is cracked/)).toBeInTheDocument();
+    expect(screen.getByText("Battery door is loose")).toBeInTheDocument();
+    // The name the reporter goes by, and words for an account that is gone.
+    expect(screen.getByText("Bea B.")).toBeInTheDocument();
+    expect(screen.getByText("Former member")).toBeInTheDocument();
+    expect(screen.getAllByRole("button")).toHaveLength(2);
+  });
+
+  it("says how many open reports it is not showing", () => {
+    loaderData.openProblemReports = {
+      reports: [report("report-1", "Battery door is loose")],
+      total: 4,
+    };
+
+    render(<AssetProblemReportsCard />);
+
+    expect(screen.getByText(/3 more open reports on this/)).toBeInTheDocument();
+  });
+
+  it("keeps the confirmation, with focus, after the last report is resolved", () => {
+    loaderData.openProblemReports = {
+      reports: [report("report-1", "Battery door is loose")],
+      total: 1,
+    };
+    const { rerender } = render(<AssetProblemReportsCard />);
+
+    act(() => announcers.get("report-1")?.("Report marked resolved."));
+    // The page reloads its data: the asset has no open reports left.
+    loaderData = {
+      ...loaderData,
+      openProblemReports: { reports: [], total: 0 },
+    };
+    rerender(<AssetProblemReportsCard />);
+
+    const status = screen.getByRole("status");
+    expect(status).toHaveTextContent("Report marked resolved.");
+    expect(status).toHaveFocus();
+    expect(screen.queryByText("Battery door is loose")).not.toBeInTheDocument();
+  });
+});

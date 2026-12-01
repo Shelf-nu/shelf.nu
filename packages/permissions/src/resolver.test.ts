@@ -422,4 +422,31 @@ describe("roleHasPermission: problem reports", () => {
       );
     }
   });
+
+  test("only the roles that are emailed a report may read and resolve reports", () => {
+    for (const action of [PermissionAction.read, PermissionAction.update]) {
+      for (const role of ["OWNER", "ADMIN", "MANAGER"] as const) {
+        assert.equal(
+          roleHasPermission({
+            roles: [role],
+            entity: PermissionEntity.problemReport,
+            action,
+          }),
+          true,
+          `${role} ${action}`
+        );
+      }
+      for (const role of ["SELF_SERVICE", "BASE"] as const) {
+        assert.equal(
+          roleHasPermission({
+            roles: [role],
+            entity: PermissionEntity.problemReport,
+            action,
+          }),
+          false,
+          `${role} ${action}`
+        );
+      }
+    }
+  });
 });

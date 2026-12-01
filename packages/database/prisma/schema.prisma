@@ -108,7 +108,8 @@ model User {
   auditsCreated      AuditSession[]
   assetImports       AssetImport[]
   auditAssignments   AuditAssignment[]
-  problemReports     ProblemReport[]
+  problemReports     ProblemReport[] @relation("ProblemReportReporter")
+  resolvedProblemReports ProblemReport[] @relation("ProblemReportResolver")
   auditAssetsScanned AuditAsset[]
   auditScans         AuditScan[]
   auditImagesUploaded AuditImage[] @relation("AuditImageUploader")
@@ -862,8 +863,16 @@ model ProblemReport {
 
   // The member who reported it. Null only if their user row is removed; a
   // deleted account keeps its anonymised row, as it does for notes.
-  reporter   User?   @relation(fields: [reporterId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  reporter   User?   @relation("ProblemReportReporter", fields: [reporterId], references: [id], onDelete: SetNull, onUpdate: Cascade)
   reporterId String?
+
+  // A report is open until someone who runs the workspace marks it resolved.
+  // `resolvedAt` null means open; reopening clears both columns. Read
+  // `resolvedAt` to decide the status, never `resolvedBy`: that one is also
+  // null when the resolver's user row is removed.
+  resolvedAt   DateTime?
+  resolvedBy   User?     @relation("ProblemReportResolver", fields: [resolvedById], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  resolvedById String?
 
   // The asset history line written with the report. Required: a report
   // never exists without its line, and deleting the line deletes the report.
@@ -874,6 +883,9 @@ model ProblemReport {
   @@index([assetId])
   @@index([organizationId])
   @@index([reporterId])
+  @@index([resolvedById])
+  // The workspace list: one status, newest first, id as the tiebreaker
+  @@index([organizationId, resolvedAt, createdAt(sort: Desc), id(sort: Desc)])
 }
 
 enum ErrorCorrection {
@@ -3181,6 +3193,10 @@ enum ActivityAction {
   // the `ProblemReport` row. The report text is never copied into the event.
   // The hourly report limit counts these events per actor and workspace.
   ASSET_PROBLEM_REPORTED
+  // A problem report was marked resolved, or put back to open. Same shape:
+  // `meta.problemReportId` names the row, the text is never copied.
+  ASSET_PROBLEM_RESOLVED
+  ASSET_PROBLEM_REOPENED
 
   // Custody
   CUSTODY_ASSIGNED

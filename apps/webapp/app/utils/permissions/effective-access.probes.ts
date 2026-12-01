@@ -1277,6 +1277,17 @@ export function buildEffectiveAccessSnapshot(): Record<string, unknown> {
     can(roles, E.assetReminders, A.create)
   );
 
+  // Problem reports: the list and the asset overview card need
+  // `problemReport:read` (routes/_layout+/problem-reports._index.tsx loader,
+  // assets.$assetId.overview.tsx loader); "Mark resolved" and "Reopen" need
+  // `problemReport:update` (the list route's action).
+  snapshot["problem-reports:read"] = perRoleSet((roles) =>
+    can(roles, E.problemReport, A.read)
+  );
+  snapshot["problem-reports:resolve"] = perRoleSet((roles) =>
+    can(roles, E.problemReport, A.update)
+  );
+
   // ===================== Audits =====================
 
   // B9:D-42: mobile audit scope from `access.audits.seeAll`: audits.ts gates
@@ -1333,6 +1344,7 @@ export function buildEffectiveAccessSnapshot(): Record<string, unknown> {
       locations: area("locations"),
       audits: area("audits"),
       reminders: area("reminders"),
+      problemReports: area("problemReports"),
       reports: area("reports"),
       organization: team || workspaceSettings,
       team,

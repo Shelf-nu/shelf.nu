@@ -1,0 +1,134 @@
+/**
+ * Problem reports (workspace list).
+ *
+ * Every problem report in the workspace, open ones by default, with "Mark
+ * resolved" and "Reopen". The loader needs `problemReport: read` and the
+ * action `problemReport: update`: the roles that are emailed about a report.
+ * Members without those grants get a 403 from both, so the report text never
+ * reaches them from here.
+ *
+ * The action also serves the same buttons on the asset overview.
+ *
+ * @see {@link file://../../modules/problem-report/list.server.ts}
+ * @see {@link file://../../modules/problem-report/resolution.server.ts}
+ * @see {@link file://../../components/problem-report/reports-table.tsx}
+ * @see {@link file://../../components/assets/asset-problem-reports-card.tsx}
+ */
+import { data } from "react-router";
+import type {
+  ActionFunctionArgs,
+  LoaderFunctionArgs,
+  MetaFunction,
+} from "react-router";
+import Header from "~/components/layout/header";
+import type { HeaderData } from "~/components/layout/header/types";
+import { ProblemReportsTable } from "~/components/problem-report/reports-table";
+import { ProblemReportStatusFormSchema } from "~/components/problem-report/status";
+import { getPaginatedProblemReports } from "~/modules/problem-report/list.server";
+import { changeProblemReportStatus } from "~/modules/problem-report/resolution.server";
+import { appendToMetaTitle } from "~/utils/append-to-meta-title";
+import { makeShelfError } from "~/utils/error";
+import { error, parseData, payload } from "~/utils/http.server";
+import {
+  PermissionAction,
+  PermissionEntity,
+} from "~/utils/permissions/permission.data";
+import { requirePermission } from "~/utils/roles.server";
+
+export async function loader({ context, request }: LoaderFunctionArgs) {
+  const authSession = context.getSession();
+  const { userId } = authSession;
+
+  try {
+    const { organizationId } = await requirePermission({
+      userId,
+      request,
+      entity: PermissionEntity.problemReport,
+      action: PermissionAction.read,
+    });
+
+    const { reports, totalReports, page, perPage, totalPages, search, status } =
+      await getPaginatedProblemReports({ organizationId, request });
+
+    const header: HeaderData = { title: "Problem reports" };
+
+    return payload({
+      header,
+      modelName: { singular: "problem report", plural: "problem reports" },
+      items: reports,
+      totalItems: totalReports,
+      page,
+      perPage,
+      totalPages,
+      search,
+      status,
+      searchFieldLabel: "Search problem reports",
+      searchFieldTooltip: {
+        title: "Search problem reports",
+        text: "Search by the report text or the asset name. Separate your keywords by a comma(,) to search with OR condition.",
+      },
+    });
+  } catch (cause) {
+    const reason = makeShelfError(cause, { userId });
+    throw data(error(reason), { status: reason.status });
+  }
+}
+
+/**
+ * Marks a report resolved or reopens it.
+ *
+ * @returns `{ changed }`: false when the report was already in the requested
+ *   state, which is a success, not a refusal. Or the refusal with its status.
+ */
+export async function action({ context, request }: ActionFunctionArgs) {
+  const authSession = context.getSession();
+  const { userId } = authSession;
+
+  try {
+    const { organizationId } = await requirePermission({
+      userId,
+      request,
+      entity: PermissionEntity.problemReport,
+      action: PermissionAction.update,
+    });
+
+    const { reportId, intent } = parseData(
+      await request.formData(),
+      ProblemReportStatusFormSchema,
+      { additionalData: { userId }, shouldBeCaptured: false }
+    );
+
+    const { changed } = await changeProblemReportStatus({
+      reportId,
+      organizationId,
+      userId,
+      change: intent,
+    });
+
+    return payload({ changed });
+  } catch (cause) {
+    const reason = makeShelfError(cause, { userId });
+    return data(error(reason), { status: reason.status });
+  }
+}
+
+export const meta: MetaFunction<typeof loader> = ({ data }) => [
+  { title: appendToMetaTitle(data?.header.title) },
+];
+
+export default function ProblemReports() {
+  return (
+    <>
+      <Header
+        subHeading={
+          <>
+            Problems members reported on assets with{" "}
+            <b>{"Actions > Report a problem"}</b>. Mark a report resolved once
+            it is dealt with.
+          </>
+        }
+      />
+      <ProblemReportsTable />
+    </>
+  );
+}

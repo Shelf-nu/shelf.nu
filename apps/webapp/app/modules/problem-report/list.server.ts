@@ -1,0 +1,178 @@
+/**
+ * Problem Report Reads
+ *
+ * The two places that show problem reports: the workspace's Problem reports
+ * page and the open reports on an asset's overview. Both hand out report
+ * text, so every caller must hold `problemReport: read` first. That grant is
+ * narrower than `asset: read`: a member who may open an asset, or send a
+ * report, may not be allowed to read reports.
+ *
+ * A report is open while `resolvedAt` is null.
+ *
+ * @see {@link file://./resolution.server.ts} - marking a report resolved
+ * @see {@link file://./status-filter.ts} - the list's views
+ * @see {@link file://../../routes/_layout+/problem-reports._index.tsx}
+ * @see {@link file://../../routes/_layout+/assets.$assetId.overview.tsx}
+ */
+import type { Prisma } from "@prisma/client";
+import { db } from "~/database/db.server";
+import { USER_NAME_SELECT } from "~/modules/user/fields";
+import { updateCookieWithPerPage } from "~/utils/cookies.server";
+import { ShelfError } from "~/utils/error";
+import { getCurrentSearchParams } from "~/utils/http.server";
+import { getParamsValues } from "~/utils/list";
+import { parseProblemReportStatusFilter } from "./status-filter";
+
+const label = "Assets";
+
+/** The most open reports the asset overview lists before linking to the rest. */
+export const ASSET_OVERVIEW_OPEN_REPORTS_LIMIT = 5;
+
+/**
+ * What a report row carries to the browser. The reporter and resolver are
+ * named through `USER_NAME_SELECT`; no email leaves the server.
+ */
+export const PROBLEM_REPORT_LIST_SELECT = {
+  id: true,
+  content: true,
+  createdAt: true,
+  resolvedAt: true,
+  asset: { select: { id: true, title: true, archivedAt: true } },
+  reporter: {
+    select: { id: true, profilePicture: true, ...USER_NAME_SELECT },
+  },
+  resolvedBy: { select: { id: true, ...USER_NAME_SELECT } },
+} as const satisfies Prisma.ProblemReportSelect;
+
+/** One report as the list and the asset overview render it. */
+export type ProblemReportListItem = Prisma.ProblemReportGetPayload<{
+  select: typeof PROBLEM_REPORT_LIST_SELECT;
+}>;
+
+/**
+ * One page of a workspace's problem reports, newest first.
+ *
+ * The view comes from `?status=` (open by default), the search from `?s=`
+ * (report text or asset name; comma-separated terms match any), the page from
+ * `?page=` and the page size from `?per_page=` or the member's saved choice.
+ * Reports on archived assets are listed too: a report stays open until
+ * someone resolves it, whatever happened to the asset since.
+ *
+ * @param args.organizationId - The workspace whose reports to list
+ * @param args.request - The request, for the search params and the cookie
+ * @returns The page of reports with the paging numbers the list needs
+ * @throws {ShelfError} If the reports cannot be read
+ */
+export async function getPaginatedProblemReports({
+  organizationId,
+  request,
+}: {
+  organizationId: string;
+  request: Request;
+}) {
+  try {
+    const searchParams = getCurrentSearchParams(request);
+    const {
+      page: rawPage,
+      perPageParam,
+      search,
+    } = getParamsValues(searchParams);
+    const status = parseProblemReportStatusFilter(searchParams.get("status"));
+
+    const { perPage } = await updateCookieWithPerPage(request, perPageParam);
+    const take = perPage >= 1 && perPage <= 100 ? perPage : 20;
+    const page = Number.isInteger(rawPage) && rawPage >= 1 ? rawPage : 1;
+    const skip = (page - 1) * take;
+
+    const where: Prisma.ProblemReportWhereInput = { organizationId };
+    if (status === "open") where.resolvedAt = null;
+    if (status === "resolved") where.resolvedAt = { not: null };
+
+    const terms = (search ?? "")
+      .split(",")
+      .map((term) => term.trim())
+      .filter(Boolean);
+    if (terms.length > 0) {
+      where.OR = terms.flatMap((term) => [
+        { content: { contains: term, mode: "insensitive" as const } },
+        { asset: { title: { contains: term, mode: "insensitive" as const } } },
+      ]);
+    }
+
+    const [reports, totalReports] = await Promise.all([
+      db.problemReport.findMany({
+        where,
+        take,
+        skip,
+        select: PROBLEM_REPORT_LIST_SELECT,
+        // `id` breaks ties so two reports saved in the same millisecond keep
+        // one order across pages.
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      }),
+      db.problemReport.count({ where }),
+    ]);
+
+    return {
+      reports,
+      totalReports,
+      page,
+      perPage: take,
+      totalPages: Math.ceil(totalReports / take),
+      search,
+      status,
+    };
+  } catch (cause) {
+    throw new ShelfError({
+      cause,
+      message: "Something went wrong while getting the problem reports.",
+      additionalData: { organizationId },
+      label,
+    });
+  }
+}
+
+/**
+ * The open reports on one asset, newest first, for the asset overview.
+ *
+ * At most {@link ASSET_OVERVIEW_OPEN_REPORTS_LIMIT} rows come back; `total`
+ * is how many are open in all, so the card can say when there are more.
+ *
+ * @param args.assetId - The asset, already read in this workspace
+ * @param args.organizationId - The viewer's workspace
+ * @returns The newest open reports and how many are open in all
+ * @throws {ShelfError} If the reports cannot be read
+ */
+export async function getOpenProblemReportsForAsset({
+  assetId,
+  organizationId,
+}: {
+  assetId: string;
+  organizationId: string;
+}) {
+  try {
+    const where: Prisma.ProblemReportWhereInput = {
+      assetId,
+      organizationId,
+      resolvedAt: null,
+    };
+    const [reports, total] = await Promise.all([
+      db.problemReport.findMany({
+        where,
+        take: ASSET_OVERVIEW_OPEN_REPORTS_LIMIT,
+        select: PROBLEM_REPORT_LIST_SELECT,
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      }),
+      db.problemReport.count({ where }),
+    ]);
+
+    return { reports, total };
+  } catch (cause) {
+    throw new ShelfError({
+      cause,
+      message:
+        "Something went wrong while getting the asset's problem reports.",
+      additionalData: { assetId, organizationId },
+      label,
+    });
+  }
+}

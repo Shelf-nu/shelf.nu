@@ -1,0 +1,171 @@
+/**
+ * Tests for {@link ProblemReportStatusButton}.
+ *
+ * The button offers the one change the report's state allows, sends the form
+ * the action parses, reports each accepted answer once, and shows a refusal
+ * next to itself.
+ *
+ * @see {@link file://./status-button.tsx}
+ */
+import type { ReactNode } from "react";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { ProblemReportStatusFormSchema } from "./status";
+import { ProblemReportStatusButton } from "./status-button";
+
+type FetcherState = {
+  state: "idle" | "submitting" | "loading";
+  data: { changed?: boolean; error?: { message?: string } | null } | undefined;
+};
+
+let fetcherState: FetcherState = { state: "idle", data: undefined };
+const submitted = vi.fn();
+
+// why: the button submits through a fetcher; each test sets what it holds
+// and re-renders to move it through its states without a data router
+vi.mock("react-router", async () => {
+  const actual = await vi.importActual<Record<string, unknown>>("react-router");
+  return {
+    ...actual,
+    useFetcher: () => ({
+      ...fetcherState,
+      Form: ({
+        children,
+        onSubmit,
+        action,
+        ...rest
+      }: {
+        children: ReactNode;
+        onSubmit?: () => void;
+        action?: string;
+        [key: string]: unknown;
+      }) => (
+        <form
+          {...rest}
+          onSubmit={(event) => {
+            event.preventDefault();
+            onSubmit?.();
+            submitted(
+              action,
+              Object.fromEntries(new FormData(event.currentTarget))
+            );
+          }}
+        >
+          {children}
+        </form>
+      ),
+    }),
+    useNavigation: () => ({ state: "idle" }),
+  };
+});
+
+const onChanged = vi.fn();
+
+function button(resolved = false) {
+  return (
+    <ProblemReportStatusButton
+      reportId="report-1"
+      resolved={resolved}
+      reportLabel="ZZ Camera"
+      onChanged={onChanged}
+    />
+  );
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  fetcherState = { state: "idle", data: undefined };
+});
+
+describe("ProblemReportStatusButton", () => {
+  it("offers Mark resolved on an open report and sends what the action parses", () => {
+    render(button());
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Mark resolved: report on ZZ Camera",
+      })
+    );
+
+    const [action, fields] = submitted.mock.calls[0];
+    // The list is an index route: its action only answers with `?index`.
+    expect(action).toBe("/problem-reports?index");
+    expect(ProblemReportStatusFormSchema.parse(fields)).toEqual({
+      reportId: "report-1",
+      intent: "resolve",
+    });
+  });
+
+  it("offers Reopen on a resolved report", () => {
+    render(button(true));
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Reopen: report on ZZ Camera" })
+    );
+
+    expect(submitted.mock.calls[0][1]).toMatchObject({ intent: "reopen" });
+  });
+
+  it("cannot be pressed again while the request is on its way", () => {
+    fetcherState = { state: "submitting", data: undefined };
+
+    render(button());
+
+    expect(screen.getByRole("button")).toBeDisabled();
+  });
+
+  it("reports an accepted change once, as soon as the server has answered", () => {
+    const { rerender } = render(button());
+    fireEvent.click(screen.getByRole("button"));
+
+    // Answered, list still reloading: the row is about to go.
+    fetcherState = { state: "loading", data: { changed: true, error: null } };
+    rerender(button());
+    rerender(button());
+    fetcherState = { ...fetcherState, state: "idle" };
+    rerender(button(true));
+
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(onChanged).toHaveBeenCalledWith("Report marked resolved.");
+  });
+
+  it("says when a colleague got there first", () => {
+    const { rerender } = render(button());
+    fireEvent.click(screen.getByRole("button"));
+
+    fetcherState = { state: "loading", data: { changed: false, error: null } };
+    rerender(button());
+
+    expect(onChanged).toHaveBeenCalledWith("This report was already resolved.");
+  });
+
+  it("shows the server's refusal next to the button and reports no change", () => {
+    const { rerender } = render(button());
+    fireEvent.click(screen.getByRole("button"));
+
+    fetcherState = {
+      state: "idle",
+      data: { error: { message: "This problem report no longer exists." } },
+    };
+    rerender(button());
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("This problem report no longer exists.");
+    expect(screen.getByRole("button")).toHaveAttribute(
+      "aria-describedby",
+      alert.id
+    );
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  it("always says something when a refusal carries no text", () => {
+    fetcherState = { state: "idle", data: { error: {} } };
+
+    render(button());
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "The report could not be updated. Try again."
+    );
+  });
+});

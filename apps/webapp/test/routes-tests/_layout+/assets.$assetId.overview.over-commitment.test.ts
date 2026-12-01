@@ -83,6 +83,13 @@ vi.mock("~/modules/asset-reminder/service.server", () => ({
   getRemindersForOverviewPage: vi.fn().mockResolvedValue([]),
 }));
 
+// why: the asset's open problem reports are a database read unrelated to the notice.
+vi.mock("~/modules/problem-report/list.server", () => ({
+  getOpenProblemReportsForAsset: vi
+    .fn()
+    .mockResolvedValue({ reports: [], total: 0 }),
+}));
+
 // why: the custody dialog's team members are a database read unrelated to
 // the notice.
 vi.mock("~/modules/team-member/service.server", async (importOriginal) => ({

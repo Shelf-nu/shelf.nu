@@ -1,0 +1,117 @@
+/**
+ * Asset Problem Reports Card
+ *
+ * The open problem reports on this asset, on its overview: the text, who
+ * reported it, when, and "Mark resolved". Shown to members who may read
+ * reports; for everyone else the loader sends `null` and the card renders
+ * nothing, so no report text reaches their browser.
+ *
+ * The card disappears when the asset has no open reports. After the last one
+ * is resolved it stays for the rest of the visit, holding the line that says
+ * so, because that line has keyboard focus.
+ *
+ * @see {@link file://../../routes/_layout+/assets.$assetId.overview.tsx}
+ * @see {@link file://../problem-report/status-button.tsx}
+ */
+import type { CSSProperties } from "react";
+import { useLoaderData } from "react-router";
+import type { loader } from "~/routes/_layout+/assets.$assetId.overview";
+import { tw } from "~/utils/tw";
+import { ProblemReportReporter } from "../problem-report/report-meta";
+import { ProblemReportStatusButton } from "../problem-report/status-button";
+import {
+  ProblemReportStatusRegion,
+  useProblemReportStatusRegion,
+} from "../problem-report/status-region";
+import { Button } from "../shared/button";
+import { DateS } from "../shared/date";
+
+/** Props for {@link AssetProblemReportsCard}. */
+type AssetProblemReportsCardProps = {
+  className?: string;
+  style?: CSSProperties;
+};
+
+/**
+ * The card. Reads `asset` and `openProblemReports` from the overview loader.
+ *
+ * @param props.className - Extra classes for the card
+ * @param props.style - Inline style for the card
+ */
+export function AssetProblemReportsCard({
+  className,
+  style,
+}: AssetProblemReportsCardProps) {
+  const { asset, openProblemReports } = useLoaderData<typeof loader>();
+  const { message, regionRef, announce } = useProblemReportStatusRegion();
+
+  // `null`: this member may not read reports.
+  if (!openProblemReports) return null;
+
+  const { reports, total } = openProblemReports;
+  const hasReports = reports.length > 0;
+  const hidden = total - reports.length;
+
+  // The region stays mounted, even while the card shows nothing, so the
+  // first message is announced and can take focus.
+  if (!hasReports && !message) {
+    return <ProblemReportStatusRegion message={null} regionRef={regionRef} />;
+  }
+
+  return (
+    <section
+      aria-label="Open problem reports"
+      className={tw("rounded border bg-white", className)}
+      style={style}
+    >
+      <div className="flex items-center justify-between gap-4 border-b px-4 py-3">
+        <h5>Open problem reports{hasReports ? ` (${total})` : ""}</h5>
+
+        <Button
+          to="/problem-reports"
+          variant="block-link-gray"
+          className="!mt-0"
+        >
+          View all
+        </Button>
+      </div>
+
+      <ProblemReportStatusRegion
+        message={message}
+        regionRef={regionRef}
+        className="border-b px-4 py-3"
+      />
+
+      <ul>
+        {reports.map((report) => (
+          <li key={report.id} className="border-b px-4 py-3 last:border-b-0">
+            <p className="mb-2 whitespace-pre-wrap break-words text-sm text-gray-900">
+              {report.content}
+            </p>
+            <p className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-gray-600">
+              <ProblemReportReporter reporter={report.reporter} />
+              <DateS date={report.createdAt} includeTime />
+            </p>
+            <ProblemReportStatusButton
+              reportId={report.id}
+              resolved={false}
+              reportLabel={asset.title}
+              onChanged={announce}
+            />
+          </li>
+        ))}
+      </ul>
+
+      {hidden > 0 ? (
+        <p className="border-t px-4 py-3 text-sm text-gray-600">
+          {hidden} more open {hidden === 1 ? "report" : "reports"} on this
+          asset. Search for it in{" "}
+          <Button to="/problem-reports" variant="link">
+            Problem reports
+          </Button>
+          .
+        </p>
+      ) : null}
+    </section>
+  );
+}

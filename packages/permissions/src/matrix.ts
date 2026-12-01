@@ -85,6 +85,8 @@ export const Role2PermissionMap: {
     [PermissionEntity.commandPaletteSearch]: [PermissionAction.read],
     // Every member may report a problem with an asset they can open. It is
     // separate from `note: create`, which would open the general comment box.
+    // No `read`: a member who reports does not see reports, their own
+    // included, because the text sits in asset history they cannot open.
     [PermissionEntity.problemReport]: [PermissionAction.create],
   },
   SELF_SERVICE: {
@@ -301,7 +303,11 @@ export const Role2PermissionMap: {
     ],
     [PermissionEntity.update]: [PermissionAction.read],
     [PermissionEntity.commandPaletteSearch]: [PermissionAction.read],
-    [PermissionEntity.problemReport]: [PermissionAction.create],
+    [PermissionEntity.problemReport]: [
+      PermissionAction.create,
+      PermissionAction.read,
+      PermissionAction.update,
+    ],
   },
   /**
    * The Manager holds no allow-all shortcut: every grant is listed.
@@ -394,7 +400,14 @@ export const Role2PermissionMap: {
     ],
     [PermissionEntity.update]: [PermissionAction.read],
     [PermissionEntity.commandPaletteSearch]: [PermissionAction.read],
-    [PermissionEntity.problemReport]: [PermissionAction.create],
+    // `read` opens the Problem reports list and the open reports on an
+    // asset; `update` marks a report resolved or reopens it. The people who
+    // are emailed about a report are the ones who track it.
+    [PermissionEntity.problemReport]: [
+      PermissionAction.create,
+      PermissionAction.read,
+      PermissionAction.update,
+    ],
   },
   OWNER: {
     [PermissionEntity.reports]: [
@@ -554,6 +567,10 @@ export const Role2PermissionMap: {
     ],
     [PermissionEntity.update]: [PermissionAction.read],
     [PermissionEntity.commandPaletteSearch]: [PermissionAction.read],
-    [PermissionEntity.problemReport]: [PermissionAction.create],
+    [PermissionEntity.problemReport]: [
+      PermissionAction.create,
+      PermissionAction.read,
+      PermissionAction.update,
+    ],
   },
 };

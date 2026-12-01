@@ -9,6 +9,7 @@ import type { OrganizationRoles } from "@prisma/client";
 import { renderHook } from "@testing-library/react";
 import { useLoaderData } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useCurrentOrganization } from "./use-current-organization";
 import { useOrganizationRoles } from "./use-organization-roles";
 import type { NavItem } from "./use-sidebar-nav-items";
 import { useSidebarNavItems } from "./use-sidebar-nav-items";
@@ -73,6 +74,7 @@ const ADMIN_VIEW = [
   "Bookings/View Bookings",
   "Bookings/Calendar",
   "Reminders",
+  "Problem reports",
   "Reports",
   "Organization",
   "Team",
@@ -117,6 +119,23 @@ describe("useSidebarNavItems", () => {
 
   it("a membership holding ADMIN beside SELF_SERVICE sees what ADMIN sees", () => {
     expect(sidebarFor(["SELF_SERVICE", "ADMIN"])).toEqual(ADMIN_VIEW);
+  });
+
+  it("MANAGER sees Problem reports right after Reminders", () => {
+    const items = sidebarFor(["MANAGER"]);
+
+    expect(items[items.indexOf("Reminders") + 1]).toBe("Problem reports");
+  });
+
+  it("a Personal workspace has no Problem reports entry", () => {
+    vi.mocked(useCurrentOrganization).mockReturnValueOnce({
+      type: "PERSONAL",
+    } as ReturnType<typeof useCurrentOrganization>);
+
+    const items = sidebarFor(["OWNER"]);
+
+    expect(items).toContain("Reminders");
+    expect(items).not.toContain("Problem reports");
   });
 });
 
