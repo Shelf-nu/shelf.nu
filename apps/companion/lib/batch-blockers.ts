@@ -27,8 +27,10 @@
  * - update location: `buildUpdateLocationBlockers` in
  *   `apps/webapp/app/components/scanner/drawer/uses/location-scan-blockers.tsx`.
  *   The bulk endpoint refuses a list holding a quantity-tracked asset.
- * - out-of-service assets and kits: no web drawer blocker to mirror; these
- *   follow the server's refusal (`assertAssetsAreInService` and
+ * - out-of-service assets and kits (assign custody, add to booking, fulfil):
+ *   the out-of-service blockers in
+ *   `apps/webapp/app/components/scanner/drawer/uses/scan-blocker-helpers.tsx`.
+ *   Both follow the server's refusal (`assertAssetsAreInService` and
  *   `assertKitsHaveNoOutOfServiceAssets`, read through
  *   `mobileOutOfServiceRefusalFrom` on the bulk custody, add-scanned and
  *   fulfil routes).
