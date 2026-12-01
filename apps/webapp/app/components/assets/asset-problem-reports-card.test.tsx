@@ -34,6 +34,8 @@ let loaderData: {
 
 /** The `onChanged` of each rendered status button, by report id. */
 const announcers = new Map<string, (message: string) => void>();
+/** The `onRefused` of each rendered status button, by report id. */
+const refusers = new Map<string, (message: string) => void>();
 
 // why: the card reads the asset overview's loader data; no data router is
 // mounted here, and link buttons need a router context to render
@@ -54,11 +56,14 @@ vi.mock("../problem-report/status-button", () => ({
   ProblemReportStatusButton: ({
     reportId,
     onChanged,
+    onRefused,
   }: {
     reportId: string;
     onChanged: (message: string) => void;
+    onRefused: (message: string) => void;
   }) => {
     announcers.set(reportId, onChanged);
+    refusers.set(reportId, onRefused);
     return <button type="button">Mark resolved {reportId}</button>;
   },
 }));
@@ -185,5 +190,27 @@ describe("AssetProblemReportsCard", () => {
       screen.queryByText("Report marked resolved.")
     ).not.toBeInTheDocument();
     expect(screen.queryByText(/Open problem reports/)).not.toBeInTheDocument();
+  });
+
+  it("keeps the refusal on screen when the refused report is gone", () => {
+    loaderData.openProblemReports = {
+      reports: [report("report-1", "Battery door is loose")],
+      total: 1,
+    };
+    const { rerender } = render(<AssetProblemReportsCard />);
+
+    act(
+      () => refusers.get("report-1")?.("This problem report no longer exists.")
+    );
+    // The reload after the refusal: the report was deleted elsewhere.
+    loaderData = {
+      ...loaderData,
+      openProblemReports: { reports: [], total: 0 },
+    };
+    rerender(<AssetProblemReportsCard />);
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("This problem report no longer exists.");
+    expect(alert).toHaveFocus();
   });
 });

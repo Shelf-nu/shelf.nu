@@ -127,7 +127,7 @@ describe("getPaginatedProblemReports", () => {
     expect(result.cookie).toEqual({ perPage: 50 });
   });
 
-  it.each(["0", "-2", "abc", "1.5"])(
+  it.each(["0", "-2", "abc", "1.5", "1e300", "100001"])(
     "opens page 1 for the page value %s",
     async (page) => {
       const result = await list(`?page=${page}`);

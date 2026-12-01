@@ -31,6 +31,13 @@ const label = "Assets";
  */
 export const PROBLEM_REPORT_SEARCH_MAX_TERMS = 5;
 
+/**
+ * The highest page number the list reads as given; anything above it, or not
+ * a whole number, opens page 1. Keeps the row offset a number the database
+ * accepts whatever the URL says.
+ */
+export const PROBLEM_REPORT_MAX_PAGE = 100_000;
+
 /** The most open reports the asset overview lists before linking to the rest. */
 export const ASSET_OVERVIEW_OPEN_REPORTS_LIMIT = 5;
 
@@ -93,7 +100,11 @@ export async function getPaginatedProblemReports({
     const { perPage } = cookie;
     const take = perPage >= 1 && perPage <= 100 ? perPage : 20;
     const requestedPage =
-      Number.isInteger(rawPage) && rawPage >= 1 ? rawPage : 1;
+      Number.isSafeInteger(rawPage) &&
+      rawPage >= 1 &&
+      rawPage <= PROBLEM_REPORT_MAX_PAGE
+        ? rawPage
+        : 1;
 
     const where: Prisma.ProblemReportWhereInput = { organizationId };
     if (status === "open") where.resolvedAt = null;

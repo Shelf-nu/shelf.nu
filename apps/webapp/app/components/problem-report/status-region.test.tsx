@@ -54,4 +54,20 @@ describe("useProblemReportStatusRegion", () => {
 
     expect(result.current.message).toBe("Report reopened.");
   });
+
+  it("marks a refusal so it is shown as an error", () => {
+    const { result } = region("A");
+
+    act(() =>
+      result.current.announce(
+        "This problem report no longer exists.",
+        "refused"
+      )
+    );
+
+    expect(result.current.tone).toBe("refused");
+    expect(result.current.message).toBe(
+      "This problem report no longer exists."
+    );
+  });
 });

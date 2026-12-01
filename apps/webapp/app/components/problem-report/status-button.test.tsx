@@ -64,6 +64,7 @@ vi.mock("react-router", async () => {
 });
 
 const onChanged = vi.fn();
+const onRefused = vi.fn();
 
 function button(resolved = false) {
   return (
@@ -72,6 +73,7 @@ function button(resolved = false) {
       resolved={resolved}
       reportLabel="ZZ Camera"
       onChanged={onChanged}
+      onRefused={onRefused}
     />
   );
 }
@@ -176,6 +178,11 @@ describe("ProblemReportStatusButton", () => {
     rerender(button());
 
     expect(revalidate).toHaveBeenCalledTimes(1);
+    // The owner gets the sentence too: the reload can remove this button.
+    expect(onRefused).toHaveBeenCalledTimes(1);
+    expect(onRefused).toHaveBeenCalledWith(
+      "This problem report no longer exists."
+    );
   });
 
   it("leaves the reload to the router after an accepted change", () => {

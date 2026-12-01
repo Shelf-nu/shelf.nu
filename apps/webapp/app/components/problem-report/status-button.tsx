@@ -41,6 +41,14 @@ export type ProblemReportStatusButtonProps = {
   reportLabel: string;
   /** Called once with the outcome sentence when the server accepts. */
   onChanged: (message: string) => void;
+  /**
+   * Called once with the refusal when the server refuses. The page data is
+   * reloaded after a refusal, which can remove this button with its report,
+   * so the owner shows the sentence somewhere that stays.
+   */
+  onRefused?: (message: string) => void;
+  /** Called when a request starts and when its answer has been handled. */
+  onBusyChange?: (busy: boolean) => void;
   className?: string;
 };
 
@@ -54,6 +62,8 @@ export function ProblemReportStatusButton({
   resolved,
   reportLabel,
   onChanged,
+  onRefused,
+  onBusyChange,
   className,
 }: ProblemReportStatusButtonProps) {
   const fetcher = useFetcher<StatusResponse>();
@@ -83,10 +93,17 @@ export function ProblemReportStatusButton({
       // request only, so a refused one has to ask for it, or the row and the
       // open count stay as they were.
       void revalidate();
+      onRefused?.(
+        data.error.message || "The report could not be updated. Try again."
+      );
       return;
     }
     onChanged(problemReportStatusMessage(sentIntent.current, !!data.changed));
-  }, [fetcher.state, data, onChanged, revalidate]);
+  }, [fetcher.state, data, onChanged, onRefused, revalidate]);
+
+  useEffect(() => {
+    onBusyChange?.(disabled);
+  }, [disabled, onBusyChange]);
 
   // One report can have two of these on screen (its row and its dialog), so
   // the id comes from the instance, not from the report.

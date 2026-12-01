@@ -13,18 +13,26 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ProblemReportDetailsDialog } from "./report-details-dialog";
 
-/** The `onChanged` the dialog handed to its status button. */
+/** The callbacks the dialog handed to its status button. */
 let statusChanged: (message: string) => void = () => {};
+let statusRefused: (message: string) => void = () => {};
+let statusBusy: (busy: boolean) => void = () => {};
 
 // why: the button's own behaviour is pinned in `status-button.test.tsx`;
 // here it only has to hand back its success callback
 vi.mock("./status-button", () => ({
   ProblemReportStatusButton: ({
     onChanged,
+    onRefused,
+    onBusyChange,
   }: {
     onChanged: (message: string) => void;
+    onRefused: (message: string) => void;
+    onBusyChange: (busy: boolean) => void;
   }) => {
     statusChanged = onChanged;
+    statusRefused = onRefused;
+    statusBusy = onBusyChange;
     return <button type="button">Mark resolved</button>;
   },
 }));
@@ -64,6 +72,7 @@ const report = {
 
 const onClose = vi.fn();
 const onChanged = vi.fn();
+const onRefused = vi.fn();
 
 function Harness({ open }: { open: boolean }) {
   return (
@@ -77,6 +86,7 @@ function Harness({ open }: { open: boolean }) {
         onClose={onClose}
         returnFocusTo={() => document.getElementById("opener")}
         onChanged={onChanged}
+        onRefused={onRefused}
       />
     </>
   );
@@ -124,5 +134,29 @@ describe("ProblemReportDetailsDialog", () => {
 
     expect(onChanged).toHaveBeenCalledWith("Report marked resolved.");
     expect(document.getElementById("opener")).not.toHaveFocus();
+  });
+
+  it("hands a refusal to its owner and leaves focus alone on that close", async () => {
+    const { rerender } = render(<Harness open />);
+
+    act(() => statusRefused("This problem report no longer exists."));
+    rerender(<Harness open={false} />);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
+
+    expect(onRefused).toHaveBeenCalledWith(
+      "This problem report no longer exists."
+    );
+    expect(document.getElementById("opener")).not.toHaveFocus();
+  });
+
+  it("stays open while a status change is on its way", () => {
+    render(<Harness open />);
+
+    act(() => statusBusy(true));
+    const close = screen.getByRole("button", { name: "Close" });
+    fireEvent.keyDown(close, { key: "Escape" });
+
+    expect(close).toBeDisabled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 });

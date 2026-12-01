@@ -14,6 +14,7 @@
  * @see {@link file://../problem-report/status-button.tsx}
  */
 import type { CSSProperties } from "react";
+import { useCallback } from "react";
 import { useLoaderData } from "react-router";
 import type { loader } from "~/routes/_layout+/assets.$assetId.overview";
 import { tw } from "~/utils/tw";
@@ -44,8 +45,12 @@ export function AssetProblemReportsCard({
 }: AssetProblemReportsCardProps) {
   const { asset, openProblemReports } = useLoaderData<typeof loader>();
   // Scoped to the asset: a message never follows the member to another one.
-  const { message, regionRef, announce } = useProblemReportStatusRegion(
+  const { message, tone, regionRef, announce } = useProblemReportStatusRegion(
     asset.id
+  );
+  const announceRefusal = useCallback(
+    (refusal: string) => announce(refusal, "refused"),
+    [announce]
   );
 
   // `null`: this member may not read reports.
@@ -81,6 +86,7 @@ export function AssetProblemReportsCard({
 
       <ProblemReportStatusRegion
         message={message}
+        tone={tone}
         regionRef={regionRef}
         className="border-b px-4 py-3"
       />
@@ -100,6 +106,7 @@ export function AssetProblemReportsCard({
               resolved={false}
               reportLabel={asset.title}
               onChanged={announce}
+              onRefused={announceRefusal}
             />
           </li>
         ))}

@@ -6,13 +6,14 @@
  * Opened from the truncated text in the Problem reports list.
  *
  * It is a modal: focus stays inside it and the page behind is inert. On an
- * ordinary close focus goes back to the text that opened it. After a status
- * change it does not, because the owner moves focus to the confirmation line
- * and the opening row may be about to leave the list.
+ * ordinary close focus goes back to the text that opened it. After the server
+ * answers a status change, accepted or refused, it does not: the owner closes
+ * the dialog and moves focus to the line that says what happened, and the
+ * opening row may be about to leave the list.
  *
  * @see {@link file://./reports-table.tsx}
  */
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { Button } from "~/components/shared/button";
 import { DateS } from "~/components/shared/date";
 import {
@@ -41,6 +42,12 @@ export type ProblemReportDetailsDialogProps = {
    * closes the dialog and announces the sentence.
    */
   onChanged: (message: string) => void;
+  /**
+   * Called with the refusal when a status change is refused. The owner
+   * closes the dialog and shows the sentence: the page data is reloaded
+   * after a refusal, and the report may be gone with this dialog.
+   */
+  onRefused: (message: string) => void;
 };
 
 /**
@@ -54,8 +61,15 @@ export function ProblemReportDetailsDialog({
   onClose,
   returnFocusTo,
   onChanged,
+  onRefused,
 }: ProblemReportDetailsDialogProps) {
-  /** Set once a status change is saved, so the close leaves focus alone. */
+  /**
+   * Whether a status request is on its way. The dialog stays open until it
+   * is answered: closing it would unmount the button before it can report
+   * the outcome, and the change would land with no confirmation.
+   */
+  const [busy, setBusy] = useState(false);
+  /** Set once the server has answered, so the close leaves focus alone. */
   const closedByChange = useRef(false);
 
   const resolved = report.resolvedAt !== null;
@@ -67,12 +81,18 @@ export function ProblemReportDetailsDialog({
     <AlertDialog
       open={open}
       onOpenChange={(next) => {
-        if (!next) onClose();
+        if (!next && !busy) onClose();
       }}
     >
       <AlertDialogContent
         className="md:max-w-[560px]"
-        onEscapeKeyDown={onClose}
+        onEscapeKeyDown={(event) => {
+          if (busy) {
+            event.preventDefault();
+            return;
+          }
+          onClose();
+        }}
         onCloseAutoFocus={(event) => {
           // The modal has no trigger of its own to return focus to, so this
           // decides where focus goes on every close.
@@ -145,7 +165,7 @@ export function ProblemReportDetailsDialog({
         <AlertDialogFooter className="shrink-0 items-start">
           {/* The cancel element is what the modal focuses when it opens. */}
           <AlertDialogCancel asChild>
-            <Button type="button" variant="secondary">
+            <Button type="button" variant="secondary" disabled={busy}>
               Close
             </Button>
           </AlertDialogCancel>
@@ -157,6 +177,11 @@ export function ProblemReportDetailsDialog({
               closedByChange.current = true;
               onChanged(message);
             }}
+            onRefused={(message) => {
+              closedByChange.current = true;
+              onRefused(message);
+            }}
+            onBusyChange={setBusy}
           />
         </AlertDialogFooter>
       </AlertDialogContent>

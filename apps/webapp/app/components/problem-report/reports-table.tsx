@@ -8,7 +8,7 @@
  * @see {@link file://../../routes/_layout+/problem-reports._index.tsx}
  * @see {@link file://./status-button.tsx}
  */
-import { useRef, useState } from "react";
+import { useCallback, useId, useRef, useState } from "react";
 import { useLoaderData, useLocation } from "react-router";
 import { ArchivedBadge } from "~/components/assets/archived-badge";
 import { List } from "~/components/list";
@@ -82,7 +82,12 @@ export function ProblemReportsTable() {
   // Scoped to the filters in the URL: the message goes when the member
   // changes the view, the search or the page.
   const { search } = useLocation();
-  const { message, regionRef, announce } = useProblemReportStatusRegion(search);
+  const { message, tone, regionRef, announce } =
+    useProblemReportStatusRegion(search);
+  const announceRefusal = useCallback(
+    (refusal: string) => announce(refusal, "refused"),
+    [announce]
+  );
   const emptyState = EMPTY_STATES[status];
 
   return (
@@ -91,6 +96,7 @@ export function ProblemReportsTable() {
 
       <ProblemReportStatusRegion
         message={message}
+        tone={tone}
         regionRef={regionRef}
         className="rounded border bg-white px-4 py-3"
       />
@@ -115,7 +121,7 @@ export function ProblemReportsTable() {
             </Th>
           </>
         }
-        extraItemComponentProps={{ announce }}
+        extraItemComponentProps={{ announce, announceRefusal }}
       />
     </ListContentWrapper>
   );
@@ -131,11 +137,15 @@ function ReportRow({
   extraProps,
 }: {
   item: ProblemReportListItem;
-  extraProps: { announce: (message: string) => void };
+  extraProps: {
+    announce: (message: string) => void;
+    announceRefusal: (message: string) => void;
+  };
 }) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   /** The text button that opens the full report; focus returns to it. */
   const openerRef = useRef<HTMLElement>(null);
+  const textId = useId();
   const resolved = item.resolvedAt !== null;
 
   const assetLink = (
@@ -162,12 +172,15 @@ function ReportRow({
           type="button"
           variant="link-gray"
           className="block w-full text-left font-normal hover:underline"
-          // Short on purpose: the report text is the button's content and
-          // is read with the row; the name says what the button does.
+          // A short name that says what the button does; the report text
+          // is its description, so it is still read after the name.
           aria-label={`Open report on ${item.asset.title}`}
+          aria-describedby={textId}
           onClick={() => setDetailsOpen(true)}
         >
-          <span className="line-clamp-2 break-words">{item.content}</span>
+          <span id={textId} className="line-clamp-2 break-words">
+            {item.content}
+          </span>
         </Button>
         <div
           className={tw(
@@ -189,6 +202,10 @@ function ReportRow({
             setDetailsOpen(false);
             extraProps.announce(message);
           }}
+          onRefused={(message) => {
+            setDetailsOpen(false);
+            extraProps.announceRefusal(message);
+          }}
         />
       </Td>
       <Td className={WIDE_ONLY}>{assetLink}</Td>
@@ -201,6 +218,7 @@ function ReportRow({
           resolved={resolved}
           reportLabel={item.asset.title}
           onChanged={extraProps.announce}
+          onRefused={extraProps.announceRefusal}
         />
       </Td>
     </>
