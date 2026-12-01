@@ -16,6 +16,7 @@
 import type { CSSProperties } from "react";
 import { useCallback } from "react";
 import { useLoaderData } from "react-router";
+import type { ProblemReportListItem } from "~/modules/problem-report/list.server";
 import type { loader } from "~/routes/_layout+/assets.$assetId.overview";
 import { tw } from "~/utils/tw";
 import { ProblemReportReporter } from "../problem-report/report-meta";
@@ -24,6 +25,7 @@ import {
   ProblemReportStatusRegion,
   useProblemReportStatusRegion,
 } from "../problem-report/status-region";
+import { useProblemReportStatusRequest } from "../problem-report/status-request";
 import { Button } from "../shared/button";
 import { DateS } from "../shared/date";
 
@@ -93,22 +95,13 @@ export function AssetProblemReportsCard({
 
       <ul>
         {reports.map((report) => (
-          <li key={report.id} className="border-b px-4 py-3 last:border-b-0">
-            <p className="mb-2 whitespace-pre-wrap break-words text-sm text-gray-900">
-              {report.content}
-            </p>
-            <p className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-gray-600">
-              <ProblemReportReporter reporter={report.reporter} />
-              <DateS date={report.createdAt} includeTime />
-            </p>
-            <ProblemReportStatusButton
-              reportId={report.id}
-              resolved={false}
-              reportLabel={asset.title}
-              onChanged={announce}
-              onRefused={announceRefusal}
-            />
-          </li>
+          <OpenReportItem
+            key={report.id}
+            report={report}
+            assetTitle={asset.title}
+            onChanged={announce}
+            onRefused={announceRefusal}
+          />
         ))}
       </ul>
 
@@ -123,5 +116,46 @@ export function AssetProblemReportsCard({
         </p>
       ) : null}
     </section>
+  );
+}
+
+/**
+ * One open report in the card: its text, who reported it and when, and "Mark
+ * resolved". It owns the report's request state for as long as it is listed.
+ *
+ * @param props.report - The report
+ * @param props.assetTitle - Names the report for screen readers
+ * @param props.onChanged - Called with the sentence for an accepted change
+ * @param props.onRefused - Called with the refusal for a refused one
+ */
+function OpenReportItem({
+  report,
+  assetTitle,
+  onChanged,
+  onRefused,
+}: {
+  report: ProblemReportListItem;
+  assetTitle: string;
+  onChanged: (message: string) => void;
+  onRefused: (message: string) => void;
+}) {
+  const request = useProblemReportStatusRequest({ onChanged, onRefused });
+
+  return (
+    <li className="border-b px-4 py-3 last:border-b-0">
+      <p className="mb-2 whitespace-pre-wrap break-words text-sm text-gray-900">
+        {report.content}
+      </p>
+      <p className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-gray-600">
+        <ProblemReportReporter reporter={report.reporter} />
+        <DateS date={report.createdAt} includeTime />
+      </p>
+      <ProblemReportStatusButton
+        reportId={report.id}
+        resolved={false}
+        reportLabel={assetTitle}
+        request={request}
+      />
+    </li>
   );
 }

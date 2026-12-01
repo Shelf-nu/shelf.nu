@@ -1,9 +1,9 @@
 /**
  * Tests for {@link ProblemReportDetailsDialog}.
  *
- * The dialog is a named modal that shows the whole report, hands focus back
- * to the control that opened it on an ordinary close, and leaves focus alone
- * when it closes because the report's status changed.
+ * The dialog is a named modal that shows the whole report, can always be
+ * closed, sends focus where its owner says on close, and submits through the
+ * request state its owner keeps.
  *
  * @see {@link file://./report-details-dialog.tsx}
  */
@@ -13,26 +13,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ProblemReportDetailsDialog } from "./report-details-dialog";
 
-/** The callbacks the dialog handed to its status button. */
-let statusChanged: (message: string) => void = () => {};
-let statusRefused: (message: string) => void = () => {};
-let statusBusy: (busy: boolean) => void = () => {};
+/** The request state the dialog handed to its status button. */
+let handedRequest: unknown = null;
 
 // why: the button's own behaviour is pinned in `status-button.test.tsx`;
-// here it only has to hand back its success callback
+// here it only has to show which request state it was given
 vi.mock("./status-button", () => ({
-  ProblemReportStatusButton: ({
-    onChanged,
-    onRefused,
-    onBusyChange,
-  }: {
-    onChanged: (message: string) => void;
-    onRefused: (message: string) => void;
-    onBusyChange: (busy: boolean) => void;
-  }) => {
-    statusChanged = onChanged;
-    statusRefused = onRefused;
-    statusBusy = onBusyChange;
+  ProblemReportStatusButton: ({ request }: { request: unknown }) => {
+    handedRequest = request;
     return <button type="button">Mark resolved</button>;
   },
 }));
@@ -71,10 +59,20 @@ const report = {
 };
 
 const onClose = vi.fn();
-const onChanged = vi.fn();
-const onRefused = vi.fn();
+/** The row's request state; the dialog only passes it on. */
+const request = { marker: "the row's request state" } as never;
 
-function Harness({ open }: { open: boolean }) {
+/**
+ * The row around the dialog. `answered` stands for the server having
+ * answered: the row then keeps focus for its confirmation line.
+ */
+function Harness({
+  open,
+  answered = false,
+}: {
+  open: boolean;
+  answered?: boolean;
+}) {
   return (
     <>
       <button type="button" id="opener">
@@ -84,9 +82,10 @@ function Harness({ open }: { open: boolean }) {
         report={report as never}
         open={open}
         onClose={onClose}
-        returnFocusTo={() => document.getElementById("opener")}
-        onChanged={onChanged}
-        onRefused={onRefused}
+        returnFocusTo={() =>
+          answered ? null : document.getElementById("opener")
+        }
+        request={request}
       />
     </>
   );
@@ -125,38 +124,30 @@ describe("ProblemReportDetailsDialog", () => {
     expect(document.getElementById("opener")).toHaveFocus();
   });
 
-  it("leaves focus alone when it closes because the status changed", async () => {
+  it("leaves focus alone when its owner asks for that on close", async () => {
     const { rerender } = render(<Harness open />);
 
-    act(() => statusChanged("Report marked resolved."));
-    rerender(<Harness open={false} />);
+    // The server answered: the row closes the dialog and keeps focus for
+    // the line that says what happened.
+    rerender(<Harness open={false} answered />);
     await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
 
-    expect(onChanged).toHaveBeenCalledWith("Report marked resolved.");
     expect(document.getElementById("opener")).not.toHaveFocus();
   });
 
-  it("hands a refusal to its owner and leaves focus alone on that close", async () => {
-    const { rerender } = render(<Harness open />);
-
-    act(() => statusRefused("This problem report no longer exists."));
-    rerender(<Harness open={false} />);
-    await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
-
-    expect(onRefused).toHaveBeenCalledWith(
-      "This problem report no longer exists."
-    );
-    expect(document.getElementById("opener")).not.toHaveFocus();
-  });
-
-  it("stays open while a status change is on its way", () => {
+  it("submits through the row's request state, not one of its own", () => {
     render(<Harness open />);
 
-    act(() => statusBusy(true));
-    const close = screen.getByRole("button", { name: "Close" });
-    fireEvent.keyDown(close, { key: "Escape" });
+    expect(handedRequest).toBe(request);
+  });
 
-    expect(close).toBeDisabled();
-    expect(onClose).not.toHaveBeenCalled();
+  it("can be closed with Escape at any time", () => {
+    render(<Harness open />);
+
+    fireEvent.keyDown(screen.getByRole("button", { name: "Close" }), {
+      key: "Escape",
+    });
+
+    expect(onClose).toHaveBeenCalled();
   });
 });

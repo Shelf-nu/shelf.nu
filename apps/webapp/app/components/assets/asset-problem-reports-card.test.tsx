@@ -32,10 +32,9 @@ let loaderData: {
   openProblemReports: { reports: Report[]; total: number } | null;
 };
 
-/** The `onChanged` of each rendered status button, by report id. */
-const announcers = new Map<string, (message: string) => void>();
-/** The `onRefused` of each rendered status button, by report id. */
-const refusers = new Map<string, (message: string) => void>();
+/** What the card's report items do with an answer, as last handed over. */
+let onChanged: (message: string) => void = () => {};
+let onRefused: (message: string) => void = () => {};
 
 // why: the card reads the asset overview's loader data; no data router is
 // mounted here, and link buttons need a router context to render
@@ -50,22 +49,23 @@ vi.mock("react-router", async () => {
   };
 });
 
-// why: the button's own behaviour is pinned in `status-button.test.tsx`;
-// here it only has to exist per report and hand back its success callback
-vi.mock("../problem-report/status-button", () => ({
-  ProblemReportStatusButton: ({
-    reportId,
-    onChanged,
-    onRefused,
-  }: {
-    reportId: string;
+// why: the request state and the button are pinned in
+// `status-button.test.tsx`; here each report only needs a button, and the
+// test plays the server by calling what the card would be told
+vi.mock("../problem-report/status-request", () => ({
+  useProblemReportStatusRequest: (callbacks: {
     onChanged: (message: string) => void;
     onRefused: (message: string) => void;
   }) => {
-    announcers.set(reportId, onChanged);
-    refusers.set(reportId, onRefused);
-    return <button type="button">Mark resolved {reportId}</button>;
+    onChanged = callbacks.onChanged;
+    onRefused = callbacks.onRefused;
+    return {};
   },
+}));
+vi.mock("../problem-report/status-button", () => ({
+  ProblemReportStatusButton: ({ reportId }: { reportId: string }) => (
+    <button type="button">Mark resolved {reportId}</button>
+  ),
 }));
 
 // why: dates render through the member's format preferences, read from the
@@ -93,7 +93,6 @@ function report(id: string, content: string, reporter = true): Report {
 }
 
 beforeEach(() => {
-  announcers.clear();
   loaderData = {
     asset: { id: "asset-1", title: "ZZ Camera" },
     openProblemReports: null,
@@ -157,7 +156,7 @@ describe("AssetProblemReportsCard", () => {
     };
     const { rerender } = render(<AssetProblemReportsCard />);
 
-    act(() => announcers.get("report-1")?.("Report marked resolved."));
+    act(() => onChanged("Report marked resolved."));
     // The page reloads its data: the asset has no open reports left.
     loaderData = {
       ...loaderData,
@@ -177,7 +176,7 @@ describe("AssetProblemReportsCard", () => {
       total: 1,
     };
     const { rerender } = render(<AssetProblemReportsCard />);
-    act(() => announcers.get("report-1")?.("Report marked resolved."));
+    act(() => onChanged("Report marked resolved."));
 
     // The member moves on to an asset with no open reports.
     loaderData = {
@@ -199,9 +198,7 @@ describe("AssetProblemReportsCard", () => {
     };
     const { rerender } = render(<AssetProblemReportsCard />);
 
-    act(
-      () => refusers.get("report-1")?.("This problem report no longer exists.")
-    );
+    act(() => onRefused("This problem report no longer exists."));
     // The reload after the refusal: the report was deleted elsewhere.
     loaderData = {
       ...loaderData,

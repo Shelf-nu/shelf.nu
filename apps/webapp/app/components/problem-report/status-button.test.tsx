@@ -1,11 +1,14 @@
 /**
- * Tests for {@link ProblemReportStatusButton}.
+ * Tests for {@link ProblemReportStatusButton} and the request state it
+ * submits through, {@link useProblemReportStatusRequest}.
  *
  * The button offers the one change the report's state allows, sends the form
- * the action parses, reports each accepted answer once, and shows a refusal
- * next to itself.
+ * the action parses and shows a refusal next to itself. The request state
+ * reports each answer to the report's owner once, and reloads the page data
+ * after a refusal.
  *
  * @see {@link file://./status-button.tsx}
+ * @see {@link file://./status-request.ts}
  */
 import type { ReactNode } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
@@ -13,6 +16,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ProblemReportStatusFormSchema } from "./status";
 import { ProblemReportStatusButton } from "./status-button";
+import { useProblemReportStatusRequest } from "./status-request";
 
 type FetcherState = {
   state: "idle" | "submitting" | "loading";
@@ -66,16 +70,21 @@ vi.mock("react-router", async () => {
 const onChanged = vi.fn();
 const onRefused = vi.fn();
 
-function button(resolved = false) {
+/** A report's owner: it keeps the request state and hears the answer. */
+function Owner({ resolved }: { resolved: boolean }) {
+  const request = useProblemReportStatusRequest({ onChanged, onRefused });
   return (
     <ProblemReportStatusButton
       reportId="report-1"
       resolved={resolved}
       reportLabel="ZZ Camera"
-      onChanged={onChanged}
-      onRefused={onRefused}
+      request={request}
     />
   );
+}
+
+function button(resolved = false) {
+  return <Owner resolved={resolved} />;
 }
 
 beforeEach(() => {
@@ -193,6 +202,32 @@ describe("ProblemReportStatusButton", () => {
     rerender(button());
 
     expect(revalidate).not.toHaveBeenCalled();
+  });
+
+  it("reports the answer even when the button that asked has left the screen", () => {
+    // The owner outlives its buttons: the dialog can be closed, or the
+    // layout can swap the button out, before the server answers.
+    function OwnerWithOptionalButton({ showButton }: { showButton: boolean }) {
+      const request = useProblemReportStatusRequest({ onChanged, onRefused });
+      return showButton ? (
+        <ProblemReportStatusButton
+          reportId="report-1"
+          resolved={false}
+          reportLabel="ZZ Camera"
+          request={request}
+        />
+      ) : null;
+    }
+    const { rerender } = render(<OwnerWithOptionalButton showButton />);
+    fireEvent.click(screen.getByRole("button"));
+
+    fetcherState = { state: "submitting", data: undefined };
+    rerender(<OwnerWithOptionalButton showButton={false} />);
+    fetcherState = { state: "loading", data: { changed: true, error: null } };
+    rerender(<OwnerWithOptionalButton showButton={false} />);
+
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(onChanged).toHaveBeenCalledWith("Report marked resolved.");
   });
 
   it("always says something when a refusal carries no text", () => {

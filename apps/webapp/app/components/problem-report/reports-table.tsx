@@ -29,6 +29,7 @@ import {
   ProblemReportStatusRegion,
   useProblemReportStatusRegion,
 } from "./status-region";
+import { useProblemReportStatusRequest } from "./status-request";
 
 /** What the list says when a view has no reports and no search is active. */
 const EMPTY_STATES: Record<StatusFilterValue, { title: string; text: string }> =
@@ -146,6 +147,35 @@ function ReportRow({
   /** The text button that opens the full report; focus returns to it. */
   const openerRef = useRef<HTMLElement>(null);
   const textId = useId();
+  /**
+   * Whether the dialog is closing because the server answered. Focus then
+   * goes to the line that says what happened, not back to this row, which
+   * may be about to leave the list.
+   */
+  const closedByAnswer = useRef(false);
+  const { announce, announceRefusal } = extraProps;
+  // The row owns the request, so the answer is handled here whether the
+  // row's button or the dialog's was pressed, and whether or not the dialog
+  // is still open when it arrives. Any answer closes the dialog: the line
+  // that reports it is on the page behind.
+  const request = useProblemReportStatusRequest({
+    onChanged: useCallback(
+      (message: string) => {
+        closedByAnswer.current = true;
+        setDetailsOpen(false);
+        announce(message);
+      },
+      [announce]
+    ),
+    onRefused: useCallback(
+      (message: string) => {
+        closedByAnswer.current = true;
+        setDetailsOpen(false);
+        announceRefusal(message);
+      },
+      [announceRefusal]
+    ),
+  });
   const resolved = item.resolvedAt !== null;
 
   const assetLink = (
@@ -176,7 +206,10 @@ function ReportRow({
           // is its description, so it is still read after the name.
           aria-label={`Open report on ${item.asset.title}`}
           aria-describedby={textId}
-          onClick={() => setDetailsOpen(true)}
+          onClick={() => {
+            closedByAnswer.current = false;
+            setDetailsOpen(true);
+          }}
         >
           <span id={textId} className="line-clamp-2 break-words">
             {item.content}
@@ -197,15 +230,10 @@ function ReportRow({
           report={item}
           open={detailsOpen}
           onClose={() => setDetailsOpen(false)}
-          returnFocusTo={() => openerRef.current}
-          onChanged={(message) => {
-            setDetailsOpen(false);
-            extraProps.announce(message);
-          }}
-          onRefused={(message) => {
-            setDetailsOpen(false);
-            extraProps.announceRefusal(message);
-          }}
+          returnFocusTo={() =>
+            closedByAnswer.current ? null : openerRef.current
+          }
+          request={request}
         />
       </Td>
       <Td className={WIDE_ONLY}>{assetLink}</Td>
@@ -217,8 +245,7 @@ function ReportRow({
           reportId={item.id}
           resolved={resolved}
           reportLabel={item.asset.title}
-          onChanged={extraProps.announce}
-          onRefused={extraProps.announceRefusal}
+          request={request}
         />
       </Td>
     </>

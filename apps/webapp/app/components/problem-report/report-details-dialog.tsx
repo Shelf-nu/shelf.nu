@@ -5,15 +5,15 @@
  * reported it and when, its status, and the same status button the row has.
  * Opened from the truncated text in the Problem reports list.
  *
- * It is a modal: focus stays inside it and the page behind is inert. On an
- * ordinary close focus goes back to the text that opened it. After the server
- * answers a status change, accepted or refused, it does not: the owner closes
- * the dialog and moves focus to the line that says what happened, and the
- * opening row may be about to leave the list.
+ * It is a modal: focus stays inside it and the page behind is inert. It can
+ * always be closed, also while a status change is on its way: the row that
+ * opened it owns that request and hears the answer whether or not the dialog
+ * is still open. Where focus goes on close is the owner's call
+ * (`returnFocusTo`): back to the text that opened it, or nowhere when the
+ * owner is about to move focus to the line that says what happened.
  *
  * @see {@link file://./reports-table.tsx}
  */
-import { useRef, useState } from "react";
 import { Button } from "~/components/shared/button";
 import { DateS } from "~/components/shared/date";
 import {
@@ -29,49 +29,34 @@ import type { ProblemReportListItem } from "~/modules/problem-report/list.server
 import { resolveUserDisplayName } from "~/utils/user";
 import { ProblemReportReporter, ProblemReportStatusBadge } from "./report-meta";
 import { ProblemReportStatusButton } from "./status-button";
+import type { ProblemReportStatusRequest } from "./status-request";
 
 /** Props for {@link ProblemReportDetailsDialog}. */
 export type ProblemReportDetailsDialogProps = {
   report: ProblemReportListItem;
   open: boolean;
   onClose: () => void;
-  /** The control that opened the dialog, which gets focus back on Close. */
+  /**
+   * Where focus goes when the dialog closes: the control that opened it, or
+   * null to leave focus alone (the owner is moving it elsewhere).
+   */
   returnFocusTo: () => HTMLElement | null;
-  /**
-   * Called with the outcome sentence once a status change is saved. The owner
-   * closes the dialog and announces the sentence.
-   */
-  onChanged: (message: string) => void;
-  /**
-   * Called with the refusal when a status change is refused. The owner
-   * closes the dialog and shows the sentence: the page data is reloaded
-   * after a refusal, and the report may be gone with this dialog.
-   */
-  onRefused: (message: string) => void;
+  /** The report's request state, shared with the row's own status button. */
+  request: ProblemReportStatusRequest;
 };
 
 /**
  * The dialog.
  *
- * @param props - The report, the open state and the callbacks
+ * @param props - The report, the open state and the request state
  */
 export function ProblemReportDetailsDialog({
   report,
   open,
   onClose,
   returnFocusTo,
-  onChanged,
-  onRefused,
+  request,
 }: ProblemReportDetailsDialogProps) {
-  /**
-   * Whether a status request is on its way. The dialog stays open until it
-   * is answered: closing it would unmount the button before it can report
-   * the outcome, and the change would land with no confirmation.
-   */
-  const [busy, setBusy] = useState(false);
-  /** Set once the server has answered, so the close leaves focus alone. */
-  const closedByChange = useRef(false);
-
   const resolved = report.resolvedAt !== null;
   const resolverName = report.resolvedBy
     ? resolveUserDisplayName(report.resolvedBy)
@@ -81,26 +66,16 @@ export function ProblemReportDetailsDialog({
     <AlertDialog
       open={open}
       onOpenChange={(next) => {
-        if (!next && !busy) onClose();
+        if (!next) onClose();
       }}
     >
       <AlertDialogContent
         className="md:max-w-[560px]"
-        onEscapeKeyDown={(event) => {
-          if (busy) {
-            event.preventDefault();
-            return;
-          }
-          onClose();
-        }}
+        onEscapeKeyDown={onClose}
         onCloseAutoFocus={(event) => {
           // The modal has no trigger of its own to return focus to, so this
           // decides where focus goes on every close.
           event.preventDefault();
-          if (closedByChange.current) {
-            closedByChange.current = false;
-            return;
-          }
           returnFocusTo()?.focus();
         }}
       >
@@ -165,7 +140,7 @@ export function ProblemReportDetailsDialog({
         <AlertDialogFooter className="shrink-0 items-start">
           {/* The cancel element is what the modal focuses when it opens. */}
           <AlertDialogCancel asChild>
-            <Button type="button" variant="secondary" disabled={busy}>
+            <Button type="button" variant="secondary">
               Close
             </Button>
           </AlertDialogCancel>
@@ -173,15 +148,7 @@ export function ProblemReportDetailsDialog({
             reportId={report.id}
             resolved={resolved}
             reportLabel={report.asset.title}
-            onChanged={(message) => {
-              closedByChange.current = true;
-              onChanged(message);
-            }}
-            onRefused={(message) => {
-              closedByChange.current = true;
-              onRefused(message);
-            }}
-            onBusyChange={setBusy}
+            request={request}
           />
         </AlertDialogFooter>
       </AlertDialogContent>
