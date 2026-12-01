@@ -1,11 +1,24 @@
+/**
+ * What the add-barcode dialog's scan tab does with each kind of detection:
+ * which codes it saves as a barcode, which it refuses, and what the refusal
+ * tells the operator to do instead.
+ *
+ * @see {@link file://./scan-barcode-outcome.ts}
+ */
 import { BarcodeType } from "@prisma/client";
 import { describe, expect, it } from "vitest";
+import { LEGACY_CUID_LENGTH } from "~/utils/constants";
+import { isQrId } from "~/utils/id";
 import { resolveScanBarcodeOutcome } from "./scan-barcode-outcome";
 
-/** A value `isQrId` accepts: 25 characters, starting with a letter. */
-const SHELF_QR_ID = "cm4abcdefghijklmnopqrstuv";
+/** A legacy-length Shelf QR id, built from the length `isQrId` accepts. */
+const SHELF_QR_ID = "c".padEnd(LEGACY_CUID_LENGTH, "a");
 
 describe("resolveScanBarcodeOutcome", () => {
+  it("uses a fixture that is a Shelf QR id", () => {
+    expect(isQrId(SHELF_QR_ID)).toBe(true);
+  });
+
   it("accepts a barcode with a known type", () => {
     expect(
       resolveScanBarcodeOutcome(
@@ -57,6 +70,7 @@ describe("resolveScanBarcodeOutcome", () => {
 
     const message = outcome.kind === "refused" ? outcome.message : "";
     expect(message).toContain('use "Scan" on the Assets tab');
+    expect(message).toContain("the kit's QR code");
     expect(message).toContain("Relink QR Code");
   });
 

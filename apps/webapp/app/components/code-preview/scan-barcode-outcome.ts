@@ -62,15 +62,16 @@ export function resolveScanBarcodeOutcome(
 
   // A Shelf QR is never stored as a barcode. On a kit the operator may mean
   // either of two things by scanning one, so the message names both: adding
-  // the asset that carries the code, or making the code the kit's own.
+  // an asset by its code, or making the code the kit's own. It does not claim
+  // the code is on an asset: it may be unclaimed, or belong to a kit.
   if (type === "qr" && isQrId(value)) {
     return {
       kind: "refused",
       title: "Shelf QR code detected",
       message:
         itemType === "kit"
-          ? 'Shelf QR codes cannot be added as a barcode. To add the asset with this code to the kit, close this dialog and use "Scan" on the Assets tab. To make this the kit\'s own QR code, choose "Relink QR Code" in the Actions menu.'
-          : 'Shelf QR codes cannot be added as a barcode. To link this code to the asset, close this dialog and choose "Relink QR Code" in the Actions menu.',
+          ? 'Shelf QR codes cannot be added as barcodes. To add an asset by its code, use "Scan" on the Assets tab. To make this the kit\'s QR code, use "Relink QR Code" in the Actions menu.'
+          : 'Shelf QR codes cannot be added as barcodes. To link this code to the asset, use "Relink QR Code" in the Actions menu.',
     };
   }
 

@@ -6,7 +6,7 @@
  * @see {@link file://./add-barcode-dialog.tsx}
  * @see {@link file://./scan-barcode-outcome.ts} for what each detection does
  */
-import { useState, useMemo } from "react";
+import { useMemo, useReducer } from "react";
 import type { BarcodeType } from "@prisma/client";
 import { BarcodeDisplay } from "~/components/barcode/barcode-display";
 import { CodeScanner } from "~/components/scanner/code-scanner";
@@ -15,6 +15,7 @@ import { useScannerCameraId } from "~/hooks/use-scanner-camera-id";
 import { BARCODE_TYPE_OPTIONS } from "~/modules/barcode/constants";
 import { AddBarcodeForm } from "./add-barcode-form";
 import { resolveScanBarcodeOutcome } from "./scan-barcode-outcome";
+import type { ScanBarcodeOutcome } from "./scan-barcode-outcome";
 
 /** Props for {@link ScanBarcodeTab}. */
 interface ScanBarcodeTabProps {
@@ -27,8 +28,64 @@ interface ScanBarcodeTabProps {
   onRefetchData?: () => void;
 }
 
-/** A refused detection, shown over the paused scanner. */
-type ScanRefusal = { title?: string; message: string };
+/**
+ * What the tab is showing. `paused`, `barcode` and `refusal` only ever change
+ * together, so they are one state with one transition per event.
+ */
+type ScanTabState = {
+  paused: boolean;
+  /** The accepted barcode whose save form is on screen. */
+  barcode: { value: string; barcodeType: BarcodeType } | null;
+  /** The reason the last code was refused, shown over the paused scanner. */
+  refusal: { title?: string; message: string } | null;
+};
+
+type ScanTabAction =
+  | { type: "detected"; outcome: ScanBarcodeOutcome }
+  | { type: "set_paused"; paused: boolean };
+
+const INITIAL_STATE: ScanTabState = {
+  paused: false,
+  barcode: null,
+  refusal: null,
+};
+
+/**
+ * Transitions of the scan tab.
+ *
+ * A detection always pauses and replaces whatever was shown. Resuming returns
+ * to a clean scan: a refusal must not outlive the code it was about, or it
+ * would cover the form of the next barcode.
+ */
+function scanTabReducer(
+  state: ScanTabState,
+  action: ScanTabAction
+): ScanTabState {
+  switch (action.type) {
+    case "detected":
+      return action.outcome.kind === "barcode"
+        ? {
+            paused: true,
+            barcode: {
+              value: action.outcome.value,
+              barcodeType: action.outcome.barcodeType,
+            },
+            refusal: null,
+          }
+        : {
+            paused: true,
+            barcode: null,
+            refusal: {
+              title: action.outcome.title,
+              message: action.outcome.message,
+            },
+          };
+    case "set_paused":
+      return action.paused ? { ...state, paused: true } : INITIAL_STATE;
+    default:
+      return state;
+  }
+}
 
 /**
  * The "Scan code" tab of the add-barcode dialog: reads a barcode with the
@@ -44,35 +101,22 @@ export function ScanBarcodeTab({
   itemType,
   onRefetchData,
 }: ScanBarcodeTabProps) {
-  const [paused, setPaused] = useState(false);
-  const [scannedValue, setScannedValue] = useState<string | null>(null);
-  const [detectedType, setDetectedType] = useState<BarcodeType | null>(null);
-  const [refusal, setRefusal] = useState<ScanRefusal | null>(null);
+  const [state, dispatch] = useReducer(scanTabReducer, INITIAL_STATE);
+  const { paused, refusal } = state;
+  const scannedValue = state.barcode?.value ?? null;
+  const detectedType = state.barcode?.barcodeType ?? null;
 
   const savedCameraId = useScannerCameraId();
 
   const handleScanSuccess = (detection: OnCodeDetectionSuccessProps) => {
-    const outcome = resolveScanBarcodeOutcome(detection, itemType);
-
-    if (outcome.kind === "barcode") {
-      setRefusal(null);
-      setScannedValue(outcome.value);
-      setDetectedType(outcome.barcodeType);
-    } else {
-      setRefusal({ title: outcome.title, message: outcome.message });
-    }
-    setPaused(true);
+    dispatch({
+      type: "detected",
+      outcome: resolveScanBarcodeOutcome(detection, itemType),
+    });
   };
 
-  /**
-   * Resuming starts a clean scan: the refusal must not outlive the code it
-   * was about, or it would cover the form of the next barcode.
-   */
   const handleSetPaused = (nextPaused: boolean) => {
-    if (!nextPaused) {
-      setRefusal(null);
-    }
-    setPaused(nextPaused);
+    dispatch({ type: "set_paused", paused: nextPaused });
   };
 
   const helpText = useMemo(() => {
