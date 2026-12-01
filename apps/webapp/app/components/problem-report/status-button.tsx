@@ -3,7 +3,9 @@
  *
  * "Mark resolved" on an open report and "Reopen" on a resolved one. One
  * button, one request: no confirmation step, because either change is undone
- * with the other. A refusal from the server is shown next to the button.
+ * with the other. A refusal from the server is shown next to the button, and
+ * the page data is reloaded, because a refusal means the page showed a
+ * report in a state it is no longer in.
  *
  * The report leaves the list it was in once the change is saved (an open
  * report leaves the open view), which unmounts this button. `onChanged` is
@@ -14,7 +16,7 @@
  * @see {@link file://./status-region.tsx}
  */
 import { useEffect, useId, useRef } from "react";
-import { useFetcher } from "react-router";
+import { useFetcher, useRevalidator } from "react-router";
 import { Button } from "~/components/shared/button";
 import { useDisabled } from "~/hooks/use-disabled";
 import { tw } from "~/utils/tw";
@@ -67,14 +69,24 @@ export function ProblemReportStatusButton({
     ? data.error.message || "The report could not be updated. Try again."
     : null;
 
+  const { revalidate } = useRevalidator();
+
   useEffect(() => {
     // `submitting` still holds the previous answer; from `loading` on, the
     // answer is this request's.
     if (fetcher.state === "submitting") return;
-    if (!data || data.error || reported.current === data) return;
+    if (!data || reported.current === data) return;
     reported.current = data;
+    if (data.error) {
+      // A refusal means the page is out of date: most often the report no
+      // longer exists. The router reloads the page data after an accepted
+      // request only, so a refused one has to ask for it, or the row and the
+      // open count stay as they were.
+      void revalidate();
+      return;
+    }
     onChanged(problemReportStatusMessage(sentIntent.current, !!data.changed));
-  }, [fetcher.state, data, onChanged]);
+  }, [fetcher.state, data, onChanged, revalidate]);
 
   // One report can have two of these on screen (its row and its dialog), so
   // the id comes from the instance, not from the report.

@@ -21,6 +21,8 @@ type FetcherState = {
 
 let fetcherState: FetcherState = { state: "idle", data: undefined };
 const submitted = vi.fn();
+/** The router's "reload this page's data", recorded per call. */
+const revalidate = vi.fn();
 
 // why: the button submits through a fetcher; each test sets what it holds
 // and re-renders to move it through its states without a data router
@@ -57,6 +59,7 @@ vi.mock("react-router", async () => {
       ),
     }),
     useNavigation: () => ({ state: "idle" }),
+    useRevalidator: () => ({ revalidate, state: "idle" }),
   };
 });
 
@@ -157,6 +160,32 @@ describe("ProblemReportStatusButton", () => {
       alert.id
     );
     expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  it("reloads the page data after a refusal, once per answer", () => {
+    // The report was deleted elsewhere: the row is stale, and the router
+    // does not reload after a refused request on its own.
+    const { rerender } = render(button());
+    fireEvent.click(screen.getByRole("button"));
+
+    fetcherState = {
+      state: "idle",
+      data: { error: { message: "This problem report no longer exists." } },
+    };
+    rerender(button());
+    rerender(button());
+
+    expect(revalidate).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the reload to the router after an accepted change", () => {
+    const { rerender } = render(button());
+    fireEvent.click(screen.getByRole("button"));
+
+    fetcherState = { state: "loading", data: { changed: true, error: null } };
+    rerender(button());
+
+    expect(revalidate).not.toHaveBeenCalled();
   });
 
   it("always says something when a refusal carries no text", () => {
