@@ -56,7 +56,8 @@ export type ProblemReportListItem = Prisma.ProblemReportGetPayload<{
  * (report text or asset name; comma-separated terms match any), the page from
  * `?page=` and the page size from `?per_page=` or the member's saved choice.
  * Reports on archived assets are listed too: a report stays open until
- * someone resolves it, whatever happened to the asset since.
+ * someone resolves it, whatever happened to the asset since. A page number
+ * past the end answers with the last page.
  *
  * @param args.organizationId - The workspace whose reports to list
  * @param args.request - The request, for the search params and the cookie
@@ -81,8 +82,8 @@ export async function getPaginatedProblemReports({
 
     const { perPage } = await updateCookieWithPerPage(request, perPageParam);
     const take = perPage >= 1 && perPage <= 100 ? perPage : 20;
-    const page = Number.isInteger(rawPage) && rawPage >= 1 ? rawPage : 1;
-    const skip = (page - 1) * take;
+    const requestedPage =
+      Number.isInteger(rawPage) && rawPage >= 1 ? rawPage : 1;
 
     const where: Prisma.ProblemReportWhereInput = { organizationId };
     if (status === "open") where.resolvedAt = null;
@@ -99,25 +100,38 @@ export async function getPaginatedProblemReports({
       ]);
     }
 
-    const [reports, totalReports] = await Promise.all([
+    const readPage = (page: number) =>
       db.problemReport.findMany({
         where,
         take,
-        skip,
+        skip: (page - 1) * take,
         select: PROBLEM_REPORT_LIST_SELECT,
         // `id` breaks ties so two reports saved in the same millisecond keep
         // one order across pages.
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      }),
+      });
+
+    let page = requestedPage;
+    let [reports, totalReports] = await Promise.all([
+      readPage(page),
       db.problemReport.count({ where }),
     ]);
+    const totalPages = Math.ceil(totalReports / take);
+
+    // A page past the end shows the last page instead of an empty list.
+    // Resolving the only report on the last page of the open view leaves the
+    // member on exactly such a page while earlier pages still hold reports.
+    if (reports.length === 0 && totalReports > 0 && page > totalPages) {
+      page = totalPages;
+      reports = await readPage(page);
+    }
 
     return {
       reports,
       totalReports,
       page,
       perPage: take,
-      totalPages: Math.ceil(totalReports / take),
+      totalPages,
       search,
       status,
     };

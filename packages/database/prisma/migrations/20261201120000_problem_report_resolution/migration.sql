@@ -11,7 +11,7 @@ ADD COLUMN "resolvedById" TEXT;
 CREATE INDEX "ProblemReport_resolvedById_idx" ON "ProblemReport"("resolvedById");
 
 -- CreateIndex
-CREATE INDEX "ProblemReport_organizationId_resolvedAt_createdAt_id_idx" ON "ProblemReport"("organizationId", "resolvedAt", "createdAt" DESC, "id" DESC);
+CREATE INDEX "ProblemReport_organizationId_createdAt_id_idx" ON "ProblemReport"("organizationId", "createdAt" DESC, "id" DESC);
 
 -- AddForeignKey
 ALTER TABLE "ProblemReport" ADD CONSTRAINT "ProblemReport_resolvedById_fkey" FOREIGN KEY ("resolvedById") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;

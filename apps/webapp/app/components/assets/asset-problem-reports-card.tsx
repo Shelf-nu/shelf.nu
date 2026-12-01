@@ -43,7 +43,10 @@ export function AssetProblemReportsCard({
   style,
 }: AssetProblemReportsCardProps) {
   const { asset, openProblemReports } = useLoaderData<typeof loader>();
-  const { message, regionRef, announce } = useProblemReportStatusRegion();
+  // Scoped to the asset: a message never follows the member to another one.
+  const { message, regionRef, announce } = useProblemReportStatusRegion(
+    asset.id
+  );
 
   // `null`: this member may not read reports.
   if (!openProblemReports) return null;

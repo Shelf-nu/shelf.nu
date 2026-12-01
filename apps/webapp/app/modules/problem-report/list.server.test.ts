@@ -118,6 +118,29 @@ describe("getPaginatedProblemReports", () => {
     }
   );
 
+  it("shows the last page when the page asked for is past the end", async () => {
+    // Page 2 held one open report and it has just been resolved: 20 remain.
+    mocks.count.mockResolvedValue(20);
+    mocks.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: "report-20" }]);
+
+    const result = await list("?page=2");
+
+    expect(mocks.findMany.mock.calls.map(([query]) => query.skip)).toEqual([
+      20, 0,
+    ]);
+    expect(result.page).toBe(1);
+    expect(result.reports).toEqual([{ id: "report-20" }]);
+  });
+
+  it("reads once when the list is simply empty", async () => {
+    const result = await list("?page=3");
+
+    expect(mocks.findMany).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ reports: [], totalPages: 0 });
+  });
+
   it("never sends an email address with a row", async () => {
     await list();
 

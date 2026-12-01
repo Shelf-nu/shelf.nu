@@ -7,7 +7,6 @@
  *
  * @see {@link file://../../modules/problem-report/status-filter.ts}
  */
-import { useNavigation } from "react-router";
 import {
   Select,
   SelectContent,
@@ -16,18 +15,17 @@ import {
   SelectValue,
 } from "~/components/forms/select";
 import { useSearchParams } from "~/hooks/search-params";
+import { useDisabled } from "~/hooks/use-disabled";
 import {
   DEFAULT_PROBLEM_REPORT_STATUS_FILTER,
   PROBLEM_REPORT_STATUS_FILTERS,
   PROBLEM_REPORT_STATUS_FILTER_LABELS,
   parseProblemReportStatusFilter,
 } from "~/modules/problem-report/status-filter";
-import { isFormProcessing } from "~/utils/form";
 
 /** The select. Reads and writes the `status` search param. */
 export function ProblemReportStatusFilter() {
-  const navigation = useNavigation();
-  const disabled = isFormProcessing(navigation.state);
+  const disabled = useDisabled();
   const [searchParams, setSearchParams] = useSearchParams();
   const status = parseProblemReportStatusFilter(searchParams.get("status"));
 

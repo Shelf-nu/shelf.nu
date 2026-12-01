@@ -35,6 +35,11 @@ import {
 } from "~/utils/permissions/permission.data";
 import { requirePermission } from "~/utils/roles.server";
 
+/**
+ * One page of the workspace's problem reports, in the shape `List` expects.
+ *
+ * @throws A 403 response for a member without `problemReport: read`
+ */
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const authSession = context.getSession();
   const { userId } = authSession;
@@ -112,10 +117,12 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
 }
 
+/** The page title. */
 export const meta: MetaFunction<typeof loader> = ({ data }) => [
   { title: appendToMetaTitle(data?.header.title) },
 ];
 
+/** The page: its header and the list. */
 export default function ProblemReports() {
   return (
     <>

@@ -884,8 +884,10 @@ model ProblemReport {
   @@index([organizationId])
   @@index([reporterId])
   @@index([resolvedById])
-  // The workspace list: one status, newest first, id as the tiebreaker
-  @@index([organizationId, resolvedAt, createdAt(sort: Desc), id(sort: Desc)])
+  // The workspace list reads newest first with id as the tiebreaker, in
+  // every status view. `resolvedAt` is left out on purpose: Postgres does not
+  // read an index in order past an IS NULL column, so it would sort anyway.
+  @@index([organizationId, createdAt(sort: Desc), id(sort: Desc)])
 }
 
 enum ErrorCorrection {

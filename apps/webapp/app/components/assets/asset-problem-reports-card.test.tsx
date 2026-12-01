@@ -165,4 +165,25 @@ describe("AssetProblemReportsCard", () => {
     expect(status).toHaveFocus();
     expect(screen.queryByText("Battery door is loose")).not.toBeInTheDocument();
   });
+
+  it("does not carry the confirmation over to another asset", () => {
+    loaderData.openProblemReports = {
+      reports: [report("report-1", "Battery door is loose")],
+      total: 1,
+    };
+    const { rerender } = render(<AssetProblemReportsCard />);
+    act(() => announcers.get("report-1")?.("Report marked resolved."));
+
+    // The member moves on to an asset with no open reports.
+    loaderData = {
+      asset: { id: "asset-2", title: "ZZ Tripod" },
+      openProblemReports: { reports: [], total: 0 },
+    };
+    rerender(<AssetProblemReportsCard />);
+
+    expect(
+      screen.queryByText("Report marked resolved.")
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/Open problem reports/)).not.toBeInTheDocument();
+  });
 });

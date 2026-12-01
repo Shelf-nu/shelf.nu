@@ -8,8 +8,8 @@
  * for one role and reads whether the loader fetched the reports.
  *
  * This asserts the WIRING only. The loader goes on to read a dozen other
- * things, so the read after the reports (the reminders) rejects on purpose
- * and the loader stops there.
+ * things, so the read made alongside the reports (the reminders) rejects on
+ * purpose and the loader stops there.
  *
  * @see {@link file://./../../../app/routes/_layout+/assets.$assetId.overview.tsx}
  */
@@ -54,8 +54,8 @@ vi.mock("~/modules/problem-report/list.server", () => ({
   getOpenProblemReportsForAsset: mocks.getOpenProblemReportsForAsset,
 }));
 
-// why: the loader's next read after the reports. It rejects on purpose so
-// the loader stops there, and the test can tell it got that far.
+// why: the read the loader makes alongside the reports. It rejects on
+// purpose so the loader stops there, and the test can tell it got that far.
 vi.mock("~/modules/asset-reminder/service.server", () => ({
   getRemindersForOverviewPage: mocks.getRemindersForOverviewPage,
 }));
@@ -81,7 +81,7 @@ async function load() {
     } as unknown as Parameters<typeof loader>[0])
   ).rejects.toBeDefined();
 
-  // The loader reached the read after the reports.
+  // The loader reached the step that reads the reports.
   expect(mocks.getRemindersForOverviewPage).toHaveBeenCalledTimes(1);
 }
 

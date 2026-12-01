@@ -9,7 +9,7 @@
  * @see {@link file://./status-button.tsx}
  */
 import { useState } from "react";
-import { useLoaderData } from "react-router";
+import { useLoaderData, useLocation } from "react-router";
 import { ArchivedBadge } from "~/components/assets/archived-badge";
 import { List } from "~/components/list";
 import { ListContentWrapper } from "~/components/list/content-wrapper";
@@ -49,7 +49,10 @@ const EMPTY_STATES: Record<StatusFilterValue, { title: string; text: string }> =
 /** The list with its filters. Reads the route's loader data. */
 export function ProblemReportsTable() {
   const { status } = useLoaderData<typeof loader>();
-  const { message, regionRef, announce } = useProblemReportStatusRegion();
+  // Scoped to the filters in the URL: the message goes when the member
+  // changes the view, the search or the page.
+  const { search } = useLocation();
+  const { message, regionRef, announce } = useProblemReportStatusRegion(search);
   const emptyState = EMPTY_STATES[status];
 
   return (

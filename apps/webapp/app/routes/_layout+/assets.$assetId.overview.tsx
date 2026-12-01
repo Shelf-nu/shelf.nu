@@ -257,17 +257,18 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       entity: PermissionEntity.problemReport,
       action: PermissionAction.read,
     });
-    const openProblemReports = canReadProblemReports
-      ? await getOpenProblemReportsForAsset({
-          assetId: asset.id,
-          organizationId,
-        })
-      : null;
-
-    const reminders = await getRemindersForOverviewPage({
-      assetId: id,
-      organizationId,
-    });
+    const [openProblemReports, reminders] = await Promise.all([
+      canReadProblemReports
+        ? getOpenProblemReportsForAsset({
+            assetId: asset.id,
+            organizationId,
+          })
+        : null,
+      getRemindersForOverviewPage({
+        assetId: id,
+        organizationId,
+      }),
+    ]);
     /**
      * Compute quantity availability for QUANTITY_TRACKED assets via the
      * shared `getAssetAvailability` primitive, called with NO `window` —

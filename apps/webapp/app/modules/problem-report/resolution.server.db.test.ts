@@ -189,10 +189,10 @@ describe.skipIf(!DATABASE_URL)("problem report status (real database)", () => {
     const indexes = await db.$queryRaw<{ indexdef: string }[]>`
       SELECT indexdef FROM pg_indexes
       WHERE tablename = 'ProblemReport'
-        AND indexname = 'ProblemReport_organizationId_resolvedAt_createdAt_id_idx'
+        AND indexname = 'ProblemReport_organizationId_createdAt_id_idx'
     `;
     expect(indexes[0]?.indexdef).toContain(
-      `("organizationId", "resolvedAt", "createdAt" DESC, id DESC)`
+      `("organizationId", "createdAt" DESC, id DESC)`
     );
 
     const [foreignKey] = await db.$queryRaw<{ confdeltype: string }[]>`
