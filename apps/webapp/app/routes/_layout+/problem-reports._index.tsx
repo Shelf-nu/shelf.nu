@@ -70,7 +70,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       searchFieldLabel: "Search problem reports",
       searchFieldTooltip: {
         title: "Search problem reports",
-        text: "Search by the report text or the asset name. Separate your keywords by a comma(,) to search with OR condition.",
+        text: "Search by the report text or the asset name. Separate your keywords by a comma(,) to search with OR condition, up to 5 keywords.",
       },
     });
   } catch (cause) {

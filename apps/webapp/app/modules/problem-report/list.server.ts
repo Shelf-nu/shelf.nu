@@ -25,6 +25,12 @@ import { parseProblemReportStatusFilter } from "./status-filter";
 
 const label = "Assets";
 
+/**
+ * The most comma-separated search terms the list honours; further terms are
+ * ignored. The same bound the command palette search uses.
+ */
+export const PROBLEM_REPORT_SEARCH_MAX_TERMS = 5;
+
 /** The most open reports the asset overview lists before linking to the rest. */
 export const ASSET_OVERVIEW_OPEN_REPORTS_LIMIT = 5;
 
@@ -53,7 +59,8 @@ export type ProblemReportListItem = Prisma.ProblemReportGetPayload<{
  * One page of a workspace's problem reports, newest first.
  *
  * The view comes from `?status=` (open by default), the search from `?s=`
- * (report text or asset name; comma-separated terms match any), the page from
+ * (report text or asset name; comma-separated terms match any, up to
+ * {@link PROBLEM_REPORT_SEARCH_MAX_TERMS} of them), the page from
  * `?page=` and the page size from `?per_page=` or the member's saved choice.
  * Reports on archived assets are listed too: a report stays open until
  * someone resolves it, whatever happened to the asset since. A page number
@@ -89,10 +96,13 @@ export async function getPaginatedProblemReports({
     if (status === "open") where.resolvedAt = null;
     if (status === "resolved") where.resolvedAt = { not: null };
 
+    // Capped: every term adds two conditions to the query, and the number of
+    // commas in a URL is the member's to choose.
     const terms = (search ?? "")
       .split(",")
       .map((term) => term.trim())
-      .filter(Boolean);
+      .filter(Boolean)
+      .slice(0, PROBLEM_REPORT_SEARCH_MAX_TERMS);
     if (terms.length > 0) {
       where.OR = terms.flatMap((term) => [
         { content: { contains: term, mode: "insensitive" as const } },

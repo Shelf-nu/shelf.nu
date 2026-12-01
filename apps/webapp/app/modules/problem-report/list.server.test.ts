@@ -31,6 +31,7 @@ vi.mock("~/utils/cookies.server", () => ({
 
 import {
   ASSET_OVERVIEW_OPEN_REPORTS_LIMIT,
+  PROBLEM_REPORT_SEARCH_MAX_TERMS,
   getOpenProblemReportsForAsset,
   getPaginatedProblemReports,
 } from "./list.server";
@@ -94,6 +95,22 @@ describe("getPaginatedProblemReports", () => {
       { content: { contains: "tripod", mode: "insensitive" } },
       { asset: { title: { contains: "tripod", mode: "insensitive" } } },
     ]);
+  });
+
+  it("honours a bounded number of search terms however many are sent", async () => {
+    const many = Array.from({ length: 4000 }, (_, index) => `t${index}`);
+
+    await list(`?s=${many.join(",")}`);
+
+    const { where } = mocks.findMany.mock.calls[0][0];
+    // Two conditions per term: the report text and the asset name.
+    expect(where.OR).toHaveLength(PROBLEM_REPORT_SEARCH_MAX_TERMS * 2);
+    expect(where.OR[0]).toEqual({
+      content: { contains: "t0", mode: "insensitive" },
+    });
+    expect(mocks.count.mock.calls[0][0].where.OR).toHaveLength(
+      PROBLEM_REPORT_SEARCH_MAX_TERMS * 2
+    );
   });
 
   it("pages with the member's page size and reports the page count", async () => {
