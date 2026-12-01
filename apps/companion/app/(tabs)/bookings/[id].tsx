@@ -70,6 +70,8 @@ import { createStyles } from "@/lib/create-styles";
 import { BookingDetailSkeleton } from "@/components/skeleton-loader";
 import { QuantityInputSheet } from "@/components/quantity-input-sheet";
 import { QuantityBadge } from "@/components/quantity-badge";
+import { AssetStatusBadge } from "@/components/asset-status-badge";
+import { StatusPill } from "@/components/status-pill";
 import {
   CheckinDispositionSheet,
   type CheckinDispositionValue,
@@ -165,7 +167,7 @@ function BookingDetailScreen({ id }: { id: string }) {
   // Current auth user — the booking's creator/custodian ids are compared
   // against it to mirror the server's ownership gate for restricted roles.
   const { user } = useAuth();
-  const { colors, statusBadge, bookingStatusBadge } = useTheme();
+  const { colors, bookingStatusBadge } = useTheme();
   const styles = useStyles();
   const { formatDateTime, prefs } = useDateFormatter();
 
@@ -1414,13 +1416,9 @@ function BookingDetailScreen({ id }: { id: string }) {
 
   const renderAsset = useCallback(
     (item: BookingAsset, inKit: boolean) => {
-      const fallbackBadge = {
-        bg: colors.backgroundTertiary,
-        text: colors.muted,
-      };
       // QUANTITY_TRACKED rows get a booking-scoped state (reserved / N out /
       // returned) instead of the asset's global status, which is meaningless on
-      // a booking. INDIVIDUAL rows keep the existing status badge.
+      // a booking. INDIVIDUAL rows show the asset's own status badge.
       const qtState =
         item.type === "QUANTITY_TRACKED"
           ? getBookingAssetState({
@@ -1434,15 +1432,10 @@ function BookingDetailScreen({ id }: { id: string }) {
           : null;
       // An archived row reads "Archived" whatever its type: it is out of
       // service, which matters more here than any booking-scoped state.
-      const isArchived = isArchivedAsset(item);
-      const badge =
-        qtState && !isArchived
-          ? bookingStatusBadge[qtState.key] ?? fallbackBadge
-          : statusBadge[assetBadgeStatus(item)] ?? fallbackBadge;
-      const stateLabel =
-        qtState && !isArchived
-          ? qtState.label
-          : formatStatus(assetBadgeStatus(item));
+      const bookingState = isArchivedAsset(item) ? null : qtState;
+      const stateLabel = bookingState
+        ? bookingState.label
+        : formatStatus(assetBadgeStatus(item));
       const isCheckedIn = checkedInAssetIds.includes(item.id);
       // A member of a picked kit reads as selected too, which shows what the
       // kit's one tick covers — in check-in mode, only the members still out.
@@ -1638,12 +1631,24 @@ function BookingDetailScreen({ id }: { id: string }) {
             ) : null}
           </View>
 
-          <View style={[styles.statusBadge, { backgroundColor: badge.bg }]}>
-            <View style={[styles.statusDot, { backgroundColor: badge.text }]} />
-            <Text style={[styles.statusText, { color: badge.text }]}>
-              {stateLabel}
-            </Text>
-          </View>
+          {bookingState ? (
+            <StatusPill
+              variant="row"
+              leading="dot"
+              colors={
+                bookingStatusBadge[bookingState.key] ?? {
+                  bg: colors.backgroundTertiary,
+                  text: colors.muted,
+                }
+              }
+              label={bookingState.label}
+            />
+          ) : (
+            <AssetStatusBadge
+              variant="row"
+              asset={{ status: item.status, archivedAt: item.archivedAt }}
+            />
+          )}
         </TouchableOpacity>
       );
     },
@@ -1656,7 +1661,6 @@ function BookingDetailScreen({ id }: { id: string }) {
       selectedAssetIds,
       router,
       colors,
-      statusBadge,
       bookingStatusBadge,
       booking?.status,
       access,
@@ -3238,22 +3242,10 @@ const useStyles = createStyles((colors, shadows) => ({
     fontSize: fontSize.sm,
     fontWeight: "600",
   },
-  statusBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: borderRadius.pill,
-    gap: 4,
-  },
   statusDot: {
     width: 6,
     height: 6,
     borderRadius: 3,
-  },
-  statusText: {
-    fontSize: fontSize.xs,
-    fontWeight: "500",
   },
 
   // Action buttons

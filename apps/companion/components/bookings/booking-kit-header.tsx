@@ -31,6 +31,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { Image } from "expo-image";
 import { Text, TouchableOpacity, View } from "react-native";
 
+import { StatusPill } from "@/components/status-pill";
 import { borderRadius, fontSize, spacing } from "@/lib/constants";
 import { createStyles } from "@/lib/create-styles";
 import { useTheme } from "@/lib/theme-context";
@@ -243,18 +244,12 @@ export function BookingKitHeader({
       </View>
 
       {badge && badgeColors ? (
-        <View style={[styles.statusBadge, { backgroundColor: badgeColors.bg }]}>
-          {badge.tone === "returned" ? (
-            <Ionicons name="checkmark" size={10} color={badgeColors.text} />
-          ) : (
-            <View
-              style={[styles.statusDot, { backgroundColor: badgeColors.text }]}
-            />
-          )}
-          <Text style={[styles.statusText, { color: badgeColors.text }]}>
-            {badge.label}
-          </Text>
-        </View>
+        <StatusPill
+          variant="row"
+          leading={badge.tone === "returned" ? "check" : "dot"}
+          colors={badgeColors}
+          label={badge.label}
+        />
       ) : null}
 
       {isSelecting ? (
@@ -318,23 +313,6 @@ const useStyles = createStyles((colors) => ({
   location: {
     fontSize: fontSize.xs,
     color: colors.mutedLight,
-  },
-  statusBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: borderRadius.pill,
-    gap: 4,
-  },
-  statusDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  statusText: {
-    fontSize: fontSize.xs,
-    fontWeight: "500",
   },
   checkbox: {
     width: 22,

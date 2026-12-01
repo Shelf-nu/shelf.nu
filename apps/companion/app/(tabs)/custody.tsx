@@ -26,6 +26,7 @@ import {
 } from "@/lib/constants";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
+import { AssetStatusBadge } from "@/components/asset-status-badge";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { AssetListSkeleton } from "@/components/skeleton-loader";
 import { announce } from "@/lib/a11y";
@@ -48,7 +49,7 @@ function MyCustodyContent() {
   // The signed-in user: the tab lists their custody, so a quantity-tracked
   // row shows the units THEY hold, matched on the server's custodian.userId.
   const { user } = useAuth();
-  const { colors, statusBadge } = useTheme();
+  const { colors } = useTheme();
   const styles = useStyles();
   const [assets, setAssets] = useState<AssetListItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -198,10 +199,6 @@ function MyCustodyContent() {
 
   const renderAsset = useCallback(
     ({ item }: { item: AssetListItem }) => {
-      const badge = statusBadge[item.status] ?? {
-        bg: colors.backgroundTertiary,
-        text: colors.muted,
-      };
       // Units this person holds of a quantity-tracked asset, out of the
       // pool: "3 of 14 pcs". Null for an individual asset, and on a server
       // that sends no custody list.
@@ -265,16 +262,15 @@ function MyCustodyContent() {
             </View>
           </View>
 
-          <View style={[styles.statusBadge, { backgroundColor: badge.bg }]}>
-            <View style={[styles.statusDot, { backgroundColor: badge.text }]} />
-            <Text style={[styles.statusText, { color: badge.text }]}>
-              {formatStatus(item.status)}
-            </Text>
-          </View>
+          {/* The list endpoint returns active assets only, so no row is archived. */}
+          <AssetStatusBadge
+            variant="row"
+            asset={{ status: item.status, archivedAt: null }}
+          />
         </TouchableOpacity>
       );
     },
-    [colors, statusBadge, styles, user?.id]
+    [colors, styles, user?.id]
   );
 
   if (orgLoading) {
@@ -504,25 +500,6 @@ const useStyles = createStyles((colors, shadows) => ({
   assetLocation: {
     fontSize: fontSize.xs,
     color: colors.mutedLight,
-  },
-
-  // Status badge
-  statusBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: borderRadius.pill,
-    gap: 4,
-  },
-  statusDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  statusText: {
-    fontSize: fontSize.xs,
-    fontWeight: "500",
   },
 
   // Empty / error states

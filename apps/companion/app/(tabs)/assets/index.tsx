@@ -34,6 +34,7 @@ import {
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
 import { ErrorBoundary } from "@/components/error-boundary";
+import { AssetStatusBadge } from "@/components/asset-status-badge";
 import { QuantityBadge } from "@/components/quantity-badge";
 import { AssetListSkeleton } from "@/components/skeleton-loader";
 import { useSwipeFilters } from "@/lib/use-swipe-filters";
@@ -55,9 +56,8 @@ const FILTERS: FilterConfig[] = [
   // beside the @shelf/labels chips below, which are sentence case. This one has
   // no package entry — it is not a status, it is a custodian filter.
   { label: "My custody", status: "", myCustody: true },
-  // why: read from @shelf/labels, not hand-typed. The chips said "In Custody"
-  // and "Checked Out" while the badge on the very same row said "In custody"
-  // and "Checked out", because badges go through formatStatus and these did not.
+  // why: read from @shelf/labels, not hand-typed, so a chip spells a status
+  // exactly as the status badge on the rows below does (formatStatus).
   { label: ASSET_STATUS_LABELS.AVAILABLE, status: "AVAILABLE" },
   { label: ASSET_STATUS_LABELS.IN_CUSTODY, status: "IN_CUSTODY" },
   { label: ASSET_STATUS_LABELS.CHECKED_OUT, status: "CHECKED_OUT" },
@@ -91,7 +91,7 @@ function AssetsListContent() {
     entity: "asset",
     action: "create",
   });
-  const { colors, statusBadge } = useTheme();
+  const { colors } = useTheme();
   const styles = useStyles();
   const [assets, setAssets] = useState<AssetListItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -392,11 +392,6 @@ function AssetsListContent() {
 
   const renderAsset = useCallback(
     ({ item }: { item: AssetListItem }) => {
-      const badge = statusBadge[item.status] ?? {
-        bg: colors.backgroundTertiary,
-        text: colors.muted,
-      };
-
       // Quantity indicator (additive) — only for QUANTITY_TRACKED assets that
       // actually carry a quantity. INDIVIDUAL assets and pre-quantity servers
       // resolve to null here, so the row renders exactly as before.
@@ -519,16 +514,15 @@ function AssetsListContent() {
             </View>
           </View>
 
-          <View style={[styles.statusBadge, { backgroundColor: badge.bg }]}>
-            <View style={[styles.statusDot, { backgroundColor: badge.text }]} />
-            <Text style={[styles.statusText, { color: badge.text }]}>
-              {formatStatus(item.status)}
-            </Text>
-          </View>
+          {/* The list endpoint returns active assets only, so no row is archived. */}
+          <AssetStatusBadge
+            variant="row"
+            asset={{ status: item.status, archivedAt: null }}
+          />
         </TouchableOpacity>
       );
     },
-    [router, colors, statusBadge, styles]
+    [router, colors, styles]
   );
 
   if (orgLoading) {
@@ -918,25 +912,6 @@ const useStyles = createStyles((colors, shadows) => ({
     color: colors.mutedLight,
     // Tabular so a column of SAM ids lines up while scanning the list.
     fontVariant: ["tabular-nums"],
-  },
-
-  // Status badge — pill shape like webapp
-  statusBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: borderRadius.pill,
-    gap: 4,
-  },
-  statusDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  statusText: {
-    fontSize: fontSize.xs,
-    fontWeight: "500",
   },
 
   // Empty / error states
