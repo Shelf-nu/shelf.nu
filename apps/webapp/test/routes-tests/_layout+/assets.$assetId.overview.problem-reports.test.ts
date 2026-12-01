@@ -61,14 +61,31 @@ vi.mock("~/modules/asset-reminder/service.server", () => ({
 }));
 
 import { loader } from "~/routes/_layout+/assets.$assetId.overview";
+import { resolveRoleAccess } from "~/utils/permissions/role-access";
+
+// Audits off: the last audit card stays out of this test's way.
+const currentOrganization = {
+  id: "org-1",
+  auditsEnabled: false,
+  managersCanEditAssets: false,
+  // Every visibility switch off: the roles' own reach, nothing widened.
+  selfServiceCanSeeBookings: false,
+  baseUserCanSeeBookings: false,
+  selfServiceCanSeeCustody: false,
+  baseUserCanSeeCustody: false,
+};
 
 function signInAs(role: OrganizationRoles) {
   mocks.requirePermission.mockResolvedValue({
     organizationId: "org-1",
     userOrganizations: [{ organization: { id: "org-1" }, roles: [role] }],
-    currentOrganization: { id: "org-1", auditsEnabled: false },
+    currentOrganization,
     canUseBarcodes: true,
-    access: { audits: { seeAll: false }, workspaceGrants: null },
+    // The role's real reach, as `requirePermission` resolves it.
+    access: resolveRoleAccess({
+      roles: [role],
+      workspace: currentOrganization,
+    }),
   });
 }
 
@@ -116,12 +133,24 @@ describe("asset overview loader: open problem reports", () => {
   });
 
   it.each([OrganizationRoles.SELF_SERVICE, OrganizationRoles.BASE])(
-    "reads no report for %s",
+    "sends %s a page with no reports in it",
     async (role) => {
       signInAs(role);
+      // The whole loader runs for this one: what matters is the payload the
+      // member's browser receives, not only which reads were skipped.
+      mocks.getRemindersForOverviewPage.mockResolvedValue([]);
 
-      await load();
+      const result = (await loader({
+        request: new Request("http://localhost/assets/asset-1/overview"),
+        params: { assetId: "asset-1" },
+        context: { getSession: () => ({ userId: "user-1" }) },
+      } as unknown as Parameters<typeof loader>[0])) as unknown as {
+        asset: { id: string };
+        openProblemReports: unknown;
+      };
 
+      expect(result.asset.id).toBe("asset-1");
+      expect(result.openProblemReports).toBeNull();
       expect(mocks.getOpenProblemReportsForAsset).not.toHaveBeenCalled();
     }
   );
