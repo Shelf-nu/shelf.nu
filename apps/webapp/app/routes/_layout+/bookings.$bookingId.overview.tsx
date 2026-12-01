@@ -87,6 +87,7 @@ import {
 import { shapeBookingAssets } from "~/modules/booking/shape-booking-assets";
 import {
   buildArchivedAssets,
+  buildOutOfServiceAssets,
   buildUnavailableAssets,
 } from "~/modules/booking/unavailable-assets";
 import {
@@ -360,6 +361,9 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         ...ba.asset,
         bookingAssetId: ba.id,
         bookedQuantity: ba.quantity,
+        // The slice's own check-out marker: `buildOutOfServiceAssets` names
+        // an out-of-service asset only while its slice is still to go out.
+        checkedOutAt: ba.checkedOutAt,
         // Null when standalone — UI groups these as individual items
         // outside of any kit. Non-null surfaces the kit's name in the
         // detail list and groups other slices of the same kit together.
@@ -1347,6 +1351,9 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         // Names what `bookingFlags.hasArchivedAssets` refuses over, from the
         // same rows, so it adds no query either.
         archivedAssets: buildArchivedAssets(bookingAssets),
+        // Names what `bookingFlags.hasOutOfServiceAssets` refuses over: the
+        // out-of-service assets still to go out, kit members with their kit.
+        outOfServiceAssets: buildOutOfServiceAssets(bookingAssets),
         totalKits: view.totalKits,
         totalValue: calculateTotalValueOfAssets({
           // Each `bookingAssets` row is built from a `BookingAsset` pivot

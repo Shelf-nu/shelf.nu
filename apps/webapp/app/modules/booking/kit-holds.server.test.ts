@@ -301,3 +301,138 @@ describe("assertKitsHaveNoOutOfServiceAssets", () => {
     );
   });
 });
+
+describe("assertKitsHaveNoOutOfServiceAssets: members a booking already sent out", () => {
+  const ORG = "org-1";
+
+  /** A kit member: out of service or not, sent out on booking-1 or not. */
+  type Member = {
+    id: string;
+    title: string;
+    broken: boolean;
+    sentOut: boolean;
+  };
+  /** The member predicate the guard sends when it is given a booking. */
+  type MemberWhere = {
+    asset: {
+      bookingAssets?: {
+        none: { bookingId: string; checkedOutAt: { not: null } };
+      };
+    };
+  };
+
+  /**
+   * A client holding Camera Kit with `members`. It answers the guard's query
+   * by its member predicate, the "not sent out on this booking" part
+   * included, so the guard's own filter decides who blocks and who is named.
+   */
+  function kitClient(members: Member[]) {
+    const blocks = (member: Member, where: MemberWhere) =>
+      member.broken &&
+      !(
+        where.asset.bookingAssets?.none.bookingId === "booking-1" &&
+        member.sentOut
+      );
+    const findMany = vitest.fn(
+      ({
+        where,
+        select,
+      }: {
+        where: { assetKits: { some: MemberWhere } };
+        select: { assetKits: { where: MemberWhere } };
+      }) =>
+        Promise.resolve(
+          members.some((member) => blocks(member, where.assetKits.some))
+            ? [
+                {
+                  id: "k1",
+                  name: "Camera Kit",
+                  assetKits: members
+                    .filter((member) => blocks(member, select.assetKits.where))
+                    .map((member) => ({
+                      asset: { id: member.id, title: member.title },
+                    })),
+                },
+              ]
+            : []
+        )
+    );
+    return { client: { kit: { findMany } } as never, findMany };
+  }
+
+  const lens: Member = { id: "a1", title: "Lens", broken: true, sentOut: true };
+  const body: Member = {
+    id: "a2",
+    title: "Body",
+    broken: false,
+    sentOut: false,
+  };
+  const flash: Member = {
+    id: "a3",
+    title: "Flash",
+    broken: true,
+    sentOut: false,
+  };
+
+  it("lets the rest of a kit go when its out-of-service member already went out on the booking", async () => {
+    const { client, findMany } = kitClient([lens, body]);
+
+    await expect(
+      assertKitsHaveNoOutOfServiceAssets(client, {
+        kitIds: ["k1"],
+        organizationId: ORG,
+        action: "checkout",
+        ignoreMembersSentOutOnBookingId: "booking-1",
+      })
+    ).resolves.toBeUndefined();
+
+    // The exception is part of the member predicate the database evaluates.
+    expect(findMany.mock.calls[0][0].where.assetKits.some).toEqual({
+      asset: {
+        archivedAt: null,
+        outOfServiceAt: { not: null },
+        bookingAssets: {
+          none: { bookingId: "booking-1", checkedOutAt: { not: null } },
+        },
+      },
+    });
+  });
+
+  it("still refuses over a member that has not gone out, and names only that one", async () => {
+    const { client } = kitClient([lens, body, flash]);
+
+    await expect(
+      assertKitsHaveNoOutOfServiceAssets(client, {
+        kitIds: ["k1"],
+        organizationId: ORG,
+        action: "checkout",
+        canPutBack: true,
+        ignoreMembersSentOutOnBookingId: "booking-1",
+      })
+    ).rejects.toMatchObject({
+      status: 400,
+      message:
+        'Kit "Camera Kit" cannot be checked out because "Flash" is out of service. Remove the kit from the booking or put it back in service.',
+      additionalData: {
+        reason: "out-of-service",
+        outOfServiceKitIds: ["k1"],
+        outOfServiceAssetIds: ["a3"],
+      },
+    });
+  });
+
+  it("refuses over the same member when no booking is named", async () => {
+    const { client } = kitClient([lens, body]);
+
+    await expect(
+      assertKitsHaveNoOutOfServiceAssets(client, {
+        kitIds: ["k1"],
+        organizationId: ORG,
+        action: "custody",
+        canPutBack: true,
+      })
+    ).rejects.toMatchObject({
+      additionalData: { outOfServiceAssetIds: ["a1"] },
+    });
+  });
+});

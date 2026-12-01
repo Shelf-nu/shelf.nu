@@ -14,6 +14,7 @@
  * @see {@link file://./../../../modules/booking/shape-booking-assets.ts} sortCollapsedBookingAssets
  */
 import { AssetStatus, AssetType, BookingStatus } from "@prisma/client";
+import { toOutOfServiceDateString } from "@shelf/labels";
 import { data, type LoaderFunctionArgs } from "react-router";
 import { z } from "zod";
 import { db } from "~/database/db.server";
@@ -47,6 +48,7 @@ import {
   loadSliceSourceLocations,
 } from "~/modules/booking/checkout-source-location.server";
 import type { SliceSourceLocation } from "~/modules/booking/checkout-source-location.server";
+import { ASSET_OUT_OF_SERVICE_SELECT } from "~/modules/booking/constants";
 import {
   hasItemsStillOutToExtend,
   isExtendableStatus,
@@ -238,6 +240,12 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
                 // Reserve, which the server refuses for it. Reaches the client
                 // through the same `serializeAssetImage(rest)` spread.
                 archivedAt: true,
+                // The out-of-service state: the app badges the row and holds
+                // Reserve and check-out for a row that is still to go out,
+                // which the server refuses. `outOfServiceAt` and the reason
+                // reach the client through the same spread; the expected-back
+                // date is rewritten to a bare date in the row mapper below.
+                ...ASSET_OUT_OF_SERVICE_SELECT,
                 // Quantity-tracked metadata so the app can render the
                 // check-in / check-out quantity + disposition pickers: `type`
                 // gates the picker to QT assets, `consumptionType` decides
@@ -473,6 +481,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         // Resolves the model-image cascade and drops the nested `assetModel`,
         // so the companion keeps one source of truth for the image.
         ...serializeAssetImage(rest),
+        // A calendar date, sent as `YYYY-MM-DD` so no time zone moves it.
+        outOfServiceUntil: toOutOfServiceDateString(rest.outOfServiceUntil),
         // The asset's primary location, for the location line web's booking
         // page shows on every asset row, kit members included. `null` when
         // the asset is unplaced. Additive: older clients ignore it.

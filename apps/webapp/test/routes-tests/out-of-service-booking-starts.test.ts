@@ -1,0 +1,914 @@
+// @vitest-environment node
+/**
+ * Every entry point that starts something on a booking refuses an
+ * out-of-service asset, and a kit holding one, before anything is committed.
+ *
+ * One row per start: adding to a booking (create, manage, add to existing,
+ * bulk add, scan), reserving, checking out (full, bulk, scanned, remaining)
+ * and fulfil-and-check-out. Each row names the routes that reach it and calls
+ * the service those routes call, with the real services and guards; only the
+ * database is faked, one level down (`@helpers/out-of-service-booking-world`).
+ * The fake answers the guards' reads by their `where`, records every write,
+ * and rolls a failed transaction back as the database does. The phone's
+ * routes are called themselves at the end, because their HTTP envelope
+ * (status 400, `reason`, the refused ids) is part of the contract.
+ *
+ * Each row runs twice. With the asset out of service: the shared sentence,
+ * `reason: "out-of-service"`, the refused ids, status 400, and no committed
+ * write. With the same asset in service: no out-of-service refusal, and the
+ * path reaches its writes, which is what shows the refusal came from the
+ * asset's state and from nothing else in the fixture.
+ *
+ * A row the table does not list is a start nobody proved. Add one here
+ * whenever a new path adds to a booking, reserves it or sends items out.
+ *
+ * @see {@link file://./../../app/modules/booking/out-of-service-guard.server.ts}
+ * @see {@link file://./out-of-service-booking-ends.test.ts} the paths that stay open
+ * @see {@link file://./out-of-service-custody-starts.test.ts} the custody half
+ */
+import { OrganizationRoles } from "@prisma/client";
+import type { ActionFunctionArgs } from "react-router";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { mobileUserContext } from "@helpers/mobile-user-context";
+import type {
+  BookingWorldState,
+  World,
+  WorldAsset,
+} from "@helpers/out-of-service-booking-world";
+import {
+  BOOKING_ID,
+  KIT,
+  ORG,
+  USER,
+  bookingWindow,
+  committedWrites,
+  resetBookingWorld,
+} from "@helpers/out-of-service-booking-world";
+import { accessFor } from "@helpers/role-access";
+import { getMobileUserContext } from "~/modules/api/mobile-auth.server";
+import { mobileOutOfServiceRefusalFrom } from "~/modules/api/mobile-out-of-service.server";
+import { bulkCheckoutBookings } from "~/modules/booking/bulk-check-in-out.server";
+import { fulfilAndCheckOut } from "~/modules/booking/fulfil-and-checkout.server";
+import {
+  addScannedAssetsToBooking,
+  buildKitSlicesForBooking,
+  checkoutBooking,
+  checkoutRemainingAssets,
+  createBooking,
+  partialCheckoutBooking,
+  processBooking,
+  reserveBooking,
+  updateBookingAssets,
+} from "~/modules/booking/service.server";
+import { action as mobileAddScannedAssets } from "~/routes/api+/mobile+/bookings.add-scanned-assets";
+import { action as mobileCheckout } from "~/routes/api+/mobile+/bookings.checkout";
+import { action as mobileCreate } from "~/routes/api+/mobile+/bookings.create";
+import { action as mobileFulfilAndCheckout } from "~/routes/api+/mobile+/bookings.fulfil-and-checkout";
+import { action as mobilePartialCheckout } from "~/routes/api+/mobile+/bookings.partial-checkout";
+import { action as mobileReserve } from "~/routes/api+/mobile+/bookings.reserve";
+
+const fake = vi.hoisted(
+  () =>
+    ({
+      log: [],
+      rolledBack: [],
+      read: () => null,
+      world: { status: "DRAFT", assets: [], slices: [] },
+    }) as unknown as BookingWorldState
+);
+
+// why: the database is the boundary under the services. Reads answer from
+// `fake.world`, every write is recorded, and a transaction that throws rolls
+// back (see the helper).
+vi.mock("~/database/db.server", async () => {
+  const { createBookingWorldDb } = await import(
+    "@helpers/out-of-service-booking-world"
+  );
+  return { db: createBookingWorldDb(fake) };
+});
+
+// why: React Router's data() is replaced so the phone's routes return a real
+// Response whose status and body the rows can read.
+vi.mock("react-router", async () => {
+  const actual = await vi.importActual("react-router");
+  return {
+    ...actual,
+    data: vi.fn(
+      (body: unknown, init?: ResponseInit) =>
+        new Response(JSON.stringify(body), {
+          status: init?.status || 200,
+          headers: { "Content-Type": "application/json" },
+        })
+    ),
+  };
+});
+
+// why: who may put an asset back only changes the refusal's last sentence.
+// Granted here, so every row reads "or put it back in service".
+vi.mock(
+  "~/utils/permissions/permission.validator.server",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("~/utils/permissions/permission.validator.server")
+    >()),
+    hasPermission: vi.fn().mockResolvedValue(true),
+  })
+);
+
+// why: mobile authentication talks to Supabase; the phone rows start from an
+// authenticated member whose access comes from the real role policy.
+vi.mock("~/modules/api/mobile-auth.server", () => ({
+  requireMobileAuth: vi.fn().mockResolvedValue({ user: { id: "user-1" } }),
+  requireOrganizationAccess: vi.fn().mockResolvedValue("org-1"),
+  requireMobilePermission: vi.fn().mockResolvedValue(undefined),
+  assertMobileCanUseBookings: vi.fn().mockResolvedValue(undefined),
+  getMobileUserContext: vi.fn(),
+}));
+
+// why: the rate limiter keeps in-process counters across tests.
+vi.mock("~/utils/rate-limit.server", () => ({
+  enforceUserRateLimit: vi.fn().mockResolvedValue(undefined),
+}));
+
+// why: the settings read creates the row when it is missing, which would
+// count as a write here. The workspace has ordinary settings: no explicit
+// check-out, no approval.
+vi.mock("~/modules/booking-settings/service.server", async (importOriginal) => {
+  const { createBookingSettings: settings } = await import("@factories");
+  return {
+    ...(await importOriginal<
+      typeof import("~/modules/booking-settings/service.server")
+    >()),
+    getBookingSettingsForOrganization: vi.fn().mockResolvedValue(settings()),
+  };
+});
+
+// why: working hours are a settings row the phone's reserve route validates
+// against; none are configured here.
+vi.mock("~/modules/working-hours/service.server", () => ({
+  getWorkingHoursForOrganization: vi
+    .fn()
+    .mockResolvedValue({ enabled: false, overrides: [], weeklySchedule: {} }),
+}));
+
+// why: emails, push notifications and scheduled jobs leave the process. They
+// run only after a check-out or reservation has committed, which the
+// in-service half of each row reaches.
+vi.mock("~/emails/mail.server", () => ({ sendEmail: vi.fn() }));
+vi.mock("~/modules/push/service.server", () => ({
+  sendPush: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock("~/utils/scheduler.server", () => ({
+  scheduler: {
+    cancel: vi.fn().mockResolvedValue(undefined),
+    sendAfter: vi.fn().mockResolvedValue("job-1"),
+    send: vi.fn().mockResolvedValue("job-1"),
+  },
+  QueueNames: { bookingQueue: "booking-queue" },
+}));
+
+const HINTS = { timeZone: "UTC", locale: "en-US" } as never;
+const ADMIN = accessFor([OrganizationRoles.ADMIN]);
+
+const DRILL = "asset-drill";
+const SAW = "asset-saw";
+const LENS = "asset-lens";
+const BODY = "asset-body";
+
+/** The loose asset the rows break, and one that stays in service. */
+const drill = (broken: boolean): WorldAsset => ({
+  id: DRILL,
+  title: "Drill",
+  outOfService: broken,
+});
+const saw: WorldAsset = { id: SAW, title: "Saw" };
+/** Camera Kit: Lens is the member the rows break, Body stays in service. */
+const lens = (broken: boolean): WorldAsset => ({
+  id: LENS,
+  title: "Lens",
+  inKit: true,
+  outOfService: broken,
+});
+const body: WorldAsset = { id: BODY, title: "Body", inKit: true };
+
+/** The kit's slice specs, resolved the way every kit route resolves them. */
+const kitSlices = () =>
+  buildKitSlicesForBooking({ kitIds: [KIT.id], organizationId: ORG });
+
+/** A FormData with nothing in it, for the services that read optional fields. */
+const emptyForm = () => new FormData();
+
+const SENTENCES = {
+  addOne:
+    '"Drill" is out of service and cannot be added to a booking. Put it back in service first.',
+  addFromList:
+    '"Drill" is out of service and cannot be added to a booking. Remove it from the list and try again.',
+  addKit:
+    'Kit "Camera Kit" cannot be added to a booking because "Lens" is out of service. Put it back in service or remove it from the kit first.',
+  reserve:
+    '"Drill" is out of service and cannot be reserved. Remove it from the booking or put it back in service.',
+  reserveKit:
+    'Kit "Camera Kit" cannot be reserved because "Lens" is out of service. Remove the kit from the booking or put it back in service.',
+  checkout:
+    '"Drill" is out of service and cannot be checked out. Remove it from the booking or put it back in service.',
+  checkoutFromList:
+    '"Drill" is out of service and cannot be checked out. Remove it from the list and try again.',
+  checkoutKit:
+    'Kit "Camera Kit" cannot be checked out because "Lens" is out of service. Remove the kit from the booking or put it back in service.',
+};
+
+/** One start entry point. */
+type Row = {
+  /** The service the routes call, and the routes that call it. */
+  name: string;
+  /** The world, with the row's asset out of service or in service. */
+  world: (broken: boolean) => World;
+  run: () => Promise<unknown>;
+  /** The guard's own sentence. */
+  message: string;
+  outOfServiceAssetIds: string[];
+  outOfServiceKitIds?: string[];
+  /**
+   * The refusal comes after the transaction's first write and rolls it back.
+   * Left out, the refusal comes before any write at all.
+   */
+  refusedByRollback?: true;
+};
+
+const newBooking = () => ({
+  name: "Shoot",
+  description: null,
+  creatorId: USER,
+  organizationId: ORG,
+  custodianTeamMemberId: "tm-1",
+  tags: [],
+  ...bookingWindow("DRAFT"),
+});
+
+const ROWS: Row[] = [
+  {
+    name: "createBooking with an asset (POST /bookings/new, POST /api/mobile/bookings/create)",
+    world: (broken) => ({
+      status: "DRAFT",
+      assets: [drill(broken)],
+      slices: [],
+    }),
+    run: () =>
+      createBooking({ booking: newBooking(), assetIds: [DRILL], hints: HINTS }),
+    message: SENTENCES.addOne,
+    outOfServiceAssetIds: [DRILL],
+  },
+  {
+    name: "createBooking with a kit (POST /bookings/new, kits create-new-booking)",
+    world: (broken) => ({
+      status: "DRAFT",
+      assets: [lens(broken), body],
+      slices: [],
+    }),
+    run: async () =>
+      createBooking({
+        booking: newBooking(),
+        assetIds: [],
+        kitSlices: await kitSlices(),
+        hints: HINTS,
+      }),
+    message: SENTENCES.addKit,
+    outOfServiceAssetIds: [LENS],
+    outOfServiceKitIds: [KIT.id],
+  },
+  {
+    name: "updateBookingAssets with an asset (manage-assets)",
+    world: (broken) => ({
+      status: "DRAFT",
+      assets: [drill(broken)],
+      slices: [],
+    }),
+    run: () =>
+      updateBookingAssets({
+        id: BOOKING_ID,
+        organizationId: ORG,
+        assetIds: [DRILL],
+        userId: USER,
+        access: ADMIN,
+      }),
+    message: SENTENCES.addOne,
+    outOfServiceAssetIds: [DRILL],
+  },
+  {
+    name: "updateBookingAssets with a kit (manage-kits, kits add-to-existing-booking)",
+    world: (broken) => ({
+      status: "DRAFT",
+      assets: [lens(broken), body],
+      slices: [],
+    }),
+    run: async () =>
+      updateBookingAssets({
+        id: BOOKING_ID,
+        organizationId: ORG,
+        assetIds: [],
+        kitIds: [KIT.id],
+        kitSlices: await kitSlices(),
+        userId: USER,
+        access: ADMIN,
+      }),
+    message: SENTENCES.addKit,
+    outOfServiceAssetIds: [LENS],
+    outOfServiceKitIds: [KIT.id],
+  },
+  {
+    name: "processBooking (assets add-to-existing-booking, POST /api/assets/add-to-booking bulk add)",
+    world: (broken) => ({
+      status: "DRAFT",
+      assets: [drill(broken), saw],
+      slices: [],
+    }),
+    run: async () => {
+      const { finalAssetIds } = await processBooking(
+        BOOKING_ID,
+        [DRILL, SAW],
+        ORG,
+        { userId: USER, access: ADMIN }
+      );
+      // What both routes do next with the ids the check let through.
+      return updateBookingAssets({
+        id: BOOKING_ID,
+        organizationId: ORG,
+        assetIds: finalAssetIds,
+        userId: USER,
+        access: ADMIN,
+      });
+    },
+    message: SENTENCES.addFromList,
+    outOfServiceAssetIds: [DRILL],
+  },
+  {
+    name: "addScannedAssetsToBooking with an asset (scan-assets, POST /api/mobile/bookings/add-scanned-assets)",
+    world: (broken) => ({
+      status: "DRAFT",
+      assets: [drill(broken)],
+      slices: [],
+    }),
+    run: () =>
+      addScannedAssetsToBooking({
+        assetIds: [DRILL],
+        kitIds: [],
+        bookingId: BOOKING_ID,
+        organizationId: ORG,
+        userId: USER,
+        access: ADMIN,
+      }),
+    message: SENTENCES.addFromList,
+    outOfServiceAssetIds: [DRILL],
+  },
+  {
+    name: "addScannedAssetsToBooking with a kit (scan-assets, POST /api/mobile/bookings/add-scanned-assets)",
+    world: (broken) => ({
+      status: "DRAFT",
+      assets: [lens(broken), body],
+      slices: [],
+    }),
+    run: async () =>
+      addScannedAssetsToBooking({
+        assetIds: [],
+        kitIds: [KIT.id],
+        kitSlices: await kitSlices(),
+        bookingId: BOOKING_ID,
+        organizationId: ORG,
+        userId: USER,
+        access: ADMIN,
+      }),
+    message: SENTENCES.addKit,
+    outOfServiceAssetIds: [LENS],
+    outOfServiceKitIds: [KIT.id],
+  },
+  {
+    name: "reserveBooking holding an asset (overview Reserve, POST /api/mobile/bookings/reserve)",
+    world: (broken) => ({
+      status: "DRAFT",
+      assets: [drill(broken), saw],
+      slices: [{ assetId: DRILL }, { assetId: SAW }],
+    }),
+    run: () =>
+      reserveBooking({
+        id: BOOKING_ID,
+        organizationId: ORG,
+        hints: HINTS,
+        alertsOrgOnReservation: false,
+        actorApprovalSetting: null,
+        tags: [],
+        userId: USER,
+        name: "Shoot",
+        custodianTeamMemberId: "tm-1",
+        ...bookingWindow("DRAFT"),
+      }),
+    message: SENTENCES.reserve,
+    outOfServiceAssetIds: [DRILL],
+  },
+  {
+    name: "reserveBooking holding a kit (overview Reserve, POST /api/mobile/bookings/reserve)",
+    world: (broken) => ({
+      status: "DRAFT",
+      assets: [lens(broken), body],
+      slices: [
+        { assetId: LENS, viaKit: true },
+        { assetId: BODY, viaKit: true },
+      ],
+    }),
+    run: () =>
+      reserveBooking({
+        id: BOOKING_ID,
+        organizationId: ORG,
+        hints: HINTS,
+        alertsOrgOnReservation: false,
+        actorApprovalSetting: null,
+        tags: [],
+        userId: USER,
+        name: "Shoot",
+        custodianTeamMemberId: "tm-1",
+        ...bookingWindow("DRAFT"),
+      }),
+    message: SENTENCES.reserveKit,
+    outOfServiceAssetIds: [LENS],
+    outOfServiceKitIds: [KIT.id],
+  },
+  {
+    name: "checkoutBooking holding an asset (overview Check out, bookings list quick check-out, POST /api/mobile/bookings/checkout)",
+    world: (broken) => ({
+      status: "RESERVED",
+      assets: [drill(broken), saw],
+      slices: [{ assetId: DRILL }, { assetId: SAW }],
+    }),
+    run: () =>
+      checkoutBooking({
+        id: BOOKING_ID,
+        organizationId: ORG,
+        hints: HINTS,
+        userId: USER,
+        ...bookingWindow(),
+      }),
+    message: SENTENCES.checkout,
+    outOfServiceAssetIds: [DRILL],
+  },
+  {
+    name: "checkoutBooking holding a kit (overview Check out, POST /api/mobile/bookings/checkout)",
+    world: (broken) => ({
+      status: "RESERVED",
+      assets: [lens(broken), body],
+      slices: [
+        { assetId: LENS, viaKit: true },
+        { assetId: BODY, viaKit: true },
+      ],
+    }),
+    run: () =>
+      checkoutBooking({
+        id: BOOKING_ID,
+        organizationId: ORG,
+        hints: HINTS,
+        userId: USER,
+        ...bookingWindow(),
+      }),
+    message: SENTENCES.checkoutKit,
+    outOfServiceAssetIds: [LENS],
+    outOfServiceKitIds: [KIT.id],
+  },
+  {
+    name: "bulkCheckoutBookings (POST /api/bookings/bulk-actions, bookings list bulk check-out)",
+    world: (broken) => ({
+      status: "RESERVED",
+      assets: [drill(broken), saw],
+      slices: [{ assetId: DRILL }, { assetId: SAW }],
+    }),
+    run: () =>
+      bulkCheckoutBookings({
+        bookingIds: [BOOKING_ID],
+        organizationId: ORG,
+        userId: USER,
+        hints: HINTS,
+        access: ADMIN,
+      }),
+    message: SENTENCES.checkout,
+    outOfServiceAssetIds: [DRILL],
+  },
+  {
+    name: "partialCheckoutBooking scanning an asset (checkout-assets, overview partial check-out, POST /api/mobile/bookings/partial-checkout)",
+    world: (broken) => ({
+      status: "ONGOING",
+      assets: [drill(broken), saw],
+      slices: [{ assetId: DRILL }, { assetId: SAW, checkedOut: true }],
+    }),
+    run: () =>
+      partialCheckoutBooking({
+        id: BOOKING_ID,
+        organizationId: ORG,
+        assetIds: [DRILL],
+        userId: USER,
+        hints: HINTS,
+      }),
+    message: SENTENCES.checkout,
+    outOfServiceAssetIds: [DRILL],
+  },
+  {
+    name: "partialCheckoutBooking scanning a kit's other member (checkout-assets, POST /api/mobile/bookings/partial-checkout)",
+    world: (broken) => ({
+      status: "ONGOING",
+      assets: [lens(broken), body, saw],
+      slices: [
+        { assetId: LENS, viaKit: true },
+        { assetId: BODY, viaKit: true },
+        { assetId: SAW, checkedOut: true },
+      ],
+    }),
+    // The client leaves the out-of-service member out of the kit's scan; the
+    // server still refuses the kit whole.
+    run: () =>
+      partialCheckoutBooking({
+        id: BOOKING_ID,
+        organizationId: ORG,
+        assetIds: [BODY],
+        userId: USER,
+        hints: HINTS,
+      }),
+    message: SENTENCES.checkoutKit,
+    outOfServiceAssetIds: [LENS],
+    outOfServiceKitIds: [KIT.id],
+    // Which kits a batch moves is known only once its slices are attributed,
+    // so the kit refusal follows the batch's first writes and undoes them.
+    refusedByRollback: true,
+  },
+  {
+    name: "checkoutRemainingAssets (overview Check out remaining, bookings list Check out remaining)",
+    world: (broken) => ({
+      status: "ONGOING",
+      assets: [drill(broken), saw],
+      slices: [{ assetId: DRILL }, { assetId: SAW, checkedOut: true }],
+    }),
+    run: () =>
+      checkoutRemainingAssets({
+        formData: emptyForm(),
+        request: new Request("http://localhost/bookings/booking-1"),
+        bookingId: BOOKING_ID,
+        organizationId: ORG,
+        userId: USER,
+        authSession: { userId: USER } as never,
+        provenance: { surface: "web", method: "quick" },
+      }),
+    message: SENTENCES.checkout,
+    outOfServiceAssetIds: [DRILL],
+  },
+  {
+    name: "fulfilAndCheckOut of a reservation that already holds the asset (overview fulfil-and-checkout, POST /api/mobile/bookings/fulfil-and-checkout)",
+    world: (broken) => ({
+      status: "RESERVED",
+      assets: [drill(broken), saw],
+      slices: [{ assetId: DRILL }],
+    }),
+    // The scan names only the in-service asset; the one already on the
+    // booking leaves with the same check-out.
+    run: () =>
+      fulfilAndCheckOut({
+        bookingId: BOOKING_ID,
+        organizationId: ORG,
+        userId: USER,
+        assetIds: [SAW],
+        hints: HINTS,
+        requireExplicitCheckout: false,
+      }),
+    message: SENTENCES.checkout,
+    outOfServiceAssetIds: [DRILL],
+  },
+  {
+    name: "fulfilAndCheckOut scanning the asset onto a reservation (overview fulfil-and-checkout, POST /api/mobile/bookings/fulfil-and-checkout)",
+    world: (broken) => ({
+      status: "RESERVED",
+      assets: [drill(broken), saw],
+      slices: [{ assetId: SAW }],
+    }),
+    run: () =>
+      fulfilAndCheckOut({
+        bookingId: BOOKING_ID,
+        organizationId: ORG,
+        userId: USER,
+        assetIds: [DRILL],
+        hints: HINTS,
+        requireExplicitCheckout: false,
+      }),
+    message: SENTENCES.addFromList,
+    outOfServiceAssetIds: [DRILL],
+  },
+  {
+    name: "fulfilAndCheckOut scanning only what leaves, the asset among it (explicit check-out, ongoing booking)",
+    world: (broken) => ({
+      status: "ONGOING",
+      assets: [drill(broken), saw],
+      slices: [{ assetId: DRILL }],
+    }),
+    // Saw is new and would be assigned in the first of two transactions;
+    // Drill is already on the booking and would be refused in the second.
+    run: () =>
+      fulfilAndCheckOut({
+        bookingId: BOOKING_ID,
+        organizationId: ORG,
+        userId: USER,
+        assetIds: [SAW, DRILL],
+        hints: HINTS,
+        requireExplicitCheckout: true,
+      }),
+    message: SENTENCES.checkoutFromList,
+    outOfServiceAssetIds: [DRILL],
+  },
+];
+
+/** Runs a row and returns what it threw, or `null` when it resolved. */
+async function errorOf(run: () => Promise<unknown>): Promise<unknown> {
+  try {
+    await run();
+    return null;
+  } catch (error) {
+    return error;
+  }
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(getMobileUserContext).mockResolvedValue(
+    mobileUserContext({
+      roles: [OrganizationRoles.ADMIN],
+      canUseBarcodes: false,
+    }) as unknown as Awaited<ReturnType<typeof getMobileUserContext>>
+  );
+});
+
+describe.each(ROWS)("$name", (row) => {
+  it("refuses with the shared sentence and commits nothing", async () => {
+    resetBookingWorld(fake, row.world(true));
+
+    const error = await errorOf(row.run);
+
+    expect(error).toMatchObject({ status: 400 });
+    expect(mobileOutOfServiceRefusalFrom(error)).toEqual({
+      message: row.message,
+      reason: "out-of-service",
+      outOfServiceAssetIds: row.outOfServiceAssetIds,
+      ...(row.outOfServiceKitIds && {
+        outOfServiceKitIds: row.outOfServiceKitIds,
+      }),
+    });
+    expect(committedWrites(fake)).toEqual([]);
+    // Refused before the first write, unless the row says the refusal undoes
+    // its transaction.
+    expect(fake.rolledBack.length > 0).toBe(Boolean(row.refusedByRollback));
+  });
+
+  it("goes through to its writes when the asset is in service", async () => {
+    resetBookingWorld(fake, row.world(false));
+
+    const error = await errorOf(row.run);
+
+    expect(mobileOutOfServiceRefusalFrom(error)).toBeNull();
+    expect(
+      committedWrites(fake).length + fake.rolledBack.length
+    ).toBeGreaterThan(0);
+  });
+});
+
+describe("the batch refusal names the booking", () => {
+  it("bulk check-out says which booking holds the asset and that nothing changed", async () => {
+    resetBookingWorld(fake, {
+      status: "RESERVED",
+      assets: [drill(true), saw],
+      slices: [{ assetId: DRILL }, { assetId: SAW }],
+    });
+
+    const error = await errorOf(() =>
+      bulkCheckoutBookings({
+        bookingIds: [BOOKING_ID],
+        organizationId: ORG,
+        userId: USER,
+        hints: HINTS,
+        access: ADMIN,
+      })
+    );
+
+    expect(error).toMatchObject({
+      status: 400,
+      title: "Nothing was changed",
+      message: `"Shoot": ${SENTENCES.checkout} Nothing was changed.`,
+    });
+  });
+});
+
+describe("only what would leave is refused", () => {
+  it("lets the other items of an ongoing booking be scanned out while it holds an out-of-service asset", async () => {
+    resetBookingWorld(fake, {
+      status: "ONGOING",
+      assets: [drill(true), saw, { id: "asset-level", title: "Level" }],
+      slices: [
+        { assetId: DRILL },
+        { assetId: SAW },
+        { assetId: "asset-level", checkedOut: true },
+      ],
+    });
+
+    const error = await errorOf(() =>
+      partialCheckoutBooking({
+        id: BOOKING_ID,
+        organizationId: ORG,
+        assetIds: [SAW],
+        userId: USER,
+        hints: HINTS,
+      })
+    );
+
+    expect(mobileOutOfServiceRefusalFrom(error)).toBeNull();
+    // The scanned slice was stamped as sent out.
+    expect(
+      committedWrites(fake).some(
+        (call) => call.model === "partialBookingCheckout"
+      )
+    ).toBe(true);
+  });
+
+  it("does not hold a kit back over a member the booking already sent out", async () => {
+    resetBookingWorld(fake, {
+      status: "ONGOING",
+      assets: [lens(true), body],
+      slices: [
+        { assetId: LENS, viaKit: true, checkedOut: true },
+        { assetId: BODY, viaKit: true },
+      ],
+    });
+
+    const error = await errorOf(() =>
+      partialCheckoutBooking({
+        id: BOOKING_ID,
+        organizationId: ORG,
+        assetIds: [BODY],
+        userId: USER,
+        hints: HINTS,
+      })
+    );
+
+    expect(mobileOutOfServiceRefusalFrom(error)).toBeNull();
+    expect(
+      committedWrites(fake).some(
+        (call) => call.model === "partialBookingCheckout"
+      )
+    ).toBe(true);
+  });
+
+  it("checks out a reservation whose out-of-service asset was already sent out", async () => {
+    // A full check-out of a booking that is already underway sends out what
+    // is left; the out-of-service asset is not among it.
+    resetBookingWorld(fake, {
+      status: "ONGOING",
+      assets: [drill(true), saw],
+      slices: [{ assetId: DRILL, checkedOut: true }, { assetId: SAW }],
+    });
+
+    const error = await errorOf(() =>
+      checkoutBooking({
+        id: BOOKING_ID,
+        organizationId: ORG,
+        hints: HINTS,
+        userId: USER,
+        ...bookingWindow(),
+      })
+    );
+
+    expect(mobileOutOfServiceRefusalFrom(error)).toBeNull();
+  });
+});
+
+/** Calls a phone route and returns its status and parsed body. */
+async function callMobile(
+  action: (args: ActionFunctionArgs) => Promise<unknown>,
+  path: string,
+  body: Record<string, unknown>
+) {
+  const response = (await action({
+    context: {},
+    params: {},
+    request: new Request(`http://localhost/api/mobile/${path}?orgId=${ORG}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  } as unknown as ActionFunctionArgs)) as Response;
+  return { status: response.status, body: await response.json() };
+}
+
+/** A local date-time string, as the phone's create form sends it. */
+const localDateTime = (date: Date) => date.toISOString().slice(0, 16);
+
+/** The phone routes: the envelope an app build reads. */
+const MOBILE_ROWS = [
+  {
+    name: "POST /api/mobile/bookings/create",
+    world: (): World => ({
+      status: "DRAFT",
+      assets: [drill(true)],
+      slices: [],
+    }),
+    send: () =>
+      callMobile(mobileCreate, "bookings/create", {
+        name: "Shoot",
+        custodianTeamMemberId: "tm-1",
+        startDate: localDateTime(bookingWindow("DRAFT").from),
+        endDate: localDateTime(bookingWindow("DRAFT").to),
+        timeZone: "UTC",
+        assetIds: [DRILL],
+      }),
+    message: SENTENCES.addOne,
+  },
+  {
+    name: "POST /api/mobile/bookings/fulfil-and-checkout",
+    world: (): World => ({
+      status: "RESERVED",
+      assets: [drill(true), saw],
+      slices: [{ assetId: DRILL }],
+    }),
+    send: () =>
+      callMobile(mobileFulfilAndCheckout, "bookings/fulfil-and-checkout", {
+        bookingId: BOOKING_ID,
+        assetIds: [SAW],
+        timeZone: "UTC",
+      }),
+    message: SENTENCES.checkout,
+  },
+  {
+    name: "POST /api/mobile/bookings/add-scanned-assets",
+    world: (): World => ({
+      status: "DRAFT",
+      assets: [drill(true)],
+      slices: [],
+    }),
+    send: () =>
+      callMobile(mobileAddScannedAssets, "bookings/add-scanned-assets", {
+        bookingId: BOOKING_ID,
+        assetIds: [DRILL],
+      }),
+    message: SENTENCES.addFromList,
+  },
+  {
+    name: "POST /api/mobile/bookings/reserve",
+    world: (): World => ({
+      status: "DRAFT",
+      assets: [drill(true), saw],
+      slices: [{ assetId: DRILL }, { assetId: SAW }],
+    }),
+    send: () =>
+      callMobile(mobileReserve, "bookings/reserve", {
+        bookingId: BOOKING_ID,
+        timeZone: "UTC",
+      }),
+    message: SENTENCES.reserve,
+  },
+  {
+    name: "POST /api/mobile/bookings/checkout",
+    world: (): World => ({
+      status: "RESERVED",
+      assets: [drill(true), saw],
+      slices: [{ assetId: DRILL }, { assetId: SAW }],
+    }),
+    send: () =>
+      callMobile(mobileCheckout, "bookings/checkout", {
+        bookingId: BOOKING_ID,
+        timeZone: "UTC",
+      }),
+    message: SENTENCES.checkout,
+  },
+  {
+    name: "POST /api/mobile/bookings/partial-checkout",
+    world: (): World => ({
+      status: "ONGOING",
+      assets: [drill(true), saw],
+      slices: [{ assetId: DRILL }, { assetId: SAW, checkedOut: true }],
+    }),
+    send: () =>
+      callMobile(mobilePartialCheckout, "bookings/partial-checkout", {
+        bookingId: BOOKING_ID,
+        assetIds: [DRILL],
+        timeZone: "UTC",
+      }),
+    message: SENTENCES.checkout,
+  },
+];
+
+describe.each(MOBILE_ROWS)("$name", (row) => {
+  it("answers 400 with the sentence, the reason and the refused ids", async () => {
+    resetBookingWorld(fake, row.world());
+
+    const { status, body: responseBody } = await row.send();
+
+    expect(status).toBe(400);
+    expect(responseBody).toEqual({
+      error: {
+        message: row.message,
+        reason: "out-of-service",
+        outOfServiceAssetIds: [DRILL],
+      },
+    });
+    expect(committedWrites(fake)).toEqual([]);
+  });
+});

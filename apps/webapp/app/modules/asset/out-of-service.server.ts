@@ -284,10 +284,11 @@ async function writePutBack(
  *
  * Reuses the archive measure (`findModelReservationsShortAfterArchive`),
  * which counts the units `getAssetModelAvailabilities` puts in a model's
- * pool. The count is right once that pool leaves out out-of-service units as
- * it leaves out archived ones; until it does, a take-out shortens no pool and
- * this reports only reservations that were short already. Advisory: nothing
- * is refused and no booking is changed.
+ * pool. That pool leaves out out-of-service units as it leaves out archived
+ * ones, so read through the take-out transaction it has already lost the
+ * assets just taken out. A booking that holds one of them by name is not
+ * charged for it either, so only its unassigned units count as short.
+ * Advisory: nothing is refused and no booking is changed.
  *
  * @param args.assetModelIds - Models of the assets just taken out of service
  * @param args.organizationId - The caller's workspace

@@ -23,6 +23,7 @@ import {
   getBookingIdsWithCheckinReceipt,
   getBookingIdsWithItemsToCheckOut,
   decorateBookingsForList,
+  getBookingIdsWithOutOfServiceAssets,
   getBookingIdsWithUnavailableAssets,
 } from "./list-flags.server";
 import { decorateBookingsWithStockConflicts } from "./stock-conflicts.server";
@@ -573,6 +574,35 @@ describe("decorateBookingsForList", () => {
     expect(rows.map((row) => row.hasUnavailableAssets)).toEqual([false, false]);
     expect(rows.map((row) => row.hasItemsToCheckOut)).toEqual([false, false]);
   });
+
+  it("attaches the out-of-service flag from its own lookup", async () => {
+    // Only the out-of-service lookup filters slices by `outOfServiceAt`; it
+    // matches booking-1, and every other lookup matches nothing.
+    findManyMock.mockImplementation(
+      ({
+        where,
+      }: {
+        where: {
+          bookingAssets?: { some?: { asset?: { outOfServiceAt?: unknown } } };
+        };
+      }) =>
+        Promise.resolve(
+          where.bookingAssets?.some?.asset?.outOfServiceAt
+            ? [{ id: "booking-1" }]
+            : []
+        )
+    );
+
+    const rows = await decorateBookingsForList({
+      bookings: BOOKINGS,
+      organizationId: ORG_ID,
+    });
+
+    expect(rows.map((row) => [row.id, row.hasOutOfServiceAssets])).toEqual([
+      ["booking-1", true],
+      ["booking-2", false],
+    ]);
+  });
 });
 
 describe("getBookingIdsWithCheckinReceipt", () => {
@@ -831,6 +861,51 @@ describe("getBookingIdsWithCheckinReceipt", () => {
         organizationId: ORG_ID,
       })
     ).toEqual(new Set());
+    expect(findManyMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("getBookingIdsWithOutOfServiceAssets", () => {
+  beforeEach(() => {
+    vitest.clearAllMocks();
+    findManyMock.mockResolvedValue([]);
+  });
+
+  it("asks for open bookings with an out-of-service asset still to go out", async () => {
+    findManyMock.mockResolvedValue([{ id: "b1" }]);
+
+    const flagged = await getBookingIdsWithOutOfServiceAssets({
+      bookingIds: ["b1", "b2"],
+      organizationId: ORG_ID,
+    });
+
+    expect(flagged).toEqual(new Set(["b1"]));
+    expect(findManyMock).toHaveBeenCalledWith({
+      where: {
+        id: { in: ["b1", "b2"] },
+        organizationId: ORG_ID,
+        // A finished, cancelled or archived booking has nothing left to start.
+        status: { notIn: ["COMPLETE", "CANCELLED", "ARCHIVED"] },
+        bookingAssets: {
+          some: {
+            // Only a slice the booking has not sent out, of an asset that is
+            // out of service and not archived.
+            checkedOutAt: null,
+            asset: { archivedAt: null, outOfServiceAt: { not: null } },
+          },
+        },
+      },
+      select: { id: true },
+    });
+  });
+
+  it("issues no query for an empty page", async () => {
+    const flagged = await getBookingIdsWithOutOfServiceAssets({
+      bookingIds: [],
+      organizationId: ORG_ID,
+    });
+
+    expect(flagged).toEqual(new Set());
     expect(findManyMock).not.toHaveBeenCalled();
   });
 });
