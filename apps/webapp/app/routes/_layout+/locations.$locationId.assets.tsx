@@ -730,7 +730,7 @@ const ListAssetContent = ({
                                     <p className="text-xs font-semibold text-gray-700">
                                       {countText}
                                     </p>
-                                    <ul className="mt-1 flex flex-col gap-0.5 text-xs text-gray-500">
+                                    <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-gray-500">
                                       {placedByHand > 0 ? (
                                         <li>
                                           Placed here
