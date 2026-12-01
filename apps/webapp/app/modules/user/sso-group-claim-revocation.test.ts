@@ -159,6 +159,15 @@ describe("SSO group-claim revocation", () => {
     });
   });
 
+  it("gives the reconciling transaction a 15s budget", async () => {
+    await login(["g-alumni"]);
+
+    // The membership lock can wait on audit transactions that share-lock it.
+    expect(dbMocks.transaction).toHaveBeenCalledWith(expect.any(Function), {
+      timeout: 15_000,
+    });
+  });
+
   it("unlinks every team member linked to the user in the workspace", async () => {
     // The schema allows several linked rows per (user, org); unlinking only
     // one would leave the rest routing notifications to the revoked user.
