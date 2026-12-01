@@ -91,7 +91,16 @@ export function ProblemReportDetailsDialog({
           </AlertDialogDescription>
         </AlertDialogHeader>
 
-        <div className="mt-4 flex flex-col gap-4">
+        {/* The part that scrolls when the dialog is taller than the screen
+            (a long report, a phone on its side); the title and the buttons
+            stay in view. It takes focus so the arrow keys can scroll it. */}
+        <div
+          role="region"
+          aria-label="Report details"
+          // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- why: a scroll area must be focusable to be scrolled by keyboard
+          tabIndex={0}
+          className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-500"
+        >
           <dl className="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2 text-sm">
             <dt className="text-gray-500">Asset</dt>
             <dd>
@@ -127,13 +136,13 @@ export function ProblemReportDetailsDialog({
             <h4 className="mb-1 text-sm font-medium text-gray-700">
               What is wrong
             </h4>
-            <p className="max-h-[40vh] overflow-auto whitespace-pre-wrap break-words rounded border bg-gray-50 p-3 text-sm text-gray-900">
+            <p className="whitespace-pre-wrap break-words rounded border bg-gray-50 p-3 text-sm text-gray-900">
               {report.content}
             </p>
           </div>
         </div>
 
-        <AlertDialogFooter className="mt-4 items-start">
+        <AlertDialogFooter className="shrink-0 items-start">
           {/* The cancel element is what the modal focuses when it opens. */}
           <AlertDialogCancel asChild>
             <Button type="button" variant="secondary">
