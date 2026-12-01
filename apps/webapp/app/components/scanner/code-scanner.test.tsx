@@ -164,6 +164,28 @@ describe("CodeScanner", () => {
     expect(screen.getByText("Unable to find SAM ID")).toBeInTheDocument();
   });
 
+  it("announces the error title and message, without the retry button", () => {
+    const Scanner = CodeScanner!;
+
+    render(
+      <Scanner
+        onCodeDetectionSuccess={() => {}}
+        paused
+        setPaused={() => {}}
+        scanMessage=""
+        errorMessage="Unable to find SAM ID"
+        errorTitle="SAM ID not found"
+        forceMode="scanner"
+        allowNonShelfCodes
+      />
+    );
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("SAM ID not found");
+    expect(alert).toHaveTextContent("Unable to find SAM ID");
+    expect(alert).not.toHaveTextContent("Scan again");
+  });
+
   it("retries camera initialization with a back camera device when facingMode fails", async () => {
     const enumerateDevicesMock = vi
       .spyOn(globalThis.navigator.mediaDevices, "enumerateDevices")
