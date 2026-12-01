@@ -49,20 +49,27 @@ describe("resolveScanBarcodeOutcome", () => {
     });
   });
 
-  it("names the item the code is being added to", () => {
-    const forKit = resolveScanBarcodeOutcome(
+  it("tells a kit operator how to add the scanned asset, and how to relink", () => {
+    const outcome = resolveScanBarcodeOutcome(
       { value: SHELF_QR_ID, type: "qr" },
       "kit"
     );
-    const forAsset = resolveScanBarcodeOutcome(
+
+    const message = outcome.kind === "refused" ? outcome.message : "";
+    expect(message).toContain('use "Scan" on the Assets tab');
+    expect(message).toContain("Relink QR Code");
+  });
+
+  it("offers only the relink action on an asset", () => {
+    const outcome = resolveScanBarcodeOutcome(
       { value: SHELF_QR_ID, type: "qr" },
       "asset"
     );
 
-    expect(forKit.kind === "refused" && forKit.message).toContain("the kit");
-    expect(forAsset.kind === "refused" && forAsset.message).toContain(
-      "the asset"
-    );
+    const message = outcome.kind === "refused" ? outcome.message : "";
+    expect(message).toContain("link this code to the asset");
+    expect(message).toContain("Relink QR Code");
+    expect(message).not.toContain("Assets tab");
   });
 
   it("shows the scanner's own error for a malformed Shelf QR", () => {
