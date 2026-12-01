@@ -99,6 +99,7 @@ model User {
   bookings           Booking[]          @relation("creator")
   custodies          Booking[]          @relation("custodian")
   approvedBookings   Booking[]          @relation("bookingApprover")
+  outOfServiceAssets Asset[]            @relation("assetOutOfServiceBy")
   createdKits        Kit[]
   tierId             TierId             @default(free)
   tier               Tier               @relation(fields: [tierId], references: [id])
@@ -248,6 +249,21 @@ model Asset {
   // reinstatable). Kept as a timestamp (not a bool) for when-archived
   // provenance, mirroring `Booking.autoArchivedAt`.
   archivedAt          DateTime?   @db.Timestamptz(3)
+  // Out of service: broken, in repair or waiting for inspection. A state
+  // beside `status`, like `archivedAt`: `status` keeps the live custody and
+  // booking state, and nothing new (custody, booking, check-out) may start on
+  // the asset while this is set. Null = in service. Individual assets only.
+  outOfServiceAt      DateTime?   @db.Timestamptz(3)
+  // Why the asset is out of service: required plain text while
+  // `outOfServiceAt` is set, null otherwise.
+  outOfServiceReason  String?
+  // Optional expected-back calendar date, no time of day. Nothing happens when
+  // it passes; it then reads as overdue. Stored as UTC midnight, so read it by
+  // its UTC date (`YYYY-MM-DD`), never through a time zone.
+  outOfServiceUntil   DateTime?   @db.Date
+  // Who took the asset out of service. Set null when that user is deleted.
+  outOfServiceById    String?
+  outOfServiceBy      User?       @relation("assetOutOfServiceBy", fields: [outOfServiceById], references: [id], onDelete: SetNull, onUpdate: Cascade)
 
   // Tracking method & model
   type            AssetType        @default(INDIVIDUAL)
@@ -327,6 +343,8 @@ model Asset {
   @@index([status, organizationId], name: "Asset_status_organizationId_idx")
   // Keeps the default "active assets" filter (archivedAt IS NULL) on an index scan
   @@index([organizationId, archivedAt], name: "Asset_organizationId_archivedAt_idx")
+  // Serves the "Out of service" filter and counts (outOfServiceAt IS NOT NULL)
+  @@index([organizationId, outOfServiceAt], name: "Asset_organizationId_outOfServiceAt_idx")
   @@index([createdAt, organizationId], name: "Asset_createdAt_organizationId_idx")
   // Serves the advanced index's default view: WHERE organizationId = ?
   // ORDER BY createdAt DESC, id ASC LIMIT n. Column order (org first, then
@@ -339,8 +357,9 @@ model Asset {
   @@index([categoryId, organizationId], name: "Asset_categoryId_organizationId_idx")
   @@index([assetModelId, organizationId], name: "Asset_assetModelId_organizationId_idx")
   @@index([sequentialId], name: "Asset_sequentialId_idx")
-  // Index for foreign key
+  // Indexes for foreign keys
   @@index([userId])
+  @@index([outOfServiceById])
 }
 
 enum AssetStatus {
@@ -3176,6 +3195,9 @@ enum ActivityAction {
   ASSET_AVAILABLE_TO_BOOK_CHANGED
   ASSET_ARCHIVED
   ASSET_UNARCHIVED
+  // Taken out of service and put back in service (`Asset.outOfServiceAt`).
+  ASSET_OUT_OF_SERVICE
+  ASSET_BACK_IN_SERVICE
   ASSET_DELETED
   // A member reported a problem on the asset; `meta.problemReportId` names
   // the `ProblemReport` row. The report text is never copied into the event.
