@@ -24,8 +24,9 @@ type Announcement = {
  * State for one status region.
  *
  * @param scope - Names the view the region belongs to (the asset, or the
- *   list's current filters). A message is shown only in the view it was
- *   announced in, so it never follows the member to another asset or filter.
+ *   list's current filters). A message lives only as long as the view it was
+ *   announced in: it never follows the member to another asset or filter,
+ *   and it is gone when they come back.
  * @returns `message` (null until something happened in this view),
  *   `regionRef` for {@link ProblemReportStatusRegion}, and `announce`, which
  *   shows a sentence and moves focus to the region. `announce` keeps one
@@ -45,6 +46,12 @@ export function useProblemReportStatusRegion(scope: string) {
     },
     [scope]
   );
+
+  // An announcement ends with the view it was made in. It is cleared, not
+  // only hidden, so coming back to that view later shows no line: nothing
+  // has just happened there. Adjusted while rendering, so the old line never
+  // shows for a frame.
+  if (announcement && announcement.scope !== scope) setAnnouncement(null);
 
   const count = announcement?.count ?? 0;
   useEffect(() => {
