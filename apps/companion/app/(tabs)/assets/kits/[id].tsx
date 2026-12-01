@@ -11,6 +11,10 @@
  * @see {@link file://../[id].tsx} the asset twin of this screen
  * @see {@link file://../../../../lib/api/kits.ts} data source
  */
+import {
+  isOutOfService,
+  kitsWithOutOfServiceAssetsRefusal,
+} from "@shelf/labels";
 import { useState, useCallback, useEffect } from "react";
 import {
   View,
@@ -54,6 +58,7 @@ import {
   isArchivedAsset,
   kitAssignCustodyBlockedReason,
 } from "@/lib/archived-assets";
+import { activeOutOfServiceMembers } from "@/lib/out-of-service";
 
 /**
  * Kit detail screen, resolved from the `id` route param scoped to the current
@@ -84,6 +89,13 @@ export default function KitDetailScreen() {
     workspace: currentOrg,
     entity: "kit",
     action: "update",
+  });
+  // Decides how an out-of-service refusal tells the member to move on.
+  const canManageService = userHasPermission({
+    roles,
+    workspace: currentOrg,
+    entity: "asset",
+    action: "out-of-service",
   });
 
   const [kit, setKit] = useState<KitDetail | null>(null);
@@ -139,10 +151,30 @@ export default function KitDetailScreen() {
       : kit.custody.custodian.name
     : null;
 
-  // Archived members are out of service: listed apart, counted nowhere.
+  // Archived members are frozen: listed apart, counted nowhere.
   const members = kit?.assets ?? [];
   const activeMembers = members.filter((asset) => !isArchivedAsset(asset));
   const archivedMembers = members.filter(isArchivedAsset);
+  // An active member that is out of service refuses the whole kit for custody
+  // and bookings; the kit has no state of its own, so the badge carries a chip
+  // and Assign Custody says which member holds it up.
+  const outOfServiceMembers = activeOutOfServiceMembers(members);
+  const assignBlockedReason =
+    kitAssignCustodyBlockedReason(members) ??
+    (kit && outOfServiceMembers.length > 0
+      ? kitsWithOutOfServiceAssetsRefusal({
+          kits: [
+            {
+              name: kit.name,
+              outOfServiceTitles: outOfServiceMembers.map(
+                (member) => member.title
+              ),
+            },
+          ],
+          action: "custody",
+          canPutBack: canManageService,
+        })
+      : undefined);
 
   return (
     <View style={styles.container}>
@@ -209,7 +241,11 @@ export default function KitDetailScreen() {
           {/* ── Title + Status ─────────────────────────── */}
           <View style={styles.titleSection}>
             <Text style={styles.title}>{kit.name}</Text>
-            <KitStatusBadge variant="header" kit={kit} />
+            <KitStatusBadge
+              variant="header"
+              kit={kit}
+              outOfServiceAssets={outOfServiceMembers}
+            />
           </View>
 
           {kit.description ? (
@@ -229,7 +265,7 @@ export default function KitDetailScreen() {
             isActionLoading={isActionLoading}
             canCustody={canCustody}
             canUpdate={canUpdate}
-            assignBlockedReason={kitAssignCustodyBlockedReason(members)}
+            assignBlockedReason={assignBlockedReason}
           />
 
           {/* ── Details ────────────────────────────────── */}
@@ -399,7 +435,8 @@ export default function KitDetailScreen() {
 
 /**
  * One kit member row: photo, title, kit units and category, and its status
- * badge ("Archived" for an archived member). Tapping opens the asset.
+ * badge ("Archived" for an archived member, "Out of service" for one that is
+ * out of service). Tapping opens the asset.
  *
  * @param props.asset - The kit member
  * @param props.onOpen - Opens the asset's screen in the current stack
@@ -426,7 +463,11 @@ function KitMemberRow({
       onPress={() => onOpen(asset.id)}
       activeOpacity={0.7}
       accessibilityLabel={`View asset ${asset.title}${
-        isArchivedAsset(asset) ? ", archived" : ""
+        isArchivedAsset(asset)
+          ? ", archived"
+          : isOutOfService(asset)
+          ? ", out of service"
+          : ""
       }`}
       accessibilityRole="button"
     >
@@ -459,7 +500,11 @@ function KitMemberRow({
       <AssetStatusBadge
         variant="header"
         leading="none"
-        asset={{ status: asset.status, archivedAt: asset.archivedAt }}
+        asset={{
+          status: asset.status,
+          archivedAt: asset.archivedAt,
+          outOfServiceAt: asset.outOfServiceAt,
+        }}
       />
     </TouchableOpacity>
   );

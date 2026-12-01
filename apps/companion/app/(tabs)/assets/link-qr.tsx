@@ -35,16 +35,11 @@ import { useRouter, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { api, type AssetListItem } from "@/lib/api";
 import { useOrg } from "@/lib/org-context";
-import {
-  fontSize,
-  spacing,
-  borderRadius,
-  formatStatus,
-  hitSlop,
-} from "@/lib/constants";
+import { fontSize, spacing, borderRadius, hitSlop } from "@/lib/constants";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
 import { AssetStatusBadge } from "@/components/asset-status-badge";
+import { assetStateWords } from "@/lib/out-of-service";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { AssetListSkeleton } from "@/components/skeleton-loader";
 import { playScanSound } from "@/lib/scan-sound";
@@ -293,9 +288,9 @@ function LinkQrContent() {
           onPress={() => handleSelect(item)}
           disabled={linkingAssetId !== null}
           activeOpacity={0.6}
-          accessibilityLabel={`Link QR code to ${item.title}, ${formatStatus(
-            item.status
-          )}${item.category ? `, ${item.category.name}` : ""}`}
+          accessibilityLabel={`Link QR code to ${item.title}, ${assetStateWords(
+            { status: item.status, outOfServiceAt: item.outOfServiceAt }
+          ).join(", ")}${item.category ? `, ${item.category.name}` : ""}`}
           accessibilityRole="button"
         >
           {item.thumbnailImage || item.mainImage ? (
@@ -327,7 +322,11 @@ function LinkQrContent() {
             // The list endpoint returns active assets only, so no row is archived.
             <AssetStatusBadge
               variant="row"
-              asset={{ status: item.status, archivedAt: null }}
+              asset={{
+                status: item.status,
+                archivedAt: null,
+                outOfServiceAt: item.outOfServiceAt,
+              }}
             />
           )}
         </TouchableOpacity>

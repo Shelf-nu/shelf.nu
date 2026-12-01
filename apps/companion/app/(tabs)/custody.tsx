@@ -16,14 +16,9 @@ import { Ionicons } from "@expo/vector-icons";
 import { api, type AssetListItem } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { custodyRowLabel, heldUnitsText } from "@/lib/custody-held-units";
+import { assetStateWords } from "@/lib/out-of-service";
 import { useOrg } from "@/lib/org-context";
-import {
-  formatStatus,
-  fontSize,
-  spacing,
-  borderRadius,
-  hitSlop,
-} from "@/lib/constants";
+import { fontSize, spacing, borderRadius, hitSlop } from "@/lib/constants";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
 import { AssetStatusBadge } from "@/components/asset-status-badge";
@@ -213,7 +208,10 @@ function MyCustodyContent() {
           activeOpacity={0.6}
           accessibilityLabel={custodyRowLabel({
             title: item.title,
-            statusText: formatStatus(item.status),
+            statusText: assetStateWords({
+              status: item.status,
+              outOfServiceAt: item.outOfServiceAt,
+            }).join(", "),
             heldText,
             categoryName: item.category?.name,
             locationName: item.location?.name,
@@ -265,7 +263,11 @@ function MyCustodyContent() {
           {/* The list endpoint returns active assets only, so no row is archived. */}
           <AssetStatusBadge
             variant="row"
-            asset={{ status: item.status, archivedAt: null }}
+            asset={{
+              status: item.status,
+              archivedAt: null,
+              outOfServiceAt: item.outOfServiceAt,
+            }}
           />
         </TouchableOpacity>
       );

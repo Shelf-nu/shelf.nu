@@ -12,7 +12,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { statusPillStyles } from "./status-pill-variants";
+import { statusChipStackStyle, statusPillStyles } from "./status-pill-variants";
 
 test("a list row pill is the smallest: 6 by 2 padding, a 6pt dot, medium type", () => {
   assert.deepEqual(statusPillStyles("row"), {
@@ -72,4 +72,28 @@ test("a Home pill pads 8 by 3 around an 8pt dot and semibold type", () => {
     dot: { width: 8, height: 8, borderRadius: 4 },
     text: { fontSize: 12, fontWeight: "600" },
   });
+});
+
+test("beside a detail title the chip sits next to the pill and may wrap", () => {
+  assert.deepEqual(statusChipStackStyle("header"), {
+    flexDirection: "row",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: 4,
+  });
+});
+
+test("on a list row the chip sits under the pill, right-aligned, so the title keeps its width", () => {
+  for (const variant of ["row", "kitList", "home"] as const) {
+    assert.deepEqual(
+      statusChipStackStyle(variant),
+      {
+        flexDirection: "column",
+        alignItems: "flex-end",
+        flexWrap: "nowrap",
+        gap: 4,
+      },
+      variant
+    );
+  }
 });

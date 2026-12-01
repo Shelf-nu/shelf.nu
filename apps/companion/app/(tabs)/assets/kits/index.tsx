@@ -7,7 +7,7 @@
  * @see {@link file://../index.tsx} the asset twin of this screen
  * @see {@link file://../../../../lib/api/kits.ts} data source
  */
-import { ASSET_STATUS_LABELS } from "@shelf/labels";
+import { ASSET_CHIP_LABELS, ASSET_STATUS_LABELS } from "@shelf/labels";
 import { useState, useCallback, useEffect, useRef } from "react";
 import {
   View,
@@ -29,6 +29,7 @@ import { fontSize, spacing, borderRadius, formatStatus } from "@/lib/constants";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
 import { KitStatusBadge } from "@/components/asset-status-badge";
+import { kitOutOfServiceAssets } from "@/lib/out-of-service";
 import { InventorySegment } from "@/components/kits/inventory-segment";
 
 const PAGE_SIZE = 20;
@@ -135,7 +136,11 @@ export default function KitsListScreen() {
           style={styles.row}
           onPress={() => router.push(`/(tabs)/assets/kits/${item.id}`)}
           activeOpacity={0.7}
-          accessibilityLabel={`View kit ${item.name}`}
+          accessibilityLabel={`View kit ${item.name}${
+            kitOutOfServiceAssets(item).length > 0
+              ? `, ${ASSET_CHIP_LABELS.KIT_HAS_OUT_OF_SERVICE_ASSET.toLowerCase()}`
+              : ""
+          }`}
           accessibilityRole="button"
         >
           {item.image ? (
@@ -173,7 +178,11 @@ export default function KitsListScreen() {
               ) : null}
             </View>
           </View>
-          <KitStatusBadge variant="kitList" kit={item} />
+          <KitStatusBadge
+            variant="kitList"
+            kit={item}
+            outOfServiceAssets={kitOutOfServiceAssets(item)}
+          />
         </TouchableOpacity>
       );
     },

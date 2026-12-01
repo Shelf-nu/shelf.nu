@@ -193,6 +193,45 @@ export type AssetQuantityFields = {
   custodyList?: AssetCustodyListEntry[];
 };
 
+/**
+ * The out-of-service state an asset payload carries. Nothing new may start on
+ * an out-of-service asset (custody, bookings, check-out); anything already
+ * running can still end.
+ *
+ * Every field is OPTIONAL on the wire: a server that does not send the state
+ * omits all three, and the app then reads the asset as in service (see
+ * `isOutOfService` in `@shelf/labels`). Whether the key is present at all is
+ * also how the asset list decides that the server knows the state (see
+ * `listCarriesOutOfService` in `lib/out-of-service.ts`).
+ */
+export type AssetOutOfServiceFields = {
+  /** When the asset was taken out of service (ISO), `null` while in service. */
+  outOfServiceAt?: string | null;
+  /** Why it is out of service, `null` while in service. */
+  outOfServiceReason?: string | null;
+  /**
+   * When it is expected back: a bare `YYYY-MM-DD` calendar date, never an
+   * instant, so no time zone moves it. `null` when no date was given.
+   */
+  outOfServiceUntil?: string | null;
+};
+
+/**
+ * A kit member that is out of service, as kit payloads list them in
+ * `outOfServiceAssets` (`shapeMobileKitResponse` and the booking kit picker).
+ * Archived members are never listed. Any one refuses the whole kit for
+ * custody, bookings and check-out.
+ */
+export type OutOfServiceKitMember = {
+  id: string;
+  title: string;
+  /** ISO timestamp. */
+  outOfServiceAt: string;
+  outOfServiceReason: string | null;
+  /** A bare `YYYY-MM-DD` calendar date, or null. */
+  outOfServiceUntil: string | null;
+};
+
 export type AssetListItem = {
   id: string;
   title: string;
@@ -232,7 +271,8 @@ export type AssetListItem = {
    */
   kitCount?: number;
   custody: { custodian: { id: string; name: string } } | null;
-} & AssetQuantityFields;
+} & AssetQuantityFields &
+  AssetOutOfServiceFields;
 
 export type AssetsResponse = {
   assets: AssetListItem[];
@@ -489,7 +529,8 @@ export type AssetDetail = {
    * servers.
    */
   locationQuantity?: number | null;
-} & AssetQuantityFields;
+} & AssetQuantityFields &
+  AssetOutOfServiceFields;
 
 /**
  * One placement row of an asset: where units sit and whether the row is
@@ -538,6 +579,12 @@ export type ScannedKit = {
   archivedAssetCount?: number;
   /** Active members only. */
   assets: { id: string; status: string; availableToBook: boolean }[];
+  /**
+   * Active members that are out of service. Any one refuses the whole kit for
+   * custody and bookings. Absent from a server that does not send the state,
+   * and then read as none.
+   */
+  outOfServiceAssets?: OutOfServiceKitMember[];
 };
 
 export type QrResponse = {
@@ -574,7 +621,8 @@ export type QrResponse = {
           assetModelId?: string | null;
           category: { name: string } | null;
           location: { name: string } | null;
-        } & AssetQuantityFields)
+        } & AssetQuantityFields &
+          AssetOutOfServiceFields)
       | null;
     /** Set when the QR is linked to a kit instead of an asset */
     kit: ScannedKit | null;
@@ -645,7 +693,8 @@ export type BarcodeResponse = {
           assetModelId?: string | null;
           category: { name: string } | null;
           location: { name: string } | null;
-        } & AssetQuantityFields)
+        } & AssetQuantityFields &
+          AssetOutOfServiceFields)
       | null;
     /** Set when the barcode is linked to a kit instead of an asset */
     kit: ScannedKit | null;
@@ -666,6 +715,12 @@ export type KitListItem = {
   category: { id: string; name: string } | null;
   location: { id: string; name: string } | null;
   custody: { custodian: { id: string; name: string } } | null;
+  /**
+   * Active members that are out of service; the row then shows a "Has
+   * out-of-service asset" chip. Absent from a server that does not send it,
+   * and then read as none.
+   */
+  outOfServiceAssets?: OutOfServiceKitMember[];
 };
 
 export type KitsResponse = {
@@ -697,7 +752,7 @@ export type KitDetailAsset = {
   type?: AssetType;
   kitQuantity?: number;
   unitOfMeasure?: string | null;
-};
+} & AssetOutOfServiceFields;
 
 export type KitDetail = {
   id: string;
@@ -1043,7 +1098,7 @@ export type BookingAsset = {
    * trip. Absent from an older server.
    */
   dispositionedUnitsTotal?: number;
-};
+} & AssetOutOfServiceFields;
 
 /**
  * Per-asset check-in disposition for a QUANTITY_TRACKED asset: how many of the
@@ -1513,7 +1568,7 @@ export type AvailableAsset = {
   availableQuantity?: number | null;
   /** Units this booking already holds of the row (standalone slice), if any. */
   bookedQuantity?: number | null;
-};
+} & AssetOutOfServiceFields;
 
 export type AvailableAssetsResponse = {
   assets: AvailableAsset[];
@@ -1528,6 +1583,12 @@ export type AvailableKit = {
   id: string;
   name: string;
   status: string;
+  /**
+   * Members that are out of service. The picker shows such a kit disabled and
+   * names them; the server refuses it either way. Absent from a server that
+   * does not send it, and then read as none.
+   */
+  outOfServiceAssets?: OutOfServiceKitMember[];
 };
 
 export type AvailableKitsResponse = {
@@ -1687,6 +1748,12 @@ export type AuditExpectedAsset = {
    * shows an "Archived" badge. Absent on servers that predate archiving.
    */
   archivedAt?: string | null;
+  /**
+   * When the asset was taken out of service (ISO), `null` while in service.
+   * The row says "Out of service" on its meta line unless it is archived.
+   * Absent from a server that does not send it, and then read as in service.
+   */
+  outOfServiceAt?: string | null;
 };
 
 export type AuditScanData = {
@@ -1718,6 +1785,11 @@ export type AuditScanData = {
    * Absent on servers that predate archiving.
    */
   archivedAt?: string | null;
+  /**
+   * When the scanned asset was taken out of service (ISO), `null` while in
+   * service. Absent from a server that does not send it.
+   */
+  outOfServiceAt?: string | null;
   /**
    * Units expected and counted on this row. Both null for an individual
    * asset; `foundQuantity` null until counted. Absent on servers that predate
@@ -2084,6 +2156,42 @@ export type ReinstateAssetResponse = {
   asset: { id: string; archivedAt: null };
 };
 
+/**
+ * Response of `GET /api/mobile/asset/out-of-service?assetId=`: how many
+ * upcoming or ongoing bookings hold the asset, for the take-out sheet.
+ */
+export type OutOfServiceImpactResponse = {
+  activeBookingCount: number;
+};
+
+/** Body of `POST /api/mobile/asset/out-of-service`. */
+export type TakeOutOfServicePayload = {
+  assetId: string;
+  /** 3 to 200 characters; the server trims and collapses whitespace. */
+  reason: string;
+  /** Expected back, a bare `YYYY-MM-DD`, or null for none. */
+  until: string | null;
+};
+
+/** Response of `POST /api/mobile/asset/out-of-service`. */
+export type TakeOutOfServiceResponse = {
+  asset: {
+    id: string;
+    /** ISO timestamp. */
+    outOfServiceAt: string;
+    outOfServiceReason: string;
+    /** A bare `YYYY-MM-DD`, or null. */
+    outOfServiceUntil: string | null;
+  };
+  /** Book-by-model reservations the take-out left short of units. */
+  modelReservationsShort: number;
+};
+
+/** Response of `POST /api/mobile/asset/back-in-service`. */
+export type PutBackInServiceResponse = {
+  asset: { id: string; outOfServiceAt: null };
+};
+
 export type DashboardKPIs = {
   totalAssets: number;
   categories: number;
@@ -2109,10 +2217,20 @@ export type DashboardAsset = {
   mainImage: string | null;
   category: { id: string; name: string; color: string } | null;
   createdAt: string;
+  /**
+   * When the asset was taken out of service (ISO), `null` while in service.
+   * Absent from a server that does not send it, and then read as in service.
+   */
+  outOfServiceAt?: string | null;
 };
 
 export type DashboardResponse = {
   kpis: DashboardKPIs;
+  /**
+   * Asset counts per state, only the states that have assets. Besides the
+   * three statuses it can carry `OUT_OF_SERVICE`: out-of-service assets nobody
+   * holds, taken out of `AVAILABLE`, so the values still sum to the total.
+   */
   assetsByStatus: Record<string, number>;
   newestAssets: DashboardAsset[];
   upcomingBookings: DashboardBooking[];
