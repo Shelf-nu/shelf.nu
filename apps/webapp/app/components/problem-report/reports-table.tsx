@@ -5,10 +5,14 @@
  * per report and the line that says what just happened. The route's loader
  * supplies the rows in the shape `List` expects.
  *
+ * What is open and what was just said is decided in `list-state.ts`; this
+ * file lays the rows out and wires their controls to it.
+ *
  * @see {@link file://../../routes/_layout+/problem-reports._index.tsx}
+ * @see {@link file://./list-state.ts}
  * @see {@link file://./status-button.tsx}
  */
-import { useCallback, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useId, useMemo, useRef } from "react";
 import { useLoaderData, useLocation } from "react-router";
 import { ArchivedBadge } from "~/components/assets/archived-badge";
 import { List } from "~/components/list";
@@ -21,14 +25,13 @@ import type { ProblemReportListItem } from "~/modules/problem-report/list.server
 import type { ProblemReportStatusFilter as StatusFilterValue } from "~/modules/problem-report/status-filter";
 import type { loader } from "~/routes/_layout+/problem-reports._index";
 import { tw } from "~/utils/tw";
+import type { ProblemReportsListState } from "./list-state";
+import { useProblemReportsListState } from "./list-state";
 import { ProblemReportDetailsDialog } from "./report-details-dialog";
 import { ProblemReportReporter, ProblemReportStatusBadge } from "./report-meta";
 import { ProblemReportStatusButton } from "./status-button";
 import { ProblemReportStatusFilter } from "./status-filter";
-import {
-  ProblemReportStatusRegion,
-  useProblemReportStatusRegion,
-} from "./status-region";
+import { ProblemReportStatusRegion } from "./status-region";
 import { useProblemReportStatusRequest } from "./status-request";
 
 /** What the list says when a view has no reports and no search is active. */
@@ -77,78 +80,15 @@ const REPORT_CELL =
 const ACTION_CELL =
   "block max-w-none whitespace-normal pt-0 md:table-cell md:pt-4";
 
-/** The table's one report dialog, as the rows use it. */
-type ReportDialogs = {
-  /** The report whose dialog is open, or null. */
-  openReportId: string | null;
-  open: (reportId: string) => void;
-  close: () => void;
-  /** Whether the last close was caused by an answer; see `closedByAnswer`. */
-  keepFocusForAnswer: () => boolean;
-};
-
 /** The list with its filters. Reads the route's loader data. */
 export function ProblemReportsTable() {
   const { status, items } = useLoaderData<typeof loader>();
-  // Scoped to the filters in the URL: the message goes when the member
-  // changes the view, the search or the page.
+  // The view is the URL's filters, search and page: what is open and what
+  // was just said both end when it changes. The rules are in `list-state`.
   const { search } = useLocation();
-  const { message, tone, regionRef, announce } =
-    useProblemReportStatusRegion(search);
-  /**
-   * The report whose dialog is open, if any. Kept here, not in the rows, so
-   * there is one dialog at most and an answer to any row's request can close
-   * it: the line that reports the answer is on the page behind the dialog.
-   */
-  const [openReportId, setOpenReportId] = useState<string | null>(null);
-  /**
-   * Whether the dialog last closed because the server answered. Focus then
-   * goes to the line that says what happened, not back to the row that
-   * opened the dialog, which may be about to leave the list.
-   */
-  const closedByAnswer = useRef(false);
-
-  // A dialog ends with its row. When the report is no longer among the rows
-  // (another page or view, or it left the list), its id is dropped, so the
-  // dialog does not open by itself if the report is listed again later.
-  // Adjusted while rendering, so no frame shows a dialog without its row.
-  if (
-    openReportId !== null &&
-    !items.some((item) => item.id === openReportId)
-  ) {
-    setOpenReportId(null);
-  }
-
-  const dialogs = useMemo<ReportDialogs>(
-    () => ({
-      openReportId,
-      open: (reportId) => {
-        closedByAnswer.current = false;
-        setOpenReportId(reportId);
-      },
-      close: () => setOpenReportId(null),
-      keepFocusForAnswer: () => closedByAnswer.current,
-    }),
-    [openReportId]
-  );
-  // Every answer, accepted or refused, from any row: close the open dialog,
-  // whichever report it shows, then say what happened.
-  const announceChange = useCallback(
-    (sentence: string) => {
-      closedByAnswer.current = true;
-      setOpenReportId(null);
-      announce(sentence);
-    },
-    [announce]
-  );
-  const announceRefusal = useCallback(
-    (refusal: string) => {
-      closedByAnswer.current = true;
-      setOpenReportId(null);
-      announce(refusal, "refused");
-    },
-    [announce]
-  );
+  const rowIds = useMemo(() => items.map((item) => item.id), [items]);
+  const list = useProblemReportsListState({ scope: search, rowIds });
+  const { message, tone, regionRef } = list;
   const emptyState = EMPTY_STATES[status];
 
   return (
@@ -182,7 +122,7 @@ export function ProblemReportsTable() {
             </Th>
           </>
         }
-        extraItemComponentProps={{ announceChange, announceRefusal, dialogs }}
+        extraItemComponentProps={{ list }}
       />
     </ListContentWrapper>
   );
@@ -198,22 +138,25 @@ function ReportRow({
   extraProps,
 }: {
   item: ProblemReportListItem;
-  extraProps: {
-    announceChange: (message: string) => void;
-    announceRefusal: (message: string) => void;
-    dialogs: ReportDialogs;
-  };
+  extraProps: { list: ProblemReportsListState };
 }) {
-  const { announceChange, announceRefusal, dialogs } = extraProps;
+  const { list } = extraProps;
   /** The text button that opens the full report; focus returns to it. */
   const openerRef = useRef<HTMLElement>(null);
   const textId = useId();
-  // The row owns the request, so the answer is handled whether the row's
+  const { answer } = list;
+  // The row owns the request, so its answer is reported whether the row's
   // button or the dialog's was pressed, and whether or not a dialog is open
   // when it arrives.
   const request = useProblemReportStatusRequest({
-    onChanged: announceChange,
-    onRefused: announceRefusal,
+    onChanged: useCallback(
+      (sentence: string) => answer(sentence, "done"),
+      [answer]
+    ),
+    onRefused: useCallback(
+      (refusal: string) => answer(refusal, "refused"),
+      [answer]
+    ),
   });
   const resolved = item.resolvedAt !== null;
 
@@ -245,7 +188,7 @@ function ReportRow({
           // is its description, so it is still read after the name.
           aria-label={`Open report on ${item.asset.title}`}
           aria-describedby={textId}
-          onClick={() => dialogs.open(item.id)}
+          onClick={() => list.openDialog(item.id)}
         >
           <span id={textId} className="line-clamp-2 break-words">
             {item.content}
@@ -264,10 +207,10 @@ function ReportRow({
         <div className={tw("mt-3", BELOW_TABLET)}>{statusBadge}</div>
         <ProblemReportDetailsDialog
           report={item}
-          open={dialogs.openReportId === item.id}
-          onClose={dialogs.close}
+          open={list.openReportId === item.id}
+          onClose={list.closeDialog}
           returnFocusTo={() =>
-            dialogs.keepFocusForAnswer() ? null : openerRef.current
+            list.returnsFocusOnClose() ? openerRef.current : null
           }
           request={request}
         />
