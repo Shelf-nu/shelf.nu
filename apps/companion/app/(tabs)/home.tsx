@@ -35,6 +35,7 @@ import {
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
 import { AssetStatusBadge } from "@/components/asset-status-badge";
+import { assetStateWords } from "@/lib/out-of-service";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { DashboardSkeleton } from "@/components/skeleton-loader";
 import { announce } from "@/lib/a11y";
@@ -246,6 +247,10 @@ function HomeContent() {
       </View>
 
       {/* ── Assets by Status ─────────────────────── */}
+      {/* One row per key the server sends. `OUT_OF_SERVICE` counts the
+          out-of-service assets nobody holds, taken out of Available, and draws
+          red from the status palette with its label from @shelf/labels
+          (through formatStatus). */}
       {Object.keys(assetsByStatus).length > 0 && (
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Assets by Status</Text>
@@ -497,9 +502,10 @@ const AssetRow = memo(function AssetRow({
       style={styles.assetRow}
       onPress={onPress}
       activeOpacity={0.6}
-      accessibilityLabel={`Asset: ${asset.title}, ${formatStatus(
-        asset.status
-      )}${asset.category ? `, ${asset.category.name}` : ""}`}
+      accessibilityLabel={`Asset: ${asset.title}, ${assetStateWords({
+        status: asset.status,
+        outOfServiceAt: asset.outOfServiceAt,
+      }).join(", ")}${asset.category ? `, ${asset.category.name}` : ""}`}
       accessibilityRole="button"
     >
       {asset.mainImage ? (
@@ -526,7 +532,11 @@ const AssetRow = memo(function AssetRow({
       {/* Home lists active assets only: the dashboard leaves archived ones out. */}
       <AssetStatusBadge
         variant="home"
-        asset={{ status: asset.status, archivedAt: null }}
+        asset={{
+          status: asset.status,
+          archivedAt: null,
+          outOfServiceAt: asset.outOfServiceAt,
+        }}
       />
     </TouchableOpacity>
   );

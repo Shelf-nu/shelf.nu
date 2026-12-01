@@ -86,6 +86,36 @@ type StatusPillStyles = {
   text: { fontSize: number; fontWeight: "500" | "600" };
 };
 
+/** How a status pill and the chip beside it are laid out together. */
+type StatusChipStackStyle = {
+  flexDirection: "row" | "column";
+  alignItems: "center" | "flex-end";
+  flexWrap: "wrap" | "nowrap";
+  gap: number;
+};
+
+/**
+ * How a status pill and a chip drawn with it ("Out of service", "Has
+ * out-of-service asset") sit together. Beside a detail title there is room
+ * for the two in a row; on a list row the chip goes under the pill, so the
+ * title keeps its width at 375pt.
+ *
+ * @param variant - The pill's look
+ * @returns The container style
+ */
+export function statusChipStackStyle(
+  variant: StatusPillVariant
+): StatusChipStackStyle {
+  return variant === "header"
+    ? { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 4 }
+    : {
+        flexDirection: "column",
+        alignItems: "flex-end",
+        flexWrap: "nowrap",
+        gap: 4,
+      };
+}
+
 /**
  * The styles for one status pill look, ready for `StyleSheet.create`.
  *

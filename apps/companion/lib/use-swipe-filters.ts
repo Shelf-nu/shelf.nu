@@ -37,6 +37,9 @@ export function useSwipeFilters(
   const isSwipingRef = useRef(false);
   const enabledRef = useRef(enabled);
   const onFilterChangeRef = useRef(onFilterChange);
+  // The responder below is created once, so it reads the count through a ref:
+  // a list can gain a filter while it is on screen.
+  const filterCountRef = useRef(filterCount);
   // Read from the live window, not a value captured at import: a tablet
   // rotates and an iPad window resizes, and the slide distance follows.
   const { width: windowWidth } = useWindowDimensions();
@@ -49,6 +52,9 @@ export function useSwipeFilters(
   useEffect(() => {
     onFilterChangeRef.current = onFilterChange;
   }, [onFilterChange]);
+  useEffect(() => {
+    filterCountRef.current = filterCount;
+  }, [filterCount]);
   useEffect(() => {
     windowWidthRef.current = windowWidth;
   }, [windowWidth]);
@@ -151,7 +157,7 @@ export function useSwipeFilters(
         const swipedRight = dx > SWIPE_THRESHOLD || vx > VELOCITY_THRESHOLD;
         if (!swipedLeft && !swipedRight) return;
 
-        const count = filterCount; // captured at creation — but filterCount rarely changes
+        const count = filterCountRef.current;
         const current = activeIndexRef.current;
         let next: number;
 

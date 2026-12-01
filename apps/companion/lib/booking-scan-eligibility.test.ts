@@ -233,3 +233,99 @@ test("reports a kit whose eligible members are already in the list", () => {
   assert.equal(eligible.length, 0);
   assert.equal(reason?.title, "Already Covered");
 });
+
+// ── Out of service ──────────────────────────────────────
+//
+// Nothing new may start on an out-of-service asset, so one still to go out is
+// refused and its kit is refused whole, naming it. One already out, or back,
+// is running and is not in the way. The rows carry `outOfServiceAt` as the
+// booking detail sends it (`bookings.$bookingId.ts`, ASSET_OUT_OF_SERVICE_SELECT).
+
+const OUT_AT = "2026-11-30T09:15:00.000Z";
+
+test("rejects an out-of-service asset still to go out, with the server's words", () => {
+  const ctx = ctxOf([row({ id: "a1", outOfServiceAt: OUT_AT })]);
+  assert.deepEqual(checkoutBlocker({ id: "a1", title: "Drone" }, ctx), {
+    title: "Out of Service",
+    message:
+      '"Drone" is out of service and cannot be checked out. Ask an admin or manager to put it back in service.',
+  });
+  assert.deepEqual(
+    checkoutBlocker({ id: "a1", title: "Drone" }, { ...ctx, canPutBack: true })
+      ?.message,
+    '"Drone" is out of service and cannot be checked out. Put it back in service first.'
+  );
+});
+
+test("names out of service ahead of custody, which releasing would not fix", () => {
+  const ctx = ctxOf([
+    row({ id: "a1", status: "IN_CUSTODY", outOfServiceAt: OUT_AT }),
+  ]);
+  assert.equal(
+    checkoutBlocker({ id: "a1", title: "Drone" }, ctx)?.title,
+    "Out of Service"
+  );
+});
+
+test("an out-of-service asset already out or back keeps its own answer", () => {
+  const out = ctxOf([
+    row({ id: "a1", status: "CHECKED_OUT", outOfServiceAt: OUT_AT }),
+  ]);
+  assert.equal(
+    checkoutBlocker({ id: "a1", title: "Drone" }, out)?.title,
+    "Already Checked Out"
+  );
+  const back = ctxOf([row({ id: "a1", outOfServiceAt: OUT_AT })], ["a1"]);
+  assert.equal(
+    checkoutBlocker({ id: "a1", title: "Drone" }, back)?.title,
+    "Already Returned"
+  );
+});
+
+test("a row from a server without the state reads as in service", () => {
+  const ctx = ctxOf([row({ id: "a1" })]);
+  assert.equal(checkoutBlocker({ id: "a1", title: "Drone" }, ctx), null);
+});
+
+test("refuses the whole kit when a member still to go out is out of service", () => {
+  const ctx = ctxOf([
+    row({ id: "m1", title: "Camera", kitId: "kit-1" }),
+    row({ id: "m2", title: "Drone", kitId: "kit-1", outOfServiceAt: OUT_AT }),
+  ]);
+  const result = eligibleKitMembers(
+    { id: "kit-1", name: "Field kit", assets: [{ id: "m1" }, { id: "m2" }] },
+    ctx,
+    new Set()
+  );
+  assert.deepEqual(result, {
+    eligible: [],
+    reason: {
+      title: "Out of Service",
+      message:
+        'Kit "Field kit" cannot be checked out because "Drone" is out of service. Remove the kit from the booking or ask an admin or manager to put it back in service.',
+    },
+  });
+});
+
+test("a kit member that is out of service but already out does not hold the rest back", () => {
+  const ctx = ctxOf([
+    row({ id: "m1", title: "Camera", kitId: "kit-1" }),
+    row({
+      id: "m2",
+      title: "Drone",
+      kitId: "kit-1",
+      status: "CHECKED_OUT",
+      outOfServiceAt: OUT_AT,
+    }),
+  ]);
+  const result = eligibleKitMembers(
+    { id: "kit-1", name: "Field kit", assets: [{ id: "m1" }, { id: "m2" }] },
+    ctx,
+    new Set()
+  );
+  assert.equal(result.reason, null);
+  assert.deepEqual(
+    result.eligible.map((member) => member.id),
+    ["m1"]
+  );
+});

@@ -73,11 +73,12 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       assignedOnly: !canSeeAllAudits,
     });
 
-    // Session details, scans, and which of the audit's assets are archived
-    // (so the app can badge those rows), all in parallel. The archived read is
-    // scoped through the audit's own relations, so it needs no id list: an
-    // asset belongs to the audit when it is expected in it or was scanned in it.
-    const [{ session, expectedAssets }, scans, archivedAssets] =
+    // Session details, scans, and which of the audit's assets are archived or
+    // out of service (so the app can say so on those rows), all in parallel.
+    // The state read is scoped through the audit's own relations, so it needs
+    // no id list: an asset belongs to the audit when it is expected in it or
+    // was scanned in it. Assets in neither state are not read.
+    const [{ session, expectedAssets }, scans, flaggedAssets] =
       await Promise.all([
         getAuditSessionDetails({
           id: auditId,
@@ -86,19 +87,32 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         }),
         getAuditScans({ auditSessionId: auditId, organizationId }),
         db.asset.findMany({
+          // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: reads the archived and the out-of-service stamps together; `archivedAt` is named inside the first OR
           where: {
             organizationId,
-            archivedAt: { not: null },
-            OR: [
-              { auditEntries: { some: { auditSessionId: auditId } } },
-              { auditScans: { some: { auditSessionId: auditId } } },
+            AND: [
+              {
+                OR: [
+                  { archivedAt: { not: null } },
+                  { outOfServiceAt: { not: null } },
+                ],
+              },
+              {
+                OR: [
+                  { auditEntries: { some: { auditSessionId: auditId } } },
+                  { auditScans: { some: { auditSessionId: auditId } } },
+                ],
+              },
             ],
           },
-          select: { id: true, archivedAt: true },
+          select: { id: true, archivedAt: true, outOfServiceAt: true },
         }),
       ]);
     const archivedAtById = new Map(
-      archivedAssets.map((a) => [a.id, a.archivedAt?.toISOString() ?? null])
+      flaggedAssets.map((a) => [a.id, a.archivedAt?.toISOString() ?? null])
+    );
+    const outOfServiceAtById = new Map(
+      flaggedAssets.map((a) => [a.id, a.outOfServiceAt?.toISOString() ?? null])
     );
 
     // why: completing is assignee-gated server-side (requireAuditAssignee in
@@ -168,6 +182,9 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         custodianName: a.custodianName ?? null,
         // The app shows an "Archived" badge on the row. Null while active.
         archivedAt: archivedAtById.get(a.id) ?? null,
+        // The app says "Out of service" on the row, unless it is archived.
+        // Null while in service.
+        outOfServiceAt: outOfServiceAtById.get(a.id) ?? null,
       })),
       existingScans: scans.map((s) => ({
         id: s.id,
@@ -183,6 +200,9 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         // empty title, which is also what a pre-snapshot row looks like.
         assetDeleted: s.assetDeleted,
         archivedAt: s.assetId ? archivedAtById.get(s.assetId) ?? null : null,
+        outOfServiceAt: s.assetId
+          ? outOfServiceAtById.get(s.assetId) ?? null
+          : null,
         auditNotesCount: s.auditNotesCount,
         auditImagesCount: s.auditImagesCount,
         expectedQuantity: s.expectedQuantity,

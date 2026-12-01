@@ -1,0 +1,41 @@
+appId: com.shelf.companion.carlos
+---
+# Steps: the Scan tab flags the out-of-service asset before an assign-custody
+# submit, and leaves an in-service one clean. No login here.
+
+- openLink: "shelf://scanner"
+- tapOn:
+    text: "Allow"
+    optional: true
+- extendedWaitUntil:
+    visible: "Scanner action: .*"
+    timeout: 15000
+- tapOn:
+    text: "Close manual entry"
+    optional: true
+- tapOn:
+    text: "Clear all scanned items"
+    optional: true
+
+- tapOn: "Scanner action: Assign.*"
+- tapOn:
+    id: "dev-scan-toggle"
+- tapOn:
+    id: "dev-scan-input"
+- inputText: ${SHELF_TEST_OOS_QR_ID}
+- pressKey: enter
+# The scan card says "Out of service, so it can't be put in custody." for a
+# moment; the tray below is what stays, so the flow asserts that.
+- extendedWaitUntil:
+    visible: "1 item scanned"
+    timeout: 15000
+- tapOn:
+    text: "Close manual entry"
+    optional: true
+- assertVisible: "1 asset is out of service and can't be put in custody."
+- assertVisible: ".* • Out of service"
+- assertVisible:
+    id: "batch-drawer-submit"
+    enabled: false
+- takeScreenshot: out-of-service-scanner-assign
+- tapOn: "Clear all scanned items"

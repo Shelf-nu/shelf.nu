@@ -1,4 +1,3 @@
-import { ASSET_STATUS_LABELS } from "@shelf/labels";
 import { useState, useEffect, useCallback, useRef } from "react";
 import {
   View,
@@ -24,13 +23,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { api, type AssetListItem } from "@/lib/api";
 import { useOrg } from "@/lib/org-context";
 import { userHasPermission } from "@/lib/permissions";
-import {
-  formatStatus,
-  fontSize,
-  spacing,
-  borderRadius,
-  hitSlop,
-} from "@/lib/constants";
+import { fontSize, spacing, borderRadius, hitSlop } from "@/lib/constants";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
 import { ErrorBoundary } from "@/components/error-boundary";
@@ -44,25 +37,14 @@ import { isQuantityTracked, formatQuantity } from "@/lib/quantity-format";
 import { createLatestRequest } from "@/lib/latest-request";
 import { assetChangeVersion } from "@/lib/asset-refresh";
 import { listErrorView, planFocusRefresh } from "@/lib/asset-list-refresh";
+import {
+  assetListFilters,
+  MY_CUSTODY_FILTER_INDEX,
+} from "@/lib/asset-list-filters";
+import { assetStateWords, listCarriesOutOfService } from "@/lib/out-of-service";
 
 const PAGE_SIZE = 20;
 const keyExtractor = (item: AssetListItem) => item.id;
-
-/** Filter config — supports status filters and the special "My Custody" filter */
-type FilterConfig = { label: string; status: string; myCustody?: boolean };
-const FILTERS: FilterConfig[] = [
-  { label: "All", status: "" },
-  // why: sentence case ("My custody", not "My Custody") to sit consistently
-  // beside the @shelf/labels chips below, which are sentence case. This one has
-  // no package entry — it is not a status, it is a custodian filter.
-  { label: "My custody", status: "", myCustody: true },
-  // why: read from @shelf/labels, not hand-typed, so a chip spells a status
-  // exactly as the status badge on the rows below does (formatStatus).
-  { label: ASSET_STATUS_LABELS.AVAILABLE, status: "AVAILABLE" },
-  { label: ASSET_STATUS_LABELS.IN_CUSTODY, status: "IN_CUSTODY" },
-  { label: ASSET_STATUS_LABELS.CHECKED_OUT, status: "CHECKED_OUT" },
-];
-const MY_CUSTODY_INDEX = 1;
 
 export default function AssetsListScreen() {
   return (
@@ -101,8 +83,21 @@ function AssetsListContent() {
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [activeFilter, setActiveFilter] = useState(
-    myCustodyParam === "true" ? MY_CUSTODY_INDEX : 0
+    myCustodyParam === "true" ? MY_CUSTODY_FILTER_INDEX : 0
   );
+  // The workspace whose rows carried the out-of-service state, which decides
+  // whether the "Out of service" chip shows (see lib/asset-list-filters.ts).
+  // Once a row has shown it, it stays for that workspace; another workspace
+  // may sit on another server, so its own rows answer again.
+  const [outOfServiceOrgId, setOutOfServiceOrgId] = useState<string | null>(
+    null
+  );
+  const filters = assetListFilters(
+    !!currentOrg && outOfServiceOrgId === currentOrg.id
+  );
+  // A chip that went away with the workspace falls back to "All".
+  const filterIndex = activeFilter < filters.length ? activeFilter : 0;
+  const currentFilter = filters[filterIndex];
   const [totalPages, setTotalPages] = useState(0);
   const nextPage = useRef(1);
   const latestRequest = useRef(createLatestRequest()).current;
@@ -114,7 +109,7 @@ function AssetsListContent() {
     panHandlers: swipePanHandlers,
     animatedStyle: swipeAnimatedStyle,
     syncIndex,
-  } = useSwipeFilters(FILTERS.length, (newIndex) => {
+  } = useSwipeFilters(filters.length, (newIndex) => {
     Haptics.selectionAsync();
     setActiveFilter(newIndex);
   });
@@ -122,13 +117,13 @@ function AssetsListContent() {
   // Keep swipe hook in sync + auto-scroll pills to keep active one visible
   const filterScrollRef = useRef<ScrollViewInstance>(null);
   useEffect(() => {
-    syncIndex(activeFilter);
+    syncIndex(filterIndex);
     // ~80px avg pill width — scroll to rough center of active pill
     filterScrollRef.current?.scrollTo({
-      x: Math.max(0, activeFilter * 80 - 40),
+      x: Math.max(0, filterIndex * 80 - 40),
       animated: true,
     });
-  }, [activeFilter, syncIndex]);
+  }, [filterIndex, syncIndex]);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(searchInput.trim()), 400);
@@ -137,21 +132,19 @@ function AssetsListContent() {
 
   /** Requests one page of assets for the current search and filter. */
   const requestPage = useCallback(
-    (orgId: string, pageNum: number, signal: AbortSignal) => {
-      const filter = FILTERS[activeFilter];
-      return api.assets(
+    (orgId: string, pageNum: number, signal: AbortSignal) =>
+      api.assets(
         orgId,
         {
           search: debouncedSearch || undefined,
           page: pageNum,
           perPage: PAGE_SIZE,
-          status: filter.status || undefined,
-          myCustody: filter.myCustody || undefined,
+          status: currentFilter.status || undefined,
+          myCustody: currentFilter.myCustody || undefined,
         },
         { signal }
-      );
-    },
-    [debouncedSearch, activeFilter]
+      ),
+    [debouncedSearch, currentFilter]
   );
 
   /**
@@ -183,6 +176,9 @@ function AssetsListContent() {
       setError(null);
       setTotalPages(data.totalPages);
       nextPage.current = pageNum + 1;
+      if (listCarriesOutOfService(data.assets)) {
+        setOutOfServiceOrgId(currentOrg.id);
+      }
       if (reset) setAssets(data.assets);
       else
         setAssets((prev) => {
@@ -232,6 +228,7 @@ function AssetsListContent() {
       setError(null);
       setTotalPages(answers[answers.length - 1].data?.totalPages ?? 0);
       nextPage.current = pageCount + 1;
+      if (listCarriesOutOfService(rows)) setOutOfServiceOrgId(orgId);
       setAssets(rows);
       return true;
     },
@@ -290,9 +287,11 @@ function AssetsListContent() {
         nextPage.current = 1;
       });
     // why: search/filter changes intentionally re-fetch; fetchAssets and currentOrg are
-    // captured stably via useOrg context so we do not want them in deps (would cause loops)
+    // captured stably via useOrg context so we do not want them in deps (would cause loops).
+    // `currentFilter`, not the index: the chip a stored index names can change
+    // when the "Out of service" chip comes or goes, and the rows must follow it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [debouncedSearch, activeFilter]);
+  }, [debouncedSearch, currentFilter]);
 
   // The asset-change version the list reflects (see lib/asset-refresh.ts):
   // an asset edited elsewhere bypasses the freshness gate below.
@@ -427,7 +426,10 @@ function AssetsListContent() {
           style={styles.assetCard}
           onPress={() => router.push(`/(tabs)/assets/${item.id}`)}
           activeOpacity={0.6}
-          accessibilityLabel={`${item.title}, ${formatStatus(item.status)}${
+          accessibilityLabel={`${item.title}, ${assetStateWords({
+            status: item.status,
+            outOfServiceAt: item.outOfServiceAt,
+          }).join(", ")}${
             rowCode ? `, ${rowCode.label} ${rowCode.value}` : ""
           }${quantityLabel ? `, quantity ${quantityLabel}` : ""}${
             item.category ? `, ${item.category.name}` : ""
@@ -517,7 +519,11 @@ function AssetsListContent() {
           {/* The list endpoint returns active assets only, so no row is archived. */}
           <AssetStatusBadge
             variant="row"
-            asset={{ status: item.status, archivedAt: null }}
+            asset={{
+              status: item.status,
+              archivedAt: null,
+              outOfServiceAt: item.outOfServiceAt,
+            }}
           />
         </TouchableOpacity>
       );
@@ -607,12 +613,12 @@ function AssetsListContent() {
         contentContainerStyle={styles.filterRow}
         accessibilityRole="tablist"
       >
-        {FILTERS.map((f, i) => (
+        {filters.map((f, i) => (
           <TouchableOpacity
             key={f.myCustody ? "myCustody" : f.status || "all"}
             style={[
               styles.filterPill,
-              activeFilter === i && styles.filterPillActive,
+              filterIndex === i && styles.filterPillActive,
             ]}
             onPress={() => {
               Haptics.selectionAsync();
@@ -621,12 +627,12 @@ function AssetsListContent() {
             hitSlop={hitSlop.sm}
             accessibilityLabel={`Filter: ${f.label}`}
             accessibilityRole="tab"
-            accessibilityState={{ selected: activeFilter === i }}
+            accessibilityState={{ selected: filterIndex === i }}
           >
             <Text
               style={[
                 styles.filterPillText,
-                activeFilter === i && styles.filterPillTextActive,
+                filterIndex === i && styles.filterPillTextActive,
               ]}
             >
               {f.label}
@@ -669,20 +675,20 @@ function AssetsListContent() {
                   : // why: the custodian filter needs its own sentence — running
                   // its label through the status template yields "No my custody
                   // assets". The kits list already branches this way.
-                  FILTERS[activeFilter].myCustody
+                  currentFilter.myCustody
                   ? "No assets in your custody"
-                  : activeFilter > 0
-                  ? `No ${FILTERS[activeFilter].label.toLowerCase()} assets`
+                  : filterIndex > 0
+                  ? `No ${currentFilter.label.toLowerCase()} assets`
                   : "No assets yet"}
               </Text>
               <Text style={styles.emptyText}>
                 {debouncedSearch
                   ? "Try a different search term or clear filters"
-                  : activeFilter > 0
+                  : filterIndex > 0
                   ? "Try selecting a different status filter"
                   : "Create your first asset to start tracking"}
               </Text>
-              {!debouncedSearch && activeFilter === 0 && canCreate && (
+              {!debouncedSearch && filterIndex === 0 && canCreate && (
                 <TouchableOpacity
                   style={styles.emptyAction}
                   onPress={() => router.push("/(tabs)/assets/new")}

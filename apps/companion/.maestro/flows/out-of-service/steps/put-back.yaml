@@ -1,0 +1,39 @@
+appId: com.shelf.companion.carlos
+---
+# Steps: put the SHELF_TEST_OOS_* asset back in service from its card, as a
+# member holding `asset: out-of-service`. Leaves the asset in service, as the
+# flows found it. No login here.
+
+- openLink: "shelf://assets/${SHELF_TEST_OOS_ASSET_ID}"
+- extendedWaitUntil:
+    visible: ${SHELF_TEST_OOS_TITLE}
+    timeout: 20000
+- swipe:
+    start: "50%,35%"
+    end: "50%,75%"
+    duration: 600
+- extendedWaitUntil:
+    visible: "Put asset back in service"
+    timeout: 20000
+- waitForAnimationToEnd:
+    timeout: 5000
+- tapOn:
+    text: "Put asset back in service"
+    retryTapIfNoChange: true
+- extendedWaitUntil:
+    visible: "Put back in service\\?"
+    timeout: 5000
+- tapOn: "^Put back in service$"
+- extendedWaitUntil:
+    visible: "Asset back in service"
+    timeout: 20000
+- tapOn: "OK"
+- extendedWaitUntil:
+    notVisible:
+      id: "out-of-service-card"
+    timeout: 20000
+- assertVisible: "Available"
+- assertVisible:
+    text: ".*custody of asset"
+    enabled: true
+- takeScreenshot: out-of-service-put-back

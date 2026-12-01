@@ -13,13 +13,24 @@
  * `BookingAsset` row, which is also what the submit path patches in place: a
  * re-scan of something just checked out is rejected without a refetch.
  *
+ * An out-of-service asset still to go out is refused, and a kit with such a
+ * member is refused whole, naming it: nothing new may start on it, and the
+ * server refuses the check-out (`assertAssetsAreInService`). One already out,
+ * or already back, is not in the way.
+ *
  * Pure by design — no React Native, Expo or `@/` imports — so it runs under
  * Node's test runner via tsx.
  *
  * @see {@link file://./../app/(tabs)/scanner.tsx} the only consumer
  * @see {@link file://./booking-scan-eligibility.test.ts}
  */
+import {
+  kitsWithOutOfServiceAssetsRefusal,
+  outOfServiceAssetsRefusal,
+} from "@shelf/labels";
+
 import type { BookingAsset } from "./api/types";
+import { outOfServiceStillToGoOut } from "./out-of-service";
 
 /** Why a scan was refused: an alert title and the sentence under it. */
 export type ScanBlockReason = { title: string; message: string };
@@ -42,7 +53,15 @@ export type CheckoutEligibilityContext = {
   checkedInAssetIds: ReadonlySet<string>;
   /** The booking's asset rows, carrying the booking-scoped quantity counts. */
   bookedAssets: readonly BookingAsset[];
+  /**
+   * Whether the operator holds `asset: out-of-service`, which decides how an
+   * out-of-service refusal tells them to move on. Absent reads as no.
+   */
+  canPutBack?: boolean;
 };
+
+/** The alert title for an out-of-service refusal. */
+const OUT_OF_SERVICE_TITLE = "Out of Service";
 
 /** The identity a QR scan yields: enough to find the row and name it in an alert. */
 export type ScannedAssetIdentity = { id: string; title: string };
@@ -97,6 +116,19 @@ export function checkoutBlocker(
     };
   }
 
+  // Ahead of custody: releasing it would not make it checkable-out.
+  if (outOfServiceStillToGoOut(row, false)) {
+    return {
+      title: OUT_OF_SERVICE_TITLE,
+      message: outOfServiceAssetsRefusal({
+        titles: [scanned.title],
+        action: "checkout",
+        fix: "put-back",
+        canPutBack: ctx.canPutBack === true,
+      }),
+    };
+  }
+
   if (row.status === "IN_CUSTODY") {
     return {
       title: "In Custody",
@@ -130,6 +162,9 @@ export type ScannedKitIdentity = {
  * the phone is stored as standalone rows, so the booking rows alone do not
  * name every member.
  *
+ * A member still to go out that is out of service refuses the whole kit, and
+ * the reason names it: the kit is not quietly sent without it.
+ *
  * @param kit The resolved kit, with the asset ids it contains.
  * @param ctx The booking's membership sets and asset rows.
  * @param alreadyScannedIds Asset ids already sitting in the scan list.
@@ -155,6 +190,28 @@ export function eligibleKitMembers(
       reason: {
         title: "Not in This Booking",
         message: `None of "${kit.name}"'s assets are part of this booking.`,
+      },
+    };
+  }
+
+  const outOfServiceMembers = members.filter((row) =>
+    outOfServiceStillToGoOut(row, ctx.checkedInAssetIds.has(row.id))
+  );
+  if (outOfServiceMembers.length > 0) {
+    return {
+      eligible: [],
+      reason: {
+        title: OUT_OF_SERVICE_TITLE,
+        message: kitsWithOutOfServiceAssetsRefusal({
+          kits: [
+            {
+              name: kit.name,
+              outOfServiceTitles: outOfServiceMembers.map((row) => row.title),
+            },
+          ],
+          action: "checkout",
+          canPutBack: ctx.canPutBack === true,
+        }),
       },
     };
   }
