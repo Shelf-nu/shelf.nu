@@ -36,6 +36,10 @@ import {
 } from "~/modules/barcode/validation";
 import { getCustodyCardHolderUserId } from "~/modules/custody/utils";
 import {
+  KIT_MEMBER_OUT_OF_SERVICE_SELECT,
+  outOfServiceKitMembers,
+} from "~/modules/kit/out-of-service-members";
+import {
   assertKitDeleteConfirmed,
   deleteKit,
   emitAssetKitDetachmentNotes,
@@ -129,7 +133,9 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
               id: true,
               asset: {
                 select: {
-                  id: true,
+                  // `id`, plus what names the members behind the header's
+                  // out-of-service chip.
+                  ...KIT_MEMBER_OUT_OF_SERVICE_SELECT,
                   status: true,
                   // `type` powers the qty-aware unavailability guard in
                   // ActionsDropdown — QUANTITY_TRACKED assets don't block
@@ -655,6 +661,9 @@ export default function KitDetails() {
           <KitStatusBadge
             status={kit.status}
             availableToBook={!kitHasUnavailableAssets}
+            outOfServiceMembers={outOfServiceKitMembers(
+              kit.assetKits.map((ak) => ak.asset)
+            )}
           />
         }
         slots={{

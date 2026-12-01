@@ -22,7 +22,11 @@ import {
   seedFormSelectionAtom,
 } from "~/atoms/list";
 import { AssetImage } from "~/components/assets/asset-image/component";
-import { AssetStatusBadge } from "~/components/assets/asset-status-badge";
+import {
+  ASSET_STATUS_FILTER_LABELS,
+  AssetStatusBadge,
+  outOfServiceFieldsOf,
+} from "~/components/assets/asset-status-badge";
 import { ASSET_SORTING_OPTIONS } from "~/components/assets/assets-index/filters";
 import { ListItemTagsColumn } from "~/components/assets/assets-index/list-item-tags-column";
 import { CategoryBadge } from "~/components/assets/category-badge";
@@ -401,7 +405,10 @@ export default function AddAssetsToLocation() {
         className="justify-between !border-t-0 border-b px-6 md:flex"
         slots={{
           "left-of-search": (
-            <StatusFilter statusItems={ASSET_STATUS_FILTER_ITEMS} />
+            <StatusFilter
+              statusItems={ASSET_STATUS_FILTER_ITEMS}
+              labels={ASSET_STATUS_FILTER_LABELS}
+            />
           ),
           "right-of-search": (
             <SortBy
@@ -705,6 +712,8 @@ const RowComponent = ({
                 status={item.status}
                 availableToBook={item.availableToBook}
                 asset={item}
+                isArchived={!!item.archivedAt}
+                outOfService={outOfServiceFieldsOf(item)}
               />
             </div>
           </div>

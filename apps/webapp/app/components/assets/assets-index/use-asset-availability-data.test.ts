@@ -141,6 +141,30 @@ describe("useAssetAvailabilityData", () => {
     });
   });
 
+  it("carries the archived and out-of-service columns the row's status badge reads", () => {
+    const items = [
+      {
+        id: "asset-oos",
+        title: "Broken Tripod",
+        status: "AVAILABLE",
+        availableToBook: true,
+        archivedAt: null,
+        outOfServiceAt: "2026-12-01T09:30:00.000Z",
+        outOfServiceReason: "Leg snapped",
+        outOfServiceUntil: "2026-12-10",
+      },
+    ] as unknown as Items;
+
+    const { result } = renderHook(() => useAssetAvailabilityData(items));
+
+    expect(result.current.resources[0].extendedProps).toMatchObject({
+      archivedAt: null,
+      outOfServiceAt: "2026-12-01T09:30:00.000Z",
+      outOfServiceReason: "Leg snapped",
+      outOfServiceUntil: "2026-12-10",
+    });
+  });
+
   it("emits no events for assets carrying neither booking shape", () => {
     const items = [
       { id: "asset-none", title: "No Bookings Asset" },

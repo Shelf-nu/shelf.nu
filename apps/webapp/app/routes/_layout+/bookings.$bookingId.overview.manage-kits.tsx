@@ -75,6 +75,7 @@ import {
 } from "~/modules/booking/service.server";
 import { stillOutOnOverdueKitSlice } from "~/modules/booking/utils.server";
 import { getBookingModelTabData } from "~/modules/booking-model-request/service.server";
+import { outOfServiceKitMembers } from "~/modules/kit/out-of-service-members";
 import { getPaginatedAndFilterableKits } from "~/modules/kit/service.server";
 import { createNotes } from "~/modules/note/service.server";
 import { getUserByID } from "~/modules/user/service.server";
@@ -1119,6 +1120,10 @@ function Row({ item: kit }: { item: KitForBooking }) {
       })
     : null;
 
+  const outOfServiceMembers = outOfServiceKitMembers(
+    kit.assetKits.map((ak) => ak.asset)
+  );
+
   // For Case 1: Check if kit is checked out in current booking
   // This happens when kit status is CHECKED_OUT and has bookings with current booking ID
   const isCheckedOutInCurrentBooking =
@@ -1154,12 +1159,16 @@ function Row({ item: kit }: { item: KitForBooking }) {
               </span>
               <div className="flex flex-col items-start gap-2 lg:flex-row lg:items-center">
                 {/* Case 1: Show KitStatusBadge if checked out in current booking */}
+                {/*
+                  `availableToBook` is held true on purpose on both badges:
+                  it only draws the "Not bookable" chip, and the availability
+                  label beside them says the same in its own words.
+                */}
                 <When truthy={isCheckedOutInCurrentBooking}>
                   <KitStatusBadge
                     status={KitStatus.CHECKED_OUT}
-                    availableToBook={
-                      !kit.assetKits.some((ak) => !ak.asset.availableToBook)
-                    }
+                    availableToBook
+                    outOfServiceMembers={outOfServiceMembers}
                   />
                 </When>
                 {/* Show regular status badge for other available kits */}
@@ -1171,9 +1180,8 @@ function Row({ item: kit }: { item: KitForBooking }) {
                 >
                   <KitStatusBadge
                     status={kit.status}
-                    availableToBook={
-                      !kit.assetKits.some((ak) => !ak.asset.availableToBook)
-                    }
+                    availableToBook
+                    outOfServiceMembers={outOfServiceMembers}
                   />
                 </When>
                 <KitAvailabilityLabel kit={kit} />

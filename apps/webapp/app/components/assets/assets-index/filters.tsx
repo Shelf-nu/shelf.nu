@@ -1,4 +1,5 @@
 import { TriangleAlertIcon } from "lucide-react";
+import { ASSET_STATUS_FILTER_LABELS } from "~/components/assets/asset-status-badge";
 import { StatusFilter } from "~/components/booking/status-filter";
 import DynamicDropdown from "~/components/dynamic-dropdown/dynamic-dropdown";
 import { ChevronRight } from "~/components/icons/library";
@@ -62,7 +63,10 @@ export function AssetIndexFilters({
         slots={{
           "left-of-search": (
             <div className="flex items-center gap-2">
-              <StatusFilter statusItems={ASSET_STATUS_FILTER_ITEMS} />
+              <StatusFilter
+                statusItems={ASSET_STATUS_FILTER_ITEMS}
+                labels={ASSET_STATUS_FILTER_LABELS}
+              />
             </div>
           ),
           "right-of-search": (
