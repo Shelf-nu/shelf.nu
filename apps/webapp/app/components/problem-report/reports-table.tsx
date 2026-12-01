@@ -20,6 +20,7 @@ import { Td, Th } from "~/components/table";
 import type { ProblemReportListItem } from "~/modules/problem-report/list.server";
 import type { ProblemReportStatusFilter as StatusFilterValue } from "~/modules/problem-report/status-filter";
 import type { loader } from "~/routes/_layout+/problem-reports._index";
+import { tw } from "~/utils/tw";
 import { ProblemReportDetailsDialog } from "./report-details-dialog";
 import { ProblemReportReporter, ProblemReportStatusBadge } from "./report-meta";
 import { ProblemReportStatusButton } from "./status-button";
@@ -45,6 +46,26 @@ const EMPTY_STATES: Record<StatusFilterValue, { title: string; text: string }> =
       text: "Members report a problem from an asset's Actions menu. Their reports are listed here.",
     },
   };
+
+/**
+ * How the row adapts to the room it has, so the status and the action are on
+ * screen without scrolling sideways at every width:
+ *
+ * - from 1400px: six columns (report, asset, reporter, date, status, action).
+ *   Six columns need about 1100px next to the open sidebar. A 1280px window
+ *   has less, and would leave the report text a few words per line;
+ * - from `md` to 1400px: the asset, reporter and date move under the report
+ *   text, leaving three columns;
+ * - below `md`: the status and the action move under the report text too,
+ *   leaving one column.
+ *
+ * A cell and its stacked copy are never shown together: each pair uses one
+ * of these classes and its opposite.
+ */
+const WIDE_ONLY = "hidden min-[1400px]:table-cell";
+const BELOW_WIDE = "min-[1400px]:hidden";
+const FROM_TABLET = "hidden md:table-cell";
+const BELOW_TABLET = "md:hidden";
 
 /** The list with its filters. Reads the route's loader data. */
 export function ProblemReportsTable() {
@@ -76,11 +97,11 @@ export function ProblemReportsTable() {
         headerChildren={
           <>
             <Th>Report</Th>
-            <Th>Asset</Th>
-            <Th>Reported by</Th>
-            <Th>Reported</Th>
-            <Th>Status</Th>
-            <Th>
+            <Th className={WIDE_ONLY}>Asset</Th>
+            <Th className={WIDE_ONLY}>Reported by</Th>
+            <Th className={WIDE_ONLY}>Reported</Th>
+            <Th className={FROM_TABLET}>Status</Th>
+            <Th className={FROM_TABLET}>
               <span className="sr-only">Action</span>
             </Th>
           </>
@@ -93,7 +114,8 @@ export function ProblemReportsTable() {
 
 /**
  * One report: its text (truncated, opens the full report), the asset, the
- * reporter, the date, the status and the status button.
+ * reporter, the date, the status and the status button. Where each piece
+ * sits depends on the width; see the classes above.
  */
 function ReportRow({
   item,
@@ -107,9 +129,34 @@ function ReportRow({
   const openerRef = useRef<HTMLElement>(null);
   const resolved = item.resolvedAt !== null;
 
+  const assetLink = (
+    <span className="flex min-w-0 items-center gap-2">
+      <Button
+        className="truncate hover:underline"
+        to={`/assets/${item.asset.id}/overview`}
+        variant="link-gray"
+      >
+        {item.asset.title}
+      </Button>
+      {item.asset.archivedAt ? <ArchivedBadge /> : null}
+    </span>
+  );
+  const reporter = <ProblemReportReporter reporter={item.reporter} />;
+  const reportedAt = <DateS date={item.createdAt} includeTime />;
+  const statusBadge = <ProblemReportStatusBadge resolved={resolved} />;
+  /** Rendered once per place it can show; only one place is displayed. */
+  const statusButton = (
+    <ProblemReportStatusButton
+      reportId={item.id}
+      resolved={resolved}
+      reportLabel={item.asset.title}
+      onChanged={extraProps.announce}
+    />
+  );
+
   return (
     <>
-      <Td className="w-full min-w-48 max-w-0 whitespace-normal">
+      <Td className="w-full max-w-0 whitespace-normal">
         <Button
           ref={openerRef}
           type="button"
@@ -120,6 +167,22 @@ function ReportRow({
         >
           <span className="line-clamp-2 break-words">{item.content}</span>
         </Button>
+        <div
+          className={tw(
+            "mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-gray-600",
+            BELOW_WIDE
+          )}
+        >
+          {assetLink}
+          {reporter}
+          {reportedAt}
+        </div>
+        <div
+          className={tw("mt-3 flex flex-wrap items-start gap-3", BELOW_TABLET)}
+        >
+          {statusBadge}
+          {statusButton}
+        </div>
         <ProblemReportDetailsDialog
           report={item}
           open={detailsOpen}
@@ -131,35 +194,11 @@ function ReportRow({
           }}
         />
       </Td>
-      <Td>
-        <div className="flex items-center gap-2">
-          <Button
-            className="hover:underline"
-            to={`/assets/${item.asset.id}/overview`}
-            variant="link-gray"
-          >
-            {item.asset.title}
-          </Button>
-          {item.asset.archivedAt ? <ArchivedBadge /> : null}
-        </div>
-      </Td>
-      <Td>
-        <ProblemReportReporter reporter={item.reporter} />
-      </Td>
-      <Td>
-        <DateS date={item.createdAt} includeTime />
-      </Td>
-      <Td>
-        <ProblemReportStatusBadge resolved={resolved} />
-      </Td>
-      <Td>
-        <ProblemReportStatusButton
-          reportId={item.id}
-          resolved={resolved}
-          reportLabel={item.asset.title}
-          onChanged={extraProps.announce}
-        />
-      </Td>
+      <Td className={WIDE_ONLY}>{assetLink}</Td>
+      <Td className={WIDE_ONLY}>{reporter}</Td>
+      <Td className={WIDE_ONLY}>{reportedAt}</Td>
+      <Td className={FROM_TABLET}>{statusBadge}</Td>
+      <Td className={FROM_TABLET}>{statusButton}</Td>
     </>
   );
 }
