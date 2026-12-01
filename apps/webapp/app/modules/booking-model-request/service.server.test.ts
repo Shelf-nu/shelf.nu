@@ -859,6 +859,39 @@ describe("getAssetModelAvailability", () => {
       bookingCall?.[0]?.select?.bookingAssets?.where?.asset?.archivedAt
     ).toBeNull();
   });
+
+  it("leaves out-of-service assets out of the pool, in all three reads", async () => {
+    stageTotal(3);
+    stageInCustody(0);
+    stageReservedConcrete(0);
+    stageReservedViaRequest(0, 0);
+
+    await getAssetModelAvailability({
+      assetModelId: MODEL_ID,
+      organizationId: ORG_ID,
+      bookingId: BOOKING_ID,
+      from,
+      to,
+    });
+
+    // An out-of-service unit can't be booked either. All three reads leave it
+    // out: counted in none, it is deducted from none.
+    type AssetFilter = { outOfServiceAt?: unknown };
+    const firstArgs = (fn: unknown) =>
+      (fn as { mock: { calls: unknown[][] } }).mock.calls[0]?.[0] as {
+        where: AssetFilter & { asset?: AssetFilter };
+        select?: { bookingAssets?: { where?: { asset?: AssetFilter } } };
+      };
+    expect(firstArgs(db.asset.groupBy).where).toMatchObject({
+      outOfServiceAt: null,
+    });
+    expect(firstArgs(db.custody.findMany).where.asset).toMatchObject({
+      outOfServiceAt: null,
+    });
+    expect(
+      firstArgs(db.booking.findMany).select?.bookingAssets?.where?.asset
+    ).toMatchObject({ outOfServiceAt: null });
+  });
 });
 
 describe("measureModelPoolPeak", () => {
@@ -3779,7 +3812,15 @@ describe("getBookingModelTabData", () => {
     const expectedWhere = {
       organizationId: ORG_ID,
       OR: [
-        { assets: { some: { type: "INDIVIDUAL", archivedAt: null } } },
+        {
+          assets: {
+            some: {
+              type: "INDIVIDUAL",
+              archivedAt: null,
+              outOfServiceAt: null,
+            },
+          },
+        },
         { id: { in: ["model-reserved"] } },
       ],
     };
@@ -5288,6 +5329,45 @@ describe("assertModelUnitsNotReservedElsewhere", () => {
     await expect(
       guard([NEW_UNIT], { windowChanged: true, window: addedDays })
     ).resolves.toBeUndefined();
+  });
+
+  it("does not charge an extension for an out-of-service unit the booking has out", async () => {
+    // The model has two units. This ongoing booking has one of them out, and
+    // that unit was taken out of service, so the pool is the other unit
+    // alone, and another booking is owed it over the added days: nothing is
+    // free. The booking's own unit is not in that pool, so extending it takes
+    // nothing a reservation could draw on.
+    stagePool({ total: 1, requestedElsewhere: 1 });
+    // @ts-expect-error mocked
+    db.asset.findMany.mockResolvedValue([
+      {
+        id: NEW_UNIT.id,
+        assetModelId: MODEL_ID,
+        outOfServiceAt: new Date("2026-03-01T09:00:00.000Z"),
+        custody: [],
+      },
+    ]);
+
+    await expect(
+      guard([NEW_UNIT], {
+        status: BookingStatus.ONGOING,
+        windowChanged: true,
+      })
+    ).resolves.toBeUndefined();
+  });
+
+  it("refuses the same extension when the unit the booking has out is in service", async () => {
+    // The same pool, but the booking's unit is a unit of it: the extension
+    // keeps the one unit the other booking is owed.
+    stagePool({ total: 1, requestedElsewhere: 1 });
+    stageHeldUnits([NEW_UNIT.id]);
+
+    await expect(
+      guard([NEW_UNIT], {
+        status: BookingStatus.ONGOING,
+        windowChanged: true,
+      })
+    ).rejects.toMatchObject({ status: 400 });
   });
 
   it("names custody and units booked by name elsewhere when they shrink the pool", async () => {

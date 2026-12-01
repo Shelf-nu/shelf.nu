@@ -30,7 +30,9 @@
  * The scanned-only flow runs two transactions. If the check-out step fails, the
  * units stay assigned but not out, the state Manage assets leaves, and the
  * operator finishes with "Scan to check out" or submits the same scan again:
- * units already on the booking are not assigned twice.
+ * units already on the booking are not assigned twice. A scan naming an
+ * out-of-service unit, or a kit holding one, is refused before the first of
+ * the two, so it never leaves the scan half done.
  *
  * @see {@link file://./service.server.ts}
  * @see {@link file://./../booking-settings/explicit-checkout.ts}
@@ -38,6 +40,7 @@
 import { AssetType, BookingStatus, type Booking } from "@prisma/client";
 import { db } from "~/database/db.server";
 import { assertScannedUnitsAreNotKitMembers } from "~/modules/booking/kit-member-scan-guard.server";
+import { assertBookingStartIsInService } from "~/modules/booking/out-of-service-guard.server";
 import {
   addScannedAssetsToBooking,
   assertRequestApprovedWithinTx,
@@ -319,6 +322,21 @@ async function checkOutScannedUnits(
     });
   }
   assertExpiredChoiceMade(booking, args.checkoutIntentChoice);
+
+  // Every scanned unit leaves below, in a later transaction than the one that
+  // assigns the new ones, and a scanned unit already on the booking is judged
+  // only there. So the whole scan is asked about here, before the first
+  // write: an out-of-service unit, or a scanned kit holding one that is still
+  // to go out, refuses it with nothing assigned.
+  await assertBookingStartIsInService({
+    assetIds: scannedKits.looseAssetIds,
+    kitIds,
+    organizationId,
+    action: "checkout",
+    fix: "remove-from-list",
+    actorUserId: userId,
+    bookingId,
+  });
 
   // A refused check-out leaves the scanned units assigned, and the booking
   // allows one standalone row per asset, so a retry of the same scan assigns

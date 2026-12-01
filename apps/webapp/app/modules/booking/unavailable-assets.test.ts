@@ -7,7 +7,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildArchivedAssets,
+  buildOutOfServiceAssets,
   buildUnavailableAssets,
+  isOutOfServiceAndStillToGoOut,
 } from "./unavailable-assets";
 
 function row(
@@ -129,6 +131,85 @@ describe("buildArchivedAssets", () => {
   it("is empty when nothing on the booking is archived", () => {
     expect(
       buildArchivedAssets([{ id: "b", title: "Tripod", kit: null }])
+    ).toEqual([]);
+  });
+});
+
+describe("isOutOfServiceAndStillToGoOut", () => {
+  const BROKEN = new Date("2026-11-30T09:00:00Z");
+
+  it.each([
+    {
+      name: "out of service and not sent out yet",
+      slice: { checkedOutAt: null, archivedAt: null, outOfServiceAt: BROKEN },
+      expected: true,
+    },
+    {
+      name: "out of service, already sent out on this booking",
+      slice: { checkedOutAt: BROKEN, archivedAt: null, outOfServiceAt: BROKEN },
+      expected: false,
+    },
+    {
+      name: "out of service and archived (the archived rule owns it)",
+      slice: { checkedOutAt: null, archivedAt: BROKEN, outOfServiceAt: BROKEN },
+      expected: false,
+    },
+    {
+      name: "in service",
+      slice: { checkedOutAt: null, archivedAt: null, outOfServiceAt: null },
+      expected: false,
+    },
+    {
+      name: "a row from a payload without the state",
+      slice: {},
+      expected: false,
+    },
+  ])("$name: $expected", ({ slice, expected }) => {
+    expect(isOutOfServiceAndStillToGoOut(slice)).toBe(expected);
+  });
+});
+
+describe("buildOutOfServiceAssets", () => {
+  const BROKEN = "2026-11-30T09:00:00Z";
+
+  it("names each out-of-service asset still to go out once, a kit member with its kit", () => {
+    expect(
+      buildOutOfServiceAssets([
+        { id: "a", title: "Drill", outOfServiceAt: BROKEN, kit: null },
+        { id: "b", title: "Saw", outOfServiceAt: null, kit: null },
+        {
+          id: "c",
+          title: "Lens",
+          outOfServiceAt: new Date(BROKEN),
+          kit: { name: "Camera Kit" },
+        },
+        // The same asset on a second slice is named once.
+        { id: "a", title: "Drill", outOfServiceAt: BROKEN, kit: null },
+      ])
+    ).toEqual([
+      { id: "a", title: "Drill", kitName: null },
+      { id: "c", title: "Lens", kitName: "Camera Kit" },
+    ]);
+  });
+
+  it("leaves out an asset the booking already sent out, and an archived one", () => {
+    expect(
+      buildOutOfServiceAssets([
+        {
+          id: "a",
+          title: "Drill",
+          outOfServiceAt: BROKEN,
+          checkedOutAt: BROKEN,
+          kit: null,
+        },
+        {
+          id: "b",
+          title: "Saw",
+          outOfServiceAt: BROKEN,
+          archivedAt: BROKEN,
+          kit: null,
+        },
+      ])
     ).toEqual([]);
   });
 });

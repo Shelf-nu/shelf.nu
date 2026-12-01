@@ -44,6 +44,7 @@
 import type { Asset, BookingModelRequest } from "@prisma/client";
 import { AssetType, BookingStatus, Prisma } from "@prisma/client";
 import type { ITXClientDenyList } from "@prisma/client/runtime/library";
+import { isOutOfService } from "@shelf/labels";
 import type { ExtendedPrismaClient } from "~/database/db.server";
 import { db } from "~/database/db.server";
 import type { ModelReservationShortfall } from "~/modules/asset/archive-shortfall";
@@ -651,6 +652,23 @@ function sumQuantityByModel(rows: CustodyOnModelRow[]): Map<string, number> {
   return byModel;
 }
 
+/**
+ * A unit of a model's pool: an asset book-by-model can hand out.
+ *
+ * INDIVIDUAL only, because QUANTITY_TRACKED assets have their own quantity
+ * booking path. Not archived and not out of service, because neither can be
+ * booked. Every read that measures a pool uses this one definition, on both
+ * sides of the comparison: the pool itself ({@link getAssetModelAvailabilities})
+ * and the units a booking is charged for holding ({@link readOwnNamedUnits}).
+ * Filtering only the pool would charge a booking for a unit the pool no
+ * longer counts, and refuse it over nothing.
+ */
+const MODEL_POOL_UNIT = {
+  type: AssetType.INDIVIDUAL,
+  archivedAt: null,
+  outOfServiceAt: null,
+} satisfies Prisma.AssetWhereInput;
+
 /** Arguments for {@link getAssetModelAvailabilities}. */
 type GetAssetModelAvailabilitiesArgs = Omit<
   GetAssetModelAvailabilityArgs,
@@ -707,24 +725,21 @@ export async function getAssetModelAvailabilities({
     const unitOfTheseModels: Prisma.AssetWhereInput = {
       organizationId,
       assetModelId: { in: ids },
-      type: AssetType.INDIVIDUAL,
-      archivedAt: null,
+      ...MODEL_POOL_UNIT,
     };
 
     const [totalRows, custodyRows, otherBookings] = await Promise.all([
-      // INDIVIDUAL assets of these models in the org. QUANTITY_TRACKED
-      // assets aren't part of the model-request flow (they have their own
-      // quantity booking path).
-      // Archived assets are out of service and can't be booked (issue #382),
-      // so they are not part of the pool. The custody and booking reads below
-      // read the same asset set, so the subtraction stays coherent.
+      // The pool: see `MODEL_POOL_UNIT`. The custody and booking reads below
+      // read the same asset set, so the subtraction stays coherent: a unit
+      // that is not in the pool is deducted from it nowhere.
       client.asset.groupBy({
         by: ["assetModelId"],
+        // The same filter as `unitOfTheseModels`, written inline: `groupBy`
+        // infers its row type from a literal argument.
         where: {
           organizationId,
           assetModelId: { in: ids },
-          type: AssetType.INDIVIDUAL,
-          archivedAt: null,
+          ...MODEL_POOL_UNIT,
         },
         _count: { _all: true },
       }),
@@ -1103,12 +1118,14 @@ export type ModelReservationGuardClient = RawQueryClient &
         select: {
           id: true;
           assetModelId: true;
+          outOfServiceAt: true;
           custody: { select: { id: true }; take: 1 };
         };
       }) => Promise<
         Array<{
           id: string;
           assetModelId: string | null;
+          outOfServiceAt: Date | null;
           custody: Array<{ id: string }>;
         }>
       >;
@@ -1198,10 +1215,18 @@ function groupAssetIdsByModel(
 
 /** Units of one model a booking holds by name, and how many are in custody. */
 type OwnNamedUnits = {
-  /** Distinct asset ids, standalone and kit-driven alike. */
+  /**
+   * Distinct asset ids, standalone and kit-driven alike, that are units of the
+   * pool. Out-of-service units the booking holds are not among them.
+   */
   unitIds: Set<string>;
   /** How many of those units a custodian is holding. */
   inCustody: number;
+  /**
+   * The units the booking holds that are out of service. They are not part of
+   * the pool, so they are charged to neither side of a pool comparison.
+   */
+  outOfServiceUnitIds: Set<string>;
 };
 
 /**
@@ -1220,6 +1245,11 @@ type OwnNamedUnits = {
  * - **Custody is already deducted.** `available` subtracts every unit of the
  *   model a custodian holds. Charging such a unit again as a named one refuses
  *   a booking that took nothing a foreign reservation could have drawn on.
+ * - **Out-of-service units are not pool units.** The pool leaves them out
+ *   (`MODEL_POOL_UNIT`), so a booking that holds one, for instance a unit
+ *   taken out of service while it was checked out, is not charged for it.
+ *   They are returned apart, in `outOfServiceUnitIds`, so a caller holding
+ *   the booking's asset ids can leave them out of its own count too.
  *
  * @param args.assetModelIds - Models to report on; others are ignored
  * @returns One entry per model that has at least one held unit
@@ -1246,7 +1276,8 @@ export async function readOwnNamedUnits({
     select: {
       id: true,
       assetModelId: true,
-      // Existence only — the count of rows is irrelevant, a unit is either in
+      outOfServiceAt: true,
+      // Existence only: the count of rows is irrelevant, a unit is either in
       // someone's hands or it is not.
       custody: { select: { id: true }, take: 1 },
     },
@@ -1258,8 +1289,11 @@ export async function readOwnNamedUnits({
     const entry = byModel.get(row.assetModelId) ?? {
       unitIds: new Set<string>(),
       inCustody: 0,
+      outOfServiceUnitIds: new Set<string>(),
     };
-    if (!entry.unitIds.has(row.id)) {
+    if (isOutOfService(row)) {
+      entry.outOfServiceUnitIds.add(row.id);
+    } else if (!entry.unitIds.has(row.id)) {
       entry.unitIds.add(row.id);
       if (row.custody.length > 0) entry.inCustody += 1;
     }
@@ -1437,10 +1471,17 @@ export async function assertModelUnitsNotReservedElsewhere({
 
   const isDraft = bookingStatus === BookingStatus.DRAFT;
   const claims: ModelClaim[] = [];
-  for (const [assetModelId, newAssetIds] of newAssetIdsByModel) {
+  for (const [assetModelId, candidateAssetIds] of newAssetIdsByModel) {
     const held = heldByModel.get(assetModelId);
     const heldAssetIds = held?.unitIds ?? new Set<string>();
-    const addedUnits = [...newAssetIds].filter(
+    // An out-of-service unit the booking holds is not a unit of the pool, so
+    // it is charged to neither side. Without this a window change on a
+    // booking that has such a unit out would be measured as claiming a unit
+    // the pool no longer counts, and be refused over nothing.
+    const newAssetIds = [...candidateAssetIds].filter(
+      (assetId) => !held?.outOfServiceUnitIds.has(assetId)
+    );
+    const addedUnits = newAssetIds.filter(
       (assetId) => !heldAssetIds.has(assetId)
     ).length;
     const remaining = remainingByModel.get(assetModelId) ?? 0;
@@ -2345,16 +2386,14 @@ export async function getBookingModelTabData({
       : {};
 
     // Models with something to book, plus those this booking already
-    // reserves. Mirrors the asset filter `total` counts in
+    // reserves. The same pool unit `total` counts in
     // `getAssetModelAvailabilities`, so a listed model never shows "No assets".
     const withAssetsWhere: Prisma.AssetModelWhereInput = showModelsWithoutAssets
       ? {}
       : {
           OR: [
             {
-              assets: {
-                some: { type: AssetType.INDIVIDUAL, archivedAt: null },
-              },
+              assets: { some: MODEL_POOL_UNIT },
             },
             {
               id: { in: booking.modelRequests.map((r) => r.assetModelId) },

@@ -33,6 +33,9 @@ import { mobileUserContext } from "@helpers/mobile-user-context";
 vi.mock("~/database/db.server", () => ({
   db: {
     booking: { findFirst: vi.fn() },
+    // The route's read of the listed kits' out-of-service members; none of
+    // these kits has one.
+    assetKit: { findMany: vi.fn().mockResolvedValue([]) },
   },
 }));
 
@@ -152,5 +155,64 @@ describe("GET /api/mobile/bookings/available-kits: currentBookingId", () => {
     expect(listMock).toHaveBeenCalledWith(
       expect.objectContaining({ currentBookingId: undefined })
     );
+  });
+});
+
+describe("GET /api/mobile/bookings/available-kits: out-of-service members", () => {
+  it("names each kit's out-of-service members, with the expected-back date as a bare date", async () => {
+    // why: the kit's memberships are database rows; one member is out of
+    // service, expected back on a calendar date Prisma hands over as UTC
+    // midnight.
+    vi.mocked(db.assetKit.findMany).mockResolvedValue([
+      {
+        kitId: "kit-1",
+        asset: {
+          id: "asset-lens",
+          title: "Lens",
+          outOfServiceAt: new Date("2026-11-30T09:00:00.000Z"),
+          outOfServiceReason: "Cracked housing",
+          outOfServiceUntil: new Date("2026-12-20T00:00:00.000Z"),
+        },
+      },
+    ] as never);
+
+    const result = await get();
+    assertIsDataWithResponseInit(result);
+
+    expect(result.data).toMatchObject({
+      kits: [
+        {
+          id: "kit-1",
+          name: "Mic kit",
+          status: "AVAILABLE",
+          outOfServiceAssets: [
+            {
+              id: "asset-lens",
+              title: "Lens",
+              outOfServiceAt: new Date("2026-11-30T09:00:00.000Z"),
+              outOfServiceReason: "Cracked housing",
+              outOfServiceUntil: "2026-12-20",
+            },
+          ],
+        },
+      ],
+    });
+    // Archived members are not asked for: a kit is booked without them.
+    expect(vi.mocked(db.assetKit.findMany).mock.calls[0][0]?.where).toEqual({
+      kitId: { in: ["kit-1"] },
+      organizationId: "org-1",
+      asset: { archivedAt: null, outOfServiceAt: { not: null } },
+    });
+  });
+
+  it("gives a kit with every member in service an empty list", async () => {
+    vi.mocked(db.assetKit.findMany).mockResolvedValue([]);
+
+    const result = await get();
+    assertIsDataWithResponseInit(result);
+
+    expect(result.data).toMatchObject({
+      kits: [{ id: "kit-1", outOfServiceAssets: [] }],
+    });
   });
 });

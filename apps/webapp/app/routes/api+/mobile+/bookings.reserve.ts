@@ -14,6 +14,11 @@ import {
 } from "~/modules/api/mobile-auth.server";
 import { parseMobileBody } from "~/modules/api/mobile-body.server";
 import {
+  MOBILE_OUT_OF_SERVICE_STATUS,
+  mobileOutOfServiceRefusalFrom,
+} from "~/modules/api/mobile-out-of-service.server";
+import {
+  assertBookingDeparturesAreInService,
   getBookingFlags,
   reserveBooking,
 } from "~/modules/booking/service.server";
@@ -214,6 +219,19 @@ export async function action({ request }: ActionFunctionArgs) {
       });
     }
 
+    // An out-of-service asset, or a kit holding one, is refused before the
+    // generic answer below, with the guard's own sentence: it names the asset
+    // and the way out, which "unavailable" would not for an asset that is
+    // both. `reserveBooking` asks again inside its transaction.
+    if (flags.hasOutOfServiceAssets) {
+      await assertBookingDeparturesAreInService({
+        bookingId: booking.id,
+        organizationId,
+        action: "reserve",
+        actorUserId: userId,
+      });
+    }
+
     if (flags.hasUnavailableAssets) {
       throw new ShelfError({
         cause: null,
@@ -314,6 +332,15 @@ export async function action({ request }: ActionFunctionArgs) {
       isPendingApproval: reserved.approvedAt === null,
     });
   } catch (cause) {
+    // An out-of-service refusal keeps the guard's own sentence and its
+    // machine-readable `reason`, whatever the service wrapped it in.
+    const outOfServiceRefusal = mobileOutOfServiceRefusalFrom(cause);
+    if (outOfServiceRefusal) {
+      return data(
+        { error: outOfServiceRefusal },
+        { status: MOBILE_OUT_OF_SERVICE_STATUS }
+      );
+    }
     const reason = makeShelfError(cause, { userId });
     // why: message-only by contract. The companion's shared API client
     // flattens every response to `json.error.message` (lib/api/client.ts) and

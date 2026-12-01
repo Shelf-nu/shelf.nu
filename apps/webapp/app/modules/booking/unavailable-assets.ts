@@ -14,6 +14,7 @@
  *   whether Reserve is blocked at all. This module only explains its verdict,
  *   and must read the same field for the two to agree.
  */
+import { isOutOfService } from "@shelf/labels";
 
 /** One blocking asset, and the kit it sits in on this booking. */
 export type UnavailableAssetRow = {
@@ -104,4 +105,77 @@ export function buildArchivedAssets(
   }
 
   return archived;
+}
+
+/**
+ * One slice of a booking with what decides whether its asset holds the
+ * booking back for being out of service.
+ */
+type OutOfServiceSliceState = {
+  /** `BookingAsset.checkedOutAt`: set once this booking has sent the slice out. */
+  checkedOutAt?: Date | string | null;
+  archivedAt?: Date | string | null;
+  outOfServiceAt?: Date | string | null;
+};
+
+/**
+ * Whether a slice holds its booking back because its asset is out of service.
+ *
+ * Only a slice the booking has not sent out yet does: an asset taken out of
+ * service after it went out started before, and may come back. An archived
+ * asset is left to the archived rule, which refuses it with its own sentence.
+ * The server refuses Reserve and Check out on the same terms
+ * (`assertBookingDeparturesAreInService`); `getBookingFlags` and
+ * {@link buildOutOfServiceAssets} both ask this one question so the flag and
+ * the names it explains cannot disagree.
+ *
+ * @param slice - The slice's check-out marker with its asset's two stamps
+ * @returns `true` when the asset is out of service and still to go out
+ */
+export function isOutOfServiceAndStillToGoOut(
+  slice: OutOfServiceSliceState
+): boolean {
+  return !slice.checkedOutAt && !slice.archivedAt && isOutOfService(slice);
+}
+
+/** A booking row with what {@link buildOutOfServiceAssets} reads. */
+type BookingAssetOutOfServiceRow = OutOfServiceSliceState & {
+  id: string;
+  title: string;
+  kit: { name: string } | null;
+};
+
+/**
+ * Names every out-of-service asset the booking still has to send out.
+ *
+ * Taking an asset out of service leaves its bookings as they are, so one can
+ * sit on a draft, a reservation or an ongoing booking. The booking is then
+ * refused at Reserve and at check-out until the asset is removed or put back
+ * in service. A kit member is named with its kit, because the kit is refused
+ * whole. Same shape and order rules as {@link buildUnavailableAssets};
+ * `getBookingFlags` asks {@link isOutOfServiceAndStillToGoOut} for
+ * `hasOutOfServiceAssets`.
+ *
+ * @param rows - The booking's asset rows, one per `BookingAsset` slice, each
+ *   with that slice's `checkedOutAt`.
+ * @returns The out-of-service assets still to go out, in the order they
+ *   appear, each at most once.
+ */
+export function buildOutOfServiceAssets(
+  rows: BookingAssetOutOfServiceRow[]
+): UnavailableAssetRow[] {
+  const seen = new Set<string>();
+  const outOfService: UnavailableAssetRow[] = [];
+
+  for (const row of rows) {
+    if (!isOutOfServiceAndStillToGoOut(row) || seen.has(row.id)) continue;
+    seen.add(row.id);
+    outOfService.push({
+      id: row.id,
+      title: row.title,
+      kitName: row.kit?.name ?? null,
+    });
+  }
+
+  return outOfService;
 }

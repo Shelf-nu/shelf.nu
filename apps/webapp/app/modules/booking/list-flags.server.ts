@@ -4,7 +4,7 @@
  * The five bookings-list loaders (`bookings._index`, `me.bookings`,
  * `kits.$kitId.bookings`, `assets.$assetId.bookings`,
  * `settings.team.users.$userId.bookings`) all render the same row component,
- * and that row reads four flags that are not answerable from the booking
+ * and that row reads five flags that are not answerable from the booking
  * record alone:
  *
  * - **`hasStockConflict`** ("Stock conflict" pill): owned by
@@ -12,6 +12,9 @@
  *   reused here unchanged.
  * - **`hasUnavailableAssets`** ("Includes unavailable assets" pill): see
  *   {@link getBookingIdsWithUnavailableAssets}.
+ * - **`hasOutOfServiceAssets`**: whether the booking still has an
+ *   out-of-service asset to send out, which Reserve and Check out refuse, see
+ *   {@link getBookingIdsWithOutOfServiceAssets}.
  * - **`hasItemsToCheckOut`**: whether the row's "Check out remaining" button
  *   would find something to send, see {@link getBookingIdsWithItemsToCheckOut}.
  * - **`canPrintCheckinReceipt`**: whether the row's check-in receipt entry is
@@ -42,6 +45,10 @@ import {
   checkoutSessionsToLogsByAsset,
   computeSlicesRemainingToCheckOut,
 } from "./checkout-attribution";
+import {
+  OUT_OF_SERVICE_ASSET,
+  SLICE_STILL_TO_GO_OUT,
+} from "./out-of-service-guard.server";
 import {
   decorateBookingsWithStockConflicts,
   type BookingForStockConflictLookup,
@@ -130,6 +137,62 @@ export async function getBookingIdsWithUnavailableAssets({
       cause,
       message:
         "Something went wrong while checking the bookings for unavailable assets.",
+      additionalData: { organizationId, bookingCount: bookingIds.length },
+      label,
+    });
+  }
+}
+
+/**
+ * Returns the subset of `bookingIds` that still have an out-of-service asset
+ * to send out.
+ *
+ * Reserve and Check out refuse such a booking until the asset is removed or
+ * put back in service, so the row can say so before the click. Asked per
+ * slice: only a slice the booking has not sent out counts, so an asset taken
+ * out of service while it was out on the booking does not flag it. Kit
+ * members count, as their slices do. Settled bookings are left alone, for the
+ * reason {@link SETTLED_BOOKING_STATUSES} gives.
+ *
+ * @param args.bookingIds - Booking ids on the current page
+ * @param args.organizationId - Caller's organization, which scopes the query
+ * @param args.db - Prisma client or active transaction; defaults to `db`
+ * @returns The ids whose Reserve or Check out the server would refuse over an
+ *   out-of-service asset
+ * @throws {ShelfError} If the query fails
+ */
+export async function getBookingIdsWithOutOfServiceAssets({
+  bookingIds,
+  organizationId,
+  db: dbOrTx = db,
+}: {
+  bookingIds: string[];
+  organizationId: string;
+  db?: Pick<typeof db, "booking">;
+}): Promise<Set<string>> {
+  if (bookingIds.length === 0) {
+    return new Set();
+  }
+
+  try {
+    const rows = await dbOrTx.booking.findMany({
+      where: {
+        id: { in: bookingIds },
+        organizationId,
+        status: { notIn: SETTLED_BOOKING_STATUSES },
+        bookingAssets: {
+          some: { ...SLICE_STILL_TO_GO_OUT, asset: OUT_OF_SERVICE_ASSET },
+        },
+      },
+      select: { id: true },
+    });
+
+    return new Set(rows.map((row) => row.id));
+  } catch (cause) {
+    throw new ShelfError({
+      cause,
+      message:
+        "Something went wrong while checking the bookings for out-of-service assets.",
       additionalData: { organizationId, bookingCount: bookingIds.length },
       label,
     });
@@ -463,8 +526,9 @@ function flagOrNone(
 
 /**
  * Loader helper: decorates a bookings-list page's rows with the two pill flags,
- * the "items still to check out" flag the row's check-out button reads and the
- * "check-in receipt printable" flag the row's quick actions read.
+ * the "items still to check out" flag the row's check-out button reads, the
+ * "check-in receipt printable" flag the row's quick actions read and the
+ * "out-of-service asset still to go out" flag.
  *
  * Runs the lookups concurrently: they are independent, and serialising them
  * would put more round trips on the critical path of every bookings list.
@@ -473,7 +537,8 @@ function flagOrNone(
  *   `{ id, status, from, to }`; extra fields are preserved)
  * @param args.organizationId - Caller's organization, which scopes every query
  * @returns The same rows, each extended with `hasStockConflict`,
- *   `hasUnavailableAssets`, `hasItemsToCheckOut` and `canPrintCheckinReceipt`
+ *   `hasUnavailableAssets`, `hasItemsToCheckOut`, `canPrintCheckinReceipt`
+ *   and `hasOutOfServiceAssets`
  */
 export async function decorateBookingsForList<
   B extends BookingForStockConflictLookup,
@@ -490,38 +555,50 @@ export async function decorateBookingsForList<
       hasUnavailableAssets: boolean;
       hasItemsToCheckOut: boolean;
       canPrintCheckinReceipt: boolean;
+      hasOutOfServiceAssets: boolean;
     }
   >
 > {
   const bookingIds = bookings.map((booking) => booking.id);
   const context = { organizationId, bookingCount: bookings.length };
 
-  const [withStockConflicts, unavailableIds, itemsToCheckOutIds, receiptIds] =
-    await Promise.all([
-      // The stock decorator swallows its own failures; the other two have to
-      // swallow theirs too, or a decorative flag takes the list down.
-      decorateBookingsWithStockConflicts({ bookings, organizationId }),
-      flagOrNone(
-        getBookingIdsWithUnavailableAssets({ bookingIds, organizationId }),
-        "Failed to check the bookings for unavailable assets; rendering the bookings list without that badge.",
-        context
-      ),
-      flagOrNone(
-        getBookingIdsWithItemsToCheckOut({ bookingIds, organizationId }),
-        "Failed to check the bookings for items still to check out; rendering the bookings list without the row's Check out remaining button.",
-        context
-      ),
-      flagOrNone(
-        getBookingIdsWithCheckinReceipt({ bookingIds, organizationId }),
-        "Failed to check the bookings for a printable check-in receipt; rendering the bookings list without that action.",
-        context
-      ),
-    ]);
+  const [
+    withStockConflicts,
+    unavailableIds,
+    itemsToCheckOutIds,
+    receiptIds,
+    outOfServiceIds,
+  ] = await Promise.all([
+    // The stock decorator swallows its own failures; the other two have to
+    // swallow theirs too, or a decorative flag takes the list down.
+    decorateBookingsWithStockConflicts({ bookings, organizationId }),
+    flagOrNone(
+      getBookingIdsWithUnavailableAssets({ bookingIds, organizationId }),
+      "Failed to check the bookings for unavailable assets; rendering the bookings list without that badge.",
+      context
+    ),
+    flagOrNone(
+      getBookingIdsWithItemsToCheckOut({ bookingIds, organizationId }),
+      "Failed to check the bookings for items still to check out; rendering the bookings list without the row's Check out remaining button.",
+      context
+    ),
+    flagOrNone(
+      getBookingIdsWithCheckinReceipt({ bookingIds, organizationId }),
+      "Failed to check the bookings for a printable check-in receipt; rendering the bookings list without that action.",
+      context
+    ),
+    flagOrNone(
+      getBookingIdsWithOutOfServiceAssets({ bookingIds, organizationId }),
+      "Failed to check the bookings for out-of-service assets; rendering the bookings list without that flag.",
+      context
+    ),
+  ]);
 
   return withStockConflicts.map((booking) => ({
     ...booking,
     hasUnavailableAssets: unavailableIds.has(booking.id),
     hasItemsToCheckOut: itemsToCheckOutIds.has(booking.id),
     canPrintCheckinReceipt: receiptIds.has(booking.id),
+    hasOutOfServiceAssets: outOfServiceIds.has(booking.id),
   }));
 }

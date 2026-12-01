@@ -424,6 +424,10 @@ export async function assertKitsHaveActiveAssets(
  * @param args.canPutBack Whether the reader holds `asset: out-of-service`.
  * @param args.actorUserId The acting user, read only on refusal to decide
  *   `canPutBack` when the caller did not pass it.
+ * @param args.ignoreMembersSentOutOnBookingId A booking that holds the kits.
+ *   A member that booking has already sent out (its slice there carries
+ *   `checkedOutAt`) started before it went out of service, so it neither
+ *   blocks the rest of its kit nor is named.
  * @throws {ShelfError} 400 with `additionalData.reason`
  *   (`OUT_OF_SERVICE_REFUSAL_REASON`), `outOfServiceKitIds` and
  *   `outOfServiceAssetIds`, in the input's kit order.
@@ -436,19 +440,32 @@ export async function assertKitsHaveNoOutOfServiceAssets(
     action,
     canPutBack,
     actorUserId,
+    ignoreMembersSentOutOnBookingId,
   }: {
     kitIds: string[];
     organizationId: string;
     action: OutOfServiceRefusedAction;
     canPutBack?: boolean;
     actorUserId?: string;
+    ignoreMembersSentOutOnBookingId?: string;
   }
 ): Promise<void> {
   if (kitIds.length === 0) return;
 
   const uniqueKitIds = [...new Set(kitIds)];
   const outOfServiceMember = {
-    asset: { archivedAt: null, outOfServiceAt: { not: null } },
+    asset: {
+      archivedAt: null,
+      outOfServiceAt: { not: null },
+      ...(ignoreMembersSentOutOnBookingId && {
+        bookingAssets: {
+          none: {
+            bookingId: ignoreMembersSentOutOnBookingId,
+            checkedOutAt: { not: null },
+          },
+        },
+      }),
+    },
   } satisfies Prisma.AssetKitWhereInput;
 
   const kits = await client.kit.findMany({
