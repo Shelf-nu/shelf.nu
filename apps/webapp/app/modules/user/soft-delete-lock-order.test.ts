@@ -95,6 +95,16 @@ describe("softDeleteUser lock order", () => {
     expect(db.$transaction).toHaveBeenCalledTimes(1);
   });
 
+  it("gives the deletion transaction a 15s budget", async () => {
+    await softDeleteUser("user-1");
+
+    // It moves every entity the user owns in each workspace and can wait on
+    // audit transactions holding the membership lock.
+    expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      timeout: 15_000,
+    });
+  });
+
   it("locks every membership, in workspace order, before the first write", async () => {
     vi.mocked(db.user.findUniqueOrThrow).mockResolvedValueOnce({
       id: "user-1",
