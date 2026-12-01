@@ -311,11 +311,14 @@ describe("GET /api/mobile/dashboard — asset list scope", () => {
     const countWheres = vi
       .mocked(db.asset.count)
       .mock.calls.map((call) => call[0]!.where as Prisma.AssetWhereInput);
+    const groupByWheres = vi
+      .mocked(db.asset.groupBy)
+      .mock.calls.map((call) => call[0]!.where as Prisma.AssetWhereInput);
     return {
       total: countWheres.find((where) => !where.custody),
       myCustody: countWheres.find((where) => where.custody),
-      byStatus: vi.mocked(db.asset.groupBy).mock.calls[0]![0]!
-        .where as Prisma.AssetWhereInput,
+      // The status counts run once per side of `outOfServiceAt`.
+      byStatus: groupByWheres,
       newest: vi.mocked(db.asset.findMany).mock.calls[0]![0]!
         .where as Prisma.AssetWhereInput,
     };
@@ -327,15 +330,30 @@ describe("GET /api/mobile/dashboard — asset list scope", () => {
       actAs(role);
 
       const { total, byStatus, newest } = await captureAssetWheres();
+      // The scope's own shape is pinned in list-scope.server.test.ts.
+      const scope = bookableListScopeWhere({ holderUserId: CALLER_USER_ID });
 
-      for (const where of [total, byStatus, newest]) {
+      for (const where of [total, newest]) {
         expect(where).toEqual({
           organizationId: ORG_ID,
           archivedAt: null,
-          // The scope's own shape is pinned in list-scope.server.test.ts.
-          AND: [bookableListScopeWhere({ holderUserId: CALLER_USER_ID })],
+          AND: [scope],
         });
       }
+      expect(byStatus).toEqual([
+        {
+          organizationId: ORG_ID,
+          archivedAt: null,
+          outOfServiceAt: null,
+          AND: [scope],
+        },
+        {
+          organizationId: ORG_ID,
+          archivedAt: null,
+          outOfServiceAt: { not: null },
+          AND: [scope],
+        },
+      ]);
     }
   );
 
@@ -357,8 +375,101 @@ describe("GET /api/mobile/dashboard — asset list scope", () => {
 
     const { total, byStatus, newest } = await captureAssetWheres();
 
-    for (const where of [total, byStatus, newest]) {
+    for (const where of [total, newest]) {
       expect(where).toEqual({ organizationId: ORG_ID, archivedAt: null });
     }
+    expect(byStatus).toEqual([
+      { organizationId: ORG_ID, archivedAt: null, outOfServiceAt: null },
+      {
+        organizationId: ORG_ID,
+        archivedAt: null,
+        outOfServiceAt: { not: null },
+      },
+    ]);
+  });
+});
+
+describe("GET /api/mobile/dashboard: assets by status", () => {
+  /**
+   * Answers the two status groupBys: `inService` for the one over assets with
+   * no `outOfServiceAt`, `outOfService` for the other.
+   */
+  function statusGroups({
+    inService,
+    outOfService,
+  }: {
+    inService: { status: string; count: number }[];
+    outOfService: { status: string; count: number }[];
+  }) {
+    // why: the groupBy result is the database's answer; the partition of it
+    // into the payload is the subject.
+    vi.mocked(db.asset.groupBy).mockImplementation(((args: {
+      where: Prisma.AssetWhereInput;
+    }) =>
+      Promise.resolve(
+        (args.where.outOfServiceAt === null ? inService : outOfService).map(
+          ({ status, count }) => ({ status, _count: { id: count } })
+        )
+      )) as unknown as typeof db.asset.groupBy);
+  }
+
+  /** Runs the loader and returns the `assetsByStatus` it answered with. */
+  async function assetsByStatus() {
+    const response = (await loader(
+      createLoaderArgs({
+        request: new Request(
+          `http://localhost:3000/api/mobile/dashboard?orgId=${ORG_ID}`
+        ),
+      })
+    )) as unknown as { data: { assetsByStatus: Record<string, number> } };
+    return response.data.assetsByStatus;
+  }
+
+  it("adds an OUT_OF_SERVICE key taken out of AVAILABLE, so the counts still sum", async () => {
+    actAs(OrganizationRoles.ADMIN);
+    statusGroups({
+      inService: [
+        { status: "AVAILABLE", count: 5 },
+        { status: "IN_CUSTODY", count: 2 },
+      ],
+      outOfService: [
+        { status: "AVAILABLE", count: 3 },
+        { status: "CHECKED_OUT", count: 1 },
+      ],
+    });
+
+    const byStatus = await assetsByStatus();
+
+    expect(byStatus).toEqual({
+      AVAILABLE: 5,
+      IN_CUSTODY: 2,
+      // A held out-of-service asset keeps its status, as its badge does.
+      CHECKED_OUT: 1,
+      OUT_OF_SERVICE: 3,
+    });
+    expect(Object.values(byStatus).reduce((sum, n) => sum + n, 0)).toBe(11);
+  });
+
+  it("sends no OUT_OF_SERVICE key, and no empty status, when nothing is out of service", async () => {
+    actAs(OrganizationRoles.ADMIN);
+    statusGroups({
+      inService: [
+        { status: "AVAILABLE", count: 5 },
+        { status: "IN_CUSTODY", count: 2 },
+      ],
+      outOfService: [],
+    });
+
+    expect(await assetsByStatus()).toEqual({ AVAILABLE: 5, IN_CUSTODY: 2 });
+  });
+
+  it("drops AVAILABLE when every unheld asset is out of service", async () => {
+    actAs(OrganizationRoles.ADMIN);
+    statusGroups({
+      inService: [],
+      outOfService: [{ status: "AVAILABLE", count: 4 }],
+    });
+
+    expect(await assetsByStatus()).toEqual({ OUT_OF_SERVICE: 4 });
   });
 });

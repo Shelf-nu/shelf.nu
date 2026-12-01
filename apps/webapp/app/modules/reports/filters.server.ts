@@ -24,9 +24,17 @@
  */
 
 import type { BookingStatus } from "@prisma/client";
-import { AssetStatus, type CustomFieldType, Prisma } from "@prisma/client";
-import { ASSET_STATUS_LABELS, BOOKING_STATUS_LABELS } from "@shelf/labels";
+import { type CustomFieldType, Prisma } from "@prisma/client";
+import {
+  ASSET_DISPLAY_STATE_LABELS,
+  BOOKING_STATUS_LABELS,
+} from "@shelf/labels";
 import { db } from "~/database/db.server";
+import {
+  ASSET_STATUS_FILTER_VALUES,
+  parseAssetStatusFilterValue,
+  type AssetStatusFilterValue,
+} from "~/modules/asset/status-filter";
 import { MEASURABLE_BOOKING_STATUSES } from "~/modules/booking/lateness";
 import { ShelfError } from "~/utils/error";
 import { resolveTeamMemberName } from "~/utils/user";
@@ -93,7 +101,8 @@ function declares(reportDef: ReportDefinition, type: FilterType): boolean {
 /**
  * Status choices differ by what the report counts: booking reports filter
  * bookings by the statuses compliance can measure, asset reports filter
- * assets by their own status.
+ * assets by their own status plus "Out of service", under the display rule
+ * the asset index uses (see `status-filter.ts`).
  */
 function statusOptionsFor(reportDef: ReportDefinition): ReportStatusOption[] {
   if (!declares(reportDef, "status")) return [];
@@ -103,9 +112,9 @@ function statusOptionsFor(reportDef: ReportDefinition): ReportStatusOption[] {
       label: BOOKING_STATUS_LABELS[status as BookingStatus],
     }));
   }
-  return Object.values(AssetStatus).map((status) => ({
+  return ASSET_STATUS_FILTER_VALUES.map((status) => ({
     value: status,
-    label: ASSET_STATUS_LABELS[status],
+    label: ASSET_DISPLAY_STATE_LABELS[status],
   }));
 }
 
@@ -113,7 +122,10 @@ function statusOptionsFor(reportDef: ReportDefinition): ReportStatusOption[] {
 function narrowStatuses(
   reportDef: ReportDefinition,
   statuses: string[]
-): { assetStatuses: AssetStatus[]; bookingStatuses: BookingStatus[] } {
+): {
+  assetStatuses: AssetStatusFilterValue[];
+  bookingStatuses: BookingStatus[];
+} {
   if (!declares(reportDef, "status") || statuses.length === 0) {
     return { assetStatuses: [], bookingStatuses: [] };
   }
@@ -126,9 +138,11 @@ function narrowStatuses(
       ),
     };
   }
-  const allowed = new Set<string>(Object.values(AssetStatus));
   return {
-    assetStatuses: statuses.filter((s): s is AssetStatus => allowed.has(s)),
+    assetStatuses: statuses.flatMap((s) => {
+      const value = parseAssetStatusFilterValue(s);
+      return value ? [value] : [];
+    }),
     bookingStatuses: [],
   };
 }

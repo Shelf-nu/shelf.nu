@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import { AssetStatus, AssetType, type Prisma } from "@prisma/client";
+import { AssetType, type Prisma } from "@prisma/client";
 import { useAtomValue, useSetAtom } from "jotai";
 import type {
   ActionFunctionArgs,
@@ -49,6 +49,7 @@ import { db } from "~/database/db.server";
 import type { LOCATION_WITH_HIERARCHY } from "~/modules/asset/fields";
 import { custodySearchScopeFor } from "~/modules/asset/search-union.server";
 import { getPaginatedAndFilterableAssets } from "~/modules/asset/service.server";
+import { ASSET_STATUS_FILTER_ITEMS } from "~/modules/asset/status-filter";
 import { getPrimaryLocation, isQuantityTracked } from "~/modules/asset/utils";
 import type { PickerAssetMeta } from "~/modules/location/picker-meta.server";
 import { getLocationPickerMeta } from "~/modules/location/picker-meta.server";
@@ -399,7 +400,9 @@ export default function AddAssetsToLocation() {
       <Filters
         className="justify-between !border-t-0 border-b px-6 md:flex"
         slots={{
-          "left-of-search": <StatusFilter statusItems={AssetStatus} />,
+          "left-of-search": (
+            <StatusFilter statusItems={ASSET_STATUS_FILTER_ITEMS} />
+          ),
           "right-of-search": (
             <SortBy
               sortingOptions={ASSET_SORTING_OPTIONS}

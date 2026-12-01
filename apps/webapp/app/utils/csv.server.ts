@@ -9,7 +9,11 @@ import type {
 } from "@prisma/client";
 import { CustomFieldType } from "@prisma/client";
 import { parseFormData } from "@remix-run/form-data-parser";
-import { STOCK_STATUS_LABELS, WITHHELD_CUSTODIAN_NAME } from "@shelf/labels";
+import {
+  STOCK_STATUS_LABELS,
+  toOutOfServiceDateString,
+  WITHHELD_CUSTODIAN_NAME,
+} from "@shelf/labels";
 
 import chardet from "chardet";
 import { CsvError, parse } from "csv-parse";
@@ -30,9 +34,11 @@ import type {
   BarcodeField,
   Column,
   FixedField,
+  OutOfServiceExportColumn,
 } from "~/modules/asset-index-settings/helpers";
 import {
   columnsLabelsMap,
+  OUT_OF_SERVICE_EXPORT_COLUMNS,
   parseColumnName,
 } from "~/modules/asset-index-settings/helpers";
 import { BOOKING_COMMON_INCLUDE } from "~/modules/booking/constants";
@@ -553,13 +559,30 @@ export async function exportAssetsForImportToCsv({
   });
 }
 
+/** An export-only column of the asset CSV (see `ColumnLabelKey`). */
+type ExportOnlyColumn = "qrUrl" | OutOfServiceExportColumn;
+
+/**
+ * Export-only columns, keyed by the exported column they follow. Each gives
+ * way to a workspace custom field with its header
+ * (`CUSTOM_FIELD_YIELDING_EXPORT_COLUMNS`).
+ */
+const EXPORT_ONLY_COLUMNS_BEHIND: ReadonlyMap<
+  string,
+  readonly ExportOnlyColumn[]
+> = new Map<string, readonly ExportOnlyColumn[]>([
+  ["qrId", ["qrUrl"]],
+  ["status", OUT_OF_SERVICE_EXPORT_COLUMNS],
+]);
+
 /**
  * Builds CSV export data from assets using the column settings to maintain order
  * @param assets - Array of assets to export
  * @param columns - Column settings that define the order and visibility of fields
  * @param prefs - Acting user's resolved date/time preferences for humanized columns
  * @param workspaceCustomFieldNames - Names of the workspace's active custom
- *   fields, exported or not; the `QR URL` column gives way to one of that name
+ *   fields, exported or not; an export-only column (`QR URL`, the three
+ *   out-of-service columns) gives way to one of that name
  * @returns Array of string arrays representing CSV rows, including headers
  */
 export const buildCsvExportDataFromAssets = ({
@@ -584,20 +607,23 @@ export const buildCsvExportDataFromAssets = ({
     .filter((col) => col.visible && col.name !== "actions")
     .sort((a, b) => a.position - b.position);
 
-  // The export-only `qrUrl` column rides directly behind `qrId`, so it is
-  // shown exactly when the QR ID is. It gives way to any workspace custom
-  // field with the same header, exported or not: the update importer resolves
-  // that header to the custom field, so a `qrUrl` column under it would write
-  // the code's URL into the field.
-  const qrUrlLabel = columnsLabelsMap.qrUrl.toLowerCase();
-  const customFieldTakesQrUrlHeader = workspaceCustomFieldNames.some(
-    (name) => name.trim().toLowerCase() === qrUrlLabel
+  // Export-only columns ride directly behind the column they explain: `qrUrl`
+  // behind `qrId`, the three out-of-service columns behind `status`, so each
+  // is shown exactly when that column is. Each gives way to any workspace
+  // custom field with the same header, exported or not: the update importer
+  // resolves that header to the custom field, so an export-only column under
+  // it would write its value into the field.
+  const customFieldHeaders = new Set(
+    workspaceCustomFieldNames.map((name) => name.trim().toLowerCase())
   );
-  const visibleColumns = exportedColumns.flatMap((col): Column[] =>
-    col.name === "qrId" && !customFieldTakesQrUrlHeader
-      ? [col, { name: "qrUrl", visible: true, position: col.position }]
-      : [col]
-  );
+  const visibleColumns = exportedColumns.flatMap((col): Column[] => [
+    col,
+    ...(EXPORT_ONLY_COLUMNS_BEHIND.get(col.name) ?? [])
+      .filter(
+        (name) => !customFieldHeaders.has(columnsLabelsMap[name].toLowerCase())
+      )
+      .map((name) => ({ name, visible: true, position: col.position })),
+  ]);
 
   // Create headers row using column names
   const headers = visibleColumns.map((col) =>
@@ -621,7 +647,7 @@ export const buildCsvExportDataFromAssets = ({
           | BarcodeField
           | "name"
           | "total_value"
-          | "qrUrl";
+          | ExportOnlyColumn;
 
         switch (fieldName) {
           case "id":
@@ -663,7 +689,23 @@ export const buildCsvExportDataFromAssets = ({
             value = asset.tags?.map((t) => t.name).join(", ") ?? "";
             break;
           case "status":
+            // The raw enum value: the update importer ignores the column, and
+            // the out-of-service columns after it carry that state.
             value = asset.status;
+            break;
+          case "outOfServiceAt":
+            // In the acting user's prefs, like Created at.
+            value = asset.outOfServiceAt
+              ? formatDateForCsv(asset.outOfServiceAt)
+              : "";
+            break;
+          case "outOfServiceReason":
+            // Free text; formatValueForCsv applies the formula guard to it.
+            value = asset.outOfServiceReason ?? "";
+            break;
+          case "outOfServiceUntil":
+            // A calendar date with no time, written bare so no zone shifts it.
+            value = toOutOfServiceDateString(asset.outOfServiceUntil) ?? "";
             break;
           case "createdAt":
             // Human/analytics export → format in the acting user's date/time

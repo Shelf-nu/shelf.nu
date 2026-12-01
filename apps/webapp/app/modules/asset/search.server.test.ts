@@ -13,6 +13,7 @@ import { ShelfError } from "~/utils/error";
 import {
   MAX_MATCHED_ASSET_SEARCH_IDS,
   assertAssetSearchIdCeiling,
+  buildAssetStatusWhere,
   splitAssetSearchTerms,
 } from "./search.server";
 
@@ -61,4 +62,29 @@ describe("assertAssetSearchIdCeiling", () => {
     expect((thrown as ShelfError).status).toBe(400);
     expect((thrown as ShelfError).shouldBeCaptured).toBe(false);
   });
+});
+
+describe("buildAssetStatusWhere", () => {
+  it("leaves out-of-service assets out of Available, quantity-tracked rows included", () => {
+    expect(buildAssetStatusWhere("AVAILABLE")).toEqual({
+      outOfServiceAt: null,
+      OR: [
+        { type: "INDIVIDUAL", status: "AVAILABLE" },
+        { type: "QUANTITY_TRACKED" },
+      ],
+    });
+  });
+
+  it("matches every out-of-service asset for OUT_OF_SERVICE, never comparing status", () => {
+    expect(buildAssetStatusWhere("OUT_OF_SERVICE")).toEqual({
+      outOfServiceAt: { not: null },
+    });
+  });
+
+  it.each(["IN_CUSTODY", "CHECKED_OUT"] as const)(
+    "keeps %s an equality that includes out-of-service assets",
+    (status) => {
+      expect(buildAssetStatusWhere(status)).toEqual({ status });
+    }
+  );
 });

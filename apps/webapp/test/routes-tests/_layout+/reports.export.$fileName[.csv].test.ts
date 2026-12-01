@@ -726,6 +726,87 @@ describe("app/routes/_layout+/reports.export.$fileName[.csv] loader", () => {
       // An asset without a code leaves both cells empty.
       expect(rows[2].endsWith(",,")).toBe(true);
     });
+
+    it("names the status by the display rule and adds the out-of-service columns", async () => {
+      const row = (
+        assetId: string,
+        status: string,
+        outOfService: {
+          at: Date;
+          reason: string;
+          until: string | null;
+        } | null
+      ) => ({
+        assetId,
+        assetName: assetId,
+        category: null,
+        location: null,
+        status,
+        outOfServiceAt: outOfService?.at ?? null,
+        outOfServiceReason: outOfService?.reason ?? null,
+        outOfServiceUntil: outOfService?.until ?? null,
+        custodian: null,
+        quantity: null,
+        valuation: null,
+        createdAt: null,
+        qrId: null,
+      });
+      const at = new Date("2026-11-20T09:00:00.000Z");
+      // The file-wide prefs mock carries placeholder formats; this case
+      // prints a date, so it uses the real default preferences.
+      vi.mocked(resolveUserFormatPrefsById).mockResolvedValueOnce(
+        HARDCODED_DEFAULT_PREFS
+      );
+      vi.mocked(assetInventoryReport).mockResolvedValue({
+        rows: [
+          row("SAM-1", "AVAILABLE", null),
+          row("SAM-2", "AVAILABLE", {
+            at,
+            reason: "Cracked lens",
+            until: "2026-12-15",
+          }),
+          row("SAM-3", "IN_CUSTODY", {
+            at,
+            reason: "Battery swollen",
+            until: null,
+          }),
+        ],
+      } as unknown as Awaited<ReturnType<typeof assetInventoryReport>>);
+
+      const response = (await loader(
+        createLoaderArgs({
+          request: new Request(
+            "http://localhost:3000/reports/export/asset-inventory.csv?reportId=asset-inventory"
+          ),
+          params: { fileName: "asset-inventory" },
+          context,
+        })
+      )) as unknown as Response;
+      const [header, ...lines] = (await response.text())
+        .replace(/^\uFEFF/, "")
+        .trim()
+        .split("\n")
+        .map((line) => line.split(","));
+
+      const columns = [
+        "Status",
+        "Out of service since",
+        "Out of service reason",
+        "Expected back",
+      ];
+      const indexes = columns.map((name) => header.indexOf(name));
+      // The three columns sit right after Status.
+      expect(indexes).toEqual([4, 5, 6, 7]);
+      const cells = lines.map((line) => indexes.map((i) => line[i]));
+      expect(cells[0]).toEqual(["Available", "", "", ""]);
+      expect(cells[1][0]).toBe("Out of service");
+      // Date-only, in the acting user's preference, like Created Date.
+      expect(cells[1][1]).toBe("11/20/2026");
+      expect(cells[1].slice(2)).toEqual(["Cracked lens", "2026-12-15"]);
+      // A held asset keeps its status; the columns after it carry the state.
+      expect(cells[2][0]).toBe("In custody");
+      expect(cells[2].slice(2)).toEqual(["Battery swollen", ""]);
+    });
   });
   describe("asset-activity", () => {
     /** Runs the activity export over `rows` and returns the file's lines. */

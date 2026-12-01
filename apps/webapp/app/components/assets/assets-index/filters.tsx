@@ -1,4 +1,3 @@
-import { AssetStatus } from "@prisma/client";
 import { TriangleAlertIcon } from "lucide-react";
 import { StatusFilter } from "~/components/booking/status-filter";
 import DynamicDropdown from "~/components/dynamic-dropdown/dynamic-dropdown";
@@ -16,6 +15,7 @@ import {
 import { useAssetIndexViewState } from "~/hooks/use-asset-index-view-state";
 import { useCurrentOrganization } from "~/hooks/use-current-organization";
 import { useOrganizationRoles } from "~/hooks/use-organization-roles";
+import { ASSET_STATUS_FILTER_ITEMS } from "~/modules/asset/status-filter";
 import { userHasCustodyViewPermission } from "~/utils/permissions/custody-and-bookings-permissions.validator.client";
 import type { OrganizationPermissionSettings } from "~/utils/permissions/custody-and-bookings-permissions.validator.client";
 import { tw } from "~/utils/tw";
@@ -62,7 +62,7 @@ export function AssetIndexFilters({
         slots={{
           "left-of-search": (
             <div className="flex items-center gap-2">
-              <StatusFilter statusItems={AssetStatus} />
+              <StatusFilter statusItems={ASSET_STATUS_FILTER_ITEMS} />
             </div>
           ),
           "right-of-search": (
