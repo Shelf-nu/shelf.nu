@@ -19,7 +19,7 @@ import type {
   Prisma,
   Tag,
 } from "@prisma/client";
-import { AssetStatus, AssetType, BookingStatus } from "@prisma/client";
+import { AssetType, BookingStatus } from "@prisma/client";
 import { useAtomValue, useSetAtom } from "jotai";
 import type {
   ActionFunctionArgs,
@@ -87,6 +87,7 @@ import type { LOCATION_WITH_HIERARCHY } from "~/modules/asset/fields";
 import { getAssetListWhereForSelectAll } from "~/modules/asset/list-where.server";
 import { custodySearchScopeFor } from "~/modules/asset/search-union.server";
 import { getPaginatedAndFilterableAssets } from "~/modules/asset/service.server";
+import { ASSET_STATUS_FILTER_ITEMS } from "~/modules/asset/status-filter";
 import type { AssetsFromViewItem } from "~/modules/asset/types";
 import { getPrimaryLocation, isQuantityTracked } from "~/modules/asset/utils";
 import { resolveDisplayCode } from "~/modules/barcode/display";
@@ -1696,7 +1697,9 @@ export default function AddAssetsToNewBooking() {
         <>
           <Filters
             slots={{
-              "left-of-search": <StatusFilter statusItems={AssetStatus} />,
+              "left-of-search": (
+                <StatusFilter statusItems={ASSET_STATUS_FILTER_ITEMS} />
+              ),
               "right-of-search": <AvailabilitySelect />,
             }}
             className="justify-between !border-t-0 border-b px-6 md:flex"

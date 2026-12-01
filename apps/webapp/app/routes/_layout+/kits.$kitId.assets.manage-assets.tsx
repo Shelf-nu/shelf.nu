@@ -60,6 +60,7 @@ import When from "~/components/when/when";
 import { db } from "~/database/db.server";
 import { custodySearchScopeFor } from "~/modules/asset/search-union.server";
 import { getPaginatedAndFilterableAssets } from "~/modules/asset/service.server";
+import { ASSET_STATUS_FILTER_ITEMS } from "~/modules/asset/status-filter";
 import type { AssetsFromViewItem } from "~/modules/asset/types";
 import { getPrimaryLocation, isQuantityTracked } from "~/modules/asset/utils";
 import type { PickerAssetMeta } from "~/modules/kit/picker-meta.server";
@@ -517,7 +518,9 @@ export default function ManageAssetsInKit() {
         <Filters
           className="md:border-0 md:p-0"
           slots={{
-            "left-of-search": <StatusFilter statusItems={AssetStatus} />,
+            "left-of-search": (
+              <StatusFilter statusItems={ASSET_STATUS_FILTER_ITEMS} />
+            ),
             "right-of-search": (
               <div className="flex items-center gap-2">
                 <SortBy

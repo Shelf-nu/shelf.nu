@@ -11,7 +11,7 @@
  * @see {@link file://./assets.$assetId.ts} the detail twin of this route
  * @see {@link file://./../../../modules/asset/service.server.ts} refreshExpiredAssetImages
  */
-import { AssetStatus, type Prisma } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 import { data, type LoaderFunctionArgs } from "react-router";
 import { db } from "~/database/db.server";
 import { resolveMobileAssetSearchWhere } from "~/modules/api/mobile-asset-search.server";
@@ -37,6 +37,7 @@ import {
   ASSET_IMAGE_RESIGN_LIMITS,
   refreshExpiredAssetImages,
 } from "~/modules/asset/service.server";
+import { parseAssetStatusFilterValue } from "~/modules/asset/status-filter";
 import {
   BARCODE_CODES_ORDER_BY,
   QR_CODES_ORDER_BY,
@@ -52,7 +53,10 @@ import { canUseBarcodes } from "~/utils/subscription.server";
  * Returns paginated assets for the given organization.
  * Optional filters:
  *   - myCustody=true  → only assets in the current user's custody
- *   - status=X         → filter by asset status (e.g. AVAILABLE, IN_CUSTODY, CHECKED_OUT)
+ *   - status=X         → filter by asset status (AVAILABLE, IN_CUSTODY, CHECKED_OUT),
+ *                        or OUT_OF_SERVICE for every out-of-service asset.
+ *                        AVAILABLE leaves out out-of-service assets. Any other
+ *                        value answers 400.
  *
  * Search matches the same fields as the web asset search — resolved via the
  * shared org-scoped UNION (modules/asset/search-union.server.ts through
@@ -98,12 +102,11 @@ export async function loader({ request }: LoaderFunctionArgs) {
     // An unknown status must fail loudly: silently dropping the filter
     // would return the entire unfiltered list under what the client
     // believes is a filtered request, and letting it through to Prisma
-    // used to crash with a 500. 400 matches the validation contract of
-    // the mobile mutation routes.
-    if (
-      statusFilter &&
-      !(Object.values(AssetStatus) as string[]).includes(statusFilter)
-    ) {
+    // would answer with a 500. 400 matches the validation contract of
+    // the mobile mutation routes. `OUT_OF_SERVICE` is accepted beside the
+    // three statuses (see `status-filter.ts`).
+    const statusValue = parseAssetStatusFilterValue(statusFilter);
+    if (statusFilter && !statusValue) {
       throw new ShelfError({
         cause: null,
         message: `Invalid status filter: ${statusFilter}`,
@@ -113,15 +116,13 @@ export async function loader({ request }: LoaderFunctionArgs) {
         shouldBeCaptured: false,
       });
     }
-    const statusWhere = statusFilter
-      ? buildAssetStatusWhere(statusFilter as AssetStatus)
-      : null;
+    const statusWhere = statusValue ? buildAssetStatusWhere(statusValue) : null;
 
     // OR groups ride in `AND` so they compose with each other and with the
     // search fragment:
     // - status delegates to the QT-aware fragment shared with getAssets and
     //   getAssetsWhereInput (see buildAssetStatusWhere); its AVAILABLE form is
-    //   an OR group.
+    //   an OR group carrying `outOfServiceAt: null` beside it.
     // - the list scope is the web asset index's: a role limited to bookable
     //   assets browses those plus every asset in their own custody.
     const andWhere: Prisma.AssetWhereInput[] = [];
@@ -147,8 +148,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
             },
           }
         : {}),
-      // The equality status form spreads at the top level; OR groups go in
-      // `AND` below.
+      // The equality and OUT_OF_SERVICE status forms spread at the top
+      // level; OR groups go in `AND` below.
       ...(statusWhere && !statusWhere.OR ? statusWhere : {}),
       ...(andWhere.length > 0 && { AND: andWhere }),
     };

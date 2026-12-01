@@ -7,7 +7,7 @@
  * @see {@link file://../../modules/reports/helpers.server.ts}
  */
 
-import { AUDIT_STATUS_LABELS } from "@shelf/labels";
+import { AUDIT_STATUS_LABELS, assetDisplayState } from "@shelf/labels";
 import { data, type LoaderFunctionArgs } from "react-router";
 
 import { getQrUrl } from "~/modules/qr/qr-url.server";
@@ -711,6 +711,9 @@ function generateAssetInventoryCsv(
     "Category",
     "Location",
     "Status",
+    "Out of service since",
+    "Out of service reason",
+    "Expected back",
     "Custodian",
     "Quantity",
     "Unit Value",
@@ -725,7 +728,14 @@ function generateAssetInventoryCsv(
     row.assetName,
     row.category || "",
     row.location || "",
-    formatAssetStatus(row.status),
+    // The status badge's word: "Out of service" replaces "Available", a held
+    // asset keeps its status and the three columns after it say the rest.
+    assetDisplayState(row).label,
+    // Date-only, like Created Date.
+    formatDateForCsv(row.outOfServiceAt, prefs),
+    row.outOfServiceReason ?? "",
+    // Already a bare `YYYY-MM-DD` calendar date, never shifted by a zone.
+    row.outOfServiceUntil ?? "",
     row.custodian || "",
     // Workspace stock, the value multiplier for this surface; null means one.
     (row.quantity ?? 1).toString(),
@@ -832,19 +842,6 @@ function generateAssetActivityCsv(
   }
 
   return buildCsv(headers, csvRows);
-}
-
-/**
- * Format asset status for CSV.
- * Labels match asset-status-badge.tsx for consistency.
- */
-function formatAssetStatus(status: string): string {
-  const labels: Record<string, string> = {
-    AVAILABLE: "Available",
-    IN_CUSTODY: "In custody",
-    CHECKED_OUT: "Checked out",
-  };
-  return labels[status] || status;
 }
 
 /**

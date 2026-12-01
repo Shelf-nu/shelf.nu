@@ -1,8 +1,11 @@
-import { AssetStatus } from "@prisma/client";
-import { userFriendlyAssetStatus } from "~/components/assets/asset-status-badge";
+import { ASSET_DISPLAY_STATE_LABELS } from "@shelf/labels";
 import { operatorsMap } from "~/components/assets/assets-index/advanced-filters/operator-selector";
 import type { Filter } from "~/components/assets/assets-index/advanced-filters/schema";
 import { parseFilters } from "~/modules/asset/filter-parsing";
+import {
+  parseAssetStatusFilterValue,
+  type AssetStatusFilterValue,
+} from "~/modules/asset/status-filter";
 import type { Column } from "~/modules/asset-index-settings/helpers";
 import { formatDate, type ResolvedFormatPrefs } from "~/utils/date-format";
 
@@ -258,12 +261,15 @@ function formatSingleValue(
     if (member) return member.name;
   }
 
-  // Status enum - use userFriendlyAssetStatus
-  if (
-    fieldName === "status" &&
-    Object.values(AssetStatus).includes(valueStr as AssetStatus)
-  ) {
-    return userFriendlyAssetStatus(valueStr as AssetStatus);
+  // Status filter values (the three statuses and "Out of service") read as
+  // the status badge names them, one value or a `containsAny` list.
+  if (fieldName === "status") {
+    const statusValues = valueStr
+      .split(",")
+      .map((v) => parseAssetStatusFilterValue(v.trim()));
+    if (statusValues.every((v): v is AssetStatusFilterValue => v !== null)) {
+      return statusValues.map((v) => ASSET_DISPLAY_STATE_LABELS[v]).join(", ");
+    }
   }
 
   // Boolean values

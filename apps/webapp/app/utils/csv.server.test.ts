@@ -412,6 +412,9 @@ describe("buildCsvExportDataFromAssets", () => {
     expect(headers).toEqual([
       '"Name"',
       '"Status"',
+      '"Out of service since"',
+      '"Out of service reason"',
+      '"Expected back"',
       '"Tags"',
       '"Value"',
       '"Available to book"',
@@ -428,6 +431,10 @@ describe("buildCsvExportDataFromAssets", () => {
     expect(row).toEqual([
       '"Camera Kit"',
       '"available"',
+      // In service: the three out-of-service cells stay empty.
+      '""',
+      '""',
+      '""',
       '"photo, dslr"',
       '"$1,234.50"',
       '"Yes"',
@@ -573,7 +580,15 @@ describe("buildCsvExportDataFromAssets", () => {
 
       const [headers, withCode, withoutCode] = exportWithQrId(true);
 
-      expect(headers).toEqual(['"Name"', '"QR ID"', '"QR URL"', '"Status"']);
+      expect(headers).toEqual([
+        '"Name"',
+        '"QR ID"',
+        '"QR URL"',
+        '"Status"',
+        '"Out of service since"',
+        '"Out of service reason"',
+        '"Expected back"',
+      ]);
       expect(withCode.slice(1, 3)).toEqual([
         '"cm4abc123"',
         '"https://eam.sh/cm4abc123"',
@@ -591,7 +606,13 @@ describe("buildCsvExportDataFromAssets", () => {
     it("is left out when the QR ID column is hidden", () => {
       const [headers] = exportWithQrId(false);
 
-      expect(headers).toEqual(['"Name"', '"Status"']);
+      expect(headers).toEqual([
+        '"Name"',
+        '"Status"',
+        '"Out of service since"',
+        '"Out of service reason"',
+        '"Expected back"',
+      ]);
     });
 
     // The update importer resolves a "QR URL" header to a workspace custom
@@ -634,6 +655,114 @@ describe("buildCsvExportDataFromAssets", () => {
 
         expect(headers).toEqual(['"Name"', '"QR ID"']);
       });
+    });
+  });
+
+  describe("out-of-service columns", () => {
+    const assets = [
+      {
+        id: "asset-1",
+        title: "Camera",
+        status: "AVAILABLE",
+        outOfServiceAt: "2026-11-20T09:00:00.000+00:00",
+        outOfServiceReason: "Cracked lens",
+        outOfServiceUntil: "2026-12-15",
+      },
+      {
+        id: "asset-2",
+        title: "Tripod",
+        status: "IN_CUSTODY",
+        outOfServiceAt: "2026-11-21T14:30:00.000+00:00",
+        outOfServiceReason: "=HYPERLINK(1)",
+        outOfServiceUntil: null,
+      },
+      {
+        id: "asset-3",
+        title: "Light",
+        status: "AVAILABLE",
+        outOfServiceAt: null,
+        outOfServiceReason: null,
+        outOfServiceUntil: null,
+      },
+    ];
+
+    /** Builds the export over `columns` for a workspace with these fields. */
+    const exportWith = (
+      columns: BuildArgs["columns"],
+      workspaceCustomFieldNames: string[] = []
+    ) =>
+      buildCsvExportDataFromAssets({
+        assets: assets as unknown as BuildArgs["assets"],
+        columns,
+        currentOrganization: {
+          id: "org-1",
+          barcodesEnabled: false,
+          currency: "USD",
+        },
+        prefs: HARDCODED_DEFAULT_PREFS,
+        workspaceCustomFieldNames,
+      });
+
+    const nameAndStatus: BuildArgs["columns"] = [
+      { name: "name", visible: true, position: 0 },
+      { name: "status", visible: true, position: 1 },
+    ];
+
+    it("follows the raw Status with since, reason and expected back", () => {
+      const [headers, camera, tripod, light] = exportWith(nameAndStatus);
+
+      expect(headers).toEqual([
+        '"Name"',
+        '"Status"',
+        '"Out of service since"',
+        '"Out of service reason"',
+        '"Expected back"',
+      ]);
+      // Status stays the raw value; the columns after it carry the state.
+      expect(camera).toEqual([
+        '"Camera"',
+        '"AVAILABLE"',
+        '"11/20/2026, 9:00 AM"',
+        '"Cracked lens"',
+        '"2026-12-15"',
+      ]);
+      // A held asset keeps its status; the reason gets the formula guard.
+      expect(tripod).toEqual([
+        '"Tripod"',
+        '"IN_CUSTODY"',
+        '"11/21/2026, 2:30 PM"',
+        `"'=HYPERLINK(1)"`,
+        '""',
+      ]);
+      expect(light).toEqual(['"Light"', '"AVAILABLE"', '""', '""', '""']);
+    });
+
+    it("is left out when the Status column is not exported", () => {
+      const [headers] = exportWith([
+        { name: "name", visible: true, position: 0 },
+        { name: "status", visible: false, position: 1 },
+      ]);
+
+      expect(headers).toEqual(['"Name"']);
+    });
+
+    // The update importer resolves a header to a workspace custom field of
+    // that name, so the export must never emit an export-only column under it.
+    it("gives a header to a workspace custom field of that name, keeping the other two", () => {
+      const [headers, camera] = exportWith(nameAndStatus, [" expected BACK "]);
+
+      expect(headers).toEqual([
+        '"Name"',
+        '"Status"',
+        '"Out of service since"',
+        '"Out of service reason"',
+      ]);
+      expect(camera).toEqual([
+        '"Camera"',
+        '"AVAILABLE"',
+        '"11/20/2026, 9:00 AM"',
+        '"Cracked lens"',
+      ]);
     });
   });
 
@@ -888,6 +1017,9 @@ describe("quantity and unit of measure in the index export", () => {
       '"QR ID"',
       '"QR URL"',
       '"Status"',
+      '"Out of service since"',
+      '"Out of service reason"',
+      '"Expected back"',
       '"Free now"',
       '"Total quantity"',
       '"Unit of measure"',
