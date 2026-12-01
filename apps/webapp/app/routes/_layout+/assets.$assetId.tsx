@@ -23,7 +23,10 @@ import When from "~/components/when/when";
 import { db } from "~/database/db.server";
 import { useRecordNavigation } from "~/hooks/use-list-context";
 import { useOrganizationRoles } from "~/hooks/use-organization-roles";
-import { draftBookingsNote } from "~/modules/asset/archive-messages";
+import {
+  draftBookingsNote,
+  reinstateMessage,
+} from "~/modules/asset/archive-messages";
 import {
   CONFIRM_MODEL_SHORTFALL_FIELD,
   isModelShortfallMessage,
@@ -31,6 +34,19 @@ import {
 import { getAssetAvailability } from "~/modules/asset/availability.server";
 import { getCustodySourceSummary } from "~/modules/asset/custody-source.server";
 import { ASSET_MODEL_IMAGE_SELECT } from "~/modules/asset/image-select";
+import {
+  PUT_BACK_IN_SERVICE_MESSAGE,
+  takeOutOfServiceMessage,
+} from "~/modules/asset/out-of-service-messages";
+import {
+  PUT_BACK_IN_SERVICE_INTENT,
+  TAKE_OUT_OF_SERVICE_INTENT,
+  TakeOutOfServiceSchema,
+} from "~/modules/asset/out-of-service-schema";
+import {
+  putAssetBackInService,
+  takeAssetOutOfService,
+} from "~/modules/asset/out-of-service.server";
 import { toStillOutBookingRows } from "~/modules/asset/quantity-breakdown.server";
 import {
   archiveAsset,
@@ -334,6 +350,8 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           "delete",
           "archive",
           "reinstate",
+          TAKE_OUT_OF_SERVICE_INTENT,
+          PUT_BACK_IN_SERVICE_INTENT,
           "relink-qr-code",
           "set-reminder",
           "add-barcode",
@@ -362,6 +380,17 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         entity: PermissionEntity.asset,
         action: PermissionAction.archive,
       },
+      // Taking out of service and putting back share one grant, held by
+      // managers through the matrix (not the "Managers can edit assets"
+      // switch).
+      [TAKE_OUT_OF_SERVICE_INTENT]: {
+        entity: PermissionEntity.asset,
+        action: PermissionAction.outOfService,
+      },
+      [PUT_BACK_IN_SERVICE_INTENT]: {
+        entity: PermissionEntity.asset,
+        action: PermissionAction.outOfService,
+      },
       "relink-qr-code": {
         entity: PermissionEntity.asset,
         action: PermissionAction.update,
@@ -383,7 +412,8 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
     });
 
     // Archived assets are frozen (issue #382): only delete + reinstate are
-    // allowed. Block the other mutating intents server-side.
+    // allowed. Block the other mutating intents server-side; the
+    // out-of-service services refuse an archived asset themselves.
     if (
       intent === "relink-qr-code" ||
       intent === "set-reminder" ||
@@ -440,7 +470,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       }
 
       case "reinstate": {
-        const { availableToBook } = await unarchiveAsset({
+        const { availableToBook, outOfServiceAt } = await unarchiveAsset({
           id,
           organizationId,
           actorUserId: userId,
@@ -448,11 +478,46 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
 
         sendNotification({
           title: "Asset reinstated",
-          // Archiving never changed availability, so an asset marked
-          // unavailable before it was archived is still unavailable now.
-          message: availableToBook
-            ? "The asset is active again and available to book."
-            : "The asset is active again. It is still marked as unavailable for bookings.",
+          // Archiving changes neither availability nor the out-of-service
+          // state, so the message names whichever still holds the asset back.
+          message: reinstateMessage({
+            availableToBook,
+            outOfService: outOfServiceAt !== null,
+          }),
+          icon: { name: "success", variant: "success" },
+          senderId: authSession.userId,
+        });
+
+        return payload({ success: true });
+      }
+
+      case TAKE_OUT_OF_SERVICE_INTENT: {
+        const { reason, until } = parseData(formData, TakeOutOfServiceSchema, {
+          shouldBeCaptured: false,
+        });
+
+        const { modelReservationsShort } = await takeAssetOutOfService({
+          assetId: id,
+          organizationId,
+          userId,
+          reason,
+          until,
+        });
+
+        sendNotification({
+          ...takeOutOfServiceMessage({ modelReservationsShort }),
+          icon: { name: "success", variant: "success" },
+          senderId: authSession.userId,
+        });
+
+        return payload({ success: true });
+      }
+
+      case PUT_BACK_IN_SERVICE_INTENT: {
+        await putAssetBackInService({ assetId: id, organizationId, userId });
+
+        sendNotification({
+          ...PUT_BACK_IN_SERVICE_MESSAGE,
           icon: { name: "success", variant: "success" },
           senderId: authSession.userId,
         });

@@ -809,6 +809,30 @@ describe("duplicateAsset", () => {
     }
   );
 
+  it("creates the copy of an out-of-service asset in service", async () => {
+    // The copy is a new, working asset: the source's broken state, reason,
+    // expected-back date and who took it out stay with the source.
+    await duplicateAsset({
+      asset: makeSource({
+        outOfServiceAt: new Date("2026-11-30T09:00:00Z"),
+        outOfServiceReason: "Cracked lens",
+        outOfServiceUntil: new Date("2026-12-15T00:00:00Z"),
+        outOfServiceById: "user-2",
+      } as Partial<SourceAsset>),
+      userId: "user-1",
+      amountOfDuplicates: 1,
+      organizationId: "org-1",
+    });
+
+    const [row] = createdRows();
+    expect(row).toMatchObject({ title: "Boxes (copy)" });
+    expect(row).not.toHaveProperty("outOfServiceAt");
+    expect(row).not.toHaveProperty("outOfServiceReason");
+    expect(row).not.toHaveProperty("outOfServiceUntil");
+    expect(row).not.toHaveProperty("outOfServiceById");
+    expect(row).not.toHaveProperty("outOfServiceBy");
+  });
+
   it("leaves a quantity-tracked copy unplaced", async () => {
     // A pool split across two locations must not be collapsed into one
     // placement of the full quantity; its units are placed from the copy's
@@ -8158,6 +8182,26 @@ describe("unarchiveAsset", () => {
     expect(result.availableToBook).toBe(false);
   });
 
+  it("reports that a reinstated asset is still out of service, without changing it", async () => {
+    const outOfServiceAt = new Date("2026-11-30T09:00:00Z");
+    mockFindFirst.mockResolvedValue({
+      id: "a1",
+      archivedAt: new Date(),
+      availableToBook: true,
+      outOfServiceAt,
+      assetKits: [],
+    });
+    mockUpdateMany.mockResolvedValue({ count: 1 });
+
+    const result = await unarchiveAsset({ id: "a1", organizationId: "org-1" });
+
+    expect(result).toEqual({ id: "a1", availableToBook: true, outOfServiceAt });
+    // Reinstating clears only `archivedAt`.
+    expect(mockUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { archivedAt: null } })
+    );
+  });
+
   it("throws 409 when the asset is not archived", async () => {
     mockFindFirst.mockResolvedValue({
       id: "a1",
@@ -8365,7 +8409,11 @@ describe("bulkUnarchiveAssets", () => {
       settings: {} as never,
     });
 
-    expect(result).toEqual({ unarchivedCount: 2, skippedCount: 0 });
+    expect(result).toEqual({
+      unarchivedCount: 2,
+      skippedCount: 0,
+      stillOutOfServiceCount: 0,
+    });
     const events = mockRecordEvents.mock.calls[0][0];
     expect(events).toEqual([
       expect.objectContaining({ action: "ASSET_UNARCHIVED", assetId: "a1" }),
@@ -8391,7 +8439,11 @@ describe("bulkUnarchiveAssets", () => {
       settings: {} as never,
     });
 
-    expect(result).toEqual({ unarchivedCount: 1, skippedCount: 1 });
+    expect(result).toEqual({
+      unarchivedCount: 1,
+      skippedCount: 1,
+      stillOutOfServiceCount: 0,
+    });
     expect(lockAssetsForArchiveGuard).toHaveBeenCalledWith(
       expect.anything(),
       ["a1", "a2"],
@@ -8445,9 +8497,45 @@ describe("bulkUnarchiveAssets", () => {
       settings: {} as never,
     });
 
-    expect(result).toEqual({ unarchivedCount: 0, skippedCount: 1 });
+    expect(result).toEqual({
+      unarchivedCount: 0,
+      skippedCount: 1,
+      stillOutOfServiceCount: 0,
+    });
     expect(mockUpdateMany).not.toHaveBeenCalled();
     expect(mockRecordEvents).not.toHaveBeenCalled();
+  });
+
+  it("counts the reinstated assets that are still out of service", async () => {
+    // Reinstating leaves the out-of-service state as it was, so the toast
+    // says how many of the reinstated assets are still out of service.
+    // why: eligibility read, then the locked re-read with the state.
+    mockFindMany
+      .mockResolvedValueOnce([{ id: "a1" }, { id: "a2" }, { id: "a3" }])
+      .mockResolvedValueOnce([
+        { id: "a1", outOfServiceAt: new Date("2026-11-30T09:00:00Z") },
+        { id: "a2", outOfServiceAt: null },
+        { id: "a3", outOfServiceAt: new Date("2026-11-29T09:00:00Z") },
+      ]);
+    mockUpdateMany.mockResolvedValue({ count: 3 });
+
+    const result = await bulkUnarchiveAssets({
+      lastAuditDateAccess: "hidden",
+      bookableScope: null,
+      organizationId: "org-1",
+      assetIds: ["a1", "a2", "a3"],
+      settings: {} as never,
+    });
+
+    expect(result).toEqual({
+      unarchivedCount: 3,
+      skippedCount: 0,
+      stillOutOfServiceCount: 2,
+    });
+    // The write clears only `archivedAt`: the out-of-service state stays.
+    expect(mockUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { archivedAt: null } })
+    );
   });
 });
 

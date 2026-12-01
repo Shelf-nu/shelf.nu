@@ -2,6 +2,8 @@
  * Archive Messages
  *
  * The success messages for archiving and reinstating assets, single and bulk.
+ * Reinstating leaves an out-of-service asset out of service, and the
+ * reinstate messages say so.
  * Pure, so both routes word the same outcome the same way and the wording is
  * tested without a request.
  *
@@ -40,6 +42,46 @@ export function draftBookingsNote(drafts: DraftBooking[], count = 1): string {
 }
 
 /**
+ * The message for reinstating one asset. Archiving changes neither the
+ * "available for bookings" switch nor the out-of-service state, so a
+ * reinstated asset keeps both, and the message says which still holds it
+ * back. Out of service is named first: it blocks custody too.
+ *
+ * @param args.availableToBook - The asset's "available for bookings" switch
+ * @param args.outOfService - Whether the asset is still out of service
+ */
+export function reinstateMessage({
+  availableToBook,
+  outOfService,
+}: {
+  availableToBook: boolean;
+  outOfService: boolean;
+}): string {
+  if (outOfService) {
+    return "The asset is active again. It is still out of service: put it back in service to book it or give custody.";
+  }
+  return availableToBook
+    ? "The asset is active again and available to book."
+    : "The asset is active again. It is still marked as unavailable for bookings.";
+}
+
+/**
+ * The sentence that says some reinstated assets are still out of service, or
+ * "" when none are.
+ *
+ * @param count - Reinstated assets that are still out of service
+ * @param reinstated - Assets reinstated, for "it" or "N of them"
+ * @returns A leading-space sentence, or ""
+ */
+function stillOutOfServiceNote(count: number, reinstated: number): string {
+  if (count <= 0) return "";
+  if (reinstated === 1) return " It is still out of service.";
+  return count === 1
+    ? " 1 of them is still out of service."
+    : ` ${count} of them are still out of service.`;
+}
+
+/**
  * Title, message and tone for a bulk archive or reinstate.
  *
  * A run that changed nothing is not a success, so it does not get the green
@@ -49,17 +91,21 @@ export function draftBookingsNote(drafts: DraftBooking[], count = 1): string {
  * @param args.changed - Assets archived or reinstated by this run
  * @param args.skipped - Selected assets left as they were
  * @param args.draftBookings - Drafts holding the archived assets (archive only)
+ * @param args.stillOutOfService - Reinstated assets that are still out of
+ *   service (reinstate only)
  */
 export function bulkArchiveResultMessage({
   action,
   changed,
   skipped,
   draftBookings = [],
+  stillOutOfService = 0,
 }: {
   action: "archive" | "reinstate";
   changed: number;
   skipped: number;
   draftBookings?: DraftBooking[];
+  stillOutOfService?: number;
 }): { title: string; message: string; success: boolean } {
   const verb = action === "archive" ? "archived" : "reinstated";
   const skipReason =
@@ -85,7 +131,9 @@ export function bulkArchiveResultMessage({
   return {
     title: action === "archive" ? "Assets archived" : "Assets reinstated",
     message: `${counts}${
-      action === "archive" ? draftBookingsNote(draftBookings, changed) : ""
+      action === "archive"
+        ? draftBookingsNote(draftBookings, changed)
+        : stillOutOfServiceNote(stillOutOfService, changed)
     }`,
     success: true,
   };

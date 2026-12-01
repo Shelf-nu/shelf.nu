@@ -466,8 +466,8 @@ export type OutOfServiceFix =
 
 /**
  * The refusal when a request would start something new on out-of-service
- * assets: names the first few titles, what was refused, then the way out for
- * this request and this reader.
+ * assets: names up to five titles (then "and N more"), what was refused, then
+ * the way out for this request and this reader.
  *
  * @param options.titles - titles of the out-of-service assets, in the reader's order
  * @param options.action - what was refused
@@ -485,7 +485,7 @@ export declare function outOfServiceAssetsRefusal(options: {
 
 /**
  * The refusal when kits are refused because members of theirs are out of
- * service. Names the kits and the members.
+ * service. Names the kits and the members, up to five of each.
  *
  * @param options.kits - at least one, each with its out-of-service member titles
  * @param options.action - what was refused; "reserve" and "checkout" point at

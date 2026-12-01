@@ -1,0 +1,854 @@
+/**
+ * Out-of-Service Service
+ *
+ * Takes individual assets out of service (broken, in repair, waiting for
+ * inspection) and puts them back, one at a time or in bulk. The state lives
+ * beside `status`, like `archivedAt`: `Asset.outOfServiceAt`, the reason, the
+ * optional expected-back date and who did it. `status`, custody and bookings
+ * are never changed here: an asset in custody or checked out can be taken out
+ * of service, and whatever is already running can still end. Starting
+ * something new on it is refused by `assertAssetsAreInService` and
+ * `assertKitsHaveNoOutOfServiceAssets`, which the custody and booking paths
+ * call.
+ *
+ * Every change writes one asset note and one activity event
+ * (`ASSET_OUT_OF_SERVICE` / `ASSET_BACK_IN_SERVICE`) in the same transaction
+ * as the write. The write's WHERE re-asserts the starting state, so two
+ * requests racing for the same asset change it once.
+ *
+ * @see {@link file://./out-of-service-schema.ts} what a request may send
+ * @see {@link file://./out-of-service-messages.ts} the toasts
+ * @see {@link file://./../../utils/org-validation.server.ts} assertAssetsAreInService
+ * @see {@link file://./service.server.ts} archiveAsset, the template this follows
+ */
+import type { AssetIndexSettings, Prisma } from "@prisma/client";
+import { AssetType, BookingStatus } from "@prisma/client";
+import type { ITXClientDenyList } from "@prisma/client/runtime/library";
+import {
+  alreadyInServiceRefusal,
+  alreadyOutOfServiceRefusal,
+  outOfServiceQuantityTrackedRefusal,
+} from "@shelf/labels";
+import type { ExtendedPrismaClient } from "~/database/db.server";
+import { db } from "~/database/db.server";
+import { recordEvents } from "~/modules/activity-event/service.server";
+import { findModelReservationsShortAfterArchive } from "~/modules/booking-model-request/service.server";
+import { USER_NAME_SELECT } from "~/modules/user/fields";
+import { getUserByID } from "~/modules/user/service.server";
+import type { ErrorLabel } from "~/utils/error";
+import { isLikeShelfError, ShelfError } from "~/utils/error";
+import {
+  wrapDateForNote,
+  wrapNameForNote,
+  wrapUserLinkForNote,
+} from "~/utils/markdoc-wrappers";
+import { assertAssetsAreNotArchived } from "~/utils/org-validation.server";
+import { lockAssetsForArchiveGuard } from "./archive-lock.server";
+import { resolveAssetIdsForBulkOperation } from "./bulk-operations-helper.server";
+import type { LastAuditDateAccess } from "./last-audit-date-access";
+import type { BookableListScope } from "./list-scope.server";
+import type { OutOfServiceSkipCounts } from "./out-of-service-messages";
+import type { TakeOutOfServiceInput } from "./out-of-service-schema";
+import type { CustodySearchScope } from "./search-union.server";
+import type { AllowedCustodianFilterIds } from "./utils.server";
+
+const label: ErrorLabel = "Assets";
+
+/**
+ * The transaction client the writes go through. The extended client's
+ * `$transaction` callback param is not assignable to the generated
+ * `Prisma.TransactionClient`, so the tx-denied members are omitted instead.
+ */
+type OutOfServiceTx = Omit<ExtendedPrismaClient, ITXClientDenyList>;
+
+/** The asset fields every take-out and put-back decision reads. */
+const OUT_OF_SERVICE_STATE_SELECT = {
+  id: true,
+  title: true,
+  type: true,
+  archivedAt: true,
+  outOfServiceAt: true,
+  assetModelId: true,
+} satisfies Prisma.AssetSelect;
+
+/** One asset as {@link OUT_OF_SERVICE_STATE_SELECT} reads it. */
+type OutOfServiceStateRow = Prisma.AssetGetPayload<{
+  select: typeof OUT_OF_SERVICE_STATE_SELECT;
+}>;
+
+/** Which way a change goes. */
+type Direction = "take-out" | "put-back";
+
+/**
+ * Booking states whose bookings the take-out dialog counts: the booking has
+ * committed to the asset (RESERVED, expired reservations included) or has it
+ * out (ONGOING, OVERDUE). DRAFT has promised nothing yet.
+ */
+const HOLDING_BOOKING_STATUSES: BookingStatus[] = [
+  BookingStatus.RESERVED,
+  BookingStatus.ONGOING,
+  BookingStatus.OVERDUE,
+];
+
+/**
+ * The note link naming who made the change. Read before the transaction
+ * opens: `getUserByID` reads through the global client, so calling it inside
+ * would hold the transaction's connection idle while a second one answers.
+ *
+ * @param userId - The member making the change
+ * @returns A Markdoc user link
+ */
+async function resolveActorLink(userId: string): Promise<string> {
+  const actor = await getUserByID(userId, {
+    select: { id: true, ...USER_NAME_SELECT } satisfies Prisma.UserSelect,
+  });
+  return wrapUserLinkForNote({ ...actor, id: actor.id });
+}
+
+/**
+ * The Activity-tab line for taking an asset out of service.
+ *
+ * The reason is user text, so it goes inside a `name` tag (Markdoc delimiters
+ * stripped, quotes escaped), never as bare text. The expected-back date goes
+ * in as a bare `YYYY-MM-DD` in a `date` tag without time, which renders the
+ * calendar date as written in every time zone.
+ *
+ * @param args.actorLink - Who did it, as a Markdoc user link
+ * @param args.reason - The reason, already parsed by `outOfServiceReasonSchema`
+ * @param args.until - The expected-back date, `YYYY-MM-DD`, or null
+ * @returns The note content
+ */
+export function buildTakeOutOfServiceNote({
+  actorLink,
+  reason,
+  until,
+}: {
+  actorLink: string;
+  reason: string;
+  until: string | null;
+}): string {
+  const expectedBack = until
+    ? `, expected back ${wrapDateForNote(until, false)}`
+    : "";
+  return `${actorLink} took the asset out of service${expectedBack}: ${wrapNameForNote(
+    reason
+  )}`;
+}
+
+/**
+ * The Activity-tab line for putting an asset back in service.
+ *
+ * @param actorLink - Who did it, as a Markdoc user link
+ * @returns The note content
+ */
+export function buildPutBackInServiceNote(actorLink: string): string {
+  return `${actorLink} put the asset back in service.`;
+}
+
+/**
+ * Writes the take-out for assets that are individual, not archived and in
+ * service, with one event and one note per asset changed. The WHERE
+ * re-asserts the starting state, so a row that left it is not written.
+ *
+ * @param tx - The take-out transaction
+ * @returns How many rows were written; nothing else is written when it is 0
+ */
+async function writeTakeOut(
+  tx: OutOfServiceTx,
+  {
+    assetIds,
+    organizationId,
+    userId,
+    actorLink,
+    reason,
+    until,
+    takenOutAt,
+  }: TakeOutOfServiceInput & {
+    assetIds: string[];
+    organizationId: string;
+    userId: string;
+    actorLink: string;
+    takenOutAt: Date;
+  }
+): Promise<number> {
+  const { count } = await tx.asset.updateMany({
+    where: {
+      id: { in: assetIds },
+      organizationId,
+      type: AssetType.INDIVIDUAL,
+      archivedAt: null,
+      outOfServiceAt: null,
+    },
+    data: {
+      outOfServiceAt: takenOutAt,
+      outOfServiceReason: reason,
+      // A calendar date: stored as UTC midnight, read back by its UTC parts.
+      outOfServiceUntil: until ? new Date(`${until}T00:00:00.000Z`) : null,
+      outOfServiceById: userId,
+    },
+  });
+  if (count === 0) return 0;
+
+  await recordEvents(
+    assetIds.map((assetId) => ({
+      organizationId,
+      actorUserId: userId,
+      action: "ASSET_OUT_OF_SERVICE" as const,
+      entityType: "ASSET" as const,
+      entityId: assetId,
+      assetId,
+    })),
+    tx
+  );
+
+  const content = buildTakeOutOfServiceNote({ actorLink, reason, until });
+  await tx.note.createMany({
+    data: assetIds.map((assetId) => ({
+      content,
+      type: "UPDATE" as const,
+      userId,
+      assetId,
+    })),
+  });
+
+  return count;
+}
+
+/**
+ * Clears the out-of-service state of assets that are out of service and not
+ * archived, with one event and one note per asset changed. The WHERE
+ * re-asserts the starting state, so a row that left it is not written.
+ *
+ * @param tx - The put-back transaction
+ * @returns How many rows were written; nothing else is written when it is 0
+ */
+async function writePutBack(
+  tx: OutOfServiceTx,
+  {
+    assetIds,
+    organizationId,
+    userId,
+    actorLink,
+  }: {
+    assetIds: string[];
+    organizationId: string;
+    userId: string;
+    actorLink: string;
+  }
+): Promise<number> {
+  const { count } = await tx.asset.updateMany({
+    where: {
+      id: { in: assetIds },
+      organizationId,
+      archivedAt: null,
+      outOfServiceAt: { not: null },
+    },
+    data: {
+      outOfServiceAt: null,
+      outOfServiceReason: null,
+      outOfServiceUntil: null,
+      outOfServiceById: null,
+    },
+  });
+  if (count === 0) return 0;
+
+  await recordEvents(
+    assetIds.map((assetId) => ({
+      organizationId,
+      actorUserId: userId,
+      action: "ASSET_BACK_IN_SERVICE" as const,
+      entityType: "ASSET" as const,
+      entityId: assetId,
+      assetId,
+    })),
+    tx
+  );
+
+  const content = buildPutBackInServiceNote(actorLink);
+  await tx.note.createMany({
+    data: assetIds.map((assetId) => ({
+      content,
+      type: "UPDATE" as const,
+      userId,
+      assetId,
+    })),
+  });
+
+  return count;
+}
+
+/**
+ * How many book-by-model reservations are short once the given assets have
+ * left their models' pools. Call it inside the take-out transaction, after
+ * the write, so the pool is measured through it.
+ *
+ * Reuses the archive measure (`findModelReservationsShortAfterArchive`),
+ * which counts the units `getAssetModelAvailabilities` puts in a model's
+ * pool. The count is right once that pool leaves out out-of-service units as
+ * it leaves out archived ones; until it does, a take-out shortens no pool and
+ * this reports only reservations that were short already. Advisory: nothing
+ * is refused and no booking is changed.
+ *
+ * @param args.assetModelIds - Models of the assets just taken out of service
+ * @param args.organizationId - The caller's workspace
+ * @param args.tx - The take-out transaction, already holding the write
+ * @returns Reservations left short (one per booking and model)
+ */
+export async function countModelReservationsShortAfterTakeOut({
+  assetModelIds,
+  organizationId,
+  tx,
+}: {
+  assetModelIds: string[];
+  organizationId: string;
+  tx: Parameters<typeof findModelReservationsShortAfterArchive>[0]["tx"];
+}): Promise<number> {
+  if (assetModelIds.length === 0) return 0;
+  const shortfalls = await findModelReservationsShortAfterArchive({
+    assetModelIds,
+    organizationId,
+    tx,
+  });
+  return shortfalls.length;
+}
+
+/** What {@link takeAssetOutOfService} returns: what the UI needs for its toast. */
+export type TakeOutOfServiceResult = {
+  asset: {
+    id: string;
+    title: string;
+    outOfServiceAt: Date;
+    outOfServiceReason: string;
+    /** The expected-back date, `YYYY-MM-DD`, or null when none was given. */
+    outOfServiceUntil: string | null;
+    outOfServiceById: string;
+  };
+  /** Book-by-model reservations left short by this take-out. */
+  modelReservationsShort: number;
+};
+
+/**
+ * Takes one asset out of service.
+ *
+ * Allowed in any status (AVAILABLE, IN_CUSTODY, CHECKED_OUT) and while the
+ * asset is on bookings: nothing about its custody or bookings changes.
+ *
+ * @param args.assetId - The asset, from the request
+ * @param args.organizationId - The caller's workspace
+ * @param args.userId - The member taking it out (note author, event actor,
+ *   `outOfServiceBy`)
+ * @param args.reason - Parsed by `outOfServiceReasonSchema`
+ * @param args.until - Parsed by `outOfServiceUntilSchema`: `YYYY-MM-DD` or null
+ * @returns The asset's new state and the model reservations left short
+ * @throws {ShelfError} 404 when the asset is not in the workspace; 400 when it
+ *   is quantity-tracked, archived (the archived guard's sentence) or already
+ *   out of service (also when another request takes it out first)
+ */
+export async function takeAssetOutOfService({
+  assetId,
+  organizationId,
+  userId,
+  reason,
+  until,
+}: TakeOutOfServiceInput & {
+  assetId: string;
+  organizationId: string;
+  userId: string;
+}): Promise<TakeOutOfServiceResult> {
+  try {
+    const asset = await findAssetForChange({ assetId, organizationId });
+
+    if (asset.type !== AssetType.INDIVIDUAL) {
+      throw refusal(outOfServiceQuantityTrackedRefusal(asset.title), {
+        assetId,
+        organizationId,
+      });
+    }
+    if (asset.archivedAt) {
+      // The archived guard owns that sentence and words it for this reader.
+      await assertAssetsAreNotArchived({
+        assetIds: [assetId],
+        organizationId,
+        fix: "reinstate",
+        actorUserId: userId,
+      });
+    }
+    if (asset.outOfServiceAt) {
+      throw refusal(alreadyOutOfServiceRefusal(asset.title), {
+        assetId,
+        organizationId,
+      });
+    }
+
+    const takenOutAt = new Date();
+    const actorLink = await resolveActorLink(userId);
+
+    const modelReservationsShort = await db.$transaction(async (tx) => {
+      // The booking services take this lock before their out-of-service
+      // check, so a take-out and a check-out of the same asset cannot both
+      // pass their own read and then commit.
+      await lockAssetsForArchiveGuard(tx, [assetId], organizationId);
+
+      const written = await writeTakeOut(tx, {
+        assetIds: [assetId],
+        organizationId,
+        userId,
+        actorLink,
+        reason,
+        until,
+        takenOutAt,
+      });
+      // The checks above are reads; another request took it out (or archived
+      // it) in between.
+      if (written === 0) {
+        throw refusal(alreadyOutOfServiceRefusal(asset.title), {
+          assetId,
+          organizationId,
+        });
+      }
+
+      return countModelReservationsShortAfterTakeOut({
+        assetModelIds: asset.assetModelId ? [asset.assetModelId] : [],
+        organizationId,
+        tx,
+      });
+    });
+
+    return {
+      asset: {
+        id: assetId,
+        title: asset.title,
+        outOfServiceAt: takenOutAt,
+        outOfServiceReason: reason,
+        outOfServiceUntil: until,
+        outOfServiceById: userId,
+      },
+      modelReservationsShort,
+    };
+  } catch (cause) {
+    if (isLikeShelfError(cause)) throw cause;
+    throw new ShelfError({
+      cause,
+      message: "Something went wrong while taking the asset out of service.",
+      additionalData: { assetId, organizationId },
+      label,
+    });
+  }
+}
+
+/**
+ * Puts one asset back in service, clearing the reason, the expected-back date
+ * and who took it out.
+ *
+ * @param args.assetId - The asset, from the request
+ * @param args.organizationId - The caller's workspace
+ * @param args.userId - The member putting it back (note author, event actor)
+ * @returns The asset's id and title
+ * @throws {ShelfError} 404 when the asset is not in the workspace; 400 when it
+ *   is archived (the archived guard's sentence) or already in service (also
+ *   when another request puts it back first)
+ */
+export async function putAssetBackInService({
+  assetId,
+  organizationId,
+  userId,
+}: {
+  assetId: string;
+  organizationId: string;
+  userId: string;
+}): Promise<{ asset: { id: string; title: string } }> {
+  try {
+    const asset = await findAssetForChange({ assetId, organizationId });
+
+    if (asset.archivedAt) {
+      await assertAssetsAreNotArchived({
+        assetIds: [assetId],
+        organizationId,
+        fix: "reinstate",
+        actorUserId: userId,
+      });
+    }
+    if (!asset.outOfServiceAt) {
+      throw refusal(alreadyInServiceRefusal(asset.title), {
+        assetId,
+        organizationId,
+      });
+    }
+
+    const actorLink = await resolveActorLink(userId);
+
+    await db.$transaction(async (tx) => {
+      const written = await writePutBack(tx, {
+        assetIds: [assetId],
+        organizationId,
+        userId,
+        actorLink,
+      });
+      if (written === 0) {
+        throw refusal(alreadyInServiceRefusal(asset.title), {
+          assetId,
+          organizationId,
+        });
+      }
+    });
+
+    return { asset: { id: assetId, title: asset.title } };
+  } catch (cause) {
+    if (isLikeShelfError(cause)) throw cause;
+    throw new ShelfError({
+      cause,
+      message: "Something went wrong while putting the asset back in service.",
+      additionalData: { assetId, organizationId },
+      label,
+    });
+  }
+}
+
+/**
+ * Reads the asset a single change acts on, archived or not.
+ *
+ * @throws {ShelfError} 404 when it is not in the workspace
+ */
+async function findAssetForChange({
+  assetId,
+  organizationId,
+}: {
+  assetId: string;
+  organizationId: string;
+}): Promise<OutOfServiceStateRow> {
+  const asset = await db.asset.findFirst({
+    // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: reads archivedAt to refuse an archived asset with the archived guard's sentence
+    where: { id: assetId, organizationId },
+    select: OUT_OF_SERVICE_STATE_SELECT,
+  });
+  if (!asset) {
+    throw new ShelfError({
+      cause: null,
+      title: "Asset not found",
+      message:
+        "This asset does not exist or does not belong to your workspace.",
+      status: 404,
+      label,
+      shouldBeCaptured: false,
+      additionalData: { assetId, organizationId },
+    });
+  }
+  return asset;
+}
+
+/**
+ * A 400 refusal with `message`, not reported to Sentry.
+ *
+ * @param message - The sentence from `@shelf/labels`
+ * @param additionalData - Context for the logs
+ */
+function refusal(
+  message: string,
+  additionalData: { assetId: string; organizationId: string }
+): ShelfError {
+  return new ShelfError({
+    cause: null,
+    title: "Out of service",
+    message,
+    status: 400,
+    label,
+    shouldBeCaptured: false,
+    additionalData,
+  });
+}
+
+/**
+ * Number of bookings, not rows, that hold the asset and have not let it go:
+ * RESERVED (expired reservations included), ONGOING or OVERDUE, with a row
+ * of the asset not checked in. Kit-driven rows count. DRAFT does not. The
+ * take-out dialog shows it so the member knows what the asset still blocks.
+ *
+ * A row's `checkedInAt` is the recorded fact that it came back; the booking's
+ * status and `Asset.status` are not (`booking-checkout-is-recorded-per-slice`).
+ *
+ * @param args.assetId - The asset, from the request
+ * @param args.organizationId - The caller's workspace; bookings outside it
+ *   are not counted, so a foreign asset id counts 0
+ * @returns How many bookings hold the asset
+ */
+export async function countActiveBookingsHoldingAsset({
+  assetId,
+  organizationId,
+}: {
+  assetId: string;
+  organizationId: string;
+}): Promise<number> {
+  try {
+    return await db.booking.count({
+      where: {
+        organizationId,
+        status: { in: HOLDING_BOOKING_STATUSES },
+        bookingAssets: { some: { assetId, checkedInAt: null } },
+      },
+    });
+  } catch (cause) {
+    throw new ShelfError({
+      cause,
+      message: "Something went wrong while counting the asset's bookings.",
+      additionalData: { assetId, organizationId },
+      label,
+    });
+  }
+}
+
+/**
+ * Splits rows into the ones a change applies to and the ones it skips, by
+ * why. Quantity-tracked first, then archived, then already in the state.
+ *
+ * @param rows - The selected assets' current state
+ * @param direction - Which way the change goes
+ */
+function classifyForChange(
+  rows: OutOfServiceStateRow[],
+  direction: Direction
+): { eligible: OutOfServiceStateRow[]; skipped: OutOfServiceSkipCounts } {
+  const skipped: OutOfServiceSkipCounts = {
+    quantityTracked: 0,
+    archived: 0,
+    unchanged: 0,
+  };
+  const eligible: OutOfServiceStateRow[] = [];
+
+  for (const row of rows) {
+    if (row.type !== AssetType.INDIVIDUAL) {
+      skipped.quantityTracked++;
+    } else if (row.archivedAt) {
+      skipped.archived++;
+    } else if (Boolean(row.outOfServiceAt) === (direction === "take-out")) {
+      skipped.unchanged++;
+    } else {
+      eligible.push(row);
+    }
+  }
+  return { eligible, skipped };
+}
+
+/** Adds two skip tallies. */
+function addSkips(
+  a: OutOfServiceSkipCounts,
+  b: OutOfServiceSkipCounts
+): OutOfServiceSkipCounts {
+  return {
+    quantityTracked: a.quantityTracked + b.quantityTracked,
+    archived: a.archived + b.archived,
+    unchanged: a.unchanged + b.unchanged,
+  };
+}
+
+/** The selection a bulk change acts on, and how "select all" may expand. */
+type BulkSelection = {
+  organizationId: string;
+  /** The member making the change (note author, event actor). */
+  userId: string;
+  /** Selected ids, or the select-all marker. */
+  assetIds: string[];
+  currentSearchParams?: string | null;
+  settings: AssetIndexSettings;
+  /** From `lastAuditDateAccessFor`. */
+  lastAuditDateAccess: LastAuditDateAccess;
+  /** From `resolveBookableListScope`; `null` for a member who sees every asset. */
+  bookableScope: BookableListScope | null;
+  /** Custodian ids the caller may filter by, from `scopeCustodianFilterIds`. */
+  allowedTeamMemberIds: AllowedCustodianFilterIds;
+  /** Whose custody a search matches by name, from `custodySearchScopeFor`. */
+  custodySearchScope: CustodySearchScope;
+  /** Acting user's IANA timezone, for select-all date filters. */
+  timeZone?: string;
+};
+
+/** What a bulk change did. */
+export type BulkOutOfServiceResult = {
+  /** Assets this call changed. */
+  changed: number;
+  /** Selected assets left as they were, by why. */
+  skipped: OutOfServiceSkipCounts;
+};
+
+/**
+ * The selection's ids and current state. Select all expands to the active
+ * assets the caller's list showed (archived ones are skipped anyway).
+ */
+async function readSelection(
+  selection: BulkSelection
+): Promise<OutOfServiceStateRow[]> {
+  const resolvedIds = await resolveAssetIdsForBulkOperation({
+    assetIds: selection.assetIds,
+    organizationId: selection.organizationId,
+    currentSearchParams: selection.currentSearchParams,
+    settings: selection.settings,
+    allowedTeamMemberIds: selection.allowedTeamMemberIds,
+    custodySearchScope: selection.custodySearchScope,
+    timeZone: selection.timeZone,
+    lastAuditDateAccess: selection.lastAuditDateAccess,
+    bookableScope: selection.bookableScope,
+  });
+  const ids = [...new Set(resolvedIds)];
+  if (ids.length === 0) return [];
+
+  return db.asset.findMany({
+    // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: archived rows are read to count them as skipped
+    where: { id: { in: ids }, organizationId: selection.organizationId },
+    select: OUT_OF_SERVICE_STATE_SELECT,
+  });
+}
+
+/**
+ * Locks the rows a bulk change is about to write and reads their state again.
+ *
+ * The first read ran outside the transaction, so another request may have
+ * changed a row since. Under the lock nothing can, so the re-read decides
+ * exactly which rows change and every event and note describes a real change.
+ */
+async function lockAndClassify(
+  tx: OutOfServiceTx,
+  {
+    rows,
+    organizationId,
+    direction,
+  }: {
+    rows: OutOfServiceStateRow[];
+    organizationId: string;
+    direction: Direction;
+  }
+) {
+  const ids = rows.map((row) => row.id);
+  await lockAssetsForArchiveGuard(tx, ids, organizationId);
+  const locked = await tx.asset.findMany({
+    // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: a row archived since the first read is counted as skipped
+    where: { id: { in: ids }, organizationId },
+    select: OUT_OF_SERVICE_STATE_SELECT,
+  });
+  return classifyForChange(locked, direction);
+}
+
+/**
+ * Takes the selected assets out of service, with one reason and one
+ * expected-back date for all. Works for "select all" in both index modes.
+ *
+ * Quantity-tracked, archived and already out-of-service assets are skipped,
+ * not refused, and counted by why. One event and one note per asset changed.
+ *
+ * @returns Changed and skipped counts, and the model reservations left short
+ * @throws {ShelfError} On an invalid select-all filter or a database error
+ */
+export async function bulkTakeAssetsOutOfService({
+  reason,
+  until,
+  ...selection
+}: BulkSelection & TakeOutOfServiceInput): Promise<
+  BulkOutOfServiceResult & { modelReservationsShort: number }
+> {
+  const { organizationId, userId } = selection;
+  try {
+    const first = classifyForChange(await readSelection(selection), "take-out");
+    if (first.eligible.length === 0) {
+      return { changed: 0, skipped: first.skipped, modelReservationsShort: 0 };
+    }
+
+    const takenOutAt = new Date();
+    const actorLink = await resolveActorLink(userId);
+
+    return await db.$transaction(async (tx) => {
+      const locked = await lockAndClassify(tx, {
+        rows: first.eligible,
+        organizationId,
+        direction: "take-out",
+      });
+      const skipped = addSkips(first.skipped, locked.skipped);
+      if (locked.eligible.length === 0) {
+        return { changed: 0, skipped, modelReservationsShort: 0 };
+      }
+
+      const changed = await writeTakeOut(tx, {
+        assetIds: locked.eligible.map((row) => row.id),
+        organizationId,
+        userId,
+        actorLink,
+        reason,
+        until,
+        takenOutAt,
+      });
+
+      const modelReservationsShort =
+        await countModelReservationsShortAfterTakeOut({
+          assetModelIds: [
+            ...new Set(
+              locked.eligible.flatMap((row) =>
+                row.assetModelId ? [row.assetModelId] : []
+              )
+            ),
+          ],
+          organizationId,
+          tx,
+        });
+
+      return { changed, skipped, modelReservationsShort };
+    });
+  } catch (cause) {
+    // Keep an upstream error's own message (an invalid advanced filter).
+    if (isLikeShelfError(cause)) throw cause;
+    throw new ShelfError({
+      cause,
+      message:
+        "Something went wrong while taking the selected assets out of service.",
+      additionalData: { organizationId },
+      label,
+    });
+  }
+}
+
+/**
+ * Puts the selected assets back in service. Works for "select all" in both
+ * index modes.
+ *
+ * Quantity-tracked, archived and already in-service assets are skipped, not
+ * refused, and counted by why. One event and one note per asset changed.
+ *
+ * @returns Changed and skipped counts
+ * @throws {ShelfError} On an invalid select-all filter or a database error
+ */
+export async function bulkPutAssetsBackInService(
+  selection: BulkSelection
+): Promise<BulkOutOfServiceResult> {
+  const { organizationId, userId } = selection;
+  try {
+    const first = classifyForChange(await readSelection(selection), "put-back");
+    if (first.eligible.length === 0) {
+      return { changed: 0, skipped: first.skipped };
+    }
+
+    const actorLink = await resolveActorLink(userId);
+
+    return await db.$transaction(async (tx) => {
+      const locked = await lockAndClassify(tx, {
+        rows: first.eligible,
+        organizationId,
+        direction: "put-back",
+      });
+      const skipped = addSkips(first.skipped, locked.skipped);
+      if (locked.eligible.length === 0) return { changed: 0, skipped };
+
+      const changed = await writePutBack(tx, {
+        assetIds: locked.eligible.map((row) => row.id),
+        organizationId,
+        userId,
+        actorLink,
+      });
+      return { changed, skipped };
+    });
+  } catch (cause) {
+    if (isLikeShelfError(cause)) throw cause;
+    throw new ShelfError({
+      cause,
+      message:
+        "Something went wrong while putting the selected assets back in service.",
+      additionalData: { organizationId },
+      label,
+    });
+  }
+}

@@ -4823,6 +4823,8 @@ export async function assetActivityReport(
       "BOOKING_CHECKED_IN",
       "ASSET_ARCHIVED",
       "ASSET_UNARCHIVED",
+      "ASSET_OUT_OF_SERVICE",
+      "ASSET_BACK_IN_SERVICE",
     ];
 
     // An export ends when it starts: a range ending later today would
@@ -5362,6 +5364,10 @@ function mapActionToActivityType(action: ActivityAction): AssetActivityType {
       return "ARCHIVED";
     case "ASSET_UNARCHIVED":
       return "REINSTATED";
+    case "ASSET_OUT_OF_SERVICE":
+      return "OUT_OF_SERVICE";
+    case "ASSET_BACK_IN_SERVICE":
+      return "BACK_IN_SERVICE";
     default:
       return "UPDATED";
   }
@@ -5396,6 +5402,8 @@ function buildActivityDescription(
     BOOKING_CHECKED_IN: "Checked in",
     ASSET_ARCHIVED: "Archived",
     ASSET_UNARCHIVED: "Reinstated",
+    ASSET_OUT_OF_SERVICE: "Out of service",
+    ASSET_BACK_IN_SERVICE: "Back in service",
   };
 
   const label =

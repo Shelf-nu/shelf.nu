@@ -862,6 +862,8 @@ function formatActivityType(type: AssetActivityType): string {
     CATEGORY_CHANGED: "Category changed",
     ARCHIVED: "Archived",
     REINSTATED: "Reinstated",
+    OUT_OF_SERVICE: "Out of service",
+    BACK_IN_SERVICE: "Back in service",
   };
   return labels[type] || type;
 }

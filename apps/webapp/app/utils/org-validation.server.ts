@@ -33,8 +33,16 @@ import type {
   User,
 } from "@prisma/client";
 import { Prisma, TagUseFor } from "@prisma/client";
-import type { ArchivedAssetsFix } from "@shelf/labels";
-import { archivedAssetsRefusal } from "@shelf/labels";
+import type {
+  ArchivedAssetsFix,
+  OutOfServiceFix,
+  OutOfServiceRefusedAction,
+} from "@shelf/labels";
+import {
+  OUT_OF_SERVICE_REFUSAL_REASON,
+  archivedAssetsRefusal,
+  outOfServiceAssetsRefusal,
+} from "@shelf/labels";
 import { db } from "~/database/db.server";
 import { ShelfError } from "~/utils/error";
 import {
@@ -57,7 +65,8 @@ export type OrgValidationTxClient = {
       where: {
         id: { in: string[] };
         organizationId: string;
-        archivedAt?: { not: null };
+        archivedAt?: { not: null } | null;
+        outOfServiceAt?: { not: null };
       };
       select: { id: true; title?: true };
     }) => Promise<{ id: string; title?: string }[]>;
@@ -334,6 +343,141 @@ export async function userCanReinstateAssets({
       organizationId,
       entity: PermissionEntity.asset,
       action: PermissionAction.archive,
+    });
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Asserts that none of the given assets are out of service.
+ *
+ * An out-of-service asset (`Asset.outOfServiceAt`) is broken, in repair or
+ * waiting for inspection: nothing new may start on it. Call this on every path
+ * that starts something (custody, adding to a booking, reserve, check-out),
+ * never on a path that ends one (release, check-in). Dedupes the input; a
+ * no-op for an empty list.
+ *
+ * Archived assets are ignored here even when they are also out of service:
+ * {@link assertAssetsAreNotArchived} refuses them with its own sentence, so
+ * call both. The refusal is a 400 (never 403) naming the assets
+ * (`outOfServiceAssetsRefusal` in `@shelf/labels`, which owns how many it
+ * names), and carries in `additionalData` the machine-readable `reason`
+ * (`OUT_OF_SERVICE_REFUSAL_REASON`) with `outOfServiceAssetIds` /
+ * `outOfServiceAssetTitles` (same order, the input's order), which
+ * `~/modules/api/mobile-out-of-service.server` turns into a mobile envelope.
+ *
+ * @param params.assetIds - Asset IDs sourced from request/form input
+ * @param params.organizationId - The caller's (validated) organization ID
+ * @param params.action - What is refused: "custody", "booking", "reserve" or
+ *   "checkout"
+ * @param params.fix - How the reader moves on: "put-back" for a request about
+ *   the asset itself, "remove-from-list" for a batch they built,
+ *   "remove-from-booking" for a booking that holds the assets. Defaults to
+ *   "remove-from-list" for several assets and "put-back" for one.
+ * @param params.canPutBack - Whether the reader holds `asset: out-of-service`
+ * @param params.actorUserId - The acting user, read only on refusal to decide
+ *   `canPutBack` when the caller did not pass it
+ * @param tx - Optional Prisma transaction client; defaults to the global `db`
+ * @throws {ShelfError} 400 if any of the assets is out of service and not archived
+ */
+export async function assertAssetsAreInService(
+  {
+    assetIds,
+    organizationId,
+    action,
+    fix,
+    canPutBack,
+    actorUserId,
+  }: {
+    assetIds: Asset["id"][];
+    organizationId: string;
+    action: OutOfServiceRefusedAction;
+    fix?: OutOfServiceFix;
+    canPutBack?: boolean;
+    actorUserId?: string;
+  },
+  tx?: OrgValidationTxClient
+): Promise<void> {
+  if (assetIds.length === 0) return;
+
+  const client = tx ?? db;
+  const uniqueIds = [...new Set(assetIds)];
+
+  const outOfServiceRows = await client.asset.findMany({
+    where: {
+      id: { in: uniqueIds },
+      organizationId,
+      archivedAt: null,
+      outOfServiceAt: { not: null },
+    },
+    select: { id: true, title: true },
+  });
+
+  if (outOfServiceRows.length === 0) return;
+
+  const titleById = new Map(
+    outOfServiceRows.map((row) => [row.id, row.title ?? ""])
+  );
+  // Input order, so the first assets named are the ones the reader listed first.
+  const outOfServiceAssetIds = uniqueIds.filter((id) => titleById.has(id));
+  const outOfServiceAssetTitles = outOfServiceAssetIds.map(
+    (id) => titleById.get(id) ?? ""
+  );
+
+  const readerCanPutBack =
+    canPutBack ??
+    (actorUserId
+      ? await userCanPutAssetsBackInService({
+          userId: actorUserId,
+          organizationId,
+        })
+      : false);
+
+  throw new ShelfError({
+    cause: null,
+    title: "Asset is out of service",
+    message: outOfServiceAssetsRefusal({
+      titles: outOfServiceAssetTitles,
+      action,
+      fix: fix ?? (uniqueIds.length > 1 ? "remove-from-list" : "put-back"),
+      canPutBack: readerCanPutBack,
+    }),
+    label,
+    status: 400,
+    shouldBeCaptured: false,
+    additionalData: {
+      organizationId,
+      reason: OUT_OF_SERVICE_REFUSAL_REASON,
+      outOfServiceAssetIds,
+      outOfServiceAssetTitles,
+    },
+  });
+}
+
+/**
+ * Whether a member may put out-of-service assets back in service
+ * (`asset: out-of-service`). Used only to word a refusal, so a failed lookup
+ * answers `false`: the reader is then told to ask an admin or manager, which
+ * is never a dead end.
+ *
+ * @param params.userId - The member to check
+ * @param params.organizationId - The workspace
+ * @returns `true` when the member holds `asset: out-of-service`
+ */
+export async function userCanPutAssetsBackInService({
+  userId,
+  organizationId,
+}: {
+  userId: string;
+  organizationId: string;
+}): Promise<boolean> {
+  try {
+    return await hasPermission({
+      userId,
+      organizationId,
+      entity: PermissionEntity.asset,
+      action: PermissionAction.outOfService,
     });
   } catch {
     return false;
