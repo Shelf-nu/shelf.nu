@@ -359,12 +359,17 @@ export const CodeScanner = ({
                   <span className="mb-5 size-14 text-primary">
                     <ErrorIcon />
                   </span>
-                  <h5 className="mb-2">
-                    {errorTitle || "Unsupported Barcode detected"}
-                  </h5>
-                  <p className="mb-4 max-w-[300px] text-red-600">
-                    {errorMessage}
-                  </p>
+                  {/* An alert, so a screen reader announces why scanning
+                      stopped. Only the title and message are inside it: the
+                      button is not part of the announcement. */}
+                  <div role="alert" className="flex flex-col items-center">
+                    <h5 className="mb-2">
+                      {errorTitle || "Unsupported Barcode detected"}
+                    </h5>
+                    <p className="mb-4 max-w-[300px] text-red-600">
+                      {errorMessage}
+                    </p>
+                  </div>
                   <Button
                     type="button"
                     onClick={() => setPaused(false)}
