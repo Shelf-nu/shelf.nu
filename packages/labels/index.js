@@ -399,10 +399,12 @@ const NAMED_IN_REFUSAL = 3;
  * Joins names for a sentence: `"A"`, `"A" and "B"`, `"A", "B", "C" and 2 more`.
  *
  * @param {string[]} names - at least one
+ * @param {number} [limit] - how many to name before "and N more"; defaults to
+ *   {@link NAMED_IN_REFUSAL}
  * @returns {string}
  */
-function quotedNameList(names) {
-  const named = names.slice(0, NAMED_IN_REFUSAL).map((name) => `"${name}"`);
+function quotedNameList(names, limit = NAMED_IN_REFUSAL) {
+  const named = names.slice(0, limit).map((name) => `"${name}"`);
   const rest = names.length - named.length;
   if (rest > 0) return `${named.join(", ")} and ${rest} more`;
   if (named.length === 1) return named[0];
@@ -765,6 +767,13 @@ export function outOfServiceIsOverdue({ until, today }) {
 /** Who a member without the permission is told to ask to put an asset back. */
 const CAN_PUT_BACK = "an admin or manager";
 
+/**
+ * How many assets or kits an out-of-service refusal names before "and N more".
+ * More than other refusals name: a bulk selection or a scanner batch can hold
+ * several broken assets, and each one named is one less to hunt for.
+ */
+const NAMED_IN_OUT_OF_SERVICE_REFUSAL = 5;
+
 /** What a refusal says cannot happen, by the action that was refused. */
 const OUT_OF_SERVICE_REFUSED = Object.freeze({
   custody: "put into custody",
@@ -803,7 +812,9 @@ export function outOfServiceAssetsRefusal({ titles, action, fix, canPutBack }) {
   const subject =
     count === 0
       ? "Some of these assets are"
-      : `${quotedNameList(titles)} ${count === 1 ? "is" : "are"}`;
+      : `${quotedNameList(titles, NAMED_IN_OUT_OF_SERVICE_REFUSAL)} ${
+          count === 1 ? "is" : "are"
+        }`;
   const refused = `${subject} out of service and cannot be ${OUT_OF_SERVICE_REFUSED[action]}.`;
 
   switch (fix) {
@@ -852,12 +863,15 @@ export function kitsWithOutOfServiceAssetsRefusal({
 
   const sentence = oneKit
     ? `Kit "${kits[0].name}" cannot be ${refused} because ${quotedNameList(
-        titles
+        titles,
+        NAMED_IN_OUT_OF_SERVICE_REFUSAL
       )} ${titles.length === 1 ? "is" : "are"} out of service.`
     : `Kits ${quotedNameList(
-        kits.map((kit) => kit.name)
+        kits.map((kit) => kit.name),
+        NAMED_IN_OUT_OF_SERVICE_REFUSAL
       )} cannot be ${refused} because they hold assets that are out of service: ${quotedNameList(
-        titles
+        titles,
+        NAMED_IN_OUT_OF_SERVICE_REFUSAL
       )}.`;
 
   if (inBooking) {

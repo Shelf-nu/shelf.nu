@@ -731,7 +731,9 @@ export type AssetActivityType =
   | "LOCATION_CHANGED"
   | "CATEGORY_CHANGED"
   | "ARCHIVED"
-  | "REINSTATED";
+  | "REINSTATED"
+  | "OUT_OF_SERVICE"
+  | "BACK_IN_SERVICE";
 
 /** Row type for the Asset Activity Summary report */
 export interface AssetActivityRow {

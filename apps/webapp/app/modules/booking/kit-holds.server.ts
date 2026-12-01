@@ -17,9 +17,15 @@
  */
 
 import { AssetType, BookingStatus, KitStatus, Prisma } from "@prisma/client";
-import { kitsWithoutActiveAssetsRefusal } from "@shelf/labels";
+import type { OutOfServiceRefusedAction } from "@shelf/labels";
+import {
+  OUT_OF_SERVICE_REFUSAL_REASON,
+  kitsWithOutOfServiceAssetsRefusal,
+  kitsWithoutActiveAssetsRefusal,
+} from "@shelf/labels";
 import type { ExtendedPrismaClient } from "~/database/db.server";
 import { ShelfError } from "~/utils/error";
+import { userCanPutAssetsBackInService } from "~/utils/org-validation.server";
 import { resolveSliceKitIds } from "./slice-kit-attribution";
 
 const label = "Booking";
@@ -388,6 +394,118 @@ export async function assertKitsHaveActiveAssets(
     }),
     additionalData: {
       kitIdsWithoutActiveAssets: kitsWithoutActiveAssets.map((kit) => kit.id),
+    },
+    shouldBeCaptured: false,
+  });
+}
+
+/**
+ * Refuses kits that hold an out-of-service member, naming each kit and its
+ * out-of-service members (`kitsWithOutOfServiceAssetsRefusal` in
+ * `@shelf/labels`).
+ *
+ * A kit is one physical unit, so it is refused whole: the member is never
+ * silently dropped. Call it on every path that starts something on a kit
+ * (custody, adding to a booking, reserve, check-out), never on one that ends
+ * it. Members are read through the kit's `AssetKit` memberships. Archived
+ * members are ignored, as kit custody and kit bookings leave them out; an
+ * archived member that is also out of service would otherwise block the kit
+ * while invisible on it.
+ *
+ * Read-only. Inside a transaction, call it after the members' row lock
+ * (`lockAssetsForArchiveGuard`) so a take-out committing in between is seen.
+ *
+ * @param client Pass the active `tx` when called inside a transaction.
+ * @param args.kitIds Kit IDs from the request; deduplicated here.
+ * @param args.organizationId The caller's validated workspace; kits outside
+ *   it are ignored.
+ * @param args.action What is refused: "custody", "booking", "reserve" or
+ *   "checkout".
+ * @param args.canPutBack Whether the reader holds `asset: out-of-service`.
+ * @param args.actorUserId The acting user, read only on refusal to decide
+ *   `canPutBack` when the caller did not pass it.
+ * @throws {ShelfError} 400 with `additionalData.reason`
+ *   (`OUT_OF_SERVICE_REFUSAL_REASON`), `outOfServiceKitIds` and
+ *   `outOfServiceAssetIds`, in the input's kit order.
+ */
+export async function assertKitsHaveNoOutOfServiceAssets(
+  client: Pick<ExtendedPrismaClient, "kit">,
+  {
+    kitIds,
+    organizationId,
+    action,
+    canPutBack,
+    actorUserId,
+  }: {
+    kitIds: string[];
+    organizationId: string;
+    action: OutOfServiceRefusedAction;
+    canPutBack?: boolean;
+    actorUserId?: string;
+  }
+): Promise<void> {
+  if (kitIds.length === 0) return;
+
+  const uniqueKitIds = [...new Set(kitIds)];
+  const outOfServiceMember = {
+    asset: { archivedAt: null, outOfServiceAt: { not: null } },
+  } satisfies Prisma.AssetKitWhereInput;
+
+  const kits = await client.kit.findMany({
+    where: {
+      id: { in: uniqueKitIds },
+      organizationId,
+      assetKits: { some: outOfServiceMember },
+    },
+    select: {
+      id: true,
+      name: true,
+      assetKits: {
+        where: outOfServiceMember,
+        select: { asset: { select: { id: true, title: true } } },
+        orderBy: { asset: { title: "asc" } },
+      },
+    },
+  });
+  if (kits.length === 0) return;
+
+  const kitById = new Map(kits.map((kit) => [kit.id, kit]));
+  // Input order, so the first kits named are the ones the reader listed first.
+  const refusedKits = uniqueKitIds.flatMap((id) => {
+    const kit = kitById.get(id);
+    return kit ? [kit] : [];
+  });
+  const outOfServiceAssets = refusedKits.flatMap((kit) =>
+    kit.assetKits.map((member) => member.asset)
+  );
+
+  const readerCanPutBack =
+    canPutBack ??
+    (actorUserId
+      ? await userCanPutAssetsBackInService({
+          userId: actorUserId,
+          organizationId,
+        })
+      : false);
+
+  throw new ShelfError({
+    cause: null,
+    label: "Kit",
+    status: 400,
+    title: "Kit has an out-of-service asset",
+    message: kitsWithOutOfServiceAssetsRefusal({
+      kits: refusedKits.map((kit) => ({
+        name: kit.name,
+        outOfServiceTitles: kit.assetKits.map((member) => member.asset.title),
+      })),
+      action,
+      canPutBack: readerCanPutBack,
+    }),
+    additionalData: {
+      organizationId,
+      reason: OUT_OF_SERVICE_REFUSAL_REASON,
+      outOfServiceKitIds: refusedKits.map((kit) => kit.id),
+      outOfServiceAssetIds: outOfServiceAssets.map((asset) => asset.id),
     },
     shouldBeCaptured: false,
   });

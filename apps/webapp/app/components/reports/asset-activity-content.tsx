@@ -121,6 +121,8 @@ const ASSET_ACTIVITY_COLUMNS: ColumnDef<AssetActivityRow>[] = [
         CATEGORY_CHANGED: "Category changed",
         ARCHIVED: "Archived",
         REINSTATED: "Reinstated",
+        OUT_OF_SERVICE: "Out of service",
+        BACK_IN_SERVICE: "Back in service",
       };
       // Semantic colors for activity types
       const colors: Record<AssetActivityType, string> = {
@@ -132,9 +134,12 @@ const ASSET_ACTIVITY_COLUMNS: ColumnDef<AssetActivityRow>[] = [
         BOOKING_CHECKED_IN: "bg-green-100 text-green-700",
         LOCATION_CHANGED: "bg-blue-100 text-blue-700",
         CATEGORY_CHANGED: "bg-blue-100 text-blue-700",
-        // Taken out of service and back: neutral, like the archived badge.
+        // Archived and reinstated: neutral, like the archived badge.
         ARCHIVED: "bg-gray-100 text-gray-700",
         REINSTATED: "bg-gray-100 text-gray-700",
+        // Out of service is red, like its chip; back in service is a return.
+        OUT_OF_SERVICE: "bg-red-100 text-red-700",
+        BACK_IN_SERVICE: "bg-green-100 text-green-700",
       };
       return (
         <span

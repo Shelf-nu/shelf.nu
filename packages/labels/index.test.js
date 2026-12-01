@@ -1131,7 +1131,16 @@ test("the out-of-service refusal agrees in number and caps the names it lists", 
       fix: "remove-from-booking",
       canPutBack: true,
     }),
-    '"A", "B", "C" and 2 more are out of service and cannot be reserved. Remove them from the booking or put them back in service.'
+    '"A", "B", "C", "D" and "E" are out of service and cannot be reserved. Remove them from the booking or put them back in service.'
+  );
+  assert.equal(
+    outOfServiceAssetsRefusal({
+      titles: ["A", "B", "C", "D", "E", "F", "G"],
+      action: "custody",
+      fix: "remove-from-list",
+      canPutBack: true,
+    }),
+    '"A", "B", "C", "D", "E" and 2 more are out of service and cannot be put into custody. Remove them from the list and try again.'
   );
   assert.equal(
     outOfServiceAssetsRefusal({
@@ -1185,12 +1194,21 @@ test("several kits are named together with their out-of-service members", () => 
     kitsWithOutOfServiceAssetsRefusal({
       kits: [
         { name: "Kit A", outOfServiceTitles: ["Lens A"] },
-        { name: "Kit B", outOfServiceTitles: ["Lens B", "Lens C", "Lens D"] },
+        {
+          name: "Kit B",
+          outOfServiceTitles: [
+            "Lens B",
+            "Lens C",
+            "Lens D",
+            "Lens E",
+            "Lens F",
+          ],
+        },
       ],
       action: "reserve",
       canPutBack: true,
     }),
-    'Kits "Kit A" and "Kit B" cannot be reserved because they hold assets that are out of service: "Lens A", "Lens B", "Lens C" and 1 more. Remove the kits from the booking or put them back in service.'
+    'Kits "Kit A" and "Kit B" cannot be reserved because they hold assets that are out of service: "Lens A", "Lens B", "Lens C", "Lens D", "Lens E" and 1 more. Remove the kits from the booking or put them back in service.'
   );
   assert.equal(
     kitsWithOutOfServiceAssetsRefusal({

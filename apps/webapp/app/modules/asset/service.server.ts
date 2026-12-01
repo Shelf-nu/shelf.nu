@@ -4041,13 +4041,16 @@ const NOT_IN_AN_IN_USE_KIT = {
  * Reinstates (un-archives) a single asset, clearing `archivedAt`.
  *
  * Because archiving is only allowed from the AVAILABLE state, the asset's
- * `status` is never changed, so reinstating simply makes it visible,
- * bookable and custody-able again with no status restoration needed.
+ * `status` is never changed, so reinstating simply makes it visible again
+ * with no status restoration needed. It is bookable and custody-able again
+ * unless it is out of service, which reinstating leaves as it was.
  *
  * @param args.id - The asset to reinstate.
  * @param args.organizationId - The caller's workspace (org-scopes the write).
  * @param args.actorUserId - Optional user the ASSET_UNARCHIVED event and note are attributed to.
- * @returns The reinstated asset id and whether it is marked available to book.
+ * @returns The reinstated asset id, whether it is marked available to book,
+ *   and `outOfServiceAt`: reinstating leaves an out-of-service asset out of
+ *   service, and the caller's message says so.
  * @throws {ShelfError} If the asset is missing, not archived, or on a DB error.
  */
 export async function unarchiveAsset({
@@ -4066,9 +4069,11 @@ export async function unarchiveAsset({
       select: {
         id: true,
         archivedAt: true,
-        // Archiving leaves this untouched, so the reinstate message can say
-        // whether the asset is bookable again.
+        // Archiving leaves these untouched, so the reinstate message can say
+        // whether the asset is bookable again, and whether it is still out of
+        // service.
         availableToBook: true,
+        outOfServiceAt: true,
         assetKits: { select: { kit: { select: { status: true } } } },
       },
     });
@@ -4154,7 +4159,11 @@ export async function unarchiveAsset({
       });
     });
 
-    return { id, availableToBook: asset.availableToBook };
+    return {
+      id,
+      availableToBook: asset.availableToBook,
+      outOfServiceAt: asset.outOfServiceAt,
+    };
   } catch (cause) {
     if (isLikeShelfError(cause)) {
       throw cause;
@@ -4390,7 +4399,9 @@ export async function bulkArchiveAssets({
  * ({@link NOT_IN_AN_IN_USE_KIT}).
  * Emits one ASSET_UNARCHIVED event per asset actually reinstated.
  *
- * @returns Counts of assets reinstated and skipped, for the success message.
+ * @returns Counts of assets reinstated and skipped, and how many of the
+ *   reinstated ones are still out of service (reinstating leaves that state
+ *   as it was), for the success message.
  * @throws {ShelfError} On a database error.
  */
 export async function bulkUnarchiveAssets({
@@ -4427,7 +4438,11 @@ export async function bulkUnarchiveAssets({
    * off-by-one for non-UTC users). Defaults to "UTC".
    */
   timeZone?: string;
-}): Promise<{ unarchivedCount: number; skippedCount: number }> {
+}): Promise<{
+  unarchivedCount: number;
+  skippedCount: number;
+  stillOutOfServiceCount: number;
+}> {
   try {
     const resolvedIds = await resolveAssetIdsForBulkOperation({
       assetIds,
@@ -4458,7 +4473,11 @@ export async function bulkUnarchiveAssets({
     const eligibleIds = eligible.map((a) => a.id);
 
     if (eligibleIds.length === 0) {
-      return { unarchivedCount: 0, skippedCount: resolvedIds.length };
+      return {
+        unarchivedCount: 0,
+        skippedCount: resolvedIds.length,
+        stillOutOfServiceCount: 0,
+      };
     }
 
     /**
@@ -4471,6 +4490,7 @@ export async function bulkUnarchiveAssets({
      * one that starts later waits on the lock.
      */
     let unarchivedIds: string[] = [];
+    let stillOutOfServiceCount = 0;
     const actorLink = await resolveArchiveActorLink(actorUserId);
 
     await db.$transaction(async (tx) => {
@@ -4485,9 +4505,12 @@ export async function bulkUnarchiveAssets({
           archivedAt: { not: null },
           ...NOT_IN_AN_IN_USE_KIT,
         },
-        select: { id: true },
+        select: { id: true, outOfServiceAt: true },
       });
       unarchivedIds = stillArchived.map((a) => a.id);
+      stillOutOfServiceCount = stillArchived.filter(
+        (a) => a.outOfServiceAt
+      ).length;
 
       if (unarchivedIds.length === 0) return;
 
@@ -4524,6 +4547,7 @@ export async function bulkUnarchiveAssets({
     return {
       unarchivedCount: unarchivedIds.length,
       skippedCount: resolvedIds.length - unarchivedIds.length,
+      stillOutOfServiceCount,
     };
   } catch (cause) {
     // Keep an upstream error's own message (e.g. an invalid advanced filter);
