@@ -11,8 +11,12 @@ import { createSetReminderSchema } from "~/components/asset-reminder/set-or-edit
 import ActionsDropdown from "~/components/assets/actions-dropdown";
 import { canOpenAssetActionsMenu } from "~/components/assets/actions-menu-access";
 import { AssetImage } from "~/components/assets/asset-image/component";
-import { AssetStatusBadge } from "~/components/assets/asset-status-badge";
+import {
+  AssetStatusBadge,
+  outOfServiceFieldsOf,
+} from "~/components/assets/asset-status-badge";
 import BookingActionsDropdown from "~/components/assets/booking-actions-dropdown";
+import { OutOfServiceCard } from "~/components/assets/out-of-service-card";
 
 import Header from "~/components/layout/header";
 import { RecordNavigation } from "~/components/layout/header/record-navigation";
@@ -67,6 +71,7 @@ import {
 import { computeCheckedOutByBookingForAsset } from "~/modules/booking/checked-out.server";
 import { getTeamMembersForQuantityCustody } from "~/modules/team-member/service.server";
 import { getOrganizationTierLimit } from "~/modules/tier/service.server";
+import { USER_NAME_SELECT } from "~/modules/user/fields";
 import assetCss from "~/styles/asset.css?url";
 
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
@@ -198,6 +203,9 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
           },
         },
         qrCodes: true,
+        // Who took the asset out of service, for the out-of-service card.
+        // Every role that sees the asset sees who did it.
+        outOfServiceBy: { select: { id: true, ...USER_NAME_SELECT } },
         bookingAssets: {
           where: {
             booking: { status: { in: ["RESERVED", "ONGOING", "OVERDUE"] } },
@@ -754,6 +762,7 @@ export default function AssetDetailsPage() {
               availableToBook={asset.availableToBook}
               asset={asset}
               isArchived={!!asset.archivedAt}
+              outOfService={outOfServiceFieldsOf(asset)}
             />
             {/* When it left service; who did it is on the Activity tab. */}
             {asset.archivedAt ? (
@@ -770,6 +779,7 @@ export default function AssetDetailsPage() {
         <BookingActionsDropdown />
         <RecordNavigation navigation={recordNavigation} />
       </Header>
+      <OutOfServiceCard asset={asset} />
       <HorizontalTabs items={items} />
       <div>
         <Outlet />

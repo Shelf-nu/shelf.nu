@@ -6,6 +6,7 @@ import colors from "tailwindcss/colors";
 import type { ASSET_REMINDER_INCLUDE_FIELDS } from "~/modules/asset-reminder/fields";
 import { describeRecurrence } from "~/modules/asset-reminder/recurrence";
 import { ArchivedBadge } from "../assets/archived-badge";
+import { OutOfServiceChip } from "../assets/out-of-service-chip";
 import { List } from "../list";
 import ActionsDropdown from "./actions-dropdown";
 import { getReminderStatus } from "./reminder-status";
@@ -167,7 +168,12 @@ function ListContent({
             >
               {item.asset.title}
             </Button>
-            {item.asset.archivedAt ? <ArchivedBadge /> : null}
+            {/* Archived wins, as on every status badge. */}
+            {item.asset.archivedAt ? (
+              <ArchivedBadge />
+            ) : item.asset.outOfServiceAt ? (
+              <OutOfServiceChip />
+            ) : null}
           </div>
         </Td>
       </When>

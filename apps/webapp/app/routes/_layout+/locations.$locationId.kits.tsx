@@ -32,6 +32,7 @@ import { hasGetAllValue } from "~/hooks/use-model-filters";
 import { useOrganizationRoles } from "~/hooks/use-organization-roles";
 import { CurrentSearchParamsSchema } from "~/modules/asset/utils.server";
 import { resolveDisplayCode } from "~/modules/barcode/display";
+import { outOfServiceKitMembers } from "~/modules/kit/out-of-service-members";
 import { resolveLocationKitIds } from "~/modules/location/bulk-select.server";
 import {
   getLocationKits,
@@ -422,6 +423,19 @@ const Row = ({
           };
         };
       };
+      // `getLocationKits` loads only the out-of-service members
+      assetKits: {
+        select: {
+          asset: {
+            select: {
+              id: true;
+              title: true;
+              archivedAt: true;
+              outOfServiceAt: true;
+            };
+          };
+        };
+      };
     };
   }>;
   extraProps: { canReadCustody: boolean; userRoleCanManageKits: boolean };
@@ -470,7 +484,13 @@ const Row = ({
                   {item.name}
                 </Button>
               </span>
-              <KitStatusBadge status={item.status} availableToBook />
+              <KitStatusBadge
+                status={item.status}
+                availableToBook
+                outOfServiceMembers={outOfServiceKitMembers(
+                  item.assetKits.map((ak) => ak.asset)
+                )}
+              />
               {displayCode ? <AssetCodeBadge {...displayCode} /> : null}
             </div>
           </div>

@@ -54,7 +54,7 @@ import { userHasPermission } from "~/utils/permissions/permission.validator.clie
 import { tw } from "~/utils/tw";
 import { AssetCodeBadge } from "../asset-code-badge";
 import { AssetImage } from "../asset-image";
-import { AssetStatusBadge } from "../asset-status-badge";
+import { AssetStatusBadge, outOfServiceFieldsOf } from "../asset-status-badge";
 import BulkActionsDropdown from "../bulk-actions-dropdown";
 import { AdvancedAssetRow } from "./advanced-asset-row";
 import { AdvancedTableHeader } from "./advanced-table-header";
@@ -538,6 +538,16 @@ export const AssetsList = ({
                               resource.extendedProps?.availableToBook
                             }
                             asset={resource.extendedProps}
+                            isArchived={!!resource.extendedProps?.archivedAt}
+                            // `extendedProps` is untyped: the projection in
+                            // `useAssetAvailabilityData` must carry the three
+                            // columns, which its test pins.
+                            outOfService={{
+                              at: resource.extendedProps?.outOfServiceAt,
+                              reason:
+                                resource.extendedProps?.outOfServiceReason,
+                              until: resource.extendedProps?.outOfServiceUntil,
+                            }}
                           />
                           <CategoryBadge
                             category={resource.extendedProps?.category}
@@ -680,6 +690,7 @@ export const ListAssetContent = ({
                   availableToBook={item.availableToBook}
                   asset={item}
                   isArchived={!!item.archivedAt}
+                  outOfService={outOfServiceFieldsOf(item)}
                 />
                 {displayCode ? <AssetCodeBadge {...displayCode} /> : null}
               </div>

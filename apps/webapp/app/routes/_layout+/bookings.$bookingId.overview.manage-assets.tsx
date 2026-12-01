@@ -46,7 +46,11 @@ import {
 } from "~/atoms/list";
 import { AssetCodeBadge } from "~/components/assets/asset-code-badge";
 import { AssetImage } from "~/components/assets/asset-image/component";
-import { AssetStatusBadge } from "~/components/assets/asset-status-badge";
+import {
+  ASSET_STATUS_FILTER_LABELS,
+  AssetStatusBadge,
+  outOfServiceFieldsOf,
+} from "~/components/assets/asset-status-badge";
 import { ListItemTagsColumn } from "~/components/assets/assets-index/list-item-tags-column";
 import { CategoryBadge } from "~/components/assets/category-badge";
 import { ConsumptionTypeBadge } from "~/components/assets/consumption-type-badge";
@@ -1698,7 +1702,10 @@ export default function AddAssetsToNewBooking() {
           <Filters
             slots={{
               "left-of-search": (
-                <StatusFilter statusItems={ASSET_STATUS_FILTER_ITEMS} />
+                <StatusFilter
+                  statusItems={ASSET_STATUS_FILTER_ITEMS}
+                  labels={ASSET_STATUS_FILTER_LABELS}
+                />
               ),
               "right-of-search": <AvailabilitySelect />,
             }}
@@ -2023,11 +2030,19 @@ const RowComponent = ({
                   </>
                 ) : (
                   <>
+                    {/*
+                      `availableToBook` is held true on purpose: it only
+                      draws the badge's "Not bookable" chip, and the
+                      availability label beside it says the same in its own
+                      words. Showing both would say it twice on one line.
+                    */}
                     <AssetStatusBadge
                       id={item.id}
                       status={item.status}
-                      availableToBook={item.availableToBook}
+                      availableToBook
                       asset={item}
+                      isArchived={!!item.archivedAt}
+                      outOfService={outOfServiceFieldsOf(item)}
                     />
                     <AvailabilityLabel
                       isAddedThroughKit={isAddedThroughKit}

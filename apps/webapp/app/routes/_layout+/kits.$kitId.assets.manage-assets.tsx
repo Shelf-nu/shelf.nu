@@ -19,10 +19,15 @@ import {
   seedFormSelectionAtom,
 } from "~/atoms/list";
 import { AssetImage } from "~/components/assets/asset-image/component";
-import { AssetStatusBadge } from "~/components/assets/asset-status-badge";
+import {
+  ASSET_STATUS_FILTER_LABELS,
+  AssetStatusBadge,
+  outOfServiceFieldsOf,
+} from "~/components/assets/asset-status-badge";
 import { ASSET_SORTING_OPTIONS } from "~/components/assets/assets-index/filters";
 import { ListItemTagsColumn } from "~/components/assets/assets-index/list-item-tags-column";
 import { CategoryBadge } from "~/components/assets/category-badge";
+import { OutOfServiceChip } from "~/components/assets/out-of-service-chip";
 import { StatusFilter } from "~/components/booking/status-filter";
 import { Form } from "~/components/custom-form";
 import DynamicDropdown from "~/components/dynamic-dropdown/dynamic-dropdown";
@@ -519,7 +524,10 @@ export default function ManageAssetsInKit() {
           className="md:border-0 md:p-0"
           slots={{
             "left-of-search": (
-              <StatusFilter statusItems={ASSET_STATUS_FILTER_ITEMS} />
+              <StatusFilter
+                statusItems={ASSET_STATUS_FILTER_ITEMS}
+                labels={ASSET_STATUS_FILTER_LABELS}
+              />
             ),
             "right-of-search": (
               <div className="flex items-center gap-2">
@@ -941,6 +949,8 @@ const RowComponent = ({
                     }
                     availableToBook={item.availableToBook}
                     asset={item}
+                    isArchived={!!item.archivedAt}
+                    outOfService={outOfServiceFieldsOf(item)}
                   />
                 </When>
 
@@ -1023,6 +1033,16 @@ const RowComponent = ({
                       </TooltipContent>
                     </Tooltip>
                   </TooltipProvider>
+                </When>
+                {/* The hand-made chips above stand in for the status badge on
+                    a held asset, so they carry its out-of-service chip too. An
+                    available one gets it from the badge. */}
+                <When
+                  truthy={
+                    (isInCustody || isCheckedOut) && !!item.outOfServiceAt
+                  }
+                >
+                  <OutOfServiceChip />
                 </When>
               </div>
             </div>

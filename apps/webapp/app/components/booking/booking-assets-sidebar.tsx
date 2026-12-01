@@ -63,18 +63,22 @@ import {
 import { BookingModelReservationsSection } from "./booking-model-reservations-section";
 import { AssetCodeBadge } from "../assets/asset-code-badge";
 import { AssetImage } from "../assets/asset-image";
-import { AssetStatusBadge } from "../assets/asset-status-badge";
+import {
+  AssetStatusBadge,
+  outOfServiceFieldsOf,
+} from "../assets/asset-status-badge";
 import { CategoryBadge } from "../assets/category-badge";
 import { ConsumptionTypeBadge } from "../assets/consumption-type-badge";
 import KitImage from "../kits/kit-image";
 
 /**
- * Mirror of `BOOKINGS_LIST_ASSETS_INCLUDE` — the shape
+ * Mirror of `BOOKINGS_LIST_ASSETS_INCLUDE`, the shape
  * `/api/bookings/:bookingId/assets-sidebar` returns. Declared as a
  * `BookingGetPayload` rather than imported from the server module so this
- * component stays free of server-only imports.
+ * component stays free of server-only imports. Exported for the test that
+ * holds it to the include.
  */
-type BookingWithAssets = Prisma.BookingGetPayload<{
+export type BookingWithAssets = Prisma.BookingGetPayload<{
   include: {
     bookingAssets: {
       select: {
@@ -94,6 +98,11 @@ type BookingWithAssets = Prisma.BookingGetPayload<{
             custody: true;
             status: true;
             archivedAt: true;
+            // Mirrors ASSET_OUT_OF_SERVICE_SELECT: the row's status badge
+            // requires all three.
+            outOfServiceAt: true;
+            outOfServiceReason: true;
+            outOfServiceUntil: true;
             mainImage: true;
             thumbnailImage: true;
             mainImageExpiration: true;
@@ -637,6 +646,7 @@ function AssetTitleAndStatus({
           availableToBook={asset.availableToBook}
           asset={asset}
           isArchived={!!asset.archivedAt}
+          outOfService={outOfServiceFieldsOf(asset)}
         />
         {stockBadgeVariant === "insufficient" ? (
           <InsufficientStockBadge

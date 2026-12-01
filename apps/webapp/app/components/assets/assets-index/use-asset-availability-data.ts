@@ -173,6 +173,13 @@ export function useAssetAvailabilityData(items: Items) {
           assetModel: item.assetModel ?? null,
           status: item.status,
           availableToBook: item.availableToBook,
+          // The row's status badge reads these. FullCalendar types
+          // `extendedProps` loosely, so nothing but this hook's test notices
+          // one going missing.
+          archivedAt: item.archivedAt,
+          outOfServiceAt: item.outOfServiceAt,
+          outOfServiceReason: item.outOfServiceReason,
+          outOfServiceUntil: item.outOfServiceUntil,
           category: item.category,
           // Passed through to `resourceLabelContent` in `assets-list.tsx`
           // so the chip renders consistently with every other code-bearing
