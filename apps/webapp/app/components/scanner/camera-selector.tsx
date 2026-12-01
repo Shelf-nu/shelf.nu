@@ -50,8 +50,13 @@ export function CameraSelector({
           )}
           aria-label="Switch camera"
         >
-          <SwitchCamera className="size-4" />
-          {showLabel && <span>Switch camera</span>}
+          {/* One flex row: Button wraps its children in a plain inline span,
+              where the icon (an svg is `display: block`) would otherwise sit
+              on its own line above the label. */}
+          <span className="flex items-center gap-2">
+            <SwitchCamera className="size-4" />
+            {showLabel && <span>Switch camera</span>}
+          </span>
         </Button>
       </PopoverTrigger>
       <PopoverPortal>
