@@ -89,7 +89,7 @@ type ReportDialogs = {
 
 /** The list with its filters. Reads the route's loader data. */
 export function ProblemReportsTable() {
-  const { status } = useLoaderData<typeof loader>();
+  const { status, items } = useLoaderData<typeof loader>();
   // Scoped to the filters in the URL: the message goes when the member
   // changes the view, the search or the page.
   const { search } = useLocation();
@@ -107,6 +107,17 @@ export function ProblemReportsTable() {
    * opened the dialog, which may be about to leave the list.
    */
   const closedByAnswer = useRef(false);
+
+  // A dialog ends with its row. When the report is no longer among the rows
+  // (another page or view, or it left the list), its id is dropped, so the
+  // dialog does not open by itself if the report is listed again later.
+  // Adjusted while rendering, so no frame shows a dialog without its row.
+  if (
+    openReportId !== null &&
+    !items.some((item) => item.id === openReportId)
+  ) {
+    setOpenReportId(null);
+  }
 
   const dialogs = useMemo<ReportDialogs>(
     () => ({
