@@ -384,16 +384,16 @@ export const KIT_MEMBERS_CUSTODY_BLOCKED_REASON =
 export const KIT_IN_USE_REINSTATE_REASON =
   "This asset belongs to a kit that is in custody or checked out. Release or check in the kit first, then reinstate the asset.";
 
-// Archived assets (`Asset.archivedAt`) are out of service: the only changes
-// allowed are reinstate and permanent delete. Reinstating needs the asset
-// `archive` permission (admins and owners), so every sentence below that says
-// how to fix things is worded for the person reading it. A member who cannot
-// reinstate is told to ask an admin, never to use a button they do not have.
-// One register for the web tooltips, the server's refusals (which the
-// companion shows verbatim) and the companion's own reasons.
+// Archived assets (`Asset.archivedAt`) are frozen: the only changes allowed
+// are reinstate and permanent delete. Reinstating needs the asset `archive`
+// permission (admins and owners), so every sentence below that says how to fix
+// things is worded for the person reading it. A member who cannot reinstate is
+// told to ask an admin, never to use a button they do not have. One register
+// for the web tooltips, the server's refusals (which the companion shows
+// verbatim) and the companion's own reasons.
 
 /** How many assets or kits a refusal names before summarising the rest. */
-const NAMED_IN_ARCHIVED_REFUSAL = 3;
+const NAMED_IN_REFUSAL = 3;
 
 /**
  * Joins names for a sentence: `"A"`, `"A" and "B"`, `"A", "B", "C" and 2 more`.
@@ -402,9 +402,7 @@ const NAMED_IN_ARCHIVED_REFUSAL = 3;
  * @returns {string}
  */
 function quotedNameList(names) {
-  const named = names
-    .slice(0, NAMED_IN_ARCHIVED_REFUSAL)
-    .map((name) => `"${name}"`);
+  const named = names.slice(0, NAMED_IN_REFUSAL).map((name) => `"${name}"`);
   const rest = names.length - named.length;
   if (rest > 0) return `${named.join(", ")} and ${rest} more`;
   if (named.length === 1) return named[0];
@@ -586,6 +584,323 @@ export function kitWithoutActiveAssetsReason({ hasArchivedAssets, action }) {
   return hasArchivedAssets
     ? `This kit holds only archived assets. Add an active asset to ${goal}.`
     : `This kit has no assets. Add assets to ${goal}.`;
+}
+
+// Out of service (`Asset.outOfServiceAt`): an asset that is broken, in repair
+// or waiting for inspection. A state beside the status, like Archived: nothing
+// new (custody, booking, reservation, check-out) may start on it, and anything
+// already running may still end. Owners, admins and managers take an asset out
+// of service and put it back (the asset `out-of-service` permission); every
+// sentence below that says how to fix things is worded for the person reading
+// it, and a member who cannot put an asset back is told who can. One register
+// for both apps' badges, tooltips and dialogs and for the server's refusals,
+// which the companion shows verbatim.
+
+/**
+ * How an asset's state is named wherever one status badge is drawn, on the
+ * website and on the phone: the three `AssetStatus` values plus the two states
+ * kept beside the status, Archived and Out of service. {@link assetDisplayState}
+ * picks which one an asset shows; read the label from its result rather than
+ * indexing this map.
+ */
+export const ASSET_DISPLAY_STATE_LABELS = Object.freeze({
+  ARCHIVED: "Archived",
+  OUT_OF_SERVICE: "Out of service",
+  ...ASSET_STATUS_LABELS,
+});
+
+/**
+ * Small labelled chips drawn beside a status badge.
+ *
+ * - `OUT_OF_SERVICE`: beside "In custody" or "Checked out" when the asset is
+ *   out of service while someone holds it ({@link assetDisplayState} returns
+ *   `outOfServiceChip: true`). The same words as the state.
+ * - `NOT_BOOKABLE`: an asset whose "Available for bookings" switch
+ *   (`availableToBook`) is off. Not drawn for an asset that is out of service,
+ *   whose state already says it cannot be used.
+ * - `KIT_HAS_OUT_OF_SERVICE_ASSET`: a kit with at least one member out of
+ *   service. A kit has no out-of-service state of its own.
+ */
+export const ASSET_CHIP_LABELS = Object.freeze({
+  OUT_OF_SERVICE: ASSET_DISPLAY_STATE_LABELS.OUT_OF_SERVICE,
+  NOT_BOOKABLE: "Not bookable",
+  KIT_HAS_OUT_OF_SERVICE_ASSET: "Has out-of-service asset",
+});
+
+/** The two actions, as menus, buttons and dialog titles name them. */
+export const OUT_OF_SERVICE_ACTION_LABELS = Object.freeze({
+  TAKE_OUT: "Take out of service",
+  PUT_BACK: "Put back in service",
+});
+
+/**
+ * Fewest characters the reason for taking an asset out of service may have.
+ * Both apps and the server validate the reason against this bound and
+ * {@link OUT_OF_SERVICE_REASON_MAX_LENGTH}.
+ */
+export const OUT_OF_SERVICE_REASON_MIN_LENGTH = 3;
+
+/** Most characters the reason for taking an asset out of service may have. */
+export const OUT_OF_SERVICE_REASON_MAX_LENGTH = 200;
+
+/**
+ * The machine-readable `reason` an API refusal carries, beside its `message`,
+ * when it refuses assets because they are out of service. Distinct from the
+ * archived refusal's `"archived"`: a client branching on the reason must never
+ * read an out-of-service asset as archived. A client that does not know this
+ * reason shows the `message`, a complete sentence.
+ */
+export const OUT_OF_SERVICE_REFUSAL_REASON = "out-of-service";
+
+/**
+ * Whether an asset is out of service.
+ *
+ * @param {{ outOfServiceAt?: Date | string | null } | null | undefined} asset -
+ *   anything carrying `outOfServiceAt`; absent (a server without the state)
+ *   reads as in service
+ * @returns {boolean}
+ */
+export function isOutOfService(asset) {
+  return Boolean(asset?.outOfServiceAt);
+}
+
+/**
+ * Which state an asset's status badge shows, and whether an "Out of service"
+ * chip sits beside it. One rule for every surface in both apps:
+ *
+ * - Archived wins, with no chip: an archived asset is frozen whatever else is
+ *   true of it.
+ * - Out of service replaces Available: the badge never calls a broken asset
+ *   available.
+ * - An asset in custody or checked out keeps its status, so the badge still
+ *   says that someone holds it, and `outOfServiceChip` is true.
+ * - Otherwise the status itself.
+ *
+ * @param {{
+ *   status: "AVAILABLE" | "IN_CUSTODY" | "CHECKED_OUT",
+ *   archivedAt?: Date | string | null,
+ *   outOfServiceAt?: Date | string | null,
+ * }} asset - `archivedAt` or `outOfServiceAt` absent (an older server) reads
+ *   as not set
+ * @returns {{
+ *   state: "ARCHIVED" | "OUT_OF_SERVICE" | "AVAILABLE" | "IN_CUSTODY" | "CHECKED_OUT",
+ *   label: string,
+ *   outOfServiceChip: boolean,
+ * }}
+ */
+export function assetDisplayState(asset) {
+  if (asset.archivedAt) {
+    return {
+      state: "ARCHIVED",
+      label: ASSET_DISPLAY_STATE_LABELS.ARCHIVED,
+      outOfServiceChip: false,
+    };
+  }
+  const outOfService = isOutOfService(asset);
+  if (outOfService && asset.status === "AVAILABLE") {
+    return {
+      state: "OUT_OF_SERVICE",
+      label: ASSET_DISPLAY_STATE_LABELS.OUT_OF_SERVICE,
+      outOfServiceChip: false,
+    };
+  }
+  return {
+    state: asset.status,
+    label: ASSET_DISPLAY_STATE_LABELS[asset.status],
+    outOfServiceChip: outOfService,
+  };
+}
+
+/** A calendar date with no time: `YYYY-MM-DD`. */
+const BARE_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * The expected-back date (`Asset.outOfServiceUntil`) as a bare `YYYY-MM-DD`.
+ *
+ * The column is a calendar date that Prisma hands over as UTC midnight, and
+ * JSON carries as `"2026-12-15T00:00:00.000Z"`. Read in a time zone west of UTC
+ * that instant is the day before, so the date is taken from its UTC parts. A
+ * bare date string passes through unchanged. Format the result as a calendar
+ * date, never as an instant.
+ *
+ * @param {Date | string | null | undefined} value - a `Date` or ISO string
+ *   holding a calendar date, or a bare date
+ * @returns {string | null} `YYYY-MM-DD`, or null when unset or unreadable
+ */
+export function toOutOfServiceDateString(value) {
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value === "string" && BARE_DATE.test(value)) return value;
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toISOString().slice(0, 10);
+}
+
+/**
+ * Whether the expected-back date has passed. The date itself is still due, so
+ * an asset expected back today is not overdue until tomorrow. Nothing else
+ * happens when the date passes; this only decides how it reads.
+ *
+ * `today` is the caller's, in the viewer's time zone: this function never reads
+ * the clock, so the server and both apps decide alike.
+ *
+ * @param {{ until: string | null | undefined; today: string }} dates -
+ *   `until` is the expected-back date as {@link toOutOfServiceDateString}
+ *   returns it (null when none was given); `today` is the viewer's current
+ *   date, both `YYYY-MM-DD`
+ * @returns {boolean}
+ * @throws {TypeError} when `today` is not a bare `YYYY-MM-DD` date
+ */
+export function outOfServiceIsOverdue({ until, today }) {
+  if (typeof today !== "string" || !BARE_DATE.test(today)) {
+    throw new TypeError(
+      `outOfServiceIsOverdue: today must be a YYYY-MM-DD date in the viewer's time zone, got ${String(
+        today
+      )}`
+    );
+  }
+  const due = toOutOfServiceDateString(until);
+  return due !== null && due < today;
+}
+
+/** Who a member without the permission is told to ask to put an asset back. */
+const CAN_PUT_BACK = "an admin or manager";
+
+/** What a refusal says cannot happen, by the action that was refused. */
+const OUT_OF_SERVICE_REFUSED = Object.freeze({
+  custody: "put into custody",
+  booking: "added to a booking",
+  reserve: "reserved",
+  checkout: "checked out",
+});
+
+/**
+ * The refusal when a request would start something new on out-of-service
+ * assets. Names them, so the person can find them in a long list, a booking or
+ * a scanner batch, and ends with the way out for this request and this reader.
+ *
+ * `action` is what was refused: `"custody"` (assign custody, take custody),
+ * `"booking"` (add to a booking), `"reserve"` or `"checkout"` (a booking that
+ * holds them). `fix` is how the reader moves on:
+ *
+ * - `"put-back"`: a request about the asset itself. Put it back in service.
+ * - `"remove-from-list"`: a batch the person built (scanner, selection). The
+ *   fix that works for every role is dropping the out-of-service rows.
+ * - `"remove-from-booking"`: a booking that holds them.
+ *
+ * @param {{
+ *   titles: string[],
+ *   action: "custody" | "booking" | "reserve" | "checkout",
+ *   fix: "put-back" | "remove-from-list" | "remove-from-booking",
+ *   canPutBack: boolean,
+ * }} options - `titles` of the out-of-service assets, in the order the reader
+ *   listed them; `canPutBack` is whether the reader holds the asset
+ *   `out-of-service` permission
+ * @returns {string}
+ */
+export function outOfServiceAssetsRefusal({ titles, action, fix, canPutBack }) {
+  const count = titles.length;
+  const them = count === 1 ? "it" : "them";
+  const subject =
+    count === 0
+      ? "Some of these assets are"
+      : `${quotedNameList(titles)} ${count === 1 ? "is" : "are"}`;
+  const refused = `${subject} out of service and cannot be ${OUT_OF_SERVICE_REFUSED[action]}.`;
+
+  switch (fix) {
+    case "remove-from-list":
+      return `${refused} Remove ${them} from the list and try again.`;
+    case "remove-from-booking":
+      return canPutBack
+        ? `${refused} Remove ${them} from the booking or put ${them} back in service.`
+        : `${refused} Remove ${them} from the booking or ask ${CAN_PUT_BACK} to put ${them} back in service.`;
+    default:
+      return canPutBack
+        ? `${refused} Put ${them} back in service first.`
+        : `${refused} Ask ${CAN_PUT_BACK} to put ${them} back in service.`;
+  }
+}
+
+/**
+ * The refusal when kits are put into custody, added to a booking, reserved or
+ * checked out while members of theirs are out of service. The whole kit is
+ * refused; the sentence names the kit and the members, so nobody has to hunt
+ * for which asset holds it up.
+ *
+ * For a booking that already holds the kit (`"reserve"`, `"checkout"`) the way
+ * out is removing the kit from the booking, since a kit is booked whole.
+ *
+ * @param {{
+ *   kits: { name: string, outOfServiceTitles: string[] }[],
+ *   action: "custody" | "booking" | "reserve" | "checkout",
+ *   canPutBack: boolean,
+ * }} options - `kits`: at least one, each with the titles of its members that
+ *   are out of service (at least one); `canPutBack` is whether the reader holds
+ *   the asset `out-of-service` permission
+ * @returns {string}
+ */
+export function kitsWithOutOfServiceAssetsRefusal({
+  kits,
+  action,
+  canPutBack,
+}) {
+  const refused = OUT_OF_SERVICE_REFUSED[action];
+  const inBooking = action === "reserve" || action === "checkout";
+  const oneKit = kits.length === 1;
+  const titles = kits.flatMap((kit) => kit.outOfServiceTitles);
+  const them = titles.length === 1 ? "it" : "them";
+  const kitWord = oneKit ? "kit" : "kits";
+
+  const sentence = oneKit
+    ? `Kit "${kits[0].name}" cannot be ${refused} because ${quotedNameList(
+        titles
+      )} ${titles.length === 1 ? "is" : "are"} out of service.`
+    : `Kits ${quotedNameList(
+        kits.map((kit) => kit.name)
+      )} cannot be ${refused} because they hold assets that are out of service: ${quotedNameList(
+        titles
+      )}.`;
+
+  if (inBooking) {
+    return canPutBack
+      ? `${sentence} Remove the ${kitWord} from the booking or put ${them} back in service.`
+      : `${sentence} Remove the ${kitWord} from the booking or ask ${CAN_PUT_BACK} to put ${them} back in service.`;
+  }
+  return canPutBack
+    ? `${sentence} Put ${them} back in service or remove ${them} from the ${kitWord} first.`
+    : `${sentence} Ask ${CAN_PUT_BACK} to put ${them} back in service.`;
+}
+
+/**
+ * The refusal when a quantity-tracked asset is taken out of service. Only
+ * individually tracked assets have the state; bulk requests skip such assets
+ * instead of refusing.
+ *
+ * @param {string} title - the asset's title
+ * @returns {string}
+ */
+export function outOfServiceQuantityTrackedRefusal(title) {
+  return `"${title}" is ${ASSET_TYPE_ADJECTIVES.QUANTITY_TRACKED} and cannot be taken out of service. Only ${ASSET_TYPE_ADJECTIVES.INDIVIDUAL} assets can.`;
+}
+
+/**
+ * The refusal when an asset that is already out of service is taken out of
+ * service again.
+ *
+ * @param {string} title - the asset's title
+ * @returns {string}
+ */
+export function alreadyOutOfServiceRefusal(title) {
+  return `"${title}" is already out of service.`;
+}
+
+/**
+ * The refusal when an asset that is in service is put back in service.
+ *
+ * @param {string} title - the asset's title
+ * @returns {string}
+ */
+export function alreadyInServiceRefusal(title) {
+  return `"${title}" is already in service.`;
 }
 
 /**

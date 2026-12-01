@@ -331,6 +331,196 @@ export declare function kitWithoutActiveAssetsReason(options: {
   action: "custody" | "booking";
 }): string;
 
+/** Enum keys of {@link ASSET_STATUS_LABELS}: the Prisma AssetStatus values. */
+export type AssetStatusKey = keyof typeof ASSET_STATUS_LABELS;
+
+/**
+ * How an asset's state is named wherever one status badge is drawn: the three
+ * `AssetStatus` values plus Archived and Out of service. Read the label from
+ * {@link assetDisplayState} rather than indexing this map.
+ */
+export declare const ASSET_DISPLAY_STATE_LABELS: {
+  readonly ARCHIVED: "Archived";
+  readonly OUT_OF_SERVICE: "Out of service";
+  readonly AVAILABLE: "Available";
+  readonly IN_CUSTODY: "In custody";
+  readonly CHECKED_OUT: "Checked out";
+};
+
+/** The states a status badge can show: keys of {@link ASSET_DISPLAY_STATE_LABELS}. */
+export type AssetDisplayStateKey = keyof typeof ASSET_DISPLAY_STATE_LABELS;
+
+/** One {@link AssetDisplayState} member: the state, its label, the chip flag. */
+type AssetDisplayStateOf<
+  State extends AssetDisplayStateKey,
+  Chip extends boolean,
+> = {
+  state: State;
+  label: (typeof ASSET_DISPLAY_STATE_LABELS)[State];
+  outOfServiceChip: Chip;
+};
+
+/**
+ * What {@link assetDisplayState} returns. The "Out of service" chip can only
+ * sit beside a status that says someone holds the asset.
+ */
+export type AssetDisplayState =
+  | AssetDisplayStateOf<"ARCHIVED", false>
+  | AssetDisplayStateOf<"OUT_OF_SERVICE", false>
+  | AssetDisplayStateOf<"AVAILABLE", false>
+  | AssetDisplayStateOf<"IN_CUSTODY", boolean>
+  | AssetDisplayStateOf<"CHECKED_OUT", boolean>;
+
+/**
+ * Small labelled chips drawn beside a status badge: `OUT_OF_SERVICE` beside a
+ * held asset that is out of service, `NOT_BOOKABLE` for `availableToBook =
+ * false` (not drawn when the asset is out of service), and
+ * `KIT_HAS_OUT_OF_SERVICE_ASSET` for a kit with an out-of-service member.
+ */
+export declare const ASSET_CHIP_LABELS: {
+  readonly OUT_OF_SERVICE: "Out of service";
+  readonly NOT_BOOKABLE: "Not bookable";
+  readonly KIT_HAS_OUT_OF_SERVICE_ASSET: "Has out-of-service asset";
+};
+
+/** The two actions, as menus, buttons and dialog titles name them. */
+export declare const OUT_OF_SERVICE_ACTION_LABELS: {
+  readonly TAKE_OUT: "Take out of service";
+  readonly PUT_BACK: "Put back in service";
+};
+
+/** Fewest characters the reason for taking an asset out of service may have. */
+export declare const OUT_OF_SERVICE_REASON_MIN_LENGTH: 3;
+
+/** Most characters the reason for taking an asset out of service may have. */
+export declare const OUT_OF_SERVICE_REASON_MAX_LENGTH: 200;
+
+/**
+ * The `reason` an API refusal carries when it refuses out-of-service assets.
+ * Never `"archived"`; a client that does not know it shows the `message`.
+ */
+export declare const OUT_OF_SERVICE_REFUSAL_REASON: "out-of-service";
+
+/**
+ * Whether an asset is out of service. `outOfServiceAt` absent (a server
+ * without the state) reads as in service.
+ *
+ * @param asset - anything carrying `outOfServiceAt`
+ */
+export declare function isOutOfService(
+  asset: { outOfServiceAt?: Date | string | null } | null | undefined
+): boolean;
+
+/**
+ * Which state an asset's status badge shows. Archived wins (no chip); out of
+ * service replaces Available; an asset in custody or checked out keeps its
+ * status and gets `outOfServiceChip: true`; otherwise the status.
+ *
+ * @param asset - the status and the two state stamps; a stamp that is absent
+ *   (an older server) reads as not set
+ */
+export declare function assetDisplayState(asset: {
+  status: AssetStatusKey;
+  archivedAt?: Date | string | null;
+  outOfServiceAt?: Date | string | null;
+}): AssetDisplayState;
+
+/**
+ * The expected-back date (`Asset.outOfServiceUntil`, a calendar date Prisma
+ * hands over as UTC midnight) as a bare `YYYY-MM-DD`, read from its UTC parts.
+ * A bare date passes through.
+ *
+ * @param value - a `Date` or ISO string holding a calendar date, or a bare date
+ * @returns `YYYY-MM-DD`, or null when unset or unreadable
+ */
+export declare function toOutOfServiceDateString(
+  value: Date | string | null | undefined
+): string | null;
+
+/**
+ * Whether the expected-back date has passed (an asset due back today is not
+ * overdue). Never reads the clock: the caller passes today in the viewer's
+ * time zone.
+ *
+ * @param dates.until - the expected-back date, `YYYY-MM-DD`, or null when none
+ * @param dates.today - the viewer's current date, `YYYY-MM-DD`
+ * @throws {TypeError} when `today` is not a bare `YYYY-MM-DD` date
+ */
+export declare function outOfServiceIsOverdue(dates: {
+  until: string | null | undefined;
+  today: string;
+}): boolean;
+
+/** What an out-of-service refusal says was refused. */
+export type OutOfServiceRefusedAction =
+  | "custody"
+  | "booking"
+  | "reserve"
+  | "checkout";
+
+/** How an out-of-service refusal tells the reader to move on. */
+export type OutOfServiceFix =
+  | "put-back"
+  | "remove-from-list"
+  | "remove-from-booking";
+
+/**
+ * The refusal when a request would start something new on out-of-service
+ * assets: names the first few titles, what was refused, then the way out for
+ * this request and this reader.
+ *
+ * @param options.titles - titles of the out-of-service assets, in the reader's order
+ * @param options.action - what was refused
+ * @param options.fix - "put-back" for a request about the asset itself,
+ *   "remove-from-list" for a batch the reader built, "remove-from-booking" for
+ *   a booking that holds them
+ * @param options.canPutBack - whether the reader holds the asset `out-of-service` permission
+ */
+export declare function outOfServiceAssetsRefusal(options: {
+  titles: string[];
+  action: OutOfServiceRefusedAction;
+  fix: OutOfServiceFix;
+  canPutBack: boolean;
+}): string;
+
+/**
+ * The refusal when kits are refused because members of theirs are out of
+ * service. Names the kits and the members.
+ *
+ * @param options.kits - at least one, each with its out-of-service member titles
+ * @param options.action - what was refused; "reserve" and "checkout" point at
+ *   removing the kit from the booking
+ * @param options.canPutBack - whether the reader holds the asset `out-of-service` permission
+ */
+export declare function kitsWithOutOfServiceAssetsRefusal(options: {
+  kits: { name: string; outOfServiceTitles: string[] }[];
+  action: OutOfServiceRefusedAction;
+  canPutBack: boolean;
+}): string;
+
+/**
+ * The refusal when a quantity-tracked asset is taken out of service.
+ *
+ * @param title - the asset's title
+ */
+export declare function outOfServiceQuantityTrackedRefusal(
+  title: string
+): string;
+
+/**
+ * The refusal when an asset already out of service is taken out again.
+ *
+ * @param title - the asset's title
+ */
+export declare function alreadyOutOfServiceRefusal(title: string): string;
+
+/**
+ * The refusal when an asset that is in service is put back in service.
+ *
+ * @param title - the asset's title
+ */
+export declare function alreadyInServiceRefusal(title: string): string;
+
 /**
  * The semantic weight a status badge carries, independent of any palette. Each
  * app maps a tone onto its own colours (the webapp's fixed hex `BADGE_COLORS`,
