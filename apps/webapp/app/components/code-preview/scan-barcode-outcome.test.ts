@@ -1,0 +1,123 @@
+import { BarcodeType } from "@prisma/client";
+import { describe, expect, it } from "vitest";
+import { resolveScanBarcodeOutcome } from "./scan-barcode-outcome";
+
+/** A value `isQrId` accepts: 25 characters, starting with a letter. */
+const SHELF_QR_ID = "cm4abcdefghijklmnopqrstuv";
+
+describe("resolveScanBarcodeOutcome", () => {
+  it("accepts a barcode with a known type", () => {
+    expect(
+      resolveScanBarcodeOutcome(
+        {
+          value: "ABC-1234",
+          type: "barcode",
+          barcodeType: BarcodeType.Code128,
+        },
+        "kit"
+      )
+    ).toEqual({
+      kind: "barcode",
+      value: "ABC-1234",
+      barcodeType: BarcodeType.Code128,
+    });
+  });
+
+  it("accepts a QR code from another system, which arrives as a barcode", () => {
+    const outcome = resolveScanBarcodeOutcome(
+      {
+        value: "https://example.com/item/1",
+        type: "barcode",
+        barcodeType: BarcodeType.ExternalQR,
+      },
+      "asset"
+    );
+
+    expect(outcome.kind).toBe("barcode");
+  });
+
+  it("refuses a Shelf QR code and points at the relink action", () => {
+    const outcome = resolveScanBarcodeOutcome(
+      { value: SHELF_QR_ID, type: "qr" },
+      "kit"
+    );
+
+    expect(outcome).toEqual({
+      kind: "refused",
+      title: "Shelf QR code detected",
+      message: expect.stringContaining("Relink QR Code"),
+    });
+  });
+
+  it("names the item the code is being added to", () => {
+    const forKit = resolveScanBarcodeOutcome(
+      { value: SHELF_QR_ID, type: "qr" },
+      "kit"
+    );
+    const forAsset = resolveScanBarcodeOutcome(
+      { value: SHELF_QR_ID, type: "qr" },
+      "asset"
+    );
+
+    expect(forKit.kind === "refused" && forKit.message).toContain("the kit");
+    expect(forAsset.kind === "refused" && forAsset.message).toContain(
+      "the asset"
+    );
+  });
+
+  it("shows the scanner's own error for a malformed Shelf QR", () => {
+    expect(
+      resolveScanBarcodeOutcome(
+        { value: "abc", type: "qr", error: "Invalid QR code format" },
+        "kit"
+      )
+    ).toEqual({
+      kind: "refused",
+      title: "Code not recognized",
+      message: "Invalid QR code format",
+    });
+  });
+
+  it("keeps the scanner's default heading for an unsupported barcode format", () => {
+    expect(
+      resolveScanBarcodeOutcome(
+        {
+          value: "123",
+          type: "barcode",
+          error: "We detected a PDF417 barcode, but Shelf does not support it.",
+        },
+        "kit"
+      )
+    ).toEqual({
+      kind: "refused",
+      title: undefined,
+      message: "We detected a PDF417 barcode, but Shelf does not support it.",
+    });
+  });
+
+  it("refuses an error even when the detection also carries a barcode type", () => {
+    const outcome = resolveScanBarcodeOutcome(
+      {
+        value: "123",
+        type: "barcode",
+        barcodeType: BarcodeType.Code128,
+        error: "Unreadable",
+      },
+      "kit"
+    );
+
+    expect(outcome.kind).toBe("refused");
+  });
+
+  it.each([
+    ["a QR value that is not a Shelf id", { value: "x", type: "qr" as const }],
+    ["a SAM id", { value: "SAM-0012", type: "samId" as const }],
+    ["a barcode without a type", { value: "123", type: "barcode" as const }],
+    ["a detection without a type", { value: "123" }],
+  ])("refuses %s with a message", (_label, detection) => {
+    const outcome = resolveScanBarcodeOutcome(detection, "kit");
+
+    expect(outcome.kind).toBe("refused");
+    expect(outcome.kind === "refused" && outcome.message).toBeTruthy();
+  });
+});

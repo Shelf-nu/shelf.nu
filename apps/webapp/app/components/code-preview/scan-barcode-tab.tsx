@@ -1,3 +1,11 @@
+/**
+ * Scan Barcode Tab
+ *
+ * Camera tab of the add-barcode dialog on the asset and kit pages.
+ *
+ * @see {@link file://./add-barcode-dialog.tsx}
+ * @see {@link file://./scan-barcode-outcome.ts} for what each detection does
+ */
 import { useState, useMemo } from "react";
 import type { BarcodeType } from "@prisma/client";
 import { BarcodeDisplay } from "~/components/barcode/barcode-display";
@@ -6,48 +14,65 @@ import type { OnCodeDetectionSuccessProps } from "~/components/scanner/code-scan
 import { useScannerCameraId } from "~/hooks/use-scanner-camera-id";
 import { BARCODE_TYPE_OPTIONS } from "~/modules/barcode/constants";
 import { AddBarcodeForm } from "./add-barcode-form";
+import { resolveScanBarcodeOutcome } from "./scan-barcode-outcome";
 
+/** Props for {@link ScanBarcodeTab}. */
 interface ScanBarcodeTabProps {
   onCancel: () => void;
   onSuccess: () => void;
+  /** Route the detected barcode is posted to. */
   action: string;
+  /** What the barcode is being added to. Named in the refusal messages. */
+  itemType: "asset" | "kit";
   onRefetchData?: () => void;
 }
 
+/** A refused detection, shown over the paused scanner. */
+type ScanRefusal = { title?: string; message: string };
+
+/**
+ * The "Scan code" tab of the add-barcode dialog: reads a barcode with the
+ * camera and shows the form to save it.
+ *
+ * Every detection pauses the scanner, either on that form or on the reason the
+ * code is refused, so the operator always gets an answer to a scan.
+ */
 export function ScanBarcodeTab({
   onCancel,
   onSuccess,
   action,
+  itemType,
   onRefetchData,
 }: ScanBarcodeTabProps) {
   const [paused, setPaused] = useState(false);
   const [scannedValue, setScannedValue] = useState<string | null>(null);
   const [detectedType, setDetectedType] = useState<BarcodeType | null>(null);
-  const [errorMessage, setErrorMessage] = useState<string | undefined>();
+  const [refusal, setRefusal] = useState<ScanRefusal | null>(null);
 
   const savedCameraId = useScannerCameraId();
 
-  // Handle scan results from CodeScanner
-  const handleScanSuccess = ({
-    value,
-    type,
-    error,
-    barcodeType,
-  }: OnCodeDetectionSuccessProps) => {
-    // Let the scanner handle error display
-    if (error) {
-      setErrorMessage(error);
-    }
+  const handleScanSuccess = (detection: OnCodeDetectionSuccessProps) => {
+    const outcome = resolveScanBarcodeOutcome(detection, itemType);
 
-    // Only process barcodes in this context
-    if (type === "barcode" && barcodeType) {
-      setScannedValue(value);
-      setDetectedType(barcodeType);
-      setPaused(true);
+    if (outcome.kind === "barcode") {
+      setRefusal(null);
+      setScannedValue(outcome.value);
+      setDetectedType(outcome.barcodeType);
     } else {
-      // Let scanner show error for non-barcode types or missing barcode type
-      return;
+      setRefusal({ title: outcome.title, message: outcome.message });
     }
+    setPaused(true);
+  };
+
+  /**
+   * Resuming starts a clean scan: the refusal must not outlive the code it
+   * was about, or it would cover the form of the next barcode.
+   */
+  const handleSetPaused = (nextPaused: boolean) => {
+    if (!nextPaused) {
+      setRefusal(null);
+    }
+    setPaused(nextPaused);
   };
 
   const helpText = useMemo(() => {
@@ -109,21 +134,22 @@ export function ScanBarcodeTab({
         <CodeScanner
           onCodeDetectionSuccess={handleScanSuccess}
           paused={paused}
-          setPaused={setPaused}
+          setPaused={handleSetPaused}
           allowNonShelfCodes={true}
           hideBackButtonText={true}
           scanMessage={barcodeForm}
           // The camera is bounded to 400px but never more than half the
           // viewport, so on a short window the dialog still fits instead of
-          // running off the bottom. `h-full` did not constrain it: the
-          // percentage never resolved, so the video's intrinsic height (a
-          // 4:3 stream renders ~414px here) drove the dialog's size. The
-          // 200px floor keeps it usable, and `size-full object-cover` on the
-          // video means it crops to whatever height it is given.
+          // running off the bottom. The height is explicit because `h-full`
+          // does not constrain it: the percentage has no definite parent to
+          // resolve against, so the video's intrinsic height would size the
+          // dialog. The 200px floor keeps it usable, and `size-full
+          // object-cover` on the video crops it to whatever height it gets.
           className="!h-[min(400px,50vh)] min-h-[200px]"
           forceMode="camera"
           overlayPosition="centered"
-          errorMessage={errorMessage}
+          errorMessage={refusal?.message}
+          errorTitle={refusal?.title}
           savedCameraId={savedCameraId}
         />
       </div>
