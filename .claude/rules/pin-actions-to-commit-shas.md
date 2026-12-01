@@ -26,7 +26,7 @@ gh api repos/actions/checkout/commits/v4.4.0 -q .sha
 ```
 
 Dependabot (`.github/dependabot.yml`, `github-actions`) updates the SHA and
-the comment together: one weekly PR for minor and patch bumps, a separate PR
-per major bump. Keep the comment in the `# vX.Y.Z` form
+the comment together: one weekly PR for minor and patch bumps, another for
+major bumps. Keep the comment in the `# vX.Y.Z` form
 so it can. A reference to a workflow in this repo (`./.github/workflows/...`)
 needs no pin.

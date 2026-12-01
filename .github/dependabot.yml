@@ -34,12 +34,16 @@ updates:
     # out to be compromised is usually withdrawn before it reaches a PR here.
     cooldown:
       default-days: 7
-    # Minor and patch bumps arrive as one PR a week, not one per action. A
-    # major bump stays out of the group and gets its own PR: it can change
-    # behaviour, so it is reviewed on its own.
+    # Two PRs a week at most, not one per action. Major bumps can change
+    # behaviour, so they are kept apart from the routine minor and patch
+    # bumps and reviewed on their own. Grouping them also keeps the number of
+    # open PRs under Dependabot's limit of five, past which it opens nothing.
     groups:
       actions:
         patterns: ["*"]
         update-types: [minor, patch]
+      actions-major:
+        patterns: ["*"]
+        update-types: [major]
     labels:
       - dependencies
