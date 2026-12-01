@@ -952,3 +952,77 @@ describe("GET /api/mobile/assets — list scope", () => {
     expect(where).not.toHaveProperty("availableToBook");
   });
 });
+
+/**
+ * The out-of-service contract the phone's asset list and custody tab read
+ * (`AssetOutOfServiceFields` in `apps/companion/lib/api/types.ts`): every row
+ * carries the three keys, and the expected-back date arrives as a bare
+ * `YYYY-MM-DD`. The app shows its "Out of service" chip only once rows carry
+ * the keys at all.
+ */
+describe("GET /api/mobile/assets: out-of-service fields", () => {
+  it("selects the three columns and sends them on every row, the date bare", async () => {
+    findManyMock.mockResolvedValueOnce([
+      {
+        id: "asset-1",
+        title: "Drill",
+        status: "AVAILABLE",
+        mainImage: null,
+        mainImageExpiration: null,
+        thumbnailImage: null,
+        availableToBook: true,
+        archivedAt: null,
+        outOfServiceAt: new Date("2026-11-30T09:00:00.000Z"),
+        outOfServiceReason: "Cracked housing",
+        // why: Prisma hands a `@db.Date` over as UTC midnight
+        outOfServiceUntil: new Date("2026-12-20T00:00:00.000Z"),
+        category: null,
+        assetKits: [],
+        assetLocations: [],
+        custody: [],
+      },
+      {
+        id: "asset-2",
+        title: "Hammer",
+        status: "AVAILABLE",
+        mainImage: null,
+        mainImageExpiration: null,
+        thumbnailImage: null,
+        availableToBook: true,
+        archivedAt: null,
+        outOfServiceAt: null,
+        outOfServiceReason: null,
+        outOfServiceUntil: null,
+        category: null,
+        assetKits: [],
+        assetLocations: [],
+        custody: [],
+      },
+    ] as never);
+    countMock.mockResolvedValueOnce(2);
+
+    const response = await loader(
+      createLoaderArgs({
+        request: new Request("http://localhost:3000/api/mobile/assets"),
+      })
+    );
+    assertIsDataWithResponseInit(response);
+
+    expect(findManyMock.mock.calls[0]![0]!.select).toMatchObject({
+      outOfServiceAt: true,
+      outOfServiceReason: true,
+      outOfServiceUntil: true,
+    });
+    const { assets } = response.data as { assets: unknown[] };
+    expect(assets[0]).toMatchObject({
+      outOfServiceAt: new Date("2026-11-30T09:00:00.000Z"),
+      outOfServiceReason: "Cracked housing",
+      outOfServiceUntil: "2026-12-20",
+    });
+    expect(assets[1]).toMatchObject({
+      outOfServiceAt: null,
+      outOfServiceReason: null,
+      outOfServiceUntil: null,
+    });
+  });
+});

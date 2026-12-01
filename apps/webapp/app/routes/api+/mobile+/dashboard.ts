@@ -212,6 +212,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
           ...ASSET_MODEL_IMAGE_SELECT,
           category: { select: { id: true, name: true, color: true } },
           createdAt: true,
+          // The row's status badge follows the shared display rule.
+          outOfServiceAt: true,
         },
       }),
 
@@ -438,6 +440,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
           imageSource: image.source,
           category: rest.category,
           createdAt: rest.createdAt.toISOString(),
+          // "Out of service" replaces "Available" on the row's badge.
+          outOfServiceAt: rest.outOfServiceAt?.toISOString() ?? null,
         };
       }),
       upcomingBookings: upcomingBookingsResult.bookings.map(formatBooking),

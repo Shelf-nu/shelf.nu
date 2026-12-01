@@ -1502,3 +1502,81 @@ describe("GET /api/mobile/assets/:assetId: activity notes", () => {
     }
   );
 });
+
+/**
+ * The out-of-service card on the phone's asset screen reads these three keys
+ * (`AssetDetail` in `apps/companion/lib/api/types.ts`). The expected-back
+ * date must arrive as a bare `YYYY-MM-DD`: the raw `@db.Date` column is a
+ * UTC-midnight instant that a phone west of UTC reads as the day before.
+ */
+describe("GET /api/mobile/assets/:assetId: out-of-service fields", () => {
+  beforeEach(() => {
+    vitest.clearAllMocks();
+
+    requireMobileAuthMock.mockResolvedValue({
+      user: mockUser,
+      authUser: { id: "auth-user-1", email: mockUser.email },
+    } as Awaited<ReturnType<typeof requireMobileAuth>>);
+    requireOrganizationAccessMock.mockResolvedValue("org-1");
+    getMobileUserContextMock.mockResolvedValue({
+      canUseBarcodes: false,
+      canUseAudits: false,
+      roles: ["BASE"],
+      access: accessFor(["BASE"]),
+    } as Awaited<ReturnType<typeof getMobileUserContext>>);
+  });
+
+  it("selects the three columns and sends them, the expected-back date bare", async () => {
+    assetFindUniqueMock.mockResolvedValue({
+      ...buildAsset(),
+      outOfServiceAt: new Date("2026-11-30T09:00:00.000Z"),
+      outOfServiceReason: "Cracked housing",
+      // why: Prisma hands a `@db.Date` over as UTC midnight
+      outOfServiceUntil: new Date("2026-12-20T00:00:00.000Z"),
+    } as never);
+
+    const result = await loader(
+      createLoaderArgs({
+        request: createDetailRequest(),
+        params: { assetId: "asset-1" },
+      })
+    );
+    const body = await (result as unknown as Response).json();
+
+    expect(
+      (assetFindUniqueMock.mock.calls[0]![0] as { select: object }).select
+    ).toMatchObject({
+      outOfServiceAt: true,
+      outOfServiceReason: true,
+      outOfServiceUntil: true,
+    });
+    expect(body.asset).toMatchObject({
+      outOfServiceAt: "2026-11-30T09:00:00.000Z",
+      outOfServiceReason: "Cracked housing",
+      outOfServiceUntil: "2026-12-20",
+    });
+  });
+
+  it("sends null for all three while the asset is in service", async () => {
+    assetFindUniqueMock.mockResolvedValue({
+      ...buildAsset(),
+      outOfServiceAt: null,
+      outOfServiceReason: null,
+      outOfServiceUntil: null,
+    } as never);
+
+    const result = await loader(
+      createLoaderArgs({
+        request: createDetailRequest(),
+        params: { assetId: "asset-1" },
+      })
+    );
+    const body = await (result as unknown as Response).json();
+
+    expect(body.asset).toMatchObject({
+      outOfServiceAt: null,
+      outOfServiceReason: null,
+      outOfServiceUntil: null,
+    });
+  });
+});

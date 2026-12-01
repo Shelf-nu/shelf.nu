@@ -10,6 +10,7 @@
  * @see {@link file://./../../../modules/asset/service.server.ts} refreshExpiredAssetImages
  */
 import { AssetStatus } from "@prisma/client";
+import { toOutOfServiceDateString } from "@shelf/labels";
 import { data, type LoaderFunctionArgs } from "react-router";
 import { z } from "zod";
 import { getQuantityData } from "~/components/assets/asset-status-badge/quantity-data";
@@ -143,6 +144,11 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         availableToBook: true,
         // The detail screen badges an archived asset and turns its actions off.
         archivedAt: true,
+        // The out-of-service card: since when, why, and the expected-back
+        // date, which the response sends as a bare `YYYY-MM-DD`.
+        outOfServiceAt: true,
+        outOfServiceReason: true,
+        outOfServiceUntil: true,
         valuation: true,
         // Quantity fields (additive) — surfaced so the companion detail
         // screen can DISPLAY quantity. Null for INDIVIDUAL assets.
@@ -355,6 +361,9 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       assetModel: asset.assetModel,
       availableToBook: asset.availableToBook,
       archivedAt: asset.archivedAt,
+      outOfServiceAt: asset.outOfServiceAt,
+      outOfServiceReason: asset.outOfServiceReason,
+      outOfServiceUntil: asset.outOfServiceUntil,
       // Helper's `category` type is `{ name } | null`; widen-then-narrow.
       category: asset.category ? { name: asset.category.name } : null,
       // Quantity scalars the helper requires (this route only consumes
@@ -627,6 +636,12 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         kit: flattened.kit,
         kitId: flattened.kitId,
         location: flattened.location,
+        // why: `assetData` carries the raw `@db.Date` column, which JSON sends
+        // as a UTC-midnight instant a phone west of UTC reads as the day
+        // before. A bare `YYYY-MM-DD` replaces it, as the shaper sends it.
+        outOfServiceUntil: toOutOfServiceDateString(
+          assetData.outOfServiceUntil
+        ),
         // Placement metadata (additive). `placements` is the full per-row
         // breakdown (manual rows first, kit-driven rows marked `viaKit`) —
         // the detail screen's placements card and the placements editor
