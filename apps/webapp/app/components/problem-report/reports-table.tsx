@@ -73,7 +73,8 @@ const BELOW_TABLET = "md:hidden";
 const REPORT_CELL =
   "block max-w-none whitespace-normal border-b-0 pb-3 md:table-cell md:w-full md:max-w-0 md:border-b md:pb-4";
 /** The action cell: a block under the report cell below `md`. */
-const ACTION_CELL = "block max-w-none pt-0 md:table-cell md:pt-4";
+const ACTION_CELL =
+  "block max-w-none whitespace-normal pt-0 md:table-cell md:pt-4";
 
 /** The list with its filters. Reads the route's loader data. */
 export function ProblemReportsTable() {

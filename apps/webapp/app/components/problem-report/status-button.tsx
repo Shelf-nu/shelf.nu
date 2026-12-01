@@ -117,7 +117,12 @@ export function ProblemReportStatusButton({
         {resolved ? "Reopen" : "Mark resolved"}
       </Button>
       {refusal ? (
-        <p id={errorId} role="alert" className="text-sm text-error-500">
+        <p
+          id={errorId}
+          role="alert"
+          // Wraps inside a table cell, which does not wrap on its own.
+          className="min-w-44 max-w-56 whitespace-normal break-words text-sm text-error-500"
+        >
           {refusal}
         </p>
       ) : null}
