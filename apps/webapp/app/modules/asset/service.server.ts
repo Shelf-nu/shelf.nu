@@ -176,6 +176,7 @@ import { isValidImageUrl } from "~/utils/misc";
 import { threeDaysFromNow } from "~/utils/one-week-from-now";
 import {
   assertAssetModelBelongsToOrg,
+  assertAssetsAreInService,
   assertAssetsAreNotArchived,
   assertAssetsBelongToOrg,
   assertCategoryBelongsToOrg,
@@ -7425,7 +7426,8 @@ export async function bulkDeleteAssets({
  * @param params.organizationId - The caller's validated organization ID
  * @throws {ShelfError} If the custodian does not belong to `organizationId`,
  *   if any selected asset is not AVAILABLE, or 400 if any selected
- *   individually tracked asset belongs to a kit
+ *   individually tracked asset belongs to a kit, is archived or is out of
+ *   service (`additionalData.reason` "out-of-service", naming the assets)
  */
 export async function bulkCheckOutAssets({
   userId,
@@ -7565,6 +7567,14 @@ export async function bulkCheckOutAssets({
       organizationId,
       actorUserId: userId,
     });
+    // Nothing new starts on an out-of-service asset. One in the selection
+    // refuses the whole of it, naming each one so it can be deselected.
+    await assertAssetsAreInService({
+      assetIds: resolvedIds,
+      organizationId,
+      action: "custody",
+      actorUserId: userId,
+    });
 
     /**
      * Filter out QUANTITY_TRACKED assets — they require per-asset
@@ -7620,6 +7630,17 @@ export async function bulkCheckOutAssets({
       await lockAssetsForArchiveGuard(tx, resolvedIds, organizationId);
       await assertAssetsAreNotArchived(
         { assetIds: resolvedIds, organizationId, actorUserId: userId },
+        tx
+      );
+      // Re-read under the same lock: taking an asset out of service updates
+      // its row, so it cannot commit between this check and the custody write.
+      await assertAssetsAreInService(
+        {
+          assetIds: resolvedIds,
+          organizationId,
+          action: "custody",
+          actorUserId: userId,
+        },
         tx
       );
       // why: hard cross-org guard inside the tx. Mirrors the org-scoped

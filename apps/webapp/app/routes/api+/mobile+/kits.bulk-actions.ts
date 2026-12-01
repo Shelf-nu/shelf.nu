@@ -9,6 +9,10 @@ import {
 } from "~/modules/api/mobile-auth.server";
 import { mobileBulkIdsSchema } from "~/modules/api/mobile-bulk-ids.server";
 import {
+  MOBILE_OUT_OF_SERVICE_STATUS,
+  mobileOutOfServiceRefusalFrom,
+} from "~/modules/api/mobile-out-of-service.server";
+import {
   bulkAssignKitCustody,
   bulkReleaseKitCustody,
   bulkUpdateKitLocation,
@@ -32,6 +36,10 @@ import { enforceUserRateLimit } from "~/utils/rate-limit.server";
  *
  * Body: { intent: "assign-custody" | "release-custody" | "update-location",
  *         kitIds: string[], custodianId?: string, newLocationId?: string }
+ *
+ * `assign-custody` refuses a kit holding an out-of-service asset with a 400
+ * `{ error: { message, reason: "out-of-service", outOfServiceKitIds,
+ * outOfServiceAssetIds } }`. Release and location moves never check it.
  *
  * @see {@link file://../kits.bulk-actions.ts} the web twin of this route
  */
@@ -175,6 +183,15 @@ export async function action({ request }: ActionFunctionArgs) {
 
     return data({ success: true });
   } catch (cause) {
+    // A kit holding an out-of-service asset is refused whole, before anything
+    // is written, with its sentence and the machine-readable reason.
+    const outOfService = mobileOutOfServiceRefusalFrom(cause);
+    if (outOfService) {
+      return data(
+        { error: outOfService },
+        { status: MOBILE_OUT_OF_SERVICE_STATUS }
+      );
+    }
     const reason = makeShelfError(cause, { userId });
     return data(
       { error: { message: reason.message } },
