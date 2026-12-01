@@ -14,6 +14,7 @@
  * @see {@link file://./locations.$locationId.overview.tsx}
  */
 
+import { useState } from "react";
 import type {
   Asset,
   BarcodeType,
@@ -628,6 +629,10 @@ const ListAssetContent = ({
   extraProps: { canReadCustody: boolean; userRoleCanManageAssets: boolean };
 }) => {
   const { category, tags, custody } = item;
+  // The units breakdown is a hover tooltip, and a tap does not hover: the
+  // count's click opens it too, so it is reachable on a touch screen. It
+  // closes the way any tooltip does (tap elsewhere, Escape, pointer leaving).
+  const [isBreakdownOpen, setIsBreakdownOpen] = useState(false);
   // The list column shows one badge, so it shows the primary holder — the
   // same choice `getPrimaryCustody` makes everywhere else custody is
   // summarised in a single slot.
@@ -714,10 +719,14 @@ const ListAssetContent = ({
                             <span aria-hidden="true">·</span>
                             {kitEntries.length > 0 ? (
                               <TooltipProvider delayDuration={150}>
-                                <Tooltip>
+                                <Tooltip
+                                  open={isBreakdownOpen}
+                                  onOpenChange={setIsBreakdownOpen}
+                                >
                                   <TooltipTrigger asChild>
                                     <button
                                       type="button"
+                                      onClick={() => setIsBreakdownOpen(true)}
                                       className="cursor-help text-left underline decoration-gray-400 decoration-dotted underline-offset-2 hover:text-gray-700 hover:decoration-gray-600"
                                     >
                                       {countText}
