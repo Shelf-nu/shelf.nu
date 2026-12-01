@@ -56,16 +56,24 @@ const EMPTY_STATES: Record<StatusFilterValue, { title: string; text: string }> =
  *   has less, and would leave the report text a few words per line;
  * - from `md` to 1400px: the asset, reporter and date move under the report
  *   text, leaving three columns;
- * - below `md`: the status and the action move under the report text too,
- *   leaving one column.
+ * - below `md`: the status moves under the report text too, and the action
+ *   cell drops below the report cell, leaving one column.
  *
- * A cell and its stacked copy are never shown together: each pair uses one
- * of these classes and its opposite.
+ * The asset, reporter, date and status are plain display, so each has a cell
+ * and a stacked copy, never shown together: a pair uses one of these classes
+ * and its opposite. The status button holds request state, so there is only
+ * ever one per row: its cell is a table cell from `md` and a block under the
+ * report cell below it (two block cells in a row stack in one column).
  */
 const WIDE_ONLY = "hidden min-[1400px]:table-cell";
 const BELOW_WIDE = "min-[1400px]:hidden";
 const FROM_TABLET = "hidden md:table-cell";
 const BELOW_TABLET = "md:hidden";
+/** The report cell: a block without its bottom border below `md`. */
+const REPORT_CELL =
+  "block max-w-none whitespace-normal border-b-0 pb-3 md:table-cell md:w-full md:max-w-0 md:border-b md:pb-4";
+/** The action cell: a block under the report cell below `md`. */
+const ACTION_CELL = "block max-w-none pt-0 md:table-cell md:pt-4";
 
 /** The list with its filters. Reads the route's loader data. */
 export function ProblemReportsTable() {
@@ -144,19 +152,10 @@ function ReportRow({
   const reporter = <ProblemReportReporter reporter={item.reporter} />;
   const reportedAt = <DateS date={item.createdAt} includeTime />;
   const statusBadge = <ProblemReportStatusBadge resolved={resolved} />;
-  /** Rendered once per place it can show; only one place is displayed. */
-  const statusButton = (
-    <ProblemReportStatusButton
-      reportId={item.id}
-      resolved={resolved}
-      reportLabel={item.asset.title}
-      onChanged={extraProps.announce}
-    />
-  );
 
   return (
     <>
-      <Td className="w-full max-w-0 whitespace-normal">
+      <Td className={REPORT_CELL}>
         <Button
           ref={openerRef}
           type="button"
@@ -177,12 +176,7 @@ function ReportRow({
           {reporter}
           {reportedAt}
         </div>
-        <div
-          className={tw("mt-3 flex flex-wrap items-start gap-3", BELOW_TABLET)}
-        >
-          {statusBadge}
-          {statusButton}
-        </div>
+        <div className={tw("mt-3", BELOW_TABLET)}>{statusBadge}</div>
         <ProblemReportDetailsDialog
           report={item}
           open={detailsOpen}
@@ -198,7 +192,14 @@ function ReportRow({
       <Td className={WIDE_ONLY}>{reporter}</Td>
       <Td className={WIDE_ONLY}>{reportedAt}</Td>
       <Td className={FROM_TABLET}>{statusBadge}</Td>
-      <Td className={FROM_TABLET}>{statusButton}</Td>
+      <Td className={ACTION_CELL}>
+        <ProblemReportStatusButton
+          reportId={item.id}
+          resolved={resolved}
+          reportLabel={item.asset.title}
+          onChanged={extraProps.announce}
+        />
+      </Td>
     </>
   );
 }
