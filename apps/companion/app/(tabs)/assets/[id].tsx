@@ -34,7 +34,6 @@ import {
   fontSize,
   spacing,
   borderRadius,
-  formatStatus,
   getQuantityStatusLabel,
   formatCurrency,
 } from "@/lib/constants";
@@ -76,7 +75,8 @@ import { AssetBookingsSection } from "@/components/asset-detail/asset-bookings-s
 import { InfoRow } from "@/components/shared/info-row";
 import { ImageZoomModal } from "@/components/shared/image-zoom-modal";
 import { ArchivedNotice } from "@/components/shared/archived-notice";
-import { assetBadgeStatus, isArchivedAsset } from "@/lib/archived-assets";
+import { AssetStatusBadge } from "@/components/asset-status-badge";
+import { isArchivedAsset } from "@/lib/archived-assets";
 import { isQuantityTracked, formatQuantity } from "@/lib/quantity-format";
 import { useAssetData } from "@/hooks/use-asset-data";
 import { useCustodyActions } from "@/hooks/use-custody-actions";
@@ -137,7 +137,7 @@ export default function AssetDetailScreen() {
   // Current auth user — used to recognize the caller's own custody row via
   // the server-provided custodian.userId (bearer-auth session user id).
   const { user } = useAuth();
-  const { colors, statusBadge } = useTheme();
+  const { colors } = useTheme();
   const styles = useStyles();
   // Render dates in the acting user's format preferences + timezone.
   const { formatDate, formatDateTime } = useDateFormatter();
@@ -559,10 +559,6 @@ export default function AssetDetailScreen() {
     ? archivedAssetBlockedReason({ canReinstate })
     : undefined;
   const canUpdateLiveAsset = canUpdateAsset && !isArchived;
-  const badge = statusBadge[assetBadgeStatus(asset)] ?? {
-    bg: colors.backgroundTertiary,
-    text: colors.muted,
-  };
   const activeCustomFields = asset.customFields.filter(
     (cf) => cf.customField.active !== false
   );
@@ -598,14 +594,12 @@ export default function AssetDetailScreen() {
       available: availableUnits,
       minQuantity: asset.minQuantity ?? null,
     });
-  // Status pill label. For a QUANTITY_TRACKED asset whose units span states
-  // (e.g. some held, some free), the raw enum ("IN_CUSTODY") reads wrong — the
-  // web shows a derived "Partial custody". Use the shared quantity-aware label
-  // (identical precedence to web getQuantityBadgeLabelAndColor); fall back to
-  // the plain enum label for INDIVIDUAL assets or QT assets with no breakdown.
-  const statusLabel = isArchived
-    ? formatStatus(assetBadgeStatus(asset))
-    : getQuantityStatusLabel(breakdown) ?? formatStatus(asset.status);
+  // Status pill words for a QUANTITY_TRACKED asset whose units span states
+  // (some held, some free): the plain status ("In custody") reads wrong, so
+  // the pill shows the web's quantity-aware label ("Partial custody"), with
+  // the precedence of web getQuantityBadgeLabelAndColor. Null for INDIVIDUAL
+  // assets and QT assets with no breakdown, which read their plain status.
+  const quantityStatusLabel = getQuantityStatusLabel(breakdown);
   const unitSuffix = asset.unitOfMeasure?.trim()
     ? ` ${asset.unitOfMeasure.trim()}`
     : "";
@@ -757,14 +751,11 @@ export default function AssetDetailScreen() {
           {/* ── Title + Status ─────────────────────────── */}
           <View style={styles.titleSection}>
             <Text style={styles.title}>{asset.title}</Text>
-            <View style={[styles.statusBadge, { backgroundColor: badge.bg }]}>
-              <View
-                style={[styles.statusDot, { backgroundColor: badge.text }]}
-              />
-              <Text style={[styles.statusText, { color: badge.text }]}>
-                {statusLabel}
-              </Text>
-            </View>
+            <AssetStatusBadge
+              variant="header"
+              asset={{ status: asset.status, archivedAt: asset.archivedAt }}
+              labelOverride={quantityStatusLabel}
+            />
           </View>
 
           {archivedReason && (
@@ -1527,16 +1518,6 @@ const useStyles = createStyles((colors, shadows) => ({
     color: colors.foreground,
     flex: 1,
   },
-  statusBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: borderRadius.pill,
-    gap: 4,
-  },
-  statusDot: { width: 6, height: 6, borderRadius: 3 },
-  statusText: { fontSize: fontSize.xs, fontWeight: "500" },
   description: {
     fontSize: fontSize.lg,
     color: colors.foregroundSecondary,

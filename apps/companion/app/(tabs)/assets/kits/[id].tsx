@@ -31,7 +31,6 @@ import {
   fontSize,
   spacing,
   borderRadius,
-  formatStatus,
   formatCurrency,
 } from "@/lib/constants";
 import { useDateFormatter } from "@/lib/use-date-formatter";
@@ -48,7 +47,10 @@ import { LocationPicker } from "@/components/location-picker";
 import { useKitActions } from "@/hooks/use-kit-actions";
 import { userHasPermission } from "@/lib/permissions";
 import {
-  assetBadgeStatus,
+  AssetStatusBadge,
+  KitStatusBadge,
+} from "@/components/asset-status-badge";
+import {
   isArchivedAsset,
   kitAssignCustodyBlockedReason,
 } from "@/lib/archived-assets";
@@ -65,7 +67,7 @@ export default function KitDetailScreen() {
   // Asset rows open in whichever stack mounts this screen (the Assets tab, or
   // the Audits stack when reached from an audit). See lib/asset-routes.ts.
   const assetNavigation = useAssetScreenNavigation();
-  const { colors, statusBadge } = useTheme();
+  const { colors } = useTheme();
   const styles = useStyles();
   const { formatDate } = useDateFormatter();
 
@@ -135,13 +137,6 @@ export default function KitDetailScreen() {
           .filter(Boolean)
           .join(" ") || kit.custody.custodian.name
       : kit.custody.custodian.name
-    : null;
-
-  const badge = kit
-    ? statusBadge[kit.status] ?? {
-        bg: colors.backgroundTertiary,
-        text: colors.muted,
-      }
     : null;
 
   // Archived members are out of service: listed apart, counted nowhere.
@@ -214,16 +209,7 @@ export default function KitDetailScreen() {
           {/* ── Title + Status ─────────────────────────── */}
           <View style={styles.titleSection}>
             <Text style={styles.title}>{kit.name}</Text>
-            {badge ? (
-              <View style={[styles.statusBadge, { backgroundColor: badge.bg }]}>
-                <View
-                  style={[styles.statusDot, { backgroundColor: badge.text }]}
-                />
-                <Text style={[styles.statusText, { color: badge.text }]}>
-                  {formatStatus(kit.status)}
-                </Text>
-              </View>
-            ) : null}
+            <KitStatusBadge variant="header" kit={kit} />
           </View>
 
           {kit.description ? (
@@ -426,13 +412,8 @@ function KitMemberRow({
   asset: KitDetailAsset;
   onOpen: (assetId: string) => void;
 }) {
-  const { colors, statusBadge } = useTheme();
+  const { colors } = useTheme();
   const styles = useStyles();
-  const memberStatus = assetBadgeStatus(asset);
-  const assetBadge = statusBadge[memberStatus] ?? {
-    bg: colors.backgroundTertiary,
-    text: colors.muted,
-  };
   // Only show the "×N" kit-quantity line when we have a formatted value,
   // never a bare "×". Mirrors the assets list/detail screens, which render
   // nothing when formatQuantity returns null (missing/non-finite qty).
@@ -475,11 +456,11 @@ function KitMemberRow({
           {asset.category?.name || "Uncategorized"}
         </Text>
       </View>
-      <View style={[styles.statusBadge, { backgroundColor: assetBadge.bg }]}>
-        <Text style={[styles.statusText, { color: assetBadge.text }]}>
-          {formatStatus(memberStatus)}
-        </Text>
-      </View>
+      <AssetStatusBadge
+        variant="header"
+        leading="none"
+        asset={{ status: asset.status, archivedAt: asset.archivedAt }}
+      />
     </TouchableOpacity>
   );
 }
@@ -510,16 +491,6 @@ const useStyles = createStyles((colors, shadows) => ({
     color: colors.foreground,
     flex: 1,
   },
-  statusBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: borderRadius.pill,
-    gap: 4,
-  },
-  statusDot: { width: 6, height: 6, borderRadius: 3 },
-  statusText: { fontSize: fontSize.xs, fontWeight: "500" },
   description: {
     fontSize: fontSize.lg,
     color: colors.foregroundSecondary,

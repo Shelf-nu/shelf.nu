@@ -34,6 +34,7 @@ import {
 } from "@/lib/constants";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
+import { AssetStatusBadge } from "@/components/asset-status-badge";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { DashboardSkeleton } from "@/components/skeleton-loader";
 import { announce } from "@/lib/a11y";
@@ -488,12 +489,8 @@ const AssetRow = memo(function AssetRow({
   asset: DashboardAsset;
   onPress: () => void;
 }) {
-  const { colors, statusBadge } = useTheme();
+  const { colors } = useTheme();
   const styles = useStyles();
-  const badge = statusBadge[asset.status] ?? {
-    bg: colors.backgroundTertiary,
-    text: colors.muted,
-  };
 
   return (
     <TouchableOpacity
@@ -526,12 +523,11 @@ const AssetRow = memo(function AssetRow({
           </Text>
         )}
       </View>
-      <View style={[styles.badge, { backgroundColor: badge.bg }]}>
-        <View style={[styles.statusDot, { backgroundColor: badge.text }]} />
-        <Text style={[styles.badgeText, { color: badge.text }]}>
-          {formatStatus(asset.status)}
-        </Text>
-      </View>
+      {/* Home lists active assets only: the dashboard leaves archived ones out. */}
+      <AssetStatusBadge
+        variant="home"
+        asset={{ status: asset.status, archivedAt: null }}
+      />
     </TouchableOpacity>
   );
 });
