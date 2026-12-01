@@ -342,8 +342,8 @@ export type TakeOutOfServiceResult = {
  * @param args.until - Parsed by `outOfServiceUntilSchema`: `YYYY-MM-DD` or null
  * @returns The asset's new state and the model reservations left short
  * @throws {ShelfError} 404 when the asset is not in the workspace; 400 when it
- *   is quantity-tracked, archived (the archived guard's sentence) or already
- *   out of service (also when another request takes it out first)
+ *   is quantity-tracked or archived (the archived guard's sentence); 409 when
+ *   it is already out of service (also when another request takes it out first)
  */
 export async function takeAssetOutOfService({
   assetId,
@@ -375,10 +375,14 @@ export async function takeAssetOutOfService({
       });
     }
     if (asset.outOfServiceAt) {
-      throw refusal(alreadyOutOfServiceRefusal(asset.title), {
-        assetId,
-        organizationId,
-      });
+      throw refusal(
+        alreadyOutOfServiceRefusal(asset.title),
+        {
+          assetId,
+          organizationId,
+        },
+        409
+      );
     }
 
     const takenOutAt = new Date();
@@ -402,10 +406,14 @@ export async function takeAssetOutOfService({
       // The checks above are reads; another request took it out (or archived
       // it) in between.
       if (written === 0) {
-        throw refusal(alreadyOutOfServiceRefusal(asset.title), {
-          assetId,
-          organizationId,
-        });
+        throw refusal(
+          alreadyOutOfServiceRefusal(asset.title),
+          {
+            assetId,
+            organizationId,
+          },
+          409
+        );
       }
 
       return countModelReservationsShortAfterTakeOut({
@@ -446,8 +454,8 @@ export async function takeAssetOutOfService({
  * @param args.userId - The member putting it back (note author, event actor)
  * @returns The asset's id and title
  * @throws {ShelfError} 404 when the asset is not in the workspace; 400 when it
- *   is archived (the archived guard's sentence) or already in service (also
- *   when another request puts it back first)
+ *   is archived (the archived guard's sentence); 409 when it is already in
+ *   service (also when another request puts it back first)
  */
 export async function putAssetBackInService({
   assetId,
@@ -470,10 +478,14 @@ export async function putAssetBackInService({
       });
     }
     if (!asset.outOfServiceAt) {
-      throw refusal(alreadyInServiceRefusal(asset.title), {
-        assetId,
-        organizationId,
-      });
+      throw refusal(
+        alreadyInServiceRefusal(asset.title),
+        {
+          assetId,
+          organizationId,
+        },
+        409
+      );
     }
 
     const actorLink = await resolveActorLink(userId);
@@ -486,10 +498,14 @@ export async function putAssetBackInService({
         actorLink,
       });
       if (written === 0) {
-        throw refusal(alreadyInServiceRefusal(asset.title), {
-          assetId,
-          organizationId,
-        });
+        throw refusal(
+          alreadyInServiceRefusal(asset.title),
+          {
+            assetId,
+            organizationId,
+          },
+          409
+        );
       }
     });
 
@@ -538,20 +554,23 @@ async function findAssetForChange({
 }
 
 /**
- * A 400 refusal with `message`, not reported to Sentry.
+ * A refusal with `message`, not reported to Sentry.
  *
  * @param message - The sentence from `@shelf/labels`
  * @param additionalData - Context for the logs
+ * @param status - 400 for a request the asset can never take, 409 when the
+ *   asset is already in the state asked for (the same split archiving uses)
  */
 function refusal(
   message: string,
-  additionalData: { assetId: string; organizationId: string }
+  additionalData: { assetId: string; organizationId: string },
+  status: 400 | 409 = 400
 ): ShelfError {
   return new ShelfError({
     cause: null,
     title: "Out of service",
     message,
-    status: 400,
+    status,
     label,
     shouldBeCaptured: false,
     additionalData,

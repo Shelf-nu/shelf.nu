@@ -348,37 +348,37 @@ describe("takeAssetOutOfService", () => {
       "a quantity-tracked asset",
       asset("a1", { title: "Cables", type: "QUANTITY_TRACKED" }),
       '"Cables" is quantity-tracked and cannot be taken out of service. Only individually tracked assets can.',
+      400,
     ],
     [
       "an archived asset, with the archived sentence",
       asset("a1", { title: "Camera", archivedAt: EARLIER }),
       '"Camera" is archived. Reinstate it to make changes.',
+      400,
     ],
     [
       "an asset already out of service",
       brokenAsset("a1", { title: "Camera" }),
       '"Camera" is already out of service.',
+      409,
     ],
-  ])(
-    "refuses %s with a 400 and writes nothing",
-    async (_case, row, message) => {
-      store.assets = [row];
-      const before = structuredClone(row);
+  ])("refuses %s and writes nothing", async (_case, row, message, status) => {
+    store.assets = [row];
+    const before = structuredClone(row);
 
-      await expect(
-        takeAssetOutOfService({
-          assetId: "a1",
-          organizationId: ORG,
-          userId: USER,
-          reason: "Broken",
-          until: null,
-        })
-      ).rejects.toMatchObject({ status: 400, message });
-      expect(rowOf("a1")).toEqual(before);
-      expect(store.notes).toEqual([]);
-      expect(store.events).toEqual([]);
-    }
-  );
+    await expect(
+      takeAssetOutOfService({
+        assetId: "a1",
+        organizationId: ORG,
+        userId: USER,
+        reason: "Broken",
+        until: null,
+      })
+    ).rejects.toMatchObject({ status, message });
+    expect(rowOf("a1")).toEqual(before);
+    expect(store.notes).toEqual([]);
+    expect(store.events).toEqual([]);
+  });
 
   it("refuses as already out of service when another request takes it out first", async () => {
     store.assets = [asset("a1", { title: "Camera" })];
@@ -402,7 +402,7 @@ describe("takeAssetOutOfService", () => {
         until: null,
       })
     ).rejects.toMatchObject({
-      status: 400,
+      status: 409,
       message: '"Camera" is already out of service.',
     });
     // The other request's state stands, and only once.
@@ -495,29 +495,28 @@ describe("putAssetBackInService", () => {
       "an asset in service",
       asset("a1", { title: "Camera" }),
       '"Camera" is already in service.',
+      409,
     ],
     [
       "an archived asset, with the archived sentence",
       brokenAsset("a1", { title: "Camera", archivedAt: EARLIER }),
       '"Camera" is archived. Reinstate it to make changes.',
+      400,
     ],
-  ])(
-    "refuses %s with a 400 and writes nothing",
-    async (_case, row, message) => {
-      store.assets = [row];
-      const before = structuredClone(row);
+  ])("refuses %s and writes nothing", async (_case, row, message, status) => {
+    store.assets = [row];
+    const before = structuredClone(row);
 
-      await expect(
-        putAssetBackInService({
-          assetId: "a1",
-          organizationId: ORG,
-          userId: USER,
-        })
-      ).rejects.toMatchObject({ status: 400, message });
-      expect(rowOf("a1")).toEqual(before);
-      expect(store.events).toEqual([]);
-    }
-  );
+    await expect(
+      putAssetBackInService({
+        assetId: "a1",
+        organizationId: ORG,
+        userId: USER,
+      })
+    ).rejects.toMatchObject({ status, message });
+    expect(rowOf("a1")).toEqual(before);
+    expect(store.events).toEqual([]);
+  });
 
   it("answers 404 for an asset of another workspace", async () => {
     store.assets = [brokenAsset("a1", { organizationId: "org-2" })];

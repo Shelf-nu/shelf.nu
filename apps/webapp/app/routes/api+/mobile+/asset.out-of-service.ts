@@ -15,8 +15,8 @@
  *     outOfServiceUntil: "YYYY-MM-DD" | null }, modelReservationsShort: number }
  *
  * Refusals reach the app as `{ error: { message } }`: 400 for an invalid
- * reason or date, a quantity-tracked asset, an archived asset or one already
- * out of service; 403 without the grant; 404 for an asset outside the
+ * reason or date, a quantity-tracked asset or an archived asset; 409 for one
+ * already out of service; 403 without the grant; 404 for an asset outside the
  * workspace.
  *
  * @see {@link file://./../../_layout+/assets.$assetId.tsx} the web intent
