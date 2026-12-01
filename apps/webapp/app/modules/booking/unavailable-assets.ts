@@ -14,7 +14,11 @@
  *   whether Reserve is blocked at all. This module only explains its verdict,
  *   and must read the same field for the two to agree.
  */
-import { isOutOfService } from "@shelf/labels";
+import {
+  isOutOfService,
+  kitsWithOutOfServiceAssetsRefusal,
+  outOfServiceAssetsRefusal,
+} from "@shelf/labels";
 
 /** One blocking asset, and the kit it sits in on this booking. */
 export type UnavailableAssetRow = {
@@ -178,4 +182,64 @@ export function buildOutOfServiceAssets(
   }
 
   return outOfService;
+}
+
+/**
+ * Why Reserve or Check out is off while the booking still has out-of-service
+ * assets to send out, in the server's own words for the same request.
+ *
+ * Assets on the booking in their own right are named in one sentence
+ * (`outOfServiceAssetsRefusal`); kit members are named under their kit
+ * (`kitsWithOutOfServiceAssetsRefusal`), since a kit is booked and removed
+ * whole. Each sentence ends with the way out for this reader. Call it only
+ * when `bookingFlags.hasOutOfServiceAssets` is set: with no rows to name it
+ * still says that some assets are out of service.
+ *
+ * @param args.assets - From {@link buildOutOfServiceAssets}
+ * @param args.action - The button it explains: "reserve" or "checkout"
+ * @param args.canPutBack - Whether the reader holds `asset: out-of-service`
+ * @returns The standalone sentence, then the kit sentence, joined by a space
+ */
+export function outOfServiceBookingReason({
+  assets,
+  action,
+  canPutBack,
+}: {
+  assets: UnavailableAssetRow[];
+  action: "reserve" | "checkout";
+  canPutBack: boolean;
+}): string {
+  const standalone = assets.filter((asset) => asset.kitName === null);
+  // Grouped by name: the row carries the kit's name, not its id, and two kits
+  // of one name on one booking read as one either way.
+  const kits = new Map<string, string[]>();
+  for (const asset of assets) {
+    if (asset.kitName === null) continue;
+    kits.set(asset.kitName, [...(kits.get(asset.kitName) ?? []), asset.title]);
+  }
+
+  const sentences: string[] = [];
+  if (standalone.length > 0 || kits.size === 0) {
+    sentences.push(
+      outOfServiceAssetsRefusal({
+        titles: standalone.map((asset) => asset.title),
+        action,
+        fix: "remove-from-booking",
+        canPutBack,
+      })
+    );
+  }
+  if (kits.size > 0) {
+    sentences.push(
+      kitsWithOutOfServiceAssetsRefusal({
+        kits: [...kits].map(([name, outOfServiceTitles]) => ({
+          name,
+          outOfServiceTitles,
+        })),
+        action,
+        canPutBack,
+      })
+    );
+  }
+  return sentences.join(" ");
 }

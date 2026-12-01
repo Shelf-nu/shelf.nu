@@ -11,6 +11,7 @@ import {
   KIT_IN_USE_REINSTATE_REASON,
   kitMemberCustodyBlockedReason,
   OUT_OF_SERVICE_ACTION_LABELS,
+  outOfServiceAssetsRefusal,
 } from "@shelf/labels";
 import {
   AlarmClockIcon,
@@ -176,6 +177,19 @@ const ConditionalActionsDropdown = () => {
     assetKitMembership && isIndividualKitMember(asset)
       ? kitMemberCustodyBlockedReason(assetKitMembership.name)
       : null;
+  /**
+   * Nothing new starts on an out-of-service asset, custody included. Said
+   * here in the server's own refusal, worded for whether this member can put
+   * the asset back. Release stays open.
+   */
+  const assignCustodyOutOfServiceReason = assetIsOutOfService
+    ? outOfServiceAssetsRefusal({
+        titles: [asset.title],
+        action: "custody",
+        fix: "put-back",
+        canPutBack: canTakeOutOfService,
+      })
+    : null;
 
   // Archive / reinstate. Fetcher-driven (posts to the asset detail action).
   const archiveFetcher = useFetcher<{ error?: { message?: string } | null }>();
@@ -333,6 +347,9 @@ const ConditionalActionsDropdown = () => {
                       width="full"
                       disabled={
                         custodyActionDisabled ||
+                        (assignCustodyOutOfServiceReason
+                          ? { reason: assignCustodyOutOfServiceReason }
+                          : false) ||
                         (noneAvailable
                           ? {
                               reason:
@@ -380,6 +397,9 @@ const ConditionalActionsDropdown = () => {
                       disabled={
                         archivedActionDisabled ||
                         custodyActionDisabled ||
+                        (assignCustodyOutOfServiceReason
+                          ? { reason: assignCustodyOutOfServiceReason }
+                          : false) ||
                         (assignCustodyKitReason
                           ? { reason: assignCustodyKitReason }
                           : false)

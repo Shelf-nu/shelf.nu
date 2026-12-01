@@ -20,6 +20,7 @@ import type {
   Tag,
 } from "@prisma/client";
 import { AssetType, BookingStatus } from "@prisma/client";
+import { isOutOfService } from "@shelf/labels";
 import { useAtomValue, useSetAtom } from "jotai";
 import type {
   ActionFunctionArgs,
@@ -1583,7 +1584,10 @@ export default function AddAssetsToNewBooking() {
       /** Qty-tracked assets can always be selected to adjust quantity */
       if (isQuantityTracked(asset)) return acc;
 
+      // An out-of-service row stays listed, labelled by `AvailabilityLabel`,
+      // and cannot be picked: the server refuses adding it.
       if (
+        (!asset.archivedAt && isOutOfService(asset)) ||
         !asset.availableToBook ||
         asset.assetKits.length > 0 ||
         asset.modelReservedElsewhere ||

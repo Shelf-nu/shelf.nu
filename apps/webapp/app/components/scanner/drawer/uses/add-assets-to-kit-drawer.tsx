@@ -32,6 +32,7 @@ import ConfigurableDrawer from "../configurable-drawer";
 import { GenericItemRow, DefaultLoadingState } from "../generic-item-row";
 import { ScannedAssetQuantityInput } from "../scanned-asset-quantity-input";
 import { buildAddToKitBlockers } from "./kit-scan-blockers";
+import { isOutOfServiceNotArchived } from "./scan-blocker-helpers";
 
 // Export the schema so it can be reused
 export const addScannedAssetsToKitSchema = z.object({
@@ -188,6 +189,13 @@ export function AssetRow({
   // Use a combination of standard presets and custom configurations
   const availabilityConfigs = [
     assetLabelPresets.archived(!!asset.archivedAt),
+    // The kit's custody and bookings are not on this page, so the server
+    // refuses an out-of-service asset joining a kit in use; the label says
+    // when it may join.
+    assetLabelPresets.outOfService(
+      isOutOfServiceNotArchived(asset),
+      "joining-kit"
+    ),
     assetLabelPresets.inCustody(asset.status === AssetStatus.IN_CUSTODY),
     assetLabelPresets.checkedOut(asset.status === AssetStatus.CHECKED_OUT),
     // Custom preset for assets with custody (unavailable for kits)

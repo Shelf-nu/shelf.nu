@@ -114,6 +114,7 @@ import {
   ScanSubmitFailureAlert,
 } from "../scan-submit-failure-alert";
 import { ScannedAssetIdentifiers } from "../scanned-asset-identifiers";
+import { buildFulfilReservationsBlockers } from "./fulfil-reservations-blockers";
 
 /**
  * Zod schema for the fulfil-and-checkout form payload.
@@ -397,42 +398,17 @@ export default function FulfilReservationsDrawer({
       .map((row) => row.asset!.id);
   }, [scannedBuckets.rows, items, alreadyIncludedIds]);
 
-  // Codes that resolved to nothing. The matcher parks them with the
-  // unmatched rows so their row still mounts; here they block.
-  const invalidCodeQrIds = Object.entries(items)
-    .filter(([, item]) => !!item?.error)
-    .map(([qrId]) => qrId);
-
-  const [hasBlockers, Blockers] = createBlockers({
-    blockerConfigs: [
-      {
-        id: "kit-members",
-        condition: kitMemberScanIds.length > 0,
-        count: kitMemberScanIds.length,
-        message: (count: number) => (
-          <>
-            <strong>{`${count} asset${count > 1 ? "s" : ""} `}</strong>
-            {count > 1 ? "belong" : "belongs"} to a kit.
-          </>
-        ),
-        description:
-          "Scan the kit to take all of it, or scan another unit of the same model. Sending one member out on its own would split the kit.",
-        onResolve: () => removeAssetsFromList(kitMemberScanIds),
-      },
-      {
-        id: "invalid-codes",
-        condition: invalidCodeQrIds.length > 0,
-        count: invalidCodeQrIds.length,
-        message: (count: number) => (
-          <>
-            <strong>{`${count} QR code${count > 1 ? "s" : ""}`}</strong>{" "}
-            {count > 1 ? "are" : "is"} invalid.
-          </>
-        ),
-        onResolve: () => removeItemsFromList(invalidCodeQrIds),
-      },
-    ],
+  // The list is derived in a pure builder so its ids can be pinned by a
+  // test; see `fulfil-reservations-blockers.test.tsx`. Codes that resolved to
+  // nothing are parked with the unmatched rows so their row still mounts, and
+  // block there.
+  const { blockerConfigs } = buildFulfilReservationsBlockers({
+    items,
+    kitMemberScanIds,
+    removeAssetsFromList,
+    removeItemsFromList,
   });
+  const [hasBlockers, Blockers] = createBlockers({ blockerConfigs });
 
   // Early return AFTER all hooks so the hook order stays stable
   // across renders (React rules of hooks). The session only turns
