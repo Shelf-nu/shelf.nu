@@ -5060,6 +5060,16 @@ const ASSET_INDEX_SETTINGS: AssetIndexSettings = {
  * uncaptured does not set its status, which defaults to 500, so each refusal
  * has to carry its 400 explicitly.
  */
+/**
+ * A fake `asset.findMany` that answers with `rows`, except the out-of-service
+ * guard's read (`where.outOfServiceAt`), which finds nothing: the fake ignores
+ * `where`, and no fixture that uses this is out of service.
+ */
+function assetRowsInService(rows: unknown[]) {
+  return (args?: { where?: { outOfServiceAt?: unknown } }) =>
+    Promise.resolve(args?.where?.outOfServiceAt ? [] : rows);
+}
+
 describe("bulk custody — refusals of the selection answer 400", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
@@ -5144,9 +5154,10 @@ describe("bulk custody — refusals of the selection answer 400", () => {
       message: "All selected assets are quantity-tracked",
     },
   ])("refuses $label with a 400", async ({ run, asset, message }) => {
-    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([
-      { id: "asset-1", title: "Drill", ...asset },
-    ]);
+    // why: the assign path also asks which assets are out of service; none.
+    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockImplementation(
+      assetRowsInService([{ id: "asset-1", title: "Drill", ...asset }])
+    );
 
     const error = await refusal(run);
 
@@ -6695,15 +6706,23 @@ describe("bulkCheckOutAssets — status guard gates the batch", () => {
         },
       }
     );
-    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([
-      {
-        id: "asset-1",
-        title: "Drill",
-        status: "AVAILABLE",
-        type: "INDIVIDUAL",
-      },
-      { id: "asset-2", title: "Saw", status: "AVAILABLE", type: "INDIVIDUAL" },
-    ]);
+    // why: the assign path also asks which assets are out of service; none.
+    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockImplementation(
+      assetRowsInService([
+        {
+          id: "asset-1",
+          title: "Drill",
+          status: "AVAILABLE",
+          type: "INDIVIDUAL",
+        },
+        {
+          id: "asset-2",
+          title: "Saw",
+          status: "AVAILABLE",
+          type: "INDIVIDUAL",
+        },
+      ])
+    );
   });
 
   it("aborts without writing custody when an asset was checked out mid-flight", async () => {
@@ -9263,14 +9282,17 @@ describe("bulk custody paths — kit-derived custody guard", () => {
     // IN_CUSTODY asset: this cleanup exists precisely for rows whose status and
     // custody have already drifted apart. A kit-derived row on an AVAILABLE
     // asset is exactly that case, and deleting it makes the drift permanent.
-    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([
-      {
-        id: "asset-1",
-        title: "Drill",
-        status: "AVAILABLE",
-        type: "INDIVIDUAL",
-      },
-    ]);
+    // The out-of-service guard's read finds nothing (see assetRowsInService).
+    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockImplementation(
+      assetRowsInService([
+        {
+          id: "asset-1",
+          title: "Drill",
+          status: "AVAILABLE",
+          type: "INDIVIDUAL",
+        },
+      ])
+    );
     (db.teamMember.findFirst as ReturnType<typeof vitest.fn>).mockResolvedValue(
       {
         name: "Custodian",

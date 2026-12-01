@@ -3611,7 +3611,12 @@ describe("updateKitAssets - kit-allocated custody threading", () => {
     //@ts-expect-error missing vitest type
     db.kit.findUniqueOrThrow.mockResolvedValue(mockKit);
     //@ts-expect-error missing vitest type
-    db.asset.findMany.mockResolvedValue(mockNewAssets);
+    db.asset.findMany.mockImplementation(
+      // why: a new member of a kit in custody is checked for being out of
+      // service; none here. Every other read gets the members.
+      (args?: { where?: { outOfServiceAt?: unknown } }) =>
+        Promise.resolve(args?.where?.outOfServiceAt ? [] : mockNewAssets)
+    );
 
     const { updateKitAssets } = await import("./service.server");
 
@@ -7775,10 +7780,18 @@ describe("updateKitAssets - kit-booking propagation scope", () => {
     //@ts-expect-error missing vitest type
     db.asset.findMany.mockImplementation(
       // why: the propagation asks which new members were archived since the
-      // membership transaction (issue #382); none here.
-      (args?: { where?: { archivedAt?: { not?: null } } }) =>
+      // membership transaction (issue #382), and a new member of a kit on a
+      // booking is checked for being out of service; none here.
+      (args?: {
+        where?: {
+          archivedAt?: { not?: null } | null;
+          outOfServiceAt?: unknown;
+        };
+      }) =>
         Promise.resolve(
-          args?.where?.archivedAt?.not === null ? [] : mockAssetsForKit
+          args?.where?.archivedAt?.not === null || args?.where?.outOfServiceAt
+            ? []
+            : mockAssetsForKit
         )
     );
     // The AssetKit row the pivot insert just created for the new member.
@@ -8170,9 +8183,18 @@ describe("updateKitAssets - CHECKED_OUT stamp is booking-derived, not Kit.status
     ];
     //@ts-expect-error missing vitest type
     db.asset.findMany.mockImplementation(
-      (args?: { where?: { archivedAt?: { not?: null } } }) =>
+      // why: a new member of a kit on a booking is checked for being out of
+      // service; none here.
+      (args?: {
+        where?: {
+          archivedAt?: { not?: null } | null;
+          outOfServiceAt?: unknown;
+        };
+      }) =>
         Promise.resolve(
-          args?.where?.archivedAt?.not === null
+          args?.where?.outOfServiceAt
+            ? []
+            : args?.where?.archivedAt?.not === null
             ? archivedSince.map((id) => ({ id }))
             : members
         )

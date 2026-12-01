@@ -61,6 +61,7 @@ import { useCurrentOrganization } from "~/hooks/use-current-organization";
 import { LOCATION_WITH_HIERARCHY } from "~/modules/asset/fields";
 import { isQuantityTracked } from "~/modules/asset/utils";
 import { resolveDisplayCode } from "~/modules/barcode/display";
+import { ASSET_OUT_OF_SERVICE_SELECT } from "~/modules/booking/constants";
 import { sendBookingUpdatedEmail } from "~/modules/booking/email-helpers";
 import {
   buildKitSlicesForBooking,
@@ -138,6 +139,15 @@ export type KitForBooking = Prisma.KitGetPayload<{
             type: true;
             status: true;
             availableToBook: true;
+            // A kit holding an out-of-service member cannot be added to a
+            // booking: the row is shown disabled, naming the member. An
+            // archived member is left out of a kit booking, so it must not
+            // count; `archivedAt` lets the row tell.
+            title: true;
+            archivedAt: true;
+            outOfServiceAt: true;
+            outOfServiceReason: true;
+            outOfServiceUntil: true;
             custody: true;
             bookingAssets: {
               include: {
@@ -273,6 +283,11 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
                   type: true,
                   status: true,
                   availableToBook: true,
+                  // The member's out-of-service state, with what the row
+                  // needs to name it and to leave archived members out.
+                  title: true,
+                  archivedAt: true,
+                  ...ASSET_OUT_OF_SERVICE_SELECT,
                   custody: true,
                   bookingAssets: {
                     /**
