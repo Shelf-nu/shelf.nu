@@ -35,9 +35,13 @@ updates:
     cooldown:
       default-days: 7
     # Two PRs a week at most, not one per action. Major bumps can change
-    # behaviour, so they are kept apart from the routine minor and patch
-    # bumps and reviewed on their own. Grouping them also keeps the number of
-    # open PRs under Dependabot's limit of five, past which it opens nothing.
+    # behaviour, so they are kept out of the routine minor and patch PR.
+    #
+    # All pending majors share one PR. That is a deliberate trade: one PR per
+    # major is easier to judge, but with several actions a major behind it
+    # fills Dependabot's limit of five open PRs, past which it opens nothing,
+    # the routine PR included. Read the majors PR one action at a time, and
+    # split it by hand when one of them needs a closer look.
     groups:
       actions:
         patterns: ["*"]
