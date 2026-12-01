@@ -1,9 +1,11 @@
 import { useMemo } from "react";
+import { isOutOfService, outOfServiceAssetsRefusal } from "@shelf/labels";
 import { useAtomValue } from "jotai";
 import { ChevronRightIcon } from "lucide-react";
 import { useHydrated } from "remix-utils/use-hydrated";
 import { selectedBulkItemsAtom } from "~/atoms/list";
 import { BulkUpdateDialogTrigger } from "~/components/bulk-update-dialog/bulk-update-dialog";
+import type { ListItemData } from "~/components/list/list-item";
 import { Button } from "~/components/shared/button";
 import {
   DropdownMenu,
@@ -14,6 +16,7 @@ import {
 import { MobileDropdownStyles } from "~/components/shared/mobile-dropdown-styles";
 import When from "~/components/when/when";
 import { useSearchParams } from "~/hooks/search-params";
+import { useCanTakeAssetsOutOfService } from "~/hooks/use-can-take-assets-out-of-service";
 import { useCanViewArchivedAssets } from "~/hooks/use-can-view-archived-assets";
 import { useControlledDropdownMenu } from "~/hooks/use-controlled-dropdown-menu";
 import { useCurrentOrganization } from "~/hooks/use-current-organization";
@@ -29,6 +32,24 @@ import { userHasPermission } from "~/utils/permissions/permission.validator.clie
 import { tw } from "~/utils/tw";
 import AddAssetsToExistingBookingDialog from "./add-assets-to-existing-booking-dialog";
 import CreateBookingForSelectedAssetsDialog from "./create-booking-for-selected-assets-dialog";
+
+/**
+ * Titles of the selected rows that are out of service and not archived (the
+ * archived check speaks for those). Both index queries, simple and advanced,
+ * select `title`, `archivedAt` and `outOfServiceAt`.
+ *
+ * @param rows - The selected index rows
+ * @returns Their titles, in selection order
+ */
+function outOfServiceTitlesOf(rows: ListItemData[]): string[] {
+  return rows
+    .filter(
+      (row) =>
+        !row.archivedAt &&
+        isOutOfService({ outOfServiceAt: row.outOfServiceAt })
+    )
+    .map((row) => String(row.title));
+}
 
 export default function BookSelectedAssetsDropdown() {
   const isHydrated = useHydrated();
@@ -67,6 +88,7 @@ function ConditionalActionsDropdown() {
     ? searchParams.get("archived") ?? "active"
     : "active";
   const roles = useOrganizationRoles();
+  const canPutBack = useCanTakeAssetsOutOfService();
 
   const allSelected = isSelectingAllItems(selectedAssets);
   const buttonTitle = `Book selection ${
@@ -115,6 +137,23 @@ function ConditionalActionsDropdown() {
       };
     }
 
+    /**
+     * Out-of-service assets in the selection, named in the sentence the
+     * server refuses with. Under "Select all" the rows are not on hand, so
+     * the server's refusal speaks for them.
+     */
+    const outOfServiceTitles = outOfServiceTitlesOf(realAssets);
+    if (outOfServiceTitles.length > 0) {
+      return {
+        reason: outOfServiceAssetsRefusal({
+          titles: outOfServiceTitles,
+          action: "booking",
+          fix: "remove-from-list",
+          canPutBack,
+        }),
+      };
+    }
+
     /** If any asset is marked as unavailable. */
     const someAssetsMarkedUnavailable = realAssets.some(
       (asset) => !asset.availableToBook
@@ -129,7 +168,7 @@ function ConditionalActionsDropdown() {
     }
 
     return false;
-  }, [selectedAssets, allSelected, archivedFilter]);
+  }, [selectedAssets, allSelected, archivedFilter, canPutBack]);
 
   function closeMenu() {
     setOpen(false);

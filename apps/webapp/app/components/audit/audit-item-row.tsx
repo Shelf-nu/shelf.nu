@@ -27,7 +27,7 @@
  */
 
 import { type ReactNode } from "react";
-import { auditCountLabel } from "@shelf/labels";
+import { auditCountLabel, isOutOfService } from "@shelf/labels";
 import {
   type AuditAssetMeta,
   type AuditScannedItem,
@@ -169,9 +169,17 @@ export function AuditItemRow({
 
         const availabilityConfigs = [
           // An archived asset still counts in an audit (it is physically
-          // somewhere); the badge says it is out of service.
+          // somewhere); the badge says it is archived.
           assetLabelPresets.archivedInAudit(
             isAsset && "archivedAt" in data && !!data.archivedAt
+          ),
+          // So does an out-of-service one; archived wins, as on every badge.
+          assetLabelPresets.outOfService(
+            isAsset &&
+              !("archivedAt" in data && data.archivedAt) &&
+              "outOfServiceAt" in data &&
+              isOutOfService({ outOfServiceAt: data.outOfServiceAt }),
+            "audit"
           ),
           {
             condition: isExpected,

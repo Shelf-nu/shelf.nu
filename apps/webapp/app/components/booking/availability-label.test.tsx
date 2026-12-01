@@ -10,7 +10,8 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AssetWithBooking } from "~/routes/_layout+/bookings.$bookingId.overview.manage-assets";
-import { AvailabilityLabel } from "./availability-label";
+import type { KitForBooking } from "~/routes/_layout+/bookings.$bookingId.overview.manage-kits";
+import { AvailabilityLabel, KitAvailabilityLabel } from "./availability-label";
 
 const mockUseLoaderData = vi.fn();
 
@@ -135,5 +136,144 @@ describe("AvailabilityLabel — reserved by model", () => {
     // The unit-level reason describes this unit; the pool reason does not.
     expect(screen.getByText("Checked out")).toBeInTheDocument();
     expect(screen.queryByText("Reserved by model")).not.toBeInTheDocument();
+  });
+});
+
+describe("AvailabilityLabel: out of service", () => {
+  const OUT = new Date("2026-11-20T09:00:00.000Z");
+
+  beforeEach(() => {
+    mockUseLoaderData.mockReturnValue({
+      booking: { id: "booking-1", status: BookingStatus.DRAFT },
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  it("labels an out-of-service unit, before an administrator's unbookable flag", () => {
+    render(
+      <AvailabilityLabel
+        asset={unit({ outOfServiceAt: OUT, availableToBook: false })}
+        isCheckedOut={false}
+      />
+    );
+
+    expect(screen.getByText("Out of service")).toBeInTheDocument();
+    expect(screen.queryByText("Unavailable")).not.toBeInTheDocument();
+  });
+
+  it("outranks custody, which an out-of-service unit may still be in", () => {
+    render(
+      <AvailabilityLabel
+        asset={unit({
+          outOfServiceAt: OUT,
+          status: AssetStatus.IN_CUSTODY,
+          custody: [{ id: "c1" }],
+        } as unknown as Partial<AssetWithBooking>)}
+        isCheckedOut={false}
+      />
+    );
+
+    expect(screen.getByText("Out of service")).toBeInTheDocument();
+    expect(screen.queryByText("In custody")).not.toBeInTheDocument();
+  });
+
+  it("says nothing about a unit this booking already sent out: it may come back", () => {
+    mockUseLoaderData.mockReturnValue({
+      booking: { id: "booking-1", status: BookingStatus.ONGOING },
+    });
+    const { container } = render(
+      <AvailabilityLabel
+        asset={unit({
+          outOfServiceAt: OUT,
+          status: AssetStatus.CHECKED_OUT,
+          bookingAssets: [
+            {
+              checkedOutAt: OUT,
+              booking: {
+                id: "booking-1",
+                name: "This booking",
+                status: BookingStatus.ONGOING,
+              },
+            },
+          ] as unknown as AssetWithBooking["bookingAssets"],
+        })}
+        isCheckedOut={false}
+      />
+    );
+
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("leaves an archived unit to the archived rule", () => {
+    const { container } = render(
+      <AvailabilityLabel
+        asset={unit({ outOfServiceAt: OUT, archivedAt: OUT })}
+        isCheckedOut={false}
+      />
+    );
+
+    expect(screen.queryByText("Out of service")).not.toBeInTheDocument();
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("is still outranked by a row already on this booking", () => {
+    render(
+      <AvailabilityLabel
+        asset={unit({ outOfServiceAt: OUT })}
+        isCheckedOut={false}
+        isAlreadyAdded
+      />
+    );
+
+    expect(
+      screen.getByText("Already added to this booking")
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Out of service")).not.toBeInTheDocument();
+  });
+});
+
+describe("KitAvailabilityLabel: out of service", () => {
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  it("labels a kit with an out-of-service member and names it", () => {
+    mockUseLoaderData.mockReturnValue({
+      booking: { id: "booking-1", status: BookingStatus.DRAFT },
+    });
+    const kit = {
+      id: "kit-1",
+      status: "AVAILABLE",
+      assetKits: [
+        {
+          id: "ak-1",
+          asset: {
+            id: "m1",
+            title: "Drill",
+            type: AssetType.INDIVIDUAL,
+            status: AssetStatus.IN_CUSTODY,
+            availableToBook: true,
+            archivedAt: null,
+            outOfServiceAt: new Date("2026-11-20T09:00:00.000Z"),
+            custody: [{ id: "c1" }],
+            bookingAssets: [],
+          },
+        },
+      ],
+    } as unknown as KitForBooking;
+
+    render(<KitAvailabilityLabel kit={kit} />);
+
+    // Before "In custody": the member being out of service is the reason the
+    // kit cannot be booked at all.
+    expect(
+      screen.getByText("Contains out-of-service assets")
+    ).toBeInTheDocument();
+    expect(screen.queryByText("In custody")).not.toBeInTheDocument();
   });
 });

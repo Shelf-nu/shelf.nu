@@ -25,6 +25,10 @@ import type { BlockerConfig } from "../blockers-factory";
 import {
   archivedAssetIdsOf,
   archivedAssetsBlocker,
+  isOutOfServiceNotArchived,
+  kitIdsWithOutOfServiceAssetsOf,
+  kitsWithOutOfServiceAssetsBlocker,
+  outOfServiceAssetsBlocker,
 } from "./scan-blocker-helpers";
 
 /** Minimal asset shape the type-aware "fully checked out" predicate needs. */
@@ -81,6 +85,11 @@ export type PartialCheckoutBlockerArgs = {
   remainingByAssetId: Record<string, number>;
   /** Asset ids recorded in prior partial check-outs of this booking. */
   alreadyCheckedOut: Set<string>;
+  /**
+   * Asset ids this booking already took back (partial check-in). They went
+   * out once, so an out-of-service one does not hold its kit back.
+   */
+  alreadyReturned: ReadonlySet<string>;
   /**
    * Kits on this booking that another booking holds for an overlapping window,
    * or that are still out on an overdue one. From `findKitsBookedElsewhere`,
@@ -151,6 +160,7 @@ export function buildPartialCheckoutBlockers({
   bookingAssetIds,
   remainingByAssetId,
   alreadyCheckedOut,
+  alreadyReturned,
   kitsBookedElsewhere,
   assetsInKitsBookedElsewhere,
   removeAssetsFromList,
@@ -279,6 +289,35 @@ export function buildPartialCheckoutBlockers({
     assetsHeldElsewhere
   );
 
+  /**
+   * Whether this booking still has to send the asset out: it is booked here,
+   * has not gone out, and has not come back. Only such an asset starts
+   * something new when it leaves.
+   */
+  const stillToGoOut = (asset: FullyCheckedOutAsset) =>
+    bookingAssetIds.has(asset.id) &&
+    !alreadyReturned.has(asset.id) &&
+    !isAssetFullyCheckedOut(asset, remainingByAssetId, alreadyCheckedOut);
+
+  // An out-of-service asset does not leave; the other items of the booking
+  // still can. `partialCheckoutBooking` refuses the whole batch over one.
+  const outOfServiceAssetIds = assets
+    .filter((asset) => isOutOfServiceNotArchived(asset) && stillToGoOut(asset))
+    .map((asset) => asset.id);
+
+  // A kit goes out whole, so a member still to go out that is out of service
+  // refuses the whole kit rather than letting the drawer send the rest of its
+  // members. A member already sent out on this booking does not hold the kit
+  // back. Kits outside the booking are left to `kits-not-in-booking`.
+  const qrIdsOfKitsWithOutOfServiceAssets = qrIdsFor(
+    items,
+    "kit",
+    kitIdsWithOutOfServiceAssetsOf(
+      kits.filter((kit) => !kitsNotInBooking.includes(kit.id)),
+      stillToGoOut
+    )
+  );
+
   const blockerConfigs: BlockerConfig[] = [
     {
       id: "assets-not-in-booking",
@@ -403,7 +442,17 @@ export function buildPartialCheckoutBlockers({
     archivedAssetsBlocker(
       archivedAssetIdsOf(assets),
       removeAssetsFromList,
-      "Archived assets are out of service and cannot be checked out. Remove them from the list to continue."
+      "Archived assets cannot be checked out. Remove them from the list to continue."
+    ),
+    outOfServiceAssetsBlocker(
+      outOfServiceAssetIds,
+      removeAssetsFromList,
+      "Out-of-service assets can't be checked out. The rest of the booking still can."
+    ),
+    kitsWithOutOfServiceAssetsBlocker(
+      qrIdsOfKitsWithOutOfServiceAssets,
+      removeItemsFromList,
+      "A kit goes out whole, so it can't be checked out while an asset in it is out of service."
     ),
     {
       id: "invalid-codes",

@@ -223,6 +223,19 @@ describe("ActionsDropdown: custody of kit members", () => {
     );
   });
 
+  it("disables Assign custody for an out-of-service asset, in the server's sentence", () => {
+    renderMenu({
+      title: "Drill",
+      outOfServiceAt: new Date("2026-11-20T09:00:00.000Z"),
+    } as Partial<typeof baseAsset>);
+
+    const item = screen.getByRole("link", { name: /assign custody/i });
+    expect(item).toHaveAttribute("aria-disabled", "true");
+    expect(item).toHaveAccessibleDescription(
+      '"Drill" is out of service and cannot be put into custody. Put it back in service first.'
+    );
+  });
+
   it("keeps Assign custody enabled for an asset in no kit", () => {
     renderMenu();
 

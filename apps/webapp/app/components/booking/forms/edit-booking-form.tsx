@@ -13,6 +13,7 @@ import { updateDynamicTitleAtom } from "~/atoms/dynamic-title-atom";
 import { useBookingSettings } from "~/hooks/use-booking-settings";
 import { useBookingStatusHelpers } from "~/hooks/use-booking-status";
 import { useCanArchiveAssets } from "~/hooks/use-can-archive-assets";
+import { useCanTakeAssetsOutOfService } from "~/hooks/use-can-take-assets-out-of-service";
 import { useDiscardRemount } from "~/hooks/use-discard-remount";
 import { useFormatPrefs } from "~/hooks/use-format-prefs";
 import { useOrganizationRoles } from "~/hooks/use-organization-roles";
@@ -25,6 +26,7 @@ import { useRoleAccess } from "~/hooks/use-role-access";
 import { useTrackedFormRef } from "~/hooks/use-unsaved-changes";
 import { useWorkingHours } from "~/hooks/use-working-hours";
 import { isReservationExpired } from "~/modules/booking/helpers";
+import { outOfServiceBookingReason } from "~/modules/booking/unavailable-assets";
 import type { UnavailableAssetRow } from "~/modules/booking/unavailable-assets";
 import type {
   BookingPageActionData,
@@ -130,6 +132,11 @@ type BookingFlags = {
   hasUnavailableAssets: boolean;
   /** The booking holds an archived asset; reserve and check-out refuse it. */
   hasArchivedAssets?: boolean;
+  /**
+   * The booking still has an out-of-service asset to send out, kit members
+   * included; reserve and check-out refuse it.
+   */
+  hasOutOfServiceAssets: boolean;
   hasCheckedOutAssets: boolean;
   hasAlreadyBookedAssets: boolean;
   hasAssetsInCustody: boolean;
@@ -155,6 +162,12 @@ type BookingFormData = {
      * outside the booking page, which never carry an archived asset.
      */
     archivedAssets?: UnavailableAssetRow[];
+    /**
+     * The out-of-service assets `bookingFlags.hasOutOfServiceAssets` refuses
+     * over, each with the kit it sits in, named on the disabled Reserve and
+     * Check out buttons.
+     */
+    outOfServiceAssets: UnavailableAssetRow[];
     description: string | null;
     status: BookingStatus;
     tags: Pick<Tag, "id" | "name">[];
@@ -204,6 +217,7 @@ function EditBookingFormInner({
     bookingFlags,
     unavailableAssets,
     archivedAssets,
+    outOfServiceAssets,
     description,
     status,
     tags,
@@ -217,6 +231,22 @@ function EditBookingFormInner({
         canReinstate: canReinstateAssets,
       })
     : null;
+  const canPutBackAssets = useCanTakeAssetsOutOfService();
+  /**
+   * Why Reserve, Check out and Check out remaining are off while an
+   * out-of-service asset is still to go out. Named per asset, and per kit for
+   * a kit member, in the words the server refuses with.
+   */
+  const outOfServiceReasonFor = (action: "reserve" | "checkout") =>
+    bookingFlags?.hasOutOfServiceAssets
+      ? outOfServiceBookingReason({
+          assets: outOfServiceAssets,
+          action,
+          canPutBack: canPutBackAssets,
+        })
+      : null;
+  const reserveOutOfServiceReason = outOfServiceReasonFor("reserve");
+  const checkoutOutOfServiceReason = outOfServiceReasonFor("checkout");
 
   const bookingStatus = useBookingStatusHelpers(status);
   const {
@@ -554,6 +584,7 @@ function EditBookingFormInner({
                   bookingFlags?.hasAlreadyBookedAssets ||
                   bookingFlags?.hasUnavailableAssets ||
                   archivedAssetsReason ||
+                  reserveOutOfServiceReason ||
                   startBlockedReason
                     ? {
                         // Wording lives in @shelf/labels so the tooltip, the
@@ -562,6 +593,8 @@ function EditBookingFormInner({
                         // way.
                         reason: archivedAssetsReason ? (
                           archivedAssetsReason
+                        ) : reserveOutOfServiceReason ? (
+                          reserveOutOfServiceReason
                         ) : bookingFlags?.hasUnavailableAssets ? (
                           <UnavailableAssetsReason
                             assets={unavailableAssets ?? []}
@@ -638,6 +671,7 @@ function EditBookingFormInner({
                   disabled ||
                   isLoadingWorkingHours ||
                   archivedAssetsReason ||
+                  checkoutOutOfServiceReason ||
                   bookingFlags?.hasUnavailableAssets ||
                   bookingFlags?.hasAlreadyBookedAssets ||
                   bookingFlags?.hasCheckedOutAssets ||
@@ -646,6 +680,8 @@ function EditBookingFormInner({
                     ? {
                         reason: archivedAssetsReason
                           ? archivedAssetsReason
+                          : checkoutOutOfServiceReason
+                          ? checkoutOutOfServiceReason
                           : bookingFlags?.hasAssetsInCustody
                           ? "Some assets in this booking are currently in custody. You need to resolve that before you can check-out"
                           : bookingFlags?.hasKitsInCustody
@@ -716,6 +752,14 @@ function EditBookingFormInner({
                       )
                     }
                     checkOutDisabled={checkoutDisabled}
+                    // "Check out remaining" sends every item still to go,
+                    // so the server refuses it while one of them is out of
+                    // service. "Scan to check out" stays open for the rest.
+                    checkOutRemainingDisabled={
+                      checkoutOutOfServiceReason
+                        ? { reason: checkoutOutOfServiceReason }
+                        : undefined
+                    }
                     requireExplicitCheckout={isExplicitScanRequired({
                       access: roleAccess,
                       settings: bookingSettings,

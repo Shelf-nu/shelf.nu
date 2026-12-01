@@ -10,6 +10,7 @@ import {
   buildOutOfServiceAssets,
   buildUnavailableAssets,
   isOutOfServiceAndStillToGoOut,
+  outOfServiceBookingReason,
 } from "./unavailable-assets";
 
 function row(
@@ -211,5 +212,72 @@ describe("buildOutOfServiceAssets", () => {
         },
       ])
     ).toEqual([]);
+  });
+});
+
+describe("outOfServiceBookingReason", () => {
+  it("names a standalone asset in the server's reserve refusal", () => {
+    expect(
+      outOfServiceBookingReason({
+        assets: [{ id: "a1", title: "Drill", kitName: null }],
+        action: "reserve",
+        canPutBack: true,
+      })
+    ).toBe(
+      '"Drill" is out of service and cannot be reserved. Remove it from the booking or put it back in service.'
+    );
+  });
+
+  it("names a kit member under its kit, since the kit is booked whole", () => {
+    expect(
+      outOfServiceBookingReason({
+        assets: [{ id: "a1", title: "Drill", kitName: "Site kit" }],
+        action: "checkout",
+        canPutBack: true,
+      })
+    ).toBe(
+      'Kit "Site kit" cannot be checked out because "Drill" is out of service. Remove the kit from the booking or put it back in service.'
+    );
+  });
+
+  it("says standalone assets first, then kits, and groups members by kit", () => {
+    expect(
+      outOfServiceBookingReason({
+        assets: [
+          { id: "a1", title: "Drill", kitName: "Site kit" },
+          { id: "a2", title: "Tripod", kitName: null },
+          { id: "a3", title: "Ladder", kitName: "Site kit" },
+        ],
+        action: "reserve",
+        canPutBack: true,
+      })
+    ).toBe(
+      '"Tripod" is out of service and cannot be reserved. Remove it from the booking or put it back in service. ' +
+        'Kit "Site kit" cannot be reserved because "Drill" and "Ladder" are out of service. Remove the kit from the booking or put them back in service.'
+    );
+  });
+
+  it("tells a member who cannot put assets back who can", () => {
+    expect(
+      outOfServiceBookingReason({
+        assets: [{ id: "a1", title: "Drill", kitName: null }],
+        action: "checkout",
+        canPutBack: false,
+      })
+    ).toBe(
+      '"Drill" is out of service and cannot be checked out. Remove it from the booking or ask an admin or manager to put it back in service.'
+    );
+  });
+
+  it("still gives a sentence when the flag is set but no row is named", () => {
+    expect(
+      outOfServiceBookingReason({
+        assets: [],
+        action: "reserve",
+        canPutBack: true,
+      })
+    ).toBe(
+      "Some of these assets are out of service and cannot be reserved. Remove them from the booking or put them back in service."
+    );
   });
 });
