@@ -8,7 +8,7 @@
  * @see {@link file://../../routes/_layout+/problem-reports._index.tsx}
  * @see {@link file://./status-button.tsx}
  */
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useLoaderData, useLocation } from "react-router";
 import { ArchivedBadge } from "~/components/assets/archived-badge";
 import { List } from "~/components/list";
@@ -103,12 +103,15 @@ function ReportRow({
   extraProps: { announce: (message: string) => void };
 }) {
   const [detailsOpen, setDetailsOpen] = useState(false);
+  /** The text button that opens the full report; focus returns to it. */
+  const openerRef = useRef<HTMLElement>(null);
   const resolved = item.resolvedAt !== null;
 
   return (
     <>
       <Td className="w-full min-w-48 max-w-0 whitespace-normal">
         <Button
+          ref={openerRef}
           type="button"
           variant="link-gray"
           className="block w-full text-left font-normal hover:underline"
@@ -121,6 +124,7 @@ function ReportRow({
           report={item}
           open={detailsOpen}
           onClose={() => setDetailsOpen(false)}
+          returnFocusTo={() => openerRef.current}
           onChanged={(message) => {
             setDetailsOpen(false);
             extraProps.announce(message);

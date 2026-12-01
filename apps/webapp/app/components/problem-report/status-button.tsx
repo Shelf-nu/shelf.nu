@@ -13,7 +13,7 @@
  * @see {@link file://./status.ts}
  * @see {@link file://./status-region.tsx}
  */
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef } from "react";
 import { useFetcher } from "react-router";
 import { Button } from "~/components/shared/button";
 import { useDisabled } from "~/hooks/use-disabled";
@@ -76,7 +76,9 @@ export function ProblemReportStatusButton({
     onChanged(problemReportStatusMessage(sentIntent.current, !!data.changed));
   }, [fetcher.state, data, onChanged]);
 
-  const errorId = `problem-report-status-error-${reportId}`;
+  // One report can have two of these on screen (its row and its dialog), so
+  // the id comes from the instance, not from the report.
+  const errorId = useId();
 
   return (
     <fetcher.Form
