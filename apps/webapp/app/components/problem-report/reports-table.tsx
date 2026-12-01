@@ -8,7 +8,7 @@
  * @see {@link file://../../routes/_layout+/problem-reports._index.tsx}
  * @see {@link file://./status-button.tsx}
  */
-import { useCallback, useId, useRef, useState } from "react";
+import { useCallback, useId, useMemo, useRef, useState } from "react";
 import { useLoaderData, useLocation } from "react-router";
 import { ArchivedBadge } from "~/components/assets/archived-badge";
 import { List } from "~/components/list";
@@ -77,6 +77,16 @@ const REPORT_CELL =
 const ACTION_CELL =
   "block max-w-none whitespace-normal pt-0 md:table-cell md:pt-4";
 
+/** The table's one report dialog, as the rows use it. */
+type ReportDialogs = {
+  /** The report whose dialog is open, or null. */
+  openReportId: string | null;
+  open: (reportId: string) => void;
+  close: () => void;
+  /** Whether the last close was caused by an answer; see `closedByAnswer`. */
+  keepFocusForAnswer: () => boolean;
+};
+
 /** The list with its filters. Reads the route's loader data. */
 export function ProblemReportsTable() {
   const { status } = useLoaderData<typeof loader>();
@@ -85,8 +95,47 @@ export function ProblemReportsTable() {
   const { search } = useLocation();
   const { message, tone, regionRef, announce } =
     useProblemReportStatusRegion(search);
+  /**
+   * The report whose dialog is open, if any. Kept here, not in the rows, so
+   * there is one dialog at most and an answer to any row's request can close
+   * it: the line that reports the answer is on the page behind the dialog.
+   */
+  const [openReportId, setOpenReportId] = useState<string | null>(null);
+  /**
+   * Whether the dialog last closed because the server answered. Focus then
+   * goes to the line that says what happened, not back to the row that
+   * opened the dialog, which may be about to leave the list.
+   */
+  const closedByAnswer = useRef(false);
+
+  const dialogs = useMemo<ReportDialogs>(
+    () => ({
+      openReportId,
+      open: (reportId) => {
+        closedByAnswer.current = false;
+        setOpenReportId(reportId);
+      },
+      close: () => setOpenReportId(null),
+      keepFocusForAnswer: () => closedByAnswer.current,
+    }),
+    [openReportId]
+  );
+  // Every answer, accepted or refused, from any row: close the open dialog,
+  // whichever report it shows, then say what happened.
+  const announceChange = useCallback(
+    (sentence: string) => {
+      closedByAnswer.current = true;
+      setOpenReportId(null);
+      announce(sentence);
+    },
+    [announce]
+  );
   const announceRefusal = useCallback(
-    (refusal: string) => announce(refusal, "refused"),
+    (refusal: string) => {
+      closedByAnswer.current = true;
+      setOpenReportId(null);
+      announce(refusal, "refused");
+    },
     [announce]
   );
   const emptyState = EMPTY_STATES[status];
@@ -122,7 +171,7 @@ export function ProblemReportsTable() {
             </Th>
           </>
         }
-        extraItemComponentProps={{ announce, announceRefusal }}
+        extraItemComponentProps={{ announceChange, announceRefusal, dialogs }}
       />
     </ListContentWrapper>
   );
@@ -139,42 +188,21 @@ function ReportRow({
 }: {
   item: ProblemReportListItem;
   extraProps: {
-    announce: (message: string) => void;
+    announceChange: (message: string) => void;
     announceRefusal: (message: string) => void;
+    dialogs: ReportDialogs;
   };
 }) {
-  const [detailsOpen, setDetailsOpen] = useState(false);
+  const { announceChange, announceRefusal, dialogs } = extraProps;
   /** The text button that opens the full report; focus returns to it. */
   const openerRef = useRef<HTMLElement>(null);
   const textId = useId();
-  /**
-   * Whether the dialog is closing because the server answered. Focus then
-   * goes to the line that says what happened, not back to this row, which
-   * may be about to leave the list.
-   */
-  const closedByAnswer = useRef(false);
-  const { announce, announceRefusal } = extraProps;
-  // The row owns the request, so the answer is handled here whether the
-  // row's button or the dialog's was pressed, and whether or not the dialog
-  // is still open when it arrives. Any answer closes the dialog: the line
-  // that reports it is on the page behind.
+  // The row owns the request, so the answer is handled whether the row's
+  // button or the dialog's was pressed, and whether or not a dialog is open
+  // when it arrives.
   const request = useProblemReportStatusRequest({
-    onChanged: useCallback(
-      (message: string) => {
-        closedByAnswer.current = true;
-        setDetailsOpen(false);
-        announce(message);
-      },
-      [announce]
-    ),
-    onRefused: useCallback(
-      (message: string) => {
-        closedByAnswer.current = true;
-        setDetailsOpen(false);
-        announceRefusal(message);
-      },
-      [announceRefusal]
-    ),
+    onChanged: announceChange,
+    onRefused: announceRefusal,
   });
   const resolved = item.resolvedAt !== null;
 
@@ -206,10 +234,7 @@ function ReportRow({
           // is its description, so it is still read after the name.
           aria-label={`Open report on ${item.asset.title}`}
           aria-describedby={textId}
-          onClick={() => {
-            closedByAnswer.current = false;
-            setDetailsOpen(true);
-          }}
+          onClick={() => dialogs.open(item.id)}
         >
           <span id={textId} className="line-clamp-2 break-words">
             {item.content}
@@ -228,10 +253,10 @@ function ReportRow({
         <div className={tw("mt-3", BELOW_TABLET)}>{statusBadge}</div>
         <ProblemReportDetailsDialog
           report={item}
-          open={detailsOpen}
-          onClose={() => setDetailsOpen(false)}
+          open={dialogs.openReportId === item.id}
+          onClose={dialogs.close}
           returnFocusTo={() =>
-            closedByAnswer.current ? null : openerRef.current
+            dialogs.keepFocusForAnswer() ? null : openerRef.current
           }
           request={request}
         />
