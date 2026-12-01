@@ -84,7 +84,7 @@ import {
   getLocation,
   updateLocationAssets,
 } from "~/modules/location/service.server";
-import { getPoolUnitsAtLocation } from "~/modules/location/utils";
+import { getPlacementBreakdownAtLocation } from "~/modules/location/utils";
 import {
   getTeamMemberForCustodianFilter,
   scopeCustodianFilterIdsWithoutCustodyKept,
@@ -685,109 +685,107 @@ const ListAssetContent = ({
                        *
                        * An asset can have both a manual row and one or
                        * more kit-driven rows at the same location. They
-                       * describe the same physical units, so the count
-                       * goes through `getPoolUnitsAtLocation`: summed,
-                       * never more than the pool. It is the figure the
-                       * location's value is built on.
+                       * describe the same physical units, so the count is
+                       * summed and never more than the pool
+                       * (`getPlacementBreakdownAtLocation`). It is the
+                       * figure the location's value is built on.
+                       *
+                       * When a kit put units here, the count is underlined
+                       * with dots and opens the breakdown: the units
+                       * placed by hand, then each kit's units.
                        */
                       const unit = item.unitOfMeasure || "units";
-                      const rowsAtThisLocation = item.assetLocations.filter(
-                        (al) => al.locationId === locationId
-                      );
-                      const atLocation = getPoolUnitsAtLocation({
+                      const {
+                        total: atLocation,
+                        placedByHand,
+                        kits: kitEntries,
+                        exceedsPool,
+                      } = getPlacementBreakdownAtLocation({
                         quantity: item.quantity,
                         assetLocations: item.assetLocations,
                         locationId,
                       });
-                      // An asset can have multiple kit-driven rows at
-                      // the same location (one per AssetKit) — see the
-                      // schema comment on `AssetLocation.assetKitId`.
-                      // Dedup by kit id so the badge pluralises
-                      // correctly ("via 2 kits") and the tooltip lists
-                      // every kit + its slice.
-                      const kitRowsByKitId = new Map<
-                        string,
-                        { kit: { id: string; name: string }; quantity: number }
-                      >();
-                      for (const al of rowsAtThisLocation) {
-                        const k = al.assetKit?.kit;
-                        if (!k) continue;
-                        const existing = kitRowsByKitId.get(k.id);
-                        kitRowsByKitId.set(k.id, {
-                          kit: k,
-                          quantity:
-                            (existing?.quantity ?? 0) + (al.quantity ?? 0),
-                        });
-                      }
-                      const kitEntries = Array.from(kitRowsByKitId.values());
+                      const countText = `${atLocation} ${unit} at this location`;
                       return (
                         <span className="ml-2 inline-flex items-center gap-2 text-xs font-normal text-gray-500">
-                          · {atLocation} {unit} at this location
+                          {/* The dot and the count stay side by side when
+                              the count wraps in a narrow column. */}
+                          <span className="inline-flex gap-1">
+                            <span aria-hidden="true">·</span>
+                            {kitEntries.length > 0 ? (
+                              <TooltipProvider delayDuration={150}>
+                                <Tooltip>
+                                  <TooltipTrigger asChild>
+                                    <button
+                                      type="button"
+                                      className="cursor-help text-left underline decoration-gray-400 decoration-dotted underline-offset-2 hover:text-gray-700 hover:decoration-gray-600"
+                                    >
+                                      {countText}
+                                    </button>
+                                  </TooltipTrigger>
+                                  <TooltipContent
+                                    side="top"
+                                    className="max-w-xs"
+                                  >
+                                    <p className="text-xs font-semibold text-gray-700">
+                                      {countText}
+                                    </p>
+                                    <ul className="mt-1 flex flex-col gap-0.5 text-xs text-gray-500">
+                                      {placedByHand > 0 ? (
+                                        <li>
+                                          Placed here
+                                          <span className="ml-1 tabular-nums">
+                                            ({placedByHand} {unit})
+                                          </span>
+                                        </li>
+                                      ) : null}
+                                      {kitEntries.map((e) => (
+                                        <li key={e.kit.id}>
+                                          In kit {e.kit.name}
+                                          <span className="ml-1 tabular-nums">
+                                            ({e.quantity} {unit})
+                                          </span>
+                                        </li>
+                                      ))}
+                                    </ul>
+                                    <p className="mt-1 text-xs text-gray-500">
+                                      Kit units are here because the kit is at
+                                      this location. Change the kit&apos;s
+                                      location to move them.
+                                    </p>
+                                    {exceedsPool ? (
+                                      <p className="mt-1 text-xs text-gray-500">
+                                        A kit&apos;s units can be among the ones
+                                        placed here, so the count stops at the{" "}
+                                        {item.quantity} {unit} this asset has.
+                                      </p>
+                                    ) : null}
+                                  </TooltipContent>
+                                </Tooltip>
+                              </TooltipProvider>
+                            ) : (
+                              <span>{countText}</span>
+                            )}
+                          </span>
                           {item.inCustodyHere
                             ? ` · ${item.inCustodyHere} in custody`
                             : null}
                           {item.onBookingFromHere
                             ? ` · ${item.onBookingFromHere} on a booking`
                             : null}
-                          {kitEntries.length > 0 ? (
-                            <TooltipProvider delayDuration={150}>
-                              <Tooltip>
-                                <TooltipTrigger asChild>
-                                  <Button
-                                    to={
-                                      kitEntries.length === 1
-                                        ? `/kits/${kitEntries[0].kit.id}`
-                                        : "#"
-                                    }
-                                    role="link"
-                                    variant="link"
-                                    target={
-                                      kitEntries.length === 1
-                                        ? "_blank"
-                                        : undefined
-                                    }
-                                    className="shrink-0 cursor-help rounded-full bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700 no-underline hover:bg-blue-100 hover:text-blue-800"
-                                    onClick={
-                                      kitEntries.length > 1
-                                        ? (e) => e.preventDefault()
-                                        : undefined
-                                    }
-                                  >
-                                    {kitEntries.length === 1
-                                      ? "via kit"
-                                      : `via ${kitEntries.length} kits`}
-                                  </Button>
-                                </TooltipTrigger>
-                                <TooltipContent side="top" className="max-w-xs">
-                                  <p className="text-xs font-semibold text-gray-700">
-                                    {kitEntries.length === 1
-                                      ? kitEntries[0].kit.name
-                                      : "Placed via multiple kits"}
-                                  </p>
-                                  <ul className="mt-1 flex flex-col gap-0.5 text-xs text-gray-500">
-                                    {kitEntries.map((e) => (
-                                      <li key={e.kit.id}>
-                                        {e.kit.name}
-                                        {isQuantityTracked(item) ? (
-                                          <span className="ml-1 tabular-nums">
-                                            ({e.quantity} {unit})
-                                          </span>
-                                        ) : null}
-                                      </li>
-                                    ))}
-                                  </ul>
-                                  <p className="mt-1 text-xs text-gray-500">
-                                    These units are at this location because the
-                                    asset is in {""}
-                                    {kitEntries.length === 1
-                                      ? "this kit"
-                                      : "these kits"}
-                                    . Change the kit&apos;s location to move
-                                    them.
-                                  </p>
-                                </TooltipContent>
-                              </Tooltip>
-                            </TooltipProvider>
+                          {kitEntries.length === 1 ? (
+                            <Button
+                              to={`/kits/${kitEntries[0].kit.id}`}
+                              variant="link"
+                              target="_blank"
+                              className="shrink-0 rounded-full bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700 no-underline hover:bg-blue-100 hover:text-blue-800"
+                            >
+                              via kit
+                            </Button>
+                          ) : kitEntries.length > 1 ? (
+                            <span className="shrink-0 rounded-full bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700">
+                              via {kitEntries.length} kits
+                            </span>
                           ) : null}
                         </span>
                       );

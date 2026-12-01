@@ -81,6 +81,73 @@ export function getPoolUnitsAtLocation({
   return getUnitsAtLocation({ stock: quantity, placedQuantities });
 }
 
+/** One placement row of an asset, as a location page loads it. */
+type PlacementRow = {
+  locationId: string;
+  quantity: number | null;
+  /** The kit whose location put the units here; null for a row placed by hand. */
+  assetKit?: { kit: { id: string; name: string } } | null;
+};
+
+/**
+ * How a quantity-tracked asset's units at one location break down: the units
+ * placed there by hand, and the units there through each kit.
+ *
+ * The parts are what is recorded, so they can add up to more than `total`: a
+ * kit's units may be among the hand-placed ones, and `total` is capped at the
+ * pool (see {@link getPoolUnitsAtLocation}). `exceedsPool` says when that
+ * happened, so the reader of the breakdown can be told why.
+ *
+ * @param args.quantity - `Asset.quantity`, the pool's total
+ * @param args.assetLocations - The asset's placement rows, at any location
+ * @param args.locationId - The location being viewed
+ * @returns The capped total, the hand-placed units, one entry per kit (a
+ *   kit with several rows is added up), and whether the parts pass the pool
+ */
+export function getPlacementBreakdownAtLocation({
+  quantity,
+  assetLocations,
+  locationId,
+}: {
+  quantity: number | null;
+  assetLocations: PlacementRow[];
+  locationId: string | undefined;
+}): {
+  total: number;
+  placedByHand: number;
+  kits: { kit: { id: string; name: string }; quantity: number }[];
+  exceedsPool: boolean;
+} {
+  let placedByHand = 0;
+  const kitsById = new Map<
+    string,
+    { kit: { id: string; name: string }; quantity: number }
+  >();
+  for (const row of assetLocations) {
+    if (row.locationId !== locationId) continue;
+    const units = row.quantity ?? 0;
+    const kit = row.assetKit?.kit;
+    if (!kit) {
+      placedByHand += units;
+      continue;
+    }
+    const existing = kitsById.get(kit.id);
+    kitsById.set(kit.id, {
+      kit,
+      quantity: (existing?.quantity ?? 0) + units,
+    });
+  }
+  const kits = Array.from(kitsById.values());
+  const total = getPoolUnitsAtLocation({
+    quantity,
+    assetLocations,
+    locationId,
+  });
+  const recorded =
+    placedByHand + kits.reduce((sum, entry) => sum + entry.quantity, 0);
+  return { total, placedByHand, kits, exceedsPool: recorded > total };
+}
+
 /** Helper to safely display a value, showing a dash if empty */
 export function safeDisplay(value?: string | null) {
   return value?.trim() || "—";
