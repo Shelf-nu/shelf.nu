@@ -162,7 +162,9 @@ function ReportRow({
           type="button"
           variant="link-gray"
           className="block w-full text-left font-normal hover:underline"
-          aria-label={`Open report: ${item.content}`}
+          // Short on purpose: the report text is the button's content and
+          // is read with the row; the name says what the button does.
+          aria-label={`Open report on ${item.asset.title}`}
           onClick={() => setDetailsOpen(true)}
         >
           <span className="line-clamp-2 break-words">{item.content}</span>
