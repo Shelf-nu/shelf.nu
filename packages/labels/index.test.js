@@ -63,6 +63,21 @@ import {
   kitsWithoutActiveAssetsRefusal,
   modelReservationsReduced,
   WITHHELD_CUSTODIAN_NAME,
+  ASSET_CHIP_LABELS,
+  ASSET_DISPLAY_STATE_LABELS,
+  OUT_OF_SERVICE_ACTION_LABELS,
+  OUT_OF_SERVICE_REASON_MAX_LENGTH,
+  OUT_OF_SERVICE_REASON_MIN_LENGTH,
+  OUT_OF_SERVICE_REFUSAL_REASON,
+  alreadyInServiceRefusal,
+  alreadyOutOfServiceRefusal,
+  assetDisplayState,
+  isOutOfService,
+  kitsWithOutOfServiceAssetsRefusal,
+  outOfServiceAssetsRefusal,
+  outOfServiceIsOverdue,
+  outOfServiceQuantityTrackedRefusal,
+  toOutOfServiceDateString,
 } from "./index.js";
 
 /** The tones both apps know how to resolve. Adding one means touching both. */
@@ -225,6 +240,9 @@ test("the exported maps cannot be mutated by a consumer", () => {
     AUDIT_DELETED_ASSET_LABELS,
     AUDIT_STATUS_TONES,
     AUDIT_ASSET_STATUS_TONES,
+    ASSET_DISPLAY_STATE_LABELS,
+    ASSET_CHIP_LABELS,
+    OUT_OF_SERVICE_ACTION_LABELS,
   ]) {
     assert.ok(Object.isFrozen(map));
   }
@@ -888,4 +906,357 @@ test("auditCountLabel: a surplus says how many more than expected", () => {
     ),
     "16 of 14 pcs (+2)"
   );
+});
+
+// ---------------------------------------------------------------------------
+// Out of service
+// ---------------------------------------------------------------------------
+
+const TAKEN_OUT = new Date("2026-12-01T09:30:00.000Z");
+
+test("archived wins over out of service, with no chip", () => {
+  assert.deepEqual(
+    assetDisplayState({
+      status: "IN_CUSTODY",
+      archivedAt: "2026-11-30T10:00:00.000Z",
+      outOfServiceAt: TAKEN_OUT,
+    }),
+    { state: "ARCHIVED", label: "Archived", outOfServiceChip: false }
+  );
+});
+
+test("out of service replaces Available, from a Date or from JSON", () => {
+  for (const outOfServiceAt of [TAKEN_OUT, "2026-12-01T09:30:00.000Z"]) {
+    assert.deepEqual(
+      assetDisplayState({ status: "AVAILABLE", outOfServiceAt }),
+      {
+        state: "OUT_OF_SERVICE",
+        label: "Out of service",
+        outOfServiceChip: false,
+      }
+    );
+  }
+});
+
+test("a held asset that is out of service keeps its status and gets the chip", () => {
+  assert.deepEqual(
+    assetDisplayState({ status: "IN_CUSTODY", outOfServiceAt: TAKEN_OUT }),
+    { state: "IN_CUSTODY", label: "In custody", outOfServiceChip: true }
+  );
+  assert.deepEqual(
+    assetDisplayState({ status: "CHECKED_OUT", outOfServiceAt: TAKEN_OUT }),
+    { state: "CHECKED_OUT", label: "Checked out", outOfServiceChip: true }
+  );
+});
+
+test("an asset in service shows its status; stamps an older server omits read as not set", () => {
+  assert.deepEqual(
+    assetDisplayState({
+      status: "AVAILABLE",
+      archivedAt: null,
+      outOfServiceAt: null,
+    }),
+    { state: "AVAILABLE", label: "Available", outOfServiceChip: false }
+  );
+  assert.deepEqual(assetDisplayState({ status: "CHECKED_OUT" }), {
+    state: "CHECKED_OUT",
+    label: "Checked out",
+    outOfServiceChip: false,
+  });
+});
+
+test("the badge and the chip use the status words and each other's", () => {
+  for (const status of ["AVAILABLE", "IN_CUSTODY", "CHECKED_OUT"]) {
+    assert.equal(
+      ASSET_DISPLAY_STATE_LABELS[status],
+      ASSET_STATUS_LABELS[status]
+    );
+  }
+  assert.equal(
+    ASSET_CHIP_LABELS.OUT_OF_SERVICE,
+    ASSET_DISPLAY_STATE_LABELS.OUT_OF_SERVICE
+  );
+});
+
+test("the chips and actions are named as the product names them", () => {
+  assert.deepEqual(
+    { ...ASSET_CHIP_LABELS },
+    {
+      OUT_OF_SERVICE: "Out of service",
+      NOT_BOOKABLE: "Not bookable",
+      KIT_HAS_OUT_OF_SERVICE_ASSET: "Has out-of-service asset",
+    }
+  );
+  assert.deepEqual(
+    { ...OUT_OF_SERVICE_ACTION_LABELS },
+    { TAKE_OUT: "Take out of service", PUT_BACK: "Put back in service" }
+  );
+});
+
+test("isOutOfService reads the stamp in either app's shape", () => {
+  assert.equal(isOutOfService({ outOfServiceAt: TAKEN_OUT }), true);
+  assert.equal(
+    isOutOfService({ outOfServiceAt: "2026-12-01T09:30:00.000Z" }),
+    true
+  );
+  assert.equal(isOutOfService({ outOfServiceAt: null }), false);
+  assert.equal(isOutOfService({}), false);
+  assert.equal(isOutOfService(null), false);
+  assert.equal(isOutOfService(undefined), false);
+});
+
+test("the expected-back date is read by its UTC date, never shifted a day", () => {
+  // What Prisma hands over for a @db.Date column, and what JSON carries.
+  assert.equal(
+    toOutOfServiceDateString(new Date(Date.UTC(2026, 11, 15))),
+    "2026-12-15"
+  );
+  assert.equal(
+    toOutOfServiceDateString("2026-12-15T00:00:00.000Z"),
+    "2026-12-15"
+  );
+  assert.equal(toOutOfServiceDateString("2026-12-15"), "2026-12-15");
+  assert.equal(toOutOfServiceDateString(null), null);
+  assert.equal(toOutOfServiceDateString(undefined), null);
+  assert.equal(toOutOfServiceDateString(""), null);
+  assert.equal(toOutOfServiceDateString("next week"), null);
+});
+
+test("an asset is overdue only once its expected-back date has passed", () => {
+  const until = "2026-12-15";
+  assert.equal(outOfServiceIsOverdue({ until, today: "2026-12-14" }), false);
+  assert.equal(outOfServiceIsOverdue({ until, today: "2026-12-15" }), false);
+  assert.equal(outOfServiceIsOverdue({ until, today: "2026-12-16" }), true);
+  assert.equal(outOfServiceIsOverdue({ until, today: "2027-01-01" }), true);
+  assert.equal(
+    outOfServiceIsOverdue({
+      until: "2026-12-15T00:00:00.000Z",
+      today: "2026-12-16",
+    }),
+    true
+  );
+  assert.equal(
+    outOfServiceIsOverdue({ until: null, today: "2026-12-16" }),
+    false
+  );
+  assert.equal(
+    outOfServiceIsOverdue({ until: undefined, today: "2026-12-16" }),
+    false
+  );
+});
+
+test("overdue never guesses today from an instant", () => {
+  assert.throws(
+    () =>
+      outOfServiceIsOverdue({
+        until: "2026-12-15",
+        today: "2026-12-16T01:00:00.000Z",
+      }),
+    TypeError
+  );
+});
+
+test("the reason bounds are 3 to 200 characters", () => {
+  assert.equal(OUT_OF_SERVICE_REASON_MIN_LENGTH, 3);
+  assert.equal(OUT_OF_SERVICE_REASON_MAX_LENGTH, 200);
+});
+
+test("the API refusal reason is its own wire value, never archived", () => {
+  // Old phone builds branch on this value: changing it breaks them.
+  assert.equal(OUT_OF_SERVICE_REFUSAL_REASON, "out-of-service");
+  assert.notEqual(OUT_OF_SERVICE_REFUSAL_REASON, "archived");
+});
+
+test("the out-of-service refusal names the asset, what was refused and the way out", () => {
+  assert.equal(
+    outOfServiceAssetsRefusal({
+      titles: ["Cam A"],
+      action: "custody",
+      fix: "put-back",
+      canPutBack: true,
+    }),
+    '"Cam A" is out of service and cannot be put into custody. Put it back in service first.'
+  );
+  assert.equal(
+    outOfServiceAssetsRefusal({
+      titles: ["Cam A"],
+      action: "custody",
+      fix: "put-back",
+      canPutBack: false,
+    }),
+    '"Cam A" is out of service and cannot be put into custody. Ask an admin or manager to put it back in service.'
+  );
+  assert.equal(
+    outOfServiceAssetsRefusal({
+      titles: ["Cam A"],
+      action: "booking",
+      fix: "put-back",
+      canPutBack: true,
+    }),
+    '"Cam A" is out of service and cannot be added to a booking. Put it back in service first.'
+  );
+  assert.equal(
+    outOfServiceAssetsRefusal({
+      titles: ["Cam A"],
+      action: "checkout",
+      fix: "remove-from-booking",
+      canPutBack: true,
+    }),
+    '"Cam A" is out of service and cannot be checked out. Remove it from the booking or put it back in service.'
+  );
+  assert.equal(
+    outOfServiceAssetsRefusal({
+      titles: ["Cam A"],
+      action: "reserve",
+      fix: "remove-from-booking",
+      canPutBack: false,
+    }),
+    '"Cam A" is out of service and cannot be reserved. Remove it from the booking or ask an admin or manager to put it back in service.'
+  );
+});
+
+test("the out-of-service refusal agrees in number and caps the names it lists", () => {
+  assert.equal(
+    outOfServiceAssetsRefusal({
+      titles: ["Cam A", "Cam B"],
+      action: "custody",
+      fix: "remove-from-list",
+      canPutBack: false,
+    }),
+    '"Cam A" and "Cam B" are out of service and cannot be put into custody. Remove them from the list and try again.'
+  );
+  assert.equal(
+    outOfServiceAssetsRefusal({
+      titles: ["A", "B", "C", "D", "E"],
+      action: "reserve",
+      fix: "remove-from-booking",
+      canPutBack: true,
+    }),
+    '"A", "B", "C" and 2 more are out of service and cannot be reserved. Remove them from the booking or put them back in service.'
+  );
+  assert.equal(
+    outOfServiceAssetsRefusal({
+      titles: ["A", "B", "C"],
+      action: "checkout",
+      fix: "put-back",
+      canPutBack: false,
+    }),
+    '"A", "B" and "C" are out of service and cannot be checked out. Ask an admin or manager to put them back in service.'
+  );
+  assert.equal(
+    outOfServiceAssetsRefusal({
+      titles: [],
+      action: "booking",
+      fix: "remove-from-list",
+      canPutBack: true,
+    }),
+    "Some of these assets are out of service and cannot be added to a booking. Remove them from the list and try again."
+  );
+});
+
+test("a kit is refused whole, naming the kit and its out-of-service members", () => {
+  assert.equal(
+    kitsWithOutOfServiceAssetsRefusal({
+      kits: [{ name: "Camera Kit", outOfServiceTitles: ["Lens A"] }],
+      action: "custody",
+      canPutBack: true,
+    }),
+    'Kit "Camera Kit" cannot be put into custody because "Lens A" is out of service. Put it back in service or remove it from the kit first.'
+  );
+  assert.equal(
+    kitsWithOutOfServiceAssetsRefusal({
+      kits: [{ name: "Camera Kit", outOfServiceTitles: ["Lens A"] }],
+      action: "booking",
+      canPutBack: false,
+    }),
+    'Kit "Camera Kit" cannot be added to a booking because "Lens A" is out of service. Ask an admin or manager to put it back in service.'
+  );
+  assert.equal(
+    kitsWithOutOfServiceAssetsRefusal({
+      kits: [{ name: "Camera Kit", outOfServiceTitles: ["Lens A", "Lens B"] }],
+      action: "checkout",
+      canPutBack: false,
+    }),
+    'Kit "Camera Kit" cannot be checked out because "Lens A" and "Lens B" are out of service. Remove the kit from the booking or ask an admin or manager to put them back in service.'
+  );
+});
+
+test("several kits are named together with their out-of-service members", () => {
+  assert.equal(
+    kitsWithOutOfServiceAssetsRefusal({
+      kits: [
+        { name: "Kit A", outOfServiceTitles: ["Lens A"] },
+        { name: "Kit B", outOfServiceTitles: ["Lens B", "Lens C", "Lens D"] },
+      ],
+      action: "reserve",
+      canPutBack: true,
+    }),
+    'Kits "Kit A" and "Kit B" cannot be reserved because they hold assets that are out of service: "Lens A", "Lens B", "Lens C" and 1 more. Remove the kits from the booking or put them back in service.'
+  );
+  assert.equal(
+    kitsWithOutOfServiceAssetsRefusal({
+      kits: [
+        { name: "Kit A", outOfServiceTitles: ["Lens A"] },
+        { name: "Kit B", outOfServiceTitles: ["Lens B"] },
+      ],
+      action: "custody",
+      canPutBack: true,
+    }),
+    'Kits "Kit A" and "Kit B" cannot be put into custody because they hold assets that are out of service: "Lens A" and "Lens B". Put them back in service or remove them from the kits first.'
+  );
+});
+
+test("a quantity-tracked asset and a repeated change are refused by name", () => {
+  assert.equal(
+    outOfServiceQuantityTrackedRefusal("Cable pack"),
+    '"Cable pack" is quantity-tracked and cannot be taken out of service. Only individually tracked assets can.'
+  );
+  assert.equal(
+    alreadyOutOfServiceRefusal("Cam A"),
+    '"Cam A" is already out of service.'
+  );
+  assert.equal(
+    alreadyInServiceRefusal("Cam A"),
+    '"Cam A" is already in service.'
+  );
+});
+
+test("out-of-service wording carries no dashes", () => {
+  const sentences = [
+    ...Object.values(ASSET_CHIP_LABELS),
+    ...Object.values(OUT_OF_SERVICE_ACTION_LABELS),
+    ASSET_DISPLAY_STATE_LABELS.OUT_OF_SERVICE,
+    outOfServiceQuantityTrackedRefusal("A"),
+    alreadyOutOfServiceRefusal("A"),
+    alreadyInServiceRefusal("A"),
+  ];
+  for (const action of ["custody", "booking", "reserve", "checkout"]) {
+    for (const canPutBack of [true, false]) {
+      for (const fix of [
+        "put-back",
+        "remove-from-list",
+        "remove-from-booking",
+      ]) {
+        sentences.push(
+          outOfServiceAssetsRefusal({
+            titles: ["A", "B"],
+            action,
+            fix,
+            canPutBack,
+          })
+        );
+      }
+      sentences.push(
+        kitsWithOutOfServiceAssetsRefusal({
+          kits: [{ name: "K", outOfServiceTitles: ["A"] }],
+          action,
+          canPutBack,
+        })
+      );
+    }
+  }
+  assert.equal(sentences.length, 41);
+  for (const text of sentences) {
+    assert.doesNotMatch(text, /[\u2013\u2014]/);
+  }
 });
