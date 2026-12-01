@@ -1,4 +1,3 @@
-import { toOutOfServiceDateString } from "@shelf/labels";
 import { data, type LoaderFunctionArgs } from "react-router";
 import { db } from "~/database/db.server";
 import {
@@ -7,8 +6,7 @@ import {
   assertMobileCanUseBookings,
   getMobileUserContext,
 } from "~/modules/api/mobile-auth.server";
-import { ASSET_OUT_OF_SERVICE_SELECT } from "~/modules/booking/constants";
-import { OUT_OF_SERVICE_ASSET } from "~/modules/booking/out-of-service-guard.server";
+import { getOutOfServiceMembersByKitId } from "~/modules/kit/out-of-service-members.server";
 import { getPaginatedAndFilterableKits } from "~/modules/kit/service.server";
 import { canSeeBooking } from "~/utils/booking-authorization.server";
 import { makeShelfError } from "~/utils/error";
@@ -102,52 +100,11 @@ export async function loader({ request }: LoaderFunctionArgs) {
       });
 
     // The out-of-service members of this page's kits, in one narrow read that
-    // does not depend on the shared service's include. Archived members are
-    // left out: a kit is booked without them, so they block nothing.
-    const kitIds = kits.map((kit) => kit.id);
-    const outOfServiceMembers =
-      kitIds.length > 0
-        ? await db.assetKit.findMany({
-            where: {
-              kitId: { in: kitIds },
-              organizationId,
-              asset: OUT_OF_SERVICE_ASSET,
-            },
-            select: {
-              kitId: true,
-              asset: {
-                select: {
-                  id: true,
-                  title: true,
-                  ...ASSET_OUT_OF_SERVICE_SELECT,
-                },
-              },
-            },
-            orderBy: { asset: { title: "asc" } },
-          })
-        : [];
-    const outOfServiceAssetsByKitId = new Map<
-      string,
-      Array<{
-        id: string;
-        title: string;
-        outOfServiceAt: Date | null;
-        outOfServiceReason: string | null;
-        /** A calendar date, `YYYY-MM-DD`, so no time zone moves it. */
-        outOfServiceUntil: string | null;
-      }>
-    >();
-    for (const { kitId, asset } of outOfServiceMembers) {
-      const members = outOfServiceAssetsByKitId.get(kitId) ?? [];
-      members.push({
-        id: asset.id,
-        title: asset.title,
-        outOfServiceAt: asset.outOfServiceAt,
-        outOfServiceReason: asset.outOfServiceReason,
-        outOfServiceUntil: toOutOfServiceDateString(asset.outOfServiceUntil),
-      });
-      outOfServiceAssetsByKitId.set(kitId, members);
-    }
+    // does not depend on the shared service's include.
+    const outOfServiceAssetsByKitId = await getOutOfServiceMembersByKitId({
+      kitIds: kits.map((kit) => kit.id),
+      organizationId,
+    });
 
     return data({
       kits: kits.map((kit) => ({

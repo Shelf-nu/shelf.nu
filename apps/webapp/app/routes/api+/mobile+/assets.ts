@@ -210,6 +210,13 @@ export async function loader({ request }: LoaderFunctionArgs) {
             // Always null here (the list hides archived assets), selected so
             // every row carries the same shape as `MOBILE_ASSET_SELECT`.
             archivedAt: true,
+            // The out-of-service state for the row's badge and the "Out of
+            // service" filter chip, which the app shows only once rows carry
+            // these keys. `shapeMobileAssetResponse` sends the expected-back
+            // date as a bare `YYYY-MM-DD`.
+            outOfServiceAt: true,
+            outOfServiceReason: true,
+            outOfServiceUntil: true,
             // Quantity fields (additive) — mirror `MOBILE_ASSET_SELECT` so the
             // helper's now-required quantity scalars are satisfied and the
             // companion list can DISPLAY quantity. Null for INDIVIDUAL assets.

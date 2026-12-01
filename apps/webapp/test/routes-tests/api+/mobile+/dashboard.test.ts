@@ -473,3 +473,59 @@ describe("GET /api/mobile/dashboard: assets by status", () => {
     expect(await assetsByStatus()).toEqual({ OUT_OF_SERVICE: 4 });
   });
 });
+
+/**
+ * Home's "newest assets" rows are built by hand, so a field the select reads
+ * reaches the phone only if the mapper names it. The row's badge follows the
+ * shared display rule, which needs `outOfServiceAt` (`DashboardAsset` in
+ * `apps/companion/lib/api/types.ts`).
+ */
+describe("GET /api/mobile/dashboard: newest assets", () => {
+  it("sends each row's out-of-service stamp as ISO, or null", async () => {
+    actAs(OrganizationRoles.ADMIN);
+    // why: the five newest rows are the database's answer; the hand mapper
+    // over them is the subject.
+    vi.mocked(db.asset.findMany).mockResolvedValueOnce([
+      {
+        id: "asset-broken",
+        title: "Drill",
+        status: "AVAILABLE",
+        mainImage: null,
+        thumbnailImage: null,
+        mainImageExpiration: null,
+        assetModel: null,
+        category: null,
+        createdAt: new Date("2026-11-01T08:00:00.000Z"),
+        outOfServiceAt: new Date("2026-11-30T09:00:00.000Z"),
+      },
+      {
+        id: "asset-fine",
+        title: "Hammer",
+        status: "AVAILABLE",
+        mainImage: null,
+        thumbnailImage: null,
+        mainImageExpiration: null,
+        assetModel: null,
+        category: null,
+        createdAt: new Date("2026-10-01T08:00:00.000Z"),
+        outOfServiceAt: null,
+      },
+    ] as never);
+
+    const response = (await loader(
+      createLoaderArgs({
+        request: new Request(
+          `http://localhost:3000/api/mobile/dashboard?orgId=${ORG_ID}`
+        ),
+      })
+    )) as unknown as { data: { newestAssets: unknown[] } };
+
+    expect(
+      vi.mocked(db.asset.findMany).mock.calls[0]![0]!.select
+    ).toMatchObject({ outOfServiceAt: true });
+    expect(response.data.newestAssets).toMatchObject([
+      { id: "asset-broken", outOfServiceAt: "2026-11-30T09:00:00.000Z" },
+      { id: "asset-fine", outOfServiceAt: null },
+    ]);
+  });
+});
