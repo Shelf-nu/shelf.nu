@@ -123,6 +123,8 @@ describe("getPaginatedProblemReports", () => {
     expect(query.take).toBe(50);
     expect(query.skip).toBe(100);
     expect(result).toMatchObject({ page: 3, perPage: 50, totalPages: 3 });
+    // Handed back for the route to store, so the choice is remembered.
+    expect(result.cookie).toEqual({ perPage: 50 });
   });
 
   it.each(["0", "-2", "abc", "1.5"])(

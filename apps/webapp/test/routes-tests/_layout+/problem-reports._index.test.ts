@@ -117,6 +117,7 @@ beforeEach(() => {
     totalPages: 1,
     search: null,
     status: "open",
+    cookie: { perPage: 50 },
   });
   mocks.changeProblemReportStatus.mockResolvedValue({ changed: true });
 });
@@ -125,10 +126,9 @@ describe("problem reports loader", () => {
   it.each(MAY)("lists the workspace's reports for %s", async (role) => {
     signInAs(role);
 
-    const result = (await load()) as unknown as {
-      items: { id: string }[];
-      totalItems: number;
-      status: string;
+    const { data: result, init } = (await load()) as unknown as {
+      data: { items: { id: string }[]; totalItems: number; status: string };
+      init: { headers: [string, string][] };
     };
 
     expect(result.items).toEqual([
@@ -139,6 +139,10 @@ describe("problem reports loader", () => {
     expect(mocks.getPaginatedProblemReports).toHaveBeenCalledWith(
       expect.objectContaining({ organizationId: "org-1" })
     );
+    // The page size the member chose goes back as their list preference.
+    const [[name, value]] = init.headers;
+    expect(name).toBe("Set-Cookie");
+    expect(value).toContain("user-prefs=");
   });
 
   it.each(MAY_NOT)("answers 403 to %s and reads no report", async (role) => {

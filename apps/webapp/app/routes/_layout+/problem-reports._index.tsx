@@ -27,6 +27,7 @@ import { ProblemReportStatusFormSchema } from "~/components/problem-report/statu
 import { getPaginatedProblemReports } from "~/modules/problem-report/list.server";
 import { changeProblemReportStatus } from "~/modules/problem-report/resolution.server";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
+import { setCookie, userPrefs } from "~/utils/cookies.server";
 import { makeShelfError } from "~/utils/error";
 import { error, parseData, payload } from "~/utils/http.server";
 import {
@@ -52,27 +53,39 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       action: PermissionAction.read,
     });
 
-    const { reports, totalReports, page, perPage, totalPages, search, status } =
-      await getPaginatedProblemReports({ organizationId, request });
-
-    const header: HeaderData = { title: "Problem reports" };
-
-    return payload({
-      header,
-      modelName: { singular: "problem report", plural: "problem reports" },
-      items: reports,
-      totalItems: totalReports,
+    const {
+      reports,
+      totalReports,
       page,
       perPage,
       totalPages,
       search,
       status,
-      searchFieldLabel: "Search problem reports",
-      searchFieldTooltip: {
-        title: "Search problem reports",
-        text: "Search by the report text or the asset name. Separate your keywords by a comma(,) to search with OR condition, up to 5 keywords.",
-      },
-    });
+      cookie,
+    } = await getPaginatedProblemReports({ organizationId, request });
+
+    const header: HeaderData = { title: "Problem reports" };
+
+    return data(
+      payload({
+        header,
+        modelName: { singular: "problem report", plural: "problem reports" },
+        items: reports,
+        totalItems: totalReports,
+        page,
+        perPage,
+        totalPages,
+        search,
+        status,
+        searchFieldLabel: "Search problem reports",
+        searchFieldTooltip: {
+          title: "Search problem reports",
+          text: "Search by the report text or the asset name. Separate your keywords by a comma(,) to search with OR condition, up to 5 keywords.",
+        },
+      }),
+      // Sends the page size back so the member's choice is remembered.
+      { headers: [setCookie(await userPrefs.serialize(cookie))] }
+    );
   } catch (cause) {
     const reason = makeShelfError(cause, { userId });
     throw data(error(reason), { status: reason.status });

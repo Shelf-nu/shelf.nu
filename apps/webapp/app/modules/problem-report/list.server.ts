@@ -68,7 +68,9 @@ export type ProblemReportListItem = Prisma.ProblemReportGetPayload<{
  *
  * @param args.organizationId - The workspace whose reports to list
  * @param args.request - The request, for the search params and the cookie
- * @returns The page of reports with the paging numbers the list needs
+ * @returns The page of reports with the paging numbers the list needs, and
+ *   `cookie`: the member's list preferences with the page size they chose,
+ *   for the route to send back so the choice is remembered
  * @throws {ShelfError} If the reports cannot be read
  */
 export async function getPaginatedProblemReports({
@@ -87,7 +89,8 @@ export async function getPaginatedProblemReports({
     } = getParamsValues(searchParams);
     const status = parseProblemReportStatusFilter(searchParams.get("status"));
 
-    const { perPage } = await updateCookieWithPerPage(request, perPageParam);
+    const cookie = await updateCookieWithPerPage(request, perPageParam);
+    const { perPage } = cookie;
     const take = perPage >= 1 && perPage <= 100 ? perPage : 20;
     const requestedPage =
       Number.isInteger(rawPage) && rawPage >= 1 ? rawPage : 1;
@@ -144,6 +147,7 @@ export async function getPaginatedProblemReports({
       totalPages,
       search,
       status,
+      cookie,
     };
   } catch (cause) {
     throw new ShelfError({
