@@ -10,7 +10,7 @@
  * Response: { asset: { id, outOfServiceAt: null } }
  *
  * Refusals reach the app as `{ error: { message } }`: 400 for an archived
- * asset or one already in service; 403 without the grant; 404 for an asset
+ * asset; 409 for one already in service; 403 without the grant; 404 for an asset
  * outside the workspace.
  *
  * @see {@link file://./../../_layout+/assets.$assetId.tsx} the web intent
