@@ -87,6 +87,9 @@ function buildArgs(): LoaderFunctionArgs {
   } as unknown as LoaderFunctionArgs;
 }
 
+/** The quantity-tracked asset the slice fixtures book. */
+const QT_ASSET = { id: "asset-1", type: "QUANTITY_TRACKED" };
+
 /** A booking row as the route selects it, with no custody links by default. */
 function bookingRow(overrides: Record<string, unknown> = {}) {
   return {
@@ -183,7 +186,7 @@ describe("api/bookings/:bookingId/assets-sidebar — payload", () => {
             id: "ba-1",
             quantity: 5,
             assetKitId: null,
-            asset: { id: "asset-1" },
+            asset: QT_ASSET,
           },
         ],
       })
@@ -203,7 +206,7 @@ describe("api/bookings/:bookingId/assets-sidebar — payload", () => {
       },
     ]);
     dbMocks.partialCheckoutFindMany.mockResolvedValue([
-      { assetIds: ["asset-1"], quantities: [4] },
+      { assetIds: ["asset-1"], quantities: [4], bookingAssetIds: ["ba-1"] },
     ]);
 
     const response = (await loader(buildArgs())) as unknown as Response;
@@ -215,7 +218,7 @@ describe("api/bookings/:bookingId/assets-sidebar — payload", () => {
     // part of this route's contract rather than an implementation detail.
     expect(body.error).toBeNull();
     expect(body.bookingAssets).toEqual([
-      { id: "ba-1", quantity: 5, assetKitId: null, asset: { id: "asset-1" } },
+      { id: "ba-1", quantity: 5, assetKitId: null, asset: QT_ASSET },
     ]);
     // Keyed by the slice (`BookingAsset.id`), the grain the drawer draws rows
     // at. Returned and damaged both leave the booking, so they sum into the
@@ -225,7 +228,7 @@ describe("api/bookings/:bookingId/assets-sidebar — payload", () => {
     expect(body.dispositionBreakdownBySlice).toEqual({
       "ba-1": { returned: 2, consumed: 0, lost: 0, damaged: 1 },
     });
-    expect(body.checkedOutByAsset).toEqual({ "asset-1": 4 });
+    expect(body.checkedOutBySlice).toEqual({ "ba-1": 4 });
   });
 
   it("gives each slice of a pool its own units back, never the asset's total", async () => {
@@ -237,13 +240,13 @@ describe("api/bookings/:bookingId/assets-sidebar — payload", () => {
             id: "ba-1-loose",
             quantity: 2,
             assetKitId: null,
-            asset: { id: "asset-1" },
+            asset: QT_ASSET,
           },
           {
             id: "ba-2-kit",
             quantity: 1,
             assetKitId: "ak-1",
-            asset: { id: "asset-1" },
+            asset: QT_ASSET,
           },
         ],
       })
@@ -280,13 +283,13 @@ describe("api/bookings/:bookingId/assets-sidebar — payload", () => {
             id: "ba-2-kit",
             quantity: 1,
             assetKitId: "ak-1",
-            asset: { id: "asset-1" },
+            asset: QT_ASSET,
           },
           {
             id: "ba-1-loose",
             quantity: 2,
             assetKitId: null,
-            asset: { id: "asset-1" },
+            asset: QT_ASSET,
           },
         ],
       })
@@ -317,13 +320,13 @@ describe("api/bookings/:bookingId/assets-sidebar — payload", () => {
             id: "ba-1-loose",
             quantity: 2,
             assetKitId: null,
-            asset: { id: "asset-1" },
+            asset: QT_ASSET,
           },
           {
             id: "ba-2-kit",
             quantity: 1,
             assetKitId: "ak-1",
-            asset: { id: "asset-1" },
+            asset: QT_ASSET,
           },
         ],
       })
@@ -346,18 +349,72 @@ describe("api/bookings/:bookingId/assets-sidebar — payload", () => {
     });
   });
 
-  it("counts one unit per entry for legacy checkout rows with no quantities", async () => {
-    // Pre-progressive-checkout rows have `quantities` shorter than `assetIds`
-    // (often empty). Matches `countCheckedOutUnitsForAsset`.
-    dbMocks.bookingFindFirst.mockResolvedValue(bookingRow());
+  it("gives each slice its own checked-out units", async () => {
+    // 2 loose units and the kit's 1 unit went out in one session.
+    dbMocks.bookingFindFirst.mockResolvedValue(
+      bookingRow({
+        bookingAssets: [
+          { id: "ba-1-loose", quantity: 5, assetKitId: null, asset: QT_ASSET },
+          { id: "ba-2-kit", quantity: 1, assetKitId: "ak-1", asset: QT_ASSET },
+        ],
+      })
+    );
     dbMocks.partialCheckoutFindMany.mockResolvedValue([
-      { assetIds: ["asset-1", "asset-2", "asset-1"], quantities: [] },
+      {
+        assetIds: ["asset-1", "asset-1"],
+        quantities: [2, 1],
+        bookingAssetIds: ["ba-1-loose", "ba-2-kit"],
+      },
     ]);
 
     const response = (await loader(buildArgs())) as unknown as Response;
     const body = await response.json();
 
-    expect(body.checkedOutByAsset).toEqual({ "asset-1": 2, "asset-2": 1 });
+    expect(body.checkedOutBySlice).toEqual({ "ba-1-loose": 2, "ba-2-kit": 1 });
+  });
+
+  it("counts one unit per entry for legacy checkout rows with no quantities", async () => {
+    // Pre-progressive-checkout rows have `quantities` shorter than `assetIds`
+    // (often empty) and name no slice.
+    dbMocks.bookingFindFirst.mockResolvedValue(
+      bookingRow({
+        bookingAssets: [
+          { id: "ba-1", quantity: 5, assetKitId: null, asset: QT_ASSET },
+        ],
+      })
+    );
+    dbMocks.partialCheckoutFindMany.mockResolvedValue([
+      { assetIds: ["asset-1", "asset-1"], quantities: [], bookingAssetIds: [] },
+    ]);
+
+    const response = (await loader(buildArgs())) as unknown as Response;
+    const body = await response.json();
+
+    expect(body.checkedOutBySlice).toEqual({ "ba-1": 2 });
+  });
+
+  it("reports no unit counts for an individual asset", async () => {
+    dbMocks.bookingFindFirst.mockResolvedValue(
+      bookingRow({
+        bookingAssets: [
+          {
+            id: "ba-drill",
+            quantity: 1,
+            assetKitId: null,
+            asset: { id: "asset-drill", type: "INDIVIDUAL" },
+          },
+        ],
+      })
+    );
+    dbMocks.partialCheckoutFindMany.mockResolvedValue([
+      { assetIds: ["asset-drill"], quantities: [1], bookingAssetIds: [""] },
+    ]);
+
+    const response = (await loader(buildArgs())) as unknown as Response;
+    const body = await response.json();
+
+    expect(body.dispositionedBySlice).toEqual({});
+    expect(body.checkedOutBySlice).toEqual({});
   });
 
   it("scopes both aggregates to this booking", async () => {
