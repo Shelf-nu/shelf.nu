@@ -3393,8 +3393,10 @@ export async function getAuditsForOrganization(params: {
     // why: the companion's `prioritizeDeadlines` order surfaces work the user
     // has to act on next: overdue first (asc dueDate puts the earliest dates
     // first), then upcoming dues, then audits without a deadline (`nulls:
-    // "last"`). `createdAt desc` breaks ties between same-day dues, and `id`
-    // makes the order total, so consecutive pages never repeat or skip a row.
+    // "last"`). `createdAt desc` breaks ties between same-day dues.
+    // Every order ends on `id`, which makes it total: audits sharing a sort
+    // value (a status, a due date) keep one order across requests, so
+    // consecutive offset pages never repeat or skip a row.
     const resolvedOrderBy: Prisma.AuditSessionOrderByWithRelationInput[] =
       prioritizeDeadlines
         ? [
@@ -3402,7 +3404,9 @@ export async function getAuditsForOrganization(params: {
             { createdAt: "desc" },
             { id: "asc" },
           ]
-        : [{ [orderBy]: orderDirection }];
+        : orderBy === "id"
+        ? [{ id: orderDirection }]
+        : [{ [orderBy]: orderDirection }, { id: "asc" }];
 
     const [audits, totalAudits] = await Promise.all([
       db.auditSession.findMany({

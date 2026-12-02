@@ -2709,6 +2709,31 @@ describe("audit service", () => {
       ]);
     });
 
+    it("breaks ties on the chosen column by id, so offset pages never repeat or skip", async () => {
+      await getAuditsForOrganization({
+        organizationId: "org-1",
+        orderBy: "status",
+        orderDirection: "asc",
+      });
+
+      expect(mockDb.auditSession.findMany.mock.calls[0]?.[0]?.orderBy).toEqual([
+        { status: "asc" },
+        { id: "asc" },
+      ]);
+    });
+
+    it("does not repeat id when the list is already sorted by it", async () => {
+      await getAuditsForOrganization({
+        organizationId: "org-1",
+        orderBy: "id",
+        orderDirection: "desc",
+      });
+
+      expect(mockDb.auditSession.findMany.mock.calls[0]?.[0]?.orderBy).toEqual([
+        { id: "desc" },
+      ]);
+    });
+
     it("filters a list of statuses in the database and counts the same rows", async () => {
       await getAuditsForOrganization({
         organizationId: "org-1",
@@ -2800,7 +2825,7 @@ describe("audit service", () => {
       expect(findManyArgs?.where?.status).toBe("ACTIVE");
     });
 
-    it("falls back to the legacy single-field orderBy when prioritizeDeadlines is false", async () => {
+    it("sorts by the chosen column, then id, when prioritizeDeadlines is false", async () => {
       await getAuditsForOrganization({
         organizationId: "org-1",
         orderBy: "createdAt",
@@ -2810,7 +2835,10 @@ describe("audit service", () => {
       const findManyArgs = mockDb.auditSession.findMany.mock.calls[0]?.[0];
       expect(findManyArgs).toBeDefined();
       if (!findManyArgs) return;
-      expect(findManyArgs.orderBy).toEqual([{ createdAt: "desc" }]);
+      expect(findManyArgs.orderBy).toEqual([
+        { createdAt: "desc" },
+        { id: "asc" },
+      ]);
     });
   });
 
