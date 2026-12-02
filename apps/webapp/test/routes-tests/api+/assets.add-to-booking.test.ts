@@ -13,11 +13,13 @@ import { createActionArgs } from "@mocks/remix";
 import { assertIsDataWithResponseInit } from "@helpers/assertions";
 import { permissionContext } from "@helpers/role-access";
 
+import { getAssetIndexSettings } from "~/modules/asset-index-settings/service.server";
 import { resolveAssetIdsForBulkOperation } from "~/modules/asset/bulk-operations-helper.server";
 import {
   processBooking,
   updateBookingAssets,
 } from "~/modules/booking/service.server";
+import { scopeCustodianFilterIds } from "~/modules/team-member/service.server";
 import { getUserByID } from "~/modules/user/service.server";
 import { ALL_SELECTED_KEY } from "~/utils/list";
 import * as rolesServer from "~/utils/roles.server";
@@ -62,6 +64,9 @@ vi.mock("~/modules/asset/list-scope.server", () => ({
 }));
 vi.mock("~/modules/asset-index-settings/service.server", () => ({
   getAssetIndexSettings: vi.fn().mockResolvedValue({}),
+}));
+vi.mock("~/modules/team-member/service.server", () => ({
+  scopeCustodianFilterIds: vi.fn().mockResolvedValue([]),
 }));
 vi.mock("~/utils/date-format.server", () => ({
   resolveUserFormatPrefsById: vi.fn().mockResolvedValue({ timeZone: "UTC" }),
@@ -259,6 +264,8 @@ describe("add assets to an existing booking", () => {
       expect.objectContaining({
         assetIds: [ALL_SELECTED_KEY],
         currentSearchParams: "status=active&q=camera",
+        allowedTeamMemberIds: "all",
+        custodySearchScope: "all",
       })
     );
     expect(processBooking).toHaveBeenCalledWith(
@@ -270,6 +277,80 @@ describe("add assets to an existing booking", () => {
     expect(updateBookingAssets).toHaveBeenCalledWith(
       expect.objectContaining({
         assetIds: ["asset-10", "asset-11"],
+      })
+    );
+  });
+
+  it("restricts custody visibility and forces SIMPLE mode under select-all for restricted roles", async () => {
+    const baseAccess = permissionContext().access;
+    vi.mocked(rolesServer.requirePermission).mockResolvedValue({
+      organizationId: "org-1",
+      canUseBarcodes: true,
+      role: "SELF_SERVICE",
+      access: {
+        ...baseAccess,
+        custody: {
+          ...baseAccess.custody,
+          seeAll: false,
+        },
+        policy: {
+          ...baseAccess.policy,
+          ui: {
+            ...baseAccess.policy.ui,
+            advancedAssetIndex: false,
+          },
+        },
+      },
+      currentOrganization: { id: "org-1" },
+    } as never);
+    vi.mocked(getAssetIndexSettings).mockResolvedValue({
+      mode: "ADVANCED",
+    } as never);
+    vi.mocked(scopeCustodianFilterIds).mockResolvedValue(["tm-self"]);
+    vi.mocked(resolveAssetIdsForBulkOperation).mockResolvedValue(["asset-10"]);
+    vi.mocked(processBooking).mockResolvedValue({
+      finalAssetIds: ["asset-10"],
+      bookingInfo: { bookingAssets: [] },
+    } as never);
+    vi.mocked(updateBookingAssets).mockResolvedValue({
+      id: "booking-1",
+      name: "Shoot",
+    } as never);
+    vi.mocked(getUserByID).mockResolvedValue({
+      id: "user-1",
+      firstName: "Ada",
+      lastName: "Lovelace",
+      displayName: "Ada",
+    } as never);
+
+    const body = new URLSearchParams({
+      id: "booking-1",
+      currentSearchParams: "status=active&teamMember=tm-other",
+    });
+    body.append("assetsIds[]", ALL_SELECTED_KEY);
+
+    await action(
+      createActionArgs({
+        request: new Request("http://localhost/api/assets/add-to-booking", {
+          method: "POST",
+          body,
+        }),
+        context: { getSession: () => ({ userId: "user-1" }) } as never,
+      })
+    );
+
+    expect(scopeCustodianFilterIds).toHaveBeenCalledWith({
+      teamMemberIds: ["tm-other"],
+      canSeeAllCustody: false,
+      userId: "user-1",
+      organizationId: "org-1",
+    });
+    expect(resolveAssetIdsForBulkOperation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        assetIds: [ALL_SELECTED_KEY],
+        settings: { mode: "SIMPLE" },
+        allowedTeamMemberIds: ["tm-self"],
+        custodySearchScope: { userId: "user-1" },
       })
     );
   });

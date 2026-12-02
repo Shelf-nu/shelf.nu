@@ -4,6 +4,7 @@ import { addAssetsToExistingBookingSchema } from "~/components/assets/assets-ind
 import { resolveAssetIdsForBulkOperation } from "~/modules/asset/bulk-operations-helper.server";
 import { lastAuditDateAccessFor } from "~/modules/asset/last-audit-date-access.server";
 import { resolveBookableListScope } from "~/modules/asset/list-scope.server";
+import { custodySearchScopeFor } from "~/modules/asset/search-union.server";
 import { CurrentSearchParamsSchema } from "~/modules/asset/utils.server";
 import { getAssetIndexSettings } from "~/modules/asset-index-settings/service.server";
 import {
@@ -11,6 +12,7 @@ import {
   updateBookingAssets,
 } from "~/modules/booking/service.server";
 import { createNotes } from "~/modules/note/service.server";
+import { scopeCustodianFilterIds } from "~/modules/team-member/service.server";
 import { getUserByID } from "~/modules/user/service.server";
 import { getClientHint } from "~/utils/client-hints";
 import { resolveUserFormatPrefsById } from "~/utils/date-format.server";
@@ -66,24 +68,38 @@ export async function action({ request, context }: ActionFunctionArgs) {
 
     let assetsIds = selectedAssetIds;
     if (assetsIds.includes(ALL_SELECTED_KEY)) {
-      const settings = await getAssetIndexSettings({
+      const savedSettings = await getAssetIndexSettings({
         userId,
         organizationId,
         canUseBarcodes,
         role,
       });
+      const settings = access.policy.ui.advancedAssetIndex
+        ? savedSettings
+        : { ...savedSettings, mode: "SIMPLE" as const };
       const { timeZone } = await resolveUserFormatPrefsById(
         userId,
         getClientHint(request)
       );
+      const searchParams = new URLSearchParams(currentSearchParams ?? "");
       assetsIds = await resolveAssetIdsForBulkOperation({
         assetIds: selectedAssetIds,
         organizationId,
         currentSearchParams,
         settings,
         timeZone,
-        allowedTeamMemberIds: "all",
-        custodySearchScope: "all",
+        allowedTeamMemberIds: access.custody.seeAll
+          ? "all"
+          : await scopeCustodianFilterIds({
+              teamMemberIds: searchParams.getAll("teamMember"),
+              canSeeAllCustody: false,
+              userId,
+              organizationId,
+            }),
+        custodySearchScope: custodySearchScopeFor({
+          canSeeAllCustody: access.custody.seeAll,
+          userId,
+        }),
         lastAuditDateAccess: lastAuditDateAccessFor(
           access,
           currentOrganization

@@ -19,6 +19,7 @@ import { useUserData } from "~/hooks/use-user-data";
 import { resolveAssetIdsForBulkOperation } from "~/modules/asset/bulk-operations-helper.server";
 import { lastAuditDateAccessFor } from "~/modules/asset/last-audit-date-access.server";
 import { resolveBookableListScope } from "~/modules/asset/list-scope.server";
+import { custodySearchScopeFor } from "~/modules/asset/search-union.server";
 import { isQuantityTracked } from "~/modules/asset/utils";
 import { CurrentSearchParamsSchema } from "~/modules/asset/utils.server";
 import { getAssetIndexSettings } from "~/modules/asset-index-settings/service.server";
@@ -40,6 +41,7 @@ import {
 import {
   getTeamMemberForForm,
   getTeamMembersForNotify,
+  scopeCustodianFilterIds,
 } from "~/modules/team-member/service.server";
 import { getWorkingHoursForOrganization } from "~/modules/working-hours/service.server";
 import styles from "~/styles/layout/bookings.new.css?url";
@@ -324,20 +326,34 @@ export async function action({ context, request }: ActionFunctionArgs) {
     }
 
     if (standaloneAssetIds.includes(ALL_SELECTED_KEY)) {
-      const settings = await getAssetIndexSettings({
+      const savedSettings = await getAssetIndexSettings({
         userId,
         organizationId,
         canUseBarcodes,
         role,
       });
+      const settings = access.policy.ui.advancedAssetIndex
+        ? savedSettings
+        : { ...savedSettings, mode: "SIMPLE" as const };
+      const searchParams = new URLSearchParams(currentSearchParams ?? "");
       standaloneAssetIds = await resolveAssetIdsForBulkOperation({
         assetIds: standaloneAssetIds,
         organizationId,
         currentSearchParams,
         settings,
         timeZone: prefs.timeZone,
-        allowedTeamMemberIds: "all",
-        custodySearchScope: "all",
+        allowedTeamMemberIds: access.custody.seeAll
+          ? "all"
+          : await scopeCustodianFilterIds({
+              teamMemberIds: searchParams.getAll("teamMember"),
+              canSeeAllCustody: false,
+              userId,
+              organizationId,
+            }),
+        custodySearchScope: custodySearchScopeFor({
+          canSeeAllCustody: access.custody.seeAll,
+          userId,
+        }),
         lastAuditDateAccess: lastAuditDateAccessFor(
           access,
           currentOrganization

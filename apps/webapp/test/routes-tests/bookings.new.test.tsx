@@ -44,6 +44,10 @@ vi.mock("~/database/db.server", () => ({
     user: {
       findFirst: vi.fn().mockResolvedValue(null),
     },
+    // why: single-asset bookings look up the added asset for the toast/redirect message
+    asset: {
+      findFirst: vi.fn().mockResolvedValue(null),
+    },
   },
 }));
 
@@ -67,6 +71,7 @@ vi.mock("~/modules/booking/service.server", () => ({
 // why: testing custodian organization validation without database lookups
 vi.mock("~/modules/team-member/service.server", () => ({
   getTeamMember: teamMemberServiceMocks.getTeamMember,
+  scopeCustodianFilterIds: vi.fn().mockResolvedValue([]),
 }));
 
 // why: testing booking creation without executing tag building logic
@@ -577,6 +582,23 @@ describe("bookings/new - kit with an archived member", () => {
   });
 });
 
+type RequirePermissionResult = Awaited<ReturnType<typeof requirePermission>>;
+
+function buildSelectAllPermissionResult(
+  roles: OrganizationRoles[] = [OrganizationRoles.ADMIN]
+): RequirePermissionResult {
+  const ctx = permissionContext({ roles });
+  return {
+    ...ctx,
+    canUseBarcodes: true,
+    userId: "user-123",
+    currentOrganization: {
+      ...ctx.currentOrganization,
+      id: ctx.organizationId,
+    },
+  } as unknown as RequirePermissionResult;
+}
+
 describe("bookings/new - select all expansion", () => {
   it("expands ALL_SELECTED_KEY using currentSearchParams when creating a booking", async () => {
     const { resolveAssetIdsForBulkOperation } = await import(
@@ -584,10 +606,7 @@ describe("bookings/new - select all expansion", () => {
     );
     const { ALL_SELECTED_KEY } = await import("~/utils/list");
 
-    requirePermissionMock.mockResolvedValue({
-      ...permissionContext({ roles: [OrganizationRoles.ADMIN] }),
-      organizationId: "org-1",
-    } as any);
+    requirePermissionMock.mockResolvedValue(buildSelectAllPermissionResult());
     mockGetTeamMember.mockResolvedValue({
       id: "team-member-123",
       userId: "user-456",
@@ -621,11 +640,73 @@ describe("bookings/new - select all expansion", () => {
         assetIds: [ALL_SELECTED_KEY],
         organizationId: "org-1",
         currentSearchParams: "status=active&q=camera",
+        allowedTeamMemberIds: "all",
+        custodySearchScope: "all",
       })
     );
     expect(vi.mocked(createBooking)).toHaveBeenCalledWith(
       expect.objectContaining({
         assetIds: ["asset-10", "asset-11"],
+      })
+    );
+  });
+
+  it("restricts custody visibility and forces SIMPLE mode under select-all for restricted roles", async () => {
+    const { resolveAssetIdsForBulkOperation } = await import(
+      "~/modules/asset/bulk-operations-helper.server"
+    );
+    const { getAssetIndexSettings } = await import(
+      "~/modules/asset-index-settings/service.server"
+    );
+    const { scopeCustodianFilterIds } = await import(
+      "~/modules/team-member/service.server"
+    );
+    const { ALL_SELECTED_KEY } = await import("~/utils/list");
+
+    requirePermissionMock.mockResolvedValue(
+      buildSelectAllPermissionResult([OrganizationRoles.SELF_SERVICE])
+    );
+    vi.mocked(getAssetIndexSettings).mockResolvedValue({
+      mode: "ADVANCED",
+    } as never);
+    vi.mocked(scopeCustodianFilterIds).mockResolvedValue(["tm-self"]);
+    mockGetTeamMember.mockResolvedValue({
+      id: "team-member-123",
+      userId: "user-123",
+    });
+    vi.mocked(resolveAssetIdsForBulkOperation).mockResolvedValue(["asset-10"]);
+
+    const formData = new FormData();
+    formData.set("name", "Restricted Select All Booking");
+    formData.set("startDate", "2024-01-01T10:00");
+    formData.set("endDate", "2024-01-02T10:00");
+    formData.set(
+      "custodian",
+      JSON.stringify({ id: "team-member-123", name: "Valid Team Member" })
+    );
+    formData.append("assetIds[]", ALL_SELECTED_KEY);
+    formData.set("currentSearchParams", "status=active&teamMember=tm-other");
+
+    const request = new Request("https://example.com/bookings/new", {
+      method: "POST",
+      body: formData,
+    });
+
+    const response = await action(createActionArgs({ request }));
+
+    expect((response as Response).status).toBe(302);
+    expect(scopeCustodianFilterIds).toHaveBeenCalledWith({
+      teamMemberIds: ["tm-other"],
+      canSeeAllCustody: false,
+      userId: "user-123",
+      organizationId: "org-1",
+    });
+    expect(resolveAssetIdsForBulkOperation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        assetIds: [ALL_SELECTED_KEY],
+        settings: { mode: "SIMPLE" },
+        allowedTeamMemberIds: ["tm-self"],
+        custodySearchScope: { userId: "user-123" },
       })
     );
   });
