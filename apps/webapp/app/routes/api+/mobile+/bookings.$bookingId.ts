@@ -978,18 +978,30 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     // their values: app bundles already in the field read them, and a bundle
     // that does not know the two counters beside them falls back to the older
     // rule rather than losing the picker entirely.
+    //
+    // Every row also says whether this booking has sent it out, from the slice
+    // markers, never `status`: an asset checked out on another booking has
+    // not gone out on this one. The app's out-of-service rule reads it, as the
+    // server's does (`isOutOfServiceAndStillToGoOut`).
+    const checkedOutOnBookingIds = new Set(
+      sliceRows.filter((s) => s.checkedOutAt).map((s) => s.assetId)
+    );
     const assetsForResponse = assets.map((a) => {
       const rem = remainingByAsset.get(a.id);
+      const row = {
+        ...a,
+        checkedOutOnBooking: checkedOutOnBookingIds.has(a.id),
+      };
       return rem
         ? {
-            ...a,
+            ...row,
             remainingToCheckIn: rem.remainingToCheckIn,
             remainingToCheckOut: rem.remainingToCheckOut,
             dispatchedUnitsTotal: dispatchedUnitsTotalByAsset.get(a.id) ?? 0,
             dispositionedUnitsTotal:
               dispositionedUnitsTotalByAsset.get(a.id) ?? 0,
           }
-        : a;
+        : row;
     });
 
     // A kit's `image` is a signed storage URL that stops working once
@@ -1026,9 +1038,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       }
       sliceMarkersByAssetId.set(s.assetId, m);
     }
-    const checkedOutAssetIds = [
-      ...new Set(sliceRows.filter((s) => s.checkedOutAt).map((s) => s.assetId)),
-    ];
+    const checkedOutAssetIds = [...checkedOutOnBookingIds];
     // With no stamped slice anywhere, pass `undefined` markers (not `false`)
     // so the calculation's legacy collapse for record-less bookings stays
     // reachable — `false` means "this row was verifiably never dispatched".

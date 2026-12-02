@@ -7,7 +7,9 @@
  * `state.read`; writes are recorded and answered by `state.write`, or with an
  * empty result. The raw queries (`$queryRaw` and friends) are recorded too, so
  * a test can say in what order a row lock and a guard's read ran. A
- * transaction runs its callback against the same client.
+ * transaction runs its callback against the same client, between a `begin`
+ * and a `commit` call of the model `$transaction` (see
+ * {@link transactionCommitAfter}).
  *
  * Use it under `vi.mock("~/database/db.server", ...)` with a hoisted state:
  *
@@ -20,7 +22,11 @@
  * @see {@link file://./../routes-tests/out-of-service-custody-starts.test.ts}
  */
 
-/** One call the fake received, in order. Raw queries use the model `$raw`. */
+/**
+ * One call the fake received, in order. Raw queries use the model `$raw`; an
+ * interactive transaction logs `$transaction` `begin` and `commit` around the
+ * calls its callback made.
+ */
 export type DbCall = { model: string; method: string; args: unknown };
 
 /** What the fake reads from and records into. Mutate it between tests. */
@@ -89,10 +95,21 @@ export function createRecordingDb(state: RecordingDbState): object {
     {
       get: (_target, prop) => {
         if (prop === "$transaction") {
-          return (arg: unknown) =>
-            typeof arg === "function"
-              ? (arg as (tx: unknown) => unknown)(client)
-              : Promise.all(arg as unknown[]);
+          return async (arg: unknown) => {
+            if (typeof arg !== "function") return Promise.all(arg as unknown[]);
+            state.log.push({
+              model: "$transaction",
+              method: "begin",
+              args: null,
+            });
+            const result = await (arg as (tx: unknown) => unknown)(client);
+            state.log.push({
+              model: "$transaction",
+              method: "commit",
+              args: null,
+            });
+            return result;
+          };
         }
         if (typeof prop === "string" && RAW_METHODS.has(prop)) {
           return (query: unknown) => {
@@ -122,6 +139,32 @@ export function writesIn(log: DbCall[], allowedModels: string[] = []) {
       !allowedModels.includes(call.model) &&
       WRITE_METHODS.has(call.method)
   );
+}
+
+/**
+ * Where the call at `index` is committed: the index of the `commit` that
+ * closes the outermost transaction it ran in, or `index` itself when it ran
+ * outside any transaction. A rolled-back transaction logs no `commit`, so
+ * a call in one has none: -1.
+ *
+ * @param log - The fake's call log
+ * @param index - A call's position in `log`
+ */
+export function transactionCommitAfter(log: DbCall[], index: number): number {
+  const isMarker = (call: DbCall, method: string) =>
+    call.model === "$transaction" && call.method === method;
+  let depth = 0;
+  for (const call of log.slice(0, index)) {
+    if (isMarker(call, "begin")) depth += 1;
+    if (isMarker(call, "commit")) depth -= 1;
+  }
+  if (depth === 0) return index;
+  for (let i = index + 1; i < log.length; i += 1) {
+    if (isMarker(log[i], "begin")) depth += 1;
+    if (isMarker(log[i], "commit")) depth -= 1;
+    if (depth === 0) return i;
+  }
+  return -1;
 }
 
 /**

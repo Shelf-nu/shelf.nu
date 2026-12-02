@@ -1536,10 +1536,26 @@ test("a kit whose out-of-service member is already out still offers the rest", (
       ...inKit("m2", "kit-1", "Camera Kit"),
       status: "CHECKED_OUT",
       outOfServiceAt: OUT_AT,
+      checkedOutOnBooking: true,
     },
   ];
   assert.deepEqual(
     selectableKitMembers(members, "checkout", []).map((member) => member.id),
     ["m1"]
   );
+});
+
+test("a kit whose out-of-service member is out on another booking cannot be picked for check-out", () => {
+  // Checked out elsewhere, so `status` says CHECKED_OUT, but this booking has
+  // not sent it out: it is still to go out here.
+  const members = [
+    inKit("m1", "kit-1", "Camera Kit"),
+    {
+      ...inKit("m2", "kit-1", "Camera Kit"),
+      status: "CHECKED_OUT",
+      outOfServiceAt: OUT_AT,
+      checkedOutOnBooking: false,
+    },
+  ];
+  assert.deepEqual(selectableKitMembers(members, "checkout", []), []);
 });

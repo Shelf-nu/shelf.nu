@@ -269,7 +269,12 @@ test("names out of service ahead of custody, which releasing would not fix", () 
 
 test("an out-of-service asset already out or back keeps its own answer", () => {
   const out = ctxOf([
-    row({ id: "a1", status: "CHECKED_OUT", outOfServiceAt: OUT_AT }),
+    row({
+      id: "a1",
+      status: "CHECKED_OUT",
+      outOfServiceAt: OUT_AT,
+      checkedOutOnBooking: true,
+    }),
   ]);
   assert.equal(
     checkoutBlocker({ id: "a1", title: "Drone" }, out)?.title,
@@ -279,6 +284,22 @@ test("an out-of-service asset already out or back keeps its own answer", () => {
   assert.equal(
     checkoutBlocker({ id: "a1", title: "Drone" }, back)?.title,
     "Already Returned"
+  );
+});
+
+test("refuses an out-of-service asset checked out on another booking as out of service", () => {
+  // `status` comes from the other booking; this one has not sent it out.
+  const ctx = ctxOf([
+    row({
+      id: "a1",
+      status: "CHECKED_OUT",
+      outOfServiceAt: OUT_AT,
+      checkedOutOnBooking: false,
+    }),
+  ]);
+  assert.equal(
+    checkoutBlocker({ id: "a1", title: "Drone" }, ctx)?.title,
+    "Out of Service"
   );
 });
 
@@ -295,6 +316,27 @@ test("refuses on the scan's own out-of-service state when the booking row is old
     checkoutBlocker({ id: "a1", title: "Drone", outOfServiceAt: null }, ctx),
     null
   );
+});
+
+test("accepts a scan that says in service over a stale out-of-service row", () => {
+  // The booking was loaded while the asset was out of service; it was put
+  // back since, and the scan reads it as it is now.
+  const ctx = ctxOf([row({ id: "a1", outOfServiceAt: OUT_AT })]);
+  assert.equal(
+    checkoutBlocker({ id: "a1", title: "Drone", outOfServiceAt: null }, ctx),
+    null
+  );
+});
+
+test("falls back to the booking row when the scan does not carry the state", () => {
+  // A server that predates the state sends no `outOfServiceAt` on the scan.
+  const outRow = ctxOf([row({ id: "a1", outOfServiceAt: OUT_AT })]);
+  assert.equal(
+    checkoutBlocker({ id: "a1", title: "Drone" }, outRow)?.title,
+    "Out of Service"
+  );
+  const inRow = ctxOf([row({ id: "a1" })]);
+  assert.equal(checkoutBlocker({ id: "a1", title: "Drone" }, inRow), null);
 });
 
 test("a row from a server without the state reads as in service", () => {
@@ -331,6 +373,7 @@ test("a kit member that is out of service but already out does not hold the rest
       kitId: "kit-1",
       status: "CHECKED_OUT",
       outOfServiceAt: OUT_AT,
+      checkedOutOnBooking: true,
     }),
   ]);
   const result = eligibleKitMembers(

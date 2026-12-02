@@ -224,6 +224,12 @@ export type OutOfServiceCard = {
   /** When it was taken out (ISO), for the "Since" line. */
   since: string;
   /**
+   * Who took it out, by display name, for the "By" line. Null once that
+   * member is gone, or from a server that does not send it: the line is then
+   * left out, as on the web card.
+   */
+  by: string | null;
+  /**
    * When it is expected back, a bare `YYYY-MM-DD` to format as a calendar
    * date, never as an instant. Null when no date was given.
    */
@@ -244,6 +250,7 @@ export function outOfServiceCard(
     outOfServiceAt?: string | null;
     outOfServiceReason?: string | null;
     outOfServiceUntil?: string | null;
+    outOfServiceByName?: string | null;
   },
   today: string
 ): OutOfServiceCard | null {
@@ -252,6 +259,9 @@ export function outOfServiceCard(
   return {
     reason: asset.outOfServiceReason ?? null,
     since: asset.outOfServiceAt,
+    // Absent on a server that does not send it: no "By" line, as when the
+    // member is gone.
+    by: asset.outOfServiceByName ?? null,
     expectedBack,
     overdue: outOfServiceIsOverdue({ until: expectedBack, today }),
   };
@@ -440,27 +450,40 @@ export function markOutOfServiceRows<T extends MarkableRow>(
 }
 
 /**
- * Whether an out-of-service booking row stops a check-out: it has not gone out
- * and has not come back, so checking it out would start something new on it.
- * A row already checked out, or already returned, is running and may end.
+ * Whether an out-of-service booking row holds its booking back: this booking
+ * has not sent it out yet, so reserving or checking it out would start
+ * something new on it. A row this booking already sent out, back or not, is
+ * running and may end.
  *
- * @param row - The booking row's status and out-of-service stamp
- * @param isCheckedIn - Whether the booking already took it back
- * @returns True when the row blocks the check-out
+ * MIRROR of `isOutOfServiceAndStillToGoOut` in
+ * `apps/webapp/app/modules/booking/unavailable-assets.ts`, which reads the
+ * slice's `checkedOutAt`; `checkedOutOnBooking` is that marker on the row.
+ * Never the asset's `status`: an asset checked out on another booking has not
+ * gone out on this one. Cosmetic only: the server refuses Reserve and Check
+ * out on the same terms. One effective difference: the server leaves an
+ * archived asset to its archived rule, which the phone's check-out paths do
+ * not draw, so here an archived one still holds the booking back, as the
+ * server's refusal does. A row without `checkedOutOnBooking` (a server that
+ * predates it, which also sends no out-of-service state) reads as not sent
+ * out. Extraction target: a pure `packages/*` booking module.
+ *
+ * @param row - The booking row's out-of-service stamp, and whether this
+ *   booking sent it out
+ * @returns True when the row holds the booking back
  */
-export function outOfServiceStillToGoOut(
-  row: { status: string; outOfServiceAt?: string | null },
-  isCheckedIn: boolean
-): boolean {
-  return isOutOfService(row) && row.status !== "CHECKED_OUT" && !isCheckedIn;
+export function outOfServiceStillToGoOut(row: {
+  outOfServiceAt?: string | null;
+  checkedOutOnBooking?: boolean;
+}): boolean {
+  return isOutOfService(row) && row.checkedOutOnBooking !== true;
 }
 
 /** A booking row as {@link bookingOutOfServiceRefusal} reads it. */
 type BookingRowFacts = {
   id: string;
   title: string;
-  status: string;
   outOfServiceAt?: string | null;
+  checkedOutOnBooking?: boolean;
   kit: { id: string; name: string } | null;
 };
 
@@ -471,25 +494,20 @@ type BookingRowFacts = {
  * The words are the server's refusal for the same request.
  *
  * @param args.assets - The booking's rows
- * @param args.checkedInAssetIds - Rows the booking already took back
  * @param args.action - "reserve" or "checkout"
  * @param args.canPutBack - Whether the member holds `asset: out-of-service`
  * @returns The sentence, or null
  */
 export function bookingOutOfServiceRefusal({
   assets,
-  checkedInAssetIds,
   action,
   canPutBack,
 }: {
   assets: readonly BookingRowFacts[];
-  checkedInAssetIds: ReadonlySet<string>;
   action: "reserve" | "checkout";
   canPutBack: boolean;
 }): string | null {
-  const blocking = assets.filter((row) =>
-    outOfServiceStillToGoOut(row, checkedInAssetIds.has(row.id))
-  );
+  const blocking = assets.filter(outOfServiceStillToGoOut);
   if (blocking.length === 0) return null;
 
   const standalone = blocking.filter((row) => !row.kit);

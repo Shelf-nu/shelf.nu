@@ -14,6 +14,7 @@ import {
   resolveQuantityReleases,
   splitQuantityAssetIds,
 } from "~/modules/custody/quantity-custody.server";
+import { assetsReleasedMessage } from "~/modules/custody/release-messages";
 import { scopeCustodianFilterIds } from "~/modules/team-member/service.server";
 import { getClientHint } from "~/utils/client-hints";
 import { resolveUserFormatPrefsById } from "~/utils/date-format.server";
@@ -129,7 +130,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
       userId,
     });
 
-    const { skippedQuantityTracked } = bulkAssetIds.length
+    const { skippedQuantityTracked, releasedAssetIds } = bulkAssetIds.length
       ? await bulkCheckInAssets({
           userId,
           custodyAssign: access.custody.assign,
@@ -159,7 +160,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
             organizationId,
           }),
         })
-      : { skippedQuantityTracked: 0 };
+      : { skippedQuantityTracked: 0, releasedAssetIds: [] };
 
     /**
      * The whole-asset call runs before the per-unit writes: it validates and
@@ -181,9 +182,28 @@ export async function action({ request, context }: ActionFunctionArgs) {
         ? ` ${skippedQuantityTracked} quantity-tracked asset(s) were skipped. Release custody individually.`
         : "";
 
+    /**
+     * Read only now that every release has committed, and only for the
+     * wording: whether an asset is out of service never decides whether its
+     * custody is released. Quantity-tracked assets are never out of service.
+     */
+    const stillOutOfService = releasedAssetIds.length
+      ? await db.asset.count({
+          where: {
+            id: { in: releasedAssetIds },
+            organizationId,
+            archivedAt: null,
+            outOfServiceAt: { not: null },
+          },
+        })
+      : 0;
+
     sendNotification({
       title: "Assets are no longer in custody",
-      message: `These assets are available again.${skippedNote}`,
+      message: `${assetsReleasedMessage({
+        released: releasedAssetIds.length + quantityAssetIds.length,
+        stillOutOfService,
+      })}${skippedNote}`,
       icon: { name: "success", variant: "success" },
       senderId: userId,
     });

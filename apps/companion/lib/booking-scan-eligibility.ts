@@ -15,9 +15,11 @@
  *
  * An out-of-service asset still to go out is refused, and a kit with such a
  * member is refused whole, naming it: nothing new may start on it, and the
- * server refuses the check-out (`assertAssetsAreInService`). One already out,
- * or already back, is not in the way. A scanned asset is judged on its own
- * out-of-service stamp too, which is newer than the booking row's.
+ * server refuses the check-out (`assertAssetsAreInService`). One this booking
+ * already sent out, back or not, is not in the way; one checked out on another
+ * booking still has to go out here. A scan that carries the out-of-service
+ * state is newer than the booking row and wins in both directions; the row
+ * decides only when the scan has no such key.
  *
  * Pure by design — no React Native, Expo or `@/` imports — so it runs under
  * Node's test runner via tsx.
@@ -70,7 +72,8 @@ export type ScannedAssetIdentity = {
   title: string;
   /**
    * The scanned asset's out-of-service stamp, read at scan time and so newer
-   * than the booking row's; absent from a server without the state.
+   * than the booking row's: `null` means in service now. Leave it out (never
+   * `null`) when the server sent no such key, so the booking row decides.
    */
   outOfServiceAt?: string | null;
 };
@@ -126,15 +129,19 @@ export function checkoutBlocker(
   }
 
   // Ahead of custody: releasing it would not make it checkable-out. The row
-  // was loaded with the booking, so the scan's own state counts too.
+  // was loaded with the booking and the scan reads the asset as it is now, so
+  // a scan that carries the state wins either way: out of service refuses
+  // over an in-service row, and in service (`null`) clears a stale stamp on
+  // the row. Only a scan without the key (an older server) falls back to the
+  // row.
   if (
-    outOfServiceStillToGoOut(
-      {
-        status: row.status,
-        outOfServiceAt: scanned.outOfServiceAt || row.outOfServiceAt,
-      },
-      false
-    )
+    outOfServiceStillToGoOut({
+      ...row,
+      outOfServiceAt:
+        scanned.outOfServiceAt === undefined
+          ? row.outOfServiceAt
+          : scanned.outOfServiceAt,
+    })
   ) {
     return {
       title: OUT_OF_SERVICE_TITLE,
@@ -212,9 +219,7 @@ export function eligibleKitMembers(
     };
   }
 
-  const outOfServiceMembers = members.filter((row) =>
-    outOfServiceStillToGoOut(row, ctx.checkedInAssetIds.has(row.id))
-  );
+  const outOfServiceMembers = members.filter(outOfServiceStillToGoOut);
   if (outOfServiceMembers.length > 0) {
     return {
       eligible: [],

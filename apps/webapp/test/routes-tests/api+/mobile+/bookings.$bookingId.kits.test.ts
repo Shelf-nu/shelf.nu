@@ -411,8 +411,22 @@ describe("GET /api/mobile/bookings/:bookingId — which assets went out", () => 
 
     const response = await get();
     assertIsDataWithResponseInit(response);
-    const body = response.data as { checkedOutAssetIds: string[] };
+    const body = response.data as {
+      checkedOutAssetIds: string[];
+      booking: { assets: { id: string; checkedOutOnBooking: boolean }[] };
+    };
 
     expect(body.checkedOutAssetIds).toEqual(["a1"]);
+    // The same fact on each row, which the phone's out-of-service rule reads
+    // (`outOfServiceStillToGoOut` in apps/companion/lib/out-of-service.ts).
+    expect(
+      body.booking.assets.map(({ id, checkedOutOnBooking }) => ({
+        id,
+        checkedOutOnBooking,
+      }))
+    ).toEqual([
+      { id: "a1", checkedOutOnBooking: true },
+      { id: "a2", checkedOutOnBooking: false },
+    ]);
   });
 });
