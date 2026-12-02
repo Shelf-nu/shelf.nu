@@ -58,6 +58,14 @@ jobs:
           context: .
           file: apps/webapp/Dockerfile
           push: true
+          # build-push-action v4 and later attach a provenance attestation by
+          # default, which turns the image this step pushes into a
+          # multi-manifest index. Keep it a plain single-platform image, the
+          # format the Fly registry has always received from this step. This
+          # is not the image Fly runs: the deploy job builds its own with
+          # `flyctl deploy --remote-only`. But the deploy job needs this one to
+          # succeed, so a rejected push here blocks the deploy.
+          provenance: false
           tags: registry.fly.io/${{ steps.app_name.outputs.value }}:${{ github.ref_name }}-${{ github.sha }}
           build-args: |
             COMMIT_SHA=${{ github.sha }}
