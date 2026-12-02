@@ -2709,6 +2709,48 @@ describe("audit service", () => {
       ]);
     });
 
+    it("breaks ties on the chosen column by id, so offset pages never repeat or skip", async () => {
+      await getAuditsForOrganization({
+        organizationId: "org-1",
+        orderBy: "dueDate",
+        orderDirection: "asc",
+      });
+
+      // Audits sharing a due date stay in one order across pages.
+      expect(mockDb.auditSession.findMany.mock.calls[0]?.[0]?.orderBy).toEqual([
+        { dueDate: "asc" },
+        { id: "asc" },
+      ]);
+    });
+
+    it("falls back to the creation date for a column outside the sort options", async () => {
+      await getAuditsForOrganization({
+        organizationId: "org-1",
+        orderBy: "activeSchedulerReference",
+        orderDirection: "asc",
+      });
+
+      // An unknown column from the URL sorts the default way instead of
+      // reaching Prisma, where it would fail the request.
+      expect(mockDb.auditSession.findMany.mock.calls[0]?.[0]?.orderBy).toEqual([
+        { createdAt: "asc" },
+        { id: "asc" },
+      ]);
+    });
+
+    it("sorts descending for any direction other than asc", async () => {
+      await getAuditsForOrganization({
+        organizationId: "org-1",
+        orderBy: "name",
+        orderDirection: "sideways" as never,
+      });
+
+      expect(mockDb.auditSession.findMany.mock.calls[0]?.[0]?.orderBy).toEqual([
+        { name: "desc" },
+        { id: "asc" },
+      ]);
+    });
+
     it("filters a list of statuses in the database and counts the same rows", async () => {
       await getAuditsForOrganization({
         organizationId: "org-1",
@@ -2800,7 +2842,7 @@ describe("audit service", () => {
       expect(findManyArgs?.where?.status).toBe("ACTIVE");
     });
 
-    it("falls back to the legacy single-field orderBy when prioritizeDeadlines is false", async () => {
+    it("sorts by the chosen column, then id, when prioritizeDeadlines is false", async () => {
       await getAuditsForOrganization({
         organizationId: "org-1",
         orderBy: "createdAt",
@@ -2810,7 +2852,10 @@ describe("audit service", () => {
       const findManyArgs = mockDb.auditSession.findMany.mock.calls[0]?.[0];
       expect(findManyArgs).toBeDefined();
       if (!findManyArgs) return;
-      expect(findManyArgs.orderBy).toEqual([{ createdAt: "desc" }]);
+      expect(findManyArgs.orderBy).toEqual([
+        { createdAt: "desc" },
+        { id: "asc" },
+      ]);
     });
   });
 

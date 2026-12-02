@@ -32,6 +32,7 @@ import { Td, Th } from "~/components/table";
 import { db } from "~/database/db.server";
 import { useSearchParams } from "~/hooks/search-params";
 import type { AuditFilterType } from "~/modules/audit/audit-filter-utils";
+import { AUDIT_SORTING_OPTIONS } from "~/modules/audit/constants";
 import type { AUDIT_LIST_INCLUDE } from "~/modules/audit/service.server";
 import { getAuditsForOrganization } from "~/modules/audit/service.server";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
@@ -50,12 +51,6 @@ import {
 } from "~/utils/permissions/permission.data";
 import { requirePermission } from "~/utils/roles.server";
 import { resolveUserDisplayName } from "~/utils/user";
-
-const AUDIT_SORTING_OPTIONS = {
-  name: "Name",
-  createdAt: "Creation Date",
-  dueDate: "Due date",
-} as const;
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const authSession = context.getSession();

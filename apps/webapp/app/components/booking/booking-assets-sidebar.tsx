@@ -178,9 +178,9 @@ export type SidebarModelRequest = {
 };
 
 /**
- * Per-asset disposition split used by the qty progress tooltip. Each
- * field is a cumulative total of ConsumptionLog rows for the
- * corresponding category for this booking+asset.
+ * Per-slice disposition split used by the qty progress tooltip. Each field
+ * is the units of that category attributed to one `BookingAsset` slice of
+ * this booking.
  */
 export type DispositionBreakdown = {
   returned: number;
@@ -199,18 +199,23 @@ export type DispositionBreakdown = {
 type SidebarPayload = {
   bookingAssets: SidebarBookingAssets;
   /**
-   * `assetId → dispositionedQuantity` (sum of RETURN + CONSUME + LOSS +
-   * DAMAGE ConsumptionLog rows). Drives the `N / M` qty progress column and
-   * the "Partially checked in" badge for qty-tracked assets with some units
-   * dispositioned but a non-zero remaining.
+   * `BookingAsset.id → dispositionedQuantity` (RETURN + CONSUME + LOSS +
+   * DAMAGE units attributed to that slice). Drives the `N / M` qty progress
+   * column and the "Partially checked in" badge for qty-tracked rows with
+   * some units dispositioned but a non-zero remaining.
+   *
+   * Keyed by slice, not by asset: the drawer draws one row per slice, so a
+   * pool booked loose and through a kit has two rows, and each compares its
+   * own units back with its own booked quantity. Slices with nothing back
+   * are absent.
    */
-  dispositionedByAsset: Record<string, number>;
+  dispositionedBySlice: Record<string, number>;
   /**
-   * `assetId → per-category split`, so the tooltip can show Returned /
-   * Consumed / Lost / Damaged separately — lost and damaged units shouldn't
+   * `BookingAsset.id → per-category split`, so the tooltip can show Returned
+   * / Consumed / Lost / Damaged separately: lost and damaged units shouldn't
    * read the same as units back in the pool.
    */
-  dispositionBreakdownByAsset: Record<string, DispositionBreakdown>;
+  dispositionBreakdownBySlice: Record<string, DispositionBreakdown>;
   /**
    * `assetId → checkedOutQuantity` (sum of progressive
    * PartialBookingCheckout slices across every row of that asset). Drives the
@@ -293,6 +298,8 @@ interface BookingAssetsSidebarProps {
  */
 type SidebarAssetBase = BookingWithAssets["bookingAssets"][number]["asset"];
 type SidebarAsset = SidebarAssetBase & {
+  /** The `BookingAsset` slice this row is: the key of the per-slice maps. */
+  bookingAssetId: string;
   bookedQuantity: number;
   kit: NonNullable<SidebarAssetBase["assetKits"][number]["kit"]> | null;
   kitId: string | null;
@@ -339,6 +346,7 @@ function groupAssets(bookingAssets: BookingWithAssets["bookingAssets"]) {
       : null;
     const asset: SidebarAsset = {
       ...ba.asset,
+      bookingAssetId: ba.id,
       bookedQuantity: ba.quantity,
       kit: sourceKit,
       kitId: sourceKit?.id ?? null,
@@ -382,15 +390,15 @@ function groupAssets(bookingAssets: BookingWithAssets["bookingAssets"]) {
 function AssetTitleAndStatus({
   asset,
   bookingStatus,
-  dispositionedByAsset,
-  dispositionBreakdownByAsset,
+  dispositionedBySlice,
+  dispositionBreakdownBySlice,
   checkedOutByAsset,
   availableUnitsByAsset,
 }: {
   asset: SidebarAsset;
   bookingStatus: BookingStatus;
-  dispositionedByAsset?: Record<string, number>;
-  dispositionBreakdownByAsset?: Record<string, DispositionBreakdown>;
+  dispositionedBySlice?: Record<string, number>;
+  dispositionBreakdownBySlice?: Record<string, DispositionBreakdown>;
   checkedOutByAsset?: Record<string, number>;
   /**
    * Per-asset workspace-availability lookup (`{ bookable, physicalNow }`).
@@ -415,14 +423,14 @@ function AssetTitleAndStatus({
       })
     : null;
   const qtyBooked = asset.bookedQuantity ?? 0;
-  const qtyDispositioned = dispositionedByAsset?.[asset.id] ?? 0;
+  const qtyDispositioned = dispositionedBySlice?.[asset.bookingAssetId] ?? 0;
   // Total units progressively checked OUT across every slice of this asset
   // in this booking. Aggregated at the asset level because the sidebar
   // collapses multi-slice assets into one row.
   const qtyCheckedOut = checkedOutByAsset?.[asset.id] ?? 0;
   const qtyRemaining = Math.max(0, qtyBooked - qtyDispositioned);
   const qtyBreakdown: DispositionBreakdown | undefined =
-    dispositionBreakdownByAsset?.[asset.id];
+    dispositionBreakdownBySlice?.[asset.bookingAssetId];
 
   const isActiveBooking =
     bookingStatus === "ONGOING" || bookingStatus === "OVERDUE";
@@ -690,8 +698,8 @@ export function BookingAssetsSidebar({
   const settled =
     fetcher.data && "bookingAssets" in fetcher.data ? fetcher.data : undefined;
   const bookingAssets = settled?.bookingAssets;
-  const dispositionedByAsset = settled?.dispositionedByAsset;
-  const dispositionBreakdownByAsset = settled?.dispositionBreakdownByAsset;
+  const dispositionedBySlice = settled?.dispositionedBySlice;
+  const dispositionBreakdownBySlice = settled?.dispositionBreakdownBySlice;
   const checkedOutByAsset = settled?.checkedOutByAsset;
 
   /**
@@ -966,11 +974,11 @@ export function BookingAssetsSidebar({
                                           <AssetTitleAndStatus
                                             asset={asset}
                                             bookingStatus={booking.status}
-                                            dispositionedByAsset={
-                                              dispositionedByAsset
+                                            dispositionedBySlice={
+                                              dispositionedBySlice
                                             }
-                                            dispositionBreakdownByAsset={
-                                              dispositionBreakdownByAsset
+                                            dispositionBreakdownBySlice={
+                                              dispositionBreakdownBySlice
                                             }
                                             checkedOutByAsset={
                                               checkedOutByAsset
@@ -1032,9 +1040,9 @@ export function BookingAssetsSidebar({
                                   <AssetTitleAndStatus
                                     asset={asset}
                                     bookingStatus={booking.status}
-                                    dispositionedByAsset={dispositionedByAsset}
-                                    dispositionBreakdownByAsset={
-                                      dispositionBreakdownByAsset
+                                    dispositionedBySlice={dispositionedBySlice}
+                                    dispositionBreakdownBySlice={
+                                      dispositionBreakdownBySlice
                                     }
                                     checkedOutByAsset={checkedOutByAsset}
                                     availableUnitsByAsset={

@@ -1,7 +1,6 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 from __future__ import print_function
-import csv
 from datetime import datetime, timedelta
 import random
 
@@ -110,7 +109,7 @@ custodians = [
 records = []
 current_date = datetime.now()
 
-for i in range(2000):
+for _ in range(2000):
     # Select random equipment type
     equip_type = random.choice(equipment_types)
     manufacturer = random.choice(manufacturers)

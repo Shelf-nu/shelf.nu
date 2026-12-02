@@ -131,8 +131,6 @@ let loader: (typeof import("~/routes/_layout+/reports.export.$fileName[.csv]"))[
 const requirePermissionMock = vi.mocked(requirePermission);
 const assetDistributionReportMock = vi.mocked(assetDistributionReport);
 const custodySnapshotReportMock = vi.mocked(custodySnapshotReport);
-const assetInventoryReportMock = vi.mocked(assetInventoryReport);
-const bookingComplianceReportMock = vi.mocked(bookingComplianceReport);
 
 beforeAll(async () => {
   ({ loader } = await import(

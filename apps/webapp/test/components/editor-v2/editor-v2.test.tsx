@@ -187,7 +187,7 @@ describe("EditorV2", () => {
 
   it("opens the link dialog when selecting plain text", async () => {
     const user = userEvent.setup();
-    const { view, container } = await setupEditor({
+    const { view } = await setupEditor({
       defaultValue: "Create link",
     });
 

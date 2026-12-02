@@ -247,7 +247,7 @@ export const List = React.forwardRef<HTMLDivElement, ListProps>(function List(
         </>
       )}
       {/*  Always render it, even if no items in list. */}
-      {customPagination && customPagination}
+      {customPagination}
     </div>
   );
 });

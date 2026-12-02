@@ -2558,7 +2558,7 @@ export async function reserveBooking({
     }
 
     /** Make sure that the start date is in future */
-    if (from && isBefore(from, new Date())) {
+    if (isBefore(from, new Date())) {
       throw new ShelfError({
         cause: null,
         label,
@@ -2569,7 +2569,7 @@ export async function reserveBooking({
     }
 
     /** Make sure that the end date is after startDate */
-    if (to && isBefore(to, from)) {
+    if (isBefore(to, from)) {
       throw new ShelfError({
         cause: null,
         label,
