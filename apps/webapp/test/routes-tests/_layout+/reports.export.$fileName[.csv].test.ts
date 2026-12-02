@@ -755,10 +755,13 @@ describe("app/routes/_layout+/reports.export.$fileName[.csv] loader", () => {
       });
       const at = new Date("2026-11-20T09:00:00.000Z");
       // The file-wide prefs mock carries placeholder formats; this case
-      // prints a date, so it uses the real default preferences.
-      vi.mocked(resolveUserFormatPrefsById).mockResolvedValueOnce(
-        HARDCODED_DEFAULT_PREFS
-      );
+      // prints dates, so it uses the real default preferences, in a zone west
+      // of UTC where a calendar date read as UTC midnight would fall a day
+      // early.
+      vi.mocked(resolveUserFormatPrefsById).mockResolvedValueOnce({
+        ...HARDCODED_DEFAULT_PREFS,
+        timeZone: "America/Los_Angeles",
+      });
       vi.mocked(assetInventoryReport).mockResolvedValue({
         rows: [
           row("SAM-1", "AVAILABLE", null),
@@ -804,7 +807,8 @@ describe("app/routes/_layout+/reports.export.$fileName[.csv] loader", () => {
       expect(cells[1][0]).toBe("Out of service");
       // Date-only, in the acting user's preference, like Created Date.
       expect(cells[1][1]).toBe("11/20/2026");
-      expect(cells[1].slice(2)).toEqual(["Cracked lens", "2026-12-15"]);
+      // A calendar date, in the user's format and on the day as entered.
+      expect(cells[1].slice(2)).toEqual(["Cracked lens", "12/15/2026"]);
       // A held asset keeps its status; the columns after it carry the state.
       expect(cells[2][0]).toBe("In custody");
       expect(cells[2].slice(2)).toEqual(["Battery swollen", ""]);

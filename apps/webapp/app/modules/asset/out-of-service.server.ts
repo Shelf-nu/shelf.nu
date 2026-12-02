@@ -389,23 +389,29 @@ export async function takeAssetOutOfService({
     const actorLink = await resolveActorLink(userId);
 
     const modelReservationsShort = await db.$transaction(async (tx) => {
-      // The booking services take this lock before their out-of-service
-      // check, so a take-out and a check-out of the same asset cannot both
-      // pass their own read and then commit.
-      await lockAssetsForArchiveGuard(tx, [assetId], organizationId);
-
-      const written = await writeTakeOut(tx, {
-        assetIds: [assetId],
+      // The booking services take the same row lock before their
+      // out-of-service check, so a take-out and a check-out of the same asset
+      // cannot both pass their own read and then commit. The checks above
+      // are reads, so the row is read again under the lock and that state
+      // decides. Its type never changes, so it is still individual.
+      const locked = await lockAndClassify(tx, {
+        rows: [asset],
         organizationId,
-        userId,
-        actorLink,
-        reason,
-        until,
-        takenOutAt,
+        direction: "take-out",
       });
-      // The checks above are reads; another request took it out (or archived
-      // it) in between.
-      if (written === 0) {
+      const [row] = locked.eligible;
+      if (!row) {
+        if (locked.skipped.archived > 0) {
+          await assertAssetsAreNotArchived(
+            {
+              assetIds: [assetId],
+              organizationId,
+              fix: "reinstate",
+              actorUserId: userId,
+            },
+            tx
+          );
+        }
         throw refusal(
           alreadyOutOfServiceRefusal(asset.title),
           {
@@ -416,8 +422,18 @@ export async function takeAssetOutOfService({
         );
       }
 
+      await writeTakeOut(tx, {
+        assetIds: [assetId],
+        organizationId,
+        userId,
+        actorLink,
+        reason,
+        until,
+        takenOutAt,
+      });
+
       return countModelReservationsShortAfterTakeOut({
-        assetModelIds: asset.assetModelId ? [asset.assetModelId] : [],
+        assetModelIds: row.assetModelId ? [row.assetModelId] : [],
         organizationId,
         tx,
       });
@@ -491,13 +507,25 @@ export async function putAssetBackInService({
     const actorLink = await resolveActorLink(userId);
 
     await db.$transaction(async (tx) => {
-      const written = await writePutBack(tx, {
-        assetIds: [assetId],
+      // Same lock and re-read as the take-out: the state under the lock
+      // decides, not the read above.
+      const locked = await lockAndClassify(tx, {
+        rows: [asset],
         organizationId,
-        userId,
-        actorLink,
+        direction: "put-back",
       });
-      if (written === 0) {
+      if (locked.eligible.length === 0) {
+        if (locked.skipped.archived > 0) {
+          await assertAssetsAreNotArchived(
+            {
+              assetIds: [assetId],
+              organizationId,
+              fix: "reinstate",
+              actorUserId: userId,
+            },
+            tx
+          );
+        }
         throw refusal(
           alreadyInServiceRefusal(asset.title),
           {
@@ -507,6 +535,13 @@ export async function putAssetBackInService({
           409
         );
       }
+
+      await writePutBack(tx, {
+        assetIds: [assetId],
+        organizationId,
+        userId,
+        actorLink,
+      });
     });
 
     return { asset: { id: assetId, title: asset.title } };
@@ -522,11 +557,12 @@ export async function putAssetBackInService({
 }
 
 /**
- * Reads the asset a single change acts on, archived or not.
+ * Reads the asset a single change acts on, archived or not. The phone's
+ * take-out dialog asks it too, so a foreign id gets the same 404 there.
  *
  * @throws {ShelfError} 404 when it is not in the workspace
  */
-async function findAssetForChange({
+export async function findAssetForChange({
   assetId,
   organizationId,
 }: {

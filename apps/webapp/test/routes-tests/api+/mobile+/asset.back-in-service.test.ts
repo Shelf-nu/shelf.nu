@@ -121,20 +121,20 @@ describe("POST /api/mobile/asset/back-in-service", () => {
     expect(putAssetBackInService).not.toHaveBeenCalled();
   });
 
-  it("passes the service's refusal through as a plain message", async () => {
+  it("passes the service's refusal through with its status and a plain message", async () => {
     vi.mocked(putAssetBackInService).mockRejectedValue(
       new ShelfError({
         cause: null,
         message: '"Camera" is already in service.',
         label: "Assets",
-        status: 400,
+        status: 409,
         shouldBeCaptured: false,
       })
     );
 
     const response = await post({ assetId: "a1" });
 
-    expect(response.init?.status).toBe(400);
+    expect(response.init?.status).toBe(409);
     expect(response.data).toEqual({
       error: { message: '"Camera" is already in service.' },
     });

@@ -6,6 +6,7 @@
  */
 import type { ReactNode } from "react";
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { KitStatusBadge } from "./kit-status-badge";
 
@@ -67,6 +68,34 @@ describe("KitStatusBadge", () => {
       "Out of service: Lens, Tripod"
     );
     expect(screen.queryByText("Not bookable")).not.toBeInTheDocument();
+  });
+
+  it("lets the keyboard reach the chip whose tooltip names the members", async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(
+      <KitStatusBadge
+        status="AVAILABLE"
+        availableToBook
+        outOfServiceMembers={[{ id: "a-1", title: "Lens" }]}
+      />
+    );
+
+    // Focus is what opens the tooltip for a keyboard user.
+    await user.tab();
+    expect(document.activeElement).toHaveTextContent(
+      /^Has out-of-service asset$/
+    );
+    unmount();
+
+    render(
+      <KitStatusBadge
+        status="AVAILABLE"
+        availableToBook
+        outOfServiceMembers={[]}
+      />
+    );
+    await user.tab();
+    expect(document.activeElement).toBe(document.body);
   });
 
   it("names five members, then says how many more", () => {

@@ -278,6 +278,12 @@ export function AssetActivityContent({
             <span className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700">
               Archived / Reinstated
             </span>
+            <span className="inline-flex items-center gap-1 rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-700">
+              Out of service
+            </span>
+            <span className="inline-flex items-center gap-1 rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-700">
+              Back in service
+            </span>
           </div>
         </div>
       </div>

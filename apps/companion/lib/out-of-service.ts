@@ -593,14 +593,15 @@ export function reinstateConfirmMessage({
 }
 
 /**
- * A reason as the server stores it before its Markdoc clean-up: runs of
+ * A reason as the server stores it before its Markdoc clean-up: a NUL
+ * character counts as whitespace (Postgres text cannot store it), runs of
  * whitespace become one space, and the ends are trimmed.
  *
  * @param text - What the member typed
  * @returns The normalized reason
  */
 export function normalizeOutOfServiceReason(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
+  return text.replaceAll("\u0000", " ").replace(/\s+/g, " ").trim();
 }
 
 /**

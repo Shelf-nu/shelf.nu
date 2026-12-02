@@ -41,6 +41,7 @@
 
 import type { ReactNode } from "react";
 import { act, render, screen, fireEvent } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
@@ -600,6 +601,22 @@ describe("AssetStatusBadge", () => {
       });
       expect(screen.getByText("Available")).toBeInTheDocument();
       expect(screen.getByText("Not bookable")).toBeInTheDocument();
+    });
+
+    it("takes keyboard focus when its hover card has details, and not when it has none", async () => {
+      const user = userEvent.setup();
+      const { unmount } = renderBadge({ status: "IN_CUSTODY" });
+
+      // Focus is what opens the hover card for a keyboard user.
+      await user.tab();
+      expect(document.activeElement).toHaveTextContent(
+        /^In custodyOut of service$/
+      );
+      unmount();
+
+      renderBadge({ status: "AVAILABLE", outOfService: IN_SERVICE });
+      await user.tab();
+      expect(document.activeElement).toBe(document.body);
     });
 
     it("lists the reason, since and the bare expected-back date", () => {

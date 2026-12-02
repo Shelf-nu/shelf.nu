@@ -26,6 +26,15 @@ describe("outOfServiceReasonSchema", () => {
     ).toBe("Cracked lens, sent for repair");
   });
 
+  it("reads a NUL character as a space, which Postgres text cannot store", () => {
+    expect(outOfServiceReasonSchema.parse("Cracked\u0000\u0000lens")).toBe(
+      "Cracked lens"
+    );
+    expect(firstError(outOfServiceReasonSchema, "\u0000ab\u0000")).toBe(
+      "Give a reason of at least 3 characters."
+    );
+  });
+
   it("strips Markdoc delimiters before it counts the length", () => {
     expect(outOfServiceReasonSchema.parse("{% Broken %}")).toBe("Broken");
     expect(firstError(outOfServiceReasonSchema, "{% %}")).toBe(

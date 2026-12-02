@@ -12,7 +12,8 @@ tags:
 # Needs, in env/test.env (see env/test.env.example):
 #   SHELF_TEST_OOS_ASSET_ID, SHELF_TEST_OOS_QR_ID, SHELF_TEST_OOS_TITLE
 # The asset must be an available individual asset, outside any kit, on no
-# booking, and in service when the flow starts. The flow creates the
+# booking, and in service when the flow starts. The workspace needs at least
+# one other asset that is available and in service. The flow creates the
 # out-of-service state through the app and removes it at the end.
 #
 #   maestro test --env-file env/test.env flows/out-of-service/01-owner.yaml

@@ -15,8 +15,8 @@
  *
  * Each row runs twice. With the asset out of service: the shared sentence,
  * `reason: "out-of-service"`, the refused ids, status 400, and no committed
- * write. With the same asset in service: no out-of-service refusal, and the
- * path reaches its writes, which is what shows the refusal came from the
+ * write. With the same asset in service: the call completes with no error
+ * and commits its writes, which is what shows the refusal came from the
  * asset's state and from nothing else in the fixture.
  *
  * A row the table does not list is a start nobody proved. Add one here
@@ -660,15 +660,13 @@ describe.each(ROWS)("$name", (row) => {
     expect(fake.rolledBack.length > 0).toBe(Boolean(row.refusedByRollback));
   });
 
-  it("goes through to its writes when the asset is in service", async () => {
+  it("completes and commits its writes when the asset is in service", async () => {
     resetBookingWorld(fake, row.world(false));
 
     const error = await errorOf(row.run);
 
-    expect(mobileOutOfServiceRefusalFrom(error)).toBeNull();
-    expect(
-      committedWrites(fake).length + fake.rolledBack.length
-    ).toBeGreaterThan(0);
+    expect(error).toBeNull();
+    expect(committedWrites(fake).length).toBeGreaterThan(0);
   });
 });
 

@@ -16,7 +16,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { Provider, createStore } from "jotai";
+import { Provider, createStore, useAtomValue } from "jotai";
 import { createRoutesStub } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import { bulkDialogAtom } from "~/atoms/bulk-update-dialog";
@@ -58,11 +58,18 @@ vi.mock("~/components/shared/date-time-picker", () => ({
   ),
 }));
 
+/** The index list's hold on the selection: it reads it for as long as it shows. */
+function SelectedCount() {
+  const selected = useAtomValue(selectedBulkItemsAtom);
+  return <span>{selected.length} selected</span>;
+}
+
 /**
  * Renders the dialog, opens it on `selection`, and returns its form.
  *
  * The dialog and selection atoms reset themselves when first subscribed, so
- * the seed is repeated until the dialog is on screen.
+ * the seed is repeated until the dialog is on screen. The selection is held
+ * by {@link SelectedCount}, as the index list holds it on the page.
  */
 async function openDialog(
   type: BulkOutOfServiceDialogType,
@@ -75,6 +82,7 @@ async function openDialog(
       Component: () => (
         <Provider store={store}>
           <span>route rendered</span>
+          <SelectedCount />
           <BulkOutOfServiceDialog type={type} />
         </Provider>
       ),
@@ -96,12 +104,14 @@ async function openDialog(
 
   const form = screen.getByRole("dialog").querySelector("form");
   if (!form) throw new Error("The dialog rendered no form");
-  return form;
+  return { form, store };
 }
 
 describe("bulk out-of-service dialogs", () => {
   it("Take out of service posts one reason and date for a select-all, with the list's filters", async () => {
-    const form = await openDialog("take-out-of-service", [ALL_SELECTED_KEY]);
+    const { form } = await openDialog("take-out-of-service", [
+      ALL_SELECTED_KEY,
+    ]);
     fireEvent.change(screen.getByRole("textbox", { name: "Reason" }), {
       target: { value: "Yearly calibration" },
     });
@@ -121,7 +131,7 @@ describe("bulk out-of-service dialogs", () => {
   });
 
   it("Put back in service posts the picked assets and nothing else", async () => {
-    const form = await openDialog("put-back-in-service", ["a-1", "a-2"]);
+    const { form } = await openDialog("put-back-in-service", ["a-1", "a-2"]);
 
     expect(screen.queryByRole("textbox", { name: "Reason" })).toBeNull();
     expect(Object.fromEntries(new FormData(form))).toEqual({
@@ -130,5 +140,27 @@ describe("bulk out-of-service dialogs", () => {
       "assetIds[1]": "a-2",
       intent: "put-back-in-service",
     });
+  });
+
+  it("opens again without the error an earlier opening was refused with", async () => {
+    const type = "take-out-of-service";
+    const { form, store } = await openDialog(type, ["a-1"]);
+    fireEvent.submit(form);
+    expect(
+      await screen.findByText("Give a reason of at least 3 characters.")
+    ).toBeInTheDocument();
+
+    act(() => {
+      store.set(bulkDialogAtom, (prev) => ({ ...prev, [type]: false }));
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    act(() => {
+      store.set(bulkDialogAtom, (prev) => ({ ...prev, [type]: true }));
+    });
+
+    expect(screen.getByRole("textbox", { name: "Reason" })).toBeInTheDocument();
+    expect(
+      screen.queryByText("Give a reason of at least 3 characters.")
+    ).toBeNull();
   });
 });

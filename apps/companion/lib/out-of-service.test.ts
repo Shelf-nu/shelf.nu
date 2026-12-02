@@ -612,4 +612,19 @@ describe("the take-out sheet and its results", () => {
       { assetId: "a1", reason: "Broken", until: null }
     );
   });
+
+  test("a NUL character in the reason counts as whitespace, as on the server", () => {
+    assert.equal(
+      takeOutOfServiceBody({
+        assetId: "a1",
+        reason: "Cracked\u0000\u0000propeller",
+        until: "",
+      }).reason,
+      "Cracked propeller"
+    );
+    assert.equal(
+      outOfServiceReasonError("\u0000ab\u0000"),
+      "Give a reason of at least 3 characters."
+    );
+  });
 });

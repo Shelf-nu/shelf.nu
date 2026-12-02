@@ -27,18 +27,39 @@ import { action, loader } from "~/routes/api+/mobile+/asset.out-of-service";
 /** The caller's roles in the workspace, read by the membership stub. */
 const membership = vi.hoisted(() => ({ roles: [] as string[] }));
 
-// why: the permission check reads the caller's membership from the database;
-// the roles are what these cases vary.
-vi.mock("~/database/db.server", () => ({
-  db: {
-    userOrganization: {
-      findFirst: vi.fn(async () => ({
-        roles: membership.roles,
-        organization: { managersCanEditAssets: true },
-      })),
+// why: the permission check reads the caller's membership from the database,
+// and the GET looks the asset up in the caller's workspace. The roles are
+// what these cases vary; asset a1 lives in org-1 and a2 in another workspace.
+vi.mock("~/database/db.server", () => {
+  const assets = [
+    { id: "a1", organizationId: "org-1" },
+    { id: "a2", organizationId: "org-2" },
+  ];
+  return {
+    db: {
+      userOrganization: {
+        findFirst: vi.fn(async () => ({
+          roles: membership.roles,
+          organization: { managersCanEditAssets: true },
+        })),
+      },
+      asset: {
+        findFirst: vi.fn(
+          async ({
+            where,
+          }: {
+            where: { id: string; organizationId: string };
+          }) =>
+            assets.find(
+              (asset) =>
+                asset.id === where.id &&
+                asset.organizationId === where.organizationId
+            ) ?? null
+        ),
+      },
     },
-  },
-}));
+  };
+});
 
 // why: token auth and workspace access need Supabase; the permission check
 // stays real, so who may act is decided by the matrix.
@@ -50,8 +71,12 @@ vi.mock("~/modules/api/mobile-auth.server", async (importOriginal) => ({
 }));
 
 // why: the take-out and the count are covered by the out-of-service service
-// tests; here only what reaches them and what the phone gets back matter.
-vi.mock("~/modules/asset/out-of-service.server", () => ({
+// tests; here only what reaches them and what the phone gets back matter. The
+// asset lookup stays real, so the GET's 404 is the one the take-out answers.
+vi.mock("~/modules/asset/out-of-service.server", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("~/modules/asset/out-of-service.server")
+  >()),
   takeAssetOutOfService: vi.fn(),
   countActiveBookingsHoldingAsset: vi.fn(),
 }));
@@ -177,20 +202,20 @@ describe("POST /api/mobile/asset/out-of-service", () => {
     expect(takeAssetOutOfService).not.toHaveBeenCalled();
   });
 
-  it("passes the service's refusal through as a plain message", async () => {
+  it("passes the service's refusal through with its status and a plain message", async () => {
     vi.mocked(takeAssetOutOfService).mockRejectedValue(
       new ShelfError({
         cause: null,
         message: '"Camera" is already out of service.',
         label: "Assets",
-        status: 400,
+        status: 409,
         shouldBeCaptured: false,
       })
     );
 
     const response = await post({ assetId: "a1", reason: "Broken" });
 
-    expect(response.init?.status).toBe(400);
+    expect(response.init?.status).toBe(409);
     expect(response.data).toEqual({
       error: { message: '"Camera" is already out of service.' },
     });
@@ -221,6 +246,19 @@ describe("GET /api/mobile/asset/out-of-service", () => {
     expect(response.data).toEqual({
       error: { message: "Asset ID is required" },
     });
+  });
+
+  it("answers 404 for an asset outside the workspace and counts nothing", async () => {
+    const response = await get("a2");
+
+    expect(response.init?.status).toBe(404);
+    expect(response.data).toEqual({
+      error: {
+        message:
+          "This asset does not exist or does not belong to your workspace.",
+      },
+    });
+    expect(countActiveBookingsHoldingAsset).not.toHaveBeenCalled();
   });
 
   it("refuses a member without the grant", async () => {

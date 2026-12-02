@@ -34,33 +34,33 @@ const mockSubmit = vi.fn();
 // re-renders to move it through submitting and idle without a data router
 vi.mock("react-router", async () => {
   const actual = await vi.importActual<Record<string, unknown>>("react-router");
+  // One component for every render, as `fetcher.Form` is: a new one per
+  // render would remount the form and drop what was typed.
+  const Form = ({
+    children,
+    onSubmit,
+    ...rest
+  }: {
+    children: ReactNode;
+    onSubmit?: (e: React.FormEvent<HTMLFormElement>) => void;
+    [key: string]: unknown;
+  }) => (
+    <form
+      {...rest}
+      onSubmit={(e) => {
+        onSubmit?.(e);
+        if (!e.defaultPrevented) {
+          mockSubmit(Object.fromEntries(new FormData(e.currentTarget)));
+        }
+        e.preventDefault();
+      }}
+    >
+      {children}
+    </form>
+  );
   return {
     ...actual,
-    useFetcher: () => ({
-      ...mockFetcherState,
-      Form: ({
-        children,
-        onSubmit,
-        ...rest
-      }: {
-        children: ReactNode;
-        onSubmit?: (e: React.FormEvent<HTMLFormElement>) => void;
-        [key: string]: unknown;
-      }) => (
-        <form
-          {...rest}
-          onSubmit={(e) => {
-            onSubmit?.(e);
-            if (!e.defaultPrevented) {
-              mockSubmit(Object.fromEntries(new FormData(e.currentTarget)));
-            }
-            e.preventDefault();
-          }}
-        >
-          {children}
-        </form>
-      ),
-    }),
+    useFetcher: () => ({ ...mockFetcherState, Form }),
     useNavigation: () => ({ state: "idle" }),
   };
 });
@@ -123,6 +123,7 @@ vi.mock("~/components/shared/modal", () => {
       <div>{children}</div>
     ),
     AlertDialogFooter: Pass,
+    AlertDialogCancel: Pass,
   };
 });
 
@@ -277,6 +278,28 @@ describe("TakeOutOfServiceDialog", () => {
       "ZZ Camera is already out of service."
     );
     expect(onOpenChange).not.toHaveBeenCalled();
+  });
+
+  it("keeps a refusal hidden while the member edits, until the next submit answers", () => {
+    const { rerender } = render(takeOutDialog());
+    typeReason("Screen cracked");
+    submitTakeOut();
+    answer(rerender, {
+      error: { message: "ZZ Camera is already out of service." },
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "ZZ Camera is already out of service."
+    );
+
+    typeReason("Screen cracked badly");
+    typeReason("Screen cracked badly, sent off");
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    submitTakeOut();
+    answer(rerender, { error: { message: "ZZ Camera is archived." } });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "ZZ Camera is archived."
+    );
   });
 
   it("closes once this opening's change is accepted", () => {

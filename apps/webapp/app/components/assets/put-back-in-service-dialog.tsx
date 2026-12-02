@@ -16,6 +16,7 @@ import { useFetcher } from "react-router";
 import { Button } from "~/components/shared/button";
 import {
   AlertDialog,
+  AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
   AlertDialogFooter,
@@ -100,14 +101,12 @@ export function PutBackInServiceDialog({
             </p>
           ) : null}
           <AlertDialogFooter>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={disabled}
-              onClick={() => onOpenChange(false)}
-            >
-              Cancel
-            </Button>
+            {/* Radix focuses its Cancel when the dialog opens. */}
+            <AlertDialogCancel asChild>
+              <Button type="button" variant="secondary" disabled={disabled}>
+                Cancel
+              </Button>
+            </AlertDialogCancel>
             <Button type="submit" variant="primary" disabled={disabled}>
               {disabled ? "Saving..." : OUT_OF_SERVICE_ACTION_LABELS.PUT_BACK}
             </Button>

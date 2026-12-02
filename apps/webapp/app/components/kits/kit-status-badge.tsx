@@ -130,7 +130,12 @@ export function KitStatusBadge({
         <TooltipProvider delayDuration={100}>
           <Tooltip>
             <TooltipTrigger asChild>
-              <span className="inline-flex">
+              {/* Focusable so a keyboard user can open the names too. */}
+              <span
+                // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- why: the tooltip opens on focus, and the chip never sits inside a link
+                tabIndex={0}
+                className="inline-flex rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-1"
+              >
                 <Badge
                   color={BADGE_COLORS.red.bg}
                   textColor={BADGE_COLORS.red.text}
