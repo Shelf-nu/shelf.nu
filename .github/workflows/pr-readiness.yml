@@ -38,7 +38,7 @@ jobs:
       statuses: write
     steps:
       - name: ⬇️ Checkout gate script (base branch)
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Default ref under pull_request_target is the base branch, so this
           # is trusted code, never the PR's.
@@ -46,7 +46,7 @@ jobs:
           persist-credentials: false
 
       - name: 🚦 Check review threads
-        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const { run } = await import(
