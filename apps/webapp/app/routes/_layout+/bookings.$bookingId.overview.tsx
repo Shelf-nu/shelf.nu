@@ -77,6 +77,7 @@ import {
   getBookingFlags,
   getDetailedPartialCheckinData,
   getDetailedPartialCheckoutData,
+  getOutOfServiceKitMembersStillToGoOut,
   removeAssets,
   reserveBooking,
   approveBooking,
@@ -466,6 +467,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       rawKits,
       modelShortfalls,
       nextReservations,
+      outOfServiceKitMembers,
     ] = await Promise.all([
       /**
        * We need to fetch the team members for the custodian filter in sidebar.
@@ -681,6 +683,17 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
             viewer: { userId, seesAllBookings: access.bookings.seeAll },
           })
         : NO_NEXT_RESERVATIONS,
+
+      /**
+       * The out-of-service members of the kits still to go out, slice or
+       * not: `bookingFlags.hasOutOfServiceAssets` counts them, so
+       * `outOfServiceAssets` names them.
+       */
+      getOutOfServiceKitMembersStillToGoOut({
+        bookingId: booking.id,
+        organizationId,
+        slices: booking.bookingAssets,
+      }),
     ]);
 
     // Index the enriched assets for lookup during per-slice projection below.
@@ -1353,7 +1366,10 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         archivedAssets: buildArchivedAssets(bookingAssets),
         // Names what `bookingFlags.hasOutOfServiceAssets` refuses over: the
         // out-of-service assets still to go out, kit members with their kit.
-        outOfServiceAssets: buildOutOfServiceAssets(bookingAssets),
+        outOfServiceAssets: buildOutOfServiceAssets(
+          bookingAssets,
+          outOfServiceKitMembers
+        ),
         totalKits: view.totalKits,
         totalValue: calculateTotalValueOfAssets({
           // Each `bookingAssets` row is built from a `BookingAsset` pivot

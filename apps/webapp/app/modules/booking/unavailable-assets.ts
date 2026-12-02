@@ -156,17 +156,22 @@ type BookingAssetOutOfServiceRow = OutOfServiceSliceState & {
  * sit on a draft, a reservation or an ongoing booking. The booking is then
  * refused at Reserve and at check-out until the asset is removed or put back
  * in service. A kit member is named with its kit, because the kit is refused
- * whole. Same shape and order rules as {@link buildUnavailableAssets};
- * `getBookingFlags` asks {@link isOutOfServiceAndStillToGoOut} for
+ * whole. A kit is judged by its current members, so a member it gained
+ * without a slice on the booking is named too, from `kitMembers`. Same shape
+ * and order rules as {@link buildUnavailableAssets}; `getBookingFlags` asks
+ * {@link isOutOfServiceAndStillToGoOut} and the same kit read for
  * `hasOutOfServiceAssets`.
  *
  * @param rows - The booking's asset rows, one per `BookingAsset` slice, each
  *   with that slice's `checkedOutAt`.
- * @returns The out-of-service assets still to go out, in the order they
- *   appear, each at most once.
+ * @param kitMembers - The out-of-service members of the kits still to go
+ *   out (`getOutOfServiceKitMembersStillToGoOut`), slice or not.
+ * @returns The out-of-service assets still to go out, rows first in the order
+ *   they appear, then the kit members no row named, each at most once.
  */
 export function buildOutOfServiceAssets(
-  rows: BookingAssetOutOfServiceRow[]
+  rows: BookingAssetOutOfServiceRow[],
+  kitMembers: UnavailableAssetRow[] = []
 ): UnavailableAssetRow[] {
   const seen = new Set<string>();
   const outOfService: UnavailableAssetRow[] = [];
@@ -179,6 +184,11 @@ export function buildOutOfServiceAssets(
       title: row.title,
       kitName: row.kit?.name ?? null,
     });
+  }
+  for (const member of kitMembers) {
+    if (seen.has(member.id)) continue;
+    seen.add(member.id);
+    outOfService.push(member);
   }
 
   return outOfService;

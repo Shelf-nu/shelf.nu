@@ -307,14 +307,16 @@ export function buildPartialCheckoutBlockers({
 
   // A kit goes out whole, so a member still to go out that is out of service
   // refuses the whole kit rather than letting the drawer send the rest of its
-  // members. A member already sent out on this booking does not hold the kit
-  // back. Kits outside the booking are left to `kits-not-in-booking`.
+  // members. The kit is judged by its current members, as the server judges
+  // it: one the booking holds no slice for has not gone out on it either. A
+  // member already sent out on this booking does not hold the kit back. Kits
+  // outside the booking are left to `kits-not-in-booking`.
   const qrIdsOfKitsWithOutOfServiceAssets = qrIdsFor(
     items,
     "kit",
     kitIdsWithOutOfServiceAssetsOf(
       kits.filter((kit) => !kitsNotInBooking.includes(kit.id)),
-      stillToGoOut
+      (member) => !bookingAssetIds.has(member.id) || stillToGoOut(member)
     )
   );
 

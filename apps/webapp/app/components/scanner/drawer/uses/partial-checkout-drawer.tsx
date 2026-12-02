@@ -1370,14 +1370,14 @@ export function KitRow({ kit }: { kit: KitFromQr }) {
       kitAssetsAll.some((asset) => asset.status === AssetStatus.IN_CUSTODY)
     ),
     // Same scope as the `kits-with-out-of-service-assets` blocker: members
-    // this booking still has to send out.
+    // this booking still has to send out, and members it holds no slice for.
     kitLabelPresets.containsOutOfServiceAssets(
       outOfServiceMemberTitlesOf(
         kit,
         (member) =>
-          bookingAssetIds.has(member.id) &&
-          !isAssetCheckedOut(member) &&
-          !(checkedInAssetIds ?? []).includes(member.id)
+          !bookingAssetIds.has(member.id) ||
+          (!isAssetCheckedOut(member) &&
+            !(checkedInAssetIds ?? []).includes(member.id))
       )
     ),
     // Custom preset for "not in booking"

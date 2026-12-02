@@ -12,6 +12,8 @@
  *
  * @see {@link file://./org-validation.server.ts}
  */
+import type { NullableFilter } from "@helpers/out-of-service-booking-world";
+import { matchesNullable } from "@helpers/out-of-service-booking-world";
 import { db } from "~/database/db.server";
 import { ShelfError } from "./error";
 import {
@@ -1020,7 +1022,7 @@ describe("assertAssetsAreInService", () => {
               id: { in: string[] };
               organizationId: string;
               archivedAt?: null | { not: null };
-              outOfServiceAt?: { not: null };
+              outOfServiceAt?: NullableFilter;
             };
           }) =>
             Promise.resolve(
@@ -1030,8 +1032,7 @@ describe("assertAssetsAreInService", () => {
                     where.id.in.includes(r.id) &&
                     r.organizationId === where.organizationId &&
                     (where.archivedAt !== null || r.archivedAt === null) &&
-                    (where.outOfServiceAt === undefined ||
-                      r.outOfServiceAt !== null)
+                    matchesNullable(r.outOfServiceAt, where.outOfServiceAt)
                 )
                 .map(({ id, title }) => ({ id, title }))
             )

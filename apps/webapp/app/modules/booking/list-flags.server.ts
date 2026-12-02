@@ -45,10 +45,12 @@ import {
   checkoutSessionsToLogsByAsset,
   computeSlicesRemainingToCheckOut,
 } from "./checkout-attribution";
+import { outOfServiceKitMemberWhere } from "./kit-holds.server";
 import {
   OUT_OF_SERVICE_ASSET,
   SLICE_STILL_TO_GO_OUT,
 } from "./out-of-service-guard.server";
+import { resolveSliceKitIds } from "./slice-kit-attribution";
 import {
   decorateBookingsWithStockConflicts,
   type BookingForStockConflictLookup,
@@ -150,9 +152,11 @@ export async function getBookingIdsWithUnavailableAssets({
  * Reserve and Check out refuse such a booking until the asset is removed or
  * put back in service, so the row can say so before the click. Asked per
  * slice: only a slice the booking has not sent out counts, so an asset taken
- * out of service while it was out on the booking does not flag it. Kit
- * members count, as their slices do. Settled bookings are left alone, for the
- * reason {@link SETTLED_BOOKING_STATUSES} gives.
+ * out of service while it was out on the booking does not flag it. A kit
+ * still to go out counts when one of its current members is out of service,
+ * slice or not, see {@link getBookingIdsWithOutOfServiceKitMembers}. Settled
+ * bookings are left alone, for the reason {@link SETTLED_BOOKING_STATUSES}
+ * gives.
  *
  * @param args.bookingIds - Booking ids on the current page
  * @param args.organizationId - Caller's organization, which scopes the query
@@ -168,26 +172,33 @@ export async function getBookingIdsWithOutOfServiceAssets({
 }: {
   bookingIds: string[];
   organizationId: string;
-  db?: Pick<typeof db, "booking">;
+  db?: Pick<typeof db, "booking" | "assetKit" | "bookingAsset">;
 }): Promise<Set<string>> {
   if (bookingIds.length === 0) {
     return new Set();
   }
 
   try {
-    const rows = await dbOrTx.booking.findMany({
-      where: {
-        id: { in: bookingIds },
-        organizationId,
-        status: { notIn: SETTLED_BOOKING_STATUSES },
-        bookingAssets: {
-          some: { ...SLICE_STILL_TO_GO_OUT, asset: OUT_OF_SERVICE_ASSET },
+    const [rows, flaggedThroughKits] = await Promise.all([
+      dbOrTx.booking.findMany({
+        where: {
+          id: { in: bookingIds },
+          organizationId,
+          status: { notIn: SETTLED_BOOKING_STATUSES },
+          bookingAssets: {
+            some: { ...SLICE_STILL_TO_GO_OUT, asset: OUT_OF_SERVICE_ASSET },
+          },
         },
-      },
-      select: { id: true },
-    });
+        select: { id: true },
+      }),
+      getBookingIdsWithOutOfServiceKitMembers({
+        bookingIds,
+        organizationId,
+        db: dbOrTx,
+      }),
+    ]);
 
-    return new Set(rows.map((row) => row.id));
+    return new Set([...rows.map((row) => row.id), ...flaggedThroughKits]);
   } catch (cause) {
     throw new ShelfError({
       cause,
@@ -197,6 +208,117 @@ export async function getBookingIdsWithOutOfServiceAssets({
       label,
     });
   }
+}
+
+/**
+ * The subset of `bookingIds` holding a kit still to go out with a current
+ * member that is out of service and not yet sent out on that booking.
+ *
+ * The page-wide form of the booking page's question
+ * (`getOutOfServiceKitMembersStillToGoOut`): members are matched by the
+ * guard's own `outOfServiceKitMemberWhere` through the kit's `AssetKit` rows,
+ * so a member the kit gained without a slice on the booking counts; a slice
+ * holds a kit as `resolveSliceKitIds` says. "Not sent out on that booking" is
+ * the guard's exception, answered per booking from the member's own slices.
+ *
+ * Bounded per page: one read of the workspace's out-of-service kit members,
+ * which ends the lookup when there are none, then one read of the page's
+ * slices holding their kits, and one more only for slices written before
+ * `sourceKitId` existed.
+ */
+async function getBookingIdsWithOutOfServiceKitMembers({
+  bookingIds,
+  organizationId,
+  db: dbOrTx,
+}: {
+  bookingIds: string[];
+  organizationId: string;
+  db: Pick<typeof db, "assetKit" | "bookingAsset">;
+}): Promise<Set<string>> {
+  const members = await dbOrTx.assetKit.findMany({
+    where: { organizationId, ...outOfServiceKitMemberWhere() },
+    select: {
+      kitId: true,
+      asset: {
+        select: {
+          id: true,
+          bookingAssets: {
+            where: {
+              bookingId: { in: bookingIds },
+              checkedOutAt: { not: null },
+            },
+            select: { bookingId: true },
+          },
+        },
+      },
+    },
+  });
+  if (members.length === 0) return new Set();
+
+  const kitIds = [...new Set(members.map((member) => member.kitId))];
+  const slices = await dbOrTx.bookingAsset.findMany({
+    where: {
+      bookingId: { in: bookingIds },
+      booking: { organizationId, status: { notIn: SETTLED_BOOKING_STATUSES } },
+      ...SLICE_STILL_TO_GO_OUT,
+      // The three shapes a slice holds a kit through. The second is resolved
+      // below, as its kit is only named by its membership row.
+      OR: [
+        { sourceKitId: { in: kitIds } },
+        { sourceKitId: null, assetKitId: { not: null } },
+        {
+          sourceKitId: null,
+          assetKitId: null,
+          asset: {
+            type: AssetType.INDIVIDUAL,
+            assetKits: { some: { kitId: { in: kitIds } } },
+          },
+        },
+      ],
+    },
+    select: {
+      bookingId: true,
+      assetKitId: true,
+      sourceKitId: true,
+      asset: { select: { type: true, assetKits: { select: { kitId: true } } } },
+    },
+  });
+
+  const legacyAssetKitIds = slices.flatMap((slice) =>
+    !slice.sourceKitId && slice.assetKitId ? [slice.assetKitId] : []
+  );
+  const kitIdByAssetKitId = new Map(
+    legacyAssetKitIds.length === 0
+      ? []
+      : (
+          await dbOrTx.assetKit.findMany({
+            where: { id: { in: legacyAssetKitIds }, organizationId },
+            select: { id: true, kitId: true },
+          })
+        ).map((row) => [row.id, row.kitId])
+  );
+
+  const flagged = new Set<string>();
+  for (const slice of slices) {
+    const sliceKitIds = resolveSliceKitIds(
+      {
+        assetKitId: slice.assetKitId,
+        sourceKitId: slice.sourceKitId,
+        assetKits: slice.asset.assetKits,
+        assetType: slice.asset.type,
+      },
+      kitIdByAssetKitId
+    );
+    const holdsKitBack = members.some(
+      (member) =>
+        sliceKitIds.has(member.kitId) &&
+        !member.asset.bookingAssets.some(
+          (sentOut) => sentOut.bookingId === slice.bookingId
+        )
+    );
+    if (holdsKitBack) flagged.add(slice.bookingId);
+  }
+  return flagged;
 }
 
 /**

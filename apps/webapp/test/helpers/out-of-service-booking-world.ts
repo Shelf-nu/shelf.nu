@@ -97,10 +97,14 @@ export const assetKitId = (assetId: string) => `ak-${assetId}`;
 /** The `BookingAsset` id of an asset's slice. */
 export const sliceId = (assetId: string) => `slice-${assetId}`;
 
-type NullableFilter = null | { not: null } | undefined;
+/** A Prisma filter on a nullable column, as the guards write it. */
+export type NullableFilter = null | { not: null } | undefined;
 
 /** Whether a nullable column matches `null` / `{ not: null }` / "any". */
-function matchesNullable(value: unknown, filter: NullableFilter): boolean {
+export function matchesNullable(
+  value: unknown,
+  filter: NullableFilter
+): boolean {
   if (filter === undefined) return true;
   return filter === null ? value === null : value !== null;
 }

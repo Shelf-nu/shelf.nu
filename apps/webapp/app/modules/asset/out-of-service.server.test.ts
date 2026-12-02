@@ -394,13 +394,17 @@ describe("takeAssetOutOfService", () => {
       () => Promise.resolve([readAsIndividual]) as never
     );
 
-    await takeAssetOutOfService({
-      assetId: "q1",
-      organizationId: ORG,
-      userId: USER,
-      reason: "Broken",
-      until: null,
-    });
+    // The write changes no row, so the take-out is refused rather than
+    // reported as done.
+    await expect(
+      takeAssetOutOfService({
+        assetId: "q1",
+        organizationId: ORG,
+        userId: USER,
+        reason: "Broken",
+        until: null,
+      })
+    ).rejects.toMatchObject({ status: 500, shouldBeCaptured: true });
 
     expect(rowOf("q1")).toEqual(before);
     expect(store.events).toEqual([]);
@@ -815,6 +819,58 @@ describe("bulkPutAssetsBackInService", () => {
       ["ASSET_BACK_IN_SERVICE", "b2"],
     ]);
     expect(store.notes.map((n) => n.assetId)).toEqual(["b1", "b2"]);
+  });
+});
+
+describe("a write never describes a row it did not change", () => {
+  /**
+   * Stages a re-read under the lock that still sees a2 as it was, while a2
+   * has already left its starting state, so the write's own WHERE skips it.
+   *
+   * @param change - What happened to a2 in between
+   */
+  function staleReadUnderLock(change: (row: AssetRow) => void) {
+    // why: a re-read that disagrees with the write cannot happen while the
+    // row lock holds, so the lock stub is where the case is staged.
+    vi.mocked(lockAssetsForArchiveGuard).mockImplementationOnce(() => {
+      const stale = store.assets.map((row) => ({ ...row }));
+      change(rowOf("a2"));
+      vi.mocked(db.asset.findMany).mockResolvedValueOnce(stale as never);
+      return Promise.resolve();
+    });
+  }
+
+  it("refuses a take-out that would note a row it did not write, and writes nothing", async () => {
+    store.assets = [asset("a1"), asset("a2")];
+    staleReadUnderLock((row) => {
+      row.archivedAt = EARLIER;
+    });
+
+    await expect(
+      bulkTakeAssetsOutOfService({
+        ...BULK,
+        assetIds: ["a1", "a2"],
+        reason: "Broken",
+        until: null,
+      })
+    ).rejects.toMatchObject({ status: 500, shouldBeCaptured: true });
+    expect(rowOf("a1").outOfServiceAt).toBeNull();
+    expect(store.events).toEqual([]);
+    expect(store.notes).toEqual([]);
+  });
+
+  it("refuses a put-back that would note a row it did not write, and writes nothing", async () => {
+    store.assets = [brokenAsset("a1"), brokenAsset("a2")];
+    staleReadUnderLock((row) => {
+      row.outOfServiceAt = null;
+    });
+
+    await expect(
+      bulkPutAssetsBackInService({ ...BULK, assetIds: ["a1", "a2"] })
+    ).rejects.toMatchObject({ status: 500, shouldBeCaptured: true });
+    expect(rowOf("a1").outOfServiceAt).toEqual(EARLIER);
+    expect(store.events).toEqual([]);
+    expect(store.notes).toEqual([]);
   });
 });
 
