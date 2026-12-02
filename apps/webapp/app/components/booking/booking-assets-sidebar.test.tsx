@@ -177,17 +177,20 @@ function makeBooking({
 function makePayload({
   asset,
   bookedQuantity,
+  dispositionedBySlice = {},
 }: {
   asset: ReturnType<typeof makeQtAsset>;
   bookedQuantity: number;
+  /** Units back per `BookingAsset.id`; the row above is slice `ba-1`. */
+  dispositionedBySlice?: Record<string, number>;
 }) {
   return {
     error: null,
     bookingAssets: [
       { id: "ba-1", quantity: bookedQuantity, assetKitId: null, asset },
     ],
-    dispositionedByAsset: {},
-    dispositionBreakdownByAsset: {},
+    dispositionedBySlice,
+    dispositionBreakdownBySlice: {},
     checkedOutByAsset: {},
   };
 }
@@ -321,7 +324,7 @@ describe("BookingAssetsSidebar QT stock badges", () => {
     // Global asset.status CHECKED_OUT (quick-checkout, all-at-once path) —
     // `effectiveStatus` falls through to this raw status since none of the
     // sidebar's own qty-progress branches apply (no checkedOutByAsset /
-    // dispositionedByAsset entries supplied).
+    // dispositionedBySlice entries supplied).
     const asset = makeQtAsset({ status: "CHECKED_OUT" });
     const booking = makeBooking({ status: "ONGOING" });
     fetcher.data = makePayload({ asset, bookedQuantity: 22 });
@@ -366,6 +369,49 @@ describe("BookingAssetsSidebar QT stock badges", () => {
 
     expect(badge).toHaveTextContent("AVAILABLE");
     expect(badge).not.toHaveTextContent("IN_CUSTODY");
+  });
+});
+
+describe("BookingAssetsSidebar units back per slice", () => {
+  it("compares a row's booked units with the units back on that slice", async () => {
+    // The pool is also booked through a kit on this booking, where 1 more
+    // unit came back. That unit belongs to the kit's row, not this one.
+    const asset = makeQtAsset({ status: "CHECKED_OUT" });
+    fetcher.data = makePayload({
+      asset,
+      bookedQuantity: 2,
+      dispositionedBySlice: { "ba-1": 2, "ba-2-kit": 1 },
+    });
+
+    render(
+      <BookingAssetsSidebar booking={makeBooking({ status: "ONGOING" })} />
+    );
+
+    await openSidebar();
+    await screen.findByTestId("asset-status-badge");
+
+    expect(screen.getByText("/ 2")).toBeInTheDocument();
+    expect(screen.getByText("2")).toBeInTheDocument();
+    expect(screen.queryByText("3")).not.toBeInTheDocument();
+  });
+
+  it("shows the plain booked count for a slice with nothing back", async () => {
+    const asset = makeQtAsset({ status: "CHECKED_OUT" });
+    fetcher.data = makePayload({
+      asset,
+      bookedQuantity: 2,
+      dispositionedBySlice: { "ba-2-kit": 1 },
+    });
+
+    render(
+      <BookingAssetsSidebar booking={makeBooking({ status: "ONGOING" })} />
+    );
+
+    await openSidebar();
+    await screen.findByTestId("asset-status-badge");
+
+    expect(screen.queryByText("/ 2")).not.toBeInTheDocument();
+    expect(screen.getByText(/×\s*2/)).toBeInTheDocument();
   });
 });
 
