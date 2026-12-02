@@ -402,6 +402,88 @@ export async function assertKitsHaveActiveAssets(
 }
 
 /**
+ * The kit members that hold their kit back from starting anything: out of
+ * service and not archived. Archived members are left out, as kit custody and
+ * kit bookings leave them out; one that is also out of service would
+ * otherwise block the kit while invisible on it.
+ *
+ * @param sentOutOnBookingId A booking that holds the kits. A member that
+ *   booking has already sent out (its slice there carries `checkedOutAt`)
+ *   started before it went out of service, so it is left out too.
+ * @returns An `AssetKit` filter, for a kit's `assetKits` relation or for
+ *   `assetKit` reads
+ */
+export function outOfServiceKitMemberWhere(sentOutOnBookingId?: string) {
+  return {
+    asset: {
+      archivedAt: null,
+      outOfServiceAt: { not: null },
+      ...(sentOutOnBookingId && {
+        bookingAssets: {
+          none: {
+            bookingId: sentOutOnBookingId,
+            checkedOutAt: { not: null },
+          },
+        },
+      }),
+    },
+  } satisfies Prisma.AssetKitWhereInput;
+}
+
+/**
+ * The kits among `kitIds` that hold a member {@link outOfServiceKitMemberWhere}
+ * matches, each with those members ordered by title.
+ *
+ * Members are read through the kit's current `AssetKit` memberships, so a
+ * member is counted whether or not a booking holding the kit has a slice for
+ * it. The one read behind {@link assertKitsHaveNoOutOfServiceAssets}, and
+ * behind the booking page's flag and names, so the page and the refusal judge
+ * a kit alike.
+ *
+ * @param client Pass the active `tx` when called inside a transaction.
+ * @param args.kitIds Kit ids; deduplicated here.
+ * @param args.organizationId The caller's validated workspace; kits outside
+ *   it are ignored.
+ * @param args.ignoreMembersSentOutOnBookingId See
+ *   {@link outOfServiceKitMemberWhere}.
+ * @returns The kits, in no particular order; empty when none qualifies.
+ */
+export async function findKitsWithOutOfServiceMembers(
+  client: Pick<ExtendedPrismaClient, "kit">,
+  {
+    kitIds,
+    organizationId,
+    ignoreMembersSentOutOnBookingId,
+  }: {
+    kitIds: string[];
+    organizationId: string;
+    ignoreMembersSentOutOnBookingId?: string;
+  }
+) {
+  if (kitIds.length === 0) return [];
+
+  const outOfServiceMember = outOfServiceKitMemberWhere(
+    ignoreMembersSentOutOnBookingId
+  );
+  return client.kit.findMany({
+    where: {
+      id: { in: [...new Set(kitIds)] },
+      organizationId,
+      assetKits: { some: outOfServiceMember },
+    },
+    select: {
+      id: true,
+      name: true,
+      assetKits: {
+        where: outOfServiceMember,
+        select: { asset: { select: { id: true, title: true } } },
+        orderBy: { asset: { title: "asc" } },
+      },
+    },
+  });
+}
+
+/**
  * Refuses kits that hold an out-of-service member, naming each kit and its
  * out-of-service members (`kitsWithOutOfServiceAssetsRefusal` in
  * `@shelf/labels`).
@@ -409,10 +491,7 @@ export async function assertKitsHaveActiveAssets(
  * A kit is one physical unit, so it is refused whole: the member is never
  * silently dropped. Call it on every path that starts something on a kit
  * (custody, adding to a booking, reserve, check-out), never on one that ends
- * it. Members are read through the kit's `AssetKit` memberships. Archived
- * members are ignored, as kit custody and kit bookings leave them out; an
- * archived member that is also out of service would otherwise block the kit
- * while invisible on it.
+ * it. Members are judged by {@link findKitsWithOutOfServiceMembers}.
  *
  * Read-only. Inside a transaction, call it after the members' row lock
  * (`lockAssetsForArchiveGuard`) so a take-out committing in between is seen.
@@ -455,36 +534,10 @@ export async function assertKitsHaveNoOutOfServiceAssets(
   if (kitIds.length === 0) return;
 
   const uniqueKitIds = [...new Set(kitIds)];
-  const outOfServiceMember = {
-    asset: {
-      archivedAt: null,
-      outOfServiceAt: { not: null },
-      ...(ignoreMembersSentOutOnBookingId && {
-        bookingAssets: {
-          none: {
-            bookingId: ignoreMembersSentOutOnBookingId,
-            checkedOutAt: { not: null },
-          },
-        },
-      }),
-    },
-  } satisfies Prisma.AssetKitWhereInput;
-
-  const kits = await client.kit.findMany({
-    where: {
-      id: { in: uniqueKitIds },
-      organizationId,
-      assetKits: { some: outOfServiceMember },
-    },
-    select: {
-      id: true,
-      name: true,
-      assetKits: {
-        where: outOfServiceMember,
-        select: { asset: { select: { id: true, title: true } } },
-        orderBy: { asset: { title: "asc" } },
-      },
-    },
+  const kits = await findKitsWithOutOfServiceMembers(client, {
+    kitIds: uniqueKitIds,
+    organizationId,
+    ignoreMembersSentOutOnBookingId,
   });
   if (kits.length === 0) return;
 

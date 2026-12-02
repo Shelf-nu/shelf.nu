@@ -146,12 +146,50 @@ export function buildPutBackInServiceNote(actorLink: string): string {
 }
 
 /**
+ * Refuses a write that changed fewer rows than it was handed, so no note or
+ * event ever describes a row that did not change. The writers are handed only
+ * rows read under the row lock, so the counts agree; a mismatch is a broken
+ * invariant, thrown inside the transaction so nothing of it commits.
+ *
+ * @param args.written - The rows the update changed
+ * @param args.assetIds - The rows it was handed
+ * @param args.organizationId - The caller's workspace, for the error report
+ * @param args.direction - Which change, for the message
+ * @throws {ShelfError} 500 when the two differ
+ */
+function assertWroteEveryRow({
+  written,
+  assetIds,
+  organizationId,
+  direction,
+}: {
+  written: number;
+  assetIds: string[];
+  organizationId: string;
+  direction: Direction;
+}): void {
+  if (written === assetIds.length) return;
+  throw new ShelfError({
+    cause: null,
+    status: 500,
+    message:
+      direction === "take-out"
+        ? "Something went wrong while taking the assets out of service. Nothing was changed."
+        : "Something went wrong while putting the assets back in service. Nothing was changed.",
+    additionalData: { organizationId, assetIds, written },
+    label,
+  });
+}
+
+/**
  * Writes the take-out for assets that are individual, not archived and in
- * service, with one event and one note per asset changed. The WHERE
- * re-asserts the starting state, so a row that left it is not written.
+ * service, with one event and one note per asset. The WHERE re-asserts the
+ * starting state; every id handed in must still be in it, or nothing is
+ * written ({@link assertWroteEveryRow}).
  *
  * @param tx - The take-out transaction
- * @returns How many rows were written; nothing else is written when it is 0
+ * @returns How many rows were written
+ * @throws {ShelfError} 500 when a row handed in was not written
  */
 async function writeTakeOut(
   tx: OutOfServiceTx,
@@ -187,6 +225,12 @@ async function writeTakeOut(
       outOfServiceById: userId,
     },
   });
+  assertWroteEveryRow({
+    written: count,
+    assetIds,
+    organizationId,
+    direction: "take-out",
+  });
   if (count === 0) return 0;
 
   await recordEvents(
@@ -216,11 +260,13 @@ async function writeTakeOut(
 
 /**
  * Clears the out-of-service state of assets that are out of service and not
- * archived, with one event and one note per asset changed. The WHERE
- * re-asserts the starting state, so a row that left it is not written.
+ * archived, with one event and one note per asset. The WHERE re-asserts the
+ * starting state; every id handed in must still be in it, or nothing is
+ * written ({@link assertWroteEveryRow}).
  *
  * @param tx - The put-back transaction
- * @returns How many rows were written; nothing else is written when it is 0
+ * @returns How many rows were written
+ * @throws {ShelfError} 500 when a row handed in was not written
  */
 async function writePutBack(
   tx: OutOfServiceTx,
@@ -249,6 +295,12 @@ async function writePutBack(
       outOfServiceUntil: null,
       outOfServiceById: null,
     },
+  });
+  assertWroteEveryRow({
+    written: count,
+    assetIds,
+    organizationId,
+    direction: "put-back",
   });
   if (count === 0) return 0;
 

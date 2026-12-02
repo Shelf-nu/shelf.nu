@@ -88,7 +88,6 @@ import {
 import { isArchivedAsset } from "@/lib/archived-assets";
 import {
   assetMoreMenu,
-  localDateString,
   outOfServiceActionFor,
   outOfServiceCard,
   putBackInServiceConfirmMessage,
@@ -167,7 +166,7 @@ export default function AssetDetailScreen() {
   const { colors } = useTheme();
   const styles = useStyles();
   // Render dates in the acting user's format preferences + timezone.
-  const { formatDate, formatDateTime } = useDateFormatter();
+  const { prefs, formatDate, formatDateTime } = useDateFormatter();
 
   // Asset data
   const {
@@ -670,7 +669,10 @@ export default function AssetDetailScreen() {
   // the take-out or put-back action (through "More", which they all reach).
   // An archived asset keeps its out-of-service card, since reinstating leaves
   // the state as it is, but is offered no action while archived.
-  const serviceCard = outOfServiceCard(asset, localDateString(new Date()));
+  const serviceCard = outOfServiceCard(asset, {
+    now: new Date(),
+    timeZone: prefs.timeZone,
+  });
   const serviceAction = outOfServiceActionFor({
     canManage: canManageService,
     asset,

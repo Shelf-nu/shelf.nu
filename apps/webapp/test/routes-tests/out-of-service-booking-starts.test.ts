@@ -45,6 +45,7 @@ import {
   committedWrites,
   resetBookingWorld,
 } from "@helpers/out-of-service-booking-world";
+import { rawText } from "@helpers/recording-db";
 import { accessFor } from "@helpers/role-access";
 import { getMobileUserContext } from "~/modules/api/mobile-auth.server";
 import { mobileOutOfServiceRefusalFrom } from "~/modules/api/mobile-out-of-service.server";
@@ -56,6 +57,8 @@ import {
   checkoutBooking,
   checkoutRemainingAssets,
   createBooking,
+  getBookingFlags,
+  getOutOfServiceKitMembersStillToGoOut,
   partialCheckoutBooking,
   processBooking,
   reserveBooking,
@@ -229,11 +232,6 @@ type Row = {
   message: string;
   outOfServiceAssetIds: string[];
   outOfServiceKitIds?: string[];
-  /**
-   * The refusal comes after the transaction's first write and rolls it back.
-   * Left out, the refusal comes before any write at all.
-   */
-  refusedByRollback?: true;
 };
 
 const newBooking = () => ({
@@ -532,9 +530,6 @@ const ROWS: Row[] = [
     message: SENTENCES.checkoutKit,
     outOfServiceAssetIds: [LENS],
     outOfServiceKitIds: [KIT.id],
-    // Which kits a batch moves is known only once its slices are attributed,
-    // so the kit refusal follows the batch's first writes and undoes them.
-    refusedByRollback: true,
   },
   {
     name: "checkoutRemainingAssets (overview Check out remaining, bookings list Check out remaining)",
@@ -555,6 +550,33 @@ const ROWS: Row[] = [
       }),
     message: SENTENCES.checkout,
     outOfServiceAssetIds: [DRILL],
+  },
+  {
+    name: "checkoutRemainingAssets holding a kit (overview Check out remaining, bookings list Check out remaining)",
+    world: (broken) => ({
+      status: "ONGOING",
+      assets: [lens(broken), body, saw],
+      slices: [
+        { assetId: LENS, viaKit: true },
+        { assetId: BODY, viaKit: true },
+        { assetId: SAW, checkedOut: true },
+      ],
+    }),
+    // The remaining items include the out-of-service member itself; the kit
+    // is refused whole, with the kit named, not the member as a loose asset.
+    run: () =>
+      checkoutRemainingAssets({
+        formData: emptyForm(),
+        request: new Request("http://localhost/bookings/booking-1"),
+        bookingId: BOOKING_ID,
+        organizationId: ORG,
+        userId: USER,
+        authSession: { userId: USER } as never,
+        provenance: { surface: "web", method: "quick" },
+      }),
+    message: SENTENCES.checkoutKit,
+    outOfServiceAssetIds: [LENS],
+    outOfServiceKitIds: [KIT.id],
   },
   {
     name: "fulfilAndCheckOut of a reservation that already holds the asset (overview fulfil-and-checkout, POST /api/mobile/bookings/fulfil-and-checkout)",
@@ -655,9 +677,8 @@ describe.each(ROWS)("$name", (row) => {
       }),
     });
     expect(committedWrites(fake)).toEqual([]);
-    // Refused before the first write, unless the row says the refusal undoes
-    // its transaction.
-    expect(fake.rolledBack.length > 0).toBe(Boolean(row.refusedByRollback));
+    // Refused before the first write: nothing was written to roll back.
+    expect(fake.rolledBack).toEqual([]);
   });
 
   it("completes and commits its writes when the asset is in service", async () => {
@@ -775,6 +796,120 @@ describe("only what would leave is refused", () => {
     );
 
     expect(mobileOutOfServiceRefusalFrom(error)).toBeNull();
+  });
+});
+
+describe("the booking page judges a kit by its current members, as the server does", () => {
+  /** The page's flag and the kit members its tooltip names. */
+  async function pageVerdict(slices: World["slices"]) {
+    const flags = await getBookingFlags({
+      id: BOOKING_ID,
+      organizationId: ORG,
+      assetIds: slices.map((slice) => slice.assetId),
+      ...bookingWindow("DRAFT"),
+    });
+    const members = await getOutOfServiceKitMembersStillToGoOut({
+      bookingId: BOOKING_ID,
+      organizationId: ORG,
+    });
+    return { flagged: flags.hasOutOfServiceAssets, members };
+  }
+
+  it("names a member that joined the kit without a slice on the booking, which Reserve refuses", async () => {
+    // Lens is in Camera Kit but has no slice here: the kit gained it after it
+    // was booked.
+    const slices = [{ assetId: BODY, viaKit: true }];
+    resetBookingWorld(fake, {
+      status: "DRAFT",
+      assets: [lens(true), body],
+      slices,
+    });
+
+    expect(await pageVerdict(slices)).toEqual({
+      flagged: true,
+      members: [{ id: LENS, title: "Lens", kitName: KIT.name }],
+    });
+    const refusal = mobileOutOfServiceRefusalFrom(
+      await errorOf(() =>
+        reserveBooking({
+          id: BOOKING_ID,
+          organizationId: ORG,
+          hints: HINTS,
+          alertsOrgOnReservation: false,
+          actorApprovalSetting: null,
+          tags: [],
+          userId: USER,
+          name: "Shoot",
+          custodianTeamMemberId: "tm-1",
+          ...bookingWindow("DRAFT"),
+        })
+      )
+    );
+    expect(refusal).toMatchObject({
+      message: SENTENCES.reserveKit,
+      outOfServiceKitIds: [KIT.id],
+      outOfServiceAssetIds: [LENS],
+    });
+  });
+
+  it("ignores an archived member", async () => {
+    const slices = [{ assetId: BODY, viaKit: true }];
+    resetBookingWorld(fake, {
+      status: "DRAFT",
+      assets: [{ ...lens(true), archived: true }, body],
+      slices,
+    });
+
+    expect(await pageVerdict(slices)).toEqual({ flagged: false, members: [] });
+  });
+
+  it("ignores a member this booking already sent out", async () => {
+    const slices = [
+      { assetId: LENS, viaKit: true, checkedOut: true },
+      { assetId: BODY, viaKit: true },
+    ];
+    resetBookingWorld(fake, {
+      status: "ONGOING",
+      assets: [lens(true), body],
+      slices,
+    });
+
+    expect(await pageVerdict(slices)).toEqual({ flagged: false, members: [] });
+  });
+});
+
+describe("lock order", () => {
+  /** The tables the transaction row-locked, in the order it locked them. */
+  const lockedTables = () =>
+    fake.log
+      .filter((call) => call.model === "$raw")
+      .map((call) => /FROM "(\w+)"/.exec(rawText(call.args))?.[1]);
+
+  it("a partial check-out of a kit locks the kit row before its members' asset rows", async () => {
+    // Kit row first, then asset rows: the order a kit's membership change and
+    // its custody assign take, so none of them deadlocks against another.
+    resetBookingWorld(fake, {
+      status: "ONGOING",
+      assets: [lens(false), body, saw],
+      slices: [
+        { assetId: LENS, viaKit: true },
+        { assetId: BODY, viaKit: true },
+        { assetId: SAW, checkedOut: true },
+      ],
+    });
+
+    const error = await errorOf(() =>
+      partialCheckoutBooking({
+        id: BOOKING_ID,
+        organizationId: ORG,
+        assetIds: [LENS, BODY],
+        userId: USER,
+        hints: HINTS,
+      })
+    );
+
+    expect(error).toBeNull();
+    expect(lockedTables().slice(0, 3)).toEqual(["Booking", "Kit", "Asset"]);
   });
 });
 

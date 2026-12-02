@@ -414,6 +414,17 @@ describe("buildPartialCheckoutBlockers", () => {
     );
   });
 
+  it("kits-with-out-of-service-assets: a member the kit gained without a slice on the booking still refuses the kit", () => {
+    // The server judges a kit by its current members, so m3 counts although
+    // the booking holds no row for it.
+    const built = build({
+      qr1: kitItem("k1", {
+        members: [{ id: "m1" }, { id: "m3", outOfServiceAt: OUT }],
+      }),
+    });
+    expect(activeIds(built)).toEqual(["kits-with-out-of-service-assets"]);
+  });
+
   it("invalid-codes: a code that resolved to nothing", () => {
     const built = build({ qr1: { error: "No such code" } });
     expect(activeIds(built)).toEqual(["invalid-codes"]);

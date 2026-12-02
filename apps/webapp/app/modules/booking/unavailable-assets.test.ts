@@ -213,6 +213,32 @@ describe("buildOutOfServiceAssets", () => {
       ])
     ).toEqual([]);
   });
+
+  it("adds the kits' current out-of-service members, each named once", () => {
+    expect(
+      buildOutOfServiceAssets(
+        [
+          { id: "a", title: "Drill", outOfServiceAt: BROKEN, kit: null },
+          {
+            id: "c",
+            title: "Lens",
+            outOfServiceAt: BROKEN,
+            kit: { name: "Camera Kit" },
+          },
+        ],
+        [
+          // A member with a slice of its own is already named by its row.
+          { id: "c", title: "Lens", kitName: "Camera Kit" },
+          // A member the kit gained after it was booked has no row.
+          { id: "d", title: "Flash", kitName: "Camera Kit" },
+        ]
+      )
+    ).toEqual([
+      { id: "a", title: "Drill", kitName: null },
+      { id: "c", title: "Lens", kitName: "Camera Kit" },
+      { id: "d", title: "Flash", kitName: "Camera Kit" },
+    ]);
+  });
 });
 
 describe("outOfServiceBookingReason", () => {

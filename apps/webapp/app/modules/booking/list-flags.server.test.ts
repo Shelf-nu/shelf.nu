@@ -41,8 +41,14 @@ vitest.mock("~/database/db.server", () => ({
     consumptionLog: {
       findMany: vitest.fn().mockResolvedValue([]),
     },
-    // A field reference, compared by identity in the captured `where`.
-    bookingAsset: { fields: { quantity: "BookingAsset.quantity" } },
+    assetKit: {
+      findMany: vitest.fn().mockResolvedValue([]),
+    },
+    bookingAsset: {
+      // A field reference, compared by identity in the captured `where`.
+      fields: { quantity: "BookingAsset.quantity" },
+      findMany: vitest.fn().mockResolvedValue([]),
+    },
   },
 }));
 
@@ -907,5 +913,82 @@ describe("getBookingIdsWithOutOfServiceAssets", () => {
 
     expect(flagged).toEqual(new Set());
     expect(findManyMock).not.toHaveBeenCalled();
+  });
+
+  describe("a kit is judged by its current members", () => {
+    const assetKitFindMany = db.assetKit.findMany as unknown as ReturnType<
+      typeof vitest.fn
+    >;
+    const sliceFindMany = db.bookingAsset.findMany as unknown as ReturnType<
+      typeof vitest.fn
+    >;
+
+    afterEach(() => {
+      assetKitFindMany.mockReset().mockResolvedValue([]);
+      sliceFindMany.mockReset().mockResolvedValue([]);
+    });
+
+    /**
+     * Camera Kit holds Lens, out of service, which b2 already sent out.
+     * b1, b2 and b3 hold the kit through a slice still to go out: b1 through
+     * Body's kit-driven slice, b2 through a slice written before `sourceKitId`
+     * existed, b3 through Body booked on its own.
+     */
+    function answerKitReads() {
+      assetKitFindMany.mockImplementation(
+        ({ where }: { where: { id?: unknown } }) =>
+          Promise.resolve(
+            where.id
+              ? // The legacy slice's membership row.
+                [{ id: "ak-body", kitId: "kit-camera" }]
+              : [
+                  {
+                    kitId: "kit-camera",
+                    asset: { id: "lens", bookingAssets: [{ bookingId: "b2" }] },
+                  },
+                ]
+          )
+      );
+      const body = {
+        type: "INDIVIDUAL",
+        assetKits: [{ kitId: "kit-camera" }],
+      };
+      sliceFindMany.mockResolvedValue([
+        {
+          bookingId: "b1",
+          assetKitId: "ak-body",
+          sourceKitId: "kit-camera",
+          asset: body,
+        },
+        {
+          bookingId: "b2",
+          assetKitId: "ak-body",
+          sourceKitId: null,
+          asset: body,
+        },
+        { bookingId: "b3", assetKitId: null, sourceKitId: null, asset: body },
+      ]);
+    }
+
+    it("flags a booking whose kit gained an out-of-service member it has no slice for", async () => {
+      answerKitReads();
+
+      const flagged = await getBookingIdsWithOutOfServiceAssets({
+        bookingIds: ["b1", "b2", "b3"],
+        organizationId: ORG_ID,
+      });
+
+      // b2 already sent Lens out, so Lens does not hold its kit back there.
+      expect(flagged).toEqual(new Set(["b1", "b3"]));
+      // The guard's own member predicate: out of service, not archived.
+      expect(assetKitFindMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            organizationId: ORG_ID,
+            asset: { archivedAt: null, outOfServiceAt: { not: null } },
+          },
+        })
+      );
+    });
   });
 });

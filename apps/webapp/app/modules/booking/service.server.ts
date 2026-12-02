@@ -89,7 +89,9 @@ import { stripMarkdocDelimiters } from "~/modules/audit/note-content.server";
 import {
   assertKitsCheckoutable,
   assertKitsHaveActiveAssets,
+  findKitsWithOutOfServiceMembers,
   getKitIdsHeldByOtherLiveBookings,
+  lockKitsForHolderCheck,
 } from "~/modules/booking/kit-holds.server";
 import type { BookingStartGuardClient } from "~/modules/booking/out-of-service-guard.server";
 import {
@@ -319,6 +321,7 @@ import type {
   ClashingBooking,
   SchedulerData,
 } from "./types";
+import type { UnavailableAssetRow } from "./unavailable-assets";
 import { isOutOfServiceAndStillToGoOut } from "./unavailable-assets";
 import {
   assertBookingIsCheckinable,
@@ -11248,6 +11251,34 @@ export async function partialCheckoutBooking({
     }
 
     /**
+     * The kits this batch may take out, and the ones it takes out for certain.
+     *
+     * Any slice of an asset in the batch may leave, so every kit holding one is
+     * locked before the asset rows. A kit leaves for certain when the batch
+     * names one of its slices: a disposition tagged with that slice, or an
+     * INDIVIDUAL asset, whose slice here is the one that goes. An untagged
+     * quantity claim is split across its asset's slices only inside the
+     * transaction, so the kits it reaches are judged there, once the split is
+     * known.
+     */
+    const batchAssetIds = new Set(assetIdsToCheckOut);
+    const taggedSliceIds = new Set(
+      dispositions.flatMap((d) => (d.bookingAssetId ? [d.bookingAssetId] : []))
+    );
+    const kitIdsBatchMayTake = new Set<string>();
+    const kitIdsBatchTakes = new Set<string>();
+    for (const ba of bookingFound.bookingAssets) {
+      if (!batchAssetIds.has(ba.asset.id)) continue;
+      const named =
+        taggedSliceIds.has(ba.id) ||
+        (ba.asset.type !== AssetType.QUANTITY_TRACKED && !ba.checkedOutAt);
+      for (const kitId of acquireKitIdsBySliceId.get(ba.id) ?? []) {
+        kitIdsBatchMayTake.add(kitId);
+        if (named) kitIdsBatchTakes.add(kitId);
+      }
+    }
+
+    /**
      * Per-asset qty-checkout summary populated INSIDE the tx and consumed by the
      * post-tx note pipeline. Mirror of {@link QtyDispositionSummary} from the
      * check-IN side but unidirectional — only `checkedOut` + `remainingAfter`.
@@ -11345,19 +11376,30 @@ export async function partialCheckoutBooking({
          * An out-of-service asset does not leave. Only the assets this batch
          * sends out are judged, so the other items of a booking that holds an
          * out-of-service asset can still be scanned out, and a batch naming
-         * one (a scan, or "Check out remaining") is refused with it named.
+         * one (a scan, or "Check out remaining") is refused with it named. A
+         * kit the batch takes is judged first, so a member of it is refused
+         * with its kit named, never as a loose asset.
          *
-         * Locked first, the lock taking an asset out of service takes, and
-         * before the quantity locks below, which cover a subset of these rows.
+         * Kit rows first, then asset rows: the order the kit custody and kit
+         * membership paths lock in, so none of them deadlocks against this
+         * one. The asset lock is the one taking an asset out of service takes,
+         * and comes before the quantity locks below, which cover a subset of
+         * these rows.
          */
+        await lockKitsForHolderCheck(tx, {
+          kitIds: [...kitIdsBatchMayTake],
+          organizationId,
+        });
         await lockAssetsForArchiveGuard(tx, assetIdsToCheckOut, organizationId);
         await assertBookingStartIsInService(
           {
             assetIds: assetIdsToCheckOut,
+            kitIds: [...kitIdsBatchTakes],
             organizationId,
             action: "checkout",
             fix: "remove-from-booking",
             actorUserId: userId,
+            bookingId: id,
           },
           tx
         );
@@ -12157,7 +12199,9 @@ export async function partialCheckoutBooking({
         });
         // A kit goes out whole, so none of its units leave while a member
         // that is still to go out is out of service. A member this booking
-        // already sent out does not hold the rest of its kit back.
+        // already sent out does not hold the rest of its kit back. Asked again
+        // here for the kits an untagged quantity claim reached, which are
+        // known only once the claim is split across its slices.
         await assertBookingStartIsInService(
           {
             assetIds: [],
@@ -17951,6 +17995,73 @@ export async function getKitIdsBySlice({
   return kitIdsBySliceId;
 }
 
+/**
+ * The out-of-service members of the kits a booking still has to send out,
+ * each named with its kit: what Reserve and Check out refuse a kit over.
+ *
+ * Judged as {@link assertBookingDeparturesAreInService} judges them. The kits
+ * come from the slices not yet sent out, resolved as a check-out resolves
+ * them, and each kit is read by its current members
+ * (`findKitsWithOutOfServiceMembers`), so a member the kit gained without a
+ * slice on this booking counts. Archived members, and members this booking
+ * already sent out, do not.
+ *
+ * @param args.bookingId - The booking
+ * @param args.organizationId - The caller's validated workspace
+ * @param args.slices - The booking's rows, when the caller has already read
+ *   them org-scoped. Left out, they are read here
+ * @returns The members, kit by kit, each kit's members by title
+ */
+export async function getOutOfServiceKitMembersStillToGoOut({
+  bookingId,
+  organizationId,
+  slices,
+}: {
+  bookingId: Booking["id"];
+  organizationId: Organization["id"];
+  slices?: DepartureSlice[];
+}): Promise<UnavailableAssetRow[]> {
+  const stillToGoOut: DepartureSlice[] = slices
+    ? slices.filter((slice) => !slice.checkedOutAt)
+    : await db.bookingAsset.findMany({
+        where: {
+          bookingId,
+          booking: { organizationId },
+          ...SLICE_STILL_TO_GO_OUT,
+        },
+        select: {
+          id: true,
+          assetId: true,
+          assetKitId: true,
+          sourceKitId: true,
+          checkedOutAt: true,
+          asset: {
+            select: { type: true, assetKits: { select: { kitId: true } } },
+          },
+        },
+      });
+
+  const kitIds = await getKitIdsToAcquire({
+    slices: stillToGoOut,
+    organizationId,
+  });
+  const kits = await findKitsWithOutOfServiceMembers(db, {
+    kitIds,
+    organizationId,
+    ignoreMembersSentOutOnBookingId: bookingId,
+  });
+
+  const kitById = new Map(kits.map((kit) => [kit.id, kit]));
+  return kitIds.flatMap((kitId) => {
+    const kit = kitById.get(kitId);
+    return (kit?.assetKits ?? []).map(({ asset }) => ({
+      id: asset.id,
+      title: asset.title,
+      kitName: kit?.name ?? null,
+    }));
+  });
+}
+
 export async function getBookingFlags(
   booking: Pick<Booking, "id" | "from" | "to"> & {
     assetIds: Asset["id"][];
@@ -18100,9 +18211,10 @@ export async function getBookingFlags(
   // slice keeps naming its kit through `sourceKitId` after its asset leaves it.
   let hasKitsInCustody = false;
   // An out-of-service asset still to go out holds Reserve and Check out back,
-  // kit members included. Read per slice, because "still to go out" is the
-  // slice's own marker, never `Asset.status`. Named on the page by
-  // `buildOutOfServiceAssets`, which asks the same question.
+  // and so does a kit still to go out with an out-of-service member, slice or
+  // not, as the server judges it. Read per slice, because "still to go out"
+  // is the slice's own marker, never `Asset.status`. Named on the page by
+  // `buildOutOfServiceAssets`, which asks the same two questions.
   let hasOutOfServiceAssets = false;
   if (hasAssets) {
     const slices = await db.bookingAsset.findMany({
@@ -18112,6 +18224,7 @@ export async function getBookingFlags(
       },
       select: {
         id: true,
+        assetId: true,
         assetKitId: true,
         sourceKitId: true,
         checkedOutAt: true,
@@ -18125,13 +18238,21 @@ export async function getBookingFlags(
         },
       },
     });
-    hasOutOfServiceAssets = slices.some((slice) =>
-      isOutOfServiceAndStillToGoOut({
-        checkedOutAt: slice.checkedOutAt,
-        archivedAt: slice.asset.archivedAt,
-        outOfServiceAt: slice.asset.outOfServiceAt,
-      })
-    );
+    hasOutOfServiceAssets =
+      slices.some((slice) =>
+        isOutOfServiceAndStillToGoOut({
+          checkedOutAt: slice.checkedOutAt,
+          archivedAt: slice.asset.archivedAt,
+          outOfServiceAt: slice.asset.outOfServiceAt,
+        })
+      ) ||
+      (
+        await getOutOfServiceKitMembersStillToGoOut({
+          bookingId: booking.id,
+          organizationId: booking.organizationId,
+          slices,
+        })
+      ).length > 0;
     const kitIds = await getKitIdsToAcquire({
       slices,
       organizationId: booking.organizationId,

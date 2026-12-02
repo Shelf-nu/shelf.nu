@@ -15,6 +15,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
+import { calendarDayKey } from "@shelf/datetime";
+
 import {
   activeOutOfServiceMembers,
   assetBadgeState,
@@ -25,7 +27,6 @@ import {
   bookingsHoldingAssetSentence,
   kitOutOfServiceAssets,
   listCarriesOutOfService,
-  localDateString,
   markOutOfServiceRows,
   outOfServiceActionFor,
   outOfServiceCard,
@@ -213,17 +214,39 @@ describe("kits", () => {
 });
 
 describe("the asset screen's card", () => {
-  test("today is this device's local calendar date", () => {
-    assert.equal(localDateString(new Date(2026, 0, 5, 23, 59)), "2026-01-05");
-    assert.equal(localDateString(new Date(2026, 11, 31, 0, 0)), "2026-12-31");
+  /** Noon UTC on `day`, for a member in UTC: today is `day`. */
+  const at = (day: string) => ({
+    now: new Date(`${day}T12:00:00.000Z`),
+    timeZone: "UTC",
+  });
+
+  test("the expected-back date passes at midnight in the member's zone, not the device's", () => {
+    // 10:30 UTC on 2 December is already 3 December on Kiritimati (UTC+14),
+    // and still 2 December on any device from UTC-11 to UTC+13.
+    const now = new Date("2026-12-02T10:30:00.000Z");
+    const asset = { outOfServiceAt: OUT_AT, outOfServiceUntil: "2026-12-02" };
+    assert.notEqual(
+      calendarDayKey(now),
+      calendarDayKey(now, "Pacific/Kiritimati")
+    );
+
+    assert.equal(
+      outOfServiceCard(asset, { now, timeZone: "Pacific/Kiritimati" })?.overdue,
+      true
+    );
+    assert.equal(
+      outOfServiceCard(asset, { now, timeZone: "America/Los_Angeles" })
+        ?.overdue,
+      false
+    );
   });
 
   test("an asset in service, or from a server without the state, has no card", () => {
     assert.equal(
-      outOfServiceCard({ outOfServiceAt: null }, "2026-12-01"),
+      outOfServiceCard({ outOfServiceAt: null }, at("2026-12-01")),
       null
     );
-    assert.equal(outOfServiceCard({}, "2026-12-01"), null);
+    assert.equal(outOfServiceCard({}, at("2026-12-01")), null);
   });
 
   test("the card carries the reason, since when and the bare expected-back date", () => {
@@ -234,7 +257,7 @@ describe("the asset screen's card", () => {
           outOfServiceReason: "Cracked propeller",
           outOfServiceUntil: "2026-12-15",
         },
-        "2026-12-01"
+        at("2026-12-01")
       ),
       {
         reason: "Cracked propeller",
@@ -257,7 +280,7 @@ describe("the asset screen's card", () => {
           outOfServiceUntil: null,
           outOfServiceByName: "Countess Ada",
         },
-        "2026-12-01"
+        at("2026-12-01")
       )?.by,
       "Countess Ada"
     );
@@ -265,21 +288,21 @@ describe("the asset screen's card", () => {
 
   test("the card names nobody once that member is gone, or on an older server", () => {
     const gone = { outOfServiceAt: OUT_AT, outOfServiceByName: null };
-    assert.equal(outOfServiceCard(gone, "2026-12-01")?.by, null);
+    assert.equal(outOfServiceCard(gone, at("2026-12-01"))?.by, null);
     assert.equal(
-      outOfServiceCard({ outOfServiceAt: OUT_AT }, "2026-12-01")?.by,
+      outOfServiceCard({ outOfServiceAt: OUT_AT }, at("2026-12-01"))?.by,
       null
     );
   });
 
   test("the expected-back date reads overdue only once it has passed", () => {
     const asset = { outOfServiceAt: OUT_AT, outOfServiceUntil: "2026-12-01" };
-    assert.equal(outOfServiceCard(asset, "2026-12-01")?.overdue, false);
-    assert.equal(outOfServiceCard(asset, "2026-12-02")?.overdue, true);
+    assert.equal(outOfServiceCard(asset, at("2026-12-01"))?.overdue, false);
+    assert.equal(outOfServiceCard(asset, at("2026-12-02"))?.overdue, true);
     assert.equal(
       outOfServiceCard(
         { outOfServiceAt: OUT_AT, outOfServiceUntil: null },
-        "2027-01-01"
+        at("2027-01-01")
       )?.overdue,
       false
     );

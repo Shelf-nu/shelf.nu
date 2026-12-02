@@ -24,6 +24,8 @@ import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { mobileUserContext } from "@helpers/mobile-user-context";
+import type { NullableFilter } from "@helpers/out-of-service-booking-world";
+import { matchesNullable } from "@helpers/out-of-service-booking-world";
 import type { DbCall } from "@helpers/recording-db";
 import { idsOf, rawText, writesIn } from "@helpers/recording-db";
 import { permissionContext } from "@helpers/role-access";
@@ -86,7 +88,7 @@ type AssetWhere = {
   id?: string | { in?: string[] };
   organizationId?: string;
   archivedAt?: null | { not: null };
-  outOfServiceAt?: { not: null };
+  outOfServiceAt?: NullableFilter;
 };
 
 /**
@@ -234,7 +236,7 @@ function assetsMatching(where: AssetWhere = {}): AssetRow[] {
         (where.archivedAt === null
           ? asset.archivedAt === null
           : asset.archivedAt !== null)) &&
-      (where.outOfServiceAt === undefined || asset.outOfServiceAt !== null)
+      matchesNullable(asset.outOfServiceAt, where.outOfServiceAt)
   );
 }
 
