@@ -13,11 +13,13 @@ import { createActionArgs } from "@mocks/remix";
 import { assertIsDataWithResponseInit } from "@helpers/assertions";
 import { permissionContext } from "@helpers/role-access";
 
+import { resolveAssetIdsForBulkOperation } from "~/modules/asset/bulk-operations-helper.server";
 import {
   processBooking,
   updateBookingAssets,
 } from "~/modules/booking/service.server";
 import { getUserByID } from "~/modules/user/service.server";
+import { ALL_SELECTED_KEY } from "~/utils/list";
 import * as rolesServer from "~/utils/roles.server";
 
 import { action } from "~/routes/api+/assets.add-to-booking";
@@ -47,6 +49,22 @@ vi.mock("~/modules/user/service.server", () => ({ getUserByID: vi.fn() }));
 // why: pushes to a server-sent-events emitter with no test transport.
 vi.mock("~/utils/emitter/send-notification.server", () => ({
   sendNotification: vi.fn(),
+}));
+// why: select-all expansion queries filtered assets and user/org preferences from DB.
+vi.mock("~/modules/asset/bulk-operations-helper.server", () => ({
+  resolveAssetIdsForBulkOperation: vi.fn(),
+}));
+vi.mock("~/modules/asset/last-audit-date-access.server", () => ({
+  lastAuditDateAccessFor: vi.fn().mockReturnValue(undefined),
+}));
+vi.mock("~/modules/asset/list-scope.server", () => ({
+  resolveBookableListScope: vi.fn().mockReturnValue(undefined),
+}));
+vi.mock("~/modules/asset-index-settings/service.server", () => ({
+  getAssetIndexSettings: vi.fn().mockResolvedValue({}),
+}));
+vi.mock("~/utils/date-format.server", () => ({
+  resolveUserFormatPrefsById: vi.fn().mockResolvedValue({ timeZone: "UTC" }),
 }));
 
 /** A booking that already holds both of the assets being added. */
@@ -197,6 +215,61 @@ describe("add assets to an existing booking", () => {
           bookings: expect.objectContaining({ seeAll: true }),
         }),
         hints: expect.objectContaining({ timeZone: expect.any(String) }),
+      })
+    );
+  });
+
+  it("expands ALL_SELECTED_KEY using currentSearchParams before adding to booking", async () => {
+    vi.mocked(resolveAssetIdsForBulkOperation).mockResolvedValue([
+      "asset-10",
+      "asset-11",
+    ]);
+    vi.mocked(processBooking).mockResolvedValue({
+      finalAssetIds: ["asset-10", "asset-11"],
+      bookingInfo: { bookingAssets: [] },
+    } as never);
+    vi.mocked(updateBookingAssets).mockResolvedValue({
+      id: "booking-1",
+      name: "Shoot",
+    } as never);
+    vi.mocked(getUserByID).mockResolvedValue({
+      id: "user-1",
+      firstName: "Ada",
+      lastName: "Lovelace",
+      displayName: "Ada",
+    } as never);
+
+    const body = new URLSearchParams({
+      id: "booking-1",
+      currentSearchParams: "status=active&q=camera",
+    });
+    body.append("assetsIds[]", ALL_SELECTED_KEY);
+
+    await action(
+      createActionArgs({
+        request: new Request("http://localhost/api/assets/add-to-booking", {
+          method: "POST",
+          body,
+        }),
+        context: { getSession: () => ({ userId: "user-1" }) } as never,
+      })
+    );
+
+    expect(resolveAssetIdsForBulkOperation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        assetIds: [ALL_SELECTED_KEY],
+        currentSearchParams: "status=active&q=camera",
+      })
+    );
+    expect(processBooking).toHaveBeenCalledWith(
+      "booking-1",
+      ["asset-10", "asset-11"],
+      expect.any(String),
+      expect.any(Object)
+    );
+    expect(updateBookingAssets).toHaveBeenCalledWith(
+      expect.objectContaining({
+        assetIds: ["asset-10", "asset-11"],
       })
     );
   });

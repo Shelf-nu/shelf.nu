@@ -1,6 +1,11 @@
 import type { Prisma } from "@prisma/client";
 import { data, type ActionFunctionArgs } from "react-router";
 import { addAssetsToExistingBookingSchema } from "~/components/assets/assets-index/add-assets-to-existing-booking-dialog";
+import { resolveAssetIdsForBulkOperation } from "~/modules/asset/bulk-operations-helper.server";
+import { lastAuditDateAccessFor } from "~/modules/asset/last-audit-date-access.server";
+import { resolveBookableListScope } from "~/modules/asset/list-scope.server";
+import { CurrentSearchParamsSchema } from "~/modules/asset/utils.server";
+import { getAssetIndexSettings } from "~/modules/asset-index-settings/service.server";
 import {
   processBooking,
   updateBookingAssets,
@@ -8,9 +13,11 @@ import {
 import { createNotes } from "~/modules/note/service.server";
 import { getUserByID } from "~/modules/user/service.server";
 import { getClientHint } from "~/utils/client-hints";
+import { resolveUserFormatPrefsById } from "~/utils/date-format.server";
 import { sendNotification } from "~/utils/emitter/send-notification.server";
 import { makeShelfError, ShelfError } from "~/utils/error";
 import { assertIsPost, payload, error, parseData } from "~/utils/http.server";
+import { ALL_SELECTED_KEY } from "~/utils/list";
 import { wrapLinkForNote, wrapUserLinkForNote } from "~/utils/markdoc-wrappers";
 import {
   PermissionAction,
@@ -30,7 +37,13 @@ export async function action({ request, context }: ActionFunctionArgs) {
   try {
     assertIsPost(request);
 
-    const { organizationId, access } = await requirePermission({
+    const {
+      organizationId,
+      canUseBarcodes,
+      role,
+      access,
+      currentOrganization,
+    } = await requirePermission({
       userId,
       request,
       entity: PermissionEntity.booking,
@@ -38,13 +51,46 @@ export async function action({ request, context }: ActionFunctionArgs) {
     });
 
     const formData = await request.formData();
-    const { id, assetsIds, addOnlyRestAssets } = parseData(
+    const {
+      id,
+      assetsIds: selectedAssetIds,
+      addOnlyRestAssets,
+      currentSearchParams,
+    } = parseData(
       formData,
-      addAssetsToExistingBookingSchema,
+      addAssetsToExistingBookingSchema.and(CurrentSearchParamsSchema),
       {
         additionalData: { userId },
       }
     );
+
+    let assetsIds = selectedAssetIds;
+    if (assetsIds.includes(ALL_SELECTED_KEY)) {
+      const settings = await getAssetIndexSettings({
+        userId,
+        organizationId,
+        canUseBarcodes,
+        role,
+      });
+      const { timeZone } = await resolveUserFormatPrefsById(
+        userId,
+        getClientHint(request)
+      );
+      assetsIds = await resolveAssetIdsForBulkOperation({
+        assetIds: selectedAssetIds,
+        organizationId,
+        currentSearchParams,
+        settings,
+        timeZone,
+        allowedTeamMemberIds: "all",
+        custodySearchScope: "all",
+        lastAuditDateAccess: lastAuditDateAccessFor(
+          access,
+          currentOrganization
+        ),
+        bookableScope: resolveBookableListScope({ access, userId }),
+      });
+    }
 
     let { finalAssetIds, bookingInfo } = await processBooking(
       id,

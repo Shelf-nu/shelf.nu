@@ -16,7 +16,12 @@ import { db } from "~/database/db.server";
 import { hasGetAllValue } from "~/hooks/use-model-filters";
 import { useRoleAccess } from "~/hooks/use-role-access";
 import { useUserData } from "~/hooks/use-user-data";
+import { resolveAssetIdsForBulkOperation } from "~/modules/asset/bulk-operations-helper.server";
+import { lastAuditDateAccessFor } from "~/modules/asset/last-audit-date-access.server";
+import { resolveBookableListScope } from "~/modules/asset/list-scope.server";
 import { isQuantityTracked } from "~/modules/asset/utils";
+import { CurrentSearchParamsSchema } from "~/modules/asset/utils.server";
+import { getAssetIndexSettings } from "~/modules/asset-index-settings/service.server";
 import { resolveBookingCustodian } from "~/modules/booking/booking-custodian.server";
 import { DRAFT_CREATED_MESSAGE } from "~/modules/booking/constants";
 import type { KitSliceSpec } from "~/modules/booking/service.server";
@@ -51,6 +56,7 @@ import {
   getCurrentSearchParams,
   parseData,
 } from "~/utils/http.server";
+import { ALL_SELECTED_KEY } from "~/utils/list";
 import { isPersonalOrg } from "~/utils/organization";
 import {
   PermissionAction,
@@ -67,13 +73,18 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const { userId } = authSession;
 
   try {
-    const { organizationId, currentOrganization, access } =
-      await requirePermission({
-        userId: authSession?.userId,
-        request,
-        entity: PermissionEntity.booking,
-        action: PermissionAction.create,
-      });
+    const {
+      organizationId,
+      currentOrganization,
+      canUseBarcodes,
+      role,
+      access,
+    } = await requirePermission({
+      userId: authSession?.userId,
+      request,
+      entity: PermissionEntity.booking,
+      action: PermissionAction.create,
+    });
 
     if (isPersonalOrg(currentOrganization)) {
       throw new ShelfError({
@@ -147,13 +158,18 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const { userId } = authSession;
 
   try {
-    const { organizationId, currentOrganization, access } =
-      await requirePermission({
-        userId: authSession?.userId,
-        request,
-        entity: PermissionEntity.booking,
-        action: PermissionAction.create,
-      });
+    const {
+      organizationId,
+      currentOrganization,
+      canUseBarcodes,
+      role,
+      access,
+    } = await requirePermission({
+      userId: authSession?.userId,
+      request,
+      entity: PermissionEntity.booking,
+      action: PermissionAction.create,
+    });
 
     // SECURITY: mirror the loader guard on the action. Bookings cannot be
     // created in personal workspaces; without this check a crafted POST could
@@ -193,7 +209,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
         workingHours,
         bookingSettings,
         bypassTimeLimits: access.policy.bookings.bypassTimeLimits,
-      }),
+      }).and(CurrentSearchParamsSchema),
       {
         // Expected user-input validation (e.g. "Start date must be at least N
         // hours from now") — a 400, not a server error. Don't capture to
@@ -209,6 +225,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
       assetIds,
       description,
       tags: commaSeparatedTags,
+      currentSearchParams,
       // Use the schema-coerced instants rather than re-parsing the raw form
       // field: `coerceLocalDate` accepts second precision via `fromISO`, while
       // DATE_TIME_FORMAT is minute-only, so a value the schema accepted could
@@ -304,6 +321,29 @@ export async function action({ context, request }: ActionFunctionArgs) {
       standaloneAssetIds = standaloneAssetIds.filter(
         (id) => !kitMemberIds.has(id)
       );
+    }
+
+    if (standaloneAssetIds.includes(ALL_SELECTED_KEY)) {
+      const settings = await getAssetIndexSettings({
+        userId,
+        organizationId,
+        canUseBarcodes,
+        role,
+      });
+      standaloneAssetIds = await resolveAssetIdsForBulkOperation({
+        assetIds: standaloneAssetIds,
+        organizationId,
+        currentSearchParams,
+        settings,
+        timeZone: prefs.timeZone,
+        allowedTeamMemberIds: "all",
+        custodySearchScope: "all",
+        lastAuditDateAccess: lastAuditDateAccessFor(
+          access,
+          currentOrganization
+        ),
+        bookableScope: resolveBookableListScope({ access, userId }),
+      });
     }
 
     const booking = await createBooking({

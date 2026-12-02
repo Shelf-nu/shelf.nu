@@ -79,6 +79,23 @@ vi.mock("~/utils/emitter/send-notification.server", () => ({
   sendNotification: vi.fn(),
 }));
 
+// why: select-all expansion queries filtered assets and user/org preferences from DB
+vi.mock("~/modules/asset/bulk-operations-helper.server", () => ({
+  resolveAssetIdsForBulkOperation: vi.fn(),
+}));
+vi.mock("~/modules/asset/last-audit-date-access.server", () => ({
+  lastAuditDateAccessFor: vi.fn().mockReturnValue(undefined),
+}));
+vi.mock("~/modules/asset/list-scope.server", () => ({
+  resolveBookableListScope: vi.fn().mockReturnValue(undefined),
+}));
+vi.mock("~/modules/asset-index-settings/service.server", () => ({
+  getAssetIndexSettings: vi.fn().mockResolvedValue({}),
+}));
+vi.mock("~/utils/date-format.server", () => ({
+  resolveUserFormatPrefsById: vi.fn().mockResolvedValue({ timeZone: "UTC" }),
+}));
+
 // why: controlling form data parsing and response formatting for predictable test behavior
 // why: stands in for parseData + BookingFormSchema so these cases can exercise
 // the action's org-scoping and redirect behaviour without building a payload
@@ -95,10 +112,15 @@ vi.mock("~/utils/http.server", () => ({
     // them undefined makes the action's "dates are required" guard fire.
     const startDate = formData.get("startDate");
     const endDate = formData.get("endDate");
+    const currentSearchParams = formData.get("currentSearchParams");
     return {
       name,
       custodian,
-      assetIds: [],
+      assetIds: formData.getAll("assetIds[]") as string[],
+      currentSearchParams:
+        typeof currentSearchParams === "string"
+          ? currentSearchParams
+          : undefined,
       description: null,
       tags: "",
       startDate: startDate ? new Date(startDate) : undefined,
@@ -550,6 +572,60 @@ describe("bookings/new - kit with an archived member", () => {
       expect.objectContaining({
         assetIds: [],
         kitSlices: [activeSlice],
+      })
+    );
+  });
+});
+
+describe("bookings/new - select all expansion", () => {
+  it("expands ALL_SELECTED_KEY using currentSearchParams when creating a booking", async () => {
+    const { resolveAssetIdsForBulkOperation } = await import(
+      "~/modules/asset/bulk-operations-helper.server"
+    );
+    const { ALL_SELECTED_KEY } = await import("~/utils/list");
+
+    requirePermissionMock.mockResolvedValue({
+      ...permissionContext({ roles: [OrganizationRoles.ADMIN] }),
+      organizationId: "org-1",
+    } as any);
+    mockGetTeamMember.mockResolvedValue({
+      id: "team-member-123",
+      userId: "user-456",
+    });
+    vi.mocked(resolveAssetIdsForBulkOperation).mockResolvedValue([
+      "asset-10",
+      "asset-11",
+    ]);
+
+    const formData = new FormData();
+    formData.set("name", "Select All Booking");
+    formData.set("startDate", "2024-01-01T10:00");
+    formData.set("endDate", "2024-01-02T10:00");
+    formData.set(
+      "custodian",
+      JSON.stringify({ id: "team-member-123", name: "Valid Team Member" })
+    );
+    formData.append("assetIds[]", ALL_SELECTED_KEY);
+    formData.set("currentSearchParams", "status=active&q=camera");
+
+    const request = new Request("https://example.com/bookings/new", {
+      method: "POST",
+      body: formData,
+    });
+
+    const response = await action(createActionArgs({ request }));
+
+    expect((response as Response).status).toBe(302);
+    expect(resolveAssetIdsForBulkOperation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        assetIds: [ALL_SELECTED_KEY],
+        organizationId: "org-1",
+        currentSearchParams: "status=active&q=camera",
+      })
+    );
+    expect(vi.mocked(createBooking)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        assetIds: ["asset-10", "asset-11"],
       })
     );
   });
