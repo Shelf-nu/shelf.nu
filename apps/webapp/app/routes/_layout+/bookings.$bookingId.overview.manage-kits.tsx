@@ -891,7 +891,8 @@ export default function AddKitsToBooking() {
     const _disabledBulkItems = items.reduce<ListItemData[]>((acc, kit) => {
       const { isKitUnavailable } = getKitAvailabilityStatus(
         kit as unknown as KitForBooking,
-        booking.id
+        booking.id,
+        { alreadyOnBooking: bookingKitIds.includes(kit.id) }
       );
       if (isKitUnavailable) {
         acc.push(kit);
@@ -901,7 +902,7 @@ export default function AddKitsToBooking() {
     }, []);
 
     setDisabledBulkItems(_disabledBulkItems);
-  }, [booking.id, items, setDisabledBulkItems]);
+  }, [booking.id, bookingKitIds, items, setDisabledBulkItems]);
 
   return (
     <Tabs
@@ -984,7 +985,8 @@ export default function AddKitsToBooking() {
           navigate={(_kitId, kit) => {
             const { isKitUnavailable } = getKitAvailabilityStatus(
               kit as KitForBooking,
-              booking.id
+              booking.id,
+              { alreadyOnBooking: bookingKitIds.includes(kit.id) }
             );
             if (isKitUnavailable) {
               return;

@@ -17,7 +17,7 @@
  * Refusals reach the app as `{ error: { message } }`: 400 for an invalid
  * reason or date, a quantity-tracked asset or an archived asset; 409 for one
  * already out of service; 403 without the grant; 404 for an asset outside the
- * workspace.
+ * workspace (both methods).
  *
  * @see {@link file://./../../_layout+/assets.$assetId.tsx} the web intent
  * @see {@link file://./../../../modules/asset/out-of-service.server.ts}
@@ -37,6 +37,7 @@ import { parseMobileBody } from "~/modules/api/mobile-body.server";
 import { TakeOutOfServiceSchema } from "~/modules/asset/out-of-service-schema";
 import {
   countActiveBookingsHoldingAsset,
+  findAssetForChange,
   takeAssetOutOfService,
 } from "~/modules/asset/out-of-service.server";
 import { makeShelfError, ShelfError } from "~/utils/error";
@@ -94,6 +95,11 @@ export async function loader({ request }: LoaderFunctionArgs) {
       });
     }
 
+    // The same 404 the POST answers for an asset outside the workspace.
+    await findAssetForChange({
+      assetId,
+      organizationId: caller.organizationId,
+    });
     const activeBookingCount = await countActiveBookingsHoldingAsset({
       assetId,
       organizationId: caller.organizationId,

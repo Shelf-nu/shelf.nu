@@ -225,6 +225,30 @@ describe("getKitAvailabilityStatus: out-of-service members", () => {
     expect(result.isKitUnavailable).toBe(true);
   });
 
+  it("keeps a kit the booking already holds pickable over an out-of-service member, so it can be taken off", () => {
+    const kit = kitOf([member("m1"), member("m2", { outOfServiceAt: OUT })]);
+
+    const held = getKitAvailabilityStatus(kit, CURRENT_BOOKING_ID, {
+      alreadyOnBooking: true,
+    });
+
+    // The member is still named for the label; it only stops locking the row.
+    expect(held.outOfServiceMembers).toEqual([
+      { id: "m2", title: "Member m2" },
+    ]);
+    expect(held.isKitUnavailable).toBe(false);
+  });
+
+  it("keeps a held kit unavailable for the reasons that were there before", () => {
+    const emptyKit = kitOf([]);
+
+    expect(
+      getKitAvailabilityStatus(emptyKit, CURRENT_BOOKING_ID, {
+        alreadyOnBooking: true,
+      }).isKitUnavailable
+    ).toBe(true);
+  });
+
   it("leaves a kit with every member in service available", () => {
     const result = getKitAvailabilityStatus(
       kitOf([member("m1"), member("m2")]),

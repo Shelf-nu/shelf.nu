@@ -8,13 +8,16 @@
  * "already sent out on this booking"), so a refusal comes from the guard's own
  * predicate shape rather than from a canned answer.
  *
- * Two things the plain recording client does not model, added here:
+ * Three things the plain recording client does not model, added here:
  * - the booking row lock (`SELECT status FROM "Booking" ... FOR UPDATE`)
  *   answers the world's status, so the services get past it;
+ * - slices created through the booking (`bookingAssets: { create }`) join
+ *   the world, so a later transaction of the same flow reads them;
  * - a transaction that throws rolls back: the writes it logged are moved to
- *   `rolledBack`, as the database would discard them. "Nothing written" then
- *   means nothing committed, and `rolledBack` says whether a refusal came
- *   before the transaction's first write or after it.
+ *   `rolledBack`, as the database would discard them, and the world is put
+ *   back as it was. "Nothing written" then means nothing committed, and
+ *   `rolledBack` says whether a refusal came before the transaction's first
+ *   write or after it.
  *
  * @see {@link file://./recording-db.ts}
  * @see {@link file://./../routes-tests/out-of-service-booking-starts.test.ts}
@@ -332,7 +335,20 @@ function worldReaders(state: BookingWorldState) {
             },
           ];
     }
-    return activeMembers().length > 0 ? [{ ...KIT, status: "AVAILABLE" }] : [];
+    return activeMembers().length > 0
+      ? [
+          {
+            ...KIT,
+            status: "AVAILABLE",
+            assetKits: activeMembers().map((asset) => ({
+              id: assetKitId(asset.id),
+              assetId: asset.id,
+              quantity: 1,
+              asset: assetRow(asset),
+            })),
+          },
+        ]
+      : [];
   };
 
   const membershipsFor = (where: Record<string, unknown> = {}) => {
@@ -452,6 +468,25 @@ function worldReaders(state: BookingWorldState) {
       return { count: named ?? (Array.isArray(data) ? data.length : 1) };
     }
     if (model === "booking") {
+      // Slices created through the booking (the scan-to-add path) are on it
+      // for every later read, until a rollback restores the world.
+      const created = (
+        data as { bookingAssets?: { create?: unknown } } | undefined
+      )?.bookingAssets?.create;
+      if (Array.isArray(created) && where?.id === BOOKING_ID) {
+        state.world = {
+          ...world(),
+          slices: [
+            ...world().slices,
+            ...(
+              created as { assetId: string; assetKitId: string | null }[]
+            ).map((row) => ({
+              assetId: row.assetId,
+              viaKit: row.assetKitId !== null,
+            })),
+          ],
+        };
+      }
       return {
         ...bookingRow(),
         ...(method === "create" ? { id: "booking-new" } : {}),
@@ -492,6 +527,7 @@ export function createBookingWorldDb(state: BookingWorldState): object {
               return Promise.all(work as unknown[]);
             }
             const mark = state.log.length;
+            const worldBefore = state.world;
             try {
               return await (work as (tx: unknown) => unknown)(client);
             } catch (cause) {
@@ -499,6 +535,7 @@ export function createBookingWorldDb(state: BookingWorldState): object {
               const dropped = writesIn(state.log.slice(mark));
               state.rolledBack.push(...dropped);
               state.log = state.log.filter((call) => !dropped.includes(call));
+              state.world = worldBefore;
               throw cause;
             }
           };

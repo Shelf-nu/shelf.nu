@@ -97,7 +97,8 @@ type FormState = {
 type FormAction =
   | { type: "openChanged"; open: boolean }
   | { type: "submitted"; clientErrors: FieldErrors }
-  | { type: "edited"; answer: unknown };
+  /** `response` is the fetcher's raw last answer, never the filtered one. */
+  | { type: "edited"; response: unknown };
 
 function formReducer(state: FormState, action: FormAction): FormState {
   switch (action.type) {
@@ -113,9 +114,9 @@ function formReducer(state: FormState, action: FormAction): FormState {
       // Most keystrokes change nothing; keep the same state so they do not
       // re-render the dialog.
       return Object.keys(state.clientErrors).length === 0 &&
-        state.dismissedAnswer === action.answer
+        state.dismissedAnswer === action.response
         ? state
-        : { ...state, clientErrors: {}, dismissedAnswer: action.answer };
+        : { ...state, clientErrors: {}, dismissedAnswer: action.response };
   }
 }
 
@@ -277,7 +278,9 @@ export function TakeOutOfServiceDialog({
                   ? `${REASON_HINT_ID} ${REASON_ERROR_ID}`
                   : REASON_HINT_ID
               }
-              onChange={() => dispatch({ type: "edited", answer })}
+              onChange={() =>
+                dispatch({ type: "edited", response: fetcher.data })
+              }
             />
             <p id={REASON_HINT_ID} className="text-sm text-gray-500">
               Between {OUT_OF_SERVICE_REASON_MIN_LENGTH} and{" "}
@@ -298,7 +301,9 @@ export function TakeOutOfServiceDialog({
             clearable
             disabled={disabled}
             error={untilError}
-            onChange={() => dispatch({ type: "edited", answer })}
+            onChange={() =>
+              dispatch({ type: "edited", response: fetcher.data })
+            }
           />
 
           {impact.isLoading ? (

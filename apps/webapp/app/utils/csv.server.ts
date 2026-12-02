@@ -703,10 +703,14 @@ export const buildCsvExportDataFromAssets = ({
             // Free text; formatValueForCsv applies the formula guard to it.
             value = asset.outOfServiceReason ?? "";
             break;
-          case "outOfServiceUntil":
-            // A calendar date with no time, written bare so no zone shifts it.
-            value = toOutOfServiceDateString(asset.outOfServiceUntil) ?? "";
+          case "outOfServiceUntil": {
+            // A calendar date with no time, in the user's date format. The
+            // bare `YYYY-MM-DD` takes formatDate's date-only path, which no
+            // time zone shifts (as DATE custom fields below).
+            const until = toOutOfServiceDateString(asset.outOfServiceUntil);
+            value = until ? formatDate(until, prefs, { localeOnly: true }) : "";
             break;
+          }
           case "createdAt":
             // Human/analytics export → format in the acting user's date/time
             // prefs. The Import-ready export handles machine round-trips and

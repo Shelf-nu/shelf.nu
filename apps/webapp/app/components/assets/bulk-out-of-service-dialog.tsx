@@ -22,7 +22,9 @@ import {
   OUT_OF_SERVICE_REASON_MAX_LENGTH,
   OUT_OF_SERVICE_REASON_MIN_LENGTH,
 } from "@shelf/labels";
+import { useAtomValue } from "jotai";
 import { useZorm } from "react-zorm";
+import { bulkDialogAtom } from "~/atoms/bulk-update-dialog";
 import {
   PUT_BACK_IN_SERVICE_INTENT,
   TAKE_OUT_OF_SERVICE_INTENT,
@@ -48,11 +50,29 @@ const REASON_ERROR_ID = "bulk-out-of-service-reason-error";
 const REASON_HINT_ID = "bulk-out-of-service-reason-hint";
 
 /**
- * Renders one of the two bulk dialogs.
+ * Renders one of the two bulk dialogs while the bulk menu has it open.
+ *
+ * Its content mounts per opening: the bulk menu stays mounted, and the form's
+ * validation state lives in the content, so a reason refused in one opening
+ * never shows in the next.
  *
  * @param props.type - "take-out-of-service" or "put-back-in-service"
  */
 export default function BulkOutOfServiceDialog({
+  type,
+}: {
+  type: BulkOutOfServiceDialogType;
+}) {
+  const isOpen = useAtomValue(bulkDialogAtom)[type] === true;
+  return isOpen ? <BulkOutOfServiceDialogContent type={type} /> : null;
+}
+
+/**
+ * The open dialog: its form, fields and validation.
+ *
+ * @param props.type - "take-out-of-service" or "put-back-in-service"
+ */
+function BulkOutOfServiceDialogContent({
   type,
 }: {
   type: BulkOutOfServiceDialogType;

@@ -432,11 +432,18 @@ export function PendingReturnBadge({
  * 4. Some of the assets are already booked for that period (for that booking)
  * 5. If kit has no assets
  * 6. An active member is out of service and this booking has not sent it out
- *    (`outOfServiceMembers`): the kit is booked whole, so it is refused whole
+ *    (`outOfServiceMembers`): the kit is booked whole, so it is refused whole.
+ *    That refuses adding the kit, so it does not make a kit the booking
+ *    already holds unavailable: the picker must still let it be taken off.
+ *
+ * @param kit - The kit as the picker reads it
+ * @param currentBookingId - The booking being edited
+ * @param options.alreadyOnBooking - The booking holds this kit already
  */
 export function getKitAvailabilityStatus(
   kit: KitForBooking,
-  currentBookingId: string
+  currentBookingId: string,
+  { alreadyOnBooking = false }: { alreadyOnBooking?: boolean } = {}
 ): {
   isCheckedOut: boolean;
   isCheckedOutInANonConflictingBooking: boolean;
@@ -520,7 +527,7 @@ export function getKitAvailabilityStatus(
     isKitUnavailable: [
       isInCustody,
       isKitWithoutAssets,
-      outOfServiceMembers.length > 0,
+      !alreadyOnBooking && outOfServiceMembers.length > 0,
     ].some(Boolean),
   };
 }

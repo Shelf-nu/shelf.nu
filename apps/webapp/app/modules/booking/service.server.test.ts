@@ -5878,6 +5878,72 @@ describe("checkoutBooking", () => {
     expect(result).toEqual(hydratedBooking);
   });
 
+  describe("lock order", () => {
+    /** One in-service asset on a booking of `status`, checked out next. */
+    function bookingToCheckOut(status: BookingStatus) {
+      const booking = {
+        ...mockBookingData,
+        status,
+        bookingAssets: [
+          {
+            asset: {
+              id: "asset-1",
+              assetKits: [],
+              title: "Asset 1",
+              status: "AVAILABLE",
+              bookingAssets: [],
+            },
+            assetId: "asset-1",
+            quantity: 1,
+            id: "ba-lock-1",
+            checkedOutAt: null,
+            checkedInAt: null,
+          },
+        ],
+      };
+      (db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>)
+        .mockResolvedValueOnce(booking)
+        .mockResolvedValueOnce({ ...booking, status: BookingStatus.ONGOING });
+      //@ts-expect-error missing vitest type
+      db.booking.update.mockResolvedValue({ id: "booking-1" });
+      // why: the check-out transaction reads the booking's status under its
+      // row lock; that status decides whether the model guard runs.
+      vitest.mocked(db.$queryRaw).mockResolvedValueOnce([{ status }] as never);
+    }
+
+    it("locks a draft's reserved models before its assets, as fulfil-and-check-out does", async () => {
+      expect.assertions(2);
+      bookingToCheckOut(BookingStatus.DRAFT);
+
+      await checkoutBooking(mockCheckoutParams);
+
+      expect(lockModelsForOutstandingRequests).toHaveBeenCalledWith(
+        expect.anything(),
+        { bookingId: "booking-1", organizationId: "org-1" }
+      );
+      expect(
+        vitest.mocked(lockModelsForOutstandingRequests).mock
+          .invocationCallOrder[0]
+      ).toBeLessThan(
+        vitest.mocked(lockAssetsForArchiveGuard).mock.invocationCallOrder[0]
+      );
+    });
+
+    it("takes no model lock for a reservation, which owes nothing new", async () => {
+      expect.assertions(2);
+      bookingToCheckOut(BookingStatus.RESERVED);
+
+      await checkoutBooking(mockCheckoutParams);
+
+      expect(lockAssetsForArchiveGuard).toHaveBeenCalledWith(
+        expect.anything(),
+        ["asset-1"],
+        "org-1"
+      );
+      expect(lockModelsForOutstandingRequests).not.toHaveBeenCalled();
+    });
+  });
+
   describe("expired reservation", () => {
     /** A reservation whose 8-hour window ended three weeks ago. */
     const expiredFrom = new Date(Date.now() - 21 * 24 * 60 * 60 * 1000);

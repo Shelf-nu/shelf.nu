@@ -52,7 +52,7 @@ import type {
 import { getClientHint } from "~/utils/client-hints";
 import { neutralizeCsvFormula } from "~/utils/csv-cells";
 import { csvResponse } from "~/utils/csv-utf8";
-import { type ResolvedFormatPrefs } from "~/utils/date-format";
+import { formatDate, type ResolvedFormatPrefs } from "~/utils/date-format";
 import { resolveUserFormatPrefsById } from "~/utils/date-format.server";
 import { makeShelfError, ShelfError } from "~/utils/error";
 import {
@@ -734,8 +734,11 @@ function generateAssetInventoryCsv(
     // Date-only, like Created Date.
     formatDateForCsv(row.outOfServiceAt, prefs),
     row.outOfServiceReason ?? "",
-    // Already a bare `YYYY-MM-DD` calendar date, never shifted by a zone.
-    row.outOfServiceUntil ?? "",
+    // A bare `YYYY-MM-DD` calendar date, in the user's date format. It takes
+    // formatDate's date-only path, which no time zone shifts.
+    row.outOfServiceUntil
+      ? formatDate(row.outOfServiceUntil, prefs, { localeOnly: true })
+      : "",
     row.custodian || "",
     // Workspace stock, the value multiplier for this surface; null means one.
     (row.quantity ?? 1).toString(),

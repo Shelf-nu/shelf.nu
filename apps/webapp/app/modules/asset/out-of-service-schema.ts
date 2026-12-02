@@ -42,9 +42,10 @@ function isCalendarDate(value: string): boolean {
  * 1. The text as sent is at most {@link OUT_OF_SERVICE_REASON_MAX_LENGTH}
  *    characters, so the delimiter strip only ever sees a bounded string.
  * 2. Markdoc delimiters are removed (the reason is written into a note that
- *    renders through Markdoc), runs of whitespace become one space (the
- *    reason reads as one line in badges, tooltips and exports), and the
- *    result is trimmed.
+ *    renders through Markdoc), a NUL character counts as whitespace (Postgres
+ *    text cannot store it), runs of whitespace become one space (the reason
+ *    reads as one line in badges, tooltips and exports), and the result is
+ *    trimmed.
  * 3. What is left is at least {@link OUT_OF_SERVICE_REASON_MIN_LENGTH}
  *    characters, so text that is only delimiters or spaces is refused.
  */
@@ -55,7 +56,10 @@ export const outOfServiceReasonSchema = z
     `Keep the reason to ${OUT_OF_SERVICE_REASON_MAX_LENGTH} characters or fewer.`
   )
   .transform((value) =>
-    stripMarkdocDelimiters(value).replace(/\s+/g, " ").trim()
+    stripMarkdocDelimiters(value)
+      .replaceAll("\u0000", " ")
+      .replace(/\s+/g, " ")
+      .trim()
   )
   .pipe(
     z

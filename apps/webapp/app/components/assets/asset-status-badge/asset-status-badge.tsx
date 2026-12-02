@@ -39,6 +39,7 @@ import { isQuantityTracked } from "~/modules/asset/utils";
 import type { OngoingBookingPayload } from "~/routes/api+/assets.$assetId.ongoing-booking";
 import { BADGE_COLORS } from "~/utils/badge-colors";
 import type { ExtendedAssetStatus } from "~/utils/booking-assets";
+import { tw } from "~/utils/tw";
 import {
   readOutOfServiceFields,
   resolveStatusSlot,
@@ -338,13 +339,27 @@ export function AssetStatusBadge({
       ? ASSET_DISPLAY_STATE_LABELS.OUT_OF_SERVICE
       : userFriendlyAssetStatus(status);
 
+  // The hover card has something to say: the out-of-service details, or the
+  // booking that holds the asset.
+  const hasDetails = Boolean(outOfServiceState || bookingToShow);
+
   // `availableToBook` is synced on the front-end rather than folded into the
   // stored status: keeping the two in step on the backend is error prone. An
   // out-of-service asset says more than "Not bookable", so that chip is left out.
   return (
     <HoverCard openDelay={0}>
       <HoverCardTrigger asChild>
-        <span className="flex flex-wrap items-center gap-1.5">
+        {/* Focusable only when the card adds something: Radix opens it on
+            focus, which is how a keyboard user reads it. */}
+        <span
+          // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- why: the hover card opens on focus, and the badge never sits inside a link
+          tabIndex={hasDetails ? 0 : undefined}
+          className={tw(
+            "flex flex-wrap items-center gap-1.5",
+            hasDetails &&
+              "rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-1"
+          )}
+        >
           <Badge color={colors.bg} textColor={colors.text}>
             {label}
           </Badge>
@@ -357,7 +372,7 @@ export function AssetStatusBadge({
         </span>
       </HoverCardTrigger>
 
-      {outOfServiceState || bookingToShow ? (
+      {hasDetails ? (
         <HoverCardContent side="top" className="w-max min-w-36 max-w-72">
           {outOfServiceState ? (
             <div className="flex flex-col gap-2">

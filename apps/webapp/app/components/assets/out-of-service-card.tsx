@@ -44,11 +44,21 @@ type OutOfServiceCardAsset = OutOfServiceColumns & {
  * @param props.asset - The asset with its out-of-service columns and actor
  */
 export function OutOfServiceCard({ asset }: { asset: OutOfServiceCardAsset }) {
+  if (!asset.outOfServiceAt || asset.archivedAt) return null;
+  return <OutOfServiceCardShown asset={asset} />;
+}
+
+/**
+ * The card while it is drawn. The put-back dialog's open flag lives here, so
+ * it goes when the card goes: a put-back that lands unmounts the dialog with
+ * the card, before the dialog can report itself closed.
+ *
+ * @param props.asset - The asset, out of service and not archived
+ */
+function OutOfServiceCardShown({ asset }: { asset: OutOfServiceCardAsset }) {
   const canPutBack = useCanTakeAssetsOutOfService();
   const [isPutBackOpen, setIsPutBackOpen] = useState(false);
   const putBackButtonRef = useRef<HTMLButtonElement>(null);
-
-  if (!asset.outOfServiceAt || asset.archivedAt) return null;
 
   return (
     <section
@@ -56,7 +66,9 @@ export function OutOfServiceCard({ asset }: { asset: OutOfServiceCardAsset }) {
       className="mb-4 rounded border border-error-200 bg-error-25 p-4"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-1 flex-col gap-2">
+        {/* A real basis, so the button wraps below the details on a phone
+            instead of squeezing them. */}
+        <div className="flex min-w-0 grow basis-64 flex-col gap-2">
           <h2
             id="out-of-service-card-title"
             className="flex items-center gap-2 text-base font-semibold text-error-700"

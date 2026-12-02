@@ -3630,7 +3630,16 @@ async function checkoutBookingWritesWithinTx(
    * asset on the booking is locked, not only the departing ones: the
    * quantity-tracked locks below then re-take rows this transaction already
    * holds, in whatever order, and cannot deadlock against another check-out.
+   *
+   * A draft's model guard further down locks the models the booking still
+   * owes. Those model locks come before the asset locks, the order
+   * fulfil-and-check-out takes them in, so the two paths cannot deadlock
+   * over a shared asset and model; the guard then re-takes rows this
+   * transaction already holds.
    */
+  if (bookingStatus === BookingStatus.DRAFT) {
+    await lockModelsForOutstandingRequests(tx, { bookingId, organizationId });
+  }
   await lockAssetsForArchiveGuard(tx, bookingAssetIds, organizationId);
   await assertBookingStartIsInService(
     {

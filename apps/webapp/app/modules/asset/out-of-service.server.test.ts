@@ -410,6 +410,55 @@ describe("takeAssetOutOfService", () => {
     expect(store.notes).toEqual([]);
     expect(store.events).toEqual([]);
   });
+
+  it("refuses with the archived sentence when another request archives it first", async () => {
+    store.assets = [asset("a1", { title: "Camera" })];
+    // Read active; the archive commits before this request's lock is granted.
+    vi.mocked(db.asset.findFirst).mockImplementationOnce(() => {
+      const seen = { ...rowOf("a1") };
+      rowOf("a1").archivedAt = EARLIER;
+      return Promise.resolve(seen) as never;
+    });
+
+    await expect(
+      takeAssetOutOfService({
+        assetId: "a1",
+        organizationId: ORG,
+        userId: USER,
+        reason: "Broken",
+        until: null,
+      })
+    ).rejects.toMatchObject({
+      status: 400,
+      message: '"Camera" is archived. Reinstate it to make changes.',
+    });
+    expect(rowOf("a1").outOfServiceAt).toBeNull();
+    expect(store.notes).toEqual([]);
+    expect(store.events).toEqual([]);
+  });
+
+  it("measures the shortfall on the model the asset has under the lock", async () => {
+    store.assets = [asset("a1", { assetModelId: "model-old" })];
+    vi.mocked(db.asset.findFirst).mockImplementationOnce(() => {
+      const seen = { ...rowOf("a1") };
+      rowOf("a1").assetModelId = "model-new";
+      return Promise.resolve(seen) as never;
+    });
+
+    await takeAssetOutOfService({
+      assetId: "a1",
+      organizationId: ORG,
+      userId: USER,
+      reason: "Broken",
+      until: null,
+    });
+
+    expect(findModelReservationsShortAfterArchive).toHaveBeenCalledWith({
+      assetModelIds: ["model-new"],
+      organizationId: ORG,
+      tx: db,
+    });
+  });
 });
 
 describe("buildTakeOutOfServiceNote", () => {
@@ -516,6 +565,35 @@ describe("putAssetBackInService", () => {
     ).rejects.toMatchObject({ status, message });
     expect(rowOf("a1")).toEqual(before);
     expect(store.events).toEqual([]);
+  });
+
+  it("refuses with the archived sentence when another request archives it first", async () => {
+    store.assets = [brokenAsset("a1", { title: "Camera" })];
+    // Read out of service; the archive commits before this request's lock.
+    vi.mocked(db.asset.findFirst).mockImplementationOnce(() => {
+      const seen = { ...rowOf("a1") };
+      rowOf("a1").archivedAt = EARLIER;
+      return Promise.resolve(seen) as never;
+    });
+
+    await expect(
+      putAssetBackInService({
+        assetId: "a1",
+        organizationId: ORG,
+        userId: USER,
+      })
+    ).rejects.toMatchObject({
+      status: 400,
+      message: '"Camera" is archived. Reinstate it to make changes.',
+    });
+    expect(rowOf("a1").outOfServiceAt).toEqual(EARLIER);
+    expect(store.events).toEqual([]);
+    // Serialised with take-outs and booking writes on the same lock.
+    expect(lockAssetsForArchiveGuard).toHaveBeenCalledWith(
+      expect.anything(),
+      ["a1"],
+      ORG
+    );
   });
 
   it("answers 404 for an asset of another workspace", async () => {

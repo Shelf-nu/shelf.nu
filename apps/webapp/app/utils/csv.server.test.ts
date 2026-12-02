@@ -689,7 +689,8 @@ describe("buildCsvExportDataFromAssets", () => {
     /** Builds the export over `columns` for a workspace with these fields. */
     const exportWith = (
       columns: BuildArgs["columns"],
-      workspaceCustomFieldNames: string[] = []
+      workspaceCustomFieldNames: string[] = [],
+      prefs: BuildArgs["prefs"] = HARDCODED_DEFAULT_PREFS
     ) =>
       buildCsvExportDataFromAssets({
         assets: assets as unknown as BuildArgs["assets"],
@@ -699,7 +700,7 @@ describe("buildCsvExportDataFromAssets", () => {
           barcodesEnabled: false,
           currency: "USD",
         },
-        prefs: HARDCODED_DEFAULT_PREFS,
+        prefs,
         workspaceCustomFieldNames,
       });
 
@@ -724,7 +725,7 @@ describe("buildCsvExportDataFromAssets", () => {
         '"AVAILABLE"',
         '"11/20/2026, 9:00 AM"',
         '"Cracked lens"',
-        '"2026-12-15"',
+        '"12/15/2026"',
       ]);
       // A held asset keeps its status; the reason gets the formula guard.
       expect(tripod).toEqual([
@@ -735,6 +736,16 @@ describe("buildCsvExportDataFromAssets", () => {
         '""',
       ]);
       expect(light).toEqual(['"Light"', '"AVAILABLE"', '""', '""', '""']);
+    });
+
+    it("writes expected back in the user's date format, on the same calendar day west of UTC", () => {
+      const [, camera] = exportWith(nameAndStatus, [], {
+        ...HARDCODED_DEFAULT_PREFS,
+        dateFormat: "DD_MM_YYYY",
+        timeZone: "Pacific/Honolulu",
+      });
+
+      expect(camera[4]).toBe('"15/12/2026"');
     });
 
     it("is left out when the Status column is not exported", () => {

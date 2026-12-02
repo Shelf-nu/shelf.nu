@@ -91,6 +91,44 @@ describe("OutOfServiceCard", () => {
     ).toBeInTheDocument();
   });
 
+  it("starts closed when the asset is taken out again after a put-back from the card", () => {
+    caller.roles = [OrganizationRoles.ADMIN];
+    const inService = {
+      ...OUT_OF_SERVICE_ASSET,
+      outOfServiceAt: null,
+      outOfServiceReason: null,
+      outOfServiceUntil: null,
+      outOfServiceBy: null,
+    };
+
+    const { rerender } = render(
+      <OutOfServiceCard asset={OUT_OF_SERVICE_ASSET} />
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Put back in service" })
+    );
+    expect(
+      screen.getByRole("dialog", { name: "Put back in service dialog" })
+    ).toBeInTheDocument();
+
+    // The put-back lands: the page reloads the asset in service, the card
+    // goes, and a later take-out brings it back.
+    rerender(<OutOfServiceCard asset={inService} />);
+    rerender(
+      <OutOfServiceCard
+        asset={{
+          ...OUT_OF_SERVICE_ASSET,
+          outOfServiceAt: "2026-12-05T10:00:00.000Z",
+        }}
+      />
+    );
+
+    expect(
+      screen.getByRole("button", { name: "Put back in service" })
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("leaves out who did it once that member is gone", () => {
     caller.roles = [OrganizationRoles.ADMIN];
 
