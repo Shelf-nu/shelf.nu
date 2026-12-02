@@ -51,6 +51,7 @@ import type { UserNameFields } from "~/utils/user";
 import { resolveUserDisplayName } from "~/utils/user";
 
 import type { AuditFilterType } from "./audit-filter-utils";
+import { AUDIT_SORTING_OPTIONS } from "./constants";
 import {
   sendAuditCancelledEmails,
   sendAuditCompletedEmail,
@@ -3287,7 +3288,7 @@ export async function getAuditsForOrganization(params: {
    * the database, so `page`/`perPage` and the total count stay exact.
    */
   status?: AuditStatus | AuditStatus[] | null;
-  /** Field to sort by */
+  /** Sort field. Must be a key of AUDIT_SORTING_OPTIONS; falls back to "createdAt". */
   orderBy?: string;
   /** Sort direction */
   orderDirection?: SortingDirection;
@@ -3390,6 +3391,18 @@ export async function getAuditsForOrganization(params: {
       where.status = { notIn: [AuditStatus.ARCHIVED] };
     }
 
+    // The sort column and direction come from the URL: sort only by a listed
+    // column and an exact direction, so any other value sorts the default way
+    // instead of reaching Prisma and failing the request.
+    const sortField = Object.prototype.hasOwnProperty.call(
+      AUDIT_SORTING_OPTIONS,
+      orderBy
+    )
+      ? orderBy
+      : "createdAt";
+    const sortDirection: Prisma.SortOrder =
+      orderDirection === "asc" ? "asc" : "desc";
+
     // why: the companion's `prioritizeDeadlines` order surfaces work the user
     // has to act on next: overdue first (asc dueDate puts the earliest dates
     // first), then upcoming dues, then audits without a deadline (`nulls:
@@ -3404,9 +3417,7 @@ export async function getAuditsForOrganization(params: {
             { createdAt: "desc" },
             { id: "asc" },
           ]
-        : orderBy === "id"
-        ? [{ id: orderDirection }]
-        : [{ [orderBy]: orderDirection }, { id: "asc" }];
+        : [{ [sortField]: sortDirection }, { id: "asc" }];
 
     const [audits, totalAudits] = await Promise.all([
       db.auditSession.findMany({

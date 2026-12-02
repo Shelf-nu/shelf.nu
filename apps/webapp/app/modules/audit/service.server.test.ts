@@ -2712,25 +2712,42 @@ describe("audit service", () => {
     it("breaks ties on the chosen column by id, so offset pages never repeat or skip", async () => {
       await getAuditsForOrganization({
         organizationId: "org-1",
-        orderBy: "status",
+        orderBy: "dueDate",
         orderDirection: "asc",
       });
 
+      // Audits sharing a due date stay in one order across pages.
       expect(mockDb.auditSession.findMany.mock.calls[0]?.[0]?.orderBy).toEqual([
-        { status: "asc" },
+        { dueDate: "asc" },
         { id: "asc" },
       ]);
     });
 
-    it("does not repeat id when the list is already sorted by it", async () => {
+    it("falls back to the creation date for a column outside the sort options", async () => {
       await getAuditsForOrganization({
         organizationId: "org-1",
-        orderBy: "id",
-        orderDirection: "desc",
+        orderBy: "activeSchedulerReference",
+        orderDirection: "asc",
+      });
+
+      // An unknown column from the URL sorts the default way instead of
+      // reaching Prisma, where it would fail the request.
+      expect(mockDb.auditSession.findMany.mock.calls[0]?.[0]?.orderBy).toEqual([
+        { createdAt: "asc" },
+        { id: "asc" },
+      ]);
+    });
+
+    it("sorts descending for any direction other than asc", async () => {
+      await getAuditsForOrganization({
+        organizationId: "org-1",
+        orderBy: "name",
+        orderDirection: "sideways" as never,
       });
 
       expect(mockDb.auditSession.findMany.mock.calls[0]?.[0]?.orderBy).toEqual([
-        { id: "desc" },
+        { name: "desc" },
+        { id: "asc" },
       ]);
     });
 
