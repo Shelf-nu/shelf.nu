@@ -86,11 +86,7 @@ export function LocationBadge({ location, className }: LocationBadgeProps) {
 
   const content = (() => {
     if (error) {
-      return (
-        <p className="text-sm text-red-600">
-          {error || "Unable to load location hierarchy."}
-        </p>
-      );
+      return <p className="text-sm text-red-600">{error}</p>;
     }
 
     if (isLoading || !data || !data.location) {

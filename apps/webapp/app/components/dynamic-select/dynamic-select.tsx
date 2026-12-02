@@ -720,7 +720,7 @@ export const MobileStyles = ({ open }: { open: boolean }) =>
         // eslint-disable-next-line tailwindcss/migration-from-tailwind-2
         className={tw(
           "extra-overlay fixed right-0 top-0 z-[999] h-screen w-screen cursor-pointer bg-black bg-opacity-50 backdrop-blur transition duration-300 ease-in-out sm:hidden",
-          open ? "visible" : "invisible opacity-0"
+          "visible"
         )}
       ></div>
       <style>{MOBILE_POPPER_CSS}</style>
