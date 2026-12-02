@@ -125,6 +125,9 @@ vitest.mock("~/modules/booking-model-request/service.server", () => ({
     .fn()
     .mockResolvedValue(undefined),
   assertReservationBatchWithinLimit: vitest.fn(),
+  // why: a draft check-out takes its model locks through this before any
+  // asset lock; the locks themselves are covered in the service's own suite.
+  lockModelsForOutstandingRequests: vitest.fn().mockResolvedValue(undefined),
   claimUnstampedBookingRows: vitest.fn().mockResolvedValue(new Map()),
   fulfilModelRequestsForAssets: vitest.fn().mockResolvedValue(new Map()),
   materializeModelRequestForAsset: vitest

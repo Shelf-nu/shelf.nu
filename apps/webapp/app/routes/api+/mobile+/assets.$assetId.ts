@@ -63,7 +63,7 @@ import {
 } from "~/utils/permissions/permission.data";
 import { hasPermission } from "~/utils/permissions/permission.validator.server";
 import { canUseBarcodes } from "~/utils/subscription.server";
-import { resolveTeamMemberName } from "~/utils/user";
+import { resolveTeamMemberName, resolveUserDisplayName } from "~/utils/user";
 
 /**
  * GET /api/mobile/assets/:assetId
@@ -144,11 +144,12 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         availableToBook: true,
         // The detail screen badges an archived asset and turns its actions off.
         archivedAt: true,
-        // The out-of-service card: since when, why, and the expected-back
-        // date, which the response sends as a bare `YYYY-MM-DD`.
+        // The out-of-service card: since when, why, by whom, and the
+        // expected-back date, which the response sends as a bare `YYYY-MM-DD`.
         outOfServiceAt: true,
         outOfServiceReason: true,
         outOfServiceUntil: true,
+        outOfServiceBy: { select: USER_NAME_SELECT },
         valuation: true,
         // Quantity fields (additive) — surfaced so the companion detail
         // screen can DISPLAY quantity. Null for INDIVIDUAL assets.
@@ -485,6 +486,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       preferredBarcodeId: _preferredBarcodeId,
       // Read into `activeBooking` below; the raw rows stay on the server.
       bookingAssets: _bookingAssets,
+      // Sent as `outOfServiceByName` below: the name, not the person's row.
+      outOfServiceBy: detailOutOfServiceBy,
       ...assetData
     } = asset;
 
@@ -642,6 +645,12 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         outOfServiceUntil: toOutOfServiceDateString(
           assetData.outOfServiceUntil
         ),
+        // Who took it out of service, for the card's "By" line, as the web
+        // asset page names them. Null while in service and once that member
+        // has been removed.
+        outOfServiceByName: detailOutOfServiceBy
+          ? resolveUserDisplayName(detailOutOfServiceBy) || null
+          : null,
         // Placement metadata (additive). `placements` is the full per-row
         // breakdown (manual rows first, kit-driven rows marked `viaKit`) —
         // the detail screen's placements card and the placements editor

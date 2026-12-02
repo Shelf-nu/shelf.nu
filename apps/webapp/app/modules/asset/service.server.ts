@@ -7788,6 +7788,9 @@ export async function bulkCheckOutAssets({
  *
  * Supports both explicit asset IDs and the ALL_SELECTED filter pattern
  * (via `currentSearchParams` + `settings`).
+ *
+ * @returns How many quantity-tracked assets were skipped, and the ids of the
+ *   assets whose custody was released
  */
 export async function bulkCheckInAssets({
   userId,
@@ -8046,7 +8049,11 @@ export async function bulkCheckInAssets({
       );
     });
 
-    return { success: true, skippedQuantityTracked };
+    return {
+      success: true,
+      skippedQuantityTracked,
+      releasedAssetIds: assets.map((asset) => asset.id),
+    };
   } catch (cause) {
     const message =
       cause instanceof ShelfError

@@ -1557,6 +1557,58 @@ describe("GET /api/mobile/assets/:assetId: out-of-service fields", () => {
     });
   });
 
+  it("names who took it out by display name, and sends no raw person", async () => {
+    assetFindUniqueMock.mockResolvedValue({
+      ...buildAsset(),
+      outOfServiceAt: new Date("2026-11-30T09:00:00.000Z"),
+      outOfServiceReason: "Cracked housing",
+      outOfServiceUntil: null,
+      outOfServiceBy: {
+        firstName: "Ada",
+        lastName: "Lovelace",
+        displayName: "Countess Ada",
+      },
+    } as never);
+
+    const result = await loader(
+      createLoaderArgs({
+        request: createDetailRequest(),
+        params: { assetId: "asset-1" },
+      })
+    );
+    const body = await (result as unknown as Response).json();
+
+    expect(
+      (assetFindUniqueMock.mock.calls[0]![0] as { select: object }).select
+    ).toMatchObject({
+      outOfServiceBy: {
+        select: { firstName: true, lastName: true, displayName: true },
+      },
+    });
+    expect(body.asset.outOfServiceByName).toBe("Countess Ada");
+    expect(body.asset).not.toHaveProperty("outOfServiceBy");
+  });
+
+  it("sends a null name once the member who took it out is gone", async () => {
+    assetFindUniqueMock.mockResolvedValue({
+      ...buildAsset(),
+      outOfServiceAt: new Date("2026-11-30T09:00:00.000Z"),
+      outOfServiceReason: "Cracked housing",
+      outOfServiceUntil: null,
+      outOfServiceBy: null,
+    } as never);
+
+    const result = await loader(
+      createLoaderArgs({
+        request: createDetailRequest(),
+        params: { assetId: "asset-1" },
+      })
+    );
+    const body = await (result as unknown as Response).json();
+
+    expect(body.asset).toHaveProperty("outOfServiceByName", null);
+  });
+
   it("sends null for all three while the asset is in service", async () => {
     assetFindUniqueMock.mockResolvedValue({
       ...buildAsset(),

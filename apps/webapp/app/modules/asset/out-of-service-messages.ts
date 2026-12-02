@@ -1,8 +1,9 @@
 /**
  * Out-of-Service Messages
  *
- * The toasts for taking assets out of service, single and bulk, and for
- * putting them back in bulk. Putting one asset back is answered with
+ * The toasts for taking assets out of service, single and bulk, for putting
+ * them back in bulk, and the "still out of service" sentence the reinstate and
+ * custody release toasts share. Putting one asset back is answered with
  * `PUT_BACK_IN_SERVICE_RESULT` from `@shelf/labels`, which the phone shares.
  * Pure, so every route words the same outcome the same way and the wording is
  * tested without a request.
@@ -43,6 +44,26 @@ function modelReservationsShortNote(count: number): string {
   return count === 1
     ? " 1 model reservation is now short of units."
     : ` ${count} model reservations are now short of units.`;
+}
+
+/**
+ * The sentence that says how many of the assets an action changed are still
+ * out of service, or "" when none are. Reinstating and releasing custody both
+ * leave the state as it is, so their toasts say it instead of "available".
+ *
+ * @param count - Changed assets that are still out of service
+ * @param changed - Assets the action changed, for "It" or "N of them"
+ * @returns The sentence, or ""
+ */
+export function stillOutOfServiceSentence(
+  count: number,
+  changed: number
+): string {
+  if (count <= 0) return "";
+  if (changed === 1) return "It is still out of service.";
+  return count === 1
+    ? "1 of them is still out of service."
+    : `${count} of them are still out of service.`;
 }
 
 /**

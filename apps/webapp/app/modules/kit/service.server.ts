@@ -4536,6 +4536,15 @@ export async function bulkAssignKitCustody({
   }
 }
 
+/**
+ * Releases custody of several kits, and the custody their members inherited,
+ * in one transaction. Refuses the lot when a kit is not in custody, or, for a
+ * `self` caller, held by someone else.
+ *
+ * @returns The ids of the kits whose custody was released
+ * @throws {ShelfError} When nothing matches, a kit is not in custody, or the
+ *   caller may not release it
+ */
 export async function bulkReleaseKitCustody({
   kitIds,
   organizationId,
@@ -4696,7 +4705,7 @@ export async function bulkReleaseKitCustody({
 
     const allAssetsOfAllKits = kits.flatMap((kit) => kit.assets);
 
-    return await db.$transaction(async (tx) => {
+    await db.$transaction(async (tx) => {
       /**
        * Capture the kit-allocated Custody rows BEFORE the cascade fires so we
        * can emit one `CUSTODY_RELEASED` event per row. Filtering by the
@@ -4841,6 +4850,8 @@ export async function bulkReleaseKitCustody({
         }),
       });
     });
+
+    return { releasedKitIds: kits.map((kit) => kit.id) };
   } catch (cause) {
     const message =
       cause instanceof ShelfError

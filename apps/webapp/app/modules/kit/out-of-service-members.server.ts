@@ -5,7 +5,8 @@
  * and bookings, naming the member, and reads `outOfServiceAssets` on each kit
  * row for it (`OutOfServiceKitMember` in `apps/companion/lib/api/types.ts`).
  * The mobile kit list and the booking kit picker both answer from this one
- * read, so the two lists cannot name members differently.
+ * read, so the two lists cannot name members differently. The kit release
+ * toasts count from it too, after the release has committed.
  *
  * Archived members are left out: a kit takes custody and bookings without
  * them, so they block nothing. The expected-back date leaves as a bare
@@ -14,6 +15,7 @@
  * @see {@link file://./out-of-service-members.ts} the client-safe reading the web badge uses
  * @see {@link file://../../routes/api+/mobile+/kits.ts}
  * @see {@link file://../../routes/api+/mobile+/bookings.available-kits.ts}
+ * @see {@link file://../custody/release-messages.ts} the kit release toasts
  */
 import { toOutOfServiceDateString } from "@shelf/labels";
 import { db } from "~/database/db.server";

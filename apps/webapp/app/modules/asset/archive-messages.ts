@@ -11,6 +11,7 @@
  * @see {@link file://./../../routes/api+/assets.bulk-archive.ts} bulk archive
  */
 import { reinstatedOutOfServiceSentence } from "@shelf/labels";
+import { stillOutOfServiceSentence } from "./out-of-service-messages";
 
 /** A draft booking that still holds an archived asset. */
 type DraftBooking = { id: string; name: string };
@@ -78,11 +79,8 @@ export function reinstateMessage({
  * @returns A leading-space sentence, or ""
  */
 function stillOutOfServiceNote(count: number, reinstated: number): string {
-  if (count <= 0) return "";
-  if (reinstated === 1) return " It is still out of service.";
-  return count === 1
-    ? " 1 of them is still out of service."
-    : ` ${count} of them are still out of service.`;
+  const sentence = stillOutOfServiceSentence(count, reinstated);
+  return sentence ? ` ${sentence}` : "";
 }
 
 /**
