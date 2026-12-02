@@ -48,7 +48,10 @@ import { useCurrentOrganization } from "~/hooks/use-current-organization";
 import { useRoleAccess } from "~/hooks/use-role-access";
 import { isQuantityTracked } from "~/modules/asset/utils";
 import { resolveDisplayCode } from "~/modules/barcode/display";
-import { resolveQtyStockBadgeVariant } from "~/utils/booking-assets";
+import {
+  isBookingRowQtyFullyCheckedOut,
+  resolveQtyStockBadgeVariant,
+} from "~/utils/booking-assets";
 import {
   canAssignModelUnits,
   getOutstandingModelRequests,
@@ -446,13 +449,27 @@ function AssetTitleAndStatus({
     isQuantityTracked(asset) &&
     qtyBooked > 0 &&
     qtyCheckedOut > 0 &&
-    // Upper guard: ONLY when SOME but not all booked units are out — the
-    // service flips `asset.status = CHECKED_OUT` when all are out, so the
-    // row falls through to the base status (violet "Checked out") instead
-    // of being shadowed by the amber pending-return badge.
+    // Upper guard: ONLY when SOME but not all of this slice's units are
+    // out. A slice with all of its units out is `isQtyFullyCheckedOut`.
     qtyCheckedOut < qtyBooked &&
     qtyDispositioned === 0 &&
     isActiveBooking;
+  /**
+   * Every one of this slice's units is out and none is back yet. Read from
+   * the slice's own counts, as the booking overview row does: the asset's
+   * global status turns CHECKED_OUT only once EVERY slice is out, so a slice
+   * that is fully out next to a sibling still in would otherwise read as the
+   * asset's raw status ("Available").
+   */
+  const isQtyFullyCheckedOut = isBookingRowQtyFullyCheckedOut(
+    {
+      type: asset.type,
+      bookedQuantity: qtyBooked,
+      checkedOutQuantity: qtyCheckedOut,
+      dispositionedQuantity: qtyDispositioned,
+    },
+    bookingStatus
+  );
 
   /**
    * Sidebar mirrors the booking-row badge precedence:
@@ -463,7 +480,8 @@ function AssetTitleAndStatus({
    *  3. Progressively checked out, NO returns yet →
    *     `PARTIALLY_CHECKED_OUT_QTY_PENDING_RETURN` (amber, "action
    *     required").
-   *  4. Otherwise the asset's raw status, except that `IN_CUSTODY` on a
+   *  4. All of this slice's units out, NO returns yet → `CHECKED_OUT`.
+   *  5. Otherwise the asset's raw status, except that `IN_CUSTODY` on a
    *     quantity-tracked asset reads `AVAILABLE`: custody covers units held
    *     by a team member outside this booking, so it says nothing about
    *     the units this booking took. This matches the quantity-tracked
@@ -482,6 +500,8 @@ function AssetTitleAndStatus({
     ? "PARTIALLY_CHECKED_OUT_QTY"
     : isQtyPartiallyCheckedOut
     ? "PARTIALLY_CHECKED_OUT_QTY_PENDING_RETURN"
+    : isQtyFullyCheckedOut
+    ? AssetStatus.CHECKED_OUT
     : isQuantityTracked(asset) && asset.status === AssetStatus.IN_CUSTODY
     ? AssetStatus.AVAILABLE
     : asset.status;

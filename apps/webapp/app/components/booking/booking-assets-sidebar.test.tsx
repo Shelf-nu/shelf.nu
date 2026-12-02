@@ -177,12 +177,20 @@ function makeBooking({
 function makePayload({
   asset,
   bookedQuantity,
+  extraSlices = [],
   dispositionedBySlice = {},
   dispositionBreakdownBySlice = {},
   checkedOutBySlice = {},
 }: {
   asset: ReturnType<typeof makeQtAsset>;
   bookedQuantity: number;
+  /** More slices of the booking, after the standalone slice `ba-1`. */
+  extraSlices?: {
+    id: string;
+    quantity: number;
+    assetKitId: string | null;
+    asset: ReturnType<typeof makeQtAsset>;
+  }[];
   /** Units back per `BookingAsset.id`; the row above is slice `ba-1`. */
   dispositionedBySlice?: Record<string, number>;
   /** The same units, split by category, per `BookingAsset.id`. */
@@ -197,6 +205,7 @@ function makePayload({
     error: null,
     bookingAssets: [
       { id: "ba-1", quantity: bookedQuantity, assetKitId: null, asset },
+      ...extraSlices,
     ],
     dispositionedBySlice,
     dispositionBreakdownBySlice,
@@ -451,6 +460,53 @@ describe("BookingAssetsSidebar units back per slice", () => {
     expect(screen.getByText("/ 5")).toBeInTheDocument();
     expect(screen.getByText("1")).toBeInTheDocument();
     expect(screen.queryByText("3")).not.toBeInTheDocument();
+  });
+
+  it("reads a slice with all of its units out as checked out", async () => {
+    // The pool's kit slice is still in, so the asset itself stays AVAILABLE;
+    // this row's 2 of 2 units are out with none back.
+    const asset = makeQtAsset({ status: "AVAILABLE" });
+    fetcher.data = makePayload({
+      asset,
+      bookedQuantity: 2,
+      checkedOutBySlice: { "ba-1": 2 },
+    });
+
+    render(
+      <BookingAssetsSidebar booking={makeBooking({ status: "ONGOING" })} />
+    );
+
+    await openSidebar();
+    const badge = await screen.findByTestId("asset-status-badge");
+
+    expect(badge).toHaveTextContent("CHECKED_OUT");
+  });
+
+  it("draws one row per slice when two slices of an asset are both loose", async () => {
+    // A loose slice, and a kit slice whose kit is no longer among the asset's
+    // memberships: both land in the loose bucket and must not overwrite each
+    // other.
+    const asset = makeQtAsset({ status: "AVAILABLE" });
+    fetcher.data = makePayload({
+      asset,
+      bookedQuantity: 2,
+      extraSlices: [
+        { id: "ba-2-kit", quantity: 3, assetKitId: "ak-gone", asset },
+      ],
+    });
+
+    render(
+      <BookingAssetsSidebar
+        booking={makeBooking({ status: "RESERVED", assetCount: 2 })}
+      />
+    );
+
+    await openSidebar();
+    await screen.findAllByTestId("asset-status-badge");
+
+    expect(screen.getAllByTestId("asset-status-badge")).toHaveLength(2);
+    expect(screen.getByText(/×\s*2/)).toBeInTheDocument();
+    expect(screen.getByText(/×\s*3/)).toBeInTheDocument();
   });
 
   it("shows the plain booked count for a slice with nothing back", async () => {

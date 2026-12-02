@@ -373,6 +373,29 @@ describe("api/bookings/:bookingId/assets-sidebar — payload", () => {
     expect(body.checkedOutBySlice).toEqual({ "ba-1-loose": 2, "ba-2-kit": 1 });
   });
 
+  it("leaves out a slice the booking no longer has", async () => {
+    // A session can still name a slice since removed from the booking.
+    dbMocks.bookingFindFirst.mockResolvedValue(
+      bookingRow({
+        bookingAssets: [
+          { id: "ba-1", quantity: 5, assetKitId: null, asset: QT_ASSET },
+        ],
+      })
+    );
+    dbMocks.partialCheckoutFindMany.mockResolvedValue([
+      {
+        assetIds: ["asset-1", "asset-1"],
+        quantities: [2, 1],
+        bookingAssetIds: ["ba-1", "ba-removed"],
+      },
+    ]);
+
+    const response = (await loader(buildArgs())) as unknown as Response;
+    const body = await response.json();
+
+    expect(body.checkedOutBySlice).toEqual({ "ba-1": 2 });
+  });
+
   it("counts one unit per entry for legacy checkout rows with no quantities", async () => {
     // Pre-progressive-checkout rows have `quantities` shorter than `assetIds`
     // (often empty) and name no slice.

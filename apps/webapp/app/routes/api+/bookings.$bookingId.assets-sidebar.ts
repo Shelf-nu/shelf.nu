@@ -175,20 +175,26 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       checkoutSessions: checkoutSessionRows,
     });
 
-    // Keyed by `BookingAsset.id`. A slice with nothing to report is left
-    // out: the drawer reads a missing entry as 0.
+    // Keyed by `BookingAsset.id`. Only slices this booking has: a checkout
+    // session can still name a slice since removed from it. A slice with
+    // nothing to report is left out: the drawer reads a missing entry as 0.
+    const currentSliceIds = new Set(
+      booking.bookingAssets.map((slice) => slice.id)
+    );
     const dispositionedBySlice: Record<string, number> = {};
     const dispositionBreakdownBySlice: Record<string, DispositionBreakdown> =
       {};
     const checkedOutBySlice: Record<string, number> = {};
     for (const [sliceId, units] of counts.dispositionedByBookingAsset) {
-      if (units === 0) continue;
+      if (units === 0 || !currentSliceIds.has(sliceId)) continue;
       dispositionedBySlice[sliceId] = units;
       const breakdown = counts.breakdownByBookingAsset.get(sliceId);
       if (breakdown) dispositionBreakdownBySlice[sliceId] = breakdown;
     }
     for (const [sliceId, units] of counts.checkedOutByBookingAsset) {
-      if (units > 0) checkedOutBySlice[sliceId] = units;
+      if (units > 0 && currentSliceIds.has(sliceId)) {
+        checkedOutBySlice[sliceId] = units;
+      }
     }
 
     return data(
