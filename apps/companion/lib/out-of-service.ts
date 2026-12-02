@@ -33,6 +33,7 @@
  * @see {@link file://../components/asset-status-badge.tsx} the badge
  */
 
+import { calendarDayKey } from "@shelf/datetime";
 import {
   ASSET_DISPLAY_STATE_LABELS,
   ASSET_STATUS_LABELS,
@@ -203,20 +204,6 @@ export function activeOutOfServiceMembers<
   );
 }
 
-/**
- * Today's date on this device as a bare `YYYY-MM-DD`, read from its local
- * parts, for {@link outOfServiceCard}'s overdue mark.
- *
- * @param now - The current time
- * @returns The local calendar date
- */
-export function localDateString(now: Date): string {
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, "0");
-  const day = String(now.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
 /** What the asset screen's out-of-service card shows. */
 export type OutOfServiceCard = {
   /** Why it is out of service; null when the payload has no reason. */
@@ -241,8 +228,12 @@ export type OutOfServiceCard = {
 /**
  * The out-of-service card for an asset, or null while it is in service.
  *
+ * The expected-back date passes at midnight in the member's preference zone,
+ * as on the web card (`getTodayInUserTimezone`), never at the device's.
+ *
  * @param asset - The asset's out-of-service fields
- * @param today - This device's date, from {@link localDateString}
+ * @param clock.now - The current time
+ * @param clock.timeZone - The member's preference zone (`prefs.timeZone`)
  * @returns The card's content, or null
  */
 export function outOfServiceCard(
@@ -252,7 +243,7 @@ export function outOfServiceCard(
     outOfServiceUntil?: string | null;
     outOfServiceByName?: string | null;
   },
-  today: string
+  { now, timeZone }: { now: Date; timeZone: string }
 ): OutOfServiceCard | null {
   if (!asset.outOfServiceAt) return null;
   const expectedBack = asset.outOfServiceUntil ?? null;
@@ -263,7 +254,10 @@ export function outOfServiceCard(
     // member is gone.
     by: asset.outOfServiceByName ?? null,
     expectedBack,
-    overdue: outOfServiceIsOverdue({ until: expectedBack, today }),
+    overdue: outOfServiceIsOverdue({
+      until: expectedBack,
+      today: calendarDayKey(now, timeZone),
+    }),
   };
 }
 

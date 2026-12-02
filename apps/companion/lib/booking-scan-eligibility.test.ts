@@ -399,7 +399,7 @@ test("refuses the whole kit on the kit scan's out-of-service list over older boo
     id: "kit-1",
     name: "Field kit",
     assets: [{ id: "m1" }, { id: "m2" }],
-    outOfServiceAssets: [{ id: "m2", outOfServiceAt: OUT_AT }],
+    outOfServiceAssets: [{ id: "m2", title: "Drone", outOfServiceAt: OUT_AT }],
   };
   assert.deepEqual(eligibleKitMembers(scannedKit, ctxOf(rows), new Set()), {
     eligible: [],
@@ -424,6 +424,29 @@ test("refuses the whole kit on the kit scan's out-of-service list over older boo
     alreadyOut.eligible.map((member) => member.id),
     ["m1"]
   );
+});
+
+test("refuses the whole kit over a member it gained without a row on this booking", () => {
+  // The server judges a kit by its current members, so the lens counts
+  // although this booking holds no row for it.
+  const result = eligibleKitMembers(
+    {
+      id: "kit-1",
+      name: "Field kit",
+      assets: [{ id: "m1" }, { id: "m3" }],
+      outOfServiceAssets: [{ id: "m3", title: "Lens", outOfServiceAt: OUT_AT }],
+    },
+    ctxOf([row({ id: "m1", title: "Camera", kitId: "kit-1" })]),
+    new Set()
+  );
+  assert.deepEqual(result, {
+    eligible: [],
+    reason: {
+      title: "Out of Service",
+      message:
+        'Kit "Field kit" cannot be checked out because "Lens" is out of service. Remove the kit from the booking or ask an admin or manager to put it back in service.',
+    },
+  });
 });
 
 test("takes every member when the kit scan lists none out of service over a stale row", () => {

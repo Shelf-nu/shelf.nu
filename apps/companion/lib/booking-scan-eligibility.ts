@@ -190,10 +190,14 @@ export type ScannedKitIdentity = {
   /**
    * The kit's out-of-service members, read at scan time and so newer than the
    * booking rows. When present, even empty, it alone says which members are
-   * out of service. Leave it out when the server sent no such key, so the
-   * booking rows decide.
+   * out of service, including members this booking holds no row for. Leave
+   * it out when the server sent no such key, so the booking rows decide.
    */
-  outOfServiceAssets?: readonly { id: string; outOfServiceAt: string }[];
+  outOfServiceAssets?: readonly {
+    id: string;
+    title: string;
+    outOfServiceAt: string;
+  }[];
 };
 
 /**
@@ -209,7 +213,8 @@ export type ScannedKitIdentity = {
  * the reason names it: the kit is not quietly sent without it. Which members
  * are out of service comes from the kit scan's list when it carries one, and
  * from the booking rows otherwise; whether this booking already sent a member
- * out always comes from its row.
+ * out always comes from its row. A listed member with no row on this booking
+ * has not gone out on it, so it refuses the kit too, as the server does.
  *
  * @param kit The resolved kit, with the asset ids it contains.
  * @param ctx The booking's membership sets and asset rows.
@@ -259,18 +264,22 @@ export function eligibleKitMembers(
       outOfServiceAt: outOfServiceAtNow(asScanned(row), row),
     })
   );
-  if (outOfServiceMembers.length > 0) {
+  // The server judges a kit by its current members: one the kit scan lists
+  // that this booking holds no row for has not gone out on it either.
+  const outOfServiceWithoutRow = (kit.outOfServiceAssets ?? []).filter(
+    (member) => !ctx.bookedAssetIds.has(member.id)
+  );
+  const outOfServiceTitles = [
+    ...outOfServiceMembers.map((row) => row.title),
+    ...outOfServiceWithoutRow.map((member) => member.title),
+  ];
+  if (outOfServiceTitles.length > 0) {
     return {
       eligible: [],
       reason: {
         title: OUT_OF_SERVICE_TITLE,
         message: kitsWithOutOfServiceAssetsRefusal({
-          kits: [
-            {
-              name: kit.name,
-              outOfServiceTitles: outOfServiceMembers.map((row) => row.title),
-            },
-          ],
+          kits: [{ name: kit.name, outOfServiceTitles }],
           action: "checkout",
           canPutBack: ctx.canPutBack === true,
         }),
