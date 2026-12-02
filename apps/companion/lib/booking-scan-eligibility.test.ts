@@ -387,3 +387,98 @@ test("a kit member that is out of service but already out does not hold the rest
     ["m1"]
   );
 });
+
+test("refuses the whole kit on the kit scan's out-of-service list over older booking rows", () => {
+  // The booking was loaded while the drone was in service; it was taken out
+  // since, and the kit scan reads its members as they are now.
+  const rows = [
+    row({ id: "m1", title: "Camera", kitId: "kit-1" }),
+    row({ id: "m2", title: "Drone", kitId: "kit-1" }),
+  ];
+  const scannedKit = {
+    id: "kit-1",
+    name: "Field kit",
+    assets: [{ id: "m1" }, { id: "m2" }],
+    outOfServiceAssets: [{ id: "m2", outOfServiceAt: OUT_AT }],
+  };
+  assert.deepEqual(eligibleKitMembers(scannedKit, ctxOf(rows), new Set()), {
+    eligible: [],
+    reason: {
+      title: "Out of Service",
+      message:
+        'Kit "Field kit" cannot be checked out because "Drone" is out of service. Remove the kit from the booking or ask an admin or manager to put it back in service.',
+    },
+  });
+
+  // Whether this booking already sent the member out still comes from its row.
+  const alreadyOut = eligibleKitMembers(
+    scannedKit,
+    ctxOf([
+      rows[0],
+      { ...rows[1], status: "CHECKED_OUT", checkedOutOnBooking: true },
+    ]),
+    new Set()
+  );
+  assert.equal(alreadyOut.reason, null);
+  assert.deepEqual(
+    alreadyOut.eligible.map((member) => member.id),
+    ["m1"]
+  );
+});
+
+test("takes every member when the kit scan lists none out of service over a stale row", () => {
+  // The booking was loaded while the drone was out of service; it was put
+  // back since. An empty list is an answer, not a missing one.
+  const ctx = ctxOf([
+    row({ id: "m1", title: "Camera", kitId: "kit-1" }),
+    row({ id: "m2", title: "Drone", kitId: "kit-1", outOfServiceAt: OUT_AT }),
+  ]);
+  const result = eligibleKitMembers(
+    {
+      id: "kit-1",
+      name: "Field kit",
+      assets: [{ id: "m1" }, { id: "m2" }],
+      outOfServiceAssets: [],
+    },
+    ctx,
+    new Set()
+  );
+  assert.equal(result.reason, null);
+  assert.deepEqual(
+    result.eligible.map((member) => member.id),
+    ["m1", "m2"]
+  );
+});
+
+test("falls back to the booking rows when the kit scan does not carry the list", () => {
+  // A server that predates the state sends no `outOfServiceAssets` on the kit.
+  const scannedKit = {
+    id: "kit-1",
+    name: "Field kit",
+    assets: [{ id: "m1" }, { id: "m2" }],
+  };
+  const outRow = eligibleKitMembers(
+    scannedKit,
+    ctxOf([
+      row({ id: "m1", title: "Camera", kitId: "kit-1" }),
+      row({ id: "m2", title: "Drone", kitId: "kit-1", outOfServiceAt: OUT_AT }),
+    ]),
+    new Set()
+  );
+  assert.equal(outRow.reason?.title, "Out of Service");
+  assert.match(outRow.reason!.message, /"Drone" is out of service/);
+
+  const inRows = eligibleKitMembers(
+    scannedKit,
+    ctxOf([
+      row({ id: "m1", title: "Camera", kitId: "kit-1" }),
+      row({ id: "m2", title: "Drone", kitId: "kit-1" }),
+    ]),
+    new Set()
+  );
+  assert.equal(inRows.reason, null);
+  assert.deepEqual(
+    inRows.eligible.map((member) => member.id),
+    ["m1", "m2"]
+  );
+});

@@ -18,8 +18,9 @@
  * server refuses the check-out (`assertAssetsAreInService`). One this booking
  * already sent out, back or not, is not in the way; one checked out on another
  * booking still has to go out here. A scan that carries the out-of-service
- * state is newer than the booking row and wins in both directions; the row
- * decides only when the scan has no such key.
+ * state (an asset's stamp, or a kit's list of out-of-service members) is newer
+ * than the booking rows and wins in both directions; the rows decide only when
+ * the scan has no such key.
  *
  * Pure by design — no React Native, Expo or `@/` imports — so it runs under
  * Node's test runner via tsx.
@@ -77,6 +78,19 @@ export type ScannedAssetIdentity = {
    */
   outOfServiceAt?: string | null;
 };
+
+/**
+ * The out-of-service stamp that decides a scanned row: the scan's when it
+ * carries the key (`null` included), otherwise the booking row's.
+ */
+function outOfServiceAtNow(
+  scanned: ScannedAssetIdentity,
+  row: BookingAsset
+): string | null | undefined {
+  return scanned.outOfServiceAt === undefined
+    ? row.outOfServiceAt
+    : scanned.outOfServiceAt;
+}
 
 /**
  * Decide whether a scanned asset can be checked out on this booking.
@@ -137,10 +151,7 @@ export function checkoutBlocker(
   if (
     outOfServiceStillToGoOut({
       ...row,
-      outOfServiceAt:
-        scanned.outOfServiceAt === undefined
-          ? row.outOfServiceAt
-          : scanned.outOfServiceAt,
+      outOfServiceAt: outOfServiceAtNow(scanned, row),
     })
   ) {
     return {
@@ -176,6 +187,13 @@ export type ScannedKitIdentity = {
   id: string;
   name: string;
   assets: { id: string }[];
+  /**
+   * The kit's out-of-service members, read at scan time and so newer than the
+   * booking rows. When present, even empty, it alone says which members are
+   * out of service. Leave it out when the server sent no such key, so the
+   * booking rows decide.
+   */
+  outOfServiceAssets?: readonly { id: string; outOfServiceAt: string }[];
 };
 
 /**
@@ -188,7 +206,10 @@ export type ScannedKitIdentity = {
  * name every member.
  *
  * A member still to go out that is out of service refuses the whole kit, and
- * the reason names it: the kit is not quietly sent without it.
+ * the reason names it: the kit is not quietly sent without it. Which members
+ * are out of service comes from the kit scan's list when it carries one, and
+ * from the booking rows otherwise; whether this booking already sent a member
+ * out always comes from its row.
  *
  * @param kit The resolved kit, with the asset ids it contains.
  * @param ctx The booking's membership sets and asset rows.
@@ -219,7 +240,25 @@ export function eligibleKitMembers(
     };
   }
 
-  const outOfServiceMembers = members.filter(outOfServiceStillToGoOut);
+  const scannedOutOfServiceAt = kit.outOfServiceAssets
+    ? new Map(kit.outOfServiceAssets.map((m) => [m.id, m.outOfServiceAt]))
+    : undefined;
+  /** A member as the kit scan reads it; see `ScannedKitIdentity`. */
+  const asScanned = (row: BookingAsset): ScannedAssetIdentity =>
+    scannedOutOfServiceAt
+      ? {
+          id: row.id,
+          title: row.title,
+          outOfServiceAt: scannedOutOfServiceAt.get(row.id) ?? null,
+        }
+      : { id: row.id, title: row.title };
+
+  const outOfServiceMembers = members.filter((row) =>
+    outOfServiceStillToGoOut({
+      ...row,
+      outOfServiceAt: outOfServiceAtNow(asScanned(row), row),
+    })
+  );
   if (outOfServiceMembers.length > 0) {
     return {
       eligible: [],
@@ -239,9 +278,7 @@ export function eligibleKitMembers(
     };
   }
 
-  const blockers = members.map((row) =>
-    checkoutBlocker({ id: row.id, title: row.title }, ctx)
-  );
+  const blockers = members.map((row) => checkoutBlocker(asScanned(row), ctx));
   const checkoutable = members.filter((_, i) => blockers[i] === null);
 
   if (checkoutable.length === 0) {
