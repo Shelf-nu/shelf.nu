@@ -24,13 +24,41 @@ vi.mock("~/modules/organization/context.server", () => ({
   getSelectedOrganization: vi.fn(),
 }));
 
-// why: the count is a database read with its own where-clause test.
-vi.mock("~/modules/asset/out-of-service.server", () => ({
+// why: the count is a database read with its own where-clause test. The
+// asset lookup stays real, so the 404 is the one the take-out answers.
+vi.mock("~/modules/asset/out-of-service.server", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("~/modules/asset/out-of-service.server")
+  >()),
   countActiveBookingsHoldingAsset: vi.fn().mockResolvedValue(3),
 }));
 
-// why: importing the route reaches `db.server`, which connects at module scope.
-vi.mock("~/database/db.server", () => ({ db: {} }));
+// why: the loader looks the asset up in the caller's workspace. Asset a1
+// lives in org-1 and a2 in another workspace.
+vi.mock("~/database/db.server", () => {
+  const assets = [
+    { id: "a1", organizationId: "org-1" },
+    { id: "a2", organizationId: "org-2" },
+  ];
+  return {
+    db: {
+      asset: {
+        findFirst: vi.fn(
+          async ({
+            where,
+          }: {
+            where: { id: string; organizationId: string };
+          }) =>
+            assets.find(
+              (asset) =>
+                asset.id === where.id &&
+                asset.organizationId === where.organizationId
+            ) ?? null
+        ),
+      },
+    },
+  };
+});
 
 // why: the permission check tags the Sentry scope and a refusal is logged
 // through it; no reporting is under test.
@@ -59,14 +87,14 @@ function signInAs(role: OrganizationRoles) {
   } as never);
 }
 
-/** Loads the impact of taking asset `a1` out of service. */
-async function load() {
+/** Loads the impact of taking `assetId` out of service. */
+async function load(assetId = "a1") {
   const response = await loader(
     createLoaderArgs({
       request: new Request(
-        "http://localhost/api/assets/a1/out-of-service-impact"
+        `http://localhost/api/assets/${assetId}/out-of-service-impact`
       ),
-      params: { assetId: "a1" },
+      params: { assetId },
       context: { getSession: () => ({ userId: "user-1" }) } as never,
     })
   );
@@ -89,6 +117,21 @@ describe("GET /api/assets/:assetId/out-of-service-impact", () => {
       assetId: "a1",
       organizationId: "org-1",
     });
+  });
+
+  it("answers 404 for an asset outside the workspace and counts nothing", async () => {
+    signInAs(OrganizationRoles.MANAGER);
+
+    const response = await load("a2");
+
+    expect(response.init?.status).toBe(404);
+    expect(response.data).toEqual({
+      error: expect.objectContaining({
+        message:
+          "This asset does not exist or does not belong to your workspace.",
+      }),
+    });
+    expect(countActiveBookingsHoldingAsset).not.toHaveBeenCalled();
   });
 
   it.each([OrganizationRoles.BASE, OrganizationRoles.SELF_SERVICE])(

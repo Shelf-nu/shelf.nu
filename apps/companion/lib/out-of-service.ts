@@ -13,13 +13,13 @@
  * start on the write (`assertAssetsAreInService` and
  * `assertKitsHaveNoOutOfServiceAssets` in the webapp).
  *
- * MIRROR: {@link bookingsHoldingAssetSentence}, {@link takeOutOfServiceResult},
- * {@link PUT_BACK_IN_SERVICE_RESULT} and the out-of-service branch of
- * {@link reinstateConfirmMessage} copy the web's wording in
+ * MIRROR: {@link bookingsHoldingAssetSentence} and
+ * {@link takeOutOfServiceResult} copy the web's wording in
  * `apps/webapp/app/components/assets/take-out-of-service-dialog.tsx`
- * (`bookingsHoldingAssetSentence`),
- * `apps/webapp/app/modules/asset/out-of-service-messages.ts` and
- * `apps/webapp/app/modules/asset/archive-messages.ts` (`reinstateMessage`).
+ * (`bookingsHoldingAssetSentence`) and
+ * `apps/webapp/app/modules/asset/out-of-service-messages.ts`. The put-back
+ * result and the out-of-service sentence of {@link reinstateConfirmMessage}
+ * come from `@shelf/labels`, shared with the web.
  * {@link outOfServiceReasonError} mirrors the length rules of
  * `outOfServiceReasonSchema` in
  * `apps/webapp/app/modules/asset/out-of-service-schema.ts`; the server's own
@@ -40,11 +40,13 @@ import {
   OUT_OF_SERVICE_REASON_MAX_LENGTH,
   OUT_OF_SERVICE_REASON_MIN_LENGTH,
   OUT_OF_SERVICE_REFUSAL_REASON,
+  PUT_BACK_IN_SERVICE_RESULT,
   assetDisplayState,
   isOutOfService,
   kitsWithOutOfServiceAssetsRefusal,
   outOfServiceAssetsRefusal,
   outOfServiceIsOverdue,
+  reinstatedOutOfServiceSentence,
   type AssetStatusKey,
 } from "@shelf/labels";
 
@@ -565,30 +567,42 @@ export function takeOutOfServiceResult(modelReservationsShort: number): {
   };
 }
 
-/** The alert after putting an asset back in service. MIRROR of the web's. */
-export const PUT_BACK_IN_SERVICE_RESULT = {
-  title: "Asset back in service",
-  message: "It can be booked and given custody again.",
-} as const;
+/**
+ * The Put back confirm's sentence. It says only what putting the asset back
+ * changes, and ends with the result the alert after it shows
+ * (`PUT_BACK_IN_SERVICE_RESULT` in `@shelf/labels`).
+ *
+ * @param title - The asset's title
+ * @returns The sentence
+ */
+export function putBackInServiceConfirmMessage(title: string): string {
+  return `"${title}" goes back in service. ${PUT_BACK_IN_SERVICE_RESULT.message}`;
+}
 
 /**
  * The Reinstate confirm's sentence. Reinstating leaves the out-of-service
- * state as it is, so for an asset that is out of service it says so rather
- * than promising it can be booked again.
+ * state and the "Available for bookings" switch as they are, so for an asset
+ * that is out of service it says so rather than promising it can be booked
+ * again.
  *
  * @param args.title - The asset's title
  * @param args.outOfService - Whether the asset is out of service
+ * @param args.availableToBook - The asset's "Available for bookings" switch
  * @returns The sentence
  */
 export function reinstateConfirmMessage({
   title,
   outOfService,
+  availableToBook,
 }: {
   title: string;
   outOfService: boolean;
+  availableToBook: boolean;
 }): string {
   return outOfService
-    ? `"${title}" becomes active again. It is still out of service: put it back in service to book it or give custody.`
+    ? `"${title}" becomes active again. ${reinstatedOutOfServiceSentence({
+        availableToBook,
+      })}`
     : `"${title}" becomes active again: it can be booked, moved and put in custody.`;
 }
 

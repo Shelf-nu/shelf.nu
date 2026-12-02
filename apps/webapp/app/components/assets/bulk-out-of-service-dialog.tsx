@@ -94,7 +94,7 @@ function BulkOutOfServiceDialogContent({
       description={
         isTakeOut
           ? "Take the selected assets out of service with one reason and expected-back date. Nothing new can start on them until they are put back. Quantity-tracked, archived and already out-of-service assets are skipped."
-          : "Put the selected assets back in service. They can be booked and given custody again. Assets that are archived or not out of service are skipped."
+          : "Put the selected assets back in service. Their reasons and expected-back dates are cleared. Assets that are archived or not out of service are skipped."
       }
       actionUrl="/api/assets/bulk-out-of-service"
       arrayFieldId="assetIds"

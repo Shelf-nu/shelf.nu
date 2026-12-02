@@ -380,6 +380,33 @@ describe("takeAssetOutOfService", () => {
     expect(store.events).toEqual([]);
   });
 
+  it("never writes the state onto a quantity-tracked asset, even past the reads", async () => {
+    const cables = asset("q1", { title: "Cables", type: "QUANTITY_TRACKED" });
+    store.assets = [cables];
+    const before = structuredClone(cables);
+    // Both reads answer as if the asset were individual; only the write's own
+    // filter is left to keep the state off a quantity-tracked row.
+    const readAsIndividual = { ...cables, type: "INDIVIDUAL" as const };
+    vi.mocked(db.asset.findFirst).mockImplementationOnce(
+      () => Promise.resolve(readAsIndividual) as never
+    );
+    vi.mocked(db.asset.findMany).mockImplementationOnce(
+      () => Promise.resolve([readAsIndividual]) as never
+    );
+
+    await takeAssetOutOfService({
+      assetId: "q1",
+      organizationId: ORG,
+      userId: USER,
+      reason: "Broken",
+      until: null,
+    });
+
+    expect(rowOf("q1")).toEqual(before);
+    expect(store.events).toEqual([]);
+    expect(store.notes).toEqual([]);
+  });
+
   it("refuses as already out of service when another request takes it out first", async () => {
     store.assets = [asset("a1", { title: "Camera" })];
     // This request reads the asset in service; the other one commits right

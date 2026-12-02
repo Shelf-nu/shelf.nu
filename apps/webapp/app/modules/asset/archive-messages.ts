@@ -10,6 +10,7 @@
  * @see {@link file://./../../routes/_layout+/assets.$assetId.tsx} single archive
  * @see {@link file://./../../routes/api+/assets.bulk-archive.ts} bulk archive
  */
+import { reinstatedOutOfServiceSentence } from "@shelf/labels";
 
 /** A draft booking that still holds an archived asset. */
 type DraftBooking = { id: string; name: string };
@@ -45,7 +46,8 @@ export function draftBookingsNote(drafts: DraftBooking[], count = 1): string {
  * The message for reinstating one asset. Archiving changes neither the
  * "available for bookings" switch nor the out-of-service state, so a
  * reinstated asset keeps both, and the message says which still holds it
- * back. Out of service is named first: it blocks custody too.
+ * back. Out of service is named first: it blocks custody too. Putting it back
+ * is offered as the way to book it only when the switch allows booking.
  *
  * @param args.availableToBook - The asset's "available for bookings" switch
  * @param args.outOfService - Whether the asset is still out of service
@@ -58,7 +60,9 @@ export function reinstateMessage({
   outOfService: boolean;
 }): string {
   if (outOfService) {
-    return "The asset is active again. It is still out of service: put it back in service to book it or give custody.";
+    return `The asset is active again. ${reinstatedOutOfServiceSentence({
+      availableToBook,
+    })}`;
   }
   return availableToBook
     ? "The asset is active again and available to book."

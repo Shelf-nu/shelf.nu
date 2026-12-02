@@ -67,9 +67,17 @@ describe("bulkArchiveResultMessage", () => {
 describe("reinstate messages and the out-of-service state", () => {
   it("says a reinstated asset is still out of service, first", () => {
     expect(
-      reinstateMessage({ availableToBook: false, outOfService: true })
+      reinstateMessage({ availableToBook: true, outOfService: true })
     ).toBe(
       "The asset is active again. It is still out of service: put it back in service to book it or give custody."
+    );
+  });
+
+  it("does not offer putting it back as the way to book an asset whose switch says no", () => {
+    expect(
+      reinstateMessage({ availableToBook: false, outOfService: true })
+    ).toBe(
+      "The asset is active again. It is still out of service and marked as unavailable for bookings."
     );
   });
 

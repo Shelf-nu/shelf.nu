@@ -130,6 +130,16 @@ describe("bulk out-of-service dialogs", () => {
     });
   });
 
+  it("Put back in service says only what it changes", async () => {
+    await openDialog("put-back-in-service", ["a-1", "a-2"]);
+
+    expect(
+      screen.getByText(
+        "Put the selected assets back in service. Their reasons and expected-back dates are cleared. Assets that are archived or not out of service are skipped."
+      )
+    ).toBeInTheDocument();
+  });
+
   it("Put back in service posts the picked assets and nothing else", async () => {
     const { form } = await openDialog("put-back-in-service", ["a-1", "a-2"]);
 

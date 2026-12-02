@@ -6,6 +6,7 @@ import {
   isOutOfService,
   OUT_OF_SERVICE_ACTION_LABELS,
   outOfServiceAssetsRefusal,
+  PUT_BACK_IN_SERVICE_RESULT,
 } from "@shelf/labels";
 import { useMemo, useState } from "react";
 import {
@@ -90,7 +91,7 @@ import {
   localDateString,
   outOfServiceActionFor,
   outOfServiceCard,
-  PUT_BACK_IN_SERVICE_RESULT,
+  putBackInServiceConfirmMessage,
   reinstateConfirmMessage,
   takeOutOfServiceResult,
   type AssetMoreMenuItem,
@@ -494,6 +495,7 @@ export default function AssetDetailScreen() {
       reinstateConfirmMessage({
         title: asset.title,
         outOfService: isOutOfService(asset),
+        availableToBook: asset.availableToBook,
       }),
       [
         { text: "Cancel", style: "cancel" },
@@ -552,7 +554,7 @@ export default function AssetDetailScreen() {
     if (!asset) return;
     Alert.alert(
       `${OUT_OF_SERVICE_ACTION_LABELS.PUT_BACK}?`,
-      `"${asset.title}" can be booked and given custody again.`,
+      putBackInServiceConfirmMessage(asset.title),
       [
         { text: "Cancel", style: "cancel" },
         {

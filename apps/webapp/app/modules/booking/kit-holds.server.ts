@@ -159,11 +159,13 @@ export async function getKitIdsHeldByOtherLiveBookings(
  * each read the kit as free and both commit. A partial check-out may not write
  * the `Kit` row at all, so no write conflict would catch it either. Every path
  * that takes a hold on a kit goes through a guard here, so all of them queue
- * on the same rows. Sorted by id so concurrent callers lock in one order.
+ * on the same rows. A membership change takes it too, before its asset row
+ * locks, so the new members are judged against the kit's current custody.
+ * Sorted by id so concurrent callers lock in one order.
  *
  * @param client Pass the active `tx`; the lock lasts until it commits.
  */
-async function lockKitsForHolderCheck(
+export async function lockKitsForHolderCheck(
   client: Pick<ExtendedPrismaClient, "$queryRaw">,
   { kitIds, organizationId }: { kitIds: string[]; organizationId: string }
 ): Promise<void> {

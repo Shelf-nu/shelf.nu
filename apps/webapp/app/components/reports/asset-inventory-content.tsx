@@ -87,7 +87,10 @@ const ASSET_INVENTORY_COLUMNS: ColumnDef<AssetInventoryRow>[] = [
     ),
   },
   {
-    accessorKey: "status",
+    // Sorts by the state the cell shows, not the raw status, so an
+    // out-of-service asset sorts with the out-of-service rows.
+    id: "status",
+    accessorFn: (row) => assetDisplayState(row).state,
     header: "Status",
     cell: ({ row }) => <InventoryStatusCell row={row.original} />,
   },

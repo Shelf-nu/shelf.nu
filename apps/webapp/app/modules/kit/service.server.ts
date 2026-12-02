@@ -39,6 +39,7 @@ import {
   assertKitsCustodyAssignable,
   assertKitsHaveActiveAssets,
   assertKitsHaveNoOutOfServiceAssets,
+  lockKitsForHolderCheck,
 } from "~/modules/booking/kit-holds.server";
 import { resolveSliceKitIds } from "~/modules/booking/slice-kit-attribution";
 import { lockAssetsForKitMembership } from "~/modules/custody/service.server";
@@ -6658,11 +6659,16 @@ export async function updateKitAssets({
      * anything is written. Adding one to a kit that is neither stays allowed,
      * and removing a member is never checked.
      *
+     * @param kitInCustody - Whether the kit has a custodian, read under the
+     *   kit row lock when `tx` is given
      * @param tx - The membership transaction, after the members' row lock
      */
     const newlyAddedAssetIds = newlyAddedAssets.map((asset) => asset.id);
-    const assertNewMembersAreInService = async (tx?: OrgValidationTxClient) => {
-      if (kit.custody) {
+    const assertNewMembersAreInService = async (
+      kitInCustody: boolean,
+      tx?: OrgValidationTxClient
+    ) => {
+      if (kitInCustody) {
         await assertAssetsAreInService(
           {
             assetIds: newlyAddedAssetIds,
@@ -6685,7 +6691,7 @@ export async function updateKitAssets({
         );
       }
     };
-    await assertNewMembersAreInService();
+    await assertNewMembersAreInService(Boolean(kit.custody));
 
     // The old kit.update({ data: { assets: { connect, disconnect } } })
     // block becomes direct pivot writes inside a single $transaction so
@@ -6705,6 +6711,14 @@ export async function updateKitAssets({
     let locationCascadedAssetIds = new Set<string>();
 
     await db.$transaction(async (tx) => {
+      // The kit row first, then the asset rows: the order the kit custody
+      // paths take. The kit's custody is read under that lock, so a custody
+      // assign and this membership change serialize on the kit.
+      await lockKitsForHolderCheck(tx, { kitIds: [kit.id], organizationId });
+      const lockedKitCustody = await tx.kitCustody.findUnique({
+        where: { kitId: kit.id },
+        select: { id: true },
+      });
       // The archived check above is a read; an archive committing before this
       // write would still join the kit. Re-checked under the row lock the
       // archive paths take, so the two serialize (issue #382).
@@ -6715,7 +6729,7 @@ export async function updateKitAssets({
       );
       // Under the same lock: a take-out updates the asset row, so it cannot
       // commit between this check and the membership written below.
-      await assertNewMembersAreInService(tx);
+      await assertNewMembersAreInService(Boolean(lockedKitCustody), tx);
 
       // Disconnect: drop the pivot rows for removed assets (only when not
       // in addOnly mode).

@@ -165,7 +165,10 @@ describe("asset detail action: out of service", () => {
       userId: "user-1",
     });
     expect(sendNotification).toHaveBeenCalledWith(
-      expect.objectContaining({ title: "Asset back in service" })
+      expect.objectContaining({
+        title: "Asset back in service",
+        message: "Its reason and expected-back date are cleared.",
+      })
     );
   });
 

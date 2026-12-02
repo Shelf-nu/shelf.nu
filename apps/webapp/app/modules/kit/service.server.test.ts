@@ -157,6 +157,10 @@ vitest.mock("~/database/db.server", () => ({
       createMany: vitest.fn().mockResolvedValue({ count: 0 }),
       deleteMany: vitest.fn().mockResolvedValue({ count: 0 }),
       findMany: vitest.fn().mockResolvedValue([]),
+      // why: `updateKitAssets` re-reads the kit's custody under the kit row
+      // lock for the out-of-service guard. Defaults to none; the custody
+      // refusal itself is pinned in `out-of-service-custody-starts.test.ts`.
+      findUnique: vitest.fn().mockResolvedValue(null),
     },
     custody: {
       createMany: vitest.fn().mockResolvedValue({ count: 0 }),

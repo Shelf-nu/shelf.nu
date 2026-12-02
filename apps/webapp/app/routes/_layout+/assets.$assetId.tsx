@@ -1,4 +1,5 @@
 import { BarcodeType } from "@prisma/client";
+import { PUT_BACK_IN_SERVICE_RESULT } from "@shelf/labels";
 import type {
   ActionFunctionArgs,
   LinksFunction,
@@ -38,10 +39,7 @@ import {
 import { getAssetAvailability } from "~/modules/asset/availability.server";
 import { getCustodySourceSummary } from "~/modules/asset/custody-source.server";
 import { ASSET_MODEL_IMAGE_SELECT } from "~/modules/asset/image-select";
-import {
-  PUT_BACK_IN_SERVICE_MESSAGE,
-  takeOutOfServiceMessage,
-} from "~/modules/asset/out-of-service-messages";
+import { takeOutOfServiceMessage } from "~/modules/asset/out-of-service-messages";
 import {
   PUT_BACK_IN_SERVICE_INTENT,
   TAKE_OUT_OF_SERVICE_INTENT,
@@ -525,7 +523,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         await putAssetBackInService({ assetId: id, organizationId, userId });
 
         sendNotification({
-          ...PUT_BACK_IN_SERVICE_MESSAGE,
+          ...PUT_BACK_IN_SERVICE_RESULT,
           icon: { name: "success", variant: "success" },
           senderId: authSession.userId,
         });
