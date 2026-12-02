@@ -173,7 +173,11 @@ import {
   getCurrentSearchParams,
   parseData,
 } from "~/utils/http.server";
-import { ALL_SELECTED_KEY, getParamsValues } from "~/utils/list";
+import {
+  ALL_SELECTED_KEY,
+  getParamsValues,
+  resolveListSort,
+} from "~/utils/list";
 import { Logger } from "~/utils/logger";
 import {
   wrapAssetWithCountForNote,
@@ -244,6 +248,7 @@ import { earliestClashStart } from "./clashing-bookings";
 import {
   ADDABLE_BOOKING_STATUSES,
   BOOKING_COMMON_INCLUDE,
+  BOOKING_LIST_SORT_FIELDS,
   BOOKING_INCLUDE_FOR_EMAIL,
   BOOKING_INCLUDE_FOR_RESERVATION_EMAIL,
   BOOKING_SCHEDULER_EVENTS_ENUM,
@@ -15876,6 +15881,14 @@ export async function getBookings(
     takeCap,
   } = params;
 
+  // The sort column and direction come from the URL (see resolveListSort).
+  const sort = resolveListSort({
+    orderBy,
+    orderDirection,
+    allowed: BOOKING_LIST_SORT_FIELDS,
+    fallback: "from",
+  });
+
   try {
     const skip = page > 1 ? (page - 1) * perPage : 0;
     const take = perPage >= 1 && perPage <= 100 ? perPage : 20; // min 1 and max 25 per page
@@ -15923,10 +15936,7 @@ export async function getBookings(
         // pages. Skipped when the caller already sorts by id (duplicate
         // ORDER BY key). Mirrors the tiebreaker the advanced asset index
         // uses (see parseSortingOptions in asset/query.server.ts).
-        orderBy: [
-          { [orderBy]: orderDirection },
-          ...(orderBy !== "id" ? [{ id: "asc" as const }] : []),
-        ],
+        orderBy: [{ [sort.orderBy]: sort.orderDirection }, { id: "asc" }],
       }),
       // Callers that never read the total (skipCount) avoid the aggregate
       // while the row fetch above still runs; the normal path is unchanged.

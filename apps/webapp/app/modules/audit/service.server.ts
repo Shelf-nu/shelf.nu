@@ -37,7 +37,7 @@ import { assertBulkDeleteConfirmed } from "~/utils/delete-confirmation.server";
 import type { ErrorLabel } from "~/utils/error";
 import { isLikeShelfError, ShelfError } from "~/utils/error";
 import { getRedirectUrlFromRequest } from "~/utils/http";
-import { ALL_SELECTED_KEY } from "~/utils/list";
+import { ALL_SELECTED_KEY, resolveListSort } from "~/utils/list";
 import { Logger } from "~/utils/logger";
 import { wrapUserLinkForNote } from "~/utils/markdoc-wrappers";
 import {
@@ -3391,17 +3391,14 @@ export async function getAuditsForOrganization(params: {
       where.status = { notIn: [AuditStatus.ARCHIVED] };
     }
 
-    // The sort column and direction come from the URL: sort only by a listed
-    // column and an exact direction, so any other value sorts the default way
-    // instead of reaching Prisma and failing the request.
-    const sortField = Object.prototype.hasOwnProperty.call(
-      AUDIT_SORTING_OPTIONS,
-      orderBy
-    )
-      ? orderBy
-      : "createdAt";
-    const sortDirection: Prisma.SortOrder =
-      orderDirection === "asc" ? "asc" : "desc";
+    // The sort column and direction come from the URL (see resolveListSort).
+    const { orderBy: sortField, orderDirection: sortDirection } =
+      resolveListSort({
+        orderBy,
+        orderDirection,
+        allowed: AUDIT_SORTING_OPTIONS,
+        fallback: "createdAt",
+      });
 
     // why: the companion's `prioritizeDeadlines` order surfaces work the user
     // has to act on next: overdue first (asc dueDate puts the earliest dates

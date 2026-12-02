@@ -463,6 +463,22 @@ describe("getPaginatedAndFilterableReminders delivery state", () => {
     } as never);
   });
 
+  it("sorts only by a listed column and an exact direction", async () => {
+    vi.mocked(findUndeliveredReminderJobIds).mockResolvedValue(new Set());
+
+    await getPaginatedAndFilterableReminders({
+      organizationId: "org-1",
+      request: new Request(
+        "https://localhost/reminders?orderBy=__proto__&orderDirection=sideways"
+      ),
+    });
+
+    // Unknown input sorts the list's default way instead of failing it.
+    expect(
+      vi.mocked(db.assetReminder.findMany).mock.calls[0][0]!.orderBy
+    ).toEqual([{ alertDateTime: "desc" }, { createdAt: "desc" }]);
+  });
+
   async function loadRows() {
     const { reminders } = await getPaginatedAndFilterableReminders({
       organizationId: "org-1",

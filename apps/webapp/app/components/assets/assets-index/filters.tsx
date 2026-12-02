@@ -16,6 +16,7 @@ import {
 import { useAssetIndexViewState } from "~/hooks/use-asset-index-view-state";
 import { useCurrentOrganization } from "~/hooks/use-current-organization";
 import { useOrganizationRoles } from "~/hooks/use-organization-roles";
+import { ASSET_SORTING_OPTIONS } from "~/modules/asset/sort-options";
 import { userHasCustodyViewPermission } from "~/utils/permissions/custody-and-bookings-permissions.validator.client";
 import type { OrganizationPermissionSettings } from "~/utils/permissions/custody-and-bookings-permissions.validator.client";
 import { tw } from "~/utils/tw";
@@ -25,12 +26,6 @@ import { ConfigureColumnsDropdown } from "./configure-columns-dropdown";
 import { isLowStockFilterOn, toggleLowStockParam } from "./low-stock-param";
 import { SavedFilterPresetsControls } from "./saved-filter-presets";
 import { AvailabilityViewToggle } from "./view-toggle";
-
-export const ASSET_SORTING_OPTIONS = {
-  title: "Name",
-  createdAt: "Date created",
-  updatedAt: "Date updated",
-} as const;
 
 export function AssetIndexFilters({
   disableTeamMemberFilter,

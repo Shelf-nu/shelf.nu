@@ -48,7 +48,7 @@ import { getRedirectUrlFromRequest } from "~/utils/http";
 import { getCurrentSearchParams } from "~/utils/http.server";
 import { id } from "~/utils/id/id.server";
 import { assertUploadedImageContentType } from "~/utils/image-upload.server";
-import { ALL_SELECTED_KEY } from "~/utils/list";
+import { ALL_SELECTED_KEY, resolveListSort } from "~/utils/list";
 import { Logger } from "~/utils/logger";
 import { stripMarkdocDelimiters } from "~/utils/markdoc-sanitize";
 import {
@@ -713,26 +713,14 @@ export async function getLocations(params: {
      */
     const where = getLocationsWhereInput({ organizationId, search });
 
-    /**
-     * orderBy is user-supplied via the URL. Guard against arbitrary values
-     * reaching Prisma by restricting to known sort keys; otherwise fall back
-     * to "createdAt".
-     */
-    const safeOrderBy = Object.prototype.hasOwnProperty.call(
-      LOCATION_SORTING_OPTIONS,
-      orderBy
-    )
-      ? orderBy
-      : "createdAt";
-
-    /**
-     * orderDirection is also user-supplied via the URL (typed at the boundary
-     * but not validated by getParamsValues). Normalize to a safe Prisma sort
-     * order so a malformed value (e.g. "sideways") can't reach Prisma and 500
-     * the index. Anything other than "asc" falls back to "desc".
-     */
-    const safeOrderDirection: Prisma.SortOrder =
-      orderDirection === "asc" ? "asc" : "desc";
+    // The sort column and direction come from the URL (see resolveListSort).
+    const { orderBy: safeOrderBy, orderDirection: safeOrderDirection } =
+      resolveListSort({
+        orderBy,
+        orderDirection,
+        allowed: LOCATION_SORTING_OPTIONS,
+        fallback: "createdAt",
+      });
 
     /**
      * "Number of assets" sorts on a relation count, which requires the
