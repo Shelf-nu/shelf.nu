@@ -8,6 +8,7 @@ import { Button } from "~/components/shared/button";
 import { db } from "~/database/db.server";
 import { useRoleAccess } from "~/hooks/use-role-access";
 import { kitReleasedMessage } from "~/modules/custody/release-messages";
+import { lookUpReleaseWording } from "~/modules/custody/release-wording-lookup.server";
 import { getOutOfServiceMembersByKitId } from "~/modules/kit/out-of-service-members.server";
 import { getKit, releaseCustody } from "~/modules/kit/service.server";
 import styles from "~/styles/layout/custom-modal.css?url";
@@ -124,17 +125,22 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
 
     // Read only now that the release has committed, and only for the wording:
     // an out-of-service member never decides whether the kit is released.
-    const outOfServiceMembers =
-      (
-        await getOutOfServiceMembersByKitId({
-          kitIds: [kitId],
-          organizationId,
-        })
-      ).get(kitId) ?? [];
+    const outOfServiceMembers = await lookUpReleaseWording(
+      async () =>
+        (
+          (
+            await getOutOfServiceMembersByKitId({
+              kitIds: [kitId],
+              organizationId,
+            })
+          ).get(kitId) ?? []
+        ).length,
+      { userId, kitId }
+    );
 
     sendNotification({
       title: `‘${kit.name}’ is no longer in custody of ‘${custodianName}’`,
-      message: kitReleasedMessage(outOfServiceMembers.length),
+      message: kitReleasedMessage(outOfServiceMembers),
       icon: { name: "success", variant: "success" },
       senderId: userId,
     });

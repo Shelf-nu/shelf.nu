@@ -1258,7 +1258,12 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             // list row (web parity).
             if (isBookingCheckoutMode) {
               const { eligible, reason } = eligibleKitMembers(
-                { id: kit.id, name: kit.name, assets: kit.assets },
+                {
+                  id: kit.id,
+                  name: kit.name,
+                  assets: kit.assets,
+                  outOfServiceAssets: kit.outOfServiceAssets,
+                },
                 { ...bookingCtx, canPutBack: canManageService },
                 new Set(bookingCheckinItems.map((item) => item.targetId))
               );

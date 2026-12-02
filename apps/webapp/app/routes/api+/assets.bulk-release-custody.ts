@@ -15,6 +15,7 @@ import {
   splitQuantityAssetIds,
 } from "~/modules/custody/quantity-custody.server";
 import { assetsReleasedMessage } from "~/modules/custody/release-messages";
+import { lookUpReleaseWording } from "~/modules/custody/release-wording-lookup.server";
 import { scopeCustodianFilterIds } from "~/modules/team-member/service.server";
 import { getClientHint } from "~/utils/client-hints";
 import { resolveUserFormatPrefsById } from "~/utils/date-format.server";
@@ -188,14 +189,18 @@ export async function action({ request, context }: ActionFunctionArgs) {
      * custody is released. Quantity-tracked assets are never out of service.
      */
     const stillOutOfService = releasedAssetIds.length
-      ? await db.asset.count({
-          where: {
-            id: { in: releasedAssetIds },
-            organizationId,
-            archivedAt: null,
-            outOfServiceAt: { not: null },
-          },
-        })
+      ? await lookUpReleaseWording(
+          () =>
+            db.asset.count({
+              where: {
+                id: { in: releasedAssetIds },
+                organizationId,
+                archivedAt: null,
+                outOfServiceAt: { not: null },
+              },
+            }),
+          { userId, releasedAssetIds }
+        )
       : 0;
 
     sendNotification({

@@ -10,12 +10,18 @@
  * Pure: the routes read how many are out of service only after the release
  * has committed, and pass the counts in. The release services never read the
  * state (pinned by `test/routes-tests/out-of-service-custody-releases.test.ts`).
+ * When that read fails, the route passes "unknown" and the message says only
+ * that custody was released: it claims neither availability nor a count.
  *
+ * @see {@link file://./release-wording-lookup.server.ts} the read that answers "unknown"
  * @see {@link file://./../../routes/api+/assets.bulk-release-custody.ts} bulk assets
  * @see {@link file://./../../routes/_layout+/kits.$kitId.assets.release-custody.tsx} kit page
  * @see {@link file://./../../routes/api+/kits.bulk-actions.ts} bulk kits
  */
 import { stillOutOfServiceSentence } from "~/modules/asset/out-of-service-messages";
+
+/** A fact a release toast reads after the commit, or "unknown" when the read failed. */
+export type OrUnknown<T> = T | "unknown";
 
 /**
  * The message after a bulk custody release of assets.
@@ -29,8 +35,9 @@ export function assetsReleasedMessage({
   stillOutOfService,
 }: {
   released: number;
-  stillOutOfService: number;
+  stillOutOfService: OrUnknown<number>;
 }): string {
+  if (stillOutOfService === "unknown") return "Custody was released.";
   if (stillOutOfService <= 0) return "These assets are available again.";
   return stillOutOfServiceSentence(stillOutOfService, released);
 }
@@ -41,7 +48,10 @@ export function assetsReleasedMessage({
  * @param outOfServiceMembers - The kit's active members that are out of service
  * @returns The sentence
  */
-export function kitReleasedMessage(outOfServiceMembers: number): string {
+export function kitReleasedMessage(
+  outOfServiceMembers: OrUnknown<number>
+): string {
+  if (outOfServiceMembers === "unknown") return "Kit custody was released.";
   if (outOfServiceMembers <= 0) return "This kit is available again.";
   return outOfServiceMembers === 1
     ? "It still has an out-of-service asset."
@@ -62,8 +72,11 @@ export function kitsReleasedMessage({
   outOfServiceMembersPerKit,
 }: {
   released: number;
-  outOfServiceMembersPerKit: number[];
+  outOfServiceMembersPerKit: OrUnknown<number[]>;
 }): string {
+  if (outOfServiceMembersPerKit === "unknown") {
+    return "Kit custody was released.";
+  }
   const kitsWithOutOfService = outOfServiceMembersPerKit.length;
   if (kitsWithOutOfService === 0) return "These kits are available again.";
   if (released === 1) return kitReleasedMessage(outOfServiceMembersPerKit[0]);
