@@ -25,11 +25,12 @@
  */
 import { OrganizationRoles } from "@prisma/client";
 import type { ActionFunctionArgs } from "react-router";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { MockInstance } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { mobileUserContext } from "@helpers/mobile-user-context";
 import type { DbCall } from "@helpers/recording-db";
-import { idsOf, transactionCommitAfter } from "@helpers/recording-db";
+import { idsOf, transactionCommitAfter, writesIn } from "@helpers/recording-db";
 import { permissionContext } from "@helpers/role-access";
 import { getMobileUserContext } from "~/modules/api/mobile-auth.server";
 import { action as assetReleaseCustody } from "~/routes/_layout+/assets.$assetId.overview.release-custody";
@@ -42,6 +43,7 @@ import { action as mobileBulkRelease } from "~/routes/api+/mobile+/bulk-release-
 import { action as mobileRelease } from "~/routes/api+/mobile+/custody.release";
 import { action as mobileKitsBulk } from "~/routes/api+/mobile+/kits.bulk-actions";
 import { sendNotification } from "~/utils/emitter/send-notification.server";
+import { Logger } from "~/utils/logger";
 import { requirePermission } from "~/utils/roles.server";
 
 const ORG = "org-1";
@@ -105,8 +107,15 @@ const TRIPOD_MEMBER = asset("asset-tripod", "Tripod", {
 const fake = vi.hoisted(() => {
   const state = {
     log: [] as DbCall[],
-    read: (model: string, method: string, args: unknown): unknown =>
-      readFor(model, method, args),
+    read: (model: string, method: string, args: unknown): unknown => {
+      if (
+        state.outOfServiceReadsFail &&
+        JSON.stringify(args ?? null).includes("outOfServiceAt")
+      ) {
+        throw new Error("Connection to the database was lost");
+      }
+      return readFor(model, method, args);
+    },
     write: (model: string, method: string, args: unknown): unknown =>
       writeFor(model, method, args),
     assets: [] as AssetRow[],
@@ -116,6 +125,11 @@ const fake = vi.hoisted(() => {
      * only ask that the release is written.
      */
     rereadsReleasedCustody: false,
+    /**
+     * When true, every read that names the out-of-service column rejects, as
+     * a dropped connection would. Only a toast's wording lookup names it.
+     */
+    outOfServiceReadsFail: false,
     /**
      * Wraps a release service so the log shows where it starts and ends, as
      * `$service` `enter` and `exit` calls named after it.
@@ -705,6 +719,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   fake.log = [];
   fake.rereadsReleasedCustody = false;
+  fake.outOfServiceReadsFail = false;
 
   vi.mocked(requirePermission).mockResolvedValue({
     ...permissionContext({ roles: [OrganizationRoles.ADMIN] }),
@@ -900,5 +915,99 @@ describe("the kit release toasts", () => {
         message: "These kits are available again.",
       })
     );
+  });
+});
+
+describe("a release whose toast lookup fails after the commit", () => {
+  let loggedError: MockInstance<typeof Logger.error>;
+
+  beforeEach(() => {
+    fake.outOfServiceReadsFail = true;
+    // why: the failed lookup is handed to the logger; the spy reads that
+    // hand-off and keeps pino and Sentry out of the run.
+    loggedError = vi.spyOn(Logger, "error").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    loggedError.mockRestore();
+  });
+
+  /** The release path in {@link ROWS} whose name starts with `prefix`. */
+  function releaseRow(prefix: string): ReleaseRow {
+    const row = ROWS.find((r) => r.name.startsWith(prefix));
+    if (!row) throw new Error(`No release row starts with "${prefix}"`);
+    return row;
+  }
+
+  /**
+   * Runs the release path, then checks that its service released and
+   * committed, and that nothing after the commit wrote custody back.
+   */
+  async function releaseWithFailingLookup(row: ReleaseRow): Promise<Response> {
+    fake.assets = row.assets;
+
+    const response = await row.run();
+
+    const service = serviceWindow(row.service);
+    const release = fake.log.findIndex(row.releasedBy);
+    expect(service.enter).toBeGreaterThanOrEqual(0);
+    expect(release).toBeGreaterThan(service.enter);
+    expect(release).toBeLessThan(service.exit);
+    const committed = transactionCommitAfter(fake.log, release);
+    expect(committed).toBeGreaterThanOrEqual(release);
+    expect(
+      writesIn(fake.log.slice(committed + 1)).filter((call) =>
+        ["custody", "kitCustody", "kit", "assetKit"].includes(call.model)
+      )
+    ).toEqual([]);
+    expect(loggedError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cause: new Error("Connection to the database was lost"),
+      })
+    );
+    return response;
+  }
+
+  it("kit page: still redirects with the success toast, worded neutrally", async () => {
+    const response = await releaseWithFailingLookup(releaseRow("web kit page"));
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get("Location")).toBe("/kits/kit-camera/assets");
+    expect(sendNotification).toHaveBeenCalledWith({
+      title: "‘Camera Kit’ is no longer in custody of ‘Jane Doe’",
+      message: "Kit custody was released.",
+      icon: { name: "success", variant: "success" },
+      senderId: USER,
+    });
+  });
+
+  it("assets index bulk: still answers success with the success toast, worded neutrally", async () => {
+    const response = await releaseWithFailingLookup(
+      releaseRow("web assets index bulk")
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ error: null, success: true });
+    expect(sendNotification).toHaveBeenCalledWith({
+      title: "Assets are no longer in custody",
+      message: "Custody was released.",
+      icon: { name: "success", variant: "success" },
+      senderId: USER,
+    });
+  });
+
+  it("kits index bulk: still answers success with the success toast, worded neutrally", async () => {
+    const response = await releaseWithFailingLookup(
+      releaseRow("web kits index bulk")
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ error: null, success: true });
+    expect(sendNotification).toHaveBeenCalledWith({
+      title: "Kits are no longer in custody",
+      message: "Kit custody was released.",
+      icon: { name: "success", variant: "success" },
+      senderId: USER,
+    });
   });
 });
