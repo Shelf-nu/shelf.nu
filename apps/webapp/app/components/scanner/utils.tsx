@@ -242,10 +242,9 @@ export const processFrame = async ({
   if (!ctx) return;
   try {
     if (
-      (video.readyState !== video.HAVE_ENOUGH_DATA ||
-        !video.videoWidth ||
-        !video.videoHeight) &&
-      !paused
+      video.readyState !== video.HAVE_ENOUGH_DATA ||
+      !video.videoWidth ||
+      !video.videoHeight
     ) {
       animationFrame.current = requestAnimationFrame(() =>
         processFrame({
@@ -338,21 +337,19 @@ export const processFrame = async ({
     );
   }
 
-  // Always request next frame unless paused
-  if (!paused) {
-    animationFrame.current = requestAnimationFrame(() =>
-      processFrame({
-        video,
-        canvas,
-        animationFrame,
-        paused,
-        setPaused,
-        onCodeDetectionSuccess,
-        allowNonShelfCodes,
-        setError,
-      })
-    );
-  }
+  // Request the next frame. A paused call returned at the top of this function.
+  animationFrame.current = requestAnimationFrame(() =>
+    processFrame({
+      video,
+      canvas,
+      animationFrame,
+      paused,
+      setPaused,
+      onCodeDetectionSuccess,
+      allowNonShelfCodes,
+      setError,
+    })
+  );
 };
 
 export const handleDetection = async ({
