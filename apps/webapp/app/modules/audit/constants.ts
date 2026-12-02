@@ -65,3 +65,13 @@ export const AUDIT_REMINDER_TIMEFRAMES = {
 
 /** One of the reminders sent before an audit is due. */
 export type AuditReminder = keyof typeof AUDIT_REMINDER_TIMEFRAMES;
+
+/**
+ * The columns the audits list can be sorted by, with their labels. The list
+ * service sorts only by these keys; anything else falls back to `createdAt`.
+ */
+export const AUDIT_SORTING_OPTIONS = {
+  name: "Name",
+  createdAt: "Creation Date",
+  dueDate: "Due date",
+} as const;
