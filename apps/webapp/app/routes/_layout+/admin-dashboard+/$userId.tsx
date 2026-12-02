@@ -585,28 +585,22 @@ export default function Area51UserPage() {
         <div className="flex gap-4">
           <div className="w-[400px]">
             <ul className="mt-5">
-              {user
-                ? Object.entries(user)
-                    .filter(
-                      ([k, _v]) =>
-                        ![
-                          "qrCodes",
-                          "customTierLimit",
-                          "businessIntel",
-                        ].includes(k)
-                    )
-                    .map(([key, value]) => (
-                      <li key={key}>
-                        <span className="font-semibold">{key}</span>:{" "}
-                        <UserFieldValue
-                          fieldKey={key as keyof LoaderUser}
-                          value={value}
-                          user={user}
-                          premiumIsEnabled={premiumIsEnabled}
-                        />
-                      </li>
-                    ))
-                : null}
+              {Object.entries(user)
+                .filter(
+                  ([k, _v]) =>
+                    !["qrCodes", "customTierLimit", "businessIntel"].includes(k)
+                )
+                .map(([key, value]) => (
+                  <li key={key}>
+                    <span className="font-semibold">{key}</span>:{" "}
+                    <UserFieldValue
+                      fieldKey={key as keyof LoaderUser}
+                      value={value}
+                      user={user}
+                      premiumIsEnabled={premiumIsEnabled}
+                    />
+                  </li>
+                ))}
             </ul>
             {user.businessIntel ? (
               <div className="mt-6">

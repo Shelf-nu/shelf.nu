@@ -5511,7 +5511,7 @@ export async function updateKitLocation({
           actor: { ...user, id: userId },
         });
       }
-    } else if (!newLocationId && currentLocationId) {
+    } else if (currentLocationId) {
       // Only emit events for assets that actually had this kit's location.
       const assetsWithLocationChange = kit.assets.filter(
         (asset) => getPrimaryLocation(asset)?.id === currentLocationId

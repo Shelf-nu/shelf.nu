@@ -178,12 +178,29 @@ describe("api/bookings/:bookingId/assets-sidebar — payload", () => {
   it("returns the asset rows with the qty-progress maps the drawer renders", async () => {
     dbMocks.bookingFindFirst.mockResolvedValue(
       bookingRow({
-        bookingAssets: [{ id: "ba-1", quantity: 5, assetKitId: null }],
+        bookingAssets: [
+          {
+            id: "ba-1",
+            quantity: 5,
+            assetKitId: null,
+            asset: { id: "asset-1" },
+          },
+        ],
       })
     );
     dbMocks.consumptionLogGroupBy.mockResolvedValue([
-      { assetId: "asset-1", category: "RETURN", _sum: { quantity: 2 } },
-      { assetId: "asset-1", category: "DAMAGE", _sum: { quantity: 1 } },
+      {
+        assetId: "asset-1",
+        bookingAssetId: "ba-1",
+        category: "RETURN",
+        _sum: { quantity: 2 },
+      },
+      {
+        assetId: "asset-1",
+        bookingAssetId: "ba-1",
+        category: "DAMAGE",
+        _sum: { quantity: 1 },
+      },
     ]);
     dbMocks.partialCheckoutFindMany.mockResolvedValue([
       { assetIds: ["asset-1"], quantities: [4] },
@@ -198,15 +215,135 @@ describe("api/bookings/:bookingId/assets-sidebar — payload", () => {
     // part of this route's contract rather than an implementation detail.
     expect(body.error).toBeNull();
     expect(body.bookingAssets).toEqual([
-      { id: "ba-1", quantity: 5, assetKitId: null },
+      { id: "ba-1", quantity: 5, assetKitId: null, asset: { id: "asset-1" } },
     ]);
-    // Returned and damaged both leave the booking, so they sum into the total…
-    expect(body.dispositionedByAsset).toEqual({ "asset-1": 3 });
+    // Keyed by the slice (`BookingAsset.id`), the grain the drawer draws rows
+    // at. Returned and damaged both leave the booking, so they sum into the
+    // total…
+    expect(body.dispositionedBySlice).toEqual({ "ba-1": 3 });
     // …but the tooltip has to tell them apart.
-    expect(body.dispositionBreakdownByAsset).toEqual({
-      "asset-1": { returned: 2, consumed: 0, lost: 0, damaged: 1 },
+    expect(body.dispositionBreakdownBySlice).toEqual({
+      "ba-1": { returned: 2, consumed: 0, lost: 0, damaged: 1 },
     });
     expect(body.checkedOutByAsset).toEqual({ "asset-1": 4 });
+  });
+
+  it("gives each slice of a pool its own units back, never the asset's total", async () => {
+    // 2 units booked loose and 1 through a kit, all 3 checked in.
+    dbMocks.bookingFindFirst.mockResolvedValue(
+      bookingRow({
+        bookingAssets: [
+          {
+            id: "ba-1-loose",
+            quantity: 2,
+            assetKitId: null,
+            asset: { id: "asset-1" },
+          },
+          {
+            id: "ba-2-kit",
+            quantity: 1,
+            assetKitId: "ak-1",
+            asset: { id: "asset-1" },
+          },
+        ],
+      })
+    );
+    dbMocks.consumptionLogGroupBy.mockResolvedValue([
+      {
+        assetId: "asset-1",
+        bookingAssetId: "ba-1-loose",
+        category: "RETURN",
+        _sum: { quantity: 2 },
+      },
+      {
+        assetId: "asset-1",
+        bookingAssetId: "ba-2-kit",
+        category: "RETURN",
+        _sum: { quantity: 1 },
+      },
+    ]);
+
+    const response = (await loader(buildArgs())) as unknown as Response;
+    const body = await response.json();
+
+    expect(body.dispositionedBySlice).toEqual({
+      "ba-1-loose": 2,
+      "ba-2-kit": 1,
+    });
+  });
+
+  it("spreads a check-in that named no slice over the slices, loose first", async () => {
+    dbMocks.bookingFindFirst.mockResolvedValue(
+      bookingRow({
+        bookingAssets: [
+          {
+            id: "ba-2-kit",
+            quantity: 1,
+            assetKitId: "ak-1",
+            asset: { id: "asset-1" },
+          },
+          {
+            id: "ba-1-loose",
+            quantity: 2,
+            assetKitId: null,
+            asset: { id: "asset-1" },
+          },
+        ],
+      })
+    );
+    dbMocks.consumptionLogGroupBy.mockResolvedValue([
+      {
+        assetId: "asset-1",
+        bookingAssetId: null,
+        category: "RETURN",
+        _sum: { quantity: 3 },
+      },
+    ]);
+
+    const response = (await loader(buildArgs())) as unknown as Response;
+    const body = await response.json();
+
+    expect(body.dispositionedBySlice).toEqual({
+      "ba-1-loose": 2,
+      "ba-2-kit": 1,
+    });
+  });
+
+  it("leaves a slice with nothing back out of the maps", async () => {
+    dbMocks.bookingFindFirst.mockResolvedValue(
+      bookingRow({
+        bookingAssets: [
+          {
+            id: "ba-1-loose",
+            quantity: 2,
+            assetKitId: null,
+            asset: { id: "asset-1" },
+          },
+          {
+            id: "ba-2-kit",
+            quantity: 1,
+            assetKitId: "ak-1",
+            asset: { id: "asset-1" },
+          },
+        ],
+      })
+    );
+    dbMocks.consumptionLogGroupBy.mockResolvedValue([
+      {
+        assetId: "asset-1",
+        bookingAssetId: "ba-1-loose",
+        category: "RETURN",
+        _sum: { quantity: 1 },
+      },
+    ]);
+
+    const response = (await loader(buildArgs())) as unknown as Response;
+    const body = await response.json();
+
+    expect(body.dispositionedBySlice).toEqual({ "ba-1-loose": 1 });
+    expect(body.dispositionBreakdownBySlice).toEqual({
+      "ba-1-loose": { returned: 1, consumed: 0, lost: 0, damaged: 0 },
+    });
   });
 
   it("counts one unit per entry for legacy checkout rows with no quantities", async () => {

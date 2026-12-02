@@ -25,6 +25,10 @@ import { data, type LoaderFunctionArgs } from "react-router";
 import { z } from "zod";
 import type { DispositionBreakdown } from "~/components/booking/booking-assets-sidebar";
 import { db } from "~/database/db.server";
+import {
+  attributeDispositionSplitByBookingAsset,
+  BOOKING_DISPOSITION_CATEGORIES,
+} from "~/modules/booking/checkout-attribution";
 import { BOOKINGS_LIST_ASSETS_INCLUDE } from "~/modules/booking/constants";
 import { bookingDraftVisibilityClause } from "~/modules/booking/service.server";
 import { canSeeBooking } from "~/utils/booking-authorization.server";
@@ -49,9 +53,6 @@ import { requirePermission } from "~/utils/roles.server";
 export function shouldRevalidate() {
   return false;
 }
-
-/** ConsumptionLog categories that count as units having left the booking. */
-const DISPOSITION_CATEGORIES = ["RETURN", "CONSUME", "LOSS", "DAMAGE"] as const;
 
 export async function loader({ context, request, params }: LoaderFunctionArgs) {
   const authSession = context.getSession();
@@ -112,16 +113,17 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
 
     const [dispositionRows, checkoutSessionRows] = await Promise.all([
       /**
-       * `assetId → dispositionedQty` for this booking. Feeds the drawer's qty
-       * progress indicator and "Partially checked in" badge — the same
-       * aggregate the bookings index used to compute page-wide for every row,
-       * now scoped to the one booking actually being expanded.
+       * This booking's disposition logs, per asset, slice tag and category.
+       * Feeds the drawer's qty progress indicator and "Partially checked in"
+       * badge. Grouped by `bookingAssetId` as well, because the drawer shows
+       * one row per slice: a pool booked loose and through a kit has two
+       * rows, and each compares its own units back with its own booked units.
        */
       db.consumptionLog.groupBy({
-        by: ["assetId", "category"],
+        by: ["assetId", "bookingAssetId", "category"],
         where: {
           bookingId,
-          category: { in: [...DISPOSITION_CATEGORIES] },
+          category: { in: [...BOOKING_DISPOSITION_CATEGORIES] },
         },
         _sum: { quantity: true },
       }),
@@ -136,32 +138,68 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     ]);
 
     /**
-     * Per-asset disposition totals AND a per-category breakdown, both derived
-     * from the one groupBy above. The tooltip shows Returned / Consumed / Lost
-     * / Damaged separately — lost and damaged units should not read the same
-     * as units back in the pool.
+     * Per-SLICE disposition totals and their per-category breakdown, keyed by
+     * `BookingAsset.id`. The tooltip shows Returned / Consumed / Lost /
+     * Damaged separately: lost and damaged units should not read the same as
+     * units back in the pool.
+     *
+     * Each asset's logs are attributed to its slices with the rule every
+     * other booking surface uses (`attributeDispositionSplitByBookingAsset`):
+     * a tagged log counts on its slice, untagged ones fill the loose slice
+     * first, then the kit slices.
      */
-    const dispositionedByAsset: Record<string, number> = {};
-    const dispositionBreakdownByAsset: Record<string, DispositionBreakdown> =
-      {};
+    type DispositionCategory = (typeof BOOKING_DISPOSITION_CATEGORIES)[number];
+    const logsByAsset = new Map<
+      string,
+      {
+        bookingAssetId: string | null;
+        quantity: number;
+        category: DispositionCategory;
+      }[]
+    >();
     for (const row of dispositionRows) {
-      const qty = row._sum.quantity ?? 0;
+      const logs = logsByAsset.get(row.assetId) ?? [];
+      logs.push({
+        bookingAssetId: row.bookingAssetId,
+        quantity: row._sum.quantity ?? 0,
+        category: row.category as DispositionCategory,
+      });
+      logsByAsset.set(row.assetId, logs);
+    }
+    const slicesByAsset = new Map<
+      string,
+      { id: string; quantity: number; assetKitId: string | null }[]
+    >();
+    for (const slice of booking.bookingAssets) {
+      const slices = slicesByAsset.get(slice.asset.id) ?? [];
+      slices.push({
+        id: slice.id,
+        quantity: slice.quantity,
+        assetKitId: slice.assetKitId,
+      });
+      slicesByAsset.set(slice.asset.id, slices);
+    }
 
-      dispositionedByAsset[row.assetId] =
-        (dispositionedByAsset[row.assetId] ?? 0) + qty;
-
-      const bucket = dispositionBreakdownByAsset[row.assetId] ?? {
-        returned: 0,
-        consumed: 0,
-        lost: 0,
-        damaged: 0,
-      };
-      const next = { ...bucket };
-      if (row.category === "RETURN") next.returned += qty;
-      else if (row.category === "CONSUME") next.consumed += qty;
-      else if (row.category === "LOSS") next.lost += qty;
-      else if (row.category === "DAMAGE") next.damaged += qty;
-      dispositionBreakdownByAsset[row.assetId] = next;
+    const dispositionedBySlice: Record<string, number> = {};
+    const dispositionBreakdownBySlice: Record<string, DispositionBreakdown> =
+      {};
+    for (const [assetId, logs] of logsByAsset) {
+      const slices = slicesByAsset.get(assetId) ?? [];
+      const splitBySlice = attributeDispositionSplitByBookingAsset({
+        bookingAssetRows: slices,
+        consumptionLogs: logs,
+      });
+      // Only this booking's current slices: a log still tagged with a slice
+      // the booking no longer has is not a row the drawer draws.
+      for (const slice of slices) {
+        const split = splitBySlice.get(slice.id);
+        if (!split) continue;
+        const total =
+          split.returned + split.consumed + split.lost + split.damaged;
+        if (total === 0) continue;
+        dispositionedBySlice[slice.id] = total;
+        dispositionBreakdownBySlice[slice.id] = split;
+      }
     }
 
     /**
@@ -189,8 +227,8 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     return data(
       payload({
         bookingAssets: booking.bookingAssets,
-        dispositionedByAsset,
-        dispositionBreakdownByAsset,
+        dispositionedBySlice,
+        dispositionBreakdownBySlice,
         checkedOutByAsset,
       })
     );
