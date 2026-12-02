@@ -529,6 +529,12 @@ export type AssetDetail = {
    * servers.
    */
   locationQuantity?: number | null;
+  /**
+   * Who took the asset out of service, by display name, for the card's "By"
+   * line. `null` while in service and once that member has been removed.
+   * Detail only: list payloads never carry it. Absent on older servers.
+   */
+  outOfServiceByName?: string | null;
 } & AssetQuantityFields &
   AssetOutOfServiceFields;
 
@@ -1098,6 +1104,14 @@ export type BookingAsset = {
    * trip. Absent from an older server.
    */
   dispositionedUnitsTotal?: number;
+  /**
+   * Whether this booking has sent the asset out (a slice's check-out marker),
+   * whether or not it has come back. Never read `status` for this: it may come
+   * from another booking. The out-of-service rule reads it
+   * (`outOfServiceStillToGoOut` in `lib/out-of-service.ts`). Absent on an
+   * older server.
+   */
+  checkedOutOnBooking?: boolean;
 } & AssetOutOfServiceFields;
 
 /**

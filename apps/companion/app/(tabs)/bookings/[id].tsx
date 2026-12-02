@@ -1814,10 +1814,8 @@ function BookingDetailScreen({ id }: { id: string }) {
   const archivedAssetTitles = booking.assets
     .filter(isArchivedAsset)
     .map((asset) => asset.title);
-  const checkedInSet = new Set(checkedInAssetIds);
   const reserveOutOfServiceReason = bookingOutOfServiceRefusal({
     assets: booking.assets,
-    checkedInAssetIds: checkedInSet,
     action: "reserve",
     canPutBack: canManageService,
   });
@@ -1913,7 +1911,6 @@ function BookingDetailScreen({ id }: { id: string }) {
    */
   const checkoutOutOfServiceReason = bookingOutOfServiceRefusal({
     assets: booking.assets,
-    checkedInAssetIds: checkedInSet,
     action: "checkout",
     canPutBack: canManageService,
   });

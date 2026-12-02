@@ -239,9 +239,36 @@ describe("the asset screen's card", () => {
       {
         reason: "Cracked propeller",
         since: OUT_AT,
+        by: null,
         expectedBack: "2026-12-15",
         overdue: false,
       }
+    );
+  });
+
+  test("the card names who took it out, as the detail payload sends it", () => {
+    // The shape `api+/mobile+/assets.$assetId.ts` sends, pinned in
+    // `apps/webapp/test/routes-tests/api+/mobile.assets.assetId.test.ts`.
+    assert.equal(
+      outOfServiceCard(
+        {
+          outOfServiceAt: OUT_AT,
+          outOfServiceReason: "Cracked housing",
+          outOfServiceUntil: null,
+          outOfServiceByName: "Countess Ada",
+        },
+        "2026-12-01"
+      )?.by,
+      "Countess Ada"
+    );
+  });
+
+  test("the card names nobody once that member is gone, or on an older server", () => {
+    const gone = { outOfServiceAt: OUT_AT, outOfServiceByName: null };
+    assert.equal(outOfServiceCard(gone, "2026-12-01")?.by, null);
+    assert.equal(
+      outOfServiceCard({ outOfServiceAt: OUT_AT }, "2026-12-01")?.by,
+      null
     );
   });
 
@@ -428,39 +455,41 @@ describe("scan lists", () => {
 });
 
 describe("bookings", () => {
-  test("a row still to go out blocks a check-out; one out or back does not", () => {
+  test("a row this booking has not sent out blocks; one it sent out, back or not, does not", () => {
+    // `checkedOutOnBooking` as the booking detail sends it, from the slice
+    // markers (`api+/mobile+/bookings.$bookingId.ts`).
     assert.equal(
-      outOfServiceStillToGoOut(
-        { status: "AVAILABLE", outOfServiceAt: OUT_AT },
-        false
-      ),
+      outOfServiceStillToGoOut({
+        outOfServiceAt: OUT_AT,
+        checkedOutOnBooking: false,
+      }),
       true
     );
     assert.equal(
-      outOfServiceStillToGoOut(
-        { status: "IN_CUSTODY", outOfServiceAt: OUT_AT },
-        false
-      ),
-      true
-    );
-    assert.equal(
-      outOfServiceStillToGoOut(
-        { status: "CHECKED_OUT", outOfServiceAt: OUT_AT },
-        false
-      ),
+      outOfServiceStillToGoOut({
+        outOfServiceAt: OUT_AT,
+        checkedOutOnBooking: true,
+      }),
       false
     );
     assert.equal(
-      outOfServiceStillToGoOut(
-        { status: "AVAILABLE", outOfServiceAt: OUT_AT },
-        true
-      ),
+      outOfServiceStillToGoOut({
+        outOfServiceAt: null,
+        checkedOutOnBooking: false,
+      }),
       false
     );
-    assert.equal(
-      outOfServiceStillToGoOut({ status: "AVAILABLE" }, false),
-      false
-    );
+    assert.equal(outOfServiceStillToGoOut({}), false);
+  });
+
+  test("an asset checked out on another booking has not gone out on this one", () => {
+    // A booking row: `status` comes from the other booking.
+    const outElsewhere = {
+      status: "CHECKED_OUT",
+      outOfServiceAt: OUT_AT,
+      checkedOutOnBooking: false,
+    };
+    assert.equal(outOfServiceStillToGoOut(outElsewhere), true);
   });
 
   const row = (
@@ -469,6 +498,7 @@ describe("bookings", () => {
     extra: {
       outOfServiceAt?: string | null;
       status?: string;
+      checkedOutOnBooking?: boolean;
       kit?: { id: string; name: string } | null;
     } = {}
   ) => ({
@@ -476,6 +506,7 @@ describe("bookings", () => {
     title,
     status: extra.status ?? "AVAILABLE",
     outOfServiceAt: extra.outOfServiceAt ?? null,
+    checkedOutOnBooking: extra.checkedOutOnBooking ?? false,
     kit: extra.kit ?? null,
   });
 
@@ -483,7 +514,6 @@ describe("bookings", () => {
     assert.equal(
       bookingOutOfServiceRefusal({
         assets: [row("a1", "Tripod")],
-        checkedInAssetIds: new Set(),
         action: "reserve",
         canPutBack: true,
       }),
@@ -502,9 +532,9 @@ describe("bookings", () => {
           row("a3", "Gimbal", {
             outOfServiceAt: OUT_AT,
             status: "CHECKED_OUT",
+            checkedOutOnBooking: true,
           }),
         ],
-        checkedInAssetIds: new Set(),
         action: "checkout",
         canPutBack: false,
       }),
@@ -513,11 +543,28 @@ describe("bookings", () => {
     );
   });
 
+  test("Reserve on a draft names an asset checked out on another booking", () => {
+    assert.equal(
+      bookingOutOfServiceRefusal({
+        assets: [
+          row("a1", "Laptop", {
+            outOfServiceAt: OUT_AT,
+            status: "CHECKED_OUT",
+            checkedOutOnBooking: false,
+          }),
+          row("a2", "Tripod", { outOfServiceAt: OUT_AT }),
+        ],
+        action: "reserve",
+        canPutBack: true,
+      }),
+      '"Laptop" and "Tripod" are out of service and cannot be reserved. Remove them from the booking or put them back in service.'
+    );
+  });
+
   test("a member who may put it back is told so", () => {
     assert.equal(
       bookingOutOfServiceRefusal({
         assets: [row("a1", "Drone", { outOfServiceAt: OUT_AT })],
-        checkedInAssetIds: new Set(),
         action: "reserve",
         canPutBack: true,
       }),

@@ -2994,6 +2994,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
                 ? {
                     ...a,
                     status: "CHECKED_OUT",
+                    checkedOutOnBooking: true,
                     ...(a.type === "QUANTITY_TRACKED"
                       ? { remainingToCheckOut: 0 }
                       : {}),

@@ -494,7 +494,7 @@ export function isBookingAssetSelectable(
       ? unitsStillOut(item) > 0
       : isCheckedOut && !isCheckedIn;
   }
-  if (outOfServiceStillToGoOut(item, isCheckedIn)) return false;
+  if (outOfServiceStillToGoOut(item)) return false;
   return isQuantityTracked
     ? (item.remainingToCheckOut ?? 0) > 0
     : !isCheckedOut && !isCheckedIn;
@@ -517,12 +517,7 @@ export function selectableKitMembers(
   selectMode: BookingSelectMode,
   checkedInAssetIds: readonly string[]
 ): BookingAsset[] {
-  if (
-    selectMode === "checkout" &&
-    members.some((member) =>
-      outOfServiceStillToGoOut(member, checkedInAssetIds.includes(member.id))
-    )
-  ) {
+  if (selectMode === "checkout" && members.some(outOfServiceStillToGoOut)) {
     return [];
   }
   return members.filter((member) =>
