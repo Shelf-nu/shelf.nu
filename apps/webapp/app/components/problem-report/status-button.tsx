@@ -77,7 +77,8 @@ export function ProblemReportStatusButton({
       {refusal ? (
         <p
           id={errorId}
-          role="alert"
+          // No `role="alert"`: the owner's status line announces the refusal
+          // once. This copy stays next to the button as its description.
           // Wraps inside a table cell, which does not wrap on its own.
           className="min-w-44 max-w-56 whitespace-normal break-words text-sm text-error-500"
         >

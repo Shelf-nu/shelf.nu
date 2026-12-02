@@ -143,7 +143,7 @@ function ReportRow({
   const { list } = extraProps;
   /** The text button that opens the full report; focus returns to it. */
   const openerRef = useRef<HTMLElement>(null);
-  const textId = useId();
+  const hintId = useId();
   const { answer } = list;
   // The row owns the request, so its answer is reported whether the row's
   // button or the dialog's was pressed, and whether or not a dialog is open
@@ -184,16 +184,17 @@ function ReportRow({
           type="button"
           variant="link-gray"
           className="block w-full text-left font-normal hover:underline"
-          // A short name that says what the button does; the report text
-          // is its description, so it is still read after the name.
-          aria-label={`Open report on ${item.asset.title}`}
-          aria-describedby={textId}
+          // The visible report text names the button, so what a member sees
+          // is what voice control and a screen reader call it. What pressing
+          // it does is the description, read after the name.
+          aria-describedby={hintId}
           onClick={() => list.openDialog(item.id)}
         >
-          <span id={textId} className="line-clamp-2 break-words">
-            {item.content}
-          </span>
+          <span className="line-clamp-2 break-words">{item.content}</span>
         </Button>
+        <span id={hintId} className="sr-only">
+          Opens the full report on {item.asset.title}
+        </span>
         <div
           className={tw(
             "mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-gray-600",

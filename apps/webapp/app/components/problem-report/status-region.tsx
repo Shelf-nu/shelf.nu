@@ -65,9 +65,9 @@ export function useProblemReportStatusRegion(scope: string) {
     // Focus moves once the announcement is on screen. The region is always
     // mounted, so it outlives the row that was acted on. A dialog that closes
     // with the announcement would take focus back to its opener a tick later;
-    // the report dialog skips that return for a close caused by an answer
-    // (`closedByChange` in `report-details-dialog.tsx`), which is what keeps
-    // focus here.
+    // the list skips that return for a close caused by an answer
+    // (`returnsFocusOnClose` in `list-state.ts`), which is what keeps focus
+    // here.
     if (count > 0) regionRef.current?.focus();
   }, [count]);
 

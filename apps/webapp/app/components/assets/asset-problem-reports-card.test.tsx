@@ -147,6 +147,10 @@ describe("AssetProblemReportsCard", () => {
     render(<AssetProblemReportsCard />);
 
     expect(screen.getByText(/3 more open reports on this/)).toBeInTheDocument();
+    // The link opens the list already searched by this asset's name.
+    expect(
+      screen.getByRole("link", { name: "Problem reports" })
+    ).toHaveAttribute("href", "/problem-reports?s=ZZ%20Camera");
   });
 
   it("keeps the confirmation, with focus, after the last report is resolved", () => {

@@ -108,8 +108,12 @@ export function AssetProblemReportsCard({
       {hidden > 0 ? (
         <p className="border-t px-4 py-3 text-sm text-gray-600">
           {hidden} more open {hidden === 1 ? "report" : "reports"} on this
-          asset. Search for it in{" "}
-          <Button to="/problem-reports" variant="link">
+          asset. See {hidden === 1 ? "it" : "them"} in{" "}
+          {/* Opens the list searched by this asset's name, in the open view. */}
+          <Button
+            to={`/problem-reports?s=${encodeURIComponent(asset.title)}`}
+            variant="link"
+          >
             Problem reports
           </Button>
           .

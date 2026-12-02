@@ -159,7 +159,9 @@ vi.mock("./report-details-dialog", () => ({
 
 function openReport(assetTitle: string) {
   fireEvent.click(
-    screen.getByRole("button", { name: `Open report on ${assetTitle}` })
+    screen.getByRole("button", {
+      description: `Opens the full report on ${assetTitle}`,
+    })
   );
 }
 
@@ -190,14 +192,14 @@ describe("ProblemReportsTable", () => {
     ]);
   });
 
-  it("names each row's open button after its asset and describes it with the report", () => {
+  it("names each row's open button with the text it shows and describes what it opens", () => {
     render(<ProblemReportsTable />);
 
-    const open = screen.getByRole("button", {
-      name: "Open report on ZZ Camera",
-    });
+    const open = screen.getByRole("button", { name: "The lens is cracked" });
 
-    expect(open).toHaveAccessibleDescription("The lens is cracked");
+    expect(open).toHaveAccessibleDescription(
+      "Opens the full report on ZZ Camera"
+    );
   });
 
   it("renders one status control per report, at every width", () => {
@@ -225,7 +227,7 @@ describe("ProblemReportsTable", () => {
 
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     expect(focusOnClose.get("a")?.()).toBe(
-      screen.getByRole("button", { name: "Open report on ZZ Camera" })
+      screen.getByRole("button", { name: "The lens is cracked" })
     );
   });
 

@@ -164,11 +164,10 @@ describe("ProblemReportStatusButton", () => {
     };
     rerender(button());
 
-    const alert = screen.getByRole("alert");
-    expect(alert).toHaveTextContent("This problem report no longer exists.");
-    expect(screen.getByRole("button")).toHaveAttribute(
-      "aria-describedby",
-      alert.id
+    // Not an alert of its own: the owner's status line announces the refusal.
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("button")).toHaveAccessibleDescription(
+      "This problem report no longer exists."
     );
     expect(onChanged).not.toHaveBeenCalled();
   });
@@ -235,8 +234,8 @@ describe("ProblemReportStatusButton", () => {
 
     render(button());
 
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "The report could not be updated. Try again."
-    );
+    expect(
+      screen.getByText("The report could not be updated. Try again.")
+    ).toBeInTheDocument();
   });
 });
