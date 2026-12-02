@@ -718,20 +718,16 @@ export default function AddBookingAssetsScreen() {
             <Ionicons name="albums-outline" size={18} color={colors.gray300} />
           </View>
           {blocked ? (
-            <>
-              <View style={styles.assetInfo}>
-                <Text style={styles.rowAssetTitle} numberOfLines={1}>
-                  {item.name}
-                </Text>
-                <Text style={styles.modelMeta} numberOfLines={1}>
-                  Out of service: {outOfServiceTitles.join(", ")}
-                </Text>
-              </View>
-              <OutOfServiceChip
-                variant="row"
-                label={ASSET_CHIP_LABELS.KIT_HAS_OUT_OF_SERVICE_ASSET}
-              />
-            </>
+            // The meta line names the members, so the row says it once and
+            // keeps the full width for their names.
+            <View style={styles.assetInfo}>
+              <Text style={styles.rowAssetTitle} numberOfLines={1}>
+                {item.name}
+              </Text>
+              <Text style={styles.modelMeta} numberOfLines={2}>
+                Out of service: {outOfServiceTitles.join(", ")}
+              </Text>
+            </View>
           ) : (
             <Text style={styles.rowTitle} numberOfLines={1}>
               {item.name}
