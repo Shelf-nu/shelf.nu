@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import type { Booking } from "@prisma/client";
 import { BookingStatus, KitStatus } from "@prisma/client";
-import { ASSET_DISPLAY_STATE_LABELS } from "@shelf/labels";
 import { Link, useLoaderData } from "react-router";
 import { isQuantityTracked } from "~/modules/asset/utils";
 import {
@@ -66,9 +65,12 @@ export function AvailabilityLabel({
 
   /**
    * Out of service, and not yet sent out on this booking: it cannot be added,
-   * reserved or checked out. Before "Unavailable", so an asset that is both
-   * reads as out of service. One this booking already sent out may come back,
-   * and an archived one is left to the archived rule.
+   * reserved or checked out. The status badge beside this label already says
+   * "Out of service", so the label says what that means here, "Unavailable",
+   * and its tooltip gives the reason. Before the not-bookable rule, so an
+   * asset that is both is explained as out of service. One this booking
+   * already sent out may come back, and an archived one is left to the
+   * archived rule.
    */
   if (
     isOutOfServiceAndStillToGoOut({
@@ -82,7 +84,7 @@ export function AvailabilityLabel({
     return (
       <AvailabilityBadge
         variant="error"
-        badgeText={ASSET_DISPLAY_STATE_LABELS.OUT_OF_SERVICE}
+        badgeText="Unavailable"
         tooltipTitle="Asset is out of service"
         tooltipContent="An out-of-service asset can't be added to a booking, reserved or checked out until it is put back in service."
       />
@@ -557,7 +559,7 @@ export function KitAvailabilityLabel({ kit }: { kit: KitForBooking }) {
     );
 
   // Case 1: Kit is checked out in current booking - don't show availability label
-  // The KitStatusBadge with CHECKED_OUT should be shown instead in the Row component
+  // `KitPickerStatus` shows the CHECKED_OUT chip instead
   if (isCheckedOutInCurrentBooking) {
     return null;
   }

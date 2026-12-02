@@ -34,6 +34,7 @@ import { action as webKitsBulk } from "~/routes/api+/kits.bulk-actions";
 import { action as mobileBulkRelease } from "~/routes/api+/mobile+/bulk-release-custody";
 import { action as mobileRelease } from "~/routes/api+/mobile+/custody.release";
 import { action as mobileKitsBulk } from "~/routes/api+/mobile+/kits.bulk-actions";
+import { sendNotification } from "~/utils/emitter/send-notification.server";
 import { requirePermission } from "~/utils/roles.server";
 
 const ORG = "org-1";
@@ -101,6 +102,12 @@ const fake = vi.hoisted(() => ({
   write: (model: string, method: string, args: unknown): unknown =>
     writeFor(model, method, args),
   assets: [] as AssetRow[],
+  /**
+   * When true, an asset read after the custody rows were deleted answers with
+   * no custody, as the database would. Off for the table, whose rows only ask
+   * that the release is written.
+   */
+  rereadsReleasedCustody: false,
 }));
 
 // why: the database is the boundary under the services. Every delegate is
@@ -211,7 +218,10 @@ function withRelations(a: AssetRow) {
   const inKit = a.kitCustodyId !== null;
   return {
     ...a,
-    custody: [custodyRow(a)],
+    custody:
+      fake.rereadsReleasedCustody && fake.log.some(DELETES_CUSTODY)
+        ? []
+        : [custodyRow(a)],
     assetKits: inKit
       ? [{ id: `ak-${a.id}`, kitId: KIT.id, quantity: 1, kit: KIT }]
       : [],
@@ -573,6 +583,7 @@ function asksOutOfService(call: DbCall): boolean {
 beforeEach(() => {
   vi.clearAllMocks();
   fake.log = [];
+  fake.rereadsReleasedCustody = false;
 
   vi.mocked(requirePermission).mockResolvedValue({
     ...permissionContext({ roles: [OrganizationRoles.ADMIN] }),
@@ -595,5 +606,46 @@ describe.each(ROWS)("$name", (row) => {
     expect([200, 302]).toContain(response.status);
     expect(fake.log.some(row.releasedBy)).toBe(true);
     expect(fake.log.filter(asksOutOfService)).toEqual([]);
+  });
+});
+
+describe("the asset page's release toast", () => {
+  /** Releases Jane Doe's custody of `held` from its asset page. */
+  async function releaseFromAssetPage(held: AssetRow) {
+    fake.assets = [held];
+    fake.rereadsReleasedCustody = true;
+    await assetReleaseCustody(
+      args(
+        formPost(
+          `http://localhost/assets/${held.id}/overview/release-custody`,
+          { custodianName: CUSTODIAN.name }
+        ),
+        { assetId: held.id }
+      )
+    );
+  }
+
+  it("says an out-of-service asset is still out of service, not available", async () => {
+    await releaseFromAssetPage(BROKEN);
+
+    expect(sendNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "'Broken Drill' is no longer in custody of 'Jane Doe'",
+        message: "It is still out of service.",
+      })
+    );
+  });
+
+  it("keeps saying an in-service asset is available again", async () => {
+    await releaseFromAssetPage(
+      asset("asset-camera", "Camera", { inKit: false, outOfService: false })
+    );
+
+    expect(sendNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "'Camera' is no longer in custody of 'Jane Doe'",
+        message: "This asset is available again.",
+      })
+    );
   });
 });

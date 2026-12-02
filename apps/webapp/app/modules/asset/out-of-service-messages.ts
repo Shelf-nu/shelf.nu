@@ -1,9 +1,11 @@
 /**
  * Out-of-Service Messages
  *
- * The toasts for taking assets out of service and putting them back, single
- * and bulk. Pure, so every route words the same outcome the same way and the
- * wording is tested without a request.
+ * The toasts for taking assets out of service, single and bulk, and for
+ * putting them back in bulk. Putting one asset back is answered with
+ * `PUT_BACK_IN_SERVICE_RESULT` from `@shelf/labels`, which the phone shares.
+ * Pure, so every route words the same outcome the same way and the wording is
+ * tested without a request.
  *
  * @see {@link file://./../../routes/_layout+/assets.$assetId.tsx} single intents
  * @see {@link file://./../../routes/api+/assets.bulk-out-of-service.ts} bulk route
@@ -60,12 +62,6 @@ export function takeOutOfServiceMessage({
     )}`,
   };
 }
-
-/** Title and message for putting one asset back in service. */
-export const PUT_BACK_IN_SERVICE_MESSAGE = {
-  title: "Asset back in service",
-  message: "It can be booked and given custody again.",
-} as const;
 
 /**
  * Names the skipped rows by reason: "2 quantity-tracked, 1 archived and 3

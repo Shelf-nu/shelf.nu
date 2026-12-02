@@ -1,3 +1,4 @@
+import { isOutOfService } from "@shelf/labels";
 import { useAtomValue } from "jotai";
 import { useLoaderData } from "react-router";
 import { useZorm } from "react-zorm";
@@ -43,13 +44,20 @@ export default function BulkAssignCustodyDialog() {
   const { currentUserTeamMember } = useLoaderData<typeof loader>();
 
   const selectedItems = useAtomValue(selectedBulkItemsAtom);
+  // A selection holding an out-of-service asset is not available: the server
+  // refuses it and names the asset.
+  const holdsOutOfService = selectedItems.some((item) =>
+    isOutOfService({ outOfServiceAt: item.outOfServiceAt })
+  );
 
   return (
     <BulkUpdateDialogContent
       ref={zo.ref}
       type="assign-custody"
       title={`${assignsSelfOnly ? "Take" : "Assign"} custody of assets`}
-      description={`These assets are currently available. You're about to assign custody to ${
+      description={`${
+        holdsOutOfService ? "" : "These assets are currently available. "
+      }You're about to assign custody to ${
         assignsSelfOnly ? "yourself" : "one of your team members"
       }.`}
       actionUrl="/api/assets/bulk-assign-custody"

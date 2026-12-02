@@ -231,7 +231,10 @@ export const action = async ({
 
       sendNotification({
         title: `'${asset.title}' is no longer in custody of '${custodianDisplayName}'`,
-        message: "This asset is available again.",
+        // Releasing custody leaves an out-of-service asset out of service.
+        message: assetWithCustody.outOfServiceAt
+          ? "It is still out of service."
+          : "This asset is available again.",
         icon: { name: "success", variant: "success" },
         senderId: userId,
       });

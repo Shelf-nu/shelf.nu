@@ -104,6 +104,11 @@ const fake = vi.hoisted(() => ({
    * taken out of service just after them.
    */
   staleOutOfServiceReads: 0,
+  /**
+   * How many reads of Camera Kit with its relations still answer "no custody",
+   * as if the kit was put into custody just after them.
+   */
+  staleKitCustodyReads: 0,
   canPutBack: true,
 }));
 
@@ -278,8 +283,15 @@ function readFor(model: string, method: string, args: unknown): unknown {
     }
     case "kit.findMany":
       return kitsFor(where ?? {});
-    case "kit.findUniqueOrThrow":
+    case "kit.findUniqueOrThrow": {
+      if (fake.staleKitCustodyReads > 0) {
+        fake.staleKitCustodyReads -= 1;
+        return { ...kitWithRelations(), custody: null };
+      }
       return kitWithRelations();
+    }
+    case "kitCustody.findUnique":
+      return fake.world.kitInCustody ? { id: "kit-custody-1" } : null;
     case "assetKit.findMany": {
       const kitIds = idsOf(where?.kitId);
       if (kitIds && !kitIds.includes(KIT.id)) return [];
@@ -923,6 +935,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   fake.log = [];
   fake.staleOutOfServiceReads = 0;
+  fake.staleKitCustodyReads = 0;
 });
 
 describe.each(ROWS)("$name", (row) => {
@@ -1056,5 +1069,41 @@ describe("adding an out-of-service asset to a kit nobody holds", () => {
         },
       },
     ]);
+  });
+});
+
+describe("adding an out-of-service asset to a kit put into custody after the first read", () => {
+  it("is refused from the kit's custody read under the kit row lock, before any write", async () => {
+    arrange({ world: KIT_IN_CUSTODY_WORLD });
+    // The read outside the transaction sees the kit with no custodian; a
+    // custody assign commits before the membership transaction starts.
+    fake.staleKitCustodyReads = 1;
+
+    const response = (await kitManageAssets(
+      args(
+        formPost("http://localhost/kits/kit-camera/assets/manage-assets", {
+          "assetIds[0]": TRIPOD.id,
+          "assetIds[1]": BROKEN.id,
+        }),
+        { kitId: KIT.id }
+      )
+    )) as Response;
+
+    expect(response.status).toBe(400);
+    expect(await webOutcome(response)).toEqual({
+      status: 400,
+      message: ONE_ASSET_PUT_BACK,
+    });
+    expect(writes()).toEqual([]);
+    // The kit row first, then the asset rows: the order the kit custody
+    // paths take, so the two queue on the kit instead of deadlocking.
+    const kitLock = fake.log.findIndex(
+      (call) =>
+        call.model === "$raw" &&
+        /"Kit"/.test(rawText(call.args)) &&
+        /FOR UPDATE/.test(rawText(call.args))
+    );
+    expect(kitLock).toBeGreaterThanOrEqual(0);
+    expect(firstAssetRowLock()).toBeGreaterThan(kitLock);
   });
 });

@@ -522,6 +522,27 @@ export declare function alreadyOutOfServiceRefusal(title: string): string;
 export declare function alreadyInServiceRefusal(title: string): string;
 
 /**
+ * The result of putting one asset back in service, as the website's toast and
+ * the phone's alert word it. It says only what the action changes; the confirm
+ * before it names the asset and ends with the same `message`.
+ */
+export declare const PUT_BACK_IN_SERVICE_RESULT: {
+  readonly title: "Asset back in service";
+  readonly message: "Its reason and expected-back date are cleared.";
+};
+
+/**
+ * The sentence for a reinstated asset that is still out of service, after the
+ * one that says it is active again. Offers putting it back as the way to book
+ * it only when its "Available for bookings" switch allows booking.
+ *
+ * @param args.availableToBook - the asset's "Available for bookings" switch
+ */
+export declare function reinstatedOutOfServiceSentence(args: {
+  availableToBook: boolean;
+}): string;
+
+/**
  * The semantic weight a status badge carries, independent of any palette. Each
  * app maps a tone onto its own colours (the webapp's fixed hex `BADGE_COLORS`,
  * the companion's light/dark theme), so the VALUES stay app-owned while the

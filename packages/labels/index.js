@@ -918,6 +918,35 @@ export function alreadyInServiceRefusal(title) {
 }
 
 /**
+ * The result of putting one asset back in service, as the website's toast and
+ * the phone's alert word it. It says only what the action changes: whether the
+ * asset can then be booked also depends on its "Available for bookings" switch,
+ * which putting it back leaves as it is. The confirm before it names the asset
+ * and ends with the same `message`.
+ */
+export const PUT_BACK_IN_SERVICE_RESULT = Object.freeze({
+  title: "Asset back in service",
+  message: "Its reason and expected-back date are cleared.",
+});
+
+/**
+ * The sentence for a reinstated asset that is still out of service, after the
+ * one that says it is active again. Reinstating leaves both the out-of-service
+ * state and the "Available for bookings" switch as they are, so the sentence
+ * offers putting it back as the way to book it only when the switch allows
+ * booking.
+ *
+ * @param {{ availableToBook: boolean }} args - the asset's "Available for
+ *   bookings" switch
+ * @returns {string}
+ */
+export function reinstatedOutOfServiceSentence({ availableToBook }) {
+  return availableToBook
+    ? "It is still out of service: put it back in service to book it or give custody."
+    : "It is still out of service and marked as unavailable for bookings.";
+}
+
+/**
  * The semantic weight a status badge carries, independent of any palette.
  *
  * The two apps cannot share colour VALUES — the webapp has one fixed hex

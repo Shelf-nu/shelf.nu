@@ -1,10 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  AssetStatus,
-  BookingStatus,
-  KitStatus,
-  type Prisma,
-} from "@prisma/client";
+import { BookingStatus, KitStatus, type Prisma } from "@prisma/client";
 import { archivedAssetsLeftOut } from "@shelf/labels";
 import { useAtomValue, useSetAtom } from "jotai";
 import type {
@@ -30,15 +25,12 @@ import {
   seedFormSelectionAtom,
 } from "~/atoms/list";
 import { AssetCodeBadge } from "~/components/assets/asset-code-badge";
-import {
-  getKitAvailabilityStatus,
-  KitAvailabilityLabel,
-} from "~/components/booking/availability-label";
+import { getKitAvailabilityStatus } from "~/components/booking/availability-label";
 import { AvailabilitySelect } from "~/components/booking/availability-select";
+import { KitPickerStatus } from "~/components/booking/kit-picker-status";
 import { ManageModelRequests } from "~/components/booking/manage-model-requests";
 import styles from "~/components/booking/styles.css?url";
 import KitImage from "~/components/kits/kit-image";
-import { KitStatusBadge } from "~/components/kits/kit-status-badge";
 import LineBreakText from "~/components/layout/line-break-text";
 import { List } from "~/components/list";
 import { Filters } from "~/components/list/filters";
@@ -54,7 +46,6 @@ import {
 } from "~/components/shared/tabs";
 import { Td, Th } from "~/components/table";
 import UnsavedChangesAlert from "~/components/unsaved-changes-alert";
-import When from "~/components/when/when";
 import { db } from "~/database/db.server";
 import { useSearchParams } from "~/hooks/search-params";
 import { useCurrentOrganization } from "~/hooks/use-current-organization";
@@ -75,7 +66,6 @@ import {
 } from "~/modules/booking/service.server";
 import { stillOutOnOverdueKitSlice } from "~/modules/booking/utils.server";
 import { getBookingModelTabData } from "~/modules/booking-model-request/service.server";
-import { outOfServiceKitMembers } from "~/modules/kit/out-of-service-members";
 import { getPaginatedAndFilterableKits } from "~/modules/kit/service.server";
 import { createNotes } from "~/modules/note/service.server";
 import { getUserByID } from "~/modules/user/service.server";
@@ -1122,10 +1112,6 @@ function Row({ item: kit }: { item: KitForBooking }) {
       })
     : null;
 
-  const outOfServiceMembers = outOfServiceKitMembers(
-    kit.assetKits.map((ak) => ak.asset)
-  );
-
   // For Case 1: Check if kit is checked out in current booking
   // This happens when kit status is CHECKED_OUT and has bookings with current booking ID
   const isCheckedOutInCurrentBooking =
@@ -1160,33 +1146,10 @@ function Row({ item: kit }: { item: KitForBooking }) {
                 {kit.name}
               </span>
               <div className="flex flex-col items-start gap-2 lg:flex-row lg:items-center">
-                {/* Case 1: Show KitStatusBadge if checked out in current booking */}
-                {/*
-                  `availableToBook` is held true on purpose on both badges:
-                  it only draws the "Not bookable" chip, and the availability
-                  label beside them says the same in its own words.
-                */}
-                <When truthy={isCheckedOutInCurrentBooking}>
-                  <KitStatusBadge
-                    status={KitStatus.CHECKED_OUT}
-                    availableToBook
-                    outOfServiceMembers={outOfServiceMembers}
-                  />
-                </When>
-                {/* Show regular status badge for other available kits */}
-                <When
-                  truthy={
-                    kit.status === AssetStatus.AVAILABLE &&
-                    !isCheckedOutInCurrentBooking
-                  }
-                >
-                  <KitStatusBadge
-                    status={kit.status}
-                    availableToBook
-                    outOfServiceMembers={outOfServiceMembers}
-                  />
-                </When>
-                <KitAvailabilityLabel kit={kit} />
+                <KitPickerStatus
+                  kit={kit}
+                  isCheckedOutInCurrentBooking={isCheckedOutInCurrentBooking}
+                />
                 {/* Kit's display code chip — same identifier surface as assets. */}
                 {displayCode ? <AssetCodeBadge {...displayCode} /> : null}
               </div>

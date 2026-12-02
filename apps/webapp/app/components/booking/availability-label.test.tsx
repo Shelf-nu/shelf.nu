@@ -6,7 +6,7 @@
  */
 import type { ReactNode } from "react";
 import { AssetStatus, AssetType, BookingStatus } from "@prisma/client";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AssetWithBooking } from "~/routes/_layout+/bookings.$bookingId.overview.manage-assets";
@@ -141,6 +141,14 @@ describe("AvailabilityLabel — reserved by model", () => {
 
 describe("AvailabilityLabel: out of service", () => {
   const OUT = new Date("2026-11-20T09:00:00.000Z");
+  const OUT_OF_SERVICE_SENTENCE =
+    "An out-of-service asset can't be added to a booking, reserved or checked out until it is put back in service.";
+
+  /** Opens the badge's tooltip the way keyboard focus does, and returns it. */
+  function tooltipOf(badgeText: string) {
+    fireEvent.focus(screen.getByText(badgeText));
+    return screen.getByRole("tooltip");
+  }
 
   beforeEach(() => {
     mockUseLoaderData.mockReturnValue({
@@ -153,7 +161,7 @@ describe("AvailabilityLabel: out of service", () => {
     vi.clearAllMocks();
   });
 
-  it("labels an out-of-service unit, before an administrator's unbookable flag", () => {
+  it("reads Unavailable and explains the out-of-service state, before an administrator's unbookable flag", () => {
     render(
       <AvailabilityLabel
         asset={unit({ outOfServiceAt: OUT, availableToBook: false })}
@@ -161,8 +169,25 @@ describe("AvailabilityLabel: out of service", () => {
       />
     );
 
-    expect(screen.getByText("Out of service")).toBeInTheDocument();
-    expect(screen.queryByText("Unavailable")).not.toBeInTheDocument();
+    // The status slot already says "Out of service"; the label does not repeat it.
+    expect(screen.queryByText("Out of service")).not.toBeInTheDocument();
+    const tooltip = tooltipOf("Unavailable");
+    expect(tooltip).toHaveTextContent("Asset is out of service");
+    expect(tooltip).toHaveTextContent(OUT_OF_SERVICE_SENTENCE);
+    expect(tooltip).not.toHaveTextContent("Asset is unavailable for bookings");
+  });
+
+  it("keeps the unbookable explanation for a unit that is only unbookable", () => {
+    render(
+      <AvailabilityLabel
+        asset={unit({ availableToBook: false })}
+        isCheckedOut={false}
+      />
+    );
+
+    expect(tooltipOf("Unavailable")).toHaveTextContent(
+      "Asset is unavailable for bookingsThis asset is marked as unavailable for bookings by an administrator."
+    );
   });
 
   it("outranks custody, which an out-of-service unit may still be in", () => {
@@ -177,7 +202,9 @@ describe("AvailabilityLabel: out of service", () => {
       />
     );
 
-    expect(screen.getByText("Out of service")).toBeInTheDocument();
+    expect(tooltipOf("Unavailable")).toHaveTextContent(
+      "Asset is out of service"
+    );
     expect(screen.queryByText("In custody")).not.toBeInTheDocument();
   });
 
@@ -232,7 +259,7 @@ describe("AvailabilityLabel: out of service", () => {
     expect(
       screen.getByText("Already added to this booking")
     ).toBeInTheDocument();
-    expect(screen.queryByText("Out of service")).not.toBeInTheDocument();
+    expect(screen.queryByText("Unavailable")).not.toBeInTheDocument();
   });
 });
 

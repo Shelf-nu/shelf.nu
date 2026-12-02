@@ -11,7 +11,10 @@
  * @see {@link file://./take-out-of-service-dialog.tsx}
  */
 import { useEffect } from "react";
-import { OUT_OF_SERVICE_ACTION_LABELS } from "@shelf/labels";
+import {
+  OUT_OF_SERVICE_ACTION_LABELS,
+  PUT_BACK_IN_SERVICE_RESULT,
+} from "@shelf/labels";
 import { useFetcher } from "react-router";
 import { Button } from "~/components/shared/button";
 import {
@@ -84,8 +87,8 @@ export function PutBackInServiceDialog({
             {OUT_OF_SERVICE_ACTION_LABELS.PUT_BACK}
           </AlertDialogTitle>
           <AlertDialogDescription>
-            <strong>{assetTitle}</strong> can be booked and given custody again.
-            Its reason and expected-back date are cleared.
+            <strong>{assetTitle}</strong> goes back in service.{" "}
+            {PUT_BACK_IN_SERVICE_RESULT.message}
           </AlertDialogDescription>
         </AlertDialogHeader>
 

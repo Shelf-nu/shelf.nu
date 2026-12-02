@@ -10,14 +10,18 @@
  * Gated on the grant the take-out itself needs (`asset: out-of-service`), so
  * the count is never shown to a member who could not act on it.
  *
- * Answers `{ activeBookingCount: number }`.
+ * Answers `{ activeBookingCount: number }`, or 404 for an asset outside the
+ * workspace, the same refusal the take-out answers.
  *
  * @see {@link file://./../../modules/asset/out-of-service.server.ts} countActiveBookingsHoldingAsset
  */
 import type { LoaderFunctionArgs } from "react-router";
 import { data } from "react-router";
 import { z } from "zod";
-import { countActiveBookingsHoldingAsset } from "~/modules/asset/out-of-service.server";
+import {
+  countActiveBookingsHoldingAsset,
+  findAssetForChange,
+} from "~/modules/asset/out-of-service.server";
 import { makeShelfError } from "~/utils/error";
 import { error, getParams, payload } from "~/utils/http.server";
 import {
@@ -43,6 +47,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       action: PermissionAction.outOfService,
     });
 
+    await findAssetForChange({ assetId, organizationId });
     const impact: OutOfServiceImpactPayload = {
       activeBookingCount: await countActiveBookingsHoldingAsset({
         assetId,

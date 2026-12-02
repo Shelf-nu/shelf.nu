@@ -68,6 +68,7 @@ import {
   OUT_OF_SERVICE_REASON_MAX_LENGTH,
   OUT_OF_SERVICE_REASON_MIN_LENGTH,
   OUT_OF_SERVICE_REFUSAL_REASON,
+  PUT_BACK_IN_SERVICE_RESULT,
   alreadyInServiceRefusal,
   alreadyOutOfServiceRefusal,
   assetDisplayState,
@@ -76,6 +77,7 @@ import {
   outOfServiceAssetsRefusal,
   outOfServiceIsOverdue,
   outOfServiceQuantityTrackedRefusal,
+  reinstatedOutOfServiceSentence,
   toOutOfServiceDateString,
 } from "./index.js";
 
@@ -1238,14 +1240,29 @@ test("a quantity-tracked asset and a repeated change are refused by name", () =>
   );
 });
 
+test("a reinstated asset that is still out of service is told what still holds it back", () => {
+  assert.equal(
+    reinstatedOutOfServiceSentence({ availableToBook: true }),
+    "It is still out of service: put it back in service to book it or give custody."
+  );
+  // Putting it back would not make it bookable: its switch says no.
+  assert.equal(
+    reinstatedOutOfServiceSentence({ availableToBook: false }),
+    "It is still out of service and marked as unavailable for bookings."
+  );
+});
+
 test("out-of-service wording carries no dashes", () => {
   const sentences = [
     ...Object.values(ASSET_CHIP_LABELS),
     ...Object.values(OUT_OF_SERVICE_ACTION_LABELS),
+    ...Object.values(PUT_BACK_IN_SERVICE_RESULT),
     ASSET_DISPLAY_STATE_LABELS.OUT_OF_SERVICE,
     outOfServiceQuantityTrackedRefusal("A"),
     alreadyOutOfServiceRefusal("A"),
     alreadyInServiceRefusal("A"),
+    reinstatedOutOfServiceSentence({ availableToBook: true }),
+    reinstatedOutOfServiceSentence({ availableToBook: false }),
   ];
   for (const action of ["custody", "booking", "reserve", "checkout"]) {
     for (const canPutBack of [true, false]) {
@@ -1272,7 +1289,7 @@ test("out-of-service wording carries no dashes", () => {
       );
     }
   }
-  assert.equal(sentences.length, 41);
+  assert.equal(sentences.length, 45);
   for (const text of sentences) {
     assert.doesNotMatch(text, /[\u2013\u2014]/);
   }

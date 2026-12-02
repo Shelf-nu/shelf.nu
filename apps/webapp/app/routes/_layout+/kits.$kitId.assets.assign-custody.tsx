@@ -33,6 +33,10 @@ import {
 } from "~/modules/booking/kit-holds.server";
 import { AssignCustodySchema } from "~/modules/custody/schema";
 import {
+  KIT_MEMBER_OUT_OF_SERVICE_SELECT,
+  outOfServiceKitMembers,
+} from "~/modules/kit/out-of-service-members";
+import {
   buildKitCustodyInheritData,
   getKit,
 } from "~/modules/kit/service.server";
@@ -94,6 +98,9 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
           select: {
             asset: {
               select: {
+                // The dialog does not call a kit holding an out-of-service
+                // member available.
+                ...KIT_MEMBER_OUT_OF_SERVICE_SELECT,
                 status: true,
                 // `type` is required so the qty-aware unavailability guard
                 // below can skip QUANTITY_TRACKED rows whose row-level
@@ -507,6 +514,10 @@ export default function GiveKitCustody() {
   const hasBookings = kit.assetKits.some(
     (ak) => ak.asset.bookingAssets.length > 0
   );
+  // A kit holding an out-of-service member is not available: the action
+  // refuses it and names the member.
+  const holdsOutOfService =
+    outOfServiceKitMembers(kit.assetKits.map((ak) => ak.asset)).length > 0;
   const zo = useZorm("BulkAssignCustody", AssignCustodySchema);
   const error = zo.errors.custodian()?.message || actionData?.error?.message;
 
@@ -520,7 +531,8 @@ export default function GiveKitCustody() {
         <div className="mb-5">
           <h4>{assignsSelfOnly ? "Take" : "Assign"} custody of kit</h4>
           <p>
-            This kit is currently available. You're about to assign custody to{" "}
+            {holdsOutOfService ? "" : "This kit is currently available. "}
+            You're about to assign custody to{" "}
             {assignsSelfOnly ? "yourself" : "one of your team members"}. All the
             assets in this kit will also be assigned the same custody.
           </p>

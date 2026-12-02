@@ -33,4 +33,25 @@ describe("PutBackInServiceDialog focus", () => {
     const cancel = await screen.findByRole("button", { name: "Cancel" });
     await waitFor(() => expect(document.activeElement).toBe(cancel));
   });
+
+  it("says only what putting the asset back changes", async () => {
+    const Stub = createRoutesStub([
+      {
+        path: "/assets/:assetId",
+        Component: () => (
+          <PutBackInServiceDialog
+            assetId="asset-1"
+            assetTitle="ZZ Camera"
+            open
+            onOpenChange={vi.fn()}
+          />
+        ),
+      },
+    ]);
+    render(<Stub initialEntries={["/assets/asset-1"]} />);
+
+    expect(await screen.findByRole("alertdialog")).toHaveAccessibleDescription(
+      "ZZ Camera goes back in service. Its reason and expected-back date are cleared."
+    );
+  });
 });
