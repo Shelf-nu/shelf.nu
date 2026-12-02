@@ -20,6 +20,7 @@ import { useEffect, useReducer, useRef } from "react";
 import {
   ActivityIndicator,
   Modal,
+  ScrollView,
   Text,
   TextInput,
   TouchableOpacity,
@@ -253,7 +254,14 @@ export function TakeOutOfServiceSheet({
           </TouchableOpacity>
         </View>
 
-        <View style={styles.body}>
+        {/* Scrolls, and moves above the keyboard, so Submit stays reachable
+            on a small phone with the keyboard up or the inline calendar open. */}
+        <ScrollView
+          contentContainerStyle={styles.body}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          automaticallyAdjustKeyboardInsets
+        >
           <Text style={styles.subtitle}>
             Nothing new can start on &ldquo;{assetTitle}&rdquo; (no custody,
             booking or check-out) until it is put back in service. Anything
@@ -364,7 +372,7 @@ export function TakeOutOfServiceSheet({
               </Text>
             )}
           </TouchableOpacity>
-        </View>
+        </ScrollView>
       </SafeAreaView>
     </Modal>
   );

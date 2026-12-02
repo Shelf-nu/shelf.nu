@@ -33,6 +33,7 @@ import {
   outOfServiceReasonError,
   outOfServiceScanNote,
   outOfServiceStillToGoOut,
+  putBackInServiceConfirmMessage,
   reinstateConfirmMessage,
   scanRowStateWords,
   takeOutOfServiceBody,
@@ -572,12 +573,38 @@ describe("the take-out sheet and its results", () => {
 
   test("the Reinstate confirm stays true for an out-of-service asset", () => {
     assert.equal(
-      reinstateConfirmMessage({ title: "Drone", outOfService: true }),
+      reinstateConfirmMessage({
+        title: "Drone",
+        outOfService: true,
+        availableToBook: true,
+      }),
       '"Drone" becomes active again. It is still out of service: put it back in service to book it or give custody.'
     );
     assert.equal(
-      reinstateConfirmMessage({ title: "Drone", outOfService: false }),
+      reinstateConfirmMessage({
+        title: "Drone",
+        outOfService: false,
+        availableToBook: true,
+      }),
       '"Drone" becomes active again: it can be booked, moved and put in custody.'
+    );
+  });
+
+  test("the Reinstate confirm does not offer putting it back as the way to book an asset whose switch says no", () => {
+    assert.equal(
+      reinstateConfirmMessage({
+        title: "Drone",
+        outOfService: true,
+        availableToBook: false,
+      }),
+      '"Drone" becomes active again. It is still out of service and marked as unavailable for bookings.'
+    );
+  });
+
+  test("the Put back confirm says only what putting it back changes", () => {
+    assert.equal(
+      putBackInServiceConfirmMessage("Drone"),
+      '"Drone" goes back in service. Its reason and expected-back date are cleared.'
     );
   });
 
