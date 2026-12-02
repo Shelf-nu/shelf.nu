@@ -58,6 +58,10 @@ jobs:
           context: .
           file: apps/webapp/Dockerfile
           push: true
+          # build-push-action v4 and later attach a provenance attestation by
+          # default, which turns the pushed image into a multi-manifest index.
+          # Fly runs the plain single-platform image, so keep it that way.
+          provenance: false
           tags: registry.fly.io/${{ steps.app_name.outputs.value }}:${{ github.ref_name }}-${{ github.sha }}
           build-args: |
             COMMIT_SHA=${{ github.sha }}
