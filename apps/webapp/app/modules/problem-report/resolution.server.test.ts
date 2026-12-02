@@ -130,7 +130,7 @@ describe("changeProblemReportStatus", () => {
         assetId: "asset-1",
         organizationId: "org-1",
       });
-      expect(note.content).toContain(` ${verb} the problem reported by `);
+      expect(note.content).toContain(` ${verb} the issue reported by `);
       // Written in the transaction that changed the row.
       expect(noteTx).toBeDefined();
 
@@ -226,6 +226,6 @@ describe("buildProblemReportStatusNote", () => {
     });
 
     expect(linkTexts(content)).toEqual(["Mona Manager"]);
-    expect(content.endsWith(" reopened a reported problem.")).toBe(true);
+    expect(content.endsWith(" reopened a reported issue.")).toBe(true);
   });
 });

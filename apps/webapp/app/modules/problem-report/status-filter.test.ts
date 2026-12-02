@@ -1,5 +1,5 @@
 /**
- * The `status` URL value of the Problem reports list.
+ * The `status` URL value of the Issues list.
  *
  * @see {@link file://./status-filter.ts}
  */

@@ -112,7 +112,7 @@ describe("AssetProblemReportsCard", () => {
     render(<AssetProblemReportsCard />);
 
     expect(screen.queryByRole("region")).not.toBeInTheDocument();
-    expect(screen.queryByText(/Open problem reports/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Open issues/)).not.toBeInTheDocument();
   });
 
   it("lists each open report with its text, reporter and a resolve button", () => {
@@ -127,9 +127,9 @@ describe("AssetProblemReportsCard", () => {
     render(<AssetProblemReportsCard />);
 
     expect(
-      screen.getByRole("region", { name: "Open problem reports" })
+      screen.getByRole("region", { name: "Open issues" })
     ).toBeInTheDocument();
-    expect(screen.getByText("Open problem reports (2)")).toBeInTheDocument();
+    expect(screen.getByText("Open issues (2)")).toBeInTheDocument();
     expect(screen.getByText(/The lens is cracked/)).toBeInTheDocument();
     expect(screen.getByText("Battery door is loose")).toBeInTheDocument();
     // The name the reporter goes by, and words for an account that is gone.
@@ -146,11 +146,12 @@ describe("AssetProblemReportsCard", () => {
 
     render(<AssetProblemReportsCard />);
 
-    expect(screen.getByText(/3 more open reports on this/)).toBeInTheDocument();
+    expect(screen.getByText(/3 more open issues on this/)).toBeInTheDocument();
     // The link opens the list already searched by this asset's name.
-    expect(
-      screen.getByRole("link", { name: "Problem reports" })
-    ).toHaveAttribute("href", "/problem-reports?s=ZZ%20Camera");
+    expect(screen.getByRole("link", { name: "Issues" })).toHaveAttribute(
+      "href",
+      "/problem-reports?s=ZZ%20Camera"
+    );
   });
 
   it("keeps the confirmation, with focus, after the last report is resolved", () => {
@@ -160,7 +161,7 @@ describe("AssetProblemReportsCard", () => {
     };
     const { rerender } = render(<AssetProblemReportsCard />);
 
-    act(() => onChanged("Report marked resolved."));
+    act(() => onChanged("Issue marked resolved."));
     // The page reloads its data: the asset has no open reports left.
     loaderData = {
       ...loaderData,
@@ -169,7 +170,7 @@ describe("AssetProblemReportsCard", () => {
     rerender(<AssetProblemReportsCard />);
 
     const status = screen.getByRole("status");
-    expect(status).toHaveTextContent("Report marked resolved.");
+    expect(status).toHaveTextContent("Issue marked resolved.");
     expect(status).toHaveFocus();
     expect(screen.queryByText("Battery door is loose")).not.toBeInTheDocument();
   });
@@ -180,7 +181,7 @@ describe("AssetProblemReportsCard", () => {
       total: 1,
     };
     const { rerender } = render(<AssetProblemReportsCard />);
-    act(() => onChanged("Report marked resolved."));
+    act(() => onChanged("Issue marked resolved."));
 
     // The member moves on to an asset with no open reports.
     loaderData = {
@@ -190,9 +191,9 @@ describe("AssetProblemReportsCard", () => {
     rerender(<AssetProblemReportsCard />);
 
     expect(
-      screen.queryByText("Report marked resolved.")
+      screen.queryByText("Issue marked resolved.")
     ).not.toBeInTheDocument();
-    expect(screen.queryByText(/Open problem reports/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Open issues/)).not.toBeInTheDocument();
   });
 
   it("keeps the refusal on screen when the refused report is gone", () => {
@@ -202,7 +203,7 @@ describe("AssetProblemReportsCard", () => {
     };
     const { rerender } = render(<AssetProblemReportsCard />);
 
-    act(() => onRefused("This problem report no longer exists."));
+    act(() => onRefused("This issue no longer exists."));
     // The reload after the refusal: the report was deleted elsewhere.
     loaderData = {
       ...loaderData,
@@ -211,7 +212,7 @@ describe("AssetProblemReportsCard", () => {
     rerender(<AssetProblemReportsCard />);
 
     const alert = screen.getByRole("alert");
-    expect(alert).toHaveTextContent("This problem report no longer exists.");
+    expect(alert).toHaveTextContent("This issue no longer exists.");
     expect(alert).toHaveFocus();
   });
 });

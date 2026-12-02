@@ -70,12 +70,12 @@ export function AssetProblemReportsCard({
 
   return (
     <section
-      aria-label="Open problem reports"
+      aria-label="Open issues"
       className={tw("rounded border bg-white", className)}
       style={style}
     >
       <div className="flex items-center justify-between gap-4 border-b px-4 py-3">
-        <h5>Open problem reports{hasReports ? ` (${total})` : ""}</h5>
+        <h5>Open issues{hasReports ? ` (${total})` : ""}</h5>
 
         <Button
           to="/problem-reports"
@@ -107,14 +107,14 @@ export function AssetProblemReportsCard({
 
       {hidden > 0 ? (
         <p className="border-t px-4 py-3 text-sm text-gray-600">
-          {hidden} more open {hidden === 1 ? "report" : "reports"} on this
-          asset. See {hidden === 1 ? "it" : "them"} in{" "}
+          {hidden} more open {hidden === 1 ? "issue" : "issues"} on this asset.
+          See {hidden === 1 ? "it" : "them"} in{" "}
           {/* Opens the list searched by this asset's name, in the open view. */}
           <Button
             to={`/problem-reports?s=${encodeURIComponent(asset.title)}`}
             variant="link"
           >
-            Problem reports
+            Issues
           </Button>
           .
         </p>

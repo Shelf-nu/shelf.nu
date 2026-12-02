@@ -46,10 +46,10 @@ describe("rule 2: every answer closes the open dialog and is said in the line", 
     const { result } = listState();
     act(() => result.current.openDialog("report-a"));
 
-    act(() => result.current.answer("Report marked resolved.", "done"));
+    act(() => result.current.answer("Issue marked resolved.", "done"));
 
     expect(result.current.openReportId).toBeNull();
-    expect(result.current.message).toBe("Report marked resolved.");
+    expect(result.current.message).toBe("Issue marked resolved.");
     expect(result.current.tone).toBe("done");
   });
 
@@ -59,7 +59,7 @@ describe("rule 2: every answer closes the open dialog and is said in the line", 
     const { result } = listState();
     act(() => result.current.openDialog("report-b"));
 
-    act(() => result.current.answer("Report marked resolved.", "done"));
+    act(() => result.current.answer("Issue marked resolved.", "done"));
 
     expect(result.current.openReportId).toBeNull();
   });
@@ -68,23 +68,19 @@ describe("rule 2: every answer closes the open dialog and is said in the line", 
     const { result } = listState();
     act(() => result.current.openDialog("report-a"));
 
-    act(() =>
-      result.current.answer("This problem report no longer exists.", "refused")
-    );
+    act(() => result.current.answer("This issue no longer exists.", "refused"));
 
     expect(result.current.openReportId).toBeNull();
-    expect(result.current.message).toBe(
-      "This problem report no longer exists."
-    );
+    expect(result.current.message).toBe("This issue no longer exists.");
     expect(result.current.tone).toBe("refused");
   });
 
   it("says the answer when no dialog is open", () => {
     const { result } = listState();
 
-    act(() => result.current.answer("Report reopened.", "done"));
+    act(() => result.current.answer("Issue reopened.", "done"));
 
-    expect(result.current.message).toBe("Report reopened.");
+    expect(result.current.message).toBe("Issue reopened.");
   });
 });
 
@@ -102,14 +98,14 @@ describe("rule 3: where focus goes when the dialog closes", () => {
     const { result } = listState();
     act(() => result.current.openDialog("report-a"));
 
-    act(() => result.current.answer("Report marked resolved.", "done"));
+    act(() => result.current.answer("Issue marked resolved.", "done"));
 
     expect(result.current.returnsFocusOnClose()).toBe(false);
   });
 
   it("goes back to the opener again for the next dialog", () => {
     const { result } = listState();
-    act(() => result.current.answer("Report marked resolved.", "done"));
+    act(() => result.current.answer("Issue marked resolved.", "done"));
 
     act(() => result.current.openDialog("report-b"));
     act(() => result.current.closeDialog());
@@ -121,7 +117,7 @@ describe("rule 3: where focus goes when the dialog closes", () => {
 describe("rule 4: a dialog and a line end with their view", () => {
   it("closes the dialog and clears the line when the view changes", () => {
     const { result, rerender } = listState();
-    act(() => result.current.answer("Report marked resolved.", "done"));
+    act(() => result.current.answer("Issue marked resolved.", "done"));
     act(() => result.current.openDialog("report-a"));
 
     rerender({ scope: "?status=all&page=2", rowIds: ROWS });
@@ -132,7 +128,7 @@ describe("rule 4: a dialog and a line end with their view", () => {
 
   it("brings neither back when the member returns to the view", () => {
     const { result, rerender } = listState();
-    act(() => result.current.answer("Report marked resolved.", "done"));
+    act(() => result.current.answer("Issue marked resolved.", "done"));
     act(() => result.current.openDialog("report-a"));
 
     rerender({ scope: "?status=all&page=2", rowIds: ROWS });

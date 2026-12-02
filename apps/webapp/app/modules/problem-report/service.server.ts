@@ -1,7 +1,7 @@
 /**
  * Problem Report Service
  *
- * "Report a problem" on an asset: a member says what is wrong, the report is
+ * "Report an issue" on an asset: a member says what is wrong, the report is
  * saved as a `ProblemReport` row, the asset's history gets a system note (type
  * UPDATE) and an activity event, and the people who run the workspace get an
  * email. The activity events are also what the hourly limit counts. The web action and the mobile route both call
@@ -51,10 +51,20 @@ export const PROBLEM_REPORT_WINDOW_MS = 60 * 60 * 1000;
 
 /** The refusal for a report in a Personal workspace, on web and phone alike. */
 export const PERSONAL_WORKSPACE_REFUSAL =
-  "Report a problem is for team workspaces. A Personal workspace has no one else to report to.";
+  "Report an issue is for team workspaces. A Personal workspace has no one else to report to.";
 
-/** Text between the reporter link and the report in every report note. */
-export const PROBLEM_REPORT_PHRASE = " reported a problem: ";
+/** Text between the reporter link and the report in the history line. */
+export const PROBLEM_REPORT_PHRASE = " reported an issue: ";
+
+/**
+ * The same text as lines written before the action was renamed carry it.
+ * Those lines are never rewritten, so anything that recognises a report line
+ * by its wording must look for this one: only such lines can lack a
+ * `ProblemReport` row. A line written with {@link PROBLEM_REPORT_PHRASE}
+ * always has its row, written in the same transaction, and is found through
+ * that row or its activity event, never by its wording.
+ */
+export const LEGACY_PROBLEM_REPORT_PHRASE = " reported a problem: ";
 
 /**
  * The history line for a report: the reporter as a link, then their text.
@@ -356,7 +366,7 @@ async function getAssetToReport({
         cause,
         title: "Asset not found",
         message:
-          "This asset belongs to another workspace. Switch to that workspace to report a problem with it.",
+          "This asset belongs to another workspace. Switch to that workspace to report an issue with it.",
         additionalData: { assetId, organizationId },
         label,
         status: 404,
@@ -389,9 +399,9 @@ async function lockMemberProblemReports(
   if (!row?.locked) {
     throw new ShelfError({
       cause: null,
-      title: "Too many reports",
+      title: "Too many issues",
       message:
-        "Another report from you is still being sent. Try again in a moment.",
+        "Another issue from you is still being sent. Try again in a moment.",
       additionalData: { userId, organizationId },
       label,
       status: 429,
@@ -446,7 +456,7 @@ async function assertUnderProblemReportLimit(
         WHERE n."userId" = ${userId}
           AND n."type" = 'UPDATE'
           AND (n."createdAt" AT TIME ZONE 'UTC') >= ${since}
-          AND position(${PROBLEM_REPORT_PHRASE} in n."content") > 0
+          AND position(${LEGACY_PROBLEM_REPORT_PHRASE} in n."content") > 0
           AND a."organizationId" = ${organizationId}
           AND NOT EXISTS (
             SELECT 1 FROM "ProblemReport" pr WHERE pr."noteId" = n."id"
@@ -459,8 +469,8 @@ async function assertUnderProblemReportLimit(
   if (sent >= PROBLEM_REPORT_LIMIT) {
     throw new ShelfError({
       cause: null,
-      title: "Too many reports",
-      message: `You have sent ${PROBLEM_REPORT_LIMIT} problem reports in the last hour. Try again later.`,
+      title: "Too many issues",
+      message: `You have reported ${PROBLEM_REPORT_LIMIT} issues in the last hour. Try again later.`,
       additionalData: { userId, organizationId },
       label,
       status: 429,

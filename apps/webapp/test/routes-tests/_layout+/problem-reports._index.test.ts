@@ -1,6 +1,6 @@
 // @vitest-environment node
 /**
- * Problem reports list: who gets in.
+ * Issues list: who gets in.
  *
  * The loader hands out report text and the action changes a report's status,
  * so both must be closed to the roles that are not emailed about reports.
@@ -231,7 +231,7 @@ describe("problem reports action", () => {
     mocks.changeProblemReportStatus.mockRejectedValue(
       new ShelfError({
         cause: null,
-        message: "This problem report no longer exists.",
+        message: "This issue no longer exists.",
         label: "Assets",
         status: 404,
         shouldBeCaptured: false,
@@ -243,8 +243,6 @@ describe("problem reports action", () => {
     );
 
     expect(answer.status).toBe(404);
-    expect(answer.body.error?.message).toBe(
-      "This problem report no longer exists."
-    );
+    expect(answer.body.error?.message).toBe("This issue no longer exists.");
   });
 });

@@ -100,8 +100,8 @@ describe.skipIf(!DATABASE_URL)("problem report status (real database)", () => {
       where: {
         assetId: asset,
         OR: [
-          { content: { contains: " resolved the problem reported by " } },
-          { content: { contains: " reopened the problem reported by " } },
+          { content: { contains: " resolved the issue reported by " } },
+          { content: { contains: " reopened the issue reported by " } },
         ],
       },
       orderBy: { createdAt: "asc" },

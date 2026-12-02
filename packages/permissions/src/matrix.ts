@@ -83,7 +83,7 @@ export const Role2PermissionMap: {
     ],
     [PermissionEntity.update]: [PermissionAction.read],
     [PermissionEntity.commandPaletteSearch]: [PermissionAction.read],
-    // Every member may report a problem with an asset they can open. It is
+    // Every member may report an issue with an asset they can open. It is
     // separate from `note: create`, which would open the general comment box.
     // No `read`: a member who reports does not see reports, their own
     // included, because the text sits in asset history they cannot open.
@@ -400,7 +400,7 @@ export const Role2PermissionMap: {
     ],
     [PermissionEntity.update]: [PermissionAction.read],
     [PermissionEntity.commandPaletteSearch]: [PermissionAction.read],
-    // `read` opens the Problem reports list and the open reports on an
+    // `read` opens the Issues list and the open reports on an
     // asset; `update` marks a report resolved or reopens it. The people who
     // are emailed about a report are the ones who track it.
     [PermissionEntity.problemReport]: [

@@ -3,7 +3,7 @@
  *
  * The whole report: the full text with its line breaks, the asset, who
  * reported it and when, its status, and the same status button the row has.
- * Opened from the truncated text in the Problem reports list.
+ * Opened from the truncated text in the Issues list.
  *
  * It is a modal: focus stays inside it and the page behind is inert. It can
  * always be closed, also while a status change is on its way: the row that
@@ -80,7 +80,7 @@ export function ProblemReportDetailsDialog({
         }}
       >
         <AlertDialogHeader>
-          <AlertDialogTitle>Problem report</AlertDialogTitle>
+          <AlertDialogTitle>Issue</AlertDialogTitle>
           <AlertDialogDescription>
             Reported on <strong>{report.asset.title}</strong>
           </AlertDialogDescription>
@@ -91,7 +91,7 @@ export function ProblemReportDetailsDialog({
             stay in view. It takes focus so the arrow keys can scroll it. */}
         <div
           role="region"
-          aria-label="Report details"
+          aria-label="Issue details"
           // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- why: a scroll area must be focusable to be scrolled by keyboard
           tabIndex={0}
           className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-500"

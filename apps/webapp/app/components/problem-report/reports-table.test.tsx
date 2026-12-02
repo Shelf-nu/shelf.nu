@@ -113,15 +113,13 @@ vi.mock("./status-button", () => ({
     <span data-testid={`status-control-${reportId}`}>
       <button
         type="button"
-        onClick={() => request.onChanged("Report marked resolved.")}
+        onClick={() => request.onChanged("Issue marked resolved.")}
       >
         accept {reportId}
       </button>
       <button
         type="button"
-        onClick={() =>
-          request.onRefused("This problem report no longer exists.")
-        }
+        onClick={() => request.onRefused("This issue no longer exists.")}
       >
         refuse {reportId}
       </button>
@@ -160,7 +158,7 @@ vi.mock("./report-details-dialog", () => ({
 function openReport(assetTitle: string) {
   fireEvent.click(
     screen.getByRole("button", {
-      description: `Opens the full report on ${assetTitle}`,
+      description: `Opens the full issue on ${assetTitle}`,
     })
   );
 }
@@ -183,7 +181,7 @@ describe("ProblemReportsTable", () => {
     expect(
       screen.getAllByRole("columnheader").map((cell) => cell.textContent)
     ).toEqual([
-      "Report",
+      "Issue",
       "Asset",
       "Reported by",
       "Reported",
@@ -198,7 +196,7 @@ describe("ProblemReportsTable", () => {
     const open = screen.getByRole("button", { name: "The lens is cracked" });
 
     expect(open).toHaveAccessibleDescription(
-      "Opens the full report on ZZ Camera"
+      "Opens the full issue on ZZ Camera"
     );
   });
 
@@ -239,7 +237,7 @@ describe("ProblemReportsTable", () => {
 
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     const line = screen.getByRole("status");
-    expect(line).toHaveTextContent("Report marked resolved.");
+    expect(line).toHaveTextContent("Issue marked resolved.");
     expect(line).toHaveFocus();
     // The row may be about to leave the list: focus is not sent back to it.
     expect(focusOnClose.get("a")?.()).toBeNull();
@@ -259,7 +257,7 @@ describe("ProblemReportsTable", () => {
 
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent(
-      "Report marked resolved."
+      "Issue marked resolved."
     );
   });
 
@@ -271,7 +269,7 @@ describe("ProblemReportsTable", () => {
 
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     const line = screen.getByRole("alert");
-    expect(line).toHaveTextContent("This problem report no longer exists.");
+    expect(line).toHaveTextContent("This issue no longer exists.");
     expect(line).toHaveFocus();
   });
 

@@ -391,7 +391,7 @@ describe("MANAGER matrix row", () => {
 });
 
 describe("roleHasPermission: problem reports", () => {
-  test("every role may report a problem, without the general note grant", () => {
+  test("every role may report an issue, without the general note grant", () => {
     const roles: OrganizationRole[] = [
       "OWNER",
       "ADMIN",

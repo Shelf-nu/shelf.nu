@@ -1,7 +1,7 @@
 /**
  * Problem Report Status Filter
  *
- * The Open / Resolved / All reports select on the Problem reports list. The
+ * The Open / Resolved / All issues select on the Issues list. The
  * choice lives in the URL as `?status=`; the default view (open) keeps the
  * URL clean.
  *

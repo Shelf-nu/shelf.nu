@@ -1,6 +1,6 @@
 // @vitest-environment node
 /**
- * "Report a problem" service rules that must hold in every CI run.
+ * "Report an issue" service rules that must hold in every CI run.
  *
  * The real-database suite (`service.server.db.test.ts`) runs the same rules
  * on real rows but is skipped without a database. This suite replaces the
@@ -100,6 +100,7 @@ import { ShelfError } from "~/utils/error";
 import {
   PERSONAL_WORKSPACE_REFUSAL,
   PROBLEM_REPORT_LIMIT,
+  LEGACY_PROBLEM_REPORT_PHRASE,
   PROBLEM_REPORT_PHRASE,
   PROBLEM_REPORT_WINDOW_MS,
   buildProblemReportNote,
@@ -143,7 +144,7 @@ function tagsOf(content: string) {
 describe("buildProblemReportNote", () => {
   it("links the reporter and keeps the text in a name tag on one line", () => {
     expect(buildProblemReportNote(reporter, "Lens\n  cracked")).toBe(
-      '{% link to="/settings/team/users/user-base" text="Bea Base" /%} reported a problem: {% name text="Lens cracked" /%}'
+      '{% link to="/settings/team/users/user-base" text="Bea Base" /%} reported an issue: {% name text="Lens cracked" /%}'
     );
   });
 
@@ -230,7 +231,7 @@ describe("reportAssetProblem", () => {
     await expect(report()).rejects.toMatchObject({
       status: 404,
       message:
-        "This asset belongs to another workspace. Switch to that workspace to report a problem with it.",
+        "This asset belongs to another workspace. Switch to that workspace to report an issue with it.",
     });
     expect(mocks.createNote).not.toHaveBeenCalled();
   });
@@ -260,7 +261,7 @@ describe("reportAssetProblem", () => {
 
     await expect(report()).rejects.toMatchObject({
       status: 429,
-      title: "Too many reports",
+      title: "Too many issues",
     });
     expect(mocks.countSent).not.toHaveBeenCalled();
     expect(mocks.createNote).not.toHaveBeenCalled();
@@ -305,9 +306,13 @@ describe("reportAssetProblem", () => {
         since,
         reporter.id,
         since,
-        PROBLEM_REPORT_PHRASE,
+        // The wording of lines written before the action was renamed: only
+        // those can lack a row. A line in today's wording always has one.
+        LEGACY_PROBLEM_REPORT_PHRASE,
         "org-1",
       ]);
+      expect(LEGACY_PROBLEM_REPORT_PHRASE).toBe(" reported a problem: ");
+      expect(PROBLEM_REPORT_PHRASE).not.toBe(LEGACY_PROBLEM_REPORT_PHRASE);
     });
   });
 
@@ -378,7 +383,7 @@ describe("reportAssetProblem", () => {
       "owner@example.com",
     ]);
     expect(mocks.sendEmail.mock.calls[0][0]).toMatchObject({
-      subject: "Problem reported: ZZ Camera",
+      subject: "Issue reported: ZZ Camera",
       replyTo: "base@example.com",
     });
   });
@@ -525,9 +530,22 @@ describe("reportAssetProblem", () => {
   });
 });
 
-// The migration runs once per database. If the note's shape ever changes,
-// delete this block: an applied migration is never edited to match.
+// The migration runs once per database and copies the lines that existed
+// then. Those carry the wording from before the action was renamed, so the
+// cases build their notes in that wording. A line in today's wording is not
+// matched, and does not need to be: it is written with its row.
 describe("the pattern the ProblemReport migration copies report notes with", () => {
+  /** A report line as it was written before the action was renamed. */
+  function legacyNote(
+    by: Parameters<typeof buildProblemReportNote>[0],
+    typed: string
+  ) {
+    return buildProblemReportNote(by, typed).replace(
+      PROBLEM_REPORT_PHRASE,
+      LEGACY_PROBLEM_REPORT_PHRASE
+    );
+  }
+
   const migration = readFileSync(
     path.resolve(
       __dirname,
@@ -566,16 +584,23 @@ describe("the pattern the ProblemReport migration copies report notes with", () 
       'He reported a problem: "x" / again',
     ],
   ])("takes the text back out of a report note: %s", (_case, typed, text) => {
-    expect(copied(buildProblemReportNote(reporter, typed))).toBe(text);
+    expect(copied(legacyNote(reporter, typed))).toBe(text);
   });
 
   it("takes the text out when the reporter's name has quotes in it", () => {
-    const note = buildProblemReportNote(
+    const note = legacyNote(
       { ...reporter, displayName: 'Bea "B" Base' },
       "Strap is torn"
     );
 
     expect(copied(note)).toBe("Strap is torn");
+  });
+
+  it("does not match a line in today's wording, which has its row already", () => {
+    const note = buildProblemReportNote(reporter, "The lens is cracked");
+
+    expect(note).toContain(" reported an issue: ");
+    expect(copied(note)).toBeNull();
   });
 
   it("leaves a note alone that only mentions the phrase", () => {

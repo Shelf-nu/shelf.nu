@@ -1,7 +1,7 @@
 /**
  * Problem Reports Table
  *
- * The workspace's Problem reports list: search, the status filter, one row
+ * The workspace's Issues list: search, the status filter, one row
  * per report and the line that says what just happened. The route's loader
  * supplies the rows in the shape `List` expects.
  *
@@ -38,16 +38,16 @@ import { useProblemReportStatusRequest } from "./status-request";
 const EMPTY_STATES: Record<StatusFilterValue, { title: string; text: string }> =
   {
     open: {
-      title: "No open problem reports",
-      text: "When a member uses Report a problem on an asset, the report shows up here until someone marks it resolved.",
+      title: "No open issues",
+      text: "When a member uses Report an issue on an asset, the issue shows up here until someone marks it resolved.",
     },
     resolved: {
-      title: "No resolved problem reports",
-      text: "Reports you mark resolved are kept here.",
+      title: "No resolved issues",
+      text: "Issues you mark resolved are kept here.",
     },
     all: {
-      title: "No problem reports yet",
-      text: "Members report a problem from an asset's Actions menu. Their reports are listed here.",
+      title: "No issues yet",
+      text: "Members report an issue from an asset's Actions menu. Their issues are listed here.",
     },
   };
 
@@ -112,7 +112,7 @@ export function ProblemReportsTable() {
         }}
         headerChildren={
           <>
-            <Th>Report</Th>
+            <Th>Issue</Th>
             <Th className={WIDE_ONLY}>Asset</Th>
             <Th className={WIDE_ONLY}>Reported by</Th>
             <Th className={WIDE_ONLY}>Reported</Th>
@@ -193,7 +193,7 @@ function ReportRow({
           <span className="line-clamp-2 break-words">{item.content}</span>
         </Button>
         <span id={hintId} className="sr-only">
-          Opens the full report on {item.asset.title}
+          Opens the full issue on {item.asset.title}
         </span>
         <div
           className={tw(

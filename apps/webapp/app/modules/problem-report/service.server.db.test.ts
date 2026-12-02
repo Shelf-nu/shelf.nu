@@ -1,6 +1,6 @@
 // @vitest-environment node
 /**
- * "Report a problem" against a real database.
+ * "Report an issue" against a real database.
  *
  * Runs `reportAssetProblem` as members of every role on real rows: the asset
  * lookup the asset page uses, the archived guard, the report row, note and
@@ -177,6 +177,23 @@ describe.skipIf(!DATABASE_URL)("reportAssetProblem (real database)", () => {
     await db.$disconnect();
   }, 120_000);
 
+  /**
+   * A report line in the wording used before the action was renamed. Lines
+   * without a `ProblemReport` row can only be such lines: today's wording is
+   * always written together with its row.
+   */
+  function legacyLine(
+    by: Parameters<typeof Service.buildProblemReportNote>[0],
+    text: string
+  ) {
+    return service
+      .buildProblemReportNote(by, text)
+      .replace(
+        service.PROBLEM_REPORT_PHRASE,
+        service.LEGACY_PROBLEM_REPORT_PHRASE
+      );
+  }
+
   beforeEach(() => {
     sendEmail.mockClear();
   });
@@ -260,7 +277,11 @@ describe.skipIf(!DATABASE_URL)("reportAssetProblem (real database)", () => {
     await db.note.deleteMany({
       where: {
         userId: userIds[role],
-        content: { contains: service.PROBLEM_REPORT_PHRASE },
+        // Report lines in either wording, before and after the rename.
+        OR: [
+          { content: { contains: service.PROBLEM_REPORT_PHRASE } },
+          { content: { contains: service.LEGACY_PROBLEM_REPORT_PHRASE } },
+        ],
       },
     });
     await db.activityEvent.deleteMany({
@@ -281,7 +302,7 @@ describe.skipIf(!DATABASE_URL)("reportAssetProblem (real database)", () => {
   }
 
   it.each(ROLES)(
-    "a member with the %s role can report a problem",
+    "a member with the %s role can report an issue",
     async (role) => {
       const { note } = await report(role, assets.bookable);
 
@@ -371,7 +392,7 @@ describe.skipIf(!DATABASE_URL)("reportAssetProblem (real database)", () => {
     const { note } = await report("BASE", assets.bookable, "Lens\ncracked");
 
     expect(note.content).toBe(
-      `{% link to="/settings/team/users/${userIds.BASE}" text="ZZ BASE Test" /%} reported a problem: {% name text="Lens cracked" /%}`
+      `{% link to="/settings/team/users/${userIds.BASE}" text="ZZ BASE Test" /%} reported an issue: {% name text="Lens cracked" /%}`
     );
   });
 
@@ -425,10 +446,10 @@ describe.skipIf(!DATABASE_URL)("reportAssetProblem (real database)", () => {
       [emailOf("ADMIN"), emailOf("MANAGER"), emailOf("OWNER")].sort()
     );
     const [payload] = sendEmail.mock.calls[0];
-    expect(payload.subject).toBe("Problem reported: ZZ Camera");
+    expect(payload.subject).toBe("Issue reported: ZZ Camera");
     expect(payload.replyTo).toBe(emailOf("BASE"));
     expect(payload.text).toContain(
-      "ZZ BASE Test reported a problem with ZZ Camera"
+      "ZZ BASE Test reported an issue with ZZ Camera"
     );
     expect(payload.text).toContain("Battery does not charge");
     expect(payload.text).toContain(`/assets/${assets.bookable}`);
@@ -575,7 +596,7 @@ describe.skipIf(!DATABASE_URL)("reportAssetProblem (real database)", () => {
     await clearReports("OWNER");
     await db.note.createMany({
       data: Array.from({ length: service.PROBLEM_REPORT_LIMIT }, () => ({
-        content: service.buildProblemReportNote(owner, "Line without a row"),
+        content: legacyLine(owner, "Line without a row"),
         type: "UPDATE" as const,
         userId: owner.id,
         assetId: assets.bookable,
@@ -589,6 +610,34 @@ describe.skipIf(!DATABASE_URL)("reportAssetProblem (real database)", () => {
     expect(await countedFor("OWNER")).toBe(0);
   });
 
+  it("counts lines in the old wording and reports in today's wording together", async () => {
+    const owner = await db.user.findUniqueOrThrow({
+      where: { id: userIds.OWNER },
+    });
+    await clearReports("OWNER");
+    // Half the limit as lines from before the rename, with no row.
+    const half = service.PROBLEM_REPORT_LIMIT / 2;
+    await db.note.createMany({
+      data: Array.from({ length: half }, () => ({
+        content: legacyLine(owner, "Old wording, no row"),
+        type: "UPDATE" as const,
+        userId: owner.id,
+        assetId: assets.bookable,
+      })),
+    });
+    // The other half reported now: today's wording, each with row and event.
+    for (let sent = 0; sent < half; sent++) {
+      const { note } = await report("OWNER", assets.bookable, `New ${sent}`);
+      expect(note.content).toContain(" reported an issue: ");
+    }
+
+    // Together they reach the limit: each kind is counted, none twice.
+    await expect(report("OWNER", assets.bookable)).rejects.toMatchObject({
+      status: 429,
+    });
+    await clearReports("OWNER");
+  }, 60_000);
+
   it("does not count a note twice once it has its row, and ignores old notes without one", async () => {
     const admin = await db.user.findUniqueOrThrow({
       where: { id: userIds.ADMIN },
@@ -601,7 +650,7 @@ describe.skipIf(!DATABASE_URL)("reportAssetProblem (real database)", () => {
     // A report line older than the window, with no row.
     await db.note.create({
       data: {
-        content: service.buildProblemReportNote(admin, "Old line"),
+        content: legacyLine(admin, "Old line"),
         type: "UPDATE",
         userId: admin.id,
         assetId: assets.bookable,
@@ -719,22 +768,16 @@ describe.skipIf(!DATABASE_URL)("reportAssetProblem (real database)", () => {
           },
         });
 
-      const plain = await line(
-        service.buildProblemReportNote(base, 'The "zoom" ring\nis stuck')
-      );
+      const plain = await line(legacyLine(base, 'The "zoom" ring\nis stuck'));
       const renamed = await line(
-        service.buildProblemReportNote(
-          { ...base, displayName: 'Bea "B" Base' },
-          "Strap is torn"
-        )
+        legacyLine({ ...base, displayName: 'Bea "B" Base' }, "Strap is torn")
       );
-      const orphaned = await line(
-        service.buildProblemReportNote(base, "Reporter has left"),
-        { userId: null }
-      );
+      const orphaned = await line(legacyLine(base, "Reporter has left"), {
+        userId: null,
+      });
       // Not report lines: a comment quoting one, and a line that only
       // mentions the phrase.
-      await line(service.buildProblemReportNote(base, "Quoted"), {
+      await line(legacyLine(base, "Quoted"), {
         type: "COMMENT",
       });
       await line('{% name text="ZZ" /%} reported a problem: yesterday');

@@ -19,7 +19,7 @@ export const PROBLEM_REPORT_STATUS_ACTION = "/problem-reports?index";
 
 /** The form a status button sends. */
 export const ProblemReportStatusFormSchema = z.object({
-  reportId: z.string().min(1, "The report is missing."),
+  reportId: z.string().min(1, "The issue is missing."),
   intent: z.enum(["resolve", "reopen"]),
 });
 
@@ -43,8 +43,8 @@ export function problemReportStatusMessage(
 ) {
   if (intent === "resolve") {
     return changed
-      ? "Report marked resolved."
-      : "This report was already resolved.";
+      ? "Issue marked resolved."
+      : "This issue was already resolved.";
   }
-  return changed ? "Report reopened." : "This report was already open.";
+  return changed ? "Issue reopened." : "This issue was already open.";
 }

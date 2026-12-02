@@ -46,8 +46,8 @@ export function buildProblemReportStatusNote({
 }) {
   const verb = change === "resolve" ? "resolved" : "reopened";
   const whose = reporter
-    ? `the problem reported by ${wrapUserLinkForNote(reporter)}`
-    : "a reported problem";
+    ? `the issue reported by ${wrapUserLinkForNote(reporter)}`
+    : "a reported issue";
   return `${wrapUserLinkForNote(actor)} ${verb} ${whose}.`;
 }
 
@@ -116,9 +116,9 @@ export async function changeProblemReportStatus({
       if (!report) {
         throw new ShelfError({
           cause: null,
-          title: "Report not found",
+          title: "Issue not found",
           message:
-            "This problem report no longer exists. It is removed when its line in the asset's history is deleted.",
+            "This issue no longer exists. It is removed when its line in the asset's history is deleted.",
           additionalData: { reportId, organizationId },
           label,
           status: 404,
@@ -173,7 +173,7 @@ export async function changeProblemReportStatus({
     if (isLikeShelfError(cause)) throw cause;
     throw new ShelfError({
       cause,
-      message: "Something went wrong while updating the problem report.",
+      message: "Something went wrong while updating the issue.",
       additionalData: { reportId, organizationId, userId, change },
       label,
     });

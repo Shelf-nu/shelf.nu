@@ -1,7 +1,7 @@
 /**
  * Problem Reports List State
  *
- * Everything on the Problem reports list that is about "what is open and
+ * Everything on the Issues list that is about "what is open and
  * what was just said", in one place, because the pieces depend on each
  * other: a status request is answered later, a report dialog may be open by
  * then, and the line that reports the answer is on the page behind it.

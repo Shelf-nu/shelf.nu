@@ -1,9 +1,10 @@
 /**
  * Problem Report Reads
  *
- * The two places that show problem reports: the workspace's Problem reports
- * page and the open reports on an asset's overview. Both hand out report
- * text, so every caller must hold `problemReport: read` first. That grant is
+ * The two places that show problem reports (called issues on screen): the
+ * workspace's Issues page and the open reports on an asset's overview. Both
+ * hand out report text, so every caller must hold `problemReport: read`
+ * first. That grant is
  * narrower than `asset: read`: a member who may open an asset, or send a
  * report, may not be allowed to read reports.
  *
@@ -163,7 +164,7 @@ export async function getPaginatedProblemReports({
   } catch (cause) {
     throw new ShelfError({
       cause,
-      message: "Something went wrong while getting the problem reports.",
+      message: "Something went wrong while getting the issues.",
       additionalData: { organizationId },
       label,
     });
@@ -208,8 +209,7 @@ export async function getOpenProblemReportsForAsset({
   } catch (cause) {
     throw new ShelfError({
       cause,
-      message:
-        "Something went wrong while getting the asset's problem reports.",
+      message: "Something went wrong while getting the asset's issues.",
       additionalData: { assetId, organizationId },
       label,
     });

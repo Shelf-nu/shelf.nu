@@ -1,7 +1,7 @@
 /**
  * Problem Report Status Filter
  *
- * The views of the Problem reports list, as the `status` URL value. Shared by
+ * The views of the Issues list, as the `status` URL value. Shared by
  * the loader, which reads the value, and the filter control, which writes it.
  *
  * @see {@link file://./list.server.ts}
@@ -15,7 +15,7 @@ export const PROBLEM_REPORT_STATUS_FILTERS = [
   "all",
 ] as const;
 
-/** One view of the Problem reports list. */
+/** One view of the Issues list. */
 export type ProblemReportStatusFilter =
   (typeof PROBLEM_REPORT_STATUS_FILTERS)[number];
 
@@ -30,7 +30,7 @@ export const PROBLEM_REPORT_STATUS_FILTER_LABELS: Record<
 > = {
   open: "Open",
   resolved: "Resolved",
-  all: "All reports",
+  all: "All issues",
 };
 
 /**

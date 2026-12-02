@@ -1,6 +1,6 @@
 // @vitest-environment node
 /**
- * The Problem reports reads: which rows each view asks the database for.
+ * The Issues list reads: which rows each view asks the database for.
  *
  * The real-database suite (`resolution.server.db.test.ts`) runs the same
  * reads on real rows but is skipped without a database. This suite reads the

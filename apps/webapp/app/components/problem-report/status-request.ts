@@ -64,7 +64,7 @@ export function useProblemReportStatusRequest({
 
   const data = fetcher.data;
   const refusal = data?.error
-    ? data.error.message || "The report could not be updated. Try again."
+    ? data.error.message || "The issue could not be updated. Try again."
     : null;
 
   useEffect(() => {
@@ -76,7 +76,7 @@ export function useProblemReportStatusRequest({
     if (data.error) {
       void revalidate();
       onRefused(
-        data.error.message || "The report could not be updated. Try again."
+        data.error.message || "The issue could not be updated. Try again."
       );
       return;
     }

@@ -98,7 +98,7 @@ describe("ProblemReportStatusButton", () => {
 
     fireEvent.click(
       screen.getByRole("button", {
-        name: "Mark resolved: report on ZZ Camera",
+        name: "Mark resolved: issue on ZZ Camera",
       })
     );
 
@@ -115,7 +115,7 @@ describe("ProblemReportStatusButton", () => {
     render(button(true));
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Reopen: report on ZZ Camera" })
+      screen.getByRole("button", { name: "Reopen: issue on ZZ Camera" })
     );
 
     expect(submitted.mock.calls[0][1]).toMatchObject({ intent: "reopen" });
@@ -141,7 +141,7 @@ describe("ProblemReportStatusButton", () => {
     rerender(button(true));
 
     expect(onChanged).toHaveBeenCalledTimes(1);
-    expect(onChanged).toHaveBeenCalledWith("Report marked resolved.");
+    expect(onChanged).toHaveBeenCalledWith("Issue marked resolved.");
   });
 
   it("says when a colleague got there first", () => {
@@ -151,7 +151,7 @@ describe("ProblemReportStatusButton", () => {
     fetcherState = { state: "loading", data: { changed: false, error: null } };
     rerender(button());
 
-    expect(onChanged).toHaveBeenCalledWith("This report was already resolved.");
+    expect(onChanged).toHaveBeenCalledWith("This issue was already resolved.");
   });
 
   it("shows the server's refusal next to the button and reports no change", () => {
@@ -160,14 +160,14 @@ describe("ProblemReportStatusButton", () => {
 
     fetcherState = {
       state: "idle",
-      data: { error: { message: "This problem report no longer exists." } },
+      data: { error: { message: "This issue no longer exists." } },
     };
     rerender(button());
 
     // Not an alert of its own: the owner's status line announces the refusal.
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.getByRole("button")).toHaveAccessibleDescription(
-      "This problem report no longer exists."
+      "This issue no longer exists."
     );
     expect(onChanged).not.toHaveBeenCalled();
   });
@@ -180,7 +180,7 @@ describe("ProblemReportStatusButton", () => {
 
     fetcherState = {
       state: "idle",
-      data: { error: { message: "This problem report no longer exists." } },
+      data: { error: { message: "This issue no longer exists." } },
     };
     rerender(button());
     rerender(button());
@@ -188,9 +188,7 @@ describe("ProblemReportStatusButton", () => {
     expect(revalidate).toHaveBeenCalledTimes(1);
     // The owner gets the sentence too: the reload can remove this button.
     expect(onRefused).toHaveBeenCalledTimes(1);
-    expect(onRefused).toHaveBeenCalledWith(
-      "This problem report no longer exists."
-    );
+    expect(onRefused).toHaveBeenCalledWith("This issue no longer exists.");
   });
 
   it("leaves the reload to the router after an accepted change", () => {
@@ -226,7 +224,7 @@ describe("ProblemReportStatusButton", () => {
     rerender(<OwnerWithOptionalButton showButton={false} />);
 
     expect(onChanged).toHaveBeenCalledTimes(1);
-    expect(onChanged).toHaveBeenCalledWith("Report marked resolved.");
+    expect(onChanged).toHaveBeenCalledWith("Issue marked resolved.");
   });
 
   it("always says something when a refusal carries no text", () => {
@@ -235,7 +233,7 @@ describe("ProblemReportStatusButton", () => {
     render(button());
 
     expect(
-      screen.getByText("The report could not be updated. Try again.")
+      screen.getByText("The issue could not be updated. Try again.")
     ).toBeInTheDocument();
   });
 });

@@ -68,7 +68,7 @@ export function ProblemReportStatusButton({
         disabled={disabled}
         aria-label={`${
           resolved ? "Reopen" : "Mark resolved"
-        }: report on ${reportLabel}`}
+        }: issue on ${reportLabel}`}
         aria-describedby={refusal ? errorId : undefined}
         className="whitespace-nowrap"
       >

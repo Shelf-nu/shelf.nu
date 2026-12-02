@@ -74,7 +74,7 @@ const ADMIN_VIEW = [
   "Bookings/View Bookings",
   "Bookings/Calendar",
   "Reminders",
-  "Problem reports",
+  "Issues",
   "Reports",
   "Organization",
   "Team",
@@ -121,13 +121,13 @@ describe("useSidebarNavItems", () => {
     expect(sidebarFor(["SELF_SERVICE", "ADMIN"])).toEqual(ADMIN_VIEW);
   });
 
-  it("MANAGER sees Problem reports right after Reminders", () => {
+  it("MANAGER sees Issues right after Reminders", () => {
     const items = sidebarFor(["MANAGER"]);
 
-    expect(items[items.indexOf("Reminders") + 1]).toBe("Problem reports");
+    expect(items[items.indexOf("Reminders") + 1]).toBe("Issues");
   });
 
-  it("a Personal workspace has no Problem reports entry", () => {
+  it("a Personal workspace has no Issues entry", () => {
     vi.mocked(useCurrentOrganization).mockReturnValueOnce({
       type: "PERSONAL",
     } as ReturnType<typeof useCurrentOrganization>);
@@ -135,7 +135,7 @@ describe("useSidebarNavItems", () => {
     const items = sidebarFor(["OWNER"]);
 
     expect(items).toContain("Reminders");
-    expect(items).not.toContain("Problem reports");
+    expect(items).not.toContain("Issues");
   });
 });
 

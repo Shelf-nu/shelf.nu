@@ -1,5 +1,5 @@
 /**
- * Problem reports (workspace list).
+ * Issues (workspace list of problem reports).
  *
  * Every problem report in the workspace, open ones by default, with "Mark
  * resolved" and "Reopen". The loader needs `problemReport: read` and the
@@ -64,12 +64,12 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       cookie,
     } = await getPaginatedProblemReports({ organizationId, request });
 
-    const header: HeaderData = { title: "Problem reports" };
+    const header: HeaderData = { title: "Issues" };
 
     return data(
       payload({
         header,
-        modelName: { singular: "problem report", plural: "problem reports" },
+        modelName: { singular: "issue", plural: "issues" },
         items: reports,
         totalItems: totalReports,
         page,
@@ -77,10 +77,10 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
         totalPages,
         search,
         status,
-        searchFieldLabel: "Search problem reports",
+        searchFieldLabel: "Search issues",
         searchFieldTooltip: {
-          title: "Search problem reports",
-          text: "Search by the report text or the asset name. Separate your keywords by a comma(,) to search with OR condition, up to 5 keywords.",
+          title: "Search issues",
+          text: "Search by the issue text or the asset name. Separate your keywords by a comma(,) to search with OR condition, up to 5 keywords.",
         },
       }),
       // Sends the page size back so the member's choice is remembered.
@@ -142,9 +142,9 @@ export default function ProblemReports() {
       <Header
         subHeading={
           <>
-            Problems members reported on assets with{" "}
-            <b>{"Actions > Report a problem"}</b>. Mark a report resolved once
-            it is dealt with.
+            Issues members reported on assets with{" "}
+            <b>{"Actions > Report an issue"}</b>. Mark an issue resolved once it
+            is dealt with.
           </>
         }
       />

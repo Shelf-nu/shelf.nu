@@ -99,7 +99,7 @@ describe("ProblemReportDetailsDialog", () => {
   it("is a named modal showing the whole report", () => {
     render(<Harness open />);
 
-    const dialog = screen.getByRole("alertdialog", { name: "Problem report" });
+    const dialog = screen.getByRole("alertdialog", { name: "Issue" });
     expect(dialog).toHaveTextContent("The lens is cracked Second line");
     expect(dialog).toHaveTextContent("Bea B.");
     expect(screen.getByText(/The lens is cracked/).textContent).toBe(

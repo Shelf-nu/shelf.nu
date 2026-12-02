@@ -840,7 +840,7 @@ model ReportFound {
   @@index([kitId])
 }
 
-// A problem a workspace member reported on an asset ("Report a problem").
+// A problem a workspace member reported on an asset ("Report an issue").
 // The record of the report; the asset's history line is the linked note.
 // The report lives and dies with that line: deleting the note deletes the
 // report, so the text is never kept where its history line is gone.

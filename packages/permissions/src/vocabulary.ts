@@ -72,7 +72,7 @@ export enum PermissionEntity {
   update = "update",
   commandPaletteSearch = "command-palette-search",
   /**
-   * "Report a problem" on an asset. `create` sends a report (every role);
+   * "Report an issue" on an asset. `create` sends a report (every role);
    * `read` lists reports and `update` resolves or reopens one (the people
    * who run the workspace).
    */
