@@ -282,6 +282,21 @@ test("an out-of-service asset already out or back keeps its own answer", () => {
   );
 });
 
+test("refuses on the scan's own out-of-service state when the booking row is older", () => {
+  // The booking was loaded while the asset was in service; it was taken out
+  // since, and the scan reads it as it is now.
+  const ctx = ctxOf([row({ id: "a1" })]);
+  assert.equal(
+    checkoutBlocker({ id: "a1", title: "Drone", outOfServiceAt: OUT_AT }, ctx)
+      ?.title,
+    "Out of Service"
+  );
+  assert.equal(
+    checkoutBlocker({ id: "a1", title: "Drone", outOfServiceAt: null }, ctx),
+    null
+  );
+});
+
 test("a row from a server without the state reads as in service", () => {
   const ctx = ctxOf([row({ id: "a1" })]);
   assert.equal(checkoutBlocker({ id: "a1", title: "Drone" }, ctx), null);

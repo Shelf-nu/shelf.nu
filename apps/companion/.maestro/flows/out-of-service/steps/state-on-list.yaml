@@ -1,7 +1,8 @@
 appId: com.shelf.companion.carlos
 ---
 # Steps: the asset list's "Out of service" filter lists the asset taken out
-# by steps/take-out.yaml, and "Available" leaves it out. No login here.
+# by steps/take-out.yaml, and "Available" leaves it out. No login here. The
+# workspace needs at least one other asset that is available and in service.
 
 - openLink: "shelf://assets"
 - extendedWaitUntil:
@@ -18,7 +19,11 @@ appId: com.shelf.companion.carlos
 - takeScreenshot: out-of-service-list-filter
 
 - tapOn: "Filter: Available.*"
-- waitForAnimationToEnd:
-    timeout: 5000
+# A row reading Available is the filter's own answer (an out-of-service row
+# reads "Out of service"), so the absence below is not a failed or unfinished
+# load.
+- extendedWaitUntil:
+    visible: ".*, Available.*"
+    timeout: 15000
 - assertNotVisible: ".*${SHELF_TEST_OOS_TITLE}.*"
 - tapOn: "Filter: All.*"

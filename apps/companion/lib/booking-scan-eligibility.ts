@@ -16,7 +16,8 @@
  * An out-of-service asset still to go out is refused, and a kit with such a
  * member is refused whole, naming it: nothing new may start on it, and the
  * server refuses the check-out (`assertAssetsAreInService`). One already out,
- * or already back, is not in the way.
+ * or already back, is not in the way. A scanned asset is judged on its own
+ * out-of-service stamp too, which is newer than the booking row's.
  *
  * Pure by design — no React Native, Expo or `@/` imports — so it runs under
  * Node's test runner via tsx.
@@ -64,7 +65,15 @@ export type CheckoutEligibilityContext = {
 const OUT_OF_SERVICE_TITLE = "Out of Service";
 
 /** The identity a QR scan yields: enough to find the row and name it in an alert. */
-export type ScannedAssetIdentity = { id: string; title: string };
+export type ScannedAssetIdentity = {
+  id: string;
+  title: string;
+  /**
+   * The scanned asset's out-of-service stamp, read at scan time and so newer
+   * than the booking row's; absent from a server without the state.
+   */
+  outOfServiceAt?: string | null;
+};
 
 /**
  * Decide whether a scanned asset can be checked out on this booking.
@@ -116,8 +125,17 @@ export function checkoutBlocker(
     };
   }
 
-  // Ahead of custody: releasing it would not make it checkable-out.
-  if (outOfServiceStillToGoOut(row, false)) {
+  // Ahead of custody: releasing it would not make it checkable-out. The row
+  // was loaded with the booking, so the scan's own state counts too.
+  if (
+    outOfServiceStillToGoOut(
+      {
+        status: row.status,
+        outOfServiceAt: scanned.outOfServiceAt || row.outOfServiceAt,
+      },
+      false
+    )
+  ) {
     return {
       title: OUT_OF_SERVICE_TITLE,
       message: outOfServiceAssetsRefusal({
