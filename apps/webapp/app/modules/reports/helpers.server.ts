@@ -46,6 +46,10 @@ import { mergeAssetWhere, type ReportAssetFilter } from "./asset-filter";
 import { resolveCheckInTimes } from "./check-in-time.server";
 import { WITHOUT_LOCATION_ID } from "./filter-params";
 
+import {
+  computeOverdueValueAtRisk,
+  type OverdueDispositionLog,
+} from "./overdue-value-at-risk";
 import type {
   AssetActivityRow,
   AssetActivityType,
@@ -76,6 +80,7 @@ import { ASSET_MODEL_IMAGE_SELECT } from "../asset/image-select";
 import { refreshExpiredAssetImages } from "../asset/service.server";
 import { getPrimaryLocation } from "../asset/utils";
 import { ASSET_CODE_RESOLUTION_SELECT } from "../barcode/display";
+import { BOOKING_DISPOSITION_CATEGORIES } from "../booking/checkout-attribution";
 import { refreshExpiredKitImages } from "../kit/service.server";
 import { getUnitsAtLocation } from "../location/utils";
 import { USER_NAME_SELECT } from "../user/fields";
@@ -1344,6 +1349,41 @@ export async function overdueItemsReport(
   }
 }
 
+/**
+ * The RETURN / CONSUME / LOSS / DAMAGE units logged on each overdue booking,
+ * summed per asset and slice tag: what has come back, or been used up, and so
+ * is no longer at risk.
+ *
+ * @param bookingIds - The bookings, already scoped to the workspace
+ * @returns The logs, keyed by booking id
+ */
+async function loadOverdueDispositionLogs(
+  bookingIds: string[]
+): Promise<Map<string, OverdueDispositionLog[]>> {
+  const logsByBooking = new Map<string, OverdueDispositionLog[]>();
+  if (bookingIds.length === 0) return logsByBooking;
+
+  const rows = await db.consumptionLog.groupBy({
+    by: ["bookingId", "assetId", "bookingAssetId"],
+    where: {
+      bookingId: { in: bookingIds },
+      category: { in: [...BOOKING_DISPOSITION_CATEGORIES] },
+    },
+    _sum: { quantity: true },
+  });
+  for (const row of rows) {
+    if (!row.bookingId) continue;
+    const logs = logsByBooking.get(row.bookingId) ?? [];
+    logs.push({
+      assetId: row.assetId,
+      bookingAssetId: row.bookingAssetId,
+      quantity: row._sum.quantity ?? 0,
+    });
+    logsByBooking.set(row.bookingId, logs);
+  }
+  return logsByBooking;
+}
+
 async function fetchOverdueRows(
   where: Prisma.BookingWhereInput,
   page: number,
@@ -1375,11 +1415,14 @@ async function fetchOverdueRows(
       // count pivot rows for asset count.
       bookingAssets: {
         select: {
-          // Booked units — the value-at-risk multiplier for this surface
-          // (see .claude/rules/quantity-semantics-per-surface.md).
+          id: true,
+          // Booked units: the value-at-risk multiplier for this surface, less
+          // the units already back (see
+          // .claude/rules/quantity-semantics-per-surface.md).
           quantity: true,
+          assetKitId: true,
           asset: {
-            select: { id: true, valuation: true },
+            select: { id: true, type: true, valuation: true },
           },
         },
       },
@@ -1396,6 +1439,10 @@ async function fetchOverdueRows(
       },
     },
   });
+
+  const logsByBooking = await loadOverdueDispositionLogs(
+    bookings.map((b) => b.id)
+  );
 
   return bookings.map((b) => {
     // why: this is a live operational list — "what is late right now, and by
@@ -1426,14 +1473,12 @@ async function fetchOverdueRows(
     const checkedInCount = checkedInAssetIds.size;
     const uncheckedCount = Math.max(0, b._count.bookingAssets - checkedInCount);
 
-    /**
-     * Sum valuations only for assets still outstanding (not yet checked in),
-     * walking the Phase 3a `BookingAsset` pivot.
-     */
-    // Per-unit valuation × booked units, matching the hero KPI's math.
-    const valueAtRisk = b.bookingAssets
-      .filter((ba) => !checkedInAssetIds.has(ba.asset.id))
-      .reduce((sum, ba) => sum + (ba.asset.valuation ?? 0) * ba.quantity, 0);
+    // The value of what is still out, the same figure the hero KPI sums.
+    const valueAtRisk = computeOverdueValueAtRisk({
+      bookingAssets: b.bookingAssets,
+      checkedInAssetIds,
+      dispositionLogs: logsByBooking.get(b.id) ?? [],
+    });
 
     return {
       id: b.id,
@@ -1470,15 +1515,18 @@ async function computeOverdueKpis(
   const overdueBookings = await db.booking.findMany({
     where: { ...baseWhere, organizationId },
     select: {
+      id: true,
       to: true,
       bookingAssets: {
         select: {
+          id: true,
           // `BookingAsset.quantity` = booked units. Value-at-risk for an
-          // overdue booking is the value of what hasn't been returned —
-          // `valuation × bookedUnits`, NOT `valuation × workspaceStock`.
+          // overdue booking is the value of what hasn't been returned:
+          // `valuation × units still out`, NOT `valuation × workspaceStock`.
           quantity: true,
+          assetKitId: true,
           asset: {
-            select: { id: true, valuation: true },
+            select: { id: true, type: true, valuation: true },
           },
         },
       },
@@ -1496,6 +1544,9 @@ async function computeOverdueKpis(
   });
 
   const totalOverdue = overdueBookings.length;
+  const logsByBooking = await loadOverdueDispositionLogs(
+    overdueBookings.map((b) => b.id)
+  );
 
   /**
    * Compute outstanding asset count and value at risk from the same filtered
@@ -1516,15 +1567,14 @@ async function computeOverdueKpis(
       0,
       b._count.bookingAssets - checkedInAssetIds.size
     );
-    // Multiplies per-unit valuation × booked units (BookingAsset.quantity).
-    // Using `asset.quantity` (workspace stock) would value a 5-of-100
-    // booked + overdue row at 100 units of risk. See select above.
-    totalValueAtRisk += b.bookingAssets
-      .filter((ba) => !checkedInAssetIds.has(ba.asset.id))
-      .reduce(
-        (assetSum, ba) => assetSum + (ba.asset.valuation ?? 0) * ba.quantity,
-        0
-      );
+    // Per-unit valuation × units still out of each slice. Using
+    // `asset.quantity` (workspace stock) would value a 5-of-100 booked +
+    // overdue row at 100 units of risk. See select above.
+    totalValueAtRisk += computeOverdueValueAtRisk({
+      bookingAssets: b.bookingAssets,
+      checkedInAssetIds,
+      dispositionLogs: logsByBooking.get(b.id) ?? [],
+    });
   }
 
   // Also track total for context in hero subtitle
