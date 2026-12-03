@@ -148,6 +148,28 @@ describe("OutOfServiceCard", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("lets a long unbroken reason wrap inside its column", () => {
+    caller.roles = [OrganizationRoles.BASE];
+    const reason =
+      "Sent for repair https://support.example.com/tickets/RMA20261203000123456789/details";
+
+    render(
+      <OutOfServiceCard
+        focusAfterPutBack={noTarget}
+        asset={{ ...OUT_OF_SERVICE_ASSET, outOfServiceReason: reason }}
+      />
+    );
+
+    // why: jsdom lays nothing out, so this pins the two classes that let the
+    // reason's column shrink below its longest word and break that word; the
+    // wrapping itself shows only in a browser
+    const reasonCell = screen.getByText(reason);
+    expect(reasonCell).toHaveClass("break-words");
+    expect(reasonCell.parentElement).toHaveClass(
+      "grid-cols-[auto_minmax(0,1fr)]"
+    );
+  });
+
   it("leaves out who did it once that member is gone", () => {
     caller.roles = [OrganizationRoles.ADMIN];
 
