@@ -1,12 +1,11 @@
 /**
- * Kit detail screen — full-bleed hero image, title + status, a details card
+ * Kit detail screen: full-bleed hero image, title + status, a details card
  * (category, location, custodian, total value, dates), the kit's QR code, and
  * the contained assets (each row navigates to the asset detail screen).
  *
  * Harmonised with the asset detail screen: shared `InfoRow`, matching hero +
- * title + status layout, and the same section/card styling. Custody/location
- * mutations still run through the scanner's batch modes for now; create/edit
- * stays web-first.
+ * title + status layout, and the same section/card styling. Custody and
+ * location change here through `useKitActions`; create/edit stays web-first.
  *
  * @see {@link file://../[id].tsx} the asset twin of this screen
  * @see {@link file://../../../../lib/api/kits.ts} data source
@@ -15,7 +14,7 @@ import {
   isOutOfService,
   kitsWithOutOfServiceAssetsRefusal,
 } from "@shelf/labels";
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback } from "react";
 import {
   View,
   Text,
@@ -24,7 +23,7 @@ import {
   ActivityIndicator,
   RefreshControl,
 } from "react-native";
-import { useLocalSearchParams, Stack } from "expo-router";
+import { useLocalSearchParams, useFocusEffect, Stack } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { Image } from "expo-image";
 import { api } from "@/lib/api";
@@ -106,11 +105,16 @@ export default function KitDetailScreen() {
   const [showCustodyPicker, setShowCustodyPicker] = useState(false);
   const [showLocationPicker, setShowLocationPicker] = useState(false);
 
+  /**
+   * Loads the kit. `initial` swaps the screen for the spinner while it runs,
+   * `refresh` shows the pull-to-refresh spinner, and `focus` reloads in place,
+   * so the spinner shows only while no kit is on screen yet.
+   */
   const fetchKit = useCallback(
-    async (mode: "initial" | "refresh" = "initial") => {
+    async (mode: "initial" | "refresh" | "focus" = "initial") => {
       if (!id || !currentOrg) return;
       if (mode === "initial") setIsLoading(true);
-      else setIsRefreshing(true);
+      if (mode === "refresh") setIsRefreshing(true);
       setError(null);
 
       const { data, error: fetchErr } = await api.kit(id, currentOrg.id);
@@ -125,9 +129,15 @@ export default function KitDetailScreen() {
     [id, currentOrg]
   );
 
-  useEffect(() => {
-    fetchKit("initial");
-  }, [fetchKit]);
+  // Loads each time the screen comes into view. It stays mounted under a
+  // member's asset screen, where the member can be taken out of service or
+  // put back, which changes what the kit allows. The first focus is the
+  // first load, so no mount effect fetches it twice.
+  useFocusEffect(
+    useCallback(() => {
+      fetchKit("focus");
+    }, [fetchKit])
+  );
 
   const {
     isActionLoading,
