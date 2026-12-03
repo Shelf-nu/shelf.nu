@@ -9,6 +9,41 @@ import {
   PENDING_APPROVAL_BOOKINGS_FILTER,
 } from "~/modules/booking/constants";
 
+/**
+ * Resolves a list's sort from request input before it reaches Prisma.
+ *
+ * The column and direction come from the URL, so they are untrusted: a column
+ * outside `allowed` would sort on anything the model has, and one Prisma does
+ * not know fails the whole request. Keeps `orderBy` only when it is a key of
+ * `allowed`, otherwise uses `fallback`, and sorts ascending only for an exact
+ * `asc`.
+ *
+ * @param args.orderBy - The requested column, usually from `getParamsValues`
+ * @param args.orderDirection - The requested direction
+ * @param args.allowed - The columns this list sorts by, keyed by column name
+ * @param args.fallback - The column to use when `orderBy` is not allowed
+ * @returns A column from `allowed` and a direction Prisma accepts
+ */
+export function resolveListSort<TAllowed extends Record<string, unknown>>({
+  orderBy,
+  orderDirection,
+  allowed,
+  fallback,
+}: {
+  orderBy: string | null | undefined;
+  orderDirection: string | null | undefined;
+  allowed: TAllowed;
+  fallback: keyof TAllowed & string;
+}): { orderBy: keyof TAllowed & string; orderDirection: SortingDirection } {
+  return {
+    orderBy:
+      orderBy && Object.prototype.hasOwnProperty.call(allowed, orderBy)
+        ? orderBy
+        : fallback,
+    orderDirection: orderDirection === "asc" ? "asc" : "desc",
+  };
+}
+
 export const getParamsValues = (searchParams: URLSearchParams) => ({
   page: Number(searchParams.get("page") || "1"),
   perPageParam: Number(searchParams.get("per_page") || 0),

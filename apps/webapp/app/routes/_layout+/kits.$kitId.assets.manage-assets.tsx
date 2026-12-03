@@ -24,7 +24,6 @@ import {
   AssetStatusBadge,
   outOfServiceFieldsOf,
 } from "~/components/assets/asset-status-badge";
-import { ASSET_SORTING_OPTIONS } from "~/components/assets/assets-index/filters";
 import { ListItemTagsColumn } from "~/components/assets/assets-index/list-item-tags-column";
 import { CategoryBadge } from "~/components/assets/category-badge";
 import { OutOfServiceChip } from "~/components/assets/out-of-service-chip";
@@ -65,6 +64,7 @@ import When from "~/components/when/when";
 import { db } from "~/database/db.server";
 import { custodySearchScopeFor } from "~/modules/asset/search-union.server";
 import { getPaginatedAndFilterableAssets } from "~/modules/asset/service.server";
+import { ASSET_SORTING_OPTIONS } from "~/modules/asset/sort-options";
 import { ASSET_STATUS_FILTER_ITEMS } from "~/modules/asset/status-filter";
 import type { AssetsFromViewItem } from "~/modules/asset/types";
 import { getPrimaryLocation, isQuantityTracked } from "~/modules/asset/utils";

@@ -216,3 +216,33 @@ describe("getBookings — search through booked assets", () => {
     expect(countWhere).toEqual(findWhere);
   });
 });
+
+describe("getBookings sort", () => {
+  /** The orderBy getBookings handed to findMany for the given sort. */
+  async function orderByFor(orderBy: string, orderDirection: string) {
+    await captureFindManyArgs({
+      // The URL can carry any string; these casts stand in for that input.
+      orderBy: orderBy as never,
+      orderDirection: orderDirection as never,
+    });
+    return (findManyMock.mock.calls[0][0] as { orderBy: unknown }).orderBy;
+  }
+
+  beforeEach(() => {
+    findManyMock.mockClear();
+  });
+
+  it("keeps createdAt, the default of the lists without a sort control", async () => {
+    expect(await orderByFor("createdAt", "desc")).toEqual([
+      { createdAt: "desc" },
+      { id: "asc" },
+    ]);
+  });
+
+  it("falls back to the start date for an unlisted column or direction", async () => {
+    expect(await orderByFor("custodianUserId", "sideways")).toEqual([
+      { from: "desc" },
+      { id: "asc" },
+    ]);
+  });
+});
