@@ -1,0 +1,267 @@
+// @vitest-environment node
+/**
+ * The row locks a take-out and a put-back take, and in what order, over a
+ * recording client.
+ *
+ * The booking guards measure a model's pool under the model's row lock, so a
+ * change to a unit's service state takes that lock too, before the asset row
+ * lock: the order the check-out paths take the two in. An asset without a
+ * model belongs to no pool and takes no model lock.
+ *
+ * @see {@link file://./out-of-service.server.ts} lockAndClassify
+ * @see {@link file://./../booking-model-request/service.server.ts} assertModelUnitsNotReservedElsewhere
+ */
+import type { DbCall } from "@helpers/recording-db";
+import { idsOf, rawText, rawValues } from "@helpers/recording-db";
+import type * as ModelRequests from "~/modules/booking-model-request/service.server";
+import {
+  putAssetBackInService,
+  takeAssetOutOfService,
+} from "./out-of-service.server";
+
+const ORG = "org-1";
+const USER = "user-1";
+const ASSET_ID = "asset-1";
+const MODEL_ID = "model-1";
+
+const fake = vi.hoisted(() => ({
+  log: [] as DbCall[],
+  read: (model: string, method: string, args: unknown): unknown =>
+    readFor(model, method, args),
+  write: (model: string, method: string, args: unknown): unknown =>
+    writeFor(model, method, args),
+  raw: (_method: string, query: unknown): unknown => rawFor(query),
+  /** The one asset's model, or null for an asset without one. */
+  assetModelId: "model-1" as string | null,
+  /**
+   * The model the asset is moved to by a reassignment that commits after the
+   * first read and before the asset row lock, or null.
+   */
+  reassignedTo: null as string | null,
+  outOfService: false,
+}));
+
+// why: the database is the boundary under the service. Every call, the raw
+// row locks included, is recorded in order.
+vi.mock("~/database/db.server", async () => {
+  const { createRecordingDb } = await import("@helpers/recording-db");
+  return { db: createRecordingDb(fake) };
+});
+
+// why: events are written through their own module, pinned in its suite.
+vi.mock("~/modules/activity-event/service.server", () => ({
+  recordEvents: vi.fn().mockResolvedValue(undefined),
+}));
+
+// why: the note names the actor, read from the user table.
+vi.mock("~/modules/user/service.server", () => ({
+  getUserByID: vi.fn().mockResolvedValue({
+    id: "user-1",
+    firstName: "Mia",
+    lastName: "Manager",
+    displayName: null,
+  }),
+}));
+
+// why: the shortfall a take-out reports measures bookings, which has its own
+// suite; the model lock stays the real one.
+vi.mock(
+  "~/modules/booking-model-request/service.server",
+  async (importOriginal) => ({
+    ...(await importOriginal<typeof ModelRequests>()),
+    findModelReservationsShortAfterArchive: vi.fn().mockResolvedValue([]),
+  })
+);
+
+/** The one asset as the service selects it, at this point of the log. */
+function assetRow() {
+  const reassigned = fake.reassignedTo !== null && lockOn("Asset") >= 0;
+  return {
+    id: ASSET_ID,
+    title: "Camera",
+    type: "INDIVIDUAL",
+    archivedAt: null,
+    outOfServiceAt: fake.outOfService ? new Date("2026-11-30T09:00:00Z") : null,
+    assetModelId: reassigned ? fake.reassignedTo : fake.assetModelId,
+  };
+}
+
+/** Answers the asset reads; anything else finds nothing. */
+function readFor(model: string, method: string, args: unknown): unknown {
+  if (model !== "asset") return method.startsWith("findMany") ? [] : null;
+  const where = (args as { where?: { id?: unknown } }).where;
+  const ids = idsOf(where?.id);
+  const rows = !ids || ids.includes(ASSET_ID) ? [assetRow()] : [];
+  return method === "findMany" ? rows : rows[0] ?? null;
+}
+
+/** Every write changes the rows it names. */
+function writeFor(_model: string, method: string, args: unknown): unknown {
+  const where = (args as { where?: { id?: unknown } }).where;
+  return method.endsWith("Many")
+    ? { count: idsOf(where?.id)?.length ?? 1 }
+    : {};
+}
+
+/** The model lock finds the asset's model; other raw queries find no rows. */
+function rawFor(query: unknown): unknown {
+  return rawText(query).includes('"AssetModel"') && fake.assetModelId
+    ? [{ id: fake.assetModelId }]
+    : [];
+}
+
+/** Whether `call` is a `FOR UPDATE` on `table`. */
+function isLockOn(call: DbCall, table: string): boolean {
+  return (
+    call.model === "$raw" &&
+    rawText(call.args).includes(`"${table}"`) &&
+    /FOR UPDATE/.test(rawText(call.args))
+  );
+}
+
+/** Log position of the first `FOR UPDATE` on `table`, or -1. */
+function lockOn(table: string): number {
+  return fake.log.findIndex((call) => isLockOn(call, table));
+}
+
+/** Log position of the `FOR UPDATE` on the model `modelId`, or -1. */
+function modelLock(modelId: string): number {
+  return fake.log.findIndex(
+    (call) => isLockOn(call, "AssetModel") && rawValues(call).includes(modelId)
+  );
+}
+
+/** Log position of the transaction's `begin` or `commit` marker, or -1. */
+function transactionMarker(method: "begin" | "commit"): number {
+  return fake.log.findIndex(
+    (call) => call.model === "$transaction" && call.method === method
+  );
+}
+
+/** Log position of the asset write, or -1. */
+function assetWrite(): number {
+  return fake.log.findIndex(
+    (call) => call.model === "asset" && call.method === "updateMany"
+  );
+}
+
+/**
+ * Asserts that every step is in the log, in the order given.
+ *
+ * @param steps - Each step's name and log position, in the expected order
+ */
+function expectInOrder(steps: Record<string, number>) {
+  const named = Object.entries(steps);
+  expect(named.filter(([, at]) => at < 0).map(([name]) => name)).toEqual([]);
+  expect(
+    [...named].sort(([, a], [, b]) => a - b).map(([name]) => name)
+  ).toEqual(named.map(([name]) => name));
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  fake.log = [];
+  fake.assetModelId = MODEL_ID;
+  fake.reassignedTo = null;
+  fake.outOfService = false;
+});
+
+describe("taking an asset out of service", () => {
+  it("locks the asset's model, then the asset row, in the transaction that writes it", async () => {
+    await takeAssetOutOfService({
+      assetId: ASSET_ID,
+      organizationId: ORG,
+      userId: USER,
+      reason: "Cracked lens",
+      until: null,
+    });
+
+    expectInOrder({
+      begin: transactionMarker("begin"),
+      "lock the model": lockOn("AssetModel"),
+      "lock the asset": lockOn("Asset"),
+      "write the asset": assetWrite(),
+      commit: transactionMarker("commit"),
+    });
+  });
+
+  it("takes no model lock for an asset without a model", async () => {
+    fake.assetModelId = null;
+
+    await takeAssetOutOfService({
+      assetId: ASSET_ID,
+      organizationId: ORG,
+      userId: USER,
+      reason: "Cracked lens",
+      until: null,
+    });
+
+    expect(lockOn("AssetModel")).toBe(-1);
+    expectInOrder({
+      begin: transactionMarker("begin"),
+      "lock the asset": lockOn("Asset"),
+      "write the asset": assetWrite(),
+      commit: transactionMarker("commit"),
+    });
+  });
+
+  it("also locks the model the asset was moved to after the first read, before writing", async () => {
+    fake.reassignedTo = "model-new";
+
+    await takeAssetOutOfService({
+      assetId: ASSET_ID,
+      organizationId: ORG,
+      userId: USER,
+      reason: "Cracked lens",
+      until: null,
+    });
+
+    // The move shows in the re-read under the asset row lock.
+    expectInOrder({
+      "lock model-1": modelLock(MODEL_ID),
+      "lock the asset": lockOn("Asset"),
+      "lock model-new": modelLock("model-new"),
+      "write the asset": assetWrite(),
+      commit: transactionMarker("commit"),
+    });
+  });
+});
+
+describe("putting an asset back in service", () => {
+  it("locks the asset's model, then the asset row, in the transaction that writes it", async () => {
+    fake.outOfService = true;
+
+    await putAssetBackInService({
+      assetId: ASSET_ID,
+      organizationId: ORG,
+      userId: USER,
+    });
+
+    expectInOrder({
+      begin: transactionMarker("begin"),
+      "lock the model": lockOn("AssetModel"),
+      "lock the asset": lockOn("Asset"),
+      "write the asset": assetWrite(),
+      commit: transactionMarker("commit"),
+    });
+  });
+
+  it("also locks the model the asset was moved to after the first read, before writing", async () => {
+    fake.outOfService = true;
+    fake.reassignedTo = "model-new";
+
+    await putAssetBackInService({
+      assetId: ASSET_ID,
+      organizationId: ORG,
+      userId: USER,
+    });
+
+    expectInOrder({
+      "lock model-1": modelLock(MODEL_ID),
+      "lock the asset": lockOn("Asset"),
+      "lock model-new": modelLock("model-new"),
+      "write the asset": assetWrite(),
+      commit: transactionMarker("commit"),
+    });
+  });
+});

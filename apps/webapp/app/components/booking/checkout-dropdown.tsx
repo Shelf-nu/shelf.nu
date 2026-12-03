@@ -58,6 +58,12 @@ type CheckoutDropdownProps = {
    * which differs from the generic `disabled` used by the scan option.
    */
   checkOutDisabled?: ButtonProps["disabled"];
+  /**
+   * Disables "Check out remaining" with a reason of its own, for a
+   * precondition that refuses everything still to go (an out-of-service item
+   * among them). Falls back to `disabled` when absent.
+   */
+  checkOutRemainingDisabled?: ButtonProps["disabled"];
   /** With `status` and `to`, so an expired reservation gets its prompt. */
   booking: CheckoutDialogBooking;
   portalContainer?: HTMLElement;
@@ -106,6 +112,7 @@ type CheckoutDropdownProps = {
 export default function CheckoutDropdown({
   disabled,
   checkOutDisabled,
+  checkOutRemainingDisabled,
   booking,
   portalContainer,
   formId,
@@ -148,11 +155,14 @@ export default function CheckoutDropdown({
   // The full check-out (RESERVED) must validate the WHOLE booking up front, so
   // it carries the strict precondition reasons (in custody, already booked,
   // some asset already CHECKED_OUT elsewhere). "Check out remaining" only ever
-  // acts on the still-Booked AVAILABLE assets — partialCheckoutBooking guards
-  // those per-asset server-side — so, like the scan entry point, it uses only
+  // acts on the still-Booked AVAILABLE assets (partialCheckoutBooking guards
+  // those per-asset server-side), so, like the scan entry point, it uses only
   // the generic `disabled` and must NOT inherit `hasCheckedOutAssets` (which is
-  // expected: this booking's own scanned-out assets are CHECKED_OUT).
-  const quickCheckoutDisabled = canFullCheckOut ? checkOutDisabled : disabled;
+  // expected: this booking's own scanned-out assets are CHECKED_OUT). Only a
+  // reason that refuses the whole remainder replaces it.
+  const quickCheckoutDisabled = canFullCheckOut
+    ? checkOutDisabled
+    : checkOutRemainingDisabled || disabled;
   /** Whether the quick check-out row can act right now. */
   const quickCheckoutBlocked = Boolean(quickCheckoutDisabled) || isNavigating;
 

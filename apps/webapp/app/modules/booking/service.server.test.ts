@@ -466,6 +466,19 @@ vitest.mock("~/modules/booking/kit-member-scan-guard.server", () => ({
   assertScannedUnitsAreNotKitMembers: vitest.fn(),
 }));
 
+// why: the out-of-service guard has its own suites
+// (out-of-service-guard.server.test.ts and the booking start and end tables in
+// test/routes-tests). Like the scan guard above, its asset read would
+// otherwise answer from every fixture's `asset.findMany` stub, which ignores
+// `where` and is staged for the reads each path itself makes.
+vitest.mock("~/modules/booking/out-of-service-guard.server", async () => ({
+  // The module's constants stay real: the service spreads them into queries.
+  ...(await vitest.importActual<object>(
+    "~/modules/booking/out-of-service-guard.server"
+  )),
+  assertBookingStartIsInService: vitest.fn(),
+}));
+
 vitest.mock("~/utils/id/id.server", () => ({
   id: vitest.fn(() => "mock-id"),
 }));
@@ -5863,6 +5876,72 @@ describe("checkoutBooking", () => {
     /** Assert observable behavior: the result is the fully hydrated
      * booking returned by the post-commit findUniqueOrThrow. */
     expect(result).toEqual(hydratedBooking);
+  });
+
+  describe("lock order", () => {
+    /** One in-service asset on a booking of `status`, checked out next. */
+    function bookingToCheckOut(status: BookingStatus) {
+      const booking = {
+        ...mockBookingData,
+        status,
+        bookingAssets: [
+          {
+            asset: {
+              id: "asset-1",
+              assetKits: [],
+              title: "Asset 1",
+              status: "AVAILABLE",
+              bookingAssets: [],
+            },
+            assetId: "asset-1",
+            quantity: 1,
+            id: "ba-lock-1",
+            checkedOutAt: null,
+            checkedInAt: null,
+          },
+        ],
+      };
+      (db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>)
+        .mockResolvedValueOnce(booking)
+        .mockResolvedValueOnce({ ...booking, status: BookingStatus.ONGOING });
+      //@ts-expect-error missing vitest type
+      db.booking.update.mockResolvedValue({ id: "booking-1" });
+      // why: the check-out transaction reads the booking's status under its
+      // row lock; that status decides whether the model guard runs.
+      vitest.mocked(db.$queryRaw).mockResolvedValueOnce([{ status }] as never);
+    }
+
+    it("locks a draft's reserved models before its assets, as fulfil-and-check-out does", async () => {
+      expect.assertions(2);
+      bookingToCheckOut(BookingStatus.DRAFT);
+
+      await checkoutBooking(mockCheckoutParams);
+
+      expect(lockModelsForOutstandingRequests).toHaveBeenCalledWith(
+        expect.anything(),
+        { bookingId: "booking-1", organizationId: "org-1" }
+      );
+      expect(
+        vitest.mocked(lockModelsForOutstandingRequests).mock
+          .invocationCallOrder[0]
+      ).toBeLessThan(
+        vitest.mocked(lockAssetsForArchiveGuard).mock.invocationCallOrder[0]
+      );
+    });
+
+    it("takes no model lock for a reservation, which owes nothing new", async () => {
+      expect.assertions(2);
+      bookingToCheckOut(BookingStatus.RESERVED);
+
+      await checkoutBooking(mockCheckoutParams);
+
+      expect(lockAssetsForArchiveGuard).toHaveBeenCalledWith(
+        expect.anything(),
+        ["asset-1"],
+        "org-1"
+      );
+      expect(lockModelsForOutstandingRequests).not.toHaveBeenCalled();
+    });
   });
 
   describe("expired reservation", () => {
@@ -26103,6 +26182,93 @@ describe("getBookingFlags - archived assets", () => {
     });
 
     expect(flags.hasArchivedAssets).toBe(false);
+  });
+});
+
+describe("getBookingFlags - out-of-service assets", () => {
+  beforeEach(() => {
+    vitest.clearAllMocks();
+  });
+
+  const BROKEN = new Date("2026-11-30T09:00:00Z");
+
+  /** Stages a booking of one asset and one slice, and reads its flags. */
+  async function flagsFor(slice: {
+    checkedOutAt: Date | null;
+    asset: { archivedAt: Date | null; outOfServiceAt: Date | null };
+  }) {
+    const assets = restoreMockImplementationAfterTest(db.asset.findMany);
+    // why: the booking's assets are database rows.
+    assets.fn.mockResolvedValue([
+      {
+        id: "asset-drill",
+        type: AssetType.INDIVIDUAL,
+        status: AssetStatus.AVAILABLE,
+        availableToBook: true,
+        archivedAt: slice.asset.archivedAt,
+        assetKits: [],
+        bookingAssets: [],
+      },
+    ]);
+    const slices = restoreMockImplementationAfterTest(db.bookingAsset.findMany);
+    // why: the booking's slices are database rows; "still to go out" is the
+    // slice's own marker.
+    slices.fn.mockResolvedValue([
+      {
+        id: "ba-drill",
+        assetKitId: null,
+        sourceKitId: null,
+        checkedOutAt: slice.checkedOutAt,
+        asset: { type: AssetType.INDIVIDUAL, assetKits: [], ...slice.asset },
+      },
+    ]);
+
+    return getBookingFlags({
+      id: "booking-1",
+      from: new Date("2026-12-20"),
+      to: new Date("2026-12-21"),
+      assetIds: ["asset-drill"],
+      organizationId: "org-1",
+    });
+  }
+
+  it("flags a booking with an out-of-service asset still to go out", async () => {
+    const flags = await flagsFor({
+      checkedOutAt: null,
+      asset: { archivedAt: null, outOfServiceAt: BROKEN },
+    });
+
+    expect(flags.hasOutOfServiceAssets).toBe(true);
+    // Taking an asset out of service leaves the availability switch alone.
+    expect(flags.hasUnavailableAssets).toBe(false);
+  });
+
+  it("does not flag an out-of-service asset the booking already sent out", async () => {
+    const flags = await flagsFor({
+      checkedOutAt: new Date("2026-12-20T10:00:00Z"),
+      asset: { archivedAt: null, outOfServiceAt: BROKEN },
+    });
+
+    expect(flags.hasOutOfServiceAssets).toBe(false);
+  });
+
+  it("leaves an archived out-of-service asset to the archived flag", async () => {
+    const flags = await flagsFor({
+      checkedOutAt: null,
+      asset: { archivedAt: BROKEN, outOfServiceAt: BROKEN },
+    });
+
+    expect(flags.hasOutOfServiceAssets).toBe(false);
+    expect(flags.hasArchivedAssets).toBe(true);
+  });
+
+  it("does not flag a booking whose assets are all in service", async () => {
+    const flags = await flagsFor({
+      checkedOutAt: null,
+      asset: { archivedAt: null, outOfServiceAt: null },
+    });
+
+    expect(flags.hasOutOfServiceAssets).toBe(false);
   });
 });
 

@@ -27,6 +27,11 @@ import {
   refreshExpiredAssetImages,
 } from "~/modules/asset/service.server";
 import {
+  ASSET_STATUS_FILTER_VALUES,
+  partitionAssetStatusCounts,
+  type AssetStatusFilterValue,
+} from "~/modules/asset/status-filter";
+import {
   getBookings,
   resolveCustodianScope,
 } from "~/modules/booking/service.server";
@@ -135,12 +140,42 @@ export async function loader({ request }: LoaderFunctionArgs) {
         where: { organizationId, deletedAt: null },
       }),
 
-      // Assets by status, over the same assets as the KPI
-      db.asset.groupBy({
-        by: ["status"],
-        where: { organizationId, archivedAt: null, ...listScopeWhere },
-        _count: { id: true },
-      }),
+      // Assets by status, over the same assets as the KPI, under the display
+      // rule. groupBy cannot split on a nullable timestamp, so one runs per
+      // side of `outOfServiceAt` and partitionAssetStatusCounts combines them.
+      Promise.all([
+        db.asset.groupBy({
+          by: ["status"],
+          where: {
+            organizationId,
+            archivedAt: null,
+            outOfServiceAt: null,
+            ...listScopeWhere,
+          },
+          _count: { id: true },
+        }),
+        db.asset.groupBy({
+          by: ["status"],
+          where: {
+            organizationId,
+            archivedAt: null,
+            outOfServiceAt: { not: null },
+            ...listScopeWhere,
+          },
+          _count: { id: true },
+        }),
+      ]).then(([inService, outOfService]) =>
+        partitionAssetStatusCounts({
+          inService: inService.map((g) => ({
+            status: g.status,
+            count: g._count.id,
+          })),
+          outOfService: outOfService.map((g) => ({
+            status: g.status,
+            count: g._count.id,
+          })),
+        })
+      ),
 
       // My custody count: assets currently in this user's custody, bookable
       // or not, like the custody tab. `Asset.custody` is one-to-many (a
@@ -177,6 +212,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
           ...ASSET_MODEL_IMAGE_SELECT,
           category: { select: { id: true, name: true, color: true } },
           createdAt: true,
+          // The row's status badge follows the shared display rule.
+          outOfServiceAt: true,
         },
       }),
 
@@ -304,10 +341,17 @@ export async function loader({ request }: LoaderFunctionArgs) {
       }),
     ]);
 
-    // Format assets by status into a simple map
-    const statusCounts: Record<string, number> = {};
-    for (const group of assetsByStatus) {
-      statusCounts[group.status] = group._count.id;
+    // Assets by status as a map of the statuses that have assets. The
+    // `OUT_OF_SERVICE` key counts out-of-service assets nobody holds (taken
+    // out of AVAILABLE), so the values still sum to `kpis.totalAssets`.
+    // Installed apps draw every key they receive and name an unknown one from
+    // the key itself, which reads "Out of service". A workspace with no
+    // out-of-service asset gets no `OUT_OF_SERVICE` key.
+    const statusCounts: Partial<Record<AssetStatusFilterValue, number>> = {};
+    for (const status of ASSET_STATUS_FILTER_VALUES) {
+      if (assetsByStatus[status] > 0) {
+        statusCounts[status] = assetsByStatus[status];
+      }
     }
 
     /**
@@ -396,6 +440,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
           imageSource: image.source,
           category: rest.category,
           createdAt: rest.createdAt.toISOString(),
+          // "Out of service" replaces "Available" on the row's badge.
+          outOfServiceAt: rest.outOfServiceAt?.toISOString() ?? null,
         };
       }),
       upcomingBookings: upcomingBookingsResult.bookings.map(formatBooking),

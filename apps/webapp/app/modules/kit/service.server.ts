@@ -38,6 +38,8 @@ import { findKitsHeldByOtherBookings } from "~/modules/booking/kit-conflicts.ser
 import {
   assertKitsCustodyAssignable,
   assertKitsHaveActiveAssets,
+  assertKitsHaveNoOutOfServiceAssets,
+  lockKitsForHolderCheck,
 } from "~/modules/booking/kit-holds.server";
 import { resolveSliceKitIds } from "~/modules/booking/slice-kit-attribution";
 import { lockAssetsForKitMembership } from "~/modules/custody/service.server";
@@ -80,12 +82,14 @@ import {
 } from "~/utils/markdoc-wrappers";
 import { oneDayFromNow, threeDaysFromNow } from "~/utils/one-week-from-now";
 import {
+  assertAssetsAreInService,
   assertAssetsAreNotArchived,
   assertAssetsBelongToOrg,
   assertCategoryBelongsToOrg,
   assertLocationBelongsToOrg,
   assertTeamMemberBelongsToOrg,
 } from "~/utils/org-validation.server";
+import type { OrgValidationTxClient } from "~/utils/org-validation.server";
 import type { RoleAccess } from "~/utils/permissions/role-access";
 import { createSignedUrl, parseFileFormData } from "~/utils/storage.server";
 import type { UserNameFields } from "~/utils/user";
@@ -4161,6 +4165,17 @@ export async function bulkDeleteKits({
   }
 }
 
+/**
+ * Puts kits into a custodian's custody, with every active member inheriting a
+ * kit-driven `Custody` row, its status, a note and a `CUSTODY_ASSIGNED` event.
+ *
+ * Archived members are left out. A kit that is not available, is out on a
+ * booking, holds a member already in custody, has no active member or holds an
+ * out-of-service member is refused whole, before anything is written.
+ *
+ * @throws {ShelfError} 400 for each refusal above; an out-of-service member
+ *   carries `additionalData.reason` "out-of-service" on the cause
+ */
 export async function bulkAssignKitCustody({
   kitIds,
   organizationId,
@@ -4351,6 +4366,17 @@ export async function bulkAssignKitCustody({
         action: "custody",
       });
 
+      // A kit is one unit: an out-of-service member refuses the whole kit,
+      // naming the member, rather than being left out of the custody the way
+      // an archived one is. Read under the member lock above, so a take-out
+      // cannot commit between this check and the custody written below.
+      await assertKitsHaveNoOutOfServiceAssets(tx, {
+        kitIds: kits.map((kit) => kit.id),
+        organizationId,
+        action: "custody",
+        actorUserId: userId,
+      });
+
       /** Creating custodies over kits */
       await tx.kitCustody.createMany({
         data: kits.map((kit) => ({
@@ -4519,6 +4545,15 @@ export async function bulkAssignKitCustody({
   }
 }
 
+/**
+ * Releases custody of several kits, and the custody their members inherited,
+ * in one transaction. Refuses the lot when a kit is not in custody, or, for a
+ * `self` caller, held by someone else.
+ *
+ * @returns The ids of the kits whose custody was released
+ * @throws {ShelfError} When nothing matches, a kit is not in custody, or the
+ *   caller may not release it
+ */
 export async function bulkReleaseKitCustody({
   kitIds,
   organizationId,
@@ -4679,7 +4714,7 @@ export async function bulkReleaseKitCustody({
 
     const allAssetsOfAllKits = kits.flatMap((kit) => kit.assets);
 
-    return await db.$transaction(async (tx) => {
+    await db.$transaction(async (tx) => {
       /**
        * Capture the kit-allocated Custody rows BEFORE the cascade fires so we
        * can emit one `CUSTODY_RELEASED` event per row. Filtering by the
@@ -4824,6 +4859,8 @@ export async function bulkReleaseKitCustody({
         }),
       });
     });
+
+    return { releasedKitIds: kits.map((kit) => kit.id) };
   } catch (cause) {
     const message =
       cause instanceof ShelfError
@@ -6622,6 +6659,60 @@ export async function updateKitAssets({
       ).values(),
     ];
 
+    /**
+     * The bookings holding this kit that are not finished. A newly added
+     * member joins each of them (see the propagation after the membership
+     * transaction).
+     */
+    const bookingsToUpdate = kitBookings.filter(
+      (b) =>
+        b.status === "DRAFT" ||
+        b.status === "RESERVED" ||
+        b.status === "ONGOING" ||
+        b.status === "OVERDUE"
+    );
+
+    /**
+     * Nothing new starts on an out-of-service asset. A new member inherits the
+     * kit's custody and joins every unfinished booking that holds the kit, so
+     * it is refused when the kit is in custody or on such a booking, before
+     * anything is written. Adding one to a kit that is neither stays allowed,
+     * and removing a member is never checked.
+     *
+     * @param kitInCustody - Whether the kit has a custodian, read under the
+     *   kit row lock when `tx` is given
+     * @param tx - The membership transaction, after the members' row lock
+     */
+    const newlyAddedAssetIds = newlyAddedAssets.map((asset) => asset.id);
+    const assertNewMembersAreInService = async (
+      kitInCustody: boolean,
+      tx?: OrgValidationTxClient
+    ) => {
+      if (kitInCustody) {
+        await assertAssetsAreInService(
+          {
+            assetIds: newlyAddedAssetIds,
+            organizationId,
+            action: "custody",
+            actorUserId: userId,
+          },
+          tx
+        );
+      }
+      if (bookingsToUpdate.length > 0) {
+        await assertAssetsAreInService(
+          {
+            assetIds: newlyAddedAssetIds,
+            organizationId,
+            action: "booking",
+            actorUserId: userId,
+          },
+          tx
+        );
+      }
+    };
+    await assertNewMembersAreInService(Boolean(kit.custody));
+
     // The old kit.update({ data: { assets: { connect, disconnect } } })
     // block becomes direct pivot writes inside a single $transaction so
     // remove + add + qty-edit are atomic.
@@ -6640,6 +6731,14 @@ export async function updateKitAssets({
     let locationCascadedAssetIds = new Set<string>();
 
     await db.$transaction(async (tx) => {
+      // The kit row first, then the asset rows: the order the kit custody
+      // paths take. The kit's custody is read under that lock, so a custody
+      // assign and this membership change serialize on the kit.
+      await lockKitsForHolderCheck(tx, { kitIds: [kit.id], organizationId });
+      const lockedKitCustody = await tx.kitCustody.findUnique({
+        where: { kitId: kit.id },
+        select: { id: true },
+      });
       // The archived check above is a read; an archive committing before this
       // write would still join the kit. Re-checked under the row lock the
       // archive paths take, so the two serialize (issue #382).
@@ -6648,6 +6747,9 @@ export async function updateKitAssets({
         { assetIds: archiveGuardAssetIds, organizationId, actorUserId: userId },
         tx
       );
+      // Under the same lock: a take-out updates the asset row, so it cannot
+      // commit between this check and the membership written below.
+      await assertNewMembersAreInService(Boolean(lockedKitCustody), tx);
 
       // Disconnect: drop the pivot rows for removed assets (only when not
       // in addOnly mode).
@@ -7411,14 +7513,6 @@ export async function updateKitAssets({
      * If user is adding/removing an asset to a kit which is a part of DRAFT, RESERVED, ONGOING or OVERDUE booking,
      * then we have to add or remove these assets to booking also
      */
-    const bookingsToUpdate = kitBookings.filter(
-      (b) =>
-        b.status === "DRAFT" ||
-        b.status === "RESERVED" ||
-        b.status === "ONGOING" ||
-        b.status === "OVERDUE"
-    );
-
     if (bookingsToUpdate?.length) {
       // When the kit picks up a new asset and the kit is already part of
       // a draft/active booking, the booking carries the kit as a unit —

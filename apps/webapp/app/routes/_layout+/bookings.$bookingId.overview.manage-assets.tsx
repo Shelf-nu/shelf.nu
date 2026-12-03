@@ -19,7 +19,7 @@ import type {
   Prisma,
   Tag,
 } from "@prisma/client";
-import { AssetStatus, AssetType, BookingStatus } from "@prisma/client";
+import { AssetType, BookingStatus } from "@prisma/client";
 import { useAtomValue, useSetAtom } from "jotai";
 import type {
   ActionFunctionArgs,
@@ -46,7 +46,11 @@ import {
 } from "~/atoms/list";
 import { AssetCodeBadge } from "~/components/assets/asset-code-badge";
 import { AssetImage } from "~/components/assets/asset-image/component";
-import { AssetStatusBadge } from "~/components/assets/asset-status-badge";
+import {
+  ASSET_STATUS_FILTER_LABELS,
+  AssetStatusBadge,
+  outOfServiceFieldsOf,
+} from "~/components/assets/asset-status-badge";
 import { ListItemTagsColumn } from "~/components/assets/assets-index/list-item-tags-column";
 import { CategoryBadge } from "~/components/assets/category-badge";
 import { ConsumptionTypeBadge } from "~/components/assets/consumption-type-badge";
@@ -55,6 +59,7 @@ import { AvailabilitySelect } from "~/components/booking/availability-select";
 import { IncludeChildLocationsCheckbox } from "~/components/booking/include-child-locations-checkbox";
 import { ManageModelRequests } from "~/components/booking/manage-model-requests";
 import { assetIdsBlockedByModelHeadroom } from "~/components/booking/model-headroom";
+import { assetPickerDisabledRows } from "~/components/booking/picker-disabled-rows";
 import { StatusFilter } from "~/components/booking/status-filter";
 import styles from "~/components/booking/styles.css?url";
 import { Form } from "~/components/custom-form";
@@ -63,7 +68,6 @@ import { ChevronRight } from "~/components/icons/library";
 import ImageWithPreview from "~/components/image-with-preview/image-with-preview";
 import { List } from "~/components/list";
 import { Filters } from "~/components/list/filters";
-import type { ListItemData } from "~/components/list/list-item";
 import { LocationBadge } from "~/components/location/location-badge";
 import { MoreLocationsChip } from "~/components/location/more-locations-chip";
 import { Badge } from "~/components/shared/badge";
@@ -87,6 +91,7 @@ import type { LOCATION_WITH_HIERARCHY } from "~/modules/asset/fields";
 import { getAssetListWhereForSelectAll } from "~/modules/asset/list-where.server";
 import { custodySearchScopeFor } from "~/modules/asset/search-union.server";
 import { getPaginatedAndFilterableAssets } from "~/modules/asset/service.server";
+import { ASSET_STATUS_FILTER_ITEMS } from "~/modules/asset/status-filter";
 import type { AssetsFromViewItem } from "~/modules/asset/types";
 import { getPrimaryLocation, isQuantityTracked } from "~/modules/asset/utils";
 import { resolveDisplayCode } from "~/modules/barcode/display";
@@ -1566,31 +1571,22 @@ export default function AddAssetsToNewBooking() {
       }
     }
 
+    const alreadyOnBookingIds = new Set(bookingAssets.map((asset) => asset.id));
     const blockedByHeadroom = assetIdsBlockedByModelHeadroom({
       rows: items,
       modelIdByAssetId: modelIdByAssetId.current,
       selectedAssetIds: new Set(selectedBulkItems.map((asset) => asset.id)),
-      alreadyOnBookingIds: new Set(bookingAssets.map((asset) => asset.id)),
+      alreadyOnBookingIds,
       modelHeadroom,
     });
 
-    const _disabledBulkItems = items.reduce<ListItemData[]>((acc, asset) => {
-      /** Qty-tracked assets can always be selected to adjust quantity */
-      if (isQuantityTracked(asset)) return acc;
-
-      if (
-        !asset.availableToBook ||
-        asset.assetKits.length > 0 ||
-        asset.modelReservedElsewhere ||
-        blockedByHeadroom.has(asset.id)
-      ) {
-        acc.push(asset);
-      }
-
-      return acc;
-    }, []);
-
-    setDisabledBulkItems(_disabledBulkItems);
+    setDisabledBulkItems(
+      assetPickerDisabledRows({
+        rows: items,
+        alreadyOnBookingIds,
+        blockedByHeadroom,
+      })
+    );
   }, [
     items,
     setDisabledBulkItems,
@@ -1696,7 +1692,12 @@ export default function AddAssetsToNewBooking() {
         <>
           <Filters
             slots={{
-              "left-of-search": <StatusFilter statusItems={AssetStatus} />,
+              "left-of-search": (
+                <StatusFilter
+                  statusItems={ASSET_STATUS_FILTER_ITEMS}
+                  labels={ASSET_STATUS_FILTER_LABELS}
+                />
+              ),
               "right-of-search": <AvailabilitySelect />,
             }}
             className="justify-between !border-t-0 border-b px-6 md:flex"
@@ -2020,11 +2021,19 @@ const RowComponent = ({
                   </>
                 ) : (
                   <>
+                    {/*
+                      `availableToBook` is held true on purpose: it only
+                      draws the badge's "Not bookable" chip, and the
+                      availability label beside it says the same in its own
+                      words. Showing both would say it twice on one line.
+                    */}
                     <AssetStatusBadge
                       id={item.id}
                       status={item.status}
-                      availableToBook={item.availableToBook}
+                      availableToBook
                       asset={item}
+                      isArchived={!!item.archivedAt}
+                      outOfService={outOfServiceFieldsOf(item)}
                     />
                     <AvailabilityLabel
                       isAddedThroughKit={isAddedThroughKit}

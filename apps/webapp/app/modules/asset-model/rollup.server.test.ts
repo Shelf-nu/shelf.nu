@@ -112,6 +112,65 @@ describe("getAssetModelRollup", () => {
     );
   });
 
+  it("projects outOfServiceAt from the filtered assets, so the outer FILTERs can read it", async () => {
+    // why: the counts read the derived table `a`, not the Asset table; a
+    // FILTER over a column it does not project fails "column does not exist".
+    await getAssetModelRollup(baseArgs);
+
+    expect(lastQueryText()).toContain(
+      'SELECT a.id, a."assetModelId", a.status, a."availableToBook", a.value,\n               a."outOfServiceAt"\n        FROM public."Asset" a'
+    );
+  });
+
+  it("splits Available into in service and out of service, so the four counts still partition", async () => {
+    await getAssetModelRollup(baseArgs);
+    const sql = lastQueryText();
+
+    expect(sql).toContain(
+      `COUNT(a.id) FILTER (WHERE a.status = 'AVAILABLE' AND a."outOfServiceAt" IS NULL)::int AS "available"`
+    );
+    expect(sql).toContain(
+      `COUNT(a.id) FILTER (WHERE a.status = 'AVAILABLE' AND a."outOfServiceAt" IS NOT NULL)::int AS "outOfService"`
+    );
+    // Held assets keep their status whatever their out-of-service state.
+    expect(sql).toContain(
+      `COUNT(a.id) FILTER (WHERE a.status = 'CHECKED_OUT')::int AS "checkedOut"`
+    );
+    expect(sql).toContain(
+      `COUNT(a.id) FILTER (WHERE a.status = 'IN_CUSTODY')::int  AS "inCustody"`
+    );
+  });
+
+  it("sorts by Available on the same in-service count it shows", async () => {
+    await getAssetModelRollup({
+      ...baseArgs,
+      sortBy: "available",
+      sortDirection: "desc",
+    });
+
+    expect(lastQueryText()).toContain(
+      `ORDER BY (am.id IS NULL) ASC, COUNT(a.id) FILTER (WHERE a.status = 'AVAILABLE' AND a."outOfServiceAt" IS NULL) DESC NULLS LAST, am.id ASC`
+    );
+  });
+
+  it("narrows the assets to the out-of-service ones for the Out of service filter", async () => {
+    await getAssetModelRollup({
+      ...baseArgs,
+      filters: [
+        {
+          name: "status",
+          type: "enum",
+          operator: "is",
+          value: "OUT_OF_SERVICE",
+        },
+      ],
+    });
+
+    const query = lastQuery();
+    expect(lastQueryText()).toContain(`AND a."outOfServiceAt" IS NOT NULL`);
+    expect(query.values).not.toContain("OUT_OF_SERVICE");
+  });
+
   it("maps a returned row onto the rollup shape", async () => {
     vitest.mocked(db.$queryRaw).mockResolvedValue([
       {

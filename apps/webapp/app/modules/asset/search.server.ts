@@ -1,6 +1,10 @@
 import { AssetStatus, type Prisma } from "@prisma/client";
 
 import { ShelfError } from "~/utils/error";
+import {
+  OUT_OF_SERVICE_STATUS_FILTER,
+  type AssetStatusFilterValue,
+} from "./status-filter";
 
 /**
  * JSON paths inside `AssetCustomFieldValue.value` that hold searchable text.
@@ -73,18 +77,29 @@ export function splitAssetSearchTerms(search: string): string[] {
  * any QUANTITY_TRACKED row; every other status keeps raw equality (already
  * truthful for QT rows).
  *
- * Callers compose it per their local convention: the AVAILABLE form is an
- * `OR` group meant to be appended to a `where.AND` (so it cannot collide
- * with search `OR`s); the equality form can be spread at the top level.
+ * Filters follow the display rule (`status-filter.ts`): AVAILABLE leaves out
+ * out-of-service assets, quantity-tracked rows included, and
+ * `OUT_OF_SERVICE` matches every out-of-service asset whatever its status.
  *
- * @param status - A validated `AssetStatus` enum value
+ * Callers compose it per their local convention: the AVAILABLE form is ONE
+ * object with a top-level `OR`, meant to be appended to a `where.AND` (so it
+ * cannot collide with search `OR`s). The mobile list relies on that shape: it
+ * moves any fragment carrying `OR` into its `AND` list beside the role's list
+ * scope, and spreads the others at the top level. The equality and
+ * `OUT_OF_SERVICE` forms can be spread at the top level.
+ *
+ * @param status - A validated status filter value
  * @returns A `Prisma.AssetWhereInput` fragment for the status filter
  */
 export function buildAssetStatusWhere(
-  status: AssetStatus
+  status: AssetStatusFilterValue
 ): Prisma.AssetWhereInput {
+  if (status === OUT_OF_SERVICE_STATUS_FILTER) {
+    return { outOfServiceAt: { not: null } };
+  }
   if (status === AssetStatus.AVAILABLE) {
     return {
+      outOfServiceAt: null,
       OR: [
         { type: "INDIVIDUAL", status: AssetStatus.AVAILABLE },
         { type: "QUANTITY_TRACKED" },

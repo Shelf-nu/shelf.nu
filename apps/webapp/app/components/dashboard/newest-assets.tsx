@@ -4,7 +4,10 @@ import type { loader } from "~/routes/_layout+/home";
 import { ClickableTr } from "./clickable-tr";
 import { DashboardEmptyState } from "./empty-state";
 import { AssetImage } from "../assets/asset-image/component";
-import { AssetStatusBadge } from "../assets/asset-status-badge";
+import {
+  AssetStatusBadge,
+  outOfServiceFieldsOf,
+} from "../assets/asset-status-badge";
 import { CategoryBadge } from "../assets/category-badge";
 import { Button } from "../shared/button";
 
@@ -145,6 +148,8 @@ const Row = ({
                   status={item.status}
                   availableToBook={item.availableToBook}
                   asset={item}
+                  isArchived={!!item.archivedAt}
+                  outOfService={outOfServiceFieldsOf(item)}
                 />
               </div>
             </div>

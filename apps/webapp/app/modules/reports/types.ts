@@ -11,6 +11,7 @@
  */
 
 import type {
+  AssetStatus,
   AssetType,
   AuditStatus,
   BookingStatus,
@@ -613,7 +614,14 @@ export interface AssetInventoryRow {
   assetModel: ResolvableAssetModelImage;
   category: string | null;
   location: string | null;
-  status: string;
+  /** The raw `AssetStatus`; render it through `assetDisplayState` with `outOfServiceAt`. */
+  status: AssetStatus;
+  /** When the asset was taken out of service, null while it is in service. */
+  outOfServiceAt: Date | null;
+  /** Why the asset is out of service, null while it is in service. */
+  outOfServiceReason: string | null;
+  /** Expected-back date as a bare `YYYY-MM-DD`, null when none was given. */
+  outOfServiceUntil: string | null;
   custodian: string | null;
   /** Per-unit valuation if set. The displayed "Value" column shows the
    * TOTAL (valuation × quantity) for QT assets; see {@link CurrencyCell}. */
@@ -637,7 +645,8 @@ export type AssetInventoryKpiId =
   | "total_assets"
   | "total_value"
   | "available_count"
-  | "in_custody_count";
+  | "in_custody_count"
+  | "out_of_service_count";
 
 // -----------------------------------------------------------------------------
 // R9: Monthly Booking Trends Report Types
@@ -731,7 +740,9 @@ export type AssetActivityType =
   | "LOCATION_CHANGED"
   | "CATEGORY_CHANGED"
   | "ARCHIVED"
-  | "REINSTATED";
+  | "REINSTATED"
+  | "OUT_OF_SERVICE"
+  | "BACK_IN_SERVICE";
 
 /** Row type for the Asset Activity Summary report */
 export interface AssetActivityRow {
@@ -902,15 +913,20 @@ export interface CompliancePdfMeta extends ReportPdfMetaBase {
 export interface AssetInventoryPdfMeta extends ReportPdfMetaBase {
   reportId: "asset-inventory";
   totalValuation: number;
+  /** Assets per status under the display rule; the four sum to the rows. */
   statusBreakdown: {
     available: number;
     inCustody: number;
     checkedOut: number;
+    /** Out-of-service assets nobody holds (taken out of `available`). */
+    outOfService: number;
   };
   rows: Array<{
     assetId: string;
     assetName: string;
-    status: string;
+    status: AssetStatus;
+    /** ISO time the asset went out of service, null while in service. */
+    outOfServiceAt: string | null;
     category: string | null;
     location: string | null;
     custodian: string | null;

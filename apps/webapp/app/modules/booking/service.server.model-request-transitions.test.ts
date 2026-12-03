@@ -102,6 +102,19 @@ vitest.mock("~/database/db.server", () => ({
   },
 }));
 
+// why: the out-of-service guard has its own suites
+// (out-of-service-guard.server.test.ts and the booking start and end tables in
+// test/routes-tests). Its asset read would otherwise answer from this suite's
+// `asset.findMany` stub, which ignores `where` and is staged for the reads the
+// paths under test make themselves.
+vitest.mock("~/modules/booking/out-of-service-guard.server", async () => ({
+  // The module's constants stay real: the service spreads them into queries.
+  ...(await vitest.importActual<object>(
+    "~/modules/booking/out-of-service-guard.server"
+  )),
+  assertBookingStartIsInService: vitest.fn(),
+}));
+
 // why: the reservation guards are the collaborators under observation. Their
 // pool arithmetic is covered in booking-model-request/service.server.test.ts;
 // here the tests assert which window and models each transition hands them, and
@@ -112,6 +125,9 @@ vitest.mock("~/modules/booking-model-request/service.server", () => ({
     .fn()
     .mockResolvedValue(undefined),
   assertReservationBatchWithinLimit: vitest.fn(),
+  // why: a draft check-out takes its model locks through this before any
+  // asset lock; the locks themselves are covered in the service's own suite.
+  lockModelsForOutstandingRequests: vitest.fn().mockResolvedValue(undefined),
   claimUnstampedBookingRows: vitest.fn().mockResolvedValue(new Map()),
   fulfilModelRequestsForAssets: vitest.fn().mockResolvedValue(new Map()),
   materializeModelRequestForAsset: vitest

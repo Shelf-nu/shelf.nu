@@ -310,7 +310,14 @@ export const Role2PermissionMap: {
    * support the hand-overs and audits it runs.
    */
   MANAGER: {
-    [PermissionEntity.asset]: [PermissionAction.read, PermissionAction.custody],
+    [PermissionEntity.asset]: [
+      PermissionAction.read,
+      PermissionAction.custody,
+      // Taking a broken asset out of service, and putting it back, is part of
+      // running custody and bookings on the floor, not a catalogue edit: it
+      // does not depend on the "Managers can edit assets" switch.
+      PermissionAction.outOfService,
+    ],
     [PermissionEntity.reports]: [],
     [PermissionEntity.assetIndexSettings]: [
       PermissionAction.read,

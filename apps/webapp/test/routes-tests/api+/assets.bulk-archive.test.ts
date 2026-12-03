@@ -96,6 +96,7 @@ describe("POST /api/assets/bulk-archive", () => {
     vi.mocked(bulkUnarchiveAssets).mockResolvedValue({
       unarchivedCount: 2,
       skippedCount: 0,
+      stillOutOfServiceCount: 0,
     });
   });
 

@@ -29,8 +29,13 @@ import { lockAssetsForArchiveGuard } from "~/modules/asset/archive-lock.server";
 import {
   assertKitsCustodyAssignable,
   assertKitsHaveActiveAssets,
+  assertKitsHaveNoOutOfServiceAssets,
 } from "~/modules/booking/kit-holds.server";
 import { AssignCustodySchema } from "~/modules/custody/schema";
+import {
+  KIT_MEMBER_OUT_OF_SERVICE_SELECT,
+  outOfServiceKitMembers,
+} from "~/modules/kit/out-of-service-members";
 import {
   buildKitCustodyInheritData,
   getKit,
@@ -93,6 +98,9 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
           select: {
             asset: {
               select: {
+                // The dialog does not call a kit holding an out-of-service
+                // member available.
+                ...KIT_MEMBER_OUT_OF_SERVICE_SELECT,
                 status: true,
                 // `type` is required so the qty-aware unavailability guard
                 // below can skip QUANTITY_TRACKED rows whose row-level
@@ -312,6 +320,28 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         organizationId,
       });
 
+      // The kit row lock taken above makes any `AssetKit` insert for this kit
+      // wait (its foreign-key check locks the kit row), so these are the
+      // members the custody below is built from, unless one is reinstated in
+      // between (checked again below). Their archive row lock means an
+      // archive or a take-out cannot commit between the checks and the
+      // custody write.
+      const lockedMemberIds = (
+        await tx.assetKit.findMany({
+          where: { kitId, organizationId, asset: { archivedAt: null } },
+          select: { assetId: true },
+        })
+      ).map((member) => member.assetId);
+      await lockAssetsForArchiveGuard(tx, lockedMemberIds, organizationId);
+      // A kit is one unit: an out-of-service member refuses the whole kit,
+      // naming the member, rather than being left out of the custody.
+      await assertKitsHaveNoOutOfServiceAssets(tx, {
+        kitIds: [kitId],
+        organizationId,
+        action: "custody",
+        actorUserId: userId,
+      });
+
       const updatedKit = await tx.kit.update({
         where: { id: kitId, organizationId },
         data: {
@@ -352,16 +382,32 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       const kitCustodyId = updatedKit.custody.id;
 
       // Build child Custody rows via the shared helper so the
-      // remaining-pool rule (qty-tracked rows claim `asset.quantity − already
+      // remaining-pool rule (qty-tracked rows claim `asset.quantity - already
       // allocated`, fully-allocated assets are skipped) is applied
       // consistently with `updateKitAssets` and `bulkAssignKitCustody`.
-      // The archive row lock on the members, so an archive cannot commit
-      // between the read above and the custody written below (issue #382).
-      // The helper's own read then skips any member archived in between.
+      // The helper's own read skips any member that is archived.
       const memberIds = updatedKit.assetKits.map((ak) => ak.asset.id);
-      await lockAssetsForArchiveGuard(tx, memberIds, organizationId);
+      // A member reinstated since the checks above is in this read but was
+      // neither locked nor checked, and reinstating leaves it out of service
+      // if it was. Lock it and check the kit again before any custody row is
+      // written; a refusal here rolls the kit write back with it.
+      const lockedMemberIdSet = new Set(lockedMemberIds);
+      const uncheckedMemberIds = memberIds.filter(
+        (memberId) => !lockedMemberIdSet.has(memberId)
+      );
+      if (uncheckedMemberIds.length > 0) {
+        await lockAssetsForArchiveGuard(tx, uncheckedMemberIds, organizationId);
+        await assertKitsHaveNoOutOfServiceAssets(tx, {
+          kitIds: [kitId],
+          organizationId,
+          action: "custody",
+          actorUserId: userId,
+        });
+      }
       // A kit whose members are all archived (or that has none) would be in
-      // custody while nothing in it is. Read under the lock above.
+      // custody while nothing in it is. Read once every member the custody
+      // is built from is locked, so none of them can be archived before the
+      // custody below is written.
       await assertKitsHaveActiveAssets(tx, {
         kitIds: [kitId],
         organizationId,
@@ -488,6 +534,10 @@ export default function GiveKitCustody() {
   const hasBookings = kit.assetKits.some(
     (ak) => ak.asset.bookingAssets.length > 0
   );
+  // A kit holding an out-of-service member is not available: the action
+  // refuses it and names the member.
+  const holdsOutOfService =
+    outOfServiceKitMembers(kit.assetKits.map((ak) => ak.asset)).length > 0;
   const zo = useZorm("BulkAssignCustody", AssignCustodySchema);
   const error = zo.errors.custodian()?.message || actionData?.error?.message;
 
@@ -501,7 +551,8 @@ export default function GiveKitCustody() {
         <div className="mb-5">
           <h4>{assignsSelfOnly ? "Take" : "Assign"} custody of kit</h4>
           <p>
-            This kit is currently available. You're about to assign custody to{" "}
+            {holdsOutOfService ? "" : "This kit is currently available. "}
+            You're about to assign custody to{" "}
             {assignsSelfOnly ? "yourself" : "one of your team members"}. All the
             assets in this kit will also be assigned the same custody.
           </p>

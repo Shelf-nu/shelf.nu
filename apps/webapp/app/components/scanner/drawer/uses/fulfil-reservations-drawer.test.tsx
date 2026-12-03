@@ -199,6 +199,10 @@ function makeKit({
         status: "AVAILABLE",
         availableToBook: true,
         archivedAt: null,
+        title: "Kit member",
+        outOfServiceAt: null,
+        outOfServiceReason: null,
+        outOfServiceUntil: null,
         // `KIT_INCLUDE` selects custody as a relation list, so an unheld
         // member is an empty array rather than null.
         custody: [],

@@ -291,6 +291,19 @@ vitest.mock("~/database/db.server", () => {
   };
 });
 
+// why: the out-of-service guard has its own suites
+// (out-of-service-guard.server.test.ts and the booking start and end tables in
+// test/routes-tests). Its asset read would otherwise answer from this suite's
+// `asset.findMany` stub, which ignores `where` and is staged for the reads the
+// paths under test make themselves.
+vitest.mock("~/modules/booking/out-of-service-guard.server", async () => ({
+  // The module's constants stay real: the service spreads them into queries.
+  ...(await vitest.importActual<object>(
+    "~/modules/booking/out-of-service-guard.server"
+  )),
+  assertBookingStartIsInService: vitest.fn(),
+}));
+
 // why: lockAssetForQuantityUpdate uses $queryRaw (FOR UPDATE), which the
 // per-model db mock cannot express. Stub it to return a minimal Asset row
 // so the qty-tracked partial-checkout loop can read title/type/unitOfMeasure

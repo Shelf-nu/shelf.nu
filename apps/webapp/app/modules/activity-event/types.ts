@@ -103,6 +103,8 @@ export type AssetLifecycleAction =
   | "ASSET_CREATED"
   | "ASSET_ARCHIVED"
   | "ASSET_UNARCHIVED"
+  | "ASSET_OUT_OF_SERVICE"
+  | "ASSET_BACK_IN_SERVICE"
   | "ASSET_DELETED";
 
 export type AssetLifecycleEventInput = BaseEventInput & {

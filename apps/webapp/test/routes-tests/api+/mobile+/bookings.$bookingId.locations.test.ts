@@ -294,3 +294,44 @@ describe("GET /api/mobile/bookings/:bookingId — where each asset sits", () => 
     });
   });
 });
+
+describe("GET /api/mobile/bookings/:bookingId: an asset's out-of-service state", () => {
+  it("sends the stamp and the reason as stored, and the expected-back date as a bare date", async () => {
+    const row = slice({ id: "ba1", assetId: "a1", location: STORE });
+    const [asset] = await assetsOf([
+      {
+        ...row,
+        asset: {
+          ...row.asset,
+          // A calendar date, which Prisma hands over as UTC midnight.
+          outOfServiceAt: new Date("2026-11-30T09:00:00.000Z"),
+          outOfServiceReason: "Cracked housing",
+          outOfServiceUntil: new Date("2026-12-20T00:00:00.000Z"),
+        },
+      } as ReturnType<typeof slice>,
+    ]);
+
+    expect(asset).toMatchObject({
+      outOfServiceAt: new Date("2026-11-30T09:00:00.000Z"),
+      outOfServiceReason: "Cracked housing",
+      outOfServiceUntil: "2026-12-20",
+    });
+  });
+
+  it("asks for the three out-of-service fields on every booking asset", async () => {
+    await assetsOf([slice({ id: "ba1", assetId: "a1", location: STORE })]);
+
+    const select = (
+      findFirstMock.mock.calls[0][0] as {
+        select: {
+          bookingAssets: { select: { asset: { select: unknown } } };
+        };
+      }
+    ).select.bookingAssets.select.asset.select;
+    expect(select).toMatchObject({
+      outOfServiceAt: true,
+      outOfServiceReason: true,
+      outOfServiceUntil: true,
+    });
+  });
+});

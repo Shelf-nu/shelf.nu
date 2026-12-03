@@ -89,8 +89,15 @@ import { stripMarkdocDelimiters } from "~/modules/audit/note-content.server";
 import {
   assertKitsCheckoutable,
   assertKitsHaveActiveAssets,
+  findKitsWithOutOfServiceMembers,
   getKitIdsHeldByOtherLiveBookings,
+  lockKitsForHolderCheck,
 } from "~/modules/booking/kit-holds.server";
+import type { BookingStartGuardClient } from "~/modules/booking/out-of-service-guard.server";
+import {
+  SLICE_STILL_TO_GO_OUT,
+  assertBookingStartIsInService,
+} from "~/modules/booking/out-of-service-guard.server";
 import {
   assertModelUnitsNotReservedElsewhere,
   assertOutstandingModelRequestsFit,
@@ -319,6 +326,8 @@ import type {
   ClashingBooking,
   SchedulerData,
 } from "./types";
+import type { UnavailableAssetRow } from "./unavailable-assets";
+import { isOutOfServiceAndStillToGoOut } from "./unavailable-assets";
 import {
   assertBookingIsCheckinable,
   assertBookingIsApproved,
@@ -1501,6 +1510,21 @@ export async function createBooking({
           );
         }
 
+        // Out-of-service assets cannot be booked, and a kit holding one is
+        // refused whole. Asked over the same union the archived guard reads,
+        // under the row lock taken above, with the kits read from the
+        // org-proven memberships.
+        await assertBookingStartIsInService(
+          {
+            assetIds: archiveGuardAssetIds,
+            kitIds: [...new Set(kitIdByAssetKitId.values())],
+            organizationId: booking.organizationId,
+            action: "booking",
+            actorUserId: booking.creatorId,
+          },
+          tx
+        );
+
         /**
          * Kit-driven rows carry a non-null `assetKitId` (a plain scalar column,
          * settable directly in a nested create) plus `sourceKitId`, the durable
@@ -2431,6 +2455,9 @@ export async function reserveBooking({
                   // Groups the standalone INDIVIDUAL rows by model for the
                   // model reservation guard in the same transaction.
                   assetModelId: true,
+                  // Names the kit a standalone INDIVIDUAL row holds, for the
+                  // out-of-service guard in the same transaction.
+                  assetKits: { select: { kitId: true } },
                   bookingAssets: {
                     ...createBookingConflictConditions({
                       currentBookingId: id,
@@ -2775,6 +2802,20 @@ export async function reserveBooking({
 
       // Only worth asking when the booking actually holds assets.
       if (sliceCount > 0) {
+        // An out-of-service asset, or a kit holding one, cannot be reserved.
+        // Asked before the availability probe: an asset that is both out of
+        // service and not bookable is refused by name, with the way out.
+        await assertBookingDeparturesAreInService(
+          {
+            bookingId: id,
+            organizationId,
+            action: "reserve",
+            actorUserId: userId,
+            slices: bookingFound.bookingAssets,
+          },
+          tx
+        );
+
         const unavailableSlice = await tx.bookingAsset.findFirst({
           where: { bookingId: id, asset: { availableToBook: false } },
           select: { id: true },
@@ -3465,6 +3506,7 @@ export async function assertRequestApprovedWithinTx(
  *   post-commit "checked out" line.
  * @throws {ShelfError} 400 when the booking holds no items to check out
  * @throws {ShelfError} 400 when the booking is a pending request
+ * @throws {ShelfError} 400 when an asset about to leave is out of service, or a kit being taken holds an out-of-service member still to go
  * @throws {ShelfError} 400 when any QUANTITY_TRACKED asset lacks sufficient pool availability
  * @throws {ShelfError} 400 when a DRAFT booking's outstanding model reservations no longer fit
  */
@@ -3579,6 +3621,49 @@ async function checkoutBookingWritesWithinTx(
   const { departingSlices, checkoutTopUps } = await readFullCheckoutDepartures(
     tx,
     bookingId
+  );
+
+  /**
+   * Nothing out of service leaves: neither a slice this call sends out, nor a
+   * kit it takes that holds an out-of-service member still to go. A slice this
+   * booking already has out is not among the departures, so an asset taken out
+   * of service while it was out never holds the rest back.
+   *
+   * Every full check-out path runs through here, so this is where they all
+   * refuse, in the transaction that stamps the slices and before its first
+   * write.
+   *
+   * The asset rows are locked first, the lock taking an asset out of service
+   * takes, so one of the two waits and reads what the other committed. Every
+   * asset on the booking is locked, not only the departing ones: the
+   * quantity-tracked locks below then re-take rows this transaction already
+   * holds, in whatever order, and cannot deadlock against another check-out.
+   *
+   * A draft's model guard further down locks the models the booking still
+   * owes. Those model locks come before the asset locks, the order
+   * fulfil-and-check-out takes them in, so the two paths cannot deadlock
+   * over a shared asset and model; the guard then re-takes rows this
+   * transaction already holds.
+   */
+  if (bookingStatus === BookingStatus.DRAFT) {
+    await lockModelsForOutstandingRequests(tx, { bookingId, organizationId });
+  }
+  await lockAssetsForArchiveGuard(tx, bookingAssetIds, organizationId);
+  await assertBookingStartIsInService(
+    {
+      assetIds: [
+        ...new Set(
+          departingSlices.map((slice: { assetId: string }) => slice.assetId)
+        ),
+      ],
+      kitIds: hasKits ? kitIds : [],
+      organizationId,
+      action: "checkout",
+      fix: "remove-from-booking",
+      actorUserId: checkedOutById ?? undefined,
+      bookingId,
+    },
+    tx
   );
 
   /**
@@ -5321,6 +5406,22 @@ export async function fulfilModelRequestsAndCheckout({
           organizationId,
         });
         await tx.$queryRaw`SELECT id FROM "BookingModelRequest" WHERE "bookingId" = ${bookingId} FOR UPDATE`;
+
+        // What the booking already holds leaves with this check-out too, so
+        // it is judged before the scan below writes its first row: a booking
+        // holding an out-of-service asset is refused with nothing added. The
+        // scanned assets are judged as they are added, and the check-out
+        // write asks once more over everything it sends out.
+        await assertBookingDeparturesAreInService(
+          {
+            bookingId,
+            organizationId,
+            action: "checkout",
+            actorUserId: userId,
+            slices: bookingFound.bookingAssets,
+          },
+          tx
+        );
 
         const scanResult = await addScannedAssetsToBookingWithinTx(tx, {
           assetIds,
@@ -11155,6 +11256,34 @@ export async function partialCheckoutBooking({
     }
 
     /**
+     * The kits this batch may take out, and the ones it takes out for certain.
+     *
+     * Any slice of an asset in the batch may leave, so every kit holding one is
+     * locked before the asset rows. A kit leaves for certain when the batch
+     * names one of its slices: a disposition tagged with that slice, or an
+     * INDIVIDUAL asset, whose slice here is the one that goes. An untagged
+     * quantity claim is split across its asset's slices only inside the
+     * transaction, so the kits it reaches are judged there, once the split is
+     * known.
+     */
+    const batchAssetIds = new Set(assetIdsToCheckOut);
+    const taggedSliceIds = new Set(
+      dispositions.flatMap((d) => (d.bookingAssetId ? [d.bookingAssetId] : []))
+    );
+    const kitIdsBatchMayTake = new Set<string>();
+    const kitIdsBatchTakes = new Set<string>();
+    for (const ba of bookingFound.bookingAssets) {
+      if (!batchAssetIds.has(ba.asset.id)) continue;
+      const named =
+        taggedSliceIds.has(ba.id) ||
+        (ba.asset.type !== AssetType.QUANTITY_TRACKED && !ba.checkedOutAt);
+      for (const kitId of acquireKitIdsBySliceId.get(ba.id) ?? []) {
+        kitIdsBatchMayTake.add(kitId);
+        if (named) kitIdsBatchTakes.add(kitId);
+      }
+    }
+
+    /**
      * Per-asset qty-checkout summary populated INSIDE the tx and consumed by the
      * post-tx note pipeline. Mirror of {@link QtyDispositionSummary} from the
      * check-IN side but unidirectional — only `checkedOut` + `remainingAfter`.
@@ -11247,6 +11376,38 @@ export async function partialCheckoutBooking({
             actorUserId: userId,
           });
         }
+
+        /**
+         * An out-of-service asset does not leave. Only the assets this batch
+         * sends out are judged, so the other items of a booking that holds an
+         * out-of-service asset can still be scanned out, and a batch naming
+         * one (a scan, or "Check out remaining") is refused with it named. A
+         * kit the batch takes is judged first, so a member of it is refused
+         * with its kit named, never as a loose asset.
+         *
+         * Kit rows first, then asset rows: the order the kit custody and kit
+         * membership paths lock in, so none of them deadlocks against this
+         * one. The asset lock is the one taking an asset out of service takes,
+         * and comes before the quantity locks below, which cover a subset of
+         * these rows.
+         */
+        await lockKitsForHolderCheck(tx, {
+          kitIds: [...kitIdsBatchMayTake],
+          organizationId,
+        });
+        await lockAssetsForArchiveGuard(tx, assetIdsToCheckOut, organizationId);
+        await assertBookingStartIsInService(
+          {
+            assetIds: assetIdsToCheckOut,
+            kitIds: [...kitIdsBatchTakes],
+            organizationId,
+            action: "checkout",
+            fix: "remove-from-booking",
+            actorUserId: userId,
+            bookingId: id,
+          },
+          tx
+        );
 
         /**
          * Wave B: per-disposition qty-tracked loop. Mirrors the partial-checkin
@@ -12041,6 +12202,22 @@ export async function partialCheckoutBooking({
           bookingId: id,
           organizationId,
         });
+        // A kit goes out whole, so none of its units leave while a member
+        // that is still to go out is out of service. A member this booking
+        // already sent out does not hold the rest of its kit back. Asked again
+        // here for the kits an untagged quantity claim reached, which are
+        // known only once the claim is split across its slices.
+        await assertBookingStartIsInService(
+          {
+            assetIds: [],
+            kitIds: movedKitIds,
+            organizationId,
+            action: "checkout",
+            actorUserId: userId,
+            bookingId: id,
+          },
+          tx
+        );
 
         if (completeKitIds.length > 0) {
           await tx.kit.updateMany({
@@ -12862,6 +13039,22 @@ export async function updateBookingAssets({
       // is request input and that column's FK accepts any org's kit.
       const kitIdByAssetKitId = await assertAssetKitsBelongToOrg(
         { assetKitIds: slices.map((s) => s.assetKitId), organizationId },
+        tx
+      );
+
+      // Out-of-service assets cannot be added, and a kit holding one is
+      // refused whole. Only what this call adds is asked about: items already
+      // on the booking are judged at reserve and check-out. A member the
+      // booking has already sent out does not block its kit's other members.
+      await assertBookingStartIsInService(
+        {
+          assetIds: uniqueAssetIds,
+          kitIds: [...new Set(kitIdByAssetKitId.values())],
+          organizationId,
+          action: "booking",
+          actorUserId: userId,
+          bookingId: id,
+        },
         tx
       );
 
@@ -17567,6 +17760,101 @@ export async function getKitIdsToAcquire(args: {
 }
 
 /**
+ * One `BookingAsset` row as {@link assertBookingDeparturesAreInService} judges
+ * it: which asset, whether the booking has sent it out, and the provenance
+ * that names its kit.
+ */
+type DepartureSlice = AcquireSliceKitAttribution & {
+  assetId: string;
+  checkedOutAt: Date | null;
+};
+
+/**
+ * Refuses a reservation or check-out while the booking still has something
+ * out of service to send out: an out-of-service asset, or a kit with an
+ * out-of-service member (the whole kit, with the member named).
+ *
+ * Judges only the slices the booking has not sent out
+ * ({@link SLICE_STILL_TO_GO_OUT}), and their kits as a check-out resolves them
+ * ({@link getKitIdsToAcquire}). An asset that went out before it was taken out
+ * of service is left alone, so the rest of an ongoing booking can still leave
+ * and everything can still come back.
+ *
+ * For the paths that judge a whole booking: reserving it, and a check-out
+ * before its first write. The check-out write itself asks again over the
+ * slices it sends out. Never call it from a path that ends or maintains a
+ * booking (check-in, cancel, extend, remove items).
+ *
+ * @param args.bookingId - The booking
+ * @param args.organizationId - The caller's validated workspace
+ * @param args.action - What is refused: "reserve" or "checkout"
+ * @param args.actorUserId - The acting user, for the wording of the way out
+ * @param args.slices - The booking's rows, when the caller has already read
+ *   them org-scoped. Left out, they are read here. Whether their assets are
+ *   out of service is always read through `client`
+ * @param client - Pass the active `tx` when called inside a transaction
+ * @throws {ShelfError} 400 with `additionalData.reason`
+ *   (`OUT_OF_SERVICE_REFUSAL_REASON`), naming the assets or the kits
+ */
+export async function assertBookingDeparturesAreInService(
+  {
+    bookingId,
+    organizationId,
+    action,
+    actorUserId,
+    slices,
+  }: {
+    bookingId: Booking["id"];
+    organizationId: Organization["id"];
+    action: "reserve" | "checkout";
+    actorUserId?: User["id"];
+    slices?: DepartureSlice[];
+  },
+  client: BookingStartGuardClient &
+    Pick<ExtendedPrismaClient, "bookingAsset" | "assetKit"> = db
+): Promise<void> {
+  const stillToGoOut: DepartureSlice[] = slices
+    ? slices.filter((slice) => !slice.checkedOutAt)
+    : await client.bookingAsset.findMany({
+        where: {
+          bookingId,
+          booking: { organizationId },
+          ...SLICE_STILL_TO_GO_OUT,
+        },
+        select: {
+          id: true,
+          assetId: true,
+          assetKitId: true,
+          sourceKitId: true,
+          checkedOutAt: true,
+          asset: {
+            select: { type: true, assetKits: { select: { kitId: true } } },
+          },
+        },
+      });
+  if (stillToGoOut.length === 0) return;
+
+  const kitIds = await getKitIdsToAcquire({
+    slices: stillToGoOut,
+    organizationId,
+    client,
+  });
+
+  await assertBookingStartIsInService(
+    {
+      assetIds: [...new Set(stillToGoOut.map((slice) => slice.assetId))],
+      kitIds,
+      organizationId,
+      action,
+      fix: "remove-from-booking",
+      actorUserId,
+      bookingId,
+    },
+    client
+  );
+}
+
+/**
  * The kits a booking holds, resolved from the BOOKING's own rows rather than
  * from the assets' current membership.
  *
@@ -17717,6 +18005,73 @@ export async function getKitIdsBySlice({
   return kitIdsBySliceId;
 }
 
+/**
+ * The out-of-service members of the kits a booking still has to send out,
+ * each named with its kit: what Reserve and Check out refuse a kit over.
+ *
+ * Judged as {@link assertBookingDeparturesAreInService} judges them. The kits
+ * come from the slices not yet sent out, resolved as a check-out resolves
+ * them, and each kit is read by its current members
+ * (`findKitsWithOutOfServiceMembers`), so a member the kit gained without a
+ * slice on this booking counts. Archived members, and members this booking
+ * already sent out, do not.
+ *
+ * @param args.bookingId - The booking
+ * @param args.organizationId - The caller's validated workspace
+ * @param args.slices - The booking's rows, when the caller has already read
+ *   them org-scoped. Left out, they are read here
+ * @returns The members, kit by kit, each kit's members by title
+ */
+export async function getOutOfServiceKitMembersStillToGoOut({
+  bookingId,
+  organizationId,
+  slices,
+}: {
+  bookingId: Booking["id"];
+  organizationId: Organization["id"];
+  slices?: DepartureSlice[];
+}): Promise<UnavailableAssetRow[]> {
+  const stillToGoOut: DepartureSlice[] = slices
+    ? slices.filter((slice) => !slice.checkedOutAt)
+    : await db.bookingAsset.findMany({
+        where: {
+          bookingId,
+          booking: { organizationId },
+          ...SLICE_STILL_TO_GO_OUT,
+        },
+        select: {
+          id: true,
+          assetId: true,
+          assetKitId: true,
+          sourceKitId: true,
+          checkedOutAt: true,
+          asset: {
+            select: { type: true, assetKits: { select: { kitId: true } } },
+          },
+        },
+      });
+
+  const kitIds = await getKitIdsToAcquire({
+    slices: stillToGoOut,
+    organizationId,
+  });
+  const kits = await findKitsWithOutOfServiceMembers(db, {
+    kitIds,
+    organizationId,
+    ignoreMembersSentOutOnBookingId: bookingId,
+  });
+
+  const kitById = new Map(kits.map((kit) => [kit.id, kit]));
+  return kitIds.flatMap((kitId) => {
+    const kit = kitById.get(kitId);
+    return (kit?.assetKits ?? []).map(({ asset }) => ({
+      id: asset.id,
+      title: asset.title,
+      kitName: kit?.name ?? null,
+    }));
+  });
+}
+
 export async function getBookingFlags(
   booking: Pick<Booking, "id" | "from" | "to"> & {
     assetIds: Asset["id"][];
@@ -17865,6 +18220,12 @@ export async function getBookingFlags(
   // the button and `assertKitsCheckoutable` agree. Not gated on `hasKits`: a
   // slice keeps naming its kit through `sourceKitId` after its asset leaves it.
   let hasKitsInCustody = false;
+  // An out-of-service asset still to go out holds Reserve and Check out back,
+  // and so does a kit still to go out with an out-of-service member, slice or
+  // not, as the server judges it. Read per slice, because "still to go out"
+  // is the slice's own marker, never `Asset.status`. Named on the page by
+  // `buildOutOfServiceAssets`, which asks the same two questions.
+  let hasOutOfServiceAssets = false;
   if (hasAssets) {
     const slices = await db.bookingAsset.findMany({
       where: {
@@ -17873,13 +18234,35 @@ export async function getBookingFlags(
       },
       select: {
         id: true,
+        assetId: true,
         assetKitId: true,
         sourceKitId: true,
+        checkedOutAt: true,
         asset: {
-          select: { type: true, assetKits: { select: { kitId: true } } },
+          select: {
+            type: true,
+            archivedAt: true,
+            outOfServiceAt: true,
+            assetKits: { select: { kitId: true } },
+          },
         },
       },
     });
+    hasOutOfServiceAssets =
+      slices.some((slice) =>
+        isOutOfServiceAndStillToGoOut({
+          checkedOutAt: slice.checkedOutAt,
+          archivedAt: slice.asset.archivedAt,
+          outOfServiceAt: slice.asset.outOfServiceAt,
+        })
+      ) ||
+      (
+        await getOutOfServiceKitMembersStillToGoOut({
+          bookingId: booking.id,
+          organizationId: booking.organizationId,
+          slices,
+        })
+      ).length > 0;
     const kitIds = await getKitIdsToAcquire({
       slices,
       organizationId: booking.organizationId,
@@ -17899,6 +18282,7 @@ export async function getBookingFlags(
     hasAssets,
     hasUnavailableAssets,
     hasArchivedAssets,
+    hasOutOfServiceAssets,
     hasCheckedOutAssets,
     hasAlreadyBookedAssets,
     hasAssetsInCustody,
@@ -19271,10 +19655,12 @@ async function addScannedAssetsToBookingWithinTx(
     { assetIds: allScannedAssetIds, organizationId },
     tx
   );
-  await assertAssetKitsBelongToOrg(
-    // Filter falsy ids: the kit-qty resolution below (line ~7557) already
-    // tolerates slices with no assetKitId, so the guard must too — otherwise
-    // a non-kit slice would surface a confusing "Invalid kits" 400.
+  // The org-proven `assetKitId -> kitId` map names the scanned kits for the
+  // out-of-service guard below; the specs' own `kitId` is client-supplied.
+  const scannedKitIdByAssetKitId = await assertAssetKitsBelongToOrg(
+    // Falsy ids are filtered: the kit quantity resolution below tolerates
+    // slices with no assetKitId, so the guard must too, or a non-kit slice
+    // would surface a confusing "Invalid kits" 400.
     {
       assetKitIds: kitSlices.map((s) => s.assetKitId).filter(Boolean),
       organizationId,
@@ -19337,6 +19723,23 @@ async function addScannedAssetsToBookingWithinTx(
         organizationId,
         fix: "remove-from-list",
         actorUserId: userId,
+      },
+      tx
+    );
+
+    // Out-of-service assets cannot be added either. Unlike an archived
+    // member, an out-of-service member is never left out of its kit: the
+    // scanned kit is refused whole, with the member named. A member this
+    // booking has already sent out does not block its kit's other members.
+    await assertBookingStartIsInService(
+      {
+        assetIds: allScannedAssetIds,
+        kitIds: [...new Set(scannedKitIdByAssetKitId.values())],
+        organizationId,
+        action: "booking",
+        fix: "remove-from-list",
+        actorUserId: userId,
+        bookingId,
       },
       tx
     );
@@ -20356,6 +20759,16 @@ export async function getAvailableAssetsIdsForBooking(
     // other unbookable case in this flow rejects the same way. Org-scoped, so
     // a foreign id still reads as missing rather than archived.
     await assertAssetsAreNotArchived({ assetIds, organizationId, actorUserId });
+
+    // Out-of-service assets are refused by name too, for the same reason: one
+    // taken out of service after the page loaded must not vanish from the
+    // selection. `updateBookingAssets` asks again inside its transaction.
+    await assertBookingStartIsInService({
+      assetIds,
+      organizationId,
+      action: "booking",
+      actorUserId,
+    });
 
     const selectedAssets = await db.asset.findMany({
       // SECURITY (cross-org IDOR): scope by organizationId so an attacker

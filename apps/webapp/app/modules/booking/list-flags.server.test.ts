@@ -23,6 +23,7 @@ import {
   getBookingIdsWithCheckinReceipt,
   getBookingIdsWithItemsToCheckOut,
   decorateBookingsForList,
+  getBookingIdsWithOutOfServiceAssets,
   getBookingIdsWithUnavailableAssets,
 } from "./list-flags.server";
 import { decorateBookingsWithStockConflicts } from "./stock-conflicts.server";
@@ -40,8 +41,14 @@ vitest.mock("~/database/db.server", () => ({
     consumptionLog: {
       findMany: vitest.fn().mockResolvedValue([]),
     },
-    // A field reference, compared by identity in the captured `where`.
-    bookingAsset: { fields: { quantity: "BookingAsset.quantity" } },
+    assetKit: {
+      findMany: vitest.fn().mockResolvedValue([]),
+    },
+    bookingAsset: {
+      // A field reference, compared by identity in the captured `where`.
+      fields: { quantity: "BookingAsset.quantity" },
+      findMany: vitest.fn().mockResolvedValue([]),
+    },
   },
 }));
 
@@ -573,6 +580,35 @@ describe("decorateBookingsForList", () => {
     expect(rows.map((row) => row.hasUnavailableAssets)).toEqual([false, false]);
     expect(rows.map((row) => row.hasItemsToCheckOut)).toEqual([false, false]);
   });
+
+  it("attaches the out-of-service flag from its own lookup", async () => {
+    // Only the out-of-service lookup filters slices by `outOfServiceAt`; it
+    // matches booking-1, and every other lookup matches nothing.
+    findManyMock.mockImplementation(
+      ({
+        where,
+      }: {
+        where: {
+          bookingAssets?: { some?: { asset?: { outOfServiceAt?: unknown } } };
+        };
+      }) =>
+        Promise.resolve(
+          where.bookingAssets?.some?.asset?.outOfServiceAt
+            ? [{ id: "booking-1" }]
+            : []
+        )
+    );
+
+    const rows = await decorateBookingsForList({
+      bookings: BOOKINGS,
+      organizationId: ORG_ID,
+    });
+
+    expect(rows.map((row) => [row.id, row.hasOutOfServiceAssets])).toEqual([
+      ["booking-1", true],
+      ["booking-2", false],
+    ]);
+  });
 });
 
 describe("getBookingIdsWithCheckinReceipt", () => {
@@ -832,5 +868,127 @@ describe("getBookingIdsWithCheckinReceipt", () => {
       })
     ).toEqual(new Set());
     expect(findManyMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("getBookingIdsWithOutOfServiceAssets", () => {
+  beforeEach(() => {
+    vitest.clearAllMocks();
+    findManyMock.mockResolvedValue([]);
+  });
+
+  it("asks for open bookings with an out-of-service asset still to go out", async () => {
+    findManyMock.mockResolvedValue([{ id: "b1" }]);
+
+    const flagged = await getBookingIdsWithOutOfServiceAssets({
+      bookingIds: ["b1", "b2"],
+      organizationId: ORG_ID,
+    });
+
+    expect(flagged).toEqual(new Set(["b1"]));
+    expect(findManyMock).toHaveBeenCalledWith({
+      where: {
+        id: { in: ["b1", "b2"] },
+        organizationId: ORG_ID,
+        // A finished, cancelled or archived booking has nothing left to start.
+        status: { notIn: ["COMPLETE", "CANCELLED", "ARCHIVED"] },
+        bookingAssets: {
+          some: {
+            // Only a slice the booking has not sent out, of an asset that is
+            // out of service and not archived.
+            checkedOutAt: null,
+            asset: { archivedAt: null, outOfServiceAt: { not: null } },
+          },
+        },
+      },
+      select: { id: true },
+    });
+  });
+
+  it("issues no query for an empty page", async () => {
+    const flagged = await getBookingIdsWithOutOfServiceAssets({
+      bookingIds: [],
+      organizationId: ORG_ID,
+    });
+
+    expect(flagged).toEqual(new Set());
+    expect(findManyMock).not.toHaveBeenCalled();
+  });
+
+  describe("a kit is judged by its current members", () => {
+    const assetKitFindMany = db.assetKit.findMany as unknown as ReturnType<
+      typeof vitest.fn
+    >;
+    const sliceFindMany = db.bookingAsset.findMany as unknown as ReturnType<
+      typeof vitest.fn
+    >;
+
+    afterEach(() => {
+      assetKitFindMany.mockReset().mockResolvedValue([]);
+      sliceFindMany.mockReset().mockResolvedValue([]);
+    });
+
+    /**
+     * Camera Kit holds Lens, out of service, which b2 already sent out.
+     * b1, b2 and b3 hold the kit through a slice still to go out: b1 through
+     * Body's kit-driven slice, b2 through a slice written before `sourceKitId`
+     * existed, b3 through Body booked on its own.
+     */
+    function answerKitReads() {
+      assetKitFindMany.mockImplementation(
+        ({ where }: { where: { id?: unknown } }) =>
+          Promise.resolve(
+            where.id
+              ? // The legacy slice's membership row.
+                [{ id: "ak-body", kitId: "kit-camera" }]
+              : [
+                  {
+                    kitId: "kit-camera",
+                    asset: { id: "lens", bookingAssets: [{ bookingId: "b2" }] },
+                  },
+                ]
+          )
+      );
+      const body = {
+        type: "INDIVIDUAL",
+        assetKits: [{ kitId: "kit-camera" }],
+      };
+      sliceFindMany.mockResolvedValue([
+        {
+          bookingId: "b1",
+          assetKitId: "ak-body",
+          sourceKitId: "kit-camera",
+          asset: body,
+        },
+        {
+          bookingId: "b2",
+          assetKitId: "ak-body",
+          sourceKitId: null,
+          asset: body,
+        },
+        { bookingId: "b3", assetKitId: null, sourceKitId: null, asset: body },
+      ]);
+    }
+
+    it("flags a booking whose kit gained an out-of-service member it has no slice for", async () => {
+      answerKitReads();
+
+      const flagged = await getBookingIdsWithOutOfServiceAssets({
+        bookingIds: ["b1", "b2", "b3"],
+        organizationId: ORG_ID,
+      });
+
+      // b2 already sent Lens out, so Lens does not hold its kit back there.
+      expect(flagged).toEqual(new Set(["b1", "b3"]));
+      // The guard's own member predicate: out of service, not archived.
+      expect(assetKitFindMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            organizationId: ORG_ID,
+            asset: { archivedAt: null, outOfServiceAt: { not: null } },
+          },
+        })
+      );
+    });
   });
 });

@@ -16,18 +16,35 @@
  * and totals come from those figures, and the first hover fetches only
  * the booking and kit lists.
  *
+ * **Out of service** follows the shared display rule (`assetDisplayState`):
+ * "Out of service" replaces "Available", and an asset someone holds keeps its
+ * status with a red chip beside it. The hover card then lists the reason,
+ * since when and the expected-back date. `outOfService` is required with every
+ * key present, so a caller must pass what its query fetched; see
+ * {@link file://./out-of-service-fields.ts} for what happens when it did not.
+ * Quantity-tracked pools cannot be out of service and ignore it.
+ *
  * @see {@link file://./quantity-data.ts}
  * @see {@link file://./quantity-tooltip-content.tsx}
+ * @see {@link file://./out-of-service-fields.ts}
  * @see {@link file://./../../../routes/api+/assets.$assetId.quantity-breakdown.ts}
  */
 
 import { useMemo, useState } from "react";
 import { AssetStatus } from "@prisma/client";
+import { ASSET_DISPLAY_STATE_LABELS } from "@shelf/labels";
 import useApiQuery from "~/hooks/use-api-query";
 import { useRerenderAt } from "~/hooks/use-rerender-at";
 import { isQuantityTracked } from "~/modules/asset/utils";
 import type { OngoingBookingPayload } from "~/routes/api+/assets.$assetId.ongoing-booking";
+import { BADGE_COLORS } from "~/utils/badge-colors";
 import type { ExtendedAssetStatus } from "~/utils/booking-assets";
+import { tw } from "~/utils/tw";
+import {
+  readOutOfServiceFields,
+  resolveStatusSlot,
+  type OutOfServiceFields,
+} from "./out-of-service-fields";
 import {
   getQuantityBadgeLabelAndColor,
   getNextReservationExpiry,
@@ -45,8 +62,12 @@ import {
   HoverCardTrigger,
 } from "../../shared/hover-card";
 import { UnavailableBadge } from "../../shared/unavailable-badge";
-import When from "../../when/when";
 import { ArchivedBadge } from "../archived-badge";
+import { OutOfServiceChip } from "../out-of-service-chip";
+import { OutOfServiceDetails } from "../out-of-service-details";
+
+/** The tooltip on the "Not bookable" chip beside an asset's status. */
+const NOT_BOOKABLE_TITLE = "This asset is marked as unavailable for bookings";
 
 export function AssetStatusBadge({
   id,
@@ -56,18 +77,24 @@ export function AssetStatusBadge({
   asset,
   quantityBreakdown,
   quantityListsDeferred = false,
-  isArchived = false,
+  isArchived,
+  outOfService,
 }: {
   id: string;
   status: ExtendedAssetStatus;
   availableToBook: boolean;
   /**
-   * When `true`, renders an "Archived" chip alongside the status badge. The
-   * asset's live status is still shown (archiving is orthogonal to status),
-   * so a historical/completed booking row reads e.g. "Available · Archived".
-   * Defaults to `false` so existing callers are unaffected.
+   * Whether the asset is archived. Archived wins over everything else: the
+   * badge shows "Archived" alone, without the status or any chip.
    */
-  isArchived?: boolean;
+  isArchived: boolean;
+  /**
+   * The asset's out-of-service state, every key as the query fetched it
+   * (`outOfServiceFieldsOf(row)` reads them off a row). A key that is
+   * `undefined` is a query that did not fetch it: it throws outside
+   * production and is drawn as in service in production.
+   */
+  outOfService: OutOfServiceFields;
   /**
    * Booking-row escape hatch for the qty-aware treatment. When `true`
    * AND the asset is `QUANTITY_TRACKED`, the badge:
@@ -199,6 +226,9 @@ export function AssetStatusBadge({
     enabled: status === AssetStatus.CHECKED_OUT && !isQtyTracked,
   });
 
+  /** The fetched state, or null while the asset is in service. */
+  const outOfServiceState = readOutOfServiceFields(outOfService, id);
+
   const bookingToShow = useMemo(() => {
     if (status !== AssetStatus.CHECKED_OUT) {
       return null;
@@ -208,12 +238,10 @@ export function AssetStatusBadge({
   }, [data, status]);
 
   /**
-   * Archived dominates the status display. When an asset is archived we show a
-   * single, calm "Archived" badge and suppress the live status + the
-   * "unavailable for bookings" indicator: the asset can't be booked or used
-   * while archived, so surfacing its underlying status (e.g. "Available")
-   * alongside would be misleading and force the reader to reconcile two states.
-   * One clear signal, everywhere the asset appears (issue #382).
+   * Archived dominates the status display: a single, calm "Archived" badge,
+   * with no live status, no out-of-service chip and no "Not bookable" chip.
+   * The asset can't be booked or used while archived, so its underlying state
+   * alongside would force the reader to reconcile two signals (issue #382).
    */
   if (isArchived) {
     return <ArchivedBadge />;
@@ -262,7 +290,7 @@ export function AssetStatusBadge({
 
     return (
       <span
-        className="flex items-center gap-1.5"
+        className="flex flex-wrap items-center gap-1.5"
         onMouseEnter={
           needsLazyBreakdown && !hasInteracted
             ? () => setHasInteracted(true)
@@ -291,46 +319,90 @@ export function AssetStatusBadge({
             </HoverCardContent>
           )}
         </HoverCard>
-        {!availableToBook && (
-          <UnavailableBadge title="This asset is marked as unavailable for bookings" />
-        )}
+        {!availableToBook && <UnavailableBadge title={NOT_BOOKABLE_TITLE} />}
       </span>
     );
   }
 
-  // If the asset is not available to book, it is unavailable
-  // We handle this on front-end as syncing status with the flag is very complex on backend and error prone so this is the lesser evil
-  const colors = assetStatusColorMap(status);
+  const slot = resolveStatusSlot({
+    status,
+    isArchived,
+    outOfServiceAt: outOfServiceState?.at ?? null,
+  });
+  const showsOutOfService = outOfServiceState !== null;
+  const colors =
+    slot.kind === "out-of-service"
+      ? BADGE_COLORS.red
+      : assetStatusColorMap(status);
+  const label =
+    slot.kind === "out-of-service"
+      ? ASSET_DISPLAY_STATE_LABELS.OUT_OF_SERVICE
+      : userFriendlyAssetStatus(status);
+
+  // The hover card has something to say: the out-of-service details, or the
+  // booking that holds the asset.
+  const hasDetails = Boolean(outOfServiceState || bookingToShow);
+
+  // `availableToBook` is synced on the front-end rather than folded into the
+  // stored status: keeping the two in step on the backend is error prone. An
+  // out-of-service asset says more than "Not bookable", so that chip is left out.
   return (
     <HoverCard openDelay={0}>
       <HoverCardTrigger asChild>
-        <span className="flex items-center gap-1.5">
-          <Badge color={colors.bg} textColor={colors.text}>
-            {userFriendlyAssetStatus(status)}
-          </Badge>
-          {!availableToBook && (
-            <UnavailableBadge title="This asset is marked as unavailable for bookings" />
+        {/* Focusable only when the card adds something: Radix opens it on
+            focus, which is how a keyboard user reads it. */}
+        <span
+          // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- why: the hover card opens on focus, and the badge never sits inside a link
+          tabIndex={hasDetails ? 0 : undefined}
+          className={tw(
+            "flex flex-wrap items-center gap-1.5",
+            hasDetails &&
+              "rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-1"
           )}
+        >
+          <Badge color={colors.bg} textColor={colors.text}>
+            {label}
+          </Badge>
+          {slot.kind === "status" && slot.outOfServiceChip ? (
+            <OutOfServiceChip />
+          ) : null}
+          {!availableToBook && !showsOutOfService ? (
+            <UnavailableBadge title={NOT_BOOKABLE_TITLE} />
+          ) : null}
         </span>
       </HoverCardTrigger>
 
-      <When truthy={!!bookingToShow}>
+      {hasDetails ? (
         <HoverCardContent side="top" className="w-max min-w-36 max-w-72">
-          {/* A viewer who may see who holds the asset but not open the
-              booking gets its name without a link that would dead-end. */}
-          {bookingToShow?.canOpen ? (
-            <Button
-              variant="link-gray"
-              to={`/bookings/${bookingToShow.id}`}
-              target="_blank"
-            >
-              {bookingToShow.name}
-            </Button>
-          ) : (
-            <span className="text-sm text-gray-600">{bookingToShow?.name}</span>
-          )}
+          {outOfServiceState ? (
+            <div className="flex flex-col gap-2">
+              <p className="text-sm font-semibold text-gray-900">
+                {ASSET_DISPLAY_STATE_LABELS.OUT_OF_SERVICE}
+              </p>
+              <OutOfServiceDetails fields={outOfServiceState} />
+            </div>
+          ) : null}
+          {bookingToShow ? (
+            <div className={outOfServiceState ? "mt-2 border-t pt-2" : ""}>
+              {/* A viewer who may see who holds the asset but not open the
+                  booking gets its name without a link that would dead-end. */}
+              {bookingToShow.canOpen ? (
+                <Button
+                  variant="link-gray"
+                  to={`/bookings/${bookingToShow.id}`}
+                  target="_blank"
+                >
+                  {bookingToShow.name}
+                </Button>
+              ) : (
+                <span className="text-sm text-gray-600">
+                  {bookingToShow.name}
+                </span>
+              )}
+            </div>
+          ) : null}
         </HoverCardContent>
-      </When>
+      ) : null}
     </HoverCard>
   );
 }

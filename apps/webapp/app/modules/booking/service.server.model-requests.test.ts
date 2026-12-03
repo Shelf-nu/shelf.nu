@@ -117,6 +117,19 @@ vitest.mock("~/database/db.server", () => {
   };
 });
 
+// why: the out-of-service guard has its own suites
+// (out-of-service-guard.server.test.ts and the booking start and end tables in
+// test/routes-tests). Its asset read would otherwise answer from this suite's
+// `asset.findMany` stub, which ignores `where` and is staged for the reads the
+// paths under test make themselves.
+vitest.mock("~/modules/booking/out-of-service-guard.server", async () => ({
+  // The module's constants stay real: the service spreads them into queries.
+  ...(await vitest.importActual<object>(
+    "~/modules/booking/out-of-service-guard.server"
+  )),
+  assertBookingStartIsInService: vitest.fn(),
+}));
+
 // why: the reservation write core is the collaborator under observation — the
 // point of these tests is which transaction it is handed and what it is asked
 // to write, not the availability arithmetic it performs (that is covered in

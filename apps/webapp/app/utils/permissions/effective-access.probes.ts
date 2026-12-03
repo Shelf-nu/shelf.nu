@@ -1277,6 +1277,25 @@ export function buildEffectiveAccessSnapshot(): Record<string, unknown> {
     can(roles, E.assetReminders, A.create)
   );
 
+  // asset:out-of-service: taking an asset out of service and putting it back,
+  // the `asset:out-of-service` matrix grant. The "Managers can edit assets"
+  // switch must never change the answer, so it is recorded with the switch
+  // off and on.
+  snapshot["asset:out-of-service"] = perRoleSet((roles) => ({
+    switchOff: userHasPermission({
+      roles,
+      workspace: { managersCanEditAssets: false },
+      entity: E.asset,
+      action: A.outOfService,
+    }),
+    switchOn: userHasPermission({
+      roles,
+      workspace: { managersCanEditAssets: true },
+      entity: E.asset,
+      action: A.outOfService,
+    }),
+  }));
+
   // ===================== Audits =====================
 
   // B9:D-42: mobile audit scope from `access.audits.seeAll`: audits.ts gates
