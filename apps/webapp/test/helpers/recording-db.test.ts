@@ -17,8 +17,15 @@ import {
 
 /** The part of the fake client these cases call. */
 type Delegate = Record<string, (args: unknown) => Promise<unknown>>;
+type Raw = (
+  query: TemplateStringsArray | string,
+  ...values: unknown[]
+) => Promise<unknown>;
 type FakeClient = {
   asset: Delegate;
+  $queryRaw: Raw;
+  $executeRaw: Raw;
+  $executeRawUnsafe: Raw;
   $transaction: (
     work: (tx: FakeClient) => Promise<unknown>
   ) => Promise<unknown>;
@@ -48,6 +55,26 @@ describe("writes", () => {
       expect(writesIn(state.log)).toEqual([{ model: "asset", method, args }]);
     }
   );
+
+  it("counts a raw INSERT, UPDATE or DELETE as a write, and a row lock as none", async () => {
+    const { state, db } = recordingClient();
+
+    await db.$queryRaw`SELECT id FROM "Asset" WHERE id = ${"asset-1"} FOR UPDATE`;
+    await db.$executeRaw`
+      INSERT INTO "BookingAsset" ("id", "assetId") VALUES (${"ba-1"}, ${"asset-1"})`;
+    await db.$queryRaw`UPDATE "Asset" SET "status" = 'IN_CUSTODY' WHERE id = ${"asset-1"} RETURNING id`;
+    await db.$executeRawUnsafe(
+      `DELETE FROM "Custody" WHERE "assetId" = $1`,
+      "asset-1"
+    );
+    await db.$queryRaw`SELECT "updatedAt" FROM "Asset" WHERE id = ${"asset-1"}`;
+
+    expect(writesIn(state.log).map((call) => call.method)).toEqual([
+      "$executeRaw",
+      "$queryRaw",
+      "$executeRawUnsafe",
+    ]);
+  });
 });
 
 describe("transactions", () => {

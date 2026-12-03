@@ -6,8 +6,9 @@
  * can read or write any model without the test listing it first. Reads go to
  * `state.read`; writes are recorded and answered by `state.write`, or with an
  * empty result. The raw queries (`$queryRaw` and friends) are recorded too, so
- * a test can say in what order a row lock and a guard's read ran; they answer
- * from `state.raw`, or with no rows. A
+ * a test can say in what order a row lock and a guard's read ran, and one
+ * that writes rows counts as a write; they answer from `state.raw`, or with
+ * no rows. A
  * transaction runs its callback against the same client, between a `begin`
  * and a `commit` call of the model `$transaction`, or a `rollback` when the
  * callback throws (see {@link transactionCommitAfter}).
@@ -164,17 +165,32 @@ export function createRecordingDb(state: RecordingDbState): object {
 }
 
 /**
- * The writes in `log`, raw queries excluded.
+ * Whether a recorded raw query writes rows: its SQL names `INSERT`, `UPDATE`
+ * or `DELETE`, other than the row lock clause `FOR [NO KEY] UPDATE`.
+ *
+ * @param call - A `$raw` call from the fake's log
+ */
+function isRawWrite(call: DbCall): boolean {
+  const sql = rawText(call.args).replace(
+    /\bFOR\s+(NO\s+KEY\s+)?UPDATE\b/gi,
+    ""
+  );
+  return /\b(INSERT|UPDATE|DELETE)\b/i.test(sql);
+}
+
+/**
+ * The writes in `log`: model writes, and raw queries that write rows (see
+ * {@link isRawWrite}).
  *
  * @param log - The fake's call log
- * @param allowedModels - Models whose writes are expected and left out
+ * @param allowedModels - Models whose writes are expected and left out; a raw
+ * write is never left out
  */
 export function writesIn(log: DbCall[], allowedModels: string[] = []) {
-  return log.filter(
-    (call) =>
-      call.model !== "$raw" &&
-      !allowedModels.includes(call.model) &&
-      WRITE_METHODS.has(call.method)
+  return log.filter((call) =>
+    call.model === "$raw"
+      ? isRawWrite(call)
+      : !allowedModels.includes(call.model) && WRITE_METHODS.has(call.method)
   );
 }
 
@@ -207,12 +223,13 @@ export function transactionCommitAfter(log: DbCall[], index: number): number {
 }
 
 /**
- * The SQL text of a recorded raw query: a tagged template's strings, or a
- * `Prisma.sql` object's `sql`.
+ * The SQL text of a recorded raw query: a tagged template's strings, a
+ * `Prisma.sql` object's `sql`, or the string an `Unsafe` method received.
  *
  * @param query - The first argument the raw method received
  */
 export function rawText(query: unknown): string {
+  if (typeof query === "string") return query;
   if (Array.isArray(query)) return query.join("?");
   if (query && typeof query === "object" && "sql" in query) {
     return String((query as { sql: unknown }).sql);
