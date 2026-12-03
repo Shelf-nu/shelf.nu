@@ -320,11 +320,12 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         organizationId,
       });
 
-      // Every refusal below comes before the first write. The kit row lock
-      // taken above makes any `AssetKit` insert for this kit wait (its
-      // foreign-key check locks the kit row), so these are the members the
-      // custody below is built from. Their archive row lock means an archive
-      // or a take-out cannot commit between the checks and the custody write.
+      // The kit row lock taken above makes any `AssetKit` insert for this kit
+      // wait (its foreign-key check locks the kit row), so these are the
+      // members the custody below is built from, unless one is reinstated in
+      // between (checked again below). Their archive row lock means an
+      // archive or a take-out cannot commit between the checks and the
+      // custody write.
       const lockedMemberIds = (
         await tx.assetKit.findMany({
           where: { kitId, organizationId, asset: { archivedAt: null } },
@@ -393,6 +394,23 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       // consistently with `updateKitAssets` and `bulkAssignKitCustody`.
       // The helper's own read skips any member that is archived.
       const memberIds = updatedKit.assetKits.map((ak) => ak.asset.id);
+      // A member reinstated since the checks above is in this read but was
+      // neither locked nor checked, and reinstating leaves it out of service
+      // if it was. Lock it and check the kit again before any custody row is
+      // written; a refusal here rolls the kit write back with it.
+      const lockedMemberIdSet = new Set(lockedMemberIds);
+      const uncheckedMemberIds = memberIds.filter(
+        (memberId) => !lockedMemberIdSet.has(memberId)
+      );
+      if (uncheckedMemberIds.length > 0) {
+        await lockAssetsForArchiveGuard(tx, uncheckedMemberIds, organizationId);
+        await assertKitsHaveNoOutOfServiceAssets(tx, {
+          kitIds: [kitId],
+          organizationId,
+          action: "custody",
+          actorUserId: userId,
+        });
+      }
       const inheritData = await buildKitCustodyInheritData({
         tx,
         kitId: updatedKit.id,
