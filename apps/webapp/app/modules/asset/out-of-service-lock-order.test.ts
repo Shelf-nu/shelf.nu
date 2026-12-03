@@ -12,7 +12,7 @@
  * @see {@link file://./../booking-model-request/service.server.ts} assertModelUnitsNotReservedElsewhere
  */
 import type { DbCall } from "@helpers/recording-db";
-import { idsOf, rawText } from "@helpers/recording-db";
+import { idsOf, rawText, rawValues } from "@helpers/recording-db";
 import type * as ModelRequests from "~/modules/booking-model-request/service.server";
 import {
   putAssetBackInService,
@@ -33,6 +33,11 @@ const fake = vi.hoisted(() => ({
   raw: (_method: string, query: unknown): unknown => rawFor(query),
   /** The one asset's model, or null for an asset without one. */
   assetModelId: "model-1" as string | null,
+  /**
+   * The model the asset is moved to by a reassignment that commits after the
+   * first read and before the asset row lock, or null.
+   */
+  reassignedTo: null as string | null,
   outOfService: false,
 }));
 
@@ -68,15 +73,16 @@ vi.mock(
   })
 );
 
-/** The one asset as the service selects it. */
+/** The one asset as the service selects it, at this point of the log. */
 function assetRow() {
+  const reassigned = fake.reassignedTo !== null && lockOn("Asset") >= 0;
   return {
     id: ASSET_ID,
     title: "Camera",
     type: "INDIVIDUAL",
     archivedAt: null,
     outOfServiceAt: fake.outOfService ? new Date("2026-11-30T09:00:00Z") : null,
-    assetModelId: fake.assetModelId,
+    assetModelId: reassigned ? fake.reassignedTo : fake.assetModelId,
   };
 }
 
@@ -104,25 +110,64 @@ function rawFor(query: unknown): unknown {
     : [];
 }
 
-/** Log position of the `FOR UPDATE` on `table`, or -1. */
-function lockOn(table: string): number {
-  return fake.log.findIndex(
-    (call) =>
-      call.model === "$raw" &&
-      rawText(call.args).includes(`"${table}"`) &&
-      /FOR UPDATE/.test(rawText(call.args))
+/** Whether `call` is a `FOR UPDATE` on `table`. */
+function isLockOn(call: DbCall, table: string): boolean {
+  return (
+    call.model === "$raw" &&
+    rawText(call.args).includes(`"${table}"`) &&
+    /FOR UPDATE/.test(rawText(call.args))
   );
+}
+
+/** Log position of the first `FOR UPDATE` on `table`, or -1. */
+function lockOn(table: string): number {
+  return fake.log.findIndex((call) => isLockOn(call, table));
+}
+
+/** Log position of the `FOR UPDATE` on the model `modelId`, or -1. */
+function modelLock(modelId: string): number {
+  return fake.log.findIndex(
+    (call) => isLockOn(call, "AssetModel") && rawValues(call).includes(modelId)
+  );
+}
+
+/** Log position of the transaction's `begin` or `commit` marker, or -1. */
+function transactionMarker(method: "begin" | "commit"): number {
+  return fake.log.findIndex(
+    (call) => call.model === "$transaction" && call.method === method
+  );
+}
+
+/** Log position of the asset write, or -1. */
+function assetWrite(): number {
+  return fake.log.findIndex(
+    (call) => call.model === "asset" && call.method === "updateMany"
+  );
+}
+
+/**
+ * Asserts that every step is in the log, in the order given.
+ *
+ * @param steps - Each step's name and log position, in the expected order
+ */
+function expectInOrder(steps: Record<string, number>) {
+  const named = Object.entries(steps);
+  expect(named.filter(([, at]) => at < 0).map(([name]) => name)).toEqual([]);
+  expect(
+    [...named].sort(([, a], [, b]) => a - b).map(([name]) => name)
+  ).toEqual(named.map(([name]) => name));
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
   fake.log = [];
   fake.assetModelId = MODEL_ID;
+  fake.reassignedTo = null;
   fake.outOfService = false;
 });
 
 describe("taking an asset out of service", () => {
-  it("locks the asset's model before the asset row", async () => {
+  it("locks the asset's model, then the asset row, in the transaction that writes it", async () => {
     await takeAssetOutOfService({
       assetId: ASSET_ID,
       organizationId: ORG,
@@ -131,9 +176,13 @@ describe("taking an asset out of service", () => {
       until: null,
     });
 
-    const modelLock = lockOn("AssetModel");
-    expect(modelLock).toBeGreaterThanOrEqual(0);
-    expect(lockOn("Asset")).toBeGreaterThan(modelLock);
+    expectInOrder({
+      begin: transactionMarker("begin"),
+      "lock the model": lockOn("AssetModel"),
+      "lock the asset": lockOn("Asset"),
+      "write the asset": assetWrite(),
+      commit: transactionMarker("commit"),
+    });
   });
 
   it("takes no model lock for an asset without a model", async () => {
@@ -148,12 +197,38 @@ describe("taking an asset out of service", () => {
     });
 
     expect(lockOn("AssetModel")).toBe(-1);
-    expect(lockOn("Asset")).toBeGreaterThanOrEqual(0);
+    expectInOrder({
+      begin: transactionMarker("begin"),
+      "lock the asset": lockOn("Asset"),
+      "write the asset": assetWrite(),
+      commit: transactionMarker("commit"),
+    });
+  });
+
+  it("also locks the model the asset was moved to after the first read, before writing", async () => {
+    fake.reassignedTo = "model-new";
+
+    await takeAssetOutOfService({
+      assetId: ASSET_ID,
+      organizationId: ORG,
+      userId: USER,
+      reason: "Cracked lens",
+      until: null,
+    });
+
+    // The move shows in the re-read under the asset row lock.
+    expectInOrder({
+      "lock model-1": modelLock(MODEL_ID),
+      "lock the asset": lockOn("Asset"),
+      "lock model-new": modelLock("model-new"),
+      "write the asset": assetWrite(),
+      commit: transactionMarker("commit"),
+    });
   });
 });
 
 describe("putting an asset back in service", () => {
-  it("locks the asset's model before the asset row", async () => {
+  it("locks the asset's model, then the asset row, in the transaction that writes it", async () => {
     fake.outOfService = true;
 
     await putAssetBackInService({
@@ -162,8 +237,31 @@ describe("putting an asset back in service", () => {
       userId: USER,
     });
 
-    const modelLock = lockOn("AssetModel");
-    expect(modelLock).toBeGreaterThanOrEqual(0);
-    expect(lockOn("Asset")).toBeGreaterThan(modelLock);
+    expectInOrder({
+      begin: transactionMarker("begin"),
+      "lock the model": lockOn("AssetModel"),
+      "lock the asset": lockOn("Asset"),
+      "write the asset": assetWrite(),
+      commit: transactionMarker("commit"),
+    });
+  });
+
+  it("also locks the model the asset was moved to after the first read, before writing", async () => {
+    fake.outOfService = true;
+    fake.reassignedTo = "model-new";
+
+    await putAssetBackInService({
+      assetId: ASSET_ID,
+      organizationId: ORG,
+      userId: USER,
+    });
+
+    expectInOrder({
+      "lock model-1": modelLock(MODEL_ID),
+      "lock the asset": lockOn("Asset"),
+      "lock model-new": modelLock("model-new"),
+      "write the asset": assetWrite(),
+      commit: transactionMarker("commit"),
+    });
   });
 });

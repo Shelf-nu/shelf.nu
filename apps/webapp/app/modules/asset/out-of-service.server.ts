@@ -485,10 +485,9 @@ export async function takeAssetOutOfService({
       );
     }
 
-    const takenOutAt = new Date();
     const actorLink = await resolveActorLink(userId);
 
-    const assetModelId = await db.$transaction(async (tx) => {
+    const { assetModelId, takenOutAt } = await db.$transaction(async (tx) => {
       // The booking services take the same row lock before their
       // out-of-service check, so a take-out and a check-out of the same asset
       // cannot both pass their own read and then commit. The checks above
@@ -524,6 +523,9 @@ export async function takeAssetOutOfService({
         );
       }
 
+      // Stamped under the lock, so the period starts after any put-back
+      // that committed while this request waited for it.
+      const stampedAt = new Date();
       await writeTakeOut(tx, {
         assetIds: [assetId],
         organizationId,
@@ -531,10 +533,10 @@ export async function takeAssetOutOfService({
         actorLink,
         reason,
         until,
-        takenOutAt,
+        takenOutAt: stampedAt,
       });
 
-      return row.assetModelId;
+      return { assetModelId: row.assetModelId, takenOutAt: stampedAt };
     });
 
     const modelReservationsShort = await countShortReservationsAfterCommit({
@@ -877,7 +879,10 @@ async function readSelection(
  * The assets' models are locked first, then the asset rows: the order the
  * check-out paths take the two in. The booking guards measure a model's pool
  * under its model lock, so a unit cannot change service state between their
- * reads. An asset without a model takes no model lock.
+ * reads. An asset without a model takes no model lock. A row the re-read
+ * finds on a model the first read did not name (reassigned in between) gets
+ * that model's lock too, before anything is written; the asset row lock keeps
+ * it on that model from then on.
  *
  * @returns The classification, and `found`: how many of the rows still exist
  */
@@ -894,9 +899,12 @@ async function lockAndClassify(
   }
 ) {
   const ids = rows.map((row) => row.id);
+  const firstReadModelIds = new Set(
+    rows.flatMap((row) => (row.assetModelId ? [row.assetModelId] : []))
+  );
   await lockAssetModelsForReservation(
     tx,
-    rows.flatMap((row) => (row.assetModelId ? [row.assetModelId] : [])),
+    [...firstReadModelIds],
     organizationId
   );
   await lockAssetsForArchiveGuard(tx, ids, organizationId);
@@ -905,7 +913,17 @@ async function lockAndClassify(
     where: { id: { in: ids }, organizationId },
     select: OUT_OF_SERVICE_STATE_SELECT,
   });
-  return { ...classifyForChange(locked, direction), found: locked.length };
+  const classified = classifyForChange(locked, direction);
+  await lockAssetModelsForReservation(
+    tx,
+    classified.eligible.flatMap((row) =>
+      row.assetModelId && !firstReadModelIds.has(row.assetModelId)
+        ? [row.assetModelId]
+        : []
+    ),
+    organizationId
+  );
+  return { ...classified, found: locked.length };
 }
 
 /**
@@ -933,7 +951,6 @@ export async function bulkTakeAssetsOutOfService({
       return { changed: 0, skipped: first.skipped, modelReservationsShort: 0 };
     }
 
-    const takenOutAt = new Date();
     const actorLink = await resolveActorLink(userId);
 
     const taken = await db.$transaction(async (tx) => {
@@ -954,7 +971,8 @@ export async function bulkTakeAssetsOutOfService({
         actorLink,
         reason,
         until,
-        takenOutAt,
+        // Under the lock, as in the single take-out.
+        takenOutAt: new Date(),
       });
 
       return {

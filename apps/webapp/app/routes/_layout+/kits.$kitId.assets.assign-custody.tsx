@@ -333,13 +333,6 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         })
       ).map((member) => member.assetId);
       await lockAssetsForArchiveGuard(tx, lockedMemberIds, organizationId);
-      // A kit whose members are all archived (or that has none) would be in
-      // custody while nothing in it is.
-      await assertKitsHaveActiveAssets(tx, {
-        kitIds: [kitId],
-        organizationId,
-        action: "custody",
-      });
       // A kit is one unit: an out-of-service member refuses the whole kit,
       // naming the member, rather than being left out of the custody.
       await assertKitsHaveNoOutOfServiceAssets(tx, {
@@ -411,6 +404,15 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           actorUserId: userId,
         });
       }
+      // A kit whose members are all archived (or that has none) would be in
+      // custody while nothing in it is. Read once every member the custody
+      // is built from is locked, so none of them can be archived before the
+      // custody below is written.
+      await assertKitsHaveActiveAssets(tx, {
+        kitIds: [kitId],
+        organizationId,
+        action: "custody",
+      });
       const inheritData = await buildKitCustodyInheritData({
         tx,
         kitId: updatedKit.id,

@@ -717,6 +717,29 @@ describe("the batch refusal names the booking", () => {
   });
 });
 
+/** The committed slice writes whose arguments name `assetId` or its slice. */
+function sliceWritesNaming(assetId: string) {
+  return committedWrites(fake).filter(
+    (call) =>
+      call.model === "bookingAsset" &&
+      JSON.stringify(call.args).includes(assetId)
+  );
+}
+
+/** A slice write that sends an asset out: stamped out, check-in cleared. */
+const SENDS_OUT = {
+  model: "bookingAsset",
+  method: "updateMany",
+  args: expect.objectContaining({
+    data: {
+      checkedOutAt: expect.any(Date),
+      checkedOutById: USER,
+      checkedInAt: null,
+      checkedInById: null,
+    },
+  }),
+};
+
 describe("only what would leave is refused", () => {
   it("lets the other items of an ongoing booking be scanned out while it holds an out-of-service asset", async () => {
     resetBookingWorld(fake, {
@@ -741,12 +764,14 @@ describe("only what would leave is refused", () => {
 
     expect(error).toBeNull();
     expect(mobileOutOfServiceRefusalFrom(error)).toBeNull();
-    // The scanned slice was stamped as sent out.
     expect(
       committedWrites(fake).some(
         (call) => call.model === "partialBookingCheckout"
       )
     ).toBe(true);
+    // The scanned slice was stamped as sent out; the drill's was not written.
+    expect(sliceWritesNaming(SAW)).toContainEqual(SENDS_OUT);
+    expect(sliceWritesNaming(DRILL)).toEqual([]);
   });
 
   it("does not hold a kit back over a member the booking already sent out", async () => {
@@ -776,6 +801,9 @@ describe("only what would leave is refused", () => {
         (call) => call.model === "partialBookingCheckout"
       )
     ).toBe(true);
+    // The body was stamped as sent out; the lens keeps its first stamp.
+    expect(sliceWritesNaming(BODY)).toContainEqual(SENDS_OUT);
+    expect(sliceWritesNaming(LENS)).toEqual([]);
   });
 
   it("checks out a reservation whose out-of-service asset was already sent out", async () => {
@@ -799,6 +827,9 @@ describe("only what would leave is refused", () => {
 
     expect(error).toBeNull();
     expect(mobileOutOfServiceRefusalFrom(error)).toBeNull();
+    // The saw was stamped as sent out; the drill keeps its first stamp.
+    expect(sliceWritesNaming(SAW)).toContainEqual(SENDS_OUT);
+    expect(sliceWritesNaming(DRILL)).toEqual([]);
   });
 });
 
@@ -885,7 +916,9 @@ describe("lock order", () => {
   /** The tables the transaction row-locked, in the order it locked them. */
   const lockedTables = () =>
     fake.log
-      .filter((call) => call.model === "$raw")
+      .filter(
+        (call) => call.model === "$raw" && /FOR UPDATE/.test(rawText(call.args))
+      )
       .map((call) => /FROM "(\w+)"/.exec(rawText(call.args))?.[1]);
 
   it("a partial check-out of a kit locks the kit row before its members' asset rows", async () => {

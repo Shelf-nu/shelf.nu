@@ -9,8 +9,8 @@
  * a test can say in what order a row lock and a guard's read ran; they answer
  * from `state.raw`, or with no rows. A
  * transaction runs its callback against the same client, between a `begin`
- * and a `commit` call of the model `$transaction` (see
- * {@link transactionCommitAfter}).
+ * and a `commit` call of the model `$transaction`, or a `rollback` when the
+ * callback throws (see {@link transactionCommitAfter}).
  *
  * Use it under `vi.mock("~/database/db.server", ...)` with a hoisted state:
  *
@@ -25,17 +25,23 @@
 
 /**
  * One call the fake received, in order. Raw queries use the model `$raw`; an
- * interactive transaction logs `$transaction` `begin` and `commit` around the
- * calls its callback made.
+ * interactive transaction logs `$transaction` `begin` and `commit` (or
+ * `rollback`) around the calls its callback made.
  */
-export type DbCall = { model: string; method: string; args: unknown };
+export type DbCall = {
+  model: string;
+  method: string;
+  args: unknown;
+  /** A raw query's interpolated values, in order (see {@link rawValues}). */
+  values?: unknown[];
+};
 
 /** What the fake reads from and records into. Mutate it between tests. */
 export type RecordingDbState = {
   log: DbCall[];
   /** Answers a read, such as `read("asset", "findMany", { where })`. */
   read: (model: string, method: string, args: unknown) => unknown;
-  /** Answers a write; without it a write answers `{ count: 0 }` or `{}`. */
+  /** Answers a write; without it, see {@link emptyWriteResult}. */
   write?: (model: string, method: string, args: unknown) => unknown;
   /**
    * Answers a raw query by its method and first argument (see
@@ -50,10 +56,22 @@ const WRITE_METHODS = new Set([
   "createManyAndReturn",
   "update",
   "updateMany",
+  "updateManyAndReturn",
   "upsert",
   "delete",
   "deleteMany",
 ]);
+
+/**
+ * What a write answers when the state has no `write`: no rows for the
+ * `AndReturn` writes, a zero count for the other `Many` writes, an empty row
+ * otherwise.
+ */
+function emptyWriteResult(method: string): unknown {
+  if (method.endsWith("AndReturn")) return [];
+  if (method.endsWith("Many")) return { count: 0 };
+  return {};
+}
 
 const RAW_METHODS = new Set([
   "$queryRaw",
@@ -81,9 +99,7 @@ export function createRecordingDb(state: RecordingDbState): object {
               return Promise.resolve(
                 state.write
                   ? state.write(model, method, args)
-                  : method.endsWith("Many")
-                  ? { count: 0 }
-                  : {}
+                  : emptyWriteResult(method)
               );
             }
             try {
@@ -108,7 +124,17 @@ export function createRecordingDb(state: RecordingDbState): object {
               method: "begin",
               args: null,
             });
-            const result = await (arg as (tx: unknown) => unknown)(client);
+            let result: unknown;
+            try {
+              result = await (arg as (tx: unknown) => unknown)(client);
+            } catch (error) {
+              state.log.push({
+                model: "$transaction",
+                method: "rollback",
+                args: null,
+              });
+              throw error;
+            }
             state.log.push({
               model: "$transaction",
               method: "commit",
@@ -118,8 +144,13 @@ export function createRecordingDb(state: RecordingDbState): object {
           };
         }
         if (typeof prop === "string" && RAW_METHODS.has(prop)) {
-          return (query: unknown) => {
-            state.log.push({ model: "$raw", method: prop, args: query });
+          return (query: unknown, ...values: unknown[]) => {
+            state.log.push({
+              model: "$raw",
+              method: prop,
+              args: query,
+              values,
+            });
             return Promise.resolve(state.raw ? state.raw(prop, query) : []);
           };
         }
@@ -150,8 +181,8 @@ export function writesIn(log: DbCall[], allowedModels: string[] = []) {
 /**
  * Where the call at `index` is committed: the index of the `commit` that
  * closes the outermost transaction it ran in, or `index` itself when it ran
- * outside any transaction. A rolled-back transaction logs no `commit`, so
- * a call in one has none: -1.
+ * outside any transaction. A call in a transaction closed by a `rollback`, or
+ * not closed at all, never committed: -1.
  *
  * @param log - The fake's call log
  * @param index - A call's position in `log`
@@ -159,16 +190,18 @@ export function writesIn(log: DbCall[], allowedModels: string[] = []) {
 export function transactionCommitAfter(log: DbCall[], index: number): number {
   const isMarker = (call: DbCall, method: string) =>
     call.model === "$transaction" && call.method === method;
+  const closes = (call: DbCall) =>
+    isMarker(call, "commit") || isMarker(call, "rollback");
   let depth = 0;
   for (const call of log.slice(0, index)) {
     if (isMarker(call, "begin")) depth += 1;
-    if (isMarker(call, "commit")) depth -= 1;
+    if (closes(call)) depth -= 1;
   }
   if (depth === 0) return index;
   for (let i = index + 1; i < log.length; i += 1) {
     if (isMarker(log[i], "begin")) depth += 1;
-    if (isMarker(log[i], "commit")) depth -= 1;
-    if (depth === 0) return i;
+    if (closes(log[i])) depth -= 1;
+    if (depth === 0) return isMarker(log[i], "commit") ? i : -1;
   }
   return -1;
 }
@@ -185,6 +218,28 @@ export function rawText(query: unknown): string {
     return String((query as { sql: unknown }).sql);
   }
   return "";
+}
+
+/**
+ * The values a recorded raw query was given, flattened: an array value
+ * (`= ANY(${ids})`) and a `Prisma.join(ids)` list give their items.
+ *
+ * @param call - A `$raw` call from the fake's log
+ */
+export function rawValues(call: DbCall): unknown[] {
+  const flatten = (value: unknown): unknown[] => {
+    if (Array.isArray(value)) return value.flatMap(flatten);
+    if (
+      value &&
+      typeof value === "object" &&
+      "strings" in value &&
+      "values" in value
+    ) {
+      return flatten(value.values);
+    }
+    return [value];
+  };
+  return flatten(call.values ?? []);
 }
 
 /**
