@@ -150,7 +150,7 @@ describe("AssetProblemReportsCard", () => {
     // The link opens the list already searched by this asset's name.
     expect(screen.getByRole("link", { name: "Issues" })).toHaveAttribute(
       "href",
-      "/problem-reports?s=ZZ%20Camera"
+      "/issues?s=ZZ%20Camera"
     );
   });
 

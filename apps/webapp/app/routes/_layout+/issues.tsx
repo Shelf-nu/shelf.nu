@@ -3,7 +3,7 @@
  *
  * Holds the breadcrumb and the error boundary for the Issues pages.
  *
- * @see {@link file://./problem-reports._index.tsx}
+ * @see {@link file://./issues._index.tsx}
  */
 import { Link, Outlet } from "react-router";
 import { ErrorContent } from "~/components/errors";
@@ -19,7 +19,7 @@ export function loader() {
 
 /** The breadcrumb every Issues page starts with. */
 export const handle = {
-  breadcrumb: () => <Link to="/problem-reports">Issues</Link>,
+  breadcrumb: () => <Link to="/issues">Issues</Link>,
 };
 
 /** Renders the matched child route. */

@@ -120,7 +120,7 @@ describe.skipIf(!DATABASE_URL)("problem report status (real database)", () => {
   }
 
   function listRequest(query = "") {
-    return new Request(`http://localhost/problem-reports${query}`);
+    return new Request(`http://localhost/issues${query}`);
   }
 
   beforeAll(async () => {

@@ -11,7 +11,7 @@
  *
  * @see {@link file://./list.server.ts} - the reads
  * @see {@link file://./service.server.ts} - sending a report
- * @see {@link file://../../routes/_layout+/problem-reports._index.tsx}
+ * @see {@link file://../../routes/_layout+/issues._index.tsx}
  */
 import { db } from "~/database/db.server";
 import { recordEvent } from "~/modules/activity-event/service.server";

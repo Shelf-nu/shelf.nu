@@ -12,7 +12,7 @@
  *
  * @see {@link file://./resolution.server.ts} - marking a report resolved
  * @see {@link file://./status-filter.ts} - the list's views
- * @see {@link file://../../routes/_layout+/problem-reports._index.tsx}
+ * @see {@link file://../../routes/_layout+/issues._index.tsx}
  * @see {@link file://../../routes/_layout+/assets.$assetId.overview.tsx}
  */
 import type { Prisma } from "@prisma/client";

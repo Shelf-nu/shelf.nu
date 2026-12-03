@@ -8,7 +8,7 @@
  * matrix as a member holding one role; only the membership lookup and the
  * reads and writes behind the gate are replaced.
  *
- * @see {@link file://../../../app/routes/_layout+/problem-reports._index.tsx}
+ * @see {@link file://../../../app/routes/_layout+/issues._index.tsx}
  */
 import { OrganizationRoles } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -50,7 +50,7 @@ vi.mock("@sentry/react-router", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-import { action, loader } from "~/routes/_layout+/problem-reports._index";
+import { action, loader } from "~/routes/_layout+/issues._index";
 import { ShelfError } from "~/utils/error";
 
 const MAY = [
@@ -76,7 +76,7 @@ function load(query = "") {
     createLoaderArgs({
       context,
       params: {},
-      request: new Request(`http://localhost/problem-reports${query}`),
+      request: new Request(`http://localhost/issues${query}`),
     })
   );
 }
@@ -90,7 +90,7 @@ function submit(fields: Record<string, string>) {
     createActionArgs({
       context,
       params: {},
-      request: new Request("http://localhost/problem-reports", {
+      request: new Request("http://localhost/issues", {
         method: "POST",
         body: new URLSearchParams(fields),
       }),

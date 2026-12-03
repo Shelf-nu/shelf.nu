@@ -6,7 +6,7 @@
  * schema here and the button builds its form from the same names.
  *
  * @see {@link file://./status-button.tsx}
- * @see {@link file://../../routes/_layout+/problem-reports._index.tsx}
+ * @see {@link file://../../routes/_layout+/issues._index.tsx}
  */
 import { z } from "zod";
 
@@ -15,7 +15,7 @@ import { z } from "zod";
  * `?index` is required: without it the request goes to the layout route
  * above the list, which has no action, and is refused with a 405.
  */
-export const PROBLEM_REPORT_STATUS_ACTION = "/problem-reports?index";
+export const PROBLEM_REPORT_STATUS_ACTION = "/issues?index";
 
 /** The form a status button sends. */
 export const ProblemReportStatusFormSchema = z.object({

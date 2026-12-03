@@ -77,11 +77,7 @@ export function AssetProblemReportsCard({
       <div className="flex items-center justify-between gap-4 border-b px-4 py-3">
         <h5>Open issues{hasReports ? ` (${total})` : ""}</h5>
 
-        <Button
-          to="/problem-reports"
-          variant="block-link-gray"
-          className="!mt-0"
-        >
+        <Button to="/issues" variant="block-link-gray" className="!mt-0">
           View all
         </Button>
       </div>
@@ -111,7 +107,7 @@ export function AssetProblemReportsCard({
           See {hidden === 1 ? "it" : "them"} in{" "}
           {/* Opens the list searched by this asset's name, in the open view. */}
           <Button
-            to={`/problem-reports?s=${encodeURIComponent(asset.title)}`}
+            to={`/issues?s=${encodeURIComponent(asset.title)}`}
             variant="link"
           >
             Issues

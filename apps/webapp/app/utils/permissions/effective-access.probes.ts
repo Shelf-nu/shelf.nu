@@ -1278,7 +1278,7 @@ export function buildEffectiveAccessSnapshot(): Record<string, unknown> {
   );
 
   // Issues (problem reports): the list and the asset overview card need
-  // `problemReport:read` (routes/_layout+/problem-reports._index.tsx loader,
+  // `problemReport:read` (routes/_layout+/issues._index.tsx loader,
   // assets.$assetId.overview.tsx loader); "Mark resolved" and "Reopen" need
   // `problemReport:update` (the list route's action).
   snapshot["problem-reports:read"] = perRoleSet((roles) =>

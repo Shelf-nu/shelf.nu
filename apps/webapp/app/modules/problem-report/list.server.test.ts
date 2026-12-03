@@ -39,7 +39,7 @@ import {
 function list(query = "") {
   return getPaginatedProblemReports({
     organizationId: "org-1",
-    request: new Request(`http://localhost/problem-reports${query}`),
+    request: new Request(`http://localhost/issues${query}`),
   });
 }
 

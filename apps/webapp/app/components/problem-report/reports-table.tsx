@@ -8,7 +8,7 @@
  * What is open and what was just said is decided in `list-state.ts`; this
  * file lays the rows out and wires their controls to it.
  *
- * @see {@link file://../../routes/_layout+/problem-reports._index.tsx}
+ * @see {@link file://../../routes/_layout+/issues._index.tsx}
  * @see {@link file://./list-state.ts}
  * @see {@link file://./status-button.tsx}
  */
@@ -23,7 +23,7 @@ import { DateS } from "~/components/shared/date";
 import { Td, Th } from "~/components/table";
 import type { ProblemReportListItem } from "~/modules/problem-report/list.server";
 import type { ProblemReportStatusFilter as StatusFilterValue } from "~/modules/problem-report/status-filter";
-import type { loader } from "~/routes/_layout+/problem-reports._index";
+import type { loader } from "~/routes/_layout+/issues._index";
 import { tw } from "~/utils/tw";
 import type { ProblemReportsListState } from "./list-state";
 import { useProblemReportsListState } from "./list-state";

@@ -243,7 +243,7 @@ export function useSidebarNavItems() {
       // A Personal workspace has one person and Report an issue is refused
       // there, so its list could only ever be empty.
       hidden: !can("problemReports") || isPersonalOrganization,
-      to: "/problem-reports",
+      to: "/issues",
     },
     {
       type: "child",

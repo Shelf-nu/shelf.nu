@@ -104,7 +104,7 @@ describe("ProblemReportStatusButton", () => {
 
     const [action, fields] = submitted.mock.calls[0];
     // The list is an index route: its action only answers with `?index`.
-    expect(action).toBe("/problem-reports?index");
+    expect(action).toBe("/issues?index");
     expect(ProblemReportStatusFormSchema.parse(fields)).toEqual({
       reportId: "report-1",
       intent: "resolve",
