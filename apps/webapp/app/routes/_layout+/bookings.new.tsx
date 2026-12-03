@@ -288,6 +288,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
     let standaloneAssetIds = assetIds?.length ? assetIds : [];
     /** Archived kit members left out of the booking, for the toast below. */
     let archivedMembersLeftOut = 0;
+    const kitMemberIds = new Set<string>();
 
     if (kitIds.length > 0) {
       [kitSlices, archivedMembersLeftOut] = await Promise.all([
@@ -310,8 +311,9 @@ export async function action({ context, request }: ActionFunctionArgs) {
           shouldBeCaptured: false,
         });
       }
-      // Subtract kit members so a kit member is never written as BOTH a kit
-      // slice and a standalone row (which would duplicate it on the booking).
+      // Collect kit members so they can be subtracted from standaloneAssetIds
+      // after any select-all expansion (otherwise a kit member would be written
+      // as BOTH a kit slice and a standalone row).
       // Read the membership itself, not `kitSlices`: those leave out archived
       // members (a kit books without them), and an archived member left in the
       // standalone bucket makes `createBooking` refuse the whole booking.
@@ -319,10 +321,9 @@ export async function action({ context, request }: ActionFunctionArgs) {
         where: { kitId: { in: kitIds }, kit: { organizationId } },
         select: { assetId: true },
       });
-      const kitMemberIds = new Set(kitMemberships.map((m) => m.assetId));
-      standaloneAssetIds = standaloneAssetIds.filter(
-        (id) => !kitMemberIds.has(id)
-      );
+      for (const membership of kitMemberships) {
+        kitMemberIds.add(membership.assetId);
+      }
     }
 
     if (standaloneAssetIds.includes(ALL_SELECTED_KEY)) {
@@ -360,6 +361,12 @@ export async function action({ context, request }: ActionFunctionArgs) {
         ),
         bookableScope: resolveBookableListScope({ access, userId }),
       });
+    }
+
+    if (kitMemberIds.size > 0) {
+      standaloneAssetIds = standaloneAssetIds.filter(
+        (id) => !kitMemberIds.has(id)
+      );
     }
 
     const booking = await createBooking({

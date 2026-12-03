@@ -710,4 +710,58 @@ describe("bookings/new - select all expansion", () => {
       })
     );
   });
+
+  it("subtracts kit members from standaloneAssetIds after ALL_SELECTED_KEY expansion", async () => {
+    const { resolveAssetIdsForBulkOperation } = await import(
+      "~/modules/asset/bulk-operations-helper.server"
+    );
+    const { ALL_SELECTED_KEY } = await import("~/utils/list");
+
+    requirePermissionMock.mockResolvedValue(buildSelectAllPermissionResult());
+    mockGetTeamMember.mockResolvedValue({
+      id: "team-member-123",
+      userId: "user-456",
+    });
+    const kitSlice = {
+      assetKitId: "ak-1",
+      assetId: "asset-kit-member",
+      kitId: "kit-1",
+      quantity: 1,
+    };
+    vi.mocked(buildKitSlicesForBooking).mockResolvedValue([kitSlice]);
+    dbMocks.assetKit.findMany.mockResolvedValue([
+      { assetId: "asset-kit-member" },
+    ]);
+    vi.mocked(resolveAssetIdsForBulkOperation).mockResolvedValue([
+      "asset-kit-member",
+      "asset-standalone",
+    ]);
+
+    const formData = new FormData();
+    formData.set("name", "Kit + Select All Booking");
+    formData.set("startDate", "2024-01-01T10:00");
+    formData.set("endDate", "2024-01-02T10:00");
+    formData.set(
+      "custodian",
+      JSON.stringify({ id: "team-member-123", name: "Valid Team Member" })
+    );
+    formData.set("kitId", "kit-1");
+    formData.append("assetIds[]", ALL_SELECTED_KEY);
+    formData.set("currentSearchParams", "status=active");
+
+    const request = new Request("https://example.com/bookings/new", {
+      method: "POST",
+      body: formData,
+    });
+
+    const response = await action(createActionArgs({ request }));
+
+    expect((response as Response).status).toBe(302);
+    expect(vi.mocked(createBooking)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        assetIds: ["asset-standalone"],
+        kitSlices: [kitSlice],
+      })
+    );
+  });
 });
