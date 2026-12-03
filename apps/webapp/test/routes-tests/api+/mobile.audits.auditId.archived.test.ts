@@ -221,7 +221,8 @@ describe("GET /api/mobile/audits/:auditId out-of-service stamps", () => {
       {
         id: "scan-2",
         code: "qr-2",
-        assetId: null,
+        // `getAuditScans` sends a scan of a deleted asset with an empty id.
+        assetId: "",
         assetTitle: "Deleted thing",
         isExpected: false,
         scannedAt: new Date("2026-12-01T00:00:00.000Z"),
@@ -269,7 +270,7 @@ describe("GET /api/mobile/audits/:auditId out-of-service stamps", () => {
       body.existingScans.map((s) => [s.assetId, s.outOfServiceAt])
     ).toEqual([
       ["asset-out-of-service", OUT_OF_SERVICE_AT.toISOString()],
-      [null, null],
+      ["", null],
     ]);
   });
 
