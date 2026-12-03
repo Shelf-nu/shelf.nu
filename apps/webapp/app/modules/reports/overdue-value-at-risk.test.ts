@@ -1,0 +1,212 @@
+/**
+ * Tests for the value at risk on an overdue booking: the value of the units
+ * still out, never of units booked but not sent, nor of units back.
+ *
+ * @see {@link file://./overdue-value-at-risk.ts}
+ */
+import { describe, expect, it } from "vitest";
+import {
+  computeOverdueValueAtRisk,
+  type OverdueBookingSlice,
+} from "./overdue-value-at-risk";
+
+const OUT_AT = new Date("2026-11-01T09:00:00Z");
+const IN_AT = new Date("2026-11-05T09:00:00Z");
+
+/** A pool slice of pencils at 2 each, booked loose. */
+function pencilsLoose(
+  overrides: Partial<OverdueBookingSlice> = {}
+): OverdueBookingSlice {
+  return {
+    id: "ba-loose",
+    quantity: 10,
+    assetKitId: null,
+    checkedOutAt: OUT_AT,
+    checkedInAt: null,
+    checkedOutQuantity: 10,
+    asset: { id: "asset-pencils", type: "QUANTITY_TRACKED", valuation: 2 },
+    ...overrides,
+  };
+}
+
+/** 4 more pencils booked through a kit. */
+function pencilsInKit(
+  overrides: Partial<OverdueBookingSlice> = {}
+): OverdueBookingSlice {
+  return {
+    id: "ba-kit",
+    quantity: 4,
+    assetKitId: "ak-1",
+    checkedOutAt: OUT_AT,
+    checkedInAt: null,
+    checkedOutQuantity: 4,
+    asset: { id: "asset-pencils", type: "QUANTITY_TRACKED", valuation: 2 },
+    ...overrides,
+  };
+}
+
+/** One drill worth 150. */
+function drill(
+  overrides: Partial<OverdueBookingSlice> = {}
+): OverdueBookingSlice {
+  return {
+    id: "ba-drill",
+    quantity: 1,
+    assetKitId: null,
+    checkedOutAt: OUT_AT,
+    checkedInAt: null,
+    checkedOutQuantity: 1,
+    asset: { id: "asset-drill", type: "INDIVIDUAL", valuation: 150 },
+    ...overrides,
+  };
+}
+
+describe("computeOverdueValueAtRisk", () => {
+  it("values a pool with nothing back at every unit sent out", () => {
+    expect(
+      computeOverdueValueAtRisk({
+        bookingAssets: [pencilsLoose()],
+        checkoutSessions: [],
+        dispositionLogs: [],
+      })
+    ).toBe(20);
+  });
+
+  it("leaves out the units already back", () => {
+    // 6 of the 10 returned: 4 still out, at 2 each.
+    expect(
+      computeOverdueValueAtRisk({
+        bookingAssets: [pencilsLoose()],
+        checkoutSessions: [],
+        dispositionLogs: [
+          { assetId: "asset-pencils", bookingAssetId: "ba-loose", quantity: 6 },
+        ],
+      })
+    ).toBe(8);
+  });
+
+  it("leaves out units booked but never sent out", () => {
+    // 10 booked, a scan sent 4, all 4 came back: nothing is out.
+    expect(
+      computeOverdueValueAtRisk({
+        bookingAssets: [pencilsLoose({ checkedOutQuantity: 4 })],
+        checkoutSessions: [
+          {
+            assetIds: ["asset-pencils"],
+            quantities: [4],
+            bookingAssetIds: ["ba-loose"],
+          },
+        ],
+        dispositionLogs: [
+          { assetId: "asset-pencils", bookingAssetId: "ba-loose", quantity: 4 },
+        ],
+      })
+    ).toBe(0);
+  });
+
+  it("values a slice sent out with the Check out button at its booked units", () => {
+    // The button stamps the marker and writes no session; an old row may
+    // carry no counter.
+    expect(
+      computeOverdueValueAtRisk({
+        bookingAssets: [pencilsLoose({ checkedOutQuantity: 0 })],
+        checkoutSessions: [],
+        dispositionLogs: [],
+      })
+    ).toBe(20);
+  });
+
+  it("values a pool slice that never left at nothing", () => {
+    expect(
+      computeOverdueValueAtRisk({
+        bookingAssets: [
+          pencilsLoose({ checkedOutAt: null, checkedOutQuantity: 0 }),
+        ],
+        checkoutSessions: [],
+        dispositionLogs: [],
+      })
+    ).toBe(0);
+  });
+
+  it("gives each slice its own returns", () => {
+    // The kit's 4 are back; the loose 10 are all still out.
+    expect(
+      computeOverdueValueAtRisk({
+        bookingAssets: [pencilsLoose(), pencilsInKit()],
+        checkoutSessions: [],
+        dispositionLogs: [
+          { assetId: "asset-pencils", bookingAssetId: "ba-kit", quantity: 4 },
+        ],
+      })
+    ).toBe(20);
+  });
+
+  it("spreads returns that name no slice over the slices that went out", () => {
+    // The loose slice sent 4 of its 10, the kit sent its 4. Eight untagged
+    // returns bring both back; none of them can land on loose units that
+    // never left.
+    expect(
+      computeOverdueValueAtRisk({
+        bookingAssets: [
+          pencilsInKit(),
+          pencilsLoose({ checkedOutQuantity: 4 }),
+        ],
+        checkoutSessions: [
+          {
+            assetIds: ["asset-pencils"],
+            quantities: [4],
+            bookingAssetIds: ["ba-loose"],
+          },
+        ],
+        dispositionLogs: [
+          { assetId: "asset-pencils", bookingAssetId: null, quantity: 8 },
+        ],
+      })
+    ).toBe(0);
+  });
+
+  it("values an individual asset while it is out on the booking", () => {
+    expect(
+      computeOverdueValueAtRisk({
+        bookingAssets: [drill()],
+        checkoutSessions: [],
+        dispositionLogs: [],
+      })
+    ).toBe(150);
+  });
+
+  it("values an individual asset that is back, or never left, at nothing", () => {
+    expect(
+      computeOverdueValueAtRisk({
+        bookingAssets: [drill({ checkedInAt: IN_AT })],
+        checkoutSessions: [],
+        dispositionLogs: [],
+      })
+    ).toBe(0);
+    expect(
+      computeOverdueValueAtRisk({
+        bookingAssets: [drill({ checkedOutAt: null, checkedOutQuantity: 0 })],
+        checkoutSessions: [],
+        dispositionLogs: [],
+      })
+    ).toBe(0);
+  });
+
+  it("counts an asset with no valuation as worth nothing", () => {
+    expect(
+      computeOverdueValueAtRisk({
+        bookingAssets: [
+          pencilsLoose({
+            asset: {
+              id: "asset-pencils",
+              type: "QUANTITY_TRACKED",
+              valuation: null,
+            },
+          }),
+        ],
+        checkoutSessions: [],
+        dispositionLogs: [],
+      })
+    ).toBe(0);
+  });
+});
