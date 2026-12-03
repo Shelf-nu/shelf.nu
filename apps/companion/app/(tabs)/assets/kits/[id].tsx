@@ -14,7 +14,7 @@ import {
   isOutOfService,
   kitsWithOutOfServiceAssetsRefusal,
 } from "@shelf/labels";
-import { useState, useCallback } from "react";
+import { useState, useCallback, useRef } from "react";
 import {
   View,
   Text,
@@ -105,19 +105,29 @@ export default function KitDetailScreen() {
   const [showCustodyPicker, setShowCustodyPicker] = useState(false);
   const [showLocationPicker, setShowLocationPicker] = useState(false);
 
+  // Number of the newest load. Loads overlap (a focus reload, a pull to
+  // refresh, the refresh after a custody or location change), and they can
+  // answer in any order.
+  const latestLoadRef = useRef(0);
+
   /**
    * Loads the kit. `initial` swaps the screen for the spinner while it runs,
    * `refresh` shows the pull-to-refresh spinner, and `focus` reloads in place,
    * so the spinner shows only while no kit is on screen yet.
+   *
+   * Only the newest load writes its answer, error and spinners, so an older
+   * response that arrives late never replaces newer data.
    */
   const fetchKit = useCallback(
     async (mode: "initial" | "refresh" | "focus" = "initial") => {
       if (!id || !currentOrg) return;
+      const load = ++latestLoadRef.current;
       if (mode === "initial") setIsLoading(true);
       if (mode === "refresh") setIsRefreshing(true);
       setError(null);
 
       const { data, error: fetchErr } = await api.kit(id, currentOrg.id);
+      if (load !== latestLoadRef.current) return;
       if (fetchErr || !data) {
         setError(fetchErr || "Failed to load kit");
       } else {
