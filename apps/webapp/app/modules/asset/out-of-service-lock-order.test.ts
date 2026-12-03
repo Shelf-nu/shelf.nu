@@ -131,6 +131,13 @@ function modelLock(modelId: string): number {
   );
 }
 
+/** Log position of the transaction's `begin` or `commit` marker, or -1. */
+function transactionMarker(method: "begin" | "commit"): number {
+  return fake.log.findIndex(
+    (call) => call.model === "$transaction" && call.method === method
+  );
+}
+
 /** Log position of the asset write, or -1. */
 function assetWrite(): number {
   return fake.log.findIndex(
@@ -160,7 +167,7 @@ beforeEach(() => {
 });
 
 describe("taking an asset out of service", () => {
-  it("locks the asset's model before the asset row", async () => {
+  it("locks the asset's model, then the asset row, in the transaction that writes it", async () => {
     await takeAssetOutOfService({
       assetId: ASSET_ID,
       organizationId: ORG,
@@ -169,9 +176,13 @@ describe("taking an asset out of service", () => {
       until: null,
     });
 
-    const modelLock = lockOn("AssetModel");
-    expect(modelLock).toBeGreaterThanOrEqual(0);
-    expect(lockOn("Asset")).toBeGreaterThan(modelLock);
+    expectInOrder({
+      begin: transactionMarker("begin"),
+      "lock the model": lockOn("AssetModel"),
+      "lock the asset": lockOn("Asset"),
+      "write the asset": assetWrite(),
+      commit: transactionMarker("commit"),
+    });
   });
 
   it("takes no model lock for an asset without a model", async () => {
@@ -186,7 +197,12 @@ describe("taking an asset out of service", () => {
     });
 
     expect(lockOn("AssetModel")).toBe(-1);
-    expect(lockOn("Asset")).toBeGreaterThanOrEqual(0);
+    expectInOrder({
+      begin: transactionMarker("begin"),
+      "lock the asset": lockOn("Asset"),
+      "write the asset": assetWrite(),
+      commit: transactionMarker("commit"),
+    });
   });
 
   it("also locks the model the asset was moved to after the first read, before writing", async () => {
@@ -206,12 +222,13 @@ describe("taking an asset out of service", () => {
       "lock the asset": lockOn("Asset"),
       "lock model-new": modelLock("model-new"),
       "write the asset": assetWrite(),
+      commit: transactionMarker("commit"),
     });
   });
 });
 
 describe("putting an asset back in service", () => {
-  it("locks the asset's model before the asset row", async () => {
+  it("locks the asset's model, then the asset row, in the transaction that writes it", async () => {
     fake.outOfService = true;
 
     await putAssetBackInService({
@@ -220,9 +237,13 @@ describe("putting an asset back in service", () => {
       userId: USER,
     });
 
-    const modelLock = lockOn("AssetModel");
-    expect(modelLock).toBeGreaterThanOrEqual(0);
-    expect(lockOn("Asset")).toBeGreaterThan(modelLock);
+    expectInOrder({
+      begin: transactionMarker("begin"),
+      "lock the model": lockOn("AssetModel"),
+      "lock the asset": lockOn("Asset"),
+      "write the asset": assetWrite(),
+      commit: transactionMarker("commit"),
+    });
   });
 
   it("also locks the model the asset was moved to after the first read, before writing", async () => {
@@ -240,6 +261,7 @@ describe("putting an asset back in service", () => {
       "lock the asset": lockOn("Asset"),
       "lock model-new": modelLock("model-new"),
       "write the asset": assetWrite(),
+      commit: transactionMarker("commit"),
     });
   });
 });

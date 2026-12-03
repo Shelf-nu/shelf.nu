@@ -30,6 +30,7 @@ import type { DbCall } from "@helpers/recording-db";
 import {
   idsOf,
   rawText,
+  rawValues,
   transactionCommitAfter,
   writesIn,
 } from "@helpers/recording-db";
@@ -477,14 +478,18 @@ function writes(allowedModels: string[] = []) {
   return writesIn(fake.log, allowedModels);
 }
 
+/** Whether `call` is a row lock on assets. */
+function isAssetRowLock(call: DbCall): boolean {
+  return (
+    call.model === "$raw" &&
+    /"Asset"/.test(rawText(call.args)) &&
+    /FOR UPDATE/.test(rawText(call.args))
+  );
+}
+
 /** Log position of the first asset row lock, or -1. */
 function firstAssetRowLock(): number {
-  return fake.log.findIndex(
-    (call) =>
-      call.model === "$raw" &&
-      /"Asset"/.test(rawText(call.args)) &&
-      /FOR UPDATE/.test(rawText(call.args))
-  );
+  return fake.log.findIndex(isAssetRowLock);
 }
 
 /** Log position of the last out-of-service read (asset or kit guard), or -1. */
@@ -1095,6 +1100,13 @@ describe("a kit member reinstated while the kit page puts the kit into custody",
     expect(kitWrite).toBeGreaterThanOrEqual(0);
     expect(transactionCommitAfter(fake.log, kitWrite)).toBe(-1);
     expect(recordEvents).not.toHaveBeenCalled();
+    // The drill's row is locked once the kit write reads it back, and the
+    // check that refuses it reads under that lock.
+    const drillLock = fake.log.findIndex(
+      (call) => isAssetRowLock(call) && rawValues(call).includes(BROKEN.id)
+    );
+    expect(drillLock).toBeGreaterThan(kitWrite);
+    expect(lastOutOfServiceRead()).toBeGreaterThan(drillLock);
   });
 });
 
@@ -1253,5 +1265,10 @@ describe("adding an out-of-service asset to a kit put into custody after the fir
     );
     expect(kitLock).toBeGreaterThanOrEqual(0);
     expect(firstAssetRowLock()).toBeGreaterThan(kitLock);
+    // The custodian that refuses the asset is read under the kit row lock.
+    const custodyRead = fake.log.findIndex(
+      (call) => call.model === "kitCustody" && call.method === "findUnique"
+    );
+    expect(custodyRead).toBeGreaterThan(kitLock);
   });
 });
