@@ -57,9 +57,11 @@ export function OutOfServiceDetails({
   const byName = by ? resolveUserDisplayName(by) : "";
 
   return (
+    // `minmax(0,1fr)`: a plain `1fr` column never narrows below the reason's
+    // longest word (a link or a serial), so that word would run past the card.
     <dl
       className={tw(
-        "grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm",
+        "grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm",
         className
       )}
     >
