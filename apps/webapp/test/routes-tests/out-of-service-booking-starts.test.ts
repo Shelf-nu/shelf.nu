@@ -739,6 +739,7 @@ describe("only what would leave is refused", () => {
       })
     );
 
+    expect(error).toBeNull();
     expect(mobileOutOfServiceRefusalFrom(error)).toBeNull();
     // The scanned slice was stamped as sent out.
     expect(
@@ -768,6 +769,7 @@ describe("only what would leave is refused", () => {
       })
     );
 
+    expect(error).toBeNull();
     expect(mobileOutOfServiceRefusalFrom(error)).toBeNull();
     expect(
       committedWrites(fake).some(
@@ -795,6 +797,7 @@ describe("only what would leave is refused", () => {
       })
     );
 
+    expect(error).toBeNull();
     expect(mobileOutOfServiceRefusalFrom(error)).toBeNull();
   });
 });
