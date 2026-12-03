@@ -177,21 +177,39 @@ function makeBooking({
 function makePayload({
   asset,
   bookedQuantity,
+  extraSlices = [],
   dispositionedBySlice = {},
+  dispositionBreakdownBySlice = {},
+  checkedOutBySlice = {},
 }: {
   asset: ReturnType<typeof makeQtAsset>;
   bookedQuantity: number;
+  /** More slices of the booking, after the standalone slice `ba-1`. */
+  extraSlices?: {
+    id: string;
+    quantity: number;
+    assetKitId: string | null;
+    asset: ReturnType<typeof makeQtAsset>;
+  }[];
   /** Units back per `BookingAsset.id`; the row above is slice `ba-1`. */
   dispositionedBySlice?: Record<string, number>;
+  /** The same units, split by category, per `BookingAsset.id`. */
+  dispositionBreakdownBySlice?: Record<
+    string,
+    { returned: number; consumed: number; lost: number; damaged: number }
+  >;
+  /** Units checked out so far per `BookingAsset.id`. */
+  checkedOutBySlice?: Record<string, number>;
 }) {
   return {
     error: null,
     bookingAssets: [
       { id: "ba-1", quantity: bookedQuantity, assetKitId: null, asset },
+      ...extraSlices,
     ],
     dispositionedBySlice,
-    dispositionBreakdownBySlice: {},
-    checkedOutByAsset: {},
+    dispositionBreakdownBySlice,
+    checkedOutBySlice,
   };
 }
 
@@ -323,7 +341,7 @@ describe("BookingAssetsSidebar QT stock badges", () => {
   it("does NOT render any stock badge for an asset that is already CHECKED_OUT, even though bookedQuantity exceeds bookable", async () => {
     // Global asset.status CHECKED_OUT (quick-checkout, all-at-once path) —
     // `effectiveStatus` falls through to this raw status since none of the
-    // sidebar's own qty-progress branches apply (no checkedOutByAsset /
+    // sidebar's own qty-progress branches apply (no checkedOutBySlice /
     // dispositionedBySlice entries supplied).
     const asset = makeQtAsset({ status: "CHECKED_OUT" });
     const booking = makeBooking({ status: "ONGOING" });
@@ -393,6 +411,102 @@ describe("BookingAssetsSidebar units back per slice", () => {
     expect(screen.getByText("/ 2")).toBeInTheDocument();
     expect(screen.getByText("2")).toBeInTheDocument();
     expect(screen.queryByText("3")).not.toBeInTheDocument();
+  });
+
+  it("splits the units back by category from the row's own slice", async () => {
+    const asset = makeQtAsset({ status: "CHECKED_OUT" });
+    fetcher.data = makePayload({
+      asset,
+      bookedQuantity: 5,
+      dispositionedBySlice: { "ba-1": 3, "ba-2-kit": 4 },
+      dispositionBreakdownBySlice: {
+        "ba-1": { returned: 2, consumed: 0, lost: 0, damaged: 1 },
+        "ba-2-kit": { returned: 0, consumed: 0, lost: 4, damaged: 0 },
+      },
+    });
+
+    render(
+      <BookingAssetsSidebar booking={makeBooking({ status: "ONGOING" })} />
+    );
+
+    await openSidebar();
+    await screen.findByTestId("asset-status-badge");
+    await userEvent.setup().hover(screen.getByText("/ 5"));
+
+    // Radix renders the tooltip twice (visible + screen-reader copy).
+    const damaged = await screen.findAllByText("Damaged");
+    expect(damaged.length).toBeGreaterThan(0);
+    // The other slice's 4 lost units are not this row's.
+    expect(screen.queryByText("Lost")).not.toBeInTheDocument();
+  });
+
+  it("counts units checked out so far on the row's own slice", async () => {
+    // 1 of this slice's 5 units is out. The 2 out on the pool's kit slice
+    // belong to that row.
+    const asset = makeQtAsset({ status: "AVAILABLE" });
+    fetcher.data = makePayload({
+      asset,
+      bookedQuantity: 5,
+      checkedOutBySlice: { "ba-1": 1, "ba-2-kit": 2 },
+    });
+
+    render(
+      <BookingAssetsSidebar booking={makeBooking({ status: "ONGOING" })} />
+    );
+
+    await openSidebar();
+    await screen.findByTestId("asset-status-badge");
+
+    expect(screen.getByText("/ 5")).toBeInTheDocument();
+    expect(screen.getByText("1")).toBeInTheDocument();
+    expect(screen.queryByText("3")).not.toBeInTheDocument();
+  });
+
+  it("reads a slice with all of its units out as checked out", async () => {
+    // The pool's kit slice is still in, so the asset itself stays AVAILABLE;
+    // this row's 2 of 2 units are out with none back.
+    const asset = makeQtAsset({ status: "AVAILABLE" });
+    fetcher.data = makePayload({
+      asset,
+      bookedQuantity: 2,
+      checkedOutBySlice: { "ba-1": 2 },
+    });
+
+    render(
+      <BookingAssetsSidebar booking={makeBooking({ status: "ONGOING" })} />
+    );
+
+    await openSidebar();
+    const badge = await screen.findByTestId("asset-status-badge");
+
+    expect(badge).toHaveTextContent("CHECKED_OUT");
+  });
+
+  it("draws one row per slice when two slices of an asset are both loose", async () => {
+    // A loose slice, and a kit slice whose kit is no longer among the asset's
+    // memberships: both land in the loose bucket and must not overwrite each
+    // other.
+    const asset = makeQtAsset({ status: "AVAILABLE" });
+    fetcher.data = makePayload({
+      asset,
+      bookedQuantity: 2,
+      extraSlices: [
+        { id: "ba-2-kit", quantity: 3, assetKitId: "ak-gone", asset },
+      ],
+    });
+
+    render(
+      <BookingAssetsSidebar
+        booking={makeBooking({ status: "RESERVED", assetCount: 2 })}
+      />
+    );
+
+    await openSidebar();
+    await screen.findAllByTestId("asset-status-badge");
+
+    expect(screen.getAllByTestId("asset-status-badge")).toHaveLength(2);
+    expect(screen.getByText(/×\s*2/)).toBeInTheDocument();
+    expect(screen.getByText(/×\s*3/)).toBeInTheDocument();
   });
 
   it("shows the plain booked count for a slice with nothing back", async () => {

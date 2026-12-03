@@ -48,7 +48,10 @@ import { useCurrentOrganization } from "~/hooks/use-current-organization";
 import { useRoleAccess } from "~/hooks/use-role-access";
 import { isQuantityTracked } from "~/modules/asset/utils";
 import { resolveDisplayCode } from "~/modules/barcode/display";
-import { resolveQtyStockBadgeVariant } from "~/utils/booking-assets";
+import {
+  isBookingRowQtyFullyCheckedOut,
+  resolveQtyStockBadgeVariant,
+} from "~/utils/booking-assets";
 import {
   canAssignModelUnits,
   getOutstandingModelRequests,
@@ -208,19 +211,15 @@ type SidebarPayload = {
    */
   dispositionBreakdownBySlice: Record<string, DispositionBreakdown>;
   /**
-   * `assetId → checkedOutQuantity` (sum of progressive
-   * PartialBookingCheckout slices across every row of that asset). Drives the
+   * `BookingAsset.id → checkedOutQuantity` (units of that slice sent out by
+   * progressive `PartialBookingCheckout` sessions). Drives the
    * `PARTIALLY_CHECKED_OUT_QTY_PENDING_RETURN` (amber, "partially checked
-   * out, no returns yet") badge, mirroring the per-row treatment on the
-   * booking overview. Aggregated at the asset level because the sidebar
-   * renders one row per asset.
-   *
-   * Multi-slice tie-break: if a multi-slice asset has one slice partly IN
-   * (any disposition) and another still fully OUT, the check-IN signal wins
-   * at this aggregate level — consistent with the existing
-   * `PARTIALLY_CHECKED_OUT_QTY` precedence in this component.
+   * out, no returns yet") badge and the `checkedOut / booked` counter,
+   * mirroring the per-row treatment on the booking overview. Keyed by slice
+   * for the same reason as `dispositionedBySlice`. Slices with nothing out
+   * through a session are absent.
    */
-  checkedOutByAsset: Record<string, number>;
+  checkedOutBySlice: Record<string, number>;
   /**
    * Always `null` on the success path — `payload()` stamps it onto every
    * response it builds. Modelled explicitly so the discriminant below reads as
@@ -362,8 +361,11 @@ function groupAssets(bookingAssets: BookingWithAssets["bookingAssets"]) {
   });
 
   individualAssets.forEach((asset) => {
-    itemsMap.set(`asset-${asset.id}`, {
-      id: `asset-${asset.id}`,
+    // Keyed by the slice, not the asset: an asset can have two rows here (a
+    // loose slice, and a kit slice whose kit could not be resolved), and an
+    // asset key would let one overwrite the other.
+    itemsMap.set(`asset-${asset.bookingAssetId}`, {
+      id: `asset-${asset.bookingAssetId}`,
       type: "asset",
       assets: [asset],
     });
@@ -383,14 +385,14 @@ function AssetTitleAndStatus({
   bookingStatus,
   dispositionedBySlice,
   dispositionBreakdownBySlice,
-  checkedOutByAsset,
+  checkedOutBySlice,
   availableUnitsByAsset,
 }: {
   asset: SidebarAsset;
   bookingStatus: BookingStatus;
   dispositionedBySlice?: Record<string, number>;
   dispositionBreakdownBySlice?: Record<string, DispositionBreakdown>;
-  checkedOutByAsset?: Record<string, number>;
+  checkedOutBySlice?: Record<string, number>;
   /**
    * Per-asset workspace-availability lookup (`{ bookable, physicalNow }`).
    * Drives the `InsufficientStockBadge` / `PendingReturnBadge` rendered
@@ -415,10 +417,9 @@ function AssetTitleAndStatus({
     : null;
   const qtyBooked = asset.bookedQuantity ?? 0;
   const qtyDispositioned = dispositionedBySlice?.[asset.bookingAssetId] ?? 0;
-  // Total units progressively checked OUT across every slice of this asset
-  // in this booking. Aggregated at the asset level because the sidebar
-  // collapses multi-slice assets into one row.
-  const qtyCheckedOut = checkedOutByAsset?.[asset.id] ?? 0;
+  // Units of THIS slice progressively checked out. Like the units back
+  // above, it is per slice: the row's booked quantity is the slice's.
+  const qtyCheckedOut = checkedOutBySlice?.[asset.bookingAssetId] ?? 0;
   const qtyRemaining = Math.max(0, qtyBooked - qtyDispositioned);
   const qtyBreakdown: DispositionBreakdown | undefined =
     dispositionBreakdownBySlice?.[asset.bookingAssetId];
@@ -437,24 +438,38 @@ function AssetTitleAndStatus({
     qtyRemaining > 0 &&
     isActiveBooking;
   /**
-   * Pending-return signal: units are progressively checked out but
-   * no disposition has been recorded yet. Mirrors the per-row branch
-   * in `list-asset-content.tsx` (`isQtyPartiallyCheckedOut`) but
-   * resolved at the asset level here because the sidebar aggregates
-   * slices. Suppressed once any disposition exists — at that point
+   * Pending-return signal: units of this slice are progressively checked
+   * out but no disposition has been recorded on it yet. Mirrors the
+   * per-row branch in `list-asset-content.tsx`
+   * (`isQtyPartiallyCheckedOut`), on the same per-slice counts. Suppressed
+   * once the slice has any disposition: at that point
    * `PARTIALLY_CHECKED_OUT_QTY` (violet, "returns underway") wins.
    */
   const isQtyPartiallyCheckedOut =
     isQuantityTracked(asset) &&
     qtyBooked > 0 &&
     qtyCheckedOut > 0 &&
-    // Upper guard: ONLY when SOME but not all booked units are out — the
-    // service flips `asset.status = CHECKED_OUT` when all are out, so the
-    // row falls through to the base status (violet "Checked out") instead
-    // of being shadowed by the amber pending-return badge.
+    // Upper guard: ONLY when SOME but not all of this slice's units are
+    // out. A slice with all of its units out is `isQtyFullyCheckedOut`.
     qtyCheckedOut < qtyBooked &&
     qtyDispositioned === 0 &&
     isActiveBooking;
+  /**
+   * Every one of this slice's units is out and none is back yet. Read from
+   * the slice's own counts, as the booking overview row does: the asset's
+   * global status turns CHECKED_OUT only once EVERY slice is out, so a slice
+   * that is fully out next to a sibling still in would otherwise read as the
+   * asset's raw status ("Available").
+   */
+  const isQtyFullyCheckedOut = isBookingRowQtyFullyCheckedOut(
+    {
+      type: asset.type,
+      bookedQuantity: qtyBooked,
+      checkedOutQuantity: qtyCheckedOut,
+      dispositionedQuantity: qtyDispositioned,
+    },
+    bookingStatus
+  );
 
   /**
    * Sidebar mirrors the booking-row badge precedence:
@@ -465,7 +480,8 @@ function AssetTitleAndStatus({
    *  3. Progressively checked out, NO returns yet →
    *     `PARTIALLY_CHECKED_OUT_QTY_PENDING_RETURN` (amber, "action
    *     required").
-   *  4. Otherwise the asset's raw status, except that `IN_CUSTODY` on a
+   *  4. All of this slice's units out, NO returns yet → `CHECKED_OUT`.
+   *  5. Otherwise the asset's raw status, except that `IN_CUSTODY` on a
    *     quantity-tracked asset reads `AVAILABLE`: custody covers units held
    *     by a team member outside this booking, so it says nothing about
    *     the units this booking took. This matches the quantity-tracked
@@ -473,9 +489,10 @@ function AssetTitleAndStatus({
    *     DRAFT/RESERVED override to `AVAILABLE`, which the sidebar does not
    *     apply.
    *
-   * Order matters: the check-IN branches must win at the aggregate
-   * level so a multi-slice asset with mixed in/out slices reads
-   * "checked in" rather than "still out".
+   * Order matters: the check-IN branches win, so a slice with units both
+   * back and still out reads "returns underway" rather than "still out".
+   * Each row is one slice, so a multi-slice asset's rows are judged
+   * separately.
    */
   const effectiveStatus = isQtyFullyCheckedIn
     ? "PARTIALLY_CHECKED_IN"
@@ -483,6 +500,8 @@ function AssetTitleAndStatus({
     ? "PARTIALLY_CHECKED_OUT_QTY"
     : isQtyPartiallyCheckedOut
     ? "PARTIALLY_CHECKED_OUT_QTY_PENDING_RETURN"
+    : isQtyFullyCheckedOut
+    ? AssetStatus.CHECKED_OUT
     : isQuantityTracked(asset) && asset.status === AssetStatus.IN_CUSTODY
     ? AssetStatus.AVAILABLE
     : asset.status;
@@ -496,8 +515,8 @@ function AssetTitleAndStatus({
 
   /**
    * Three-state QT stock badge, resolved by the SAME shared decision
-   * helper `list-asset-content.tsx` uses, so this aggregated sidebar row
-   * and the per-slice booking-overview row can never disagree. Gated on
+   * helper `list-asset-content.tsx` uses, so this sidebar row and the
+   * booking-overview row for the same slice can never disagree. Gated on
    * `effectiveStatus` (this component's equivalent of `contextStatus`) so
    * an asset that's already checked out / fulfilled gets neither badge.
    */
@@ -690,7 +709,7 @@ export function BookingAssetsSidebar({
   const bookingAssets = settled?.bookingAssets;
   const dispositionedBySlice = settled?.dispositionedBySlice;
   const dispositionBreakdownBySlice = settled?.dispositionBreakdownBySlice;
-  const checkedOutByAsset = settled?.checkedOutByAsset;
+  const checkedOutBySlice = settled?.checkedOutBySlice;
 
   /**
    * A settled error has to surface instead of the spinner. The fetch is only
@@ -970,8 +989,8 @@ export function BookingAssetsSidebar({
                                             dispositionBreakdownBySlice={
                                               dispositionBreakdownBySlice
                                             }
-                                            checkedOutByAsset={
-                                              checkedOutByAsset
+                                            checkedOutBySlice={
+                                              checkedOutBySlice
                                             }
                                             availableUnitsByAsset={
                                               availableUnitsByAsset
@@ -1006,7 +1025,7 @@ export function BookingAssetsSidebar({
                         const asset = item.assets[0];
                         return (
                           <tr
-                            key={`asset-${asset.id}`}
+                            key={`asset-${asset.bookingAssetId}`}
                             className="border-b border-gray-200"
                           >
                             <td className="w-full whitespace-normal p-0 md:p-0">
@@ -1034,7 +1053,7 @@ export function BookingAssetsSidebar({
                                     dispositionBreakdownBySlice={
                                       dispositionBreakdownBySlice
                                     }
-                                    checkedOutByAsset={checkedOutByAsset}
+                                    checkedOutBySlice={checkedOutBySlice}
                                     availableUnitsByAsset={
                                       availableUnitsByAsset
                                     }
