@@ -6,8 +6,9 @@
  * can read or write any model without the test listing it first. Reads go to
  * `state.read`; writes are recorded and answered by `state.write`, or with an
  * empty result. The raw queries (`$queryRaw` and friends) are recorded too, so
- * a test can say in what order a row lock and a guard's read ran; they answer
- * from `state.raw`, or with no rows. A
+ * a test can say in what order a row lock and a guard's read ran, and one
+ * that writes rows counts as a write; they answer from `state.raw`, or with
+ * no rows. A
  * transaction runs its callback against the same client, between a `begin`
  * and a `commit` call of the model `$transaction`, or a `rollback` when the
  * callback throws (see {@link transactionCommitAfter}).
@@ -164,18 +165,62 @@ export function createRecordingDb(state: RecordingDbState): object {
 }
 
 /**
- * The writes in `log`, raw queries excluded.
+ * Whether a recorded raw query writes rows: its SQL names `INSERT`, `UPDATE`
+ * or `DELETE`, other than the row lock clause `FOR [NO KEY] UPDATE`.
+ *
+ * @param call - A `$raw` call from the fake's log
+ */
+function isRawWrite(call: DbCall): boolean {
+  const sql = rawText(call.args).replace(
+    /\bFOR\s+(NO\s+KEY\s+)?UPDATE\b/gi,
+    ""
+  );
+  return /\b(INSERT|UPDATE|DELETE)\b/i.test(sql);
+}
+
+/**
+ * The writes in `log`: model writes, and raw queries that write rows (see
+ * {@link isRawWrite}).
  *
  * @param log - The fake's call log
- * @param allowedModels - Models whose writes are expected and left out
+ * @param allowedModels - Models whose writes are expected and left out; a raw
+ * write is never left out
  */
 export function writesIn(log: DbCall[], allowedModels: string[] = []) {
-  return log.filter(
-    (call) =>
-      call.model !== "$raw" &&
-      !allowedModels.includes(call.model) &&
-      WRITE_METHODS.has(call.method)
+  return log.filter((call) =>
+    call.model === "$raw"
+      ? isRawWrite(call)
+      : !allowedModels.includes(call.model) && WRITE_METHODS.has(call.method)
   );
+}
+
+/** Whether `call` is the fake's `$transaction` marker `method`. */
+function isMarker(call: DbCall, method: "begin" | "commit" | "rollback") {
+  return call.model === "$transaction" && call.method === method;
+}
+
+/** Whether `call` closes a transaction, committed or not. */
+function closes(call: DbCall) {
+  return isMarker(call, "commit") || isMarker(call, "rollback");
+}
+
+/**
+ * The transaction the call at `index` ran in: the index of the `begin` of the
+ * innermost transaction still open there, or -1 outside any transaction. Two
+ * calls ran in the same transaction when both give the same index; a
+ * `$transaction` opened inside another's callback is a transaction of its
+ * own.
+ *
+ * @param log - The fake's call log
+ * @param index - A call's position in `log`
+ */
+export function transactionOpenAt(log: DbCall[], index: number): number {
+  const open: number[] = [];
+  log.slice(0, index).forEach((call, i) => {
+    if (isMarker(call, "begin")) open.push(i);
+    if (closes(call)) open.pop();
+  });
+  return open.at(-1) ?? -1;
 }
 
 /**
@@ -188,10 +233,6 @@ export function writesIn(log: DbCall[], allowedModels: string[] = []) {
  * @param index - A call's position in `log`
  */
 export function transactionCommitAfter(log: DbCall[], index: number): number {
-  const isMarker = (call: DbCall, method: string) =>
-    call.model === "$transaction" && call.method === method;
-  const closes = (call: DbCall) =>
-    isMarker(call, "commit") || isMarker(call, "rollback");
   let depth = 0;
   for (const call of log.slice(0, index)) {
     if (isMarker(call, "begin")) depth += 1;
@@ -207,12 +248,13 @@ export function transactionCommitAfter(log: DbCall[], index: number): number {
 }
 
 /**
- * The SQL text of a recorded raw query: a tagged template's strings, or a
- * `Prisma.sql` object's `sql`.
+ * The SQL text of a recorded raw query: a tagged template's strings, a
+ * `Prisma.sql` object's `sql`, or the string an `Unsafe` method received.
  *
  * @param query - The first argument the raw method received
  */
 export function rawText(query: unknown): string {
+  if (typeof query === "string") return query;
   if (Array.isArray(query)) return query.join("?");
   if (query && typeof query === "object" && "sql" in query) {
     return String((query as { sql: unknown }).sql);

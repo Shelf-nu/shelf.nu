@@ -1,6 +1,8 @@
 import { useMemo } from "react";
 import { AssetType } from "@prisma/client";
 import type { useLoaderData } from "react-router";
+import type { OutOfServiceFields } from "~/components/assets/asset-status-badge/out-of-service-fields";
+import { outOfServiceFieldsOf } from "~/components/assets/asset-status-badge/out-of-service-fields";
 import { useCurrentOrganization } from "~/hooks/use-current-organization";
 import { useOrganizationRoles } from "~/hooks/use-organization-roles";
 import type { AdvancedAssetBooking } from "~/modules/asset/types";
@@ -173,9 +175,8 @@ export function useAssetAvailabilityData(items: Items) {
           assetModel: item.assetModel ?? null,
           status: item.status,
           availableToBook: item.availableToBook,
-          // The row's status badge reads these. FullCalendar types
-          // `extendedProps` loosely, so nothing but this hook's test notices
-          // one going missing.
+          // The row's status badge reads these through
+          // `availabilityBadgeStateOf`, below.
           archivedAt: item.archivedAt,
           outOfServiceAt: item.outOfServiceAt,
           outOfServiceReason: item.outOfServiceReason,
@@ -349,5 +350,33 @@ export function useAssetAvailabilityData(items: Items) {
   return {
     resources,
     events,
+  };
+}
+
+/**
+ * A calendar row's `extendedProps` as {@link useAssetAvailabilityData} builds
+ * them. FullCalendar hands them back to `resourceLabelContent` typed as a
+ * loose dictionary; cast to this type there, once.
+ */
+export type AvailabilityResourceProps = ReturnType<
+  typeof useAssetAvailabilityData
+>["resources"][number]["extendedProps"];
+
+/**
+ * The status badge's archive flag and out-of-service prop for one calendar
+ * row. The parameter is typed by what the hook above builds, so a column the
+ * hook stops carrying is a build error here. A `null` column stays `null`,
+ * and the badge lets an archived row's state win over out of service.
+ *
+ * @param props - A resource's `extendedProps`, as built above
+ * @returns The badge's `isArchived` and `outOfService` props
+ */
+export function availabilityBadgeStateOf(props: AvailabilityResourceProps): {
+  isArchived: boolean;
+  outOfService: OutOfServiceFields;
+} {
+  return {
+    isArchived: Boolean(props.archivedAt),
+    outOfService: outOfServiceFieldsOf(props),
   };
 }
