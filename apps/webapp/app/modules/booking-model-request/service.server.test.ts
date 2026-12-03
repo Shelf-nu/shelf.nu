@@ -5653,6 +5653,72 @@ describe("assertModelUnitsNotReservedElsewhere", () => {
     expect(db.custody.findMany).toHaveBeenCalledTimes(1);
     expect(db.booking.findMany).toHaveBeenCalledTimes(1);
   });
+
+  it("reads the units the booking holds again once the model lock is held", async () => {
+    expect.assertions(2);
+    // Contested, so the claim is compared with the pool.
+    stagePool({ total: 3, requestedElsewhere: 1 });
+
+    await guard([NEW_UNIT]);
+
+    // A take-out or put-back takes the same model lock, so only a read under
+    // it sees the booking's units in the state the pool read sees them in.
+    const modelLock = rawStatements().find((statement) =>
+      statement.sql.includes('"AssetModel"')
+    )!.order;
+    const ownUnitReads = (db.asset.findMany as unknown as Mock).mock;
+    expect(Math.max(...ownUnitReads.invocationCallOrder)).toBeGreaterThan(
+      modelLock
+    );
+    expect(ownUnitReads.calls.at(-1)?.[0]).toMatchObject({
+      where: { bookingAssets: { some: { bookingId: BOOKING_ID } } },
+    });
+  });
+
+  it("refuses an extension that fits only because a held unit was put back between the guard's reads", async () => {
+    expect.assertions(1);
+    // The booking holds two units of the model, and one of them was taken out
+    // of service while it was out. Another booking is owed two units. Before
+    // the put-back, 0 of the 2 in-service units are free and the booking
+    // claims 1; after it, 1 of 3 is free and the booking claims 2. Neither
+    // state fits the extension.
+    const brokenUnit = {
+      id: "asset-broken",
+      title: "Broken Pad",
+      assetModelId: MODEL_ID,
+    };
+    const heldUnits = (brokenIsOutOfService: boolean) => [
+      {
+        id: brokenUnit.id,
+        assetModelId: MODEL_ID,
+        outOfServiceAt: brokenIsOutOfService
+          ? new Date("2026-04-20T09:00:00Z")
+          : null,
+        custody: [],
+      },
+      {
+        id: NEW_UNIT.id,
+        assetModelId: MODEL_ID,
+        outOfServiceAt: null,
+        custody: [],
+      },
+    ];
+    // The put-back commits after the guard's first read of the booking's
+    // units and before its model lock, so the pool read counts the unit.
+    stagePool({ total: 3, requestedElsewhere: 2 });
+    (db.asset.findMany as unknown as Mock)
+      .mockResolvedValueOnce(heldUnits(true))
+      .mockResolvedValue(heldUnits(false));
+
+    const error = await guard([brokenUnit, NEW_UNIT], {
+      status: BookingStatus.ONGOING,
+      windowChanged: true,
+    }).catch((cause) => cause);
+
+    expect(error?.message).toContain(
+      '"Dell Latitude 5550": this booking needs 2 units by name, but on May 1, 2026 only 1 of 3 are free: 2 units reserved by model for other bookings.'
+    );
+  });
 });
 
 describe("assertOutstandingModelRequestsFit", () => {

@@ -1469,39 +1469,62 @@ export async function assertModelUnitsNotReservedElsewhere({
     tx,
   });
 
-  const isDraft = bookingStatus === BookingStatus.DRAFT;
-  const claims: ModelClaim[] = [];
-  for (const [assetModelId, candidateAssetIds] of newAssetIdsByModel) {
-    const held = heldByModel.get(assetModelId);
+  /**
+   * The booking's footprint on one model once the write lands, from one read
+   * of the units it holds, and how many units the write adds to it.
+   */
+  const claimOf = (
+    assetModelId: string,
+    held: OwnNamedUnits | undefined
+  ): { claim: ModelClaim; addedUnits: number } => {
     const heldAssetIds = held?.unitIds ?? new Set<string>();
     // An out-of-service unit the booking holds is not a unit of the pool, so
     // it is charged to neither side. Without this a window change on a
     // booking that has such a unit out would be measured as claiming a unit
     // the pool no longer counts, and be refused over nothing.
-    const newAssetIds = [...candidateAssetIds].filter(
+    const newAssetIds = [...newAssetIdsByModel.get(assetModelId)!].filter(
       (assetId) => !held?.outOfServiceUnitIds.has(assetId)
     );
     const addedUnits = newAssetIds.filter(
       (assetId) => !heldAssetIds.has(assetId)
     ).length;
     const remaining = remainingByModel.get(assetModelId) ?? 0;
+    const named = new Set([...newAssetIds, ...heldAssetIds]);
+    return {
+      addedUnits,
+      claim: {
+        assetModelId,
+        named: named.size,
+        // `available` has already deducted every unit of this model a
+        // custodian holds. A named unit among them takes nothing a foreign
+        // reservation could have drawn on, so charging it again would refuse
+        // the booking for a unit that was never in the promisable pool. Only
+        // units this booking holds can be discounted: a unit it is merely
+        // adding is not yet known to be one of them.
+        namedNotInCustody: named.size - (held?.inCustody ?? 0),
+        stillToAssign: Math.max(0, remaining - addedUnits),
+      },
+    };
+  };
+
+  const isDraft = bookingStatus === BookingStatus.DRAFT;
+  const claims: ModelClaim[] = [];
+  for (const assetModelId of newAssetIdsByModel.keys()) {
+    const { claim, addedUnits } = claimOf(
+      assetModelId,
+      heldByModel.get(assetModelId)
+    );
     // On an active booking a write that stays within its own request adds no
     // claim: the units it names were promised to it already. A window change
     // is measured in full, whatever it adds.
-    if (!isDraft && !windowChanged && addedUnits <= remaining) continue;
-    const named = new Set([...newAssetIds, ...heldAssetIds]);
-    claims.push({
-      assetModelId,
-      named: named.size,
-      // `available` has already deducted every unit of this model a custodian
-      // holds. A named unit among them takes nothing a foreign reservation
-      // could have drawn on, so charging it again would refuse the booking for
-      // a unit that was never in the promisable pool. Only units this booking
-      // holds can be discounted — a unit it is merely adding is not yet known
-      // to be one of them.
-      namedNotInCustody: named.size - (held?.inCustody ?? 0),
-      stillToAssign: Math.max(0, remaining - addedUnits),
-    });
+    if (
+      !isDraft &&
+      !windowChanged &&
+      addedUnits <= (remainingByModel.get(assetModelId) ?? 0)
+    ) {
+      continue;
+    }
+    claims.push(claim);
   }
   if (claims.length === 0) return;
 
@@ -1540,10 +1563,27 @@ export async function assertModelUnitsNotReservedElsewhere({
     to,
     db: tx,
   });
-  const contestedClaims = claims.filter((claim) =>
+  const contestedModelClaims = claims.filter((claim) =>
     contestedModelIds.has(claim.assetModelId)
   );
-  if (contestedClaims.length === 0) return;
+  if (contestedModelClaims.length === 0) return;
+
+  /**
+   * The units the booking holds, read again under the locks: a take-out or a
+   * put-back takes the same model lock, so this read and the pool read below
+   * see each unit in one service state. The read above decided only which
+   * models to measure, and a unit's service state does not change that.
+   */
+  const heldUnderLock = await readOwnNamedUnits({
+    bookingId,
+    assetModelIds: contestedModelClaims.map((claim) => claim.assetModelId),
+    organizationId,
+    tx,
+  });
+  const contestedClaims = contestedModelClaims.map(
+    ({ assetModelId }) =>
+      claimOf(assetModelId, heldUnderLock.get(assetModelId)).claim
+  );
 
   // One batched read for every contested model, under the locks above.
   const availabilities = await getAssetModelAvailabilities({

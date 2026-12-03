@@ -6,7 +6,8 @@
  * can read or write any model without the test listing it first. Reads go to
  * `state.read`; writes are recorded and answered by `state.write`, or with an
  * empty result. The raw queries (`$queryRaw` and friends) are recorded too, so
- * a test can say in what order a row lock and a guard's read ran. A
+ * a test can say in what order a row lock and a guard's read ran; they answer
+ * from `state.raw`, or with no rows. A
  * transaction runs its callback against the same client, between a `begin`
  * and a `commit` call of the model `$transaction` (see
  * {@link transactionCommitAfter}).
@@ -36,6 +37,11 @@ export type RecordingDbState = {
   read: (model: string, method: string, args: unknown) => unknown;
   /** Answers a write; without it a write answers `{ count: 0 }` or `{}`. */
   write?: (model: string, method: string, args: unknown) => unknown;
+  /**
+   * Answers a raw query by its method and first argument (see
+   * {@link rawText}); without it a raw query answers no rows.
+   */
+  raw?: (method: string, query: unknown) => unknown;
 };
 
 const WRITE_METHODS = new Set([
@@ -114,7 +120,7 @@ export function createRecordingDb(state: RecordingDbState): object {
         if (typeof prop === "string" && RAW_METHODS.has(prop)) {
           return (query: unknown) => {
             state.log.push({ model: "$raw", method: prop, args: query });
-            return Promise.resolve([]);
+            return Promise.resolve(state.raw ? state.raw(prop, query) : []);
           };
         }
         // Not a promise: awaiting the client must not call it.

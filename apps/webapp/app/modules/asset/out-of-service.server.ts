@@ -32,7 +32,10 @@ import {
 import type { ExtendedPrismaClient } from "~/database/db.server";
 import { db } from "~/database/db.server";
 import { recordEvents } from "~/modules/activity-event/service.server";
-import { findModelReservationsShortAfterArchive } from "~/modules/booking-model-request/service.server";
+import {
+  findModelReservationsShortAfterArchive,
+  lockAssetModelsForReservation,
+} from "~/modules/booking-model-request/service.server";
 import { USER_NAME_SELECT } from "~/modules/user/fields";
 import { getUserByID } from "~/modules/user/service.server";
 import type { ErrorLabel } from "~/utils/error";
@@ -806,11 +809,16 @@ async function readSelection(
 }
 
 /**
- * Locks the rows a bulk change is about to write and reads their state again.
+ * Locks the rows a change is about to write and reads their state again.
  *
  * The first read ran outside the transaction, so another request may have
  * changed a row since. Under the lock nothing can, so the re-read decides
  * exactly which rows change and every event and note describes a real change.
+ *
+ * The assets' models are locked first, then the asset rows: the order the
+ * check-out paths take the two in. The booking guards measure a model's pool
+ * under its model lock, so a unit cannot change service state between their
+ * reads. An asset without a model takes no model lock.
  */
 async function lockAndClassify(
   tx: OutOfServiceTx,
@@ -825,6 +833,11 @@ async function lockAndClassify(
   }
 ) {
   const ids = rows.map((row) => row.id);
+  await lockAssetModelsForReservation(
+    tx,
+    rows.flatMap((row) => (row.assetModelId ? [row.assetModelId] : [])),
+    organizationId
+  );
   await lockAssetsForArchiveGuard(tx, ids, organizationId);
   const locked = await tx.asset.findMany({
     // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: a row archived since the first read is counted as skipped
