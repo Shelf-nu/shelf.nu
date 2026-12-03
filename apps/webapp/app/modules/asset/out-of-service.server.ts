@@ -485,10 +485,9 @@ export async function takeAssetOutOfService({
       );
     }
 
-    const takenOutAt = new Date();
     const actorLink = await resolveActorLink(userId);
 
-    const assetModelId = await db.$transaction(async (tx) => {
+    const { assetModelId, takenOutAt } = await db.$transaction(async (tx) => {
       // The booking services take the same row lock before their
       // out-of-service check, so a take-out and a check-out of the same asset
       // cannot both pass their own read and then commit. The checks above
@@ -524,6 +523,9 @@ export async function takeAssetOutOfService({
         );
       }
 
+      // Stamped under the lock, so the period starts after any put-back
+      // that committed while this request waited for it.
+      const stampedAt = new Date();
       await writeTakeOut(tx, {
         assetIds: [assetId],
         organizationId,
@@ -531,10 +533,10 @@ export async function takeAssetOutOfService({
         actorLink,
         reason,
         until,
-        takenOutAt,
+        takenOutAt: stampedAt,
       });
 
-      return row.assetModelId;
+      return { assetModelId: row.assetModelId, takenOutAt: stampedAt };
     });
 
     const modelReservationsShort = await countShortReservationsAfterCommit({
@@ -949,7 +951,6 @@ export async function bulkTakeAssetsOutOfService({
       return { changed: 0, skipped: first.skipped, modelReservationsShort: 0 };
     }
 
-    const takenOutAt = new Date();
     const actorLink = await resolveActorLink(userId);
 
     const taken = await db.$transaction(async (tx) => {
@@ -970,7 +971,8 @@ export async function bulkTakeAssetsOutOfService({
         actorLink,
         reason,
         until,
-        takenOutAt,
+        // Under the lock, as in the single take-out.
+        takenOutAt: new Date(),
       });
 
       return {

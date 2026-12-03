@@ -1026,6 +1026,56 @@ describe("a write never describes a row it did not change", () => {
   });
 });
 
+describe("the out-of-service stamp", () => {
+  const REQUESTED = new Date("2026-12-03T10:00:00.000Z");
+  const LOCK_GRANTED = new Date("2026-12-03T10:00:05.000Z");
+
+  beforeEach(() => {
+    // why: the stamp is the clock's time; only Date is faked, so the
+    // service's promises still run.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(REQUESTED);
+    // The row lock is granted later, after another request let go of it.
+    vi.mocked(lockAssetsForArchiveGuard).mockImplementationOnce(() => {
+      vi.setSystemTime(LOCK_GRANTED);
+      return Promise.resolve();
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("is the time the single take-out writes under the lock", async () => {
+    store.assets = [asset("a1")];
+
+    const result = await takeAssetOutOfService({
+      assetId: "a1",
+      organizationId: ORG,
+      userId: USER,
+      reason: "Broken",
+      until: null,
+    });
+
+    expect(rowOf("a1").outOfServiceAt).toEqual(LOCK_GRANTED);
+    expect(result.asset.outOfServiceAt).toEqual(LOCK_GRANTED);
+  });
+
+  it("is the time the bulk take-out writes under the lock", async () => {
+    store.assets = [asset("a1"), asset("a2")];
+
+    await bulkTakeAssetsOutOfService({
+      ...BULK,
+      assetIds: ["a1", "a2"],
+      reason: "Broken",
+      until: null,
+    });
+
+    expect(rowOf("a1").outOfServiceAt).toEqual(LOCK_GRANTED);
+    expect(rowOf("a2").outOfServiceAt).toEqual(LOCK_GRANTED);
+  });
+});
+
 describe("the archived refusal is worded for the reader", () => {
   it("tells a member who cannot reinstate to ask an admin", async () => {
     vi.mocked(hasPermission).mockResolvedValueOnce(false);
