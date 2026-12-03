@@ -516,24 +516,41 @@ function lastOutOfServiceRead(): number {
 }
 
 /**
- * Each out-of-service read made inside a transaction, paired with the first
- * asset row lock taken before it in that same transaction (-1 when none). A
- * lock taken in an earlier transaction is released at its commit, so it does
- * not hold the row for the read.
+ * The asset ids an out-of-service read judges: the ids an asset guard names,
+ * or the active members of the kits a kit guard names.
  */
-function outOfServiceReadLocks(): { read: number; lock: number }[] {
+function guardedAssetIds(call: DbCall): string[] {
+  const where = (call.args as { where: Record<string, unknown> }).where;
+  const ids = idsOf(where.id) ?? [];
+  if (call.model === "asset") return ids;
+  return ids.includes(KIT.id) ? activeMembers().map((a) => a.id) : [];
+}
+
+/**
+ * Each out-of-service read made inside a transaction, with the asset ids it
+ * judges that no asset row lock taken before it in that same transaction
+ * covers. A lock taken in an earlier transaction is released at its commit,
+ * so it does not hold the row for the read. A read judging no ids still needs
+ * one asset row lock of its transaction.
+ */
+function outOfServiceReadLocks(): { read: number; unlocked: string[] }[] {
   const log = fake.log;
   return log.flatMap((call, read) => {
     const transaction = transactionOpenAt(log, read);
     if (!isOutOfServiceRead(call) || transaction === -1) return [];
-    const lock = log.findIndex(
+    const locks = log.filter(
       (other, i) =>
         i > transaction &&
         i < read &&
         isAssetRowLock(other) &&
         transactionOpenAt(log, i) === transaction
     );
-    return [{ read, lock }];
+    const locked = new Set(locks.flatMap(rawValues));
+    const unlocked =
+      locks.length === 0
+        ? ["(no asset row lock)"]
+        : guardedAssetIds(call).filter((id) => !locked.has(id));
+    return [{ read, unlocked }];
   });
 }
 
@@ -1063,10 +1080,11 @@ describe.each(ROWS.filter((row) => row.guard === "asset"))(
       expect(outcome).toEqual(row.expected);
       expect(writes(row.bookkeepingModels)).toEqual([]);
       // The refusing read runs in a transaction, and every out-of-service
-      // read in a transaction comes after a row lock of that transaction.
+      // read in a transaction comes after row locks of that transaction on
+      // every asset it judges.
       const reads = outOfServiceReadLocks();
       expect(reads.map(({ read }) => read)).toContain(lastOutOfServiceRead());
-      expect(reads.filter(({ lock }) => lock === -1)).toEqual([]);
+      expect(reads.filter(({ unlocked }) => unlocked.length > 0)).toEqual([]);
     });
   }
 );
@@ -1081,7 +1099,7 @@ describe.each(ROWS.filter((row) => row.guard === "kit"))(
 
       const reads = outOfServiceReadLocks();
       expect(reads.map(({ read }) => read)).toContain(lastOutOfServiceRead());
-      expect(reads.filter(({ lock }) => lock === -1)).toEqual([]);
+      expect(reads.filter(({ unlocked }) => unlocked.length > 0)).toEqual([]);
     });
   }
 );

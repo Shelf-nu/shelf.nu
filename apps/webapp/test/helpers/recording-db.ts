@@ -262,26 +262,33 @@ export function rawText(query: unknown): string {
   return "";
 }
 
+/** Whether `value` is a `Prisma.sql` object or a `Prisma.join` list. */
+function isSqlFragment(
+  value: unknown
+): value is { strings: unknown; values: unknown } {
+  return (
+    Boolean(value) &&
+    typeof value === "object" &&
+    "strings" in (value as object) &&
+    "values" in (value as object)
+  );
+}
+
 /**
- * The values a recorded raw query was given, flattened: an array value
- * (`= ANY(${ids})`) and a `Prisma.join(ids)` list give their items.
+ * The values a recorded raw query was given, flattened: a tagged template's
+ * values or a `Prisma.sql` object's. An array value (`= ANY(${ids})`) and a
+ * `Prisma.join(ids)` list give their items.
  *
  * @param call - A `$raw` call from the fake's log
  */
 export function rawValues(call: DbCall): unknown[] {
   const flatten = (value: unknown): unknown[] => {
     if (Array.isArray(value)) return value.flatMap(flatten);
-    if (
-      value &&
-      typeof value === "object" &&
-      "strings" in value &&
-      "values" in value
-    ) {
-      return flatten(value.values);
-    }
+    if (isSqlFragment(value)) return flatten(value.values);
     return [value];
   };
-  return flatten(call.values ?? []);
+  const query = isSqlFragment(call.args) ? [call.args] : [];
+  return flatten([...query, ...(call.values ?? [])]);
 }
 
 /**
