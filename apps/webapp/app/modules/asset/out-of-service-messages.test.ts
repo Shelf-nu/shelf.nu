@@ -26,6 +26,12 @@ describe("takeOutOfServiceMessage", () => {
       "Nothing new can start on it until it is put back in service. 3 model reservations are now short of units."
     );
   });
+
+  it("says nothing about reservations when they could not be counted", () => {
+    expect(
+      takeOutOfServiceMessage({ modelReservationsShort: null }).message
+    ).toBe("Nothing new can start on it until it is put back in service.");
+  });
 });
 
 describe("bulkOutOfServiceResultMessage", () => {

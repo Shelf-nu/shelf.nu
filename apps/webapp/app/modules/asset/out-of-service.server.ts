@@ -40,6 +40,7 @@ import { USER_NAME_SELECT } from "~/modules/user/fields";
 import { getUserByID } from "~/modules/user/service.server";
 import type { ErrorLabel } from "~/utils/error";
 import { isLikeShelfError, ShelfError } from "~/utils/error";
+import { Logger } from "~/utils/logger";
 import {
   wrapDateForNote,
   wrapNameForNote,
@@ -334,20 +335,19 @@ async function writePutBack(
 
 /**
  * How many book-by-model reservations are short once the given assets have
- * left their models' pools. Call it inside the take-out transaction, after
- * the write, so the pool is measured through it.
+ * left their models' pools. Call it through a client that sees the take-out.
  *
  * Reuses the archive measure (`findModelReservationsShortAfterArchive`),
  * which counts the units `getAssetModelAvailabilities` puts in a model's
  * pool. That pool leaves out out-of-service units as it leaves out archived
- * ones, so read through the take-out transaction it has already lost the
- * assets just taken out. A booking that holds one of them by name is not
- * charged for it either, so only its unassigned units count as short.
- * Advisory: nothing is refused and no booking is changed.
+ * ones, so once the take-out is in it has already lost the assets just taken
+ * out. A booking that holds one of them by name is not charged for it either,
+ * so only its unassigned units count as short. Advisory: nothing is refused
+ * and no booking is changed.
  *
  * @param args.assetModelIds - Models of the assets just taken out of service
  * @param args.organizationId - The caller's workspace
- * @param args.tx - The take-out transaction, already holding the write
+ * @param args.tx - A client that sees the take-out
  * @returns Reservations of these models that are short now, one per booking
  *   and model, those already short before the take-out included
  */
@@ -369,6 +369,44 @@ export async function countModelReservationsShortAfterTakeOut({
   return shortfalls.length;
 }
 
+/**
+ * {@link countModelReservationsShortAfterTakeOut} for a take-out that has
+ * committed, through the plain client. The count only words the toast, so it
+ * never decides or undoes the take-out: a failed count is logged and answers
+ * null, and the toast then says nothing about reservations.
+ *
+ * @param args.assetModelIds - Models of the assets just taken out of service
+ * @param args.organizationId - The caller's workspace
+ * @returns Reservations of these models that are short now, or null when the
+ *   count failed
+ */
+async function countShortReservationsAfterCommit({
+  assetModelIds,
+  organizationId,
+}: {
+  assetModelIds: string[];
+  organizationId: string;
+}): Promise<number | null> {
+  try {
+    return await countModelReservationsShortAfterTakeOut({
+      assetModelIds,
+      organizationId,
+      tx: db,
+    });
+  } catch (cause) {
+    Logger.error(
+      new ShelfError({
+        cause,
+        message:
+          "Failed to count the model reservations short after a take-out",
+        additionalData: { assetModelIds, organizationId },
+        label,
+      })
+    );
+    return null;
+  }
+}
+
 /** What {@link takeAssetOutOfService} returns: what the UI needs for its toast. */
 export type TakeOutOfServiceResult = {
   asset: {
@@ -382,9 +420,10 @@ export type TakeOutOfServiceResult = {
   };
   /**
    * Book-by-model reservations of the asset's model that are short now,
-   * those already short before this take-out included.
+   * those already short before this take-out included; null when the count
+   * failed after the take-out committed.
    */
-  modelReservationsShort: number;
+  modelReservationsShort: number | null;
 };
 
 /**
@@ -400,7 +439,7 @@ export type TakeOutOfServiceResult = {
  * @param args.reason - Parsed by `outOfServiceReasonSchema`
  * @param args.until - Parsed by `outOfServiceUntilSchema`: `YYYY-MM-DD` or null
  * @returns The asset's new state and how many reservations of its model are
- *   short now
+ *   short now (null when that count failed)
  * @throws {ShelfError} 404 when the asset is not in the workspace; 400 when it
  *   is quantity-tracked or archived (the archived guard's sentence); 409 when
  *   it is already out of service (also when another request takes it out first)
@@ -448,7 +487,7 @@ export async function takeAssetOutOfService({
     const takenOutAt = new Date();
     const actorLink = await resolveActorLink(userId);
 
-    const modelReservationsShort = await db.$transaction(async (tx) => {
+    const assetModelId = await db.$transaction(async (tx) => {
       // The booking services take the same row lock before their
       // out-of-service check, so a take-out and a check-out of the same asset
       // cannot both pass their own read and then commit. The checks above
@@ -492,11 +531,12 @@ export async function takeAssetOutOfService({
         takenOutAt,
       });
 
-      return countModelReservationsShortAfterTakeOut({
-        assetModelIds: row.assetModelId ? [row.assetModelId] : [],
-        organizationId,
-        tx,
-      });
+      return row.assetModelId;
+    });
+
+    const modelReservationsShort = await countShortReservationsAfterCommit({
+      assetModelIds: assetModelId ? [assetModelId] : [],
+      organizationId,
     });
 
     return {
@@ -860,7 +900,7 @@ async function lockAndClassify(
  * not refused, and counted by why. One event and one note per asset changed.
  *
  * @returns Changed and skipped counts, and how many reservations of the
- *   affected models are short now
+ *   affected models are short now (null when that count failed)
  * @throws {ShelfError} On an invalid select-all filter or a database error
  */
 export async function bulkTakeAssetsOutOfService({
@@ -868,7 +908,7 @@ export async function bulkTakeAssetsOutOfService({
   until,
   ...selection
 }: BulkSelection & TakeOutOfServiceInput): Promise<
-  BulkOutOfServiceResult & { modelReservationsShort: number }
+  BulkOutOfServiceResult & { modelReservationsShort: number | null }
 > {
   const { organizationId, userId } = selection;
   try {
@@ -880,7 +920,7 @@ export async function bulkTakeAssetsOutOfService({
     const takenOutAt = new Date();
     const actorLink = await resolveActorLink(userId);
 
-    return await db.$transaction(async (tx) => {
+    const taken = await db.$transaction(async (tx) => {
       const locked = await lockAndClassify(tx, {
         rows: first.eligible,
         organizationId,
@@ -888,7 +928,7 @@ export async function bulkTakeAssetsOutOfService({
       });
       const skipped = addSkips(first.skipped, locked.skipped);
       if (locked.eligible.length === 0) {
-        return { changed: 0, skipped, modelReservationsShort: 0 };
+        return { changed: 0, skipped, assetModelIds: [] };
       }
 
       const changed = await writeTakeOut(tx, {
@@ -901,21 +941,30 @@ export async function bulkTakeAssetsOutOfService({
         takenOutAt,
       });
 
-      const modelReservationsShort =
-        await countModelReservationsShortAfterTakeOut({
-          assetModelIds: [
-            ...new Set(
-              locked.eligible.flatMap((row) =>
-                row.assetModelId ? [row.assetModelId] : []
-              )
-            ),
-          ],
-          organizationId,
-          tx,
-        });
-
-      return { changed, skipped, modelReservationsShort };
+      return {
+        changed,
+        skipped,
+        assetModelIds: [
+          ...new Set(
+            locked.eligible.flatMap((row) =>
+              row.assetModelId ? [row.assetModelId] : []
+            )
+          ),
+        ],
+      };
     });
+
+    if (taken.changed === 0) {
+      return { changed: 0, skipped: taken.skipped, modelReservationsShort: 0 };
+    }
+    return {
+      changed: taken.changed,
+      skipped: taken.skipped,
+      modelReservationsShort: await countShortReservationsAfterCommit({
+        assetModelIds: taken.assetModelIds,
+        organizationId,
+      }),
+    };
   } catch (cause) {
     // Keep an upstream error's own message (an invalid advanced filter).
     if (isLikeShelfError(cause)) throw cause;

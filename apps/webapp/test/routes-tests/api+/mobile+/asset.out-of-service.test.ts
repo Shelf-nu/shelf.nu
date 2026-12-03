@@ -163,6 +163,33 @@ describe("POST /api/mobile/asset/out-of-service", () => {
     });
   });
 
+  it("answers null for the shortfall when it could not be counted after the take-out", async () => {
+    vi.mocked(takeAssetOutOfService).mockResolvedValueOnce({
+      asset: {
+        id: "a1",
+        title: "Camera",
+        outOfServiceAt: new Date("2026-12-01T10:00:00.000Z"),
+        outOfServiceReason: "Broken",
+        outOfServiceUntil: null,
+        outOfServiceById: "user-1",
+      },
+      modelReservationsShort: null,
+    });
+
+    const response = await post({ assetId: "a1", reason: "Broken" });
+
+    expect(response.init?.status ?? 200).toBe(200);
+    expect(response.data).toEqual({
+      asset: {
+        id: "a1",
+        outOfServiceAt: "2026-12-01T10:00:00.000Z",
+        outOfServiceReason: "Broken",
+        outOfServiceUntil: null,
+      },
+      modelReservationsShort: null,
+    });
+  });
+
   it("accepts a body without an expected-back date", async () => {
     await post({ assetId: "a1", reason: "Broken" });
 

@@ -37,11 +37,11 @@ type Direction = "take-out" | "put-back";
  * shortfall to whoever opens it.
  *
  * @param count - Book-by-model reservations of the affected models that are
- *   short now
+ *   short now, or null when they could not be counted
  * @returns A leading-space sentence, or ""
  */
-function modelReservationsShortNote(count: number): string {
-  if (count <= 0) return "";
+function modelReservationsShortNote(count: number | null): string {
+  if (count === null || count <= 0) return "";
   return count === 1
     ? " 1 model reservation is now short of units."
     : ` ${count} model reservations are now short of units.`;
@@ -76,7 +76,7 @@ export function stillOutOfServiceSentence(
 export function takeOutOfServiceMessage({
   modelReservationsShort,
 }: {
-  modelReservationsShort: number;
+  modelReservationsShort: number | null;
 }): { title: string; message: string } {
   return {
     title: "Asset out of service",
@@ -120,8 +120,7 @@ function skippedReasons(
  * @param args.changed - Assets this run changed
  * @param args.skipped - Selected assets left as they were, by why
  * @param args.modelReservationsShort - Book-by-model reservations of the
- *   affected models that are short now
- *   (take-out only)
+ *   affected models that are short now (take-out only)
  */
 export function bulkOutOfServiceResultMessage({
   direction,
@@ -132,7 +131,7 @@ export function bulkOutOfServiceResultMessage({
   direction: Direction;
   changed: number;
   skipped: OutOfServiceSkipCounts;
-  modelReservationsShort?: number;
+  modelReservationsShort?: number | null;
 }): { title: string; message: string; success: boolean } {
   const verb =
     direction === "take-out" ? "taken out of service" : "put back in service";
