@@ -1,24 +1,30 @@
 /**
- * Value at risk on an overdue booking: the value of what has not come back.
+ * Value at risk on an overdue booking: the value of what is still out.
  *
  * The Overdue Items report (R6) shows it per booking and sums it in its hero
  * KPI, so both read it from here.
  *
- * - A quantity-tracked slice is at risk for its booked units minus the units
- *   already returned, consumed, lost or damaged against it. Those units are
- *   attributed to the booking's slices of the asset with
- *   `attributeDispositionsByBookingAsset`, the rule every booking surface
- *   uses: a log that names its slice counts there, one that names only the
- *   asset fills the loose slice first, then the kit slices.
- * - An individual asset is at risk in full until it is checked in, which a
- *   partial check-in records by listing its id.
+ * - A quantity-tracked slice is at risk for the units it still has out, from
+ *   `computeUnitsStillOutBySlice`: what left (its checkout sessions, its
+ *   `checkedOutAt` marker for the Check out button, and the stored
+ *   `checkedOutQuantity`) minus what came back or was used up (the booking's
+ *   RETURN / CONSUME / LOSS / DAMAGE logs). Units booked but never sent out
+ *   are not at risk.
+ * - An individual slice is at risk while it is out on this booking: its
+ *   `checkedOutAt` is set and its `checkedInAt` is not. The slice markers are
+ *   the record of that (see `.claude/rules/booking-checkout-is-recorded-per-slice.md`),
+ *   never `Asset.status`, which is global.
  *
- * Pure: the caller reads the slices, the checked-in ids and the logs.
+ * Pure: the caller reads the slices, the checkout sessions and the logs.
  *
  * @see {@link file://./helpers.server.ts} overdueItemsReport
- * @see {@link file://../booking/checkout-attribution.ts} attributeDispositionsByBookingAsset
+ * @see {@link file://../booking/checkout-attribution.ts} computeUnitsStillOutBySlice
  */
-import { attributeDispositionsByBookingAsset } from "../booking/checkout-attribution";
+import {
+  checkoutSessionsToLogsByAsset,
+  computeUnitsStillOutBySlice,
+  type CheckoutSession,
+} from "../booking/checkout-attribution";
 
 /** One `BookingAsset` slice of the booking, with the asset it books. */
 export type OverdueBookingSlice = {
@@ -28,6 +34,12 @@ export type OverdueBookingSlice = {
   quantity: number;
   /** `null` for a loose slice, the `AssetKit.id` for a kit-driven one. */
   assetKitId: string | null;
+  /** When the slice was last sent out; `null` when it never went out. */
+  checkedOutAt: Date | null;
+  /** When the slice was fully checked back in; `null` while it is out. */
+  checkedInAt: Date | null;
+  /** Cumulative units sent out on the slice. */
+  checkedOutQuantity: number | null;
   asset: {
     id: string;
     type: string;
@@ -48,18 +60,18 @@ export type OverdueDispositionLog = {
  * The value at risk on one overdue booking.
  *
  * @param args.bookingAssets - The booking's slices
- * @param args.checkedInAssetIds - Ids of individual assets already checked in
+ * @param args.checkoutSessions - The booking's `PartialBookingCheckout` rows
  * @param args.dispositionLogs - The booking's RETURN / CONSUME / LOSS / DAMAGE
  *   logs, summed per asset and slice tag
  * @returns The value of the units still out
  */
 export function computeOverdueValueAtRisk({
   bookingAssets,
-  checkedInAssetIds,
+  checkoutSessions,
   dispositionLogs,
 }: {
   bookingAssets: readonly OverdueBookingSlice[];
-  checkedInAssetIds: ReadonlySet<string>;
+  checkoutSessions: readonly CheckoutSession[];
   dispositionLogs: readonly OverdueDispositionLog[];
 }): number {
   let valueAtRisk = 0;
@@ -67,29 +79,32 @@ export function computeOverdueValueAtRisk({
   const poolSlicesByAsset = new Map<string, OverdueBookingSlice[]>();
   for (const slice of bookingAssets) {
     if (slice.asset.type !== "QUANTITY_TRACKED") {
-      if (!checkedInAssetIds.has(slice.asset.id)) {
-        valueAtRisk += (slice.asset.valuation ?? 0) * slice.quantity;
-      }
+      const isOut = slice.checkedOutAt !== null && slice.checkedInAt === null;
+      if (isOut) valueAtRisk += (slice.asset.valuation ?? 0) * slice.quantity;
       continue;
     }
     const slices = poolSlicesByAsset.get(slice.asset.id) ?? [];
     slices.push(slice);
     poolSlicesByAsset.set(slice.asset.id, slices);
   }
+  if (poolSlicesByAsset.size === 0) return valueAtRisk;
 
-  // One asset's slices per call: an untagged log is a pool shared by the
-  // slices it is handed, so two assets' slices together would share one.
+  const claimsByAsset = checkoutSessionsToLogsByAsset(
+    [...checkoutSessions],
+    (assetId) => poolSlicesByAsset.has(assetId)
+  );
+
+  // One asset's slices per call: an untagged claim or log is a pool shared by
+  // the slices it is handed, so two assets' slices together would share one.
   for (const [assetId, slices] of poolSlicesByAsset) {
-    const backBySlice = attributeDispositionsByBookingAsset({
-      bookingAssetRows: slices,
-      consumptionLogs: dispositionLogs.filter((log) => log.assetId === assetId),
+    const stillOutBySlice = computeUnitsStillOutBySlice({
+      slices,
+      checkoutClaims: claimsByAsset.get(assetId) ?? [],
+      dispositions: dispositionLogs.filter((log) => log.assetId === assetId),
     });
     for (const slice of slices) {
-      const unitsOut = Math.max(
-        0,
-        slice.quantity - (backBySlice.get(slice.id) ?? 0)
-      );
-      valueAtRisk += (slice.asset.valuation ?? 0) * unitsOut;
+      valueAtRisk +=
+        (slice.asset.valuation ?? 0) * (stillOutBySlice.get(slice.id) ?? 0);
     }
   }
 

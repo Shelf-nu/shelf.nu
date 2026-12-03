@@ -65,6 +65,7 @@ import {
 } from "./helpers.server";
 import type { DistributionAsset } from "./helpers.server";
 import type { ResolvedTimeframe } from "./types";
+import { BOOKING_DISPOSITION_CATEGORIES } from "../booking/checkout-attribution";
 
 const TIMEFRAME: ResolvedTimeframe = {
   preset: "last_30d",
@@ -451,11 +452,17 @@ describe("overdueItemsReport — booked-unit value math", () => {
       custodianTeamMember: null,
       bookingAssets: [
         {
+          id: "ba-1",
           quantity: 5,
-          asset: { id: "asset-1", valuation: 100 },
+          assetKitId: null,
+          checkedOutAt: new Date("2026-04-01T09:00:00Z"),
+          checkedInAt: null,
+          checkedOutQuantity: 5,
+          asset: { id: "asset-1", type: "QUANTITY_TRACKED", valuation: 100 },
         },
       ],
       partialCheckins: [],
+      partialCheckouts: [],
       _count: { bookingAssets: 1 },
     };
     vi.mocked(db.booking.findMany).mockResolvedValue([overdueBooking] as any);
@@ -485,10 +492,14 @@ describe("overdueItemsReport — booked-unit value math", () => {
           id: "ba-1",
           quantity: 5,
           assetKitId: null,
+          checkedOutAt: new Date("2026-04-01T09:00:00Z"),
+          checkedInAt: null,
+          checkedOutQuantity: 5,
           asset: { id: "asset-1", type: "QUANTITY_TRACKED", valuation: 100 },
         },
       ],
       partialCheckins: [{ assetIds: ["asset-1"] }],
+      partialCheckouts: [],
       _count: { bookingAssets: 1 },
     };
     vi.mocked(db.booking.findMany).mockResolvedValue([overdueBooking] as any);
@@ -511,6 +522,97 @@ describe("overdueItemsReport — booked-unit value math", () => {
     expect(vaRKpi?.rawValue).toBe(200);
   });
 
+  it("lowers only the value of the booking a return was logged on", async () => {
+    // Two overdue bookings of the same $100 pool, 5 units each, all sent out.
+    // 3 came back on booking A only.
+    const outSlice = (id: string) => ({
+      id,
+      quantity: 5,
+      assetKitId: null,
+      checkedOutAt: new Date("2026-04-01T09:00:00Z"),
+      checkedInAt: null,
+      checkedOutQuantity: 5,
+      asset: { id: "asset-1", type: "QUANTITY_TRACKED", valuation: 100 },
+    });
+    const booking = (id: string, sliceId: string) => ({
+      id,
+      name: id,
+      to: new Date("2026-04-10T12:00:00Z"),
+      custodianUserId: null,
+      custodianUser: null,
+      custodianTeamMember: null,
+      bookingAssets: [outSlice(sliceId)],
+      partialCheckins: [],
+      partialCheckouts: [],
+      _count: { bookingAssets: 1 },
+    });
+    vi.mocked(db.booking.findMany).mockResolvedValue([
+      booking("booking-a", "ba-a"),
+      booking("booking-b", "ba-b"),
+    ] as any);
+    vi.mocked(db.consumptionLog.groupBy).mockResolvedValue([
+      {
+        bookingId: "booking-a",
+        assetId: "asset-1",
+        bookingAssetId: "ba-a",
+        _sum: { quantity: 3 },
+      },
+    ] as any);
+
+    const result = await overdueItemsReport({
+      organizationId: "org-1",
+      currency: "USD",
+    });
+
+    const valueOf = (id: string) =>
+      result.rows.find((row) => row.bookingId === id)?.valueAtRisk;
+    expect(valueOf("booking-a")).toBe(200);
+    expect(valueOf("booking-b")).toBe(500);
+    const vaRKpi = result.kpis.find((k) => k.id === "total_value_at_risk");
+    expect(vaRKpi?.rawValue).toBe(700);
+    // The asset counts still read the partial check-ins, none here.
+    expect(result.rows.map((row) => row.uncheckedCount)).toEqual([1, 1]);
+    const outstanding = result.kpis.find(
+      (k) => k.id === "total_assets_at_risk"
+    );
+    expect(outstanding?.rawValue).toBe(2);
+  });
+
+  it("asks for no return logs when the bookings hold only individual assets", async () => {
+    vi.mocked(db.booking.findMany).mockResolvedValue([
+      {
+        id: "booking-drill",
+        name: "Drill",
+        to: new Date("2026-04-10T12:00:00Z"),
+        custodianUserId: null,
+        custodianUser: null,
+        custodianTeamMember: null,
+        bookingAssets: [
+          {
+            id: "ba-drill",
+            quantity: 1,
+            assetKitId: null,
+            checkedOutAt: new Date("2026-04-01T09:00:00Z"),
+            checkedInAt: null,
+            checkedOutQuantity: 1,
+            asset: { id: "asset-drill", type: "INDIVIDUAL", valuation: 150 },
+          },
+        ],
+        partialCheckins: [],
+        partialCheckouts: [],
+        _count: { bookingAssets: 1 },
+      },
+    ] as any);
+
+    const result = await overdueItemsReport({
+      organizationId: "org-1",
+      currency: "USD",
+    });
+
+    expect(result.rows[0].valueAtRisk).toBe(150);
+    expect(db.consumptionLog.groupBy).not.toHaveBeenCalled();
+  });
+
   it("reads the returned units of these bookings only", async () => {
     const overdueBooking = {
       id: "booking-qt",
@@ -524,10 +626,14 @@ describe("overdueItemsReport — booked-unit value math", () => {
           id: "ba-1",
           quantity: 5,
           assetKitId: null,
+          checkedOutAt: new Date("2026-04-01T09:00:00Z"),
+          checkedInAt: null,
+          checkedOutQuantity: 5,
           asset: { id: "asset-1", type: "QUANTITY_TRACKED", valuation: 100 },
         },
       ],
       partialCheckins: [],
+      partialCheckouts: [],
       _count: { bookingAssets: 1 },
     };
     vi.mocked(db.booking.findMany).mockResolvedValue([overdueBooking] as any);
@@ -537,7 +643,7 @@ describe("overdueItemsReport — booked-unit value math", () => {
     for (const [args] of vi.mocked(db.consumptionLog.groupBy).mock.calls) {
       expect((args as { where: unknown }).where).toMatchObject({
         bookingId: { in: ["booking-qt"] },
-        category: { in: ["RETURN", "CONSUME", "LOSS", "DAMAGE"] },
+        category: { in: [...BOOKING_DISPOSITION_CATEGORIES] },
       });
     }
     expect(db.consumptionLog.groupBy).toHaveBeenCalled();
@@ -555,11 +661,17 @@ describe("overdueItemsReport — booked-unit value math", () => {
       custodianTeamMember: null,
       bookingAssets: [
         {
+          id: "ba-1",
           quantity: 5,
-          asset: { id: "asset-1", valuation: 100 },
+          assetKitId: null,
+          checkedOutAt: new Date("2026-04-01T09:00:00Z"),
+          checkedInAt: null,
+          checkedOutQuantity: 5,
+          asset: { id: "asset-1", type: "QUANTITY_TRACKED", valuation: 100 },
         },
       ],
       partialCheckins: [],
+      partialCheckouts: [],
       _count: { bookingAssets: 1 },
     };
     vi.mocked(db.booking.findMany).mockResolvedValue([overdueBooking] as any);
