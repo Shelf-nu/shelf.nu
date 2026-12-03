@@ -67,7 +67,11 @@ import { ListItemTagsColumn } from "./list-item-tags-column";
 import BookSelectedModelsDropdown from "./model-booking/book-selected-models-dropdown";
 import { getUnselectableModelRows } from "./model-booking/unselectable-model-rows";
 import { resolveQuantityCellText } from "./quantity-cell-text";
-import { useAssetAvailabilityData } from "./use-asset-availability-data";
+import type { AvailabilityResourceProps } from "./use-asset-availability-data";
+import {
+  availabilityBadgeStateOf,
+  useAssetAvailabilityData,
+} from "./use-asset-availability-data";
 import { LazyAvailabilityCalendar } from "../../availability-calendar/availability-calendar.lazy";
 import { ResourceTitleLink } from "../../availability-calendar/resource-title-link";
 import { CategoryBadge } from "../category-badge";
@@ -508,6 +512,9 @@ export const AssetsList = ({
                         entityKind: "asset",
                       })
                     : null;
+                  const badgeState = availabilityBadgeStateOf(
+                    resource.extendedProps as AvailabilityResourceProps
+                  );
                   return (
                     <div className="flex items-center gap-2 px-2">
                       <AssetImage
@@ -538,16 +545,8 @@ export const AssetsList = ({
                               resource.extendedProps?.availableToBook
                             }
                             asset={resource.extendedProps}
-                            isArchived={!!resource.extendedProps?.archivedAt}
-                            // `extendedProps` is untyped: the projection in
-                            // `useAssetAvailabilityData` must carry the three
-                            // columns, which its test pins.
-                            outOfService={{
-                              at: resource.extendedProps?.outOfServiceAt,
-                              reason:
-                                resource.extendedProps?.outOfServiceReason,
-                              until: resource.extendedProps?.outOfServiceUntil,
-                            }}
+                            isArchived={badgeState.isArchived}
+                            outOfService={badgeState.outOfService}
                           />
                           <CategoryBadge
                             category={resource.extendedProps?.category}
