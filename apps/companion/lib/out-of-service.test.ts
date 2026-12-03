@@ -161,6 +161,40 @@ describe("the status badge", () => {
       ["In custody"]
     );
   });
+
+  test("a kit scan row holding an out-of-service member keeps its status and names the member", () => {
+    assert.deepEqual(
+      scanRowStateWords({
+        type: "kit",
+        status: "AVAILABLE",
+        hasOutOfServiceAssets: true,
+      }),
+      ["Available", "Has out-of-service asset"]
+    );
+    assert.deepEqual(
+      scanRowStateWords({
+        type: "kit",
+        status: "IN_CUSTODY",
+        hasOutOfServiceAssets: true,
+      }),
+      ["In custody", "Has out-of-service asset"]
+    );
+  });
+
+  test("a kit scan row with every member in service reads its status alone", () => {
+    assert.deepEqual(
+      scanRowStateWords({
+        type: "kit",
+        status: "AVAILABLE",
+        hasOutOfServiceAssets: false,
+      }),
+      ["Available"]
+    );
+    // A server that does not send the flag reads as every member in service.
+    assert.deepEqual(scanRowStateWords({ type: "kit", status: "AVAILABLE" }), [
+      "Available",
+    ]);
+  });
 });
 
 describe("audit row", () => {

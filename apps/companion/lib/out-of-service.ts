@@ -35,6 +35,7 @@
 
 import { calendarDayKey } from "@shelf/datetime";
 import {
+  ASSET_CHIP_LABELS,
   ASSET_DISPLAY_STATE_LABELS,
   ASSET_STATUS_LABELS,
   OUT_OF_SERVICE_ACTION_LABELS,
@@ -137,7 +138,10 @@ export function assetStateWords(asset: AssetBadgeInputs): string[] {
 /**
  * A scan-list row's state words. A row keeps the archived and out-of-service
  * facts as flags rather than stamps, so this turns them back into the badge's
- * inputs. Kits have no state of their own and read their status.
+ * inputs. Kits have no state of their own: a kit reads its status, then
+ * "Has out-of-service asset" when an active member is out of service, as the
+ * kit badge's chip says it. The words only describe the row; which modes
+ * refuse it is decided by the blockers in `batch-blockers.ts`.
  *
  * @param row - The row's type, live status and flags
  * @returns One or two phrases, as {@link assetStateWords}
@@ -147,8 +151,15 @@ export function scanRowStateWords(row: {
   status: string;
   archived?: boolean;
   outOfService?: boolean;
+  /** Kits only: an active member is out of service. */
+  hasOutOfServiceAssets?: boolean;
 }): string[] {
-  if (row.type === "kit") return [formatStatus(row.status)];
+  if (row.type === "kit") {
+    const status = formatStatus(row.status);
+    return row.hasOutOfServiceAssets
+      ? [status, ASSET_CHIP_LABELS.KIT_HAS_OUT_OF_SERVICE_ASSET]
+      : [status];
+  }
   // The flags stand for "a stamp is set"; the badge reads only whether it is.
   const SET = "set";
   return assetStateWords({
