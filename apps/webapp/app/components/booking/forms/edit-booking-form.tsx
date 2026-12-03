@@ -667,11 +667,22 @@ function EditBookingFormInner({
               }
             >
               {(() => {
-                const checkoutDisabled =
+                const requireExplicitCheckout = isExplicitScanRequired({
+                  access: roleAccess,
+                  settings: bookingSettings,
+                  direction: "checkout",
+                });
+                /**
+                 * Whether a check-out control is off, and why, given the
+                 * out-of-service reason that applies to what it sends out.
+                 */
+                const checkoutDisabledFor = (
+                  outOfServiceReason: string | null
+                ) =>
                   disabled ||
                   isLoadingWorkingHours ||
                   archivedAssetsReason ||
-                  checkoutOutOfServiceReason ||
+                  outOfServiceReason ||
                   bookingFlags?.hasUnavailableAssets ||
                   bookingFlags?.hasAlreadyBookedAssets ||
                   bookingFlags?.hasCheckedOutAssets ||
@@ -680,8 +691,8 @@ function EditBookingFormInner({
                     ? {
                         reason: archivedAssetsReason
                           ? archivedAssetsReason
-                          : checkoutOutOfServiceReason
-                          ? checkoutOutOfServiceReason
+                          : outOfServiceReason
+                          ? outOfServiceReason
                           : bookingFlags?.hasAssetsInCustody
                           ? "Some assets in this booking are currently in custody. You need to resolve that before you can check-out"
                           : bookingFlags?.hasKitsInCustody
@@ -693,6 +704,9 @@ function EditBookingFormInner({
                           : "Some assets in this booking are not Available because they're part of an Ongoing or Overdue booking",
                       }
                     : false;
+                const checkoutDisabled = checkoutDisabledFor(
+                  checkoutOutOfServiceReason
+                );
 
                 // A reserved booking's first check-out goes through the fulfil
                 // scanner while model units are unassigned, so the operator
@@ -704,7 +718,16 @@ function EditBookingFormInner({
                   return (
                     <Button
                       to="fulfil-and-checkout"
-                      disabled={checkoutDisabled}
+                      // Under the explicit check-out rule the scanner sends
+                      // out only what is scanned, and the server refuses only
+                      // a scanned out-of-service unit, so the rest can still
+                      // go. Without the rule it sends the whole booking,
+                      // which the server refuses.
+                      disabled={checkoutDisabledFor(
+                        requireExplicitCheckout
+                          ? null
+                          : checkoutOutOfServiceReason
+                      )}
                       className="grow"
                       size="sm"
                     >
@@ -760,11 +783,7 @@ function EditBookingFormInner({
                         ? { reason: checkoutOutOfServiceReason }
                         : undefined
                     }
-                    requireExplicitCheckout={isExplicitScanRequired({
-                      access: roleAccess,
-                      settings: bookingSettings,
-                      direction: "checkout",
-                    })}
+                    requireExplicitCheckout={requireExplicitCheckout}
                   />
                 );
               })()}
