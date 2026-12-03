@@ -19,6 +19,7 @@ import {
   rehomeCustodyForPlacementChanges,
 } from "~/modules/asset/custody-source.server";
 import { ASSET_MODEL_IMAGE_SELECT } from "~/modules/asset/image-select";
+import { ASSET_SORTING_OPTIONS } from "~/modules/asset/sort-options";
 import { lockAssetsForQuantityUpdate } from "~/modules/consumption-log/quantity-lock.server";
 import {
   readStockStates,
@@ -185,6 +186,7 @@ export async function getLocation(
     /** Assets to be loaded per page with the location */
     perPage?: number;
     search?: string | null;
+    /** Asset sort column. Must be a key of ASSET_SORTING_OPTIONS; falls back to "createdAt". */
     orderBy?: string;
     orderDirection?: "asc" | "desc";
     userOrganizations?: Pick<UserOrganization, "organizationId">[];
@@ -225,6 +227,13 @@ export async function getLocation(
     teamMemberIds,
     archivedFilter = "all",
   } = params;
+
+  const assetSort = resolveListSort({
+    orderBy,
+    orderDirection,
+    allowed: ASSET_SORTING_OPTIONS,
+    fallback: "createdAt",
+  });
 
   try {
     const otherOrganizationIds = userOrganizations?.map(
@@ -375,7 +384,12 @@ export async function getLocation(
             skip,
             take,
             where: assetsWhereForLocation,
-            orderBy: { [orderBy]: orderDirection },
+            // The sort comes from the URL (see resolveListSort); `id` keeps
+            // assets that share a value in one order across pages.
+            orderBy: [
+              { [assetSort.orderBy]: assetSort.orderDirection },
+              { id: "asc" },
+            ],
             include: {
               // Model cover image for assets with no image of their own
               ...ASSET_MODEL_IMAGE_SELECT,
@@ -1685,8 +1699,6 @@ export async function getLocationKits(
     /** Assets to be loaded per page with the location */
     perPage?: number;
     search?: string | null;
-    orderBy?: string;
-    orderDirection?: "asc" | "desc";
     teamMemberIds?: string[] | null;
   }
 ) {
@@ -1696,8 +1708,6 @@ export async function getLocationKits(
     page = 1,
     perPage = 8,
     search,
-    orderBy = "createdAt",
-    orderDirection,
     teamMemberIds,
   } = params;
 
@@ -1749,7 +1759,8 @@ export async function getLocationKits(
         },
         skip,
         take,
-        orderBy: { [orderBy]: orderDirection },
+        // Newest first, like the kits index; the tab offers no sort control.
+        orderBy: [{ createdAt: "desc" }, { id: "asc" }],
       }),
       db.kit.count({ where: kitWhere }),
     ]);
