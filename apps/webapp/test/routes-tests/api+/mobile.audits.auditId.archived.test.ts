@@ -1,9 +1,13 @@
 /**
- * The mobile audit detail says which of the audit's assets are archived.
+ * The mobile audit detail says which of the audit's assets are archived and
+ * which are out of service.
  *
  * An audit keeps the assets it was created with, and one of them can be
- * archived afterwards. The app badges those rows "Archived", which it can only
- * do if every expected asset and every scan carries the archive stamp.
+ * archived or taken out of service afterwards. The app badges archived rows
+ * "Archived" and says "Out of service" on an out-of-service row's meta line,
+ * which it can only do if every expected asset and every scan carries both
+ * stamps. The consumer side of the out-of-service stamp is
+ * `apps/companion/lib/out-of-service.test.ts` ("audit row" cases).
  *
  * @see {@link file://../../../app/routes/api+/mobile+/audits.$auditId.ts}
  */
@@ -27,7 +31,7 @@ vi.mock("~/modules/audit/service.server", () => ({
   requireAuditAssignee: vi.fn(async () => undefined),
 }));
 
-// why: the archive stamps come from one asset read keyed on the audit's ids
+// why: the state stamps come from one asset read keyed on the audit's ids
 vi.mock("~/database/db.server", () => ({
   db: { asset: { findMany: vi.fn() } },
 }));
@@ -41,6 +45,7 @@ import {
 import { loader } from "~/routes/api+/mobile+/audits.$auditId";
 
 const ARCHIVED_AT = new Date("2026-10-09T13:44:00.000Z");
+const OUT_OF_SERVICE_AT = new Date("2026-11-30T09:15:00.000Z");
 
 /** An expected asset row as the audit service returns it. */
 const expected = (id: string) => ({
@@ -59,45 +64,9 @@ beforeEach(() => {
   vi.mocked(getMobileUserContext).mockResolvedValue(
     mobileUserContext({ roles: ["ADMIN"] }) as never
   );
-  vi.mocked(getAuditSessionDetails).mockResolvedValue({
-    session: {
-      id: "audit-1",
-      name: "Shelf check",
-      description: null,
-      status: "ACTIVE",
-      expectedAssetCount: 2,
-      foundAssetCount: 1,
-      missingAssetCount: 0,
-      unexpectedAssetCount: 0,
-      dueDate: null,
-      startedAt: null,
-      completedAt: null,
-      createdAt: new Date("2026-10-01T00:00:00.000Z"),
-      createdBy: null,
-      assignments: [],
-    },
-    expectedAssets: [expected("asset-active"), expected("asset-archived")],
-  } as never);
-  vi.mocked(getAuditScans).mockResolvedValue([
-    {
-      id: "scan-1",
-      code: "qr-1",
-      assetId: "asset-archived",
-      assetTitle: "asset-archived",
-      isExpected: true,
-      scannedAt: new Date("2026-10-02T00:00:00.000Z"),
-      auditAssetId: "aa-asset-archived",
-      assetLocationName: null,
-      assetDeleted: false,
-      auditNotesCount: 0,
-      auditImagesCount: 0,
-    },
-  ] as never);
-  vi.mocked(db.asset.findMany).mockResolvedValue([
-    { id: "asset-archived", archivedAt: ARCHIVED_AT },
-  ] as never);
 });
 
+/** Loads the audit and returns the payload's asset rows. */
 async function load() {
   const response = (await loader({
     request: new Request(
@@ -110,14 +79,62 @@ async function load() {
     context: {},
   } as never)) as unknown as {
     data: {
-      expectedAssets: { id: string; archivedAt: string | null }[];
-      existingScans: { assetId: string; archivedAt: string | null }[];
+      expectedAssets: {
+        id: string;
+        archivedAt: string | null;
+        outOfServiceAt: string | null;
+      }[];
+      existingScans: {
+        assetId: string | null;
+        archivedAt: string | null;
+        outOfServiceAt: string | null;
+      }[];
     };
   };
   return response.data;
 }
 
 describe("GET /api/mobile/audits/:auditId archive stamps", () => {
+  beforeEach(() => {
+    vi.mocked(getAuditSessionDetails).mockResolvedValue({
+      session: {
+        id: "audit-1",
+        name: "Shelf check",
+        description: null,
+        status: "ACTIVE",
+        expectedAssetCount: 2,
+        foundAssetCount: 1,
+        missingAssetCount: 0,
+        unexpectedAssetCount: 0,
+        dueDate: null,
+        startedAt: null,
+        completedAt: null,
+        createdAt: new Date("2026-10-01T00:00:00.000Z"),
+        createdBy: null,
+        assignments: [],
+      },
+      expectedAssets: [expected("asset-active"), expected("asset-archived")],
+    } as never);
+    vi.mocked(getAuditScans).mockResolvedValue([
+      {
+        id: "scan-1",
+        code: "qr-1",
+        assetId: "asset-archived",
+        assetTitle: "asset-archived",
+        isExpected: true,
+        scannedAt: new Date("2026-10-02T00:00:00.000Z"),
+        auditAssetId: "aa-asset-archived",
+        assetLocationName: null,
+        assetDeleted: false,
+        auditNotesCount: 0,
+        auditImagesCount: 0,
+      },
+    ] as never);
+    vi.mocked(db.asset.findMany).mockResolvedValue([
+      { id: "asset-archived", archivedAt: ARCHIVED_AT },
+    ] as never);
+  });
+
   it("stamps the archived expected asset and leaves the active one null", async () => {
     const body = await load();
 
@@ -156,6 +173,122 @@ describe("GET /api/mobile/audits/:auditId archive stamps", () => {
             ],
           },
         ],
+      },
+      select: { id: true, archivedAt: true, outOfServiceAt: true },
+    });
+  });
+});
+
+describe("GET /api/mobile/audits/:auditId out-of-service stamps", () => {
+  beforeEach(() => {
+    vi.mocked(getAuditSessionDetails).mockResolvedValue({
+      session: {
+        id: "audit-1",
+        name: "Shelf check",
+        description: null,
+        status: "ACTIVE",
+        expectedAssetCount: 3,
+        foundAssetCount: 1,
+        missingAssetCount: 0,
+        unexpectedAssetCount: 0,
+        dueDate: null,
+        startedAt: null,
+        completedAt: null,
+        createdAt: new Date("2026-10-01T00:00:00.000Z"),
+        createdBy: null,
+        assignments: [],
+      },
+      expectedAssets: [
+        expected("asset-in-service"),
+        expected("asset-out-of-service"),
+        expected("asset-archived-and-out"),
+      ],
+    } as never);
+    vi.mocked(getAuditScans).mockResolvedValue([
+      {
+        id: "scan-1",
+        code: "qr-1",
+        assetId: "asset-out-of-service",
+        assetTitle: "asset-out-of-service",
+        isExpected: true,
+        scannedAt: new Date("2026-12-01T00:00:00.000Z"),
+        auditAssetId: "aa-asset-out-of-service",
+        assetLocationName: null,
+        assetDeleted: false,
+        auditNotesCount: 0,
+        auditImagesCount: 0,
+      },
+      {
+        id: "scan-2",
+        code: "qr-2",
+        assetId: null,
+        assetTitle: "Deleted thing",
+        isExpected: false,
+        scannedAt: new Date("2026-12-01T00:00:00.000Z"),
+        auditAssetId: null,
+        assetLocationName: null,
+        assetDeleted: true,
+        auditNotesCount: 0,
+        auditImagesCount: 0,
+      },
+    ] as never);
+    vi.mocked(db.asset.findMany).mockResolvedValue([
+      {
+        id: "asset-out-of-service",
+        archivedAt: null,
+        outOfServiceAt: OUT_OF_SERVICE_AT,
+      },
+      {
+        id: "asset-archived-and-out",
+        archivedAt: ARCHIVED_AT,
+        outOfServiceAt: OUT_OF_SERVICE_AT,
+      },
+    ] as never);
+  });
+
+  it("stamps every expected asset, null for one in service", async () => {
+    const body = await load();
+
+    expect(
+      body.expectedAssets.map((a) => [a.id, a.archivedAt, a.outOfServiceAt])
+    ).toEqual([
+      ["asset-in-service", null, null],
+      ["asset-out-of-service", null, OUT_OF_SERVICE_AT.toISOString()],
+      [
+        "asset-archived-and-out",
+        ARCHIVED_AT.toISOString(),
+        OUT_OF_SERVICE_AT.toISOString(),
+      ],
+    ]);
+  });
+
+  it("stamps a scan of an out-of-service asset and leaves a deleted one null", async () => {
+    const body = await load();
+
+    expect(
+      body.existingScans.map((s) => [s.assetId, s.outOfServiceAt])
+    ).toEqual([
+      ["asset-out-of-service", OUT_OF_SERVICE_AT.toISOString()],
+      [null, null],
+    ]);
+  });
+
+  it("reads both stamps in the one org-scoped read", async () => {
+    await load();
+
+    expect(db.asset.findMany).toHaveBeenCalledTimes(1);
+    const [args] = vi.mocked(db.asset.findMany).mock.calls[0]!;
+    expect(args).toMatchObject({
+      where: {
+        organizationId: "org-1",
+        AND: expect.arrayContaining([
+          {
+            OR: [
+              { archivedAt: { not: null } },
+              { outOfServiceAt: { not: null } },
+            ],
+          },
+        ]),
       },
       select: { id: true, archivedAt: true, outOfServiceAt: true },
     });
