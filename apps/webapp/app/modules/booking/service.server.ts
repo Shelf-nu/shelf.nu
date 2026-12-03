@@ -7573,7 +7573,7 @@ export async function checkinBooking({
               assetId: slice.assetId,
               category: "RETURN",
               quantity: disposition.returned!,
-              userId: userId!,
+              userId,
               bookingId: id,
               bookingAssetId: dispBookingAssetId,
               // The location the slice's units left from: returned units go
@@ -7595,7 +7595,7 @@ export async function checkinBooking({
             // through the sequential decrements.
             quantityChangeEvents.push({
               organizationId,
-              actorUserId: userId ?? null,
+              actorUserId: userId,
               action: "ASSET_QUANTITY_CHANGED",
               entityType: "ASSET",
               entityId: slice.assetId,
