@@ -255,14 +255,14 @@ describe("the asset screen's card", () => {
   });
 
   test("the expected-back date passes at midnight in the member's zone, not the device's", () => {
-    // 10:30 UTC on 2 December is already 3 December on Kiritimati (UTC+14),
-    // and still 2 December on any device from UTC-11 to UTC+13.
+    // 10:30 UTC on 2 December is already 3 December on Kiritimati (UTC+14)
+    // and still 2 December in Los Angeles, whatever zone the device is in. The
+    // same instant gives each zone its own answer, so the device's zone cannot
+    // be the one deciding.
     const now = new Date("2026-12-02T10:30:00.000Z");
     const asset = { outOfServiceAt: OUT_AT, outOfServiceUntil: "2026-12-02" };
-    assert.notEqual(
-      calendarDayKey(now),
-      calendarDayKey(now, "Pacific/Kiritimati")
-    );
+    assert.equal(calendarDayKey(now, "Pacific/Kiritimati"), "2026-12-03");
+    assert.equal(calendarDayKey(now, "America/Los_Angeles"), "2026-12-02");
 
     assert.equal(
       outOfServiceCard(asset, { now, timeZone: "Pacific/Kiritimati" })?.overdue,
