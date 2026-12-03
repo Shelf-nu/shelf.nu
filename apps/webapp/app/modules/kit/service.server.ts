@@ -64,7 +64,11 @@ import {
 import { getRedirectUrlFromRequest } from "~/utils/http";
 import { getCurrentSearchParams } from "~/utils/http.server";
 import { id } from "~/utils/id/id.server";
-import { ALL_SELECTED_KEY, getParamsValues } from "~/utils/list";
+import {
+  ALL_SELECTED_KEY,
+  getParamsValues,
+  resolveListSort,
+} from "~/utils/list";
 import { Logger } from "~/utils/logger";
 import { stripMarkdocDelimiters } from "~/utils/markdoc-sanitize";
 import {
@@ -113,6 +117,7 @@ import type {
   MoveAssetKitUnitsArgs,
   MoveUnitsResult,
 } from "../asset/move-units.types";
+import { ASSET_SORTING_OPTIONS } from "../asset/sort-options";
 import type { CreateAssetFromContentImportPayload } from "../asset/types";
 import { getPrimaryLocation } from "../asset/utils";
 import {
@@ -2932,7 +2937,14 @@ export async function getAssetsForKits({
 }) {
   const searchParams = getCurrentSearchParams(request);
   const paramsValues = getParamsValues(searchParams);
-  const { page, perPageParam, search, orderBy, orderDirection } = paramsValues;
+  const { page, perPageParam, search } = paramsValues;
+  // The sort column and direction come from the URL (see resolveListSort).
+  const { orderBy, orderDirection } = resolveListSort({
+    orderBy: paramsValues.orderBy,
+    orderDirection: paramsValues.orderDirection,
+    allowed: ASSET_SORTING_OPTIONS,
+    fallback: "createdAt",
+  });
 
   const cookie = await updateCookieWithPerPage(request, perPageParam);
   const { perPage } = cookie;
@@ -2975,11 +2987,8 @@ export async function getAssetsForKits({
         select: KIT_SELECT_FIELDS_FOR_LIST_ITEMS,
         // Stable `id` tiebreaker for deterministic skip/take paging when rows
         // tie on the sort key (see the matching comment in
-        // asset/service.server.ts). Skipped when already sorting by id.
-        orderBy: [
-          { [orderBy]: orderDirection },
-          ...(orderBy !== "id" ? [{ id: "asc" as const }] : []),
-        ],
+        // asset/service.server.ts).
+        orderBy: [{ [orderBy]: orderDirection }, { id: "asc" }],
       }),
       db.asset.count({ where: finalQuery }),
     ]);

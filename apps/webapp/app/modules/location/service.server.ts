@@ -19,6 +19,7 @@ import {
   rehomeCustodyForPlacementChanges,
 } from "~/modules/asset/custody-source.server";
 import { ASSET_MODEL_IMAGE_SELECT } from "~/modules/asset/image-select";
+import { ASSET_SORTING_OPTIONS } from "~/modules/asset/sort-options";
 import { lockAssetsForQuantityUpdate } from "~/modules/consumption-log/quantity-lock.server";
 import {
   readStockStates,
@@ -48,7 +49,7 @@ import { getRedirectUrlFromRequest } from "~/utils/http";
 import { getCurrentSearchParams } from "~/utils/http.server";
 import { id } from "~/utils/id/id.server";
 import { assertUploadedImageContentType } from "~/utils/image-upload.server";
-import { ALL_SELECTED_KEY } from "~/utils/list";
+import { ALL_SELECTED_KEY, resolveListSort } from "~/utils/list";
 import { Logger } from "~/utils/logger";
 import { stripMarkdocDelimiters } from "~/utils/markdoc-sanitize";
 import {
@@ -185,6 +186,7 @@ export async function getLocation(
     /** Assets to be loaded per page with the location */
     perPage?: number;
     search?: string | null;
+    /** Asset sort column. Must be a key of ASSET_SORTING_OPTIONS; falls back to "createdAt". */
     orderBy?: string;
     orderDirection?: "asc" | "desc";
     userOrganizations?: Pick<UserOrganization, "organizationId">[];
@@ -225,6 +227,13 @@ export async function getLocation(
     teamMemberIds,
     archivedFilter = "all",
   } = params;
+
+  const assetSort = resolveListSort({
+    orderBy,
+    orderDirection,
+    allowed: ASSET_SORTING_OPTIONS,
+    fallback: "createdAt",
+  });
 
   try {
     const otherOrganizationIds = userOrganizations?.map(
@@ -375,7 +384,12 @@ export async function getLocation(
             skip,
             take,
             where: assetsWhereForLocation,
-            orderBy: { [orderBy]: orderDirection },
+            // The sort comes from the URL (see resolveListSort); `id` keeps
+            // assets that share a value in one order across pages.
+            orderBy: [
+              { [assetSort.orderBy]: assetSort.orderDirection },
+              { id: "asc" },
+            ],
             include: {
               // Model cover image for assets with no image of their own
               ...ASSET_MODEL_IMAGE_SELECT,
@@ -713,26 +727,14 @@ export async function getLocations(params: {
      */
     const where = getLocationsWhereInput({ organizationId, search });
 
-    /**
-     * orderBy is user-supplied via the URL. Guard against arbitrary values
-     * reaching Prisma by restricting to known sort keys; otherwise fall back
-     * to "createdAt".
-     */
-    const safeOrderBy = Object.prototype.hasOwnProperty.call(
-      LOCATION_SORTING_OPTIONS,
-      orderBy
-    )
-      ? orderBy
-      : "createdAt";
-
-    /**
-     * orderDirection is also user-supplied via the URL (typed at the boundary
-     * but not validated by getParamsValues). Normalize to a safe Prisma sort
-     * order so a malformed value (e.g. "sideways") can't reach Prisma and 500
-     * the index. Anything other than "asc" falls back to "desc".
-     */
-    const safeOrderDirection: Prisma.SortOrder =
-      orderDirection === "asc" ? "asc" : "desc";
+    // The sort column and direction come from the URL (see resolveListSort).
+    const { orderBy: safeOrderBy, orderDirection: safeOrderDirection } =
+      resolveListSort({
+        orderBy,
+        orderDirection,
+        allowed: LOCATION_SORTING_OPTIONS,
+        fallback: "createdAt",
+      });
 
     /**
      * "Number of assets" sorts on a relation count, which requires the
@@ -1697,8 +1699,6 @@ export async function getLocationKits(
     /** Assets to be loaded per page with the location */
     perPage?: number;
     search?: string | null;
-    orderBy?: string;
-    orderDirection?: "asc" | "desc";
     teamMemberIds?: string[] | null;
   }
 ) {
@@ -1708,8 +1708,6 @@ export async function getLocationKits(
     page = 1,
     perPage = 8,
     search,
-    orderBy = "createdAt",
-    orderDirection,
     teamMemberIds,
   } = params;
 
@@ -1761,7 +1759,8 @@ export async function getLocationKits(
         },
         skip,
         take,
-        orderBy: { [orderBy]: orderDirection },
+        // Newest first, like the kits index; the tab offers no sort control.
+        orderBy: [{ createdAt: "desc" }, { id: "asc" }],
       }),
       db.kit.count({ where: kitWhere }),
     ]);

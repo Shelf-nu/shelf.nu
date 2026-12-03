@@ -19,11 +19,12 @@ vi.mock("~/database/db.server", () => ({
     location: { findFirstOrThrow: vi.fn() },
     asset: { findMany: vi.fn(), count: vi.fn() },
     assetLocation: { groupBy: vi.fn() },
+    kit: { findMany: vi.fn(), count: vi.fn() },
   },
 }));
 
 const { db } = await import("~/database/db.server");
-const { getLocation } = await import("./service.server");
+const { getLocation, getLocationKits } = await import("./service.server");
 
 const findManyMock = vi.mocked(db.asset.findMany);
 const countMock = vi.mocked(db.asset.count);
@@ -65,6 +66,35 @@ describe("getLocation archived view", () => {
       });
     }
   );
+
+  it("sorts the asset page by a listed column, then id", async () => {
+    await getLocation({
+      id: "loc-1",
+      organizationId: "org-1",
+      orderBy: "title",
+      orderDirection: "asc",
+    });
+
+    expect(findManyMock.mock.calls[0]?.[0]?.orderBy).toEqual([
+      { title: "asc" },
+      { id: "asc" },
+    ]);
+  });
+
+  it("falls back to the creation date for an unlisted column or direction", async () => {
+    await getLocation({
+      id: "loc-1",
+      organizationId: "org-1",
+      // The URL can carry any string; the cast stands in for that input.
+      orderBy: "valuation",
+      orderDirection: "sideways" as never,
+    });
+
+    expect(findManyMock.mock.calls[0]?.[0]?.orderBy).toEqual([
+      { createdAt: "desc" },
+      { id: "asc" },
+    ]);
+  });
 
   it("counts only the assets the search and custodian filters keep", async () => {
     await getLocation({
@@ -154,5 +184,20 @@ describe("getLocation archived view", () => {
     expect(countMock.mock.calls[0]?.[0]?.where).not.toHaveProperty(
       "archivedAt"
     );
+  });
+});
+
+describe("getLocationKits order", () => {
+  it("lists a location's kits newest first, then by id, whatever the URL asks", async () => {
+    vi.mocked(db.kit.findMany).mockReset().mockResolvedValue([]);
+    vi.mocked(db.kit.count).mockReset().mockResolvedValue(0);
+
+    await getLocationKits({ id: "loc-1", organizationId: "org-1" });
+
+    // The Kits tab has no sort control, so it takes no sort from the URL.
+    expect(vi.mocked(db.kit.findMany).mock.calls[0]?.[0]?.orderBy).toEqual([
+      { createdAt: "desc" },
+      { id: "asc" },
+    ]);
   });
 });

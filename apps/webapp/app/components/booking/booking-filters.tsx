@@ -8,6 +8,7 @@ import {
   EXPIRED_BOOKINGS_FILTER,
   PENDING_APPROVAL_BOOKINGS_FILTER,
 } from "~/modules/booking/constants";
+import { BOOKING_SORTING_OPTIONS } from "~/modules/booking/constants";
 import type { RouteHandleWithName } from "~/modules/types";
 import { isBookingApprovalEnabled } from "~/utils/bookings";
 import type { OrganizationPermissionSettings } from "~/utils/permissions/custody-and-bookings-permissions.validator.client";
@@ -43,12 +44,6 @@ function statusItemsFor(
   items[EXPIRED_BOOKINGS_FILTER] = EXPIRED_BOOKINGS_FILTER;
   return items;
 }
-
-const BOOKING_SORTING_OPTIONS = {
-  from: "From Date",
-  to: "To Date",
-  name: "Name",
-} as const;
 
 type BookingFiltersProps = {
   className?: string;
