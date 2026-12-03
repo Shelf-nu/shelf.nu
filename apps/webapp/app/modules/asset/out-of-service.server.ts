@@ -440,9 +440,10 @@ export type TakeOutOfServiceResult = {
  * @param args.until - Parsed by `outOfServiceUntilSchema`: `YYYY-MM-DD` or null
  * @returns The asset's new state and how many reservations of its model are
  *   short now (null when that count failed)
- * @throws {ShelfError} 404 when the asset is not in the workspace; 400 when it
- *   is quantity-tracked or archived (the archived guard's sentence); 409 when
- *   it is already out of service (also when another request takes it out first)
+ * @throws {ShelfError} 404 when the asset is not in the workspace (also when
+ *   it is deleted before the change locks it); 400 when it is quantity-tracked
+ *   or archived (the archived guard's sentence); 409 when it is already out of
+ *   service (also when another request takes it out first)
  */
 export async function takeAssetOutOfService({
   assetId,
@@ -500,6 +501,8 @@ export async function takeAssetOutOfService({
       });
       const [row] = locked.eligible;
       if (!row) {
+        if (locked.found === 0)
+          throw assetNotFound({ assetId, organizationId });
         if (locked.skipped.archived > 0) {
           await assertAssetsAreNotArchived(
             {
@@ -569,8 +572,9 @@ export async function takeAssetOutOfService({
  * @param args.organizationId - The caller's workspace
  * @param args.userId - The member putting it back (note author, event actor)
  * @returns The asset's id and title
- * @throws {ShelfError} 404 when the asset is not in the workspace; 400 when it
- *   is archived (the archived guard's sentence); 409 when it is already in
+ * @throws {ShelfError} 404 when the asset is not in the workspace (also when
+ *   it is deleted before the change locks it); 400 when it is archived (the
+ *   archived guard's sentence); 409 when it is already in
  *   service (also when another request puts it back first)
  */
 export async function putAssetBackInService({
@@ -615,6 +619,8 @@ export async function putAssetBackInService({
         direction: "put-back",
       });
       if (locked.eligible.length === 0) {
+        if (locked.found === 0)
+          throw assetNotFound({ assetId, organizationId });
         if (locked.skipped.archived > 0) {
           await assertAssetsAreNotArchived(
             {
@@ -674,19 +680,27 @@ export async function findAssetForChange({
     where: { id: assetId, organizationId },
     select: OUT_OF_SERVICE_STATE_SELECT,
   });
-  if (!asset) {
-    throw new ShelfError({
-      cause: null,
-      title: "Asset not found",
-      message:
-        "This asset does not exist or does not belong to your workspace.",
-      status: 404,
-      label,
-      shouldBeCaptured: false,
-      additionalData: { assetId, organizationId },
-    });
-  }
+  if (!asset) throw assetNotFound({ assetId, organizationId });
   return asset;
+}
+
+/**
+ * The 404 for an asset that is not in the workspace, or no longer exists
+ * when the change locks it.
+ */
+function assetNotFound(additionalData: {
+  assetId: string;
+  organizationId: string;
+}): ShelfError {
+  return new ShelfError({
+    cause: null,
+    title: "Asset not found",
+    message: "This asset does not exist or does not belong to your workspace.",
+    status: 404,
+    label,
+    shouldBeCaptured: false,
+    additionalData,
+  });
 }
 
 /**
@@ -864,6 +878,8 @@ async function readSelection(
  * check-out paths take the two in. The booking guards measure a model's pool
  * under its model lock, so a unit cannot change service state between their
  * reads. An asset without a model takes no model lock.
+ *
+ * @returns The classification, and `found`: how many of the rows still exist
  */
 async function lockAndClassify(
   tx: OutOfServiceTx,
@@ -889,7 +905,7 @@ async function lockAndClassify(
     where: { id: { in: ids }, organizationId },
     select: OUT_OF_SERVICE_STATE_SELECT,
   });
-  return classifyForChange(locked, direction);
+  return { ...classifyForChange(locked, direction), found: locked.length };
 }
 
 /**

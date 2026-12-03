@@ -447,6 +447,32 @@ describe("takeAssetOutOfService", () => {
     expect(store.events).toEqual([]);
   });
 
+  it("answers 404, not 'already out of service', when the asset is deleted after the first read", async () => {
+    store.assets = [asset("a1", { title: "Camera" })];
+    // Read; another request deletes the asset before this one's lock.
+    vi.mocked(db.asset.findFirst).mockImplementationOnce(() => {
+      const seen = { ...rowOf("a1") };
+      store.assets = [];
+      return Promise.resolve(seen) as never;
+    });
+
+    await expect(
+      takeAssetOutOfService({
+        assetId: "a1",
+        organizationId: ORG,
+        userId: USER,
+        reason: "Broken",
+        until: null,
+      })
+    ).rejects.toMatchObject({
+      status: 404,
+      message:
+        "This asset does not exist or does not belong to your workspace.",
+    });
+    expect(store.notes).toEqual([]);
+    expect(store.events).toEqual([]);
+  });
+
   it("refuses with the archived sentence when another request archives it first", async () => {
     store.assets = [asset("a1", { title: "Camera" })];
     // Read active; the archive commits before this request's lock is granted.
@@ -630,6 +656,30 @@ describe("putAssetBackInService", () => {
       ["a1"],
       ORG
     );
+  });
+
+  it("answers 404, not 'already in service', when the asset is deleted after the first read", async () => {
+    store.assets = [brokenAsset("a1", { title: "Camera" })];
+    // Read; another request deletes the asset before this one's lock.
+    vi.mocked(db.asset.findFirst).mockImplementationOnce(() => {
+      const seen = { ...rowOf("a1") };
+      store.assets = [];
+      return Promise.resolve(seen) as never;
+    });
+
+    await expect(
+      putAssetBackInService({
+        assetId: "a1",
+        organizationId: ORG,
+        userId: USER,
+      })
+    ).rejects.toMatchObject({
+      status: 404,
+      message:
+        "This asset does not exist or does not belong to your workspace.",
+    });
+    expect(store.notes).toEqual([]);
+    expect(store.events).toEqual([]);
   });
 
   it("answers 404 for an asset of another workspace", async () => {
