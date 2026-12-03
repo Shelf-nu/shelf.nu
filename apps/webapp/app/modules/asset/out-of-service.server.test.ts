@@ -6,8 +6,10 @@
  * The table answers the services' Prisma calls by the filters they pass, so a
  * missing condition (archived, another workspace, already in that state)
  * shows up as a wrong row written, not as a wrong argument. A transaction
- * restores the table when its callback throws, as a real one rolls back, so
- * "nothing written on refusal" is asserted on the table itself.
+ * hands its callback its own client and, when the callback throws, undoes
+ * what was written through that client, as a real one rolls back. A write
+ * made any other way stays, as it would in the database, so "nothing written
+ * on refusal" is asserted on the table itself.
  *
  * @see {@link file://./out-of-service.server.ts}
  */
@@ -54,6 +56,25 @@ type Store = {
 const store = vi.hoisted<Store>(() => ({ assets: [], notes: [], events: [] }));
 
 /**
+ * The fake transaction: its client, and while it runs, how to undo each write
+ * made through that client, oldest first (`undo` is null when none is open).
+ */
+const transaction = vi.hoisted(() => ({
+  client: {} as {
+    note: { createMany: (args: { data: unknown[] }) => Promise<unknown> };
+  },
+  undo: null as (() => void)[] | null,
+}));
+
+/**
+ * Lets the open transaction undo a write, when the write went through its
+ * client. A write through any other client is committed on its own.
+ */
+function journal(throughTransaction: boolean, undo: () => void) {
+  if (transaction.undo && throughTransaction) transaction.undo.push(undo);
+}
+
+/**
  * Whether `value` meets one Prisma field condition: a literal, `null`,
  * `{ in }` or `{ not: null }`.
  */
@@ -79,36 +100,61 @@ function rowsWhere(where: Record<string, unknown>): AssetRow[] {
 // why: the services read and write through Prisma; an in-memory table that
 // honours the filters they pass keeps every case about the rows they change.
 vi.mock("~/database/db.server", () => {
-  const client = {
-    asset: {
-      findFirst: vi.fn(({ where }) => {
-        const [row] = rowsWhere(where);
-        return Promise.resolve(row ? { ...row } : null);
-      }),
-      findMany: vi.fn(({ where }) =>
-        Promise.resolve(rowsWhere(where).map((row) => ({ ...row })))
-      ),
-      count: vi.fn(({ where }) => Promise.resolve(rowsWhere(where).length)),
-      updateMany: vi.fn(({ where, data }) => {
+  // Shared by both clients, so a case can stage a read either one makes.
+  const assetReads = {
+    findFirst: vi.fn(({ where }) => {
+      const [row] = rowsWhere(where);
+      return Promise.resolve(row ? { ...row } : null);
+    }),
+    findMany: vi.fn(({ where }) =>
+      Promise.resolve(rowsWhere(where).map((row) => ({ ...row })))
+    ),
+    count: vi.fn(({ where }) => Promise.resolve(rowsWhere(where).length)),
+  };
+
+  /** The writes of one client: the transaction's, or the root client's. */
+  function writesThrough(throughTransaction: boolean) {
+    return {
+      assetUpdateMany: vi.fn(({ where, data }) => {
         const rows = rowsWhere(where);
+        const before = rows.map((row) => ({ ...row }));
         for (const row of rows) Object.assign(row, data);
+        journal(throughTransaction, () =>
+          rows.forEach((row, at) => Object.assign(row, before[at]))
+        );
         return Promise.resolve({ count: rows.length });
       }),
-    },
-    note: {
-      createMany: vi.fn(({ data }) => {
+      noteCreateMany: vi.fn(({ data }) => {
         store.notes.push(...data);
+        journal(throughTransaction, () => {
+          store.notes = store.notes.filter((note) => !data.includes(note));
+        });
         return Promise.resolve({ count: data.length });
       }),
-    },
+    };
+  }
+
+  const txWrites = writesThrough(true);
+  const tx = {
+    asset: { ...assetReads, updateMany: txWrites.assetUpdateMany },
+    note: { createMany: txWrites.noteCreateMany },
+  };
+  transaction.client = tx;
+
+  const rootWrites = writesThrough(false);
+  const client = {
+    asset: { ...assetReads, updateMany: rootWrites.assetUpdateMany },
+    note: { createMany: rootWrites.noteCreateMany },
     booking: { count: vi.fn(() => Promise.resolve(2)) },
     $transaction: vi.fn(async (work: (tx: unknown) => Promise<unknown>) => {
-      const before = structuredClone(store);
+      transaction.undo = [];
       try {
-        return await work(client);
+        return await work(tx);
       } catch (cause) {
-        Object.assign(store, before);
+        for (const undo of transaction.undo.reverse()) undo();
         throw cause;
+      } finally {
+        transaction.undo = null;
       }
     }),
   };
@@ -116,10 +162,14 @@ vi.mock("~/database/db.server", () => {
 });
 
 // why: events are written through the activity-event service; collecting them
-// in the same table lets a rolled-back transaction drop them too.
+// in the same table lets a rolled-back transaction drop the ones written
+// through its client.
 vi.mock("~/modules/activity-event/service.server", () => ({
-  recordEvents: vi.fn((inputs) => {
+  recordEvents: vi.fn((inputs, tx) => {
     store.events.push(...inputs);
+    journal(tx === transaction.client, () => {
+      store.events = store.events.filter((event) => !inputs.includes(event));
+    });
     return Promise.resolve();
   }),
 }));
@@ -1021,6 +1071,103 @@ describe("a write never describes a row it did not change", () => {
       bulkPutAssetsBackInService({ ...BULK, assetIds: ["a1", "a2"] })
     ).rejects.toMatchObject({ status: 500, shouldBeCaptured: true });
     expect(rowOf("a1").outOfServiceAt).toEqual(EARLIER);
+    expect(store.events).toEqual([]);
+    expect(store.notes).toEqual([]);
+  });
+});
+
+describe("the out-of-service stamp", () => {
+  const REQUESTED = new Date("2026-12-03T10:00:00.000Z");
+  const LOCK_GRANTED = new Date("2026-12-03T10:00:05.000Z");
+
+  beforeEach(() => {
+    // why: the stamp is the clock's time; only Date is faked, so the
+    // service's promises still run.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(REQUESTED);
+    // The row lock is granted later, after another request let go of it.
+    vi.mocked(lockAssetsForArchiveGuard).mockImplementationOnce(() => {
+      vi.setSystemTime(LOCK_GRANTED);
+      return Promise.resolve();
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("is the time the single take-out writes under the lock", async () => {
+    store.assets = [asset("a1")];
+
+    const result = await takeAssetOutOfService({
+      assetId: "a1",
+      organizationId: ORG,
+      userId: USER,
+      reason: "Broken",
+      until: null,
+    });
+
+    expect(rowOf("a1").outOfServiceAt).toEqual(LOCK_GRANTED);
+    expect(result.asset.outOfServiceAt).toEqual(LOCK_GRANTED);
+  });
+
+  it("is the time the bulk take-out writes under the lock", async () => {
+    store.assets = [asset("a1"), asset("a2")];
+
+    await bulkTakeAssetsOutOfService({
+      ...BULK,
+      assetIds: ["a1", "a2"],
+      reason: "Broken",
+      until: null,
+    });
+
+    expect(rowOf("a1").outOfServiceAt).toEqual(LOCK_GRANTED);
+    expect(rowOf("a2").outOfServiceAt).toEqual(LOCK_GRANTED);
+  });
+});
+
+describe("a write that fails part-way", () => {
+  /** Makes the transaction's next note write fail, as a dropped connection would. */
+  function failTheNoteWrite() {
+    vi.mocked(transaction.client.note.createMany).mockRejectedValueOnce(
+      new Error("Connection to the database was lost")
+    );
+  }
+
+  it("rolls a take-out back with its event", async () => {
+    store.assets = [asset("a1")];
+    failTheNoteWrite();
+
+    await expect(
+      takeAssetOutOfService({
+        assetId: "a1",
+        organizationId: ORG,
+        userId: USER,
+        reason: "Broken",
+        until: null,
+      })
+    ).rejects.toMatchObject({
+      message: "Something went wrong while taking the asset out of service.",
+    });
+    expect(rowOf("a1")).toEqual(asset("a1"));
+    expect(store.events).toEqual([]);
+    expect(store.notes).toEqual([]);
+  });
+
+  it("rolls a put-back back with its event", async () => {
+    store.assets = [brokenAsset("a1")];
+    failTheNoteWrite();
+
+    await expect(
+      putAssetBackInService({
+        assetId: "a1",
+        organizationId: ORG,
+        userId: USER,
+      })
+    ).rejects.toMatchObject({
+      message: "Something went wrong while putting the asset back in service.",
+    });
+    expect(rowOf("a1")).toEqual(brokenAsset("a1"));
     expect(store.events).toEqual([]);
     expect(store.notes).toEqual([]);
   });

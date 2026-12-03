@@ -30,6 +30,7 @@ import type { DbCall } from "@helpers/recording-db";
 import {
   idsOf,
   rawText,
+  rawValues,
   transactionCommitAfter,
   writesIn,
 } from "@helpers/recording-db";
@@ -112,6 +113,16 @@ const fake = vi.hoisted(() => ({
    * reads the kit's members back, or null.
    */
   reinstatedAtKitWrite: null as string | null,
+  /**
+   * An archived member that is reinstated right after the first read of the
+   * kit's members, or null.
+   */
+  reinstatedAfterMemberRead: null as string | null,
+  /**
+   * A member that is archived just before the kit custody write reads the
+   * kit's members back, or null.
+   */
+  archivedAtKitWrite: null as string | null,
   /**
    * How many out-of-service reads still answer "none", as if the asset was
    * taken out of service just after them.
@@ -309,7 +320,7 @@ function readFor(model: string, method: string, args: unknown): unknown {
       const kitIds = idsOf(where?.kitId);
       if (kitIds && !kitIds.includes(KIT.id)) return [];
       const assetIds = idsOf(where?.assetId);
-      return activeMembers()
+      const members = activeMembers()
         .filter((asset) => !assetIds || assetIds.includes(asset.id))
         .map((asset) => ({
           id: `ak-${asset.id}`,
@@ -319,6 +330,9 @@ function readFor(model: string, method: string, args: unknown): unknown {
           asset: { id: asset.id, title: asset.title },
           kit: KIT,
         }));
+      setArchived(fake.reinstatedAfterMemberRead, null);
+      fake.reinstatedAfterMemberRead = null;
+      return members;
     }
     case "teamMember.findFirst":
       return { ...CUSTODIAN, userId: "user-jane", user: null };
@@ -337,10 +351,8 @@ function readFor(model: string, method: string, args: unknown): unknown {
  */
 function writeFor(model: string, method: string): unknown {
   if (model === "kit" && method === "update") {
-    const reinstated = fake.world.assets.find(
-      (asset) => asset.id === fake.reinstatedAtKitWrite
-    );
-    if (reinstated) reinstated.archivedAt = null;
+    setArchived(fake.reinstatedAtKitWrite, null);
+    setArchived(fake.archivedAtKitWrite, new Date("2026-12-01T09:00:00Z"));
     return {
       ...KIT,
       custody: { id: "kit-custody-1" },
@@ -356,6 +368,12 @@ function writeFor(model: string, method: string): unknown {
   return method.endsWith("Many") ? { count: 0 } : {};
 }
 
+/** Archives (a date) or reinstates (null) the asset `id`; no-op for null. */
+function setArchived(id: string | null, archivedAt: Date | null) {
+  const target = fake.world.assets.find((asset) => asset.id === id);
+  if (target) target.archivedAt = archivedAt;
+}
+
 /** Camera Kit as the kit reads select it, answering the guards by `where`. */
 function kitsFor(where: Record<string, unknown>) {
   const ids = idsOf(where.id);
@@ -366,8 +384,17 @@ function kitsFor(where: Record<string, unknown>) {
   const memberFilter = where.assetKits as
     | { none?: unknown; some?: { asset?: { outOfServiceAt?: unknown } } }
     | undefined;
-  // The no-active-member check: the kit always has one here.
-  if (memberFilter?.none) return [];
+  // The no-active-member check.
+  if (memberFilter?.none) {
+    return activeMembers().length > 0
+      ? []
+      : [
+          {
+            ...KIT,
+            _count: { assetKits: fake.world.memberIds.length },
+          },
+        ];
+  }
   if (memberFilter?.some) {
     if (!memberFilter.some.asset?.outOfServiceAt) return [];
     const outOfService = activeMembers().filter((a) => a.outOfServiceAt);
@@ -451,14 +478,18 @@ function writes(allowedModels: string[] = []) {
   return writesIn(fake.log, allowedModels);
 }
 
+/** Whether `call` is a row lock on assets. */
+function isAssetRowLock(call: DbCall): boolean {
+  return (
+    call.model === "$raw" &&
+    /"Asset"/.test(rawText(call.args)) &&
+    /FOR UPDATE/.test(rawText(call.args))
+  );
+}
+
 /** Log position of the first asset row lock, or -1. */
 function firstAssetRowLock(): number {
-  return fake.log.findIndex(
-    (call) =>
-      call.model === "$raw" &&
-      /"Asset"/.test(rawText(call.args)) &&
-      /FOR UPDATE/.test(rawText(call.args))
-  );
+  return fake.log.findIndex(isAssetRowLock);
 }
 
 /** Log position of the last out-of-service read (asset or kit guard), or -1. */
@@ -975,6 +1006,8 @@ beforeEach(() => {
   fake.staleOutOfServiceReads = 0;
   fake.staleKitCustodyReads = 0;
   fake.reinstatedAtKitWrite = null;
+  fake.reinstatedAfterMemberRead = null;
+  fake.archivedAtKitWrite = null;
 });
 
 describe.each(ROWS)("$name", (row) => {
@@ -1067,6 +1100,50 @@ describe("a kit member reinstated while the kit page puts the kit into custody",
     expect(kitWrite).toBeGreaterThanOrEqual(0);
     expect(transactionCommitAfter(fake.log, kitWrite)).toBe(-1);
     expect(recordEvents).not.toHaveBeenCalled();
+    // The drill's row is locked once the kit write reads it back, and the
+    // check that refuses it reads under that lock.
+    const drillLock = fake.log.findIndex(
+      (call) => isAssetRowLock(call) && rawValues(call).includes(BROKEN.id)
+    );
+    expect(drillLock).toBeGreaterThan(kitWrite);
+    expect(lastOutOfServiceRead()).toBeGreaterThan(drillLock);
+  });
+});
+
+describe("a kit's only member archived again while the kit page puts the kit into custody", () => {
+  it("refuses the kit for holding no active asset, and the kit's write rolls back", async () => {
+    // The tripod is archived at the first read of the members, reinstated
+    // right after it, and archived again before the custody write reads the
+    // members back.
+    arrange({
+      world: {
+        assets: [{ ...TRIPOD, archivedAt: new Date("2026-11-01T09:00:00Z") }],
+        memberIds: [TRIPOD.id],
+      },
+    });
+    fake.reinstatedAfterMemberRead = TRIPOD.id;
+    fake.archivedAtKitWrite = TRIPOD.id;
+
+    const response = (await kitAssignCustody(
+      args(
+        formPost("http://localhost/kits/kit-camera/assets/assign-custody", {
+          custodian: CUSTODIAN_FIELD,
+        }),
+        { kitId: KIT.id }
+      )
+    )) as Response;
+
+    expect(response.status).toBe(400);
+    expect(await webOutcome(response)).toEqual({
+      status: 400,
+      message:
+        'Kit "Camera Kit" holds only archived assets, so there is nothing to put into custody. Add an active asset to it, or have an admin reinstate one.',
+    });
+    const kitWrite = fake.log.findIndex(
+      (call) => call.model === "kit" && call.method === "update"
+    );
+    expect(kitWrite).toBeGreaterThanOrEqual(0);
+    expect(transactionCommitAfter(fake.log, kitWrite)).toBe(-1);
   });
 });
 
@@ -1188,5 +1265,10 @@ describe("adding an out-of-service asset to a kit put into custody after the fir
     );
     expect(kitLock).toBeGreaterThanOrEqual(0);
     expect(firstAssetRowLock()).toBeGreaterThan(kitLock);
+    // The custodian that refuses the asset is read under the kit row lock.
+    const custodyRead = fake.log.findIndex(
+      (call) => call.model === "kitCustody" && call.method === "findUnique"
+    );
+    expect(custodyRead).toBeGreaterThan(kitLock);
   });
 });
