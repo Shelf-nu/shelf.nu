@@ -110,6 +110,11 @@ data is not converted: assets marked not bookable stay as they are.
   or booking start write. Each must be classified `"blocks"` (and the test
   checks it reaches a guard) or allowed with a reason. A new write path fails
   the test until it is classified.
+  Its limits: it sees a status written as a literal (`status: "RESERVED"`,
+  `BookingStatus.RESERVED`), not one passed through a variable
+  (`data: { status }`), and it checks that a function reaches a guard, not that
+  every write in that function runs after it. Treat it as a net for new
+  functions, not as proof; the entry-point suites below prove the behaviour.
 - **Behaviour per entry point** is pinned by the
   `out-of-service-{custody,booking}-{starts,releases,ends}` suites beside it.
 - **Scanner drawers** raise `assets-out-of-service` and
