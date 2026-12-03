@@ -658,6 +658,13 @@ describe("the take-out sheet and its results", () => {
     );
   });
 
+  test("the result says nothing about reservations when the server could not count them", () => {
+    assert.deepEqual(takeOutOfServiceResult(null), {
+      title: "Asset out of service",
+      message: "Nothing new can start on it until it is put back in service.",
+    });
+  });
+
   test("the result reads the take-out response the server sends", () => {
     // The response `POST /api/mobile/asset/out-of-service` answers with.
     const response = {

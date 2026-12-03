@@ -569,17 +569,19 @@ export function bookingsHoldingAssetSentence(count: number): string | null {
 
 /**
  * The alert after taking an asset out of service, saying how many model
- * reservations it left short. MIRROR of the web's `takeOutOfServiceMessage`.
+ * reservations of its model are short of units now. MIRROR of the web's
+ * `takeOutOfServiceMessage`.
  *
- * @param modelReservationsShort - From the take-out response
+ * @param modelReservationsShort - From the take-out response; null when the
+ *   server could not count them, in which case nothing is said about them
  * @returns The alert's title and message
  */
-export function takeOutOfServiceResult(modelReservationsShort: number): {
+export function takeOutOfServiceResult(modelReservationsShort: number | null): {
   title: string;
   message: string;
 } {
   const short =
-    modelReservationsShort <= 0
+    modelReservationsShort == null || modelReservationsShort <= 0
       ? ""
       : modelReservationsShort === 1
       ? " 1 model reservation is now short of units."

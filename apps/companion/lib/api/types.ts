@@ -2197,8 +2197,12 @@ export type TakeOutOfServiceResponse = {
     /** A bare `YYYY-MM-DD`, or null. */
     outOfServiceUntil: string | null;
   };
-  /** Book-by-model reservations the take-out left short of units. */
-  modelReservationsShort: number;
+  /**
+   * How many book-by-model reservations of the asset's model are short of
+   * units now, or null when the server could not count them after the
+   * take-out committed.
+   */
+  modelReservationsShort: number | null;
 };
 
 /** Response of `POST /api/mobile/asset/back-in-service`. */
