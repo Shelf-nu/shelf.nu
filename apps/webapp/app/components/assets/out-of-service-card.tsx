@@ -38,14 +38,32 @@ type OutOfServiceCardAsset = OutOfServiceColumns & {
   outOfServiceBy: UserNameFields | null;
 };
 
+/** Props for {@link OutOfServiceCard}. */
+type OutOfServiceCardProps = {
+  asset: OutOfServiceCardAsset;
+  /**
+   * Where focus goes after a put-back from the card: the put-back removes the
+   * card, its button included, so the page names an element that stays.
+   */
+  focusAfterPutBack: () => HTMLElement | null;
+};
+
 /**
  * Renders the card, or nothing while the asset is in service or archived.
  *
- * @param props.asset - The asset with its out-of-service columns and actor
+ * @param props - See {@link OutOfServiceCardProps}
  */
-export function OutOfServiceCard({ asset }: { asset: OutOfServiceCardAsset }) {
+export function OutOfServiceCard({
+  asset,
+  focusAfterPutBack,
+}: OutOfServiceCardProps) {
   if (!asset.outOfServiceAt || asset.archivedAt) return null;
-  return <OutOfServiceCardShown asset={asset} />;
+  return (
+    <OutOfServiceCardShown
+      asset={asset}
+      focusAfterPutBack={focusAfterPutBack}
+    />
+  );
 }
 
 /**
@@ -53,9 +71,13 @@ export function OutOfServiceCard({ asset }: { asset: OutOfServiceCardAsset }) {
  * it goes when the card goes: a put-back that lands unmounts the dialog with
  * the card, before the dialog can report itself closed.
  *
- * @param props.asset - The asset, out of service and not archived
+ * @param props - See {@link OutOfServiceCardProps}; the asset is out of
+ *   service and not archived
  */
-function OutOfServiceCardShown({ asset }: { asset: OutOfServiceCardAsset }) {
+function OutOfServiceCardShown({
+  asset,
+  focusAfterPutBack,
+}: OutOfServiceCardProps) {
   const canPutBack = useCanTakeAssetsOutOfService();
   const [isPutBackOpen, setIsPutBackOpen] = useState(false);
   const putBackButtonRef = useRef<HTMLButtonElement>(null);
@@ -99,7 +121,8 @@ function OutOfServiceCardShown({ asset }: { asset: OutOfServiceCardAsset }) {
           assetTitle={asset.title}
           open={isPutBackOpen}
           onOpenChange={setIsPutBackOpen}
-          returnFocusTo={() => putBackButtonRef.current}
+          // Cancel leaves the card, and its button, on screen.
+          returnFocusTo={() => putBackButtonRef.current ?? focusAfterPutBack()}
         />
       ) : null}
     </section>

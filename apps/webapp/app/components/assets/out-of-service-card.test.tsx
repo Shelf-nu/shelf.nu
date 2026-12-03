@@ -40,6 +40,9 @@ vi.mock("./put-back-in-service-dialog", () => ({
     open ? <div role="dialog" aria-label="Put back in service dialog" /> : null,
 }));
 
+/** The card's focus target after a put-back, unused by these cases. */
+const noTarget = () => null;
+
 /** An asset taken out on 1 December, due back on 4 December. */
 const OUT_OF_SERVICE_ASSET = {
   id: "asset-1",
@@ -65,7 +68,12 @@ describe("OutOfServiceCard", () => {
   it("prints the reason, since, by whom and the overdue expected-back date to a Base member, with no button", () => {
     caller.roles = [OrganizationRoles.BASE];
 
-    render(<OutOfServiceCard asset={OUT_OF_SERVICE_ASSET} />);
+    render(
+      <OutOfServiceCard
+        asset={OUT_OF_SERVICE_ASSET}
+        focusAfterPutBack={noTarget}
+      />
+    );
 
     const card = screen.getByRole("region", { name: "Out of service" });
     expect(card).toHaveTextContent(
@@ -81,7 +89,12 @@ describe("OutOfServiceCard", () => {
       managersCanEditAssets: false,
     });
 
-    render(<OutOfServiceCard asset={OUT_OF_SERVICE_ASSET} />);
+    render(
+      <OutOfServiceCard
+        asset={OUT_OF_SERVICE_ASSET}
+        focusAfterPutBack={noTarget}
+      />
+    );
     fireEvent.click(
       screen.getByRole("button", { name: "Put back in service" })
     );
@@ -102,7 +115,10 @@ describe("OutOfServiceCard", () => {
     };
 
     const { rerender } = render(
-      <OutOfServiceCard asset={OUT_OF_SERVICE_ASSET} />
+      <OutOfServiceCard
+        asset={OUT_OF_SERVICE_ASSET}
+        focusAfterPutBack={noTarget}
+      />
     );
     fireEvent.click(
       screen.getByRole("button", { name: "Put back in service" })
@@ -113,9 +129,12 @@ describe("OutOfServiceCard", () => {
 
     // The put-back lands: the page reloads the asset in service, the card
     // goes, and a later take-out brings it back.
-    rerender(<OutOfServiceCard asset={inService} />);
+    rerender(
+      <OutOfServiceCard asset={inService} focusAfterPutBack={noTarget} />
+    );
     rerender(
       <OutOfServiceCard
+        focusAfterPutBack={noTarget}
         asset={{
           ...OUT_OF_SERVICE_ASSET,
           outOfServiceAt: "2026-12-05T10:00:00.000Z",
@@ -134,6 +153,7 @@ describe("OutOfServiceCard", () => {
 
     render(
       <OutOfServiceCard
+        focusAfterPutBack={noTarget}
         asset={{ ...OUT_OF_SERVICE_ASSET, outOfServiceBy: null }}
       />
     );
@@ -148,6 +168,7 @@ describe("OutOfServiceCard", () => {
 
     const { container, rerender } = render(
       <OutOfServiceCard
+        focusAfterPutBack={noTarget}
         asset={{
           ...OUT_OF_SERVICE_ASSET,
           outOfServiceAt: null,
@@ -161,6 +182,7 @@ describe("OutOfServiceCard", () => {
 
     rerender(
       <OutOfServiceCard
+        focusAfterPutBack={noTarget}
         asset={{ ...OUT_OF_SERVICE_ASSET, archivedAt: "2026-12-02" }}
       />
     );
