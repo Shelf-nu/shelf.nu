@@ -28,7 +28,13 @@
  * interactive transaction logs `$transaction` `begin` and `commit` around the
  * calls its callback made.
  */
-export type DbCall = { model: string; method: string; args: unknown };
+export type DbCall = {
+  model: string;
+  method: string;
+  args: unknown;
+  /** A raw query's interpolated values, in order (see {@link rawValues}). */
+  values?: unknown[];
+};
 
 /** What the fake reads from and records into. Mutate it between tests. */
 export type RecordingDbState = {
@@ -118,8 +124,13 @@ export function createRecordingDb(state: RecordingDbState): object {
           };
         }
         if (typeof prop === "string" && RAW_METHODS.has(prop)) {
-          return (query: unknown) => {
-            state.log.push({ model: "$raw", method: prop, args: query });
+          return (query: unknown, ...values: unknown[]) => {
+            state.log.push({
+              model: "$raw",
+              method: prop,
+              args: query,
+              values,
+            });
             return Promise.resolve(state.raw ? state.raw(prop, query) : []);
           };
         }
@@ -185,6 +196,28 @@ export function rawText(query: unknown): string {
     return String((query as { sql: unknown }).sql);
   }
   return "";
+}
+
+/**
+ * The values a recorded raw query was given, flattened: an array value
+ * (`= ANY(${ids})`) and a `Prisma.join(ids)` list give their items.
+ *
+ * @param call - A `$raw` call from the fake's log
+ */
+export function rawValues(call: DbCall): unknown[] {
+  const flatten = (value: unknown): unknown[] => {
+    if (Array.isArray(value)) return value.flatMap(flatten);
+    if (
+      value &&
+      typeof value === "object" &&
+      "strings" in value &&
+      "values" in value
+    ) {
+      return flatten(value.values);
+    }
+    return [value];
+  };
+  return flatten(call.values ?? []);
 }
 
 /**

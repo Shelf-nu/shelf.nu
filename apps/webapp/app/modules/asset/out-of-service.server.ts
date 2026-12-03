@@ -877,7 +877,10 @@ async function readSelection(
  * The assets' models are locked first, then the asset rows: the order the
  * check-out paths take the two in. The booking guards measure a model's pool
  * under its model lock, so a unit cannot change service state between their
- * reads. An asset without a model takes no model lock.
+ * reads. An asset without a model takes no model lock. A row the re-read
+ * finds on a model the first read did not name (reassigned in between) gets
+ * that model's lock too, before anything is written; the asset row lock keeps
+ * it on that model from then on.
  *
  * @returns The classification, and `found`: how many of the rows still exist
  */
@@ -894,9 +897,12 @@ async function lockAndClassify(
   }
 ) {
   const ids = rows.map((row) => row.id);
+  const firstReadModelIds = new Set(
+    rows.flatMap((row) => (row.assetModelId ? [row.assetModelId] : []))
+  );
   await lockAssetModelsForReservation(
     tx,
-    rows.flatMap((row) => (row.assetModelId ? [row.assetModelId] : [])),
+    [...firstReadModelIds],
     organizationId
   );
   await lockAssetsForArchiveGuard(tx, ids, organizationId);
@@ -905,7 +911,17 @@ async function lockAndClassify(
     where: { id: { in: ids }, organizationId },
     select: OUT_OF_SERVICE_STATE_SELECT,
   });
-  return { ...classifyForChange(locked, direction), found: locked.length };
+  const classified = classifyForChange(locked, direction);
+  await lockAssetModelsForReservation(
+    tx,
+    classified.eligible.flatMap((row) =>
+      row.assetModelId && !firstReadModelIds.has(row.assetModelId)
+        ? [row.assetModelId]
+        : []
+    ),
+    organizationId
+  );
+  return { ...classified, found: locked.length };
 }
 
 /**
