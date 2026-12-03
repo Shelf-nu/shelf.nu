@@ -8,9 +8,12 @@
  *
  * @see {@link file://./recording-db.ts}
  */
+import { Prisma } from "@prisma/client";
+
 import type { DbCall } from "./recording-db";
 import {
   createRecordingDb,
+  rawValues,
   transactionCommitAfter,
   transactionOpenAt,
   writesIn,
@@ -19,7 +22,7 @@ import {
 /** The part of the fake client these cases call. */
 type Delegate = Record<string, (args: unknown) => Promise<unknown>>;
 type Raw = (
-  query: TemplateStringsArray | string,
+  query: TemplateStringsArray | Prisma.Sql | string,
   ...values: unknown[]
 ) => Promise<unknown>;
 type FakeClient = {
@@ -120,5 +123,28 @@ describe("transactions", () => {
     expect(
       [1, 5, 7, 9].map((index) => transactionOpenAt(state.log, index))
     ).toEqual([0, 4, 3, -1]);
+  });
+});
+
+describe("raw values", () => {
+  it("gives a tagged template's values and a Prisma.sql object's, lists flattened", async () => {
+    const { state, db } = recordingClient();
+    const ids = ["asset-1", "asset-2"];
+
+    await db.$queryRaw`SELECT id FROM "Asset" WHERE id = ANY(${ids}) FOR UPDATE`;
+    await db.$queryRaw(
+      Prisma.sql`SELECT id FROM "Asset" WHERE id = ANY(${ids}) AND "organizationId" = ${"org-1"} FOR UPDATE`
+    );
+    await db.$queryRaw(
+      Prisma.sql`SELECT id FROM "Kit" WHERE id IN (${Prisma.join([
+        "kit-1",
+      ])}) FOR UPDATE`
+    );
+
+    expect(state.log.map(rawValues)).toEqual([
+      ["asset-1", "asset-2"],
+      ["asset-1", "asset-2", "org-1"],
+      ["kit-1"],
+    ]);
   });
 });
