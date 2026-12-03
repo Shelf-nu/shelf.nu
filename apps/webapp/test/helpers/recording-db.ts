@@ -194,6 +194,35 @@ export function writesIn(log: DbCall[], allowedModels: string[] = []) {
   );
 }
 
+/** Whether `call` is the fake's `$transaction` marker `method`. */
+function isMarker(call: DbCall, method: "begin" | "commit" | "rollback") {
+  return call.model === "$transaction" && call.method === method;
+}
+
+/** Whether `call` closes a transaction, committed or not. */
+function closes(call: DbCall) {
+  return isMarker(call, "commit") || isMarker(call, "rollback");
+}
+
+/**
+ * The transaction the call at `index` ran in: the index of the `begin` of the
+ * innermost transaction still open there, or -1 outside any transaction. Two
+ * calls ran in the same transaction when both give the same index; a
+ * `$transaction` opened inside another's callback is a transaction of its
+ * own.
+ *
+ * @param log - The fake's call log
+ * @param index - A call's position in `log`
+ */
+export function transactionOpenAt(log: DbCall[], index: number): number {
+  const open: number[] = [];
+  log.slice(0, index).forEach((call, i) => {
+    if (isMarker(call, "begin")) open.push(i);
+    if (closes(call)) open.pop();
+  });
+  return open.at(-1) ?? -1;
+}
+
 /**
  * Where the call at `index` is committed: the index of the `commit` that
  * closes the outermost transaction it ran in, or `index` itself when it ran
@@ -204,10 +233,6 @@ export function writesIn(log: DbCall[], allowedModels: string[] = []) {
  * @param index - A call's position in `log`
  */
 export function transactionCommitAfter(log: DbCall[], index: number): number {
-  const isMarker = (call: DbCall, method: string) =>
-    call.model === "$transaction" && call.method === method;
-  const closes = (call: DbCall) =>
-    isMarker(call, "commit") || isMarker(call, "rollback");
   let depth = 0;
   for (const call of log.slice(0, index)) {
     if (isMarker(call, "begin")) depth += 1;

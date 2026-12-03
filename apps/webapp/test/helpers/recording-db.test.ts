@@ -12,6 +12,7 @@ import type { DbCall } from "./recording-db";
 import {
   createRecordingDb,
   transactionCommitAfter,
+  transactionOpenAt,
   writesIn,
 } from "./recording-db";
 
@@ -98,5 +99,26 @@ describe("transactions", () => {
     expect(transactionCommitAfter(state.log, committed)).toBe(
       state.log.length - 1
     );
+  });
+
+  it("names the transaction each call ran in, so a lock committed earlier is not the read's", async () => {
+    const { state, db } = recordingClient();
+
+    await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Asset" WHERE id = ${"asset-1"} FOR UPDATE`;
+    });
+    await db.$transaction(async (tx) => {
+      await tx.$transaction(async (inner) => {
+        await inner.$queryRaw`SELECT id FROM "Kit" WHERE id = ${"kit-1"} FOR UPDATE`;
+      });
+      await tx.$queryRaw`SELECT "outOfServiceAt" FROM "Asset" WHERE id = ${"asset-1"}`;
+    });
+    await db.$queryRaw`SELECT "outOfServiceAt" FROM "Asset" WHERE id = ${"asset-1"}`;
+
+    // Log: 0 begin, 1 asset lock, 2 commit, 3 begin, 4 begin, 5 kit lock,
+    // 6 commit, 7 read, 8 commit, 9 read outside any transaction.
+    expect(
+      [1, 5, 7, 9].map((index) => transactionOpenAt(state.log, index))
+    ).toEqual([0, 4, 3, -1]);
   });
 });
