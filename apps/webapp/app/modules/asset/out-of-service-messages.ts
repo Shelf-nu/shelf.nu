@@ -36,7 +36,8 @@ type Direction = "take-out" | "put-back";
  * are. No booking is changed and nothing is asked: the booking page shows the
  * shortfall to whoever opens it.
  *
- * @param count - Book-by-model reservations left short
+ * @param count - Book-by-model reservations of the affected models that are
+ *   short now
  * @returns A leading-space sentence, or ""
  */
 function modelReservationsShortNote(count: number): string {
@@ -69,7 +70,8 @@ export function stillOutOfServiceSentence(
 /**
  * Title and message for taking one asset out of service.
  *
- * @param args.modelReservationsShort - Book-by-model reservations left short
+ * @param args.modelReservationsShort - Book-by-model reservations of the
+ *   affected models that are short now
  */
 export function takeOutOfServiceMessage({
   modelReservationsShort,
@@ -117,7 +119,8 @@ function skippedReasons(
  * @param args.direction - "take-out" or "put-back"
  * @param args.changed - Assets this run changed
  * @param args.skipped - Selected assets left as they were, by why
- * @param args.modelReservationsShort - Book-by-model reservations left short
+ * @param args.modelReservationsShort - Book-by-model reservations of the
+ *   affected models that are short now
  *   (take-out only)
  */
 export function bulkOutOfServiceResultMessage({

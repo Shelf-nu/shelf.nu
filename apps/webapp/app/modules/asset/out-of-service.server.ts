@@ -348,7 +348,8 @@ async function writePutBack(
  * @param args.assetModelIds - Models of the assets just taken out of service
  * @param args.organizationId - The caller's workspace
  * @param args.tx - The take-out transaction, already holding the write
- * @returns Reservations left short (one per booking and model)
+ * @returns Reservations of these models that are short now, one per booking
+ *   and model, those already short before the take-out included
  */
 export async function countModelReservationsShortAfterTakeOut({
   assetModelIds,
@@ -379,7 +380,10 @@ export type TakeOutOfServiceResult = {
     outOfServiceUntil: string | null;
     outOfServiceById: string;
   };
-  /** Book-by-model reservations left short by this take-out. */
+  /**
+   * Book-by-model reservations of the asset's model that are short now,
+   * those already short before this take-out included.
+   */
   modelReservationsShort: number;
 };
 
@@ -395,7 +399,8 @@ export type TakeOutOfServiceResult = {
  *   `outOfServiceBy`)
  * @param args.reason - Parsed by `outOfServiceReasonSchema`
  * @param args.until - Parsed by `outOfServiceUntilSchema`: `YYYY-MM-DD` or null
- * @returns The asset's new state and the model reservations left short
+ * @returns The asset's new state and how many reservations of its model are
+ *   short now
  * @throws {ShelfError} 404 when the asset is not in the workspace; 400 when it
  *   is quantity-tracked or archived (the archived guard's sentence); 409 when
  *   it is already out of service (also when another request takes it out first)
@@ -854,7 +859,8 @@ async function lockAndClassify(
  * Quantity-tracked, archived and already out-of-service assets are skipped,
  * not refused, and counted by why. One event and one note per asset changed.
  *
- * @returns Changed and skipped counts, and the model reservations left short
+ * @returns Changed and skipped counts, and how many reservations of the
+ *   affected models are short now
  * @throws {ShelfError} On an invalid select-all filter or a database error
  */
 export async function bulkTakeAssetsOutOfService({
