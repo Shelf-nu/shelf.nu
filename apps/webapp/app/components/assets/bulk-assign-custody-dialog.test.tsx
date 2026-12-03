@@ -15,7 +15,10 @@ import { accessFor } from "@helpers/role-access";
 import { bulkDialogAtom } from "~/atoms/bulk-update-dialog";
 import { selectedBulkItemsAtom } from "~/atoms/list";
 import type { ListItemData } from "~/components/list/list-item";
-import BulkAssignCustodyDialog from "./bulk-assign-custody-dialog";
+import { ALL_SELECTED_KEY } from "~/utils/list";
+import BulkAssignCustodyDialog, {
+  selectionKnownInService,
+} from "./bulk-assign-custody-dialog";
 
 // why: the dialog's text is under test, not a submission; a plain form keeps
 // it free of a route action
@@ -104,5 +107,46 @@ describe("BulkAssignCustodyDialog", () => {
       )
     ).toBeInTheDocument();
     expect(screen.queryByText(/currently available/)).not.toBeInTheDocument();
+  });
+});
+
+describe("selectionKnownInService", () => {
+  const BROKEN_SINCE = "2026-11-30T09:00:00.000Z";
+
+  it("knows a selection of in-service assets is in service", () => {
+    expect(
+      selectionKnownInService([
+        { id: "a1", outOfServiceAt: null },
+        { id: "a2", outOfServiceAt: null },
+      ])
+    ).toBe(true);
+  });
+
+  it("does not, once one selected asset is out of service", () => {
+    expect(
+      selectionKnownInService([
+        { id: "a1", outOfServiceAt: null },
+        { id: "a2", outOfServiceAt: BROKEN_SINCE },
+      ])
+    ).toBe(false);
+  });
+
+  it("does not for a row that carries no out-of-service state", () => {
+    expect(selectionKnownInService([{ id: "a1" }])).toBe(false);
+  });
+
+  it("skips the select-all marker, which is not an asset", () => {
+    expect(
+      selectionKnownInService([
+        { id: ALL_SELECTED_KEY },
+        { id: "a1", outOfServiceAt: null },
+      ])
+    ).toBe(true);
+    expect(
+      selectionKnownInService([
+        { id: ALL_SELECTED_KEY },
+        { id: "a2", outOfServiceAt: BROKEN_SINCE },
+      ])
+    ).toBe(false);
   });
 });

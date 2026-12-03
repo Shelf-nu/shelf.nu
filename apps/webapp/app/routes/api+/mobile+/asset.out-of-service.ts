@@ -12,7 +12,10 @@
  *
  * POST ?orgId, body { assetId: string, reason: string, until?: "YYYY-MM-DD" | null }
  *   Response: { asset: { id, outOfServiceAt: ISO string, outOfServiceReason,
- *     outOfServiceUntil: "YYYY-MM-DD" | null }, modelReservationsShort: number }
+ *     outOfServiceUntil: "YYYY-MM-DD" | null },
+ *     modelReservationsShort: number | null }
+ *   `modelReservationsShort` is null when the count failed after the
+ *   take-out committed; the take-out stands.
  *
  * Refusals reach the app as `{ error: { message } }`: 400 for an invalid
  * reason or date, a quantity-tracked asset or an archived asset; 409 for one

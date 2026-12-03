@@ -1,11 +1,11 @@
 import { useMemo } from "react";
+import type { Asset } from "@prisma/client";
 import { isOutOfService, outOfServiceAssetsRefusal } from "@shelf/labels";
 import { useAtomValue } from "jotai";
 import { ChevronRightIcon } from "lucide-react";
 import { useHydrated } from "remix-utils/use-hydrated";
 import { selectedBulkItemsAtom } from "~/atoms/list";
 import { BulkUpdateDialogTrigger } from "~/components/bulk-update-dialog/bulk-update-dialog";
-import type { ListItemData } from "~/components/list/list-item";
 import { Button } from "~/components/shared/button";
 import {
   DropdownMenu,
@@ -33,21 +33,27 @@ import { tw } from "~/utils/tw";
 import AddAssetsToExistingBookingDialog from "./add-assets-to-existing-booking-dialog";
 import CreateBookingForSelectedAssetsDialog from "./create-booking-for-selected-assets-dialog";
 
+/** A selected assets index row, narrowed to the columns read here. */
+type SelectedAssetBookingRow = {
+  id: string;
+  title?: Asset["title"];
+  archivedAt?: Asset["archivedAt"] | string;
+  outOfServiceAt?: Asset["outOfServiceAt"] | string;
+};
+
 /**
  * Titles of the selected rows that are out of service and not archived (the
  * archived check speaks for those). Both index queries, simple and advanced,
  * select `title`, `archivedAt` and `outOfServiceAt`.
  *
- * @param rows - The selected index rows
+ * @param rows - The selected index rows, without the select-all marker
  * @returns Their titles, in selection order
  */
-function outOfServiceTitlesOf(rows: ListItemData[]): string[] {
+export function outOfServiceTitlesOf(
+  rows: SelectedAssetBookingRow[]
+): string[] {
   return rows
-    .filter(
-      (row) =>
-        !row.archivedAt &&
-        isOutOfService({ outOfServiceAt: row.outOfServiceAt })
-    )
+    .filter((row) => !row.archivedAt && isOutOfService(row))
     .map((row) => String(row.title));
 }
 

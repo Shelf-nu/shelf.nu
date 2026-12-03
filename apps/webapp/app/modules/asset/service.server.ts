@@ -4050,8 +4050,8 @@ const NOT_IN_AN_IN_USE_KIT = {
  * @param args.organizationId - The caller's workspace (org-scopes the write).
  * @param args.actorUserId - Optional user the ASSET_UNARCHIVED event and note are attributed to.
  * @returns The reinstated asset id, whether it is marked available to book,
- *   and `outOfServiceAt`: reinstating leaves an out-of-service asset out of
- *   service, and the caller's message says so.
+ *   and `outOfServiceAt` as the reinstate left it: reinstating leaves an
+ *   out-of-service asset out of service, and the caller's message says so.
  * @throws {ShelfError} If the asset is missing, not archived, or on a DB error.
  */
 export async function unarchiveAsset({
@@ -4070,11 +4070,9 @@ export async function unarchiveAsset({
       select: {
         id: true,
         archivedAt: true,
-        // Archiving leaves these untouched, so the reinstate message can say
-        // whether the asset is bookable again, and whether it is still out of
-        // service.
+        // Archiving leaves this untouched, so the reinstate message can say
+        // whether the asset is bookable again.
         availableToBook: true,
-        outOfServiceAt: true,
         assetKits: { select: { kit: { select: { status: true } } } },
       },
     });
@@ -4115,10 +4113,12 @@ export async function unarchiveAsset({
 
     const actorLink = await resolveArchiveActorLink(actorUserId);
 
-    await db.$transaction(async (tx) => {
+    const reinstated = await db.$transaction(async (tx) => {
       // The kit check above is a read; the WHERE re-asserts it, so a kit that
-      // goes into use in between still blocks the reinstate.
-      const { count } = await tx.asset.updateMany({
+      // goes into use in between still blocks the reinstate. The row comes
+      // back as written, so the message reads the out-of-service state the
+      // reinstate left, not the one read before it.
+      const [row] = await tx.asset.updateManyAndReturn({
         where: {
           id,
           organizationId,
@@ -4126,9 +4126,10 @@ export async function unarchiveAsset({
           ...NOT_IN_AN_IN_USE_KIT,
         },
         data: { archivedAt: null },
+        select: { outOfServiceAt: true },
       });
 
-      if (count === 0) {
+      if (!row) {
         throw new ShelfError({
           cause: null,
           title: "Not reinstated",
@@ -4158,12 +4159,14 @@ export async function unarchiveAsset({
         actorLink,
         verb: "reinstated",
       });
+
+      return row;
     });
 
     return {
       id,
       availableToBook: asset.availableToBook,
-      outOfServiceAt: asset.outOfServiceAt,
+      outOfServiceAt: reinstated.outOfServiceAt,
     };
   } catch (cause) {
     if (isLikeShelfError(cause)) {

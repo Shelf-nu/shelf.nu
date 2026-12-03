@@ -12,9 +12,11 @@
  * @see {@link file://./out-of-service.server.ts}
  */
 import Markdoc from "@markdoc/markdoc";
+import type { MockInstance } from "vitest";
 import { URL_SHAPED_VALUE, expectValueOnlyInTag } from "@helpers/note-tags";
 import { db } from "~/database/db.server";
 import { findModelReservationsShortAfterArchive } from "~/modules/booking-model-request/service.server";
+import { Logger } from "~/utils/logger";
 import { hasPermission } from "~/utils/permissions/permission.validator.server";
 import { lockAssetsForArchiveGuard } from "./archive-lock.server";
 import { resolveAssetIdsForBulkOperation } from "./bulk-operations-helper.server";
@@ -138,9 +140,12 @@ vi.mock("./bulk-operations-helper.server", () => ({
 }));
 
 // why: measuring model pools reads bookings and reservations, which has its
-// own tests; each case sets the shortfall it needs.
+// own tests; each case sets the shortfall it needs. The model lock is a raw
+// `FOR UPDATE` the in-memory table cannot run; its order is pinned in
+// `out-of-service-lock-order.test.ts`.
 vi.mock("~/modules/booking-model-request/service.server", () => ({
   findModelReservationsShortAfterArchive: vi.fn(() => Promise.resolve([])),
+  lockAssetModelsForReservation: vi.fn(() => Promise.resolve()),
 }));
 
 // why: the note names the actor, read from the user table.
@@ -442,6 +447,32 @@ describe("takeAssetOutOfService", () => {
     expect(store.events).toEqual([]);
   });
 
+  it("answers 404, not 'already out of service', when the asset is deleted after the first read", async () => {
+    store.assets = [asset("a1", { title: "Camera" })];
+    // Read; another request deletes the asset before this one's lock.
+    vi.mocked(db.asset.findFirst).mockImplementationOnce(() => {
+      const seen = { ...rowOf("a1") };
+      store.assets = [];
+      return Promise.resolve(seen) as never;
+    });
+
+    await expect(
+      takeAssetOutOfService({
+        assetId: "a1",
+        organizationId: ORG,
+        userId: USER,
+        reason: "Broken",
+        until: null,
+      })
+    ).rejects.toMatchObject({
+      status: 404,
+      message:
+        "This asset does not exist or does not belong to your workspace.",
+    });
+    expect(store.notes).toEqual([]);
+    expect(store.events).toEqual([]);
+  });
+
   it("refuses with the archived sentence when another request archives it first", async () => {
     store.assets = [asset("a1", { title: "Camera" })];
     // Read active; the archive commits before this request's lock is granted.
@@ -625,6 +656,30 @@ describe("putAssetBackInService", () => {
       ["a1"],
       ORG
     );
+  });
+
+  it("answers 404, not 'already in service', when the asset is deleted after the first read", async () => {
+    store.assets = [brokenAsset("a1", { title: "Camera" })];
+    // Read; another request deletes the asset before this one's lock.
+    vi.mocked(db.asset.findFirst).mockImplementationOnce(() => {
+      const seen = { ...rowOf("a1") };
+      store.assets = [];
+      return Promise.resolve(seen) as never;
+    });
+
+    await expect(
+      putAssetBackInService({
+        assetId: "a1",
+        organizationId: ORG,
+        userId: USER,
+      })
+    ).rejects.toMatchObject({
+      status: 404,
+      message:
+        "This asset does not exist or does not belong to your workspace.",
+    });
+    expect(store.notes).toEqual([]);
+    expect(store.events).toEqual([]);
   });
 
   it("answers 404 for an asset of another workspace", async () => {
@@ -819,6 +874,103 @@ describe("bulkPutAssetsBackInService", () => {
       ["ASSET_BACK_IN_SERVICE", "b2"],
     ]);
     expect(store.notes.map((n) => n.assetId)).toEqual(["b1", "b2"]);
+  });
+});
+
+describe("the shortfall count after a take-out", () => {
+  let loggedError: MockInstance<typeof Logger.error>;
+
+  beforeEach(() => {
+    // why: a failed count is handed to the logger; the spy reads that
+    // hand-off and keeps pino and Sentry out of the run.
+    loggedError = vi.spyOn(Logger, "error").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    loggedError.mockRestore();
+  });
+
+  /** Makes the next shortfall count fail, as a dropped connection would. */
+  function failTheCount() {
+    vi.mocked(findModelReservationsShortAfterArchive).mockRejectedValueOnce(
+      new Error("Connection to the database was lost")
+    );
+  }
+
+  it("is counted only once the take-out has committed", async () => {
+    store.assets = [asset("a1", { assetModelId: "model-1" })];
+    let transactionWhenCounted: string | undefined;
+    vi.mocked(findModelReservationsShortAfterArchive).mockImplementationOnce(
+      () => {
+        transactionWhenCounted = vi.mocked(db.$transaction).mock
+          .settledResults[0]?.type;
+        return Promise.resolve([]);
+      }
+    );
+
+    await takeAssetOutOfService({
+      assetId: "a1",
+      organizationId: ORG,
+      userId: USER,
+      reason: "Broken",
+      until: null,
+    });
+
+    expect(transactionWhenCounted).toBe("fulfilled");
+  });
+
+  it("keeps a single take-out when the count fails, and leaves the count out", async () => {
+    store.assets = [asset("a1", { assetModelId: "model-1" })];
+    failTheCount();
+
+    const result = await takeAssetOutOfService({
+      assetId: "a1",
+      organizationId: ORG,
+      userId: USER,
+      reason: "Broken",
+      until: null,
+    });
+
+    expect(result.modelReservationsShort).toBeNull();
+    expect(rowOf("a1").outOfServiceReason).toBe("Broken");
+    expect(store.events.map((e) => [e.action, e.assetId])).toEqual([
+      ["ASSET_OUT_OF_SERVICE", "a1"],
+    ]);
+    expect(store.notes.map((n) => n.assetId)).toEqual(["a1"]);
+    expect(loggedError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cause: new Error("Connection to the database was lost"),
+      })
+    );
+  });
+
+  it("keeps a bulk take-out when the count fails, and leaves the count out", async () => {
+    store.assets = [
+      asset("a1", { assetModelId: "model-1" }),
+      asset("a2", { assetModelId: "model-1" }),
+    ];
+    failTheCount();
+
+    const result = await bulkTakeAssetsOutOfService({
+      ...BULK,
+      assetIds: ["a1", "a2"],
+      reason: "Broken",
+      until: null,
+    });
+
+    expect(result).toEqual({
+      changed: 2,
+      skipped: { quantityTracked: 0, archived: 0, unchanged: 0 },
+      modelReservationsShort: null,
+    });
+    expect(rowOf("a1").outOfServiceReason).toBe("Broken");
+    expect(rowOf("a2").outOfServiceReason).toBe("Broken");
+    expect(store.events.map((e) => e.assetId)).toEqual(["a1", "a2"]);
+    expect(loggedError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cause: new Error("Connection to the database was lost"),
+      })
+    );
   });
 });
 

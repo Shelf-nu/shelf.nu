@@ -135,6 +135,9 @@ vitest.mock("~/database/db.server", () => ({
       count: vitest.fn().mockResolvedValue(0),
       update: vitest.fn().mockResolvedValue({}),
       updateMany: vitest.fn().mockResolvedValue({ count: 0 }),
+      // why: unarchiveAsset writes through it and reads back the state the
+      // write left.
+      updateManyAndReturn: vitest.fn().mockResolvedValue([]),
       deleteMany: vitest.fn().mockResolvedValue({ count: 0 }),
       // why: duplicateAsset deletes the copies it already created through
       // deleteAsset when a later copy fails; deleteAsset reads the removed
@@ -8139,7 +8142,9 @@ describe("archiveAsset", () => {
 
 describe("unarchiveAsset", () => {
   const mockFindFirst = db.asset.findFirst as ReturnType<typeof vitest.fn>;
-  const mockUpdateMany = db.asset.updateMany as ReturnType<typeof vitest.fn>;
+  const mockUpdateManyAndReturn = db.asset.updateManyAndReturn as ReturnType<
+    typeof vitest.fn
+  >;
   const mockRecordEvent = recordEvent as ReturnType<typeof vitest.fn>;
   beforeEach(() => {
     vitest.clearAllMocks();
@@ -8151,7 +8156,7 @@ describe("unarchiveAsset", () => {
       archivedAt: new Date(),
       assetKits: [],
     });
-    mockUpdateMany.mockResolvedValue({ count: 1 });
+    mockUpdateManyAndReturn.mockResolvedValue([{ outOfServiceAt: null }]);
 
     const result = await unarchiveAsset({
       id: "a1",
@@ -8159,7 +8164,7 @@ describe("unarchiveAsset", () => {
       actorUserId: "u1",
     });
 
-    expect(mockUpdateMany).toHaveBeenCalledWith(
+    expect(mockUpdateManyAndReturn).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
           id: "a1",
@@ -8194,7 +8199,7 @@ describe("unarchiveAsset", () => {
       availableToBook: false,
       assetKits: [],
     });
-    mockUpdateMany.mockResolvedValue({ count: 1 });
+    mockUpdateManyAndReturn.mockResolvedValue([{ outOfServiceAt: null }]);
 
     const result = await unarchiveAsset({ id: "a1", organizationId: "org-1" });
 
@@ -8207,18 +8212,52 @@ describe("unarchiveAsset", () => {
       id: "a1",
       archivedAt: new Date(),
       availableToBook: true,
-      outOfServiceAt,
       assetKits: [],
     });
-    mockUpdateMany.mockResolvedValue({ count: 1 });
+    mockUpdateManyAndReturn.mockResolvedValue([{ outOfServiceAt }]);
 
     const result = await unarchiveAsset({ id: "a1", organizationId: "org-1" });
 
     expect(result).toEqual({ id: "a1", availableToBook: true, outOfServiceAt });
     // Reinstating clears only `archivedAt`.
-    expect(mockUpdateMany).toHaveBeenCalledWith(
+    expect(mockUpdateManyAndReturn).toHaveBeenCalledWith(
       expect.objectContaining({ data: { archivedAt: null } })
     );
+  });
+
+  it("reports the out-of-service state the reinstate left, not the one read before it", async () => {
+    // Read out of service; put back in service before this reinstate's write.
+    mockFindFirst.mockResolvedValue({
+      id: "a1",
+      archivedAt: new Date(),
+      availableToBook: true,
+      outOfServiceAt: new Date("2026-11-30T09:00:00Z"),
+      assetKits: [],
+    });
+    mockUpdateManyAndReturn.mockResolvedValue([{ outOfServiceAt: null }]);
+
+    const result = await unarchiveAsset({ id: "a1", organizationId: "org-1" });
+
+    expect(result).toEqual({
+      id: "a1",
+      availableToBook: true,
+      outOfServiceAt: null,
+    });
+  });
+
+  it("refuses with 409 and records nothing when the write finds nothing to reinstate", async () => {
+    // Reinstated by another request, or its kit went into use, since the read.
+    mockFindFirst.mockResolvedValue({
+      id: "a1",
+      archivedAt: new Date(),
+      assetKits: [],
+    });
+    mockUpdateManyAndReturn.mockResolvedValue([]);
+
+    await expect(
+      unarchiveAsset({ id: "a1", organizationId: "org-1" })
+    ).rejects.toMatchObject({ title: "Not reinstated", status: 409 });
+    expect(mockRecordEvent).not.toHaveBeenCalled();
   });
 
   it("throws 409 when the asset is not archived", async () => {
@@ -8230,7 +8269,7 @@ describe("unarchiveAsset", () => {
     await expect(
       unarchiveAsset({ id: "a1", organizationId: "org-1" })
     ).rejects.toMatchObject({ status: 409 });
-    expect(mockUpdateMany).not.toHaveBeenCalled();
+    expect(mockUpdateManyAndReturn).not.toHaveBeenCalled();
   });
 
   it.each(["IN_CUSTODY", "CHECKED_OUT"])(
@@ -8248,7 +8287,7 @@ describe("unarchiveAsset", () => {
       await expect(
         unarchiveAsset({ id: "a1", organizationId: "org-1" })
       ).rejects.toMatchObject({ title: "Kit in use", status: 400 });
-      expect(mockUpdateMany).not.toHaveBeenCalled();
+      expect(mockUpdateManyAndReturn).not.toHaveBeenCalled();
     }
   );
 
@@ -8258,11 +8297,11 @@ describe("unarchiveAsset", () => {
       archivedAt: new Date(),
       assetKits: [{ kit: { status: "AVAILABLE" } }],
     });
-    mockUpdateMany.mockResolvedValue({ count: 1 });
+    mockUpdateManyAndReturn.mockResolvedValue([{ outOfServiceAt: null }]);
 
     await unarchiveAsset({ id: "a1", organizationId: "org-1" });
 
-    expect(mockUpdateMany).toHaveBeenCalledWith(
+    expect(mockUpdateManyAndReturn).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
           assetKits: {

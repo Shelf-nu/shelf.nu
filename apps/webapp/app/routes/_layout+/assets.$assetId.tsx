@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import { BarcodeType } from "@prisma/client";
 import { PUT_BACK_IN_SERVICE_RESULT } from "@shelf/labels";
 import type {
@@ -700,6 +701,8 @@ export const links: LinksFunction = () => [
 
 export default function AssetDetailsPage() {
   const { asset } = useLoaderData<typeof loader>();
+  /** Where focus goes once a put-back from the out-of-service card removes it. */
+  const titleRef = useRef<HTMLHeadingElement>(null);
 
   const roles = useOrganizationRoles();
 
@@ -733,6 +736,7 @@ export default function AssetDetailsPage() {
   return (
     <div className="relative">
       <Header
+        titleRef={titleRef}
         slots={{
           "left-of-title": (
             <AssetImage
@@ -777,7 +781,10 @@ export default function AssetDetailsPage() {
         <BookingActionsDropdown />
         <RecordNavigation navigation={recordNavigation} />
       </Header>
-      <OutOfServiceCard asset={asset} />
+      <OutOfServiceCard
+        asset={asset}
+        focusAfterPutBack={() => titleRef.current}
+      />
       <HorizontalTabs items={items} />
       <div>
         <Outlet />

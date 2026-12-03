@@ -1,8 +1,8 @@
 /**
  * Custody Release Messages
  *
- * The toast messages after releasing custody of assets in bulk, and of one kit
- * or several. Releasing custody never changes the out-of-service state, so a
+ * The toast messages after releasing custody of one asset or several, and of
+ * one kit or several. Releasing custody never changes the out-of-service state, so a
  * released asset, or a kit member, that is out of service is not "available
  * again": the message says what is still true instead. When nothing released
  * is out of service, the message is the plain "available again" sentence.
@@ -14,6 +14,7 @@
  * that custody was released: it claims neither availability nor a count.
  *
  * @see {@link file://./release-wording-lookup.server.ts} the read that answers "unknown"
+ * @see {@link file://./../../routes/_layout+/assets.$assetId.overview.release-custody.tsx} asset page
  * @see {@link file://./../../routes/api+/assets.bulk-release-custody.ts} bulk assets
  * @see {@link file://./../../routes/_layout+/kits.$kitId.assets.release-custody.tsx} kit page
  * @see {@link file://./../../routes/api+/kits.bulk-actions.ts} bulk kits
@@ -22,6 +23,18 @@ import { stillOutOfServiceSentence } from "~/modules/asset/out-of-service-messag
 
 /** A fact a release toast reads after the commit, or "unknown" when the read failed. */
 export type OrUnknown<T> = T | "unknown";
+
+/**
+ * The message after releasing one asset's custody from its page.
+ *
+ * @param outOfService - Whether the released asset is out of service
+ * @returns The sentence
+ */
+export function assetReleasedMessage(outOfService: OrUnknown<boolean>): string {
+  if (outOfService === "unknown") return "Custody was released.";
+  if (!outOfService) return "This asset is available again.";
+  return stillOutOfServiceSentence(1, 1);
+}
 
 /**
  * The message after a bulk custody release of assets.

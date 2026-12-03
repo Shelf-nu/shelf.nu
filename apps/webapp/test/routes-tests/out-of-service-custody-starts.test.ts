@@ -27,7 +27,12 @@ import { mobileUserContext } from "@helpers/mobile-user-context";
 import type { NullableFilter } from "@helpers/out-of-service-booking-world";
 import { matchesNullable } from "@helpers/out-of-service-booking-world";
 import type { DbCall } from "@helpers/recording-db";
-import { idsOf, rawText, writesIn } from "@helpers/recording-db";
+import {
+  idsOf,
+  rawText,
+  transactionCommitAfter,
+  writesIn,
+} from "@helpers/recording-db";
 import { permissionContext } from "@helpers/role-access";
 import {
   recordEvent,
@@ -100,7 +105,13 @@ const fake = vi.hoisted(() => ({
   log: [] as DbCall[],
   read: (model: string, method: string, args: unknown): unknown =>
     readFor(model, method, args),
+  write: (model: string, method: string): unknown => writeFor(model, method),
   world: {} as World,
+  /**
+   * An archived member that is reinstated just before the kit custody write
+   * reads the kit's members back, or null.
+   */
+  reinstatedAtKitWrite: null as string | null,
   /**
    * How many out-of-service reads still answer "none", as if the asset was
    * taken out of service just after them.
@@ -318,6 +329,31 @@ function readFor(model: string, method: string, args: unknown): unknown {
       if (method.startsWith("findMany") || method === "groupBy") return [];
       return null;
   }
+}
+
+/**
+ * Answers a write. The kit custody write reads the kit's members back; every
+ * other write answers an empty result.
+ */
+function writeFor(model: string, method: string): unknown {
+  if (model === "kit" && method === "update") {
+    const reinstated = fake.world.assets.find(
+      (asset) => asset.id === fake.reinstatedAtKitWrite
+    );
+    if (reinstated) reinstated.archivedAt = null;
+    return {
+      ...KIT,
+      custody: { id: "kit-custody-1" },
+      assetKits: activeMembers().map((asset) => ({
+        asset: {
+          id: asset.id,
+          type: asset.type,
+          unitOfMeasure: asset.unitOfMeasure,
+        },
+      })),
+    };
+  }
+  return method.endsWith("Many") ? { count: 0 } : {};
 }
 
 /** Camera Kit as the kit reads select it, answering the guards by `where`. */
@@ -938,6 +974,7 @@ beforeEach(() => {
   fake.log = [];
   fake.staleOutOfServiceReads = 0;
   fake.staleKitCustodyReads = 0;
+  fake.reinstatedAtKitWrite = null;
 });
 
 describe.each(ROWS)("$name", (row) => {
@@ -988,6 +1025,50 @@ describe.each(ROWS.filter((row) => row.guard === "kit"))(
     });
   }
 );
+
+describe("a kit member reinstated while the kit page puts the kit into custody", () => {
+  it("is locked and checked before it can inherit the custody, and the kit is refused", async () => {
+    // The drill is archived when the members are locked and checked, and is
+    // reinstated, still out of service, before the custody write reads them.
+    arrange({
+      world: {
+        assets: [
+          { ...BROKEN, archivedAt: new Date("2026-11-01T09:00:00Z") },
+          TRIPOD,
+        ],
+        memberIds: [BROKEN.id, TRIPOD.id],
+      },
+    });
+    fake.reinstatedAtKitWrite = BROKEN.id;
+
+    const response = (await kitAssignCustody(
+      args(
+        formPost("http://localhost/kits/kit-camera/assets/assign-custody", {
+          custodian: CUSTODIAN_FIELD,
+        }),
+        { kitId: KIT.id }
+      )
+    )) as Response;
+
+    expect(response.status).toBe(400);
+    expect(await webOutcome(response)).toEqual({
+      status: 400,
+      message: KIT_SENTENCE,
+    });
+    // No custody row for any member, and the kit's own write rolled back.
+    expect(
+      fake.log.filter(
+        (call) => call.model === "custody" && call.method === "createMany"
+      )
+    ).toEqual([]);
+    const kitWrite = fake.log.findIndex(
+      (call) => call.model === "kit" && call.method === "update"
+    );
+    expect(kitWrite).toBeGreaterThanOrEqual(0);
+    expect(transactionCommitAfter(fake.log, kitWrite)).toBe(-1);
+    expect(recordEvents).not.toHaveBeenCalled();
+  });
+});
 
 describe("select-all over many out-of-service assets", () => {
   it("names five and counts the rest, so they can be deselected", async () => {

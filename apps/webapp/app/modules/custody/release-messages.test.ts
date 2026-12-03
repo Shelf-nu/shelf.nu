@@ -1,13 +1,28 @@
 /**
- * The toasts after releasing custody of assets in bulk and of kits.
+ * The toasts after releasing custody of assets and of kits.
  *
  * @see {@link file://./release-messages.ts}
  */
 import {
+  assetReleasedMessage,
   assetsReleasedMessage,
   kitReleasedMessage,
   kitsReleasedMessage,
 } from "./release-messages";
+
+describe("assetReleasedMessage", () => {
+  it("keeps saying an in-service asset is available again", () => {
+    expect(assetReleasedMessage(false)).toBe("This asset is available again.");
+  });
+
+  it("says an out-of-service asset is still out of service", () => {
+    expect(assetReleasedMessage(true)).toBe("It is still out of service.");
+  });
+
+  it("says only that custody was released when the state is unknown", () => {
+    expect(assetReleasedMessage("unknown")).toBe("Custody was released.");
+  });
+});
 
 describe("assetsReleasedMessage", () => {
   it("keeps saying the assets are available again when none is out of service", () => {

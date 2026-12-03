@@ -30,6 +30,11 @@ import { EditBookingForm } from "./edit-booking-form";
 
 const mockLoaderData = vi.fn();
 const mockCanPutBack = vi.fn(() => true);
+/** The viewer's roles, and the workspace's explicit check-out rule for admins. */
+const viewer = vi.hoisted(() => ({
+  roles: ["OWNER"] as ("OWNER" | "ADMIN")[],
+  explicitCheckoutForAdmins: false,
+}));
 
 // why: the form reads the booking page's loader data, the action result and
 // the navigation state, and no data router is mounted around it here.
@@ -117,6 +122,10 @@ vi.mock("~/hooks/use-booking-settings", () => ({
     maxBookingLengthSkipClosedDays: false,
     requireApprovalForBase: false,
     requireApprovalForSelfService: false,
+    requireExplicitCheckoutForAdmin: viewer.explicitCheckoutForAdmins,
+    requireExplicitCheckoutForSelfService: false,
+    requireExplicitCheckinForAdmin: false,
+    requireExplicitCheckinForSelfService: false,
   }),
 }));
 vi.mock("~/hooks/use-working-hours", () => ({
@@ -126,12 +135,12 @@ vi.mock("~/hooks/use-format-prefs", () => ({
   useFormatPrefs: () => HARDCODED_DEFAULT_PREFS,
 }));
 vi.mock("~/hooks/use-organization-roles", () => ({
-  useOrganizationRoles: () => ["OWNER"],
+  useOrganizationRoles: () => viewer.roles,
 }));
 vi.mock("~/hooks/use-role-access", () => ({
   useRoleAccess: () =>
     resolveRoleAccess({
-      roles: ["OWNER"],
+      roles: viewer.roles,
       workspace: {
         selfServiceCanSeeBookings: false,
         baseUserCanSeeBookings: false,
@@ -164,6 +173,15 @@ const TRIPOD: UnavailableAssetRow = {
   kitName: null,
 };
 
+/** A model reservation with units still to assign. */
+const OUTSTANDING_MODEL_REQUEST = {
+  id: "request-1",
+  assetModelId: "model-1",
+  quantity: 2,
+  fulfilledQuantity: 0,
+  fulfilledAt: null,
+};
+
 /** Flags as `getBookingFlags` returns them for a healthy booking. */
 const HEALTHY_FLAGS = {
   hasAssets: true,
@@ -187,12 +205,14 @@ function renderForm({
   outOfServiceAssets = [],
   unavailableAssets = [],
   bookedCount = 0,
+  modelRequests = [],
 }: {
   status: BookingStatus;
   flags?: Partial<typeof HEALTHY_FLAGS>;
   outOfServiceAssets?: UnavailableAssetRow[];
   unavailableAssets?: UnavailableAssetRow[];
   bookedCount?: number;
+  modelRequests?: (typeof OUTSTANDING_MODEL_REQUEST)[];
 }) {
   const from = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
   const to = new Date(from.getTime() + 24 * 60 * 60 * 1000);
@@ -205,7 +225,7 @@ function renderForm({
       id: "booking-1",
       from,
       to,
-      modelRequests: [],
+      modelRequests,
       approvedAt: null,
       custodianUserId: "user-1",
       custodianTeamMember: null,
@@ -244,6 +264,8 @@ function reasonOf(button: HTMLElement): string | null {
 describe("EditBookingForm: out-of-service assets", () => {
   beforeEach(() => {
     mockCanPutBack.mockReturnValue(true);
+    viewer.roles = ["OWNER"];
+    viewer.explicitCheckoutForAdmins = false;
   });
 
   afterEach(() => {
@@ -340,5 +362,61 @@ describe("EditBookingForm: out-of-service assets", () => {
     expect(
       screen.getByTestId("check-out-remaining-reason")
     ).toBeEmptyDOMElement();
+  });
+
+  describe("a reservation with model units still to assign, which checks out through the fulfil scanner", () => {
+    /** The header's Check Out, which opens the fulfil scanner. */
+    function fulfilCheckOut() {
+      return screen.getByText("Check Out").closest("a, button")!;
+    }
+
+    beforeEach(() => {
+      viewer.roles = ["ADMIN"];
+    });
+
+    it("leaves Check Out on under the explicit check-out rule, where only scanned items leave", () => {
+      viewer.explicitCheckoutForAdmins = true;
+      renderForm({
+        status: BookingStatus.RESERVED,
+        flags: { hasOutOfServiceAssets: true, hasModelRequests: true },
+        outOfServiceAssets: [TRIPOD],
+        modelRequests: [OUTSTANDING_MODEL_REQUEST],
+      });
+
+      expect(fulfilCheckOut()).not.toHaveAttribute("aria-disabled");
+    });
+
+    it("keeps Check Out off under the rule for a reason other than out of service", () => {
+      viewer.explicitCheckoutForAdmins = true;
+      renderForm({
+        status: BookingStatus.RESERVED,
+        flags: {
+          hasOutOfServiceAssets: true,
+          hasModelRequests: true,
+          hasAssetsInCustody: true,
+        },
+        outOfServiceAssets: [TRIPOD],
+        modelRequests: [OUTSTANDING_MODEL_REQUEST],
+      });
+
+      expect(fulfilCheckOut()).toHaveAttribute("aria-disabled", "true");
+      expect(reasonOf(fulfilCheckOut() as HTMLElement)).toBe(
+        "Some assets in this booking are currently in custody. You need to resolve that before you can check-out"
+      );
+    });
+
+    it("turns Check Out off without the rule, where the whole booking leaves, with the check-out sentence", () => {
+      renderForm({
+        status: BookingStatus.RESERVED,
+        flags: { hasOutOfServiceAssets: true, hasModelRequests: true },
+        outOfServiceAssets: [TRIPOD],
+        modelRequests: [OUTSTANDING_MODEL_REQUEST],
+      });
+
+      expect(fulfilCheckOut()).toHaveAttribute("aria-disabled", "true");
+      expect(reasonOf(fulfilCheckOut() as HTMLElement)).toBe(
+        '"Tripod" is out of service and cannot be checked out. Remove it from the booking or put it back in service.'
+      );
+    });
   });
 });

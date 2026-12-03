@@ -3,7 +3,7 @@
  *
  * The small gray "Not bookable" chip drawn beside a status badge when the
  * owner switched an asset (or a member of a kit) off for bookings. The words
- * carry the fact; the tooltip says why. Callers leave it out where the row
+ * carry the fact; the tooltip says why, on hover or keyboard focus. Callers leave it out where the row
  * already says the same in its own words (the booking pickers), and the asset
  * status badge leaves it out when the asset is out of service, which says
  * more.
@@ -31,7 +31,12 @@ export function UnavailableBadge({ title }: { title: string }) {
     <TooltipProvider delayDuration={100}>
       <Tooltip>
         <TooltipTrigger asChild>
-          <span className="inline-flex">
+          {/* Focusable so a keyboard user can open the explanation too. */}
+          <span
+            // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- why: the tooltip opens on focus, and the chip never sits inside a link
+            tabIndex={0}
+            className="inline-flex rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-1"
+          >
             <Badge
               color={BADGE_COLORS.gray.bg}
               textColor={BADGE_COLORS.gray.text}
