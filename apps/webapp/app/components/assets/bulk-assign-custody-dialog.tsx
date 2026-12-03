@@ -1,4 +1,4 @@
-import { isOutOfService } from "@shelf/labels";
+import type { Asset } from "@prisma/client";
 import { useAtomValue } from "jotai";
 import { useLoaderData } from "react-router";
 import { useZorm } from "react-zorm";
@@ -11,6 +11,7 @@ import {
   AssetQuantitiesSchema,
   AssetSourceLocationsSchema,
 } from "~/utils/asset-quantities-schema";
+import { ALL_SELECTED_KEY } from "~/utils/list";
 import { tw } from "~/utils/tw";
 import { resolveTeamMemberName } from "~/utils/user";
 import { MAX_LIST_ITEMS } from "~/utils/zod";
@@ -37,6 +38,30 @@ export const BulkAssignCustodySchema = z.object({
   sourceLocations: AssetSourceLocationsSchema,
 });
 
+/** A selected assets index row, narrowed to the column this dialog reads. */
+type SelectedAssetServiceRow = {
+  id: string;
+  outOfServiceAt?: Asset["outOfServiceAt"] | string;
+};
+
+/**
+ * Whether the dialog may call the selection available: every selected asset
+ * is known to be in service. A row that carries no `outOfServiceAt` is
+ * unknown, never available. The select-all marker is not an asset and is
+ * skipped; the server names any out-of-service asset the full selection
+ * holds.
+ *
+ * @param rows - The selected index rows, the select-all marker included
+ * @returns True when every selected asset is known to be in service
+ */
+export function selectionKnownInService(
+  rows: SelectedAssetServiceRow[]
+): boolean {
+  return rows.every(
+    (row) => row.id === ALL_SELECTED_KEY || row.outOfServiceAt === null
+  );
+}
+
 export default function BulkAssignCustodyDialog() {
   const zo = useZorm("BulkAssignCustody", BulkAssignCustodySchema);
 
@@ -46,9 +71,7 @@ export default function BulkAssignCustodyDialog() {
   const selectedItems = useAtomValue(selectedBulkItemsAtom);
   // A selection holding an out-of-service asset is not available: the server
   // refuses it and names the asset.
-  const holdsOutOfService = selectedItems.some((item) =>
-    isOutOfService({ outOfServiceAt: item.outOfServiceAt })
-  );
+  const knownInService = selectionKnownInService(selectedItems);
 
   return (
     <BulkUpdateDialogContent
@@ -56,7 +79,7 @@ export default function BulkAssignCustodyDialog() {
       type="assign-custody"
       title={`${assignsSelfOnly ? "Take" : "Assign"} custody of assets`}
       description={`${
-        holdsOutOfService ? "" : "These assets are currently available. "
+        knownInService ? "These assets are currently available. " : ""
       }You're about to assign custody to ${
         assignsSelfOnly ? "yourself" : "one of your team members"
       }.`}

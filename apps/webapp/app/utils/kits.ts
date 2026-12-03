@@ -14,6 +14,11 @@
  */
 
 import type { AssetStatus } from "@prisma/client";
+import {
+  outOfServiceKitMembers,
+  type KitMemberOutOfServiceRow,
+} from "~/modules/kit/out-of-service-members";
+import { ALL_SELECTED_KEY } from "./list";
 
 /** Statuses that make a kit member ineligible for a custody assignment. */
 const CUSTODY_BLOCKING_ASSET_STATUSES: AssetStatus[] = [
@@ -55,5 +60,37 @@ export function someKitMemberBlocksCustodyAssignment(
       kit.assetKits?.some((assetKit) =>
         CUSTODY_BLOCKING_ASSET_STATUSES.includes(assetKit.asset.status)
       )
+  );
+}
+
+/**
+ * A kit list row, narrowed to the members the custody dialog's wording reads.
+ * `assetKits` is optional for the same reason as on
+ * {@link KitRowWithMemberStatuses}.
+ */
+export type KitRowWithMemberServiceState = {
+  id: string;
+  assetKits?: { asset: KitMemberOutOfServiceRow }[];
+};
+
+/**
+ * Whether the custody dialog may call the selected kits available: every
+ * selected kit carries its members and none of them is out of service. A kit
+ * row that carries no `assetKits` is unknown, never available. The select-all
+ * marker is not a kit and is skipped; the server names any kit of the full
+ * selection that holds an out-of-service member.
+ *
+ * @param kits - The selected kit rows, the select-all marker included
+ * @returns True when every selected kit is known to be in service
+ */
+export function selectedKitsKnownInService(
+  kits: KitRowWithMemberServiceState[]
+): boolean {
+  return kits.every(
+    (kit) =>
+      kit.id === ALL_SELECTED_KEY ||
+      (kit.assetKits !== undefined &&
+        outOfServiceKitMembers(kit.assetKits.map((assetKit) => assetKit.asset))
+          .length === 0)
   );
 }

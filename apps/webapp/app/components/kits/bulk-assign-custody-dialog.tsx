@@ -5,11 +5,8 @@ import { z } from "zod";
 import { selectedBulkItemsAtom } from "~/atoms/list";
 import { useRoleAccess } from "~/hooks/use-role-access";
 import { createCustodianSchema } from "~/modules/custody/schema";
-import {
-  outOfServiceKitMembers,
-  type KitMemberOutOfServiceRow,
-} from "~/modules/kit/out-of-service-members";
 import type { KitIndexLoaderData } from "~/routes/_layout+/kits._index";
+import { selectedKitsKnownInService } from "~/utils/kits";
 import { tw } from "~/utils/tw";
 import { resolveTeamMemberName } from "~/utils/user";
 import { MAX_LIST_ITEMS } from "~/utils/zod";
@@ -30,14 +27,7 @@ export default function BulkAssignCustodyDialog() {
   const selectedKits = useAtomValue(selectedBulkItemsAtom);
   // A kit holding an out-of-service asset is not available: the server
   // refuses it and names the asset.
-  const holdsOutOfService = selectedKits.some(
-    (kit) =>
-      outOfServiceKitMembers(
-        (kit.assetKits ?? []).map(
-          (ak: { asset: KitMemberOutOfServiceRow }) => ak.asset
-        )
-      ).length > 0
-  );
+  const knownInService = selectedKitsKnownInService(selectedKits);
 
   return (
     <BulkUpdateDialogContent
@@ -45,7 +35,7 @@ export default function BulkAssignCustodyDialog() {
       type="assign-custody"
       title={`${assignsSelfOnly ? "Take" : "Assign"} custody of kit`}
       description={`${
-        holdsOutOfService ? "" : "These kits are currently available. "
+        knownInService ? "These kits are currently available. " : ""
       }You're about to assign custody to ${
         assignsSelfOnly ? "yourself" : "one of your team members"
       }.`}
