@@ -13,9 +13,7 @@
  *
  * The rule each row pins: no call that names the out-of-service column runs
  * before the release write has committed, or while the release service runs.
- * After the commit the route may read it, for the toast's wording only. A read
- * of a whole asset row names no column, so the asset page's own read (taken
- * before the release, used only for its toast) is outside what this sees.
+ * After the commit the route may read it, for the toast's wording only.
  *
  * Quantity-tracked releases (`/api/assets/release-quantity-custody`, the
  * phone's `custody/release-quantity`) have no row: a quantity-tracked asset is
@@ -130,6 +128,11 @@ const fake = vi.hoisted(() => {
      * a dropped connection would. Only a toast's wording lookup names it.
      */
     outOfServiceReadsFail: false,
+    /**
+     * When true, a take-out commits while the release runs: an asset read
+     * after the custody rows were deleted answers out of service.
+     */
+    takenOutDuringRelease: false,
     /**
      * Wraps a release service so the log shows where it starts and ends, as
      * `$service` `enter` and `exit` calls named after it.
@@ -300,12 +303,15 @@ function custodyRow(a: AssetRow) {
 /** An asset row with the relations the release reads select. */
 function withRelations(a: AssetRow) {
   const inKit = a.kitCustodyId !== null;
+  const custodyDeleted = fake.log.some(DELETES_CUSTODY);
   return {
     ...a,
+    outOfServiceAt:
+      fake.takenOutDuringRelease && custodyDeleted
+        ? BROKEN_SINCE
+        : a.outOfServiceAt,
     custody:
-      fake.rereadsReleasedCustody && fake.log.some(DELETES_CUSTODY)
-        ? []
-        : [custodyRow(a)],
+      fake.rereadsReleasedCustody && custodyDeleted ? [] : [custodyRow(a)],
     assetKits: inKit
       ? [{ id: `ak-${a.id}`, kitId: KIT.id, quantity: 1, kit: KIT }]
       : [],
@@ -720,6 +726,7 @@ beforeEach(() => {
   fake.log = [];
   fake.rereadsReleasedCustody = false;
   fake.outOfServiceReadsFail = false;
+  fake.takenOutDuringRelease = false;
 
   vi.mocked(requirePermission).mockResolvedValue({
     ...permissionContext({ roles: [OrganizationRoles.ADMIN] }),
@@ -789,6 +796,23 @@ describe("the asset page's release toast", () => {
       expect.objectContaining({
         title: "'Camera' is no longer in custody of 'Jane Doe'",
         message: "This asset is available again.",
+      })
+    );
+  });
+
+  it("words the toast from the state after the release, not from the page's first read", async () => {
+    // Read in service before the release; taken out of service before the
+    // release has committed.
+    fake.takenOutDuringRelease = true;
+
+    await releaseFromAssetPage(
+      asset("asset-camera", "Camera", { inKit: false, outOfService: false })
+    );
+
+    expect(sendNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "'Camera' is no longer in custody of 'Jane Doe'",
+        message: "It is still out of service.",
       })
     );
   });
@@ -976,6 +1000,24 @@ describe("a release whose toast lookup fails after the commit", () => {
     expect(sendNotification).toHaveBeenCalledWith({
       title: "‘Camera Kit’ is no longer in custody of ‘Jane Doe’",
       message: "Kit custody was released.",
+      icon: { name: "success", variant: "success" },
+      senderId: USER,
+    });
+  });
+
+  it("asset page: still redirects with the success toast, worded neutrally", async () => {
+    // The page toasts only once its re-read finds the custody gone.
+    fake.rereadsReleasedCustody = true;
+
+    const response = await releaseWithFailingLookup(
+      releaseRow("web asset page")
+    );
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get("Location")).toBe("/assets/asset-broken");
+    expect(sendNotification).toHaveBeenCalledWith({
+      title: "'Broken Drill' is no longer in custody of 'Jane Doe'",
+      message: "Custody was released.",
       icon: { name: "success", variant: "success" },
       senderId: USER,
     });
