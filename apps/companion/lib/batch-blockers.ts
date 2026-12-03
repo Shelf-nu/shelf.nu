@@ -27,15 +27,27 @@
  * - update location: `buildUpdateLocationBlockers` in
  *   `apps/webapp/app/components/scanner/drawer/uses/location-scan-blockers.tsx`.
  *   The bulk endpoint refuses a list holding a quantity-tracked asset.
+ * - out-of-service assets and kits (assign custody, add to booking, fulfil):
+ *   the out-of-service blockers in
+ *   `apps/webapp/app/components/scanner/drawer/uses/scan-blocker-helpers.tsx`.
+ *   Both follow the server's refusal (`assertAssetsAreInService` and
+ *   `assertKitsHaveNoOutOfServiceAssets`, read through
+ *   `mobileOutOfServiceRefusalFrom` on the bulk custody, add-scanned and
+ *   fulfil routes).
  * Extraction target: a pure `packages/*` scanner module (none yet).
  *
  * Rules by action:
  * - every action: archived assets, first and alone. An archived asset is
  *   read-only and cannot be booked, so it raises no other blocker: the one
  *   thing to do with it is take it out of the list.
- * - assign custody and add to booking: kits holding only archived assets.
- *   Kit custody and kit bookings leave archived members out, so such a kit
- *   has nothing in it to hand over or book, and the server refuses it.
+ * - assign custody, add to booking and fulfil: out-of-service assets, next and
+ *   alone, like archived ones: nothing new may start on them. Release and
+ *   update location never raise it, so an out-of-service asset can still come
+ *   back and move.
+ * - assign custody and add to booking: kits holding only archived assets, and
+ *   kits holding an out-of-service asset. Kit custody and kit bookings leave
+ *   archived members out, so the first has nothing in it to hand over or book;
+ *   the second is refused whole. The server refuses both.
  * - assign custody: quantity rows with no free units; INDIVIDUAL assets
  *   already in custody, checked out, or part of a kit; kits already in
  *   custody, checked out, or holding assets in custody.
@@ -58,6 +70,7 @@
 
 import type { AssetType, ScannedKit } from "./api/types";
 import { unitsFor, type ScanQuantityFacts } from "./custody-scan-quantities";
+import { kitOutOfServiceAssets } from "./out-of-service";
 
 /** Batch actions that submit a scanned list (the "view" action is excluded). */
 export type BatchScanAction =
@@ -86,8 +99,19 @@ export type BlockableItem = {
    * Absent from servers that predate archiving, and then read as active.
    */
   archived?: boolean;
+  /**
+   * Assets only: true when the asset is out of service (nothing new may start
+   * on it). Absent from a server that does not send the state, and then read
+   * as in service.
+   */
+  outOfService?: boolean;
   /** Kits only: true when any contained asset is unavailable to book. */
   hasUnavailableAssets?: boolean;
+  /**
+   * Kits only: true when an active member is out of service, which refuses
+   * the whole kit for custody and bookings.
+   */
+  hasOutOfServiceAssets?: boolean;
   /** Kits only: active members. Absent, the kit is read as having some. */
   assetCount?: number;
   /** Kits only: archived members. Absent, read as none. */
@@ -112,12 +136,14 @@ type KitBlockerFacts = Pick<
   | "archivedAssetCount"
   | "hasAssetsInCustody"
   | "hasUnavailableAssets"
+  | "hasOutOfServiceAssets"
 >;
 
 /**
  * What the kit blockers need from a scanned kit, for its scan-list row.
- * `kit.assets` and `kit._count` hold the active members only, so an archived
- * member never raises a custody or availability blocker for the kit.
+ * `kit.assets`, `kit._count` and `kit.outOfServiceAssets` hold the active
+ * members only, so an archived member never raises a custody, availability or
+ * out-of-service blocker for the kit.
  *
  * @param kit - The kit from the QR or barcode resolver
  * @returns The facts to spread into the kit's row
@@ -128,6 +154,7 @@ export function kitBlockerFacts(kit: ScannedKit): KitBlockerFacts {
     archivedAssetCount: kit.archivedAssetCount,
     hasAssetsInCustody: kit.assets.some((a) => a.status === "IN_CUSTODY"),
     hasUnavailableAssets: kit.assets.some((a) => !a.availableToBook),
+    hasOutOfServiceAssets: kitOutOfServiceAssets(kit).length > 0,
   };
 }
 
@@ -143,6 +170,8 @@ export type BookingBlockerContext = {
 type BlockerKey =
   | "asset-archived"
   | "kit-only-archived"
+  | "asset-out-of-service"
+  | "kit-has-out-of-service-assets"
   | "qty-nothing-free"
   | "qty-held-via-kit"
   | "qty-nothing-held"
@@ -216,11 +245,23 @@ function candidatesFor(
   items: BlockableItem[],
   bookingCtx?: BookingBlockerContext
 ): BlockerCandidate[] {
-  // Archived rows raise only their own blocker, so every other rule reads the
-  // rows that are still in service.
+  // Archived rows raise only their own blocker, and so do out-of-service rows
+  // in the actions that refuse them, so every other rule reads the rows that
+  // can still go. Release and update location take out-of-service rows like
+  // any other: something already running on them may end, and they may move.
+  const refusesOutOfService =
+    action === "assign_custody" ||
+    action === "booking_add" ||
+    action === "booking_fulfil";
   const isArchived = (i: BlockableItem) => i.type === "asset" && !!i.archived;
+  const isRefusedOutOfService = (i: BlockableItem) =>
+    refusesOutOfService &&
+    i.type === "asset" &&
+    !i.archived &&
+    !!i.outOfService;
   const archived = items.filter(isArchived);
-  const live = items.filter((i) => !isArchived(i));
+  const outOfService = items.filter(isRefusedOutOfService);
+  const live = items.filter((i) => !isArchived(i) && !isRefusedOutOfService(i));
   const assets = live.filter((i) => i.type === "asset");
   const wholeAssets = live.filter(isWholeAsset);
   const quantityRows = live.filter(isQuantityRow);
@@ -231,6 +272,26 @@ function candidatesFor(
     key: "asset-archived",
     affected: archived,
     message: (n) => `${countNoun(n, "asset")} archived${tail}`,
+  });
+
+  /** The out-of-service blocker, worded for what this action cannot do. */
+  const outOfServiceCandidate = (tail: string): BlockerCandidate => ({
+    key: "asset-out-of-service",
+    affected: outOfService,
+    message: (n) => `${countNoun(n, "asset")} out of service${tail}`,
+  });
+
+  /**
+   * Kits refused whole because a member of theirs is out of service, worded
+   * for what this action cannot do with them.
+   */
+  const kitOutOfServiceCandidate = (goal: string): BlockerCandidate => ({
+    key: "kit-has-out-of-service-assets",
+    affected: kits.filter((i) => i.hasOutOfServiceAssets === true),
+    message: (n) =>
+      `${countNoun(n, "kit")} holding assets that are out of service, so ${
+        n === 1 ? "it" : "they"
+      } can't be ${goal}.`,
   });
 
   /**
@@ -254,6 +315,8 @@ function candidatesFor(
     return [
       archivedCandidate(" and can't be put in custody."),
       kitsOnlyArchivedCandidate("put into custody"),
+      outOfServiceCandidate(" and can't be put in custody."),
+      kitOutOfServiceCandidate("put in custody"),
       {
         key: "qty-nothing-free",
         affected: quantityRows.filter(
@@ -387,17 +450,23 @@ function candidatesFor(
   }
 
   if (action === "booking_add" || action === "booking_fulfil") {
-    // The archived rules read nothing from the booking, so they hold while
-    // the booking is still loading. Every other rule here needs its context.
-    // Fulfil matches concrete units to reservations, so, as on the web, a kit
-    // with only archived assets is flagged when adding only.
+    // The archived and out-of-service rules read nothing from the booking,
+    // so they hold while the booking is still loading. Every other rule here
+    // needs its context. Fulfil matches concrete units to reservations and
+    // refuses kit scans outright, so, as on the web, the kit rules flag when
+    // adding only.
     const archivedForBooking =
       action === "booking_add"
         ? [
             archivedCandidate(" and can't be booked."),
             kitsOnlyArchivedCandidate("book"),
+            outOfServiceCandidate(" and can't be booked."),
+            kitOutOfServiceCandidate("booked"),
           ]
-        : [archivedCandidate(" and can't be booked.")];
+        : [
+            archivedCandidate(" and can't be booked."),
+            outOfServiceCandidate(" and can't be booked."),
+          ];
     if (!bookingCtx) return archivedForBooking;
 
     // Mirrors the web add-assets-to-booking drawer, including that checked-out
@@ -494,7 +563,7 @@ function candidatesFor(
  *
  * @param action - The batch action.
  * @param bookingCtx - The booking, for the booking actions. Without it they
- *   raise only the archived blocker.
+ *   raise only the archived and out-of-service blockers.
  * @returns The ids, whether or not any row raises them now.
  */
 export function blockerKeysFor(
@@ -514,7 +583,8 @@ export function blockerKeysFor(
  * @param items - The scan list.
  * @param bookingCtx - The booking, for the `booking_add` and `booking_fulfil`
  *   actions; ignored otherwise. Until it loads, those actions raise only the
- *   archived blocker, the one rule that reads nothing from the booking.
+ *   archived and out-of-service blockers, the rules that read nothing from
+ *   the booking.
  * @returns One group per blocker some row raises, in display order.
  */
 export function computeBlockers(

@@ -7,7 +7,7 @@
  * @see {@link file://../index.tsx} the asset twin of this screen
  * @see {@link file://../../../../lib/api/kits.ts} data source
  */
-import { ASSET_STATUS_LABELS } from "@shelf/labels";
+import { ASSET_CHIP_LABELS, ASSET_STATUS_LABELS } from "@shelf/labels";
 import { useState, useCallback, useEffect, useRef } from "react";
 import {
   View,
@@ -28,6 +28,8 @@ import { useOrg } from "@/lib/org-context";
 import { fontSize, spacing, borderRadius, formatStatus } from "@/lib/constants";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
+import { KitStatusBadge } from "@/components/asset-status-badge";
+import { kitOutOfServiceAssets } from "@/lib/out-of-service";
 import { InventorySegment } from "@/components/kits/inventory-segment";
 
 const PAGE_SIZE = 20;
@@ -39,9 +41,8 @@ const FILTERS: KitFilter[] = [
   // why: sentence case to match the @shelf/labels chips below. Not a status,
   // so it has no package entry.
   { label: "My custody", status: "", myCustody: true },
-  // why: read from @shelf/labels, not hand-typed. These chips said "In Custody"
-  // and "Checked Out" while the badge on every row below them rendered
-  // formatStatus() — "In custody" and "Checked out". Same screen, two spellings.
+  // why: read from @shelf/labels, not hand-typed, so a chip spells a status
+  // exactly as the status badge on the rows below does (formatStatus).
   { label: ASSET_STATUS_LABELS.AVAILABLE, status: "AVAILABLE" },
   { label: ASSET_STATUS_LABELS.IN_CUSTODY, status: "IN_CUSTODY" },
   { label: ASSET_STATUS_LABELS.CHECKED_OUT, status: "CHECKED_OUT" },
@@ -59,7 +60,7 @@ const kitKeyExtractor = (item: KitListItem) => item.id;
 export default function KitsListScreen() {
   const router = useRouter();
   const { currentOrg } = useOrg();
-  const { colors, statusBadge } = useTheme();
+  const { colors } = useTheme();
   const styles = useStyles();
 
   const [kits, setKits] = useState<KitListItem[]>([]);
@@ -130,16 +131,16 @@ export default function KitsListScreen() {
 
   const renderKit = useCallback(
     ({ item }: { item: KitListItem }) => {
-      const badge = statusBadge[item.status] ?? {
-        bg: colors.backgroundTertiary,
-        text: colors.muted,
-      };
       return (
         <TouchableOpacity
           style={styles.row}
           onPress={() => router.push(`/(tabs)/assets/kits/${item.id}`)}
           activeOpacity={0.7}
-          accessibilityLabel={`View kit ${item.name}`}
+          accessibilityLabel={`View kit ${item.name}${
+            kitOutOfServiceAssets(item).length > 0
+              ? `, ${ASSET_CHIP_LABELS.KIT_HAS_OUT_OF_SERVICE_ASSET.toLowerCase()}`
+              : ""
+          }`}
           accessibilityRole="button"
         >
           {item.image ? (
@@ -177,16 +178,15 @@ export default function KitsListScreen() {
               ) : null}
             </View>
           </View>
-          <View style={[styles.statusBadge, { backgroundColor: badge.bg }]}>
-            <View style={[styles.statusDot, { backgroundColor: badge.text }]} />
-            <Text style={[styles.statusText, { color: badge.text }]}>
-              {formatStatus(item.status)}
-            </Text>
-          </View>
+          <KitStatusBadge
+            variant="kitList"
+            kit={item}
+            outOfServiceAssets={kitOutOfServiceAssets(item)}
+          />
         </TouchableOpacity>
       );
     },
-    [statusBadge, colors, styles, router]
+    [colors, styles, router]
   );
 
   return (
@@ -418,23 +418,6 @@ const useStyles = createStyles((colors, shadows) => ({
   rowLocation: {
     fontSize: fontSize.xs,
     color: colors.mutedLight,
-  },
-  statusBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: 4,
-    borderRadius: borderRadius.pill,
-  },
-  statusDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  statusText: {
-    fontSize: fontSize.xs,
-    fontWeight: "600",
   },
   centered: {
     flex: 1,

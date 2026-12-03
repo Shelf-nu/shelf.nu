@@ -25,13 +25,31 @@
  * - `"workspace_inactive"` on the scan lookups (qr, get-scanned-item,
  *   barcode), with the 403 for a code whose workspace is inactive, so the
  *   scanner can title it "Workspace Inactive".
+ * - `"out-of-service"` on every route that starts custody or a booking
+ *   action, with `outOfServiceAssetIds` (the refused assets, a refused kit's
+ *   members too) and, when kits were refused, `outOfServiceKitIds`, so the
+ *   app can mark exactly those rows.
  */
 export type ApiErrorDetails = {
   message: string;
   reason?: string;
   qrId?: string;
   archivedAssetIds?: string[];
+  outOfServiceAssetIds?: string[];
+  outOfServiceKitIds?: string[];
 };
+
+/**
+ * Keeps the strings of an id list, or nothing when the field is not a list.
+ *
+ * @param value - The raw field from the envelope
+ * @returns The string ids, or undefined when `value` is not an array
+ */
+function stringIds(value: unknown): string[] | undefined {
+  return Array.isArray(value)
+    ? value.filter((id): id is string => typeof id === "string")
+    : undefined;
+}
 
 /**
  * Extracts the structured error payload from a parsed non-OK response body.
@@ -45,23 +63,25 @@ export function extractErrorDetails(json: unknown): ApiErrorDetails | null {
   if (typeof json !== "object" || json === null) return null;
   const err = (json as { error?: unknown }).error;
   if (typeof err !== "object" || err === null) return null;
-  const { message, reason, qrId, archivedAssetIds } = err as {
+  const fields = err as {
     message?: unknown;
     reason?: unknown;
     qrId?: unknown;
     archivedAssetIds?: unknown;
+    outOfServiceAssetIds?: unknown;
+    outOfServiceKitIds?: unknown;
   };
+  const { message, reason, qrId } = fields;
   if (typeof message !== "string") return null;
+  const archivedAssetIds = stringIds(fields.archivedAssetIds);
+  const outOfServiceAssetIds = stringIds(fields.outOfServiceAssetIds);
+  const outOfServiceKitIds = stringIds(fields.outOfServiceKitIds);
   return {
     message,
     ...(typeof reason === "string" ? { reason } : {}),
     ...(typeof qrId === "string" ? { qrId } : {}),
-    ...(Array.isArray(archivedAssetIds)
-      ? {
-          archivedAssetIds: archivedAssetIds.filter(
-            (id): id is string => typeof id === "string"
-          ),
-        }
-      : {}),
+    ...(archivedAssetIds ? { archivedAssetIds } : {}),
+    ...(outOfServiceAssetIds ? { outOfServiceAssetIds } : {}),
+    ...(outOfServiceKitIds ? { outOfServiceKitIds } : {}),
   };
 }

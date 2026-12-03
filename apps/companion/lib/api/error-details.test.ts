@@ -31,6 +31,46 @@ test("an archived refusal keeps the ids it names", () => {
   );
 });
 
+test("an out-of-service refusal keeps the asset and kit ids it names", () => {
+  // The shape `mobileOutOfServiceRefusalFrom` sends from the custody and
+  // booking routes (apps/webapp/app/modules/api/mobile-out-of-service.server.ts).
+  assert.deepEqual(
+    extractErrorDetails({
+      error: {
+        message:
+          'Kit "Field kit" cannot be put into custody because "Drone" is out of service. Put it back in service or remove it from the kit first.',
+        reason: "out-of-service",
+        outOfServiceAssetIds: ["asset-drone"],
+        outOfServiceKitIds: ["kit-field"],
+      },
+    }),
+    {
+      message:
+        'Kit "Field kit" cannot be put into custody because "Drone" is out of service. Put it back in service or remove it from the kit first.',
+      reason: "out-of-service",
+      outOfServiceAssetIds: ["asset-drone"],
+      outOfServiceKitIds: ["kit-field"],
+    }
+  );
+});
+
+test("an out-of-service refusal without kits carries no kit ids", () => {
+  assert.deepEqual(
+    extractErrorDetails({
+      error: {
+        message: '"Drone" is out of service and cannot be checked out.',
+        reason: "out-of-service",
+        outOfServiceAssetIds: ["asset-drone", 3],
+      },
+    }),
+    {
+      message: '"Drone" is out of service and cannot be checked out.',
+      reason: "out-of-service",
+      outOfServiceAssetIds: ["asset-drone"],
+    }
+  );
+});
+
 test("an unclaimed QR keeps its reason and code", () => {
   assert.deepEqual(
     extractErrorDetails({

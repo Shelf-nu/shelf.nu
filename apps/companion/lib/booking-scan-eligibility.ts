@@ -13,13 +13,28 @@
  * `BookingAsset` row, which is also what the submit path patches in place: a
  * re-scan of something just checked out is rejected without a refetch.
  *
+ * An out-of-service asset still to go out is refused, and a kit with such a
+ * member is refused whole, naming it: nothing new may start on it, and the
+ * server refuses the check-out (`assertAssetsAreInService`). One this booking
+ * already sent out, back or not, is not in the way; one checked out on another
+ * booking still has to go out here. A scan that carries the out-of-service
+ * state (an asset's stamp, or a kit's list of out-of-service members) is newer
+ * than the booking rows and wins in both directions; the rows decide only when
+ * the scan has no such key.
+ *
  * Pure by design — no React Native, Expo or `@/` imports — so it runs under
  * Node's test runner via tsx.
  *
  * @see {@link file://./../app/(tabs)/scanner.tsx} the only consumer
  * @see {@link file://./booking-scan-eligibility.test.ts}
  */
+import {
+  kitsWithOutOfServiceAssetsRefusal,
+  outOfServiceAssetsRefusal,
+} from "@shelf/labels";
+
 import type { BookingAsset } from "./api/types";
+import { outOfServiceStillToGoOut } from "./out-of-service";
 
 /** Why a scan was refused: an alert title and the sentence under it. */
 export type ScanBlockReason = { title: string; message: string };
@@ -42,10 +57,40 @@ export type CheckoutEligibilityContext = {
   checkedInAssetIds: ReadonlySet<string>;
   /** The booking's asset rows, carrying the booking-scoped quantity counts. */
   bookedAssets: readonly BookingAsset[];
+  /**
+   * Whether the operator holds `asset: out-of-service`, which decides how an
+   * out-of-service refusal tells them to move on. Absent reads as no.
+   */
+  canPutBack?: boolean;
 };
 
+/** The alert title for an out-of-service refusal. */
+const OUT_OF_SERVICE_TITLE = "Out of Service";
+
 /** The identity a QR scan yields: enough to find the row and name it in an alert. */
-export type ScannedAssetIdentity = { id: string; title: string };
+export type ScannedAssetIdentity = {
+  id: string;
+  title: string;
+  /**
+   * The scanned asset's out-of-service stamp, read at scan time and so newer
+   * than the booking row's: `null` means in service now. Leave it out (never
+   * `null`) when the server sent no such key, so the booking row decides.
+   */
+  outOfServiceAt?: string | null;
+};
+
+/**
+ * The out-of-service stamp that decides a scanned row: the scan's when it
+ * carries the key (`null` included), otherwise the booking row's.
+ */
+function outOfServiceAtNow(
+  scanned: ScannedAssetIdentity,
+  row: BookingAsset
+): string | null | undefined {
+  return scanned.outOfServiceAt === undefined
+    ? row.outOfServiceAt
+    : scanned.outOfServiceAt;
+}
 
 /**
  * Decide whether a scanned asset can be checked out on this booking.
@@ -97,6 +142,29 @@ export function checkoutBlocker(
     };
   }
 
+  // Ahead of custody: releasing it would not make it checkable-out. The row
+  // was loaded with the booking and the scan reads the asset as it is now, so
+  // a scan that carries the state wins either way: out of service refuses
+  // over an in-service row, and in service (`null`) clears a stale stamp on
+  // the row. Only a scan without the key (an older server) falls back to the
+  // row.
+  if (
+    outOfServiceStillToGoOut({
+      ...row,
+      outOfServiceAt: outOfServiceAtNow(scanned, row),
+    })
+  ) {
+    return {
+      title: OUT_OF_SERVICE_TITLE,
+      message: outOfServiceAssetsRefusal({
+        titles: [scanned.title],
+        action: "checkout",
+        fix: "put-back",
+        canPutBack: ctx.canPutBack === true,
+      }),
+    };
+  }
+
   if (row.status === "IN_CUSTODY") {
     return {
       title: "In Custody",
@@ -119,6 +187,17 @@ export type ScannedKitIdentity = {
   id: string;
   name: string;
   assets: { id: string }[];
+  /**
+   * The kit's out-of-service members, read at scan time and so newer than the
+   * booking rows. When present, even empty, it alone says which members are
+   * out of service, including members this booking holds no row for. Leave
+   * it out when the server sent no such key, so the booking rows decide.
+   */
+  outOfServiceAssets?: readonly {
+    id: string;
+    title: string;
+    outOfServiceAt: string;
+  }[];
 };
 
 /**
@@ -129,6 +208,13 @@ export type ScannedKitIdentity = {
  * unioned with rows whose `kitId` points at it: a kit added to a booking from
  * the phone is stored as standalone rows, so the booking rows alone do not
  * name every member.
+ *
+ * A member still to go out that is out of service refuses the whole kit, and
+ * the reason names it: the kit is not quietly sent without it. Which members
+ * are out of service comes from the kit scan's list when it carries one, and
+ * from the booking rows otherwise; whether this booking already sent a member
+ * out always comes from its row. A listed member with no row on this booking
+ * has not gone out on it, so it refuses the kit too, as the server does.
  *
  * @param kit The resolved kit, with the asset ids it contains.
  * @param ctx The booking's membership sets and asset rows.
@@ -159,9 +245,49 @@ export function eligibleKitMembers(
     };
   }
 
-  const blockers = members.map((row) =>
-    checkoutBlocker({ id: row.id, title: row.title }, ctx)
+  const scannedOutOfServiceAt = kit.outOfServiceAssets
+    ? new Map(kit.outOfServiceAssets.map((m) => [m.id, m.outOfServiceAt]))
+    : undefined;
+  /** A member as the kit scan reads it; see `ScannedKitIdentity`. */
+  const asScanned = (row: BookingAsset): ScannedAssetIdentity =>
+    scannedOutOfServiceAt
+      ? {
+          id: row.id,
+          title: row.title,
+          outOfServiceAt: scannedOutOfServiceAt.get(row.id) ?? null,
+        }
+      : { id: row.id, title: row.title };
+
+  const outOfServiceMembers = members.filter((row) =>
+    outOfServiceStillToGoOut({
+      ...row,
+      outOfServiceAt: outOfServiceAtNow(asScanned(row), row),
+    })
   );
+  // The server judges a kit by its current members: one the kit scan lists
+  // that this booking holds no row for has not gone out on it either.
+  const outOfServiceWithoutRow = (kit.outOfServiceAssets ?? []).filter(
+    (member) => !ctx.bookedAssetIds.has(member.id)
+  );
+  const outOfServiceTitles = [
+    ...outOfServiceMembers.map((row) => row.title),
+    ...outOfServiceWithoutRow.map((member) => member.title),
+  ];
+  if (outOfServiceTitles.length > 0) {
+    return {
+      eligible: [],
+      reason: {
+        title: OUT_OF_SERVICE_TITLE,
+        message: kitsWithOutOfServiceAssetsRefusal({
+          kits: [{ name: kit.name, outOfServiceTitles }],
+          action: "checkout",
+          canPutBack: ctx.canPutBack === true,
+        }),
+      },
+    };
+  }
+
+  const blockers = members.map((row) => checkoutBlocker(asScanned(row), ctx));
   const checkoutable = members.filter((_, i) => blockers[i] === null);
 
   if (checkoutable.length === 0) {

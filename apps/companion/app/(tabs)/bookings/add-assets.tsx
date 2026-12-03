@@ -16,6 +16,11 @@
  * total; the server re-checks them. A quantity-tracked row with nothing free
  * is shown but cannot be selected.
  *
+ * Out-of-service assets, and kits holding one, stay in the lists (the server
+ * sends them, `hideUnavailable` included) but are shown disabled with a red
+ * chip and the reason, as on the web pickers: nothing new may start on them,
+ * and the server refuses them either way.
+ *
  * The non-availability path (scan a physical label) lives on the scanner; this
  * is the "browse and pick" complement. Reached via
  * `/(tabs)/bookings/add-assets?bookingId=...&bookingName=...&from=...&to=...`.
@@ -53,6 +58,9 @@ import {
 import { useOrg } from "@/lib/org-context";
 import { markBookingDirty } from "@/lib/booking-refresh";
 import { archivedLeftOutNote } from "@/lib/archived-assets";
+import { ASSET_CHIP_LABELS, isOutOfService } from "@shelf/labels";
+import { OutOfServiceChip } from "@/components/asset-status-badge";
+import { kitOutOfServiceAssets } from "@/lib/out-of-service";
 import { fontSize, spacing, borderRadius, hitSlop } from "@/lib/constants";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
@@ -383,6 +391,8 @@ export default function AddBookingAssetsScreen() {
         });
         return;
       }
+      // An out-of-service row is shown disabled; this only guards a stale tap.
+      if (isOutOfService(item)) return;
       // A quantity-tracked asset is selected THROUGH the sheet: the amount is
       // part of the choice, so the row only joins the selection on confirm.
       if (isQuantityTracked(item)) {
@@ -536,8 +546,11 @@ export default function AddBookingAssetsScreen() {
       const qtyTracked = isQuantityTracked(item);
       const bookedQty = qtyTracked ? quantities[item.id] : undefined;
       const unit = item.unitOfMeasure || "units";
+      // Out of service: shown with its reason, never selectable.
+      const outOfService = !selected && isOutOfService(item);
       // Nothing free for these dates and none held: shown, never selectable.
-      const unavailable = qtyTracked && !selected && qtyCap(item) <= 0;
+      const noneFree = qtyTracked && !selected && qtyCap(item) <= 0;
+      const unavailable = outOfService || noneFree;
       return (
         <TouchableOpacity
           style={[
@@ -568,12 +581,17 @@ export default function AddBookingAssetsScreen() {
               ? bookedQty
                 ? `, selected, ${bookedQty} ${unit}, tap to deselect`
                 : ", selected"
-              : unavailable
+              : outOfService
+              ? `, out of service${
+                  item.outOfServiceReason ? `: ${item.outOfServiceReason}` : ""
+                }, cannot be booked`
+              : noneFree
               ? ", none free for these dates"
               : qtyTracked
               ? ", tap to choose a quantity"
               : ""
           }`}
+          testID={`picker-asset-${item.id}`}
         >
           <View style={[styles.checkbox, selected && styles.checkboxChecked]}>
             {selected && (
@@ -617,7 +635,7 @@ export default function AddBookingAssetsScreen() {
                 the operator knows a number is coming, not a unit scan. */}
             {qtyTracked ? (
               <Text style={styles.modelMeta} numberOfLines={1}>
-                {unavailable
+                {noneFree
                   ? "Qty tracked · none free for these dates"
                   : `Qty tracked · ${item.availableQuantity ?? 0} of ${
                       item.quantity ?? 0
@@ -628,7 +646,18 @@ export default function AddBookingAssetsScreen() {
                     }`}
               </Text>
             ) : null}
+            {outOfService && item.outOfServiceReason ? (
+              <Text style={styles.modelMeta} numberOfLines={1}>
+                {item.outOfServiceReason}
+              </Text>
+            ) : null}
           </View>
+          {outOfService ? (
+            <OutOfServiceChip
+              variant="row"
+              label={ASSET_CHIP_LABELS.OUT_OF_SERVICE}
+            />
+          ) : null}
           {qtyTracked && selected && bookedQty ? (
             <TouchableOpacity
               style={styles.qtyChip}
@@ -651,13 +680,30 @@ export default function AddBookingAssetsScreen() {
   const renderKit = useCallback(
     ({ item }: { item: AvailableKit }) => {
       const selected = selectedKitIds.has(item.id);
+      // A kit is booked whole, so one out-of-service member holds it back.
+      const outOfServiceTitles = kitOutOfServiceAssets(item).map(
+        (member) => member.title
+      );
+      const blocked = !selected && outOfServiceTitles.length > 0;
       return (
         <TouchableOpacity
-          style={[styles.row, selected && styles.rowSelected]}
+          style={[
+            styles.row,
+            selected && styles.rowSelected,
+            blocked && styles.rowUnavailable,
+          ]}
           onPress={() => toggleKit(item.id)}
+          disabled={blocked}
           accessibilityRole="button"
-          accessibilityState={{ selected }}
-          accessibilityLabel={`Kit ${item.name}${selected ? ", selected" : ""}`}
+          accessibilityState={{ selected, disabled: blocked }}
+          accessibilityLabel={`Kit ${item.name}${selected ? ", selected" : ""}${
+            blocked
+              ? `, ${ASSET_CHIP_LABELS.KIT_HAS_OUT_OF_SERVICE_ASSET.toLowerCase()}: ${outOfServiceTitles.join(
+                  ", "
+                )}, cannot be booked`
+              : ""
+          }`}
+          testID={`picker-kit-${item.id}`}
         >
           <View style={[styles.checkbox, selected && styles.checkboxChecked]}>
             {selected && (
@@ -671,9 +717,22 @@ export default function AddBookingAssetsScreen() {
           <View style={[styles.thumb, styles.thumbPlaceholder]}>
             <Ionicons name="albums-outline" size={18} color={colors.gray300} />
           </View>
-          <Text style={styles.rowTitle} numberOfLines={1}>
-            {item.name}
-          </Text>
+          {blocked ? (
+            // The meta line names the members, so the row says it once and
+            // keeps the full width for their names.
+            <View style={styles.assetInfo}>
+              <Text style={styles.rowAssetTitle} numberOfLines={1}>
+                {item.name}
+              </Text>
+              <Text style={styles.modelMeta} numberOfLines={2}>
+                Out of service: {outOfServiceTitles.join(", ")}
+              </Text>
+            </View>
+          ) : (
+            <Text style={styles.rowTitle} numberOfLines={1}>
+              {item.name}
+            </Text>
+          )}
         </TouchableOpacity>
       );
     },

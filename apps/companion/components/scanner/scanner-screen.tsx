@@ -63,7 +63,7 @@ import type {
   QrResolveFailureReason,
   ScannedKit,
 } from "@/lib/api/types";
-import { fontSize, spacing, borderRadius, formatStatus } from "@/lib/constants";
+import { fontSize, spacing, borderRadius } from "@/lib/constants";
 import { useTheme } from "@/lib/theme-context";
 import { useTabScreenInsets } from "@/lib/use-safe-edges";
 import { createStyles } from "@/lib/create-styles";
@@ -84,14 +84,21 @@ import { announce } from "@/lib/a11y";
 import { playScanSound } from "@/lib/scan-sound";
 import { userHasPermission } from "@/lib/permissions";
 import {
-  ARCHIVED_BADGE_STATUS,
   archivedIdsFromError,
   archivedLeftOutNote,
   archivedScanNote,
-  assetBadgeStatus,
   isArchivedAsset,
   markArchivedRows,
 } from "@/lib/archived-assets";
+import { isOutOfService } from "@shelf/labels";
+import {
+  assetStateWords,
+  markOutOfServiceRows,
+  outOfServiceIdsFromError,
+  outOfServiceScanNote,
+  scanRowStateWords,
+  type OutOfServiceScanAction,
+} from "@/lib/out-of-service";
 import {
   rowsLeftAfterLocationSave,
   savedPartNotice,
@@ -231,6 +238,12 @@ type ScannedItem = {
    */
   archived?: boolean;
   /**
+   * Assets only: the asset is out of service. The row says so, and in the
+   * modes that start something (assign, add to a booking, fulfil) raises the
+   * "asset-out-of-service" blocker.
+   */
+  outOfService?: boolean;
+  /**
    * Assets only: the model this asset belongs to, or null. Fulfil mode matches
    * it against the booking's outstanding reservations, so progress counts only
    * units that genuinely fulfil one instead of counting every scan.
@@ -247,6 +260,11 @@ type ScannedItem = {
   archivedAssetCount?: number;
   /** Kits only: true when any contained asset is individually in custody. */
   hasAssetsInCustody?: boolean;
+  /**
+   * Kits only: an active member is out of service, which raises the
+   * "kit-has-out-of-service-assets" blocker when assigning or adding.
+   */
+  hasOutOfServiceAssets?: boolean;
   /** Assets only: the asset's type. Absent on servers that predate it. */
   assetType?: AssetType;
   /**
@@ -362,6 +380,14 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     workspace: currentOrg,
     entity: "qr",
     action: "update",
+  });
+
+  // Decides how an out-of-service refusal tells the member to move on.
+  const canManageService = userHasPermission({
+    roles: currentOrg?.roles,
+    workspace: currentOrg,
+    entity: "asset",
+    action: "out-of-service",
   });
 
   // Action state
@@ -909,6 +935,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               /** Set when the asset is archived. Absent on older servers. */
               archivedAt?: string | null;
               /**
+               * Set when the asset is out of service. Absent from a server
+               * without the state, and then read as in service.
+               */
+              outOfServiceAt?: string | null;
+              /**
                * Model this asset belongs to, or null. Fulfil mode matches it
                * against the booking's outstanding reservations so progress counts
                * only units that actually fulfil one. Optional: an older server
@@ -1227,8 +1258,13 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             // list row (web parity).
             if (isBookingCheckoutMode) {
               const { eligible, reason } = eligibleKitMembers(
-                { id: kit.id, name: kit.name, assets: kit.assets },
-                bookingCtx,
+                {
+                  id: kit.id,
+                  name: kit.name,
+                  assets: kit.assets,
+                  outOfServiceAssets: kit.outOfServiceAssets,
+                },
+                { ...bookingCtx, canPutBack: canManageService },
                 new Set(bookingCheckinItems.map((item) => item.targetId))
               );
 
@@ -1673,6 +1709,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             kitId: asset.kitId ?? null,
             availableToBook: asset.availableToBook,
             archived: isArchivedAsset(asset),
+            outOfService: isOutOfService(asset),
             assetModelId: asset.assetModelId ?? null,
             assetType: asset.type,
             unitOfMeasure: asset.unitOfMeasure ?? null,
@@ -1684,21 +1721,26 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             // Quantity-tracked: ask how many, capped at what this booking's
             // window still has free (web parity: the scan drawer's per-row
             // quantity input, capped at `pickerMeta.maxAllowed`). The row joins
-            // the list only when the sheet is confirmed. An archived one skips
-            // the sheet and joins flagged, like any archived scan.
+            // the list only when the sheet is confirmed. An archived or
+            // out-of-service one skips the sheet and joins flagged.
             if (
               isBookingQuantityMode &&
               newItem.assetType === "QUANTITY_TRACKED" &&
-              !newItem.archived
+              !newItem.archived &&
+              !newItem.outOfService
             ) {
               finalizeScan();
               void promptQuantityForScan(newItem, asset.quantity ?? null);
               return;
             }
             setBookingCheckinItems((prev) => [newItem, ...prev]);
-            // An archived asset joins the list flagged, so the card says so
-            // now rather than "added" and leaving the blocker to explain.
-            if (newItem.archived) {
+            // An archived or out-of-service asset joins the list flagged, so
+            // the card says so now rather than "added" and leaving the blocker
+            // to explain. Archived wins, as on the badge.
+            if (newItem.archived || newItem.outOfService) {
+              const listAction = isBookingFulfilMode
+                ? "booking_fulfil"
+                : "booking_add";
               flashFrame("error");
               Haptics.notificationAsync(
                 Haptics.NotificationFeedbackType.Warning
@@ -1706,9 +1748,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               setScanResult({
                 type: "error",
                 title: asset.title,
-                message: archivedScanNote(
-                  isBookingFulfilMode ? "booking_fulfil" : "booking_add"
-                ),
+                message: newItem.archived
+                  ? archivedScanNote(listAction)
+                  : outOfServiceScanNote(listAction),
               });
               setTimeout(() => setScanResult(null), 1800);
               finalizeScan();
@@ -1754,7 +1796,10 @@ function ScannerContent({ booking }: ScannerScreenProps) {
           // the quantity counts a scanned QR does not, so eligibility is
           // decided there rather than on the asset's global status alone.
           if (isBookingCheckoutMode) {
-            const blocker = checkoutBlocker(asset, bookingCtx);
+            const blocker = checkoutBlocker(asset, {
+              ...bookingCtx,
+              canPutBack: canManageService,
+            });
             if (blocker) {
               flashFrame("error");
               Haptics.notificationAsync(
@@ -1823,9 +1868,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             setScanResult({
               type: "error",
               title: "Not Checked Out",
-              message: `"${asset.title}" is ${formatStatus(
-                asset.status
-              ).toLowerCase()}, not checked out.`,
+              message: `"${asset.title}" is ${assetStateWords(asset)
+                .join(", ")
+                .toLowerCase()}, not checked out.`,
             });
             finalizeScan();
             return;
@@ -1850,13 +1895,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
 
         // ── VIEW mode: navigate to detail ──
         if (action === "view") {
-          // why: the shared helper, not a local ternary. This hand-typed
-          // "In Custody" and fell back to `status.replace(/_/g, " ")`, which
-          // only swaps underscores — so a CHECKED_OUT asset flashed
-          // "CHECKED OUT" here and then "Checked out" on the detail screen it
-          // navigates to 950ms later.
-          // An archived asset reads "Archived", as on the screen it opens.
-          const statusLabel = formatStatus(assetBadgeStatus(asset));
+          // The state in the words of the screen it opens 950ms later, from
+          // the shared display rule: "Archived", "Out of service", or the
+          // status with "Out of service" beside it. A local spelling would
+          // flash one word here and another there.
+          const statusLabel = assetStateWords(asset).join(" \u2022 ");
 
           flashFrame("success");
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -1927,20 +1970,29 @@ function ScannerContent({ booking }: ScannerScreenProps) {
           category: asset.category?.name || null,
           kitId: asset.kitId ?? null,
           archived: isArchivedAsset(asset),
+          outOfService: isOutOfService(asset),
           assetType: asset.type,
           quantityFacts,
         };
 
         setScannedItems((prev) => [newItem, ...prev]);
-        // An archived asset joins the list flagged by its blocker; the card
-        // says why at once instead of "added".
-        if (newItem.archived && isBatchAction(action)) {
+        // An archived asset joins the list flagged by its blocker, and so does
+        // an out-of-service one when assigning custody (release and moves
+        // take it); the card says why at once instead of "added".
+        const refusedOutOfService =
+          action === "assign_custody" && newItem.outOfService;
+        if (
+          (newItem.archived || refusedOutOfService) &&
+          isBatchAction(action)
+        ) {
           flashFrame("error");
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
           setScanResult({
             type: "error",
             title: asset.title,
-            message: archivedScanNote(action as BatchScanAction),
+            message: newItem.archived
+              ? archivedScanNote(action as BatchScanAction)
+              : outOfServiceScanNote(action as OutOfServiceScanAction),
           });
           setTimeout(() => setScanResult(null), 1800);
           finalizeScan();
@@ -1987,6 +2039,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       currentOrg,
       organizations,
       canManageQrCodes,
+      canManageService,
       claimQrAndProceed,
       scannedItems,
       isBookingMode,
@@ -2158,12 +2211,19 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     ]);
     setIsSubmitting(false);
 
-    // Assets the server refused because they are archived: only these rows
-    // are marked, and they now read "Archived" and raise their blocker.
-    const archivedAssetIds = archivedIdsFromError(
-      "errorDetails" in assetResult ? assetResult.errorDetails : null
-    );
+    // Assets the server refused because they are archived or out of service,
+    // and kits refused for an out-of-service member: only these rows are
+    // marked, and they now read so and raise their blocker.
+    const assetErrorDetails =
+      "errorDetails" in assetResult ? assetResult.errorDetails : null;
+    const archivedAssetIds = archivedIdsFromError(assetErrorDetails);
     const archivedSet = new Set(archivedAssetIds);
+    const outOfServiceAssets = outOfServiceIdsFromError(assetErrorDetails);
+    const outOfServiceKits = outOfServiceIdsFromError(
+      "errorDetails" in kitResult ? kitResult.errorDetails : null
+    );
+    const outOfServiceAssetSet = new Set(outOfServiceAssets.assetIds);
+    const outOfServiceKitSet = new Set(outOfServiceKits.kitIds);
 
     const summary = summarizeCustodySubmit(
       mode,
@@ -2175,6 +2235,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         refusedQuantities: assetResult.data?.refusedQuantities,
         movedQuantityAssetIds: assetResult.data?.movedQuantityAssetIds,
         archivedAssetIds,
+        outOfServiceAssetIds: outOfServiceAssets.assetIds,
+        outOfServiceKitIds: outOfServiceKits.kitIds,
       },
       audience
     );
@@ -2199,6 +2261,12 @@ function ScannerContent({ booking }: ScannerScreenProps) {
           archived:
             item.archived ||
             (item.type === "asset" && archivedSet.has(item.targetId)),
+          outOfService:
+            item.outOfService ||
+            (item.type === "asset" && outOfServiceAssetSet.has(item.targetId)),
+          hasOutOfServiceAssets:
+            item.hasOutOfServiceAssets ||
+            (item.type === "kit" && outOfServiceKitSet.has(item.targetId)),
         }))
     );
     lastScanRef.current = "";
@@ -2440,9 +2508,17 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             setIsBookingSubmitting(false);
 
             if (error) {
+              // An archived or out-of-service refusal names its rows: mark
+              // those (the server's sentence on each out-of-service one), so
+              // the operator removes them and adds the rest.
               const archivedAssetIds = archivedIdsFromError(errorDetails);
+              const outOfService = outOfServiceIdsFromError(errorDetails);
               setBookingCheckinItems((prev) =>
-                markArchivedRows(prev, archivedAssetIds)
+                markOutOfServiceRows(
+                  markArchivedRows(prev, archivedAssetIds),
+                  outOfService,
+                  error
+                )
               );
               Alert.alert("Error", error);
               return;
@@ -2557,11 +2633,16 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       // booking. Re-reading the booking lets the add blockers flag them as
       // already in this booking. The source sheet, if open, keeps its answers.
       fetchBookingCtx();
-      // An archived refusal names its rows: mark those, so the operator
-      // removes them and checks out the rest.
+      // An archived or out-of-service refusal names its rows: mark those, so
+      // the operator removes them and checks out the rest.
       const archivedAssetIds = archivedIdsFromError(errorDetails);
+      const outOfService = outOfServiceIdsFromError(errorDetails);
       setBookingCheckinItems((prev) =>
-        markArchivedRows(prev, archivedAssetIds)
+        markOutOfServiceRows(
+          markArchivedRows(prev, archivedAssetIds),
+          outOfService,
+          error
+        )
       );
       Alert.alert("Couldn't check out", error);
       return;
@@ -2918,6 +2999,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
                 ? {
                     ...a,
                     status: "CHECKED_OUT",
+                    checkedOutOnBooking: true,
                     ...(a.type === "QUANTITY_TRACKED"
                       ? { remainingToCheckOut: 0 }
                       : {}),
@@ -3087,8 +3169,10 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     const cap = custodyMode && facts ? unitsFor(custodyMode, facts) : 0;
     return {
       ...item,
-      // The row reads "Archived", never the status it is frozen in.
-      status: item.archived ? ARCHIVED_BADGE_STATUS : item.status,
+      // The row's state as its badge would say it: "Archived", "Out of
+      // service", or the status. Blockers read the raw `status` on
+      // `scannedItems`, never these words.
+      statusLabel: scanRowStateWords(item).join(" \u2022 "),
       quantity:
         custodyMode && facts && cap > 0
           ? {
@@ -3106,12 +3190,12 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     ? batchDrawerItems.find((item) => item.qrId === quantityEditQrId) ?? null
     : null;
   const showBookingDrawer = isBookingMode && bookingCheckinItems.length > 0;
-  // The booking list as its drawer shows it: an archived row reads
-  // "Archived", a row the last submit refused carries the reason, and a
+  // The booking list as its drawer shows it: an archived or out-of-service
+  // row says so, a row the last submit refused carries the reason, and a
   // quantity-tracked row being added carries its units and cap.
   const bookingDrawerItems = bookingCheckinItems.map((item) => ({
     ...item,
-    status: item.archived ? ARCHIVED_BADGE_STATUS : item.status,
+    statusLabel: scanRowStateWords(item).join(" \u2022 "),
     quantity:
       isBookingQuantityMode && item.bookingQuantity != null
         ? {

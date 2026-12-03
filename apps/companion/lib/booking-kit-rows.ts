@@ -32,6 +32,7 @@ import {
 } from "@shelf/labels";
 
 import type { BookingAsset, BookingKit } from "./api/types";
+import { outOfServiceStillToGoOut } from "./out-of-service";
 
 /** The booking statuses in which assets are out and can come back. */
 const LIVE_BOOKING_STATUSES = ["ONGOING", "OVERDUE"];
@@ -468,6 +469,9 @@ export type BookingSelectMode = "checkin" | "checkout" | "remove" | null;
  * went out and is not back ({@link unitsStillOut}). Booked-but-never-dispatched
  * units belong to the first question and not the second.
  *
+ * An out-of-service asset is never offered for check-out: nothing new may
+ * start on it, and the server refuses it. Check-in and removal are unchanged.
+ *
  * @param item - the asset
  * @param selectMode - the active mode, or null when not selecting
  * @param checkedInAssetIds - assets already checked back in
@@ -490,9 +494,35 @@ export function isBookingAssetSelectable(
       ? unitsStillOut(item) > 0
       : isCheckedOut && !isCheckedIn;
   }
+  if (outOfServiceStillToGoOut(item)) return false;
   return isQuantityTracked
     ? (item.remainingToCheckOut ?? 0) > 0
     : !isCheckedOut && !isCheckedIn;
+}
+
+/**
+ * The members of a kit one tick of its header picks in the current mode.
+ *
+ * In check-out mode a member still to go out that is out of service holds the
+ * whole kit back: a kit goes out whole, so none of it is offered until that
+ * member is put back in service or the kit is removed.
+ *
+ * @param members - the kit's members on this booking
+ * @param selectMode - the active mode
+ * @param checkedInAssetIds - assets already checked back in
+ * @returns the members the header picks, empty when it picks none
+ */
+export function selectableKitMembers(
+  members: readonly BookingAsset[],
+  selectMode: BookingSelectMode,
+  checkedInAssetIds: readonly string[]
+): BookingAsset[] {
+  if (selectMode === "checkout" && members.some(outOfServiceStillToGoOut)) {
+    return [];
+  }
+  return members.filter((member) =>
+    isBookingAssetSelectable(member, selectMode, checkedInAssetIds)
+  );
 }
 
 /** How much of a kit's selectable membership is currently picked. */
@@ -518,8 +548,10 @@ export function resolveKitSelectionState({
   selectedAssetIds: ReadonlySet<string>;
   checkedInAssetIds: readonly string[];
 }): KitSelectionState {
-  const selectable = members.filter((member) =>
-    isBookingAssetSelectable(member, selectMode, checkedInAssetIds)
+  const selectable = selectableKitMembers(
+    members,
+    selectMode,
+    checkedInAssetIds
   );
   if (selectable.length === 0) return "unselectable";
   const picked = selectable.filter((member) =>

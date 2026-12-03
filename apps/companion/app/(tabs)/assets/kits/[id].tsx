@@ -1,17 +1,20 @@
 /**
- * Kit detail screen — full-bleed hero image, title + status, a details card
+ * Kit detail screen: full-bleed hero image, title + status, a details card
  * (category, location, custodian, total value, dates), the kit's QR code, and
  * the contained assets (each row navigates to the asset detail screen).
  *
  * Harmonised with the asset detail screen: shared `InfoRow`, matching hero +
- * title + status layout, and the same section/card styling. Custody/location
- * mutations still run through the scanner's batch modes for now; create/edit
- * stays web-first.
+ * title + status layout, and the same section/card styling. Custody and
+ * location change here through `useKitActions`; create/edit stays web-first.
  *
  * @see {@link file://../[id].tsx} the asset twin of this screen
  * @see {@link file://../../../../lib/api/kits.ts} data source
  */
-import { useState, useCallback, useEffect } from "react";
+import {
+  isOutOfService,
+  kitsWithOutOfServiceAssetsRefusal,
+} from "@shelf/labels";
+import { useState, useCallback, useRef } from "react";
 import {
   View,
   Text,
@@ -20,7 +23,7 @@ import {
   ActivityIndicator,
   RefreshControl,
 } from "react-native";
-import { useLocalSearchParams, Stack } from "expo-router";
+import { useLocalSearchParams, useFocusEffect, Stack } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { Image } from "expo-image";
 import { api } from "@/lib/api";
@@ -31,7 +34,6 @@ import {
   fontSize,
   spacing,
   borderRadius,
-  formatStatus,
   formatCurrency,
 } from "@/lib/constants";
 import { useDateFormatter } from "@/lib/use-date-formatter";
@@ -48,10 +50,14 @@ import { LocationPicker } from "@/components/location-picker";
 import { useKitActions } from "@/hooks/use-kit-actions";
 import { userHasPermission } from "@/lib/permissions";
 import {
-  assetBadgeStatus,
+  AssetStatusBadge,
+  KitStatusBadge,
+} from "@/components/asset-status-badge";
+import {
   isArchivedAsset,
   kitAssignCustodyBlockedReason,
 } from "@/lib/archived-assets";
+import { activeOutOfServiceMembers } from "@/lib/out-of-service";
 
 /**
  * Kit detail screen, resolved from the `id` route param scoped to the current
@@ -65,7 +71,7 @@ export default function KitDetailScreen() {
   // Asset rows open in whichever stack mounts this screen (the Assets tab, or
   // the Audits stack when reached from an audit). See lib/asset-routes.ts.
   const assetNavigation = useAssetScreenNavigation();
-  const { colors, statusBadge } = useTheme();
+  const { colors } = useTheme();
   const styles = useStyles();
   const { formatDate } = useDateFormatter();
 
@@ -83,6 +89,13 @@ export default function KitDetailScreen() {
     entity: "kit",
     action: "update",
   });
+  // Decides how an out-of-service refusal tells the member to move on.
+  const canManageService = userHasPermission({
+    roles,
+    workspace: currentOrg,
+    entity: "asset",
+    action: "out-of-service",
+  });
 
   const [kit, setKit] = useState<KitDetail | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -92,14 +105,29 @@ export default function KitDetailScreen() {
   const [showCustodyPicker, setShowCustodyPicker] = useState(false);
   const [showLocationPicker, setShowLocationPicker] = useState(false);
 
+  // Number of the newest load. Loads overlap (a focus reload, a pull to
+  // refresh, the refresh after a custody or location change), and they can
+  // answer in any order.
+  const latestLoadRef = useRef(0);
+
+  /**
+   * Loads the kit. `initial` swaps the screen for the spinner while it runs,
+   * `refresh` shows the pull-to-refresh spinner, and `focus` reloads in place,
+   * so the spinner shows only while no kit is on screen yet.
+   *
+   * Only the newest load writes its answer, error and spinners, so an older
+   * response that arrives late never replaces newer data.
+   */
   const fetchKit = useCallback(
-    async (mode: "initial" | "refresh" = "initial") => {
+    async (mode: "initial" | "refresh" | "focus" = "initial") => {
       if (!id || !currentOrg) return;
+      const load = ++latestLoadRef.current;
       if (mode === "initial") setIsLoading(true);
-      else setIsRefreshing(true);
+      if (mode === "refresh") setIsRefreshing(true);
       setError(null);
 
       const { data, error: fetchErr } = await api.kit(id, currentOrg.id);
+      if (load !== latestLoadRef.current) return;
       if (fetchErr || !data) {
         setError(fetchErr || "Failed to load kit");
       } else {
@@ -111,9 +139,15 @@ export default function KitDetailScreen() {
     [id, currentOrg]
   );
 
-  useEffect(() => {
-    fetchKit("initial");
-  }, [fetchKit]);
+  // Loads each time the screen comes into view. It stays mounted under a
+  // member's asset screen, where the member can be taken out of service or
+  // put back, which changes what the kit allows. The first focus is the
+  // first load, so no mount effect fetches it twice.
+  useFocusEffect(
+    useCallback(() => {
+      fetchKit("focus");
+    }, [fetchKit])
+  );
 
   const {
     isActionLoading,
@@ -137,17 +171,30 @@ export default function KitDetailScreen() {
       : kit.custody.custodian.name
     : null;
 
-  const badge = kit
-    ? statusBadge[kit.status] ?? {
-        bg: colors.backgroundTertiary,
-        text: colors.muted,
-      }
-    : null;
-
-  // Archived members are out of service: listed apart, counted nowhere.
+  // Archived members are frozen: listed apart, counted nowhere.
   const members = kit?.assets ?? [];
   const activeMembers = members.filter((asset) => !isArchivedAsset(asset));
   const archivedMembers = members.filter(isArchivedAsset);
+  // An active member that is out of service refuses the whole kit for custody
+  // and bookings; the kit has no state of its own, so the badge carries a chip
+  // and Assign Custody says which member holds it up.
+  const outOfServiceMembers = activeOutOfServiceMembers(members);
+  const assignBlockedReason =
+    kitAssignCustodyBlockedReason(members) ??
+    (kit && outOfServiceMembers.length > 0
+      ? kitsWithOutOfServiceAssetsRefusal({
+          kits: [
+            {
+              name: kit.name,
+              outOfServiceTitles: outOfServiceMembers.map(
+                (member) => member.title
+              ),
+            },
+          ],
+          action: "custody",
+          canPutBack: canManageService,
+        })
+      : undefined);
 
   return (
     <View style={styles.container}>
@@ -214,16 +261,11 @@ export default function KitDetailScreen() {
           {/* ── Title + Status ─────────────────────────── */}
           <View style={styles.titleSection}>
             <Text style={styles.title}>{kit.name}</Text>
-            {badge ? (
-              <View style={[styles.statusBadge, { backgroundColor: badge.bg }]}>
-                <View
-                  style={[styles.statusDot, { backgroundColor: badge.text }]}
-                />
-                <Text style={[styles.statusText, { color: badge.text }]}>
-                  {formatStatus(kit.status)}
-                </Text>
-              </View>
-            ) : null}
+            <KitStatusBadge
+              variant="header"
+              kit={kit}
+              outOfServiceAssets={outOfServiceMembers}
+            />
           </View>
 
           {kit.description ? (
@@ -243,7 +285,7 @@ export default function KitDetailScreen() {
             isActionLoading={isActionLoading}
             canCustody={canCustody}
             canUpdate={canUpdate}
-            assignBlockedReason={kitAssignCustodyBlockedReason(members)}
+            assignBlockedReason={assignBlockedReason}
           />
 
           {/* ── Details ────────────────────────────────── */}
@@ -413,7 +455,8 @@ export default function KitDetailScreen() {
 
 /**
  * One kit member row: photo, title, kit units and category, and its status
- * badge ("Archived" for an archived member). Tapping opens the asset.
+ * badge ("Archived" for an archived member, "Out of service" for one that is
+ * out of service). Tapping opens the asset.
  *
  * @param props.asset - The kit member
  * @param props.onOpen - Opens the asset's screen in the current stack
@@ -426,13 +469,8 @@ function KitMemberRow({
   asset: KitDetailAsset;
   onOpen: (assetId: string) => void;
 }) {
-  const { colors, statusBadge } = useTheme();
+  const { colors } = useTheme();
   const styles = useStyles();
-  const memberStatus = assetBadgeStatus(asset);
-  const assetBadge = statusBadge[memberStatus] ?? {
-    bg: colors.backgroundTertiary,
-    text: colors.muted,
-  };
   // Only show the "×N" kit-quantity line when we have a formatted value,
   // never a bare "×". Mirrors the assets list/detail screens, which render
   // nothing when formatQuantity returns null (missing/non-finite qty).
@@ -445,7 +483,11 @@ function KitMemberRow({
       onPress={() => onOpen(asset.id)}
       activeOpacity={0.7}
       accessibilityLabel={`View asset ${asset.title}${
-        isArchivedAsset(asset) ? ", archived" : ""
+        isArchivedAsset(asset)
+          ? ", archived"
+          : isOutOfService(asset)
+          ? ", out of service"
+          : ""
       }`}
       accessibilityRole="button"
     >
@@ -475,11 +517,15 @@ function KitMemberRow({
           {asset.category?.name || "Uncategorized"}
         </Text>
       </View>
-      <View style={[styles.statusBadge, { backgroundColor: assetBadge.bg }]}>
-        <Text style={[styles.statusText, { color: assetBadge.text }]}>
-          {formatStatus(memberStatus)}
-        </Text>
-      </View>
+      <AssetStatusBadge
+        variant="header"
+        leading="none"
+        asset={{
+          status: asset.status,
+          archivedAt: asset.archivedAt,
+          outOfServiceAt: asset.outOfServiceAt,
+        }}
+      />
     </TouchableOpacity>
   );
 }
@@ -510,16 +556,6 @@ const useStyles = createStyles((colors, shadows) => ({
     color: colors.foreground,
     flex: 1,
   },
-  statusBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: borderRadius.pill,
-    gap: 4,
-  },
-  statusDot: { width: 6, height: 6, borderRadius: 3 },
-  statusText: { fontSize: fontSize.xs, fontWeight: "500" },
   description: {
     fontSize: fontSize.lg,
     color: colors.foregroundSecondary,
