@@ -9,7 +9,7 @@ import {
   EXPIRED_BOOKINGS_FILTER,
   PENDING_APPROVAL_BOOKINGS_FILTER,
 } from "~/modules/booking/constants";
-import { getParamsValues } from "./list";
+import { getParamsValues, resolveListSort } from "./list";
 
 describe("getParamsValues status", () => {
   it("reads a stored booking status in any case", () => {
@@ -43,5 +43,57 @@ describe("getParamsValues status", () => {
     expect(
       getParamsValues(new URLSearchParams("status=whatever")).status
     ).toBeNull();
+  });
+});
+
+describe("resolveListSort", () => {
+  const allowed = { name: "Name", createdAt: "Date created" } as const;
+
+  it("keeps an allowed column and an exact direction", () => {
+    expect(
+      resolveListSort({
+        orderBy: "name",
+        orderDirection: "asc",
+        allowed,
+        fallback: "createdAt",
+      })
+    ).toEqual({ orderBy: "name", orderDirection: "asc" });
+  });
+
+  it("falls back for a column outside the list", () => {
+    expect(
+      resolveListSort({
+        orderBy: "passwordHash",
+        orderDirection: "asc",
+        allowed,
+        fallback: "createdAt",
+      }).orderBy
+    ).toBe("createdAt");
+  });
+
+  it("does not treat inherited object keys as columns", () => {
+    for (const orderBy of ["__proto__", "constructor", "toString", "", null]) {
+      expect(
+        resolveListSort({
+          orderBy,
+          orderDirection: "desc",
+          allowed,
+          fallback: "createdAt",
+        }).orderBy
+      ).toBe("createdAt");
+    }
+  });
+
+  it("sorts descending for anything but an exact asc", () => {
+    for (const orderDirection of ["ASC", "desc;--", "", null, undefined]) {
+      expect(
+        resolveListSort({
+          orderBy: "name",
+          orderDirection,
+          allowed,
+          fallback: "createdAt",
+        }).orderDirection
+      ).toBe("desc");
+    }
   });
 });

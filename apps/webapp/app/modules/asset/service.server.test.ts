@@ -7481,6 +7481,42 @@ describe("placeUnplacedUnits", () => {
   });
 });
 
+describe("getAssets sort", () => {
+  const findManyMock = vi.mocked(db.asset.findMany);
+
+  beforeEach(() => {
+    findManyMock.mockReset().mockResolvedValue([]);
+  });
+
+  /** Runs getAssets with the given sort and returns the orderBy it used. */
+  async function orderByFor(orderBy: string, orderDirection: string) {
+    await getAssets({
+      organizationId: "org_1",
+      custodySearchScope: "all",
+      page: 1,
+      perPage: 20,
+      // The URL can carry any string; these casts stand in for that input.
+      orderBy: orderBy as never,
+      orderDirection: orderDirection as never,
+    });
+    return findManyMock.mock.calls[0][0]!.orderBy;
+  }
+
+  it("sorts by a listed column, then id", async () => {
+    expect(await orderByFor("title", "asc")).toEqual([
+      { title: "asc" },
+      { id: "asc" },
+    ]);
+  });
+
+  it("falls back to the creation date for an unlisted column or direction", async () => {
+    expect(await orderByFor("passwordHash", "sideways")).toEqual([
+      { createdAt: "desc" },
+      { id: "asc" },
+    ]);
+  });
+});
+
 describe("getAssets low-stock filter", () => {
   const findManyMock = vi.mocked(db.asset.findMany);
 

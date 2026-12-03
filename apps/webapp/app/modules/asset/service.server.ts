@@ -163,7 +163,7 @@ import { id } from "~/utils/id/id.server";
 import { detectImageFormat } from "~/utils/image-format.server";
 import * as importImageCacheServer from "~/utils/import.image-cache.server";
 import type { CachedImage } from "~/utils/import.image-cache.server";
-import { getParamsValues } from "~/utils/list";
+import { getParamsValues, resolveListSort } from "~/utils/list";
 import { Logger } from "~/utils/logger";
 import {
   wrapUserLinkForNote,
@@ -229,6 +229,7 @@ import {
 import { custodySearchScopeFor } from "./search-union.server";
 import type { CustodySearchScope } from "./search-union.server";
 import { getNextSequentialId } from "./sequential-id.server";
+import { ASSET_SORTING_OPTIONS } from "./sort-options";
 import type {
   AdvancedIndexAsset,
   AdvancedIndexQueryResult,
@@ -702,6 +703,14 @@ export async function getAssets(
     extraInclude,
   } = params;
 
+  // The sort column and direction come from the URL (see resolveListSort).
+  const sort = resolveListSort({
+    orderBy,
+    orderDirection,
+    allowed: ASSET_SORTING_OPTIONS,
+    fallback: "createdAt",
+  });
+
   try {
     const skip = page > 1 ? (page - 1) * perPage : 0;
     const take = perPage >= 1 && perPage <= 100 ? perPage : 20;
@@ -732,12 +741,8 @@ export async function getAssets(
           // Stable `id` tiebreaker for deterministic skip/take paging when
           // rows tie on the sort key (bulk-imported assets share createdAt
           // down to the millisecond). Mirrors the tiebreaker the advanced
-          // index uses (parseSortingOptions in query.server.ts). Skipped when
-          // the caller already sorts by id.
-          orderBy: [
-            { [orderBy]: orderDirection },
-            ...(orderBy !== "id" ? [{ id: "asc" as const }] : []),
-          ],
+          // index uses (parseSortingOptions in query.server.ts).
+          orderBy: [{ [sort.orderBy]: sort.orderDirection }, { id: "asc" }],
         }),
         db.asset.count({ where: assetWhere }),
       ]);

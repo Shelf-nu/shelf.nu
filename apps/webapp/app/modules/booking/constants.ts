@@ -549,3 +549,20 @@ export type BookingAssetSortingOption =
  * Actions menu disables both items with the same reason.
  */
 export const MAX_BULK_CHECK_IN_OUT_BOOKINGS = 50;
+
+/** The columns the bookings list sort control offers, with their labels. */
+export const BOOKING_SORTING_OPTIONS = {
+  from: "From Date",
+  to: "To Date",
+  name: "Name",
+} as const;
+
+/**
+ * The columns `getBookings` sorts by: the sort control's options, plus
+ * `createdAt`, the default `getParamsValues` gives the booking lists that have
+ * no sort control (an asset's, a kit's or a member's bookings).
+ */
+export const BOOKING_LIST_SORT_FIELDS = {
+  ...BOOKING_SORTING_OPTIONS,
+  createdAt: "Date created",
+} as const;

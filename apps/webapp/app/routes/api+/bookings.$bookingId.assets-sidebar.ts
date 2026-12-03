@@ -21,14 +21,16 @@
  * @see {@link file://./../../components/booking/booking-assets-sidebar.tsx}
  * @see {@link file://./../_layout+/bookings._index.tsx}
  */
+import { AssetType } from "@prisma/client";
 import { data, type LoaderFunctionArgs } from "react-router";
 import { z } from "zod";
 import type { DispositionBreakdown } from "~/components/booking/booking-assets-sidebar";
 import { db } from "~/database/db.server";
 import {
-  attributeDispositionSplitByBookingAsset,
   BOOKING_DISPOSITION_CATEGORIES,
-} from "~/modules/booking/checkout-attribution";
+  computeBookingSliceUnitCounts,
+  type QtyBookingAssetRow,
+} from "~/modules/booking/booking-slice-unit-counts.server";
 import { BOOKINGS_LIST_ASSETS_INCLUDE } from "~/modules/booking/constants";
 import { bookingDraftVisibilityClause } from "~/modules/booking/service.server";
 import { canSeeBooking } from "~/utils/booking-authorization.server";
@@ -128,99 +130,70 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         _sum: { quantity: true },
       }),
       /**
-       * Progressive-checkout sessions for this booking, summed per asset to
-       * drive the amber "partially checked out, no returns yet" badge.
+       * Progressive-checkout sessions for this booking, with the slice each
+       * entry named, to drive the amber "partially checked out, no returns
+       * yet" badge per row.
        */
       db.partialBookingCheckout.findMany({
         where: { bookingId },
-        select: { assetIds: true, quantities: true },
+        select: { assetIds: true, quantities: true, bookingAssetIds: true },
       }),
     ]);
 
     /**
-     * Per-SLICE disposition totals and their per-category breakdown, keyed by
-     * `BookingAsset.id`. The tooltip shows Returned / Consumed / Lost /
-     * Damaged separately: lost and damaged units should not read the same as
-     * units back in the pool.
-     *
-     * Each asset's logs are attributed to its slices with the rule every
-     * other booking surface uses (`attributeDispositionSplitByBookingAsset`):
-     * a tagged log counts on its slice, untagged ones fill the loose slice
-     * first, then the kit slices.
+     * The slices the counts are for: every quantity-tracked asset's
+     * `BookingAsset` rows on this booking. An individual asset has no unit
+     * counts to show.
      */
-    type DispositionCategory = (typeof BOOKING_DISPOSITION_CATEGORIES)[number];
-    const logsByAsset = new Map<
-      string,
-      {
-        bookingAssetId: string | null;
-        quantity: number;
-        category: DispositionCategory;
-      }[]
-    >();
-    for (const row of dispositionRows) {
-      const logs = logsByAsset.get(row.assetId) ?? [];
-      logs.push({
-        bookingAssetId: row.bookingAssetId,
-        quantity: row._sum.quantity ?? 0,
-        category: row.category as DispositionCategory,
-      });
-      logsByAsset.set(row.assetId, logs);
-    }
-    const slicesByAsset = new Map<
-      string,
-      { id: string; quantity: number; assetKitId: string | null }[]
-    >();
+    const bookingAssetRowsByAsset = new Map<string, QtyBookingAssetRow[]>();
     for (const slice of booking.bookingAssets) {
-      const slices = slicesByAsset.get(slice.asset.id) ?? [];
-      slices.push({
+      if (slice.asset.type !== AssetType.QUANTITY_TRACKED) continue;
+      const rows = bookingAssetRowsByAsset.get(slice.asset.id) ?? [];
+      rows.push({
         id: slice.id,
         quantity: slice.quantity,
         assetKitId: slice.assetKitId,
       });
-      slicesByAsset.set(slice.asset.id, slices);
-    }
-
-    const dispositionedBySlice: Record<string, number> = {};
-    const dispositionBreakdownBySlice: Record<string, DispositionBreakdown> =
-      {};
-    for (const [assetId, logs] of logsByAsset) {
-      const slices = slicesByAsset.get(assetId) ?? [];
-      const splitBySlice = attributeDispositionSplitByBookingAsset({
-        bookingAssetRows: slices,
-        consumptionLogs: logs,
-      });
-      // Only this booking's current slices: a log still tagged with a slice
-      // the booking no longer has is not a row the drawer draws.
-      for (const slice of slices) {
-        const split = splitBySlice.get(slice.id);
-        if (!split) continue;
-        const total =
-          split.returned + split.consumed + split.lost + split.damaged;
-        if (total === 0) continue;
-        dispositionedBySlice[slice.id] = total;
-        dispositionBreakdownBySlice[slice.id] = split;
-      }
+      bookingAssetRowsByAsset.set(slice.asset.id, rows);
     }
 
     /**
-     * Per-asset progressively-checked-out total.
-     *
-     * Legacy fallback: pre-progressive-checkout rows have
-     * `quantities[].length !== assetIds[].length` (often empty). Count one
-     * unit per occurrence in that case, matching the service-layer read
-     * convention (`countCheckedOutUnitsForAsset` in
-     * `~/modules/booking/service.server`).
+     * Per-SLICE counts, from the helper the booking overview and the mobile
+     * booking detail read theirs from, so the drawer never counts a slice
+     * differently: units back, their Returned / Consumed / Lost / Damaged
+     * split (lost and damaged units should not read the same as units back
+     * in the pool), and units checked out so far.
      */
-    const checkedOutByAsset: Record<string, number> = {};
-    for (const session of checkoutSessionRows) {
-      const ids = session.assetIds ?? [];
-      const qtys = session.quantities ?? [];
-      const aligned = qtys.length === ids.length;
-      for (let i = 0; i < ids.length; i += 1) {
-        const assetId = ids[i];
-        const quantity = aligned ? qtys[i] ?? 1 : 1;
-        checkedOutByAsset[assetId] =
-          (checkedOutByAsset[assetId] ?? 0) + quantity;
+    const counts = computeBookingSliceUnitCounts({
+      bookingAssetRowsByAsset,
+      dispositionLogs: dispositionRows.map((row) => ({
+        assetId: row.assetId,
+        bookingAssetId: row.bookingAssetId,
+        category: row.category,
+        quantity: row._sum.quantity ?? 0,
+      })),
+      checkoutSessions: checkoutSessionRows,
+    });
+
+    // Keyed by `BookingAsset.id`. Only slices this booking has: a checkout
+    // session can still name a slice since removed from it. A slice with
+    // nothing to report is left out: the drawer reads a missing entry as 0.
+    const currentSliceIds = new Set(
+      booking.bookingAssets.map((slice) => slice.id)
+    );
+    const dispositionedBySlice: Record<string, number> = {};
+    const dispositionBreakdownBySlice: Record<string, DispositionBreakdown> =
+      {};
+    const checkedOutBySlice: Record<string, number> = {};
+    for (const [sliceId, units] of counts.dispositionedByBookingAsset) {
+      if (units === 0 || !currentSliceIds.has(sliceId)) continue;
+      dispositionedBySlice[sliceId] = units;
+      const breakdown = counts.breakdownByBookingAsset.get(sliceId);
+      if (breakdown) dispositionBreakdownBySlice[sliceId] = breakdown;
+    }
+    for (const [sliceId, units] of counts.checkedOutByBookingAsset) {
+      if (units > 0 && currentSliceIds.has(sliceId)) {
+        checkedOutBySlice[sliceId] = units;
       }
     }
 
@@ -229,7 +202,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         bookingAssets: booking.bookingAssets,
         dispositionedBySlice,
         dispositionBreakdownBySlice,
-        checkedOutByAsset,
+        checkedOutBySlice,
       })
     );
   } catch (cause) {

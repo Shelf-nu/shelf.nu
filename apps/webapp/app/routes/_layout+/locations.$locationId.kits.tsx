@@ -90,14 +90,8 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     });
 
     const searchParams = getCurrentSearchParams(request);
-    const {
-      page,
-      perPageParam,
-      search,
-      orderBy,
-      orderDirection,
-      teamMemberIds,
-    } = getParamsValues(searchParams);
+    const { page, perPageParam, search, teamMemberIds } =
+      getParamsValues(searchParams);
     const cookie = await updateCookieWithPerPage(request, perPageParam);
     const { perPage } = cookie;
 
@@ -122,8 +116,6 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
           page,
           perPage,
           search,
-          orderBy,
-          orderDirection,
           teamMemberIds: custodianFilterIds,
         }),
         getTeamMemberForCustodianFilter({

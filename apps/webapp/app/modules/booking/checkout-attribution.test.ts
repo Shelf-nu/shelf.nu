@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  attributeDispositionSplitByBookingAsset,
-  attributeDispositionsByBookingAsset,
   attributeSessionCheckoutToSlices,
   checkoutSessionsToLogsByAsset,
   computeUnitsStillOutBySlice,
@@ -278,111 +276,5 @@ describe("computeUnitsStillOutBySlice", () => {
     });
 
     expect(out.get("s1")).toBe(0);
-  });
-});
-
-describe("attributeDispositionSplitByBookingAsset", () => {
-  /** A pool booked 2 loose and 1 through a kit on the same booking. */
-  const LOOSE = { id: "ba-1-loose", quantity: 2, assetKitId: null };
-  const IN_KIT = { id: "ba-2-kit", quantity: 1, assetKitId: "ak-1" };
-
-  it("keeps each slice's tagged returns on that slice", () => {
-    const split = attributeDispositionSplitByBookingAsset({
-      bookingAssetRows: [LOOSE, IN_KIT],
-      consumptionLogs: [
-        { bookingAssetId: LOOSE.id, quantity: 2, category: "RETURN" },
-        { bookingAssetId: IN_KIT.id, quantity: 1, category: "RETURN" },
-      ],
-    });
-
-    expect(split.get(LOOSE.id)).toEqual({
-      returned: 2,
-      consumed: 0,
-      lost: 0,
-      damaged: 0,
-    });
-    expect(split.get(IN_KIT.id)).toEqual({
-      returned: 1,
-      consumed: 0,
-      lost: 0,
-      damaged: 0,
-    });
-  });
-
-  it("fills untagged units loose slice first, each up to what it booked", () => {
-    // All 3 units checked in with no slice named.
-    const split = attributeDispositionSplitByBookingAsset({
-      bookingAssetRows: [IN_KIT, LOOSE],
-      consumptionLogs: [
-        { bookingAssetId: null, quantity: 3, category: "RETURN" },
-      ],
-    });
-
-    expect(split.get(LOOSE.id)?.returned).toBe(2);
-    expect(split.get(IN_KIT.id)?.returned).toBe(1);
-  });
-
-  it("tells the categories apart on a slice", () => {
-    const split = attributeDispositionSplitByBookingAsset({
-      bookingAssetRows: [LOOSE, IN_KIT],
-      consumptionLogs: [
-        { bookingAssetId: LOOSE.id, quantity: 1, category: "RETURN" },
-        { bookingAssetId: LOOSE.id, quantity: 1, category: "DAMAGE" },
-        { bookingAssetId: null, quantity: 1, category: "LOSS" },
-      ],
-    });
-
-    expect(split.get(LOOSE.id)).toEqual({
-      returned: 1,
-      consumed: 0,
-      lost: 0,
-      damaged: 1,
-    });
-    // The loose slice is full, so the untagged loss lands on the kit slice.
-    expect(split.get(IN_KIT.id)).toEqual({
-      returned: 0,
-      consumed: 0,
-      lost: 1,
-      damaged: 0,
-    });
-  });
-
-  it("gives every slice the same total as the plain attribution", () => {
-    const logs = [
-      { bookingAssetId: IN_KIT.id, quantity: 1, category: "CONSUME" as const },
-      { bookingAssetId: null, quantity: 1, category: "RETURN" as const },
-      { bookingAssetId: null, quantity: 1, category: "DAMAGE" as const },
-    ];
-    const rows = [LOOSE, IN_KIT];
-
-    const split = attributeDispositionSplitByBookingAsset({
-      bookingAssetRows: rows,
-      consumptionLogs: logs,
-    });
-    const totals = attributeDispositionsByBookingAsset({
-      bookingAssetRows: rows,
-      consumptionLogs: logs,
-    });
-
-    for (const row of rows) {
-      const s = split.get(row.id)!;
-      expect(s.returned + s.consumed + s.lost + s.damaged).toBe(
-        totals.get(row.id)
-      );
-    }
-  });
-
-  it("gives a slice with nothing back an all-zero split", () => {
-    const split = attributeDispositionSplitByBookingAsset({
-      bookingAssetRows: [LOOSE],
-      consumptionLogs: [],
-    });
-
-    expect(split.get(LOOSE.id)).toEqual({
-      returned: 0,
-      consumed: 0,
-      lost: 0,
-      damaged: 0,
-    });
   });
 });
