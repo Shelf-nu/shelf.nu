@@ -50,6 +50,10 @@ import { mergeAssetWhere, type ReportAssetFilter } from "./asset-filter";
 import { resolveCheckInTimes } from "./check-in-time.server";
 import { WITHOUT_LOCATION_ID } from "./filter-params";
 
+import {
+  computeOverdueValueAtRisk,
+  type OverdueDispositionLog,
+} from "./overdue-value-at-risk";
 import type {
   AssetActivityRow,
   AssetActivityType,
@@ -85,6 +89,7 @@ import {
 } from "../asset/status-filter";
 import { getPrimaryLocation } from "../asset/utils";
 import { ASSET_CODE_RESOLUTION_SELECT } from "../barcode/display";
+import { BOOKING_DISPOSITION_CATEGORIES } from "../booking/checkout-attribution";
 import { refreshExpiredKitImages } from "../kit/service.server";
 import { getUnitsAtLocation } from "../location/utils";
 import { USER_NAME_SELECT } from "../user/fields";
@@ -1353,6 +1358,48 @@ export async function overdueItemsReport(
   }
 }
 
+/**
+ * The RETURN / CONSUME / LOSS / DAMAGE units logged on each overdue booking
+ * that books a quantity-tracked asset, summed per asset and slice tag: what
+ * has come back, or been used up, and so is no longer at risk. An individual
+ * asset's value reads its slice markers instead, so a booking with no pool is
+ * not asked for.
+ *
+ * @param bookings - The bookings, already scoped to the workspace
+ * @returns The logs, keyed by booking id
+ */
+async function loadOverdueDispositionLogs(
+  bookings: { id: string; bookingAssets: { asset: { type: string } }[] }[]
+): Promise<Map<string, OverdueDispositionLog[]>> {
+  const logsByBooking = new Map<string, OverdueDispositionLog[]>();
+  const bookingIds = bookings
+    .filter((b) =>
+      b.bookingAssets.some((ba) => ba.asset.type === "QUANTITY_TRACKED")
+    )
+    .map((b) => b.id);
+  if (bookingIds.length === 0) return logsByBooking;
+
+  const rows = await db.consumptionLog.groupBy({
+    by: ["bookingId", "assetId", "bookingAssetId"],
+    where: {
+      bookingId: { in: bookingIds },
+      category: { in: [...BOOKING_DISPOSITION_CATEGORIES] },
+    },
+    _sum: { quantity: true },
+  });
+  for (const row of rows) {
+    if (!row.bookingId) continue;
+    const logs = logsByBooking.get(row.bookingId) ?? [];
+    logs.push({
+      assetId: row.assetId,
+      bookingAssetId: row.bookingAssetId,
+      quantity: row._sum.quantity ?? 0,
+    });
+    logsByBooking.set(row.bookingId, logs);
+  }
+  return logsByBooking;
+}
+
 async function fetchOverdueRows(
   where: Prisma.BookingWhereInput,
   page: number,
@@ -1384,13 +1431,24 @@ async function fetchOverdueRows(
       // count pivot rows for asset count.
       bookingAssets: {
         select: {
-          // Booked units — the value-at-risk multiplier for this surface
-          // (see .claude/rules/quantity-semantics-per-surface.md).
+          id: true,
+          // Booked units: the cap on what a slice can have out (see
+          // .claude/rules/quantity-semantics-per-surface.md).
           quantity: true,
+          assetKitId: true,
+          // Whether, and how many of, the slice's units went out and came
+          // back: the record of what is still at risk.
+          checkedOutAt: true,
+          checkedInAt: true,
+          checkedOutQuantity: true,
           asset: {
-            select: { id: true, valuation: true },
+            select: { id: true, type: true, valuation: true },
           },
         },
+      },
+      // Checkout sessions: how many units each slice sent out by scanning.
+      partialCheckouts: {
+        select: { assetIds: true, quantities: true, bookingAssetIds: true },
       },
       // Fetch partial check-ins to calculate outstanding assets
       partialCheckins: {
@@ -1405,6 +1463,8 @@ async function fetchOverdueRows(
       },
     },
   });
+
+  const logsByBooking = await loadOverdueDispositionLogs(bookings);
 
   return bookings.map((b) => {
     // why: this is a live operational list — "what is late right now, and by
@@ -1423,8 +1483,8 @@ async function fetchOverdueRows(
      * Calculate check-in progress from partial check-ins. Intersect with the
      * booking's current pivot rows so a partial-checkin row referencing an
      * asset that was later removed from the booking doesn't overcount
-     * `checkedInCount` and desync it from `valueAtRisk` (which already
-     * filters through `bookingAssets`).
+     * `checkedInCount`. It counts assets; `valueAtRisk` below counts each
+     * slice's units still out, so the two answer different questions.
      */
     const currentAssetIds = new Set(b.bookingAssets.map((ba) => ba.asset.id));
     const checkedInAssetIds = new Set(
@@ -1435,14 +1495,12 @@ async function fetchOverdueRows(
     const checkedInCount = checkedInAssetIds.size;
     const uncheckedCount = Math.max(0, b._count.bookingAssets - checkedInCount);
 
-    /**
-     * Sum valuations only for assets still outstanding (not yet checked in),
-     * walking the Phase 3a `BookingAsset` pivot.
-     */
-    // Per-unit valuation × booked units, matching the hero KPI's math.
-    const valueAtRisk = b.bookingAssets
-      .filter((ba) => !checkedInAssetIds.has(ba.asset.id))
-      .reduce((sum, ba) => sum + (ba.asset.valuation ?? 0) * ba.quantity, 0);
+    // The value of what is still out, the same figure the hero KPI sums.
+    const valueAtRisk = computeOverdueValueAtRisk({
+      bookingAssets: b.bookingAssets,
+      checkoutSessions: b.partialCheckouts,
+      dispositionLogs: logsByBooking.get(b.id) ?? [],
+    });
 
     return {
       id: b.id,
@@ -1479,17 +1537,30 @@ async function computeOverdueKpis(
   const overdueBookings = await db.booking.findMany({
     where: { ...baseWhere, organizationId },
     select: {
+      id: true,
       to: true,
       bookingAssets: {
         select: {
-          // `BookingAsset.quantity` = booked units. Value-at-risk for an
-          // overdue booking is the value of what hasn't been returned —
-          // `valuation × bookedUnits`, NOT `valuation × workspaceStock`.
+          id: true,
+          // `BookingAsset.quantity` = booked units, the cap on what a slice can
+          // have out. Value-at-risk for an overdue booking is the value of
+          // what is still out: `valuation × units still out`, NOT
+          // `valuation × workspaceStock`.
           quantity: true,
+          assetKitId: true,
+          // Whether, and how many of, the slice's units went out and came
+          // back: the record of what is still at risk.
+          checkedOutAt: true,
+          checkedInAt: true,
+          checkedOutQuantity: true,
           asset: {
-            select: { id: true, valuation: true },
+            select: { id: true, type: true, valuation: true },
           },
         },
+      },
+      // Checkout sessions: how many units each slice sent out by scanning.
+      partialCheckouts: {
+        select: { assetIds: true, quantities: true, bookingAssetIds: true },
       },
       partialCheckins: {
         select: {
@@ -1505,12 +1576,14 @@ async function computeOverdueKpis(
   });
 
   const totalOverdue = overdueBookings.length;
+  const logsByBooking = await loadOverdueDispositionLogs(overdueBookings);
 
   /**
-   * Compute outstanding asset count and value at risk from the same filtered
-   * set of checked-in IDs (intersected with the booking's current pivot
-   * rows) so the two stay in sync when a partially-checked-in asset is
-   * later removed from the booking.
+   * The outstanding asset count reads the booking's partial check-ins,
+   * intersected with its current pivot rows so an asset later removed from
+   * the booking is not counted. The value at risk reads each slice's units
+   * still out instead, so a pool with some units back can count as checked
+   * in while its remaining units are still valued.
    */
   let totalAssetsOutstanding = 0;
   let totalValueAtRisk = 0;
@@ -1525,15 +1598,14 @@ async function computeOverdueKpis(
       0,
       b._count.bookingAssets - checkedInAssetIds.size
     );
-    // Multiplies per-unit valuation × booked units (BookingAsset.quantity).
-    // Using `asset.quantity` (workspace stock) would value a 5-of-100
-    // booked + overdue row at 100 units of risk. See select above.
-    totalValueAtRisk += b.bookingAssets
-      .filter((ba) => !checkedInAssetIds.has(ba.asset.id))
-      .reduce(
-        (assetSum, ba) => assetSum + (ba.asset.valuation ?? 0) * ba.quantity,
-        0
-      );
+    // Per-unit valuation × units still out of each slice. Using
+    // `asset.quantity` (workspace stock) would value a 5-of-100 booked +
+    // overdue row at 100 units of risk. See select above.
+    totalValueAtRisk += computeOverdueValueAtRisk({
+      bookingAssets: b.bookingAssets,
+      checkoutSessions: b.partialCheckouts,
+      dispositionLogs: logsByBooking.get(b.id) ?? [],
+    });
   }
 
   // Also track total for context in hero subtitle
