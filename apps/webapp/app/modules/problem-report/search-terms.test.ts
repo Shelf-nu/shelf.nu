@@ -26,6 +26,13 @@ describe("parseProblemReportSearch", () => {
     ]);
   });
 
+  it("keeps the spaces inside quotes, and drops the ones outside", () => {
+    expect(parseProblemReportSearch('  " Lens "  , tripod ', 5)).toEqual([
+      { text: " Lens ", exact: true },
+      { text: "tripod", exact: false },
+    ]);
+  });
+
   it("treats an unclosed quote as part of a plain keyword", () => {
     expect(parseProblemReportSearch('"lens', 5)).toEqual([
       { text: "lens", exact: false },
@@ -39,6 +46,7 @@ describe("parseProblemReportSearch", () => {
   it("reads nothing from an empty search", () => {
     expect(parseProblemReportSearch(null, 5)).toEqual([]);
     expect(parseProblemReportSearch('""', 5)).toEqual([]);
+    expect(parseProblemReportSearch('"   "', 5)).toEqual([]);
   });
 });
 
@@ -54,6 +62,6 @@ describe("exactProblemReportSearch", () => {
   ])("reads back as one exact keyword for an asset called %j", (title) => {
     expect(
       parseProblemReportSearch(exactProblemReportSearch(title), 5)
-    ).toEqual([{ text: title.trim(), exact: true }]);
+    ).toEqual([{ text: title, exact: true }]);
   });
 });

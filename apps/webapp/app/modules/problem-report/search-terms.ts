@@ -29,8 +29,9 @@ export type ProblemReportSearchTerm = {
 
 /**
  * Splits a search into its keywords: on commas that are not inside double
- * quotes. A keyword that starts and ends with a double quote is exact, and a
- * doubled quote inside it reads as one. Empty keywords are dropped.
+ * quotes. A keyword that starts and ends with a double quote is exact: spaces
+ * inside the quotes are kept, since an asset name can carry them, and a
+ * doubled quote inside reads as one. Empty keywords are dropped.
  *
  * @param search - The raw search box value, or null when there is none
  * @param maxTerms - The most keywords to keep; the rest are ignored
@@ -62,10 +63,10 @@ export function parseProblemReportSearch(
       const quoted =
         piece.length >= 2 && piece.startsWith('"') && piece.endsWith('"');
       return quoted
-        ? { text: piece.slice(1, -1).replace(/""/g, '"').trim(), exact: true }
+        ? { text: piece.slice(1, -1).replace(/""/g, '"'), exact: true }
         : { text: piece.replace(/"/g, "").trim(), exact: false };
     })
-    .filter((term) => term.text.length > 0)
+    .filter((term) => term.text.trim().length > 0)
     .slice(0, maxTerms);
 }
 
