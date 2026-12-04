@@ -503,6 +503,8 @@ export enum BOOKING_SCHEDULER_EVENTS_ENUM {
   checkoutReminder = `booking-checkout-reminder`,
   checkinReminder = `booking-checkin-reminder`,
   overdueHandler = `booking-overdue-handler`,
+  /** The daily reminder while a booking stays OVERDUE; each one queues the next. */
+  overdueReminder = `booking-overdue-reminder`,
   autoArchiveHandler = `booking-auto-archive-handler`,
   autoArchiveExpiredHandler = `booking-auto-archive-expired-handler`,
 }
