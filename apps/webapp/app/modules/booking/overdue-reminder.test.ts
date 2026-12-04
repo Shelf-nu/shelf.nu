@@ -1,3 +1,9 @@
+/**
+ * Tests for the overdue reminder timing helpers: when the next daily reminder
+ * is due and how many days overdue a booking is.
+ *
+ * @see {@link file://./overdue-reminder.ts}
+ */
 import { describe, expect, it } from "vitest";
 import { daysOverdue, nextOverdueReminderAt } from "./overdue-reminder";
 

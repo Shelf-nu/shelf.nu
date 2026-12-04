@@ -65,6 +65,7 @@ import { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
 import { wrapBookingStatusForNote } from "~/utils/markdoc-wrappers";
 import { scheduler } from "~/utils/scheduler.server";
+import { BOOKING_SCHEDULER_EVENTS_ENUM } from "./constants";
 import { sendBookingUpdatedEmail } from "./email-helpers";
 import { getBookingNotificationRecipients } from "./notification-recipients.server";
 import { hashRequest } from "./request-version.server";
@@ -123,6 +124,7 @@ import {
   getActionTextFromTransition,
   getSystemActionText,
   resolveExpiredCheckoutState,
+  scheduleNextBookingJob,
 } from "./service.server";
 
 // @vitest-environment node
@@ -5962,6 +5964,40 @@ describe("checkoutBooking", () => {
       expect(write?.data?.status).toBe(BookingStatus.OVERDUE);
       expect(write?.data?.from).toBeUndefined();
       expect(write?.data?.to).toBeUndefined();
+    });
+
+    it("starts the daily overdue reminders when checked out as overdue", async () => {
+      expect.assertions(3);
+      const booking = expiredBooking();
+      (db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>)
+        .mockResolvedValueOnce(booking)
+        .mockResolvedValueOnce({ ...booking, status: BookingStatus.OVERDUE });
+      //@ts-expect-error missing vitest type
+      db.booking.update.mockResolvedValue({ id: "booking-1" });
+      lockReadsReserved();
+
+      await checkoutBooking({
+        ...mockCheckoutParams,
+        from: expiredFrom,
+        to: expiredTo,
+        intentChoice: CheckoutIntentEnum["without-adjusted-date"],
+      });
+
+      // The first daily reminder lands on a whole number of days after the
+      // missed end, and in the future.
+      const reminderCall = vitest
+        .mocked(scheduler.sendAfter)
+        .mock.calls.find(
+          ([, data]) =>
+            (data as { eventType?: string }).eventType ===
+            "booking-overdue-reminder"
+        );
+      expect(reminderCall?.[1]).toEqual(
+        expect.objectContaining({ id: "booking-1" })
+      );
+      const when = reminderCall?.[3] as Date;
+      expect(when.getTime()).toBeGreaterThan(Date.now());
+      expect((when.getTime() - expiredTo.getTime()) % 86_400_000).toBe(0);
     });
 
     it("moves the window to start now and lands ONGOING when checked out with a new end date", async () => {
@@ -28440,5 +28476,41 @@ describe("assertRequestMayBeCheckedOut", () => {
       requireApprovalForSelfService: false,
     });
     await expect(assertRequestMayBeCheckedOut(args)).resolves.toBeUndefined();
+  });
+});
+
+describe("scheduleNextBookingJob with an expected state", () => {
+  const job = {
+    data: {
+      id: "booking-1",
+      hints: { timeZone: "UTC", locale: "en-US" },
+      eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueReminder,
+    },
+    when: new Date("2030-06-02T15:00:00Z"),
+    expected: {
+      to: new Date("2030-06-01T15:00:00Z"),
+      activeSchedulerReference: "job-1",
+    },
+  };
+
+  beforeEach(() => {
+    vitest.clearAllMocks();
+    vitest.mocked(scheduler.sendAfter).mockResolvedValue("job-2");
+  });
+
+  it("stores the new job and reports it stored when the booking is unchanged", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.updateMany.mockResolvedValueOnce({ count: 1 });
+
+    await expect(scheduleNextBookingJob(job)).resolves.toBe(true);
+    expect(scheduler.cancel).not.toHaveBeenCalled();
+  });
+
+  it("cancels the new job and reports it dropped when the booking changed meanwhile", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    await expect(scheduleNextBookingJob(job)).resolves.toBe(false);
+    expect(scheduler.cancel).toHaveBeenCalledWith("job-2");
   });
 });

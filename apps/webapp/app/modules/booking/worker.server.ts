@@ -188,32 +188,56 @@ const checkinReminder = async ({ data }: PgBoss.Job<SchedulerData>) => {
 };
 
 /**
+ * What happened when queuing the next overdue reminder: `queued` (stored as
+ * the booking's job), `dropped` (the booking changed since it was read, so
+ * the new job was cancelled) or `failed` (the queue or database call threw).
+ */
+type OverdueReminderQueueResult = "queued" | "dropped" | "failed";
+
+/**
  * Queues the next daily overdue reminder for a booking, at the next
  * `booking.to + N days` still in the future, and stores it as the booking's
- * `activeSchedulerReference`. The `expected` guard cancels the new job
- * instead when the booking's end or tracked job changed since it was read
- * (a check-in or extension rewrites `to`; a new chain replaces the reference).
- * A cancelled or archived booking is stopped by the reminder's status check.
+ * `activeSchedulerReference`. The `expected` guard drops the new job when the
+ * booking's end or tracked job changed since it was read (a check-in or
+ * extension rewrites `to`; a new chain replaces the reference). A cancelled
+ * or archived booking is stopped by the reminder's status check.
+ *
+ * Never throws: a failure is logged and reported as `failed`, so the caller
+ * still sends the notice it is about to send.
  *
  * @param booking - The overdue booking, with its live end and pending job id
  * @param data - The running job's payload, reused for the next job
+ * @returns Whether the next reminder was queued, dropped or failed
  */
 async function scheduleNextOverdueReminder(
   booking: { to: Date | null; activeSchedulerReference: string | null },
   data: SchedulerData
-) {
-  if (!booking.to) return;
-  await scheduleNextBookingJob({
-    data: {
-      ...data,
-      eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueReminder,
-    },
-    when: nextOverdueReminderAt(booking.to, new Date()),
-    expected: {
-      to: booking.to,
-      activeSchedulerReference: booking.activeSchedulerReference,
-    },
-  });
+): Promise<OverdueReminderQueueResult> {
+  if (!booking.to) return "dropped";
+  try {
+    const stored = await scheduleNextBookingJob({
+      data: {
+        ...data,
+        eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueReminder,
+      },
+      when: nextOverdueReminderAt(booking.to, new Date()),
+      expected: {
+        to: booking.to,
+        activeSchedulerReference: booking.activeSchedulerReference,
+      },
+    });
+    return stored === false ? "dropped" : "queued";
+  } catch (cause) {
+    Logger.error(
+      new ShelfError({
+        cause,
+        message: "Failed to queue the next daily overdue reminder",
+        additionalData: { data },
+        label: "Booking",
+      })
+    );
+    return "failed";
+  }
 }
 
 /**
@@ -262,21 +286,9 @@ const overdueHandler = async ({ data }: PgBoss.Job<SchedulerData>) => {
     content: `Booking became overdue. Status changed from ${fromStatusBadge} to ${toStatusBadge}`,
   });
 
-  // Start the daily reminder chain. A failure here is logged, never thrown:
-  // the first overdue email and push below must go out regardless, and the
-  // status update above cannot be re-run.
-  try {
-    await scheduleNextOverdueReminder(booking, data);
-  } catch (cause) {
-    Logger.error(
-      new ShelfError({
-        cause,
-        message: "Failed to start the daily overdue reminders for a booking",
-        additionalData: { data },
-        label: "Booking",
-      })
-    );
-  }
+  // Start the daily reminder chain. The first overdue email and push below go
+  // out whatever this returns: the status update above cannot be re-run.
+  await scheduleNextOverdueReminder(booking, data);
 
   // Resolve recipients with isScheduledJob: true so no editor is excluded
   // (the overdue transition is automatic, not triggered by a user)
@@ -339,11 +351,12 @@ const overdueHandler = async ({ data }: PgBoss.Job<SchedulerData>) => {
 
 /**
  * The daily reminder while a booking stays OVERDUE. Each run queues the next
- * one before notifying, so a failure to queue throws before anyone is
- * emailed. A booking that is no longer OVERDUE (checked in, cancelled,
- * extended, archived) gets nothing and ends the chain, and so does a job the
- * booking no longer tracks. No booking note is
- * written: the one-time "became overdue" note already marks the event.
+ * one before notifying. A booking that is no longer OVERDUE (checked in,
+ * cancelled, extended, archived) gets nothing and ends the chain, and so does
+ * a job the booking no longer tracks or a booking that changed while the next
+ * job was queued. When the queue call fails, today's reminder still goes out
+ * and the failure is logged. No booking note is written: the one-time "became
+ * overdue" note already marks the event.
  */
 const overdueReminder = async ({ id, data }: PgBoss.Job<SchedulerData>) => {
   const booking = await db.booking
@@ -383,7 +396,15 @@ const overdueReminder = async ({ id, data }: PgBoss.Job<SchedulerData>) => {
     return;
   }
 
-  await scheduleNextOverdueReminder(booking, data);
+  // A dropped job means the booking changed after it was read (checked in or
+  // extended), so today's reminder would be stale. A failed queue call still
+  // sends today's reminder: it is logged, and it is the last one.
+  if ((await scheduleNextOverdueReminder(booking, data)) === "dropped") {
+    Logger.info(
+      `Overdue reminder: booking ${data.id} changed while queuing the next reminder, sending nothing`
+    );
+    return;
+  }
 
   const recipients = await getBookingNotificationRecipients({
     booking,
