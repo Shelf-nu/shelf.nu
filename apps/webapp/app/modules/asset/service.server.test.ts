@@ -194,6 +194,9 @@ vitest.mock("~/database/db.server", () => ({
     barcode: {
       updateMany: vitest.fn().mockResolvedValue({ count: 0 }),
       deleteMany: vitest.fn().mockResolvedValue({ count: 0 }),
+      // why: updateAsset checks submitted barcode values against the ones the
+      // workspace already holds before it writes anything.
+      findMany: vitest.fn().mockResolvedValue([]),
     },
     // why: checkOutQuantity finds/creates/increments the operator-allocated
     // custody row; releaseQuantity finds it then deletes or decrements by
@@ -4124,6 +4127,53 @@ describe("updateAsset location activity", () => {
       ],
       ["loc-old", `${john} removed 6 pcs of ${penLink} from ${oldLoc}.`],
     ]);
+  });
+});
+
+describe("updateAsset barcode check before the write", () => {
+  beforeEach(() => {
+    vitest.clearAllMocks();
+  });
+
+  /** An edit-form save that submits one barcode. */
+  function barcodePayload(value: string): UpdateAssetPayload {
+    return {
+      id: "asset-1",
+      userId: "user-1",
+      organizationId: "org-A",
+      barcodes: [{ type: "Code128", value }],
+      mainImage: "https://storage.test/signed/main-image-200.jpg",
+      request: new Request("http://localhost/assets/asset-1/edit"),
+    };
+  }
+
+  it("refuses a value another asset holds before anything is written", async () => {
+    // @ts-expect-error mock setup
+    db.barcode.findMany.mockResolvedValueOnce([
+      {
+        value: "ABC123",
+        assetId: "asset-other",
+        kitId: null,
+        asset: { title: "Other asset" },
+        kit: null,
+      },
+    ]);
+
+    await expect(updateAsset(barcodePayload("ABC123"))).rejects.toMatchObject({
+      status: 400,
+    });
+
+    expect(db.$transaction).not.toHaveBeenCalled();
+    expect(db.asset.update).not.toHaveBeenCalled();
+  });
+
+  it("refuses a value that does not fit its type before anything is written", async () => {
+    await expect(updateAsset(barcodePayload("A"))).rejects.toMatchObject({
+      status: 400,
+    });
+
+    expect(db.$transaction).not.toHaveBeenCalled();
+    expect(db.asset.update).not.toHaveBeenCalled();
   });
 });
 
