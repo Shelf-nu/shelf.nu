@@ -81,6 +81,18 @@ const ASKS = [
   "git push $FLAG origin main",
   "$(command -v git) push -f",
   "/usr/bin/git push -f",
+  // Shell and git indirection: the guard cannot know what git receives.
+  "git push $'\\x2d\\x2dforce' origin main",
+  "git push $'--\\x66orce' origin main",
+  'git push "$(printf %s --force)" origin main',
+  "git push $(echo --force) origin main",
+  "git config alias.p '!git push --force origin main' && git p",
+  "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.mirror GIT_CONFIG_VALUE_0=true; git push origin",
+  'git config remote.origin.mirror true && bash -c "git push origin"',
+  "git branch --show-current | xargs git push origin",
+  "find . -name x -exec git push --force {} \\;",
+  "git -c include.path=/tmp/evil push origin",
+  "git push origin +:",
   // A quoted string that spells a destructive push: the guard cannot tell
   // whether it will be run (bash -c and eval look the same), so it asks.
   "echo 'git push -f'",
@@ -94,6 +106,7 @@ const SILENT = [
   "git push",
   "git push origin HEAD",
   "git push -u origin feat",
+  "git push origin :",
   "git push --set-upstream origin feat",
   "git push --dry-run origin feat",
   "git push -n origin feat",

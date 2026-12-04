@@ -8,10 +8,12 @@
  *
  * The analysis fails closed. A command that mentions a push is only treated as
  * ordinary when every push in it can be read with certainty: a plain
- * `git [global options] push [options] [remote] [refspecs]` with no shell
- * indirection hiding its words. Anything it cannot read (variables, nested
- * shells it cannot resolve, aliases, plumbing such as `send-pack`) gets a
- * reason, so the user is asked.
+ * `git [global options] push [options] [remote] [refspecs]` written in
+ * literal words. A push combined with any shell or git feature that can
+ * change what git receives (see INDIRECTION) is asked without further
+ * reading, and so are aliases and plumbing such as `send-pack`. The detailed
+ * reader then handles the literal forms: chains, quotes, line continuations,
+ * redirections, abbreviated and combined flags, and refspecs.
  *
  * Out of reach by design: pushes run from a script file, and persistent git
  * config written by an earlier command (`git config remote.origin.mirror true`
@@ -219,8 +221,24 @@ function namesLongOption(token, option) {
  * @returns {boolean}
  */
 function isDestructiveRefspec(refspec) {
-  return refspec.startsWith("+") || refspec.startsWith(":");
+  // A bare `:` means "push matching branches": no force, no delete.
+  return (
+    refspec.startsWith("+") || (refspec.startsWith(":") && refspec.length > 1)
+  );
 }
+
+/** Words that name a command able to update a remote. */
+const PUSH_WORD = /\b(push|send-pack|http-push)\b/;
+
+/**
+ * Shell and git features that can change the arguments git receives without
+ * them appearing literally in the command: `$` (variables, `$(...)`, `$'...'`
+ * escapes), backticks, eval/source/export, argument-appending wrappers
+ * (xargs, parallel, find -exec), interpreters that run their own command
+ * strings, and anything that sets git config or aliases.
+ */
+const INDIRECTION =
+  /[$`]|\b(eval|source|export|env|xargs|parallel|bash|sh|zsh|dash|ksh|fish|node|python3?|perl|ruby|deno|bun)\b|-exec\b|\bconfig\b|--config-env|GIT_CONFIG|alias\.|include\.|includeIf\./;
 
 /**
  * Finds why the arguments of a push are destructive or unreadable, if they are.
@@ -409,6 +427,18 @@ function writesPushConfig(commands) {
  *   command is a plainly readable, ordinary push (or there is none)
  */
 export function findDestructivePush(command) {
+  // Only plain literal pushes are read in detail. When a command that mentions
+  // a git push also uses a shell feature that can change what git receives
+  // (expansion, escapes, substitution, env or config changes, argument-
+  // appending wrappers, interpreters), the guard cannot know the real
+  // arguments, so it asks.
+  if (
+    PUSH_WORD.test(command) &&
+    /\bgit\b/.test(command) &&
+    INDIRECTION.test(command)
+  ) {
+    return "a git push combined with shell or git features the guard does not read";
+  }
   const commands = splitCommands(command);
   const configWritten = writesPushConfig(commands);
   for (const words of commands) {
