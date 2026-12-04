@@ -78,9 +78,11 @@
       "Edit(**/.env.*)"
     ],
     "ask": [
-      "Bash(git push --force:*)",
+      "Bash(git push *--force*)",
       "Bash(git push -f:*)",
-      "Bash(git push --force-with-lease:*)",
+      "Bash(git push * -f)",
+      "Bash(git push * -f *)",
+      "Bash(git push * +*)",
       "Bash(git reset --hard:*)",
       "Bash(git branch -D:*)",
       "Bash(git clean -f:*)",
