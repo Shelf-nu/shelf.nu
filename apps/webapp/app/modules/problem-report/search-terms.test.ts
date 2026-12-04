@@ -43,12 +43,17 @@ describe("parseProblemReportSearch", () => {
 });
 
 describe("exactProblemReportSearch", () => {
-  it.each(["Lens", "Camera, Canon", '12" monitor', "  spaced  "])(
-    "reads back as one exact keyword for an asset called %j",
-    (title) => {
-      expect(
-        parseProblemReportSearch(exactProblemReportSearch(title), 5)
-      ).toEqual([{ text: title.trim(), exact: true }]);
-    }
-  );
+  it.each([
+    "Lens",
+    "Camera, Canon",
+    '12" monitor',
+    "  spaced  ",
+    'Foo", Bar',
+    'Foo"',
+    'Say ""hi""',
+  ])("reads back as one exact keyword for an asset called %j", (title) => {
+    expect(
+      parseProblemReportSearch(exactProblemReportSearch(title), 5)
+    ).toEqual([{ text: title.trim(), exact: true }]);
+  });
 });

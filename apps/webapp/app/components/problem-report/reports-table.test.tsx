@@ -80,6 +80,9 @@ vi.mock("~/components/list", () => ({
     </table>
   ),
 }));
+// why: the list wrapper, the shared filter bar and the status filter read
+// search params and navigation that no data router provides here; this suite
+// covers the rows, the dialog and the status line, not the filter controls
 vi.mock("~/components/list/content-wrapper", () => ({
   ListContentWrapper: ({ children }: { children: ReactNode }) => (
     <div>{children}</div>

@@ -9,7 +9,8 @@
  * - A plain keyword matches part of the issue text or the asset name.
  * - A keyword in double quotes (`"Lens"`) matches only an issue whose asset
  *   name, or whose whole text, is exactly that (ignoring case). Commas inside
- *   the quotes are part of the keyword.
+ *   the quotes are part of the keyword, and a double quote inside them is
+ *   written twice (`"12"" monitor"`), as in a CSV file.
  *
  * Pure and dependency-free, so the browser and the server read a search the
  * same way.
@@ -28,8 +29,8 @@ export type ProblemReportSearchTerm = {
 
 /**
  * Splits a search into its keywords: on commas that are not inside double
- * quotes. A keyword that starts and ends with a double quote is exact.
- * Empty keywords are dropped.
+ * quotes. A keyword that starts and ends with a double quote is exact, and a
+ * doubled quote inside it reads as one. Empty keywords are dropped.
  *
  * @param search - The raw search box value, or null when there is none
  * @param maxTerms - The most keywords to keep; the rest are ignored
@@ -61,7 +62,7 @@ export function parseProblemReportSearch(
       const quoted =
         piece.length >= 2 && piece.startsWith('"') && piece.endsWith('"');
       return quoted
-        ? { text: piece.slice(1, -1).trim(), exact: true }
+        ? { text: piece.slice(1, -1).replace(/""/g, '"').trim(), exact: true }
         : { text: piece.replace(/"/g, "").trim(), exact: false };
     })
     .filter((term) => term.text.length > 0)
@@ -69,11 +70,13 @@ export function parseProblemReportSearch(
 }
 
 /**
- * The search box value that finds one asset's issues by its exact name.
+ * The search box value that finds one asset's issues by its exact name. It
+ * reads back as that one exact keyword whatever the name holds: quotes in the
+ * name are doubled, so a comma after one stays inside the keyword.
  *
  * @param assetTitle - The asset's name
  * @returns The name in double quotes, for `?s=`
  */
 export function exactProblemReportSearch(assetTitle: string) {
-  return `"${assetTitle}"`;
+  return `"${assetTitle.replace(/"/g, '""')}"`;
 }
