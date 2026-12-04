@@ -203,6 +203,7 @@ vi.mock("~/modules/asset/service.server", () => ({
   relinkAssetQrCode: vi.fn(async () => undefined),
   updateAsset: vi.fn(async () => ({ id: "asset-1" })),
   updateAssetMainImage: vi.fn(async () => false),
+  uploadAssetMainImage: vi.fn(async () => null),
 }));
 
 // why: the form routes resolve category-driven custom fields from the

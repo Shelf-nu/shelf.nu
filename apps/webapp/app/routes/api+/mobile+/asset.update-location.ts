@@ -13,6 +13,7 @@ import {
   loadCustodySources,
   rehomeCustodyForPlacementChange,
 } from "~/modules/asset/custody-source.server";
+import { assertLocationChangeKeepsPlacements } from "~/modules/asset/placement-guard.server";
 import { getPrimaryLocation, isQuantityTracked } from "~/modules/asset/utils";
 import { lockAssetForQuantityUpdate } from "~/modules/consumption-log/quantity-lock.server";
 import {
@@ -45,10 +46,14 @@ import {
  * Body: { assetId: string, locationId: string, quantity?: number }
  *
  * `quantity` is the per-placement `AssetLocation.quantity` for a
- * QUANTITY_TRACKED asset (units to place at the location — NOT a change to
- * `Asset.quantity`, the workspace stock). Omitted → the full pool is placed.
+ * QUANTITY_TRACKED asset (units to place at the location, NOT a change to
+ * `Asset.quantity`, the workspace stock). Omitted, the full pool is placed.
  * Units left over stay in the unplaced pool, exactly like the web dialog.
  * INDIVIDUAL assets ignore it (their single placement is always quantity 1).
+ *
+ * A QUANTITY_TRACKED asset placed at more than one location is refused (400)
+ * when `quantity` is omitted: the replace would merge every placement into
+ * one without the caller naming the units to place.
  */
 export async function action({ request }: ActionFunctionArgs) {
   try {
@@ -85,6 +90,7 @@ export async function action({ request }: ActionFunctionArgs) {
         assetLocations: {
           select: {
             quantity: true,
+            assetKitId: true,
             location: { select: { id: true, name: true } },
           },
         },
@@ -115,6 +121,20 @@ export async function action({ request }: ActionFunctionArgs) {
         },
         { status: 400 }
       );
+    }
+
+    // A request without `quantity` does not name the units to place, so it
+    // must not merge a multi-placed pool into one location. Re-checked under
+    // the asset lock below.
+    if (quantity == null) {
+      assertLocationChangeKeepsPlacements({
+        assetId,
+        type: asset.type,
+        manualPlacementCount: asset.assetLocations.filter(
+          (placement) => !placement.assetKitId
+        ).length,
+        clearsLocation: false,
+      });
     }
 
     // Verify location exists and belongs to org
@@ -253,6 +273,17 @@ export async function action({ request }: ActionFunctionArgs) {
           location: { select: { id: true, name: true } },
         },
       });
+      // The placements may have changed since the check before the
+      // transaction; refuse a quantity-less merge against the locked state.
+      if (quantity == null) {
+        assertLocationChangeKeepsPlacements({
+          assetId,
+          type: locked.type,
+          manualPlacementCount: placementsBefore.length,
+          clearsLocation: false,
+        });
+      }
+
       const primaryBefore =
         placementsBefore.find((al) => al.location)?.location ?? null;
       const primaryQuantityBefore =

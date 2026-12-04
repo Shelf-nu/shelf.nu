@@ -72,6 +72,7 @@ import {
   unarchiveAsset,
   updateAssetBookingAvailability,
   updateAssetMainImage,
+  discardUnsavedAssetMainImage,
   bulkAssignAssetTags,
   bulkCheckInAssets,
   bulkCheckOutAssets,
@@ -9936,5 +9937,60 @@ describe("getAdvancedPaginatedAndFilterableAssets - unknown filter value", () =>
       message: expect.stringContaining('Unknown status "ARCHIVED"'),
     });
     expect(db.$queryRaw).not.toHaveBeenCalled();
+  });
+});
+
+describe("discardUnsavedAssetMainImage", () => {
+  const upload = {
+    mainImage: "https://storage.test/signed/user-1/asset-1/main-image-200.jpg",
+    thumbnailImage: null,
+    mainImageExpiration: new Date("2026-12-07T00:00:00Z"),
+    path: "user-1/asset-1/main-image-200.jpg",
+    thumbnailPath: "user-1/asset-1/main-image-200-thumbnail.jpg",
+  };
+
+  /** Stubs the `assets` bucket and returns its `remove` spy. */
+  function stubStorage() {
+    const remove = vitest.fn().mockResolvedValue({ data: null, error: null });
+    // @ts-expect-error mock setup
+    getSupabaseAdmin.mockReturnValue({
+      storage: { from: () => ({ remove }) },
+    });
+    return remove;
+  }
+
+  beforeEach(() => {
+    vitest.clearAllMocks();
+  });
+
+  it("removes the image and its thumbnail when the asset does not show them", async () => {
+    const remove = stubStorage();
+    // @ts-expect-error mock setup
+    db.asset.findFirst.mockResolvedValueOnce({
+      mainImage:
+        "https://storage.test/signed/user-1/asset-1/main-image-100.jpg",
+    });
+
+    await discardUnsavedAssetMainImage({
+      assetId: "asset-1",
+      organizationId: "org-1",
+      upload,
+    });
+
+    expect(remove).toHaveBeenCalledWith([upload.path, upload.thumbnailPath]);
+  });
+
+  it("keeps the files when the asset already shows the image", async () => {
+    const remove = stubStorage();
+    // @ts-expect-error mock setup
+    db.asset.findFirst.mockResolvedValueOnce({ mainImage: upload.mainImage });
+
+    await discardUnsavedAssetMainImage({
+      assetId: "asset-1",
+      organizationId: "org-1",
+      upload,
+    });
+
+    expect(remove).not.toHaveBeenCalled();
   });
 });

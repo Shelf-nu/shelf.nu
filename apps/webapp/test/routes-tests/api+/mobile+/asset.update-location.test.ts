@@ -650,6 +650,64 @@ describe("POST /api/mobile/asset/update-location", () => {
   });
 });
 
+describe("multi-placed pool without a quantity", () => {
+  /** 6 units at Storage and 4 at the Van, as read before and under the lock. */
+  const twoPlacements = [
+    { quantity: 6, location: { id: "loc-storage", name: "Storage" } },
+    { quantity: 4, location: { id: "loc-van", name: "Van" } },
+  ];
+
+  it("refuses to merge every placement into one location", async () => {
+    vi.mocked(db.asset.findUnique).mockResolvedValue(
+      qtyAsset({ assetLocations: twoPlacements }) as never
+    );
+
+    const { body, status } = await callAction({
+      assetId: "asset-1",
+      locationId: "loc-van",
+    });
+
+    expect(status).toBe(400);
+    expect(body.error?.message).toContain("placed at 2 locations");
+    expect(db.$transaction).not.toHaveBeenCalled();
+    expect(tx.assetLocation.deleteMany).not.toHaveBeenCalled();
+    expect(createNote).not.toHaveBeenCalled();
+  });
+
+  it("re-checks under the lock for a placement added mid-request", async () => {
+    // One placement when the request is read, two once the asset is locked.
+    tx.assetLocation.findMany.mockResolvedValue(twoPlacements);
+
+    const { status } = await callAction({
+      assetId: "asset-1",
+      locationId: "loc-van",
+    });
+
+    expect(status).toBe(400);
+    expect(tx.assetLocation.deleteMany).not.toHaveBeenCalled();
+    expect(tx.assetLocation.create).not.toHaveBeenCalled();
+    expect(recordEvent).not.toHaveBeenCalled();
+  });
+
+  it("merges them when the request names the units to place", async () => {
+    vi.mocked(db.asset.findUnique).mockResolvedValue(
+      qtyAsset({ assetLocations: twoPlacements }) as never
+    );
+    tx.assetLocation.findMany.mockResolvedValue(twoPlacements);
+
+    const { status } = await callAction({
+      assetId: "asset-1",
+      locationId: "loc-van",
+      quantity: 10,
+    });
+
+    expect(status).toBe(200);
+    expect(tx.assetLocation.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ locationId: "loc-van", quantity: 10 }),
+    });
+  });
+});
+
 describe("location activity log", () => {
   const actor =
     '{% link to="/settings/team/users/user-1" text="Carla Tester" /%}';
@@ -781,7 +839,11 @@ describe("location activity log", () => {
       ["loc-van", "Van", 4],
     ]);
 
-    await callAction({ assetId: "asset-1", locationId: "loc-van" });
+    await callAction({
+      assetId: "asset-1",
+      locationId: "loc-van",
+      quantity: 10,
+    });
 
     expect(locationNoteRows()).toEqual([
       row(
