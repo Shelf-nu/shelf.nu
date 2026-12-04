@@ -17,10 +17,11 @@ import type { HeaderData } from "~/components/layout/header/types";
 import { Button } from "~/components/shared/button";
 import { db } from "~/database/db.server";
 import {
+  commitAssetMainImage,
   getAllEntriesForCreateAndEdit,
   getAsset,
   updateAsset,
-  updateAssetMainImage,
+  uploadAssetMainImage,
 } from "~/modules/asset/service.server";
 import { getPrimaryLocation } from "~/modules/asset/utils";
 import {
@@ -306,7 +307,16 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       storedValues,
     });
 
-    const uploadedNewImage = await updateAssetMainImage({
+    /**
+     * A new main image is stored here but saved on the asset only by the
+     * `updateAsset` call below, in the same write as every other field.
+     * `updateAsset` can still refuse the edit (kit-managed location, a pool
+     * placed at several locations, quantity over pool, barcode gating,
+     * preferred-barcode membership), and the edit must be all-or-nothing:
+     * `commitAssetMainImage` removes the upload when the save is refused and
+     * the replaced image files only once it succeeds.
+     */
+    const uploadedImage = await uploadAssetMainImage({
       request,
       assetId: id,
       userId: authSession.userId,
@@ -314,22 +324,18 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
     });
 
     /**
-     * "Use the model's image instead" / "Remove image" — drops the asset's own
+     * "Use the model's image instead" / "Remove image": drops the asset's own
      * image so `resolveAssetImage` falls through to its model's cover image,
-     * or to the placeholder when it has no model.
-     *
-     * Applied as part of the `updateAsset` payload below rather than as its own
-     * committed write: `updateAsset` can still reject (kit-managed location,
-     * quantity over pool, barcode gating, preferred-barcode membership), and a
-     * standalone clear would already have nulled the image while the action
-     * reports failure. The URL is a signed one-way pointer, so the user could
-     * not restore it — the edit must be all-or-nothing.
+     * or to the placeholder when it has no model. Saved in the same
+     * `updateAsset` call for the same reason as the upload: the URL is a
+     * signed one-way pointer, so a clear saved before a refusal could not be
+     * undone.
      *
      * Suppressed when this same submit uploaded a replacement, so "clear +
      * upload" keeps the upload.
      */
     const shouldClearImage =
-      formData.get("clearMainImage") === "true" && !uploadedNewImage;
+      formData.get("clearMainImage") === "true" && !uploadedImage;
 
     const {
       title,
@@ -361,34 +367,47 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       ? extractBarcodesFromFormData(formData)
       : undefined;
 
-    await updateAsset({
-      id,
-      title,
-      description,
-      categoryId: category ? category : "uncategorized",
-      assetModelId: assetModelId || null,
-      tags,
-      newLocationId,
-      currentLocationId,
+    await commitAssetMainImage({
+      upload: uploadedImage,
+      assetId: id,
       userId: authSession.userId,
-      customFieldsValues,
-      barcodes,
-      // Only honor preferredBarcodeId when the org has the barcode add-on.
-      // The UI hides the selector otherwise; this is defense-in-depth.
-      preferredBarcodeId: canUseBarcodes ? preferredBarcodeId : undefined,
-      valuation,
       organizationId,
-      request,
-      quantity,
-      minQuantity,
-      consumptionType,
-      unitOfMeasure,
-      // Nulled inside updateAsset's transaction — see `shouldClearImage`.
-      ...(shouldClearImage && {
-        mainImage: null,
-        mainImageExpiration: null,
-        thumbnailImage: null,
-      }),
+      save: () =>
+        updateAsset({
+          id,
+          title,
+          description,
+          categoryId: category ? category : "uncategorized",
+          assetModelId: assetModelId || null,
+          tags,
+          newLocationId,
+          currentLocationId,
+          userId: authSession.userId,
+          customFieldsValues,
+          barcodes,
+          // Only honor preferredBarcodeId when the org has the barcode add-on.
+          // The UI hides the selector otherwise; this is defense-in-depth.
+          preferredBarcodeId: canUseBarcodes ? preferredBarcodeId : undefined,
+          valuation,
+          organizationId,
+          request,
+          quantity,
+          minQuantity,
+          consumptionType,
+          unitOfMeasure,
+          // Saved inside updateAsset's transaction, see `uploadedImage`.
+          ...(uploadedImage && {
+            mainImage: uploadedImage.mainImage,
+            mainImageExpiration: uploadedImage.mainImageExpiration,
+            thumbnailImage: uploadedImage.thumbnailImage,
+          }),
+          // Nulled inside updateAsset's transaction, see `shouldClearImage`.
+          ...(shouldClearImage && {
+            mainImage: null,
+            mainImageExpiration: null,
+            thumbnailImage: null,
+          }),
+        }),
     });
 
     sendNotification({

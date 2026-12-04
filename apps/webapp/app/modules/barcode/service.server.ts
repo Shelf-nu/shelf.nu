@@ -707,6 +707,33 @@ export async function validateBarcodeUniqueness(
 }
 
 /**
+ * Refuses a barcode whose value does not fit its type (length, characters).
+ * Values are normalised first, preserving case for ExternalQR.
+ *
+ * @param barcodes - The submitted barcodes
+ * @param organizationId - The workspace, for the error's context
+ * @throws {ShelfError} 400 naming the first invalid barcode
+ */
+export function assertBarcodeValuesValid(
+  barcodes: { type: BarcodeType; value: string }[],
+  organizationId: Organization["id"]
+): void {
+  for (const barcode of barcodes) {
+    const normalizedValue = normalizeBarcodeValue(barcode.type, barcode.value);
+    const validationError = validateBarcodeValue(barcode.type, normalizedValue);
+    if (validationError) {
+      throw new ShelfError({
+        cause: null,
+        message: `Invalid barcode "${barcode.value}": ${validationError}`,
+        status: 400,
+        additionalData: { barcodes, organizationId },
+        label,
+      });
+    }
+  }
+}
+
+/**
  * Update barcodes for an asset efficiently using ID-based matching
  */
 export async function updateBarcodes({
@@ -723,26 +750,7 @@ export async function updateBarcodes({
   userId: User["id"];
 }): Promise<void> {
   try {
-    // Validate all barcode values first (preserve case for ExternalQR)
-    for (const barcode of barcodes) {
-      const normalizedValue = normalizeBarcodeValue(
-        barcode.type,
-        barcode.value
-      );
-      const validationError = validateBarcodeValue(
-        barcode.type,
-        normalizedValue
-      );
-      if (validationError) {
-        throw new ShelfError({
-          cause: null,
-          message: `Invalid barcode "${barcode.value}": ${validationError}`,
-          status: 400,
-          additionalData: { barcodes, organizationId },
-          label,
-        });
-      }
-    }
+    assertBarcodeValuesValid(barcodes, organizationId);
 
     // Let Prisma handle unique constraint violations for performance
 

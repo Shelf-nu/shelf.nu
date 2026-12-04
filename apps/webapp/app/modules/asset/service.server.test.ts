@@ -56,7 +56,7 @@ import { getQr } from "~/modules/qr/service.server";
 import { CUSTODY_FILTER_REFUSED } from "~/utils/custody-filter";
 import { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
-import { createSignedUrl } from "~/utils/storage.server";
+import { createSignedUrl, parseFileFormData } from "~/utils/storage.server";
 import { resolveAssetIdsForBulkOperation } from "./bulk-operations-helper.server";
 import { bookableListScopeWhere } from "./list-scope.server";
 import {
@@ -72,6 +72,9 @@ import {
   unarchiveAsset,
   updateAssetBookingAvailability,
   updateAssetMainImage,
+  discardUnsavedAssetMainImage,
+  commitAssetMainImage,
+  uploadAssetMainImage,
   bulkAssignAssetTags,
   bulkCheckInAssets,
   bulkCheckOutAssets,
@@ -191,6 +194,9 @@ vitest.mock("~/database/db.server", () => ({
     barcode: {
       updateMany: vitest.fn().mockResolvedValue({ count: 0 }),
       deleteMany: vitest.fn().mockResolvedValue({ count: 0 }),
+      // why: updateAsset checks submitted barcode values against the ones the
+      // workspace already holds before it writes anything.
+      findMany: vitest.fn().mockResolvedValue([]),
     },
     // why: checkOutQuantity finds/creates/increments the operator-allocated
     // custody row; releaseQuantity finds it then deletes or decrements by
@@ -475,6 +481,9 @@ vitest.mock("~/utils/storage.server", async () => {
   return {
     ...actual,
     createSignedUrl: vitest.fn(),
+    // why: reads the multipart upload and writes it to storage; the image
+    // tests hand back the stored paths directly. Real behaviour by default.
+    parseFileFormData: vitest.fn(actual.parseFileFormData as never),
   };
 });
 
@@ -4118,6 +4127,53 @@ describe("updateAsset location activity", () => {
       ],
       ["loc-old", `${john} removed 6 pcs of ${penLink} from ${oldLoc}.`],
     ]);
+  });
+});
+
+describe("updateAsset barcode check before the write", () => {
+  beforeEach(() => {
+    vitest.clearAllMocks();
+  });
+
+  /** An edit-form save that submits one barcode. */
+  function barcodePayload(value: string): UpdateAssetPayload {
+    return {
+      id: "asset-1",
+      userId: "user-1",
+      organizationId: "org-A",
+      barcodes: [{ type: "Code128", value }],
+      mainImage: "https://storage.test/signed/main-image-200.jpg",
+      request: new Request("http://localhost/assets/asset-1/edit"),
+    };
+  }
+
+  it("refuses a value another asset holds before anything is written", async () => {
+    // @ts-expect-error mock setup
+    db.barcode.findMany.mockResolvedValueOnce([
+      {
+        value: "ABC123",
+        assetId: "asset-other",
+        kitId: null,
+        asset: { title: "Other asset" },
+        kit: null,
+      },
+    ]);
+
+    await expect(updateAsset(barcodePayload("ABC123"))).rejects.toMatchObject({
+      status: 400,
+    });
+
+    expect(db.$transaction).not.toHaveBeenCalled();
+    expect(db.asset.update).not.toHaveBeenCalled();
+  });
+
+  it("refuses a value that does not fit its type before anything is written", async () => {
+    await expect(updateAsset(barcodePayload("A"))).rejects.toMatchObject({
+      status: 400,
+    });
+
+    expect(db.$transaction).not.toHaveBeenCalled();
+    expect(db.asset.update).not.toHaveBeenCalled();
   });
 });
 
@@ -9936,5 +9992,299 @@ describe("getAdvancedPaginatedAndFilterableAssets - unknown filter value", () =>
       message: expect.stringContaining('Unknown status "ARCHIVED"'),
     });
     expect(db.$queryRaw).not.toHaveBeenCalled();
+  });
+});
+
+/** An image stored by `uploadAssetMainImage` and not yet saved on the asset. */
+const UPLOADED_MAIN_IMAGE = {
+  mainImage: "https://storage.test/signed/user-1/asset-1/main-image-200.jpg",
+  thumbnailImage: null,
+  mainImageExpiration: new Date("2026-12-07T00:00:00Z"),
+  path: "user-1/asset-1/main-image-200.jpg",
+  thumbnailPath: "user-1/asset-1/main-image-200-thumbnail.jpg",
+};
+
+/**
+ * Stubs the `assets` bucket. `list` returns the uploader's folder: the new
+ * upload plus one older image it replaces.
+ */
+function stubAssetsBucket({
+  removeError = null,
+}: { removeError?: Error | null } = {}) {
+  const remove = vitest
+    .fn()
+    .mockResolvedValue({ data: null, error: removeError });
+  const list = vitest.fn().mockResolvedValue({
+    data: [
+      { name: "main-image-200.jpg" },
+      { name: "main-image-200-thumbnail.jpg" },
+      { name: "main-image-100.jpg" },
+    ],
+    error: null,
+  });
+  // @ts-expect-error mock setup
+  getSupabaseAdmin.mockReturnValue({
+    storage: { from: () => ({ remove, list }) },
+  });
+  return { remove, list };
+}
+
+/** The asset row `discardUnsavedAssetMainImage` reads. */
+function assetShows(mainImage: string | null) {
+  // @ts-expect-error mock setup
+  db.asset.findFirst.mockResolvedValueOnce({ mainImage });
+}
+
+describe("uploadAssetMainImage", () => {
+  beforeEach(() => {
+    vitest.clearAllMocks();
+    // @ts-expect-error mock setup
+    createSignedUrl.mockImplementation(({ filename }: { filename: string }) =>
+      Promise.resolve(`signed:${filename}`)
+    );
+  });
+
+  const request = () =>
+    new Request("http://localhost/assets/asset-1/edit", { method: "POST" });
+
+  it("returns the stored image and its thumbnail without writing the asset", async () => {
+    const form = new FormData();
+    form.set(
+      "mainImage",
+      JSON.stringify({
+        originalPath: "user-1/asset-1/main-image-200.jpg",
+        thumbnailPath: "user-1/asset-1/main-image-200-thumbnail.jpg",
+      })
+    );
+    vitest.mocked(parseFileFormData).mockResolvedValueOnce(form);
+
+    const upload = await uploadAssetMainImage({
+      request: request(),
+      assetId: "asset-1",
+      userId: "user-1",
+      organizationId: "org-1",
+    });
+
+    expect(upload).toMatchObject({
+      mainImage: "signed:user-1/asset-1/main-image-200.jpg",
+      thumbnailImage: "signed:user-1/asset-1/main-image-200-thumbnail.jpg",
+      path: "user-1/asset-1/main-image-200.jpg",
+      thumbnailPath: "user-1/asset-1/main-image-200-thumbnail.jpg",
+    });
+    expect(db.asset.update).not.toHaveBeenCalled();
+  });
+
+  it("reads an upload stored as a bare path, with no thumbnail", async () => {
+    const form = new FormData();
+    form.set("mainImage", "user-1/asset-1/main-image-200.jpg");
+    vitest.mocked(parseFileFormData).mockResolvedValueOnce(form);
+
+    const upload = await uploadAssetMainImage({
+      request: request(),
+      assetId: "asset-1",
+      userId: "user-1",
+      organizationId: "org-1",
+    });
+
+    expect(upload).toMatchObject({
+      path: "user-1/asset-1/main-image-200.jpg",
+      thumbnailPath: null,
+      thumbnailImage: null,
+    });
+  });
+
+  it("returns null when the request carries no image", async () => {
+    vitest.mocked(parseFileFormData).mockResolvedValueOnce(new FormData());
+
+    await expect(
+      uploadAssetMainImage({
+        request: request(),
+        assetId: "asset-1",
+        userId: "user-1",
+        organizationId: "org-1",
+      })
+    ).resolves.toBeNull();
+  });
+
+  it("makes updateAssetMainImage report no image when the request carries none", async () => {
+    vitest.mocked(parseFileFormData).mockResolvedValueOnce(new FormData());
+
+    await expect(
+      updateAssetMainImage({
+        request: request(),
+        assetId: "asset-1",
+        userId: "user-1",
+        organizationId: "org-1",
+      })
+    ).resolves.toBe(false);
+    expect(db.asset.update).not.toHaveBeenCalled();
+  });
+});
+
+describe("commitAssetMainImage", () => {
+  const args = {
+    upload: UPLOADED_MAIN_IMAGE,
+    assetId: "asset-1",
+    userId: "user-1",
+    organizationId: "org-1",
+  };
+
+  beforeEach(() => {
+    vitest.clearAllMocks();
+  });
+
+  it("removes the replaced images once the save succeeds", async () => {
+    const { remove } = stubAssetsBucket();
+    const save = vitest.fn().mockResolvedValue("saved");
+
+    await expect(commitAssetMainImage({ ...args, save })).resolves.toBe(
+      "saved"
+    );
+
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(remove).toHaveBeenCalledWith(["user-1/asset-1/main-image-100.jpg"]);
+  });
+
+  it("keeps other images for a new asset", async () => {
+    const { list, remove } = stubAssetsBucket();
+
+    await commitAssetMainImage({
+      ...args,
+      keepOtherImages: true,
+      save: vitest.fn().mockResolvedValue(undefined),
+    });
+
+    expect(list).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it("removes the upload and keeps the old images when the save is refused", async () => {
+    const { list, remove } = stubAssetsBucket();
+    assetShows("https://storage.test/signed/user-1/asset-1/main-image-100.jpg");
+    const refusal = new Error("Asset is placed at multiple locations");
+
+    await expect(
+      commitAssetMainImage({
+        ...args,
+        save: vitest.fn().mockRejectedValue(refusal),
+      })
+    ).rejects.toBe(refusal);
+
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(remove).toHaveBeenCalledWith([
+      UPLOADED_MAIN_IMAGE.path,
+      UPLOADED_MAIN_IMAGE.thumbnailPath,
+    ]);
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it("keeps the upload and removes the replaced images when the save failed after committing", async () => {
+    const { remove } = stubAssetsBucket();
+    assetShows(UPLOADED_MAIN_IMAGE.mainImage);
+    const lateFailure = new Error("note write failed");
+
+    await expect(
+      commitAssetMainImage({
+        ...args,
+        save: vitest.fn().mockRejectedValue(lateFailure),
+      })
+    ).rejects.toBe(lateFailure);
+
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(remove).toHaveBeenCalledWith(["user-1/asset-1/main-image-100.jpg"]);
+  });
+
+  it("only runs the save when there is no upload", async () => {
+    const { list, remove } = stubAssetsBucket();
+    const save = vitest.fn().mockResolvedValue("saved");
+
+    await commitAssetMainImage({ ...args, upload: null, save });
+
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(list).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+  });
+});
+
+describe("discardUnsavedAssetMainImage", () => {
+  const upload = {
+    mainImage: "https://storage.test/signed/user-1/asset-1/main-image-200.jpg",
+    thumbnailImage: null,
+    mainImageExpiration: new Date("2026-12-07T00:00:00Z"),
+    path: "user-1/asset-1/main-image-200.jpg",
+    thumbnailPath: "user-1/asset-1/main-image-200-thumbnail.jpg",
+  };
+
+  /** Stubs the `assets` bucket and returns its `remove` spy. */
+  function stubStorage() {
+    const remove = vitest.fn().mockResolvedValue({ data: null, error: null });
+    // @ts-expect-error mock setup
+    getSupabaseAdmin.mockReturnValue({
+      storage: { from: () => ({ remove }) },
+    });
+    return remove;
+  }
+
+  beforeEach(() => {
+    vitest.clearAllMocks();
+  });
+
+  it("removes the image and its thumbnail when the asset does not show them", async () => {
+    const remove = stubStorage();
+    // @ts-expect-error mock setup
+    db.asset.findFirst.mockResolvedValueOnce({
+      mainImage:
+        "https://storage.test/signed/user-1/asset-1/main-image-100.jpg",
+    });
+
+    await discardUnsavedAssetMainImage({
+      assetId: "asset-1",
+      organizationId: "org-1",
+      upload,
+    });
+
+    expect(remove).toHaveBeenCalledWith([upload.path, upload.thumbnailPath]);
+  });
+
+  it("keeps the files when the asset already shows the image", async () => {
+    const remove = stubStorage();
+    // @ts-expect-error mock setup
+    db.asset.findFirst.mockResolvedValueOnce({ mainImage: upload.mainImage });
+
+    await discardUnsavedAssetMainImage({
+      assetId: "asset-1",
+      organizationId: "org-1",
+      upload,
+    });
+
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it("does not throw when the storage removal fails", async () => {
+    stubAssetsBucket({ removeError: new Error("storage unavailable") });
+    assetShows(null);
+
+    await expect(
+      discardUnsavedAssetMainImage({
+        assetId: "asset-1",
+        organizationId: "org-1",
+        upload: UPLOADED_MAIN_IMAGE,
+      })
+    ).resolves.toBe(false);
+  });
+
+  it("does not throw when the asset cannot be read", async () => {
+    const { remove } = stubAssetsBucket();
+    // @ts-expect-error mock setup
+    db.asset.findFirst.mockRejectedValueOnce(new Error("connection reset"));
+
+    await expect(
+      discardUnsavedAssetMainImage({
+        assetId: "asset-1",
+        organizationId: "org-1",
+        upload: UPLOADED_MAIN_IMAGE,
+      })
+    ).resolves.toBe(false);
+    expect(remove).not.toHaveBeenCalled();
   });
 });

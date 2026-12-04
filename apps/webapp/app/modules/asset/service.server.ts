@@ -90,6 +90,7 @@ import {
   getAssetModelsDefaults,
 } from "~/modules/asset-model/defaults.server";
 import {
+  assertBarcodeValuesValid,
   updateBarcodes,
   validateBarcodeUniqueness,
   parseBarcodesFromImportData,
@@ -218,6 +219,7 @@ import type {
   PlaceUnplacedUnitsArgs,
   PlaceUnplacedUnitsResult,
 } from "./move-units.types";
+import { assertLocationChangeKeepsPlacements } from "./placement-guard.server";
 import { validateQtyTrackedFields } from "./qty-validation.server";
 import {
   buildAdvancedAssetsQuery,
@@ -2095,25 +2097,12 @@ export async function updateAsset({
        * placements and submits an explicit `newLocationQuantity`, stays
        * available for a deliberate collapse, so it is exempt.
        */
-      const manualPlacementCount = assetWithKit?.assetLocations?.length ?? 0;
-      if (
-        assetWithKit?.type === AssetType.QUANTITY_TRACKED &&
-        !isSettingNewQuantity &&
-        manualPlacementCount > 1
-      ) {
-        throw new ShelfError({
-          cause: null,
-          title: "Asset is placed at multiple locations",
-          message: newLocationId
-            ? `This asset is placed at ${manualPlacementCount} locations. Changing its location here would move every placed unit to the new location. Use the manage placements dialog to move units between locations instead.`
-            : `This asset is placed at ${manualPlacementCount} locations. Clearing its location here would remove every placement. Use the manage placements dialog to move units between locations instead.`,
-          additionalData: {
-            assetId: id,
-            manualPlacementCount,
-          },
-          label: "Assets",
-          status: 400,
-          shouldBeCaptured: false,
+      if (assetWithKit && !isSettingNewQuantity) {
+        assertLocationChangeKeepsPlacements({
+          assetId: id,
+          type: assetWithKit.type,
+          manualPlacementCount: assetWithKit.assetLocations?.length ?? 0,
+          clearsLocation: !newLocationId,
         });
       }
     }
@@ -2529,6 +2518,19 @@ export async function updateAsset({
       }
     }
 
+    /**
+     * The barcodes are saved by `updateBarcodes` after the asset transaction
+     * commits, so a value it refuses would arrive after every other field of
+     * the edit (the main image included) is already saved. Refuse an invalid
+     * value, or one another asset or kit holds, here, before anything is
+     * written. `updateBarcodes` repeats both checks for its other callers and
+     * for a value taken in between.
+     */
+    if (barcodes !== undefined && barcodes.length > 0) {
+      assertBarcodeValuesValid(barcodes, organizationId);
+      await validateBarcodeUniqueness(barcodes, organizationId, id, "asset");
+    }
+
     // The per-row `AssetLocation.quantity` affected by this placement edit,
     // used to label the qty-tracked location note/event ("placed 50 units").
     // For a placement it's the qty written to the new pivot row; for a
@@ -2635,22 +2637,12 @@ export async function updateAsset({
             where: { assetId: id, assetKitId: null },
             select: { id: true },
           });
-          if (manualPlacementsInTx.length > 1) {
-            throw new ShelfError({
-              cause: null,
-              title: "Asset is placed at multiple locations",
-              message: newLocationId
-                ? `This asset is placed at ${manualPlacementsInTx.length} locations. Changing its location here would move every placed unit to the new location. Use the manage placements dialog to move units between locations instead.`
-                : `This asset is placed at ${manualPlacementsInTx.length} locations. Clearing its location here would remove every placement. Use the manage placements dialog to move units between locations instead.`,
-              additionalData: {
-                assetId: id,
-                manualPlacementCount: manualPlacementsInTx.length,
-              },
-              label: "Assets",
-              status: 400,
-              shouldBeCaptured: false,
-            });
-          }
+          assertLocationChangeKeepsPlacements({
+            assetId: id,
+            type: locked.type,
+            manualPlacementCount: manualPlacementsInTx.length,
+            clearsLocation: !newLocationId,
+          });
         }
 
         /**
@@ -5186,7 +5178,38 @@ export async function replaceAssetPlacements({
   }
 }
 
-export async function updateAssetMainImage({
+/**
+ * A main image stored in the `assets` bucket but not yet saved on the asset.
+ * The URL fields are ready to pass to `updateAsset`; the paths name the stored
+ * files.
+ */
+export type UploadedAssetMainImage = {
+  mainImage: string;
+  thumbnailImage: string | null;
+  mainImageExpiration: Date;
+  /** Storage path of the image, inside the `assets` bucket. */
+  path: string;
+  /** Storage path of its thumbnail, when one was generated. */
+  thumbnailPath: string | null;
+};
+
+/**
+ * Stores the `mainImage` file of a multipart request in the `assets` bucket
+ * (resized, with a thumbnail) and signs its URLs. Writes nothing to the asset:
+ * the caller saves the returned fields with `updateAsset`, and only then calls
+ * `deleteOtherImages`. A caller whose save is refused discards the files with
+ * `discardUnsavedAssetMainImage`.
+ *
+ * @param params.request - The multipart request holding the `mainImage` file
+ * @param params.assetId - The asset the image is for
+ * @param params.userId - The uploader, whose folder the file is stored in
+ * @param params.organizationId - The asset's workspace
+ * @param params.isNewAsset - True when the asset was just created, which skips
+ *   the archive check (a new asset cannot be archived)
+ * @returns The stored image, or `null` when the request carries no file
+ * @throws {ShelfError} When the asset is archived or the upload fails
+ */
+export async function uploadAssetMainImage({
   request,
   assetId,
   userId,
@@ -5198,12 +5221,10 @@ export async function updateAssetMainImage({
   userId: User["id"];
   organizationId: Organization["id"];
   isNewAsset?: boolean;
-}): Promise<boolean> {
+}): Promise<UploadedAssetMainImage | null> {
   try {
-    // Archived assets are frozen (issue #382). Refused before the upload, not
-    // after: the file would otherwise land in storage, and the old images be
-    // deleted, before `updateAsset` turned the change down. A new asset cannot
-    // be archived yet, so it skips the read.
+    // Archived assets are frozen (issue #382). Refused before the upload, so
+    // no file lands in storage for an asset that cannot take it.
     if (!isNewAsset) {
       await assertAssetsAreNotArchived({
         assetIds: [assetId],
@@ -5222,72 +5243,44 @@ export async function updateAssetMainImage({
         width: 1200,
         withoutEnlargement: true,
       },
-      generateThumbnail: true, // Enable thumbnail generation
+      generateThumbnail: true,
       thumbnailSize: 108, // Size matches what we use in AssetImage component
       maxFileSize: ASSET_MAX_IMAGE_UPLOAD_SIZE,
     });
 
     const image = fileData.get("mainImage") as string | null;
-
-    /**
-     * No file in the multipart body. Returning `false` (rather than bare
-     * `undefined`) lets the caller distinguish "user uploaded nothing" from
-     * "user uploaded a new image" — the edit action needs that to decide
-     * whether a pending clear should still apply.
-     */
     if (!image) {
-      return false;
+      return null;
     }
 
-    // Handle both the old string response and new stringified object response
-    let mainImagePath: string;
+    // The upload returns either a bare path or a JSON object naming the image
+    // and its thumbnail.
+    let path: string;
     let thumbnailPath: string | null = null;
-
-    // Try parsing as JSON first (for new thumbnail format)
     try {
       const parsedImage = JSON.parse(image);
       if (parsedImage.originalPath) {
-        mainImagePath = parsedImage.originalPath;
+        path = parsedImage.originalPath;
         thumbnailPath = parsedImage.thumbnailPath;
       } else {
-        // Fallback to string if parsing succeeds but no originalPath
-        mainImagePath = image;
+        path = image;
       }
     } catch {
-      // If parsing fails, it's just a regular path string
-      mainImagePath = image;
+      path = image;
     }
 
-    const signedUrl = await createSignedUrl({ filename: mainImagePath });
-    let thumbnailSignedUrl: string | null = null;
+    const mainImage = await createSignedUrl({ filename: path });
+    const thumbnailImage = thumbnailPath
+      ? await createSignedUrl({ filename: thumbnailPath })
+      : null;
 
-    if (thumbnailPath) {
-      thumbnailSignedUrl = await createSignedUrl({ filename: thumbnailPath });
-    }
-
-    await updateAsset({
-      id: assetId,
-      mainImage: signedUrl,
-      thumbnailImage: thumbnailSignedUrl,
+    return {
+      mainImage,
+      thumbnailImage,
       mainImageExpiration: threeDaysFromNow(),
-      userId,
-      organizationId,
-      request,
-    });
-
-    /**
-     * If updateAssetMainImage is called from new asset route, then we don't have to delete other images
-     * because no others images for this assets exists yet.
-     */
-    if (!isNewAsset) {
-      await deleteOtherImages({
-        userId,
-        assetId,
-        data: { path: mainImagePath },
-      });
-    }
-
-    return true;
+      path,
+      thumbnailPath,
+    };
   } catch (cause) {
     const isShelfError = isLikeShelfError(cause);
     throw new ShelfError({
@@ -5299,6 +5292,198 @@ export async function updateAssetMainImage({
       label,
     });
   }
+}
+
+/**
+/**
+ * Removes the files of an uploaded main image whose save failed, so they do
+ * not sit in storage unreferenced. Leaves them alone when the asset already
+ * shows that image: a save can fail after its transaction committed (a later
+ * note write, say), and removing the files then would break the saved photo.
+ * Best effort, never rejects.
+ *
+ * @param params.assetId - The asset the image was uploaded for
+ * @param params.organizationId - The asset's workspace
+ * @param params.upload - The image `uploadAssetMainImage` returned
+ * @returns `true` when the asset shows the image (its files were kept),
+ *   `false` otherwise, including when the read or the removal failed
+ */
+export async function discardUnsavedAssetMainImage({
+  assetId,
+  organizationId,
+  upload,
+}: {
+  assetId: string;
+  organizationId: Organization["id"];
+  upload: UploadedAssetMainImage;
+}): Promise<boolean> {
+  try {
+    const asset = await db.asset.findFirst({
+      // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: reads which image the asset shows, whatever its archive state
+      where: { id: assetId, organizationId },
+      select: { mainImage: true },
+    });
+    const fileName = extractMainImageName(upload.path);
+    if (fileName && asset?.mainImage?.includes(fileName)) {
+      return true;
+    }
+
+    const paths = [upload.path, upload.thumbnailPath].filter(
+      (path): path is string => Boolean(path)
+    );
+    const { error } = await getSupabaseAdmin()
+      .storage.from("assets")
+      .remove(paths);
+    if (error) {
+      throw error;
+    }
+  } catch (cause) {
+    Logger.error(
+      new ShelfError({
+        cause,
+        message: "Could not remove an asset image whose save failed",
+        additionalData: { assetId, path: upload.path },
+        label,
+        shouldBeCaptured: false,
+      })
+    );
+  }
+  return false;
+}
+
+/**
+ * Runs the write that saves an uploaded main image on the asset, and keeps
+ * storage in step with its outcome:
+ *
+ * - the write succeeds: the images the upload replaces are removed;
+ * - the write fails: the upload is removed and the error is rethrown, so a
+ *   refused edit keeps the old image and its files. When the asset shows the
+ *   new image anyway (the write failed after its transaction committed), the
+ *   upload is kept and the replaced images are removed instead.
+ *
+ * `save` must write the upload's `mainImage`, `thumbnailImage` and
+ * `mainImageExpiration` together with any other change, in one write.
+ *
+ * @param params.upload - The image `uploadAssetMainImage` returned, or `null`
+ *   when the request carried none (`save` then runs on its own)
+ * @param params.assetId - The asset being saved
+ * @param params.userId - The uploader, whose folder holds the replaced images
+ * @param params.organizationId - The asset's workspace
+ * @param params.keepOtherImages - True for a new asset, which has no other
+ *   images to remove
+ * @param params.save - The write
+ * @returns What `save` returned
+ * @throws Whatever `save` threw
+ */
+export async function commitAssetMainImage<T>({
+  upload,
+  assetId,
+  userId,
+  organizationId,
+  keepOtherImages = false,
+  save,
+}: {
+  upload: UploadedAssetMainImage | null;
+  assetId: string;
+  userId: User["id"];
+  organizationId: Organization["id"];
+  keepOtherImages?: boolean;
+  save: () => Promise<T>;
+}): Promise<T> {
+  if (!upload) {
+    return save();
+  }
+
+  const removeReplacedImages = async () => {
+    if (!keepOtherImages) {
+      await deleteOtherImages({ userId, assetId, data: { path: upload.path } });
+    }
+  };
+
+  let result: T;
+  try {
+    result = await save();
+  } catch (cause) {
+    const savedAnyway = await discardUnsavedAssetMainImage({
+      assetId,
+      organizationId,
+      upload,
+    });
+    if (savedAnyway) {
+      await removeReplacedImages();
+    }
+    throw cause;
+  }
+
+  await removeReplacedImages();
+  return result;
+}
+
+/**
+ * Stores a new main image from a multipart request and saves it on the asset
+ * at once, then removes the images it replaces. For flows where the image is
+ * the only change. A form that saves other fields too uploads with
+ * `uploadAssetMainImage` and saves the image in the same `updateAsset` call
+ * through `commitAssetMainImage`, so a refused save keeps the old image.
+ *
+ * @returns `true` when the request carried an image, `false` when it did not
+ * @throws {ShelfError} When the asset is archived, or the upload or save fails
+ */
+export async function updateAssetMainImage({
+  request,
+  assetId,
+  userId,
+  organizationId,
+  isNewAsset = false,
+}: {
+  request: Request;
+  assetId: string;
+  userId: User["id"];
+  organizationId: Organization["id"];
+  isNewAsset?: boolean;
+}): Promise<boolean> {
+  const upload = await uploadAssetMainImage({
+    request,
+    assetId,
+    userId,
+    organizationId,
+    isNewAsset,
+  });
+  if (!upload) {
+    return false;
+  }
+
+  try {
+    await commitAssetMainImage({
+      upload,
+      assetId,
+      userId,
+      organizationId,
+      keepOtherImages: isNewAsset,
+      save: () =>
+        updateAsset({
+          id: assetId,
+          mainImage: upload.mainImage,
+          thumbnailImage: upload.thumbnailImage,
+          mainImageExpiration: upload.mainImageExpiration,
+          userId,
+          organizationId,
+          request,
+        }),
+    });
+  } catch (cause) {
+    const isShelfError = isLikeShelfError(cause);
+    throw new ShelfError({
+      cause,
+      message: isShelfError
+        ? cause.message
+        : "Something went wrong while updating asset main image",
+      additionalData: { assetId, userId, field: "mainImage" },
+      label,
+    });
+  }
+
+  return true;
 }
 
 function extractMainImageName(path: string): string | null {
