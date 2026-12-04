@@ -148,7 +148,7 @@ vitest.mock("~/utils/error", () => ({
  * the callback registered with scheduler.work.
  */
 async function getWorkerHandler(): Promise<
-  (job: { data: SchedulerData }) => Promise<void>
+  (job: { id?: string; data: SchedulerData }) => Promise<void>
 > {
   await registerBookingWorkers();
   // scheduler.work is called with (queueName, callback)
@@ -158,7 +158,10 @@ async function getWorkerHandler(): Promise<
 }
 
 describe("autoArchiveHandler", () => {
-  let workerHandler: (job: { data: SchedulerData }) => Promise<void>;
+  let workerHandler: (job: {
+    id?: string;
+    data: SchedulerData;
+  }) => Promise<void>;
 
   beforeAll(async () => {
     workerHandler = await getWorkerHandler();
@@ -300,7 +303,10 @@ describe("autoArchiveHandler", () => {
 });
 
 describe("autoArchiveExpiredHandler", () => {
-  let workerHandler: (job: { data: SchedulerData }) => Promise<void>;
+  let workerHandler: (job: {
+    id?: string;
+    data: SchedulerData;
+  }) => Promise<void>;
 
   beforeAll(async () => {
     workerHandler = await getWorkerHandler();
@@ -429,7 +435,10 @@ describe("autoArchiveExpiredHandler", () => {
 });
 
 describe("checkout reminder and overdue pushes", () => {
-  let workerHandler: (job: { data: SchedulerData }) => Promise<void>;
+  let workerHandler: (job: {
+    id?: string;
+    data: SchedulerData;
+  }) => Promise<void>;
 
   const noPrefs = {
     dateFormat: null,
@@ -650,12 +659,37 @@ describe("checkout reminder and overdue pushes", () => {
     vitest.useRealTimers();
   });
 
+  it("still sends the first overdue email when starting the reminders fails", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.update.mockResolvedValue({
+      ...booking,
+      status: BookingStatus.OVERDUE,
+      activeSchedulerReference: "job-overdue",
+    });
+    vitest
+      .mocked(scheduleNextBookingJob)
+      .mockRejectedValueOnce(new Error("queue down"));
+
+    await workerHandler({
+      data: {
+        id: "booking-1",
+        hints,
+        eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueHandler,
+      },
+    });
+
+    expect(sendEmail).toHaveBeenCalledTimes(3);
+    expect(sendPush).toHaveBeenCalledTimes(1);
+    expect(Logger.error).toHaveBeenCalledTimes(1);
+  });
+
   /**
    * The daily reminder: fires two days and a minute after the booking's end,
    * while the booking is still out.
    */
   describe("daily overdue reminder", () => {
     const reminderJob = {
+      id: "job-1",
       data: {
         id: "booking-1",
         hints,
@@ -748,6 +782,19 @@ describe("checkout reminder and overdue pushes", () => {
       expect(scheduleNextBookingJob).not.toHaveBeenCalled();
     });
 
+    it("does nothing when the booking now tracks a newer reminder job", async () => {
+      //@ts-expect-error missing vitest type
+      db.booking.findFirstOrThrow.mockResolvedValue(
+        overdueBooking({ activeSchedulerReference: "job-newer" })
+      );
+
+      await workerHandler(reminderJob);
+
+      expect(sendEmail).not.toHaveBeenCalled();
+      expect(sendPush).not.toHaveBeenCalled();
+      expect(scheduleNextBookingJob).not.toHaveBeenCalled();
+    });
+
     it("sends nobody anything when queuing the next reminder fails", async () => {
       //@ts-expect-error missing vitest type
       db.booking.findFirstOrThrow.mockResolvedValue(overdueBooking());
@@ -772,7 +819,10 @@ describe("checkout reminder and overdue pushes", () => {
  * only through this chain.
  */
 describe("check-in reminder and overdue chain after an end-date change", () => {
-  let workerHandler: (job: { data: SchedulerData }) => Promise<void>;
+  let workerHandler: (job: {
+    id?: string;
+    data: SchedulerData;
+  }) => Promise<void>;
 
   beforeAll(async () => {
     workerHandler = await getWorkerHandler();

@@ -189,10 +189,11 @@ const checkinReminder = async ({ data }: PgBoss.Job<SchedulerData>) => {
 
 /**
  * Queues the next daily overdue reminder for a booking, at the next
- * `booking.to + N days` still in the future. The `expected` guard drops the
- * new job if the booking's end or pending job changed meanwhile (a check-in,
- * cancel or extension clears or replaces `activeSchedulerReference`), so a
- * resolved booking is never left with a live reminder.
+ * `booking.to + N days` still in the future, and stores it as the booking's
+ * `activeSchedulerReference`. The `expected` guard cancels the new job
+ * instead when the booking's end or tracked job changed since it was read
+ * (a check-in or extension rewrites `to`; a new chain replaces the reference).
+ * A cancelled or archived booking is stopped by the reminder's status check.
  *
  * @param booking - The overdue booking, with its live end and pending job id
  * @param data - The running job's payload, reused for the next job
@@ -261,9 +262,21 @@ const overdueHandler = async ({ data }: PgBoss.Job<SchedulerData>) => {
     content: `Booking became overdue. Status changed from ${fromStatusBadge} to ${toStatusBadge}`,
   });
 
-  // Start the daily reminder chain before notifying, the same order every
-  // reminder in the chain keeps.
-  await scheduleNextOverdueReminder(booking, data);
+  // Start the daily reminder chain. A failure here is logged, never thrown:
+  // the first overdue email and push below must go out regardless, and the
+  // status update above cannot be re-run.
+  try {
+    await scheduleNextOverdueReminder(booking, data);
+  } catch (cause) {
+    Logger.error(
+      new ShelfError({
+        cause,
+        message: "Failed to start the daily overdue reminders for a booking",
+        additionalData: { data },
+        label: "Booking",
+      })
+    );
+  }
 
   // Resolve recipients with isScheduledJob: true so no editor is excluded
   // (the overdue transition is automatic, not triggered by a user)
@@ -328,10 +341,11 @@ const overdueHandler = async ({ data }: PgBoss.Job<SchedulerData>) => {
  * The daily reminder while a booking stays OVERDUE. Each run queues the next
  * one before notifying, so a failure to queue throws before anyone is
  * emailed. A booking that is no longer OVERDUE (checked in, cancelled,
- * extended, archived) gets nothing and ends the chain. No booking note is
+ * extended, archived) gets nothing and ends the chain, and so does a job the
+ * booking no longer tracks. No booking note is
  * written: the one-time "became overdue" note already marks the event.
  */
-const overdueReminder = async ({ data }: PgBoss.Job<SchedulerData>) => {
+const overdueReminder = async ({ id, data }: PgBoss.Job<SchedulerData>) => {
   const booking = await db.booking
     .findFirstOrThrow({
       // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: background pg-boss scheduler job keyed by bookingId from the queue payload (SchedulerData has no user org context); the booking record is the org scope and recipients are resolved from booking.organizationId
@@ -351,6 +365,20 @@ const overdueReminder = async ({ data }: PgBoss.Job<SchedulerData>) => {
   if (booking.status !== BookingStatus.OVERDUE || !booking.to) {
     Logger.info(
       `Overdue reminder: booking ${data.id} is no longer overdue (status: ${booking.status}), ending the reminders`
+    );
+    return;
+  }
+
+  // A job the booking no longer tracks was superseded (its cancel failed and
+  // a newer chain took over), and running it would send a second reminder
+  // every day. A null reference is permissive: the state is unknown, so fire.
+  if (
+    booking.activeSchedulerReference &&
+    id &&
+    booking.activeSchedulerReference !== id
+  ) {
+    Logger.warn(
+      `Overdue reminder: skipping job ${id} for booking ${data.id}, superseded by ${booking.activeSchedulerReference}`
     );
     return;
   }

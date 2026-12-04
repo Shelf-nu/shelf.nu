@@ -3,9 +3,10 @@
  *
  * Pure date math for the daily reminder an OVERDUE booking gets until it is
  * resolved. Every reminder is anchored to the booking's live end (`to`), not
- * to when the previous reminder ran, so reminders land at the same time of
- * day as the missed deadline and a late-running job never pushes the rest of
- * the chain later.
+ * to when the previous reminder ran, so reminders land at whole 24-hour steps
+ * from the missed deadline (an hour off its wall-clock time across a daylight
+ * saving change) and a late-running job never pushes the rest of the chain
+ * later.
  *
  * @see {@link file://./worker.server.ts} the overdue handler and the reminder
  * job that schedule from these helpers
