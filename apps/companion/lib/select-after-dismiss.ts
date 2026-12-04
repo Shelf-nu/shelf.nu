@@ -20,7 +20,17 @@
  * @see {@link file://./../components/team-member-picker.tsx}
  */
 
-/** Longest wait for the close event before the pick is delivered anyway. */
+/**
+ * Longest wait for the close event before the pick is delivered anyway.
+ *
+ * A page-sheet slide close normally ends in about 0.3 to 0.5s, so this leaves
+ * two to three times that as headroom. The controller cannot tell a missed
+ * `onDismiss` from a slow close: a close slower than this delivers the pick
+ * while the sheet is still leaving. That rare overlap is accepted, because
+ * having no fallback would silently drop the pick whenever the event is
+ * missed. A longer delay narrows the overlap but makes a missed-event pick
+ * feel slower.
+ */
 export const SELECT_AFTER_DISMISS_FALLBACK_MS = 1000;
 
 /** Options for {@link createSelectAfterDismiss}. */

@@ -9,6 +9,8 @@ import { describe, it } from "node:test";
 import { createSelectAfterDismiss } from "./select-after-dismiss";
 
 /** A hand-driven timer, so the fallback fires exactly when a test says so. */
+// why: real timers would make the fallback depend on wall-clock time; the fake
+// is injected through the controller's setTimer/clearTimer options.
 function fakeTimers() {
   let pending: { fn: () => void; ms: number } | null = null;
   return {
