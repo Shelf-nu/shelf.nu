@@ -11,20 +11,31 @@
  * @see {@link file://./booking-slice-unit-counts.server.ts} module under test
  */
 import { describe, expect, it } from "vitest";
-import { computeBookingSliceUnitCounts } from "./booking-slice-unit-counts.server";
+import {
+  computeBookingSliceUnitCounts,
+  type QtyBookingAssetRow,
+} from "./booking-slice-unit-counts.server";
 
 // @vitest-environment node
 
-/** A quantity-tracked asset with a 3-unit standalone slice and a 2-unit kit slice. */
-const batteries = new Map([
+/** Markers of a slice that has not gone out. */
+const NOT_OUT = { checkedOutAt: null, checkedOutQuantity: 0 };
+
+/**
+ * A quantity-tracked asset with a 3-unit standalone slice and a 2-unit kit
+ * slice, neither out yet.
+ */
+const batteries = new Map<string, QtyBookingAssetRow[]>([
   [
     "batteries",
     [
-      { id: "ba-kit", quantity: 2, assetKitId: "ak-power" },
-      { id: "ba-standalone", quantity: 3, assetKitId: null },
+      { id: "ba-kit", quantity: 2, assetKitId: "ak-power", ...NOT_OUT },
+      { id: "ba-standalone", quantity: 3, assetKitId: null, ...NOT_OUT },
     ],
   ],
 ]);
+
+const OUT_AT = new Date("2026-11-01T09:00:00Z");
 
 describe("computeBookingSliceUnitCounts", () => {
   it("credits a check-out entry to the slice it names and spreads an untagged one standalone first", () => {
@@ -46,6 +57,139 @@ describe("computeBookingSliceUnitCounts", () => {
       "ba-kit": 2,
       "ba-standalone": 3,
     });
+  });
+
+  it("counts a slice sent out with the Check out button, which writes no session", () => {
+    // The button stamps every slice and leaves the counter at its booked
+    // units; an older row may carry the marker with no counter at all.
+    const { checkedOutByBookingAsset } = computeBookingSliceUnitCounts({
+      bookingAssetRowsByAsset: new Map<string, QtyBookingAssetRow[]>([
+        [
+          "batteries",
+          [
+            {
+              id: "ba-kit",
+              quantity: 2,
+              assetKitId: "ak-power",
+              checkedOutAt: OUT_AT,
+              checkedOutQuantity: 2,
+            },
+            {
+              id: "ba-standalone",
+              quantity: 3,
+              assetKitId: null,
+              checkedOutAt: OUT_AT,
+              checkedOutQuantity: 0,
+            },
+          ],
+        ],
+      ]),
+      dispositionLogs: [],
+      checkoutSessions: [],
+    });
+
+    expect(Object.fromEntries(checkedOutByBookingAsset)).toEqual({
+      "ba-kit": 2,
+      "ba-standalone": 3,
+    });
+  });
+
+  it("keeps a still-out slice counted after a sibling slice is checked in", () => {
+    // All out with the button, then the kit's 2 came back: the standalone 3
+    // are still out, whatever the asset's global status now says.
+    const { checkedOutByBookingAsset, dispositionedByBookingAsset } =
+      computeBookingSliceUnitCounts({
+        bookingAssetRowsByAsset: new Map<string, QtyBookingAssetRow[]>([
+          [
+            "batteries",
+            [
+              {
+                id: "ba-kit",
+                quantity: 2,
+                assetKitId: "ak-power",
+                checkedOutAt: OUT_AT,
+                checkedOutQuantity: 2,
+              },
+              {
+                id: "ba-standalone",
+                quantity: 3,
+                assetKitId: null,
+                checkedOutAt: OUT_AT,
+                checkedOutQuantity: 3,
+              },
+            ],
+          ],
+        ]),
+        dispositionLogs: [
+          {
+            assetId: "batteries",
+            bookingAssetId: "ba-kit",
+            category: "RETURN",
+            quantity: 2,
+          },
+        ],
+        checkoutSessions: [],
+      });
+
+    expect(checkedOutByBookingAsset.get("ba-standalone")).toBe(3);
+    expect(dispositionedByBookingAsset.get("ba-standalone")).toBe(0);
+    expect(checkedOutByBookingAsset.get("ba-kit")).toBe(2);
+    expect(dispositionedByBookingAsset.get("ba-kit")).toBe(2);
+  });
+
+  it("never counts more units out than a slice booked, though its counter adds up every trip", () => {
+    // Booked 3: all 3 went out, 2 came back, 2 went out again.
+    const { checkedOutByBookingAsset } = computeBookingSliceUnitCounts({
+      bookingAssetRowsByAsset: new Map<string, QtyBookingAssetRow[]>([
+        [
+          "batteries",
+          [
+            {
+              id: "ba-standalone",
+              quantity: 3,
+              assetKitId: null,
+              checkedOutAt: OUT_AT,
+              checkedOutQuantity: 5,
+            },
+          ],
+        ],
+      ]),
+      dispositionLogs: [],
+      checkoutSessions: [],
+    });
+
+    expect(checkedOutByBookingAsset.get("ba-standalone")).toBe(3);
+  });
+
+  it("takes whichever of the sessions and the markers says more units left", () => {
+    const counts = (sessionUnits: number, counter: number) =>
+      computeBookingSliceUnitCounts({
+        bookingAssetRowsByAsset: new Map<string, QtyBookingAssetRow[]>([
+          [
+            "batteries",
+            [
+              {
+                id: "ba-standalone",
+                quantity: 3,
+                assetKitId: null,
+                checkedOutAt: OUT_AT,
+                checkedOutQuantity: counter,
+              },
+            ],
+          ],
+        ]),
+        dispositionLogs: [],
+        checkoutSessions: [
+          {
+            assetIds: ["batteries"],
+            quantities: [sessionUnits],
+            bookingAssetIds: ["ba-standalone"],
+          },
+        ],
+      }).checkedOutByBookingAsset.get("ba-standalone");
+
+    expect(counts(3, 1)).toBe(3);
+    expect(counts(1, 3)).toBe(3);
   });
 
   it("spreads untagged dispositions across one shared capacity per slice", () => {
