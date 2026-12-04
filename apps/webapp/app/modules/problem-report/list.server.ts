@@ -22,6 +22,7 @@ import { updateCookieWithPerPage } from "~/utils/cookies.server";
 import { ShelfError } from "~/utils/error";
 import { getCurrentSearchParams } from "~/utils/http.server";
 import { getParamsValues } from "~/utils/list";
+import { parseProblemReportSearch } from "./search-terms";
 import { parseProblemReportStatusFilter } from "./status-filter";
 
 const label = "Assets";
@@ -112,17 +113,19 @@ export async function getPaginatedProblemReports({
     if (status === "resolved") where.resolvedAt = { not: null };
 
     // Capped: every term adds two conditions to the query, and the number of
-    // commas in a URL is the member's to choose.
-    const terms = (search ?? "")
-      .split(",")
-      .map((term) => term.trim())
-      .filter(Boolean)
-      .slice(0, PROBLEM_REPORT_SEARCH_MAX_TERMS);
+    // commas in a URL is the member's to choose. A quoted term matches the
+    // whole value; see `search-terms.ts`.
+    const terms = parseProblemReportSearch(
+      search,
+      PROBLEM_REPORT_SEARCH_MAX_TERMS
+    );
     if (terms.length > 0) {
-      where.OR = terms.flatMap((term) => [
-        { content: { contains: term, mode: "insensitive" as const } },
-        { asset: { title: { contains: term, mode: "insensitive" as const } } },
-      ]);
+      where.OR = terms.flatMap(({ text, exact }) => {
+        const match = exact
+          ? { equals: text, mode: "insensitive" as const }
+          : { contains: text, mode: "insensitive" as const };
+        return [{ content: match }, { asset: { title: match } }];
+      });
     }
 
     const readPage = (page: number) =>

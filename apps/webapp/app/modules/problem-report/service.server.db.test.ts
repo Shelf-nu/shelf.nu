@@ -178,8 +178,8 @@ describe.skipIf(!DATABASE_URL)("reportAssetProblem (real database)", () => {
   }, 120_000);
 
   /**
-   * A report line in the wording used before the action was renamed. Lines
-   * without a `ProblemReport` row can only be such lines: today's wording is
+   * A report line in `LEGACY_PROBLEM_REPORT_PHRASE`, the
+   * wording of lines without a `ProblemReport` row: the current wording is
    * always written together with its row.
    */
   function legacyLine(

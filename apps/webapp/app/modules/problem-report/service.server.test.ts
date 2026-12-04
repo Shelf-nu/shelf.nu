@@ -306,8 +306,8 @@ describe("reportAssetProblem", () => {
         since,
         reporter.id,
         since,
-        // The wording of lines written before the action was renamed: only
-        // those can lack a row. A line in today's wording always has one.
+        // The wording of lines that have no row. A line in the current
+        // wording is always written with its row.
         LEGACY_PROBLEM_REPORT_PHRASE,
         "org-1",
       ]);
@@ -530,12 +530,12 @@ describe("reportAssetProblem", () => {
   });
 });
 
-// The migration runs once per database and copies the lines that existed
-// then. Those carry the wording from before the action was renamed, so the
-// cases build their notes in that wording. A line in today's wording is not
-// matched, and does not need to be: it is written with its row.
+// The migration copies report lines that have no row, which carry
+// LEGACY_PROBLEM_REPORT_PHRASE, so the cases build their notes in that
+// wording. A line in the current wording is not matched, and does not need to
+// be: it is written with its row.
 describe("the pattern the ProblemReport migration copies report notes with", () => {
-  /** A report line as it was written before the action was renamed. */
+  /** A report line in the wording of lines that have no row. */
   function legacyNote(
     by: Parameters<typeof buildProblemReportNote>[0],
     typed: string

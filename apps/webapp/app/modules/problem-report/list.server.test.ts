@@ -97,6 +97,28 @@ describe("getPaginatedProblemReports", () => {
     ]);
   });
 
+  it("matches a quoted term against the whole value only", async () => {
+    await list(`?s=${encodeURIComponent('"Lens"')}`);
+
+    const { where } = mocks.findMany.mock.calls[0][0];
+    expect(where.OR).toEqual([
+      { content: { equals: "Lens", mode: "insensitive" } },
+      { asset: { title: { equals: "Lens", mode: "insensitive" } } },
+    ]);
+  });
+
+  it("keeps a comma inside quotes as part of one term", async () => {
+    await list(`?s=${encodeURIComponent('"Camera, Canon", tripod')}`);
+
+    const { where } = mocks.findMany.mock.calls[0][0];
+    expect(where.OR).toEqual([
+      { content: { equals: "Camera, Canon", mode: "insensitive" } },
+      { asset: { title: { equals: "Camera, Canon", mode: "insensitive" } } },
+      { content: { contains: "tripod", mode: "insensitive" } },
+      { asset: { title: { contains: "tripod", mode: "insensitive" } } },
+    ]);
+  });
+
   it("honours a bounded number of search terms however many are sent", async () => {
     const many = Array.from({ length: 4000 }, (_, index) => `t${index}`);
 

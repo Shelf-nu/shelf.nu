@@ -147,10 +147,10 @@ describe("AssetProblemReportsCard", () => {
     render(<AssetProblemReportsCard />);
 
     expect(screen.getByText(/3 more open issues on this/)).toBeInTheDocument();
-    // The link opens the list already searched by this asset's name.
+    // The link opens the list searched for this asset's exact name.
     expect(screen.getByRole("link", { name: "Issues" })).toHaveAttribute(
       "href",
-      "/issues?s=ZZ%20Camera"
+      "/issues?s=%22ZZ%20Camera%22"
     );
   });
 

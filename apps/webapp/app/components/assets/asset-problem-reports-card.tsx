@@ -1,7 +1,7 @@
 /**
  * Asset Problem Reports Card
  *
- * The open problem reports on this asset, on its overview: the text, who
+ * The open issues on this asset, on its overview: the text, who
  * reported it, when, and "Mark resolved". Shown to members who may read
  * reports; for everyone else the loader sends `null` and the card renders
  * nothing, so no report text reaches their browser.
@@ -17,6 +17,7 @@ import type { CSSProperties } from "react";
 import { useCallback } from "react";
 import { useLoaderData } from "react-router";
 import type { ProblemReportListItem } from "~/modules/problem-report/list.server";
+import { exactProblemReportSearch } from "~/modules/problem-report/search-terms";
 import type { loader } from "~/routes/_layout+/assets.$assetId.overview";
 import { tw } from "~/utils/tw";
 import { ProblemReportReporter } from "../problem-report/report-meta";
@@ -105,9 +106,12 @@ export function AssetProblemReportsCard({
         <p className="border-t px-4 py-3 text-sm text-gray-600">
           {hidden} more open {hidden === 1 ? "issue" : "issues"} on this asset.
           See {hidden === 1 ? "it" : "them"} in{" "}
-          {/* Opens the list searched by this asset's name, in the open view. */}
+          {/* Opens the open view searched for this asset's exact name, which
+              the search box shows in quotes. */}
           <Button
-            to={`/issues?s=${encodeURIComponent(asset.title)}`}
+            to={`/issues?s=${encodeURIComponent(
+              exactProblemReportSearch(asset.title)
+            )}`}
             variant="link"
           >
             Issues

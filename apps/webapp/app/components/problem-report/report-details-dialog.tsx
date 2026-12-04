@@ -71,7 +71,6 @@ export function ProblemReportDetailsDialog({
     >
       <AlertDialogContent
         className="md:max-w-[560px]"
-        onEscapeKeyDown={onClose}
         onCloseAutoFocus={(event) => {
           // The modal has no trigger of its own to return focus to, so this
           // decides where focus goes on every close.

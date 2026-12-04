@@ -80,7 +80,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
         searchFieldLabel: "Search issues",
         searchFieldTooltip: {
           title: "Search issues",
-          text: "Search by the issue text or the asset name. Separate your keywords by a comma(,) to search with OR condition, up to 5 keywords.",
+          text: 'Search by the issue text or the asset name. Separate your keywords by a comma(,) to search with OR condition, up to 5 keywords. Put a keyword in double quotes, like "Lens", to find only an exact match.',
         },
       }),
       // Sends the page size back so the member's choice is remembered.

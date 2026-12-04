@@ -57,12 +57,10 @@ export const PERSONAL_WORKSPACE_REFUSAL =
 export const PROBLEM_REPORT_PHRASE = " reported an issue: ";
 
 /**
- * The same text as lines written before the action was renamed carry it.
- * Those lines are never rewritten, so anything that recognises a report line
- * by its wording must look for this one: only such lines can lack a
- * `ProblemReport` row. A line written with {@link PROBLEM_REPORT_PHRASE}
- * always has its row, written in the same transaction, and is found through
- * that row or its activity event, never by its wording.
+ * The wording of report history lines that have no `ProblemReport` row.
+ * Anything that recognises such a line by its text matches this phrase, never
+ * {@link PROBLEM_REPORT_PHRASE}: a line in that wording is always written with
+ * its row and activity event in one transaction, and is found through them.
  */
 export const LEGACY_PROBLEM_REPORT_PHRASE = " reported a problem: ";
 
