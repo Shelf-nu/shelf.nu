@@ -58,6 +58,25 @@ describe("resolveBookSelectedDisabledReason", () => {
     });
   });
 
+  it("refuses an individual asset that belongs to a kit", () => {
+    expect(
+      resolveBookSelectedDisabledReason({
+        selectedAssets: [asset(), asset({ id: "asset-2", assetKits: [{}] })],
+      })
+    ).toEqual({
+      reason:
+        "Cannot book assets directly because some of the assets are part of a kit.",
+    });
+  });
+
+  it("lets a quantity-tracked asset in a kit be booked for its free units", () => {
+    expect(
+      resolveBookSelectedDisabledReason({
+        selectedAssets: [asset({ type: "QUANTITY_TRACKED", assetKits: [{}] })],
+      })
+    ).toBe(false);
+  });
+
   it("refuses an archived asset", () => {
     expect(
       resolveBookSelectedDisabledReason({

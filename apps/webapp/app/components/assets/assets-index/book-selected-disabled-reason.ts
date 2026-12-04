@@ -47,8 +47,6 @@ export function resolveBookSelectedDisabledReason({
     return { reason: BOOK_UNDER_SELECT_ALL_REASON };
   }
 
-  const realAssets = selectedAssets;
-
   /**
    * If any asset can't be booked outside of its kit.
    *
@@ -56,7 +54,7 @@ export function resolveBookSelectedDisabledReason({
    * slice of its pool per kit and keeps the remainder free for direct
    * bookings. See `isDirectBookingBlockedByKit`.
    */
-  if (realAssets.some(isDirectBookingBlockedByKit)) {
+  if (selectedAssets.some(isDirectBookingBlockedByKit)) {
     return {
       reason:
         "Cannot book assets directly because some of the assets are part of a kit.",
@@ -64,14 +62,14 @@ export function resolveBookSelectedDisabledReason({
   }
 
   /** If any selected asset is archived (frozen, can't be booked). */
-  if (realAssets.some((asset) => !!asset.archivedAt)) {
+  if (selectedAssets.some((asset) => !!asset.archivedAt)) {
     return {
       reason: "Some of the assets are archived. Reinstate them to book.",
     };
   }
 
   /** If any asset is marked as unavailable. */
-  if (realAssets.some((asset) => !asset.availableToBook)) {
+  if (selectedAssets.some((asset) => !asset.availableToBook)) {
     return { reason: "Some of the assets are marked as unavailable." };
   }
 
