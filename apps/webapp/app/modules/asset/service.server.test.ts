@@ -9989,8 +9989,8 @@ describe("uploadAssetMainImage", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
     // @ts-expect-error mock setup
-    createSignedUrl.mockImplementation(
-      async ({ filename }: { filename: string }) => `signed:${filename}`
+    createSignedUrl.mockImplementation(({ filename }: { filename: string }) =>
+      Promise.resolve(`signed:${filename}`)
     );
   });
 
