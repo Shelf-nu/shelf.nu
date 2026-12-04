@@ -198,9 +198,9 @@ type OverdueReminderQueueResult = "queued" | "dropped" | "failed";
  * Queues the next daily overdue reminder for a booking, at the next
  * `booking.to + N days` still in the future, and stores it as the booking's
  * `activeSchedulerReference`. The `expected` guard drops the new job when the
- * booking's end or tracked job changed since it was read (a check-in or
- * extension rewrites `to`; a new chain replaces the reference). A cancelled
- * or archived booking is stopped by the reminder's status check.
+ * booking is no longer OVERDUE, or its end or tracked job changed, since it
+ * was read (a check-in, cancel or extension; a new chain replacing the
+ * reference).
  *
  * Never throws: a failure is logged and reported as `failed`, so the caller
  * still sends the notice it is about to send.
@@ -224,6 +224,7 @@ async function scheduleNextOverdueReminder(
       expected: {
         to: booking.to,
         activeSchedulerReference: booking.activeSchedulerReference,
+        status: BookingStatus.OVERDUE,
       },
     });
     return stored === false ? "dropped" : "queued";

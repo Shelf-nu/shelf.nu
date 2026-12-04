@@ -789,9 +789,10 @@ export function getSystemActionText(
  * @param params.data - The job payload; `data.id` is the booking
  * @param params.when - When the job fires
  * @param params.expected - The booking state this job was planned for. When
- *   given, the reference is stored only while the booking still has this end
- *   and this reference; otherwise a concurrent write has planned its own job,
- *   so the new one is cancelled and the booking left as it is.
+ *   given, the reference is stored only while the booking still has this end,
+ *   this reference and, when `status` is given, this status; otherwise a
+ *   concurrent write has changed the booking, so the new job is cancelled and
+ *   the booking left as it is.
  * @returns `true` when the job was stored on the booking, `false` when the
  *   `expected` guard dropped it
  * @throws {ShelfError} When the job cannot be sent or stored
@@ -803,7 +804,11 @@ export async function scheduleNextBookingJob({
 }: {
   data: SchedulerData;
   when: Date;
-  expected?: { to: Date; activeSchedulerReference: string | null };
+  expected?: {
+    to: Date;
+    activeSchedulerReference: string | null;
+    status?: BookingStatus;
+  };
 }): Promise<boolean> {
   try {
     const id = await scheduler.sendAfter(
@@ -819,6 +824,7 @@ export async function scheduleNextBookingJob({
           id: data.id,
           to: expected.to,
           activeSchedulerReference: expected.activeSchedulerReference,
+          ...(expected.status ? { status: expected.status } : {}),
         },
         data: { activeSchedulerReference: id },
       });
@@ -3090,12 +3096,21 @@ export async function reserveBooking({
  * first reminder itself, at the next `to + N days` still in the future. Every
  * later reminder is queued by the reminder job.
  *
- * @param booking - The checked-out booking; nothing is queued without a `to`
+ * The write is guarded like every reminder in the chain: it lands only while
+ * the booking is still OVERDUE with the end and tracked job read at check-out,
+ * so a flow that changed the booking meanwhile keeps its own job.
+ *
+ * @param booking - The checked-out booking with the job reference read with
+ *   it; nothing is queued without a `to`
  * @param hints - Client hints forwarded to the scheduled job
  * @see {@link file://./worker.server.ts} the overdue reminder job
  */
 async function scheduleOverdueReminderForBooking(
-  booking: { id: string; to: Date | null },
+  booking: {
+    id: string;
+    to: Date | null;
+    activeSchedulerReference?: string | null;
+  },
   hints: ClientHint
 ) {
   if (!booking.to) return;
@@ -3106,6 +3121,11 @@ async function scheduleOverdueReminderForBooking(
       eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueReminder,
     },
     when: nextOverdueReminderAt(booking.to, new Date()),
+    expected: {
+      to: booking.to,
+      activeSchedulerReference: booking.activeSchedulerReference ?? null,
+      status: BookingStatus.OVERDUE,
+    },
   });
 }
 
@@ -12510,7 +12530,11 @@ export async function partialCheckoutBooking({
       } else if (isExpired) {
         // An expired reservation's first scan lands it in OVERDUE.
         await scheduleOverdueReminderForBooking(
-          { id: bookingFound.id, to: effectiveTo },
+          {
+            id: bookingFound.id,
+            to: effectiveTo,
+            activeSchedulerReference: bookingFound.activeSchedulerReference,
+          },
           hints
         );
       }

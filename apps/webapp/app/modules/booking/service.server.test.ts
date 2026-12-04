@@ -5967,8 +5967,11 @@ describe("checkoutBooking", () => {
     });
 
     it("starts the daily overdue reminders when checked out as overdue", async () => {
-      expect.assertions(3);
-      const booking = expiredBooking();
+      expect.assertions(4);
+      const booking = {
+        ...expiredBooking(),
+        activeSchedulerReference: "job-checkout-reminder",
+      };
       (db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>)
         .mockResolvedValueOnce(booking)
         .mockResolvedValueOnce({ ...booking, status: BookingStatus.OVERDUE });
@@ -5995,9 +5998,21 @@ describe("checkoutBooking", () => {
       expect(reminderCall?.[1]).toEqual(
         expect.objectContaining({ id: "booking-1" })
       );
-      const when = reminderCall?.[3] as Date;
+      const when = new Date(reminderCall?.[3] as Date | string | number);
       expect(when.getTime()).toBeGreaterThan(Date.now());
       expect((when.getTime() - expiredTo.getTime()) % 86_400_000).toBe(0);
+      // The chain start is guarded like every later reminder, so a flow that
+      // rewrote the booking meanwhile keeps its own job.
+      expect(db.booking.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            id: "booking-1",
+            to: expiredTo,
+            activeSchedulerReference: "job-checkout-reminder",
+            status: BookingStatus.OVERDUE,
+          },
+        })
+      );
     });
 
     it("moves the window to start now and lands ONGOING when checked out with a new end date", async () => {
@@ -28504,6 +28519,27 @@ describe("scheduleNextBookingJob with an expected state", () => {
 
     await expect(scheduleNextBookingJob(job)).resolves.toBe(true);
     expect(scheduler.cancel).not.toHaveBeenCalled();
+  });
+
+  it("also requires the expected status when one is given", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.updateMany.mockResolvedValueOnce({ count: 1 });
+
+    await scheduleNextBookingJob({
+      ...job,
+      expected: { ...job.expected, status: BookingStatus.OVERDUE },
+    });
+
+    expect(db.booking.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id: "booking-1",
+          to: job.expected.to,
+          activeSchedulerReference: "job-1",
+          status: BookingStatus.OVERDUE,
+        },
+      })
+    );
   });
 
   it("cancels the new job and reports it dropped when the booking changed meanwhile", async () => {

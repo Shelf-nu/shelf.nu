@@ -658,7 +658,11 @@ describe("checkout reminder and overdue pushes", () => {
         eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueReminder,
       },
       when: new Date("2026-10-04T17:00:00Z"),
-      expected: { to: booking.to, activeSchedulerReference: "job-overdue" },
+      expected: {
+        to: booking.to,
+        activeSchedulerReference: "job-overdue",
+        status: BookingStatus.OVERDUE,
+      },
     });
     vitest.useRealTimers();
   });
@@ -754,7 +758,11 @@ describe("checkout reminder and overdue pushes", () => {
       expect(scheduleNextBookingJob).toHaveBeenCalledWith({
         data: reminderJob.data,
         when: new Date("2026-10-06T17:00:00Z"),
-        expected: { to: booking.to, activeSchedulerReference: "job-1" },
+        expected: {
+          to: booking.to,
+          activeSchedulerReference: "job-1",
+          status: BookingStatus.OVERDUE,
+        },
       });
       expect(
         vitest.mocked(scheduleNextBookingJob).mock.invocationCallOrder[0]
