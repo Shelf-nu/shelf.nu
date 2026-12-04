@@ -27,6 +27,7 @@ vi.mock("~/modules/asset/service.server", () => ({
   getAsset: vi.fn(),
   updateAsset: vi.fn().mockResolvedValue({ id: "asset-1", title: "Camera 2" }),
   uploadAssetMainImage: vi.fn().mockResolvedValue(null),
+  commitAssetMainImage: vi.fn(({ save }: { save: () => unknown }) => save()),
 }));
 // why: the field definitions and the asset's stored values come from
 // Postgres; each case states them.

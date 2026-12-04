@@ -23,8 +23,9 @@ vi.mock("~/modules/asset/service.server", () => ({
   getAsset: vi.fn(),
   updateAsset: vi.fn().mockResolvedValue({ id: "asset-1", title: "A" }),
   uploadAssetMainImage: vi.fn().mockResolvedValue(null),
-  discardUnsavedAssetMainImage: vi.fn(),
-  deleteOtherImages: vi.fn(),
+  // why: storage cleanup around the save has its own service tests; here it
+  // only has to run the save it is handed.
+  commitAssetMainImage: vi.fn(({ save }: { save: () => unknown }) => save()),
 }));
 vi.mock("~/modules/custom-field/service.server", () => ({
   getActiveCustomFields: vi.fn().mockResolvedValue([]),
@@ -48,8 +49,7 @@ vi.mock("~/utils/emitter/send-notification.server", () => ({
 }));
 
 import {
-  deleteOtherImages,
-  discardUnsavedAssetMainImage,
+  commitAssetMainImage,
   updateAsset,
   uploadAssetMainImage,
 } from "~/modules/asset/service.server";
@@ -148,9 +148,17 @@ describe("assets.$assetId_.edit: uploaded main image", () => {
     } as never);
   });
 
-  it("saves the uploaded image in the updateAsset payload, then removes the replaced files", async () => {
+  it("saves the uploaded image in the updateAsset payload, through commitAssetMainImage", async () => {
     await action(buildArgs({ clearMainImage: "false" }));
 
+    expect(commitAssetMainImage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        upload: UPLOADED_IMAGE,
+        assetId: "asset-1",
+        userId: "user-1",
+        organizationId: "org-1",
+      })
+    );
     expect(updateAsset).toHaveBeenCalledTimes(1);
     expect(updateAsset).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -160,15 +168,9 @@ describe("assets.$assetId_.edit: uploaded main image", () => {
         mainImageExpiration: UPLOADED_IMAGE.mainImageExpiration,
       })
     );
-    expect(deleteOtherImages).toHaveBeenCalledWith({
-      userId: "user-1",
-      assetId: "asset-1",
-      data: { path: UPLOADED_IMAGE.path },
-    });
-    expect(discardUnsavedAssetMainImage).not.toHaveBeenCalled();
   });
 
-  it("keeps the old image files and discards the upload when updateAsset refuses the edit", async () => {
+  it("reports the refusal when updateAsset refuses the edit", async () => {
     vi.mocked(updateAsset).mockRejectedValueOnce(
       new Error("Asset is placed at multiple locations")
     );
@@ -176,11 +178,6 @@ describe("assets.$assetId_.edit: uploaded main image", () => {
     const response = await action(buildArgs({ clearMainImage: "false" }));
 
     expect((response as { init?: { status?: number } }).init?.status).toBe(500);
-    expect(deleteOtherImages).not.toHaveBeenCalled();
-    expect(discardUnsavedAssetMainImage).toHaveBeenCalledWith({
-      assetId: "asset-1",
-      organizationId: "org-1",
-      upload: UPLOADED_IMAGE,
-    });
+    expect(updateAsset).toHaveBeenCalledTimes(1);
   });
 });

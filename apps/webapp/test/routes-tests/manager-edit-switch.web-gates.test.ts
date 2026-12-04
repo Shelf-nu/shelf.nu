@@ -204,6 +204,7 @@ vi.mock("~/modules/asset/service.server", () => ({
   updateAsset: vi.fn(async () => ({ id: "asset-1" })),
   updateAssetMainImage: vi.fn(async () => false),
   uploadAssetMainImage: vi.fn(async () => null),
+  commitAssetMainImage: vi.fn(({ save }: { save: () => unknown }) => save()),
 }));
 
 // why: the form routes resolve category-driven custom fields from the

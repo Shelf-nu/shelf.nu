@@ -123,6 +123,19 @@ export async function action({ request }: ActionFunctionArgs) {
       );
     }
 
+    // Verify location exists and belongs to org
+    const location = await db.location.findFirst({
+      where: { id: locationId, organizationId },
+      select: { id: true, name: true },
+    });
+
+    if (!location) {
+      return data(
+        { error: { message: "Location not found" } },
+        { status: 404 }
+      );
+    }
+
     // A request without `quantity` does not name the units to place, so it
     // must not merge a multi-placed pool into one location. Re-checked under
     // the asset lock below.
@@ -135,19 +148,6 @@ export async function action({ request }: ActionFunctionArgs) {
         ).length,
         clearsLocation: false,
       });
-    }
-
-    // Verify location exists and belongs to org
-    const location = await db.location.findFirst({
-      where: { id: locationId, organizationId },
-      select: { id: true, name: true },
-    });
-
-    if (!location) {
-      return data(
-        { error: { message: "Location not found" } },
-        { status: 404 }
-      );
     }
 
     // why: short-circuit when the write would not change anything — same

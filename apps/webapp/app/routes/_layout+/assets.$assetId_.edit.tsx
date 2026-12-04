@@ -17,8 +17,7 @@ import type { HeaderData } from "~/components/layout/header/types";
 import { Button } from "~/components/shared/button";
 import { db } from "~/database/db.server";
 import {
-  deleteOtherImages,
-  discardUnsavedAssetMainImage,
+  commitAssetMainImage,
   getAllEntriesForCreateAndEdit,
   getAsset,
   updateAsset,
@@ -313,9 +312,9 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
      * `updateAsset` call below, in the same write as every other field.
      * `updateAsset` can still refuse the edit (kit-managed location, a pool
      * placed at several locations, quantity over pool, barcode gating,
-     * preferred-barcode membership), and the edit must be all-or-nothing: a
-     * refused save keeps the old image, and the old image files are removed
-     * only once the save succeeds.
+     * preferred-barcode membership), and the edit must be all-or-nothing:
+     * `commitAssetMainImage` removes the upload when the save is refused and
+     * the replaced image files only once it succeeds.
      */
     const uploadedImage = await uploadAssetMainImage({
       request,
@@ -368,60 +367,48 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       ? extractBarcodesFromFormData(formData)
       : undefined;
 
-    try {
-      await updateAsset({
-        id,
-        title,
-        description,
-        categoryId: category ? category : "uncategorized",
-        assetModelId: assetModelId || null,
-        tags,
-        newLocationId,
-        currentLocationId,
-        userId: authSession.userId,
-        customFieldsValues,
-        barcodes,
-        // Only honor preferredBarcodeId when the org has the barcode add-on.
-        // The UI hides the selector otherwise; this is defense-in-depth.
-        preferredBarcodeId: canUseBarcodes ? preferredBarcodeId : undefined,
-        valuation,
-        organizationId,
-        request,
-        quantity,
-        minQuantity,
-        consumptionType,
-        unitOfMeasure,
-        // Saved inside updateAsset's transaction, see `uploadedImage`.
-        ...(uploadedImage && {
-          mainImage: uploadedImage.mainImage,
-          mainImageExpiration: uploadedImage.mainImageExpiration,
-          thumbnailImage: uploadedImage.thumbnailImage,
-        }),
-        // Nulled inside updateAsset's transaction, see `shouldClearImage`.
-        ...(shouldClearImage && {
-          mainImage: null,
-          mainImageExpiration: null,
-          thumbnailImage: null,
-        }),
-      });
-    } catch (cause) {
-      if (uploadedImage) {
-        await discardUnsavedAssetMainImage({
-          assetId: id,
+    await commitAssetMainImage({
+      upload: uploadedImage,
+      assetId: id,
+      userId: authSession.userId,
+      organizationId,
+      save: () =>
+        updateAsset({
+          id,
+          title,
+          description,
+          categoryId: category ? category : "uncategorized",
+          assetModelId: assetModelId || null,
+          tags,
+          newLocationId,
+          currentLocationId,
+          userId: authSession.userId,
+          customFieldsValues,
+          barcodes,
+          // Only honor preferredBarcodeId when the org has the barcode add-on.
+          // The UI hides the selector otherwise; this is defense-in-depth.
+          preferredBarcodeId: canUseBarcodes ? preferredBarcodeId : undefined,
+          valuation,
           organizationId,
-          upload: uploadedImage,
-        });
-      }
-      throw cause;
-    }
-
-    if (uploadedImage) {
-      await deleteOtherImages({
-        userId: authSession.userId,
-        assetId: id,
-        data: { path: uploadedImage.path },
-      });
-    }
+          request,
+          quantity,
+          minQuantity,
+          consumptionType,
+          unitOfMeasure,
+          // Saved inside updateAsset's transaction, see `uploadedImage`.
+          ...(uploadedImage && {
+            mainImage: uploadedImage.mainImage,
+            mainImageExpiration: uploadedImage.mainImageExpiration,
+            thumbnailImage: uploadedImage.thumbnailImage,
+          }),
+          // Nulled inside updateAsset's transaction, see `shouldClearImage`.
+          ...(shouldClearImage && {
+            mainImage: null,
+            mainImageExpiration: null,
+            thumbnailImage: null,
+          }),
+        }),
+    });
 
     sendNotification({
       title: "Asset updated",

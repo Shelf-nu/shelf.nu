@@ -5281,8 +5281,9 @@ export async function uploadAssetMainImage({
 }
 
 /**
- * Removes the files of an uploaded main image whose save was refused, so they
- * do not sit in storage unreferenced. Leaves them alone when the asset already
+/**
+ * Removes the files of an uploaded main image whose save failed, so they do
+ * not sit in storage unreferenced. Leaves them alone when the asset already
  * shows that image: a save can fail after its transaction committed (a later
  * note write, say), and removing the files then would break the saved photo.
  * Best effort, never rejects.
@@ -5290,6 +5291,8 @@ export async function uploadAssetMainImage({
  * @param params.assetId - The asset the image was uploaded for
  * @param params.organizationId - The asset's workspace
  * @param params.upload - The image `uploadAssetMainImage` returned
+ * @returns `true` when the asset shows the image (its files were kept),
+ *   `false` otherwise, including when the read or the removal failed
  */
 export async function discardUnsavedAssetMainImage({
   assetId,
@@ -5299,7 +5302,7 @@ export async function discardUnsavedAssetMainImage({
   assetId: string;
   organizationId: Organization["id"];
   upload: UploadedAssetMainImage;
-}): Promise<void> {
+}): Promise<boolean> {
   try {
     const asset = await db.asset.findFirst({
       // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: reads which image the asset shows, whatever its archive state
@@ -5308,7 +5311,7 @@ export async function discardUnsavedAssetMainImage({
     });
     const fileName = extractMainImageName(upload.path);
     if (fileName && asset?.mainImage?.includes(fileName)) {
-      return;
+      return true;
     }
 
     const paths = [upload.path, upload.thumbnailPath].filter(
@@ -5324,21 +5327,90 @@ export async function discardUnsavedAssetMainImage({
     Logger.error(
       new ShelfError({
         cause,
-        message: "Could not remove an asset image whose save was refused",
+        message: "Could not remove an asset image whose save failed",
         additionalData: { assetId, path: upload.path },
         label,
         shouldBeCaptured: false,
       })
     );
   }
+  return false;
+}
+
+/**
+ * Runs the write that saves an uploaded main image on the asset, and keeps
+ * storage in step with its outcome:
+ *
+ * - the write succeeds: the images the upload replaces are removed;
+ * - the write fails: the upload is removed and the error is rethrown, so a
+ *   refused edit keeps the old image and its files. When the asset shows the
+ *   new image anyway (the write failed after its transaction committed), the
+ *   upload is kept and the replaced images are removed instead.
+ *
+ * `save` must write the upload's `mainImage`, `thumbnailImage` and
+ * `mainImageExpiration` together with any other change, in one write.
+ *
+ * @param params.upload - The image `uploadAssetMainImage` returned, or `null`
+ *   when the request carried none (`save` then runs on its own)
+ * @param params.assetId - The asset being saved
+ * @param params.userId - The uploader, whose folder holds the replaced images
+ * @param params.organizationId - The asset's workspace
+ * @param params.keepOtherImages - True for a new asset, which has no other
+ *   images to remove
+ * @param params.save - The write
+ * @returns What `save` returned
+ * @throws Whatever `save` threw
+ */
+export async function commitAssetMainImage<T>({
+  upload,
+  assetId,
+  userId,
+  organizationId,
+  keepOtherImages = false,
+  save,
+}: {
+  upload: UploadedAssetMainImage | null;
+  assetId: string;
+  userId: User["id"];
+  organizationId: Organization["id"];
+  keepOtherImages?: boolean;
+  save: () => Promise<T>;
+}): Promise<T> {
+  if (!upload) {
+    return save();
+  }
+
+  const removeReplacedImages = async () => {
+    if (!keepOtherImages) {
+      await deleteOtherImages({ userId, assetId, data: { path: upload.path } });
+    }
+  };
+
+  let result: T;
+  try {
+    result = await save();
+  } catch (cause) {
+    const savedAnyway = await discardUnsavedAssetMainImage({
+      assetId,
+      organizationId,
+      upload,
+    });
+    if (savedAnyway) {
+      await removeReplacedImages();
+    }
+    throw cause;
+  }
+
+  await removeReplacedImages();
+  return result;
 }
 
 /**
  * Stores a new main image from a multipart request and saves it on the asset
  * at once, then removes the images it replaces. For flows where the image is
  * the only change. A form that saves other fields too uploads with
- * `uploadAssetMainImage` and saves the image in the same `updateAsset` call,
- * so a refused save keeps the old image.
+ * `uploadAssetMainImage` and saves the image in the same `updateAsset` call
+ * through `commitAssetMainImage`, so a refused save keeps the old image.
  *
  * @returns `true` when the request carried an image, `false` when it did not
  * @throws {ShelfError} When the asset is archived, or the upload or save fails
@@ -5368,17 +5440,24 @@ export async function updateAssetMainImage({
   }
 
   try {
-    await updateAsset({
-      id: assetId,
-      mainImage: upload.mainImage,
-      thumbnailImage: upload.thumbnailImage,
-      mainImageExpiration: upload.mainImageExpiration,
+    await commitAssetMainImage({
+      upload,
+      assetId,
       userId,
       organizationId,
-      request,
+      keepOtherImages: isNewAsset,
+      save: () =>
+        updateAsset({
+          id: assetId,
+          mainImage: upload.mainImage,
+          thumbnailImage: upload.thumbnailImage,
+          mainImageExpiration: upload.mainImageExpiration,
+          userId,
+          organizationId,
+          request,
+        }),
     });
   } catch (cause) {
-    await discardUnsavedAssetMainImage({ assetId, organizationId, upload });
     const isShelfError = isLikeShelfError(cause);
     throw new ShelfError({
       cause,
@@ -5388,11 +5467,6 @@ export async function updateAssetMainImage({
       additionalData: { assetId, userId, field: "mainImage" },
       label,
     });
-  }
-
-  // A new asset has no other images to remove.
-  if (!isNewAsset) {
-    await deleteOtherImages({ userId, assetId, data: { path: upload.path } });
   }
 
   return true;

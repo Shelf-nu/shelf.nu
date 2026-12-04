@@ -42,6 +42,7 @@ vi.mock("~/modules/asset/service.server", () => ({
   getAsset: vi.fn(),
   updateAsset: vi.fn(),
   uploadAssetMainImage: vi.fn().mockResolvedValue(null),
+  commitAssetMainImage: vi.fn(({ save }: { save: () => unknown }) => save()),
 }));
 
 // why: only the model read is stubbed (it is Prisma); the fill keeps its real

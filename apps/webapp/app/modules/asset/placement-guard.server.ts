@@ -53,8 +53,8 @@ export function assertLocationChangeKeepsPlacements({
     cause: null,
     title: "Asset is placed at multiple locations",
     message: clearsLocation
-      ? `This asset is placed at ${manualPlacementCount} locations. Clearing its location here would remove every placement. Use the manage placements dialog to move units between locations instead.`
-      : `This asset is placed at ${manualPlacementCount} locations. Changing its location here would move every placed unit to the new location. Use the manage placements dialog to move units between locations instead.`,
+      ? `This asset is placed at ${manualPlacementCount} locations. Clearing its location here would remove every placement. Use Manage placements to move units between locations instead.`
+      : `This asset is placed at ${manualPlacementCount} locations. Changing its location here would move every placed unit to the new location. Use Manage placements to move units between locations instead.`,
     additionalData: { assetId, manualPlacementCount },
     label: "Assets",
     status: 400,

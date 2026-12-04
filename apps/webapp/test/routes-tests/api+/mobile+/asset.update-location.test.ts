@@ -674,6 +674,21 @@ describe("multi-placed pool without a quantity", () => {
     expect(createNote).not.toHaveBeenCalled();
   });
 
+  it("reports an unknown location before the placement refusal", async () => {
+    vi.mocked(db.asset.findUnique).mockResolvedValue(
+      qtyAsset({ assetLocations: twoPlacements }) as never
+    );
+    vi.mocked(db.location.findFirst).mockResolvedValue(null);
+
+    const { body, status } = await callAction({
+      assetId: "asset-1",
+      locationId: "loc-elsewhere",
+    });
+
+    expect(status).toBe(404);
+    expect(body.error?.message).toBe("Location not found");
+  });
+
   it("re-checks under the lock for a placement added mid-request", async () => {
     // One placement when the request is read, two once the asset is locked.
     tx.assetLocation.findMany.mockResolvedValue(twoPlacements);
