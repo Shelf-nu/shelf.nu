@@ -15,6 +15,18 @@
         ]
       }
     ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/git-push-guard.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "Edit|Write|MultiEdit",
@@ -78,20 +90,6 @@
       "Edit(**/.env.*)"
     ],
     "ask": [
-      "Bash(git push *--force*)",
-      "Bash(git push -f:*)",
-      "Bash(git push * -f)",
-      "Bash(git push * -f *)",
-      "Bash(git push * +*)",
-      "Bash(git push -uf:*)",
-      "Bash(git push * -uf)",
-      "Bash(git push * -uf *)",
-      "Bash(git push * -fu)",
-      "Bash(git push * -fu *)",
-      "Bash(git push *--mirror*)",
-      "Bash(git push *--delete*)",
-      "Bash(git push -d *)",
-      "Bash(git push * -d *)",
       "Bash(git reset --hard:*)",
       "Bash(git branch -D:*)",
       "Bash(git clean -f:*)",
