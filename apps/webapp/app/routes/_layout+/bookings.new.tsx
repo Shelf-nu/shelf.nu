@@ -16,7 +16,13 @@ import { db } from "~/database/db.server";
 import { hasGetAllValue } from "~/hooks/use-model-filters";
 import { useRoleAccess } from "~/hooks/use-role-access";
 import { useUserData } from "~/hooks/use-user-data";
+import { resolveAssetIdsForBulkOperation } from "~/modules/asset/bulk-operations-helper.server";
+import { lastAuditDateAccessFor } from "~/modules/asset/last-audit-date-access.server";
+import { resolveBookableListScope } from "~/modules/asset/list-scope.server";
+import { custodySearchScopeFor } from "~/modules/asset/search-union.server";
 import { isQuantityTracked } from "~/modules/asset/utils";
+import { CurrentSearchParamsSchema } from "~/modules/asset/utils.server";
+import { getAssetIndexSettings } from "~/modules/asset-index-settings/service.server";
 import { resolveBookingCustodian } from "~/modules/booking/booking-custodian.server";
 import { DRAFT_CREATED_MESSAGE } from "~/modules/booking/constants";
 import type { KitSliceSpec } from "~/modules/booking/service.server";
@@ -35,6 +41,7 @@ import {
 import {
   getTeamMemberForForm,
   getTeamMembersForNotify,
+  scopeCustodianFilterIds,
 } from "~/modules/team-member/service.server";
 import { getWorkingHoursForOrganization } from "~/modules/working-hours/service.server";
 import styles from "~/styles/layout/bookings.new.css?url";
@@ -51,6 +58,7 @@ import {
   getCurrentSearchParams,
   parseData,
 } from "~/utils/http.server";
+import { ALL_SELECTED_KEY } from "~/utils/list";
 import { isPersonalOrg } from "~/utils/organization";
 import {
   PermissionAction,
@@ -67,13 +75,18 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const { userId } = authSession;
 
   try {
-    const { organizationId, currentOrganization, access } =
-      await requirePermission({
-        userId: authSession?.userId,
-        request,
-        entity: PermissionEntity.booking,
-        action: PermissionAction.create,
-      });
+    const {
+      organizationId,
+      currentOrganization,
+      canUseBarcodes,
+      role,
+      access,
+    } = await requirePermission({
+      userId: authSession?.userId,
+      request,
+      entity: PermissionEntity.booking,
+      action: PermissionAction.create,
+    });
 
     if (isPersonalOrg(currentOrganization)) {
       throw new ShelfError({
@@ -147,13 +160,18 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const { userId } = authSession;
 
   try {
-    const { organizationId, currentOrganization, access } =
-      await requirePermission({
-        userId: authSession?.userId,
-        request,
-        entity: PermissionEntity.booking,
-        action: PermissionAction.create,
-      });
+    const {
+      organizationId,
+      currentOrganization,
+      canUseBarcodes,
+      role,
+      access,
+    } = await requirePermission({
+      userId: authSession?.userId,
+      request,
+      entity: PermissionEntity.booking,
+      action: PermissionAction.create,
+    });
 
     // SECURITY: mirror the loader guard on the action. Bookings cannot be
     // created in personal workspaces; without this check a crafted POST could
@@ -193,7 +211,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
         workingHours,
         bookingSettings,
         bypassTimeLimits: access.policy.bookings.bypassTimeLimits,
-      }),
+      }).and(CurrentSearchParamsSchema),
       {
         // Expected user-input validation (e.g. "Start date must be at least N
         // hours from now") — a 400, not a server error. Don't capture to
@@ -209,6 +227,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
       assetIds,
       description,
       tags: commaSeparatedTags,
+      currentSearchParams,
       // Use the schema-coerced instants rather than re-parsing the raw form
       // field: `coerceLocalDate` accepts second precision via `fromISO`, while
       // DATE_TIME_FORMAT is minute-only, so a value the schema accepted could
@@ -269,6 +288,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
     let standaloneAssetIds = assetIds?.length ? assetIds : [];
     /** Archived kit members left out of the booking, for the toast below. */
     let archivedMembersLeftOut = 0;
+    const kitMemberIds = new Set<string>();
 
     if (kitIds.length > 0) {
       [kitSlices, archivedMembersLeftOut] = await Promise.all([
@@ -291,8 +311,9 @@ export async function action({ context, request }: ActionFunctionArgs) {
           shouldBeCaptured: false,
         });
       }
-      // Subtract kit members so a kit member is never written as BOTH a kit
-      // slice and a standalone row (which would duplicate it on the booking).
+      // Collect kit members so they can be subtracted from standaloneAssetIds
+      // after any select-all expansion (otherwise a kit member would be written
+      // as BOTH a kit slice and a standalone row).
       // Read the membership itself, not `kitSlices`: those leave out archived
       // members (a kit books without them), and an archived member left in the
       // standalone bucket makes `createBooking` refuse the whole booking.
@@ -300,7 +321,49 @@ export async function action({ context, request }: ActionFunctionArgs) {
         where: { kitId: { in: kitIds }, kit: { organizationId } },
         select: { assetId: true },
       });
-      const kitMemberIds = new Set(kitMemberships.map((m) => m.assetId));
+      for (const membership of kitMemberships) {
+        kitMemberIds.add(membership.assetId);
+      }
+    }
+
+    if (standaloneAssetIds.includes(ALL_SELECTED_KEY)) {
+      const savedSettings = await getAssetIndexSettings({
+        userId,
+        organizationId,
+        canUseBarcodes,
+        role,
+      });
+      const settings = access.policy.ui.advancedAssetIndex
+        ? savedSettings
+        : { ...savedSettings, mode: "SIMPLE" as const };
+      const searchParams = new URLSearchParams(currentSearchParams ?? "");
+      standaloneAssetIds = await resolveAssetIdsForBulkOperation({
+        assetIds: standaloneAssetIds,
+        organizationId,
+        currentSearchParams,
+        settings,
+        timeZone: prefs.timeZone,
+        allowedTeamMemberIds: access.custody.seeAll
+          ? "all"
+          : await scopeCustodianFilterIds({
+              teamMemberIds: searchParams.getAll("teamMember"),
+              canSeeAllCustody: false,
+              userId,
+              organizationId,
+            }),
+        custodySearchScope: custodySearchScopeFor({
+          canSeeAllCustody: access.custody.seeAll,
+          userId,
+        }),
+        lastAuditDateAccess: lastAuditDateAccessFor(
+          access,
+          currentOrganization
+        ),
+        bookableScope: resolveBookableListScope({ access, userId }),
+      });
+    }
+
+    if (kitMemberIds.size > 0) {
       standaloneAssetIds = standaloneAssetIds.filter(
         (id) => !kitMemberIds.has(id)
       );
