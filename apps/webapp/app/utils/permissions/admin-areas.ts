@@ -36,6 +36,10 @@ export const ADMIN_AREA_GATES = {
     entity: PermissionEntity.assetReminders,
     action: PermissionAction.read,
   },
+  problemReports: {
+    entity: PermissionEntity.problemReport,
+    action: PermissionAction.read,
+  },
   reports: { entity: PermissionEntity.reports, action: PermissionAction.read },
   createAsset: {
     entity: PermissionEntity.asset,

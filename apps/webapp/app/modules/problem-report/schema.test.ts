@@ -77,7 +77,7 @@ describe("problemReportContentSchema", () => {
 
     expect(result.success).toBe(false);
     expect(result.error?.issues[0]?.message).toBe(
-      "Describe the problem in at least 3 characters."
+      "Describe the issue in at least 3 characters."
     );
   });
 });
