@@ -1016,15 +1016,13 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
      * from "fully out" for QT assets that span multiple slices (kit +
      * standalone, or several kit slices).
      */
-    // Legacy / all-at-once checkout fallback. A quick checkout flips the asset
-    // status to CHECKED_OUT but writes NO `PartialBookingCheckout` rows, so the
-    // progressive `checkedOutByBookingAsset` counters are all 0 even though every
-    // booked unit is physically out. An ONGOING/OVERDUE booking with ZERO
-    // checkout sessions can ONLY have reached that state via the all-at-once flow
-    // (the progressive flow always writes a session row per batch), so treat every
-    // booked unit as out → remaining 0. Without this the inline math reports
-    // `booked − 0 = booked` and wrongly offers a fully-out QT asset for more
-    // checkout in the bulk-checkout dialog + scanner drawer.
+    // `checkedOutByBookingAsset` reads both the check-out sessions and each
+    // slice's own markers, so a slice the Check out button sent out (no
+    // session) already counts its units. The fallback below covers only a
+    // slice that carries no markers either while the asset reads CHECKED_OUT:
+    // every booked unit is then treated as out (remaining 0), so the
+    // bulk-checkout dialog and scanner drawer never offer a fully-out QT asset
+    // for more checkout.
     //
     // Decided PER ASSET, not per booking: an asset ADDED after that checkout is
     // still AVAILABLE and genuinely has units left (GitHub #2815), and an asset
@@ -1105,9 +1103,9 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
           dispositionBreakdown:
             (bookingAssetId && breakdownByBookingAsset.get(bookingAssetId)) ||
             emptyBreakdown(),
-          // Per-row units already checked OUT via progressive checkout.
-          // 0 for non-qty rows and for rows with no PartialBookingCheckout
-          // entries yet. Drives the "partially checked out, no returns yet"
+          // Per-row units already checked OUT, from the check-out sessions
+          // and the slice's own markers. 0 for non-qty rows and for slices
+          // that have not gone out. Drives the "partially checked out, no returns yet"
           // badge + the `{checkedOut}/{booked}` Qty-column display.
           checkedOutQuantity: bookingAssetId
             ? checkedOutByBookingAsset.get(bookingAssetId) ?? 0

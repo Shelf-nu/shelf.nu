@@ -137,6 +137,61 @@ describe("computeBookingSliceUnitCounts", () => {
     expect(dispositionedByBookingAsset.get("ba-kit")).toBe(2);
   });
 
+  it("never counts more units out than a slice booked, though its counter adds up every trip", () => {
+    // Booked 3: all 3 went out, 2 came back, 2 went out again.
+    const { checkedOutByBookingAsset } = computeBookingSliceUnitCounts({
+      bookingAssetRowsByAsset: new Map<string, QtyBookingAssetRow[]>([
+        [
+          "batteries",
+          [
+            {
+              id: "ba-standalone",
+              quantity: 3,
+              assetKitId: null,
+              checkedOutAt: OUT_AT,
+              checkedOutQuantity: 5,
+            },
+          ],
+        ],
+      ]),
+      dispositionLogs: [],
+      checkoutSessions: [],
+    });
+
+    expect(checkedOutByBookingAsset.get("ba-standalone")).toBe(3);
+  });
+
+  it("takes whichever of the sessions and the markers says more units left", () => {
+    const counts = (sessionUnits: number, counter: number) =>
+      computeBookingSliceUnitCounts({
+        bookingAssetRowsByAsset: new Map<string, QtyBookingAssetRow[]>([
+          [
+            "batteries",
+            [
+              {
+                id: "ba-standalone",
+                quantity: 3,
+                assetKitId: null,
+                checkedOutAt: OUT_AT,
+                checkedOutQuantity: counter,
+              },
+            ],
+          ],
+        ]),
+        dispositionLogs: [],
+        checkoutSessions: [
+          {
+            assetIds: ["batteries"],
+            quantities: [sessionUnits],
+            bookingAssetIds: ["ba-standalone"],
+          },
+        ],
+      }).checkedOutByBookingAsset.get("ba-standalone");
+
+    expect(counts(3, 1)).toBe(3);
+    expect(counts(1, 3)).toBe(3);
+  });
+
   it("spreads untagged dispositions across one shared capacity per slice", () => {
     const { dispositionedByBookingAsset, breakdownByBookingAsset } =
       computeBookingSliceUnitCounts({

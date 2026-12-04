@@ -83,7 +83,9 @@ export type BookingSliceUnitCounts = {
  *
  * A slice's checked-out units are the larger of what its check-out sessions
  * put on it and what its own markers say left (`resolveSentUnits`): the Check
- * out button stamps the markers and writes no session.
+ * out button stamps the markers and writes no session. The marker figure is
+ * capped at the slice's booked units, because the stored counter adds up every
+ * trip the slice makes.
  *
  * A log or session entry that names its slice lands on that slice. One that
  * names only the asset is spread across the asset's slices, standalone first,
@@ -168,14 +170,19 @@ export function computeBookingSliceUnitCounts({
     });
     // The Check out button writes no session, so a slice it sent out is
     // counted from its own markers. Sessions still place untagged scans on
-    // the slices; whichever record says more units left wins.
+    // the slices; whichever record says more units left wins. The stored
+    // counter adds up every trip, so it is capped at the slice's booked units:
+    // this count is how far through the booking the slice is, never more.
     for (const row of rows) {
       const fromSessions = checkedOut.get(row.id) ?? 0;
-      const fromMarkers = resolveSentUnits({
-        quantity: row.quantity,
-        checkedOutAt: row.checkedOutAt ? new Date(row.checkedOutAt) : null,
-        checkedOutQuantity: row.checkedOutQuantity,
-      });
+      const fromMarkers = Math.min(
+        row.quantity,
+        resolveSentUnits({
+          quantity: row.quantity,
+          checkedOutAt: row.checkedOutAt ? new Date(row.checkedOutAt) : null,
+          checkedOutQuantity: row.checkedOutQuantity,
+        })
+      );
       checkedOutByBookingAsset.set(row.id, Math.max(fromSessions, fromMarkers));
     }
   }

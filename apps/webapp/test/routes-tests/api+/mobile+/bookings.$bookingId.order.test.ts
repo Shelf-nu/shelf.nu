@@ -197,6 +197,8 @@ function slice({
   quantity = 1,
   kit,
   memberships = [],
+  checkedOutAt = null,
+  checkedOutQuantity = 0,
 }: {
   id: string;
   assetId: string;
@@ -206,6 +208,9 @@ function slice({
   quantity?: number;
   kit?: { membershipId: string; kit: Kit };
   memberships?: Array<{ id: string; kit: Kit }>;
+  /** Stamped when the slice went out; the Check out button writes no session. */
+  checkedOutAt?: Date | null;
+  checkedOutQuantity?: number;
 }): SliceFixture {
   const assetKits = kit
     ? [{ id: kit.membershipId, kit: kit.kit }, ...memberships]
@@ -214,6 +219,8 @@ function slice({
     id,
     quantity,
     assetKitId: kit?.membershipId ?? null,
+    checkedOutAt,
+    checkedOutQuantity,
     asset: {
       id: assetId,
       title,
@@ -417,6 +424,29 @@ describe("GET /api/mobile/bookings/:bookingId — asset order", () => {
     expect(order).toEqual(
       websiteOrder({ status: "ONGOING", slices, sessions })
     );
+  });
+
+  it("judges a quantity-tracked row the Check out button sent out by its own markers", async () => {
+    const slices = [
+      slice({ id: "ba-tape", assetId: "tape", title: "Tape" }),
+      // All four units went out with the button: no session, and the asset
+      // reads AVAILABLE once another slice of it comes back.
+      slice({
+        id: "ba-sandbags",
+        assetId: "sandbags",
+        title: "Sandbags",
+        type: "QUANTITY_TRACKED",
+        quantity: 4,
+        checkedOutAt: new Date("2026-09-01T09:00:00.000Z"),
+        checkedOutQuantity: 4,
+      }),
+    ];
+    findFirstMock.mockResolvedValue(bookingRow("ONGOING", slices));
+
+    const order = (await getBooking()).assets.map((asset) => asset.id);
+
+    expect(order).toEqual(["tape", "sandbags"]);
+    expect(order).toEqual(websiteOrder({ status: "ONGOING", slices }));
   });
 
   it("sinks a fully checked-out kit as one unit, its members together, and orders the kits to match", async () => {
