@@ -104,6 +104,8 @@ vitest.mock("./notification-recipients.server", async (importOriginal) => {
 vitest.mock("./email-helpers", () => ({
   checkoutReminderEmailContent: vitest.fn().mockReturnValue(""),
   overdueBookingEmailContent: vitest.fn().mockReturnValue(""),
+  overdueReminderEmailContent: vitest.fn().mockReturnValue(""),
+  overdueReminderHeading: vitest.fn().mockReturnValue(""),
   sendCheckinReminder: vitest.fn().mockResolvedValue(undefined),
 }));
 
@@ -616,6 +618,149 @@ describe("checkout reminder and overdue pushes", () => {
         },
       ],
     ]);
+  });
+  it("starts the daily reminders one day after the end", async () => {
+    // The overdue job runs at the booking's end
+    vitest.useFakeTimers({ toFake: ["Date"] });
+    vitest.setSystemTime(new Date("2026-10-03T17:00:02Z"));
+    //@ts-expect-error missing vitest type
+    db.booking.update.mockResolvedValue({
+      ...booking,
+      status: BookingStatus.OVERDUE,
+      activeSchedulerReference: "job-overdue",
+    });
+
+    await workerHandler({
+      data: {
+        id: "booking-1",
+        hints,
+        eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueHandler,
+      },
+    });
+
+    expect(scheduleNextBookingJob).toHaveBeenCalledWith({
+      data: {
+        id: "booking-1",
+        hints,
+        eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueReminder,
+      },
+      when: new Date("2026-10-04T17:00:00Z"),
+      expected: { to: booking.to, activeSchedulerReference: "job-overdue" },
+    });
+    vitest.useRealTimers();
+  });
+
+  /**
+   * The daily reminder: fires two days and a minute after the booking's end,
+   * while the booking is still out.
+   */
+  describe("daily overdue reminder", () => {
+    const reminderJob = {
+      data: {
+        id: "booking-1",
+        hints,
+        eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueReminder,
+      },
+    };
+
+    beforeEach(() => {
+      vitest.useFakeTimers({ toFake: ["Date"] });
+      vitest.setSystemTime(new Date("2026-10-05T17:01:00Z"));
+    });
+
+    afterEach(() => {
+      vitest.useRealTimers();
+    });
+
+    function overdueBooking(overrides: Record<string, unknown> = {}) {
+      return {
+        ...booking,
+        status: BookingStatus.OVERDUE,
+        activeSchedulerReference: "job-1",
+        ...overrides,
+      };
+    }
+
+    it("emails every recipient and pushes the custodian while the booking is overdue", async () => {
+      //@ts-expect-error missing vitest type
+      db.booking.findFirstOrThrow.mockResolvedValue(overdueBooking());
+
+      await workerHandler(reminderJob);
+
+      expect(sendEmail).toHaveBeenCalledTimes(3);
+      expect(vitest.mocked(sendEmail).mock.calls[0][0].subject).toBe(
+        "⚠️ Still overdue (Field kit) - shelf.nu"
+      );
+      expect(vitest.mocked(sendPush).mock.calls).toEqual([
+        [
+          expect.objectContaining({
+            userIds: ["custodian-1"],
+            title: "⚠️ Still overdue (Field kit)",
+            url: "/bookings/booking-1?orgId=org-1",
+          }),
+        ],
+      ]);
+      expect(createSystemBookingNote).not.toHaveBeenCalled();
+    });
+
+    it("queues the next reminder at the end's time of day, before notifying anyone", async () => {
+      //@ts-expect-error missing vitest type
+      db.booking.findFirstOrThrow.mockResolvedValue(overdueBooking());
+
+      await workerHandler(reminderJob);
+
+      expect(scheduleNextBookingJob).toHaveBeenCalledWith({
+        data: reminderJob.data,
+        when: new Date("2026-10-06T17:00:00Z"),
+        expected: { to: booking.to, activeSchedulerReference: "job-1" },
+      });
+      expect(
+        vitest.mocked(scheduleNextBookingJob).mock.invocationCallOrder[0]
+      ).toBeLessThan(vitest.mocked(sendEmail).mock.invocationCallOrder[0]);
+    });
+
+    it.each([
+      BookingStatus.COMPLETE,
+      BookingStatus.ONGOING,
+      BookingStatus.CANCELLED,
+      BookingStatus.ARCHIVED,
+    ])("stops the chain once the booking is %s", async (status) => {
+      //@ts-expect-error missing vitest type
+      db.booking.findFirstOrThrow.mockResolvedValue(overdueBooking({ status }));
+
+      await workerHandler(reminderJob);
+
+      expect(sendEmail).not.toHaveBeenCalled();
+      expect(sendPush).not.toHaveBeenCalled();
+      expect(scheduleNextBookingJob).not.toHaveBeenCalled();
+    });
+
+    it("stops when the booking has no end date", async () => {
+      //@ts-expect-error missing vitest type
+      db.booking.findFirstOrThrow.mockResolvedValue(
+        overdueBooking({ to: null })
+      );
+
+      await workerHandler(reminderJob);
+
+      expect(sendEmail).not.toHaveBeenCalled();
+      expect(sendPush).not.toHaveBeenCalled();
+      expect(scheduleNextBookingJob).not.toHaveBeenCalled();
+    });
+
+    it("sends nobody anything when queuing the next reminder fails", async () => {
+      //@ts-expect-error missing vitest type
+      db.booking.findFirstOrThrow.mockResolvedValue(overdueBooking());
+      vitest
+        .mocked(scheduleNextBookingJob)
+        .mockRejectedValueOnce(new Error("queue down"));
+
+      await workerHandler(reminderJob);
+
+      expect(sendEmail).not.toHaveBeenCalled();
+      expect(sendPush).not.toHaveBeenCalled();
+      expect(Logger.error).toHaveBeenCalledTimes(1);
+    });
   });
 });
 

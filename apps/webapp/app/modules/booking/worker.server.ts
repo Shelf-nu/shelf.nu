@@ -24,9 +24,12 @@ import {
 import {
   checkoutReminderEmailContent,
   overdueBookingEmailContent,
+  overdueReminderEmailContent,
+  overdueReminderHeading,
   sendCheckinReminder,
 } from "./email-helpers";
 import { getBookingNotificationRecipients } from "./notification-recipients.server";
+import { daysOverdue, nextOverdueReminderAt } from "./overdue-reminder";
 import { sendBookingPushToCustodian } from "./push.server";
 import {
   createStatusTransitionNote,
@@ -184,6 +187,39 @@ const checkinReminder = async ({ data }: PgBoss.Job<SchedulerData>) => {
   }
 };
 
+/**
+ * Queues the next daily overdue reminder for a booking, at the next
+ * `booking.to + N days` still in the future. The `expected` guard drops the
+ * new job if the booking's end or pending job changed meanwhile (a check-in,
+ * cancel or extension clears or replaces `activeSchedulerReference`), so a
+ * resolved booking is never left with a live reminder.
+ *
+ * @param booking - The overdue booking, with its live end and pending job id
+ * @param data - The running job's payload, reused for the next job
+ */
+async function scheduleNextOverdueReminder(
+  booking: { to: Date | null; activeSchedulerReference: string | null },
+  data: SchedulerData
+) {
+  if (!booking.to) return;
+  await scheduleNextBookingJob({
+    data: {
+      ...data,
+      eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueReminder,
+    },
+    when: nextOverdueReminderAt(booking.to, new Date()),
+    expected: {
+      to: booking.to,
+      activeSchedulerReference: booking.activeSchedulerReference,
+    },
+  });
+}
+
+/**
+ * Moves an ONGOING booking past its end to OVERDUE, writes the transition
+ * note, starts the daily reminder chain and sends the first overdue email
+ * and push.
+ */
 const overdueHandler = async ({ data }: PgBoss.Job<SchedulerData>) => {
   const booking = await db.booking
     .update({
@@ -224,6 +260,10 @@ const overdueHandler = async ({ data }: PgBoss.Job<SchedulerData>) => {
     organizationId: booking.organizationId,
     content: `Booking became overdue. Status changed from ${fromStatusBadge} to ${toStatusBadge}`,
   });
+
+  // Start the daily reminder chain before notifying, the same order every
+  // reminder in the chain keeps.
+  await scheduleNextOverdueReminder(booking, data);
 
   // Resolve recipients with isScheduledJob: true so no editor is excluded
   // (the overdue transition is automatic, not triggered by a user)
@@ -282,6 +322,89 @@ const overdueHandler = async ({ data }: PgBoss.Job<SchedulerData>) => {
       actorUserId: undefined,
     });
   }
+};
+
+/**
+ * The daily reminder while a booking stays OVERDUE. Each run queues the next
+ * one before notifying, so a failure to queue throws before anyone is
+ * emailed. A booking that is no longer OVERDUE (checked in, cancelled,
+ * extended, archived) gets nothing and ends the chain. No booking note is
+ * written: the one-time "became overdue" note already marks the event.
+ */
+const overdueReminder = async ({ data }: PgBoss.Job<SchedulerData>) => {
+  const booking = await db.booking
+    .findFirstOrThrow({
+      // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: background pg-boss scheduler job keyed by bookingId from the queue payload (SchedulerData has no user org context); the booking record is the org scope and recipients are resolved from booking.organizationId
+      where: { id: data.id },
+      include: BOOKING_INCLUDE_FOR_EMAIL,
+    })
+    .catch((cause) => {
+      throw new ShelfError({
+        cause,
+        message: "Booking not found",
+        additionalData: { data, work: data.eventType },
+        label: "Booking",
+        shouldBeCaptured: !isNotFoundError(cause),
+      });
+    });
+
+  if (booking.status !== BookingStatus.OVERDUE || !booking.to) {
+    Logger.info(
+      `Overdue reminder: booking ${data.id} is no longer overdue (status: ${booking.status}), ending the reminders`
+    );
+    return;
+  }
+
+  await scheduleNextOverdueReminder(booking, data);
+
+  const recipients = await getBookingNotificationRecipients({
+    booking,
+    eventType: "OVERDUE_REMINDER",
+    organizationId: booking.organizationId,
+    isScheduledJob: true,
+  });
+  if (recipients.length === 0) return;
+
+  const custodian =
+    resolveUserDisplayName(booking.custodianUser) ||
+    (booking.custodianTeamMember?.name as string);
+  const subject = bookingEmailSubject("OVERDUE_REMINDER", booking.name);
+  const days = daysOverdue(booking.to, new Date());
+
+  for (const recipient of recipients) {
+    const recipientPrefs = resolveFormatPrefs(recipient, data.hints);
+
+    const text = overdueReminderEmailContent({
+      bookingName: booking.name,
+      assetsCount: booking._count.bookingAssets,
+      custodian,
+      from: booking.from as Date,
+      to: booking.to,
+      bookingId: booking.id,
+      prefs: recipientPrefs,
+      customEmailFooter: booking.organization.customEmailFooter,
+      daysOverdue: days,
+    });
+
+    const html = await bookingUpdatesTemplateString({
+      booking,
+      heading: overdueReminderHeading(booking.name, days),
+      assetCount: booking._count.bookingAssets,
+      prefs: recipientPrefs,
+      recipientReason: recipient.reason,
+      recipientEmail: recipient.email,
+    });
+
+    sendEmail({ to: recipient.email, subject, text, html });
+  }
+
+  sendBookingPushToCustodian({
+    eventType: "OVERDUE_REMINDER",
+    booking,
+    recipients,
+    hints: data.hints,
+    actorUserId: undefined,
+  });
 };
 
 const autoArchiveHandler = async ({ data }: PgBoss.Job<SchedulerData>) => {
@@ -543,6 +666,7 @@ const event2HandlerMap: Record<
   [BOOKING_SCHEDULER_EVENTS_ENUM.checkoutReminder]: checkoutReminder,
   [BOOKING_SCHEDULER_EVENTS_ENUM.checkinReminder]: checkinReminder,
   [BOOKING_SCHEDULER_EVENTS_ENUM.overdueHandler]: overdueHandler,
+  [BOOKING_SCHEDULER_EVENTS_ENUM.overdueReminder]: overdueReminder,
   [BOOKING_SCHEDULER_EVENTS_ENUM.autoArchiveHandler]: autoArchiveHandler,
   [BOOKING_SCHEDULER_EVENTS_ENUM.autoArchiveExpiredHandler]:
     autoArchiveExpiredHandler,
