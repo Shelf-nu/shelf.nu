@@ -93,6 +93,7 @@ const ASKS = [
   "find . -name x -exec git push --force {} \\;",
   "git -c include.path=/tmp/evil push origin",
   "git push origin +:",
+  "git remote add --mirror=push backup https://example.com/r.git && git push backup",
   // A quoted string that spells a destructive push: the guard cannot tell
   // whether it will be run (bash -c and eval look the same), so it asks.
   "echo 'git push -f'",
@@ -107,6 +108,7 @@ const SILENT = [
   "git push origin HEAD",
   "git push -u origin feat",
   "git push origin :",
+  "git remote -v && git push origin feat",
   "git push --set-upstream origin feat",
   "git push --dry-run origin feat",
   "git push -n origin feat",

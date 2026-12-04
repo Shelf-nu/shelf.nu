@@ -235,10 +235,10 @@ const PUSH_WORD = /\b(push|send-pack|http-push)\b/;
  * them appearing literally in the command: `$` (variables, `$(...)`, `$'...'`
  * escapes), backticks, eval/source/export, argument-appending wrappers
  * (xargs, parallel, find -exec), interpreters that run their own command
- * strings, and anything that sets git config or aliases.
+ * strings, and anything that sets git config, aliases or remotes (`git remote add`, `git remote set-*`).
  */
 const INDIRECTION =
-  /[$`]|\b(eval|source|export|env|xargs|parallel|bash|sh|zsh|dash|ksh|fish|node|python3?|perl|ruby|deno|bun)\b|-exec\b|\bconfig\b|--config-env|GIT_CONFIG|alias\.|include\.|includeIf\./;
+  /[$`]|\b(eval|source|export|env|xargs|parallel|bash|sh|zsh|dash|ksh|fish|node|python3?|perl|ruby|deno|bun)\b|-exec\b|\bconfig\b|--config-env|GIT_CONFIG|\bremote\s+(add|set-[a-z-]+|rename)\b|alias\.|include\.|includeIf\./;
 
 /**
  * Finds why the arguments of a push are destructive or unreadable, if they are.
