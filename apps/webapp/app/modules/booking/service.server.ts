@@ -3100,6 +3100,10 @@ export async function reserveBooking({
  * the booking is still OVERDUE with the end and tracked job read at check-out,
  * so a flow that changed the booking meanwhile keeps its own job.
  *
+ * Best-effort: it runs after the check-out has committed, so a queue failure
+ * is logged and never fails the check-out. That booking then gets no daily
+ * reminders, as when the reminder job itself fails to queue the next one.
+ *
  * @param booking - The checked-out booking with the job reference read with
  *   it; nothing is queued without a `to`
  * @param hints - Client hints forwarded to the scheduled job
@@ -3114,19 +3118,31 @@ async function scheduleOverdueReminderForBooking(
   hints: ClientHint
 ) {
   if (!booking.to) return;
-  await scheduleNextBookingJob({
-    data: {
-      id: booking.id,
-      hints,
-      eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueReminder,
-    },
-    when: nextOverdueReminderAt(booking.to, new Date()),
-    expected: {
-      to: booking.to,
-      activeSchedulerReference: booking.activeSchedulerReference ?? null,
-      status: BookingStatus.OVERDUE,
-    },
-  });
+  try {
+    await scheduleNextBookingJob({
+      data: {
+        id: booking.id,
+        hints,
+        eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueReminder,
+      },
+      when: nextOverdueReminderAt(booking.to, new Date()),
+      expected: {
+        to: booking.to,
+        activeSchedulerReference: booking.activeSchedulerReference ?? null,
+        status: BookingStatus.OVERDUE,
+      },
+    });
+  } catch (cause) {
+    Logger.error(
+      new ShelfError({
+        cause,
+        message:
+          "Failed to schedule the first overdue reminder after check-out",
+        additionalData: { bookingId: booking.id },
+        label,
+      })
+    );
+  }
 }
 
 /**

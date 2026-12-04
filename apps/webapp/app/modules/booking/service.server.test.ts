@@ -6015,6 +6015,31 @@ describe("checkoutBooking", () => {
       );
     });
 
+    it("still completes the check-out when the first overdue reminder cannot be queued", async () => {
+      expect.assertions(1);
+      const booking = expiredBooking();
+      (db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>)
+        .mockResolvedValueOnce(booking)
+        .mockResolvedValueOnce({ ...booking, status: BookingStatus.OVERDUE });
+      //@ts-expect-error missing vitest type
+      db.booking.update.mockResolvedValue({ id: "booking-1" });
+      lockReadsReserved();
+      vitest
+        .mocked(scheduler.sendAfter)
+        .mockRejectedValueOnce(new Error("queue down"));
+
+      await expect(
+        checkoutBooking({
+          ...mockCheckoutParams,
+          from: expiredFrom,
+          to: expiredTo,
+          intentChoice: CheckoutIntentEnum["without-adjusted-date"],
+        })
+      ).resolves.toEqual(
+        expect.objectContaining({ status: BookingStatus.OVERDUE })
+      );
+    });
+
     it("moves the window to start now and lands ONGOING when checked out with a new end date", async () => {
       expect.assertions(6);
       const booking = expiredBooking();
