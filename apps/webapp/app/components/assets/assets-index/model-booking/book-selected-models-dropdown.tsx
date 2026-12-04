@@ -42,6 +42,7 @@ import { MobileDropdownStyles } from "~/components/shared/mobile-dropdown-styles
 import When from "~/components/when/when";
 import { useCurrentOrganization } from "~/hooks/use-current-organization";
 import { useOrganizationRoles } from "~/hooks/use-organization-roles";
+import { isSelectingAllItems } from "~/utils/list";
 import { isPersonalOrg } from "~/utils/organization";
 import {
   PermissionAction,
@@ -51,6 +52,10 @@ import { userHasPermission } from "~/utils/permissions/permission.validator.clie
 import { tw } from "~/utils/tw";
 import AddModelsToExistingBookingDialog from "./add-models-to-existing-booking-dialog";
 import CreateBookingForModelsDialog from "./create-booking-for-models-dialog";
+
+/** Shown on the menu under "select all". */
+export const BOOK_MODELS_UNDER_SELECT_ALL_REASON =
+  'Booking works on the models you select on this page. Clear "select all" and pick the models to book.';
 
 /**
  * The "Book selection" control for the model view.
@@ -121,6 +126,13 @@ function ConditionalActionsDropdown() {
   const disabledReason = useMemo(() => {
     if (!selectedModels.length) {
       return { reason: "You must select at least 1 model to book." };
+    }
+
+    // Neither dialog expands "select all" into the whole filtered list: both
+    // take the selected models as they are, so the menu is refused rather
+    // than book only the loaded page.
+    if (isSelectingAllItems(selectedModels)) {
+      return { reason: BOOK_MODELS_UNDER_SELECT_ALL_REASON };
     }
 
     return false;

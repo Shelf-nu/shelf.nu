@@ -17,7 +17,9 @@ import {
   processBooking,
   updateBookingAssets,
 } from "~/modules/booking/service.server";
+import { BOOK_UNDER_SELECT_ALL_REASON } from "~/components/assets/assets-index/book-selected-disabled-reason";
 import { getUserByID } from "~/modules/user/service.server";
+import { ALL_SELECTED_KEY } from "~/utils/list";
 import * as rolesServer from "~/utils/roles.server";
 
 import { action } from "~/routes/api+/assets.add-to-booking";
@@ -154,6 +156,28 @@ describe("add assets to an existing booking", () => {
         allAssetsInBooking: false,
       })
     );
+  });
+
+  it("refuses the select-all marker instead of adding only the loaded page", async () => {
+    const body = new URLSearchParams({ id: "booking-1" });
+    body.append("assetsIds[]", "asset-1");
+    body.append("assetsIds[]", ALL_SELECTED_KEY);
+    const response = await action(
+      createActionArgs({
+        request: new Request("http://localhost/api/assets/add-to-booking", {
+          method: "POST",
+          body,
+        }),
+        context: { getSession: () => ({ userId: "user-1" }) } as never,
+      })
+    );
+
+    assertIsDataWithResponseInit(response);
+    const { error } = response.data as { error: { message: string } };
+    expect(response.init?.status).toBe(400);
+    expect(error.message).toBe(BOOK_UNDER_SELECT_ALL_REASON);
+    expect(processBooking).not.toHaveBeenCalled();
+    expect(updateBookingAssets).not.toHaveBeenCalled();
   });
 
   it("hands the add the caller's access and client hints, for the pool guard's refusal", async () => {
