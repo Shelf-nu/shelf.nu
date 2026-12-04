@@ -15,6 +15,7 @@
  * @see {@link file://../../routes/_layout+/bookings.$bookingId.overview.tsx}
  * @see {@link file://../../routes/api+/mobile+/bookings.$bookingId.ts}
  */
+import { resolveSentUnits } from "./checkin-receipt";
 import {
   attributeDispositionsByBookingAsset,
   BOOKING_DISPOSITION_CATEGORIES,
@@ -51,6 +52,10 @@ export type QtyBookingAssetRow = {
   quantity: number;
   /** `null` for the standalone slice, the `AssetKit.id` for a kit-driven one. */
   assetKitId: string | null;
+  /** When the slice last went out; `null` when it never did. */
+  checkedOutAt: Date | string | null;
+  /** Cumulative units the slice has sent out. */
+  checkedOutQuantity: number | null;
 };
 
 /** A `ConsumptionLog` row recorded against the booking. */
@@ -75,6 +80,10 @@ export type BookingSliceUnitCounts = {
 /**
  * Counts the checked-out and dispositioned units of every quantity-tracked
  * slice on a booking.
+ *
+ * A slice's checked-out units are the larger of what its check-out sessions
+ * put on it and what its own markers say left (`resolveSentUnits`): the Check
+ * out button stamps the markers and writes no session.
  *
  * A log or session entry that names its slice lands on that slice. One that
  * names only the asset is spread across the asset's slices, standalone first,
@@ -157,8 +166,17 @@ export function computeBookingSliceUnitCounts({
       bookingAssetRows: rows,
       consumptionLogs: checkoutLogsByAsset.get(assetId) ?? [],
     });
-    for (const [bookingAssetId, units] of checkedOut) {
-      checkedOutByBookingAsset.set(bookingAssetId, units);
+    // The Check out button writes no session, so a slice it sent out is
+    // counted from its own markers. Sessions still place untagged scans on
+    // the slices; whichever record says more units left wins.
+    for (const row of rows) {
+      const fromSessions = checkedOut.get(row.id) ?? 0;
+      const fromMarkers = resolveSentUnits({
+        quantity: row.quantity,
+        checkedOutAt: row.checkedOutAt ? new Date(row.checkedOutAt) : null,
+        checkedOutQuantity: row.checkedOutQuantity,
+      });
+      checkedOutByBookingAsset.set(row.id, Math.max(fromSessions, fromMarkers));
     }
   }
 

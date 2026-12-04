@@ -28,6 +28,7 @@ import {
 import {
   computeBookingSliceUnitCounts,
   type BookingDispositionLog,
+  type QtyBookingAssetRow,
 } from "~/modules/booking/booking-slice-unit-counts.server";
 import type { CheckoutSession } from "~/modules/booking/checkout-attribution";
 import type * as BookingServiceServer from "~/modules/booking/service.server";
@@ -166,6 +167,9 @@ type SliceFixture = {
   id: string;
   quantity: number;
   assetKitId: string | null;
+  /** The slice's own check-out markers; absent means it never went out. */
+  checkedOutAt?: Date | null;
+  checkedOutQuantity?: number | null;
   asset: {
     id: string;
     title: string;
@@ -298,14 +302,17 @@ function websiteOrder({
   dispositionLogs?: BookingDispositionLog[];
   partialCheckinDetails?: PartialCheckinDetailsType;
 }): string[] {
-  const bookingAssetRowsByAsset = new Map<
-    string,
-    Array<{ id: string; quantity: number; assetKitId: string | null }>
-  >();
+  const bookingAssetRowsByAsset = new Map<string, QtyBookingAssetRow[]>();
   for (const s of slices) {
     if (s.asset.type !== "QUANTITY_TRACKED") continue;
     const rows = bookingAssetRowsByAsset.get(s.asset.id) ?? [];
-    rows.push({ id: s.id, quantity: s.quantity, assetKitId: s.assetKitId });
+    rows.push({
+      id: s.id,
+      quantity: s.quantity,
+      assetKitId: s.assetKitId,
+      checkedOutAt: s.checkedOutAt ?? null,
+      checkedOutQuantity: s.checkedOutQuantity ?? 0,
+    });
     bookingAssetRowsByAsset.set(s.asset.id, rows);
   }
   const counts = computeBookingSliceUnitCounts({

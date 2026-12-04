@@ -44,6 +44,7 @@ import {
 import {
   BOOKING_DISPOSITION_CATEGORIES,
   computeBookingSliceUnitCounts,
+  type QtyBookingAssetRow,
 } from "~/modules/booking/booking-slice-unit-counts.server";
 import {
   isManualSourceSlice,
@@ -903,14 +904,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
      * Each qty-tracked asset's slices on this booking, keyed by asset id: what
      * the per-slice unit counts below are attributed across.
      */
-    const bookingAssetRowsByAsset = new Map<
-      string,
-      Array<{
-        id: string;
-        quantity: number;
-        assetKitId: string | null;
-      }>
-    >();
+    const bookingAssetRowsByAsset = new Map<string, QtyBookingAssetRow[]>();
     /**
      * Live asset status per qty-tracked asset on this booking. Feeds the
      * per-asset half of the legacy all-at-once fallback below — the status
@@ -925,6 +919,8 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         id: ba.id,
         quantity: ba.quantity,
         assetKitId: ba.assetKitId ?? null,
+        checkedOutAt: ba.checkedOutAt,
+        checkedOutQuantity: ba.checkedOutQuantity,
       });
       bookingAssetRowsByAsset.set(ba.assetId, arr);
       assetStatusByAsset.set(ba.assetId, ba.asset.status);
