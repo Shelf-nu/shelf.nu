@@ -12,7 +12,7 @@ import {
   createAssetNotesForAuditRemoval,
 } from "~/modules/note/service.server";
 import { recordAuditScanNonFatal } from "~/modules/scan/service.server";
-import { ShelfError } from "~/utils/error";
+import { makeShelfError, ShelfError } from "~/utils/error";
 import { ALL_SELECTED_KEY } from "~/utils/list";
 import { createSignedUrl } from "~/utils/storage.server";
 import { sendAuditCancelledEmails } from "./email-helpers";
@@ -1155,6 +1155,35 @@ describe("audit service", () => {
       });
       expect((error as Error).message).toContain("no longer pending");
       expect((error as Error).message).not.toContain("Add the assets again");
+    });
+
+    it("keeps the added count when a later chunk loses the database", async () => {
+      const assetIds = Array.from({ length: 1_500 }, (_, i) => `asset-${i}`);
+      mockDb.auditSession.findUnique.mockResolvedValue({
+        id: "audit-1",
+        name: "Test Audit",
+        status: "PENDING",
+      });
+      mockDb.auditAsset.findMany.mockResolvedValue([]);
+      answerAssetReadsByIds();
+      mockDb.auditAsset.createMany
+        .mockResolvedValueOnce({ count: 1_000 })
+        .mockRejectedValueOnce(
+          Object.assign(new Error("pool timeout"), { code: "P2024" })
+        );
+
+      const error = await addAssetsToAudit({
+        auditId: "audit-1",
+        assetIds,
+        organizationId: "org-1",
+        userId: "user-1",
+      }).catch((e: unknown) => e);
+
+      // The route turns the error into its response with makeShelfError; a
+      // connection failure must not replace the count the user needs.
+      expect(makeShelfError(error).message).toContain(
+        "1000 of 1500 assets were added"
+      );
     });
 
     it("still reports the added assets when the summary note fails", async () => {

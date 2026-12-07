@@ -4177,15 +4177,34 @@ export async function addAssetsToAudit({
     // again would be refused; any other failure leaves it open to a retry.
     const auditMovedOn = isLikeShelfError(cause) && cause.status === 409;
     const added = `${addedIds.length} of ${requestedCount} assets were added before`;
+    const additionalData = {
+      auditId,
+      organizationId,
+      addedCount: addedIds.length,
+    };
+    // The chunk's own failure is logged here and kept off the thrown error:
+    // `makeShelfError` replaces any error with a database cause by a generic
+    // connectivity message, and the user needs the count of what committed.
+    if (!auditMovedOn) {
+      Logger.error(
+        new ShelfError({
+          cause,
+          message: "An audit asset chunk failed after earlier chunks committed",
+          additionalData,
+          label,
+        })
+      );
+    }
     throw new ShelfError({
-      cause,
+      cause: null,
       title: "Some assets were not added",
       message: auditMovedOn
         ? `${added} the audit started, so it is no longer pending and the rest could not be added.`
         : `${added} an error. Add the assets again to add the rest; the ones already in the audit are skipped.`,
-      additionalData: { auditId, organizationId, addedCount: addedIds.length },
+      additionalData,
       label,
-      ...(auditMovedOn ? { status: 409, shouldBeCaptured: false } : {}),
+      status: auditMovedOn ? 409 : 500,
+      shouldBeCaptured: false,
     });
   }
 
