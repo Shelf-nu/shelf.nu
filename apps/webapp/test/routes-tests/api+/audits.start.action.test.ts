@@ -201,6 +201,32 @@ describe("start-audit action: assignees", () => {
     expect((response as any).data.redirectTo).toBe("/audits/session-1/scan");
   });
 
+  it("still emails the assignees when some asset rows failed, and opens the overview", async () => {
+    createAuditSession.mockResolvedValue({
+      session: { id: "session-1", dueDate: null },
+      incomplete: { addedCount: 1_000, expectedCount: 1_500 },
+    });
+
+    const response = await action(
+      buildArgs(undefined, {
+        "assignees[0]": blob("user-2"),
+        "assignees[1]": blob("user-1"),
+      })
+    );
+
+    // The audit and its team exist, so the team hears about it.
+    expect(sendAuditAssignedEmails).toHaveBeenCalledWith(
+      expect.objectContaining({
+        auditId: "session-1",
+        recipientUserIds: ["user-2"],
+      })
+    );
+    // The creator is assigned, but lands on the overview to add the rest.
+    expect((response as any).data.redirectTo).toBe(
+      "/audits/session-1/overview"
+    );
+  });
+
   it("sends the creator to the overview when the audit is assigned only to others", async () => {
     const response = await action(
       buildArgs(undefined, { "assignees[0]": blob("user-2") })

@@ -25,6 +25,7 @@ import {
 import { getClientHint } from "~/utils/client-hints";
 import { DATE_TIME_FORMAT } from "~/utils/constants";
 import { resolveUserFormatPrefsById } from "~/utils/date-format.server";
+import { sendNotification } from "~/utils/emitter/send-notification.server";
 import { badRequest, makeShelfError } from "~/utils/error";
 import { assertIsPost, error, parseData, payload } from "~/utils/http.server";
 import { ALL_SELECTED_KEY } from "~/utils/list";
@@ -257,7 +258,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
 
     const assigneeIds = resolveAssigneeUserIds(assignees, assignee);
 
-    const { session } = await createAuditSession({
+    const { session, incomplete } = await createAuditSession({
       name,
       description: sanitizedDescription,
       assetIds,
@@ -329,11 +330,22 @@ export async function action({ request, context }: ActionFunctionArgs) {
       }
     }
 
+    // The audit exists but some asset rows failed: say so, and open the
+    // overview, where the creator can add the rest.
+    if (incomplete) {
+      sendNotification({
+        title: "Audit created without every asset",
+        message: `The audit was created with ${incomplete.addedCount} of ${incomplete.expectedCount} assets. Add the remaining assets to it before you start.`,
+        icon: { name: "x", variant: "error" },
+        senderId: userId,
+      });
+    }
+
     // Creator among the assignees (or nobody assigned): straight to the scanner.
     // Assigned only to other people: the overview, so the creator can watch.
     const isAssignedToOther =
       assigneeIds.length > 0 && !assigneeIds.includes(userId);
-    const redirectPath = isAssignedToOther ? "overview" : "scan";
+    const redirectPath = isAssignedToOther || incomplete ? "overview" : "scan";
 
     return data(
       payload({

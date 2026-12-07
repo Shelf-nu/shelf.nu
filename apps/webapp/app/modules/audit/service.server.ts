@@ -307,6 +307,13 @@ export type AuditExpectedAsset = {
 export type CreateAuditSessionResult = {
   session: AuditSession & { assignments: AuditAssignment[] };
   expectedAssets: AuditExpectedAsset[];
+  /**
+   * Set when a chunk of asset rows failed after the audit was created. The
+   * audit, its assignees and the assets written so far stay, so the caller
+   * still runs its post-creation steps (assignment emails, reminders) and
+   * tells the creator to add the rest. `null` when every asset was written.
+   */
+  incomplete: { addedCount: number; expectedCount: number } | null;
 };
 
 export type GetAuditSessionResult = {
@@ -659,6 +666,7 @@ export async function createAuditSession(
   });
 
   let addedCount = 0;
+  let incomplete: CreateAuditSessionResult["incomplete"] = null;
   try {
     await addExpectedAuditAssetsInChunks({
       auditSessionId: session.id,
@@ -673,17 +681,23 @@ export async function createAuditSession(
       },
     });
   } catch (cause) {
-    throw new ShelfError({
-      cause,
-      title: "Audit created without every asset",
-      message: `The audit was created with ${addedCount} of ${assets.length} assets. Open it and add the remaining assets, or delete it and start again.`,
-      additionalData: {
-        auditSessionId: session.id,
-        organizationId,
-        addedCount,
-      },
-      label,
-    });
+    // The audit and its assignees are committed: report the shortfall to the
+    // caller instead of throwing, so it still notifies the assignees and
+    // schedules reminders for the audit that exists.
+    Logger.error(
+      new ShelfError({
+        cause,
+        message: "An audit was created without every asset",
+        additionalData: {
+          auditSessionId: session.id,
+          organizationId,
+          addedCount,
+          expectedCount: assets.length,
+        },
+        label,
+      })
+    );
+    incomplete = { addedCount, expectedCount: assets.length };
   }
 
   const [sessionWithAssignments, createdAuditAssets] = await Promise.all([
@@ -722,6 +736,7 @@ export async function createAuditSession(
       unitOfMeasure: asset.unitOfMeasure,
       status: AuditAssetStatus.PENDING,
     })),
+    incomplete,
   } satisfies CreateAuditSessionResult;
 }
 
@@ -3915,7 +3930,8 @@ export const AUDIT_ASSET_WRITE_CHUNK_SIZE = 1_000;
  *   the expected-quantity snapshot)
  * @param args.recordAddedEvents - Record an `AUDIT_ASSETS_ADDED` event per
  *   asset; off when the assets arrive with the audit's creation
- * @param args.onChunkWritten - Called with each committed chunk's new ids
+ * @param args.onChunkWritten - Called after each chunk commits, with the ids
+ *   it added and how many input ids it covered (added plus already present)
  * @returns The ids of the assets added, in input order
  * @throws {ShelfError} When a chunk fails; earlier chunks stay committed
  */
@@ -3934,7 +3950,7 @@ async function addExpectedAuditAssetsInChunks({
   userId: string;
   audit: { id: string; name: string; scopeMeta: unknown };
   recordAddedEvents: boolean;
-  onChunkWritten: (addedIds: string[]) => void;
+  onChunkWritten: (addedIds: string[], processedCount: number) => void;
 }): Promise<string[]> {
   const added: string[] = [];
 
@@ -4015,7 +4031,7 @@ async function addExpectedAuditAssetsInChunks({
     });
 
     added.push(...chunkAdded);
-    onChunkWritten(chunkAdded);
+    onChunkWritten(chunkAdded, chunkIds.length);
   }
 
   return added;
@@ -4075,8 +4091,14 @@ export async function addAssetsToAudit({
   }
 
   const addedIds: string[] = [];
+  /** Input ids covered by committed chunks, added or already in the audit. */
+  let processedCount = 0;
 
-  /** One note on the audit for every asset added, however many chunks. */
+  /**
+   * One note on the audit for every asset added, however many chunks. Its
+   * skipped count is only the assets found already in the audit: after a
+   * failure, the ids no chunk reached are neither added nor skipped.
+   */
   const writeSummaryNote = async () => {
     if (addedIds.length === 0) return;
     await createAssetsAddedToAuditNote({
@@ -4084,7 +4106,7 @@ export async function addAssetsToAudit({
       userId,
       addedAssetIds: addedIds,
       organizationId,
-      skippedCount: assetIds.length - addedIds.length,
+      skippedCount: processedCount - addedIds.length,
       tx: db,
     });
   };
@@ -4097,7 +4119,10 @@ export async function addAssetsToAudit({
       userId,
       audit,
       recordAddedEvents: true,
-      onChunkWritten: (ids) => addedIds.push(...ids),
+      onChunkWritten: (ids, processed) => {
+        addedIds.push(...ids);
+        processedCount += processed;
+      },
     });
   } catch (cause) {
     if (addedIds.length === 0) throw cause;
@@ -5268,7 +5293,7 @@ export async function duplicateAuditSession({
       });
     }
 
-    const { session: newSession } = await createAuditSession({
+    const { session: newSession, incomplete } = await createAuditSession({
       name: `${originalAudit.name} (Copy)`,
       description: originalAudit.description,
       assetIds: resolvedAssetIds,
@@ -5287,6 +5312,7 @@ export async function duplicateAuditSession({
 
     return {
       newSession,
+      incomplete,
       droppedAssetCount,
       originalAssetCount,
       // Read from the rows written, so it names exactly who was assigned.

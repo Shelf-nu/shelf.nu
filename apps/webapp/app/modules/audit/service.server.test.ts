@@ -689,7 +689,7 @@ describe("audit service", () => {
     expect(increments).toEqual([1_000, 1_000, 500]);
   });
 
-  it("reports how many assets made it when a later chunk fails", async () => {
+  it("keeps the audit and reports the shortfall when a later chunk fails", async () => {
     const assetIds = Array.from({ length: 1_500 }, (_, i) => `asset-${i}`);
     mockDb.asset.findMany.mockImplementation(
       ({ where }: { where: { id: { in: string[] } } }) =>
@@ -701,11 +701,21 @@ describe("audit service", () => {
       .mockResolvedValueOnce({ count: 1_000 })
       .mockRejectedValueOnce(new Error("connection lost"));
 
-    await expect(
-      createAuditSession({ ...defaultInput, assetIds })
-    ).rejects.toMatchObject({
-      message: expect.stringContaining("1000 of 1500 assets"),
+    const result = await createAuditSession({ ...defaultInput, assetIds });
+
+    // The audit exists with its assignees, so the caller still notifies them;
+    // it learns how many assets made it in.
+    expect(result.incomplete).toEqual({
+      addedCount: 1_000,
+      expectedCount: 1_500,
     });
+    expect(result.session.assignments).toHaveLength(1);
+  });
+
+  it("reports no shortfall when every asset is written", async () => {
+    const result = await createAuditSession(defaultInput);
+
+    expect(result.incomplete).toBeNull();
   });
 
   it("creates no assignments, no assignee events and skips the membership check when nobody is assigned", async () => {
@@ -1071,10 +1081,16 @@ describe("audit service", () => {
         name: "Test Audit",
         status: "PENDING",
       });
-      mockDb.auditAsset.findMany.mockResolvedValue([]);
+      // asset-0 is already in the audit; the rest are new.
+      mockDb.auditAsset.findMany.mockImplementation(
+        ({ where }: { where: { assetId: { in: string[] } } }) =>
+          Promise.resolve(
+            where.assetId.in.includes("asset-0") ? [{ assetId: "asset-0" }] : []
+          )
+      );
       answerAssetReadsByIds();
       mockDb.auditAsset.createMany
-        .mockResolvedValueOnce({ count: 1_000 })
+        .mockResolvedValueOnce({ count: 999 })
         .mockRejectedValueOnce(new Error("connection lost"));
 
       await expect(
@@ -1085,12 +1101,17 @@ describe("audit service", () => {
           userId: "user-1",
         })
       ).rejects.toMatchObject({
-        message: expect.stringContaining("1000 of 1500 assets were added"),
+        message: expect.stringContaining("999 of 1500 assets were added"),
       });
 
-      // The audit's note names the assets that did go in.
+      // The audit's note names the assets that did go in, and counts as
+      // skipped only those found already in the audit, not the ones the
+      // failure left out.
       expect(createAssetsAddedToAuditNote).toHaveBeenCalledWith(
-        expect.objectContaining({ addedAssetIds: assetIds.slice(0, 1_000) })
+        expect.objectContaining({
+          addedAssetIds: assetIds.slice(1, 1_000),
+          skippedCount: 1,
+        })
       );
     });
 
@@ -2288,6 +2309,7 @@ describe("audit service", () => {
 
       expect(result).toEqual({
         newSession: expect.objectContaining({ id: "audit-copy" }),
+        incomplete: null,
         droppedAssetCount: 0,
         originalAssetCount: 3,
         carriedOverAssigneeIds: [],

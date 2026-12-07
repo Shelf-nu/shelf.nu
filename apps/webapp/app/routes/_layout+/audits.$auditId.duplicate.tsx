@@ -160,11 +160,12 @@ export async function action({ request, context, params }: ActionFunctionArgs) {
       action: PermissionAction.create,
     });
 
-    const { newSession, carriedOverAssigneeIds } = await duplicateAuditSession({
-      auditSessionId: auditId,
-      organizationId,
-      userId,
-    });
+    const { newSession, carriedOverAssigneeIds, incomplete } =
+      await duplicateAuditSession({
+        auditSessionId: auditId,
+        organizationId,
+        userId,
+      });
 
     // The carried-over team gets the same assignment email as on a fresh
     // create; the person duplicating is never emailed about their own action.
@@ -175,12 +176,21 @@ export async function action({ request, context, params }: ActionFunctionArgs) {
       hints: getClientHint(request),
     });
 
-    sendNotification({
-      title: "Audit duplicated",
-      senderId: userId,
-      icon: { name: "success", variant: "success" },
-      message: `Audit "${newSession.name}" has been created.`,
-    });
+    sendNotification(
+      incomplete
+        ? {
+            title: "Audit duplicated without every asset",
+            senderId: userId,
+            icon: { name: "x", variant: "error" },
+            message: `Audit "${newSession.name}" was created with ${incomplete.addedCount} of ${incomplete.expectedCount} assets. Add the remaining assets to it before you start.`,
+          }
+        : {
+            title: "Audit duplicated",
+            senderId: userId,
+            icon: { name: "success", variant: "success" },
+            message: `Audit "${newSession.name}" has been created.`,
+          }
+    );
 
     return redirect(`/audits/${newSession.id}/overview`);
   } catch (cause) {
