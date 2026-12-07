@@ -116,6 +116,15 @@ const ASKS = [
   "git push 2>&1 --force origin main",
   "git push >&2 -f origin main",
   'git -c credential."https://github.com".helper="!gh auth git-credential" push https://github.com/Shelf-nu/shelf.nu.git +HEAD:refs/heads/feat',
+  // Pathname globs, writes into .git/, quoted push words, wrappers by path
+  // or with a version suffix.
+  "/usr/bin/gi[t] push --force origin main",
+  "/usr/bin/g?t push -f origin main",
+  "printf '[remote \"origin\"]\\n\\tmirror = true' >> .git/config; git push",
+  "git pu'sh' origin {+HEAD:main,+HEAD:release}",
+  "/usr/bin/python3 -c 'import os; os.system(\"git push --force\")'",
+  "python3.12 -c 'import os; os.system(\"git push --force\")'",
+  "git branch --show-current | /usr/bin/xargs git push origin",
 ];
 
 const SILENT = [

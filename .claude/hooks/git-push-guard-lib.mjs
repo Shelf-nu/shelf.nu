@@ -244,10 +244,26 @@ const PUSH_WORD = /\b(push|send-pack|http-push)\b/;
 /**
  * Raw-text features that change what git receives without the change being
  * visible in the parsed words: `$` (variables, `$(...)`, `$'...'` escapes),
- * backticks, brace expansion (`{a,b}`, `{1..3}`) and `GIT_CONFIG*`
- * environment config. A command mentioning a push with any of these is asked.
+ * backticks, brace expansion (`{a,b}`, `{1..3}`), pathname expansion
+ * (`*`, `?`, `[...]`, as in `/usr/bin/gi[t]`), `GIT_CONFIG*` environment
+ * config, and any mention of a `.git/` path (a redirect such as
+ * `>> .git/config` can turn the next push into a mirror push). A command
+ * mentioning a push with any of these is asked.
  */
-const RAW_INDIRECTION = /[$`]|\{[^}\s]*(,|\.\.)[^}\s]*\}|GIT_CONFIG/;
+const RAW_INDIRECTION =
+  /[$`*?[\]]|\{[^}\s]*(,|\.\.)[^}\s]*\}|GIT_CONFIG|\.git\//;
+
+/**
+ * Whether a word names a wrapper or interpreter, also when it is given by
+ * path (`/usr/bin/xargs`) or with a version suffix (`python3.12`, `node22`).
+ *
+ * @param {string} word - One unquoted word
+ * @returns {boolean}
+ */
+function isWrapper(word) {
+  const base = word.slice(word.lastIndexOf("/") + 1);
+  return WRAPPERS.has(base) || WRAPPERS.has(base.replace(/[\d.]+$/, ""));
+}
 
 /**
  * Programs that run other commands, append arguments or change the
@@ -483,15 +499,16 @@ export function findDestructivePush(command) {
   // (expansion, escapes, substitution, env or config changes, argument-
   // appending wrappers, interpreters), the guard cannot know the real
   // arguments, so it asks.
-  const mentionsPush = PUSH_WORD.test(command);
+  const commands = splitCommands(command);
+  // Read the push both in the raw text and in the unquoted words, so a
+  // quoted spelling such as `pu'sh'` still counts as a push.
+  const mentionsPush =
+    PUSH_WORD.test(command) ||
+    commands.some((words) => words.some((w) => PUSH_WORD.test(w)));
   if (mentionsPush && RAW_INDIRECTION.test(command)) {
     return "a push combined with shell expansion the guard does not read";
   }
-  const commands = splitCommands(command);
-  if (
-    mentionsPush &&
-    commands.some((words) => words.some((w) => WRAPPERS.has(w)))
-  ) {
+  if (mentionsPush && commands.some((words) => words.some(isWrapper))) {
     return "a push combined with a wrapper, interpreter or environment change";
   }
   const configWritten = writesPushConfig(commands);

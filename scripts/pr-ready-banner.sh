@@ -10,14 +10,21 @@
 # adds the green banner to its chat message.
 #
 # Usage:
-#   scripts/pr-ready-banner.sh <PR>           # check, then signal the tab if ready
-#   scripts/pr-ready-banner.sh <PR> --clear   # reset the tab title (no longer ready)
-#   PR_READY_BANNER_TTY=none ...              # never touch a terminal (tests)
+#   scripts/pr-ready-banner.sh <PR>                # check, then signal the tab if ready
+#   scripts/pr-ready-banner.sh <PR> --head <sha>   # same, but only for this head commit
+#   scripts/pr-ready-banner.sh <PR> --clear        # reset the tab title (no longer ready)
+#   PR_READY_BANNER_TTY=none ...                   # never touch a terminal (tests)
+#   PR_READY_BANNER_RETRIES / _RETRY_DELAY         # UNKNOWN mergeability retries (3, 5s)
+#
+# Pass --head with the headSha of the QUIESCENT event: a commit pushed after
+# the quiet check has not been reviewed, so a different head is not ready.
 #
 # Output (stdout, one JSON line):
-#   {"ready":true,"stage":"approval|mark-ready","pr":N,"title":"...","url":"...",
+#   {"ready":true,"stage":"approval|merge|mark-ready","pr":N,"title":"...","url":"...",
 #    "signalled":true|false}
 #   {"ready":false,"reason":"...","pr":N,...}
+# "signalled":false means no terminal could be written to: the chat banner is
+# then the only signal.
 #
 # Exit 0 whenever a verdict was printed; 2 on bad usage or a failed gh call.
 #
@@ -27,9 +34,16 @@
 set -uo pipefail
 
 pr="${1:-}"
-mode="${2:-check}"
-if [[ ! "$pr" =~ ^[0-9]+$ ]]; then
-  echo "usage: pr-ready-banner.sh <PR number> [--clear]" >&2
+mode="check"
+expected_head=""
+case "${2:-}" in
+  "") ;;
+  --clear) mode="--clear" ;;
+  --head) expected_head="${3:-}" ;;
+  *) pr="" ;;
+esac
+if [[ ! "$pr" =~ ^[0-9]+$ || ( "${2:-}" == "--head" && ! "$expected_head" =~ ^[0-9a-f]{7,40}$ ) ]]; then
+  echo "usage: pr-ready-banner.sh <PR number> [--clear | --head <sha>]" >&2
   exit 2
 fi
 
@@ -64,29 +78,52 @@ if [[ "$mode" == "--clear" ]]; then
   exit 0
 fi
 
-view="$(gh pr view "$pr" --json number,title,url,state,isDraft,mergeable,mergeStateStatus,reviewDecision 2>/dev/null)" || {
-  echo "pr-ready-banner: gh pr view $pr failed" >&2
-  exit 2
-}
+fields="number,title,url,state,isDraft,mergeable,mergeStateStatus,reviewDecision,headRefOid,statusCheckRollup"
+retries="${PR_READY_BANNER_RETRIES:-3}"
+delay="${PR_READY_BANNER_RETRY_DELAY:-5}"
 
-# GitHub computes mergeability lazily: UNKNOWN means "ask again shortly".
-verdict="$(jq -c '
+# GitHub computes mergeability lazily: UNKNOWN means "ask again shortly", so
+# a fresh push is retried a few times before it is reported as not ready.
+for ((attempt = 0; ; attempt++)); do
+  view="$(gh pr view "$pr" --json "$fields" 2>/dev/null)" || {
+    echo "pr-ready-banner: gh pr view $pr failed" >&2
+    exit 2
+  }
+  [[ "$(jq -r '.mergeable' <<<"$view")" != "UNKNOWN" ]] && break
+  ((attempt >= retries)) && break
+  sleep "$delay"
+done
+
+# A check counts as passing only when it finished with success, neutral or
+# skipped (check runs) or success (commit statuses). Anything pending or red
+# means the PR is not ready yet.
+verdict="$(jq -c --arg head "$expected_head" '
   def out(ready; extra): {ready: ready, pr: .number, title: .title, url: .url} + extra;
+  def failing: [(.statusCheckRollup // [])[]
+    | select(
+        if .__typename == "StatusContext" then .state != "SUCCESS"
+        else .status != "COMPLETED" or ((.conclusion // "") | IN("SUCCESS", "NEUTRAL", "SKIPPED") | not)
+        end)
+    | (.name // .context)];
   if .state != "OPEN" then out(false; {reason: "PR is \(.state | ascii_downcase)"})
+  elif $head != "" and ((.headRefOid // "") | startswith($head) | not) then out(false; {reason: "new commits since the quiet check (head \(.headRefOid[0:7]))"})
   elif .mergeable == "CONFLICTING" or .mergeStateStatus == "DIRTY" then out(false; {reason: "merge conflicts with the base branch"})
   elif .mergeStateStatus == "BEHIND" then out(false; {reason: "branch is behind the base branch"})
   elif .mergeable != "MERGEABLE" then out(false; {reason: "GitHub has not computed mergeability yet (\(.mergeable))"})
+  elif (failing | length) > 0 then out(false; {reason: "checks not green: \(failing | join(", "))"})
+  elif .mergeStateStatus == "UNSTABLE" then out(false; {reason: "checks not green"})
   elif .reviewDecision == "CHANGES_REQUESTED" then out(false; {reason: "a reviewer requested changes"})
   elif .isDraft then out(true; {stage: "mark-ready"})
+  elif .reviewDecision == "APPROVED" then out(true; {stage: "merge"})
   else out(true; {stage: "approval"})
   end' <<<"$view")"
 
 if [[ "$(jq -r '.ready' <<<"$verdict")" == "true" ]]; then
-  if [[ "$(jq -r '.stage' <<<"$verdict")" == "mark-ready" ]]; then
-    label="✅ READY: mark #$pr ready"
-  else
-    label="✅ READY TO MERGE #$pr"
-  fi
+  case "$(jq -r '.stage' <<<"$verdict")" in
+    mark-ready) label="✅ READY: mark #$pr ready" ;;
+    merge) label="✅ APPROVED: merge #$pr" ;;
+    *) label="✅ READY TO MERGE #$pr" ;;
+  esac
   # OSC 2 sets the tab title; BEL makes most terminals badge the tab.
   if to_tty "\\033]2;${label}\\007\\a"; then
     verdict="$(jq -c '. + {signalled: true}' <<<"$verdict")"

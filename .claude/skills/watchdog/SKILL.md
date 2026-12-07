@@ -427,20 +427,27 @@ Report it **once per transition**, never on a timer. Then keep watching.
 ### Ready-to-merge signal
 
 The user multitasks across terminal tabs, so a clean PR must be impossible to
-miss. On every `QUIESCENT` event, before the report, run:
+miss. On every `QUIESCENT` event, before the report, run it with the
+`headSha` from the state file, so a commit pushed after the quiet check is
+never announced as ready:
 
 ```bash
-bash scripts/pr-ready-banner.sh <PR>
+bash scripts/pr-ready-banner.sh <PR> --head "$(jq -r '.headSha' \
+  "$(git rev-parse --git-common-dir)/pr-review-loop/<PR>.json")"
 ```
 
-It prints one JSON line. With `"ready": false`, add its `reason` to the report
-("clean, but <reason>") and do nothing else. With `"ready": true` it has
-already set this terminal tab's title to `✅ READY TO MERGE #<n>` and rung the
-bell. Then:
+It retries while GitHub is still computing mergeability, and treats any
+pending, failed or `UNSTABLE` check as not ready. It prints one JSON line.
+With `"ready": false`, add its `reason` to the report ("clean, but <reason>")
+and do nothing else. With `"ready": true` it has set this terminal tab's title
+(`✅ READY TO MERGE #<n>`, `✅ APPROVED: merge #<n>` or `✅ READY: mark #<n>
+ready`) and rung the bell, unless it reports `"signalled": false`: then no
+terminal could be written to, so say in the report that the tab title was not
+set and the chat banner is the only signal. Then:
 
 1. Send a `PushNotification`: `PR #<n> ready to merge: only your approval is
-left` (stage `approval`) or `PR #<n> clean: mark it ready for review` (stage
-   `mark-ready`).
+left` (stage `approval`), `PR #<n> approved: ready to merge` (stage `merge`)
+   or `PR #<n> clean: mark it ready for review` (stage `mark-ready`).
 2. End the message with this banner, filled in, as the **last thing** in the
    message, so it is what the tab shows when the user switches to it. Copy it
    exactly as below (the outer four-backtick fence is not part of it): the
@@ -467,14 +474,17 @@ Only your approval is left.
 🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩
 ````
 
-For stage `mark-ready`, the heading reads `✅ PR #<n> IS CLEAN` and the
-next-step line reads `Still a draft: mark it ready for review.`
+For stage `merge`, the next-step line reads `Approved: merge it.` For stage
+`mark-ready`, the heading reads `✅ PR #<n> IS CLEAN` and the next-step line
+reads `Still a draft: mark it ready for review.`
 
 **Clear it when it stops being true.** On the next `NEW_FINDINGS`,
-`OUT_OF_DIFF`, `REPOST`, `HUMAN_COMMENT`, `DOCTOR` or `CHECKS_RED` after a
-ready signal, and when the loop stops, run
+`OUT_OF_DIFF`, `REPOST`, `DOCTOR`, `CHECKS_RED` or `PUSHED` after a ready
+signal, and when the loop stops, run
 `bash scripts/pr-ready-banner.sh <PR> --clear` so the tab title does not keep
-saying ready.
+saying ready. `HUMAN_COMMENT` is different: an approval or a "looks good"
+also arrives as one, so re-run the check (with `--head` as above) instead,
+and clear only when it reports `"ready": false`.
 
 Copilot is excluded from "expected" when `copilotExpected` is `false` — it
 regularly reports a quota limit instead of reviewing, and its silence is not

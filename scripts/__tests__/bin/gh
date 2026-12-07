@@ -21,7 +21,18 @@ if [[ "$args" == *"mutation"* ]]; then
 fi
 
 case "$args" in
-  "pr view"*)     cat "$GH_FIXTURE_DIR/pr-view.json" ;;
+  "pr view"*)
+    # Numbered fixtures (pr-view.1.json, pr-view.2.json, ...) are served once
+    # each, in order, before pr-view.json: a PR whose state changes between calls.
+    for queued in "$GH_FIXTURE_DIR"/pr-view.[0-9].json; do
+      if [[ -f "$queued" ]]; then
+        cat "$queued"
+        rm -f "$queued"
+        exit 0
+      fi
+    done
+    cat "$GH_FIXTURE_DIR/pr-view.json"
+    ;;
   *graphql*)      cat "$GH_FIXTURE_DIR/threads.json" ;;
   */reviews*)     cat "$GH_FIXTURE_DIR/reviews.json" ;;
   */check-runs*)  cat "$GH_FIXTURE_DIR/check-runs.json" ;;
