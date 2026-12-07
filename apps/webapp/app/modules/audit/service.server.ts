@@ -4117,24 +4117,45 @@ export async function addAssetsToAudit({
   }
 
   const addedIds: string[] = [];
-  /** Input ids covered by committed chunks, added or already in the audit. */
+  /** Distinct input ids covered by committed chunks, added or already in. */
   let processedCount = 0;
+  /** A repeated id is one asset: it is neither added twice nor "skipped". */
+  const requestedCount = new Set(assetIds).size;
 
   /**
    * One note on the audit for every asset added, however many chunks. Its
    * skipped count is only the assets found already in the audit: after a
    * failure, the ids no chunk reached are neither added nor skipped.
+   *
+   * The rows, their events and their asset notes are already committed, so a
+   * failure here is logged rather than thrown: the caller still learns what
+   * was added.
    */
   const writeSummaryNote = async () => {
     if (addedIds.length === 0) return;
-    await createAssetsAddedToAuditNote({
-      auditSessionId: auditId,
-      userId,
-      addedAssetIds: addedIds,
-      organizationId,
-      skippedCount: processedCount - addedIds.length,
-      tx: db,
-    });
+    try {
+      await createAssetsAddedToAuditNote({
+        auditSessionId: auditId,
+        userId,
+        addedAssetIds: addedIds,
+        organizationId,
+        skippedCount: processedCount - addedIds.length,
+        tx: db,
+      });
+    } catch (cause) {
+      Logger.error(
+        new ShelfError({
+          cause,
+          message: "Failed to write the audit note for added assets",
+          additionalData: {
+            auditId,
+            organizationId,
+            addedCount: addedIds.length,
+          },
+          label,
+        })
+      );
+    }
   };
 
   try {
@@ -4152,12 +4173,19 @@ export async function addAssetsToAudit({
   } catch (cause) {
     if (addedIds.length === 0) throw cause;
     await writeSummaryNote();
+    // A 409 means the audit left PENDING (a scan started it), so adding
+    // again would be refused; any other failure leaves it open to a retry.
+    const auditMovedOn = isLikeShelfError(cause) && cause.status === 409;
+    const added = `${addedIds.length} of ${requestedCount} assets were added before`;
     throw new ShelfError({
       cause,
       title: "Some assets were not added",
-      message: `${addedIds.length} of ${assetIds.length} assets were added before an error. Add the assets again to add the rest; the ones already in the audit are skipped.`,
+      message: auditMovedOn
+        ? `${added} the audit started, so it is no longer pending and the rest could not be added.`
+        : `${added} an error. Add the assets again to add the rest; the ones already in the audit are skipped.`,
       additionalData: { auditId, organizationId, addedCount: addedIds.length },
       label,
+      ...(auditMovedOn ? { status: 409, shouldBeCaptured: false } : {}),
     });
   }
 
@@ -4165,7 +4193,7 @@ export async function addAssetsToAudit({
 
   return {
     addedCount: addedIds.length,
-    skippedCount: assetIds.length - addedIds.length,
+    skippedCount: requestedCount - addedIds.length,
   };
 }
 

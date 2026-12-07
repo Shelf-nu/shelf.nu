@@ -1037,7 +1037,7 @@ describe("audit service", () => {
       mockDb.auditAsset.findMany.mockResolvedValue([]);
       answerAssetReadsByIds();
 
-      await addAssetsToAudit({
+      const result = await addAssetsToAudit({
         auditId: "audit-1",
         assetIds: ["asset-1", "asset-1"],
         organizationId: "org-1",
@@ -1057,6 +1057,8 @@ describe("audit service", () => {
           },
         })
       );
+      // The repeat was not already in the audit, so nothing was skipped.
+      expect(result).toEqual({ addedCount: 1, skippedCount: 0 });
     });
 
     it("counts nothing for rows a concurrent add wrote first", async () => {
@@ -1124,6 +1126,58 @@ describe("audit service", () => {
           skippedCount: 1,
         })
       );
+    });
+
+    it("does not offer a retry when the audit started during the add", async () => {
+      const assetIds = Array.from({ length: 1_500 }, (_, i) => `asset-${i}`);
+      mockDb.auditSession.findUnique.mockResolvedValue({
+        id: "audit-1",
+        name: "Test Audit",
+        status: "PENDING",
+      });
+      mockDb.auditAsset.findMany.mockResolvedValue([]);
+      answerAssetReadsByIds();
+      mockDb.auditAsset.createMany.mockResolvedValue({ count: 1_000 });
+      // A scan starts the audit after the first chunk commits.
+      mockDb.auditSession.updateMany
+        .mockResolvedValueOnce({ count: 1 })
+        .mockResolvedValueOnce({ count: 0 });
+
+      const error = await addAssetsToAudit({
+        auditId: "audit-1",
+        assetIds,
+        organizationId: "org-1",
+        userId: "user-1",
+      }).catch((e: unknown) => e);
+
+      expect(error).toMatchObject({
+        message: expect.stringContaining("1000 of 1500 assets were added"),
+      });
+      expect((error as Error).message).toContain("no longer pending");
+      expect((error as Error).message).not.toContain("Add the assets again");
+    });
+
+    it("still reports the added assets when the summary note fails", async () => {
+      mockDb.auditSession.findUnique.mockResolvedValue({
+        id: "audit-1",
+        name: "Test Audit",
+        status: "PENDING",
+      });
+      mockDb.auditAsset.findMany.mockResolvedValue([]);
+      answerAssetReadsByIds();
+      vi.mocked(createAssetsAddedToAuditNote).mockRejectedValueOnce(
+        new Error("note write failed")
+      );
+
+      const result = await addAssetsToAudit({
+        auditId: "audit-1",
+        assetIds: ["asset-1", "asset-2"],
+        organizationId: "org-1",
+        userId: "user-1",
+      });
+
+      // The rows, their events and asset notes committed with their chunk.
+      expect(result).toEqual({ addedCount: 2, skippedCount: 0 });
     });
 
     it("filters out duplicate assets", async () => {
