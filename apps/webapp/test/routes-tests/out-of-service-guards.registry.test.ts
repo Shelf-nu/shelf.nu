@@ -111,7 +111,7 @@ const CLASSIFIED: Record<string, Classification> = {
     allowed:
       'the "Available for bookings" switch is independent of the state and stays allowed',
   },
-  "modules/asset/service.server.ts#updateAssetMainImage": { allowed: EDIT },
+  "modules/asset/service.server.ts#uploadAssetMainImage": { allowed: EDIT },
   "modules/booking/fulfil-and-checkout.server.ts#checkOutScannedUnits":
     "blocks",
   "modules/booking/out-of-service-guard.server.ts#assertBookingStartIsInService":
