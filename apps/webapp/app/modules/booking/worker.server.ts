@@ -142,7 +142,7 @@ const checkoutReminder = async ({ data }: PgBoss.Job<SchedulerData>) => {
   }
 };
 
-const checkinReminder = async ({ data }: PgBoss.Job<SchedulerData>) => {
+const checkinReminder = async ({ id, data }: PgBoss.Job<SchedulerData>) => {
   const booking = await db.booking
     .findFirstOrThrow({
       // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: background pg-boss scheduler job keyed by bookingId from the queue payload (SchedulerData has no user org context); the booking record is the org scope and recipients are resolved from booking.organizationId
@@ -159,14 +159,16 @@ const checkinReminder = async ({ data }: PgBoss.Job<SchedulerData>) => {
       });
     });
 
-  // Schedule the overdue handler before notifying, so a scheduling failure
-  // that makes pg-boss retry the job does not email and push twice. Only an
-  // ongoing booking gets one: an OVERDUE or still RESERVED booking does not.
-  // It is stored only while the booking is still the one read here, so a
-  // check-in or extension racing this job keeps its own job.
+  // Schedule the overdue handler before notifying: it is stored only while the
+  // booking is still ongoing, ends where it was read, and holds this reminder
+  // as its job. A reminder a check-in or extension replaced (its cancel is
+  // best-effort) therefore stores nothing and sends nothing, and the newer
+  // job stays the booking's only one. Only an ongoing booking gets one: an
+  // OVERDUE or still RESERVED booking does not.
+  let isCurrentJob = true;
   if (booking.to && booking.status === BookingStatus.ONGOING) {
     const when = new Date(booking.to);
-    await scheduleNextBookingJob({
+    const stored = await scheduleNextBookingJob({
       data: {
         ...data,
         eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueHandler,
@@ -174,17 +176,20 @@ const checkinReminder = async ({ data }: PgBoss.Job<SchedulerData>) => {
       when,
       expected: {
         to: booking.to,
-        activeSchedulerReference: booking.activeSchedulerReference,
+        activeSchedulerReference: id,
         status: BookingStatus.ONGOING,
       },
     });
+    isCurrentJob = stored !== false;
   }
 
-  /**
-   * We need to meet some conditions to send the reminder, most important the booking needs to be ongoing so we dont send check-in reminder for assets that are not even checked out yet
-   */
-  // Delegate to sendCheckinReminder which handles recipient resolution internally
-  if (booking.from && booking.to && booking.status === BookingStatus.ONGOING) {
+  // Only an ongoing booking is reminded: a reserved one has nothing out yet.
+  if (
+    isCurrentJob &&
+    booking.from &&
+    booking.to &&
+    booking.status === BookingStatus.ONGOING
+  ) {
     await sendCheckinReminder(
       booking,
       booking._count.bookingAssets,

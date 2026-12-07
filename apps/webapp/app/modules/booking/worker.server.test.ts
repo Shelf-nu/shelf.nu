@@ -910,6 +910,7 @@ describe("check-in reminder and overdue chain after an end-date change", () => {
     );
 
     await workerHandler({
+      id: "job-checkin-reminder",
       data: {
         id: "booking-1",
         hints,
@@ -918,8 +919,8 @@ describe("check-in reminder and overdue chain after an end-date change", () => {
     });
 
     expect(sendCheckinReminder).toHaveBeenCalledTimes(1);
-    // Stored only while the booking is still the ongoing one this reminder
-    // read, so a check-in racing the job keeps its own job.
+    // Stored only while the booking still holds this reminder as its job, so
+    // a check-in or extension racing it keeps its own job.
     expect(scheduleNextBookingJob).toHaveBeenCalledWith({
       data: {
         id: "booking-1",
@@ -933,6 +934,36 @@ describe("check-in reminder and overdue chain after an end-date change", () => {
         status: BookingStatus.ONGOING,
       },
     });
+  });
+
+  it("neither stores nor sends when the booking holds a newer job than this reminder", async () => {
+    // An extension stored its own job; this reminder's cancel did not land.
+    //@ts-expect-error missing vitest type
+    db.booking.findFirstOrThrow.mockResolvedValue({
+      ...shortenedBooking(BookingStatus.ONGOING),
+      activeSchedulerReference: "job-after-extension",
+    });
+    vitest.mocked(scheduleNextBookingJob).mockResolvedValueOnce(false);
+
+    await workerHandler({
+      id: "job-stale-reminder",
+      data: {
+        id: "booking-1",
+        hints,
+        eventType: BOOKING_SCHEDULER_EVENTS_ENUM.checkinReminder,
+      },
+    });
+
+    expect(scheduleNextBookingJob).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expected: {
+          to: SHORTENED_END,
+          activeSchedulerReference: "job-stale-reminder",
+          status: BookingStatus.ONGOING,
+        },
+      })
+    );
+    expect(sendCheckinReminder).not.toHaveBeenCalled();
   });
 
   it("does nothing when a reminder left over from the old, later end fires after the booking is overdue", async () => {
