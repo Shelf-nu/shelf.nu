@@ -92,6 +92,7 @@ import {
   cancelBooking,
   deleteBooking,
   getBooking,
+  getBookingHeaderData,
   duplicateBooking,
   computeBookingKitDrift,
   revertBookingToDraft,
@@ -10351,6 +10352,35 @@ describe("getBooking", () => {
     } catch (error) {
       expect(error).toBeDefined();
     }
+  });
+});
+
+describe("getBookingHeaderData", () => {
+  beforeEach(() => {
+    vitest.clearAllMocks();
+  });
+
+  /**
+   * The layout's visibility gate (`canSeeBooking`) matches the viewer on
+   * either custody link, so the header lookup must read both.
+   */
+  it("selects both custody links for the layout's visibility gate", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.findFirstOrThrow.mockResolvedValue({
+      id: "booking-1",
+      organizationId: "org-1",
+    });
+
+    await getBookingHeaderData({ id: "booking-1", organizationId: "org-1" });
+
+    expect(db.booking.findFirstOrThrow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({
+          custodianUserId: true,
+          custodianTeamMember: { select: { userId: true } },
+        }),
+      })
+    );
   });
 });
 
