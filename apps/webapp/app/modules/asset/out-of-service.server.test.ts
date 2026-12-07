@@ -747,7 +747,7 @@ describe("putAssetBackInService", () => {
 });
 
 describe("countActiveBookingsHoldingAsset", () => {
-  it("counts bookings, not rows, that hold the asset and have not let it go", async () => {
+  it("counts bookings, not rows, that hold the asset still to go out", async () => {
     const count = await countActiveBookingsHoldingAsset({
       assetId: "a1",
       organizationId: ORG,
@@ -759,9 +759,10 @@ describe("countActiveBookingsHoldingAsset", () => {
         organizationId: ORG,
         // Expired reservations are still RESERVED; DRAFT promised nothing.
         status: { in: ["RESERVED", "ONGOING", "OVERDUE"] },
-        // Kit-driven rows are rows of the asset too; a row checked in has
-        // come back.
-        bookingAssets: { some: { assetId: "a1", checkedInAt: null } },
+        // Kit-driven rows are rows of the asset too. A row already sent out
+        // is not refused over the asset, so its booking is not counted: the
+        // dialog says the counted ones cannot be reserved or checked out.
+        bookingAssets: { some: { assetId: "a1", checkedOutAt: null } },
       },
     });
   });

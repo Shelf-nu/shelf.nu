@@ -32,6 +32,7 @@ import {
 import type { ExtendedPrismaClient } from "~/database/db.server";
 import { db } from "~/database/db.server";
 import { recordEvents } from "~/modules/activity-event/service.server";
+import { SLICE_STILL_TO_GO_OUT } from "~/modules/booking/out-of-service-guard.server";
 import {
   findModelReservationsShortAfterArchive,
   lockAssetModelsForReservation,
@@ -730,18 +731,22 @@ function refusal(
 }
 
 /**
- * Number of bookings, not rows, that hold the asset and have not let it go:
- * RESERVED (expired reservations included), ONGOING or OVERDUE, with a row
- * of the asset not checked in. Kit-driven rows count. DRAFT does not. The
- * take-out dialog shows it so the member knows what the asset still blocks.
+ * Number of bookings, not rows, that hold the asset and have yet to send it
+ * out: RESERVED (expired reservations included), ONGOING or OVERDUE, with a
+ * row of the asset that has not gone out ({@link SLICE_STILL_TO_GO_OUT}).
+ * Kit-driven rows count. DRAFT does not. The take-out dialog says these
+ * bookings cannot be reserved or checked out until the asset is back in
+ * service, which is what the departure guard refuses them over.
  *
- * A row's `checkedInAt` is the recorded fact that it came back; the booking's
- * status and `Asset.status` are not (`booking-checkout-is-recorded-per-slice`).
+ * A booking that already has the asset out is not counted: it may still
+ * bring the asset back, and nothing it holds is refused over it. A row's
+ * `checkedOutAt` is the recorded fact that it left; the booking's status and
+ * `Asset.status` are not (`booking-checkout-is-recorded-per-slice`).
  *
  * @param args.assetId - The asset, from the request
  * @param args.organizationId - The caller's workspace; bookings outside it
  *   are not counted, so a foreign asset id counts 0
- * @returns How many bookings hold the asset
+ * @returns How many bookings hold the asset still to go out
  */
 export async function countActiveBookingsHoldingAsset({
   assetId,
@@ -755,7 +760,7 @@ export async function countActiveBookingsHoldingAsset({
       where: {
         organizationId,
         status: { in: HOLDING_BOOKING_STATUSES },
-        bookingAssets: { some: { assetId, checkedInAt: null } },
+        bookingAssets: { some: { assetId, ...SLICE_STILL_TO_GO_OUT } },
       },
     });
   } catch (cause) {
