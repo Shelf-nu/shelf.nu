@@ -8166,9 +8166,10 @@ describe("updateKitAssets - kit-booking propagation scope", () => {
     db.kit.findUniqueOrThrow.mockResolvedValue(mockKit);
     //@ts-expect-error missing vitest type
     db.asset.findMany.mockImplementation(
-      // why: the propagation asks which new members were archived since the
-      // membership transaction (issue #382), and a new member of a kit on a
-      // booking is checked for being out of service; none here.
+      // why: the propagation asks which new members were archived (issue
+      // #382) or taken out of service since the membership transaction, and a
+      // new member of a kit on a booking is checked for being out of service;
+      // none here.
       (args?: {
         where?: {
           archivedAt?: { not?: null } | null;
@@ -8459,6 +8460,11 @@ describe("updateKitAssets - CHECKED_OUT stamp is booking-derived, not Kit.status
        */
       archivedSince?: string[];
       /**
+       * New members taken out of service after the membership transaction
+       * and before the booking propagation.
+       */
+      outOfServiceSince?: string[];
+      /**
        * The kit's pre-existing slices, overriding the single slice implied by
        * `kitSlicesWereCheckedOut`. Lets a case model a kit that only half
        * left, or one whose members have since come back.
@@ -8546,6 +8552,7 @@ describe("updateKitAssets - CHECKED_OUT stamp is booking-derived, not Kit.status
     // also asks which new members were archived since (issue #382): none, by
     // default — `archivedSince` lets a case say otherwise.
     const archivedSince = options.archivedSince ?? [];
+    const outOfServiceSince = options.outOfServiceSince ?? [];
     const members = [
       {
         id: "sitting-member",
@@ -8573,7 +8580,10 @@ describe("updateKitAssets - CHECKED_OUT stamp is booking-derived, not Kit.status
     //@ts-expect-error missing vitest type
     db.asset.findMany.mockImplementation(
       // why: a new member of a kit on a booking is checked for being out of
-      // service; none here.
+      // service before and in the membership transaction; none is then. The
+      // propagation reads, under its asset lock, which new members are still
+      // neither archived nor out of service: all but `archivedSince` and
+      // `outOfServiceSince`.
       (args?: {
         where?: {
           archivedAt?: { not?: null } | null;
@@ -8583,6 +8593,12 @@ describe("updateKitAssets - CHECKED_OUT stamp is booking-derived, not Kit.status
         Promise.resolve(
           args?.where?.outOfServiceAt
             ? []
+            : args?.where?.outOfServiceAt === null
+            ? members.filter(
+                (member) =>
+                  !archivedSince.includes(member.id) &&
+                  !outOfServiceSince.includes(member.id)
+              )
             : args?.where?.archivedAt?.not === null
             ? archivedSince.map((id) => ({ id }))
             : members
@@ -8938,6 +8954,37 @@ describe("updateKitAssets - CHECKED_OUT stamp is booking-derived, not Kit.status
     // transaction took the first.
     expect(bookingLocks[0]).toBeLessThan(kitLocks[kitLocks.length - 1]);
     expect(kitLocks[kitLocks.length - 1]).toBeLessThan(insert);
+  });
+
+  it("gives a newcomer taken out of service since the membership no slice, stamp or event", async () => {
+    // The membership transaction found it in service and committed; a
+    // take-out landed before the propagation locked the asset row. The
+    // membership stays, and the newcomer starts nothing on the kit's
+    // bookings.
+    arrange(BookingStatus.ONGOING, KitStatus.CHECKED_OUT, true, {
+      outOfServiceSince: ["newcomer"],
+    });
+
+    await act();
+
+    const written = vitest
+      .mocked(db.bookingAsset.createMany)
+      .mock.calls.flatMap(
+        ([args]) => (args as { data: { assetId: string }[] }).data
+      );
+    expect(written.map((row) => row.assetId)).not.toContain("newcomer");
+    expect(checkedOutStamps()).toEqual([]);
+    expect(sliceCheckoutMarkers()).toEqual([]);
+    expect(propagatedAddedEvents()).toEqual([]);
+    // Read under the propagation's own asset row lock.
+    const reread = vitest
+      .mocked(db.asset.findMany)
+      .mock.calls.findIndex(([args]) => args?.where?.outOfServiceAt === null);
+    const assetLocks = vitest.mocked(lockAssetsForArchiveGuard).mock
+      .invocationCallOrder;
+    expect(
+      vitest.mocked(db.asset.findMany).mock.invocationCallOrder[reread]
+    ).toBeGreaterThan(assetLocks[assetLocks.length - 1]);
   });
 
   it("takes the booking row lock before inserting any row that references it", async () => {

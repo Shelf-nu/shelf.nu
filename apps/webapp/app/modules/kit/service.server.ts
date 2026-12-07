@@ -8056,13 +8056,16 @@ export async function updateKitAssets({
           /**
            * The new members that may still go onto bookings. The membership
            * transaction above locked and checked them, but it has committed,
-           * and an archive could have landed since (issue #382). Locked here
-           * after the booking locks and the kit row (booking, then kit, then
-           * assets, the order `updateBookingAssets` takes; the rows below name
-           * the kit, and their foreign-key check waits on a kit lock), and
-           * archived members SKIPPED rather than refused: the membership
-           * change has already happened, and an archived kit member stays out
-           * of bookings the same way it stays out of kit custody.
+           * and an archive (issue #382) or a take-out could have landed since.
+           * Locked here after the bookings and the kit row (the rows below
+           * name the kit, and their foreign-key check waits on a kit lock),
+           * and read again under that lock. An archived or out-of-service
+           * member is SKIPPED rather than refused: the membership change has
+           * already happened. An archived member stays out of the kit's
+           * bookings the way it stays out of kit custody; an out-of-service
+           * one starts nothing, so it gets no slice here and no departure
+           * stamp below, and the kit guard refuses the kit when one of its
+           * bookings is reserved or checked out next.
            */
           const newAssetIds = newlyAddedAssets.map((a) => a.id);
           await lockKitsForHolderCheck(tx, {
@@ -8070,20 +8073,21 @@ export async function updateKitAssets({
             organizationId,
           });
           await lockAssetsForArchiveGuard(tx, newAssetIds, organizationId);
-          const archivedSinceIds = new Set(
+          const stillEligibleIds = new Set(
             (
               await tx.asset.findMany({
                 where: {
                   id: { in: newAssetIds },
                   organizationId,
-                  archivedAt: { not: null },
+                  archivedAt: null,
+                  outOfServiceAt: null,
                 },
                 select: { id: true },
               })
             ).map((a) => a.id)
           );
-          const assetsToPropagate = newlyAddedAssets.filter(
-            (a) => !archivedSinceIds.has(a.id)
+          const assetsToPropagate = newlyAddedAssets.filter((a) =>
+            stillEligibleIds.has(a.id)
           );
 
           for (const booking of bookingsReceivingRows) {
