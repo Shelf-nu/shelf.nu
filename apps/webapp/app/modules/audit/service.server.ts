@@ -5215,6 +5215,8 @@ export const DUPLICATE_AUDIT_ALLOWED_STATUSES = [
 export type DuplicateAuditResult = {
   /** The newly created audit session. */
   newSession: AuditSession;
+  /** Set when only some assets were written; see `CreateAuditSessionResult`. */
+  incomplete: CreateAuditSessionResult["incomplete"];
   /** Number of assets that were dropped because they no longer exist. */
   droppedAssetCount: number;
   /** Total number of assets in the original audit. */
