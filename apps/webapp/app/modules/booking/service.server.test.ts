@@ -5972,6 +5972,40 @@ describe("checkoutBooking", () => {
     );
   });
 
+  it("schedules against the end and job stored when a check-out of an ongoing booking commits", async () => {
+    expect.assertions(2);
+    // A booking already out from a scan, checked out in full. An extension
+    // moved its end and stored its own job after the first read.
+    const mockBooking = reservedBookingForGuard({
+      status: BookingStatus.ONGOING,
+      activeSchedulerReference: "job-before-extension",
+    });
+    const extendedTo = new Date(futureToDate.getTime() + 2 * 60 * 60 * 1000);
+    (db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>)
+      .mockResolvedValueOnce(mockBooking)
+      .mockResolvedValueOnce({ ...mockBooking, to: extendedTo });
+    //@ts-expect-error missing vitest type
+    db.booking.update.mockResolvedValue({
+      id: "booking-1",
+      to: extendedTo,
+      activeSchedulerReference: "job-after-extension",
+    });
+
+    await checkoutBooking(mockCheckoutParams);
+
+    expect(scheduler.cancel).toHaveBeenCalledWith("job-after-extension");
+    expect(db.booking.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id: "booking-1",
+          to: extendedTo,
+          activeSchedulerReference: "job-after-extension",
+          status: BookingStatus.ONGOING,
+        },
+      })
+    );
+  });
+
   it("guards the overdue handler of a booking ending within the hour", async () => {
     expect.assertions(2);
     const endsSoon = new Date(Date.now() + 30 * 60 * 1000);

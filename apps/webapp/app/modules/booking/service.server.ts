@@ -3546,9 +3546,9 @@ export async function assertRequestApprovedWithinTx(
  * @returns `departedSlices`: every slice whose units left in this call, each
  *   with its asset, read before the stamps made them indistinguishable from
  *   slices an earlier batch sent out. Callers name these assets in the
- *   post-commit "checked out" line. `activeSchedulerReference`: the booking's
- *   job reference as the row lock holds it, which the scheduler tail cancels
- *   and guards against.
+ *   post-commit "checked out" line. `activeSchedulerReference` and `to`: the
+ *   booking's job reference and end as the row lock holds them, which the
+ *   scheduler tail cancels, schedules and guards against.
  * @throws {ShelfError} 400 when the booking holds no items to check out
  * @throws {ShelfError} 400 when the booking is a pending request
  * @throws {ShelfError} 400 when any QUANTITY_TRACKED asset lacks sufficient pool availability
@@ -3629,6 +3629,7 @@ async function checkoutBookingWritesWithinTx(
 ): Promise<{
   departedSlices: Array<{ id: string; assetId: string }>;
   activeSchedulerReference: string | null;
+  to: Date | undefined;
 }> {
   /**
    * A check-out sends at least one item out. `bookingAssetIds` is read after
@@ -3970,14 +3971,15 @@ async function checkoutBookingWritesWithinTx(
     data: { checkedInAt: null, checkedInById: null },
   });
 
-  // The job reference is read with the write, under the booking's row lock, so
-  // the scheduler tail cancels and guards against the job stored now rather
-  // than the one read before the transaction.
-  const { activeSchedulerReference } = await tx.booking.update({
+  // The end and the job reference are read with the write, under the
+  // booking's row lock, so the scheduler tail cancels, schedules and guards
+  // against the booking as it is now: an extension may have moved both since
+  // the caller's first read.
+  const { to: storedTo, activeSchedulerReference } = await tx.booking.update({
     // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: bookingId already org-checked by the caller via findUniqueOrThrow({where:{id,organizationId}}); this is the write on that same proven id
     where: { id: bookingId },
     data: dataToUpdate,
-    select: { id: true, activeSchedulerReference: true },
+    select: { id: true, to: true, activeSchedulerReference: true },
   });
 
   if (hasKits) {
@@ -3996,6 +3998,7 @@ async function checkoutBookingWritesWithinTx(
   return {
     departedSlices: [...departedSlices.values()],
     activeSchedulerReference: activeSchedulerReference ?? null,
+    to: storedTo,
   };
 }
 
@@ -4872,8 +4875,9 @@ export async function checkoutBooking({
 
     /** The slices this check-out sent out, set inside the transaction. */
     let departedSlices: Array<{ id: string; assetId: string }> = [];
-    /** The booking's job reference as the row lock holds it. */
+    /** The booking's job reference and end as the row lock holds them. */
     let storedJobReference = bookingFound.activeSchedulerReference;
+    let storedTo: Date | undefined;
 
     await db.$transaction(
       async (tx) => {
@@ -4983,34 +4987,35 @@ export async function checkoutBooking({
           });
         }
 
-        ({ departedSlices, activeSchedulerReference: storedJobReference } =
-          await checkoutBookingWritesWithinTx(tx, {
-            bookingId: bookingFound.id,
-            // The status this transaction holds, not the pre-transaction read:
-            // it decides whether the model-reservation guard runs.
-            bookingStatus: lockedStatus,
-            // SECURITY (cross-org IDOR): the helper scopes the asset/kit
-            // status mutations to this org so a foreign asset id that slipped
-            // into the booking's list can never be flipped.
-            organizationId,
-            bookingAssetIds: bookingFound.bookingAssets.map(
-              (ba) => ba.asset.id
-            ),
-            qtyTrackedBookingAssets,
-            uniqueQtyTrackedAssetIds,
-            dataToUpdate,
-            kitIds,
-            hasKits,
-            // The window this check-out commits (the booking's own, or the
-            // shifted one on a reschedule). It windows the QT availability
-            // guard; see the doc comment on `checkoutBookingWritesWithinTx`.
-            from: checkoutWindow.from,
-            to: checkoutWindow.to,
-            checkedOutById: userId ?? null,
-            sourceLocations,
-            hints,
-            revealOtherBookings: seesAllBookings,
-          }));
+        ({
+          departedSlices,
+          activeSchedulerReference: storedJobReference,
+          to: storedTo,
+        } = await checkoutBookingWritesWithinTx(tx, {
+          bookingId: bookingFound.id,
+          // The status this transaction holds, not the pre-transaction read:
+          // it decides whether the model-reservation guard runs.
+          bookingStatus: lockedStatus,
+          // SECURITY (cross-org IDOR): the helper scopes the asset/kit
+          // status mutations to this org so a foreign asset id that slipped
+          // into the booking's list can never be flipped.
+          organizationId,
+          bookingAssetIds: bookingFound.bookingAssets.map((ba) => ba.asset.id),
+          qtyTrackedBookingAssets,
+          uniqueQtyTrackedAssetIds,
+          dataToUpdate,
+          kitIds,
+          hasKits,
+          // The window this check-out commits (the booking's own, or the
+          // shifted one on a reschedule). It windows the QT availability
+          // guard; see the doc comment on `checkoutBookingWritesWithinTx`.
+          from: checkoutWindow.from,
+          to: checkoutWindow.to,
+          checkedOutById: userId ?? null,
+          sourceLocations,
+          hints,
+          revealOtherBookings: seesAllBookings,
+        }));
 
         // Activity events — one BOOKING_CHECKED_OUT per asset on the
         // booking. Map through the deduped asset ids so a multi-row asset
@@ -5071,11 +5076,12 @@ export async function checkoutBooking({
       { timeout: 15000 }
     );
 
-    /** The post-checkout values, taken from `dataToUpdate` where it changed
-     * them and from `bookingFound` otherwise. Avoids re-reading the row, and
-     * keeps downstream logic (notes, scheduling) on post-checkout truth. */
+    /** The post-checkout values. The end is the one the locked write read,
+     * which already holds a reschedule's new end and any extension that
+     * committed since `bookingFound` was read, so notes and scheduling see
+     * post-checkout truth. */
     const effectiveTo =
-      (dataToUpdate.to as Date | undefined) ?? bookingFound.to;
+      storedTo ?? (dataToUpdate.to as Date | undefined) ?? bookingFound.to;
     const effectiveStatus =
       (dataToUpdate.status as BookingStatus) ?? bookingFound.status;
 
@@ -5410,8 +5416,9 @@ export async function fulfilModelRequestsAndCheckout({
     let unscannedSliceIds = new Set<string>();
     /** The slices this check-out sent out, set inside the transaction. */
     let departedSlices: Array<{ id: string; assetId: string }> = [];
-    /** The booking's job reference as the row lock holds it. */
+    /** The booking's job reference and end as the row lock holds them. */
     let storedJobReference = bookingFound.activeSchedulerReference;
+    let storedTo: Date | undefined;
     await db.$transaction(
       async (tx) => {
         // Hold the booking and its model requests for the rest of the
@@ -5514,30 +5521,33 @@ export async function fulfilModelRequestsAndCheckout({
         );
         const hasKits = unionKitIds.length > 0;
 
-        ({ departedSlices, activeSchedulerReference: storedJobReference } =
-          await checkoutBookingWritesWithinTx(tx, {
-            bookingId,
-            organizationId,
-            // Read under the booking's row lock above, so a concurrent reserve
-            // cannot make a booking that is already claiming its pool look like a
-            // draft to the model-reservation guard.
-            bookingStatus: lockedStatus,
-            bookingAssetIds: allBookingAssetIds,
-            qtyTrackedBookingAssets,
-            uniqueQtyTrackedAssetIds,
-            dataToUpdate,
-            kitIds: unionKitIds,
-            hasKits,
-            // The booking's own committed window: it windows the QT
-            // availability guard (see the doc comment on
-            // `checkoutBookingWritesWithinTx`).
-            from: bookingFound.from,
-            to: bookingFound.to,
-            checkedOutById: userId ?? null,
-            sourceLocations,
-            hints,
-            revealOtherBookings: seesAllBookings,
-          }));
+        ({
+          departedSlices,
+          activeSchedulerReference: storedJobReference,
+          to: storedTo,
+        } = await checkoutBookingWritesWithinTx(tx, {
+          bookingId,
+          organizationId,
+          // Read under the booking's row lock above, so a concurrent reserve
+          // cannot make a booking that is already claiming its pool look like a
+          // draft to the model-reservation guard.
+          bookingStatus: lockedStatus,
+          bookingAssetIds: allBookingAssetIds,
+          qtyTrackedBookingAssets,
+          uniqueQtyTrackedAssetIds,
+          dataToUpdate,
+          kitIds: unionKitIds,
+          hasKits,
+          // The booking's own committed window: it windows the QT
+          // availability guard (see the doc comment on
+          // `checkoutBookingWritesWithinTx`).
+          from: bookingFound.from,
+          to: bookingFound.to,
+          checkedOutById: userId ?? null,
+          sourceLocations,
+          hints,
+          revealOtherBookings: seesAllBookings,
+        }));
 
         /**
          * Activity events — mirrors `checkoutBooking`'s emission so the
@@ -5605,9 +5615,10 @@ export async function fulfilModelRequestsAndCheckout({
     });
 
     /** The post-checkout values, so the status-transition note and the email
-     * scheduler see post-checkout truth without re-reading the row. */
+     * scheduler see post-checkout truth. The end is the one the locked write
+     * read, which already holds a reschedule's new end. */
     const effectiveTo =
-      (dataToUpdate.to as Date | undefined) ?? bookingFound.to;
+      storedTo ?? (dataToUpdate.to as Date | undefined) ?? bookingFound.to;
     const effectiveStatus =
       (dataToUpdate.status as BookingStatus) ?? bookingFound.status;
 
@@ -12592,16 +12603,16 @@ export async function partialCheckoutBooking({
         toStatus: result.booking.status,
       });
 
-      // `result.booking` is read under the row lock, so its job reference is
-      // the one stored now, including a job a concurrent flow stored after
-      // `bookingFound` was read.
+      // `result.booking` is read under the row lock, so its end and job
+      // reference are the ones stored now, including a job a concurrent flow
+      // stored after `bookingFound` was read.
       const storedJobReference = result.booking.activeSchedulerReference;
       await cancelScheduler({
         id: bookingFound.id,
         activeSchedulerReference: storedJobReference,
       });
 
-      const effectiveTo = bookingFound.to;
+      const effectiveTo = result.booking.to;
       if (!isExpired && effectiveTo) {
         await scheduleCheckinReminderForBooking(
           {
