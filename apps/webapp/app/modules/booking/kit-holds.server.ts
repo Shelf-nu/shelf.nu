@@ -180,6 +180,32 @@ export async function lockKitsForHolderCheck(
 }
 
 /**
+ * The asset ids of every current member of the kits, archived members
+ * included.
+ *
+ * Read after {@link lockKitsForHolderCheck} on the same kits, the answer holds
+ * until the transaction ends: a membership change takes that lock, and a new
+ * `AssetKit` row's foreign-key check waits on it. Lock these asset rows next
+ * and every member a kit guard reads is locked, a member the booking or the
+ * caller's own read never named included.
+ *
+ * @param client Pass the active `tx`, holding the kit rows.
+ * @returns Unique asset ids, in no particular order.
+ */
+export async function findKitMemberAssetIds(
+  client: Pick<ExtendedPrismaClient, "assetKit">,
+  { kitIds, organizationId }: { kitIds: string[]; organizationId: string }
+): Promise<string[]> {
+  const ids = [...new Set(kitIds)];
+  if (ids.length === 0) return [];
+  const members = await client.assetKit.findMany({
+    where: { kitId: { in: ids }, organizationId },
+    select: { assetId: true },
+  });
+  return [...new Set(members.map((member) => member.assetId))];
+}
+
+/**
  * Refuses a check-out that would take a kit somebody else holds.
  *
  * A kit is one physical unit, so it has one holder at a time

@@ -93,18 +93,24 @@ import {
   getKitIdsHeldByOtherLiveBookings,
   lockKitsForHolderCheck,
 } from "~/modules/booking/kit-holds.server";
-import type { BookingStartGuardClient } from "~/modules/booking/out-of-service-guard.server";
+import type {
+  BookingStartLockClient,
+  BookingStartLocks,
+} from "~/modules/booking/out-of-service-guard.server";
 import {
   SLICE_STILL_TO_GO_OUT,
   assertBookingStartIsInService,
+  lockAndAssertBookingStartIsInService,
 } from "~/modules/booking/out-of-service-guard.server";
 import {
   assertModelUnitsNotReservedElsewhere,
   assertOutstandingModelRequestsFit,
   assertReservationBatchWithinLimit,
   claimUnstampedBookingRows,
+  findAssetModelIdsOfAssets,
   fulfilModelRequestsForAssets,
   loadActorBestEffort,
+  lockAssetModelsForReservation,
   lockModelsForOutstandingRequests,
   RESERVATION_BATCH_TX_TIMEOUT_MS,
   reserveModelsUpToAvailability,
@@ -1450,26 +1456,6 @@ export async function createBooking({
      */
     const createdBooking = await db.$transaction(
       async (tx) => {
-        /**
-         * Archived assets can't be booked (issue #382). Both the lock and the
-         * check live INSIDE the transaction: a check before it could pass and
-         * then have an archive commit before this booking's rows are written.
-         * The archive services take the same lock, so the two serialize.
-         */
-        await lockAssetsForArchiveGuard(
-          tx,
-          archiveGuardAssetIds,
-          booking.organizationId
-        );
-        await assertAssetsAreNotArchived(
-          {
-            assetIds: archiveGuardAssetIds,
-            organizationId: booking.organizationId,
-            actorUserId: booking.creatorId,
-          },
-          tx
-        );
-
         // SECURITY (cross-org IDOR): the asset IDs, tag IDs and custodian team
         // member ID all originate from request/form input. Before connecting
         // them to the new booking we must prove they belong to the booking's
@@ -1512,14 +1498,43 @@ export async function createBooking({
 
         // Out-of-service assets cannot be booked, and a kit holding one is
         // refused whole. Asked over the same union the archived guard reads,
-        // under the row lock taken above, with the kits read from the
-        // org-proven memberships.
-        await assertBookingStartIsInService(
+        // with the kits read from the org-proven memberships. The helper locks
+        // the kits, then the models the reservations below claim, then the
+        // asset rows, and a kit's slice inserts below then hold no lock this
+        // transaction has not already taken.
+        const reservedModelIds = reservations.map(
+          (reservation) => reservation.assetModelId
+        );
+        await lockAndAssertBookingStartIsInService(
+          tx,
           {
             assetIds: archiveGuardAssetIds,
             kitIds: [...new Set(kitIdByAssetKitId.values())],
             organizationId: booking.organizationId,
             action: "booking",
+            actorUserId: booking.creatorId,
+          },
+          {
+            lockModels: () =>
+              lockAssetModelsForReservation(
+                tx,
+                reservedModelIds,
+                booking.organizationId
+              ),
+          }
+        );
+
+        /**
+         * Archived assets can't be booked (issue #382). Asked under the asset
+         * row lock taken above, inside the transaction: a check before it
+         * could pass and then have an archive commit before this booking's
+         * rows are written. The archive services take the same lock, so the
+         * two serialize.
+         */
+        await assertAssetsAreNotArchived(
+          {
+            assetIds: archiveGuardAssetIds,
+            organizationId: booking.organizationId,
             actorUserId: booking.creatorId,
           },
           tx
@@ -2769,11 +2784,9 @@ export async function reserveBooking({
        * settings queries, so a concurrent edit could still land in RESERVED.
        * `availableToBook` is the one that really moves: it is an asset-level
        * flag toggled from the asset page, with nothing to do with this booking.
-       *
-       * This does not make the transition serializable on its own. Closing the
-       * window completely would mean locking every asset in the booking, which
-       * the QT path below already does for the assets whose pool is contested.
-       * This narrows it to the width of the transaction.
+       * It is read below under the row lock on every asset of the booking, so
+       * a toggle either committed before that read or waits for this
+       * transaction.
        */
       // Constant-cost probes, not a materialised list. Both questions are
       // existence questions, and this runs inside the transaction that goes on
@@ -2800,12 +2813,33 @@ export async function reserveBooking({
         }
       }
 
+      /**
+       * The INDIVIDUAL units the draft holds by name, in the order the two
+       * model-pool guards below need them. Kit-driven rows are included: the
+       * pool a reservation draws on loses the unit either way, and a member
+       * reaches the draft through a kit without ever passing the add-time
+       * guards. Quantity-tracked rows are judged by the quantity guard below.
+       */
+      const namedIndividualAssets = bookingFound.bookingAssets
+        .filter((ba) => ba.asset.type === AssetType.INDIVIDUAL)
+        .map((ba) => ba.asset);
+      const namedModelIds = namedIndividualAssets
+        .map((asset) => asset.assetModelId)
+        .filter((assetModelId): assetModelId is string => !!assetModelId);
+
       // Only worth asking when the booking actually holds assets.
       if (sliceCount > 0) {
         // An out-of-service asset, or a kit holding one, cannot be reserved.
         // Asked before the availability probe: an asset that is both out of
         // service and not bookable is refused by name, with the way out.
-        await assertBookingDeparturesAreInService(
+        //
+        // Every row this transaction locks is locked here first, in the one
+        // order: the kits, then every model the two model-pool guards below
+        // measure, then every asset on the booking with the kits' current
+        // members. The quantity and model locks below re-take rows already
+        // held.
+        await lockAndAssertBookingDeparturesAreInService(
+          tx,
           {
             bookingId: id,
             organizationId,
@@ -2813,7 +2847,15 @@ export async function reserveBooking({
             actorUserId: userId,
             slices: bookingFound.bookingAssets,
           },
-          tx
+          {
+            assetIds: bookingFound.bookingAssets.map((ba) => ba.asset.id),
+            lockModels: () =>
+              lockModelsForOutstandingRequests(tx, {
+                bookingId: id,
+                organizationId,
+                alsoLockAssetModelIds: namedModelIds,
+              }),
+          }
         );
 
         const unavailableSlice = await tx.bookingAsset.findFirst({
@@ -2875,17 +2917,6 @@ export async function reserveBooking({
       }
 
       /**
-       * The INDIVIDUAL units the draft holds by name, in the order the two
-       * model-pool guards below need them. Kit-driven rows are included: the
-       * pool a reservation draws on loses the unit either way, and a member
-       * reaches the draft through a kit without ever passing the add-time
-       * guards. Quantity-tracked rows are judged by the guard above.
-       */
-      const namedIndividualAssets = bookingFound.bookingAssets
-        .filter((ba) => ba.asset.type === AssetType.INDIVIDUAL)
-        .map((ba) => ba.asset);
-
-      /**
        * The units the draft still owes by model, measured against their pools
        * in the transaction that flips the status.
        *
@@ -2906,9 +2937,7 @@ export async function reserveBooking({
         from,
         to,
         action: "reserve booking",
-        alsoLockAssetModelIds: namedIndividualAssets
-          .map((asset) => asset.assetModelId)
-          .filter((assetModelId): assetModelId is string => !!assetModelId),
+        alsoLockAssetModelIds: namedModelIds,
         tx,
         hints,
         userId,
@@ -3633,23 +3662,18 @@ async function checkoutBookingWritesWithinTx(
    * refuse, in the transaction that stamps the slices and before its first
    * write.
    *
-   * The asset rows are locked first, the lock taking an asset out of service
-   * takes, so one of the two waits and reads what the other committed. Every
-   * asset on the booking is locked, not only the departing ones: the
-   * quantity-tracked locks below then re-take rows this transaction already
-   * holds, in whatever order, and cannot deadlock against another check-out.
-   *
-   * A draft's model guard further down locks the models the booking still
-   * owes. Those model locks come before the asset locks, the order
-   * fulfil-and-check-out takes them in, so the two paths cannot deadlock
-   * over a shared asset and model; the guard then re-takes rows this
-   * transaction already holds.
+   * The rows are locked first, by the helper every booking start uses: the
+   * kits, then the models a draft's guard further down measures, then the
+   * asset rows, the lock taking an asset out of service takes, so one of the
+   * two waits and reads what the other committed. Every asset on the booking
+   * is locked, not only the departing ones, and so is every current member of
+   * the kits, a member without a slice here included: the kit guard reads
+   * them all. The quantity-tracked and model locks below then re-take rows
+   * this transaction already holds and cannot deadlock against another
+   * booking start.
    */
-  if (bookingStatus === BookingStatus.DRAFT) {
-    await lockModelsForOutstandingRequests(tx, { bookingId, organizationId });
-  }
-  await lockAssetsForArchiveGuard(tx, bookingAssetIds, organizationId);
-  await assertBookingStartIsInService(
+  await lockAndAssertBookingStartIsInService(
+    tx,
     {
       assetIds: [
         ...new Set(
@@ -3663,7 +3687,17 @@ async function checkoutBookingWritesWithinTx(
       actorUserId: checkedOutById ?? undefined,
       bookingId,
     },
-    tx
+    {
+      assetIds: bookingAssetIds,
+      lockModels:
+        bookingStatus === BookingStatus.DRAFT
+          ? () =>
+              lockModelsForOutstandingRequests(tx, {
+                bookingId,
+                organizationId,
+              })
+          : undefined,
+    }
   );
 
   /**
@@ -5396,23 +5430,28 @@ export async function fulfilModelRequestsAndCheckout({
           organizationId,
           actorUserId: userId,
         });
-        // Models before request rows. The reservation writers lock the model
-        // first and hold no booking lock, so taking the request rows first
-        // inverts that pair and deadlocks the two transactions against each
-        // other. The check-out guard downstream locks the same models; a row
-        // this transaction already holds re-locks for free.
-        await lockModelsForOutstandingRequests(tx, {
-          bookingId,
-          organizationId,
-        });
-        await tx.$queryRaw`SELECT id FROM "BookingModelRequest" WHERE "bookingId" = ${bookingId} FOR UPDATE`;
 
         // What the booking already holds leaves with this check-out too, so
         // it is judged before the scan below writes its first row: a booking
         // holding an out-of-service asset is refused with nothing added. The
         // scanned assets are judged as they are added, and the check-out
         // write asks once more over everything it sends out.
-        await assertBookingDeparturesAreInService(
+        //
+        // Every row the scan and the check-out below lock is locked here
+        // first, in the one order: the booking's and the scanned kits, then
+        // the models (the ones the booking still owes and the scanned assets'
+        // own, which the scan measures) and the booking's model request rows,
+        // then the asset rows with the kits' current members. Models before
+        // request rows: the reservation writers lock the model first and hold
+        // no booking lock, so taking the request rows first inverts that pair
+        // and deadlocks the two transactions against each other. The scan and
+        // the check-out re-take rows this transaction already holds.
+        const scannedAssetIds = [
+          ...assetIds,
+          ...kitSlices.map((slice) => slice.assetId),
+        ];
+        await lockAndAssertBookingDeparturesAreInService(
+          tx,
           {
             bookingId,
             organizationId,
@@ -5420,7 +5459,28 @@ export async function fulfilModelRequestsAndCheckout({
             actorUserId: userId,
             slices: bookingFound.bookingAssets,
           },
-          tx
+          {
+            kitIds: [
+              ...preExistingKitIds,
+              ...kitIds,
+              ...kitSlices.map((slice) => slice.kitId),
+            ],
+            assetIds: [
+              ...bookingFound.bookingAssets.map((ba) => ba.asset.id),
+              ...scannedAssetIds,
+            ],
+            lockModels: async () => {
+              await lockModelsForOutstandingRequests(tx, {
+                bookingId,
+                organizationId,
+                alsoLockAssetModelIds: await findAssetModelIdsOfAssets(tx, {
+                  assetIds: scannedAssetIds,
+                  organizationId,
+                }),
+              });
+              await tx.$queryRaw`SELECT id FROM "BookingModelRequest" WHERE "bookingId" = ${bookingId} FOR UPDATE`;
+            },
+          }
         );
 
         const scanResult = await addScannedAssetsToBookingWithinTx(tx, {
@@ -11387,16 +11447,14 @@ export async function partialCheckoutBooking({
          *
          * Kit rows first, then asset rows: the order the kit custody and kit
          * membership paths lock in, so none of them deadlocks against this
-         * one. The asset lock is the one taking an asset out of service takes,
-         * and comes before the quantity locks below, which cover a subset of
-         * these rows.
+         * one. Every kit the batch may take is locked, with every current
+         * member of it, so the second kit check below reads only locked rows.
+         * The asset lock is the one taking an asset out of service takes, and
+         * comes before the quantity locks below, which cover a subset of these
+         * rows.
          */
-        await lockKitsForHolderCheck(tx, {
-          kitIds: [...kitIdsBatchMayTake],
-          organizationId,
-        });
-        await lockAssetsForArchiveGuard(tx, assetIdsToCheckOut, organizationId);
-        await assertBookingStartIsInService(
+        await lockAndAssertBookingStartIsInService(
+          tx,
           {
             assetIds: assetIdsToCheckOut,
             kitIds: [...kitIdsBatchTakes],
@@ -11406,7 +11464,7 @@ export async function partialCheckoutBooking({
             actorUserId: userId,
             bookingId: id,
           },
-          tx
+          { kitIds: [...kitIdsBatchMayTake] }
         );
 
         /**
@@ -12206,18 +12264,17 @@ export async function partialCheckoutBooking({
         // that is still to go out is out of service. A member this booking
         // already sent out does not hold the rest of its kit back. Asked again
         // here for the kits an untagged quantity claim reached, which are
-        // known only once the claim is split across its slices.
-        await assertBookingStartIsInService(
-          {
-            assetIds: [],
-            kitIds: movedKitIds,
-            organizationId,
-            action: "checkout",
-            actorUserId: userId,
-            bookingId: id,
-          },
-          tx
-        );
+        // known only once the claim is split across its slices. They are
+        // among the kits the batch may take, so their rows and members are
+        // locked already and the helper takes no new lock.
+        await lockAndAssertBookingStartIsInService(tx, {
+          assetIds: [],
+          kitIds: movedKitIds,
+          organizationId,
+          action: "checkout",
+          actorUserId: userId,
+          bookingId: id,
+        });
 
         if (completeKitIds.length > 0) {
           await tx.kit.updateMany({
@@ -12973,14 +13030,59 @@ export async function updateBookingAssets({
         ...new Set([...assetIds, ...slices.map((s) => s.assetId)]),
       ];
 
+      // Org-scope the kit-source discriminators. `kitSlices[].assetKitId`
+      // is request-supplied and written straight onto BookingAsset, so we
+      // must prove each AssetKit belongs to the caller's org (the asset
+      // ids are validated below; this closes the cross-org gap for the kit
+      // ids).
+      //
+      // The guard hands back the org-proven `assetKitId -> kitId` map, which
+      // is the ONLY source we accept for `sourceKitId` below: `slice.kitId`
+      // is request input and that column's FK accepts any org's kit.
+      const kitIdByAssetKitId = await assertAssetKitsBelongToOrg(
+        { assetKitIds: slices.map((s) => s.assetKitId), organizationId },
+        tx
+      );
+
+      // Out-of-service assets cannot be added, and a kit holding one is
+      // refused whole. Only what this call adds is asked about: items already
+      // on the booking are judged at reserve and check-out. A member the
+      // booking has already sent out does not block its kit's other members.
+      //
+      // The helper locks the kits first, then the models the model guard
+      // below measures, then the asset rows with the kits' current members,
+      // so the kit-driven inserts below and the guards in between take no
+      // lock out of that order.
+      await lockAndAssertBookingStartIsInService(
+        tx,
+        {
+          assetIds: uniqueAssetIds,
+          kitIds: [...new Set(kitIdByAssetKitId.values())],
+          organizationId,
+          action: "booking",
+          actorUserId: userId,
+          bookingId: id,
+        },
+        {
+          lockModels: async () =>
+            lockAssetModelsForReservation(
+              tx,
+              await findAssetModelIdsOfAssets(tx, {
+                assetIds: uniqueAssetIds,
+                organizationId,
+              }),
+              organizationId
+            ),
+        }
+      );
+
       /**
        * Archived assets can't be booked (issue #382). The union matters here
        * too: a kit-add passes its members as `kitSlices` with an empty
        * `assetIds`, so guarding only the standalone bucket would let a kit
-       * carry an archived asset into the booking. Read on `tx` so it sees the
-       * same snapshot as the write.
+       * carry an archived asset into the booking. Read on `tx` under the row
+       * lock above, so it sees the same snapshot as the write.
        */
-      await lockAssetsForArchiveGuard(tx, uniqueAssetIds, organizationId);
       await assertAssetsAreNotArchived(
         { assetIds: uniqueAssetIds, organizationId, actorUserId: userId },
         tx
@@ -13027,36 +13129,6 @@ export async function updateBookingAssets({
           status: 400,
         });
       }
-
-      // Org-scope the kit-source discriminators. `kitSlices[].assetKitId`
-      // is request-supplied and written straight onto BookingAsset, so we
-      // must prove each AssetKit belongs to the caller's org (the asset
-      // ids were already validated above; this closes the cross-org gap
-      // for the kit ids).
-      //
-      // The guard hands back the org-proven `assetKitId -> kitId` map, which
-      // is the ONLY source we accept for `sourceKitId` below — `slice.kitId`
-      // is request input and that column's FK accepts any org's kit.
-      const kitIdByAssetKitId = await assertAssetKitsBelongToOrg(
-        { assetKitIds: slices.map((s) => s.assetKitId), organizationId },
-        tx
-      );
-
-      // Out-of-service assets cannot be added, and a kit holding one is
-      // refused whole. Only what this call adds is asked about: items already
-      // on the booking are judged at reserve and check-out. A member the
-      // booking has already sent out does not block its kit's other members.
-      await assertBookingStartIsInService(
-        {
-          assetIds: uniqueAssetIds,
-          kitIds: [...new Set(kitIdByAssetKitId.values())],
-          organizationId,
-          action: "booking",
-          actorUserId: userId,
-          bookingId: id,
-        },
-        tx
-      );
 
       // INVARIANT: an INDIVIDUAL asset is a single physical unit, so it can
       // never legitimately be BOTH a standalone row AND a kit-driven row in
@@ -17785,34 +17857,86 @@ type DepartureSlice = AcquireSliceKitAttribution & {
  * slices it sends out. Never call it from a path that ends or maintains a
  * booking (check-in, cancel, extend, remove items).
  *
- * @param args.bookingId - The booking
- * @param args.organizationId - The caller's validated workspace
- * @param args.action - What is refused: "reserve" or "checkout"
- * @param args.actorUserId - The acting user, for the wording of the way out
- * @param args.slices - The booking's rows, when the caller has already read
- *   them org-scoped. Left out, they are read here. Whether their assets are
- *   out of service is always read through `client`
- * @param client - Pass the active `tx` when called inside a transaction
+ * A read through `db`, for a preflight before any write. Inside a
+ * transaction, call {@link lockAndAssertBookingDeparturesAreInService}.
+ *
+ * @param args - See {@link BookingDeparturesArgs}
  * @throws {ShelfError} 400 with `additionalData.reason`
  *   (`OUT_OF_SERVICE_REFUSAL_REASON`), naming the assets or the kits
  */
 export async function assertBookingDeparturesAreInService(
+  args: BookingDeparturesArgs
+): Promise<void> {
+  const departures = await readBookingDepartures(args, db);
+  if (!departures) return;
+  await assertBookingStartIsInService(departures);
+}
+
+/**
+ * {@link assertBookingDeparturesAreInService} inside a transaction: the
+ * departures are judged by {@link lockAndAssertBookingStartIsInService}, which
+ * locks the kits still to go out, the models `locks.lockModels` takes, and the
+ * asset rows of the departures, of `locks.assetIds` and of every current
+ * member of those kits, in that order, before it reads.
+ *
+ * @param tx - The transaction, holding the booking row
+ * @param args - See {@link BookingDeparturesArgs}
+ * @param locks - The other rows the transaction writes
+ * @throws {ShelfError} 400 as {@link assertBookingDeparturesAreInService}
+ */
+export async function lockAndAssertBookingDeparturesAreInService(
+  tx: BookingStartLockClient &
+    Pick<ExtendedPrismaClient, "bookingAsset" | "assetKit">,
+  args: BookingDeparturesArgs,
+  locks: BookingStartLocks = {}
+): Promise<void> {
+  const departures = await readBookingDepartures(args, tx);
+  await lockAndAssertBookingStartIsInService(
+    tx,
+    departures ?? {
+      assetIds: [],
+      organizationId: args.organizationId,
+      action: args.action,
+    },
+    locks
+  );
+}
+
+/** What {@link assertBookingDeparturesAreInService} judges a booking by. */
+type BookingDeparturesArgs = {
+  /** The booking */
+  bookingId: Booking["id"];
+  /** The caller's validated workspace */
+  organizationId: Organization["id"];
+  /** What is refused: "reserve" or "checkout" */
+  action: "reserve" | "checkout";
+  /** The acting user, for the wording of the way out */
+  actorUserId?: User["id"];
+  /**
+   * The booking's rows, when the caller has already read them org-scoped.
+   * Left out, they are read here. Whether their assets are out of service is
+   * always read through the client
+   */
+  slices?: DepartureSlice[];
+};
+
+/**
+ * The guard's input for a booking's departures: the assets of the slices it
+ * has not sent out, and their kits as a check-out resolves them. Null when
+ * nothing is left to go out.
+ *
+ * @param client - The client the slices and memberships are read through
+ */
+async function readBookingDepartures(
   {
     bookingId,
     organizationId,
     action,
     actorUserId,
     slices,
-  }: {
-    bookingId: Booking["id"];
-    organizationId: Organization["id"];
-    action: "reserve" | "checkout";
-    actorUserId?: User["id"];
-    slices?: DepartureSlice[];
-  },
-  client: BookingStartGuardClient &
-    Pick<ExtendedPrismaClient, "bookingAsset" | "assetKit"> = db
-): Promise<void> {
+  }: BookingDeparturesArgs,
+  client: Pick<ExtendedPrismaClient, "bookingAsset" | "assetKit">
+) {
   const stillToGoOut: DepartureSlice[] = slices
     ? slices.filter((slice) => !slice.checkedOutAt)
     : await client.bookingAsset.findMany({
@@ -17832,7 +17956,7 @@ export async function assertBookingDeparturesAreInService(
           },
         },
       });
-  if (stillToGoOut.length === 0) return;
+  if (stillToGoOut.length === 0) return null;
 
   const kitIds = await getKitIdsToAcquire({
     slices: stillToGoOut,
@@ -17840,18 +17964,15 @@ export async function assertBookingDeparturesAreInService(
     client,
   });
 
-  await assertBookingStartIsInService(
-    {
-      assetIds: [...new Set(stillToGoOut.map((slice) => slice.assetId))],
-      kitIds,
-      organizationId,
-      action,
-      fix: "remove-from-booking",
-      actorUserId,
-      bookingId,
-    },
-    client
-  );
+  return {
+    assetIds: [...new Set(stillToGoOut.map((slice) => slice.assetId))],
+    kitIds,
+    organizationId,
+    action,
+    fix: "remove-from-booking" as const,
+    actorUserId,
+    bookingId,
+  };
 }
 
 /**
@@ -19712,26 +19833,18 @@ async function addScannedAssetsToBookingWithinTx(
    */
   let archivedKitMembersLeftOut = 0;
   if (allScannedAssetIds.length > 0) {
-    // Row-lock first, the same lock the archive services and the other booking
-    // writes take: a plain read here could pass, then an archive commit before
-    // the BookingAsset rows below are written. Taken after the booking lock
-    // above, so the order matches `updateBookingAssets` (booking, then assets).
-    await lockAssetsForArchiveGuard(tx, allScannedAssetIds, organizationId);
-    await assertAssetsAreNotArchived(
-      {
-        assetIds,
-        organizationId,
-        fix: "remove-from-list",
-        actorUserId: userId,
-      },
-      tx
-    );
-
-    // Out-of-service assets cannot be added either. Unlike an archived
-    // member, an out-of-service member is never left out of its kit: the
-    // scanned kit is refused whole, with the member named. A member this
-    // booking has already sent out does not block its kit's other members.
-    await assertBookingStartIsInService(
+    // Out-of-service assets cannot be added. Unlike an archived member, an
+    // out-of-service member is never left out of its kit: the scanned kit is
+    // refused whole, with the member named. A member this booking has already
+    // sent out does not block its kit's other members.
+    //
+    // Row locks first, taken after the booking lock above by the helper every
+    // booking write uses: the scanned kits, then the models the model guard
+    // below measures, then the asset rows with the kits' current members. A
+    // plain read could pass, then an archive or a take-out commit before the
+    // BookingAsset rows below are written.
+    await lockAndAssertBookingStartIsInService(
+      tx,
       {
         assetIds: allScannedAssetIds,
         kitIds: [...new Set(scannedKitIdByAssetKitId.values())],
@@ -19740,6 +19853,25 @@ async function addScannedAssetsToBookingWithinTx(
         fix: "remove-from-list",
         actorUserId: userId,
         bookingId,
+      },
+      {
+        lockModels: async () =>
+          lockAssetModelsForReservation(
+            tx,
+            await findAssetModelIdsOfAssets(tx, {
+              assetIds: allScannedAssetIds,
+              organizationId,
+            }),
+            organizationId
+          ),
+      }
+    );
+    await assertAssetsAreNotArchived(
+      {
+        assetIds,
+        organizationId,
+        fix: "remove-from-list",
+        actorUserId: userId,
       },
       tx
     );
@@ -21621,9 +21753,16 @@ export async function duplicateBooking({
        * detached kit residue is dropped above: the duplicate is a new plan, and
        * the rest of it is still worth having. Locked first, the lock every
        * archive and booking write takes, so an archive cannot land between
-       * this read and the insert.
+       * this read and the insert. The kits the kit-driven rows name are
+       * locked before the assets: inserting those rows checks their kit
+       * foreign key, which waits on a kit lock, and kit before asset is the
+       * order every booking start and kit membership change takes.
        */
       const sliceAssetIds = [...new Set(createSlices.map((s) => s.assetId))];
+      await lockKitsForHolderCheck(tx, {
+        kitIds: kitDrivenCreateRows.map((row) => row.kitId),
+        organizationId,
+      });
       await lockAssetsForArchiveGuard(tx, sliceAssetIds, organizationId);
       const archivedAssetIds = new Set(
         sliceAssetIds.length > 0

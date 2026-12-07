@@ -45,7 +45,8 @@ import {
   committedWrites,
   resetBookingWorld,
 } from "@helpers/out-of-service-booking-world";
-import { rawText } from "@helpers/recording-db";
+import type { DbCall } from "@helpers/recording-db";
+import { rawText, rawValues } from "@helpers/recording-db";
 import { accessFor } from "@helpers/role-access";
 import { getMobileUserContext } from "~/modules/api/mobile-auth.server";
 import { mobileOutOfServiceRefusalFrom } from "~/modules/api/mobile-out-of-service.server";
@@ -947,6 +948,213 @@ describe("lock order", () => {
     expect(error).toBeNull();
     expect(lockedTables().slice(0, 3)).toEqual(["Booking", "Kit", "Asset"]);
   });
+
+  // Inserting a kit's slices checks their kit foreign key, which waits on a
+  // kit row lock. Taken after the asset rows, that wait would invert the order
+  // a kit membership change and a check-out take, and deadlock against them.
+  it.each([
+    {
+      name: "createBooking",
+      expected: ["Kit", "Asset"],
+      run: async () =>
+        createBooking({
+          booking: newBooking(),
+          assetIds: [],
+          kitSlices: await kitSlices(),
+          hints: HINTS,
+        }),
+    },
+    {
+      name: "updateBookingAssets",
+      expected: ["Booking", "Kit", "Asset"],
+      run: async () =>
+        updateBookingAssets({
+          id: BOOKING_ID,
+          organizationId: ORG,
+          assetIds: [],
+          kitIds: [KIT.id],
+          kitSlices: await kitSlices(),
+          userId: USER,
+          access: ADMIN,
+        }),
+    },
+    {
+      name: "addScannedAssetsToBooking",
+      expected: ["Booking", "Kit", "Asset"],
+      run: async () =>
+        addScannedAssetsToBooking({
+          assetIds: [],
+          kitIds: [KIT.id],
+          kitSlices: await kitSlices(),
+          bookingId: BOOKING_ID,
+          organizationId: ORG,
+          userId: USER,
+          access: ADMIN,
+        }),
+    },
+  ])(
+    "$name adding a kit locks the kit row before its members' asset rows",
+    async ({ expected, run }) => {
+      resetBookingWorld(fake, {
+        status: "DRAFT",
+        assets: [lens(false), body],
+        slices: [],
+      });
+
+      const error = await errorOf(run);
+
+      expect(error).toBeNull();
+      expect(lockedTables().slice(0, expected.length)).toEqual(expected);
+    }
+  );
+});
+
+describe("a kit member with no slice on the booking is locked before the kit guard reads it", () => {
+  /** Whether `call` is a `FOR UPDATE` on `table`. */
+  const isLockOn = (call: DbCall, table: string) =>
+    call.model === "$raw" &&
+    rawText(call.args).includes(`FROM "${table}"`) &&
+    /FOR UPDATE/.test(rawText(call.args));
+
+  /** Log position of the last kit guard read (a kit's out-of-service members). */
+  function lastKitGuardRead(): number {
+    const index = [...fake.log].reverse().findIndex((call) => {
+      const where = (call.args as { where?: Record<string, unknown> })?.where;
+      const some = (where?.assetKits as { some?: { asset?: unknown } })?.some;
+      return (
+        call.model === "kit" &&
+        call.method === "findMany" &&
+        Boolean(
+          (some?.asset as { outOfServiceAt?: unknown } | undefined)
+            ?.outOfServiceAt
+        )
+      );
+    });
+    return index === -1 ? -1 : fake.log.length - 1 - index;
+  }
+
+  /**
+   * The ids of `memberIds` the asset row locks taken before `read` do not
+   * cover, counting only the locks of `read`'s transaction: those after the
+   * booking row lock it opened with.
+   */
+  function unlockedAt(read: number, memberIds: string[]): string[] {
+    const opened = fake.log
+      .slice(0, read)
+      .map((call, index) => (isLockOn(call, "Booking") ? index : -1))
+      .reduce((last, index) => Math.max(last, index), -1);
+    const locked = new Set(
+      fake.log
+        .slice(opened + 1, read)
+        .filter((call) => isLockOn(call, "Asset"))
+        .flatMap(rawValues)
+    );
+    return memberIds.filter((id) => !locked.has(id));
+  }
+
+  // Lens is in Camera Kit but has no slice here: it joined the kit after the
+  // booking took the kit. The kit guard reads every current member, Lens
+  // included; a take-out of Lens must wait for the start, or commit before it.
+  const ROWS = [
+    {
+      name: "reserveBooking",
+      world: (): World => ({
+        status: "DRAFT",
+        assets: [lens(false), body],
+        slices: [{ assetId: BODY, viaKit: true }],
+      }),
+      run: () =>
+        reserveBooking({
+          id: BOOKING_ID,
+          organizationId: ORG,
+          hints: HINTS,
+          alertsOrgOnReservation: false,
+          actorApprovalSetting: null,
+          tags: [],
+          userId: USER,
+          name: "Shoot",
+          custodianTeamMemberId: "tm-1",
+          ...bookingWindow("DRAFT"),
+        }),
+    },
+    {
+      name: "checkoutBooking (full check-out)",
+      world: (): World => ({
+        status: "RESERVED",
+        assets: [lens(false), body],
+        slices: [{ assetId: BODY, viaKit: true }],
+      }),
+      run: () =>
+        checkoutBooking({
+          id: BOOKING_ID,
+          organizationId: ORG,
+          hints: HINTS,
+          userId: USER,
+          ...bookingWindow(),
+        }),
+    },
+    {
+      name: "partialCheckoutBooking (partial check-out)",
+      world: (): World => ({
+        status: "ONGOING",
+        assets: [lens(false), body, saw],
+        slices: [
+          { assetId: BODY, viaKit: true },
+          { assetId: SAW, checkedOut: true },
+        ],
+      }),
+      run: () =>
+        partialCheckoutBooking({
+          id: BOOKING_ID,
+          organizationId: ORG,
+          assetIds: [BODY],
+          userId: USER,
+          hints: HINTS,
+        }),
+    },
+  ];
+
+  it.each(ROWS)(
+    "$name: the member's row is locked, after the kit row, before the kit guard reads",
+    async (row) => {
+      resetBookingWorld(fake, row.world());
+
+      const error = await errorOf(row.run);
+
+      expect(error).toBeNull();
+      const read = lastKitGuardRead();
+      expect(read).toBeGreaterThan(-1);
+      expect(unlockedAt(read, [LENS, BODY])).toEqual([]);
+      // Kit row, then the member's asset row: the order every kit path takes.
+      const kitLock = fake.log.findIndex((call) => isLockOn(call, "Kit"));
+      const lensLock = fake.log.findIndex(
+        (call) => isLockOn(call, "Asset") && rawValues(call).includes(LENS)
+      );
+      expect(kitLock).toBeGreaterThan(-1);
+      expect(kitLock).toBeLessThan(lensLock);
+    }
+  );
+
+  it.each(ROWS)(
+    "$name: refuses the kit when that member is out of service",
+    async (row) => {
+      const world = row.world();
+      resetBookingWorld(fake, {
+        ...world,
+        assets: world.assets.map((asset) =>
+          asset.id === LENS ? lens(true) : asset
+        ),
+      });
+
+      const refusal = mobileOutOfServiceRefusalFrom(await errorOf(row.run));
+
+      expect(refusal).toMatchObject({
+        outOfServiceKitIds: [KIT.id],
+        outOfServiceAssetIds: [LENS],
+      });
+      expect(committedWrites(fake)).toEqual([]);
+    }
+  );
 });
 
 /** Calls a phone route and returns its status and parsed body. */

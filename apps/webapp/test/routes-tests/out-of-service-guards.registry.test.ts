@@ -116,6 +116,8 @@ const CLASSIFIED: Record<string, Classification> = {
     "blocks",
   "modules/booking/out-of-service-guard.server.ts#assertBookingStartIsInService":
     "blocks",
+  "modules/booking/out-of-service-guard.server.ts#lockAndAssertBookingStartIsInService":
+    "blocks",
   "modules/booking/service.server.ts#addScannedAssetsToBookingWithinTx":
     "blocks",
   "modules/booking/service.server.ts#assertBookingDeparturesAreInService":
@@ -409,33 +411,41 @@ for (const [file, { sites }] of SCANS) {
 }
 
 /**
- * Functions that refuse out-of-service assets, keyed `<file>#<function>`: the
- * guards, and every named function that calls one of them or another function
- * in this set. A call is followed to the function its file declares under that
- * name, or else to the file it imports that name from, so two functions that
- * share a name in different files are never confused.
+ * The roots, keyed `<file>#<function>`, and every named function that calls
+ * one of them or another function in this set. A call is followed to the
+ * function its file declares under that name, or else to the file it imports
+ * that name from, so two functions that share a name in different files are
+ * never confused.
+ *
+ * @param roots - The functions to reach, keyed `<file>#<function>`
  */
-const GUARD_CALLERS = new Set(
-  Object.entries(OUT_OF_SERVICE_GUARDS).map(([name, file]) => `${file}#${name}`)
-);
-for (let grew = true; grew; ) {
-  grew = false;
-  for (const [file, { calls, imports }] of SCANS) {
-    for (const [fn, called] of calls) {
-      const key = `${file}#${fn}`;
-      if (fn === "<module>" || GUARD_CALLERS.has(key)) continue;
-      const reachesGuard = [...called].some(
-        (name) =>
-          GUARD_CALLERS.has(`${file}#${name}`) ||
-          GUARD_CALLERS.has(`${imports.get(name)}#${name}`)
-      );
-      if (reachesGuard) {
-        GUARD_CALLERS.add(key);
-        grew = true;
+function callersReaching(roots: string[]): Set<string> {
+  const reached = new Set(roots);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [file, { calls, imports }] of SCANS) {
+      for (const [fn, called] of calls) {
+        const key = `${file}#${fn}`;
+        if (fn === "<module>" || reached.has(key)) continue;
+        const reaches = [...called].some(
+          (name) =>
+            reached.has(`${file}#${name}`) ||
+            reached.has(`${imports.get(name)}#${name}`)
+        );
+        if (reaches) {
+          reached.add(key);
+          grew = true;
+        }
       }
     }
   }
+  return reached;
 }
+
+/** Functions that refuse out-of-service assets: the guards and their callers. */
+const GUARD_CALLERS = callersReaching(
+  Object.entries(OUT_OF_SERVICE_GUARDS).map(([name, file]) => `${file}#${name}`)
+);
 
 describe("out-of-service guards: every custody and booking start is classified", () => {
   it("finds the sites (sanity)", () => {
@@ -506,6 +516,156 @@ describe("out-of-service guards: every custody and booking start is classified",
     ).toBe(false);
     expect(
       GUARD_CALLERS.has("modules/booking/service.server.ts#reserveBooking")
+    ).toBe(true);
+  });
+});
+
+/**
+ * The booking start lock: the one helper that locks, in the one order (kit
+ * rows, then model rows, then asset rows, every current member of the kits
+ * included), every row the booking start guard reads, and then asks it.
+ */
+const BOOKING_START_LOCK =
+  "modules/booking/out-of-service-guard.server.ts#lockAndAssertBookingStartIsInService";
+
+/** The booking guards that only read: preflights, never inside a transaction. */
+const READ_ONLY_BOOKING_GUARDS = [
+  "assertBookingStartIsInService",
+  "assertBookingDeparturesAreInService",
+];
+
+/** One call of a guard: where it is, how many arguments, inside a transaction. */
+type GuardCall = {
+  key: string;
+  name: string;
+  argumentCount: number;
+  inTransaction: boolean;
+};
+
+/**
+ * Whether `node` runs inside a transaction: a function around it takes a
+ * parameter named `tx`, or is the callback handed to a `$transaction` call.
+ */
+function runsInTransaction(node: ts.Node): boolean {
+  for (let current = node.parent; current; current = current.parent) {
+    if (
+      (ts.isFunctionDeclaration(current) ||
+        ts.isFunctionExpression(current) ||
+        ts.isArrowFunction(current) ||
+        ts.isMethodDeclaration(current)) &&
+      current.parameters.some(
+        (parameter) =>
+          ts.isIdentifier(parameter.name) && parameter.name.text === "tx"
+      )
+    ) {
+      return true;
+    }
+    if (
+      ts.isCallExpression(current) &&
+      /\$transaction$/.test(current.expression.getText())
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Every call of a function named in `names`, across the scanned files. */
+function callsOf(names: string[]): GuardCall[] {
+  return FILES.flatMap((file) => {
+    const sourceFile = ts.createSourceFile(
+      file,
+      readFileSync(path.join(APP_DIR, file), "utf8"),
+      ts.ScriptTarget.Latest,
+      true,
+      file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
+    );
+    const found: GuardCall[] = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node)) {
+        const name = calleeName(node);
+        if (name && names.includes(name)) {
+          found.push({
+            key: `${file}#${enclosingFunction(node)}`,
+            name,
+            argumentCount: node.arguments.length,
+            inTransaction: runsInTransaction(node),
+          });
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sourceFile);
+    return found;
+  });
+}
+
+/** Functions that reach the booking start lock. */
+const BOOKING_START_LOCK_CALLERS = callersReaching([BOOKING_START_LOCK]);
+
+/** Sites that write a booking start: the rows, or a status that starts one. */
+const BOOKING_START_WRITES: SiteKind[] = [
+  "booking-asset-create",
+  "booking-status-write",
+  "asset-status-write",
+];
+
+describe("booking starts take the booking start lock before the guard reads", () => {
+  const readOnlyCalls = callsOf(READ_ONLY_BOOKING_GUARDS);
+
+  it("finds the calls (sanity)", () => {
+    expect(readOnlyCalls.length).toBeGreaterThan(3);
+    expect(
+      readOnlyCalls.some(
+        (call) => call.key === BOOKING_START_LOCK && call.inTransaction
+      )
+    ).toBe(true);
+  });
+
+  it("asks the read-only guards inside a transaction only through the lock", () => {
+    const unlocked = readOnlyCalls.filter(
+      (call) =>
+        call.key !== BOOKING_START_LOCK &&
+        (call.inTransaction || call.argumentCount > 1)
+    );
+    expect(
+      unlocked.map((call) => `${call.key} -> ${call.name}`),
+      "These functions read the out-of-service state inside a transaction " +
+        "without locking it: a take-out can commit right after the read. " +
+        "Call lockAndAssertBookingStartIsInService (or " +
+        "lockAndAssertBookingDeparturesAreInService) instead, which locks " +
+        "the kits, the models and the assets, the kits' members included, " +
+        "in that order."
+    ).toEqual([]);
+  });
+
+  it("leaves the asset and kit guards to the booking start guard inside the booking module", () => {
+    const direct = callsOf([
+      "assertAssetsAreInService",
+      "assertKitsHaveNoOutOfServiceAssets",
+    ]).filter(
+      (call) =>
+        call.key.startsWith("modules/booking/") &&
+        !call.key.startsWith("modules/booking/out-of-service-guard.server.ts#")
+    );
+    expect(direct.map((call) => `${call.key} -> ${call.name}`)).toEqual([]);
+  });
+
+  it.each(
+    Object.entries(CLASSIFIED)
+      .filter(
+        ([key, classification]) =>
+          classification === "blocks" &&
+          key.startsWith("modules/booking/") &&
+          BOOKING_START_WRITES.some((kind) => SITES.get(key)?.has(kind))
+      )
+      .map(([key]) => key)
+  )("%s writes a booking start under the booking start lock", (key) => {
+    expect(
+      BOOKING_START_LOCK_CALLERS.has(key),
+      `${key} writes a booking start but never reaches ` +
+        "lockAndAssertBookingStartIsInService, so its out-of-service check " +
+        "reads rows nobody locked."
     ).toBe(true);
   });
 });

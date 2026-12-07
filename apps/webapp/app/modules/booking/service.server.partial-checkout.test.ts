@@ -302,6 +302,18 @@ vitest.mock("~/modules/booking/out-of-service-guard.server", async () => ({
     "~/modules/booking/out-of-service-guard.server"
   )),
   assertBookingStartIsInService: vitest.fn(),
+  // why: the locked guard is the same check behind the row locks every
+  // booking start takes; its lock order is pinned in its own suite. Here it
+  // only takes the caller's model locks, so the model guards see them.
+  lockAndAssertBookingStartIsInService: vitest.fn(
+    async (
+      _tx: unknown,
+      _args: unknown,
+      locks?: { lockModels?: () => Promise<void> }
+    ) => {
+      await locks?.lockModels?.();
+    }
+  ),
 }));
 
 // why: lockAssetForQuantityUpdate uses $queryRaw (FOR UPDATE), which the

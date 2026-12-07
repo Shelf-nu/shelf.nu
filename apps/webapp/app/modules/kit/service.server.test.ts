@@ -8420,6 +8420,40 @@ describe("updateKitAssets - CHECKED_OUT stamp is booking-derived, not Kit.status
     expect(db.bookingAsset.createMany).toHaveBeenCalled();
   });
 
+  it("locks the kit row before the new members' asset rows when it adds them to the booking", async () => {
+    // The rows written name the kit, and their foreign-key check waits on a
+    // kit lock: taken after the asset rows, it would invert the order a
+    // check-out takes (kit, then assets) and deadlock against it.
+    arrange(BookingStatus.ONGOING);
+
+    await act();
+
+    const queryRaw = vitest.mocked(db.$queryRaw);
+    /** A raw query's SQL: a tagged template's strings or a `Prisma.sql`. */
+    const sqlOf = (query: unknown) =>
+      Array.isArray(query)
+        ? query.join("")
+        : String((query as { sql?: unknown })?.sql ?? "");
+    const kitLocks = queryRaw.mock.calls.flatMap((call, index) =>
+      sqlOf(call[0]).includes('FROM "Kit"')
+        ? [queryRaw.mock.invocationCallOrder[index]]
+        : []
+    );
+    const assetLocks = vitest.mocked(lockAssetsForArchiveGuard).mock
+      .invocationCallOrder;
+    const createRow = vitest.mocked(db.bookingAsset.createMany).mock
+      .invocationCallOrder[0];
+    // The propagation's own kit lock: after the membership transaction's
+    // asset lock, before the propagation's asset lock and its insert.
+    const propagationAssetLock = assetLocks[assetLocks.length - 1];
+    expect(
+      kitLocks.some(
+        (order) => order < propagationAssetLock && order > assetLocks[0]
+      )
+    ).toBe(true);
+    expect(propagationAssetLock).toBeLessThan(createRow);
+  });
+
   it("does NOT stamp when every slice of the kit has already come back", async () => {
     // A booking stays ONGOING while a different kit is still out, so a kit
     // whose every slice has been returned must not vouch for a new member.

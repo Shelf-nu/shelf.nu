@@ -38,6 +38,7 @@ import {
   assertKitsCustodyAssignable,
 } from "~/modules/booking/kit-holds.server";
 import { assertScannedUnitsAreNotKitMembers } from "~/modules/booking/kit-member-scan-guard.server";
+import { lockAndAssertBookingStartIsInService } from "~/modules/booking/out-of-service-guard.server";
 import {
   assertModelUnitsNotReservedElsewhere,
   assertOutstandingModelRequestsFit,
@@ -477,6 +478,18 @@ vitest.mock("~/modules/booking/out-of-service-guard.server", async () => ({
     "~/modules/booking/out-of-service-guard.server"
   )),
   assertBookingStartIsInService: vitest.fn(),
+  // why: the locked guard is the same check behind the row locks every
+  // booking start takes; its lock order is pinned in its own suite. Here it
+  // only takes the caller's model locks, so the model guards see them.
+  lockAndAssertBookingStartIsInService: vitest.fn(
+    async (
+      _tx: unknown,
+      _args: unknown,
+      locks?: { lockModels?: () => Promise<void> }
+    ) => {
+      await locks?.lockModels?.();
+    }
+  ),
 }));
 
 vitest.mock("~/utils/id/id.server", () => ({
@@ -659,6 +672,10 @@ vitest.mock("~/modules/booking-model-request/service.server", () => ({
   // holds the booking's reservation rows. Spied on rather than executed: what
   // the test below asserts is WHEN it runs relative to that row lock.
   lockModelsForOutstandingRequests: vitest.fn().mockResolvedValue(undefined),
+  // why: the booking writes lock the models they measure before their asset
+  // rows; the locks themselves are covered in the service's own suite.
+  lockAssetModelsForReservation: vitest.fn().mockResolvedValue(undefined),
+  findAssetModelIdsOfAssets: vitest.fn().mockResolvedValue([]),
   // why: `createBooking` bounds its reservation batch on every call, so the
   // symbol has to exist even though no case in this file reserves anything.
   // The limit itself is pinned in booking-model-request/service.server.test.ts
@@ -5911,7 +5928,10 @@ describe("checkoutBooking", () => {
       vitest.mocked(db.$queryRaw).mockResolvedValueOnce([{ status }] as never);
     }
 
-    it("locks a draft's reserved models before its assets, as fulfil-and-check-out does", async () => {
+    // The booking start lock takes kit rows, then the models handed to it,
+    // then the asset rows; that order is pinned in its own suite. Here: what
+    // the check-out hands it.
+    it("hands a draft's reserved models to the booking start lock, with every asset on the booking", async () => {
       expect.assertions(2);
       bookingToCheckOut(BookingStatus.DRAFT);
 
@@ -5921,11 +5941,10 @@ describe("checkoutBooking", () => {
         expect.anything(),
         { bookingId: "booking-1", organizationId: "org-1" }
       );
-      expect(
-        vitest.mocked(lockModelsForOutstandingRequests).mock
-          .invocationCallOrder[0]
-      ).toBeLessThan(
-        vitest.mocked(lockAssetsForArchiveGuard).mock.invocationCallOrder[0]
+      expect(lockAndAssertBookingStartIsInService).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ action: "checkout", bookingId: "booking-1" }),
+        { assetIds: ["asset-1"], lockModels: expect.any(Function) }
       );
     });
 
@@ -5935,10 +5954,10 @@ describe("checkoutBooking", () => {
 
       await checkoutBooking(mockCheckoutParams);
 
-      expect(lockAssetsForArchiveGuard).toHaveBeenCalledWith(
+      expect(lockAndAssertBookingStartIsInService).toHaveBeenCalledWith(
         expect.anything(),
-        ["asset-1"],
-        "org-1"
+        expect.objectContaining({ action: "checkout", bookingId: "booking-1" }),
+        { assetIds: ["asset-1"], lockModels: undefined }
       );
       expect(lockModelsForOutstandingRequests).not.toHaveBeenCalled();
     });
@@ -8394,6 +8413,8 @@ describe("fulfilModelRequestsAndCheckout", () => {
     expect(lockModelsForOutstandingRequests).toHaveBeenCalledWith(db, {
       bookingId: "booking-1",
       organizationId: "org-1",
+      // The scanned units' models, which the scan measures, in the same pass.
+      alsoLockAssetModelIds: [],
     });
     expect(requestRowLockIndex).toBeGreaterThanOrEqual(0);
     expect(
@@ -10699,7 +10720,7 @@ describe("duplicateBooking", () => {
     // emits one standalone copy (assetKitId NULL) plus one kit-driven
     // slice re-resolved from the kit's CURRENT AssetKit row so each row
     // stays distinct on the partial-unique pair.
-    expect.assertions(2);
+    expect.assertions(4);
 
     const originalBooking = {
       ...mockBookingData,
@@ -10820,6 +10841,18 @@ describe("duplicateBooking", () => {
     }>;
     const distinctKitIds = new Set(createdSlices.map((s) => s.assetKitId));
     expect(distinctKitIds.size).toBe(2);
+
+    // The kit row is locked before the asset rows: the kit-driven insert
+    // checks its kit foreign key, which waits on a kit lock, and kit before
+    // asset is the order every booking start takes.
+    const queryRaw = vitest.mocked(db.$queryRaw);
+    const kitLock = queryRaw.mock.calls.findIndex((call) =>
+      (call[0] as unknown as readonly string[]).join("").includes('FROM "Kit"')
+    );
+    expect(kitLock).toBeGreaterThanOrEqual(0);
+    expect(queryRaw.mock.invocationCallOrder[kitLock]).toBeLessThan(
+      vitest.mocked(lockAssetsForArchiveGuard).mock.invocationCallOrder[0]
+    );
   });
 
   it("re-resolves kit contents from current AssetKit rows (drift includes new QT addition)", async () => {
@@ -20733,15 +20766,17 @@ describe("addScannedAssetsToBooking", () => {
       message: '"Camera" is archived. Remove it from the list and try again.',
     });
 
-    // The row lock comes BEFORE the read, or an archive can commit between the
-    // check and the insert and leave an archived asset in the booking.
-    expect(lockAssetsForArchiveGuard).toHaveBeenCalledWith(
+    // The row locks (taken by the booking start lock) come BEFORE the read,
+    // or an archive can commit between the check and the insert and leave an
+    // archived asset in the booking.
+    expect(lockAndAssertBookingStartIsInService).toHaveBeenCalledWith(
       db,
-      ["asset-1"],
-      "org-1"
+      expect.objectContaining({ assetIds: ["asset-1"], action: "booking" }),
+      expect.anything()
     );
     expect(
-      vitest.mocked(lockAssetsForArchiveGuard).mock.invocationCallOrder[0]
+      vitest.mocked(lockAndAssertBookingStartIsInService).mock
+        .invocationCallOrder[0]
     ).toBeLessThan(vitest.mocked(db.asset.count).mock.invocationCallOrder[0]);
     // Refused before any write.
     expect(db.booking.update).not.toHaveBeenCalled();

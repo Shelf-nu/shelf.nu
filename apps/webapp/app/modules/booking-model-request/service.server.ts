@@ -2040,15 +2040,20 @@ export async function findModelRequestShortfallsForBooking({
  * @param tx - Transaction client, already holding the booking row.
  * @param args.bookingId - Booking whose outstanding reservations to lock.
  * @param args.organizationId - Workspace the booking must belong to.
+ * @param args.alsoLockAssetModelIds - Other models the transaction measures
+ *   later, locked in the same sorted pass, as
+ *   {@link assertOutstandingModelRequestsFit} takes them.
  */
 export async function lockModelsForOutstandingRequests(
   tx: ModelReservationGuardClient,
   {
     bookingId,
     organizationId,
+    alsoLockAssetModelIds = [],
   }: {
     bookingId: string;
     organizationId: string;
+    alsoLockAssetModelIds?: string[];
   }
 ): Promise<void> {
   // Workspace-scoped as well as booking-scoped: `bookingId` reaches this from
@@ -2063,9 +2068,38 @@ export async function lockModelsForOutstandingRequests(
 
   await lockAssetModelsForReservation(
     tx,
-    requests.map((request) => request.assetModelId),
+    [
+      ...requests.map((request) => request.assetModelId),
+      ...alsoLockAssetModelIds,
+    ],
     organizationId
   );
+}
+
+/**
+ * The models the given assets belong to, for a transaction that has to lock
+ * them before it locks the asset rows. Read without the asset rows' lock: a
+ * model the asset moves to in between is locked later by the guard that
+ * measures it.
+ *
+ * @param client - The transaction client
+ * @param args.assetIds - The assets; an empty list reads nothing
+ * @param args.organizationId - The caller's workspace
+ * @returns Unique model ids, in no particular order
+ */
+export async function findAssetModelIdsOfAssets(
+  client: Pick<ExtendedPrismaClient, "assetModel">,
+  { assetIds, organizationId }: { assetIds: string[]; organizationId: string }
+): Promise<string[]> {
+  if (assetIds.length === 0) return [];
+  const models = await client.assetModel.findMany({
+    where: {
+      organizationId,
+      assets: { some: { id: { in: [...new Set(assetIds)] }, organizationId } },
+    },
+    select: { id: true },
+  });
+  return models.map((model) => model.id);
 }
 
 /* -------------------------------------------------------------------------- */

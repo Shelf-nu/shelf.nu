@@ -7671,13 +7671,18 @@ export async function updateKitAssets({
            * The new members that may still go onto bookings. The membership
            * transaction above locked and checked them, but it has committed,
            * and an archive could have landed since (issue #382). Locked here
-           * after the booking locks — booking then assets, the order
-           * `updateBookingAssets` takes — and archived members SKIPPED rather
-           * than refused: the membership change has already happened, and an
-           * archived kit member stays out of bookings the same way it stays out
-           * of kit custody.
+           * after the booking locks and the kit row (booking, then kit, then
+           * assets, the order `updateBookingAssets` takes; the rows below name
+           * the kit, and their foreign-key check waits on a kit lock), and
+           * archived members SKIPPED rather than refused: the membership
+           * change has already happened, and an archived kit member stays out
+           * of bookings the same way it stays out of kit custody.
            */
           const newAssetIds = newlyAddedAssets.map((a) => a.id);
+          await lockKitsForHolderCheck(tx, {
+            kitIds: [kit.id],
+            organizationId,
+          });
           await lockAssetsForArchiveGuard(tx, newAssetIds, organizationId);
           const archivedSinceIds = new Set(
             (

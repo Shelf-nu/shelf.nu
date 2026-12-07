@@ -545,8 +545,15 @@ export function createBookingWorldDb(state: BookingWorldState): object {
           };
         }
         if (prop === "$queryRaw") {
-          return (query: unknown) => {
-            state.log.push({ model: "$raw", method: "$queryRaw", args: query });
+          return (query: unknown, ...values: unknown[]) => {
+            // The values are logged too, so a test can say which rows a lock
+            // covered (`rawValues`).
+            state.log.push({
+              model: "$raw",
+              method: "$queryRaw",
+              args: query,
+              values,
+            });
             // The booking row lock reads the status it locked.
             return Promise.resolve(
               rawText(query).includes('FROM "Booking"')

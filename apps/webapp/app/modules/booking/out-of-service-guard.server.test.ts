@@ -3,12 +3,18 @@
  * about assets, so a kit member is refused with its kit named and never as a
  * loose asset.
  *
+ * And for the booking start lock around it, which locks every row the guard
+ * reads, in the one order, before asking it.
+ *
  * The entry points that call it are proven in
  * `test/routes-tests/out-of-service-booking-starts.test.ts`.
  *
  * @see {@link file://./out-of-service-guard.server.ts}
  */
-import { assertBookingStartIsInService } from "./out-of-service-guard.server";
+import {
+  assertBookingStartIsInService,
+  lockAndAssertBookingStartIsInService,
+} from "./out-of-service-guard.server";
 
 // why: importing the module pulls in the Prisma client; every call here passes
 // its own fake client, so a hollow mock keeps the suite DB-free.
@@ -139,5 +145,93 @@ describe("assertBookingStartIsInService", () => {
     ).resolves.toBeUndefined();
     expect(kitFindMany).not.toHaveBeenCalled();
     expect(assetFindMany).not.toHaveBeenCalled();
+  });
+});
+
+describe("lockAndAssertBookingStartIsInService", () => {
+  /**
+   * A client that records the row locks and reads in order. Camera Kit's
+   * current members are Lens and Body; the booking names Body only.
+   */
+  function recordingClient() {
+    const steps: string[] = [];
+    const lockedAssetIds: string[][] = [];
+    const client = {
+      $queryRaw: vitest.fn(
+        (strings: TemplateStringsArray, ...values: unknown[]) => {
+          const sql = strings.join("?");
+          if (sql.includes('FROM "Kit"')) steps.push("lock kits");
+          if (sql.includes('FROM "Asset"')) {
+            steps.push("lock assets");
+            lockedAssetIds.push(values[0] as string[]);
+          }
+          return Promise.resolve([]);
+        }
+      ),
+      assetKit: {
+        findMany: vitest.fn(() => {
+          steps.push("read kit members");
+          return Promise.resolve([{ assetId: "lens" }, { assetId: "body" }]);
+        }),
+      },
+      kit: {
+        findMany: vitest.fn(() => {
+          steps.push("kit guard read");
+          return Promise.resolve([]);
+        }),
+      },
+      asset: {
+        findMany: vitest.fn(() => {
+          steps.push("asset guard read");
+          return Promise.resolve([]);
+        }),
+      },
+    };
+    return { client, steps, lockedAssetIds };
+  }
+
+  it("locks kits, then models, then every asset row the guard reads, members without a slice included", async () => {
+    const { client, steps, lockedAssetIds } = recordingClient();
+
+    await lockAndAssertBookingStartIsInService(
+      client as never,
+      {
+        assetIds: ["body"],
+        kitIds: ["k1"],
+        organizationId: ORG,
+        action: "checkout",
+        bookingId: "booking-1",
+      },
+      {
+        assetIds: ["tripod"],
+        lockModels: () => {
+          steps.push("lock models");
+          return Promise.resolve();
+        },
+      }
+    );
+
+    expect(steps).toEqual([
+      "lock kits",
+      "read kit members",
+      "lock models",
+      "lock assets",
+      "kit guard read",
+      "asset guard read",
+    ]);
+    // Lens has no slice on the booking, yet the kit guard reads it.
+    expect(lockedAssetIds).toEqual([["body", "lens", "tripod"]]);
+  });
+
+  it("takes no lock and reads no member when nothing would start", async () => {
+    const { client, steps } = recordingClient();
+
+    await lockAndAssertBookingStartIsInService(client as never, {
+      assetIds: [],
+      organizationId: ORG,
+      action: "booking",
+    });
+
+    expect(steps).toEqual([]);
   });
 });
