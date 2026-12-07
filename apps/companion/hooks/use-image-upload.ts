@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Alert, Platform, ActionSheetIOS } from "react-native";
 import * as Haptics from "expo-haptics";
 import { api, type AssetDetail } from "@/lib/api";
+import { describePickerFailure } from "@/lib/picker-failure";
 
 // expo-image-picker requires native module — lazy-loaded to avoid crash
 // if the dev client hasn't been rebuilt yet
@@ -66,20 +67,27 @@ export function useImageUpload({
       }
     }
 
-    const result =
-      source === "camera"
-        ? await ImagePicker.launchCameraAsync({
-            mediaTypes: ["images"],
-            allowsEditing: true,
-            aspect: [4, 3],
-            quality: 0.8,
-          })
-        : await ImagePicker.launchImageLibraryAsync({
-            mediaTypes: ["images"],
-            allowsEditing: true,
-            aspect: [4, 3],
-            quality: 0.8,
-          });
+    // A picker that cannot start rejects; null shows the failure notice.
+    const result = await (source === "camera"
+      ? ImagePicker.launchCameraAsync({
+          mediaTypes: ["images"],
+          allowsEditing: true,
+          aspect: [4, 3],
+          quality: 0.8,
+        })
+      : ImagePicker.launchImageLibraryAsync({
+          mediaTypes: ["images"],
+          allowsEditing: true,
+          aspect: [4, 3],
+          quality: 0.8,
+        })
+    ).catch(() => null);
+
+    if (!result) {
+      const failure = describePickerFailure(source);
+      Alert.alert(failure.title, failure.message);
+      return;
+    }
 
     if (result.canceled || !result.assets?.[0]) return;
 

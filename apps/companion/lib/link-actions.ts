@@ -12,83 +12,26 @@
  *   link and Share, the platform's own action sheet on iOS and an alert on
  *   Android.
  *
- * Copy uses React Native's built-in clipboard module, which every Companion
- * binary ships, through `TurboModuleRegistry` (the `Clipboard` export of
- * `react-native` warns that it moved to a community package). When a build
+ * Copy and the web-only notice live in `./web-only-notice.ts`. When a build
  * has no clipboard module, the menu offers Share only.
  *
  * @see {@link file://./open-link.ts} `resolveLinkOpening`
  * @see {@link file://../components/links/linked-text.tsx}
  * @see {@link file://../components/links/link-chip.tsx}
  */
-import {
-  ActionSheetIOS,
-  Alert,
-  Platform,
-  Share,
-  ToastAndroid,
-  TurboModuleRegistry,
-  type TurboModule,
-} from "react-native";
+import { ActionSheetIOS, Alert, Platform, Share } from "react-native";
 import { useMemo } from "react";
-import * as Haptics from "expo-haptics";
 import { resolveTappedQr } from "./deep-links";
 import { dispatchLinkOpening, type LeaveHandler } from "./link-dispatch";
 import { buildLinkMenu, type LinkMenuAction } from "./link-menu";
 import { openShelfWebUrl, pushIntoTab } from "./navigation";
-import {
-  resolveLinkOpening,
-  type LinkContext,
-  type WebOnlyReason,
-} from "./open-link";
+import { resolveLinkOpening, type LinkContext } from "./open-link";
 import { useOrg } from "./org-context";
 import { getActiveServer } from "./server/active-server";
-
-/** The part of React Native's `Clipboard` native module the menu uses. */
-interface ClipboardModule extends TurboModule {
-  setString(content: string): void;
-}
-
-const clipboard = TurboModuleRegistry.get<ClipboardModule>("Clipboard");
+import { canCopyLinks, copyLink, showWebOnlyNotice } from "./web-only-notice";
 
 /** What a link does beyond its role, for screen readers. */
 export const LINK_HINT = "Opens the link. Long-press to copy or share it.";
-
-/** What the web-only notice says, per reason. */
-const WEB_ONLY_NOTICE: Readonly<
-  Record<WebOnlyReason, { title: string; message: string }>
-> = {
-  "no-screen": {
-    title: "Only on the web app",
-    message:
-      "This page is not in the app. Copy the link to open it in a browser where you are signed in to Shelf.",
-  },
-  "other-workspace": {
-    title: "In another workspace",
-    message:
-      "This link is to a different workspace. Switch to that workspace to open it, or copy the link.",
-  },
-  "qr-unresolved": {
-    title: "QR code not found",
-    message:
-      "This QR code is not linked to an asset or kit you can open in this workspace. Copy the link to open it in a browser where you are signed in to Shelf.",
-  },
-};
-
-/**
- * Explains that a Shelf page lives on the web app only, offering to copy the
- * link.
- *
- * @param url - The link's absolute URL.
- * @param reason - Why the app cannot open it.
- */
-function showWebOnlyNotice(url: string, reason: WebOnlyReason) {
-  const { title, message } = WEB_ONLY_NOTICE[reason];
-  Alert.alert(title, message, [
-    ...(clipboard ? [{ text: "Copy link", onPress: () => copyLink(url) }] : []),
-    { text: "OK", style: "cancel" as const },
-  ]);
-}
 
 /**
  * Opens a link where it belongs: an app screen, a resolved QR code, a
@@ -130,16 +73,6 @@ export async function openLink(
   }
 }
 
-/** Copies the URL and confirms it with a haptic (iOS) or a toast (Android). */
-function copyLink(url: string) {
-  clipboard?.setString(url);
-  if (Platform.OS === "android") {
-    ToastAndroid.show("Link copied", ToastAndroid.SHORT);
-  } else {
-    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-  }
-}
-
 /** Opens the platform share sheet for the URL. */
 function shareLink(url: string) {
   // iOS shares a `url` as a link (AirDrop, Messages previews); Android's share
@@ -161,7 +94,7 @@ function shareLink(url: string) {
 export function showLinkMenu(url: string): void {
   const menu = buildLinkMenu(url, {
     ios: Platform.OS === "ios",
-    canCopy: clipboard !== null && clipboard !== undefined,
+    canCopy: canCopyLinks,
   });
   const run = (action: LinkMenuAction | null) => {
     if (action === "copy") copyLink(url);

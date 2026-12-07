@@ -14,6 +14,8 @@ import {
   splitLinkUrl,
 } from "./resource-path";
 import { getScanCoordinates } from "./scan-location";
+import { createWebHandoffGuard } from "./web-handoff-guard";
+import { showWebOnlyNotice } from "./web-only-notice";
 
 /**
  * Supported deep link patterns:
@@ -153,6 +155,13 @@ const QR_LOOKUPS: QrLookups = {
 };
 
 /**
+ * QR codes whose web page was just opened in the in-app browser, by QR id.
+ * A phone that passes the claimed `/qr/` link straight back to the app
+ * delivers the same code again at once; see `./web-handoff-guard.ts`.
+ */
+export const qrBrowserHandoffs = createWebHandoffGuard();
+
+/**
  * Resolves a QR code link the OS delivered and opens its asset or kit.
  *
  * An https link from the connected server records a scan, exactly as opening
@@ -168,10 +177,19 @@ const QR_LOOKUPS: QrLookups = {
  * {@link openShelfWebUrl}, never `Linking.openURL`: `/qr/*` is a verified
  * App Link, and `Linking.openURL` would re-enter the app and loop back here.
  *
+ * Some Android phones pass even the in-app browser's `/qr/` page back to the
+ * app. The same code arriving again right after its page was opened is that
+ * bounce: it gets a notice with Copy link, and no lookup, so it records no
+ * scan and opens no browser.
+ *
  * @param qrId - The linked QR code id.
  * @param origin - The origin the link carried, when it had one.
  */
 export async function resolveQrAndNavigate(qrId: string, origin?: string) {
+  if (qrBrowserHandoffs.bouncedBack(qrId)) {
+    showWebOnlyNotice(`${origin ?? getApiBaseUrl()}/qr/${qrId}`, "qr-bounced");
+    return;
+  }
   const accountAtStart = accountGeneration.current();
   const outcome = await resolveQrOutcome(
     qrId,
@@ -187,6 +205,7 @@ export async function resolveQrAndNavigate(qrId: string, origin?: string) {
     pushIntoTab(outcome.tabRoot, outcome.href ?? undefined);
     return;
   }
+  qrBrowserHandoffs.handOff(qrId);
   void openShelfWebUrl(outcome.url);
 }
 

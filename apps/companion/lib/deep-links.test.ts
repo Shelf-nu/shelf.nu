@@ -26,6 +26,7 @@ const calls = {
   pushed: [] as Array<[string, string | undefined]>,
   web: [] as string[],
   routes: [] as string[],
+  notices: [] as Array<[string, string]>,
 };
 
 /** What the next mount's `getInitialURL` resolves with, settled by the test. */
@@ -67,6 +68,15 @@ mock.module(pathToFileURL(join(__dirname, "navigation.ts")).href, {
     },
     openLinkedRoute: (route: string) => {
       calls.routes.push(route);
+    },
+  },
+});
+
+// why: the notice is a native Alert with a clipboard button.
+mock.module(pathToFileURL(join(__dirname, "web-only-notice.ts")).href, {
+  namedExports: {
+    showWebOnlyNotice: (url: string, reason: string) => {
+      calls.notices.push([url, reason]);
     },
   },
 });
@@ -133,6 +143,8 @@ beforeEach(() => {
   calls.pushed.length = 0;
   calls.web.length = 0;
   calls.routes.length = 0;
+  calls.notices.length = 0;
+  deepLinks.qrBrowserHandoffs.clear();
 });
 
 describe("resolveQrAndNavigate", () => {
@@ -170,6 +182,31 @@ describe("resolveQrAndNavigate", () => {
 
     assert.equal(calls.recordingResolve, 0);
     assert.deepEqual(calls.web, ["https://app.shelf.test/qr/qr_1"]);
+  });
+
+  it("stops when the web QR page comes straight back to the app", async () => {
+    lookupResult = { data: null, error: "Not found" };
+
+    await deepLinks.resolveQrAndNavigate("qr_1", "https://app.shelf.test");
+    // The phone hands the page the browser was opening back to the app.
+    await deepLinks.resolveQrAndNavigate("qr_1", "https://app.shelf.test");
+
+    assert.equal(calls.recordingResolve, 1);
+    assert.deepEqual(calls.web, ["https://app.shelf.test/qr/qr_1"]);
+    assert.deepEqual(calls.notices, [
+      ["https://app.shelf.test/qr/qr_1", "qr-bounced"],
+    ]);
+  });
+
+  it("opens the web QR page again when the label is scanned after a bounce", async () => {
+    lookupResult = { data: null, error: "Not found" };
+
+    await deepLinks.resolveQrAndNavigate("qr_1");
+    await deepLinks.resolveQrAndNavigate("qr_1");
+    await deepLinks.resolveQrAndNavigate("qr_1");
+
+    assert.equal(calls.lookup.length, 2);
+    assert.equal(calls.web.length, 2);
   });
 
   it("sends a code from another server to that server without a lookup", async () => {

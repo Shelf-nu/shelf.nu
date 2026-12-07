@@ -41,6 +41,7 @@ import { useCentredSheetSpan } from "@/lib/use-safe-edges";
 import type { ScannedItem } from "@/hooks/use-audit-init";
 import { LinkedText } from "@/components/links/linked-text";
 import { hasUnsentEvidence } from "@/lib/audit-evidence-draft";
+import { describePickerFailure } from "@/lib/picker-failure";
 
 // Lazy-load native image modules below all imports (keeps import/first happy)
 // to avoid a crash when the native module isn't present in the current build.
@@ -374,19 +375,27 @@ export function EvidenceModal({
       return;
     }
 
-    const result = useCamera
-      ? await ImagePicker.launchCameraAsync({
+    // A picker that cannot start rejects; null shows the failure notice.
+    const result = await (useCamera
+      ? ImagePicker.launchCameraAsync({
           mediaTypes: ["images"],
           quality: 0.8,
           allowsEditing: false,
           exif: true,
         })
-      : await ImagePicker.launchImageLibraryAsync({
+      : ImagePicker.launchImageLibraryAsync({
           mediaTypes: ["images"],
           quality: 0.8,
           allowsEditing: false,
           exif: true,
-        });
+        })
+    ).catch(() => null);
+
+    if (!result) {
+      const failure = describePickerFailure(useCamera ? "camera" : "library");
+      Alert.alert(failure.title, failure.message);
+      return;
+    }
 
     if (!result.canceled && result.assets[0]) {
       const asset = result.assets[0];
