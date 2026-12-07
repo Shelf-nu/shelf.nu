@@ -92,6 +92,7 @@ import {
 import {
   assertBarcodeIdsBelongToItem,
   assertBarcodeValuesValid,
+  explainBarcodeValueConflict,
   updateBarcodes,
   validateBarcodeUniqueness,
   parseBarcodesFromImportData,
@@ -2520,12 +2521,11 @@ export async function updateAsset({
     }
 
     /**
-     * The barcodes are saved by `updateBarcodes` after the asset transaction
-     * commits, so a value it refuses would arrive after every other field of
-     * the edit (the main image included) is already saved. Refuse an invalid
-     * value, one another asset or kit holds, or a barcode id this asset does
-     * not hold, here, before anything is written. `updateBarcodes` repeats
-     * these checks for its other callers and for a change made in between.
+     * Refuse an invalid barcode value, one another asset or kit holds, or a
+     * barcode id this asset does not hold, before the transaction opens and
+     * takes its locks. `updateBarcodes` writes inside the transaction and
+     * repeats these checks, so a value another item takes in between still
+     * rolls the whole edit back.
      */
     if (barcodes !== undefined && barcodes.length > 0) {
       assertBarcodeValuesValid(barcodes, organizationId);
@@ -2873,6 +2873,19 @@ export async function updateAsset({
         ],
       });
 
+      // Barcodes are written in this transaction, so a value refused here
+      // (another item took it since the check above) rolls the whole edit
+      // back, the main image included.
+      if (barcodes !== undefined) {
+        await updateBarcodes({
+          barcodes,
+          assetId: id,
+          organizationId,
+          userId,
+          tx,
+        });
+      }
+
       // Re-read so the returned `assetLocations` reflects the pivot ops.
       return shouldUpdatePlacement
         ? tx.asset.findUniqueOrThrow({
@@ -2888,16 +2901,6 @@ export async function updateAsset({
           })
         : updated;
     });
-
-    /** If barcodes are passed, update existing barcodes efficiently */
-    if (barcodes !== undefined) {
-      await updateBarcodes({
-        barcodes,
-        assetId: id,
-        organizationId,
-        userId,
-      });
-    }
 
     /**
      * Per-asset preferred-barcode override.
@@ -3494,6 +3497,16 @@ export async function updateAsset({
       label: "Assets",
       additionalData: { userId, id, organizationId },
     });
+
+    // A barcode value another item took after the pre-check: name it on the
+    // form, now that the transaction has rolled back.
+    if (barcodes !== undefined) {
+      await explainBarcodeValueConflict(cause, {
+        barcodes,
+        organizationId,
+        assetId: id,
+      });
+    }
 
     // If it's already a ShelfError (kit guard, qty validator, org-scope
     // guard, etc.), re-throw as-is so the upstream status / title /
@@ -5401,7 +5414,12 @@ export async function commitAssetMainImage<T>({
 
   const removeReplacedImages = async () => {
     if (!keepOtherImages) {
-      await deleteOtherImages({ userId, assetId, data: { path: upload.path } });
+      await deleteOtherImages({
+        userId,
+        assetId,
+        organizationId,
+        data: { path: upload.path },
+      });
     }
   };
 
@@ -5505,7 +5523,9 @@ function extractMainImageName(path: string): string | null {
 /**
  * Removes the images an asset's new photo replaces: every file in the
  * uploader's folder `<userId>/<assetId>/` except the current photo and its
- * thumbnail. Best effort, never rejects.
+ * thumbnail. A file the asset shows when the cleanup runs is kept too, so a
+ * photo another edit saved in the meantime is never removed. Best effort,
+ * never rejects.
  *
  * Only for a replaced photo. A deleted asset's files go through
  * {@link removeImageFilesOfDeletedAssets}, which covers every uploader's
@@ -5514,15 +5534,18 @@ function extractMainImageName(path: string): string | null {
  * @param params.userId - The user who uploaded the current photo, which names
  *   the folder that is cleaned
  * @param params.assetId - The asset whose photo was replaced
+ * @param params.organizationId - The asset's workspace
  * @param params.data.path - Storage path of the current photo
  */
 export async function deleteOtherImages({
   userId,
   assetId,
+  organizationId,
   data,
 }: {
   userId: string;
   assetId: string;
+  organizationId: Organization["id"];
   data: { path: string };
 }): Promise<void> {
   try {
@@ -5556,13 +5579,26 @@ export async function deleteOtherImages({
       });
     }
 
-    // Extract the image names and filter out the ones to keep
+    // Read what the asset shows right before removing, so an image saved
+    // by an edit that finished after this one is kept.
+    const stored = await db.asset.findFirst({
+      // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: reads which image the asset shows, whatever its archive state
+      where: { id: assetId, organizationId },
+      select: { mainImage: true, thumbnailImage: true },
+    });
+    const isShownByAsset = (image: string) =>
+      [stored?.mainImage, stored?.thumbnailImage].some(
+        (url) => url?.includes(`${userId}/${assetId}/${image}`)
+      );
+
+    // Keep the given photo, its thumbnail and whatever the asset shows now
     const imagesToDelete = (
       deletedImagesData?.map((image) => image.name) || []
     ).filter(
       (image) =>
-        // Keep the current main image and its thumbnail
-        image !== currentImage && image !== currentThumbnail
+        image !== currentImage &&
+        image !== currentThumbnail &&
+        !isShownByAsset(image)
     );
 
     // Delete the images
@@ -5593,7 +5629,8 @@ export async function deleteOtherImages({
 export async function uploadDuplicateAssetMainImage(
   mainImageUrl: string,
   assetId: string,
-  userId: string
+  userId: string,
+  organizationId: Organization["id"]
 ) {
   try {
     const originalPath = extractStoragePath(mainImageUrl, "assets");
@@ -5646,7 +5683,7 @@ export async function uploadDuplicateAssetMainImage(
     if (error) {
       throw error;
     }
-    await deleteOtherImages({ userId, assetId, data });
+    await deleteOtherImages({ userId, assetId, organizationId, data });
     /** Getting the signed url from supabase to we can view image  */
     return await createSignedUrl({ filename: data.path });
   } catch (cause) {
@@ -5888,7 +5925,8 @@ export async function duplicateAsset({
           const imagePath = await uploadDuplicateAssetMainImage(
             asset.mainImage,
             duplicatedAsset.id,
-            userId
+            userId,
+            organizationId
           );
 
           if (typeof imagePath === "string") {
