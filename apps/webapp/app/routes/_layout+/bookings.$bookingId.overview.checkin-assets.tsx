@@ -21,7 +21,10 @@ import { useScannerCameraId } from "~/hooks/use-scanner-camera-id";
 import { resolveAssetImage } from "~/modules/asset/image-resolution";
 import { isQuantityTracked } from "~/modules/asset/utils";
 import {
-  attributeCategorizedDispositionsByBookingAsset,
+  computeBookingSliceUnitCounts,
+  type QtyBookingAssetRow,
+} from "~/modules/booking/booking-slice-unit-counts.server";
+import {
   checkinAssets,
   getBooking,
   getDetailedPartialCheckinData,
@@ -156,28 +159,20 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     );
 
     /**
-     * Phase 3c: compute per-asset "remaining" for QUANTITY_TRACKED assets
-     * in this booking. `remaining = BookingAsset.quantity − Σ(RETURN +
-     * CONSUME + LOSS + DAMAGE ConsumptionLog entries for this pair)`.
+     * Per-slice "remaining" for the QUANTITY_TRACKED assets in this
+     * booking: the slice's booked units minus the units returned, consumed,
+     * lost or damaged on its current trip.
      *
      * Sent to the drawer so the UI can cap the per-row inputs, drive the
      * auto-expand of the shortfall disclosure, and render a "fully
-     * reconciled → hidden" state. We compute with a single aggregate
-     * query + a lookup against the booking's already-loaded
-     * `bookingAssets` to avoid an N+1.
+     * reconciled, hidden" state. Read with one query per source against the
+     * booking's already-loaded `bookingAssets`, never one per slice.
      */
     const qtyTrackedAssets = booking.bookingAssets.filter((ba) =>
       isQuantityTracked(ba.asset)
     );
     const qtyAssetIds = qtyTrackedAssets.map((ba) => ba.assetId);
 
-    /**
-     * Per-row attribution: ConsumptionLog now carries `bookingAssetId`,
-     * letting us split a (booking, asset)'s dispositions across its
-     * multiple BookingAsset slices (kit-driven + standalone). Legacy
-     * NULL-bookingAssetId rows get greedy-attributed (standalone first)
-     * by `attributeDispositionsByBookingAsset`.
-     */
     const dispositionLogs =
       qtyAssetIds.length > 0
         ? await db.consumptionLog.findMany({
@@ -195,66 +190,46 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
           })
         : [];
 
-    const logsByAsset = new Map<
-      string,
-      Array<{
-        bookingAssetId: string | null;
-        category: "RETURN" | "CONSUME" | "LOSS" | "DAMAGE";
-        quantity: number;
-      }>
-    >();
-    for (const log of dispositionLogs) {
-      const arr = logsByAsset.get(log.assetId) ?? [];
-      arr.push({
-        bookingAssetId: log.bookingAssetId ?? null,
-        category: log.category as "RETURN" | "CONSUME" | "LOSS" | "DAMAGE",
-        quantity: log.quantity,
-      });
-      logsByAsset.set(log.assetId, arr);
-    }
+    // The booking's progressive check-out sessions. Together with each
+    // slice's own markers they say how many units the slice has sent out
+    // over all its trips.
+    const checkoutSessions =
+      qtyAssetIds.length > 0
+        ? await db.partialBookingCheckout.findMany({
+            where: { bookingId: booking.id },
+            select: { assetIds: true, quantities: true, bookingAssetIds: true },
+          })
+        : [];
 
-    /**
-     * Per-bookingAssetId "logged" total + category breakdown. The drawer
-     * consumes these via the bookingAssetId key so two slices of the
-     * same asset display separately (kit-driven fully reconciled vs
-     * standalone still pending), each with its own Booked/Returned/
-     * Consumed/Lost/Remaining tooltip.
-     */
-    const loggedByBookingAssetId = new Map<string, number>();
-    const breakdownByBookingAssetId = new Map<
-      string,
-      { returned: number; consumed: number; lost: number; damaged: number }
-    >();
-    const rowsByAsset = new Map<
-      string,
-      Array<{
-        id: string;
-        quantity: number;
-        assetKitId: string | null;
-      }>
-    >();
+    const bookingAssetRowsByAsset = new Map<string, QtyBookingAssetRow[]>();
     for (const ba of qtyTrackedAssets) {
-      const arr = rowsByAsset.get(ba.assetId) ?? [];
-      arr.push({
+      const rows = bookingAssetRowsByAsset.get(ba.assetId) ?? [];
+      rows.push({
         id: ba.id,
         quantity: ba.quantity,
         assetKitId: ba.assetKitId ?? null,
+        checkedOutAt: ba.checkedOutAt,
+        checkedOutQuantity: ba.checkedOutQuantity,
       });
-      rowsByAsset.set(ba.assetId, arr);
+      bookingAssetRowsByAsset.set(ba.assetId, rows);
     }
-    for (const [assetId, rows] of rowsByAsset) {
-      const attributed = attributeCategorizedDispositionsByBookingAsset({
-        bookingAssetRows: rows,
-        consumptionLogs: logsByAsset.get(assetId) ?? [],
-      });
-      for (const [bookingAssetId, b] of attributed) {
-        breakdownByBookingAssetId.set(bookingAssetId, b);
-        loggedByBookingAssetId.set(
-          bookingAssetId,
-          b.returned + b.consumed + b.lost + b.damaged
-        );
-      }
-    }
+
+    /**
+     * Per-slice units back on the slice's current trip, total and by
+     * category, keyed by `bookingAssetId`. Counted by the same helper as the
+     * booking overview, so a slice that went out again after coming back reads
+     * as still to check in here too. The drawer shows two slices of one asset
+     * separately (a kit's slice done, the standalone one still pending), each
+     * with its own Booked/Returned/Consumed/Lost/Remaining tooltip.
+     */
+    const {
+      dispositionedByBookingAsset: loggedByBookingAssetId,
+      breakdownByBookingAsset: breakdownByBookingAssetId,
+    } = computeBookingSliceUnitCounts({
+      bookingAssetRowsByAsset,
+      dispositionLogs,
+      checkoutSessions,
+    });
 
     /**
      * Shape consumed by `partial-checkin-drawer.tsx`:

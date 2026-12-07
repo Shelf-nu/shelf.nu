@@ -211,7 +211,7 @@ import { QueueNames, scheduler } from "~/utils/scheduler.server";
 import { resolveUserDisplayName } from "~/utils/user";
 import type { MergeInclude } from "~/utils/utils";
 import { buildCalendarCustodian } from "./calendar-custodian";
-import { resolveSentUnits } from "./checkin-receipt";
+import { resolveSentUnits, unitsSentOnEarlierTrips } from "./checkin-receipt";
 import {
   attributeDispositionsByBookingAsset,
   attributeSessionCheckoutToSlices,
@@ -5952,6 +5952,11 @@ export type BookingCheckinRemaining = {
  *   asset)`, legacy untagged logs included.
  * - Slice level: `slice.quantity − Σ(logs tagged with that slice)`.
  *
+ * Only the current trip counts. A slice that came back and went out again
+ * has sent more than it booked, and that excess
+ * ({@link unitsSentOnEarlierTrips}) is taken off its logs first, so the units
+ * out again read as still to check in.
+ *
  * Both floor at 0. An asset or slice not on the booking reads 0.
  *
  * @param tx - Prisma transaction client (or the default `db` client)
@@ -5972,7 +5977,13 @@ export async function computeBookingCheckinRemaining(
   const [slices, loggedGroups] = (await Promise.all([
     tx.bookingAsset.findMany({
       where: { bookingId, assetId: { in: ids } },
-      select: { id: true, assetId: true, quantity: true },
+      select: {
+        id: true,
+        assetId: true,
+        quantity: true,
+        checkedOutAt: true,
+        checkedOutQuantity: true,
+      },
     }),
     tx.consumptionLog.groupBy({
       by: ["assetId", "bookingAssetId"],
@@ -5984,7 +5995,13 @@ export async function computeBookingCheckinRemaining(
       _sum: { quantity: true },
     }),
   ])) as [
-    Array<{ id: string; assetId: string; quantity: number | null }>,
+    Array<{
+      id: string;
+      assetId: string;
+      quantity: number | null;
+      checkedOutAt?: Date | null;
+      checkedOutQuantity?: number | null;
+    }>,
     Array<{
       assetId: string;
       bookingAssetId: string | null;
@@ -6009,24 +6026,37 @@ export async function computeBookingCheckinRemaining(
   }
 
   const bookedByAsset = new Map<string, number>();
+  const earlierTripUnitsByAsset = new Map<string, number>();
   for (const slice of slices) {
     const booked = slice.quantity ?? 0;
+    const earlierTripUnits = unitsSentOnEarlierTrips({
+      quantity: booked,
+      checkedOutAt: slice.checkedOutAt ?? null,
+      checkedOutQuantity: slice.checkedOutQuantity ?? null,
+    });
     bookedByAsset.set(
       slice.assetId,
       (bookedByAsset.get(slice.assetId) ?? 0) + booked
     );
-    bySlice.set(
-      slice.id,
-      Math.max(0, booked - (loggedBySlice.get(slice.id) ?? 0))
+    earlierTripUnitsByAsset.set(
+      slice.assetId,
+      (earlierTripUnitsByAsset.get(slice.assetId) ?? 0) + earlierTripUnits
     );
+    const loggedOnThisTrip = Math.max(
+      0,
+      (loggedBySlice.get(slice.id) ?? 0) - earlierTripUnits
+    );
+    bySlice.set(slice.id, Math.max(0, booked - loggedOnThisTrip));
   }
   for (const assetId of ids) {
+    const loggedOnThisTrip = Math.max(
+      0,
+      (loggedByAsset.get(assetId) ?? 0) -
+        (earlierTripUnitsByAsset.get(assetId) ?? 0)
+    );
     byAsset.set(
       assetId,
-      Math.max(
-        0,
-        (bookedByAsset.get(assetId) ?? 0) - (loggedByAsset.get(assetId) ?? 0)
-      )
+      Math.max(0, (bookedByAsset.get(assetId) ?? 0) - loggedOnThisTrip)
     );
   }
   return { byAsset, bySlice };
@@ -9284,12 +9314,16 @@ export async function partialCheckinBooking({
         const slicesOfAsset = lockedSlices.filter(
           (slice) => slice.assetId === disp.assetId
         );
+        /**
+         * Units a slice sent on its current trip. The remaining figures count
+         * only the current trip's logs, so the units sent must match:
+         * subtracting one from the other leaves the units still out.
+         */
+        const sentOnThisTrip = (slice: (typeof slicesOfAsset)[number]) =>
+          resolveSentUnits(slice) - unitsSentOnEarlierTrips(slice);
         const unitsStillOut = Math.max(
           0,
-          slicesOfAsset.reduce(
-            (sum, slice) => sum + resolveSentUnits(slice),
-            0
-          ) -
+          slicesOfAsset.reduce((sum, slice) => sum + sentOnThisTrip(slice), 0) -
             (slicesOfAsset.reduce((sum, slice) => sum + slice.quantity, 0) -
               remaining)
         );
@@ -9304,7 +9338,7 @@ export async function partialCheckinBooking({
         const sliceStillOut = namedSlice
           ? Math.max(
               0,
-              resolveSentUnits(namedSlice) -
+              sentOnThisTrip(namedSlice) -
                 (namedSlice.quantity -
                   (checkinRemaining.bySlice.get(namedSlice.id) ?? 0))
             )

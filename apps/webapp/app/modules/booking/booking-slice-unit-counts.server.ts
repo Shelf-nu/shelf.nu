@@ -78,14 +78,46 @@ export type BookingSliceUnitCounts = {
 };
 
 /**
+ * Drops the units of a slice's earlier trips from its disposition breakdown.
+ *
+ * A slice sends out more units than it booked only by going out again after
+ * units came back, so every unit sent past the booked quantity was settled on
+ * an earlier trip. Leaving those settlements in would count the slice back
+ * while its units are out again, and count more units back than it booked.
+ *
+ * The logs carry no trip, so the earlier trips' units come off the returns
+ * first: a slice goes out again with units that came back. A unit consumed,
+ * lost or damaged on an earlier trip only comes off once the returns are used
+ * up.
+ *
+ * @param breakdown - The slice's dispositions over every trip
+ * @param earlierTripUnits - Units the slice sent past its booked quantity
+ * @returns The dispositions of the slice's current trip
+ */
+function withoutEarlierTrips(
+  breakdown: DispositionCategoryBreakdown,
+  earlierTripUnits: number
+): DispositionCategoryBreakdown {
+  const current = { ...breakdown };
+  let remaining = earlierTripUnits;
+  for (const field of ["returned", "consumed", "lost", "damaged"] as const) {
+    const drop = Math.min(current[field], remaining);
+    current[field] -= drop;
+    remaining -= drop;
+  }
+  return current;
+}
+
+/**
  * Counts the checked-out and dispositioned units of every quantity-tracked
  * slice on a booking.
  *
  * A slice's checked-out units are the larger of what its check-out sessions
  * put on it and what its own markers say left (`resolveSentUnits`): the Check
- * out button stamps the markers and writes no session. The marker figure is
- * capped at the slice's booked units, because the stored counter adds up every
- * trip the slice makes.
+ * out button stamps the markers and writes no session. Both add up every trip
+ * the slice makes, so the count is capped at the slice's booked units, and the
+ * units sent past it come off its dispositions: they were settled on an earlier
+ * trip, and only the current trip's units count as back.
  *
  * A log or session entry that names its slice lands on that slice. One that
  * names only the asset is spread across the asset's slices, standalone first,
@@ -153,37 +185,45 @@ export function computeBookingSliceUnitCounts({
       bookingAssetRows: rows,
       consumptionLogs: logsByAsset.get(assetId) ?? [],
     });
-    for (const [bookingAssetId, breakdown] of breakdowns) {
-      breakdownByBookingAsset.set(bookingAssetId, breakdown);
-      dispositionedByBookingAsset.set(
-        bookingAssetId,
-        breakdown.returned +
-          breakdown.consumed +
-          breakdown.lost +
-          breakdown.damaged
-      );
-    }
-
     const checkedOut = attributeDispositionsByBookingAsset({
       bookingAssetRows: rows,
       consumptionLogs: checkoutLogsByAsset.get(assetId) ?? [],
     });
-    // The Check out button writes no session, so a slice it sent out is
-    // counted from its own markers. Sessions still place untagged scans on
-    // the slices; whichever record says more units left wins. The stored
-    // counter adds up every trip, so it is capped at the slice's booked units:
-    // this count is how far through the booking the slice is, never more.
+
     for (const row of rows) {
-      const fromSessions = checkedOut.get(row.id) ?? 0;
-      const fromMarkers = Math.min(
-        row.quantity,
+      // The Check out button writes no session, so a slice it sent out is
+      // counted from its own markers. Sessions still place untagged scans on
+      // the slices; whichever record says more units left wins. Both add up
+      // every trip the slice makes.
+      const sent = Math.max(
+        checkedOut.get(row.id) ?? 0,
         resolveSentUnits({
           quantity: row.quantity,
           checkedOutAt: row.checkedOutAt ? new Date(row.checkedOutAt) : null,
           checkedOutQuantity: row.checkedOutQuantity,
         })
       );
-      checkedOutByBookingAsset.set(row.id, Math.max(fromSessions, fromMarkers));
+      // How far through the booking the slice is, so never past its booked
+      // units.
+      checkedOutByBookingAsset.set(row.id, Math.min(row.quantity, sent));
+
+      const breakdown = withoutEarlierTrips(
+        breakdowns.get(row.id) ?? {
+          returned: 0,
+          consumed: 0,
+          lost: 0,
+          damaged: 0,
+        },
+        Math.max(0, sent - row.quantity)
+      );
+      breakdownByBookingAsset.set(row.id, breakdown);
+      dispositionedByBookingAsset.set(
+        row.id,
+        breakdown.returned +
+          breakdown.consumed +
+          breakdown.lost +
+          breakdown.damaged
+      );
     }
   }
 
