@@ -16,6 +16,7 @@
  *
  * @see {@link file://./../modules/asset/bulk-operations-helper.server.ts}
  */
+import type { AdditionalData } from "./error";
 import { ShelfError } from "./error";
 import { MAX_LIST_ITEMS } from "./zod";
 
@@ -34,7 +35,7 @@ export const SELECT_ALL_TAKE = MAX_SELECT_ALL_ITEMS + 1;
  */
 export function assertWithinSelectAllLimit(
   count: number,
-  additionalData?: Record<string, unknown>
+  additionalData?: AdditionalData
 ): void {
   if (count <= MAX_SELECT_ALL_ITEMS) return;
 

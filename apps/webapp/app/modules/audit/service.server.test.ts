@@ -678,12 +678,13 @@ describe("audit service", () => {
     // One transaction creates the audit, then one per chunk of asset rows.
     expect(mockDb.$transaction).toHaveBeenCalledTimes(4);
     const rowsPerWrite = mockDb.auditAsset.createMany.mock.calls.map(
-      ([args]: [{ data: unknown[] }]) => args.data.length
+      ([args]) => (args as { data: unknown[] }).data.length
     );
     expect(rowsPerWrite).toEqual([1_000, 1_000, 500]);
     const increments = mockDb.auditSession.updateMany.mock.calls.map(
-      ([args]: [{ data: { expectedAssetCount: { increment: number } } }]) =>
-        args.data.expectedAssetCount.increment
+      ([args]) =>
+        (args as { data: { expectedAssetCount: { increment: number } } }).data
+          .expectedAssetCount.increment
     );
     expect(increments).toEqual([1_000, 1_000, 500]);
   });
@@ -1052,7 +1053,7 @@ describe("audit service", () => {
       });
 
       const rowsPerWrite = mockDb.auditAsset.createMany.mock.calls.map(
-        ([args]: [{ data: unknown[] }]) => args.data.length
+        ([args]) => (args as { data: unknown[] }).data.length
       );
       expect(rowsPerWrite).toEqual([1_000, 1_000, 1]);
       expect(mockDb.$transaction).toHaveBeenCalledTimes(3);
