@@ -198,6 +198,8 @@ vitest.mock("~/database/db.server", () => ({
       // why: updateAsset checks submitted barcode values against the ones the
       // workspace already holds before it writes anything.
       findMany: vitest.fn().mockResolvedValue([]),
+      // why: updateAsset writes new barcodes inside its transaction; the
+      // tests assert when that write runs, not what the row holds.
       create: vitest.fn().mockResolvedValue({}),
     },
     // why: checkOutQuantity finds/creates/increments the operator-allocated
@@ -4222,6 +4224,38 @@ describe("updateAsset barcode check before the write", () => {
     await updateAsset(barcodePayload("NEW123"));
 
     expect(createdInside).toEqual([true]);
+  });
+
+  it("names the item holding a value another save took inside the transaction", async () => {
+    const clash = Object.assign(new Error("Unique constraint failed"), {
+      code: "P2002",
+      meta: { target: ["value"] },
+    });
+    vi.mocked(db.barcode.create).mockRejectedValueOnce(clash as never);
+    (db.asset.update as ReturnType<typeof vitest.fn>).mockResolvedValueOnce({
+      id: "asset-1",
+      title: "Camera",
+      type: "INDIVIDUAL",
+      assetLocations: [],
+    });
+    // The pre-check finds the value free; by the write another asset holds it.
+    vi.mocked(db.barcode.findMany)
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          value: "NEW123",
+          assetId: "asset-other",
+          kitId: null,
+          asset: { title: "Other asset" },
+          kit: null,
+        },
+      ] as never);
+
+    await expect(updateAsset(barcodePayload("NEW123"))).rejects.toMatchObject({
+      message:
+        "Some barcode values are already in use. Please use unique values.",
+    });
   });
 
   it("refuses a value that does not fit its type before anything is written", async () => {

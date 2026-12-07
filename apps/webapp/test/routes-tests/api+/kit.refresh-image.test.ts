@@ -31,16 +31,20 @@ const {
 
 // why: the stored kit image is read, and the new URL written, with Prisma;
 // no real database in tests.
-vi.mock("~/database/db.server", () => ({
-  db: {
+vi.mock("~/database/db.server", () => {
+  const db = {
     $connect: vi.fn(),
+    // The guarded write and its event run in one transaction; the test
+    // client doubles as the transaction client.
+    $transaction: vi.fn((callback: (tx: unknown) => unknown) => callback(db)),
     kit: {
       findFirst: mockKitFindFirst,
       findFirstOrThrow: mockKitFindFirstOrThrow,
       updateMany: mockKitUpdateMany,
     },
-  },
-}));
+  };
+  return { db };
+});
 
 // why: signing a URL calls Supabase Storage, an external service. The
 // filename it receives is the file the route grants access to.
@@ -143,6 +147,17 @@ describe("kit image refresh action", () => {
     expect(response.init?.status ?? 200).toBe(200);
     expect(response.data).toMatchObject({ kit: current });
     expect(mockRecordEvent).not.toHaveBeenCalled();
+  });
+
+  it("records the event in the transaction of the write", async () => {
+    mockKitFindFirst.mockResolvedValue({ image: signedKitUrl(OWN_PATH) });
+
+    await action(actionArgs(refreshRequest({ kitId: KIT_ID })));
+
+    expect(mockRecordEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "KIT_UPDATED", kitId: KIT_ID }),
+      expect.objectContaining({ kit: expect.any(Object) })
+    );
   });
 
   it("signs nothing for a kit outside the caller's organization", async () => {

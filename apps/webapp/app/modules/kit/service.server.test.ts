@@ -40,6 +40,7 @@ import { recordEvent, recordEvents } from "../activity-event/service.server";
 import { lockAssetsForArchiveGuard } from "../asset/archive-lock.server";
 import {
   assertBarcodeIdsBelongToItem,
+  explainBarcodeValueConflict,
   releaseUnattachedBarcodes,
   updateBarcodes,
 } from "../barcode/service.server";
@@ -256,6 +257,7 @@ vitest.mock("~/modules/qr/service.server", () => ({
 vitest.mock("~/modules/barcode/service.server", () => ({
   assertBarcodeIdsBelongToItem: vitest.fn(),
   assertBarcodeValuesValid: vitest.fn(),
+  explainBarcodeValueConflict: vitest.fn(),
   releaseUnattachedBarcodes: vitest.fn(),
   updateBarcodes: vitest.fn(),
   validateBarcodeUniqueness: vitest.fn(),
@@ -594,6 +596,40 @@ describe("updateKit", () => {
         ? Promise.resolve({ id: where.id, name: where.id })
         : Promise.resolve(null)
     );
+  });
+
+  it("explains a barcode value clash after the kit's transaction", async () => {
+    const clash = Object.assign(new Error("Unique constraint failed"), {
+      code: "P2002",
+      meta: { target: ["value"] },
+    });
+    //@ts-expect-error missing vitest type
+    updateBarcodes.mockRejectedValueOnce(clash);
+    const named = new ShelfError({
+      cause: null,
+      message: "Some barcode values are already in use.",
+      label: "Barcode",
+      status: 400,
+    });
+    //@ts-expect-error missing vitest type
+    explainBarcodeValueConflict.mockRejectedValueOnce(named);
+    const barcodes = [{ type: BarcodeType.Code128, value: "TAKEN123" }];
+
+    await expect(
+      updateKit({
+        id: "kit-1",
+        name: "Updated Kit",
+        createdById: "user-1",
+        organizationId: "org-1",
+        barcodes,
+        locationId: null,
+      })
+    ).rejects.toBe(named);
+    expect(explainBarcodeValueConflict).toHaveBeenCalledWith(clash, {
+      barcodes,
+      organizationId: "org-1",
+      kitId: "kit-1",
+    });
   });
 
   it("refuses a barcode the kit does not hold before saving the kit", async () => {

@@ -92,6 +92,7 @@ import {
 import {
   assertBarcodeIdsBelongToItem,
   assertBarcodeValuesValid,
+  explainBarcodeValueConflict,
   updateBarcodes,
   validateBarcodeUniqueness,
   parseBarcodesFromImportData,
@@ -3496,6 +3497,16 @@ export async function updateAsset({
       label: "Assets",
       additionalData: { userId, id, organizationId },
     });
+
+    // A barcode value another item took after the pre-check: name it on the
+    // form, now that the transaction has rolled back.
+    if (barcodes !== undefined) {
+      await explainBarcodeValueConflict(cause, {
+        barcodes,
+        organizationId,
+        assetId: id,
+      });
+    }
 
     // If it's already a ShelfError (kit guard, qty validator, org-scope
     // guard, etc.), re-throw as-is so the upstream status / title /

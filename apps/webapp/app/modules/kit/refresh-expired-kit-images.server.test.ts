@@ -10,15 +10,21 @@
  * @see {@link file://./service.server.ts}
  */
 
-const { mockKitUpdate, mockCreateSignedUrl } = vi.hoisted(() => ({
-  mockKitUpdate: vi.fn(),
-  mockCreateSignedUrl: vi.fn(),
-}));
+const { mockKitUpdate, mockKitFindFirst, mockCreateSignedUrl } = vi.hoisted(
+  () => ({
+    mockKitUpdate: vi.fn(),
+    mockKitFindFirst: vi.fn(),
+    mockCreateSignedUrl: vi.fn(),
+  })
+);
 
 // why: the new URL is written back with Prisma; no real database in tests.
 // `mockKitUpdate` stands for the guarded `updateMany` write.
 vi.mock("~/database/db.server", () => ({
-  db: { $connect: vi.fn(), kit: { updateMany: mockKitUpdate } },
+  db: {
+    $connect: vi.fn(),
+    kit: { updateMany: mockKitUpdate, findFirst: mockKitFindFirst },
+  },
 }));
 
 // why: signing a URL calls Supabase Storage, an external service. The
@@ -80,13 +86,20 @@ describe("refreshExpiredKitImages", () => {
     });
   });
 
-  it("keeps the listed row as it was when the kit's image changed since", async () => {
+  it("shows the stored image when the kit's image changed since", async () => {
     mockKitUpdate.mockResolvedValue({ count: 0 });
-    const stale = expiredKit(signedKitUrl(OWN_PATH));
+    const newerExpiration = new Date(Date.now() + 3_600_000);
+    mockKitFindFirst.mockResolvedValue({
+      image: FRESH_URL,
+      imageExpiration: newerExpiration,
+    });
 
-    const [kit] = await refreshExpiredKitImages([stale]);
+    const [kit] = await refreshExpiredKitImages([
+      expiredKit(signedKitUrl(OWN_PATH)),
+    ]);
 
-    expect(kit).toEqual(stale);
+    expect(kit.image).toBe(FRESH_URL);
+    expect(kit.imageExpiration).toEqual(newerExpiration);
   });
 
   it("leaves a stored image outside the kit's own folder unsigned", async () => {

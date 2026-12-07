@@ -794,6 +794,33 @@ describe("updateBarcodes", () => {
     expect(order).toEqual(["deleteMany", "deleteMany", "update", "create"]);
   });
 
+  it("leaves a value clash inside a caller's transaction to the caller", async () => {
+    const clash = Object.assign(new Error("Unique constraint failed"), {
+      code: "P2002",
+      meta: { target: ["value"] },
+    });
+    const tx = {
+      barcode: {
+        findMany: vitest.fn().mockResolvedValue([]),
+        deleteMany: vitest.fn().mockResolvedValue({ count: 0 }),
+        create: vitest.fn().mockRejectedValue(clash),
+      },
+    };
+
+    await expect(
+      updateBarcodes({
+        barcodes: [{ type: BarcodeType.Code128, value: "TAKEN123" }],
+        assetId: "asset-1",
+        organizationId: "org-1",
+        userId: "user-1",
+        tx: tx as never,
+      })
+    ).rejects.toBe(clash);
+    // The clash is explained after the caller's transaction rolls back,
+    // never with a second query while it is still open.
+    expect(db.barcode.findMany).not.toHaveBeenCalled();
+  });
+
   it("frees no unattached barcodes when the edit takes no new value", async () => {
     expect.assertions(2);
     //@ts-expect-error missing vitest type

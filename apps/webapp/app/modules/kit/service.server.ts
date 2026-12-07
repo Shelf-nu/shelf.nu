@@ -31,6 +31,7 @@ import { getPeakReservedUnitsByAsset } from "~/modules/asset/availability-primit
 import {
   assertBarcodeIdsBelongToItem,
   assertBarcodeValuesValid,
+  explainBarcodeValueConflict,
   releaseUnattachedBarcodes,
   updateBarcodes,
   validateBarcodeUniqueness,
@@ -2346,6 +2347,16 @@ export async function updateKit({
       return kit;
     });
   } catch (cause) {
+    // A barcode value another item took after the pre-check: name it on the
+    // form, now that the transaction has rolled back.
+    if (barcodes !== undefined) {
+      await explainBarcodeValueConflict(cause, {
+        barcodes,
+        organizationId,
+        kitId: id,
+      });
+    }
+
     // A validation error or a refused barcode (400) reaches the form as is
     if (
       cause instanceof ShelfError &&
@@ -2434,7 +2445,10 @@ export async function uploadKitImage({
  *   so a refused edit keeps the old image and leaves nothing in storage.
  *
  * Either removal is skipped when the kit shows that file at the time of
- * removal, so a concurrent edit never loses the image it saved.
+ * removal, so a concurrent edit never loses the image it saved. The replaced
+ * file is the one the kit showed when this call started: when two image
+ * saves overlap, the one that loses may leave the other's file behind in
+ * storage. That costs storage, never an image the kit shows.
  *
  * `save` must write the upload's `image` and `imageExpiration` together with
  * any other change, in one `updateKit` call.
@@ -2462,10 +2476,10 @@ export async function commitKitImage<T>({
     return save();
   }
 
-  const replacedPath = await readKitImagePath({ kitId, organizationId });
-
+  let replacedPath: string | null;
   let result: T;
   try {
+    replacedPath = await readKitImagePath({ kitId, organizationId });
     result = await save();
   } catch (cause) {
     await removeKitImageUnlessShown({
@@ -2656,7 +2670,20 @@ export async function refreshExpiredKitImages<
         },
         data: { image: newImageUrl, imageExpiration: newExpiration },
       });
-      if (count === 0) return null;
+      if (count === 0) {
+        // The image changed since this list was read: show what is stored.
+        const current = await db.kit.findFirst({
+          where: { id: kit.id, organizationId: kit.organizationId },
+          select: { image: true, imageExpiration: true },
+        });
+        return current?.image
+          ? {
+              id: kit.id,
+              image: current.image,
+              imageExpiration: current.imageExpiration ?? newExpiration,
+            }
+          : null;
+      }
 
       return { id: kit.id, image: newImageUrl, imageExpiration: newExpiration };
     } catch {
@@ -2742,28 +2769,33 @@ export async function refreshKitImage({
     bucketName: "kits",
   });
 
-  const { count } = await db.kit.updateMany({
-    // Guarded on the image read above: an image saved since then stays.
-    where: { id: kitId, organizationId, image: storedImage },
-    data: {
-      image: signedUrl,
-      // Matches the 72h lifetime `createSignedUrl` signs with.
-      imageExpiration: threeDaysFromNow(),
-    },
-  });
-
-  if (count > 0) {
-    await recordEvent({
-      organizationId,
-      actorUserId: userId,
-      action: "KIT_UPDATED",
-      entityType: "KIT",
-      entityId: kitId,
-      kitId,
+  return db.$transaction(async (tx) => {
+    const { count } = await tx.kit.updateMany({
+      // Guarded on the image read above: an image saved since then stays.
+      where: { id: kitId, organizationId, image: storedImage },
+      data: {
+        image: signedUrl,
+        // Matches the 72h lifetime `createSignedUrl` signs with.
+        imageExpiration: threeDaysFromNow(),
+      },
     });
-  }
 
-  return db.kit.findFirstOrThrow({ where: { id: kitId, organizationId } });
+    if (count > 0) {
+      await recordEvent(
+        {
+          organizationId,
+          actorUserId: userId,
+          action: "KIT_UPDATED",
+          entityType: "KIT",
+          entityId: kitId,
+          kitId,
+        },
+        tx
+      );
+    }
+
+    return tx.kit.findFirstOrThrow({ where: { id: kitId, organizationId } });
+  });
 }
 
 export async function getPaginatedAndFilterableKits<

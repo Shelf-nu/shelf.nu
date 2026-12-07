@@ -83,9 +83,6 @@ async function assertBarcodeTargetBelongsToOrg({
  */
 export type BarcodeReleaseClient = Pick<ExtendedPrismaClient, "barcode">;
 
-/** The barcode table of an open interactive transaction. */
-export type BarcodeTxClient = Pick<ExtendedPrismaClient, "barcode">;
-
 /**
  * Frees barcode values held by unattached rows, so the caller can write them.
  *
@@ -811,6 +808,60 @@ export async function assertBarcodeIdsBelongToItem({
   assertBarcodeIdsAreHeld(barcodes, new Set(held.map((barcode) => barcode.id)));
 }
 
+/** Whether an error is Prisma's unique-constraint error on a barcode value. */
+function isBarcodeValueConflict(cause: unknown): boolean {
+  if (
+    !(cause instanceof Error) ||
+    !("code" in cause) ||
+    cause.code !== "P2002"
+  ) {
+    return false;
+  }
+  const target = (cause as { meta?: { target?: unknown } }).meta?.target;
+  return (
+    (Array.isArray(target) || typeof target === "string") &&
+    target.includes("value")
+  );
+}
+
+/**
+ * Turns a barcode value clash from `updateBarcodes` into the form's field
+ * error naming the item that holds the value. Call it once the transaction
+ * that wrote the barcodes has rolled back. Returns without throwing for any
+ * other error, or when the clash is already gone.
+ *
+ * @param cause - The error the write threw
+ * @param params.barcodes - The barcodes the edit submitted
+ * @param params.organizationId - The item's workspace
+ * @param params.assetId - The asset being edited (or `kitId`)
+ * @param params.kitId - The kit being edited (or `assetId`)
+ * @throws {ShelfError} The validation error naming the clashing value
+ */
+export async function explainBarcodeValueConflict(
+  cause: unknown,
+  {
+    barcodes,
+    organizationId,
+    assetId,
+    kitId,
+  }: {
+    barcodes: { type: BarcodeType; value: string }[];
+    organizationId: Organization["id"];
+    assetId?: Asset["id"];
+    kitId?: Kit["id"];
+  }
+): Promise<void> {
+  if (!isBarcodeValueConflict(cause)) {
+    return;
+  }
+  await validateBarcodeUniqueness(
+    barcodes,
+    organizationId,
+    assetId || kitId,
+    assetId ? "asset" : "kit"
+  );
+}
+
 /**
  * Replaces the barcodes of one asset or kit with the submitted list, matching
  * rows by id: submitted rows with an id are updated, rows without one are
@@ -818,7 +869,10 @@ export async function assertBarcodeIdsBelongToItem({
  *
  * Pass `tx` to write inside the caller's transaction, so the barcodes commit
  * or roll back with the rest of the edit. Without it the writes run in a
- * transaction of their own.
+ * transaction of their own. With `tx`, a value another item holds is thrown
+ * as Prisma's unique-constraint error: the caller turns it into the field
+ * error with `explainBarcodeValueConflict` once its transaction has rolled
+ * back, because a failed statement leaves the transaction unusable.
  *
  * @param params.barcodes - The full list the item should hold after the call
  * @param params.assetId - The asset being edited (or `kitId`)
@@ -843,7 +897,7 @@ export async function updateBarcodes({
   kitId?: Kit["id"];
   organizationId: Organization["id"];
   userId: User["id"];
-  tx?: BarcodeTxClient;
+  tx?: BarcodeReleaseClient;
 }): Promise<void> {
   const client = tx ?? db;
   try {
@@ -963,26 +1017,17 @@ export async function updateBarcodes({
     if (isLikeShelfError(cause) && cause.status === 400) {
       throw cause;
     }
-    // If it's a Prisma unique constraint violation on barcode values,
-    // use our detailed validation to provide specific field errors
-    if (cause instanceof Error && "code" in cause && cause.code === "P2002") {
-      const prismaError = cause as any;
-      const target = prismaError.meta?.target;
-
-      if (target && target.includes("value")) {
-        // Use existing validation function for detailed error messages
-        const currentItemId = assetId || kitId;
-        const relationshipType = assetId ? "asset" : "kit";
-        await validateBarcodeUniqueness(
-          barcodes,
-          organizationId,
-          currentItemId,
-          relationshipType as "asset" | "kit"
-        );
-
-        // If validateBarcodeUniqueness completes without throwing,
-        // it means no duplicates were found, so continue with the generic error
+    if (isBarcodeValueConflict(cause)) {
+      // Inside a caller's transaction the caller explains it after rollback.
+      if (tx) {
+        throw cause;
       }
+      await explainBarcodeValueConflict(cause, {
+        barcodes,
+        organizationId,
+        assetId,
+        kitId,
+      });
     }
 
     throw maybeUniqueConstraintViolation(cause, "Barcode", {

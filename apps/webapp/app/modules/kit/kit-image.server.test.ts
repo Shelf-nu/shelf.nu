@@ -147,7 +147,7 @@ describe("commitKitImage", () => {
       .mockResolvedValueOnce({
         image: signedKitUrl("user-1/cmotherkit0002/image-1.jpg"),
       })
-      .mockResolvedValueOnce({ image: signedKitUrl(NEW_PATH) });
+      .mockResolvedValue({ image: signedKitUrl(NEW_PATH) });
 
     await commitKitImage({
       upload,
@@ -157,6 +157,20 @@ describe("commitKitImage", () => {
     });
 
     expect(mockRemove).not.toHaveBeenCalled();
+  });
+
+  it("removes the upload when the kit cannot be read before the save", async () => {
+    const readFailure = new Error("pool timeout");
+    mockKitFindFirst
+      .mockRejectedValueOnce(readFailure)
+      .mockResolvedValue({ image: null });
+    const save = vi.fn();
+
+    await expect(
+      commitKitImage({ upload, kitId: KIT_ID, organizationId: "org-1", save })
+    ).rejects.toBe(readFailure);
+    expect(save).not.toHaveBeenCalled();
+    expect(mockRemove).toHaveBeenCalledWith([NEW_PATH]);
   });
 
   it("removes the upload and rethrows when the save is refused", async () => {
