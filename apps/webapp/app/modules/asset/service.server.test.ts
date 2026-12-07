@@ -4136,12 +4136,15 @@ describe("updateAsset barcode check before the write", () => {
   });
 
   /** An edit-form save that submits one barcode. */
-  function barcodePayload(value: string): UpdateAssetPayload {
+  function barcodePayload(
+    value: string,
+    barcodeId?: string
+  ): UpdateAssetPayload {
     return {
       id: "asset-1",
       userId: "user-1",
       organizationId: "org-A",
-      barcodes: [{ type: "Code128", value }],
+      barcodes: [{ id: barcodeId, type: "Code128", value }],
       mainImage: "https://storage.test/signed/main-image-200.jpg",
       request: new Request("http://localhost/assets/asset-1/edit"),
     };
@@ -4163,6 +4166,27 @@ describe("updateAsset barcode check before the write", () => {
       status: 400,
     });
 
+    expect(db.$transaction).not.toHaveBeenCalled();
+    expect(db.asset.update).not.toHaveBeenCalled();
+  });
+
+  it("refuses a barcode id this asset does not hold before anything is written", async () => {
+    // The ownership read finds no barcode with that id on this asset.
+    // @ts-expect-error mock setup
+    db.barcode.findMany.mockResolvedValueOnce([]);
+
+    await expect(
+      updateAsset(barcodePayload("NEW123", "barcode-of-another-asset"))
+    ).rejects.toMatchObject({ status: 400, title: "Barcode not found" });
+
+    expect(db.barcode.findMany).toHaveBeenCalledWith({
+      where: {
+        id: { in: ["barcode-of-another-asset"] },
+        organizationId: "org-A",
+        assetId: "asset-1",
+      },
+      select: { id: true },
+    });
     expect(db.$transaction).not.toHaveBeenCalled();
     expect(db.asset.update).not.toHaveBeenCalled();
   });

@@ -734,6 +734,81 @@ export function assertBarcodeValuesValid(
 }
 
 /**
+ * Refuses submitted barcode ids that are not among the ids the item holds.
+ * An edit form only ever sends the ids of the item's own barcodes, so any
+ * other id is a barcode of another asset or kit, one deleted since the form
+ * loaded, or one that does not exist. Writing it would change another item's
+ * barcode, or fail part-way through the save.
+ *
+ * @param barcodes - The submitted barcodes; those without an id are new
+ * @param heldIds - The ids of the barcodes the item holds now
+ * @throws {ShelfError} 400 when a submitted id is not held
+ */
+function assertBarcodeIdsAreHeld(
+  barcodes: { id?: string }[],
+  heldIds: Set<string>
+): void {
+  const unknownIds = barcodes
+    .map((barcode) => barcode.id)
+    .filter((id): id is string => Boolean(id) && !heldIds.has(id!));
+  if (unknownIds.length === 0) {
+    return;
+  }
+
+  throw new ShelfError({
+    cause: null,
+    title: "Barcode not found",
+    message:
+      "A barcode on this form no longer belongs to this item. Reload the page and try again.",
+    status: 400,
+    additionalData: { unknownIds },
+    shouldBeCaptured: false,
+    label,
+  });
+}
+
+/**
+ * Refuses submitted barcode ids that do not belong to the asset or kit being
+ * edited, before the caller writes anything. `updateBarcodes` repeats the
+ * check against the rows it loads.
+ *
+ * @param params.barcodes - The submitted barcodes; those without an id are new
+ * @param params.organizationId - The workspace
+ * @param params.assetId - The asset being edited (or pass `kitId`)
+ * @param params.kitId - The kit being edited (or pass `assetId`)
+ * @throws {ShelfError} 400 when a submitted id is not one of the item's
+ */
+export async function assertBarcodeIdsBelongToItem({
+  barcodes,
+  organizationId,
+  assetId,
+  kitId,
+}: {
+  barcodes: { id?: string }[];
+  organizationId: Organization["id"];
+  assetId?: Asset["id"];
+  kitId?: Kit["id"];
+}): Promise<void> {
+  const submittedIds = barcodes
+    .map((barcode) => barcode.id)
+    .filter((id): id is string => Boolean(id));
+  if (submittedIds.length === 0) {
+    return;
+  }
+
+  const held = await db.barcode.findMany({
+    where: {
+      id: { in: submittedIds },
+      organizationId,
+      ...(assetId && { assetId }),
+      ...(kitId && { kitId }),
+    },
+    select: { id: true },
+  });
+  assertBarcodeIdsAreHeld(barcodes, new Set(held.map((barcode) => barcode.id)));
+}
+
+/**
  * Update barcodes for an asset efficiently using ID-based matching
  */
 export async function updateBarcodes({
@@ -762,6 +837,11 @@ export async function updateBarcodes({
         ...(kitId && { kitId }),
       },
     });
+
+    assertBarcodeIdsAreHeld(
+      barcodes,
+      new Set(existingBarcodes.map((barcode) => barcode.id))
+    );
 
     // Separate barcodes into updates and creates
     const barcodesToUpdate = barcodes.filter((barcode) => barcode.id);
@@ -797,6 +877,21 @@ export async function updateBarcodes({
       );
     }
 
+    // Removed barcodes go before the updates and creates, so a value dropped
+    // from one row and added back on another is free when it is written.
+    if (barcodesToDelete.length > 0) {
+      operations.push(
+        db.barcode.deleteMany({
+          where: {
+            id: { in: barcodesToDelete.map((b) => b.id) },
+            organizationId, // Security: ensure we only delete from this org
+            ...(assetId && { assetId }),
+            ...(kitId && { kitId }),
+          },
+        })
+      );
+    }
+
     // Update existing barcodes
     for (const barcode of barcodesToUpdate) {
       operations.push(
@@ -804,6 +899,8 @@ export async function updateBarcodes({
           where: {
             id: barcode.id!,
             organizationId, // Security: ensure the barcode belongs to this org
+            ...(assetId && { assetId }),
+            ...(kitId && { kitId }),
           },
           data: {
             type: barcode.type,
@@ -828,21 +925,14 @@ export async function updateBarcodes({
       );
     }
 
-    // Delete removed barcodes
-    if (barcodesToDelete.length > 0) {
-      operations.push(
-        db.barcode.deleteMany({
-          where: {
-            id: { in: barcodesToDelete.map((b) => b.id) },
-            organizationId, // Security: ensure we only delete from this org
-          },
-        })
-      );
-    }
-
     // Execute all operations in a transaction
     await db.$transaction(operations);
   } catch (cause) {
+    // A refusal raised above (an invalid value, a barcode id the item does
+    // not hold) already says what is wrong; keep it.
+    if (isLikeShelfError(cause) && cause.status === 400) {
+      throw cause;
+    }
     // If it's a Prisma unique constraint violation on barcode values,
     // use our detailed validation to provide specific field errors
     if (cause instanceof Error && "code" in cause && cause.code === "P2002") {

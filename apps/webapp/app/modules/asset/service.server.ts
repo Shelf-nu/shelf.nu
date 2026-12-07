@@ -90,6 +90,7 @@ import {
   getAssetModelsDefaults,
 } from "~/modules/asset-model/defaults.server";
 import {
+  assertBarcodeIdsBelongToItem,
   assertBarcodeValuesValid,
   updateBarcodes,
   validateBarcodeUniqueness,
@@ -2522,12 +2523,17 @@ export async function updateAsset({
      * The barcodes are saved by `updateBarcodes` after the asset transaction
      * commits, so a value it refuses would arrive after every other field of
      * the edit (the main image included) is already saved. Refuse an invalid
-     * value, or one another asset or kit holds, here, before anything is
-     * written. `updateBarcodes` repeats both checks for its other callers and
-     * for a value taken in between.
+     * value, one another asset or kit holds, or a barcode id this asset does
+     * not hold, here, before anything is written. `updateBarcodes` repeats
+     * these checks for its other callers and for a change made in between.
      */
     if (barcodes !== undefined && barcodes.length > 0) {
       assertBarcodeValuesValid(barcodes, organizationId);
+      await assertBarcodeIdsBelongToItem({
+        barcodes,
+        organizationId,
+        assetId: id,
+      });
       await validateBarcodeUniqueness(barcodes, organizationId, id, "asset");
     }
 
