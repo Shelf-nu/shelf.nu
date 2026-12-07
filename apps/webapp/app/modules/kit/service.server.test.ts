@@ -9885,6 +9885,98 @@ describe("kit bulk actions - select-all limit", () => {
     expect(db.$transaction).not.toHaveBeenCalled();
   });
 
+  it.each([
+    {
+      name: "bulkDeleteKits",
+      run: async () =>
+        (await import("./service.server")).bulkDeleteKits({
+          kitIds: [ALL_SELECTED_KEY],
+          organizationId: "org-1",
+          userId: "user-1",
+          confirmation: String(SELECT_ALL_TAKE),
+        }),
+    },
+    {
+      name: "bulkAssignKitCustody",
+      run: async () =>
+        (await import("./service.server")).bulkAssignKitCustody({
+          kitIds: [ALL_SELECTED_KEY],
+          organizationId: "org-1",
+          custodianId: "tm-1",
+          custodianName: "Custodian",
+          userId: "user-1",
+          allowedTeamMemberIds: "all",
+        }),
+    },
+    {
+      name: "bulkReleaseKitCustody",
+      run: async () =>
+        (await import("./service.server")).bulkReleaseKitCustody({
+          kitIds: [ALL_SELECTED_KEY],
+          organizationId: "org-1",
+          userId: "user-1",
+          custodyAssign: "anyone",
+          allowedTeamMemberIds: "all",
+        }),
+    },
+  ])(
+    "$name refuses a select-all past the limit, before writing",
+    async ({ run }) => {
+      //@ts-expect-error missing vitest type
+      db.kit.findMany.mockResolvedValue(
+        Array.from({ length: SELECT_ALL_TAKE }, (_, i) => ({
+          id: `kit-${i}`,
+          name: `Kit ${i}`,
+          status: "AVAILABLE",
+          image: null,
+          custody: null,
+          assetKits: [],
+        }))
+      );
+
+      await expect(run()).rejects.toMatchObject({
+        status: 400,
+        title: "Selection too large",
+      });
+      expect(db.kit.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ take: SELECT_ALL_TAKE })
+      );
+      expect(db.$transaction).not.toHaveBeenCalled();
+    }
+  );
+
+  it("refuses a select-all of assets past the limit when updating a kit", async () => {
+    //@ts-expect-error missing vitest type
+    db.kit.findUniqueOrThrow.mockResolvedValue({
+      id: "kit-1",
+      name: "Kit",
+      status: "AVAILABLE",
+      location: null,
+      assetKits: [],
+      custody: null,
+    });
+    //@ts-expect-error missing vitest type
+    db.asset.findMany.mockResolvedValue(
+      Array.from({ length: SELECT_ALL_TAKE }, (_, i) => ({ id: `asset-${i}` }))
+    );
+
+    const { updateKitAssets } = await import("./service.server");
+
+    await expect(
+      updateKitAssets({
+        kitId: "kit-1",
+        assetIds: [ALL_SELECTED_KEY],
+        userId: "user-1",
+        organizationId: "org-1",
+        request: new Request("http://test.com/kits/kit-1/assets"),
+      })
+    ).rejects.toMatchObject({ status: 400, title: "Selection too large" });
+    expect(db.asset.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ take: SELECT_ALL_TAKE })
+    );
+    expect(db.$transaction).not.toHaveBeenCalled();
+  });
+
   it("leaves an explicit kit list uncapped, such as an import's", async () => {
     const kitIds = Array.from(
       { length: SELECT_ALL_TAKE },

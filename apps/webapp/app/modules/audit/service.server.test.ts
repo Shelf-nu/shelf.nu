@@ -665,6 +665,33 @@ describe("audit service", () => {
     });
   });
 
+  it("creates a large audit and all its asset rows in one transaction", async () => {
+    const assetIds = Array.from({ length: 2_500 }, (_, i) => `asset-${i}`);
+    mockDb.asset.findMany.mockImplementation(
+      ({ where }: { where: { id: { in: string[] } } }) =>
+        Promise.resolve(
+          (where?.id?.in ?? []).map((id) => ({
+            id,
+            title: id,
+            type: "INDIVIDUAL",
+            quantity: null,
+            unitOfMeasure: null,
+          }))
+        )
+    );
+
+    await createAuditSession({ ...defaultInput, assetIds });
+
+    // Nobody can see, scan or start an audit whose scope is still being
+    // written, so the audit and every row commit together.
+    expect(mockDb.$transaction).toHaveBeenCalledTimes(1);
+    expect(mockDb.auditAsset.createMany).toHaveBeenCalledTimes(1);
+    expect(
+      (mockDb.auditAsset.createMany.mock.calls[0][0] as { data: unknown[] })
+        .data
+    ).toHaveLength(2_500);
+  });
+
   it("creates no assignments, no assignee events and skips the membership check when nobody is assigned", async () => {
     await createAuditSession({ ...defaultInput, assigneeIds: [] });
 
@@ -1184,6 +1211,44 @@ describe("audit service", () => {
       expect(makeShelfError(error).message).toContain(
         "1000 of 1500 assets were added"
       );
+    });
+
+    it("keeps a later chunk's refusal as a client error without retry advice", async () => {
+      const assetIds = Array.from({ length: 1_500 }, (_, i) => `asset-${i}`);
+      mockDb.auditSession.findUnique.mockResolvedValue({
+        id: "audit-1",
+        name: "Test Audit",
+        status: "PENDING",
+      });
+      mockDb.auditAsset.findMany.mockResolvedValue([]);
+      // asset-1200 was deleted after it was picked, so the second chunk's
+      // workspace check does not find it.
+      mockDb.asset.findMany.mockImplementation(
+        ({ where }: { where: { id: { in: string[] } } }) =>
+          Promise.resolve(
+            where.id.in
+              .filter((id) => id !== "asset-1200")
+              .map((id) => ({ id, title: id, type: "INDIVIDUAL" }))
+          )
+      );
+      mockDb.auditAsset.createMany.mockImplementation(
+        ({ data }: { data: unknown[] }) =>
+          Promise.resolve({ count: data.length })
+      );
+
+      const error = await addAssetsToAudit({
+        auditId: "audit-1",
+        assetIds,
+        organizationId: "org-1",
+        userId: "user-1",
+      }).catch((e: unknown) => e);
+
+      // A retry would be refused the same way, so none is offered.
+      expect(error).toMatchObject({ status: 400 });
+      const { message } = makeShelfError(error);
+      expect(message).toContain("1000 of 1500 assets were added");
+      expect(message).toContain("do not exist in your workspace");
+      expect(message).not.toContain("Add the assets again");
     });
 
     it("still reports the added assets when the summary note fails", async () => {
@@ -2450,6 +2515,7 @@ describe("audit service", () => {
       // One membership read, inside the create transaction (mockDb is the
       // transaction client): a departed member is dropped, not refused.
       expect(mockDb.userOrganization.findMany).toHaveBeenCalledTimes(1);
+      expect(mockDb.$transaction).toHaveBeenCalledTimes(1);
       // The mock runs the callback against mockDb, so only the call order
       // tells a read inside the transaction from one before it.
       const [transactionOrder] = mockDb.$transaction.mock.invocationCallOrder;

@@ -36,7 +36,11 @@ import type { ClientHint } from "~/utils/client-hints";
 import type { RawFormatPrefs } from "~/utils/date-format";
 import { assertBulkDeleteConfirmed } from "~/utils/delete-confirmation.server";
 import type { ErrorLabel } from "~/utils/error";
-import { isLikeShelfError, ShelfError } from "~/utils/error";
+import {
+  isHandledClientError,
+  isLikeShelfError,
+  ShelfError,
+} from "~/utils/error";
 import { getRedirectUrlFromRequest } from "~/utils/http";
 import { ALL_SELECTED_KEY, resolveListSort } from "~/utils/list";
 import { Logger } from "~/utils/logger";
@@ -4070,8 +4074,10 @@ async function addExpectedAuditAssetsInChunks({
  * {@link addExpectedAuditAssetsInChunks}), so adding a whole workspace never
  * holds one connection for long. One activity note on the audit sums up what
  * was added. If a chunk fails, the assets added before it stay, the note
- * records them, and the error says how many were added; adding again skips
- * them and adds the rest.
+ * records them, and the error says how many were added. A server failure
+ * suggests adding again, which skips them and adds the rest; a refusal (an
+ * asset outside the workspace, the audit no longer pending) keeps its own
+ * status and message, since a retry would be refused the same way.
  *
  * @returns How many assets were added and how many were already in the audit
  * @throws {ShelfError} 404 when the audit is not in the workspace, 400 when it
@@ -4173,37 +4179,48 @@ export async function addAssetsToAudit({
   } catch (cause) {
     if (addedIds.length === 0) throw cause;
     await writeSummaryNote();
-    // A 409 means the audit left PENDING (a scan started it), so adding
-    // again would be refused; any other failure leaves it open to a retry.
-    const auditMovedOn = isLikeShelfError(cause) && cause.status === 409;
-    const added = `${addedIds.length} of ${requestedCount} assets were added before`;
+
+    const added = `${addedIds.length} of ${requestedCount} assets were added`;
     const additionalData = {
       auditId,
       organizationId,
       addedCount: addedIds.length,
     };
+    // A 409 means the audit left PENDING (started or cancelled), and any
+    // other client error refuses the same assets on every retry: report it
+    // with its own status and no retry advice.
+    if (isHandledClientError(cause) && isLikeShelfError(cause)) {
+      throw new ShelfError({
+        cause: null,
+        title: "Some assets were not added",
+        message:
+          cause.status === 409
+            ? `${added}. The audit is no longer pending, so the rest could not be added.`
+            : `${added}. The rest were refused: ${cause.message}`,
+        additionalData,
+        label,
+        status: cause.status,
+        shouldBeCaptured: false,
+      });
+    }
+
     // The chunk's own failure is logged here and kept off the thrown error:
     // `makeShelfError` replaces any error with a database cause by a generic
     // connectivity message, and the user needs the count of what committed.
-    if (!auditMovedOn) {
-      Logger.error(
-        new ShelfError({
-          cause,
-          message: "An audit asset chunk failed after earlier chunks committed",
-          additionalData,
-          label,
-        })
-      );
-    }
+    Logger.error(
+      new ShelfError({
+        cause,
+        message: "An audit asset chunk failed after earlier chunks committed",
+        additionalData,
+        label,
+      })
+    );
     throw new ShelfError({
       cause: null,
       title: "Some assets were not added",
-      message: auditMovedOn
-        ? `${added} the audit started, so it is no longer pending and the rest could not be added.`
-        : `${added} an error. Add the assets again to add the rest; the ones already in the audit are skipped.`,
+      message: `${added} before an error. Add the assets again to add the rest; the ones already in the audit are skipped.`,
       additionalData,
       label,
-      status: auditMovedOn ? 409 : 500,
       shouldBeCaptured: false,
     });
   }
