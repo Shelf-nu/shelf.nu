@@ -96,6 +96,9 @@ const ASKS = [
   "git remote -v add --mirror=push backup https://example.com/r.git && git push backup",
   'git "remote" add --mirror=push backup https://example.com/r.git && git push backup',
   "git remote -v && git push origin feat",
+  "git re'mote' add --mirror=push backup https://example.com/r.git && git push backup",
+  "git -C . r\\emote add --mirror=push backup https://example.com/r.git && git push backup",
+  'git "con"fig remote.origin.mirror true && git push origin',
   "git remote add --mirror=push backup https://example.com/r.git && git push backup",
   // A quoted string that spells a destructive push: the guard cannot tell
   // whether it will be run (bash -c and eval look the same), so it asks.

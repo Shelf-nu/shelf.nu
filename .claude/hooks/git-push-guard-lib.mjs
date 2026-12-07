@@ -402,21 +402,25 @@ function simpleCommandReason(rawWords, commandMentionsGitConfig) {
 }
 
 /**
- * Whether any simple command writes remote or alias config with `git config`,
- * which can change what a later push in the same command does.
+ * Whether any simple command runs `git config` or `git remote` (any form),
+ * read from the unquoted words so `git re'mote' add` or `git "config"` count.
+ * Either can change what a later push in the same command does (mirror mode,
+ * push refspecs, aliases), so a command that also pushes is asked.
  *
  * @param {string[][]} commands - The simple commands of one Bash command
  * @returns {boolean}
  */
 function writesPushConfig(commands) {
   return commands.some((words) => {
-    const gitAt = words.findIndex((w) => w === "git" || w.endsWith("/git"));
-    if (gitAt === -1) return false;
-    const at = words.indexOf("config", gitAt + 1);
-    if (at === -1) return false;
-    return words
-      .slice(at + 1)
-      .some((w) => /^(remote\..+\.(push|mirror)|alias\.)/i.test(w));
+    for (let start = 0; start < words.length; start++) {
+      if (words[start] !== "git" && !words[start].endsWith("/git")) continue;
+      let i = start + 1;
+      while (i < words.length && words[i].startsWith("-")) {
+        i += GLOBAL_WITH_VALUE.has(words[i]) ? 2 : 1;
+      }
+      if (words[i] === "config" || words[i] === "remote") return true;
+    }
+    return false;
   });
 }
 
