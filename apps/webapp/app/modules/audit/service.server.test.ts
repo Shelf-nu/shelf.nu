@@ -491,6 +491,7 @@ describe("audit service", () => {
           expectedQuantity: null,
         },
       ],
+      skipDuplicates: true,
     });
     expect(mockDb.auditSession.updateMany).toHaveBeenCalledWith({
       where: {
@@ -605,6 +606,7 @@ describe("audit service", () => {
           expectedQuantity: null,
         },
       ],
+      skipDuplicates: true,
     });
 
     expect(mockDb.auditAssignment.createMany).toHaveBeenCalledWith({
@@ -756,6 +758,7 @@ describe("audit service", () => {
     // Only asset-1 gets a new row; asset-2's row becomes expected and found.
     expect(mockDb.auditAsset.createMany).toHaveBeenCalledWith({
       data: [expect.objectContaining({ assetId: "asset-1", expected: true })],
+      skipDuplicates: true,
     });
     expect(mockDb.auditAsset.update).toHaveBeenCalledWith({
       where: { id: "audit-asset-2" },
@@ -771,6 +774,38 @@ describe("audit service", () => {
         },
       })
     );
+  });
+
+  it("converts a row a scan inserts between the chunk's read and its write", async () => {
+    // The duplicate check sees no rows; the scan's row lands before the insert.
+    mockDb.auditAsset.findMany.mockImplementation(
+      ({ where }: { where: { assetId?: unknown; expected?: boolean } }) =>
+        Promise.resolve(
+          where.assetId && where.expected === false
+            ? [
+                {
+                  id: "audit-asset-2",
+                  assetId: "asset-2",
+                  expected: false,
+                  status: "UNEXPECTED",
+                },
+              ]
+            : []
+        )
+    );
+    mockDb.auditAsset.createMany.mockResolvedValue({ count: 1 });
+
+    const result = await createAuditSession(defaultInput);
+
+    // The insert skips the conflict rather than failing the chunk.
+    expect(mockDb.auditAsset.createMany).toHaveBeenCalledWith(
+      expect.objectContaining({ skipDuplicates: true })
+    );
+    expect(mockDb.auditAsset.update).toHaveBeenCalledWith({
+      where: { id: "audit-asset-2" },
+      data: { expected: true, status: "FOUND", expectedQuantity: null },
+    });
+    expect(result.incomplete).toBeNull();
   });
 
   it("reports no shortfall when every asset is written", async () => {
@@ -1078,6 +1113,7 @@ describe("audit service", () => {
             expectedQuantity: null,
           },
         ],
+        skipDuplicates: true,
       });
 
       expect(mockDb.auditSession.updateMany).toHaveBeenCalledWith({
@@ -1213,6 +1249,7 @@ describe("audit service", () => {
             expectedQuantity: null,
           },
         ],
+        skipDuplicates: true,
       });
 
       expect(result).toEqual({
@@ -4375,6 +4412,7 @@ describe("audit unit counts on quantity-tracked assets", () => {
           expectedQuantity: null,
         }),
       ],
+      skipDuplicates: true,
     });
   });
 
@@ -4413,6 +4451,7 @@ describe("audit unit counts on quantity-tracked assets", () => {
           expectedQuantity: null,
         }),
       ],
+      skipDuplicates: true,
     });
   });
 
@@ -5160,6 +5199,7 @@ describe("audit unit counts: surplus and location scope", () => {
           expectedQuantity: null,
         }),
       ],
+      skipDuplicates: true,
     });
   });
 
@@ -5191,6 +5231,7 @@ describe("audit unit counts: surplus and location scope", () => {
       data: [
         expect.objectContaining({ assetId: "pool-1", expectedQuantity: 14 }),
       ],
+      skipDuplicates: true,
     });
   });
 
@@ -5217,6 +5258,7 @@ describe("audit unit counts: surplus and location scope", () => {
       data: [
         expect.objectContaining({ assetId: "pool-1", expectedQuantity: 14 }),
       ],
+      skipDuplicates: true,
     });
   });
 
@@ -5247,6 +5289,7 @@ describe("audit unit counts: surplus and location scope", () => {
       data: [
         expect.objectContaining({ assetId: "pool-1", expectedQuantity: 4 }),
       ],
+      skipDuplicates: true,
     });
   });
 
@@ -5279,6 +5322,7 @@ describe("audit unit counts: surplus and location scope", () => {
       data: [
         expect.objectContaining({ assetId: "pool-1", expectedQuantity: 3 }),
       ],
+      skipDuplicates: true,
     });
   });
 
@@ -5307,6 +5351,7 @@ describe("audit unit counts: surplus and location scope", () => {
       data: [
         expect.objectContaining({ assetId: "pool-1", expectedQuantity: 14 }),
       ],
+      skipDuplicates: true,
     });
   });
 
@@ -5341,6 +5386,7 @@ describe("audit unit counts: surplus and location scope", () => {
       data: [
         expect.objectContaining({ assetId: "pool-1", expectedQuantity: 10 }),
       ],
+      skipDuplicates: true,
     });
   });
 
@@ -5372,6 +5418,7 @@ describe("audit unit counts: surplus and location scope", () => {
       data: [
         expect.objectContaining({ assetId: "pool-1", expectedQuantity: 14 }),
       ],
+      skipDuplicates: true,
     });
   });
 

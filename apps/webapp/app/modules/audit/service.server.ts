@@ -4018,7 +4018,10 @@ async function addExpectedAuditAssetsInChunks({
       );
 
       if (newIds.length > 0) {
-        await tx.auditAsset.createMany({
+        // A scan can insert its UNEXPECTED row between the read above and this
+        // write. Skip conflicts instead of failing the chunk, then pick up any
+        // row a scan won, so it is converted with the other strays below.
+        const created = await tx.auditAsset.createMany({
           data: newIds.map((assetId) => ({
             auditSessionId,
             assetId,
@@ -4026,7 +4029,25 @@ async function addExpectedAuditAssetsInChunks({
             status: AuditAssetStatus.PENDING,
             expectedQuantity: expectedQuantityById.get(assetId) ?? null,
           })),
+          skipDuplicates: true,
         });
+        if (created.count < newIds.length) {
+          strays.push(
+            ...(await tx.auditAsset.findMany({
+              where: {
+                auditSessionId,
+                assetId: { in: newIds },
+                expected: false,
+              },
+              select: {
+                id: true,
+                assetId: true,
+                expected: true,
+                status: true,
+              },
+            }))
+          );
+        }
       }
 
       // Few rows at most (scans that beat their chunk), so one write each.
