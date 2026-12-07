@@ -2,8 +2,7 @@ import { useState } from "react";
 import { Alert, Platform, ActionSheetIOS } from "react-native";
 import * as Haptics from "expo-haptics";
 import { api, type AssetDetail } from "@/lib/api";
-import { describePickerFailure, openPicker } from "@/lib/picker-failure";
-import { reportPickerFailure } from "@/lib/sentry";
+import { pickPhoto } from "@/lib/photo-picker";
 
 // expo-image-picker requires native module — lazy-loaded to avoid crash
 // if the dev client hasn't been rebuilt yet
@@ -46,47 +45,15 @@ export function useImageUpload({
       return;
     }
 
-    // Asks for access, then opens the picker. A step that rejects is
-    // reported, and the notice tells the person. `picker` holds the module
-    // checked above, which the step callbacks cannot narrow on their own.
-    const picker = ImagePicker;
-    const opening = await openPicker(source, {
-      requestAccess: () =>
-        source === "camera"
-          ? picker.requestCameraPermissionsAsync()
-          : picker.requestMediaLibraryPermissionsAsync(),
-      launch: () =>
-        source === "camera"
-          ? picker.launchCameraAsync({
-              mediaTypes: ["images"],
-              allowsEditing: true,
-              aspect: [4, 3],
-              quality: 0.8,
-            })
-          : picker.launchImageLibraryAsync({
-              mediaTypes: ["images"],
-              allowsEditing: true,
-              aspect: [4, 3],
-              quality: 0.8,
-            }),
-      report: reportPickerFailure,
+    // Asks for access and opens the picker; when it cannot, the person has
+    // already been told why.
+    const result = await pickPhoto(ImagePicker, source, {
+      mediaTypes: ["images"],
+      allowsEditing: true,
+      aspect: [4, 3],
+      quality: 0.8,
     });
-
-    if (opening.kind === "denied") {
-      Alert.alert(
-        "Permission needed",
-        source === "camera"
-          ? "Camera access is required to take photos."
-          : "Photo library access is required to select images."
-      );
-      return;
-    }
-    if (opening.kind === "failed") {
-      const failure = describePickerFailure(source);
-      Alert.alert(failure.title, failure.message);
-      return;
-    }
-    const result = opening.result;
+    if (!result) return;
 
     if (result.canceled || !result.assets?.[0]) return;
 

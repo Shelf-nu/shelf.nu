@@ -41,12 +41,8 @@ import { useCentredSheetSpan } from "@/lib/use-safe-edges";
 import type { ScannedItem } from "@/hooks/use-audit-init";
 import { LinkedText } from "@/components/links/linked-text";
 import { hasUnsentEvidence } from "@/lib/audit-evidence-draft";
-import {
-  describePickerFailure,
-  openPicker,
-  type PickerSource,
-} from "@/lib/picker-failure";
-import { reportPickerFailure } from "@/lib/sentry";
+import type { PickerSource } from "@/lib/picker-failure";
+import { pickPhoto } from "@/lib/photo-picker";
 
 // Lazy-load native image modules below all imports (keeps import/first happy)
 // to avoid a crash when the native module isn't present in the current build.
@@ -367,47 +363,15 @@ export function EvidenceModal({
     }
     const source: PickerSource = useCamera ? "camera" : "library";
 
-    // Asks for access, then opens the picker. A step that rejects is
-    // reported, and the notice tells the person. `picker` holds the module
-    // checked above, which the step callbacks cannot narrow on their own.
-    const picker = ImagePicker;
-    const opening = await openPicker(source, {
-      requestAccess: () =>
-        source === "camera"
-          ? picker.requestCameraPermissionsAsync()
-          : picker.requestMediaLibraryPermissionsAsync(),
-      launch: () =>
-        source === "camera"
-          ? picker.launchCameraAsync({
-              mediaTypes: ["images"],
-              quality: 0.8,
-              allowsEditing: false,
-              exif: true,
-            })
-          : picker.launchImageLibraryAsync({
-              mediaTypes: ["images"],
-              quality: 0.8,
-              allowsEditing: false,
-              exif: true,
-            }),
-      report: reportPickerFailure,
+    // Asks for access and opens the picker; when it cannot, the person has
+    // already been told why.
+    const result = await pickPhoto(ImagePicker, source, {
+      mediaTypes: ["images"],
+      quality: 0.8,
+      allowsEditing: false,
+      exif: true,
     });
-
-    if (opening.kind === "denied") {
-      Alert.alert(
-        "Permission Required",
-        `Please grant ${
-          source === "camera" ? "camera" : "photo library"
-        } access to add photos.`
-      );
-      return;
-    }
-    if (opening.kind === "failed") {
-      const failure = describePickerFailure(source);
-      Alert.alert(failure.title, failure.message);
-      return;
-    }
-    const result = opening.result;
+    if (!result) return;
 
     if (!result.canceled && result.assets[0]) {
       const asset = result.assets[0];

@@ -24,7 +24,11 @@
 import * as Sentry from "@sentry/react-native";
 import * as Device from "expo-device";
 import * as Updates from "expo-updates";
-import type { PickerSource, PickerStep } from "./picker-failure";
+import {
+  pickerFailureEvent,
+  type PickerSource,
+  type PickerStep,
+} from "./picker-failure";
 import type { PushFailureStage } from "./push/token-record";
 import { resolveSentryEnvironment } from "./sentry-environment";
 import {
@@ -292,18 +296,12 @@ export function reportPickerFailure(
   if (__DEV__) console.warn(`[Picker] ${source} ${step} failed:`, error);
   if (!dsn || __DEV__) return;
   try {
-    Sentry.captureMessage(`image-picker: ${source} ${step} failed`, {
+    const event = pickerFailureEvent(source, step, error);
+    Sentry.captureMessage(event.message, {
       level: "warning",
-      // One issue per picker and step, whatever screen opened it.
-      fingerprint: ["image-picker", source, step],
-      tags: {
-        feature: "image-picker",
-        picker_source: source,
-        picker_step: step,
-      },
-      extra: {
-        message: error instanceof Error ? error.message : String(error),
-      },
+      fingerprint: event.fingerprint,
+      tags: event.tags,
+      extra: event.extra,
     });
   } catch {
     // Telemetry must never throw into the photo flow.
