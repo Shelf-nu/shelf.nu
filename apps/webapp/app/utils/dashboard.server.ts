@@ -1,9 +1,14 @@
+import type { AssetStatus } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { ASSET_DISPLAY_STATE_LABELS } from "@shelf/labels";
 import { assetStatusColorMap } from "~/components/assets/asset-status-badge";
 import { db } from "~/database/db.server";
+import type { BookableListScope } from "~/modules/asset/list-scope.server";
+import { bookableListScopeSql } from "~/modules/asset/list-scope.server";
 import {
   ASSET_STATUS_FILTER_VALUES,
   OUT_OF_SERVICE_STATUS_FILTER,
+  partitionAssetStatusCounts,
   type AssetStatusFilterValue,
 } from "~/modules/asset/status-filter";
 import { defaultUserCategories } from "~/modules/user/service.server";
@@ -12,6 +17,59 @@ import { ShelfError } from "./error";
 import type { ImportEligibilityArgs } from "./subscription.server";
 import { resolveCanImportAssetsOrFalse } from "./subscription.server";
 import type { UserNameFields } from "./user";
+
+// ---------------------------------------------------------------------------
+// countActiveAssetsByDisplayStatus: one query for the status partition
+// ---------------------------------------------------------------------------
+
+/** One row of the status count: a status, a side of `outOfServiceAt`, a count. */
+type AssetStatusCountRow = {
+  status: AssetStatus;
+  outOfService: boolean;
+  count: number;
+};
+
+/**
+ * Active assets per status filter value under the display rule
+ * (`partitionAssetStatusCounts`), in one query grouped by status and by
+ * whether the asset is out of service. The web home and the phone's Home
+ * read their "Assets by status" from it.
+ *
+ * @param args.organizationId - The caller's workspace
+ * @param args.bookableScope - For a role whose `assets.listScope` is
+ *   "bookable", the scope its Assets tab lists (`resolveBookableListScope`);
+ *   null to count every active asset
+ * @returns A count for every status filter value, zero when none
+ */
+export async function countActiveAssetsByDisplayStatus({
+  organizationId,
+  bookableScope,
+}: {
+  organizationId: string;
+  bookableScope: BookableListScope | null;
+}): Promise<Record<AssetStatusFilterValue, number>> {
+  const scopeCondition = bookableScope
+    ? bookableListScopeSql(bookableScope)
+    : Prisma.sql`TRUE`;
+  const rows = await db.$queryRaw<AssetStatusCountRow[]>`
+    SELECT a.status,
+           (a."outOfServiceAt" IS NOT NULL) AS "outOfService",
+           COUNT(*)::int AS count
+    FROM "Asset" a
+    WHERE a."organizationId" = ${organizationId}
+      AND a."archivedAt" IS NULL
+      AND ${scopeCondition}
+    GROUP BY a.status, (a."outOfServiceAt" IS NOT NULL)
+  `;
+  const side = (outOfService: boolean) =>
+    rows
+      .filter((row) => row.outOfService === outOfService)
+      .map(({ status, count }) => ({ status, count }));
+  return partitionAssetStatusCounts({
+    inService: side(false),
+    outOfService: side(true),
+  });
+}
 
 // ---------------------------------------------------------------------------
 // buildAssetsByStatusChart — converts Prisma groupBy result to chart shape

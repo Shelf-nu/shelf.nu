@@ -34,7 +34,6 @@ import Header from "~/components/layout/header";
 import type { HeaderData } from "~/components/layout/header/types";
 import { db } from "~/database/db.server";
 import { ASSET_MODEL_IMAGE_SELECT } from "~/modules/asset/image-select";
-import { partitionAssetStatusCounts } from "~/modules/asset/status-filter";
 import { getUpcomingRemindersForHomePage } from "~/modules/asset-reminder/service.server";
 import { getBookings } from "~/modules/booking/service.server";
 
@@ -46,6 +45,7 @@ import {
   buildAssetsByStatusChart,
   buildMonthlyGrowthData,
   checklistOptions,
+  countActiveAssetsByDisplayStatus,
   getCustodiansOrderedByTotalCustodies,
   resolveOnboardingChecklist,
 } from "~/utils/dashboard.server";
@@ -165,36 +165,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
         where: { organizationId, valuation: { not: null }, archivedAt: null },
       }),
 
-      // 1b. Assets by status under the display rule. groupBy cannot split on
-      // a nullable timestamp, so one runs per side of `outOfServiceAt` and
-      // partitionAssetStatusCounts combines them.
-      Promise.all([
-        db.asset.groupBy({
-          by: ["status"],
-          where: { organizationId, archivedAt: null, outOfServiceAt: null },
-          _count: { _all: true },
-        }),
-        db.asset.groupBy({
-          by: ["status"],
-          where: {
-            organizationId,
-            archivedAt: null,
-            outOfServiceAt: { not: null },
-          },
-          _count: { _all: true },
-        }),
-      ]).then(([inService, outOfService]) =>
-        partitionAssetStatusCounts({
-          inService: inService.map((g) => ({
-            status: g.status,
-            count: g._count._all,
-          })),
-          outOfService: outOfService.map((g) => ({
-            status: g.status,
-            count: g._count._all,
-          })),
-        })
-      ),
+      // 1b. Assets by status under the display rule, in one query.
+      countActiveAssetsByDisplayStatus({ organizationId, bookableScope: null }),
 
       // 1c. Monthly asset creation counts (last 12 months)
       // Archived assets count here (issue #382): the chart says when assets

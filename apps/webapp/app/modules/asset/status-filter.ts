@@ -76,8 +76,9 @@ export type AssetStatusCount = { status: AssetStatus; count: number };
 
 /**
  * Combines two status counts, one over in-service assets and one over
- * out-of-service assets, into the display-rule partition. Prisma's `groupBy`
- * cannot split on a nullable timestamp, so callers run one per side.
+ * out-of-service assets, into the display-rule partition.
+ * `countActiveAssetsByDisplayStatus` (`~/utils/dashboard.server`) reads both
+ * sides in one query grouped by status and by `outOfServiceAt IS NOT NULL`.
  *
  * Out-of-service AVAILABLE assets count as {@link OUT_OF_SERVICE_STATUS_FILTER};
  * out-of-service assets in custody or checked out keep their status, as their

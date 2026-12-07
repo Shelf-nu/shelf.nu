@@ -24,8 +24,7 @@
  * @see {@link file://./../../../modules/booking/service.server.get-bookings-permissions.test.ts}
  */
 
-import { OrganizationRoles } from "@prisma/client";
-import type { Prisma } from "@prisma/client";
+import { OrganizationRoles, Prisma } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createLoaderArgs } from "@mocks/remix";
 
@@ -53,9 +52,11 @@ vi.mock("~/database/db.server", () => ({
     },
     asset: {
       count: vi.fn().mockResolvedValue(0),
-      groupBy: vi.fn().mockResolvedValue([]),
       findMany: vi.fn().mockResolvedValue([]),
     },
+    // why: the status counts are one raw query grouped by status and by
+    // whether the asset is out of service.
+    $queryRaw: vi.fn().mockResolvedValue([]),
     category: { count: vi.fn().mockResolvedValue(0) },
     location: { count: vi.fn().mockResolvedValue(0) },
     teamMember: {
@@ -311,14 +312,17 @@ describe("GET /api/mobile/dashboard — asset list scope", () => {
     const countWheres = vi
       .mocked(db.asset.count)
       .mock.calls.map((call) => call[0]!.where as Prisma.AssetWhereInput);
-    const groupByWheres = vi
-      .mocked(db.asset.groupBy)
-      .mock.calls.map((call) => call[0]!.where as Prisma.AssetWhereInput);
+    // The status counts are one query; its SQL and bound values, nested
+    // fragments flattened in, say which assets it counts.
+    const statusQueries = vi
+      .mocked(db.$queryRaw)
+      .mock.calls.map(([strings, ...values]) =>
+        Prisma.sql(strings as TemplateStringsArray, ...(values as never[]))
+      );
     return {
       total: countWheres.find((where) => !where.custody),
       myCustody: countWheres.find((where) => where.custody),
-      // The status counts run once per side of `outOfServiceAt`.
-      byStatus: groupByWheres,
+      byStatus: statusQueries,
       newest: vi.mocked(db.asset.findMany).mock.calls[0]![0]!
         .where as Prisma.AssetWhereInput,
     };
@@ -340,19 +344,17 @@ describe("GET /api/mobile/dashboard — asset list scope", () => {
           AND: [scope],
         });
       }
-      expect(byStatus).toEqual([
-        {
-          organizationId: ORG_ID,
-          archivedAt: null,
-          outOfServiceAt: null,
-          AND: [scope],
-        },
-        {
-          organizationId: ORG_ID,
-          archivedAt: null,
-          outOfServiceAt: { not: null },
-          AND: [scope],
-        },
+      // One status query, over the active assets of the workspace, narrowed
+      // by the same scope in its SQL form (pinned branch for branch against
+      // the Prisma form in list-scope.server.test.ts).
+      expect(byStatus).toHaveLength(1);
+      expect(byStatus[0].sql).toMatch(/a\."archivedAt" IS NULL/);
+      expect(byStatus[0].sql).toMatch(/a\."availableToBook" = true/);
+      expect(byStatus[0].values).toEqual([
+        ORG_ID,
+        CALLER_USER_ID,
+        CALLER_USER_ID,
+        CALLER_USER_ID,
       ]);
     }
   );
@@ -378,21 +380,17 @@ describe("GET /api/mobile/dashboard — asset list scope", () => {
     for (const where of [total, newest]) {
       expect(where).toEqual({ organizationId: ORG_ID, archivedAt: null });
     }
-    expect(byStatus).toEqual([
-      { organizationId: ORG_ID, archivedAt: null, outOfServiceAt: null },
-      {
-        organizationId: ORG_ID,
-        archivedAt: null,
-        outOfServiceAt: { not: null },
-      },
-    ]);
+    expect(byStatus).toHaveLength(1);
+    expect(byStatus[0].sql).toMatch(/a\."archivedAt" IS NULL/);
+    expect(byStatus[0].sql).not.toMatch(/availableToBook/);
+    expect(byStatus[0].values).toEqual([ORG_ID]);
   });
 });
 
 describe("GET /api/mobile/dashboard: assets by status", () => {
   /**
-   * Answers the two status groupBys: `inService` for the one over assets with
-   * no `outOfServiceAt`, `outOfService` for the other.
+   * Answers the status query with one row per status and side of
+   * `outOfServiceAt`: `inService` rows and `outOfService` rows.
    */
   function statusGroups({
     inService,
@@ -401,16 +399,12 @@ describe("GET /api/mobile/dashboard: assets by status", () => {
     inService: { status: string; count: number }[];
     outOfService: { status: string; count: number }[];
   }) {
-    // why: the groupBy result is the database's answer; the partition of it
+    // why: the grouped rows are the database's answer; the partition of them
     // into the payload is the subject.
-    vi.mocked(db.asset.groupBy).mockImplementation(((args: {
-      where: Prisma.AssetWhereInput;
-    }) =>
-      Promise.resolve(
-        (args.where.outOfServiceAt === null ? inService : outOfService).map(
-          ({ status, count }) => ({ status, _count: { id: count } })
-        )
-      )) as unknown as typeof db.asset.groupBy);
+    vi.mocked(db.$queryRaw).mockResolvedValue([
+      ...inService.map((row) => ({ ...row, outOfService: false })),
+      ...outOfService.map((row) => ({ ...row, outOfService: true })),
+    ] as never);
   }
 
   /** Runs the loader and returns the `assetsByStatus` it answered with. */
