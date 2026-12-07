@@ -216,6 +216,10 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
             id: true,
             quantity: true,
             assetKitId: true,
+            // The slice's own record of going out: its units are counted from
+            // these when the Check out button sent it, as that writes no session.
+            checkedOutAt: true,
+            checkedOutQuantity: true,
             // why: kit provenance that survives a member leaving the kit
             // mid-booking; such residue has no manual source to show.
             sourceKitId: true,
@@ -501,6 +505,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         id: ba.id,
         quantity: ba.quantity,
         assetKitId: ba.assetKitId,
+        checkedOutAt: ba.checkedOutAt,
+        checkedOutQuantity: ba.checkedOutQuantity,
       });
       qtyBookingAssetRowsByAsset.set(ba.asset.id, rows);
     }

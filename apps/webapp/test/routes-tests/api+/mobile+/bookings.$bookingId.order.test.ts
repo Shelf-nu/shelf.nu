@@ -28,6 +28,7 @@ import {
 import {
   computeBookingSliceUnitCounts,
   type BookingDispositionLog,
+  type QtyBookingAssetRow,
 } from "~/modules/booking/booking-slice-unit-counts.server";
 import type { CheckoutSession } from "~/modules/booking/checkout-attribution";
 import type * as BookingServiceServer from "~/modules/booking/service.server";
@@ -166,6 +167,9 @@ type SliceFixture = {
   id: string;
   quantity: number;
   assetKitId: string | null;
+  /** The slice's own check-out markers; absent means it never went out. */
+  checkedOutAt?: Date | null;
+  checkedOutQuantity?: number | null;
   asset: {
     id: string;
     title: string;
@@ -193,6 +197,8 @@ function slice({
   quantity = 1,
   kit,
   memberships = [],
+  checkedOutAt = null,
+  checkedOutQuantity = 0,
 }: {
   id: string;
   assetId: string;
@@ -202,6 +208,9 @@ function slice({
   quantity?: number;
   kit?: { membershipId: string; kit: Kit };
   memberships?: Array<{ id: string; kit: Kit }>;
+  /** Stamped when the slice went out; the Check out button writes no session. */
+  checkedOutAt?: Date | null;
+  checkedOutQuantity?: number;
 }): SliceFixture {
   const assetKits = kit
     ? [{ id: kit.membershipId, kit: kit.kit }, ...memberships]
@@ -210,6 +219,8 @@ function slice({
     id,
     quantity,
     assetKitId: kit?.membershipId ?? null,
+    checkedOutAt,
+    checkedOutQuantity,
     asset: {
       id: assetId,
       title,
@@ -298,14 +309,17 @@ function websiteOrder({
   dispositionLogs?: BookingDispositionLog[];
   partialCheckinDetails?: PartialCheckinDetailsType;
 }): string[] {
-  const bookingAssetRowsByAsset = new Map<
-    string,
-    Array<{ id: string; quantity: number; assetKitId: string | null }>
-  >();
+  const bookingAssetRowsByAsset = new Map<string, QtyBookingAssetRow[]>();
   for (const s of slices) {
     if (s.asset.type !== "QUANTITY_TRACKED") continue;
     const rows = bookingAssetRowsByAsset.get(s.asset.id) ?? [];
-    rows.push({ id: s.id, quantity: s.quantity, assetKitId: s.assetKitId });
+    rows.push({
+      id: s.id,
+      quantity: s.quantity,
+      assetKitId: s.assetKitId,
+      checkedOutAt: s.checkedOutAt ?? null,
+      checkedOutQuantity: s.checkedOutQuantity ?? 0,
+    });
     bookingAssetRowsByAsset.set(s.asset.id, rows);
   }
   const counts = computeBookingSliceUnitCounts({
@@ -410,6 +424,29 @@ describe("GET /api/mobile/bookings/:bookingId — asset order", () => {
     expect(order).toEqual(
       websiteOrder({ status: "ONGOING", slices, sessions })
     );
+  });
+
+  it("judges a quantity-tracked row the Check out button sent out by its own markers", async () => {
+    const slices = [
+      slice({ id: "ba-tape", assetId: "tape", title: "Tape" }),
+      // All four units went out with the button: no session, and the asset
+      // reads AVAILABLE once another slice of it comes back.
+      slice({
+        id: "ba-sandbags",
+        assetId: "sandbags",
+        title: "Sandbags",
+        type: "QUANTITY_TRACKED",
+        quantity: 4,
+        checkedOutAt: new Date("2026-09-01T09:00:00.000Z"),
+        checkedOutQuantity: 4,
+      }),
+    ];
+    findFirstMock.mockResolvedValue(bookingRow("ONGOING", slices));
+
+    const order = (await getBooking()).assets.map((asset) => asset.id);
+
+    expect(order).toEqual(["tape", "sandbags"]);
+    expect(order).toEqual(websiteOrder({ status: "ONGOING", slices }));
   });
 
   it("sinks a fully checked-out kit as one unit, its members together, and orders the kits to match", async () => {

@@ -66,6 +66,11 @@ import {
   countCharacters,
   isAssetDescriptionTooLong,
 } from "@/lib/asset-description";
+import {
+  describePickerFailure,
+  launchPickerOrNull,
+} from "@/lib/picker-failure";
+import { reportPickerFailure } from "@/lib/sentry";
 
 // expo-image-picker requires native module — lazy-loaded to avoid crash
 // if the dev client hasn't been rebuilt yet
@@ -367,20 +372,31 @@ export default function CreateAssetScreen() {
       }
     }
 
-    const result =
+    // A picker that cannot start gives null: the failure is reported, and the
+    // notice tells the person.
+    const result = await launchPickerOrNull(
+      source,
       source === "camera"
-        ? await ImagePicker.launchCameraAsync({
+        ? ImagePicker.launchCameraAsync({
             mediaTypes: ["images"],
             allowsEditing: true,
             aspect: [4, 3],
             quality: 0.8,
           })
-        : await ImagePicker.launchImageLibraryAsync({
+        : ImagePicker.launchImageLibraryAsync({
             mediaTypes: ["images"],
             allowsEditing: true,
             aspect: [4, 3],
             quality: 0.8,
-          });
+          }),
+      reportPickerFailure
+    );
+
+    if (!result) {
+      const failure = describePickerFailure(source);
+      Alert.alert(failure.title, failure.message);
+      return;
+    }
 
     if (result.canceled || !result.assets?.[0]) return;
 

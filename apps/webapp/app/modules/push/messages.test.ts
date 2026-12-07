@@ -54,6 +54,10 @@ const MESSAGES = {
   }),
   BOOKING_CHECKIN: PUSH_MESSAGES.BOOKING_CHECKIN({ ...BOOKING, ...PERIOD }),
   BOOKING_OVERDUE: PUSH_MESSAGES.BOOKING_OVERDUE({ ...BOOKING, ...PERIOD }),
+  BOOKING_OVERDUE_REMINDER: PUSH_MESSAGES.BOOKING_OVERDUE_REMINDER({
+    ...BOOKING,
+    ...PERIOD,
+  }),
   BOOKING_CANCEL: PUSH_MESSAGES.BOOKING_CANCEL({ ...BOOKING, ...PERIOD }),
   BOOKING_REVERT_TO_DRAFT: PUSH_MESSAGES.BOOKING_REVERT_TO_DRAFT({
     ...BOOKING,
@@ -102,6 +106,7 @@ describe("PUSH_MESSAGES", () => {
         "BOOKING_DELETE",
         "BOOKING_EXTEND",
         "BOOKING_OVERDUE",
+        "BOOKING_OVERDUE_REMINDER",
         "BOOKING_REQUEST_RECEIVED",
         "BOOKING_RESERVATION",
         "BOOKING_REVERT_TO_DRAFT",
@@ -267,6 +272,18 @@ describe("PUSH_MESSAGES", () => {
   });
 });
 
+describe("overdue reminder push", () => {
+  it("says the booking is still overdue and when it was due", () => {
+    expect(MESSAGES.BOOKING_OVERDUE_REMINDER).toEqual({
+      organizationId: "org-1",
+      category: "bookings",
+      title: "⚠️ Still overdue (Camera kit)",
+      body: "Checkin was due on 03/10/2026, 17:00",
+      url: "/bookings/booking-1?orgId=org-1",
+    });
+  });
+});
+
 describe("email subjects", () => {
   it("words every booking email subject", () => {
     expect(
@@ -277,6 +294,7 @@ describe("email subjects", () => {
           "CHECKIN_REMINDER",
           "CHECKIN",
           "OVERDUE",
+          "OVERDUE_REMINDER",
           "CANCEL",
           "REVERT_TO_DRAFT",
           "EXTEND",
@@ -291,6 +309,7 @@ describe("email subjects", () => {
       "🔔 Checkin reminder (Camera kit) - shelf.nu",
       "🎉 Booking complete (Camera kit) - shelf.nu",
       "⚠️ Overdue booking (Camera kit) - shelf.nu",
+      "⚠️ Still overdue (Camera kit) - shelf.nu",
       "❌ Booking cancelled (Camera kit) - shelf.nu",
       "↩️ Booking reverted to draft (Camera kit) - shelf.nu",
       "Booking extended (Camera kit) - shelf.nu",

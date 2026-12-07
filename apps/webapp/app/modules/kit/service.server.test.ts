@@ -39,7 +39,11 @@ import {
 } from "./service.server";
 import { recordEvents } from "../activity-event/service.server";
 import { lockAssetsForArchiveGuard } from "../asset/archive-lock.server";
-import { releaseUnattachedBarcodes } from "../barcode/service.server";
+import {
+  assertBarcodeIdsBelongToItem,
+  releaseUnattachedBarcodes,
+  updateBarcodes,
+} from "../barcode/service.server";
 import {
   createSystemBookingNote,
   createSystemBookingNotes,
@@ -251,6 +255,8 @@ vitest.mock("~/modules/qr/service.server", () => ({
 
 // why: testing kit barcode operations without triggering barcode validation and updates
 vitest.mock("~/modules/barcode/service.server", () => ({
+  assertBarcodeIdsBelongToItem: vitest.fn(),
+  assertBarcodeValuesValid: vitest.fn(),
   releaseUnattachedBarcodes: vitest.fn(),
   updateBarcodes: vitest.fn(),
   validateBarcodeUniqueness: vitest.fn(),
@@ -589,6 +595,42 @@ describe("updateKit", () => {
         ? Promise.resolve({ id: where.id, name: where.id })
         : Promise.resolve(null)
     );
+  });
+
+  it("refuses a barcode the kit does not hold before saving the kit", async () => {
+    expect.assertions(4);
+    //@ts-expect-error missing vitest type
+    assertBarcodeIdsBelongToItem.mockRejectedValueOnce(
+      new ShelfError({
+        cause: null,
+        title: "Barcode not found",
+        message:
+          "A barcode on this form no longer belongs to this item. Reload the page and try again.",
+        status: 400,
+        label: "Barcode",
+        shouldBeCaptured: false,
+      })
+    );
+
+    await expect(
+      updateKit({
+        id: "kit-1",
+        name: "Updated Kit",
+        createdById: "user-1",
+        organizationId: "org-1",
+        locationId: null,
+        barcodes: [{ id: "barcode-other", type: "Code128", value: "ABC123" }],
+      })
+    ).rejects.toMatchObject({
+      status: 400,
+      message: expect.stringContaining("no longer belongs to this item"),
+    });
+
+    expect(assertBarcodeIdsBelongToItem).toHaveBeenCalledWith(
+      expect.objectContaining({ organizationId: "org-1", kitId: "kit-1" })
+    );
+    expect(db.kit.update).not.toHaveBeenCalled();
+    expect(updateBarcodes).not.toHaveBeenCalled();
   });
 
   it("should update kit successfully with category", async () => {

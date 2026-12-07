@@ -24,6 +24,7 @@ import * as quantityLock from "~/modules/consumption-log/quantity-lock.server";
 import { createNotes } from "~/modules/note/service.server";
 import { ShelfError } from "~/utils/error";
 import { hasPermission } from "~/utils/permissions/permission.validator.server";
+import { scheduler } from "~/utils/scheduler.server";
 import {
   buildOverriddenReservationNotes,
   computeBookingAssetRemainingToCheckOut,
@@ -103,6 +104,9 @@ vitest.mock("~/database/db.server", () => {
       },
       booking: {
         findUniqueOrThrow: vitest.fn().mockResolvedValue({}),
+        // why: scheduleNextBookingJob stores a guarded job reference with a
+        // compare-and-set updateMany; one matched row means it was stored
+        updateMany: vitest.fn().mockResolvedValue({ count: 1 }),
         // why: computeBookingAssetRemainingToCheckOut's legacy-ONGOING
         // fallback (bug #96 follow-up) reads `booking.status` via a cheap
         // findUnique. Default to RESERVED so the fallback short-circuits and
@@ -922,6 +926,55 @@ describe("partialCheckoutBooking", () => {
 
       expect(db.booking.update).toHaveBeenCalledWith(
         expect.objectContaining({ data: { status: BookingStatus.OVERDUE } })
+      );
+    });
+
+    it("starts the daily overdue reminders when scanned out as overdue", async () => {
+      expect.assertions(4);
+      // The row lock still reads the booking RESERVED.
+      (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
+        { status: BookingStatus.RESERVED },
+      ]);
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue({
+        ...expiredReservation,
+        activeSchedulerReference: "job-checkout-reminder",
+      });
+
+      await partialCheckoutBooking({
+        ...baseParams,
+        assetIds: ["asset-1"],
+        intentChoice: CheckoutIntentEnum["without-adjusted-date"],
+      });
+
+      // The first daily reminder lands on a whole number of days after the
+      // missed end, and in the future.
+      const reminderCall = vitest
+        .mocked(scheduler.sendAfter)
+        .mock.calls.find(
+          ([, data]) =>
+            (data as { eventType?: string }).eventType ===
+            "booking-overdue-reminder"
+        );
+      expect(reminderCall?.[1]).toEqual(
+        expect.objectContaining({ id: "booking-1" })
+      );
+      const when = new Date(reminderCall?.[3] as Date | string | number);
+      expect(when.getTime()).toBeGreaterThan(Date.now());
+      expect((when.getTime() - expiredTo.getTime()) % 86_400_000).toBe(0);
+
+      // The chain start is guarded like every later reminder, so a flow that
+      // rewrote the booking meanwhile keeps its own job.
+      expect(db.booking.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            id: "booking-1",
+            to: expiredTo,
+            activeSchedulerReference: "job-checkout-reminder",
+            status: BookingStatus.OVERDUE,
+          },
+        })
       );
     });
 
