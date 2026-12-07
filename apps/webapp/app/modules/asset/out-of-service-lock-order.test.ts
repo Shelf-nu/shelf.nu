@@ -6,7 +6,8 @@
  * The booking guards measure a model's pool under the model's row lock, so a
  * change to a unit's service state takes that lock too, before the asset row
  * lock: the order the check-out paths take the two in. An asset without a
- * model belongs to no pool and takes no model lock.
+ * model belongs to no pool and takes no model lock. A model found only under
+ * the asset row lock is never locked after it: the change runs again.
  *
  * @see {@link file://./out-of-service.server.ts} lockAndClassify
  * @see {@link file://./../booking-model-request/service.server.ts} assertModelUnitsNotReservedElsewhere
@@ -131,11 +132,44 @@ function modelLock(modelId: string): number {
   );
 }
 
-/** Log position of the transaction's `begin` or `commit` marker, or -1. */
-function transactionMarker(method: "begin" | "commit"): number {
+/** Log position of the first transaction `begin`, `commit` or `rollback`, or -1. */
+function transactionMarker(method: "begin" | "commit" | "rollback"): number {
   return fake.log.findIndex(
     (call) => call.model === "$transaction" && call.method === method
   );
+}
+
+/** Log position of the first `FOR UPDATE` on `table` after `index`, or -1. */
+function lockOnAfter(table: string, index: number): number {
+  const at = fake.log.findIndex(
+    (call, i) => i > index && isLockOn(call, table)
+  );
+  return at;
+}
+
+/**
+ * Asserts the change found the move under the asset row lock, rolled that
+ * transaction back before writing anything, and ran again with the new model
+ * locked before the asset row.
+ */
+function expectRunAgainWithTheNewModelFirst() {
+  const rollback = transactionMarker("rollback");
+  expectInOrder({
+    "lock model-1": modelLock(MODEL_ID),
+    "lock the asset": lockOn("Asset"),
+    "roll back": rollback,
+    "lock model-new": modelLock("model-new"),
+    "lock the asset again": lockOnAfter("Asset", rollback),
+    "write the asset": assetWrite(),
+    commit: transactionMarker("commit"),
+  });
+  // The model-new lock is the second transaction's, before its asset lock.
+  expect(modelLock("model-new")).toBeGreaterThan(rollback);
+  expect(
+    fake.log
+      .slice(0, rollback)
+      .some((call) => call.model === "asset" && call.method === "updateMany")
+  ).toBe(false);
 }
 
 /** Log position of the asset write, or -1. */
@@ -205,7 +239,7 @@ describe("taking an asset out of service", () => {
     });
   });
 
-  it("also locks the model the asset was moved to after the first read, before writing", async () => {
+  it("runs again with the model the asset was moved to locked before the asset row", async () => {
     fake.reassignedTo = "model-new";
 
     await takeAssetOutOfService({
@@ -216,14 +250,10 @@ describe("taking an asset out of service", () => {
       until: null,
     });
 
-    // The move shows in the re-read under the asset row lock.
-    expectInOrder({
-      "lock model-1": modelLock(MODEL_ID),
-      "lock the asset": lockOn("Asset"),
-      "lock model-new": modelLock("model-new"),
-      "write the asset": assetWrite(),
-      commit: transactionMarker("commit"),
-    });
+    // The move shows in the re-read under the asset row lock. Locking
+    // model-new there would take a model after an asset, the reverse of a
+    // booking start's order.
+    expectRunAgainWithTheNewModelFirst();
   });
 });
 
@@ -246,7 +276,7 @@ describe("putting an asset back in service", () => {
     });
   });
 
-  it("also locks the model the asset was moved to after the first read, before writing", async () => {
+  it("runs again with the model the asset was moved to locked before the asset row", async () => {
     fake.outOfService = true;
     fake.reassignedTo = "model-new";
 
@@ -256,12 +286,6 @@ describe("putting an asset back in service", () => {
       userId: USER,
     });
 
-    expectInOrder({
-      "lock model-1": modelLock(MODEL_ID),
-      "lock the asset": lockOn("Asset"),
-      "lock model-new": modelLock("model-new"),
-      "write the asset": assetWrite(),
-      commit: transactionMarker("commit"),
-    });
+    expectRunAgainWithTheNewModelFirst();
   });
 });

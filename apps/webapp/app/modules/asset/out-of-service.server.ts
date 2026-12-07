@@ -488,57 +488,55 @@ export async function takeAssetOutOfService({
 
     const actorLink = await resolveActorLink(userId);
 
-    const { assetModelId, takenOutAt } = await db.$transaction(async (tx) => {
-      // The booking services take the same row lock before their
-      // out-of-service check, so a take-out and a check-out of the same asset
-      // cannot both pass their own read and then commit. The checks above
-      // are reads, so the row is read again under the lock and that state
-      // decides. Its type never changes, so it is still individual.
-      const locked = await lockAndClassify(tx, {
-        rows: [asset],
-        organizationId,
-        direction: "take-out",
-      });
-      const [row] = locked.eligible;
-      if (!row) {
-        if (locked.found === 0)
-          throw assetNotFound({ assetId, organizationId });
-        if (locked.skipped.archived > 0) {
-          await assertAssetsAreNotArchived(
+    // The booking services take the same row lock before their out-of-service
+    // check, so a take-out and a check-out of the same asset cannot both pass
+    // their own read and then commit. The checks above are reads, so the row
+    // is read again under the lock and that state decides. Its type never
+    // changes, so it is still individual.
+    const { assetModelId, takenOutAt } = await inLockedChange(
+      { rows: [asset], organizationId, direction: "take-out" },
+      async (tx, locked) => {
+        const [row] = locked.eligible;
+        if (!row) {
+          if (locked.found === 0)
+            throw assetNotFound({ assetId, organizationId });
+          if (locked.skipped.archived > 0) {
+            await assertAssetsAreNotArchived(
+              {
+                assetIds: [assetId],
+                organizationId,
+                fix: "reinstate",
+                actorUserId: userId,
+              },
+              tx
+            );
+          }
+          throw refusal(
+            alreadyOutOfServiceRefusal(asset.title),
             {
-              assetIds: [assetId],
+              assetId,
               organizationId,
-              fix: "reinstate",
-              actorUserId: userId,
             },
-            tx
+            409
           );
         }
-        throw refusal(
-          alreadyOutOfServiceRefusal(asset.title),
-          {
-            assetId,
-            organizationId,
-          },
-          409
-        );
+
+        // Stamped under the lock, so the period starts after any put-back
+        // that committed while this request waited for it.
+        const stampedAt = new Date();
+        await writeTakeOut(tx, {
+          assetIds: [assetId],
+          organizationId,
+          userId,
+          actorLink,
+          reason,
+          until,
+          takenOutAt: stampedAt,
+        });
+
+        return { assetModelId: row.assetModelId, takenOutAt: stampedAt };
       }
-
-      // Stamped under the lock, so the period starts after any put-back
-      // that committed while this request waited for it.
-      const stampedAt = new Date();
-      await writeTakeOut(tx, {
-        assetIds: [assetId],
-        organizationId,
-        userId,
-        actorLink,
-        reason,
-        until,
-        takenOutAt: stampedAt,
-      });
-
-      return { assetModelId: row.assetModelId, takenOutAt: stampedAt };
-    });
+    );
 
     const modelReservationsShort = await countShortReservationsAfterCommit({
       assetModelIds: assetModelId ? [assetModelId] : [],
@@ -613,45 +611,43 @@ export async function putAssetBackInService({
 
     const actorLink = await resolveActorLink(userId);
 
-    await db.$transaction(async (tx) => {
-      // Same lock and re-read as the take-out: the state under the lock
-      // decides, not the read above.
-      const locked = await lockAndClassify(tx, {
-        rows: [asset],
-        organizationId,
-        direction: "put-back",
-      });
-      if (locked.eligible.length === 0) {
-        if (locked.found === 0)
-          throw assetNotFound({ assetId, organizationId });
-        if (locked.skipped.archived > 0) {
-          await assertAssetsAreNotArchived(
+    // Same lock and re-read as the take-out: the state under the lock
+    // decides, not the read above.
+    await inLockedChange(
+      { rows: [asset], organizationId, direction: "put-back" },
+      async (tx, locked) => {
+        if (locked.eligible.length === 0) {
+          if (locked.found === 0)
+            throw assetNotFound({ assetId, organizationId });
+          if (locked.skipped.archived > 0) {
+            await assertAssetsAreNotArchived(
+              {
+                assetIds: [assetId],
+                organizationId,
+                fix: "reinstate",
+                actorUserId: userId,
+              },
+              tx
+            );
+          }
+          throw refusal(
+            alreadyInServiceRefusal(asset.title),
             {
-              assetIds: [assetId],
+              assetId,
               organizationId,
-              fix: "reinstate",
-              actorUserId: userId,
             },
-            tx
+            409
           );
         }
-        throw refusal(
-          alreadyInServiceRefusal(asset.title),
-          {
-            assetId,
-            organizationId,
-          },
-          409
-        );
-      }
 
-      await writePutBack(tx, {
-        assetIds: [assetId],
-        organizationId,
-        userId,
-        actorLink,
-      });
-    });
+        await writePutBack(tx, {
+          assetIds: [assetId],
+          organizationId,
+          userId,
+          actorLink,
+        });
+      }
+    );
 
     return { asset: { id: assetId, title: asset.title } };
   } catch (cause) {
@@ -876,6 +872,28 @@ async function readSelection(
   });
 }
 
+/** What {@link lockAndClassify} decided under the locks. */
+type LockedClassification = ReturnType<typeof classifyForChange> & {
+  /** How many of the rows still exist. */
+  found: number;
+};
+
+/**
+ * Thrown inside a change's transaction when a row it would write is on a
+ * model the transaction did not lock before the asset rows: the asset was
+ * moved to another model after the first read. {@link inLockedChange} rolls
+ * the transaction back and runs it again on these rows, which carry the model
+ * read under the lock.
+ */
+class AssetMovedModelError extends Error {
+  constructor(readonly rows: OutOfServiceStateRow[]) {
+    super("An asset moved to another model while it was being changed.");
+  }
+}
+
+/** How many times a change runs before a model move that keeps recurring fails it. */
+const LOCKED_CHANGE_ATTEMPTS = 3;
+
 /**
  * Locks the rows a change is about to write and reads their state again.
  *
@@ -883,19 +901,21 @@ async function readSelection(
  * changed a row since. Under the lock nothing can, so the re-read decides
  * exactly which rows change and every event and note describes a real change.
  *
- * The assets' models are locked first, then the asset rows: the order the
- * check-out paths take the two in. The booking guards measure a model's pool
- * under its model lock, so a unit cannot change service state between their
- * reads. An asset without a model takes no model lock. A row the re-read
- * finds on a model the first read did not name (reassigned in between) gets
- * that model's lock too, before anything is written; the asset row lock keeps
- * it on that model from then on.
+ * The assets' models are locked first, then the asset rows: the order every
+ * booking start takes the two in (kit, then model, then asset). The booking
+ * guards measure a model's pool under its model lock, so a unit cannot change
+ * service state between their reads. An asset without a model takes no model
+ * lock. A row the re-read finds on a model the first read did not name
+ * (reassigned in between) would need that model's lock after the asset row
+ * lock, the wrong order, so the change is run again instead
+ * ({@link AssetMovedModelError}).
  *
  * A row the first read found that no longer exists was deleted in between. It
  * is counted as skipped (`deleted`), so what was changed and what was skipped
  * always add up to the rows handed in.
  *
  * @returns The classification, and `found`: how many of the rows still exist
+ * @throws {AssetMovedModelError} When a row to write moved to another model
  */
 async function lockAndClassify(
   tx: OutOfServiceTx,
@@ -908,16 +928,12 @@ async function lockAndClassify(
     organizationId: string;
     direction: Direction;
   }
-) {
+): Promise<LockedClassification> {
   const ids = rows.map((row) => row.id);
-  const firstReadModelIds = new Set(
+  const lockedModelIds = new Set(
     rows.flatMap((row) => (row.assetModelId ? [row.assetModelId] : []))
   );
-  await lockAssetModelsForReservation(
-    tx,
-    [...firstReadModelIds],
-    organizationId
-  );
+  await lockAssetModelsForReservation(tx, [...lockedModelIds], organizationId);
   await lockAssetsForArchiveGuard(tx, ids, organizationId);
   const locked = await tx.asset.findMany({
     // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: a row archived since the first read is counted as skipped
@@ -925,15 +941,23 @@ async function lockAndClassify(
     select: OUT_OF_SERVICE_STATE_SELECT,
   });
   const classified = classifyForChange(locked, direction);
-  await lockAssetModelsForReservation(
-    tx,
-    classified.eligible.flatMap((row) =>
-      row.assetModelId && !firstReadModelIds.has(row.assetModelId)
-        ? [row.assetModelId]
-        : []
-    ),
-    organizationId
-  );
+
+  if (
+    classified.eligible.some(
+      (row) => row.assetModelId && !lockedModelIds.has(row.assetModelId)
+    )
+  ) {
+    const modelById = new Map(locked.map((row) => [row.id, row.assetModelId]));
+    throw new AssetMovedModelError(
+      rows.map((row) => ({
+        ...row,
+        assetModelId: modelById.has(row.id)
+          ? modelById.get(row.id) ?? null
+          : row.assetModelId,
+      }))
+    );
+  }
+
   return {
     ...classified,
     skipped: {
@@ -942,6 +966,54 @@ async function lockAndClassify(
     },
     found: locked.length,
   };
+}
+
+/**
+ * Runs a change in a transaction that first takes {@link lockAndClassify}'s
+ * locks and hands `change` what it decided. When an asset turns out to have
+ * moved to another model, the transaction is rolled back and run again with
+ * the model read under the lock, so the new model is locked before the asset
+ * row. Up to {@link LOCKED_CHANGE_ATTEMPTS} runs.
+ *
+ * @param args - The rows to lock and which way the change goes
+ * @param change - The writes, given the transaction and the classification
+ * @returns What `change` returned
+ */
+async function inLockedChange<T>(
+  {
+    rows,
+    organizationId,
+    direction,
+  }: {
+    rows: OutOfServiceStateRow[];
+    organizationId: string;
+    direction: Direction;
+  },
+  change: (tx: OutOfServiceTx, locked: LockedClassification) => Promise<T>
+): Promise<T> {
+  let current = rows;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await db.$transaction(async (tx) =>
+        change(
+          tx,
+          await lockAndClassify(tx, {
+            rows: current,
+            organizationId,
+            direction,
+          })
+        )
+      );
+    } catch (cause) {
+      if (
+        !(cause instanceof AssetMovedModelError) ||
+        attempt >= LOCKED_CHANGE_ATTEMPTS
+      ) {
+        throw cause;
+      }
+      current = cause.rows;
+    }
+  }
 }
 
 /**
@@ -971,40 +1043,38 @@ export async function bulkTakeAssetsOutOfService({
 
     const actorLink = await resolveActorLink(userId);
 
-    const taken = await db.$transaction(async (tx) => {
-      const locked = await lockAndClassify(tx, {
-        rows: first.eligible,
-        organizationId,
-        direction: "take-out",
-      });
-      const skipped = addSkips(first.skipped, locked.skipped);
-      if (locked.eligible.length === 0) {
-        return { changed: 0, skipped, assetModelIds: [] };
+    const taken = await inLockedChange(
+      { rows: first.eligible, organizationId, direction: "take-out" },
+      async (tx, locked) => {
+        const skipped = addSkips(first.skipped, locked.skipped);
+        if (locked.eligible.length === 0) {
+          return { changed: 0, skipped, assetModelIds: [] };
+        }
+
+        const changed = await writeTakeOut(tx, {
+          assetIds: locked.eligible.map((row) => row.id),
+          organizationId,
+          userId,
+          actorLink,
+          reason,
+          until,
+          // Under the lock, as in the single take-out.
+          takenOutAt: new Date(),
+        });
+
+        return {
+          changed,
+          skipped,
+          assetModelIds: [
+            ...new Set(
+              locked.eligible.flatMap((row) =>
+                row.assetModelId ? [row.assetModelId] : []
+              )
+            ),
+          ],
+        };
       }
-
-      const changed = await writeTakeOut(tx, {
-        assetIds: locked.eligible.map((row) => row.id),
-        organizationId,
-        userId,
-        actorLink,
-        reason,
-        until,
-        // Under the lock, as in the single take-out.
-        takenOutAt: new Date(),
-      });
-
-      return {
-        changed,
-        skipped,
-        assetModelIds: [
-          ...new Set(
-            locked.eligible.flatMap((row) =>
-              row.assetModelId ? [row.assetModelId] : []
-            )
-          ),
-        ],
-      };
-    });
+    );
 
     if (taken.changed === 0) {
       return { changed: 0, skipped: taken.skipped, modelReservationsShort: 0 };
@@ -1052,23 +1122,21 @@ export async function bulkPutAssetsBackInService(
 
     const actorLink = await resolveActorLink(userId);
 
-    return await db.$transaction(async (tx) => {
-      const locked = await lockAndClassify(tx, {
-        rows: first.eligible,
-        organizationId,
-        direction: "put-back",
-      });
-      const skipped = addSkips(first.skipped, locked.skipped);
-      if (locked.eligible.length === 0) return { changed: 0, skipped };
+    return await inLockedChange(
+      { rows: first.eligible, organizationId, direction: "put-back" },
+      async (tx, locked) => {
+        const skipped = addSkips(first.skipped, locked.skipped);
+        if (locked.eligible.length === 0) return { changed: 0, skipped };
 
-      const changed = await writePutBack(tx, {
-        assetIds: locked.eligible.map((row) => row.id),
-        organizationId,
-        userId,
-        actorLink,
-      });
-      return { changed, skipped };
-    });
+        const changed = await writePutBack(tx, {
+          assetIds: locked.eligible.map((row) => row.id),
+          organizationId,
+          userId,
+          actorLink,
+        });
+        return { changed, skipped };
+      }
+    );
   } catch (cause) {
     if (isLikeShelfError(cause)) throw cause;
     throw new ShelfError({
