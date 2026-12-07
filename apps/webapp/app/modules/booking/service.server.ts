@@ -17086,12 +17086,14 @@ export async function getBooking<T extends Prisma.BookingInclude | undefined>(
 /**
  * Lightweight booking fetch for the booking layout header.
  *
- * Returns only the scalar fields the header needs — it does NOT load the
- * booking's assets/relations — but applies the EXACT same organization-scoping
- * and cross-org redirect behavior as {@link getBooking}, so authorization is
- * identical. Use this instead of `getBooking` anywhere the full asset list is
- * not needed (e.g. the `bookings.$bookingId` layout route, which previously
- * loaded every booking asset just to render the title/status).
+ * Returns only the fields the header needs, without the booking's assets, and
+ * applies the same organization scoping and cross-org redirect as
+ * {@link getBooking}. Use it wherever the full asset list is not needed, such
+ * as the `bookings.$bookingId` layout route.
+ *
+ * This is org scoping only. A caller that returns the result must also gate on
+ * `canSeeBooking` (`~/utils/booking-authorization.server`): a restricted member
+ * may belong to the org and still be refused the booking.
  *
  * @param args.id - The booking id (from route params)
  * @param args.organizationId - The caller's active organization id
@@ -17099,7 +17101,7 @@ export async function getBooking<T extends Prisma.BookingInclude | undefined>(
  *   viewing a booking from another org the user belongs to (cross-org link)
  * @param args.request - The request, used to build the cross-org redirect URL
  * @returns The booking's header fields (id, name, status, from, to,
- *   custodianUserId, organizationId)
+ *   custodianUserId, custodianTeamMember.userId, organizationId, approvedAt)
  * @throws {ShelfError} 404 when the booking is not found or not accessible
  */
 export async function getBookingHeaderData({
@@ -17124,6 +17126,8 @@ export async function getBookingHeaderData({
         from: true,
         to: true,
         custodianUserId: true,
+        // The second custody link, read by the caller's `canSeeBooking` gate.
+        custodianTeamMember: { select: { userId: true } },
         organizationId: true,
         // Feeds the derived "Pending approval" badge in the booking header.
         approvedAt: true,

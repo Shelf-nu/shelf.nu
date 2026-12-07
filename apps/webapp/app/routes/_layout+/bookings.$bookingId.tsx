@@ -35,11 +35,15 @@ import type { RouteHandleWithName } from "~/modules/types";
 
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import {
+  canSeeBooking,
+  isBookingCustodian,
+} from "~/utils/booking-authorization.server";
+import {
   isBookingApprovalEnabled,
   isBookingPendingApproval,
 } from "~/utils/bookings";
 import { setCookie } from "~/utils/cookies.server";
-import { makeShelfError } from "~/utils/error";
+import { makeShelfError, ShelfError } from "~/utils/error";
 import {
   error,
   getParams,
@@ -71,12 +75,13 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
   const searchParams = getCurrentSearchParams(request);
 
   try {
-    const { organizationId, userOrganizations } = await requirePermission({
-      userId,
-      request,
-      entity: PermissionEntity.booking,
-      action: PermissionAction.read,
-    });
+    const { organizationId, userOrganizations, access } =
+      await requirePermission({
+        userId,
+        request,
+        entity: PermissionEntity.booking,
+        action: PermissionAction.read,
+      });
 
     /**
      * If the org id in the params is different than the current organization id,
@@ -97,17 +102,52 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       request,
     });
 
+    /**
+     * The child routes refuse a member who may not see this booking, but this
+     * layout's loader data is serialized into their 403 document too. Gate it
+     * on the same rule so a refused member gets no booking fields at all.
+     * No `userId` in `additionalData`: `error()` would toast it on top of the
+     * 403 page, which the child routes' identical refusal does not do.
+     */
+    if (!canSeeBooking({ access, booking, userId })) {
+      throw new ShelfError({
+        cause: null,
+        message: "You are not authorized to view this booking",
+        additionalData: { bookingId, organizationId },
+        status: 403,
+        label: "Booking",
+        shouldBeCaptured: false,
+      });
+    }
+
     const header: HeaderData = {
       title: booking.name,
     };
 
+    /**
+     * The custody links serve the gate above and never reach the browser: a
+     * viewer may see a booking without being allowed to see who holds it. The
+     * header only asks "is it mine?", so `custodianUserId` carries the viewer's
+     * own id when they hold it (through either link), otherwise `null`.
+     */
+    const {
+      custodianTeamMember: _custodianTeamMember,
+      custodianUserId: _custodianUserId,
+      ...headerFields
+    } = booking;
+
     return payload({
-      booking,
+      booking: {
+        ...headerFields,
+        custodianUserId: isBookingCustodian({ booking, userId })
+          ? userId
+          : null,
+      },
       header,
     });
   } catch (cause) {
     const reason = makeShelfError(cause);
-    throw data(error(reason));
+    throw data(error(reason), { status: reason.status });
   }
 }
 
