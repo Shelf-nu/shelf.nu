@@ -6105,8 +6105,10 @@ export async function bulkUpdateKitLocation({
       // Removing location - clear the kit FK and the per-asset pivot rows,
       // atomically with the per-asset ASSET_LOCATION_CHANGED events.
       await db.$transaction(async (tx) => {
+        // The kits read (and, on a select-all, checked against its limit)
+        // above, so the write, the placement cleanup and the count agree.
         await tx.kit.updateMany({
-          where,
+          where: { id: { in: actualKitIds }, organizationId },
           data: { locationId: null },
         });
 

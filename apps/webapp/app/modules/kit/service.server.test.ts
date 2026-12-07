@@ -10005,8 +10005,39 @@ describe("kit bulk actions - select-all limit", () => {
         userId: "user-1",
       })
     ).resolves.not.toThrow();
-    expect(db.kit.findMany).not.toHaveBeenCalledWith(
-      expect.objectContaining({ take: SELECT_ALL_TAKE })
+    // No limit of any size on the read, and every submitted kit is moved.
+    //@ts-expect-error missing vitest type
+    expect(db.kit.findMany.mock.calls[0][0]).not.toHaveProperty("take");
+    expect(db.location.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: {
+          kits: { connect: kitIds.map((id) => ({ id })) },
+        },
+      })
     );
+  });
+
+  it("clears the location of only the kits a select-all read and checked", async () => {
+    //@ts-expect-error missing vitest type
+    db.kit.findMany.mockResolvedValue([
+      { id: "kit-1", name: "Kit 1", locationId: "loc-1", assetKits: [] },
+    ]);
+    //@ts-expect-error missing vitest type
+    db.$transaction.mockImplementation((callback) => callback(db));
+
+    const { bulkUpdateKitLocation } = await import("./service.server");
+
+    await bulkUpdateKitLocation({
+      kitIds: [ALL_SELECTED_KEY],
+      organizationId: "org-1",
+      newLocationId: null,
+      userId: "user-1",
+    });
+
+    // A kit that starts matching the filter after the read is left alone.
+    expect(db.kit.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ["kit-1"] }, organizationId: "org-1" },
+      data: { locationId: null },
+    });
   });
 });
