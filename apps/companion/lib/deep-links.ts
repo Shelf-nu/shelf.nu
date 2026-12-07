@@ -155,11 +155,29 @@ const QR_LOOKUPS: QrLookups = {
 };
 
 /**
- * QR codes whose web page was just opened in the in-app browser, by QR id.
- * A phone that passes the claimed `/qr/` link straight back to the app
- * delivers the same code again at once; see `./web-handoff-guard.ts`.
+ * QR web pages just opened in the in-app browser, keyed by
+ * {@link qrPageKey}. A phone that passes the claimed `/qr/` link straight
+ * back to the app delivers the same page's link again at once; see
+ * `./web-handoff-guard.ts`.
  */
 export const qrBrowserHandoffs = createWebHandoffGuard();
+
+/**
+ * The QR web page a link names: its server's origin plus the code id. QR ids
+ * are per server, so the origin is part of the key. A link with no origin
+ * (`shelf://qr/<id>`) names the connected server's page.
+ *
+ * @param qrId - The QR code id.
+ * @param origin - The origin the link carried, when it had one.
+ * @returns The key, or null when the connected server's URL does not parse.
+ */
+function qrPageKey(qrId: string, origin: string | undefined): string | null {
+  try {
+    return `${new URL(origin ?? getApiBaseUrl()).origin}/qr/${qrId}`;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Resolves a QR code link the OS delivered and opens its asset or kit.
@@ -178,16 +196,22 @@ export const qrBrowserHandoffs = createWebHandoffGuard();
  * App Link, and `Linking.openURL` would re-enter the app and loop back here.
  *
  * Some Android phones pass even the in-app browser's `/qr/` page back to the
- * app. The same code arriving again right after its page was opened is that
- * bounce: it gets a notice with Copy link, and no lookup, so it records no
- * scan and opens no browser.
+ * app. An https link to the same server's code arriving again right after its
+ * page was opened is that bounce: it gets a notice with Copy link, and no
+ * lookup, so it records no scan and opens no browser. A person who closes the
+ * page and scans the same label within the bounce window gets that notice
+ * too; that rare case is accepted, because the loop records a scan on every
+ * pass.
  *
  * @param qrId - The linked QR code id.
  * @param origin - The origin the link carried, when it had one.
  */
 export async function resolveQrAndNavigate(qrId: string, origin?: string) {
-  if (qrBrowserHandoffs.bouncedBack(qrId)) {
-    showWebOnlyNotice(`${origin ?? getApiBaseUrl()}/qr/${qrId}`, "qr-bounced");
+  const pageKey = qrPageKey(qrId, origin);
+  // Only an https link can be a bounce: the browser loads the page over https,
+  // so a `shelf://` link is always someone opening the code on purpose.
+  if (origin && pageKey && qrBrowserHandoffs.bouncedBack(pageKey)) {
+    showWebOnlyNotice(pageKey, "qr-bounced");
     return;
   }
   const accountAtStart = accountGeneration.current();
@@ -205,7 +229,7 @@ export async function resolveQrAndNavigate(qrId: string, origin?: string) {
     pushIntoTab(outcome.tabRoot, outcome.href ?? undefined);
     return;
   }
-  qrBrowserHandoffs.handOff(qrId);
+  if (pageKey) qrBrowserHandoffs.handOff(pageKey);
   void openShelfWebUrl(outcome.url);
 }
 

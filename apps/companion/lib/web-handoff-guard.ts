@@ -43,6 +43,8 @@ export type WebHandoffGuard = {
   bouncedBack: (key: string) => boolean;
   /** Forgets every hand-off (a test starting from a clean state). */
   clear: () => void;
+  /** How many hand-offs are remembered. */
+  size: () => number;
 };
 
 /**
@@ -59,7 +61,13 @@ export function createWebHandoffGuard({
 
   return {
     handOff(key) {
-      handedOffAt.set(key, now());
+      const at = now();
+      // A hand-off past the window can no longer bounce: drop it, so the map
+      // holds only the last few seconds of hand-offs.
+      for (const [held, heldAt] of handedOffAt) {
+        if (at - heldAt > windowMs) handedOffAt.delete(held);
+      }
+      handedOffAt.set(key, at);
     },
     bouncedBack(key) {
       const at = handedOffAt.get(key);
@@ -69,6 +77,9 @@ export function createWebHandoffGuard({
     },
     clear() {
       handedOffAt.clear();
+    },
+    size() {
+      return handedOffAt.size;
     },
   };
 }

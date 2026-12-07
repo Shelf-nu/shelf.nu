@@ -198,14 +198,36 @@ describe("resolveQrAndNavigate", () => {
     ]);
   });
 
+  it("does not treat a code from another server as a bounce", async () => {
+    lookupResult = { data: null, error: "Not found" };
+
+    await deepLinks.resolveQrAndNavigate("qr_1", "https://other.example");
+    lookupResult = { data: { qr: { asset: { id: "as_1" } } }, error: null };
+    await deepLinks.resolveQrAndNavigate("qr_1", "https://app.shelf.test");
+
+    assert.deepEqual(calls.notices, []);
+    assert.deepEqual(calls.pushed, [["/(tabs)/assets", "/(tabs)/assets/as_1"]]);
+  });
+
+  it("never treats a shelf:// link as a bounce", async () => {
+    lookupResult = { data: null, error: "Not found" };
+
+    await deepLinks.resolveQrAndNavigate("qr_1", "https://app.shelf.test");
+    await deepLinks.resolveQrAndNavigate("qr_1");
+
+    assert.deepEqual(calls.notices, []);
+    assert.equal(calls.lookup.length, 1);
+  });
+
   it("opens the web QR page again when the label is scanned after a bounce", async () => {
     lookupResult = { data: null, error: "Not found" };
 
-    await deepLinks.resolveQrAndNavigate("qr_1");
-    await deepLinks.resolveQrAndNavigate("qr_1");
-    await deepLinks.resolveQrAndNavigate("qr_1");
+    const origin = "https://app.shelf.test";
+    await deepLinks.resolveQrAndNavigate("qr_1", origin);
+    await deepLinks.resolveQrAndNavigate("qr_1", origin);
+    await deepLinks.resolveQrAndNavigate("qr_1", origin);
 
-    assert.equal(calls.lookup.length, 2);
+    assert.equal(calls.recordingResolve, 2);
     assert.equal(calls.web.length, 2);
   });
 

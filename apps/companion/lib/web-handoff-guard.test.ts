@@ -72,4 +72,15 @@ describe("createWebHandoffGuard", () => {
 
     assert.equal(guard.bouncedBack("qr-1"), false);
   });
+
+  it("drops hand-offs older than the window when a new one is recorded", () => {
+    const clock = fakeClock();
+    const guard = createWebHandoffGuard({ windowMs: 5000, now: clock.now });
+
+    guard.handOff("qr-1");
+    clock.advance(6000);
+    guard.handOff("qr-2");
+
+    assert.equal(guard.size(), 1);
+  });
 });
