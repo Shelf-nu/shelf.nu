@@ -1004,6 +1004,17 @@ describe("assetDistributionReport: status buckets under the display rule", () =>
     ]);
     // A partition: the buckets add up to every asset in the report.
     expect(byStatus.reduce((sum, b) => sum + b.assetCount, 0)).toBe(4);
+    // The "Out of service" link opens every out-of-service asset, the held
+    // one too, so only that bucket's link says the list can be longer.
+    expect(byStatus.map(({ id, linkTitle }) => ({ id, linkTitle }))).toEqual([
+      { id: "IN_CUSTODY", linkTitle: undefined },
+      { id: "AVAILABLE", linkTitle: undefined },
+      {
+        id: "OUT_OF_SERVICE",
+        linkTitle:
+          "View every out-of-service asset, including those in custody or checked out",
+      },
+    ]);
   });
 });
 

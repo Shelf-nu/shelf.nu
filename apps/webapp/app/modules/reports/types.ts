@@ -572,6 +572,11 @@ export interface AssetDistributionRow {
   percentage: number;
   /** Total value of assets in this group */
   totalValue: number | null;
+  /**
+   * The title of the group's link to the asset index, when the list it opens
+   * is not exactly the group (the "Out of service" status bucket).
+   */
+  linkTitle?: string;
 }
 
 /** Distribution breakdown data */

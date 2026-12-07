@@ -28,6 +28,15 @@ import { AssetStatus } from "@prisma/client";
  */
 export const OUT_OF_SERVICE_STATUS_FILTER = "OUT_OF_SERVICE" as const;
 
+/**
+ * The title of a link from an "Out of service" count to the asset index. The
+ * count holds the out-of-service assets nobody holds (a partition), while
+ * {@link OUT_OF_SERVICE_STATUS_FILTER} lists every out-of-service asset, so
+ * the link says the list can be longer than the count.
+ */
+export const OUT_OF_SERVICE_DRILL_DOWN_TITLE =
+  "View every out-of-service asset, including those in custody or checked out";
+
 /** A value the asset status filter accepts. */
 export type AssetStatusFilterValue =
   | AssetStatus

@@ -83,6 +83,7 @@ import type { ResolvableAssetModelImage } from "../asset/image-resolution";
 import { ASSET_MODEL_IMAGE_SELECT } from "../asset/image-select";
 import { refreshExpiredAssetImages } from "../asset/service.server";
 import {
+  OUT_OF_SERVICE_DRILL_DOWN_TITLE,
   OUT_OF_SERVICE_STATUS_FILTER,
   partitionAssetStatusCounts,
   type AssetStatusFilterValue,
@@ -3511,7 +3512,10 @@ function computeDistributionByLocation(
  * Assets and value per status, under the display rule: an AVAILABLE asset
  * that is out of service counts in the "Out of service" bucket, one in
  * custody or checked out keeps its status, so the buckets sum to the total.
- * Each bucket id is a status filter value, which the legend links to.
+ * Each bucket id is a status filter value, which the legend links to. The
+ * "Out of service" filter lists every out-of-service asset, held ones
+ * included, so that bucket's link says so in its title, as the home
+ * dashboard's does.
  */
 function computeDistributionByStatus(
   assets: DistributionAsset[]
@@ -3555,6 +3559,9 @@ function computeDistributionByStatus(
       percentage:
         totalAssets > 0 ? Math.round((b.assetCount / totalAssets) * 100) : 0,
       totalValue: b.totalValue,
+      ...(status === OUT_OF_SERVICE_STATUS_FILTER && {
+        linkTitle: OUT_OF_SERVICE_DRILL_DOWN_TITLE,
+      }),
     }))
     .sort((a, b) => b.assetCount - a.assetCount);
 }
