@@ -3719,6 +3719,13 @@ describe("updateKitAssets - kit-allocated custody threading", () => {
 
     //@ts-expect-error missing vitest type
     db.kit.findUniqueOrThrow.mockResolvedValue(mockKit);
+    // why: the inheritance re-reads the kit's custody under the kit lock and
+    // passes nothing on for a kit released since; still in custody here.
+    const custodyRead = vitest.mocked(db.kitCustody.findUnique);
+    custodyRead.mockResolvedValue({ id: "kc-1" } as never);
+    onTestFinished(() => {
+      custodyRead.mockResolvedValue(null as never);
+    });
     //@ts-expect-error missing vitest type
     db.asset.findMany.mockImplementation(
       // why: a new member of a kit in custody is checked for being out of

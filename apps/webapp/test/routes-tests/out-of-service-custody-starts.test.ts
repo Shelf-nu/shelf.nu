@@ -1342,6 +1342,63 @@ describe("adding an out-of-service asset to a kit put into custody after the fir
   });
 });
 
+describe("a member taken out of service after it joined a kit in custody", () => {
+  it("keeps its membership but inherits no custody, judged under the kit and asset locks", async () => {
+    // Both reads before the membership commits find the drill in service;
+    // the take-out lands before the custody inheritance runs.
+    arrange({ world: KIT_IN_CUSTODY_WORLD });
+    fake.staleOutOfServiceReads = 2;
+
+    await kitManageAssets(
+      args(
+        formPost("http://localhost/kits/kit-camera/assets/manage-assets", {
+          "assetIds[0]": TRIPOD.id,
+          "assetIds[1]": BROKEN.id,
+        }),
+        { kitId: KIT.id }
+      )
+    );
+
+    // The membership committed; no custody started on the drill.
+    expect(
+      writes().filter((call) => call.model === "assetKit").length
+    ).toBeGreaterThan(0);
+    expect(writes().filter((call) => call.model === "custody")).toEqual([]);
+    // The inheritance read its members under the kit row lock, then the
+    // members' row locks, in its own transaction.
+    const inheritRead = fake.log.findIndex((call) => {
+      const where = (call.args as { where?: AssetWhere } | undefined)?.where;
+      return (
+        call.model === "asset" &&
+        call.method === "findMany" &&
+        where?.archivedAt === null &&
+        where?.outOfServiceAt === null
+      );
+    });
+    expect(inheritRead).toBeGreaterThan(-1);
+    const transaction = transactionOpenAt(fake.log, inheritRead);
+    expect(transaction).toBeGreaterThanOrEqual(0);
+    const inTransaction = (predicate: (call: DbCall) => boolean) =>
+      fake.log.findIndex(
+        (call, index) =>
+          index < inheritRead &&
+          predicate(call) &&
+          transactionOpenAt(fake.log, index) === transaction
+      );
+    const kitLock = inTransaction(
+      (call) =>
+        call.model === "$raw" &&
+        /"Kit"/.test(rawText(call.args)) &&
+        /FOR UPDATE/.test(rawText(call.args))
+    );
+    const drillLock = inTransaction(
+      (call) => isAssetRowLock(call) && rawValues(call).includes(BROKEN.id)
+    );
+    expect(kitLock).toBeGreaterThan(-1);
+    expect(drillLock).toBeGreaterThan(kitLock);
+  });
+});
+
 describe("a member that joins a kit after the kits page read it, while the kit goes into custody", () => {
   it("is locked and read by the kit guard, and the kit is refused", async () => {
     // The kits are read with the tripod alone; the broken drill joins before

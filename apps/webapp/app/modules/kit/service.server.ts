@@ -218,7 +218,7 @@ type KitLocationTxClient = Omit<ExtendedPrismaClient, ITXClientDenyList>;
 type KitCustodyInheritTxClient = {
   asset: {
     findMany: (args: {
-      where: { id: { in: string[] }; archivedAt: null };
+      where: { id: { in: string[] }; archivedAt: null; outOfServiceAt: null };
       select: {
         id: true;
         type: true;
@@ -2065,11 +2065,14 @@ export async function buildKitCustodyInheritData({
   if (assetIds.length === 0) return [];
 
   const assets = await tx.asset.findMany({
-    // Archived members never inherit kit custody (issue #382). Callers take
-    // the archive row lock on `assetIds` first, so this read also catches an
-    // archive that committed after the caller's own read.
+    // Archived members never inherit kit custody (issue #382), and an
+    // out-of-service member starts none: the kit custody paths refuse a kit
+    // holding one before this runs, so it only leaves out a member that joins
+    // a kit already in custody. Callers take the archive row lock on
+    // `assetIds` first, so this read also catches an archive or a take-out
+    // that committed after the caller's own read.
     // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: `assetIds` are resolved org-scoped by the caller (updateKitAssets fetches them via the org-scoped `where: { id: { in }, organizationId }` asset query) before this helper runs
-    where: { id: { in: assetIds }, archivedAt: null },
+    where: { id: { in: assetIds }, archivedAt: null, outOfServiceAt: null },
     select: {
       id: true,
       type: true,
@@ -7631,12 +7634,30 @@ export async function updateKitAssets({
       // Returns the inherited Custody rows ({ assetId, quantity }) so the
       // post-tx note can name the per-asset unit count without re-reading.
       const inheritedRows = await db.$transaction(async (tx) => {
+        /**
+         * The membership transaction above has committed, so the kit's
+         * custody and its new members are read again here, under the locks
+         * the kit custody paths take (the kit row, then the asset rows; the
+         * lock order in `out-of-service-guard.server.ts`). A kit released
+         * since passes on nothing. A member archived or taken out of service
+         * since inherits nothing (`buildKitCustodyInheritData` reads under
+         * these locks), and keeps its membership.
+         */
+        const inheritingIds = assetsToInheritStatus.map((a) => a.id);
+        await lockKitsForHolderCheck(tx, { kitIds: [kit.id], organizationId });
+        const custodyNow = await tx.kitCustody.findUnique({
+          where: { kitId: kit.id },
+          select: { id: true },
+        });
+        if (custodyNow?.id !== kitCustodyId) return [];
+        await lockAssetsForArchiveGuard(tx, inheritingIds, organizationId);
+
         const inheritData = await buildKitCustodyInheritData({
           tx,
           kitId: kit.id,
           kitCustodyId,
           teamMemberId,
-          assetIds: assetsToInheritStatus.map((a) => a.id),
+          assetIds: inheritingIds,
         });
 
         if (inheritData.length === 0) return [];
