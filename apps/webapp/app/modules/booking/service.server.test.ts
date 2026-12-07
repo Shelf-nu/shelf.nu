@@ -18587,6 +18587,114 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
       expect(returnLogs()).toEqual([["ba-loose", 4]]);
     });
 
+    describe("an unnamed claim while one slice is on its second trip", () => {
+      /**
+       * The kit slice (booked 6) has sent 2 on its only trip. The loose slice
+       * (booked 4) went out, came back in full and went out again, so it has
+       * sent 8 and logged 4 back. 6 units are out in all.
+       */
+      function arrangeSecondTripBesideKit() {
+        const looseOnSecondTrip = {
+          checkedOutQuantity: 8,
+          checkedOutAt: new Date("2026-01-07T09:00:00.000Z"),
+        };
+        arrangeLooseAndKitSlices(looseOnSecondTrip);
+        // why: the limits and the split are read from the booking's slices
+        // and logs under the lock. The shared mocks answer with one generic
+        // row and no logs, so these hand them both slices as they stand and
+        // the first trip's return.
+        const sliceRows = db.bookingAsset.findMany as ReturnType<
+          typeof vitest.fn
+        >;
+        const genericRows = sliceRows.getMockImplementation() as
+          | ((args: unknown) => Promise<unknown>)
+          | undefined;
+        sliceRows.mockImplementation(
+          (args: { where: { assetId?: unknown } }) =>
+            args.where.assetId
+              ? Promise.resolve([
+                  {
+                    id: "ba-kit",
+                    assetId: mockQtyAssetId,
+                    quantity: 6,
+                    checkedOutQuantity: 2,
+                    checkedOutAt: new Date("2026-01-05T09:00:00.000Z"),
+                    checkedInAt: null,
+                    sourceLocationId: "loc-kit-shelf",
+                    sourceKitId: "kit-1",
+                  },
+                  {
+                    id: "ba-loose",
+                    assetId: mockQtyAssetId,
+                    quantity: 4,
+                    ...looseOnSecondTrip,
+                    checkedInAt: null,
+                    sourceLocationId: "loc-studio",
+                    sourceKitId: null,
+                  },
+                ])
+              : genericRows?.(args)
+        );
+        (
+          db.consumptionLog.groupBy as ReturnType<typeof vitest.fn>
+        ).mockResolvedValue([
+          {
+            assetId: mockQtyAssetId,
+            bookingAssetId: "ba-loose",
+            _sum: { quantity: 4 },
+          },
+        ]);
+        priorLogs.mockResolvedValue([
+          {
+            assetId: mockQtyAssetId,
+            bookingAssetId: "ba-loose",
+            category: "RETURN",
+            quantity: 4,
+          },
+        ]);
+      }
+
+      /** The prior-logs read, which the shared setup leaves alone. */
+      const priorLogs = db.consumptionLog.findMany as ReturnType<
+        typeof vitest.fn
+      >;
+      let sharedPriorLogs: ReturnType<typeof priorLogs.getMockImplementation>;
+      beforeEach(() => {
+        sharedPriorLogs = priorLogs.getMockImplementation();
+      });
+      // why: hand the next test the prior-logs read it had before, so the
+      // first trip's return stays in this block.
+      afterEach(() => {
+        priorLogs.mockReset();
+        if (sharedPriorLogs) priorLogs.mockImplementation(sharedPriorLogs);
+      });
+
+      it("refuses more units than the two slices have out", async () => {
+        arrangeSecondTripBesideKit();
+
+        await expect(
+          partialCheckinBooking({
+            ...baseParams,
+            checkins: [{ assetId: mockQtyAssetId, returned: 8 }],
+          })
+        ).rejects.toThrow("Only 6 are out on this booking.");
+      });
+
+      it("returns the units out on each slice", async () => {
+        arrangeSecondTripBesideKit();
+
+        await partialCheckinBooking({
+          ...baseParams,
+          checkins: [{ assetId: mockQtyAssetId, returned: 6 }],
+        });
+
+        expect(returnLogs()).toEqual([
+          ["ba-loose", 4],
+          ["ba-kit", 2],
+        ]);
+      });
+    });
+
     it("sizes each slice by what it sent as read inside the transaction", async () => {
       arrangeLooseAndKitSlices();
       // why: the booking is loaded before the asset lock, so a check-out that

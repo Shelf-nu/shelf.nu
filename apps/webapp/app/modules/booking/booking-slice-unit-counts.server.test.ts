@@ -250,6 +250,23 @@ describe("computeBookingSliceUnitCounts", () => {
       expect(counts.checkedOutByBookingAsset.get("ba-standalone")).toBe(2);
       expect(counts.dispositionedByBookingAsset.get("ba-standalone")).toBe(1);
     });
+
+    it("takes an earlier trip's loss off once its returns are used up", () => {
+      // Out 2, 1 back and 1 lost, out 2 again, 1 lost: 1 unit is still out.
+      const counts = countsFor(4, [
+        { category: "RETURN", quantity: 1 },
+        { category: "LOSS", quantity: 1 },
+        { category: "LOSS", quantity: 1 },
+      ]);
+
+      expect(counts.dispositionedByBookingAsset.get("ba-standalone")).toBe(1);
+      expect(counts.breakdownByBookingAsset.get("ba-standalone")).toEqual({
+        returned: 0,
+        consumed: 0,
+        lost: 1,
+        damaged: 0,
+      });
+    });
   });
 
   it("takes whichever of the sessions and the markers says more units left", () => {

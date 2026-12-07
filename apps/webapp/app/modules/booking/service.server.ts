@@ -5959,6 +5959,13 @@ export type BookingCheckinRemaining = {
  *
  * Both floor at 0. An asset or slice not on the booking reads 0.
  *
+ * These are booked units not yet reconciled, not units out: a slice that has
+ * not gone out yet counts its whole booked quantity. A slice figure can also
+ * read high while legacy untagged logs exist, since only the asset figure
+ * sees them. A check-in therefore caps each claim by the asset figure and
+ * bounds it by the units actually out (sent minus logged), never by the slice
+ * figure alone.
+ *
  * @param tx - Prisma transaction client (or the default `db` client)
  * @param bookingId - Booking the assets belong to
  * @param assetIds - Assets to measure (duplicates ignored)

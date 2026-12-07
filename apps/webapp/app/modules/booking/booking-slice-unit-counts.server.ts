@@ -90,6 +90,12 @@ export type BookingSliceUnitCounts = {
  * lost or damaged on an earlier trip only comes off once the returns are used
  * up.
  *
+ * Exact when the current trip sent the whole slice. When it sent only part of
+ * it, the units sent past the booked quantity undercount the earlier trips, so
+ * some of their returns stay in and read as back on this trip. The units still
+ * out (sent minus dispositioned) stay exact either way; the logs carry no trip
+ * to tell the two apart.
+ *
  * @param breakdown - The slice's dispositions over every trip
  * @param earlierTripUnits - Units the slice sent past its booked quantity
  * @returns The dispositions of the slice's current trip

@@ -690,11 +690,11 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
      * `partialCheckinBooking` would accept.
      *
      * Bounded by `remainingToCheckIn` because that is the cap the endpoint
-     * applies to every claim. The two agree on every single-trip booking; they
-     * part on a row that went out, came back and went out again inside one
-     * booking, where the departure count keeps climbing while the endpoint's
-     * cap — booked minus everything dispositioned — has already reached zero.
-     * The app applies the same bound, so the flag and the rows agree.
+     * applies to every claim. The departure count adds up every trip a row
+     * makes, while `remainingToCheckIn` counts only its current trip, so the
+     * bound keeps a row that went out again from reading more units out than
+     * the endpoint accepts. The app applies the same bound, so the flag and
+     * the rows agree.
      */
     const unitsStillOut = (assetId: string): number =>
       Math.min(
