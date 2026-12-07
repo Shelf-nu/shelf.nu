@@ -54,6 +54,7 @@ import {
   isExtendableStatus,
 } from "~/modules/booking/extend-eligibility";
 import { isBookingArchivable } from "~/modules/booking/helpers";
+import { findKitsWithOutOfServiceMembers } from "~/modules/booking/kit-holds.server";
 import { readBookingRequestVersion } from "~/modules/booking/request-version.server";
 import {
   bookingDraftVisibilityClause,
@@ -727,6 +728,22 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     // play no part in this flag; the app confirms them with the operator
     // before submitting.
     const canCheckoutByState = booking.status === "RESERVED" && totalAssets > 0;
+    /**
+     * Kits the check-out guard would refuse: a kit goes out whole, so one
+     * holding an out-of-service member still to go stops the check-out. Read
+     * the way the guard reads it (`findKitsWithOutOfServiceMembers`). A member
+     * with no slice on this booking is not among `assets`, so the app cannot
+     * see it; the out-of-service rows it does hold, the app badges and holds
+     * back itself.
+     */
+    const kitsWithOutOfServiceMembers =
+      canCheckoutByState && kitIdsOnBooking.length > 0
+        ? await findKitsWithOutOfServiceMembers(db, {
+            kitIds: kitIdsOnBooking,
+            organizationId,
+            ignoreMembersSentOutOnBookingId: booking.id,
+          })
+        : [];
     // Checkinable while ONGOING/OVERDUE AND something is still to check in.
     // INDIVIDUAL: global status CHECKED_OUT. QUANTITY_TRACKED: units that went
     // out on this booking and are not back yet. Status cannot answer this for a
@@ -866,6 +883,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     const canCheckout =
       writesBooking &&
       canCheckoutByState &&
+      kitsWithOutOfServiceMembers.length === 0 &&
       canCheckoutPerm &&
       !isPendingApproval;
     // Who may decide the request: the same `booking:approve` answer the web

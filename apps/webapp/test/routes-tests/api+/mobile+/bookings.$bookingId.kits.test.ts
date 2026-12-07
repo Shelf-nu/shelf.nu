@@ -30,10 +30,12 @@ import {
   requireOrganizationAccess,
   getMobileUserContext,
 } from "~/modules/api/mobile-auth.server";
+import { outOfServiceKitMemberWhere } from "~/modules/booking/kit-holds.server";
 import type * as BookingServiceServer from "~/modules/booking/service.server";
 import { refreshExpiredKitImages } from "~/modules/kit/service.server";
 
 import { loader } from "~/routes/api+/mobile+/bookings.$bookingId";
+import { hasPermission } from "~/utils/permissions/permission.validator.server";
 
 import { assertIsDataWithResponseInit } from "@helpers/assertions";
 import { mobileUserContext } from "@helpers/mobile-user-context";
@@ -428,5 +430,92 @@ describe("GET /api/mobile/bookings/:bookingId — which assets went out", () => 
       { id: "a1", checkedOutOnBooking: true },
       { id: "a2", checkedOutOnBooking: false },
     ]);
+  });
+});
+
+describe("GET /api/mobile/bookings/:bookingId: check-out of a kit with an out-of-service member", () => {
+  beforeEach(() => {
+    // The caller may check out, so only the booking's state decides the flag.
+    vi.mocked(hasPermission).mockResolvedValue(true);
+    // Nothing has gone out on the reserved booking.
+    vi.mocked(db.bookingAsset.findMany).mockResolvedValue([]);
+  });
+
+  /** A reserved booking holding one member of Audio Package. */
+  function reservedWithAudioMember() {
+    findFirstMock.mockResolvedValue({
+      ...(bookingRow([
+        slice({ id: "ba1", assetId: "a1", membership: "ak1", kit: AUDIO }),
+      ]) as object),
+      status: "RESERVED",
+    } as never);
+  }
+
+  /**
+   * Answers the kit reads: the kit rows the response describes, and the
+   * check-out guard's read of the kits holding an out-of-service member
+   * (`outOfServiceMembers` of them, or none).
+   */
+  function kitReads(outOfServiceMembers: { id: string; title: string }[]) {
+    kitFindManyMock.mockImplementation(((args?: {
+      where?: { assetKits?: unknown };
+    }) =>
+      Promise.resolve(
+        args?.where?.assetKits
+          ? outOfServiceMembers.length > 0
+            ? [
+                {
+                  ...AUDIO,
+                  assetKits: outOfServiceMembers.map((asset) => ({ asset })),
+                },
+              ]
+            : []
+          : [
+              {
+                ...AUDIO,
+                status: "AVAILABLE",
+                image: null,
+                imageExpiration: null,
+                category: null,
+                location: null,
+                _count: { assetKits: 2 },
+              },
+            ]
+      )) as never);
+  }
+
+  /** The `canCheckout` flag of the response. */
+  async function canCheckout() {
+    const response = await get();
+    assertIsDataWithResponseInit(response);
+    return (response.data as { canCheckout: boolean }).canCheckout;
+  }
+
+  it("is not offered while a member the booking has no slice for is out of service", async () => {
+    // The booking holds a1; the out-of-service member a9 joined the kit after
+    // it was booked, so it is not among the booking's assets. The server
+    // refuses the kit whole.
+    reservedWithAudioMember();
+    kitReads([{ id: "a9", title: "Cracked lens" }]);
+
+    expect(await canCheckout()).toBe(false);
+    // Asked the way the check-out guard asks it: the booking's kits, with the
+    // members this booking already sent out left out.
+    expect(kitFindManyMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id: { in: ["kit-audio"] },
+          organizationId: "org-1",
+          assetKits: { some: outOfServiceKitMemberWhere("booking-1") },
+        },
+      })
+    );
+  });
+
+  it("is offered when every member of the kit is in service", async () => {
+    reservedWithAudioMember();
+    kitReads([]);
+
+    expect(await canCheckout()).toBe(true);
   });
 });
