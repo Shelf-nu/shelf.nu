@@ -21,6 +21,7 @@ if [[ "$args" == *"mutation"* ]]; then
 fi
 
 case "$args" in
+  "pr view"*)     cat "$GH_FIXTURE_DIR/pr-view.json" ;;
   *graphql*)      cat "$GH_FIXTURE_DIR/threads.json" ;;
   */reviews*)     cat "$GH_FIXTURE_DIR/reviews.json" ;;
   */check-runs*)  cat "$GH_FIXTURE_DIR/check-runs.json" ;;
