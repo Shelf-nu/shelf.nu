@@ -8840,17 +8840,7 @@ describe("updateKitAssets - CHECKED_OUT stamp is booking-derived, not Kit.status
 
     await act();
 
-    const queryRaw = vitest.mocked(db.$queryRaw);
-    /** A raw query's SQL: a tagged template's strings or a `Prisma.sql`. */
-    const sqlOf = (query: unknown) =>
-      Array.isArray(query)
-        ? query.join("")
-        : String((query as { sql?: unknown })?.sql ?? "");
-    const kitLocks = queryRaw.mock.calls.flatMap((call, index) =>
-      sqlOf(call[0]).includes('FROM "Kit"')
-        ? [queryRaw.mock.invocationCallOrder[index]]
-        : []
-    );
+    const kitLocks = rowLockOrders("Kit");
     const assetLocks = vitest.mocked(lockAssetsForArchiveGuard).mock
       .invocationCallOrder;
     const createRow = vitest.mocked(db.bookingAsset.createMany).mock

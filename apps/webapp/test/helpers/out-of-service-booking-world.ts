@@ -19,6 +19,9 @@
  *   `rolledBack` says whether a refusal came before the transaction's first
  *   write or after it.
  *
+ * Transactions log the recording client's `begin` / `commit` / `rollback`
+ * markers, so `transactionOpenAt` says which transaction a call ran in.
+ *
  * @see {@link file://./recording-db.ts}
  * @see {@link file://./../routes-tests/out-of-service-booking-starts.test.ts}
  * @see {@link file://./../routes-tests/out-of-service-booking-ends.test.ts}
@@ -247,10 +250,24 @@ function worldReaders(state: BookingWorldState) {
       return false;
     }
     if (where.assetKits?.some && !asset.inKit) return false;
+    // A relation filter on slices is answered for the booking it names: every
+    // slice in this world is on BOOKING_ID, so a filter naming another booking
+    // matches none of them.
     const slice = sliceOf(asset.id);
-    if (where.bookingAssets?.some && !slice) return false;
+    const onNamedBooking = (filter: { bookingId?: string }) =>
+      filter.bookingId === undefined || filter.bookingId === BOOKING_ID;
+    const some = where.bookingAssets?.some;
+    if (some && !(slice && onNamedBooking(some))) return false;
     // "No slice of this booking has sent it out": the kit guard's exception.
-    if (where.bookingAssets?.none && slice?.checkedOut) return false;
+    const none = where.bookingAssets?.none;
+    if (
+      none &&
+      slice &&
+      onNamedBooking(none) &&
+      matchesNullable(slice.checkedOut ? 1 : null, none.checkedOutAt)
+    ) {
+      return false;
+    }
     return true;
   };
 
@@ -530,15 +547,34 @@ export function createBookingWorldDb(state: BookingWorldState): object {
             if (typeof work !== "function") {
               return Promise.all(work as unknown[]);
             }
+            // The same `begin` / `commit` / `rollback` markers the recording
+            // client writes, so `transactionOpenAt` can say which transaction
+            // a call ran in.
+            state.log.push({
+              model: "$transaction",
+              method: "begin",
+              args: null,
+            });
             const mark = state.log.length;
             const worldBefore = state.world;
             try {
-              return await (work as (tx: unknown) => unknown)(client);
+              const result = await (work as (tx: unknown) => unknown)(client);
+              state.log.push({
+                model: "$transaction",
+                method: "commit",
+                args: null,
+              });
+              return result;
             } catch (cause) {
               // Roll back: what the transaction wrote never committed.
               const dropped = writesIn(state.log.slice(mark));
               state.rolledBack.push(...dropped);
               state.log = state.log.filter((call) => !dropped.includes(call));
+              state.log.push({
+                model: "$transaction",
+                method: "rollback",
+                args: null,
+              });
               state.world = worldBefore;
               throw cause;
             }

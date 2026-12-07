@@ -1334,11 +1334,16 @@ describe("adding an out-of-service asset to a kit put into custody after the fir
     );
     expect(kitLock).toBeGreaterThanOrEqual(0);
     expect(firstAssetRowLock()).toBeGreaterThan(kitLock);
-    // The custodian that refuses the asset is read under the kit row lock.
+    // The custodian that refuses the asset is read under the kit row lock,
+    // in the transaction that holds it.
     const custodyRead = fake.log.findIndex(
       (call) => call.model === "kitCustody" && call.method === "findUnique"
     );
     expect(custodyRead).toBeGreaterThan(kitLock);
+    expect(transactionOpenAt(fake.log, kitLock)).toBeGreaterThanOrEqual(0);
+    expect(transactionOpenAt(fake.log, custodyRead)).toBe(
+      transactionOpenAt(fake.log, kitLock)
+    );
   });
 });
 
@@ -1479,5 +1484,11 @@ describe("adding an out-of-service asset to a kit booked after the kit page read
     );
     expect(kitLock).toBeGreaterThanOrEqual(0);
     expect(bookingsRead).toBeGreaterThan(kitLock);
+    // In the transaction that holds the kit lock: a read after it committed
+    // would see the same row without the lock behind it.
+    expect(transactionOpenAt(fake.log, kitLock)).toBeGreaterThanOrEqual(0);
+    expect(transactionOpenAt(fake.log, bookingsRead)).toBe(
+      transactionOpenAt(fake.log, kitLock)
+    );
   });
 });

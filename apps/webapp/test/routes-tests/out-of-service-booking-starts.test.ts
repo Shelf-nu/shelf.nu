@@ -46,7 +46,7 @@ import {
   resetBookingWorld,
 } from "@helpers/out-of-service-booking-world";
 import type { DbCall } from "@helpers/recording-db";
-import { rawText, rawValues } from "@helpers/recording-db";
+import { rawText, rawValues, transactionOpenAt } from "@helpers/recording-db";
 import { accessFor } from "@helpers/role-access";
 import { getMobileUserContext } from "~/modules/api/mobile-auth.server";
 import { mobileOutOfServiceRefusalFrom } from "~/modules/api/mobile-out-of-service.server";
@@ -962,6 +962,36 @@ describe("a reservation judges what the booking holds when it locks it", () => {
   });
 });
 
+describe("the booking fake", () => {
+  it("answers the kit guard's sent-out exception for the booking it names only", async () => {
+    // Lens went out on this booking and was taken out of service since. Its
+    // stamped slice exempts it when the guard asks about this booking, and
+    // never when it asks about another one, so a guard passing the wrong
+    // booking id is refused here as it would be by the database.
+    resetBookingWorld(fake, {
+      status: "ONGOING",
+      assets: [lens(true)],
+      slices: [{ assetId: LENS, viaKit: true, checkedOut: true }],
+    });
+    const { db } = await import("~/database/db.server");
+    const outOfServiceUnlessSentOutOn = async (bookingId: string) =>
+      (
+        await db.asset.findMany({
+          where: {
+            id: { in: [LENS] },
+            outOfServiceAt: { not: null },
+            bookingAssets: {
+              none: { bookingId, checkedOutAt: { not: null } },
+            },
+          },
+        })
+      ).map((asset) => asset.id);
+
+    expect(await outOfServiceUnlessSentOutOn(BOOKING_ID)).toEqual([]);
+    expect(await outOfServiceUnlessSentOutOn("booking-other")).toEqual([LENS]);
+  });
+});
+
 describe("lock order", () => {
   /** The tables the transaction row-locked, in the order it locked them. */
   const lockedTables = () =>
@@ -1084,21 +1114,44 @@ describe("a kit member with no slice on the booking is locked before the kit gua
 
   /**
    * The ids of `memberIds` the asset row locks taken before `read` do not
-   * cover, counting only the locks of `read`'s transaction: those after the
-   * booking row lock it opened with.
+   * cover, counting only the locks of `read`'s own transaction: a lock taken
+   * in a transaction that has committed holds nothing.
    */
   function unlockedAt(read: number, memberIds: string[]): string[] {
-    const opened = fake.log
-      .slice(0, read)
-      .map((call, index) => (isLockOn(call, "Booking") ? index : -1))
-      .reduce((last, index) => Math.max(last, index), -1);
+    const transaction = transactionOpenAt(fake.log, read);
     const locked = new Set(
       fake.log
-        .slice(opened + 1, read)
-        .filter((call) => isLockOn(call, "Asset"))
+        .slice(0, read)
+        .filter(
+          (call, index) =>
+            isLockOn(call, "Asset") &&
+            transactionOpenAt(fake.log, index) === transaction
+        )
         .flatMap(rawValues)
     );
     return memberIds.filter((id) => !locked.has(id));
+  }
+
+  /**
+   * Log position of the first write after `from` that starts something: a
+   * booking moved to RESERVED or ONGOING, an asset marked checked out, or a
+   * slice stamped as sent out.
+   */
+  function startWriteAfter(from: number): number {
+    return fake.log.findIndex((call, index) => {
+      if (index <= from || !call.method.startsWith("update")) return false;
+      const data = (call.args as { data?: Record<string, unknown> })?.data;
+      switch (call.model) {
+        case "booking":
+          return data?.status === "RESERVED" || data?.status === "ONGOING";
+        case "asset":
+          return data?.status === "CHECKED_OUT";
+        case "bookingAsset":
+          return data?.checkedOutAt !== undefined;
+        default:
+          return false;
+      }
+    });
   }
 
   // Lens is in Camera Kit but has no slice here: it joined the kit after the
@@ -1181,6 +1234,18 @@ describe("a kit member with no slice on the booking is locked before the kit gua
       );
       expect(kitLock).toBeGreaterThan(-1);
       expect(kitLock).toBeLessThan(lensLock);
+      // The locks, the guard's read and the write that starts the booking
+      // share one open transaction: a start written after that transaction
+      // committed would go out without the check.
+      const start = startWriteAfter(kitLock);
+      expect(start).toBeGreaterThan(-1);
+      const transaction = transactionOpenAt(fake.log, read);
+      expect(transaction).toBeGreaterThanOrEqual(0);
+      expect(
+        [kitLock, lensLock, start].map((index) =>
+          transactionOpenAt(fake.log, index)
+        )
+      ).toEqual([transaction, transaction, transaction]);
     }
   );
 
