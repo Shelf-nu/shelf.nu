@@ -39,6 +39,7 @@ import {
   assertKitsCustodyAssignable,
   assertKitsHaveActiveAssets,
   assertKitsHaveNoOutOfServiceAssets,
+  findKitMemberAssetIds,
   lockKitsForHolderCheck,
 } from "~/modules/booking/kit-holds.server";
 import { resolveSliceKitIds } from "~/modules/booking/slice-kit-attribution";
@@ -133,7 +134,10 @@ import type {
   ArchivedFilter,
 } from "../asset/utils.server";
 import { recordCheckoutSourceLocations } from "../booking/checkout-source-location.server";
-import { PLANNING_BOOKING_STATUSES } from "../booking/constants";
+import {
+  ADDABLE_BOOKING_STATUSES,
+  PLANNING_BOOKING_STATUSES,
+} from "../booking/constants";
 import { lockBookingForStatusCheck } from "../booking/utils.server";
 import {
   createSystemBookingNote,
@@ -4349,11 +4353,20 @@ export async function bulkAssignKitCustody({
       // The archive row lock on every member, taken once and in sorted order,
       // after the kit rows (above) and before any write, so an archive cannot
       // commit between the members read above and the custody written below
-      // and leave an archived asset in custody (issue #382). The checks and
-      // the re-read below then see the truth.
+      // and leave an archived asset in custody (issue #382). The kits'
+      // current members are read again under the kit lock and locked too: a
+      // member that joined after the read above is one the out-of-service
+      // guard below reads. The checks and the re-read below then see the
+      // truth.
       await lockAssetsForArchiveGuard(
         tx,
-        allAssetsOfAllKits.map((asset) => asset.id),
+        [
+          ...allAssetsOfAllKits.map((asset) => asset.id),
+          ...(await findKitMemberAssetIds(tx, {
+            kitIds: kits.map((kit) => kit.id),
+            organizationId,
+          })),
+        ],
         organizationId
       );
 
@@ -6662,14 +6675,11 @@ export async function updateKitAssets({
     /**
      * The bookings holding this kit that are not finished. A newly added
      * member joins each of them (see the propagation after the membership
-     * transaction).
+     * transaction). Completed under the kit row lock inside that
+     * transaction, with any booking that took the kit since this read.
      */
-    const bookingsToUpdate = kitBookings.filter(
-      (b) =>
-        b.status === "DRAFT" ||
-        b.status === "RESERVED" ||
-        b.status === "ONGOING" ||
-        b.status === "OVERDUE"
+    let bookingsToUpdate = kitBookings.filter((b) =>
+      ADDABLE_BOOKING_STATUSES.includes(b.status)
     );
 
     /**
@@ -6739,6 +6749,30 @@ export async function updateKitAssets({
         where: { kitId: kit.id },
         select: { id: true },
       });
+      // The kit's bookings, read again under the kit lock: a booking that took
+      // the kit since the read above did it by inserting slices that name the
+      // kit, and those inserts wait on this lock, so the list is complete
+      // until this transaction ends. Both the in-service check below and the
+      // propagation after it use it.
+      const lockedKitSlices = await tx.bookingAsset.findMany({
+        where: {
+          sourceKitId: kit.id,
+          assetKitId: { not: null },
+          booking: {
+            organizationId,
+            status: { in: ADDABLE_BOOKING_STATUSES },
+          },
+        },
+        select: { booking: { select: { id: true, status: true } } },
+      });
+      bookingsToUpdate = [
+        ...new Map(
+          [
+            ...bookingsToUpdate,
+            ...lockedKitSlices.map((slice) => slice.booking),
+          ].map((booking) => [booking.id, booking] as const)
+        ).values(),
+      ];
       // The archived check above is a read; an archive committing before this
       // write would still join the kit. Re-checked under the row lock the
       // archive paths take, so the two serialize (issue #382).

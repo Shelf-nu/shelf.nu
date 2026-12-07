@@ -4900,6 +4900,10 @@ describe("updateKitAssets - check-in floor guard (Polish-7b)", () => {
 describe("updateKitAssets - server-side strict-available validation", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
+    // why: no booking holds this kit; the membership transaction reads the
+    // kit's bookings again under the kit lock, and an earlier suite's sticky
+    // answer would hand it one.
+    vitest.mocked(db.bookingAsset.findMany).mockResolvedValue([]);
   });
 
   it("rejects with 400 when submitted qty exceeds the strict-available pool", async () => {

@@ -134,6 +134,16 @@ const fake = vi.hoisted(() => ({
    * as if the kit was put into custody just after them.
    */
   staleKitCustodyReads: 0,
+  /**
+   * An asset that joins Camera Kit right after the first read of the kits
+   * with their members, or null.
+   */
+  joinsAfterKitRead: null as string | null,
+  /**
+   * Whether a booking took Camera Kit after the kit page read it: only the
+   * read of the kit's slices sees it.
+   */
+  kitBookedSinceRead: false,
   canPutBack: true,
 }));
 
@@ -306,8 +316,20 @@ function readFor(model: string, method: string, args: unknown): unknown {
       const asset = fake.world.assets[0];
       return { ...withRelations(asset), custody: [], bookingAssets: [] };
     }
-    case "kit.findMany":
-      return kitsFor(where ?? {});
+    case "kit.findMany": {
+      const kits = kitsFor(where ?? {});
+      if (fake.joinsAfterKitRead) {
+        fake.world.memberIds.push(fake.joinsAfterKitRead);
+        fake.joinsAfterKitRead = null;
+      }
+      return kits;
+    }
+    case "bookingAsset.findMany":
+      // The kit's slices on an unfinished booking: one booking took the kit
+      // since the kit page read it.
+      return where?.sourceKitId === KIT.id && fake.kitBookedSinceRead
+        ? [{ booking: { id: "booking-new", status: "RESERVED" } }]
+        : [];
     case "kit.findUniqueOrThrow": {
       if (fake.staleKitCustodyReads > 0) {
         fake.staleKitCustodyReads -= 1;
@@ -1050,6 +1072,8 @@ beforeEach(() => {
   fake.reinstatedAtKitWrite = null;
   fake.reinstatedAfterMemberRead = null;
   fake.archivedAtKitWrite = null;
+  fake.joinsAfterKitRead = null;
+  fake.kitBookedSinceRead = false;
 });
 
 describe.each(ROWS)("$name", (row) => {
@@ -1315,5 +1339,88 @@ describe("adding an out-of-service asset to a kit put into custody after the fir
       (call) => call.model === "kitCustody" && call.method === "findUnique"
     );
     expect(custodyRead).toBeGreaterThan(kitLock);
+  });
+});
+
+describe("a member that joins a kit after the kits page read it, while the kit goes into custody", () => {
+  it("is locked and read by the kit guard, and the kit is refused", async () => {
+    // The kits are read with the tripod alone; the broken drill joins before
+    // the custody transaction locks the kit.
+    arrange({ world: { assets: [BROKEN, TRIPOD], memberIds: [TRIPOD.id] } });
+    fake.joinsAfterKitRead = BROKEN.id;
+
+    const outcome = webOutcome(
+      await webKitsBulk(
+        args(
+          formPost("http://localhost/api/kits/bulk-actions", {
+            intent: "bulk-assign-custody",
+            "kitIds[0]": KIT.id,
+            custodian: CUSTODIAN_FIELD,
+          })
+        )
+      )
+    );
+
+    expect(await outcome).toEqual({ status: 400, message: KIT_SENTENCE });
+    expect(writes()).toEqual([]);
+    // The member the first read never saw is locked before the kit guard
+    // reads it, and after the kit row.
+    const reads = outOfServiceReadLocks();
+    expect(reads.map(({ read }) => read)).toContain(lastOutOfServiceRead());
+    expect(reads.filter(({ unlocked }) => unlocked.length > 0)).toEqual([]);
+    const kitLock = fake.log.findIndex(
+      (call) =>
+        call.model === "$raw" &&
+        /"Kit"/.test(rawText(call.args)) &&
+        /FOR UPDATE/.test(rawText(call.args))
+    );
+    const drillLock = fake.log.findIndex(
+      (call) => isAssetRowLock(call) && rawValues(call).includes(BROKEN.id)
+    );
+    expect(kitLock).toBeGreaterThanOrEqual(0);
+    expect(drillLock).toBeGreaterThan(kitLock);
+  });
+});
+
+describe("adding an out-of-service asset to a kit booked after the kit page read it", () => {
+  it("is refused from the kit's bookings read under the kit row lock, before any write", async () => {
+    // The kit page read the kit on no booking; a booking takes it before the
+    // membership transaction locks the kit.
+    arrange({ world: { assets: [BROKEN, TRIPOD], memberIds: [TRIPOD.id] } });
+    fake.kitBookedSinceRead = true;
+
+    const response = (await kitManageAssets(
+      args(
+        formPost("http://localhost/kits/kit-camera/assets/manage-assets", {
+          "assetIds[0]": TRIPOD.id,
+          "assetIds[1]": BROKEN.id,
+        }),
+        { kitId: KIT.id }
+      )
+    )) as Response;
+
+    expect(response.status).toBe(400);
+    expect(await webOutcome(response)).toEqual({
+      status: 400,
+      message:
+        '"Broken Drill" is out of service and cannot be added to a booking. Put it back in service first.',
+    });
+    expect(writes()).toEqual([]);
+    // The kit's slices are read under the kit row lock.
+    const kitLock = fake.log.findIndex(
+      (call) =>
+        call.model === "$raw" &&
+        /"Kit"/.test(rawText(call.args)) &&
+        /FOR UPDATE/.test(rawText(call.args))
+    );
+    const bookingsRead = fake.log.findIndex(
+      (call) =>
+        call.model === "bookingAsset" &&
+        call.method === "findMany" &&
+        (call.args as { where?: { sourceKitId?: string } }).where
+          ?.sourceKitId === KIT.id
+    );
+    expect(kitLock).toBeGreaterThanOrEqual(0);
+    expect(bookingsRead).toBeGreaterThan(kitLock);
   });
 });
