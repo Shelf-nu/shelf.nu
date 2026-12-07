@@ -298,6 +298,7 @@ import type {
   BookingEventType,
   NotificationRecipient,
 } from "./notification-recipients.server";
+import { nextOverdueReminderAt } from "./overdue-reminder";
 import {
   sendBookingPushToCustodian,
   sendBookingPushToReplacedCustodian,
@@ -788,9 +789,12 @@ export function getSystemActionText(
  * @param params.data - The job payload; `data.id` is the booking
  * @param params.when - When the job fires
  * @param params.expected - The booking state this job was planned for. When
- *   given, the reference is stored only while the booking still has this end
- *   and this reference; otherwise a concurrent write has planned its own job,
- *   so the new one is cancelled and the booking left as it is.
+ *   given, the reference is stored only while the booking still has this end,
+ *   this reference and, when `status` is given, this status; otherwise a
+ *   concurrent write has changed the booking, so the new job is cancelled and
+ *   the booking left as it is.
+ * @returns `true` when the job was stored on the booking, `false` when the
+ *   `expected` guard dropped it
  * @throws {ShelfError} When the job cannot be sent or stored
  */
 export async function scheduleNextBookingJob({
@@ -800,8 +804,12 @@ export async function scheduleNextBookingJob({
 }: {
   data: SchedulerData;
   when: Date;
-  expected?: { to: Date; activeSchedulerReference: string | null };
-}) {
+  expected?: {
+    to: Date;
+    activeSchedulerReference: string | null;
+    status?: BookingStatus;
+  };
+}): Promise<boolean> {
   try {
     const id = await scheduler.sendAfter(
       QueueNames.bookingQueue,
@@ -816,19 +824,22 @@ export async function scheduleNextBookingJob({
           id: data.id,
           to: expected.to,
           activeSchedulerReference: expected.activeSchedulerReference,
+          ...(expected.status ? { status: expected.status } : {}),
         },
         data: { activeSchedulerReference: id },
       });
       if (count === 0) {
         await cancelScheduler({ id: data.id, activeSchedulerReference: id });
+        return false;
       }
-      return;
+      return true;
     }
     await db.booking.update({
       // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: internal scheduler bookkeeping; data.id always comes from a booking already org-validated by every caller (e.g. checkoutBooking L1265, reserveBooking L1020) and SchedulerData carries no organizationId; this only writes activeSchedulerReference, not a data read
       where: { id: data.id },
       data: { activeSchedulerReference: id },
     });
+    return true;
   } catch (cause) {
     throw new ShelfError({
       cause,
@@ -3079,6 +3090,62 @@ export async function reserveBooking({
 }
 
 /**
+ * Starts the daily overdue reminders for a booking that a check-out lands
+ * straight in OVERDUE (an expired reservation checked out as overdue). The
+ * overdue handler never runs for such a booking, so the check-out queues the
+ * first reminder itself, at the next `to + N days` still in the future. Every
+ * later reminder is queued by the reminder job.
+ *
+ * The write is guarded like every reminder in the chain: it lands only while
+ * the booking is still OVERDUE with the end and tracked job read at check-out,
+ * so a flow that changed the booking meanwhile keeps its own job.
+ *
+ * Best-effort: it runs after the check-out has committed, so a queue failure
+ * is logged and never fails the check-out. That booking then gets no daily
+ * reminders, as when the reminder job itself fails to queue the next one.
+ *
+ * @param booking - The checked-out booking with the job reference read with
+ *   it; nothing is queued without a `to`
+ * @param hints - Client hints forwarded to the scheduled job
+ * @see {@link file://./worker.server.ts} the overdue reminder job
+ */
+async function scheduleOverdueReminderForBooking(
+  booking: {
+    id: string;
+    to: Date | null;
+    activeSchedulerReference?: string | null;
+  },
+  hints: ClientHint
+) {
+  if (!booking.to) return;
+  try {
+    await scheduleNextBookingJob({
+      data: {
+        id: booking.id,
+        hints,
+        eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueReminder,
+      },
+      when: nextOverdueReminderAt(booking.to, new Date()),
+      expected: {
+        to: booking.to,
+        activeSchedulerReference: booking.activeSchedulerReference ?? null,
+        status: BookingStatus.OVERDUE,
+      },
+    });
+  } catch (cause) {
+    Logger.error(
+      new ShelfError({
+        cause,
+        message:
+          "Failed to schedule the first overdue reminder after check-out",
+        additionalData: { bookingId: booking.id },
+        label,
+      })
+    );
+  }
+}
+
+/**
  * Schedules the post-checkout check-in reminder (and overdue handler) for a
  * booking that has just transitioned into an active (ONGOING) state.
  *
@@ -4140,15 +4207,19 @@ async function runCheckoutSideEffects({
   await cancelScheduler(bookingFound);
 
   /**
-   * If its expired that means its status will directly go to OVERDUE,
-   * so we can cancel everything and don't schedule any more events
+   * An expired booking skips the check-in reminder and the overdue handler.
+   * When it lands in OVERDUE it starts the daily overdue reminders instead.
    */
   if (isExpired) {
-    return db.booking.findUniqueOrThrow({
+    const checkedOut = await db.booking.findUniqueOrThrow({
       // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: `bookingFound.id` already org-checked via findUniqueOrThrow({where:{id,organizationId}}); this re-fetches the same proven id for the return payload
       where: { id: bookingFound.id },
       include: { ...BOOKING_INCLUDE_FOR_EMAIL, bookingAssets: true },
     });
+    if (checkedOut.status === BookingStatus.OVERDUE) {
+      await scheduleOverdueReminderForBooking(checkedOut, hints);
+    }
+    return checkedOut;
   }
 
   // Delegate to the shared scheduler helper so the progressive-checkout path
@@ -12471,6 +12542,16 @@ export async function partialCheckoutBooking({
           hints,
           organizationId,
           userId
+        );
+      } else if (isExpired) {
+        // An expired reservation's first scan lands it in OVERDUE.
+        await scheduleOverdueReminderForBooking(
+          {
+            id: bookingFound.id,
+            to: effectiveTo,
+            activeSchedulerReference: bookingFound.activeSchedulerReference,
+          },
+          hints
         );
       }
     }

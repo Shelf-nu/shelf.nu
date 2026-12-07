@@ -24,9 +24,12 @@ import {
 import {
   checkoutReminderEmailContent,
   overdueBookingEmailContent,
+  overdueReminderEmailContent,
+  overdueReminderHeading,
   sendCheckinReminder,
 } from "./email-helpers";
 import { getBookingNotificationRecipients } from "./notification-recipients.server";
+import { daysOverdue, nextOverdueReminderAt } from "./overdue-reminder";
 import { sendBookingPushToCustodian } from "./push.server";
 import {
   createStatusTransitionNote,
@@ -184,6 +187,65 @@ const checkinReminder = async ({ data }: PgBoss.Job<SchedulerData>) => {
   }
 };
 
+/**
+ * What happened when queuing the next overdue reminder: `queued` (stored as
+ * the booking's job), `dropped` (the booking changed since it was read, so
+ * the new job was cancelled) or `failed` (the queue or database call threw).
+ */
+type OverdueReminderQueueResult = "queued" | "dropped" | "failed";
+
+/**
+ * Queues the next daily overdue reminder for a booking, at the next
+ * `booking.to + N days` still in the future, and stores it as the booking's
+ * `activeSchedulerReference`. The `expected` guard drops the new job when the
+ * booking is no longer OVERDUE, or its end or tracked job changed, since it
+ * was read (a check-in, cancel or extension; a new chain replacing the
+ * reference).
+ *
+ * Never throws: a failure is logged and reported as `failed`, so the caller
+ * still sends the notice it is about to send.
+ *
+ * @param booking - The overdue booking, with its live end and pending job id
+ * @param data - The running job's payload, reused for the next job
+ * @returns Whether the next reminder was queued, dropped or failed
+ */
+async function scheduleNextOverdueReminder(
+  booking: { to: Date | null; activeSchedulerReference: string | null },
+  data: SchedulerData
+): Promise<OverdueReminderQueueResult> {
+  if (!booking.to) return "dropped";
+  try {
+    const stored = await scheduleNextBookingJob({
+      data: {
+        ...data,
+        eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueReminder,
+      },
+      when: nextOverdueReminderAt(booking.to, new Date()),
+      expected: {
+        to: booking.to,
+        activeSchedulerReference: booking.activeSchedulerReference,
+        status: BookingStatus.OVERDUE,
+      },
+    });
+    return stored === false ? "dropped" : "queued";
+  } catch (cause) {
+    Logger.error(
+      new ShelfError({
+        cause,
+        message: "Failed to queue the next daily overdue reminder",
+        additionalData: { data },
+        label: "Booking",
+      })
+    );
+    return "failed";
+  }
+}
+
+/**
+ * Moves an ONGOING booking past its end to OVERDUE, writes the transition
+ * note, starts the daily reminder chain and sends the first overdue email
+ * and push.
+ */
 const overdueHandler = async ({ data }: PgBoss.Job<SchedulerData>) => {
   const booking = await db.booking
     .update({
@@ -224,6 +286,10 @@ const overdueHandler = async ({ data }: PgBoss.Job<SchedulerData>) => {
     organizationId: booking.organizationId,
     content: `Booking became overdue. Status changed from ${fromStatusBadge} to ${toStatusBadge}`,
   });
+
+  // Start the daily reminder chain. The first overdue email and push below go
+  // out whatever this returns: the status update above cannot be re-run.
+  await scheduleNextOverdueReminder(booking, data);
 
   // Resolve recipients with isScheduledJob: true so no editor is excluded
   // (the overdue transition is automatic, not triggered by a user)
@@ -282,6 +348,113 @@ const overdueHandler = async ({ data }: PgBoss.Job<SchedulerData>) => {
       actorUserId: undefined,
     });
   }
+};
+
+/**
+ * The daily reminder while a booking stays OVERDUE. Each run queues the next
+ * one before notifying. A booking that is no longer OVERDUE (checked in,
+ * cancelled, extended, archived) gets nothing and ends the chain, and so does
+ * a job the booking no longer tracks or a booking that changed while the next
+ * job was queued. When the queue call fails, today's reminder still goes out
+ * and the failure is logged. No booking note is written: the one-time "became
+ * overdue" note already marks the event.
+ */
+const overdueReminder = async ({ id, data }: PgBoss.Job<SchedulerData>) => {
+  const booking = await db.booking
+    .findFirstOrThrow({
+      // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: background pg-boss scheduler job keyed by bookingId from the queue payload (SchedulerData has no user org context); the booking record is the org scope and recipients are resolved from booking.organizationId
+      where: { id: data.id },
+      include: BOOKING_INCLUDE_FOR_EMAIL,
+    })
+    .catch((cause) => {
+      throw new ShelfError({
+        cause,
+        message: "Booking not found",
+        additionalData: { data, work: data.eventType },
+        label: "Booking",
+        shouldBeCaptured: !isNotFoundError(cause),
+      });
+    });
+
+  if (booking.status !== BookingStatus.OVERDUE || !booking.to) {
+    Logger.info(
+      `Overdue reminder: booking ${data.id} is no longer overdue (status: ${booking.status}), ending the reminders`
+    );
+    return;
+  }
+
+  // A job the booking no longer tracks was superseded (its cancel failed and
+  // a newer chain took over), and running it would send a second reminder
+  // every day. A null reference is permissive: the state is unknown, so fire.
+  if (
+    booking.activeSchedulerReference &&
+    id &&
+    booking.activeSchedulerReference !== id
+  ) {
+    Logger.warn(
+      `Overdue reminder: skipping job ${id} for booking ${data.id}, superseded by ${booking.activeSchedulerReference}`
+    );
+    return;
+  }
+
+  // A dropped job means the booking changed after it was read (checked in or
+  // extended), so today's reminder would be stale. A failed queue call still
+  // sends today's reminder: it is logged, and it is the last one.
+  if ((await scheduleNextOverdueReminder(booking, data)) === "dropped") {
+    Logger.info(
+      `Overdue reminder: booking ${data.id} changed while queuing the next reminder, sending nothing`
+    );
+    return;
+  }
+
+  const recipients = await getBookingNotificationRecipients({
+    booking,
+    eventType: "OVERDUE_REMINDER",
+    organizationId: booking.organizationId,
+    isScheduledJob: true,
+  });
+  if (recipients.length === 0) return;
+
+  const custodian =
+    resolveUserDisplayName(booking.custodianUser) ||
+    (booking.custodianTeamMember?.name as string);
+  const subject = bookingEmailSubject("OVERDUE_REMINDER", booking.name);
+  const days = daysOverdue(booking.to, new Date());
+
+  for (const recipient of recipients) {
+    const recipientPrefs = resolveFormatPrefs(recipient, data.hints);
+
+    const text = overdueReminderEmailContent({
+      bookingName: booking.name,
+      assetsCount: booking._count.bookingAssets,
+      custodian,
+      from: booking.from as Date,
+      to: booking.to,
+      bookingId: booking.id,
+      prefs: recipientPrefs,
+      customEmailFooter: booking.organization.customEmailFooter,
+      daysOverdue: days,
+    });
+
+    const html = await bookingUpdatesTemplateString({
+      booking,
+      heading: overdueReminderHeading(booking.name, days),
+      assetCount: booking._count.bookingAssets,
+      prefs: recipientPrefs,
+      recipientReason: recipient.reason,
+      recipientEmail: recipient.email,
+    });
+
+    sendEmail({ to: recipient.email, subject, text, html });
+  }
+
+  sendBookingPushToCustodian({
+    eventType: "OVERDUE_REMINDER",
+    booking,
+    recipients,
+    hints: data.hints,
+    actorUserId: undefined,
+  });
 };
 
 const autoArchiveHandler = async ({ data }: PgBoss.Job<SchedulerData>) => {
@@ -543,6 +716,7 @@ const event2HandlerMap: Record<
   [BOOKING_SCHEDULER_EVENTS_ENUM.checkoutReminder]: checkoutReminder,
   [BOOKING_SCHEDULER_EVENTS_ENUM.checkinReminder]: checkinReminder,
   [BOOKING_SCHEDULER_EVENTS_ENUM.overdueHandler]: overdueHandler,
+  [BOOKING_SCHEDULER_EVENTS_ENUM.overdueReminder]: overdueReminder,
   [BOOKING_SCHEDULER_EVENTS_ENUM.autoArchiveHandler]: autoArchiveHandler,
   [BOOKING_SCHEDULER_EVENTS_ENUM.autoArchiveExpiredHandler]:
     autoArchiveExpiredHandler,

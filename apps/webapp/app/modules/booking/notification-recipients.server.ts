@@ -42,6 +42,8 @@ import { Logger } from "~/utils/logger";
  * - `CHECKIN_REMINDER` — scheduled reminder before checkin time
  * - `CHECKIN` — booking assets have been checked in (completed)
  * - `OVERDUE` — booking has passed its end date without checkin
+ * - `OVERDUE_REMINDER`: the daily reminder while a booking stays overdue;
+ *   resolves the same recipients as `OVERDUE`
  * - `CANCEL` — booking was cancelled by a user
  * - `REVERT_TO_DRAFT` — a reserved booking was sent back to draft
  * - `EXTEND`: booking end date was moved later
@@ -57,6 +59,7 @@ export type BookingEventType =
   | "CHECKIN_REMINDER"
   | "CHECKIN"
   | "OVERDUE"
+  | "OVERDUE_REMINDER"
   | "CANCEL"
   | "REVERT_TO_DRAFT"
   | "EXTEND"
