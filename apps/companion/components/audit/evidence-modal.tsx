@@ -43,7 +43,8 @@ import { LinkedText } from "@/components/links/linked-text";
 import { hasUnsentEvidence } from "@/lib/audit-evidence-draft";
 import {
   describePickerFailure,
-  launchPickerOrNull,
+  openPicker,
+  type PickerSource,
 } from "@/lib/picker-failure";
 import { reportPickerFailure } from "@/lib/sentry";
 
@@ -364,46 +365,49 @@ export function EvidenceModal({
       Alert.alert("Error", "Image picker not available");
       return;
     }
+    const source: PickerSource = useCamera ? "camera" : "library";
 
-    const permissionResult = useCamera
-      ? await ImagePicker.requestCameraPermissionsAsync()
-      : await ImagePicker.requestMediaLibraryPermissionsAsync();
+    // Asks for access, then opens the picker. A step that rejects is
+    // reported, and the notice tells the person. `picker` holds the module
+    // checked above, which the step callbacks cannot narrow on their own.
+    const picker = ImagePicker;
+    const opening = await openPicker(source, {
+      requestAccess: () =>
+        source === "camera"
+          ? picker.requestCameraPermissionsAsync()
+          : picker.requestMediaLibraryPermissionsAsync(),
+      launch: () =>
+        source === "camera"
+          ? picker.launchCameraAsync({
+              mediaTypes: ["images"],
+              quality: 0.8,
+              allowsEditing: false,
+              exif: true,
+            })
+          : picker.launchImageLibraryAsync({
+              mediaTypes: ["images"],
+              quality: 0.8,
+              allowsEditing: false,
+              exif: true,
+            }),
+      report: reportPickerFailure,
+    });
 
-    if (!permissionResult.granted) {
+    if (opening.kind === "denied") {
       Alert.alert(
         "Permission Required",
         `Please grant ${
-          useCamera ? "camera" : "photo library"
+          source === "camera" ? "camera" : "photo library"
         } access to add photos.`
       );
       return;
     }
-
-    // A picker that cannot start gives null: the failure is reported, and the
-    // notice tells the person.
-    const result = await launchPickerOrNull(
-      useCamera ? "camera" : "library",
-      useCamera
-        ? ImagePicker.launchCameraAsync({
-            mediaTypes: ["images"],
-            quality: 0.8,
-            allowsEditing: false,
-            exif: true,
-          })
-        : ImagePicker.launchImageLibraryAsync({
-            mediaTypes: ["images"],
-            quality: 0.8,
-            allowsEditing: false,
-            exif: true,
-          }),
-      reportPickerFailure
-    );
-
-    if (!result) {
-      const failure = describePickerFailure(useCamera ? "camera" : "library");
+    if (opening.kind === "failed") {
+      const failure = describePickerFailure(source);
       Alert.alert(failure.title, failure.message);
       return;
     }
+    const result = opening.result;
 
     if (!result.canceled && result.assets[0]) {
       const asset = result.assets[0];

@@ -1,13 +1,14 @@
 /**
- * What the app says when the camera or photo library fails to open after
- * access was granted.
+ * Opening the camera or photo library, and what the app says when that fails.
  *
- * `ImagePicker.launchCameraAsync` and `launchImageLibraryAsync` reject when
- * the system picker cannot start (on Android also with "User rejected
- * permissions", even after the permission request said granted). Every photo
- * flow launches the picker through {@link launchPickerOrNull}, which reports
- * the failure, and shows this notice, so the person learns the photo was not
- * taken instead of nothing happening.
+ * Both steps can reject: the access request (`requestCameraPermissionsAsync`,
+ * `requestMediaLibraryPermissionsAsync`) when the native module cannot ask,
+ * and the launch (`launchCameraAsync`, `launchImageLibraryAsync`) when the
+ * system picker cannot start, on Android also with "User rejected
+ * permissions" after the request said granted. Every photo flow goes through
+ * {@link openPicker}, which reports a failed step, and shows the failure
+ * notice, so the person learns the photo was not taken instead of nothing
+ * happening.
  *
  * Pure on purpose (no React Native, Expo or `@/` imports) so `node:test` can
  * load it.
@@ -15,7 +16,7 @@
  * @see {@link file://./picker-failure.test.ts}
  */
 
-/** Which picker failed to open. */
+/** Which picker to open: the camera or the photo library. */
 export type PickerSource = "camera" | "library";
 
 /**
@@ -41,25 +42,55 @@ export function describePickerFailure(source: PickerSource): {
       };
 }
 
+/** The step of opening a picker that failed. */
+export type PickerStep = "permission" | "launch";
+
+/** Records a failed step (`reportPickerFailure` in the app). */
+export type PickerFailureReporter = (
+  source: PickerSource,
+  step: PickerStep,
+  error: unknown
+) => void;
+
+/** How opening a picker ended. */
+export type PickerOpening<Result> =
+  /** The person refused access; nothing was launched. */
+  | { kind: "denied" }
+  /** A step rejected; it was reported, and the failure notice is due. */
+  | { kind: "failed"; step: PickerStep }
+  /** The picker ran; `result` is what it returned, a cancel included. */
+  | { kind: "opened"; result: Result };
+
 /**
- * Waits for a picker launch, turning a picker that fails to open into null.
- * The error goes to `report` first, so the failure is recorded even though
- * the person only sees the notice.
+ * Asks for access, then launches the picker, turning a step that rejects into
+ * a reported `failed` outcome. The launch starts only once access is granted.
  *
  * @param source - The camera or the photo library
- * @param launch - The pending `launchCameraAsync` or `launchImageLibraryAsync`
- * @param report - Records the failure (`reportPickerFailure` in the app)
- * @returns The picker result, or null when the picker failed to open
+ * @param steps - Starts the access request, starts the launch, and records a
+ *   failed step
+ * @returns How opening the picker ended
  */
-export async function launchPickerOrNull<T>(
+export async function openPicker<Result>(
   source: PickerSource,
-  launch: Promise<T>,
-  report: (source: PickerSource, error: unknown) => void
-): Promise<T | null> {
+  steps: {
+    requestAccess: () => Promise<{ granted: boolean }>;
+    launch: () => Promise<Result>;
+    report: PickerFailureReporter;
+  }
+): Promise<PickerOpening<Result>> {
+  let access: { granted: boolean };
   try {
-    return await launch;
+    access = await steps.requestAccess();
   } catch (error) {
-    report(source, error);
-    return null;
+    steps.report(source, "permission", error);
+    return { kind: "failed", step: "permission" };
+  }
+  if (!access.granted) return { kind: "denied" };
+
+  try {
+    return { kind: "opened", result: await steps.launch() };
+  } catch (error) {
+    steps.report(source, "launch", error);
+    return { kind: "failed", step: "launch" };
   }
 }
