@@ -783,6 +783,7 @@ function classifyForChange(
     quantityTracked: 0,
     archived: 0,
     unchanged: 0,
+    deleted: 0,
   };
   const eligible: OutOfServiceStateRow[] = [];
 
@@ -809,6 +810,7 @@ function addSkips(
     quantityTracked: a.quantityTracked + b.quantityTracked,
     archived: a.archived + b.archived,
     unchanged: a.unchanged + b.unchanged,
+    deleted: a.deleted + b.deleted,
   };
 }
 
@@ -884,6 +886,10 @@ async function readSelection(
  * that model's lock too, before anything is written; the asset row lock keeps
  * it on that model from then on.
  *
+ * A row the first read found that no longer exists was deleted in between. It
+ * is counted as skipped (`deleted`), so what was changed and what was skipped
+ * always add up to the rows handed in.
+ *
  * @returns The classification, and `found`: how many of the rows still exist
  */
 async function lockAndClassify(
@@ -923,7 +929,14 @@ async function lockAndClassify(
     ),
     organizationId
   );
-  return { ...classified, found: locked.length };
+  return {
+    ...classified,
+    skipped: {
+      ...classified.skipped,
+      deleted: classified.skipped.deleted + (rows.length - locked.length),
+    },
+    found: locked.length,
+  };
 }
 
 /**

@@ -108,7 +108,7 @@ async function submit(fields: Record<string, string>, assetIds: string[]) {
   return response;
 }
 
-const SKIPPED = { quantityTracked: 1, archived: 0, unchanged: 2 };
+const SKIPPED = { quantityTracked: 1, archived: 0, unchanged: 2, deleted: 0 };
 
 describe("POST /api/assets/bulk-out-of-service", () => {
   beforeEach(() => {

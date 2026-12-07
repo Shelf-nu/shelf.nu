@@ -787,7 +787,7 @@ describe("bulkTakeAssetsOutOfService", () => {
 
     expect(result).toEqual({
       changed: 2,
-      skipped: { quantityTracked: 1, archived: 1, unchanged: 1 },
+      skipped: { quantityTracked: 1, archived: 1, unchanged: 1, deleted: 0 },
       modelReservationsShort: 0,
     });
     for (const id of ["a1", "a2"]) {
@@ -828,10 +828,53 @@ describe("bulkTakeAssetsOutOfService", () => {
       quantityTracked: 0,
       archived: 1,
       unchanged: 0,
+      deleted: 0,
     });
     expect(rowOf("a2").outOfServiceAt).toBeNull();
     expect(store.events.map((e) => e.assetId)).toEqual(["a1"]);
   });
+
+  it.each([
+    ["takes out", "take-out"],
+    ["puts back", "put-back"],
+  ] as const)(
+    "%s the rows still there and counts one deleted in between as skipped",
+    async (_verb, direction) => {
+      const row = direction === "take-out" ? asset : brokenAsset;
+      store.assets = [row("a1"), row("a2"), row("a3")];
+      vi.mocked(lockAssetsForArchiveGuard).mockImplementationOnce(() => {
+        store.assets = store.assets.filter((r) => r.id !== "a2");
+        return Promise.resolve();
+      });
+
+      const result =
+        direction === "take-out"
+          ? await bulkTakeAssetsOutOfService({
+              ...BULK,
+              assetIds: ["a1", "a2", "a3"],
+              reason: "Broken",
+              until: null,
+            })
+          : await bulkPutAssetsBackInService({
+              ...BULK,
+              assetIds: ["a1", "a2", "a3"],
+            });
+
+      expect(result.changed).toBe(2);
+      expect(result.skipped).toEqual({
+        quantityTracked: 0,
+        archived: 0,
+        unchanged: 0,
+        deleted: 1,
+      });
+      // What changed and what was skipped add up to the selection.
+      const { quantityTracked, archived, unchanged, deleted } = result.skipped;
+      expect(
+        result.changed + quantityTracked + archived + unchanged + deleted
+      ).toBe(3);
+      expect(store.events.map((e) => e.assetId)).toEqual(["a1", "a3"]);
+    }
+  );
 
   it("opens no transaction when nothing is eligible", async () => {
     store.assets = [brokenAsset("b1")];
@@ -845,7 +888,7 @@ describe("bulkTakeAssetsOutOfService", () => {
 
     expect(result).toEqual({
       changed: 0,
-      skipped: { quantityTracked: 0, archived: 0, unchanged: 1 },
+      skipped: { quantityTracked: 0, archived: 0, unchanged: 1, deleted: 0 },
       modelReservationsShort: 0,
     });
     expect(db.$transaction).not.toHaveBeenCalled();
@@ -913,7 +956,7 @@ describe("bulkPutAssetsBackInService", () => {
 
     expect(result).toEqual({
       changed: 2,
-      skipped: { quantityTracked: 1, archived: 1, unchanged: 1 },
+      skipped: { quantityTracked: 1, archived: 1, unchanged: 1, deleted: 0 },
     });
     expect(rowOf("b1")).toEqual(asset("b1"));
     expect(rowOf("b2")).toEqual(asset("b2", { status: "IN_CUSTODY" }));
@@ -1010,7 +1053,7 @@ describe("the shortfall count after a take-out", () => {
 
     expect(result).toEqual({
       changed: 2,
-      skipped: { quantityTracked: 0, archived: 0, unchanged: 0 },
+      skipped: { quantityTracked: 0, archived: 0, unchanged: 0, deleted: 0 },
       modelReservationsShort: null,
     });
     expect(rowOf("a1").outOfServiceReason).toBe("Broken");
