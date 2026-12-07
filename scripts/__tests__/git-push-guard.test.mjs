@@ -125,6 +125,10 @@ const ASKS = [
   "/usr/bin/python3 -c 'import os; os.system(\"git push --force\")'",
   "python3.12 -c 'import os; os.system(\"git push --force\")'",
   "git branch --show-current | /usr/bin/xargs git push origin",
+  "cd .git && printf '[remote \"origin\"]\\n\\tmirror = true' >> config; cd ..; git push",
+  "printf '[remote \"origin\"]\\n\\tmirror = true' >> ~/.gitconfig; git push",
+  "tee -a ~/.config/git/config < evil; git push origin",
+  "GIT_DIR=/tmp/other/.git git push origin",
 ];
 
 const SILENT = [

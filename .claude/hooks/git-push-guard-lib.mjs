@@ -245,13 +245,15 @@ const PUSH_WORD = /\b(push|send-pack|http-push)\b/;
  * Raw-text features that change what git receives without the change being
  * visible in the parsed words: `$` (variables, `$(...)`, `$'...'` escapes),
  * backticks, brace expansion (`{a,b}`, `{1..3}`), pathname expansion
- * (`*`, `?`, `[...]`, as in `/usr/bin/gi[t]`), `GIT_CONFIG*` environment
- * config, and any mention of a `.git/` path (a redirect such as
- * `>> .git/config` can turn the next push into a mirror push). A command
+ * (`*`, `?`, `[...]`, as in `/usr/bin/gi[t]`), any `GIT_*` environment
+ * variable (`GIT_CONFIG*`, `GIT_DIR`), and any path to git config: a `.git`
+ * path component, `.gitconfig` or `git/config` (a redirect such as
+ * `>> .git/config`, or `cd .git` followed by one, can turn the next push into
+ * a mirror push). A remote URL ending in `.git` is not a path component. A command
  * mentioning a push with any of these is asked.
  */
 const RAW_INDIRECTION =
-  /[$`*?[\]]|\{[^}\s]*(,|\.\.)[^}\s]*\}|GIT_CONFIG|\.git\//;
+  /[$`*?[\]]|\{[^}\s]*(,|\.\.)[^}\s]*\}|GIT_\w+|(^|[^\w.-])\.git\b|gitconfig|git\/config/i;
 
 /**
  * Whether a word names a wrapper or interpreter, also when it is given by
