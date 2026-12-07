@@ -9842,4 +9842,37 @@ describe("kit bulk actions - select-all limit", () => {
     );
     expect(db.$transaction).not.toHaveBeenCalled();
   });
+
+  it("leaves an explicit kit list uncapped, such as an import's", async () => {
+    const kitIds = Array.from(
+      { length: SELECT_ALL_TAKE },
+      (_, i) => `kit-${i}`
+    );
+    //@ts-expect-error missing vitest type
+    db.kit.findMany.mockResolvedValue(
+      kitIds.map((id) => ({
+        id,
+        name: id,
+        locationId: null,
+        location: null,
+        assetKits: [],
+      }))
+    );
+    //@ts-expect-error missing vitest type
+    db.$transaction.mockImplementation((callback) => callback(db));
+
+    const { bulkUpdateKitLocation } = await import("./service.server");
+
+    await expect(
+      bulkUpdateKitLocation({
+        kitIds,
+        organizationId: "org-1",
+        newLocationId: "loc-new",
+        userId: "user-1",
+      })
+    ).resolves.not.toThrow();
+    expect(db.kit.findMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ take: SELECT_ALL_TAKE })
+    );
+  });
 });

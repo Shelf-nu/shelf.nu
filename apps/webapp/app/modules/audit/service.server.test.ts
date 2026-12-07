@@ -496,7 +496,7 @@ describe("audit service", () => {
       where: {
         id: "audit-1",
         organizationId: "org-1",
-        status: { in: ["PENDING"] },
+        status: { in: ["PENDING", "ACTIVE"] },
       },
       data: {
         expectedAssetCount: { increment: 2 },
@@ -715,6 +715,20 @@ describe("audit service", () => {
     // The audit's history records the shortfall after its creation note.
     expect(createAuditIncompleteCreationNote).toHaveBeenCalledWith(
       expect.objectContaining({ addedCount: 1_000, expectedCount: 1_500 })
+    );
+  });
+
+  it("keeps writing the starting assets if a scan starts the audit early", async () => {
+    await createAuditSession(defaultInput);
+
+    // A first scan may flip the new audit to ACTIVE before every chunk lands;
+    // the starting scope is still written.
+    expect(mockDb.auditSession.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          status: { in: ["PENDING", "ACTIVE"] },
+        }),
+      })
     );
   });
 

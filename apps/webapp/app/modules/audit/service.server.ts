@@ -677,6 +677,10 @@ export async function createAuditSession(
       audit: { id: session.id, name: session.name, scopeMeta },
       // AUDIT_CREATED, recorded above, already covers the starting assets.
       recordAddedEvents: false,
+      // The audit is visible once its first transaction commits, and a first
+      // scan may start it before every chunk lands. Its starting scope is
+      // still written then, so starting it early never cuts the scope.
+      allowedStatuses: [AuditStatus.PENDING, AuditStatus.ACTIVE],
       onChunkWritten: (ids) => {
         addedCount += ids.length;
       },
@@ -3949,6 +3953,8 @@ export const AUDIT_ASSET_WRITE_CHUNK_SIZE = 1_000;
  *   the expected-quantity snapshot)
  * @param args.recordAddedEvents - Record an `AUDIT_ASSETS_ADDED` event per
  *   asset; off when the assets arrive with the audit's creation
+ * @param args.allowedStatuses - Audit statuses a chunk may still write into;
+ *   a chunk refused by the status guard rolls back
  * @param args.onChunkWritten - Called after each chunk commits, with the ids
  *   it added and how many input ids it covered (added plus already present)
  * @returns The ids of the assets added, in input order
@@ -3961,6 +3967,7 @@ async function addExpectedAuditAssetsInChunks({
   userId,
   audit,
   recordAddedEvents,
+  allowedStatuses,
   onChunkWritten,
 }: {
   auditSessionId: string;
@@ -3969,6 +3976,7 @@ async function addExpectedAuditAssetsInChunks({
   userId: string;
   audit: { id: string; name: string; scopeMeta: unknown };
   recordAddedEvents: boolean;
+  allowedStatuses: AuditStatus[];
   onChunkWritten: (addedIds: string[], processedCount: number) => void;
 }): Promise<string[]> {
   const added: string[] = [];
@@ -4009,12 +4017,12 @@ async function addExpectedAuditAssetsInChunks({
         })),
       });
 
-      // Raise the counts only while the audit is still pending; a refusal
-      // rolls back this chunk's rows with it.
+      // Raise the counts only while the audit is in an allowed status; a
+      // refusal rolls back this chunk's rows with it.
       await updateAuditSessionWhileInStatus(tx, {
         auditSessionId,
         organizationId,
-        allowedStatuses: [AuditStatus.PENDING],
+        allowedStatuses,
         data: {
           expectedAssetCount: { increment: newIds.length },
           missingAssetCount: { increment: newIds.length },
@@ -4138,6 +4146,8 @@ export async function addAssetsToAudit({
       userId,
       audit,
       recordAddedEvents: true,
+      // Adding assets is part of setting an audit up: pending audits only.
+      allowedStatuses: [AuditStatus.PENDING],
       onChunkWritten: (ids, processed) => {
         addedIds.push(...ids);
         processedCount += processed;

@@ -4076,8 +4076,9 @@ export async function bulkDeleteKits({
 
     const kitRows = await db.kit.findMany({
       where,
-      // One past the select-all limit, so an oversized selection is refused.
-      take: SELECT_ALL_TAKE,
+      // Select-all reads one past its limit, so an oversized selection is
+      // refused. An explicit id list is the caller's own and is not capped.
+      ...(kitIds.includes(ALL_SELECTED_KEY) ? { take: SELECT_ALL_TAKE } : {}),
       select: {
         id: true,
         name: true,
@@ -4123,7 +4124,9 @@ export async function bulkDeleteKits({
         },
       },
     });
-    assertWithinSelectAllLimit(kitRows.length, { organizationId });
+    if (kitIds.includes(ALL_SELECTED_KEY)) {
+      assertWithinSelectAllLimit(kitRows.length, { organizationId });
+    }
 
     // Before any write: the typed count must be the number about to go.
     assertBulkDeleteConfirmed({
@@ -4214,8 +4217,9 @@ export async function bulkAssignKitCustody({
     const [kits, user, custodianTeamMember] = await Promise.all([
       db.kit.findMany({
         where,
-        // One past the select-all limit, so an oversized selection is refused.
-        take: SELECT_ALL_TAKE,
+        // Select-all reads one past its limit, so an oversized selection is
+        // refused. An explicit id list is the caller's own and is not capped.
+        ...(kitIds.includes(ALL_SELECTED_KEY) ? { take: SELECT_ALL_TAKE } : {}),
         select: {
           id: true,
           name: true,
@@ -4266,7 +4270,9 @@ export async function bulkAssignKitCustody({
         },
       }),
     ]);
-    assertWithinSelectAllLimit(kits.length, { organizationId });
+    if (kitIds.includes(ALL_SELECTED_KEY)) {
+      assertWithinSelectAllLimit(kits.length, { organizationId });
+    }
 
     const someKitsNotAvailable = kits.some((kit) => kit.status !== "AVAILABLE");
     if (someKitsNotAvailable) {
@@ -4573,8 +4579,9 @@ export async function bulkReleaseKitCustody({
     const [kitRows, user] = await Promise.all([
       db.kit.findMany({
         where,
-        // One past the select-all limit, so an oversized selection is refused.
-        take: SELECT_ALL_TAKE,
+        // Select-all reads one past its limit, so an oversized selection is
+        // refused. An explicit id list is the caller's own and is not capped.
+        ...(kitIds.includes(ALL_SELECTED_KEY) ? { take: SELECT_ALL_TAKE } : {}),
         select: {
           id: true,
           name: true,
@@ -4613,7 +4620,9 @@ export async function bulkReleaseKitCustody({
         } satisfies Prisma.UserSelect,
       }),
     ]);
-    assertWithinSelectAllLimit(kitRows.length, { organizationId });
+    if (kitIds.includes(ALL_SELECTED_KEY)) {
+      assertWithinSelectAllLimit(kitRows.length, { organizationId });
+    }
 
     // Flatten pivot rows back into kit-shaped {..., assets: [...]} so the
     // existing code path reads the same. Each asset carries a
@@ -5721,8 +5730,9 @@ export async function bulkUpdateKitLocation({
     // unit count for qty-tracked assets.
     const kitsWithAssetsRows = await db.kit.findMany({
       where,
-      // One past the select-all limit, so an oversized selection is refused.
-      take: SELECT_ALL_TAKE,
+      // Select-all reads one past its limit, so an oversized selection is
+      // refused. An explicit id list is the caller's own and is not capped.
+      ...(kitIds.includes(ALL_SELECTED_KEY) ? { take: SELECT_ALL_TAKE } : {}),
       select: {
         id: true,
         name: true,
@@ -5747,7 +5757,9 @@ export async function bulkUpdateKitLocation({
         },
       },
     });
-    assertWithinSelectAllLimit(kitsWithAssetsRows.length, { organizationId });
+    if (kitIds.includes(ALL_SELECTED_KEY)) {
+      assertWithinSelectAllLimit(kitsWithAssetsRows.length, { organizationId });
+    }
 
     // Flatten pivot rows back into a kit-shaped `.assets` array so the
     // rest of this function reads as it did pre-pivot. `kitQuantity` is the
