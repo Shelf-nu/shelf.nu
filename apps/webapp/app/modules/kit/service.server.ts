@@ -29,6 +29,8 @@ import { getSupabaseAdmin } from "~/integrations/supabase/client";
 import { lockAssetsForArchiveGuard } from "~/modules/asset/archive-lock.server";
 import { getPeakReservedUnitsByAsset } from "~/modules/asset/availability-primitives.server";
 import {
+  assertBarcodeIdsBelongToItem,
+  assertBarcodeValuesValid,
   releaseUnattachedBarcodes,
   updateBarcodes,
   validateBarcodeUniqueness,
@@ -2295,6 +2297,24 @@ export async function updateKit({
       });
     }
 
+    /**
+     * The barcodes are saved by `updateBarcodes` after the kit row is
+     * written, so a value it refuses would arrive after the rest of the edit
+     * is already saved. Refuse an invalid value, one another asset or kit
+     * holds, or a barcode id this kit does not hold, here, before anything is
+     * written. `updateBarcodes` repeats these checks for a change made in
+     * between.
+     */
+    if (barcodes !== undefined && barcodes.length > 0) {
+      assertBarcodeValuesValid(barcodes, organizationId);
+      await assertBarcodeIdsBelongToItem({
+        barcodes,
+        organizationId,
+        kitId: id,
+      });
+      await validateBarcodeUniqueness(barcodes, organizationId, id, "kit");
+    }
+
     const kit = await db.kit.update({
       where: { id, organizationId },
       data,
@@ -2321,10 +2341,10 @@ export async function updateKit({
 
     return kit;
   } catch (cause) {
-    // If it's already a ShelfError with validation errors, re-throw as is
+    // A validation error or a refused barcode (400) reaches the form as is
     if (
       cause instanceof ShelfError &&
-      cause.additionalData?.[VALIDATION_ERROR]
+      (cause.additionalData?.[VALIDATION_ERROR] || cause.status === 400)
     ) {
       throw cause;
     }
