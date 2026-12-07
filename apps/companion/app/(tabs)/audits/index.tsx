@@ -41,8 +41,8 @@ const STATUS_FILTERS: { label: string; value: string }[] = [
   { label: "Active", value: "PENDING,ACTIVE" },
   { label: AUDIT_STATUS_LABELS.COMPLETED, value: "COMPLETED" },
   { label: AUDIT_STATUS_LABELS.ARCHIVED, value: "ARCHIVED" },
-  // "All" really means all: an empty filter takes the server's
-  // everything path, which is also the correctly paginated one.
+  // "All" sends no status filter, so the server applies its default: every
+  // status except ARCHIVED, which has its own chip above.
   { label: "All", value: "" },
 ];
 

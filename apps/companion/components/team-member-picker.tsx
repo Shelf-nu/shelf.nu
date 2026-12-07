@@ -3,6 +3,7 @@ import {
   View,
   Text,
   Modal,
+  Platform,
   FlatList,
   TextInput,
   TouchableOpacity,
@@ -15,11 +16,21 @@ import { fontSize, spacing, borderRadius } from "@/lib/constants";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
 import { useSheetColumnStyle } from "@/lib/use-content-gutter";
+import {
+  createSelectAfterDismiss,
+  type SelectAfterDismiss,
+} from "@/lib/select-after-dismiss";
 
 type Props = {
   visible: boolean;
   orgId: string;
+  /**
+   * Receives the picked member once the sheet has fully closed, so it may
+   * open an alert or another sheet straight away. The picker closes itself
+   * (through `onClose`) when a member is tapped.
+   */
   onSelect: (member: TeamMember) => void;
+  /** Hides the picker: the caller sets `visible` to false. */
   onClose: () => void;
 };
 
@@ -167,6 +178,27 @@ export function TeamMemberPicker({ visible, orgId, onSelect, onClose }: Props) {
   const styles = useStyles();
   const sheetColumn = useSheetColumnStyle();
 
+  /** Latest `onSelect`, read when a held pick is delivered after the close. */
+  const onSelectRef = useRef(onSelect);
+  useEffect(() => {
+    onSelectRef.current = onSelect;
+  }, [onSelect]);
+  const selectionRef = useRef<SelectAfterDismiss<TeamMember> | null>(null);
+  if (!selectionRef.current) {
+    selectionRef.current = createSelectAfterDismiss<TeamMember>({
+      // React Native reports the end of a Modal's close on iOS only.
+      waitForDismiss: Platform.OS === "ios",
+      deliver: (member) => onSelectRef.current(member),
+    });
+  }
+  const selection = selectionRef.current;
+  useEffect(() => () => selection.cancel(), [selection]);
+
+  const handleMemberPress = (member: TeamMember) => {
+    selection.select(member);
+    onClose();
+  };
+
   // Debounce search
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
@@ -289,7 +321,7 @@ export function TeamMemberPicker({ visible, orgId, onSelect, onClose }: Props) {
   const renderMember = ({ item }: { item: TeamMember }) => (
     <TouchableOpacity
       style={styles.memberRow}
-      onPress={() => onSelect(item)}
+      onPress={() => handleMemberPress(item)}
       activeOpacity={0.7}
       accessibilityLabel={`Select ${getDisplayName(item)}`}
       accessibilityRole="button"
@@ -313,6 +345,7 @@ export function TeamMemberPicker({ visible, orgId, onSelect, onClose }: Props) {
       animationType="slide"
       presentationStyle="pageSheet"
       onRequestClose={onClose}
+      onDismiss={selection.dismissed}
     >
       <SafeAreaView
         style={[styles.container, sheetColumn]}

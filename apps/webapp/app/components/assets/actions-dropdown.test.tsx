@@ -86,7 +86,7 @@ vi.mock("~/hooks/use-organization-roles", () => ({
   useOrganizationRoles: () => caller.roles,
 }));
 
-// why: the workspace type hides "Report a problem" in a Personal workspace;
+// why: the workspace type hides "Report an issue" in a Personal workspace;
 // the real hook reads the `_layout` loader, which is not mounted here.
 vi.mock("~/hooks/use-current-organization", () => ({
   useCurrentOrganization: () => ({ type: caller.workspaceType }),
@@ -122,7 +122,7 @@ vi.mock("./relink-qr-code-dialog", () => ({ default: () => null }));
 // only whether the menu row opens it
 vi.mock("./report-problem-dialog", () => ({
   ReportProblemDialog: ({ open }: { open: boolean }) =>
-    open ? <div role="dialog" aria-label="Report a problem dialog" /> : null,
+    open ? <div role="dialog" aria-label="Report an issue dialog" /> : null,
 }));
 vi.mock("../asset-reminder/set-or-edit-reminder-dialog", () => ({
   default: () => null,
@@ -367,19 +367,19 @@ describe("ActionsDropdown: Base member", () => {
       .filter((name) => name && !/^actions/i.test(name));
   }
 
-  it("offers only Report a problem, plus the mobile Close button", () => {
+  it("offers only Report an issue, plus the mobile Close button", () => {
     renderMenu();
 
-    expect(menuRows().sort()).toEqual(["Close", "Report a problem"]);
+    expect(menuRows().sort()).toEqual(["Close", "Report an issue"]);
   });
 
   it("opens the report dialog from the row", () => {
     renderMenu();
 
-    fireEvent.click(screen.getByRole("button", { name: /report a problem/i }));
+    fireEvent.click(screen.getByRole("button", { name: /report an issue/i }));
 
     expect(
-      screen.getByRole("dialog", { name: "Report a problem dialog" })
+      screen.getByRole("dialog", { name: "Report an issue dialog" })
     ).toBeInTheDocument();
   });
 
@@ -403,10 +403,10 @@ describe("ActionsDropdown: Base member", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("disables Report a problem on an archived asset, with the reason", () => {
+  it("disables Report an issue on an archived asset, with the reason", () => {
     renderMenu({ archivedAt: new Date() } as Partial<typeof baseAsset>);
 
-    const item = screen.getByRole("button", { name: /report a problem/i });
+    const item = screen.getByRole("button", { name: /report an issue/i });
     expect(item).toHaveAttribute("aria-disabled", "true");
   });
 });
@@ -423,11 +423,11 @@ describe("ActionsDropdown: Personal workspace", () => {
     caller.workspaceType = "TEAM";
   });
 
-  it("does not offer Report a problem, since there is no one else to report to", () => {
+  it("does not offer Report an issue, since there is no one else to report to", () => {
     renderMenu();
 
     expect(
-      screen.queryByRole("button", { name: /report a problem/i })
+      screen.queryByRole("button", { name: /report an issue/i })
     ).not.toBeInTheDocument();
     // The owner's own actions are unchanged.
     expect(screen.getByRole("link", { name: /^edit$/i })).toBeTruthy();

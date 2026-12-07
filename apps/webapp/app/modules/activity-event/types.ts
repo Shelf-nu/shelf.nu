@@ -114,13 +114,19 @@ export type AssetLifecycleEventInput = BaseEventInput & {
   assetId: string;
 };
 
+/** The life of a problem report: sent, marked resolved, put back to open. */
+export type ProblemReportAction =
+  | "ASSET_PROBLEM_REPORTED"
+  | "ASSET_PROBLEM_RESOLVED"
+  | "ASSET_PROBLEM_REOPENED";
+
 /**
- * A problem a member reported on an asset. Entity is the asset. `meta` names
- * the `ProblemReport` row and nothing else: the report text stays in that
- * row, out of the event log.
+ * A problem a member reported on an asset, or that report being resolved or
+ * reopened. Entity is the asset. `meta` names the `ProblemReport` row and
+ * nothing else: the report text stays in that row, out of the event log.
  */
 export type ProblemReportEventInput = Omit<BaseEventInput, "meta"> & {
-  action: "ASSET_PROBLEM_REPORTED";
+  action: ProblemReportAction;
   entityType: "ASSET";
   entityId: string;
   assetId: string;
@@ -209,7 +215,7 @@ export type GenericEventInput = BaseEventInput & {
     | "CUSTODY_ASSIGNED"
     | "CUSTODY_RELEASED"
     | AssetLifecycleAction
-    | "ASSET_PROBLEM_REPORTED"
+    | ProblemReportAction
     | AuditEventAction
     | BookingLifecycleAction
     | "BOOKING_ASSETS_ADDED"

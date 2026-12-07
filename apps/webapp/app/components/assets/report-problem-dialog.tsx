@@ -1,7 +1,7 @@
 /**
  * Report Problem Dialog
  *
- * "Report a problem" on the asset page: one text area, Cancel and Send. Opened
+ * "Report an issue" on the asset page: one text area, Cancel and Send. Opened
  * from the header's Actions menu, rendered beside the menu and controlled by
  * it. On success the dialog stays open and says where the report went, because
  * a member without the Activity tab has no other sign that it arrived.
@@ -60,8 +60,8 @@ type ReportProblemResponse = {
  */
 export function reportSentMessage(emailed: boolean) {
   return emailed
-    ? `Your report is saved in the asset's history and is being emailed to the ${PROBLEM_REPORT_AUDIENCE} of this workspace.`
-    : "Your report is saved in the asset's history. No email was sent.";
+    ? `The issue is saved in the asset's history and is being emailed to the ${PROBLEM_REPORT_AUDIENCE} of this workspace.`
+    : "The issue is saved in the asset's history. No email was sent.";
 }
 
 /** What the text field shows besides the text: errors for this opening only. */
@@ -137,7 +137,7 @@ export function ReportProblemDialog({
   // A refusal always says something, even when the response carried no text.
   const refusal =
     outcome.status === "rejected"
-      ? outcome.message || "The report could not be sent. Try again."
+      ? outcome.message || "The issue could not be reported. Try again."
       : null;
   const serverError =
     refusal && refusal !== field.dismissedRefusal ? refusal : null;
@@ -152,7 +152,7 @@ export function ReportProblemDialog({
       type: "submitted",
       clientError: parsed.success
         ? null
-        : parsed.error.issues[0]?.message ?? "Describe the problem.",
+        : parsed.error.issues[0]?.message ?? "Describe the issue.",
     });
   }
 
@@ -177,7 +177,7 @@ export function ReportProblemDialog({
       >
         <AlertDialogHeader>
           <AlertDialogTitle>
-            {sent ? "Report sent" : "Report a problem"}
+            {sent ? "Issue reported" : "Report an issue"}
           </AlertDialogTitle>
           <AlertDialogDescription>
             {sent ? (

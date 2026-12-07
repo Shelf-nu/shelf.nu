@@ -203,8 +203,8 @@ export async function action({ request, context }: ActionFunctionArgs) {
           canSeeAllCustody: access.custody.seeAll,
           userId,
         }),
-        // Gated on `audit: create`, which neither BASE nor SELF_SERVICE holds —
-        // unlike `audits.add-assets`, which is `audit: update` and does narrow.
+        // Gated on `audit: create`, which neither BASE nor SELF_SERVICE holds,
+        // so the caller may pick any custodian in the workspace.
         allowedTeamMemberIds: "all",
         lastAuditDateAccess: lastAuditDateAccessFor(
           access,

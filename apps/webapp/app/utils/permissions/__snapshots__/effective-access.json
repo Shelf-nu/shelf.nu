@@ -1368,7 +1368,9 @@
         "read"
       ],
       "problemReport": [
-        "create"
+        "create",
+        "read",
+        "update"
       ]
     },
     "SELF_SERVICE": {
@@ -7921,7 +7923,9 @@
         "read"
       ],
       "problemReport": [
-        "create"
+        "create",
+        "read",
+        "update"
       ]
     },
     "MANAGER+BASE": {
@@ -8034,7 +8038,9 @@
         "read"
       ],
       "problemReport": [
-        "create"
+        "create",
+        "read",
+        "update"
       ]
     },
     "SELF_SERVICE+OWNER": {
@@ -9405,7 +9411,9 @@
         "read"
       ],
       "problemReport": [
-        "create"
+        "create",
+        "read",
+        "update"
       ]
     },
     "SELF_SERVICE+BASE": {
@@ -10855,7 +10863,9 @@
         "read"
       ],
       "problemReport": [
-        "create"
+        "create",
+        "read",
+        "update"
       ]
     },
     "BASE+SELF_SERVICE": {
@@ -22998,6 +23008,64 @@
       "switchOn": false
     }
   },
+  "problem-reports:read": {
+    "OWNER": true,
+    "ADMIN": true,
+    "MANAGER": true,
+    "SELF_SERVICE": false,
+    "BASE": false,
+    "OWNER+ADMIN": true,
+    "OWNER+MANAGER": true,
+    "OWNER+SELF_SERVICE": true,
+    "OWNER+BASE": true,
+    "ADMIN+OWNER": true,
+    "ADMIN+MANAGER": true,
+    "ADMIN+SELF_SERVICE": true,
+    "ADMIN+BASE": true,
+    "MANAGER+OWNER": true,
+    "MANAGER+ADMIN": true,
+    "MANAGER+SELF_SERVICE": true,
+    "MANAGER+BASE": true,
+    "SELF_SERVICE+OWNER": true,
+    "SELF_SERVICE+ADMIN": true,
+    "SELF_SERVICE+MANAGER": true,
+    "SELF_SERVICE+BASE": false,
+    "BASE+OWNER": true,
+    "BASE+ADMIN": true,
+    "BASE+MANAGER": true,
+    "BASE+SELF_SERVICE": false,
+    "(none)": false,
+    "UNKNOWN_ROLE": false
+  },
+  "problem-reports:resolve": {
+    "OWNER": true,
+    "ADMIN": true,
+    "MANAGER": true,
+    "SELF_SERVICE": false,
+    "BASE": false,
+    "OWNER+ADMIN": true,
+    "OWNER+MANAGER": true,
+    "OWNER+SELF_SERVICE": true,
+    "OWNER+BASE": true,
+    "ADMIN+OWNER": true,
+    "ADMIN+MANAGER": true,
+    "ADMIN+SELF_SERVICE": true,
+    "ADMIN+BASE": true,
+    "MANAGER+OWNER": true,
+    "MANAGER+ADMIN": true,
+    "MANAGER+SELF_SERVICE": true,
+    "MANAGER+BASE": true,
+    "SELF_SERVICE+OWNER": true,
+    "SELF_SERVICE+ADMIN": true,
+    "SELF_SERVICE+MANAGER": true,
+    "SELF_SERVICE+BASE": false,
+    "BASE+OWNER": true,
+    "BASE+ADMIN": true,
+    "BASE+MANAGER": true,
+    "BASE+SELF_SERVICE": false,
+    "(none)": false,
+    "UNKNOWN_ROLE": false
+  },
   "B9:D-42:mobile-audits": {
     "OWNER": {
       "audits": "all",
@@ -23404,6 +23472,7 @@
       "locations": true,
       "audits": true,
       "reminders": true,
+      "problemReports": true,
       "reports": true,
       "organization": true,
       "team": true,
@@ -23416,6 +23485,7 @@
       "locations": true,
       "audits": true,
       "reminders": true,
+      "problemReports": true,
       "reports": true,
       "organization": true,
       "team": true,
@@ -23428,6 +23498,7 @@
       "locations": true,
       "audits": true,
       "reminders": true,
+      "problemReports": true,
       "reports": false,
       "organization": true,
       "team": true,
@@ -23440,6 +23511,7 @@
       "locations": false,
       "audits": true,
       "reminders": false,
+      "problemReports": false,
       "reports": false,
       "organization": false,
       "team": false,
@@ -23452,6 +23524,7 @@
       "locations": false,
       "audits": true,
       "reminders": false,
+      "problemReports": false,
       "reports": false,
       "organization": false,
       "team": false,
@@ -23464,6 +23537,7 @@
       "locations": true,
       "audits": true,
       "reminders": true,
+      "problemReports": true,
       "reports": true,
       "organization": true,
       "team": true,
@@ -23476,6 +23550,7 @@
       "locations": true,
       "audits": true,
       "reminders": true,
+      "problemReports": true,
       "reports": true,
       "organization": true,
       "team": true,
@@ -23488,6 +23563,7 @@
       "locations": true,
       "audits": true,
       "reminders": true,
+      "problemReports": true,
       "reports": true,
       "organization": true,
       "team": true,
@@ -23500,6 +23576,7 @@
       "locations": true,
       "audits": true,
       "reminders": true,
+      "problemReports": true,
       "reports": true,
       "organization": true,
       "team": true,
@@ -23512,6 +23589,7 @@
       "locations": true,
       "audits": true,
       "reminders": true,
+      "problemReports": true,
       "reports": true,
       "organization": true,
       "team": true,
@@ -23524,6 +23602,7 @@
       "locations": true,
       "audits": true,
       "reminders": true,
+      "problemReports": true,
       "reports": true,
       "organization": true,
       "team": true,
@@ -23536,6 +23615,7 @@
       "locations": true,
       "audits": true,
       "reminders": true,
+      "problemReports": true,
       "reports": true,
       "organization": true,
       "team": true,
@@ -23548,6 +23628,7 @@
       "locations": true,
       "audits": true,
       "reminders": true,
+      "problemReports": true,
       "reports": true,
       "organization": true,
       "team": true,
@@ -23560,6 +23641,7 @@
       "locations": true,
       "audits": true,
       "reminders": true,
+      "problemReports": true,
       "reports": true,
       "organization": true,
       "team": true,
@@ -23572,6 +23654,7 @@
       "locations": true,
       "audits": true,
       "reminders": true,
+      "problemReports": true,
       "reports": true,
       "organization": true,
       "team": true,
@@ -23584,6 +23667,7 @@
       "locations": true,
       "audits": true,
       "reminders": true,
+      "problemReports": true,
       "reports": false,
       "organization": true,
       "team": true,
@@ -23596,6 +23680,7 @@
       "locations": true,
       "audits": true,
       "reminders": true,
+      "problemReports": true,
       "reports": false,
       "organization": true,
       "team": true,
@@ -23608,6 +23693,7 @@
       "locations": true,
       "audits": true,
       "reminders": true,
+      "problemReports": true,
       "reports": true,
       "organization": true,
       "team": true,
@@ -23620,6 +23706,7 @@
       "locations": true,
       "audits": true,
       "reminders": true,
+      "problemReports": true,
       "reports": true,
       "organization": true,
       "team": true,
@@ -23632,6 +23719,7 @@
       "locations": true,
       "audits": true,
       "reminders": true,
+      "problemReports": true,
       "reports": false,
       "organization": true,
       "team": true,
@@ -23644,6 +23732,7 @@
       "locations": false,
       "audits": true,
       "reminders": false,
+      "problemReports": false,
       "reports": false,
       "organization": false,
       "team": false,
@@ -23656,6 +23745,7 @@
       "locations": true,
       "audits": true,
       "reminders": true,
+      "problemReports": true,
       "reports": true,
       "organization": true,
       "team": true,
@@ -23668,6 +23758,7 @@
       "locations": true,
       "audits": true,
       "reminders": true,
+      "problemReports": true,
       "reports": true,
       "organization": true,
       "team": true,
@@ -23680,6 +23771,7 @@
       "locations": true,
       "audits": true,
       "reminders": true,
+      "problemReports": true,
       "reports": false,
       "organization": true,
       "team": true,
@@ -23692,6 +23784,7 @@
       "locations": false,
       "audits": true,
       "reminders": false,
+      "problemReports": false,
       "reports": false,
       "organization": false,
       "team": false,
@@ -23704,6 +23797,7 @@
       "locations": false,
       "audits": false,
       "reminders": false,
+      "problemReports": false,
       "reports": false,
       "organization": false,
       "team": false,
@@ -23716,6 +23810,7 @@
       "locations": false,
       "audits": false,
       "reminders": false,
+      "problemReports": false,
       "reports": false,
       "organization": false,
       "team": false,
