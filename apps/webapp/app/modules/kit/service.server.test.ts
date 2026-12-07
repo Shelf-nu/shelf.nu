@@ -6,6 +6,7 @@ import {
   KitStatus,
   AssetStatus,
   ErrorCorrection,
+  Prisma,
 } from "@prisma/client";
 import { onTestFinished } from "vitest";
 import { URL_SHAPED_VALUE, expectValueOnlyInTag } from "@helpers/note-tags";
@@ -1910,6 +1911,120 @@ describe("bulkAssignKitCustody", () => {
       maxWait: 6000,
       timeout: 15000,
     });
+  });
+
+  it("maps a P2002 unique-constraint violation on custody create to a 409 conflict", async () => {
+    expect.assertions(5);
+    const availableKits = [
+      {
+        id: "kit-1",
+        name: "Kit 1",
+        status: KitStatus.AVAILABLE,
+        assets: [
+          {
+            id: "asset-1",
+            title: "Asset 1",
+            status: AssetStatus.AVAILABLE,
+            kit: { id: "kit-1", name: "Kit 1" },
+          },
+        ],
+      },
+    ];
+    // why: stubs the kit read so the status check passes, as a racing request would see it
+    //@ts-expect-error missing vitest type
+    db.kit.findMany.mockImplementation(kitsUnlessHolderRead(availableKits));
+
+    // why: stubs the custodian lookup so the assignment reaches the custody write
+    //@ts-expect-error missing vitest type
+    db.teamMember.findFirst.mockResolvedValue({
+      id: "custodian-1",
+      name: "John Doe",
+      user: { id: "user-1", firstName: "John", lastName: "Doe" },
+    });
+
+    // why: runs the transaction callback against the mocked db so the custody write is reached
+    //@ts-expect-error missing vitest type
+    db.$transaction.mockImplementation((callback) => callback(db));
+
+    // why: simulates a concurrent assignment that committed first, so the unique constraint on kitId rejects this insert
+    //@ts-expect-error missing vitest type
+    db.kitCustody.createMany.mockRejectedValueOnce(
+      new Prisma.PrismaClientKnownRequestError(
+        "Unique constraint failed on the fields: (`kitId`)",
+        { code: "P2002", clientVersion: "test" }
+      )
+    );
+
+    const error = await bulkAssignKitCustody({
+      allowedTeamMemberIds: "all" as const,
+      kitIds: ["kit-1"],
+      organizationId: "org-1",
+      custodianId: "custodian-1",
+      custodianName: "John Doe",
+      userId: "user-1",
+    }).catch((e) => e);
+
+    expect(error).toBeInstanceOf(ShelfError);
+    expect(error).toMatchObject({ status: 409, shouldBeCaptured: false });
+    expect(error.message).toMatch(/already put in custody/);
+    expect(error.message).toMatch(/refresh and try again/);
+    expect(error.message).not.toContain("Something went wrong");
+  });
+
+  it("keeps the generic captured error for a non-P2002 failure on custody create", async () => {
+    expect.assertions(4);
+    const availableKits = [
+      {
+        id: "kit-1",
+        name: "Kit 1",
+        status: KitStatus.AVAILABLE,
+        assets: [
+          {
+            id: "asset-1",
+            title: "Asset 1",
+            status: AssetStatus.AVAILABLE,
+            kit: { id: "kit-1", name: "Kit 1" },
+          },
+        ],
+      },
+    ];
+    // why: stubs the kit read so the status check passes, as a racing request would see it
+    //@ts-expect-error missing vitest type
+    db.kit.findMany.mockImplementation(kitsUnlessHolderRead(availableKits));
+
+    // why: stubs the custodian lookup so the assignment reaches the custody write
+    //@ts-expect-error missing vitest type
+    db.teamMember.findFirst.mockResolvedValue({
+      id: "custodian-1",
+      name: "John Doe",
+      user: { id: "user-1", firstName: "John", lastName: "Doe" },
+    });
+
+    // why: runs the transaction callback against the mocked db so the custody write is reached
+    //@ts-expect-error missing vitest type
+    db.$transaction.mockImplementation((callback) => callback(db));
+
+    // why: simulates an unrelated database failure on the custody write, which must not be mapped to a conflict
+    //@ts-expect-error missing vitest type
+    db.kitCustody.createMany.mockRejectedValueOnce(
+      new Error("Connection reset")
+    );
+
+    const error = await bulkAssignKitCustody({
+      allowedTeamMemberIds: "all" as const,
+      kitIds: ["kit-1"],
+      organizationId: "org-1",
+      custodianId: "custodian-1",
+      custodianName: "John Doe",
+      userId: "user-1",
+    }).catch((e) => e);
+
+    expect(error).toBeInstanceOf(ShelfError);
+    expect(error.message).toBe(
+      "Something went wrong while bulk checking out kits."
+    );
+    expect(error.status).not.toBe(409);
+    expect(error.shouldBeCaptured).not.toBe(false);
   });
 
   it("refuses a kit that reads AVAILABLE while a live booking has some of its units out", async () => {

@@ -5,7 +5,6 @@ import type {
   Booking,
   Kit,
   Organization,
-  Prisma,
   Qr,
   TeamMember,
   User,
@@ -18,6 +17,7 @@ import {
   ErrorCorrection,
   KitStatus,
   NoteType,
+  Prisma,
 } from "@prisma/client";
 import type { ITXClientDenyList } from "@prisma/client/runtime/library";
 import type { LoaderFunctionArgs } from "react-router";
@@ -4499,6 +4499,27 @@ export async function bulkAssignKitCustody({
       );
     }, LONG_TRANSACTION_OPTIONS);
   } catch (cause) {
+    if (
+      cause instanceof Prisma.PrismaClientKnownRequestError &&
+      cause.code === "P2002"
+    ) {
+      throw new ShelfError({
+        cause,
+        message:
+          "These kits were already put in custody, for example by someone else at the same time. Please refresh and try again.",
+        status: 409,
+        shouldBeCaptured: false,
+        additionalData: {
+          kitIds,
+          organizationId,
+          userId,
+          custodianId,
+          custodianName,
+        },
+        label,
+      });
+    }
+
     const message =
       cause instanceof ShelfError
         ? cause.message
