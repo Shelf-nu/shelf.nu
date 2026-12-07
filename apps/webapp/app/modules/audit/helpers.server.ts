@@ -54,40 +54,6 @@ export async function createAuditCreationNote({
 }
 
 /**
- * Records on the audit that it was created with fewer assets than selected.
- *
- * The creation note states the selection's size; this note follows it when a
- * chunk of asset rows failed, so the audit's history says how many assets it
- * actually holds and that the rest still need adding.
- *
- * @param args.addedCount - Assets written before the failure
- * @param args.expectedCount - Assets the creator selected
- * @param args.tx - Prisma client to write with
- */
-export async function createAuditIncompleteCreationNote({
-  auditSessionId,
-  createdById,
-  addedCount,
-  expectedCount,
-  tx,
-}: {
-  auditSessionId: string;
-  createdById: string;
-  addedCount: number;
-  expectedCount: number;
-  tx: Pick<ExtendedPrismaClient, "auditNote">;
-}) {
-  await tx.auditNote.create({
-    data: {
-      auditSessionId,
-      userId: createdById,
-      type: "UPDATE",
-      content: `Only **${addedCount}** of the **${expectedCount}** selected assets were added because of an error. Add the remaining assets to this audit before starting it.`,
-    },
-  });
-}
-
-/**
  * Creates an automatic note when an asset is scanned during an audit.
  * This note records who scanned the asset and whether it was expected or unexpected.
  */

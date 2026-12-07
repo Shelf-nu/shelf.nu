@@ -60,7 +60,6 @@ import {
 import {
   createAssetScanNote,
   createAuditCreationNote,
-  createAuditIncompleteCreationNote,
   createAuditStartedNote,
   createAuditResumedNote,
   createAuditCompletedNote,
@@ -308,13 +307,6 @@ export type AuditExpectedAsset = {
 export type CreateAuditSessionResult = {
   session: AuditSession & { assignments: AuditAssignment[] };
   expectedAssets: AuditExpectedAsset[];
-  /**
-   * Set when a chunk of asset rows failed after the audit was created. The
-   * audit, its assignees and the assets written so far stay, so the caller
-   * still runs its post-creation steps (assignment emails, reminders) and
-   * tells the creator to add the rest. `null` when every asset was written.
-   */
-  incomplete: { addedCount: number; expectedCount: number } | null;
 };
 
 export type GetAuditSessionResult = {
@@ -576,191 +568,172 @@ export async function createAuditSession(
     });
   }
 
+  const expectedQuantities = await snapshotExpectedQuantities(
+    assets,
+    auditUnitScope(scopeMeta),
+    db
+  );
+
   // Only add assignees who are explicitly selected
   // Creator is NOT automatically added as an assignee
   const requestedAssigneeIds = Array.from(new Set(assigneeIds ?? []));
 
-  // The audit, its assignees and its creation record commit together. This
-  // transaction locks the assignees' memberships, so it stays small: the asset
-  // rows follow in bounded transactions that raise the counts as they go.
-  const session = await db.$transaction(async (tx) => {
-    // Only workspace members may be assigned: the assignment gives them
-    // access to the audit. Read inside the transaction, so a member removed
-    // a moment earlier is either refused or dropped, never assigned.
-    let uniqueAssigneeIds = requestedAssigneeIds;
-    if (nonMemberAssignees === "drop") {
-      uniqueAssigneeIds = await filterUsersInOrg(
-        { userIds: requestedAssigneeIds, organizationId },
-        tx
-      );
-    } else {
-      await assertUsersBelongToOrg(
-        { userIds: requestedAssigneeIds, organizationId },
-        tx
-      );
-    }
+  const result = await db.$transaction(
+    async (tx) => {
+      // Only workspace members may be assigned: the assignment gives them
+      // access to the audit. Read inside the transaction, so a member removed
+      // a moment earlier is either refused or dropped, never assigned.
+      let uniqueAssigneeIds = requestedAssigneeIds;
+      if (nonMemberAssignees === "drop") {
+        uniqueAssigneeIds = await filterUsersInOrg(
+          { userIds: requestedAssigneeIds, organizationId },
+          tx
+        );
+      } else {
+        await assertUsersBelongToOrg(
+          { userIds: requestedAssigneeIds, organizationId },
+          tx
+        );
+      }
 
-    const session = await tx.auditSession.create({
-      data: {
-        name,
-        description,
-        organizationId,
-        createdById,
-        expectedAssetCount: 0,
-        missingAssetCount: 0,
-        scopeMeta: scopeMeta ?? undefined,
-        dueDate,
-      },
-    });
-
-    if (uniqueAssigneeIds.length > 0) {
-      await tx.auditAssignment.createMany({
-        data: uniqueAssigneeIds.map((userId) => ({
-          auditSessionId: session.id,
-          userId,
-          // LEAD/PARTICIPANT roles are reserved; every assignee is a peer today
-          role: undefined,
-        })),
-        skipDuplicates: true,
+      const session = await tx.auditSession.create({
+        data: {
+          name,
+          description,
+          organizationId,
+          createdById,
+          expectedAssetCount: assets.length,
+          missingAssetCount: assets.length,
+          scopeMeta: scopeMeta ?? undefined,
+          dueDate,
+        },
       });
 
-      // One event per assignee, the same shape updateAuditSession records, so
-      // a count of assignments reads one action whether the person was picked
-      // at creation or added by an edit.
-      await recordEvents(
-        uniqueAssigneeIds.map((targetUserId) => ({
+      if (assets.length > 0) {
+        await tx.auditAsset.createMany({
+          data: assets.map((asset) => ({
+            auditSessionId: session.id,
+            assetId: asset.id,
+            expected: true,
+            expectedQuantity: expectedQuantities.get(asset.id) ?? null,
+          })),
+        });
+      }
+
+      if (uniqueAssigneeIds.length > 0) {
+        await tx.auditAssignment.createMany({
+          data: uniqueAssigneeIds.map((userId) => ({
+            auditSessionId: session.id,
+            userId,
+            // LEAD/PARTICIPANT roles are reserved; every assignee is a peer today
+            role: undefined,
+          })),
+          skipDuplicates: true,
+        });
+
+        // One event per assignee, the same shape updateAuditSession records, so
+        // a count of assignments reads one action whether the person was picked
+        // at creation or added by an edit.
+        await recordEvents(
+          uniqueAssigneeIds.map((targetUserId) => ({
+            organizationId,
+            actorUserId: createdById,
+            action: "AUDIT_ASSIGNEE_ADDED" as const,
+            entityType: "AUDIT" as const,
+            entityId: session.id,
+            auditSessionId: session.id,
+            targetUserId,
+          })),
+          tx
+        );
+      }
+
+      const sessionWithAssignments = await tx.auditSession.findFirst({
+        where: { id: session.id, organizationId },
+        include: {
+          assignments: true,
+        },
+      });
+
+      if (!sessionWithAssignments) {
+        throw new ShelfError({
+          cause: null,
+          message: "Unable to load the newly created audit session.",
+          label,
+          additionalData: { sessionId: session.id },
+        });
+      }
+
+      // Create automatic note for audit creation
+      await createAuditCreationNote({
+        auditSessionId: session.id,
+        createdById,
+        expectedAssetCount: assets.length,
+        tx,
+      });
+
+      // Activity event: AUDIT_CREATED.
+      await recordEvent(
+        {
           organizationId,
           actorUserId: createdById,
-          action: "AUDIT_ASSIGNEE_ADDED" as const,
-          entityType: "AUDIT" as const,
+          action: "AUDIT_CREATED",
+          entityType: "AUDIT",
           entityId: session.id,
           auditSessionId: session.id,
-          targetUserId,
-        })),
+          meta: { expectedAssetCount: assets.length },
+        },
         tx
       );
-    }
 
-    // Create automatic note for audit creation
-    await createAuditCreationNote({
-      auditSessionId: session.id,
-      createdById,
-      expectedAssetCount: assets.length,
-      tx,
-    });
-
-    // Activity event: AUDIT_CREATED.
-    await recordEvent(
-      {
-        organizationId,
-        actorUserId: createdById,
-        action: "AUDIT_CREATED",
-        entityType: "AUDIT",
-        entityId: session.id,
-        auditSessionId: session.id,
-        meta: { expectedAssetCount: assets.length },
-      },
-      tx
-    );
-
-    return session;
-  });
-
-  let addedCount = 0;
-  let incomplete: CreateAuditSessionResult["incomplete"] = null;
-  try {
-    await addExpectedAuditAssetsInChunks({
-      auditSessionId: session.id,
-      assetIds: assets.map((asset) => asset.id),
-      organizationId,
-      userId: createdById,
-      audit: { id: session.id, name: session.name, scopeMeta },
-      // AUDIT_CREATED, recorded above, already covers the starting assets.
-      recordAddedEvents: false,
-      // The audit is visible once its first transaction commits, and a first
-      // scan may start it before every chunk lands. Its starting scope is
-      // still written then, so starting it early never cuts the scope.
-      allowedStatuses: [AuditStatus.PENDING, AuditStatus.ACTIVE],
-      onChunkWritten: (ids) => {
-        addedCount += ids.length;
-      },
-    });
-  } catch (cause) {
-    // The audit and its assignees are committed: report the shortfall to the
-    // caller instead of throwing, so it still notifies the assignees and
-    // schedules reminders for the audit that exists.
-    Logger.error(
-      new ShelfError({
-        cause,
-        message: "An audit was created without every asset",
-        additionalData: {
+      // Fetch the created audit assets to get their IDs
+      const createdAuditAssets = await tx.auditAsset.findMany({
+        where: {
           auditSessionId: session.id,
-          organizationId,
-          addedCount,
-          expectedCount: assets.length,
+          expected: true,
         },
-        label,
-      })
-    );
-    incomplete = { addedCount, expectedCount: assets.length };
-    // The creation note above states the full selection; correct the record.
-    // Best effort: the audit already exists, and its counts are right.
-    await createAuditIncompleteCreationNote({
-      auditSessionId: session.id,
-      createdById,
-      addedCount,
-      expectedCount: assets.length,
-      tx: db,
-    }).catch((noteCause: unknown) =>
-      Logger.error(
-        new ShelfError({
-          cause: noteCause,
-          message: "Could not record an incomplete audit creation",
-          additionalData: { auditSessionId: session.id, organizationId },
-          label,
-        })
-      )
-    );
-  }
+        select: {
+          id: true,
+          assetId: true,
+        },
+      });
 
-  const [sessionWithAssignments, createdAuditAssets] = await Promise.all([
-    db.auditSession.findFirst({
-      where: { id: session.id, organizationId },
-      include: { assignments: true },
-    }),
-    db.auditAsset.findMany({
-      where: { auditSessionId: session.id, expected: true },
-      select: { id: true, assetId: true, expectedQuantity: true },
-    }),
-  ]);
+      // Create a map for quick lookup
+      const auditAssetMap = new Map(
+        createdAuditAssets.map((aa) => [aa.assetId, aa.id])
+      );
 
-  if (!sessionWithAssignments) {
-    throw new ShelfError({
-      cause: null,
-      message: "Unable to load the newly created audit session.",
-      label,
-      additionalData: { sessionId: session.id },
-    });
-  }
+      // One note on each asset's own timeline, in this transaction so a
+      // failure rolls the audit back instead of leaving it half recorded.
+      await createAssetNotesForAuditAddition(
+        {
+          assetIds: assets.map((asset) => asset.id),
+          userId: createdById,
+          organizationId,
+          audit: { id: session.id, name: session.name },
+        },
+        tx
+      );
 
-  const auditAssetByAssetId = new Map(
-    createdAuditAssets.map((row) => [row.assetId, row])
+      return {
+        session: sessionWithAssignments,
+        expectedAssets: assets.map((asset) => ({
+          id: asset.id,
+          name: asset.title,
+          auditAssetId: auditAssetMap.get(asset.id) ?? "",
+          expectedQuantity: expectedQuantities.get(asset.id) ?? null,
+          foundQuantity: null,
+          unitOfMeasure: asset.unitOfMeasure,
+          status: AuditAssetStatus.PENDING,
+        })),
+      } satisfies CreateAuditSessionResult;
+    },
+    // The asset rows, the membership check, the assignee events and the
+    // notes all share this transaction; a large audit outgrows the 5s default.
+    { timeout: 15_000 }
   );
 
-  return {
-    session: sessionWithAssignments,
-    expectedAssets: assets.map((asset) => ({
-      id: asset.id,
-      name: asset.title,
-      auditAssetId: auditAssetByAssetId.get(asset.id)?.id ?? "",
-      expectedQuantity:
-        auditAssetByAssetId.get(asset.id)?.expectedQuantity ?? null,
-      foundQuantity: null,
-      unitOfMeasure: asset.unitOfMeasure,
-      status: AuditAssetStatus.PENDING,
-    })),
-    incomplete,
-  } satisfies CreateAuditSessionResult;
+  return result;
 }
 
 /**
@@ -3927,203 +3900,161 @@ export async function getPendingAuditsForOrganization({
 }
 
 /**
- * Audit asset rows written per transaction. An audit may cover a whole
- * workspace, so its rows (and the event and note per asset) are written in
- * transactions of this size: each one holds a pooled connection and the audit
- * row's lock for a bounded time, however many assets the audit has.
+ * Audit asset rows written per transaction when assets are added to an
+ * existing audit. A selection may cover a whole workspace, so its rows (and
+ * the event and note per asset) are written in transactions of this size:
+ * each one holds a pooled connection and the audit row's lock for a bounded
+ * time, however many assets are added.
  */
 export const AUDIT_ASSET_WRITE_CHUNK_SIZE = 1_000;
 
 /**
- * Adds assets to a pending audit as expected rows, in transactions of
- * {@link AUDIT_ASSET_WRITE_CHUNK_SIZE} assets.
+ * Writes expected rows for `assetIds` into a pending audit, inside `tx`.
  *
- * Each transaction skips assets already in the audit, proves the rest belong
- * to the workspace, writes their rows with an expected-quantity snapshot,
- * raises the audit's counts by the rows it wrote (refusing unless the audit is
- * still pending), and writes one note on each asset's timeline. A failure
- * rolls back only its own chunk: earlier chunks stay, counts included, and
- * running the add again skips them.
+ * Skips assets already in the audit, proves the rest belong to the workspace,
+ * inserts their rows with an expected-quantity snapshot, raises the audit's
+ * counts by the rows it inserted (refusing unless the audit is still
+ * pending), and records one event and one timeline note per asset. A row another
+ * writer inserted between the duplicate read and the insert is skipped and
+ * left to that writer's count.
  *
+ * @param tx - The transaction the rows commit or roll back with
  * @param args.auditSessionId - The audit receiving the assets
- * @param args.assetIds - Assets to add; duplicates of existing rows are skipped
+ * @param args.assetIds - Assets to add, without repeats
  * @param args.organizationId - The caller's workspace
  * @param args.userId - Who adds them (event actor and note author)
  * @param args.audit - The audit's id, name and stored scope (for notes and
  *   the expected-quantity snapshot)
- * @param args.recordAddedEvents - Record an `AUDIT_ASSETS_ADDED` event per
- *   asset; off when the assets arrive with the audit's creation
- * @param args.allowedStatuses - Audit statuses a chunk may still write into;
- *   a chunk refused by the status guard rolls back
+ * @returns The ids of the assets this call inserted
+ * @throws {ShelfError} When an asset is outside the workspace or the audit is
+ *   no longer pending
+ */
+async function writeExpectedAuditAssets(
+  tx: Omit<ExtendedPrismaClient, ITXClientDenyList>,
+  {
+    auditSessionId,
+    assetIds,
+    organizationId,
+    userId,
+    audit,
+  }: {
+    auditSessionId: string;
+    assetIds: string[];
+    organizationId: string;
+    userId: string;
+    audit: { id: string; name: string; scopeMeta: unknown };
+  }
+): Promise<string[]> {
+  const existing = await tx.auditAsset.findMany({
+    where: { auditSessionId, assetId: { in: assetIds } },
+    select: { assetId: true },
+  });
+  const existingIds = new Set(existing.map((row) => row.assetId));
+  const newIds = assetIds.filter((id) => !existingIds.has(id));
+  if (newIds.length === 0) return newIds;
+
+  // why: assetIds come from request input. Prove every one belongs to the
+  // caller's org before connecting them to the audit, so no request can
+  // attach another workspace's assets to its audit.
+  await assertAssetsBelongToOrg({ assetIds: newIds, organizationId }, tx);
+
+  const newAssets = await tx.asset.findMany({
+    // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: reads the unit snapshot of assets already proven to be in the org; an archived asset added to an audit is counted like any other
+    where: { id: { in: newIds }, organizationId },
+    select: { id: true, type: true, quantity: true },
+  });
+  const expectedQuantityById = await snapshotExpectedQuantities(
+    newAssets,
+    auditUnitScope(audit.scopeMeta),
+    tx
+  );
+
+  // A concurrent add can insert some of these rows between the read above and
+  // this write. Skip those conflicts and keep only the rows inserted here, so
+  // counts, events and notes cover each asset once.
+  const inserted = await tx.auditAsset.createManyAndReturn({
+    data: newIds.map((assetId) => ({
+      auditSessionId,
+      assetId,
+      expected: true,
+      status: AuditAssetStatus.PENDING,
+      expectedQuantity: expectedQuantityById.get(assetId) ?? null,
+    })),
+    skipDuplicates: true,
+    select: { assetId: true },
+  });
+  const insertedIds = inserted.map((row) => row.assetId);
+  if (insertedIds.length === 0) return insertedIds;
+
+  // Raise the counts only while the audit is still pending; a refusal rolls
+  // back these rows with it.
+  await updateAuditSessionWhileInStatus(tx, {
+    auditSessionId,
+    organizationId,
+    allowedStatuses: [AuditStatus.PENDING],
+    data: {
+      expectedAssetCount: { increment: insertedIds.length },
+      missingAssetCount: { increment: insertedIds.length },
+    },
+  });
+
+  await recordEvents(
+    insertedIds.map((assetId) => ({
+      organizationId,
+      actorUserId: userId,
+      action: "AUDIT_ASSETS_ADDED" as const,
+      entityType: "AUDIT" as const,
+      entityId: auditSessionId,
+      auditSessionId,
+      assetId,
+    })),
+    tx
+  );
+
+  await createAssetNotesForAuditAddition(
+    {
+      assetIds: insertedIds,
+      userId,
+      organizationId,
+      audit: { id: audit.id, name: audit.name },
+    },
+    tx
+  );
+
+  return insertedIds;
+}
+
+/**
+ * Adds assets to a pending audit in transactions of
+ * {@link AUDIT_ASSET_WRITE_CHUNK_SIZE} assets, each written by
+ * {@link writeExpectedAuditAssets}. A failure rolls back only its own chunk:
+ * earlier chunks stay, counts included, and running the add again skips them.
+ *
+ * @param args.assetIds - Assets to add; repeats and assets already in the
+ *   audit are skipped
  * @param args.onChunkWritten - Called after each chunk commits, with the ids
  *   it added and how many input ids it covered (added plus already present)
  * @returns The ids of the assets added, in input order
  * @throws {ShelfError} When a chunk fails; earlier chunks stay committed
  */
 async function addExpectedAuditAssetsInChunks({
-  auditSessionId,
-  assetIds,
-  organizationId,
-  userId,
-  audit,
-  recordAddedEvents,
-  allowedStatuses,
   onChunkWritten,
-}: {
-  auditSessionId: string;
-  assetIds: string[];
-  organizationId: string;
-  userId: string;
-  audit: { id: string; name: string; scopeMeta: unknown };
-  recordAddedEvents: boolean;
-  allowedStatuses: AuditStatus[];
+  assetIds,
+  ...args
+}: Parameters<typeof writeExpectedAuditAssets>[1] & {
   onChunkWritten: (addedIds: string[], processedCount: number) => void;
 }): Promise<string[]> {
   const added: string[] = [];
-
   // One row per asset: a repeated id must not count, note or event twice.
   const uniqueAssetIds = Array.from(new Set(assetIds));
 
   for (const chunkIds of chunk(uniqueAssetIds, AUDIT_ASSET_WRITE_CHUNK_SIZE)) {
-    const chunkAdded = await db.$transaction(async (tx) => {
-      /** Reads this audit's rows for `ids` that are not yet expected. */
-      const readStrays = (ids: string[]) =>
-        tx.auditAsset.findMany({
-          where: { auditSessionId, assetId: { in: ids }, expected: false },
-          select: { id: true, assetId: true, expected: true, status: true },
-        });
-
-      const existing = await tx.auditAsset.findMany({
-        where: { auditSessionId, assetId: { in: chunkIds } },
-        select: { id: true, assetId: true, expected: true, status: true },
-      });
-      const existingIds = new Set(existing.map((row) => row.assetId));
-      // Assets with no row yet get an expected row.
-      const newIds = chunkIds.filter((id) => !existingIds.has(id));
-      // A selected asset with an UNEXPECTED row was scanned before its chunk
-      // landed (a started audit keeps receiving its starting scope). It is in
-      // scope, so its row becomes expected: found if it was scanned, pending
-      // otherwise. Skipping it would complete the audit over a smaller scope.
-      const strays = existing.filter((row) => !row.expected);
-      const candidateIds = [...newIds, ...strays.map((row) => row.assetId)];
-      if (candidateIds.length === 0) return candidateIds;
-
-      // why: assetIds come from request input. Prove every one belongs to the
-      // caller's org before connecting them to the audit, so no request can
-      // attach another workspace's assets to its audit.
-      await assertAssetsBelongToOrg(
-        { assetIds: candidateIds, organizationId },
-        tx
-      );
-
-      const newAssets = await tx.asset.findMany({
-        // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: reads the unit snapshot of assets already proven to be in the org; an archived asset added to an audit is counted like any other
-        where: { id: { in: candidateIds }, organizationId },
-        select: { id: true, type: true, quantity: true },
-      });
-      const expectedQuantityById = await snapshotExpectedQuantities(
-        newAssets,
-        auditUnitScope(audit.scopeMeta),
-        tx
-      );
-
-      // The assets this chunk brings into scope: rows it inserts and rows it
-      // converts. Counts, events and notes cover exactly these.
-      const coveredIds: string[] = [];
-
-      if (newIds.length > 0) {
-        // A scan, or a concurrent add, can insert a row between the read above
-        // and this write. Skip conflicts instead of failing the chunk and keep
-        // only the rows this write inserted; a conflicting row a scan won is
-        // converted with the other strays below, and one a concurrent add
-        // wrote is already in scope and counted by that add.
-        const inserted = await tx.auditAsset.createManyAndReturn({
-          data: newIds.map((assetId) => ({
-            auditSessionId,
-            assetId,
-            expected: true,
-            status: AuditAssetStatus.PENDING,
-            expectedQuantity: expectedQuantityById.get(assetId) ?? null,
-          })),
-          skipDuplicates: true,
-          select: { assetId: true },
-        });
-        coveredIds.push(...inserted.map((row) => row.assetId));
-        if (inserted.length < newIds.length) {
-          const insertedIds = new Set(coveredIds);
-          strays.push(
-            ...(await readStrays(newIds.filter((id) => !insertedIds.has(id))))
-          );
-        }
-      }
-
-      // Few rows at most (scans that beat their chunk), so one write each. The
-      // `expected: false` guard leaves a row another writer already converted.
-      let straysFound = 0;
-      for (const stray of strays) {
-        const wasScanned = stray.status === AuditAssetStatus.UNEXPECTED;
-        const converted = await tx.auditAsset.updateMany({
-          where: { id: stray.id, expected: false },
-          data: {
-            expected: true,
-            status: wasScanned
-              ? AuditAssetStatus.FOUND
-              : AuditAssetStatus.PENDING,
-            expectedQuantity: expectedQuantityById.get(stray.assetId) ?? null,
-          },
-        });
-        if (converted.count === 0) continue;
-        coveredIds.push(stray.assetId);
-        if (wasScanned) straysFound += 1;
-      }
-
-      if (coveredIds.length === 0) return coveredIds;
-
-      // Raise the counts only while the audit is in an allowed status; a
-      // refusal rolls back this chunk's rows with it.
-      await updateAuditSessionWhileInStatus(tx, {
-        auditSessionId,
-        organizationId,
-        allowedStatuses,
-        data: {
-          expectedAssetCount: { increment: coveredIds.length },
-          missingAssetCount: { increment: coveredIds.length - straysFound },
-          ...(straysFound > 0
-            ? {
-                foundAssetCount: { increment: straysFound },
-                unexpectedAssetCount: { decrement: straysFound },
-              }
-            : {}),
-        },
-      });
-
-      if (recordAddedEvents) {
-        await recordEvents(
-          coveredIds.map((assetId) => ({
-            organizationId,
-            actorUserId: userId,
-            action: "AUDIT_ASSETS_ADDED" as const,
-            entityType: "AUDIT" as const,
-            entityId: auditSessionId,
-            auditSessionId,
-            assetId,
-          })),
-          tx
-        );
-      }
-
-      await createAssetNotesForAuditAddition(
-        {
-          assetIds: coveredIds,
-          userId,
-          organizationId,
-          audit: { id: audit.id, name: audit.name },
-        },
-        tx
-      );
-
-      return coveredIds;
-    });
+    const chunkAdded = await db.$transaction(
+      (tx) => writeExpectedAuditAssets(tx, { ...args, assetIds: chunkIds }),
+      // A chunk writes up to its size in rows, events and notes; the 5s
+      // default is too short when the pool is busy.
+      LONG_TRANSACTION_OPTIONS
+    );
 
     added.push(...chunkAdded);
     onChunkWritten(chunkAdded, chunkIds.length);
@@ -4213,9 +4144,6 @@ export async function addAssetsToAudit({
       organizationId,
       userId,
       audit,
-      recordAddedEvents: true,
-      // Adding assets is part of setting an audit up: pending audits only.
-      allowedStatuses: [AuditStatus.PENDING],
       onChunkWritten: (ids, processed) => {
         addedIds.push(...ids);
         processedCount += processed;
@@ -5283,8 +5211,6 @@ export const DUPLICATE_AUDIT_ALLOWED_STATUSES = [
 export type DuplicateAuditResult = {
   /** The newly created audit session. */
   newSession: AuditSession;
-  /** Set when only some assets were written; see `CreateAuditSessionResult`. */
-  incomplete: CreateAuditSessionResult["incomplete"];
   /** Number of assets that were dropped because they no longer exist. */
   droppedAssetCount: number;
   /** Total number of assets in the original audit. */
@@ -5392,7 +5318,7 @@ export async function duplicateAuditSession({
       });
     }
 
-    const { session: newSession, incomplete } = await createAuditSession({
+    const { session: newSession } = await createAuditSession({
       name: `${originalAudit.name} (Copy)`,
       description: originalAudit.description,
       assetIds: resolvedAssetIds,
@@ -5411,7 +5337,6 @@ export async function duplicateAuditSession({
 
     return {
       newSession,
-      incomplete,
       droppedAssetCount,
       originalAssetCount,
       // Read from the rows written, so it names exactly who was assigned.

@@ -11,8 +11,9 @@
  * oversized selection is detectable without counting), then call
  * {@link assertWithinSelectAllLimit} on the result.
  *
- * Actions that are expected to cover a whole workspace (starting an audit,
- * adding assets to one) skip the cap and write in bounded chunks instead.
+ * Actions that are expected to cover a whole workspace skip the cap: starting
+ * an audit writes its rows as bulk inserts, and adding assets to one writes
+ * them in bounded chunks.
  *
  * @see {@link file://./../modules/asset/bulk-operations-helper.server.ts}
  */
