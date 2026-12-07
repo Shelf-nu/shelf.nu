@@ -798,9 +798,9 @@ const JOB_PUBLISH_FLOOR_MS = 30_000;
  *   {@link JOB_PUBLISH_FLOOR_MS} from now fires at that floor instead
  * @param params.expected - The booking state this job was planned for. The
  *   reference is stored only while the booking still has this end, this
- *   reference and this status; otherwise a concurrent
- *   write has changed the booking, so the new job is cancelled, the drop is
- *   logged and the booking left as it is. Required: an unguarded write could
+ *   reference, this status and, when `from` is given, this start; otherwise a
+ *   concurrent write has changed the booking, so the new job is cancelled,
+ *   the drop is logged and the booking left as it is. Required: an unguarded write could
  *   overwrite a job a concurrent flow stored, leaving it uncancellable.
  * @returns `true` when the job was stored on the booking, `false` when the
  *   `expected` guard dropped it
@@ -817,6 +817,8 @@ export async function scheduleNextBookingJob({
     to: Date;
     activeSchedulerReference: string | null;
     status: BookingStatus;
+    /** The start the job was planned for, when its timing follows it. */
+    from?: Date;
   };
 }): Promise<boolean> {
   try {
@@ -840,6 +842,7 @@ export async function scheduleNextBookingJob({
         to: expected.to,
         activeSchedulerReference: expected.activeSchedulerReference,
         status: expected.status,
+        ...(expected.from ? { from: expected.from } : {}),
       },
       data: { activeSchedulerReference: id },
     });
@@ -2947,10 +2950,14 @@ export async function reserveBooking({
           eventType: BOOKING_SCHEDULER_EVENTS_ENUM.checkoutReminder,
         },
         when,
+        // The reminder fires an hour before this start, so it is stored only
+        // while the booking still holds this reservation, not a later one of
+        // the same booking with another start.
         expected: {
           to: updatedBooking.to,
           activeSchedulerReference: updatedBooking.activeSchedulerReference,
           status: BookingStatus.RESERVED,
+          from: updatedBooking.from,
         },
       });
     }

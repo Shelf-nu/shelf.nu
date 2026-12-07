@@ -4775,11 +4775,13 @@ describe("reserveBooking", () => {
     await reserveBooking(mockReserveParams);
 
     // The reservation starts a month out, so the checkout reminder is queued;
-    // a flow that stored its own job meanwhile keeps it.
+    // a flow that stored its own job meanwhile keeps it, and so does a later
+    // reservation of the same booking with another start.
     expect(db.booking.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
           id: "booking-1",
+          from: mockReserveParams.from,
           to: futureToDate,
           activeSchedulerReference: null,
           status: BookingStatus.RESERVED,
