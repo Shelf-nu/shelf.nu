@@ -276,6 +276,10 @@ export const BOOKINGS_LIST_ASSETS_INCLUDE = {
       id: true,
       quantity: true,
       assetKitId: true,
+      // The slice's own record of going out: the drawer counts a slice sent
+      // out with the Check out button from these, as it writes no session.
+      checkedOutAt: true,
+      checkedOutQuantity: true,
       asset: {
         select: {
           title: true,
