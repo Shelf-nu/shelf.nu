@@ -3981,8 +3981,18 @@ async function addExpectedAuditAssetsInChunks({
 }): Promise<string[]> {
   const added: string[] = [];
 
-  for (const chunkIds of chunk(assetIds, AUDIT_ASSET_WRITE_CHUNK_SIZE)) {
+  // One row per asset: a repeated id must not count, note or event twice.
+  const uniqueAssetIds = Array.from(new Set(assetIds));
+
+  for (const chunkIds of chunk(uniqueAssetIds, AUDIT_ASSET_WRITE_CHUNK_SIZE)) {
     const chunkAdded = await db.$transaction(async (tx) => {
+      /** Reads this audit's rows for `ids` that are not yet expected. */
+      const readStrays = (ids: string[]) =>
+        tx.auditAsset.findMany({
+          where: { auditSessionId, assetId: { in: ids }, expected: false },
+          select: { id: true, assetId: true, expected: true, status: true },
+        });
+
       const existing = await tx.auditAsset.findMany({
         where: { auditSessionId, assetId: { in: chunkIds } },
         select: { id: true, assetId: true, expected: true, status: true },
@@ -3995,20 +4005,20 @@ async function addExpectedAuditAssetsInChunks({
       // scope, so its row becomes expected: found if it was scanned, pending
       // otherwise. Skipping it would complete the audit over a smaller scope.
       const strays = existing.filter((row) => !row.expected);
-      const scopedIds = [...newIds, ...strays.map((row) => row.assetId)];
-      if (scopedIds.length === 0) return scopedIds;
+      const candidateIds = [...newIds, ...strays.map((row) => row.assetId)];
+      if (candidateIds.length === 0) return candidateIds;
 
       // why: assetIds come from request input. Prove every one belongs to the
       // caller's org before connecting them to the audit, so no request can
       // attach another workspace's assets to its audit.
       await assertAssetsBelongToOrg(
-        { assetIds: scopedIds, organizationId },
+        { assetIds: candidateIds, organizationId },
         tx
       );
 
       const newAssets = await tx.asset.findMany({
         // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: reads the unit snapshot of assets already proven to be in the org; an archived asset added to an audit is counted like any other
-        where: { id: { in: scopedIds }, organizationId },
+        where: { id: { in: candidateIds }, organizationId },
         select: { id: true, type: true, quantity: true },
       });
       const expectedQuantityById = await snapshotExpectedQuantities(
@@ -4017,11 +4027,17 @@ async function addExpectedAuditAssetsInChunks({
         tx
       );
 
+      // The assets this chunk brings into scope: rows it inserts and rows it
+      // converts. Counts, events and notes cover exactly these.
+      const coveredIds: string[] = [];
+
       if (newIds.length > 0) {
-        // A scan can insert its UNEXPECTED row between the read above and this
-        // write. Skip conflicts instead of failing the chunk, then pick up any
-        // row a scan won, so it is converted with the other strays below.
-        const created = await tx.auditAsset.createMany({
+        // A scan, or a concurrent add, can insert a row between the read above
+        // and this write. Skip conflicts instead of failing the chunk and keep
+        // only the rows this write inserted; a conflicting row a scan won is
+        // converted with the other strays below, and one a concurrent add
+        // wrote is already in scope and counted by that add.
+        const inserted = await tx.auditAsset.createManyAndReturn({
           data: newIds.map((assetId) => ({
             auditSessionId,
             assetId,
@@ -4030,33 +4046,24 @@ async function addExpectedAuditAssetsInChunks({
             expectedQuantity: expectedQuantityById.get(assetId) ?? null,
           })),
           skipDuplicates: true,
+          select: { assetId: true },
         });
-        if (created.count < newIds.length) {
+        coveredIds.push(...inserted.map((row) => row.assetId));
+        if (inserted.length < newIds.length) {
+          const insertedIds = new Set(coveredIds);
           strays.push(
-            ...(await tx.auditAsset.findMany({
-              where: {
-                auditSessionId,
-                assetId: { in: newIds },
-                expected: false,
-              },
-              select: {
-                id: true,
-                assetId: true,
-                expected: true,
-                status: true,
-              },
-            }))
+            ...(await readStrays(newIds.filter((id) => !insertedIds.has(id))))
           );
         }
       }
 
-      // Few rows at most (scans that beat their chunk), so one write each.
+      // Few rows at most (scans that beat their chunk), so one write each. The
+      // `expected: false` guard leaves a row another writer already converted.
       let straysFound = 0;
       for (const stray of strays) {
         const wasScanned = stray.status === AuditAssetStatus.UNEXPECTED;
-        if (wasScanned) straysFound += 1;
-        await tx.auditAsset.update({
-          where: { id: stray.id },
+        const converted = await tx.auditAsset.updateMany({
+          where: { id: stray.id, expected: false },
           data: {
             expected: true,
             status: wasScanned
@@ -4065,7 +4072,12 @@ async function addExpectedAuditAssetsInChunks({
             expectedQuantity: expectedQuantityById.get(stray.assetId) ?? null,
           },
         });
+        if (converted.count === 0) continue;
+        coveredIds.push(stray.assetId);
+        if (wasScanned) straysFound += 1;
       }
+
+      if (coveredIds.length === 0) return coveredIds;
 
       // Raise the counts only while the audit is in an allowed status; a
       // refusal rolls back this chunk's rows with it.
@@ -4074,8 +4086,8 @@ async function addExpectedAuditAssetsInChunks({
         organizationId,
         allowedStatuses,
         data: {
-          expectedAssetCount: { increment: scopedIds.length },
-          missingAssetCount: { increment: scopedIds.length - straysFound },
+          expectedAssetCount: { increment: coveredIds.length },
+          missingAssetCount: { increment: coveredIds.length - straysFound },
           ...(straysFound > 0
             ? {
                 foundAssetCount: { increment: straysFound },
@@ -4087,7 +4099,7 @@ async function addExpectedAuditAssetsInChunks({
 
       if (recordAddedEvents) {
         await recordEvents(
-          scopedIds.map((assetId) => ({
+          coveredIds.map((assetId) => ({
             organizationId,
             actorUserId: userId,
             action: "AUDIT_ASSETS_ADDED" as const,
@@ -4102,7 +4114,7 @@ async function addExpectedAuditAssetsInChunks({
 
       await createAssetNotesForAuditAddition(
         {
-          assetIds: scopedIds,
+          assetIds: coveredIds,
           userId,
           organizationId,
           audit: { id: audit.id, name: audit.name },
@@ -4110,7 +4122,7 @@ async function addExpectedAuditAssetsInChunks({
         tx
       );
 
-      return scopedIds;
+      return coveredIds;
     });
 
     added.push(...chunkAdded);
