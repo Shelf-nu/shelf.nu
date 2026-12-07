@@ -898,6 +898,7 @@ describe("check-in reminder and overdue chain after an end-date change", () => {
       to: SHORTENED_END,
       organizationId: "org-1",
       custodianUserId: "user-1",
+      activeSchedulerReference: "job-checkin-reminder",
       _count: { bookingAssets: 1 },
     };
   }
@@ -917,6 +918,8 @@ describe("check-in reminder and overdue chain after an end-date change", () => {
     });
 
     expect(sendCheckinReminder).toHaveBeenCalledTimes(1);
+    // Stored only while the booking is still the ongoing one this reminder
+    // read, so a check-in racing the job keeps its own job.
     expect(scheduleNextBookingJob).toHaveBeenCalledWith({
       data: {
         id: "booking-1",
@@ -924,6 +927,11 @@ describe("check-in reminder and overdue chain after an end-date change", () => {
         eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueHandler,
       },
       when: SHORTENED_END,
+      expected: {
+        to: SHORTENED_END,
+        activeSchedulerReference: "job-checkin-reminder",
+        status: BookingStatus.ONGOING,
+      },
     });
   });
 

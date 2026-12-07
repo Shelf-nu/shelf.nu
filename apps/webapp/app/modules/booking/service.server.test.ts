@@ -4739,6 +4739,55 @@ describe("reserveBooking", () => {
     expect(result).toEqual(reservedBooking);
   });
 
+  it("stores the checkout reminder only while the reserved booking is unchanged", async () => {
+    expect.assertions(1);
+    const mockBooking = {
+      ...mockBookingData,
+      status: BookingStatus.DRAFT,
+      from: mockReserveParams.from,
+      to: mockReserveParams.to,
+      bookingAssets: [
+        {
+          asset: {
+            id: "asset-1",
+            title: "Asset 1",
+            status: "AVAILABLE",
+            availableToBook: true,
+            bookingAssets: [],
+          },
+          assetId: "asset-1",
+          quantity: 1,
+          id: "ba-reserve-guard",
+          checkedOutAt: null,
+          checkedInAt: null,
+        },
+      ],
+    };
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue(mockBooking);
+    //@ts-expect-error missing vitest type
+    db.booking.update.mockResolvedValue({
+      ...mockBooking,
+      status: BookingStatus.RESERVED,
+      activeSchedulerReference: null,
+    });
+
+    await reserveBooking(mockReserveParams);
+
+    // The reservation starts a month out, so the checkout reminder is queued;
+    // a flow that stored its own job meanwhile keeps it.
+    expect(db.booking.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id: "booking-1",
+          to: futureToDate,
+          activeSchedulerReference: null,
+          status: BookingStatus.RESERVED,
+        },
+      })
+    );
+  });
+
   it("refuses when the locked row is no longer a draft", async () => {
     // why: a reservation or check-out that committed after the read before
     // the transaction must not be overwritten by this one.
@@ -5865,6 +5914,51 @@ describe("checkoutBooking", () => {
     /** Assert observable behavior: the result is the fully hydrated
      * booking returned by the post-commit findUniqueOrThrow. */
     expect(result).toEqual(hydratedBooking);
+  });
+
+  it("stores the check-in reminder only while the booking still holds the job it was checked out with", async () => {
+    expect.assertions(1);
+    const mockBooking = {
+      ...mockBookingData,
+      status: BookingStatus.RESERVED,
+      activeSchedulerReference: "job-checkout-reminder",
+      bookingAssets: [
+        {
+          asset: {
+            id: "asset-1",
+            assetKits: [],
+            title: "Asset 1",
+            status: "AVAILABLE",
+            bookingAssets: [],
+          },
+          assetId: "asset-1",
+          quantity: 1,
+          id: "ba-guard",
+          checkedOutAt: null,
+          checkedInAt: null,
+        },
+      ],
+    };
+    (db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>)
+      .mockResolvedValueOnce(mockBooking)
+      .mockResolvedValueOnce({ ...mockBooking, status: BookingStatus.ONGOING });
+    //@ts-expect-error missing vitest type
+    db.booking.update.mockResolvedValue({ id: "booking-1" });
+
+    await checkoutBooking(mockCheckoutParams);
+
+    // A flow that stored its own job meanwhile keeps it: the reminder is
+    // stored only against the end, job and status this check-out read.
+    expect(db.booking.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id: "booking-1",
+          to: futureToDate,
+          activeSchedulerReference: "job-checkout-reminder",
+          status: BookingStatus.ONGOING,
+        },
+      })
+    );
   });
 
   describe("expired reservation", () => {
@@ -9347,6 +9441,58 @@ describe("checkinBooking", () => {
       }),
       expect.any(Object),
       expect.any(Date)
+    );
+  });
+
+  it("stores the auto-archive job only while the checked-in booking is unchanged", async () => {
+    expect.assertions(1);
+    const mockBooking = {
+      ...mockBookingData,
+      status: BookingStatus.ONGOING,
+      activeSchedulerReference: "job-overdue",
+      bookingAssets: [
+        {
+          asset: {
+            id: "asset-1",
+            assetKits: [],
+            status: AssetStatus.CHECKED_OUT,
+            bookingAssets: [
+              { booking: { id: "booking-1", status: BookingStatus.ONGOING } },
+            ],
+          },
+          assetId: "asset-1",
+          quantity: 1,
+          id: "ba-archive-guard",
+          checkedOutAt: new Date("2026-01-01T10:00:00.000Z"),
+          checkedInAt: null,
+        },
+      ],
+      partialCheckins: [],
+    };
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue(mockBooking);
+    //@ts-expect-error missing vitest type
+    db.booking.update.mockResolvedValue({
+      ...mockBooking,
+      status: BookingStatus.COMPLETE,
+    });
+    //@ts-expect-error missing vitest type
+    db.bookingSettings.findUnique.mockResolvedValue({
+      autoArchiveBookings: true,
+      autoArchiveDays: 3,
+    });
+
+    await checkinBooking(mockCheckinParams);
+
+    expect(db.booking.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id: "booking-1",
+          to: futureToDate,
+          activeSchedulerReference: "job-overdue",
+          status: BookingStatus.COMPLETE,
+        },
+      })
     );
   });
 

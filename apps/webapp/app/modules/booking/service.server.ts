@@ -2935,6 +2935,11 @@ export async function reserveBooking({
           eventType: BOOKING_SCHEDULER_EVENTS_ENUM.checkoutReminder,
         },
         when,
+        expected: {
+          to: updatedBooking.to,
+          activeSchedulerReference: updatedBooking.activeSchedulerReference,
+          status: BookingStatus.RESERVED,
+        },
       });
     }
 
@@ -3161,15 +3166,23 @@ async function scheduleOverdueReminderForBooking(
  *   immediately and an overdue handler is scheduled for `to`.
  * - Otherwise the check-in reminder is scheduled for 1 hour before `to`.
  *
- * @param booking - The effective (post-checkout) booking; must include `id` and
- *   a non-null `to`
+ * Either job is stored only while the booking is still ONGOING with this end
+ * and the job reference read at check-out, so a flow that changed the booking
+ * meanwhile keeps its own job.
+ *
+ * @param booking - The effective (post-checkout) booking: its `id`, its
+ *   non-null `to`, and the `activeSchedulerReference` read with it
  * @param hints - Client hints forwarded to the scheduled jobs and email
  * @param organizationId - Booking's organization (for recipient resolution)
  * @param actorUserId - The user who checked the booking out; an immediate
  *   reminder emails them but does not push them about their own checkout
  */
 async function scheduleCheckinReminderForBooking(
-  booking: { id: string; to: Date | null },
+  booking: {
+    id: string;
+    to: Date | null;
+    activeSchedulerReference: string | null;
+  },
   hints: ClientHint,
   organizationId: string,
   actorUserId: string | undefined
@@ -3178,6 +3191,11 @@ async function scheduleCheckinReminderForBooking(
   if (!effectiveTo) {
     return;
   }
+  const expected = {
+    to: effectiveTo,
+    activeSchedulerReference: booking.activeSchedulerReference,
+    status: BookingStatus.ONGOING,
+  };
 
   /** Calculate the time difference between the booking.to and the current time */
   const { hours } = calcTimeDifference(effectiveTo, new Date());
@@ -3214,6 +3232,7 @@ async function scheduleCheckinReminderForBooking(
         eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueHandler,
       },
       when,
+      expected,
     });
   } else {
     /**
@@ -3230,6 +3249,7 @@ async function scheduleCheckinReminderForBooking(
         eventType: BOOKING_SCHEDULER_EVENTS_ENUM.checkinReminder,
       },
       when,
+      expected,
     });
   }
 }
@@ -4225,7 +4245,11 @@ async function runCheckoutSideEffects({
   // Delegate to the shared scheduler helper so the progressive-checkout path
   // and the full-checkout path use identical scheduling behaviour.
   await scheduleCheckinReminderForBooking(
-    { id: bookingFound.id, to: effectiveTo ?? null },
+    {
+      id: bookingFound.id,
+      to: effectiveTo ?? null,
+      activeSchedulerReference: bookingFound.activeSchedulerReference,
+    },
     hints,
     organizationId,
     userId
@@ -8166,6 +8190,13 @@ export async function checkinBooking({
           eventType: BOOKING_SCHEDULER_EVENTS_ENUM.autoArchiveHandler,
         },
         when,
+        // `cancelScheduler` leaves the cancelled job's id on the row, so the
+        // reference read with the check-in is still the one stored.
+        expected: {
+          to: updatedBooking.to,
+          activeSchedulerReference: updatedBooking.activeSchedulerReference,
+          status: BookingStatus.COMPLETE,
+        },
       });
     }
 
@@ -12538,7 +12569,11 @@ export async function partialCheckoutBooking({
       const effectiveTo = bookingFound.to;
       if (!isExpired && effectiveTo) {
         await scheduleCheckinReminderForBooking(
-          { id: bookingFound.id, to: effectiveTo },
+          {
+            id: bookingFound.id,
+            to: effectiveTo,
+            activeSchedulerReference: bookingFound.activeSchedulerReference,
+          },
           hints,
           organizationId,
           userId

@@ -162,6 +162,8 @@ const checkinReminder = async ({ data }: PgBoss.Job<SchedulerData>) => {
   // Schedule the overdue handler before notifying, so a scheduling failure
   // that makes pg-boss retry the job does not email and push twice. Only an
   // ongoing booking gets one: an OVERDUE or still RESERVED booking does not.
+  // It is stored only while the booking is still the one read here, so a
+  // check-in or extension racing this job keeps its own job.
   if (booking.to && booking.status === BookingStatus.ONGOING) {
     const when = new Date(booking.to);
     await scheduleNextBookingJob({
@@ -170,6 +172,11 @@ const checkinReminder = async ({ data }: PgBoss.Job<SchedulerData>) => {
         eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueHandler,
       },
       when,
+      expected: {
+        to: booking.to,
+        activeSchedulerReference: booking.activeSchedulerReference,
+        status: BookingStatus.ONGOING,
+      },
     });
   }
 
