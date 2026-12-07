@@ -21,7 +21,8 @@ vi.mock("~/modules/asset/service.server", () => ({
   getAllEntriesForCreateAndEdit: vi.fn(),
   getAsset: vi.fn(),
   updateAsset: vi.fn().mockResolvedValue({ id: "asset-1", title: "A" }),
-  updateAssetMainImage: vi.fn().mockResolvedValue(false),
+  uploadAssetMainImage: vi.fn().mockResolvedValue(null),
+  commitAssetMainImage: vi.fn(({ save }: { save: () => unknown }) => save()),
 }));
 // why: custom fields widen the parsed schema through Prisma; an empty set
 // keeps the parse deterministic.

@@ -59,6 +59,9 @@ vitest.mock("~/database/db.server", () => ({
     booking: {
       findUniqueOrThrow: vitest.fn(),
       update: vitest.fn(),
+      // why: the reserve and check-out tails store their next job with a
+      // guarded `updateMany`; one matching row means the job is kept.
+      updateMany: vitest.fn().mockResolvedValue({ count: 1 }),
     },
     bookingAsset: {
       count: vitest.fn().mockResolvedValue(1),
