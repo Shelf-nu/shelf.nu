@@ -39,11 +39,8 @@ import {
   CAMERA_SETTINGS_FALLBACK,
   openAppSettings,
 } from "@/lib/open-app-settings";
-import {
-  openShelfWebUrl,
-  pushIntoTab,
-  returnToBooking,
-} from "@/lib/navigation";
+import { pushIntoTab, returnToBooking } from "@/lib/navigation";
+import { openQrWebPage } from "@/lib/deep-links";
 import { resolveSelfTeamMember } from "@/lib/self-team-member";
 import { TeamMemberPicker } from "@/components/team-member-picker";
 import { LocationPicker } from "@/components/location-picker";
@@ -1058,8 +1055,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               });
             } else if (unclaimedQrId) {
               // Without `qr:update`, their role may not claim, so they keep
-              // the web bridge. Loop-safe in-app browser via
-              // openShelfWebUrl, never Linking.openURL (claimed App Link).
+              // the web bridge, in the in-app browser via openQrWebPage, never
+              // Linking.openURL (claimed App Link).
               setScanResult({
                 type: "not_found",
                 title: "No Asset Linked",
@@ -1069,8 +1066,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
                   label: "Link in Browser",
                   icon: "open-outline",
                   onPress: () => {
-                    void openShelfWebUrl(
-                      `${getApiBaseUrl()}/qr/${unclaimedQrId}`
+                    openQrWebPage(
+                      `${getApiBaseUrl()}/qr/${unclaimedQrId}`,
+                      unclaimedQrId
                     );
                     dismissResult();
                   },
@@ -1582,7 +1580,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               label: "Link in Browser",
               icon: "open-outline",
               onPress: () => {
-                void openShelfWebUrl(`${getApiBaseUrl()}/qr/${qrId}`);
+                openQrWebPage(`${getApiBaseUrl()}/qr/${qrId}`, qrId);
                 dismissResult();
               },
             };
@@ -1599,7 +1597,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               label: "Link in Browser",
               icon: "open-outline",
               onPress: () => {
-                void openShelfWebUrl(`${getApiBaseUrl()}/qr/${qrId}`);
+                openQrWebPage(`${getApiBaseUrl()}/qr/${qrId}`, qrId);
                 dismissResult();
               },
             };
