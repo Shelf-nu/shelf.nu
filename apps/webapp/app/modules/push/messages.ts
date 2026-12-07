@@ -116,6 +116,7 @@ const BOOKING_TITLES: Record<
   CHECKIN_REMINDER: (name) => `🔔 Checkin reminder (${name})`,
   CHECKIN: (name) => `🎉 Booking complete (${name})`,
   OVERDUE: (name) => `⚠️ Overdue booking (${name})`,
+  OVERDUE_REMINDER: (name) => `⚠️ Still overdue (${name})`,
   CANCEL: (name) => `❌ Booking cancelled (${name})`,
   REVERT_TO_DRAFT: (name) => `↩️ Booking reverted to draft (${name})`,
   EXTEND: (name) => `Booking extended (${name})`,
@@ -233,6 +234,8 @@ export const PUSH_MESSAGES: {
   BOOKING_CHECKIN: (c) => bookingPush(c, "CHECKIN", bookingPeriod(c)),
   BOOKING_OVERDUE: (c) =>
     bookingPush(c, "OVERDUE", `Checkin was due on ${c.to}`),
+  BOOKING_OVERDUE_REMINDER: (c) =>
+    bookingPush(c, "OVERDUE_REMINDER", `Checkin was due on ${c.to}`),
   BOOKING_CANCEL: (c) => bookingPush(c, "CANCEL", bookingPeriod(c)),
   BOOKING_REVERT_TO_DRAFT: (c) =>
     bookingPush(c, "REVERT_TO_DRAFT", bookingPeriod(c)),

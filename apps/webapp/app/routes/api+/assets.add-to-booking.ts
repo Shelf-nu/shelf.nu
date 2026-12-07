@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { data, type ActionFunctionArgs } from "react-router";
 import { addAssetsToExistingBookingSchema } from "~/components/assets/assets-index/add-assets-to-existing-booking-dialog";
+import { BOOK_UNDER_SELECT_ALL_REASON } from "~/components/assets/assets-index/book-selected-disabled-reason";
 import {
   processBooking,
   updateBookingAssets,
@@ -11,6 +12,7 @@ import { getClientHint } from "~/utils/client-hints";
 import { sendNotification } from "~/utils/emitter/send-notification.server";
 import { makeShelfError, ShelfError } from "~/utils/error";
 import { assertIsPost, payload, error, parseData } from "~/utils/http.server";
+import { isSelectingAllItems } from "~/utils/list";
 import { wrapLinkForNote, wrapUserLinkForNote } from "~/utils/markdoc-wrappers";
 import {
   PermissionAction,
@@ -45,6 +47,20 @@ export async function action({ request, context }: ActionFunctionArgs) {
         additionalData: { userId },
       }
     );
+
+    // This action takes the posted ids as they are and never expands "select
+    // all" into the filtered list. The lookup behind `processBooking` drops
+    // the marker, which would add only the loaded page, so refuse it.
+    if (isSelectingAllItems(assetsIds.map((assetId) => ({ id: assetId })))) {
+      throw new ShelfError({
+        cause: null,
+        message: BOOK_UNDER_SELECT_ALL_REASON,
+        additionalData: { bookingId: id },
+        label: "Booking",
+        status: 400,
+        shouldBeCaptured: false,
+      });
+    }
 
     let { finalAssetIds, bookingInfo } = await processBooking(
       id,

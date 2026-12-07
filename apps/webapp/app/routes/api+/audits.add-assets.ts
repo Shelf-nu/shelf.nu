@@ -48,8 +48,12 @@ export async function action({ request, context }: ActionFunctionArgs) {
     } = await requirePermission({
       userId,
       request,
+      // Adding assets widens an audit's scope, which is setting the audit up,
+      // not running it: it needs the same grant as creating one. Base and
+      // Self-service hold `audit: update` so they can scan in their audits,
+      // and must never add assets to one.
       entity: PermissionEntity.audit,
-      action: PermissionAction.update,
+      action: PermissionAction.create,
     });
 
     const formData = await request.formData();
@@ -66,10 +70,9 @@ export async function action({ request, context }: ActionFunctionArgs) {
       }
     );
 
-    // `audit: update` authorizes updating audits in general, never THIS audit.
-    // Without this a member limited to assigned audits could widen the scope
-    // of any pending audit in the workspace, adding assets to one they were
-    // never assigned to. Callers who see every audit are unrestricted.
+    // `audit: create` authorizes setting up audits in general, never THIS
+    // audit. A caller limited to assigned audits may only add assets to an
+    // audit they are assigned to; callers who see every audit are unrestricted.
     await requireAuditAssignee({
       auditSessionId: auditId,
       organizationId,
@@ -110,9 +113,8 @@ export async function action({ request, context }: ActionFunctionArgs) {
           canSeeAllCustody: access.custody.seeAll,
           userId,
         }),
-        // `audit: update` is held by BASE and SELF_SERVICE, and the resulting
-        // audit lists the assets it resolved — so a custodian filter here has
-        // to be narrowed to the caller's own custody.
+        // The audit lists every asset resolved here, so a custodian filter is
+        // narrowed to what the caller's custody reach allows.
         allowedTeamMemberIds: await scopeCustodianFilterIds({
           teamMemberIds: new URLSearchParams(currentSearchParams ?? "").getAll(
             "teamMember"
