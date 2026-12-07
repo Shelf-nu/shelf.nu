@@ -457,23 +457,22 @@ describe("a write that updates an unattached barcode by id", () => {
     ]);
   });
 
-  it("updateBarcodes keeps the row it updates", async () => {
-    seed({ id: "left-behind" });
+  it("updateBarcodes refuses it and leaves the row as it was", async () => {
+    // An edit form only sends the ids of the item's own barcodes, so an
+    // unattached row's id is refused rather than written.
+    const leftBehind = seed({ id: "left-behind" });
 
-    await updateBarcodes({
-      ...base,
-      ...asset,
-      barcodes: [
-        { id: "left-behind", type: BarcodeType.DataMatrix, value: VALUE },
-      ],
-    });
+    await expect(
+      updateBarcodes({
+        ...base,
+        ...asset,
+        barcodes: [
+          { id: "left-behind", type: BarcodeType.DataMatrix, value: VALUE },
+        ],
+      })
+    ).rejects.toMatchObject({ status: 400 });
 
-    expect(holders()).toEqual([
-      expect.objectContaining({
-        id: "left-behind",
-        type: BarcodeType.DataMatrix,
-      }),
-    ]);
+    expect(holders()).toEqual([leftBehind]);
   });
 });
 

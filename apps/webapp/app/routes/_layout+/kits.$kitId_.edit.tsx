@@ -18,7 +18,8 @@ import {
 import {
   getKit,
   updateKit,
-  updateKitImage,
+  commitKitImage,
+  uploadKitImage,
   updateKitLocation,
 } from "~/modules/kit/service.server";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
@@ -159,24 +160,34 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       request,
     });
 
-    await Promise.all([
-      updateKit({
-        id: kitId,
-        createdById: userId,
-        name: parsedData.name,
-        description: parsedData.description,
-        organizationId,
-        categoryId: parsedData.category ? parsedData.category : "uncategorized",
-        barcodes,
-        // Don't set locationId here - will be handled by updateKitLocation if changed
-      }),
-      updateKitImage({
-        request,
-        kitId,
-        userId,
-        organizationId,
-      }),
-    ]);
+    /**
+     * The image is stored first and saved in the same `updateKit` call as
+     * the other fields, so a refused edit keeps the old image and
+     * `commitKitImage` removes the stored file.
+     */
+    const uploadedImage = await uploadKitImage({ request, kitId, userId });
+    await commitKitImage({
+      upload: uploadedImage,
+      kitId,
+      organizationId,
+      save: () =>
+        updateKit({
+          id: kitId,
+          createdById: userId,
+          name: parsedData.name,
+          description: parsedData.description,
+          organizationId,
+          categoryId: parsedData.category
+            ? parsedData.category
+            : "uncategorized",
+          barcodes,
+          ...(uploadedImage && {
+            image: uploadedImage.image,
+            imageExpiration: uploadedImage.imageExpiration,
+          }),
+          // Don't set locationId here - will be handled by updateKitLocation if changed
+        }),
+    });
 
     // Handle location update separately to cascade to assets
     if (parsedData.locationId !== currentKit.locationId) {
