@@ -12906,6 +12906,8 @@ describe("extendBooking", () => {
           id: "booking-1",
           to: newEndDate,
           activeSchedulerReference: "live-job",
+          // A check-in that commits before this step keeps its auto-archive.
+          status: BookingStatus.ONGOING,
         },
         data: { activeSchedulerReference: "new-job" },
       })
@@ -13143,6 +13145,7 @@ describe("extendBooking", () => {
           id: "booking-1",
           to: newEndDate,
           activeSchedulerReference: "reminder-job",
+          status: BookingStatus.ONGOING,
         },
         data: { activeSchedulerReference: "earlier-reminder-job" },
       })
@@ -28764,12 +28767,51 @@ describe("scheduleNextBookingJob with an expected state", () => {
     expected: {
       to: new Date("2030-06-01T15:00:00Z"),
       activeSchedulerReference: "job-1",
+      status: BookingStatus.ONGOING,
     },
   };
 
   beforeEach(() => {
     vitest.clearAllMocks();
     vitest.mocked(scheduler.sendAfter).mockResolvedValue("job-2");
+  });
+
+  afterEach(() => {
+    vitest.useRealTimers();
+  });
+
+  it("publishes a job due now or earlier no sooner than 30 seconds out, so its id is stored before a worker can fetch it", async () => {
+    vitest.useFakeTimers();
+    const now = new Date("2030-06-01T14:00:00Z");
+    vitest.setSystemTime(now);
+    //@ts-expect-error missing vitest type
+    db.booking.updateMany.mockResolvedValueOnce({ count: 1 });
+
+    await scheduleNextBookingJob({
+      ...job,
+      when: new Date("2030-06-01T13:58:30Z"),
+    });
+
+    expect(scheduler.sendAfter).toHaveBeenCalledWith(
+      "booking-queue",
+      job.data,
+      {},
+      new Date(now.getTime() + 30_000)
+    );
+  });
+
+  it("publishes a later job at its own time", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.updateMany.mockResolvedValueOnce({ count: 1 });
+
+    await scheduleNextBookingJob(job);
+
+    expect(scheduler.sendAfter).toHaveBeenCalledWith(
+      "booking-queue",
+      job.data,
+      {},
+      job.when
+    );
   });
 
   it("stores the new job and reports it stored when the booking is unchanged", async () => {
@@ -28780,7 +28822,7 @@ describe("scheduleNextBookingJob with an expected state", () => {
     expect(scheduler.cancel).not.toHaveBeenCalled();
   });
 
-  it("also requires the expected status when one is given", async () => {
+  it("stores the new job only while the booking has the expected end, job and status", async () => {
     //@ts-expect-error missing vitest type
     db.booking.updateMany.mockResolvedValueOnce({ count: 1 });
 

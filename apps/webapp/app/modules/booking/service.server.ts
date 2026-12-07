@@ -783,14 +783,22 @@ export function getSystemActionText(
 }
 
 /**
+ * The soonest a booking job is published to fire. It covers the time between
+ * publishing a job and storing its id on the booking, so no worker can fetch
+ * a job its booking does not hold yet.
+ */
+const JOB_PUBLISH_FLOOR_MS = 30_000;
+
+/**
  * Schedules a booking's next lifecycle job and stores its id as the booking's
  * `activeSchedulerReference`.
  *
  * @param params.data - The job payload; `data.id` is the booking
- * @param params.when - When the job fires
+ * @param params.when - When the job fires; a time sooner than
+ *   {@link JOB_PUBLISH_FLOOR_MS} from now fires at that floor instead
  * @param params.expected - The booking state this job was planned for. The
  *   reference is stored only while the booking still has this end, this
- *   reference and, when `status` is given, this status; otherwise a concurrent
+ *   reference and this status; otherwise a concurrent
  *   write has changed the booking, so the new job is cancelled, the drop is
  *   logged and the booking left as it is. Required: an unguarded write could
  *   overwrite a job a concurrent flow stored, leaving it uncancellable.
@@ -808,15 +816,22 @@ export async function scheduleNextBookingJob({
   expected: {
     to: Date;
     activeSchedulerReference: string | null;
-    status?: BookingStatus;
+    status: BookingStatus;
   };
 }): Promise<boolean> {
   try {
+    // A job is never fetchable before its id is stored: the check-in and
+    // overdue reminder handlers treat a job the booking does not hold as
+    // replaced. The floor also absorbs skew between this clock and the
+    // database's, which pg-boss compares `startAfter` against.
+    const startAfter = new Date(
+      Math.max(when.getTime(), Date.now() + JOB_PUBLISH_FLOOR_MS)
+    );
     const id = await scheduler.sendAfter(
       QueueNames.bookingQueue,
       data,
       {},
-      when
+      startAfter
     );
     const { count } = await db.booking.updateMany({
       // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: internal scheduler bookkeeping; data.id always comes from a booking already org-validated by the caller and SchedulerData carries no organizationId; this only writes activeSchedulerReference, not a data read
@@ -824,7 +839,7 @@ export async function scheduleNextBookingJob({
         id: data.id,
         to: expected.to,
         activeSchedulerReference: expected.activeSchedulerReference,
-        ...(expected.status ? { status: expected.status } : {}),
+        status: expected.status,
       },
       data: { activeSchedulerReference: id },
     });
@@ -15121,9 +15136,12 @@ export async function extendBooking({
           id: booking.id,
           activeSchedulerReference: storedReference,
         });
+        // Stored only while the booking is still ongoing: a check-in that
+        // commits before this step keeps its own auto-archive job.
         const expected = {
           to: newEndDate,
           activeSchedulerReference: storedReference,
+          status: BookingStatus.ONGOING,
         };
 
         const { hours } = calcTimeDifference(newEndDate, new Date());
