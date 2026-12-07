@@ -211,6 +211,9 @@ export async function action({ request, context }: ActionFunctionArgs) {
           currentOrganization
         ),
         bookableScope: resolveBookableListScope({ access, userId }),
+        // An audit is expected to cover a whole workspace; the audit service
+        // writes its asset rows in bounded chunks instead.
+        unbounded: true,
       });
     } else {
       // Resolve asset IDs from either direct input or context

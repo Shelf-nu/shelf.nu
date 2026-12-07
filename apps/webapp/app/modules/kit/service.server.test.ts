@@ -15,6 +15,7 @@ import type * as AssetUtilsModule from "~/modules/asset/utils.server";
 import { ShelfError } from "~/utils/error";
 import { ALL_SELECTED_KEY } from "~/utils/list";
 import { Logger } from "~/utils/logger";
+import { SELECT_ALL_TAKE } from "~/utils/select-all-limit";
 
 import {
   createKit,
@@ -9802,5 +9803,43 @@ describe("kit-driven moves write the location activity log", () => {
         )}. Moved to ${loc("loc-kit", "Kit Shelf")}.`,
       ],
     ]);
+  });
+});
+
+describe("kit bulk actions - select-all limit", () => {
+  beforeEach(() => {
+    vitest.clearAllMocks();
+    // why: `assertLocationBelongsToOrg` reads the target location.
+    //@ts-expect-error missing vitest type
+    db.location.findFirst.mockResolvedValue({ id: "loc-new", name: "New" });
+  });
+
+  it("refuses a select-all that matches more kits than the limit, before writing", async () => {
+    const tooMany = Array.from({ length: SELECT_ALL_TAKE }, (_, i) => ({
+      id: `kit-${i}`,
+      name: `Kit ${i}`,
+      locationId: null,
+      location: null,
+      assetKits: [],
+    }));
+    //@ts-expect-error missing vitest type
+    db.kit.findMany.mockResolvedValue(tooMany);
+
+    const { bulkUpdateKitLocation } = await import("./service.server");
+
+    await expect(
+      bulkUpdateKitLocation({
+        kitIds: [ALL_SELECTED_KEY],
+        organizationId: "org-1",
+        newLocationId: "loc-new",
+        userId: "user-1",
+      })
+    ).rejects.toMatchObject({ status: 400, title: "Selection too large" });
+
+    // One past the limit is read, so the overflow shows without a count.
+    expect(db.kit.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ take: SELECT_ALL_TAKE })
+    );
+    expect(db.$transaction).not.toHaveBeenCalled();
   });
 });

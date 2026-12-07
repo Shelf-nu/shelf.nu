@@ -17,6 +17,7 @@ import { ALL_SELECTED_KEY } from "~/utils/list";
 import { createSignedUrl } from "~/utils/storage.server";
 import { sendAuditCancelledEmails } from "./email-helpers";
 import {
+  createAssetsAddedToAuditNote,
   createAssigneesChangedNote,
   createAssetScanNote,
   createAuditCountUpdatedNote,
@@ -308,6 +309,16 @@ function answerMembershipLockFromFixture() {
   );
 }
 
+/** Every asset read finds exactly the ids it asked for, all in the workspace. */
+function answerAssetReadsByIds() {
+  mockDb.asset.findMany.mockImplementation(
+    ({ where }: { where: { id: { in: string[] } } }) =>
+      Promise.resolve(
+        where.id.in.map((id) => ({ id, title: id, type: "INDIVIDUAL" }))
+      )
+  );
+}
+
 describe("audit service", () => {
   const defaultInput = {
     name: "Quarterly warehouse audit",
@@ -402,20 +413,33 @@ describe("audit service", () => {
     mockDb.auditSession.findFirst.mockResolvedValue(createdSession);
     mockDb.auditAsset.createMany.mockResolvedValue({ count: 2 });
     mockDb.auditAssignment.createMany.mockResolvedValue({ count: 1 });
-    mockDb.auditAsset.findMany.mockResolvedValue([
-      {
-        id: "audit-asset-1",
-        assetId: "asset-1",
-        auditSessionId: "audit-1",
-        expected: true,
-      },
-      {
-        id: "audit-asset-2",
-        assetId: "asset-2",
-        auditSessionId: "audit-1",
-        expected: true,
-      },
-    ]);
+    // A new audit holds no rows when its assets are checked for duplicates
+    // (a read by `assetId`); the read after the writes returns what was made.
+    mockDb.auditAsset.findMany.mockImplementation(
+      ({ where }: { where: { assetId?: unknown } }) =>
+        Promise.resolve(
+          where.assetId
+            ? []
+            : [
+                {
+                  id: "audit-asset-1",
+                  assetId: "asset-1",
+                  auditSessionId: "audit-1",
+                  expected: true,
+                  expectedQuantity: null,
+                },
+                {
+                  id: "audit-asset-2",
+                  assetId: "asset-2",
+                  auditSessionId: "audit-1",
+                  expected: true,
+                  expectedQuantity: null,
+                },
+              ]
+        )
+    );
+    // why: the asset rows raise the counts only while the audit is pending.
+    mockDb.auditSession.updateMany.mockResolvedValue({ count: 1 });
   });
 
   it("creates an audit session with expected assets and assignments", async () => {
@@ -441,8 +465,9 @@ describe("audit service", () => {
         description: defaultInput.description,
         organizationId: defaultInput.organizationId,
         createdById: defaultInput.createdById,
-        expectedAssetCount: 2,
-        missingAssetCount: 2,
+        // The asset rows raise the counts as they are written.
+        expectedAssetCount: 0,
+        missingAssetCount: 0,
         scopeMeta: defaultInput.scopeMeta,
       },
     });
@@ -453,15 +478,28 @@ describe("audit service", () => {
           auditSessionId: "audit-1",
           assetId: "asset-1",
           expected: true,
+          status: "PENDING",
           expectedQuantity: null,
         },
         {
           auditSessionId: "audit-1",
           assetId: "asset-2",
           expected: true,
+          status: "PENDING",
           expectedQuantity: null,
         },
       ],
+    });
+    expect(mockDb.auditSession.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: "audit-1",
+        organizationId: "org-1",
+        status: { in: ["PENDING"] },
+      },
+      data: {
+        expectedAssetCount: { increment: 2 },
+        missingAssetCount: { increment: 2 },
+      },
     });
 
     expect(mockDb.auditAssignment.createMany).toHaveBeenCalledWith({
@@ -491,7 +529,7 @@ describe("audit service", () => {
     ]);
     expect(result.session.assignments).toHaveLength(1);
 
-    // The asset notes commit with the audit: mockDb is the transaction client.
+    // The asset notes commit with their rows: mockDb is the transaction client.
     expect(createAssetNotesForAuditAddition).toHaveBeenCalledWith(
       expect.objectContaining({
         assetIds: ["asset-1", "asset-2"],
@@ -561,6 +599,7 @@ describe("audit service", () => {
           auditSessionId: "audit-1",
           assetId: "asset-1",
           expected: true,
+          status: "PENDING",
           expectedQuantity: null,
         },
       ],
@@ -619,13 +658,52 @@ describe("audit service", () => {
     );
   });
 
-  it("gives the create transaction a 15s budget", async () => {
-    await createAuditSession(defaultInput);
+  it("writes a large audit's asset rows in bounded transactions", async () => {
+    const assetIds = Array.from({ length: 2_500 }, (_, i) => `asset-${i}`);
+    mockDb.asset.findMany.mockImplementation(
+      ({ where }: { where: { id: { in: string[] } } }) =>
+        Promise.resolve(
+          where.id.in.map((id) => ({
+            id,
+            title: id,
+            type: "INDIVIDUAL",
+            quantity: null,
+            unitOfMeasure: null,
+          }))
+        )
+    );
 
-    // The asset rows, membership check, assignee events and notes share one
-    // transaction; the 5s default is too short for a large audit.
-    expect(mockDb.$transaction).toHaveBeenCalledWith(expect.any(Function), {
-      timeout: 15_000,
+    await createAuditSession({ ...defaultInput, assetIds });
+
+    // One transaction creates the audit, then one per chunk of asset rows.
+    expect(mockDb.$transaction).toHaveBeenCalledTimes(4);
+    const rowsPerWrite = mockDb.auditAsset.createMany.mock.calls.map(
+      ([args]: [{ data: unknown[] }]) => args.data.length
+    );
+    expect(rowsPerWrite).toEqual([1_000, 1_000, 500]);
+    const increments = mockDb.auditSession.updateMany.mock.calls.map(
+      ([args]: [{ data: { expectedAssetCount: { increment: number } } }]) =>
+        args.data.expectedAssetCount.increment
+    );
+    expect(increments).toEqual([1_000, 1_000, 500]);
+  });
+
+  it("reports how many assets made it when a later chunk fails", async () => {
+    const assetIds = Array.from({ length: 1_500 }, (_, i) => `asset-${i}`);
+    mockDb.asset.findMany.mockImplementation(
+      ({ where }: { where: { id: { in: string[] } } }) =>
+        Promise.resolve(
+          where.id.in.map((id) => ({ id, title: id, type: "INDIVIDUAL" }))
+        )
+    );
+    mockDb.auditAsset.createMany
+      .mockResolvedValueOnce({ count: 1_000 })
+      .mockRejectedValueOnce(new Error("connection lost"));
+
+    await expect(
+      createAuditSession({ ...defaultInput, assetIds })
+    ).rejects.toMatchObject({
+      message: expect.stringContaining("1000 of 1500 assets"),
     });
   });
 
@@ -952,10 +1030,66 @@ describe("audit service", () => {
         mockDb
       );
 
-      // The body grows with the asset list, so it gets the long budget.
-      expect(mockDb.$transaction).toHaveBeenCalledWith(
-        expect.any(Function),
-        LONG_TRANSACTION_OPTIONS
+      // Rows are written in chunks, so each transaction stays short.
+      expect(mockDb.$transaction).toHaveBeenCalledTimes(1);
+    });
+
+    it("adds a large selection in bounded transactions under one note", async () => {
+      const assetIds = Array.from({ length: 2_001 }, (_, i) => `asset-${i}`);
+      mockDb.auditSession.findUnique.mockResolvedValue({
+        id: "audit-1",
+        name: "Test Audit",
+        status: "PENDING",
+      });
+      mockDb.auditAsset.findMany.mockResolvedValue([]);
+      answerAssetReadsByIds();
+
+      const result = await addAssetsToAudit({
+        auditId: "audit-1",
+        assetIds,
+        organizationId: "org-1",
+        userId: "user-1",
+      });
+
+      const rowsPerWrite = mockDb.auditAsset.createMany.mock.calls.map(
+        ([args]: [{ data: unknown[] }]) => args.data.length
+      );
+      expect(rowsPerWrite).toEqual([1_000, 1_000, 1]);
+      expect(mockDb.$transaction).toHaveBeenCalledTimes(3);
+      expect(createAssetsAddedToAuditNote).toHaveBeenCalledTimes(1);
+      expect(createAssetsAddedToAuditNote).toHaveBeenCalledWith(
+        expect.objectContaining({ addedAssetIds: assetIds, skippedCount: 0 })
+      );
+      expect(result).toEqual({ addedCount: 2_001, skippedCount: 0 });
+    });
+
+    it("keeps and records the chunks added before a failure", async () => {
+      const assetIds = Array.from({ length: 1_500 }, (_, i) => `asset-${i}`);
+      mockDb.auditSession.findUnique.mockResolvedValue({
+        id: "audit-1",
+        name: "Test Audit",
+        status: "PENDING",
+      });
+      mockDb.auditAsset.findMany.mockResolvedValue([]);
+      answerAssetReadsByIds();
+      mockDb.auditAsset.createMany
+        .mockResolvedValueOnce({ count: 1_000 })
+        .mockRejectedValueOnce(new Error("connection lost"));
+
+      await expect(
+        addAssetsToAudit({
+          auditId: "audit-1",
+          assetIds,
+          organizationId: "org-1",
+          userId: "user-1",
+        })
+      ).rejects.toMatchObject({
+        message: expect.stringContaining("1000 of 1500 assets were added"),
+      });
+
+      // The audit's note names the assets that did go in.
+      expect(createAssetsAddedToAuditNote).toHaveBeenCalledWith(
+        expect.objectContaining({ addedAssetIds: assetIds.slice(0, 1_000) })
       );
     });
 
@@ -2188,7 +2322,6 @@ describe("audit service", () => {
       // One membership read, inside the create transaction (mockDb is the
       // transaction client): a departed member is dropped, not refused.
       expect(mockDb.userOrganization.findMany).toHaveBeenCalledTimes(1);
-      expect(mockDb.$transaction).toHaveBeenCalledTimes(1);
       // The mock runs the callback against mockDb, so only the call order
       // tells a read inside the transaction from one before it.
       const [transactionOrder] = mockDb.$transaction.mock.invocationCallOrder;
@@ -4120,20 +4253,17 @@ describe("audit unit counts on quantity-tracked assets", () => {
     // why: with no user the asset-note helper returns early; notes are not
     // under test here.
     mockDb.user.findUnique.mockResolvedValue(null);
-    // why Once: the asset-note helper reads assets again afterwards; it is
-    // not under test here and gets none.
-    mockDb.asset.findMany
-      .mockResolvedValueOnce([
-        {
-          id: "pool-1",
-          title: "Sandbag",
-          type: "QUANTITY_TRACKED",
-          quantity: 14,
-        },
-        { id: "camera-1", title: "Camera", type: "INDIVIDUAL", quantity: null },
-      ])
-      .mockResolvedValue([]);
+    mockDb.asset.findMany.mockResolvedValue([
+      {
+        id: "pool-1",
+        title: "Sandbag",
+        type: "QUANTITY_TRACKED",
+        quantity: 14,
+      },
+      { id: "camera-1", title: "Camera", type: "INDIVIDUAL", quantity: null },
+    ]);
     mockDb.auditSession.create.mockResolvedValue({ id: "audit-1" });
+    mockDb.auditSession.updateMany.mockResolvedValue({ count: 1 });
     mockDb.auditSession.findFirst.mockResolvedValue({
       id: "audit-1",
       assignments: [],
