@@ -435,7 +435,10 @@ export async function assertKitsHaveActiveAssets(
  *
  * @param sentOutOnBookingId A booking that holds the kits. A member that
  *   booking has already sent out (its slice there carries `checkedOutAt`)
- *   started before it went out of service, so it is left out too.
+ *   started before it went out of service, so it is left out too. Asked of
+ *   the asset, not of one kit's slice, and that is exact: only individual
+ *   assets go out of service, an individual asset belongs to one kit at a
+ *   time, and a booking holds one slice of it.
  * @returns An `AssetKit` filter, for a kit's `assetKits` relation or for
  *   `assetKit` reads
  */
