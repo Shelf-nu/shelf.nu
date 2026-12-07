@@ -10,7 +10,7 @@
  * ordinary when every push in it can be read with certainty: a plain
  * `git [global options] push [options] [remote] [refspecs]` written in
  * literal words. A push combined with any shell or git feature that can
- * change what git receives (see INDIRECTION) is asked without further
+ * change what git receives (see RAW_INDIRECTION and WRAPPERS) is asked without further
  * reading, and so are aliases and plumbing such as `send-pack`. The detailed
  * reader then handles the literal forms: chains, quotes, line continuations,
  * redirections, abbreviated and combined flags, and refspecs.
@@ -54,6 +54,8 @@ const GLOBAL_WITH_VALUE = new Set([
   "--config-env",
   "--super-prefix",
   "--exec-path",
+  "--attr-source",
+  "--list-cmds",
 ]);
 
 /** Git subcommands that move refs on a remote. `push` is read in detail; the rest always ask. */
@@ -164,6 +166,15 @@ export function splitCommands(command) {
     ) {
       word += ch;
       inWord = true;
+    } else if (
+      (ch === ">" || ch === "<") &&
+      inWord &&
+      !/^(\d+|&)$/.test(word)
+    ) {
+      // `git>log` and `--force>log`: the operator starts a redirection word.
+      endWord();
+      word = ch;
+      inWord = true;
     } else if (/\s/.test(ch) && ch !== "\n") {
       endWord();
     } else if (";&|\n()`".includes(ch)) {
@@ -231,15 +242,43 @@ function isDestructiveRefspec(refspec) {
 const PUSH_WORD = /\b(push|send-pack|http-push)\b/;
 
 /**
- * Shell and git features that can change the arguments git receives without
- * them appearing literally in the command: `$` (variables, `$(...)`, `$'...'`
- * escapes), backticks, eval/source/export, argument-appending wrappers
- * (xargs, parallel, find -exec), interpreters that run their own command
- * strings, and anything that sets git config, aliases or remotes (any standalone `remote` word, so
- * `git remote -v add --mirror` cannot slip past a narrower match).
+ * Raw-text features that change what git receives without the change being
+ * visible in the parsed words: `$` (variables, `$(...)`, `$'...'` escapes),
+ * backticks, brace expansion (`{a,b}`, `{1..3}`) and `GIT_CONFIG*`
+ * environment config. A command mentioning a push with any of these is asked.
  */
-const INDIRECTION =
-  /[$`]|\b(eval|source|export|env|xargs|parallel|bash|sh|zsh|dash|ksh|fish|node|python3?|perl|ruby|deno|bun)\b|-exec\b|\bconfig\b|--config-env|GIT_CONFIG|(^|[\s;&|("'])remote([\s"';&|)]|$)|alias\.|include\.|includeIf\./;
+const RAW_INDIRECTION = /[$`]|\{[^}\s]*(,|\.\.)[^}\s]*\}|GIT_CONFIG/;
+
+/**
+ * Programs that run other commands, append arguments or change the
+ * environment: when one appears as a word (quotes removed) in a command that
+ * also pushes, the guard cannot know the push's real arguments.
+ */
+const WRAPPERS = new Set([
+  "eval",
+  "source",
+  ".",
+  "exec",
+  "export",
+  "env",
+  "xargs",
+  "parallel",
+  "-exec",
+  "-execdir",
+  "bash",
+  "sh",
+  "zsh",
+  "dash",
+  "ksh",
+  "fish",
+  "node",
+  "python",
+  "python3",
+  "perl",
+  "ruby",
+  "deno",
+  "bun",
+]);
 
 /**
  * Finds why the arguments of a push are destructive or unreadable, if they are.
@@ -309,6 +348,10 @@ function destructiveConfigReason(settings, fromEnv) {
     const eq = setting.indexOf("=");
     const key = (eq === -1 ? setting : setting.slice(0, eq)).toLowerCase();
     const value = eq === -1 ? "true" : setting.slice(eq + 1);
+    if (key.startsWith("include.") || key.startsWith("includeif.")) {
+      return `config ${key} (includes config the guard cannot read)`;
+    }
+    if (fromEnv) return `config ${key} read from the environment`;
     if (key.startsWith("alias."))
       return `config ${key} (an alias may run a push)`;
     if (/^remote\..+\.(push|mirror)$/.test(key)) {
@@ -393,6 +436,9 @@ function simpleCommandReason(rawWords, commandMentionsGitConfig) {
       // Possibly an alias for push: ask when it is defined inline or its
       // arguments would be destructive for a push.
       if (configReason) return `git ${subcommand} with ${configReason}`;
+      if (commandMentionsGitConfig) {
+        return `git ${subcommand} (possibly an alias) after git config or git remote`;
+      }
       const reason = destructivePushReason(args);
       if (reason)
         return `git ${subcommand} (possibly an alias for push) with ${reason}`;
@@ -402,7 +448,7 @@ function simpleCommandReason(rawWords, commandMentionsGitConfig) {
 }
 
 /**
- * Whether any simple command runs `git config` or `git remote` (any form),
+ * Whether any simple command has a `config` or `remote` word after `git`,
  * read from the unquoted words so `git re'mote' add` or `git "config"` count.
  * Either can change what a later push in the same command does (mirror mode,
  * push refspecs, aliases), so a command that also pushes is asked.
@@ -414,11 +460,11 @@ function writesPushConfig(commands) {
   return commands.some((words) => {
     for (let start = 0; start < words.length; start++) {
       if (words[start] !== "git" && !words[start].endsWith("/git")) continue;
-      let i = start + 1;
-      while (i < words.length && words[i].startsWith("-")) {
-        i += GLOBAL_WITH_VALUE.has(words[i]) ? 2 : 1;
-      }
-      if (words[i] === "config" || words[i] === "remote") return true;
+      // Any `config` or `remote` word after git counts, not just the parsed
+      // subcommand: a global option that takes a value git knows and this
+      // guard does not would otherwise shift the subcommand out of view.
+      if (words.slice(start + 1).some((w) => w === "config" || w === "remote"))
+        return true;
     }
     return false;
   });
@@ -437,14 +483,17 @@ export function findDestructivePush(command) {
   // (expansion, escapes, substitution, env or config changes, argument-
   // appending wrappers, interpreters), the guard cannot know the real
   // arguments, so it asks.
-  if (
-    PUSH_WORD.test(command) &&
-    /\bgit\b/.test(command) &&
-    INDIRECTION.test(command)
-  ) {
-    return "a git push combined with shell or git features the guard does not read";
+  const mentionsPush = PUSH_WORD.test(command);
+  if (mentionsPush && RAW_INDIRECTION.test(command)) {
+    return "a push combined with shell expansion the guard does not read";
   }
   const commands = splitCommands(command);
+  if (
+    mentionsPush &&
+    commands.some((words) => words.some((w) => WRAPPERS.has(w)))
+  ) {
+    return "a push combined with a wrapper, interpreter or environment change";
+  }
   const configWritten = writesPushConfig(commands);
   for (const words of commands) {
     const reason = simpleCommandReason(words, configWritten);
