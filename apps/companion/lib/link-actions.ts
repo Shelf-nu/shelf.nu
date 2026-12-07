@@ -21,7 +21,7 @@
  */
 import { ActionSheetIOS, Alert, Platform, Share } from "react-native";
 import { useMemo } from "react";
-import { resolveTappedQr } from "./deep-links";
+import { openQrWebPage, resolveTappedQr } from "./deep-links";
 import { dispatchLinkOpening, type LeaveHandler } from "./link-dispatch";
 import { buildLinkMenu, type LinkMenuAction } from "./link-menu";
 import { openShelfWebUrl, pushIntoTab } from "./navigation";
@@ -66,6 +66,7 @@ export async function openLink(
         resolveTappedQr(qrId, origin, context.currentOrgId ?? undefined),
       showWebOnly: showWebOnlyNotice,
       openBrowser: openShelfWebUrl,
+      openQrPage: openQrWebPage,
     });
   } catch {
     // Non-fatal by design: the screen stays as it was and the person can tap
