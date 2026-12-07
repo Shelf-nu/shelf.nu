@@ -16,8 +16,9 @@ const { mockKitUpdate, mockCreateSignedUrl } = vi.hoisted(() => ({
 }));
 
 // why: the new URL is written back with Prisma; no real database in tests.
+// `mockKitUpdate` stands for the guarded `updateMany` write.
 vi.mock("~/database/db.server", () => ({
-  db: { $connect: vi.fn(), kit: { update: mockKitUpdate } },
+  db: { $connect: vi.fn(), kit: { updateMany: mockKitUpdate } },
 }));
 
 // why: signing a URL calls Supabase Storage, an external service. The
@@ -51,7 +52,7 @@ describe("refreshExpiredKitImages", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockCreateSignedUrl.mockResolvedValue(FRESH_URL);
-    mockKitUpdate.mockResolvedValue({});
+    mockKitUpdate.mockResolvedValue({ count: 1 });
   });
 
   it("re-signs an expired image inside the kit's own folder", async () => {
@@ -64,6 +65,28 @@ describe("refreshExpiredKitImages", () => {
       bucketName: "kits",
     });
     expect(kit.image).toBe(FRESH_URL);
+  });
+
+  it("writes only while the kit still stores the image it read", async () => {
+    await refreshExpiredKitImages([expiredKit(signedKitUrl(OWN_PATH))]);
+
+    expect(mockKitUpdate).toHaveBeenCalledWith({
+      where: {
+        id: KIT_ID,
+        organizationId: "org-1",
+        image: signedKitUrl(OWN_PATH),
+      },
+      data: { image: FRESH_URL, imageExpiration: expect.any(Date) },
+    });
+  });
+
+  it("keeps the listed row as it was when the kit's image changed since", async () => {
+    mockKitUpdate.mockResolvedValue({ count: 0 });
+    const stale = expiredKit(signedKitUrl(OWN_PATH));
+
+    const [kit] = await refreshExpiredKitImages([stale]);
+
+    expect(kit).toEqual(stale);
   });
 
   it("leaves a stored image outside the kit's own folder unsigned", async () => {

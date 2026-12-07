@@ -83,6 +83,9 @@ async function assertBarcodeTargetBelongsToOrg({
  */
 export type BarcodeReleaseClient = Pick<ExtendedPrismaClient, "barcode">;
 
+/** The barcode table of an open interactive transaction. */
+export type BarcodeTxClient = Pick<ExtendedPrismaClient, "barcode">;
+
 /**
  * Frees barcode values held by unattached rows, so the caller can write them.
  *
@@ -809,7 +812,23 @@ export async function assertBarcodeIdsBelongToItem({
 }
 
 /**
- * Update barcodes for an asset efficiently using ID-based matching
+ * Replaces the barcodes of one asset or kit with the submitted list, matching
+ * rows by id: submitted rows with an id are updated, rows without one are
+ * created, and held rows missing from the list are deleted.
+ *
+ * Pass `tx` to write inside the caller's transaction, so the barcodes commit
+ * or roll back with the rest of the edit. Without it the writes run in a
+ * transaction of their own.
+ *
+ * @param params.barcodes - The full list the item should hold after the call
+ * @param params.assetId - The asset being edited (or `kitId`)
+ * @param params.kitId - The kit being edited (or `assetId`)
+ * @param params.organizationId - The item's workspace
+ * @param params.userId - The editor, for error context
+ * @param params.tx - The caller's open transaction, when there is one
+ * @throws {ShelfError} 400 for an invalid value or a barcode id the item does
+ *   not hold; a validation error naming the field for a value another item
+ *   holds
  */
 export async function updateBarcodes({
   barcodes,
@@ -817,20 +836,23 @@ export async function updateBarcodes({
   kitId,
   organizationId,
   userId,
+  tx,
 }: {
   barcodes: { id?: string; type: BarcodeType; value: string }[];
   assetId?: Asset["id"];
   kitId?: Kit["id"];
   organizationId: Organization["id"];
   userId: User["id"];
+  tx?: BarcodeTxClient;
 }): Promise<void> {
+  const client = tx ?? db;
   try {
     assertBarcodeValuesValid(barcodes, organizationId);
 
     // Let Prisma handle unique constraint violations for performance
 
     // Get existing barcodes
-    const existingBarcodes = await db.barcode.findMany({
+    const existingBarcodes = await client.barcode.findMany({
       where: {
         organizationId,
         ...(assetId && { assetId }),
@@ -869,7 +891,7 @@ export async function updateBarcodes({
     // the updates and creates below write it.
     if (barcodesTakingAValue.length > 0) {
       operations.push(
-        releaseUnattachedBarcodes(db, {
+        releaseUnattachedBarcodes(client, {
           barcodes: barcodesTakingAValue,
           organizationId,
           keepIds: barcodesToUpdate.map((barcode) => barcode.id!),
@@ -881,7 +903,7 @@ export async function updateBarcodes({
     // from one row and added back on another is free when it is written.
     if (barcodesToDelete.length > 0) {
       operations.push(
-        db.barcode.deleteMany({
+        client.barcode.deleteMany({
           where: {
             id: { in: barcodesToDelete.map((b) => b.id) },
             organizationId, // Security: ensure we only delete from this org
@@ -895,7 +917,7 @@ export async function updateBarcodes({
     // Update existing barcodes
     for (const barcode of barcodesToUpdate) {
       operations.push(
-        db.barcode.update({
+        client.barcode.update({
           where: {
             id: barcode.id!,
             organizationId, // Security: ensure the barcode belongs to this org
@@ -913,7 +935,7 @@ export async function updateBarcodes({
     // Create new barcodes
     for (const barcode of barcodesToCreate) {
       operations.push(
-        db.barcode.create({
+        client.barcode.create({
           data: {
             type: barcode.type,
             value: normalizeBarcodeValue(barcode.type, barcode.value),
@@ -925,8 +947,16 @@ export async function updateBarcodes({
       );
     }
 
-    // Execute all operations in a transaction
-    await db.$transaction(operations);
+    // The order above matters (releases and removals free values before the
+    // writes take them), so inside a caller's transaction each query runs
+    // only after the one before it has finished.
+    if (tx) {
+      for (const operation of operations) {
+        await operation;
+      }
+    } else {
+      await db.$transaction(operations);
+    }
   } catch (cause) {
     // A refusal raised above (an invalid value, a barcode id the item does
     // not hold) already says what is wrong; keep it.

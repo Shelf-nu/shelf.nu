@@ -113,6 +113,52 @@ describe("commitKitImage", () => {
     expect(mockRemove).not.toHaveBeenCalled();
   });
 
+  it("removes the image file the save replaced", async () => {
+    mockKitFindFirst
+      .mockResolvedValueOnce({ image: signedKitUrl(OLD_PATH) })
+      .mockResolvedValueOnce({ image: signedKitUrl(NEW_PATH) });
+
+    await commitKitImage({
+      upload,
+      kitId: KIT_ID,
+      organizationId: "org-1",
+      save: () => Promise.resolve("saved"),
+    });
+
+    expect(mockRemove).toHaveBeenCalledWith([OLD_PATH]);
+  });
+
+  it("keeps the replaced file when the kit shows it again", async () => {
+    // A concurrent edit put the old image back before the cleanup ran.
+    mockKitFindFirst.mockResolvedValue({ image: signedKitUrl(OLD_PATH) });
+
+    await commitKitImage({
+      upload,
+      kitId: KIT_ID,
+      organizationId: "org-1",
+      save: () => Promise.resolve("saved"),
+    });
+
+    expect(mockRemove).not.toHaveBeenCalled();
+  });
+
+  it("never removes a file outside the kit's own folder", async () => {
+    mockKitFindFirst
+      .mockResolvedValueOnce({
+        image: signedKitUrl("user-1/cmotherkit0002/image-1.jpg"),
+      })
+      .mockResolvedValueOnce({ image: signedKitUrl(NEW_PATH) });
+
+    await commitKitImage({
+      upload,
+      kitId: KIT_ID,
+      organizationId: "org-1",
+      save: () => Promise.resolve("saved"),
+    });
+
+    expect(mockRemove).not.toHaveBeenCalled();
+  });
+
   it("removes the upload and rethrows when the save is refused", async () => {
     const refusal = new Error("refused");
     mockKitFindFirst.mockResolvedValue({ image: signedKitUrl(OLD_PATH) });

@@ -36,7 +36,7 @@ import {
   getPaginatedAndFilterableKits,
   emitAssetKitDetachmentNotes,
 } from "./service.server";
-import { recordEvents } from "../activity-event/service.server";
+import { recordEvent, recordEvents } from "../activity-event/service.server";
 import { lockAssetsForArchiveGuard } from "../asset/archive-lock.server";
 import {
   assertBarcodeIdsBelongToItem,
@@ -742,8 +742,8 @@ describe("updateKit", () => {
     });
   });
 
-  it("should update barcodes when provided", async () => {
-    expect.assertions(2);
+  it("writes the barcodes and the event in the kit's transaction", async () => {
+    expect.assertions(4);
     //@ts-expect-error missing vitest type
     db.kit.update.mockResolvedValue(mockKitData);
     const { updateBarcodes } = await import("~/modules/barcode/service.server");
@@ -760,12 +760,19 @@ describe("updateKit", () => {
     });
 
     expect(db.kit.update).toHaveBeenCalled();
+    expect(db.$transaction).toHaveBeenCalled();
+    // `db` doubles as the transaction client in this suite.
     expect(updateBarcodes).toHaveBeenCalledWith({
       barcodes,
       kitId: "kit-1",
       organizationId: "org-1",
       userId: "user-1",
+      tx: db,
     });
+    expect(recordEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "KIT_UPDATED", kitId: "kit-1" }),
+      db
+    );
   });
 
   it("refuses to change the kit's location, which would skip the asset cascade", async () => {

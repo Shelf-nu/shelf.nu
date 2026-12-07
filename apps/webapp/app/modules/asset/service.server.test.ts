@@ -74,6 +74,7 @@ import {
   updateAssetMainImage,
   discardUnsavedAssetMainImage,
   commitAssetMainImage,
+  deleteOtherImages,
   uploadAssetMainImage,
   bulkAssignAssetTags,
   bulkCheckInAssets,
@@ -197,6 +198,7 @@ vitest.mock("~/database/db.server", () => ({
       // why: updateAsset checks submitted barcode values against the ones the
       // workspace already holds before it writes anything.
       findMany: vitest.fn().mockResolvedValue([]),
+      create: vitest.fn().mockResolvedValue({}),
     },
     // why: checkOutQuantity finds/creates/increments the operator-allocated
     // custody row; releaseQuantity finds it then deletes or decrements by
@@ -1159,7 +1161,8 @@ describe("uploadDuplicateAssetMainImage", () => {
     const result = await uploadDuplicateAssetMainImage(
       "https://example.supabase.co/storage/v1/object/sign/assets/user-1/asset-1/main-image-123?token=abc",
       "asset-1",
-      "user-1"
+      "user-1",
+      "org-1"
     );
 
     expect(result).toBe("signed-url");
@@ -1213,7 +1216,8 @@ describe("uploadDuplicateAssetMainImage", () => {
       uploadDuplicateAssetMainImage(
         "https://example.supabase.co/storage/v1/object/sign/assets/user-1/asset-1/main-image-123?token=abc",
         "asset-1",
-        "user-1"
+        "user-1",
+        "org-1"
       )
     ).rejects.toBeInstanceOf(ShelfError);
 
@@ -4189,6 +4193,35 @@ describe("updateAsset barcode check before the write", () => {
     });
     expect(db.$transaction).not.toHaveBeenCalled();
     expect(db.asset.update).not.toHaveBeenCalled();
+  });
+
+  it("writes the barcodes inside the asset's transaction", async () => {
+    let insideTransaction = false;
+    const createdInside: boolean[] = [];
+    vi.mocked(db.$transaction).mockImplementationOnce(((
+      callback: (tx: unknown) => unknown
+    ) => {
+      insideTransaction = true;
+      return Promise.resolve(callback(db)).finally(() => {
+        insideTransaction = false;
+      });
+    }) as never);
+    // why: records whether the barcode row is written while the asset's
+    // transaction callback is still running.
+    vi.mocked(db.barcode.create).mockImplementationOnce((() => {
+      createdInside.push(insideTransaction);
+      return Promise.resolve({});
+    }) as never);
+    (db.asset.update as ReturnType<typeof vitest.fn>).mockResolvedValueOnce({
+      id: "asset-1",
+      title: "Camera",
+      type: "INDIVIDUAL",
+      assetLocations: [],
+    });
+
+    await updateAsset(barcodePayload("NEW123"));
+
+    expect(createdInside).toEqual([true]);
   });
 
   it("refuses a value that does not fit its type before anything is written", async () => {
@@ -10310,5 +10343,74 @@ describe("discardUnsavedAssetMainImage", () => {
       })
     ).resolves.toBe(false);
     expect(remove).not.toHaveBeenCalled();
+  });
+});
+
+describe("deleteOtherImages", () => {
+  const list = vitest.fn();
+  const remove = vitest.fn();
+  const stored = (name: string) =>
+    `https://example.supabase.co/storage/v1/object/sign/assets/user-1/asset-1/${name}?token=t`;
+
+  beforeEach(() => {
+    vitest.clearAllMocks();
+    list.mockResolvedValue({
+      data: [
+        { name: "main-image-100.jpg" },
+        { name: "main-image-100-thumbnail.jpg" },
+        { name: "main-image-200.jpg" },
+        { name: "main-image-200-thumbnail.jpg" },
+        { name: "main-image-300.jpg" },
+      ],
+      error: null,
+    });
+    remove.mockResolvedValue({ data: null, error: null });
+    // @ts-expect-error mock setup
+    getSupabaseAdmin.mockReturnValue({
+      storage: { from: () => ({ list, remove }) },
+    });
+  });
+
+  /** The paths the cleanup removed, one removal call per file. */
+  const removedPaths = () => remove.mock.calls.map(([paths]) => paths[0]);
+
+  it("removes every file but the given photo and its thumbnail", async () => {
+    vi.mocked(db.asset.findFirst).mockResolvedValueOnce({
+      mainImage: stored("main-image-300.jpg"),
+      thumbnailImage: null,
+    } as never);
+
+    await deleteOtherImages({
+      userId: "user-1",
+      assetId: "asset-1",
+      organizationId: "org-1",
+      data: { path: "user-1/asset-1/main-image-300.jpg" },
+    });
+
+    expect(removedPaths().sort()).toEqual([
+      "user-1/asset-1/main-image-100-thumbnail.jpg",
+      "user-1/asset-1/main-image-100.jpg",
+      "user-1/asset-1/main-image-200-thumbnail.jpg",
+      "user-1/asset-1/main-image-200.jpg",
+    ]);
+  });
+
+  it("keeps the photo another edit saved while the cleanup ran", async () => {
+    vi.mocked(db.asset.findFirst).mockResolvedValueOnce({
+      mainImage: stored("main-image-200.jpg"),
+      thumbnailImage: stored("main-image-200-thumbnail.jpg"),
+    } as never);
+
+    await deleteOtherImages({
+      userId: "user-1",
+      assetId: "asset-1",
+      organizationId: "org-1",
+      data: { path: "user-1/asset-1/main-image-300.jpg" },
+    });
+
+    expect(removedPaths().sort()).toEqual([
+      "user-1/asset-1/main-image-100-thumbnail.jpg",
+      "user-1/asset-1/main-image-100.jpg",
+    ]);
   });
 });
