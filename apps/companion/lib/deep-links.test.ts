@@ -72,6 +72,12 @@ mock.module(pathToFileURL(join(__dirname, "navigation.ts")).href, {
   },
 });
 
+/** The platform the code under test sees; a test flips it to iOS. */
+const platform = { OS: "android" as "android" | "ios" };
+
+// why: react-native cannot load under node; only `Platform.OS` is read.
+mock.module("react-native", { namedExports: { Platform: platform } });
+
 // why: the notice is a native Alert with a clipboard button.
 mock.module(pathToFileURL(join(__dirname, "web-only-notice.ts")).href, {
   namedExports: {
@@ -145,6 +151,7 @@ beforeEach(() => {
   calls.routes.length = 0;
   calls.notices.length = 0;
   deepLinks.qrBrowserHandoffs.clear();
+  platform.OS = "android";
 });
 
 describe("resolveQrAndNavigate", () => {
@@ -231,11 +238,35 @@ describe("resolveQrAndNavigate", () => {
     assert.equal(calls.web.length, 2);
   });
 
+  it("does not treat a rescan on iOS as a bounce", async () => {
+    platform.OS = "ios";
+    lookupResult = { data: null, error: "Not found" };
+
+    await deepLinks.resolveQrAndNavigate("qr_1", "https://app.shelf.test");
+    await deepLinks.resolveQrAndNavigate("qr_1", "https://app.shelf.test");
+
+    assert.deepEqual(calls.notices, []);
+    assert.equal(calls.web.length, 2);
+  });
+
   it("sends a code from another server to that server without a lookup", async () => {
     await deepLinks.resolveQrAndNavigate("qr_1", "https://other.example");
 
     assert.deepEqual(calls.lookup, []);
     assert.deepEqual(calls.web, ["https://other.example/qr/qr_1"]);
+  });
+});
+
+describe("openQrWebPage", () => {
+  it("catches the page coming back after the scanner opened it", async () => {
+    deepLinks.openQrWebPage("https://app.shelf.test/qr/qr_1", "qr_1");
+    await deepLinks.resolveQrAndNavigate("qr_1", "https://app.shelf.test");
+
+    assert.equal(calls.recordingResolve, 0);
+    assert.deepEqual(calls.web, ["https://app.shelf.test/qr/qr_1"]);
+    assert.deepEqual(calls.notices, [
+      ["https://app.shelf.test/qr/qr_1", "qr-bounced"],
+    ]);
   });
 });
 

@@ -41,7 +41,11 @@ import { useCentredSheetSpan } from "@/lib/use-safe-edges";
 import type { ScannedItem } from "@/hooks/use-audit-init";
 import { LinkedText } from "@/components/links/linked-text";
 import { hasUnsentEvidence } from "@/lib/audit-evidence-draft";
-import { describePickerFailure } from "@/lib/picker-failure";
+import {
+  describePickerFailure,
+  launchPickerOrNull,
+} from "@/lib/picker-failure";
+import { reportPickerFailure } from "@/lib/sentry";
 
 // Lazy-load native image modules below all imports (keeps import/first happy)
 // to avoid a crash when the native module isn't present in the current build.
@@ -375,21 +379,25 @@ export function EvidenceModal({
       return;
     }
 
-    // A picker that cannot start rejects; null shows the failure notice.
-    const result = await (useCamera
-      ? ImagePicker.launchCameraAsync({
-          mediaTypes: ["images"],
-          quality: 0.8,
-          allowsEditing: false,
-          exif: true,
-        })
-      : ImagePicker.launchImageLibraryAsync({
-          mediaTypes: ["images"],
-          quality: 0.8,
-          allowsEditing: false,
-          exif: true,
-        })
-    ).catch(() => null);
+    // A picker that cannot start gives null: the failure is reported, and the
+    // notice tells the person.
+    const result = await launchPickerOrNull(
+      useCamera ? "camera" : "library",
+      useCamera
+        ? ImagePicker.launchCameraAsync({
+            mediaTypes: ["images"],
+            quality: 0.8,
+            allowsEditing: false,
+            exif: true,
+          })
+        : ImagePicker.launchImageLibraryAsync({
+            mediaTypes: ["images"],
+            quality: 0.8,
+            allowsEditing: false,
+            exif: true,
+          }),
+      reportPickerFailure
+    );
 
     if (!result) {
       const failure = describePickerFailure(useCamera ? "camera" : "library");
