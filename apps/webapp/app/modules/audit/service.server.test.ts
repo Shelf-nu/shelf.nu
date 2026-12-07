@@ -19,6 +19,7 @@ import { sendAuditCancelledEmails } from "./email-helpers";
 import {
   createAssetsAddedToAuditNote,
   createAssigneesChangedNote,
+  createAuditIncompleteCreationNote,
   createAssetScanNote,
   createAuditCountUpdatedNote,
   createAuditResumedNote,
@@ -60,6 +61,7 @@ vi.mock("~/utils/storage.server", () => ({
 // why: Mock the helper functions that create automatic notes to avoid database dependencies in unit tests
 vi.mock("./helpers.server", () => ({
   createAuditCreationNote: vi.fn(),
+  createAuditIncompleteCreationNote: vi.fn().mockResolvedValue(undefined),
   createAuditStartedNote: vi.fn(),
   createAuditResumedNote: vi.fn(),
   createAssetScanNote: vi.fn(),
@@ -710,12 +712,17 @@ describe("audit service", () => {
       expectedCount: 1_500,
     });
     expect(result.session.assignments).toHaveLength(1);
+    // The audit's history records the shortfall after its creation note.
+    expect(createAuditIncompleteCreationNote).toHaveBeenCalledWith(
+      expect.objectContaining({ addedCount: 1_000, expectedCount: 1_500 })
+    );
   });
 
   it("reports no shortfall when every asset is written", async () => {
     const result = await createAuditSession(defaultInput);
 
     expect(result.incomplete).toBeNull();
+    expect(createAuditIncompleteCreationNote).not.toHaveBeenCalled();
   });
 
   it("creates no assignments, no assignee events and skips the membership check when nobody is assigned", async () => {

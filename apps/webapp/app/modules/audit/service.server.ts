@@ -60,6 +60,7 @@ import {
 import {
   createAssetScanNote,
   createAuditCreationNote,
+  createAuditIncompleteCreationNote,
   createAuditStartedNote,
   createAuditResumedNote,
   createAuditCompletedNote,
@@ -698,6 +699,24 @@ export async function createAuditSession(
       })
     );
     incomplete = { addedCount, expectedCount: assets.length };
+    // The creation note above states the full selection; correct the record.
+    // Best effort: the audit already exists, and its counts are right.
+    await createAuditIncompleteCreationNote({
+      auditSessionId: session.id,
+      createdById,
+      addedCount,
+      expectedCount: assets.length,
+      tx: db,
+    }).catch((noteCause: unknown) =>
+      Logger.error(
+        new ShelfError({
+          cause: noteCause,
+          message: "Could not record an incomplete audit creation",
+          additionalData: { auditSessionId: session.id, organizationId },
+          label,
+        })
+      )
+    );
   }
 
   const [sessionWithAssignments, createdAuditAssets] = await Promise.all([
