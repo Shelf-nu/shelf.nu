@@ -18,7 +18,9 @@ import type { MockInstance } from "vitest";
 import { URL_SHAPED_VALUE, expectValueOnlyInTag } from "@helpers/note-tags";
 import { db } from "~/database/db.server";
 import { findModelReservationsShortAfterArchive } from "~/modules/booking-model-request/service.server";
+import { HARDCODED_DEFAULT_PREFS } from "~/utils/date-format";
 import { Logger } from "~/utils/logger";
+import { sanitizeNoteContent } from "~/utils/note-sanitizer.server";
 import { hasPermission } from "~/utils/permissions/permission.validator.server";
 import { lockAssetsForArchiveGuard } from "./archive-lock.server";
 import { resolveAssetIdsForBulkOperation } from "./bulk-operations-helper.server";
@@ -615,6 +617,26 @@ describe("buildTakeOutOfServiceNote", () => {
         },
       },
     ]);
+  });
+});
+
+describe("the expected-back date in an exported note", () => {
+  it("keeps the calendar date as written, west of UTC", () => {
+    // The Activity CSV runs the note through the sanitizer with the
+    // exporter's time zone. December 15 stays December 15 in New York.
+    const content = buildTakeOutOfServiceNote({
+      actorLink: "Mia M.",
+      reason: "Cracked housing",
+      until: "2026-12-15",
+    });
+
+    expect(
+      sanitizeNoteContent(content, {
+        ...HARDCODED_DEFAULT_PREFS,
+        dateFormat: "MM_DD_YYYY",
+        timeZone: "America/New_York",
+      })
+    ).toContain("expected back 12/15/2026");
   });
 });
 
