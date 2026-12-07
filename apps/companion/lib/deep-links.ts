@@ -234,8 +234,10 @@ export function openQrWebPage(url: string, qrId: string): void {
  * @param origin - The origin the link carried, when it had one.
  */
 export async function resolveQrAndNavigate(qrId: string, origin?: string) {
-  // Only an https link can be a bounce: the browser loads the page over https,
-  // so a `shelf://` link is always someone opening the code on purpose.
+  // Only a link with an origin can be a bounce: the page comes back as the web
+  // link it was opened as, so a `shelf://` link is always someone opening the
+  // code on purpose. The key carries the scheme, and the app claims only https
+  // links, so an http link never matches a hand-off.
   const bounceKey = origin ? qrPageKey(qrId, origin) : null;
   if (bounceKey && qrBrowserHandoffs.bouncedBack(bounceKey)) {
     showWebOnlyNotice(bounceKey, "qr-bounced");
