@@ -5301,7 +5301,6 @@ export async function uploadAssetMainImage({
 }
 
 /**
-/**
  * Removes the files of an uploaded main image whose save failed, so they do
  * not sit in storage unreferenced. Leaves them alone when the asset already
  * shows that image: a save can fail after its transaction committed (a later

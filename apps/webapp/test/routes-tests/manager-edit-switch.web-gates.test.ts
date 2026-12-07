@@ -261,6 +261,8 @@ vi.mock("~/modules/kit/service.server", () => ({
   updateKit: vi.fn(async () => ({ id: "kit-1" })),
   updateKitAssets: vi.fn(async () => ({ name: "Camera kit" })),
   updateKitImage: vi.fn(async () => undefined),
+  uploadKitImage: vi.fn(async () => null),
+  commitKitImage: vi.fn(({ save }: { save: () => Promise<unknown> }) => save()),
   updateKitLocation: vi.fn(async () => undefined),
 }));
 

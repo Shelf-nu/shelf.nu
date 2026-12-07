@@ -2355,17 +2355,36 @@ export async function updateKit({
   }
 }
 
-export async function updateKitImage({
+/** A kit image stored in the `kits` bucket and signed, not yet saved on the kit. */
+export type UploadedKitImage = {
+  /** Signed URL to store in `Kit.image`. */
+  image: string;
+  imageExpiration: Date;
+  /** Storage path of the image, inside the `kits` bucket. */
+  path: string;
+};
+
+/**
+ * Stores the `image` file of a multipart request in the `kits` bucket
+ * (resized) and signs its URL. Writes nothing to the kit: the caller saves the
+ * returned `image` and `imageExpiration` with `updateKit` through
+ * `commitKitImage`, so a refused save leaves no file behind.
+ *
+ * @param params.request - The multipart request holding the `image` file
+ * @param params.kitId - The kit the image is for
+ * @param params.userId - The uploader, whose folder the file is stored in
+ * @returns The stored image, or `null` when the request carries no file
+ * @throws {ShelfError} When the upload or the signing fails
+ */
+export async function uploadKitImage({
   request,
   kitId,
   userId,
-  organizationId,
 }: {
   request: Request;
   kitId: string;
   userId: string;
-  organizationId: Kit["organizationId"];
-}) {
+}): Promise<UploadedKitImage | null> {
   try {
     const fileData = await parseFileFormData({
       request,
@@ -2378,20 +2397,150 @@ export async function updateKitImage({
       maxFileSize: ASSET_MAX_IMAGE_UPLOAD_SIZE,
     });
 
-    const image = fileData.get("image") as string;
-    if (!image) return;
+    const path = fileData.get("image") as string | null;
+    if (!path) {
+      return null;
+    }
 
-    const signedUrl = await createSignedUrl({
-      filename: image,
+    const image = await createSignedUrl({
+      filename: path,
       bucketName: "kits",
     });
 
-    await updateKit({
-      id: kitId,
-      image: signedUrl,
-      imageExpiration: oneDayFromNow(),
-      createdById: userId,
+    return { image, imageExpiration: oneDayFromNow(), path };
+  } catch (cause) {
+    throw new ShelfError({
+      cause,
+      message: isLikeShelfError(cause)
+        ? cause.message
+        : "Something went wrong while updating image for kit.",
+      additionalData: { kitId, userId, field: "image" },
+      label,
+    });
+  }
+}
+
+/**
+ * Runs the write that saves an uploaded image on the kit. When the write
+ * fails, the uploaded file is removed and the error is rethrown, so a refused
+ * edit keeps the old image and leaves nothing in storage. The file stays when
+ * the kit shows it anyway: `updateKit` saves barcodes after the kit row, so a
+ * write can fail after the image is already stored on the kit.
+ *
+ * `save` must write the upload's `image` and `imageExpiration` together with
+ * any other change, in one `updateKit` call.
+ *
+ * @param params.upload - The image `uploadKitImage` returned, or `null` when
+ *   the request carried none (`save` then runs on its own)
+ * @param params.kitId - The kit being saved
+ * @param params.organizationId - The kit's workspace
+ * @param params.save - The write
+ * @returns What `save` returned
+ * @throws Whatever `save` threw
+ */
+export async function commitKitImage<T>({
+  upload,
+  kitId,
+  organizationId,
+  save,
+}: {
+  upload: UploadedKitImage | null;
+  kitId: string;
+  organizationId: Kit["organizationId"];
+  save: () => Promise<T>;
+}): Promise<T> {
+  if (!upload) {
+    return save();
+  }
+
+  try {
+    return await save();
+  } catch (cause) {
+    await discardUnsavedKitImage({ kitId, organizationId, upload });
+    throw cause;
+  }
+}
+
+/**
+ * Removes an uploaded kit image whose save failed, unless the kit shows it.
+ * Best effort: a failure is logged, never thrown, so the caller's own error
+ * is the one the user sees.
+ */
+async function discardUnsavedKitImage({
+  kitId,
+  organizationId,
+  upload,
+}: {
+  kitId: string;
+  organizationId: Kit["organizationId"];
+  upload: UploadedKitImage;
+}) {
+  try {
+    const kit = await db.kit.findFirst({
+      where: { id: kitId, organizationId },
+      select: { image: true },
+    });
+    if (kit?.image && extractStoragePath(kit.image, "kits") === upload.path) {
+      return;
+    }
+
+    const { error } = await getSupabaseAdmin()
+      .storage.from("kits")
+      .remove([upload.path]);
+    if (error) {
+      throw error;
+    }
+  } catch (cause) {
+    Logger.error(
+      new ShelfError({
+        cause,
+        message: "Could not remove a kit image whose save failed",
+        additionalData: { kitId, path: upload.path },
+        label,
+        shouldBeCaptured: false,
+      })
+    );
+  }
+}
+
+/**
+ * Stores a new image from a multipart request and saves it on the kit at
+ * once. For flows where the image is the only change, such as a kit that was
+ * just created. A form that saves other fields too uploads with
+ * `uploadKitImage` and saves the image in the same `updateKit` call through
+ * `commitKitImage`, so a refused save keeps the old image.
+ *
+ * @throws {ShelfError} When the upload or the save fails
+ */
+export async function updateKitImage({
+  request,
+  kitId,
+  userId,
+  organizationId,
+}: {
+  request: Request;
+  kitId: string;
+  userId: string;
+  organizationId: Kit["organizationId"];
+}) {
+  const upload = await uploadKitImage({ request, kitId, userId });
+  if (!upload) {
+    return;
+  }
+
+  try {
+    await commitKitImage({
+      upload,
+      kitId,
       organizationId,
+      save: () =>
+        updateKit({
+          id: kitId,
+          image: upload.image,
+          imageExpiration: upload.imageExpiration,
+          createdById: userId,
+          organizationId,
+        }),
     });
   } catch (cause) {
     throw new ShelfError({
