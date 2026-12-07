@@ -28,7 +28,7 @@
  */
 import { OrganizationRoles } from "@prisma/client";
 import type { ActionFunctionArgs } from "react-router";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { mobileUserContext } from "@helpers/mobile-user-context";
 import type {
@@ -910,6 +910,55 @@ describe("the booking page judges a kit by its current members, as the server do
     });
 
     expect(await pageVerdict(slices)).toEqual({ flagged: false, members: [] });
+  });
+});
+
+describe("a reservation judges what the booking holds when it locks it", () => {
+  it("refuses an out-of-service asset added to the draft after the reservation read it", async () => {
+    // The reservation reads the draft with the saw alone; the drill is added
+    // before the reservation's transaction locks the booking, and has been
+    // taken out of service since. The guard reads the slices under the lock.
+    resetBookingWorld(fake, {
+      status: "DRAFT",
+      assets: [drill(true), saw],
+      slices: [{ assetId: SAW }],
+    });
+    const read = fake.read;
+    let drillAdded = false;
+    fake.read = (model, method, args) => {
+      const answer = read(model, method, args);
+      if (!drillAdded && model === "booking" && method.startsWith("find")) {
+        drillAdded = true;
+        fake.world = {
+          ...fake.world,
+          slices: [...fake.world.slices, { assetId: DRILL }],
+        };
+      }
+      return answer;
+    };
+    onTestFinished(() => {
+      fake.read = read;
+    });
+
+    const refusal = mobileOutOfServiceRefusalFrom(
+      await errorOf(() =>
+        reserveBooking({
+          id: BOOKING_ID,
+          organizationId: ORG,
+          hints: HINTS,
+          alertsOrgOnReservation: false,
+          actorApprovalSetting: null,
+          tags: [],
+          userId: USER,
+          name: "Shoot",
+          custodianTeamMemberId: "tm-1",
+          ...bookingWindow("DRAFT"),
+        })
+      )
+    );
+
+    expect(refusal).toMatchObject({ outOfServiceAssetIds: [DRILL] });
+    expect(committedWrites(fake)).toEqual([]);
   });
 });
 

@@ -2867,7 +2867,8 @@ export async function reserveBooking({
         // order: the kits, then every model the two model-pool guards below
         // measure, then every asset on the booking with the kits' current
         // members. The quantity and model locks below re-take rows already
-        // held.
+        // held. The slices are read here, under the booking row lock, so an
+        // asset added since the read above is judged too.
         await lockAndAssertBookingDeparturesAreInService(
           tx,
           {
@@ -2875,7 +2876,6 @@ export async function reserveBooking({
             organizationId,
             action: "reserve",
             actorUserId: userId,
-            slices: bookingFound.bookingAssets,
           },
           {
             assetIds: bookingFound.bookingAssets.map((ba) => ba.asset.id),
