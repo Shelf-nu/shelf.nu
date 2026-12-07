@@ -66,7 +66,11 @@ function kitItem(
 }
 
 /** Builds with spies so resolve wiring can be asserted too. */
-function build(items: ScanListItems, kitMemberScanIds: string[] = []) {
+function build(
+  items: ScanListItems,
+  kitMemberScanIds: string[] = [],
+  sentOutAssetIds: string[] = []
+) {
   // why: the drawer passes jotai atom setters; a spy records what is dropped
   const removeAssetsFromList = vi.fn();
   const removeItemsFromList = vi.fn();
@@ -74,6 +78,7 @@ function build(items: ScanListItems, kitMemberScanIds: string[] = []) {
     ...buildFulfilReservationsBlockers({
       items,
       kitMemberScanIds,
+      sentOutAssetIds: new Set(sentOutAssetIds),
       removeAssetsFromList,
       removeItemsFromList,
     }),
@@ -145,6 +150,28 @@ describe("buildFulfilReservationsBlockers", () => {
       .find((b) => b.id === "kits-with-out-of-service-assets")
       ?.onResolve();
     expect(removedBy(built.removeItemsFromList)).toEqual(["qr1"]);
+  });
+
+  it("kits-with-out-of-service-assets: a member the booking already sent out does not hold the kit back", () => {
+    // Sent out (and since returned) before it went out of service, as the
+    // server's kit guard exempts it. The other member is in service.
+    const built = build(
+      { qr1: kitItem("k1", [{}, { outOfServiceAt: OUT }]) },
+      [],
+      ["k1-m1"]
+    );
+    expect(activeIds(built)).toEqual([]);
+  });
+
+  it("kits-with-out-of-service-assets: a sent-out member does not excuse another one still to go", () => {
+    const built = build(
+      {
+        qr1: kitItem("k1", [{ outOfServiceAt: OUT }, { outOfServiceAt: OUT }]),
+      },
+      [],
+      ["k1-m1"]
+    );
+    expect(activeIds(built)).toEqual(["kits-with-out-of-service-assets"]);
   });
 
   it("kits-with-out-of-service-assets: an archived out-of-service member is left out", () => {

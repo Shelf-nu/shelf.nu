@@ -36,6 +36,13 @@ export type FulfilReservationsBlockerArgs = ScanBlockerRemovers & {
    * alone would split its kit, which the server refuses.
    */
   kitMemberScanIds: string[];
+  /**
+   * Assets this booking has sent out, whether they came back or not (a slice
+   * of theirs carries `checkedOutAt`). Such a member started before it went
+   * out of service, so it does not hold its kit back, as on the server
+   * (`outOfServiceKitMemberWhere`).
+   */
+  sentOutAssetIds: ReadonlySet<string>;
 };
 
 /**
@@ -43,7 +50,8 @@ export type FulfilReservationsBlockerArgs = ScanBlockerRemovers & {
  *
  * An out-of-service asset cannot be checked out, and a kit holding one cannot
  * either: the kit goes out whole. Both are refused by the server, which takes
- * the whole check-out with them.
+ * the whole check-out with them. A member this booking already sent out does
+ * not hold its kit back.
  *
  * @param args - The scanned rows, the split kit members and the removers
  * @returns The blocker configs, in display order
@@ -51,6 +59,7 @@ export type FulfilReservationsBlockerArgs = ScanBlockerRemovers & {
 export function buildFulfilReservationsBlockers({
   items,
   kitMemberScanIds,
+  sentOutAssetIds,
   removeAssetsFromList,
   removeItemsFromList,
 }: FulfilReservationsBlockerArgs): ScanBlockers {
@@ -75,7 +84,13 @@ export function buildFulfilReservationsBlockers({
       "Out-of-service assets can't fulfil a reservation or be checked out. Scan another unit instead."
     ),
     kitsWithOutOfServiceAssetsBlocker(
-      qrIdsForKitIds(items, kitIdsWithOutOfServiceAssetsOf(kitsOf(items))),
+      qrIdsForKitIds(
+        items,
+        kitIdsWithOutOfServiceAssetsOf(
+          kitsOf(items),
+          (member) => !sentOutAssetIds.has(member.id)
+        )
+      ),
       removeItemsFromList,
       "A kit goes out whole, so it can't be checked out while an asset in it is out of service."
     ),

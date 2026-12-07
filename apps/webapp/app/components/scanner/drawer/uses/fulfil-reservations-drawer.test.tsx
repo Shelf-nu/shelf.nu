@@ -23,7 +23,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Provider } from "jotai";
 import { createStore } from "jotai/vanilla";
-import { useRouteLoaderData } from "react-router";
+import { useLoaderData, useRouteLoaderData } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -256,6 +256,12 @@ function renderDrawer(
         { type: "kit" as const, data: kit as KitFromQr },
       ])
     ),
+  });
+
+  // The route's booking, from which the drawer reads which assets the
+  // booking has sent out: none here.
+  vi.mocked(useLoaderData).mockReturnValue({
+    booking: { bookingAssets: [] },
   });
 
   return render(

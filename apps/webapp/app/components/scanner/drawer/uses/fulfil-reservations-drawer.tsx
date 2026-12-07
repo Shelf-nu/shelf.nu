@@ -68,6 +68,7 @@ import type { CSSProperties, ReactNode } from "react";
 import { AssetType } from "@prisma/client";
 import { useAtomValue, useSetAtom } from "jotai";
 import { Package as PackageIcon } from "lucide-react";
+import { useLoaderData } from "react-router";
 import { z } from "zod";
 import {
   clearScannedItemsAtom,
@@ -97,6 +98,7 @@ import type {
   ScannedKitRow,
 } from "~/modules/booking-model-request/scan-matching";
 import { matchScansToModelRequests } from "~/modules/booking-model-request/scan-matching";
+import type { loader } from "~/routes/_layout+/bookings.$bookingId.overview.fulfil-and-checkout";
 import type {
   AssetFromQr,
   KitFromQr,
@@ -361,6 +363,21 @@ export default function FulfilReservationsDrawer({
     [progressByModel]
   );
 
+  /**
+   * Assets this booking has sent out, returned or not, read from the route's
+   * booking. A kit member among them does not hold its kit back.
+   */
+  const bookingSlices = useLoaderData<typeof loader>().booking.bookingAssets;
+  const sentOutAssetIds = useMemo(
+    () =>
+      new Set(
+        bookingSlices
+          .filter((slice) => slice.checkedOutAt)
+          .map((slice) => slice.assetId)
+      ),
+    [bookingSlices]
+  );
+
   // Declared above the early return below: every hook in this component
   // must run on every render, and the blocker's inputs are all resolved by
   // this point.
@@ -405,6 +422,7 @@ export default function FulfilReservationsDrawer({
   const { blockerConfigs } = buildFulfilReservationsBlockers({
     items,
     kitMemberScanIds,
+    sentOutAssetIds,
     removeAssetsFromList,
     removeItemsFromList,
   });
