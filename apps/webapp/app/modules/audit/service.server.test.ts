@@ -732,6 +732,47 @@ describe("audit service", () => {
     );
   });
 
+  it("brings an asset scanned before its chunk landed into the expected scope", async () => {
+    // asset-2 was scanned while the audit was still being written, so it
+    // already has an UNEXPECTED row when its chunk runs.
+    mockDb.auditAsset.findMany.mockImplementation(
+      ({ where }: { where: { assetId?: unknown } }) =>
+        Promise.resolve(
+          where.assetId
+            ? [
+                {
+                  id: "audit-asset-2",
+                  assetId: "asset-2",
+                  expected: false,
+                  status: "UNEXPECTED",
+                },
+              ]
+            : []
+        )
+    );
+
+    await createAuditSession(defaultInput);
+
+    // Only asset-1 gets a new row; asset-2's row becomes expected and found.
+    expect(mockDb.auditAsset.createMany).toHaveBeenCalledWith({
+      data: [expect.objectContaining({ assetId: "asset-1", expected: true })],
+    });
+    expect(mockDb.auditAsset.update).toHaveBeenCalledWith({
+      where: { id: "audit-asset-2" },
+      data: { expected: true, status: "FOUND", expectedQuantity: null },
+    });
+    expect(mockDb.auditSession.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: {
+          expectedAssetCount: { increment: 2 },
+          missingAssetCount: { increment: 1 },
+          foundAssetCount: { increment: 1 },
+          unexpectedAssetCount: { decrement: 1 },
+        },
+      })
+    );
+  });
+
   it("reports no shortfall when every asset is written", async () => {
     const result = await createAuditSession(defaultInput);
 
@@ -1106,7 +1147,9 @@ describe("audit service", () => {
       mockDb.auditAsset.findMany.mockImplementation(
         ({ where }: { where: { assetId: { in: string[] } } }) =>
           Promise.resolve(
-            where.assetId.in.includes("asset-0") ? [{ assetId: "asset-0" }] : []
+            where.assetId.in.includes("asset-0")
+              ? [{ assetId: "asset-0", expected: true }]
+              : []
           )
       );
       answerAssetReadsByIds();
@@ -1142,7 +1185,9 @@ describe("audit service", () => {
         name: "Test Audit",
         status: "PENDING",
       });
-      mockDb.auditAsset.findMany.mockResolvedValue([{ assetId: "asset-1" }]);
+      mockDb.auditAsset.findMany.mockResolvedValue([
+        { assetId: "asset-1", expected: true },
+      ]);
 
       const result = await addAssetsToAudit({
         auditId: "audit-1",
