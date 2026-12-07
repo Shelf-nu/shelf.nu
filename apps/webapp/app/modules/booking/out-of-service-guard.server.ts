@@ -17,6 +17,26 @@
  * the check reads. Called on its own, the check is a read through `db`: a
  * preflight before any write, asked again under the locks later.
  *
+ * ## Lock order
+ *
+ * Every transaction that locks or writes bookings, kits, models or assets
+ * takes their rows in one order, each tier sorted by id:
+ *
+ * 1. Booking rows ({@link lockBookingsForUpdate}): every booking whose slices,
+ *    notes or model reservations the transaction writes, other bookings
+ *    included, in one pass. Inserting a slice or a note locks its booking row
+ *    (the foreign key check), so a booking reached after a kit or asset lock
+ *    would wait on a reservation or check-out that holds the booking and
+ *    waits for that kit or asset.
+ * 2. Kit rows (`lockKitsForHolderCheck`), before any membership, kit custody
+ *    or kit-driven slice of the kit changes.
+ * 3. AssetModel rows, in one pass.
+ * 4. Asset rows, in one pass, before the first write to any of them.
+ *
+ * Then the rows below them: slices, memberships, custody and placements. A
+ * transaction that finds, under a later lock, a row it had to lock in an
+ * earlier tier runs again rather than lock it out of order.
+ *
  * A leaf module: it imports no booking service, so the service, the bulk
  * module and the routes can all use it, and a suite whose database fake
  * ignores `where` can stub it in one place.
@@ -25,18 +45,21 @@
  * @see {@link file://./kit-holds.server.ts} assertKitsHaveNoOutOfServiceAssets
  * @see {@link file://./../api/mobile-out-of-service.server.ts} the mobile envelope
  */
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
+import type { BookingStatus } from "@prisma/client";
 import type { OutOfServiceFix, OutOfServiceRefusedAction } from "@shelf/labels";
 import type { ExtendedPrismaClient } from "~/database/db.server";
 import { db } from "~/database/db.server";
 import { lockAssetsForArchiveGuard } from "~/modules/asset/archive-lock.server";
 import type { OrgValidationTxClient } from "~/utils/org-validation.server";
 import { assertAssetsAreInService } from "~/utils/org-validation.server";
+import { PLANNING_BOOKING_STATUSES } from "./constants";
 import {
   assertKitsHaveNoOutOfServiceAssets,
   findKitMemberAssetIds,
   lockKitsForHolderCheck,
 } from "./kit-holds.server";
+import { lockBookingForStatusCheck } from "./utils.server";
 
 /** The models the guard reads: kits with their members, and assets. */
 export type BookingStartGuardClient = Pick<ExtendedPrismaClient, "kit"> &
@@ -130,6 +153,39 @@ export async function assertBookingStartIsInService(
 }
 
 /**
+ * Locks booking rows for the rest of the transaction: tier 1 of the lock
+ * order above, so call it before any kit, model or asset lock.
+ *
+ * One statement in byte order (`COLLATE "C"`, what `sort()` gives for these
+ * ids), so two transactions locking overlapping bookings take them in the
+ * same order. Org-scoped like the other row locks: a foreign or deleted id
+ * matches nothing and is absent from the answer.
+ *
+ * @param tx - The transaction; the locks last until it ends
+ * @param args.bookingIds - Bookings to lock; duplicates are ignored
+ * @param args.organizationId - The caller's workspace
+ * @returns Each locked booking's status, as the lock read it
+ */
+export async function lockBookingsForUpdate(
+  tx: Pick<ExtendedPrismaClient, "$queryRaw">,
+  {
+    bookingIds,
+    organizationId,
+  }: { bookingIds: string[]; organizationId: string }
+): Promise<Map<string, BookingStatus>> {
+  const ids = [...new Set(bookingIds)].sort();
+  if (ids.length === 0) return new Map();
+  // `Booking.status` carries no `@map`: the field name is the column name.
+  const rows = await tx.$queryRaw<{ id: string; status: BookingStatus }[]>`
+    SELECT id, status FROM "Booking"
+    WHERE id IN (${Prisma.join(ids)}) AND "organizationId" = ${organizationId}
+    ORDER BY id COLLATE "C"
+    FOR UPDATE
+  `;
+  return new Map((rows ?? []).map((row) => [row.id, row.status]));
+}
+
+/**
  * The rows a booking start's transaction goes on to write besides the ones the
  * guard reads, locked by {@link lockAndAssertBookingStartIsInService} in the
  * same pass so no lock is taken out of order later.
@@ -159,12 +215,13 @@ export type BookingStartLocks = {
  *    `locks.assetIds`, and every current member of the locked kits, read
  *    under the kit lock.
  *
- * Kit, then model, then asset is the order the kit custody and membership
- * paths and taking an asset out of service (model, then asset) take, so none
- * of them can deadlock against a booking start. The kit guard judges a kit by
- * its current members, a member without a slice on the booking included, and
- * every one of them is locked here, so a take-out of any of them waits for
- * this transaction or commits before the check reads it.
+ * Kit, then model, then asset is tiers 2 to 4 of the lock order above, which
+ * the kit custody and membership paths and taking an asset out of service
+ * (model, then asset) take too; the caller holds its booking rows (tier 1)
+ * already. The kit guard judges a kit by its current members, a member
+ * without a slice on the booking included, and every one of them is locked
+ * here, so a take-out of any of them waits for this transaction or commits
+ * before the check reads it.
  *
  * @param tx - The booking start's transaction, holding the booking row
  * @param args - What {@link assertBookingStartIsInService} judges
@@ -194,4 +251,184 @@ export async function lockAndAssertBookingStartIsInService(
   );
 
   await assertBookingStartIsInService(args, tx);
+}
+
+/**
+ * Thrown inside a transaction that, under its kit or asset locks, finds a
+ * booking or kit it had to lock first: one took the kit, or the kit gained a
+ * member, after the transaction read what to lock. Locking it now would break
+ * the lock order above, so {@link lockOrderedTransaction} rolls the
+ * transaction back and runs it again, and the new read locks that row too.
+ */
+export class LockSetChangedError extends Error {
+  constructor() {
+    super("A booking or kit changed while its kit slices were being changed.");
+  }
+}
+
+/** How many times a transaction runs before a lock set that keeps changing fails it. */
+const LOCK_SET_ATTEMPTS = 3;
+
+/** The client an interactive transaction hands its callback. */
+type TransactionClient = Parameters<Parameters<typeof db.$transaction>[0]>[0];
+
+/**
+ * `db.$transaction` for a transaction that reads what to lock before it
+ * locks: it runs again when the callback throws {@link LockSetChangedError},
+ * up to three times. Any other error, and the last attempt's, is thrown.
+ *
+ * @param work - The transaction's callback; must reset what an earlier
+ *   attempt set outside it
+ * @param options - As `db.$transaction` takes them
+ */
+export async function lockOrderedTransaction<T>(
+  work: (tx: TransactionClient) => Promise<T>,
+  options?: Parameters<typeof db.$transaction>[1]
+): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await db.$transaction(work, options);
+    } catch (cause) {
+      if (
+        !(cause instanceof LockSetChangedError) ||
+        attempt >= LOCK_SET_ATTEMPTS
+      ) {
+        throw cause;
+      }
+    }
+  }
+}
+
+/**
+ * Locks a transaction's own booking and the other bookings it writes, in one
+ * pass (tier 1 of the lock order above), and reads the own booking's status.
+ *
+ * With no other booking this is `lockBookingForStatusCheck` alone. With
+ * others, all of them, the own one included, are locked in one sorted pass,
+ * and the status lock then re-takes the own row the pass already holds.
+ *
+ * @param tx - The transaction, before any kit, model or asset lock
+ * @param args.bookingId - The transaction's own booking
+ * @param args.otherBookingIds - The other bookings it writes to
+ * @param args.organizationId - The caller's workspace
+ * @returns The own booking's status, as the lock read it
+ * @throws {ShelfError} 404 when the own booking is missing or in another
+ *   workspace
+ */
+export async function lockBookingAmong(
+  tx: Pick<ExtendedPrismaClient, "$queryRaw">,
+  {
+    bookingId,
+    otherBookingIds,
+    organizationId,
+  }: { bookingId: string; otherBookingIds: string[]; organizationId: string }
+): Promise<BookingStatus> {
+  const others = otherBookingIds.filter((otherId) => otherId !== bookingId);
+  if (others.length > 0) {
+    await lockBookingsForUpdate(tx, {
+      bookingIds: [bookingId, ...others],
+      organizationId,
+    });
+  }
+  return lockBookingForStatusCheck(tx, bookingId, organizationId);
+}
+
+/** What {@link lockForKitSliceRemoval} locked. */
+export type KitSliceRemovalLocks = {
+  /** Every booking locked: the planning bookings, and the own one if given. */
+  bookingIds: ReadonlySet<string>;
+  /** The own booking's status, as its lock read it, when one was given. */
+  ownStatus: BookingStatus | null;
+};
+
+/**
+ * Takes the locks a removal of kit slices needs, in the lock order: the
+ * planning bookings that hold slices of the memberships (with the
+ * transaction's own booking, when it has one), then the kits, then the asset
+ * rows. Removing a planning slice writes a note on its booking, so that
+ * booking is locked before the kit.
+ *
+ * Pass the returned `bookingIds` to `removeKitSlicesFromPlanningBookings`
+ * (and, at check-in, `removeDestroyedUnitsFromKits`), which throws
+ * {@link LockSetChangedError} for a booking that took the kit after this
+ * read.
+ *
+ * @param tx - The transaction, before its first lock
+ * @param args.assetKitIds - The memberships whose planning slices may go
+ * @param args.kitIds - The kits whose membership or slices change
+ * @param args.assetIds - The asset rows the transaction writes
+ * @param args.ownBookingId - The booking the transaction is about, if any;
+ *   locked as {@link lockBookingAmong} locks it
+ * @param args.organizationId - The caller's workspace
+ * @throws {ShelfError} 404 when the own booking is missing
+ */
+export async function lockForKitSliceRemoval(
+  tx: Pick<ExtendedPrismaClient, "bookingAsset" | "$queryRaw">,
+  {
+    assetKitIds,
+    kitIds,
+    assetIds,
+    ownBookingId,
+    organizationId,
+  }: {
+    assetKitIds: string[];
+    kitIds: string[];
+    assetIds: string[];
+    ownBookingId?: string;
+    organizationId: string;
+  }
+): Promise<KitSliceRemovalLocks> {
+  const planningBookingIds =
+    assetKitIds.length > 0
+      ? (
+          await tx.bookingAsset.findMany({
+            where: {
+              assetKitId: { in: [...new Set(assetKitIds)] },
+              booking: {
+                organizationId,
+                status: { in: PLANNING_BOOKING_STATUSES },
+              },
+            },
+            select: { bookingId: true },
+          })
+        ).map((slice) => slice.bookingId)
+      : [];
+  let ownStatus: BookingStatus | null = null;
+  if (ownBookingId) {
+    ownStatus = await lockBookingAmong(tx, {
+      bookingId: ownBookingId,
+      otherBookingIds: planningBookingIds,
+      organizationId,
+    });
+  } else {
+    await lockBookingsForUpdate(tx, {
+      bookingIds: planningBookingIds,
+      organizationId,
+    });
+  }
+  await lockKitsForHolderCheck(tx, { kitIds, organizationId });
+  await lockAssetsForArchiveGuard(tx, assetIds, organizationId);
+  return {
+    bookingIds: new Set([
+      ...planningBookingIds,
+      ...(ownBookingId ? [ownBookingId] : []),
+    ]),
+    ownStatus,
+  };
+}
+
+/**
+ * Throws {@link LockSetChangedError} when a booking about to be written is
+ * not among the bookings the transaction locked first.
+ *
+ * @param bookingIds - Bookings the next write touches
+ * @param lockedBookingIds - Bookings the transaction holds
+ */
+export function assertBookingsLockedFirst(
+  bookingIds: string[],
+  lockedBookingIds: ReadonlySet<string>
+): void {
+  if (bookingIds.some((bookingId) => !lockedBookingIds.has(bookingId))) {
+    throw new LockSetChangedError();
+  }
 }

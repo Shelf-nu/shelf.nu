@@ -68,15 +68,35 @@ vitest.mock("~/modules/asset/archive-lock.server", () => ({
   lockAssetsForArchiveGuard: vitest.fn(),
 }));
 
+/**
+ * Answers a raw query the way the row locks read it: a booking row lock
+ * (`lockBookingsForUpdate`) returns every booking it names with `status`, any
+ * other raw query one row with `status`.
+ */
+const rowLocks = vitest.hoisted(() => ({
+  answer(strings: unknown, values: unknown[], status: string) {
+    const sql = Array.isArray(strings) ? strings.join("?") : "";
+    if (!sql.includes('SELECT id, status FROM "Booking"')) {
+      return Promise.resolve([{ status }]);
+    }
+    const ids = (values[0] as { values?: unknown[] } | undefined)?.values;
+    return Promise.resolve((ids ?? []).map((id) => ({ id, status })));
+  },
+}));
+
 vitest.mock("~/database/db.server", () => ({
   db: {
     $transaction: vitest.fn().mockImplementation((callback) => callback(db)),
-    // why: `updateKitAssets` locks each live booking row via
-    // `lockBookingForStatusCheck` before trusting the status it read outside
-    // the transaction. Answers "still ONGOING" by default so the existing
-    // cases keep their arranged booking state; a test overrides it to model a
+    // why: `updateKitAssets` and the kit slice removals lock booking rows
+    // (`lockBookingsForUpdate`) before trusting a status read outside the
+    // transaction. Answers "still ONGOING" by default so the existing cases
+    // keep their arranged booking state; a test overrides it to model a
     // check-in that committed first.
-    $queryRaw: vitest.fn().mockResolvedValue([{ status: "ONGOING" }]),
+    $queryRaw: vitest
+      .fn()
+      .mockImplementation((strings: unknown, ...values: unknown[]) =>
+        rowLocks.answer(strings, values, "ONGOING")
+      ),
     kit: {
       create: vitest.fn().mockResolvedValue({}),
       update: vitest.fn().mockResolvedValue({}),
@@ -5249,6 +5269,16 @@ describe("moveAssetKitUnits", () => {
     );
   });
 
+  it("locks both kits, in one pass, before the asset row", async () => {
+    // The lock order in `out-of-service-guard.server.ts`: a reservation of a
+    // booking holding the destination kit locks the kit and then this asset.
+    await moveAssetKitUnits(baseArgs);
+
+    const [kitLock] = rowLockOrders("Kit", "kit-from");
+    expect(rowLockOrders("Kit", "kit-to")).toEqual([kitLock]);
+    expect(kitLock).toBeLessThan(mockLock.mock.invocationCallOrder[0]);
+  });
+
   it("deletes the source AssetKit row when the move exhausts it", async () => {
     // Source allocation matches move quantity exactly — row should be
     // deleted to keep reads clean.
@@ -6160,6 +6190,9 @@ describe("preserveKitDrivenPlacements", () => {
  * warehouse the booking tracks the kit, so the row is deleted outright.
  */
 describe("removeKitSlicesFromPlanningBookings", () => {
+  /** The bookings the caller locked first: every booking these rows sit on. */
+  const LOCKED_BOOKINGS = new Set(["booking-draft", "booking-reserved"]);
+
   /** The kit-driven slice reads go through `bookingAsset.findMany`. */
   const sliceReads = () =>
     db.bookingAsset.findMany as unknown as ReturnType<typeof vitest.fn>;
@@ -6231,6 +6264,73 @@ describe("removeKitSlicesFromPlanningBookings", () => {
       .mockResolvedValue({});
   });
 
+  it("locks the planning bookings, then the kits and assets, when the caller took no locks", async () => {
+    // The kit page's single remove and the kit deletion call it as their
+    // first lock: it reads which bookings hold the slices and locks them
+    // before the kit (the lock order in `out-of-service-guard.server.ts`).
+    sliceReads().mockImplementation((args: { select?: object }) =>
+      Promise.resolve(
+        Object.keys(args?.select ?? {}).join() === "bookingId"
+          ? [{ bookingId: "booking-draft" }]
+          : [draftSlice]
+      )
+    );
+    membershipReads().mockImplementation((args: { select?: object }) =>
+      Promise.resolve(
+        "assetId" in (args?.select ?? {})
+          ? [{ kitId: "kit-1", assetId: "switch-a" }]
+          : [membershipRow]
+      )
+    );
+    onTestFinished(() => {
+      sliceReads().mockReset().mockResolvedValue([]);
+      membershipReads().mockReset().mockResolvedValue([]);
+    });
+
+    const { removeKitSlicesFromPlanningBookings } = await import(
+      "./service.server"
+    );
+    await removeKitSlicesFromPlanningBookings(db, ["ak-1"], {
+      actorUserId: "user-1",
+      organizationId: "org-1",
+    });
+
+    const [bookingLock] = rowLockOrders("Booking", "booking-draft");
+    const [kitLock] = rowLockOrders("Kit", "kit-1");
+    expect(bookingLock).toBeLessThan(kitLock);
+    expect(kitLock).toBeLessThan(
+      vitest.mocked(lockAssetsForArchiveGuard).mock.invocationCallOrder[0]
+    );
+    expect(
+      vitest.mocked(lockAssetsForArchiveGuard).mock.invocationCallOrder[0]
+    ).toBeLessThan(
+      vitest.mocked(db.bookingAsset.deleteMany).mock.invocationCallOrder[0]
+    );
+  });
+
+  it("refuses to write to a planning booking it was not told was locked", async () => {
+    // A booking that took the kit after the caller read what to lock: writing
+    // its note now would lock it after the kit. The caller's transaction runs
+    // again (`lockOrderedTransaction`).
+    sliceReads().mockResolvedValueOnce([draftSlice]);
+    membershipReads().mockResolvedValueOnce([membershipRow]);
+
+    const { removeKitSlicesFromPlanningBookings } = await import(
+      "./service.server"
+    );
+    const { LockSetChangedError } = await import(
+      "~/modules/booking/out-of-service-guard.server"
+    );
+    await expect(
+      removeKitSlicesFromPlanningBookings(db, ["ak-1"], {
+        actorUserId: "user-1",
+        organizationId: "org-1",
+        lockedBookingIds: new Set(["booking-reserved"]),
+      })
+    ).rejects.toBeInstanceOf(LockSetChangedError);
+    expect(db.bookingAsset.deleteMany).not.toHaveBeenCalled();
+  });
+
   it("deletes kit-driven slices on DRAFT/RESERVED bookings and reports what died", async () => {
     // why: the DB `SET NULL` cascade would demote every one of these to a
     // standalone slice. For a booking where nothing is physically out, the
@@ -6246,6 +6346,7 @@ describe("removeKitSlicesFromPlanningBookings", () => {
     const removed = await removeKitSlicesFromPlanningBookings(db, ["ak-1"], {
       actorUserId: "user-1",
       organizationId: "org-1",
+      lockedBookingIds: LOCKED_BOOKINGS,
     });
 
     expect(db.bookingAsset.deleteMany).toHaveBeenCalledWith({
@@ -6302,6 +6403,7 @@ describe("removeKitSlicesFromPlanningBookings", () => {
     await removeKitSlicesFromPlanningBookings(db, ["ak-1"], {
       actorUserId: "user-1",
       organizationId: "org-1",
+      lockedBookingIds: LOCKED_BOOKINGS,
     });
 
     // The read is scoped to the kit-driven rows for these memberships only.
@@ -6366,7 +6468,11 @@ describe("removeKitSlicesFromPlanningBookings", () => {
     const removed = await removeKitSlicesFromPlanningBookings(
       db,
       ["ak-1", "ak-other-org"],
-      { actorUserId: "user-1", organizationId: "org-1" }
+      {
+        actorUserId: "user-1",
+        organizationId: "org-1",
+        lockedBookingIds: LOCKED_BOOKINGS,
+      }
     );
 
     // The membership lookup that feeds the note wording is scoped too.
@@ -6398,6 +6504,7 @@ describe("removeKitSlicesFromPlanningBookings", () => {
       {
         actorUserId: "user-1",
         organizationId: "org-1",
+        lockedBookingIds: LOCKED_BOOKINGS,
       }
     );
 
@@ -6414,6 +6521,7 @@ describe("removeKitSlicesFromPlanningBookings", () => {
     const removed = await removeKitSlicesFromPlanningBookings(db, [], {
       actorUserId: "user-1",
       organizationId: "org-1",
+      lockedBookingIds: LOCKED_BOOKINGS,
     });
 
     expect(removed).toEqual([]);
@@ -6457,6 +6565,7 @@ describe("removeKitSlicesFromPlanningBookings", () => {
     await removeKitSlicesFromPlanningBookings(db, ["ak-1"], {
       actorUserId: "user-1",
       organizationId: "org-1",
+      lockedBookingIds: LOCKED_BOOKINGS,
     });
 
     const [events, tx] = (
@@ -6507,6 +6616,7 @@ describe("removeKitSlicesFromPlanningBookings", () => {
     await removeKitSlicesFromPlanningBookings(db, ["ak-1"], {
       actorUserId: "user-1",
       organizationId: "org-1",
+      lockedBookingIds: LOCKED_BOOKINGS,
     });
 
     expect(db.bookingModelRequest.update).toHaveBeenCalledWith({
@@ -6563,6 +6673,7 @@ describe("removeKitSlicesFromPlanningBookings", () => {
     await removeKitSlicesFromPlanningBookings(db, ["ak-1"], {
       actorUserId: "user-1",
       organizationId: "org-1",
+      lockedBookingIds: LOCKED_BOOKINGS,
     });
 
     expect(db.bookingModelRequest.findUnique).not.toHaveBeenCalled();
@@ -6597,6 +6708,7 @@ describe("removeKitSlicesFromPlanningBookings", () => {
     await removeKitSlicesFromPlanningBookings(db, ["ak-1"], {
       actorUserId: "user-1",
       organizationId: "org-1",
+      lockedBookingIds: LOCKED_BOOKINGS,
     });
 
     const [{ notes }] = (
@@ -6666,6 +6778,7 @@ describe("removeKitSlicesFromPlanningBookings", () => {
     await removeKitSlicesFromPlanningBookings(db, ["ak-a", "ak-b"], {
       actorUserId: "user-1",
       organizationId: "org-1",
+      lockedBookingIds: LOCKED_BOOKINGS,
     });
 
     const [events] = (recordEvents as unknown as ReturnType<typeof vitest.fn>)
@@ -6703,6 +6816,7 @@ describe("removeKitSlicesFromPlanningBookings", () => {
     await removeKitSlicesFromPlanningBookings(db, ["ak-1"], {
       actorUserId: "user-1",
       organizationId: "org-1",
+      lockedBookingIds: LOCKED_BOOKINGS,
       reason: "kit-deleted",
     });
 
@@ -6736,6 +6850,7 @@ describe("removeKitSlicesFromPlanningBookings", () => {
     await removeKitSlicesFromPlanningBookings(db, ["ak-1"], {
       actorUserId: "user-1",
       organizationId: "org-1",
+      lockedBookingIds: LOCKED_BOOKINGS,
     });
 
     const [{ notes }] = (
@@ -6763,6 +6878,7 @@ describe("removeKitSlicesFromPlanningBookings", () => {
     await removeKitSlicesFromPlanningBookings(db, ["ak-1"], {
       actorUserId: "user-1",
       organizationId: "org-1",
+      lockedBookingIds: LOCKED_BOOKINGS,
     });
 
     expect(db.user.findUnique).toHaveBeenCalledWith({
@@ -7319,6 +7435,30 @@ describe("mergeStandaloneCollisionsForKitDetachment", () => {
  * them the whole suite stays green while a path silently reverts to demoting
  * kit-driven rows (or to tripping P2002 on a standalone collision).
  */
+/**
+ * When each `FOR UPDATE` row lock on `table` ran, as invocation orders,
+ * optionally only those naming `id`. A plain read of the table does not
+ * count: only the lock holds the row.
+ */
+function rowLockOrders(table: string, id?: string): number[] {
+  const queryRaw = vitest.mocked(db.$queryRaw);
+  return queryRaw.mock.calls.flatMap((call, index) => {
+    const [strings, ...values] = call as unknown[];
+    const sql = Array.isArray(strings) ? strings.join("?") : "";
+    const names = (value: unknown): boolean =>
+      value === id ||
+      (Array.isArray(value) && value.some(names)) ||
+      (Boolean(value) &&
+        typeof value === "object" &&
+        names((value as { values?: unknown }).values));
+    return sql.includes(`FROM "${table}"`) &&
+      /FOR UPDATE/.test(sql) &&
+      (id === undefined || values.some(names))
+      ? [queryRaw.mock.invocationCallOrder[index]]
+      : [];
+  });
+}
+
 describe("kit detach flows — helper wiring", () => {
   /** One planning-status kit-driven slice, as the planning read returns it. */
   const planningSlice = {
@@ -7436,6 +7576,134 @@ describe("kit detach flows — helper wiring", () => {
     expect(db.bookingAsset.deleteMany).toHaveBeenCalledWith({
       where: { id: { in: ["ba-draft"] } },
     });
+  });
+
+  /** The kit as `updateKitAssets` reads it, holding `switch-a`. */
+  const kitHoldingSwitch = {
+    id: "kit-1",
+    location: null,
+    locationId: null,
+    custody: null,
+    assetKits: [
+      {
+        id: "ak-1",
+        kitId: "kit-1",
+        quantity: 1,
+        asset: {
+          id: "switch-a",
+          title: "Switch A",
+          type: AssetType.INDIVIDUAL,
+          unitOfMeasure: null,
+          assetKits: [{ kitId: "kit-1" }],
+          bookingAssets: [],
+        },
+      },
+    ],
+  };
+
+  it("updateKitAssets locks the planning booking before the kit when removing a member", async () => {
+    // Removing the slice writes a note on the draft, which locks its row. A
+    // reservation of the draft holds that row and then waits for the kit, so
+    // the booking is locked first.
+    routeBookingAssetReads({ planning: [planningSlice] });
+    //@ts-expect-error missing vitest type
+    db.kit.findUniqueOrThrow.mockResolvedValue(kitHoldingSwitch);
+    //@ts-expect-error missing vitest type
+    db.asset.findMany.mockResolvedValue([]);
+
+    const { updateKitAssets } = await import("./service.server");
+    await updateKitAssets({
+      kitId: "kit-1",
+      assetIds: [],
+      userId: "user-1",
+      organizationId: "org-1",
+      request: new Request("http://test.com"),
+    });
+
+    const [bookingLock] = rowLockOrders("Booking", "booking-draft");
+    const [kitLock] = rowLockOrders("Kit", "kit-1");
+    const removal = vitest.mocked(db.bookingAsset.deleteMany).mock
+      .invocationCallOrder[0];
+    expect(bookingLock).toBeLessThan(kitLock);
+    expect(kitLock).toBeLessThan(removal);
+  });
+
+  it("updateKitAssets runs again when a booking took the kit after it read what to lock", async () => {
+    // The read before the locks sees no planning booking; the draft takes the
+    // kit before the kit lock. Writing its note now would lock it after the
+    // kit, so the transaction rolls back and the next run locks it first.
+    let lockReads = 0;
+    (
+      db.bookingAsset.findMany as unknown as ReturnType<typeof vitest.fn>
+    ).mockImplementation(
+      (args: { where?: Record<string, any>; select?: object }) => {
+        const statuses = args?.where?.booking?.status?.in as
+          | string[]
+          | undefined;
+        if (!statuses || statuses.includes(BookingStatus.ONGOING)) {
+          return Promise.resolve([]);
+        }
+        // The read that decides what to lock selects the booking id alone.
+        const isLockRead =
+          Object.keys(args?.select ?? {}).join() === "bookingId";
+        if (isLockRead) lockReads += 1;
+        return Promise.resolve(
+          isLockRead && lockReads === 1 ? [] : [planningSlice]
+        );
+      }
+    );
+    //@ts-expect-error missing vitest type
+    db.kit.findUniqueOrThrow.mockResolvedValue(kitHoldingSwitch);
+    //@ts-expect-error missing vitest type
+    db.asset.findMany.mockResolvedValue([]);
+
+    const { updateKitAssets } = await import("./service.server");
+    await updateKitAssets({
+      kitId: "kit-1",
+      assetIds: [],
+      userId: "user-1",
+      organizationId: "org-1",
+      request: new Request("http://test.com"),
+    });
+
+    expect(lockReads).toBe(2);
+    expect(db.bookingAsset.deleteMany).toHaveBeenCalledTimes(1);
+    const bookingLocks = rowLockOrders("Booking", "booking-draft");
+    const kitLocks = rowLockOrders("Kit", "kit-1");
+    expect(bookingLocks).toHaveLength(1);
+    expect(bookingLocks[0]).toBeLessThan(kitLocks[kitLocks.length - 1]);
+  });
+
+  it("bulkRemoveAssetsFromKits locks the planning booking before the kit", async () => {
+    routeBookingAssetReads({ planning: [planningSlice] });
+    //@ts-expect-error missing vitest type
+    db.asset.findMany.mockResolvedValue([
+      {
+        id: "switch-a",
+        title: "Switch A",
+        assetKits: [{ kit: { id: "kit-1", name: "Rack Kit", custody: null } }],
+        custody: [],
+      },
+    ]);
+
+    await bulkRemoveAssetsFromKits({
+      lastAuditDateAccess: "hidden",
+      bookableScope: null,
+      assetIds: ["switch-a"],
+      organizationId: "org-1",
+      userId: "user-1",
+      request: new Request("http://test.com"),
+      currentSearchParams: null,
+      // @ts-expect-error settings shape not relevant for this test
+      settings: {},
+    });
+
+    const [bookingLock] = rowLockOrders("Booking", "booking-draft");
+    const [kitLock] = rowLockOrders("Kit", "kit-1");
+    expect(bookingLock).toBeLessThan(kitLock);
+    expect(kitLock).toBeLessThan(
+      vitest.mocked(db.bookingAsset.deleteMany).mock.invocationCallOrder[0]
+    );
   });
 
   it("updateKitAssets deletes planning slices on the cross-kit move path", async () => {
@@ -7634,6 +7902,32 @@ describe("kit detach flows — helper wiring", () => {
     ).mock.calls[0];
     expect(notes[0].content).toContain(
       'deleted kit {% name text="Rack Kit" /%}, so {% link to="/assets/switch-a" text="Switch A" /%} was removed from this booking.'
+    );
+  });
+
+  it("deleteKit locks the planning booking, then the kit, before its first write", async () => {
+    routeBookingAssetReads({ planning: [planningSlice] });
+    //@ts-expect-error missing vitest type
+    db.kit.findUniqueOrThrow.mockResolvedValue({
+      ...mockKitData,
+      assetKits: [{ asset: { id: "switch-a", title: "Switch A" } }],
+      custody: null,
+    });
+
+    await deleteKit({
+      id: "kit-1",
+      organizationId: "org-1",
+      actorUserId: "user-1",
+    });
+
+    const [bookingLock] = rowLockOrders("Booking", "booking-draft");
+    const [kitLock] = rowLockOrders("Kit", "kit-1");
+    expect(bookingLock).toBeLessThan(kitLock);
+    expect(kitLock).toBeLessThan(
+      vitest.mocked(db.bookingAsset.deleteMany).mock.invocationCallOrder[0]
+    );
+    expect(kitLock).toBeLessThan(
+      vitest.mocked(db.kit.deleteMany).mock.invocationCallOrder[0]
     );
   });
 });
@@ -8195,8 +8489,10 @@ describe("updateKitAssets - CHECKED_OUT stamp is booking-derived, not Kit.status
     // before trusting it. Set here rather than left to the module-level
     // default because `clearAllMocks` does not restore implementations, so an
     // override in one case would otherwise leak into the next.
-    //@ts-expect-error missing vitest type
-    db.$queryRaw.mockResolvedValue([{ status: existingBookingStatus }]);
+    vitest
+      .mocked(db.$queryRaw)
+      .mockImplementation(((strings: unknown, ...values: unknown[]) =>
+        rowLocks.answer(strings, values, existingBookingStatus)) as never);
 
     // why: `updateKitAssets` reads the kit with its members and their booking
     // rows in one go; this is the persisted state each case is arranged around
@@ -8449,8 +8745,10 @@ describe("updateKitAssets - CHECKED_OUT stamp is booking-derived, not Kit.status
     // outside any transaction. The locked re-read is what catches a check-in
     // that committed in between.
     arrange(BookingStatus.ONGOING);
-    //@ts-expect-error missing vitest type
-    db.$queryRaw.mockResolvedValue([{ status: BookingStatus.COMPLETE }]);
+    vitest
+      .mocked(db.$queryRaw)
+      .mockImplementation(((strings: unknown, ...values: unknown[]) =>
+        rowLocks.answer(strings, values, BookingStatus.COMPLETE)) as never);
 
     await act();
 
@@ -8465,8 +8763,10 @@ describe("updateKitAssets - CHECKED_OUT stamp is booking-derived, not Kit.status
     // booking already reported as complete — with a BOOKING_ASSETS_ADDED event
     // claiming it. The locked re-read is what the write set is built from.
     arrange(BookingStatus.ONGOING);
-    //@ts-expect-error missing vitest type
-    db.$queryRaw.mockResolvedValue([{ status: BookingStatus.COMPLETE }]);
+    vitest
+      .mocked(db.$queryRaw)
+      .mockImplementation(((strings: unknown, ...values: unknown[]) =>
+        rowLocks.answer(strings, values, BookingStatus.COMPLETE)) as never);
 
     await act();
 
@@ -8621,6 +8921,25 @@ describe("updateKitAssets - CHECKED_OUT stamp is booking-derived, not Kit.status
     expect(sliceCheckoutMarkers()).toHaveLength(1);
   });
 
+  it("locks a planning booking's row before the kit row and the rows it inserts", async () => {
+    // A reservation or items edit of the draft holds the booking row and then
+    // waits for this kit. Reaching the booking only at the insert, after the
+    // kit lock, would deadlock against it, after the membership committed.
+    arrange(BookingStatus.DRAFT);
+
+    await act();
+
+    const bookingLocks = rowLockOrders("Booking", "booking-1");
+    const kitLocks = rowLockOrders("Kit");
+    const insert = vitest.mocked(db.bookingAsset.createMany).mock
+      .invocationCallOrder[0];
+    expect(bookingLocks).toHaveLength(1);
+    // The propagation's kit lock is the last one; the membership
+    // transaction took the first.
+    expect(bookingLocks[0]).toBeLessThan(kitLocks[kitLocks.length - 1]);
+    expect(kitLocks[kitLocks.length - 1]).toBeLessThan(insert);
+  });
+
   it("takes the booking row lock before inserting any row that references it", async () => {
     // Order is the behaviour here, so the assertion has to be about order.
     //
@@ -8682,6 +9001,8 @@ describe("removeDestroyedUnitsFromKits", () => {
     organizationId: "org-1",
     actorUserId: "user-1",
     bookingId: "booking-1",
+    // The check-in's own booking and the planning booking that holds the kit.
+    lockedBookingIds: new Set(["booking-1", "booking-next-week"]),
   });
 
   beforeEach(() => {

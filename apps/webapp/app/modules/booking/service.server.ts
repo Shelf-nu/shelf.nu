@@ -101,6 +101,10 @@ import {
   SLICE_STILL_TO_GO_OUT,
   assertBookingStartIsInService,
   lockAndAssertBookingStartIsInService,
+  lockBookingAmong,
+  lockBookingsForUpdate,
+  lockForKitSliceRemoval,
+  lockOrderedTransaction,
 } from "~/modules/booking/out-of-service-guard.server";
 import {
   assertModelUnitsNotReservedElsewhere,
@@ -5091,9 +5095,15 @@ export async function checkoutBooking({
          *
          * The request guard runs first so one sorted pass covers every
          * `AssetModel` row this transaction locks (`alsoLockAssetModelIds`),
-         * as in `reserveBooking`.
+         * as in `reserveBooking`. The kits this check-out takes are locked
+         * before it: the lock order (`out-of-service-guard.server.ts`) puts
+         * kits before models, and the check-out locks them further down.
          */
         if (rescheduledWindow) {
+          await lockKitsForHolderCheck(tx, {
+            kitIds: hasKits ? kitIds : [],
+            organizationId,
+          });
           const namedIndividualAssets = bookingFound.bookingAssets
             .map((ba) => ba.asset)
             .filter((asset) => asset.type === AssetType.INDIVIDUAL);
@@ -7607,14 +7617,39 @@ export async function checkinBooking({
       value: null,
     };
 
-    const updatedBooking = await db.$transaction(
+    /**
+     * The memberships of this booking's quantity-tracked kit slices. Units
+     * destroyed out of one can shrink or empty it, which caps or removes the
+     * slices planning bookings hold of it.
+     */
+    const kitPoolAssetKitIds = bookingFound.bookingAssets.flatMap((ba) =>
+      ba.assetKitId && ba.asset.type === AssetType.QUANTITY_TRACKED
+        ? [ba.assetKitId]
+        : []
+    );
+
+    const updatedBooking = await lockOrderedTransaction(
       async (tx) => {
+        qtySummariesRef.value = [];
+        destroyedKitUnitsRef.value = null;
+        // The lock order (`out-of-service-guard.server.ts`) before the first
+        // write: this booking and the planning bookings that can lose kit
+        // slices to units destroyed here, then the booking's kits, then the
+        // asset rows it writes.
+        const lockedBookings = await lockForKitSliceRemoval(tx, {
+          assetKitIds: kitPoolAssetKitIds,
+          kitIds,
+          assetIds: [...assetsToCheckin, ...qtyTrackedAssetIds],
+          ownBookingId: id,
+          organizationId,
+        });
         // Authoritative status check — the pre-transaction assert above is a
         // cheap early exit, this is the one that holds. Locking matters here
         // because two concurrent check-ins would otherwise both read ONGOING
         // and both run the completion writes.
         assertBookingIsCheckinable({
-          status: await lockBookingForStatusCheck(tx, id, organizationId),
+          // Read by this booking's row lock above.
+          status: lockedBookings.ownStatus as BookingStatus,
           bookingId: id,
         });
 
@@ -8119,6 +8154,7 @@ export async function checkinBooking({
             organizationId,
             actorUserId: userId,
             bookingId: bookingFound.id,
+            lockedBookingIds: lockedBookings.bookingIds,
           });
         }
 
@@ -9316,7 +9352,24 @@ export async function partialCheckinBooking({
       pendingAfter: number;
     };
 
-    const txResult = await db.$transaction(async (tx) => {
+    const txResult = await lockOrderedTransaction(async (tx) => {
+      // The lock order (`out-of-service-guard.server.ts`) before the first
+      // write: this booking and the planning bookings that can lose kit
+      // slices to units destroyed here, then the booking's kits, then the
+      // asset rows this session writes.
+      const lockedBookings = await lockForKitSliceRemoval(tx, {
+        assetKitIds: bookingFound.bookingAssets.flatMap((ba) =>
+          ba.assetKitId &&
+          assetTypeById.get(ba.assetId) === AssetType.QUANTITY_TRACKED
+            ? [ba.assetKitId]
+            : []
+        ),
+        kitIds: [...kitIdsBySliceId.values()].flatMap((ids) => [...ids]),
+        assetIds: effectiveAssetIds,
+        ownBookingId: id,
+        organizationId,
+      });
+
       /**
        * Per-asset quantity dispositions for QUANTITY_TRACKED assets.
        * Runs before the status updates so the pool-drain guard can
@@ -10329,6 +10382,7 @@ export async function partialCheckinBooking({
               organizationId,
               actorUserId: userId,
               bookingId: id,
+              lockedBookingIds: lockedBookings.bookingIds,
             })
           : null;
 
@@ -11567,11 +11621,14 @@ export async function partialCheckoutBooking({
         // concurrent archive, cancellation or revert to draft could otherwise
         // commit in between and this write would land assets out on a closed
         // booking (or overwrite an ARCHIVED one back to ONGOING/OVERDUE).
-        const lockedStatus = await lockBookingForStatusCheck(
-          tx,
-          id,
-          organizationId
-        );
+        // The reservations this check-out overrides are locked in the same
+        // pass: their notes below lock their rows, and the lock order
+        // (`out-of-service-guard.server.ts`) puts every booking first.
+        const lockedStatus = await lockBookingAmong(tx, {
+          bookingId: id,
+          otherBookingIds: [...overriddenReservations.keys()],
+          organizationId,
+        });
         assertBookingIsOpen({
           status: lockedStatus,
           operation: "check out",
@@ -14201,6 +14258,21 @@ export async function cancelBooking({
     const hasKits = kitIds.length > 0;
 
     const booking = await db.$transaction(async (tx) => {
+      // The lock order (`out-of-service-guard.server.ts`) before the first
+      // write: the booking, then the kits and assets its end hands back.
+      await lockBookingsForUpdate(tx, {
+        bookingIds: [bookingFound.id],
+        organizationId,
+      });
+      if (bookingFound.status !== BookingStatus.RESERVED) {
+        await lockKitsForHolderCheck(tx, { kitIds, organizationId });
+        await lockAssetsForArchiveGuard(
+          tx,
+          cancelAssets.map((a) => a.id),
+          organizationId
+        );
+      }
+
       /**
        * If booking is ONGOING or OVERDUE, the cancelled booking's assets
        * are exiting an active commitment and need terminal-status
@@ -15124,6 +15196,23 @@ export async function extendBooking({
         // shrinks it and cannot overlap anything it did not already overlap.
         if (movesLater) {
           /**
+           * The units the booking holds by name, measured against their
+           * models' pools at the end of this block. Their models are locked
+           * here, before the quantity pools below: the lock order
+           * (`out-of-service-guard.server.ts`) puts models before assets.
+           */
+          const namedIndividualAssets = booking.bookingAssets
+            .filter((ba) => ba.asset.type === AssetType.INDIVIDUAL)
+            .map((ba) => ba.asset);
+          await lockAssetModelsForReservation(
+            tx,
+            namedIndividualAssets.flatMap((asset) =>
+              asset.assetModelId ? [asset.assetModelId] : []
+            ),
+            organizationId
+          );
+
+          /**
            * Every membership of the kits still out. A reservation holds a kit
            * through any of its memberships, not only the ones this booking's
            * slices point at.
@@ -15326,9 +15415,7 @@ export async function extendBooking({
            * the booking.
            */
           await assertModelUnitsNotReservedElsewhere({
-            assets: booking.bookingAssets
-              .filter((ba) => ba.asset.type === AssetType.INDIVIDUAL)
-              .map((ba) => ba.asset),
+            assets: namedIndividualAssets,
             bookingId: booking.id,
             bookingStatus: booking.status,
             windowChanged: true,
@@ -18943,7 +19030,38 @@ export async function bulkDeleteBookings({
       (booking) => !!booking.activeSchedulerReference
     );
 
+    /** The assets and kits the live bookings among them hand back. */
+    const releasedAssets = overdueOrOngoingBookings.flatMap((booking) =>
+      booking.bookingAssets.map((ba) => ba.asset)
+    );
+    // Union of live membership and booking-slice provenance: a kit whose
+    // member was detached mid-booking is invisible to membership alone.
+    // Release mirrors acquire; see the twin in `checkinBooking`.
+    const releasedKitIds =
+      overdueOrOngoingBookings.length > 0
+        ? await getKitIdsToAcquire({
+            slices: overdueOrOngoingBookings.flatMap((b) => b.bookingAssets),
+            organizationId,
+          })
+        : [];
+
     await db.$transaction(async (tx) => {
+      // The lock order (`out-of-service-guard.server.ts`) before the first
+      // write: the bookings, then the kits and assets they hand back.
+      await lockBookingsForUpdate(tx, {
+        bookingIds: bookings.map((booking) => booking.id),
+        organizationId,
+      });
+      await lockKitsForHolderCheck(tx, {
+        kitIds: releasedKitIds,
+        organizationId,
+      });
+      await lockAssetsForArchiveGuard(
+        tx,
+        releasedAssets.map((asset) => asset.id),
+        organizationId
+      );
+
       /** Deleting all selected bookings */
       await tx.booking.deleteMany({
         where: {
@@ -18954,20 +19072,6 @@ export async function bulkDeleteBookings({
 
       /** Making assets and kits available */
       if (overdueOrOngoingBookings.length > 0) {
-        const allAssets = overdueOrOngoingBookings.flatMap((booking) =>
-          booking.bookingAssets.map((ba) => ba.asset)
-        );
-
-        // Union of live membership and booking-slice provenance — a kit whose
-        // member was detached mid-booking is invisible to membership alone.
-        // Release mirrors acquire — see the twin in `checkinBooking`.
-        const uniqueKitIds = new Set(
-          await getKitIdsToAcquire({
-            slices: overdueOrOngoingBookings.flatMap((b) => b.bookingAssets),
-            organizationId,
-          })
-        );
-
         /**
          * Per asset, never a blanket flip. An asset on one of these bookings
          * can also sit on a live booking outside the selection, or be held by
@@ -18981,13 +19085,13 @@ export async function bulkDeleteBookings({
          */
         await reconcileAssetStatusForBookingExit({
           tx,
-          assetIds: allAssets.map((asset) => asset.id),
+          assetIds: releasedAssets.map((asset) => asset.id),
           excludeBookingIds: bookings.map((booking) => booking.id),
           organizationId,
         });
 
         await releaseCheckedOutKits(tx, {
-          kitIds: [...uniqueKitIds],
+          kitIds: releasedKitIds,
           organizationId,
           excludeBookingIds: bookings.map((booking) => booking.id),
         });
@@ -19453,7 +19557,38 @@ export async function bulkCancelBookings({
       (booking) => !!booking.activeSchedulerReference
     );
 
+    /** The assets and kits the live bookings among them hand back. */
+    const releasedAssets = ongoingOrOverdueBookings.flatMap((b) =>
+      b.bookingAssets.map((ba) => ba.asset)
+    );
+    // Union of live membership and booking-slice provenance: a kit whose
+    // member was detached mid-booking is invisible to membership alone.
+    // Release mirrors acquire; see the twin in `checkinBooking`.
+    const releasedKitIds =
+      ongoingOrOverdueBookings.length > 0
+        ? await getKitIdsToAcquire({
+            slices: ongoingOrOverdueBookings.flatMap((b) => b.bookingAssets),
+            organizationId,
+          })
+        : [];
+
     await db.$transaction(async (tx) => {
+      // The lock order (`out-of-service-guard.server.ts`) before the first
+      // write: the bookings, then the kits and assets they hand back.
+      await lockBookingsForUpdate(tx, {
+        bookingIds: bookings.map((b) => b.id),
+        organizationId,
+      });
+      await lockKitsForHolderCheck(tx, {
+        kitIds: releasedKitIds,
+        organizationId,
+      });
+      await lockAssetsForArchiveGuard(
+        tx,
+        releasedAssets.map((asset) => asset.id),
+        organizationId
+      );
+
       /** Updating status of bookings to CANCELLED */
       await tx.booking.updateMany({
         where: { id: { in: bookings.map((b) => b.id) }, organizationId },
@@ -19462,19 +19597,6 @@ export async function bulkCancelBookings({
 
       /** Updating status of assets and kits  */
       if (ongoingOrOverdueBookings.length > 0) {
-        const allAssets = ongoingOrOverdueBookings.flatMap((b) =>
-          b.bookingAssets.map((ba) => ba.asset)
-        );
-        // Union of live membership and booking-slice provenance — a kit whose
-        // member was detached mid-booking is invisible to membership alone.
-        // Release mirrors acquire — see the twin in `checkinBooking`.
-        const uniqueKitIds = new Set(
-          await getKitIdsToAcquire({
-            slices: ongoingOrOverdueBookings.flatMap((b) => b.bookingAssets),
-            organizationId,
-          })
-        );
-
         /**
          * Per asset, never a blanket flip. An asset on one of these bookings
          * can also sit on a live booking outside the selection, or be held by
@@ -19488,14 +19610,14 @@ export async function bulkCancelBookings({
          */
         await reconcileAssetStatusForBookingExit({
           tx,
-          assetIds: allAssets.map((a) => a.id),
+          assetIds: releasedAssets.map((asset) => asset.id),
           excludeBookingIds: bookings.map((b) => b.id),
           organizationId,
         });
 
         /** Making kits available */
         await releaseCheckedOutKits(tx, {
-          kitIds: [...uniqueKitIds],
+          kitIds: releasedKitIds,
           organizationId,
           excludeBookingIds: bookings.map((b) => b.id),
         });

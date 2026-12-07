@@ -44,6 +44,7 @@ import {
   assertOutstandingModelRequestsFit,
   claimUnstampedBookingRows,
   fulfilModelRequestsForAssets,
+  lockAssetModelsForReservation,
   lockModelsForOutstandingRequests,
   RESERVATION_BATCH_TX_TIMEOUT_MS,
   reserveModelsUpToAvailability,
@@ -6574,6 +6575,48 @@ describe("checkoutBooking", () => {
       expect(db.asset.updateMany).not.toHaveBeenCalled();
     });
 
+    it("locks the kits it takes before the model guards of the new window", async () => {
+      // The lock order every booking start takes: kits, then models, then
+      // assets. A reservation holding the kit and waiting for a model would
+      // otherwise deadlock against this check-out holding the model.
+      const booking = expiredBooking();
+      const withKit = {
+        ...booking,
+        bookingAssets: booking.bookingAssets.map((slice) => ({
+          ...slice,
+          assetKitId: "ak-1",
+          sourceKitId: "kit-1",
+          asset: { ...slice.asset, assetKits: [{ kitId: "kit-1" }] },
+        })),
+      };
+      (db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>)
+        .mockResolvedValueOnce(withKit)
+        .mockResolvedValueOnce({ ...withKit, status: BookingStatus.ONGOING });
+      //@ts-expect-error missing vitest type
+      db.booking.update.mockResolvedValue({ id: "booking-1" });
+      lockReadsReserved();
+
+      await checkoutBooking({
+        ...mockCheckoutParams,
+        userId: "user-1",
+        from: expiredFrom,
+        to: expiredTo,
+        intentChoice: CheckoutIntentEnum["with-new-end-date"],
+        newEndDate: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000),
+      });
+
+      const queryRaw = vitest.mocked(db.$queryRaw);
+      const kitLocks = queryRaw.mock.calls.flatMap(([strings], index) => {
+        const sql = Array.isArray(strings) ? strings.join("?") : "";
+        return sql.includes('FROM "Kit"') && /FOR UPDATE/.test(sql)
+          ? [queryRaw.mock.invocationCallOrder[index]]
+          : [];
+      });
+      const fit = vitest.mocked(assertOutstandingModelRequestsFit);
+      expect(kitLocks.length).toBeGreaterThan(0);
+      expect(kitLocks[0]).toBeLessThan(fit.mock.invocationCallOrder[0]);
+    });
+
     it("measures the booking's outstanding model requests over the new window, before its by-name units", async () => {
       expect.assertions(2);
       const { newEndDate } = await rescheduleCheckout();
@@ -10286,6 +10329,68 @@ describe("cancelBooking", () => {
         }
       );
     }
+
+    it("locks the booking, then its kits, then its assets, before writing any of them", async () => {
+      // The lock order in `out-of-service-guard.server.ts`. A reservation of
+      // another booking holding the same kit locks the kit and then its
+      // members; releasing the members first and the kit after would deadlock
+      // against it.
+      const mockBooking = {
+        ...mockBookingData,
+        id: "booking-1",
+        status: BookingStatus.ONGOING,
+        bookingAssets: [
+          {
+            asset: {
+              id: "asset-1",
+              type: AssetType.INDIVIDUAL,
+              assetKits: [{ kitId: "kit-1" }],
+            },
+            assetId: "asset-1",
+            assetKitId: "ak-1",
+            sourceKitId: "kit-1",
+            quantity: 1,
+            id: "ba-cancel-kit",
+            checkedOutAt: new Date("2026-01-01T10:00:00.000Z"),
+            checkedInAt: null,
+          },
+        ],
+      };
+      //@ts-expect-error missing vitest type
+      db.booking.findUniqueOrThrow.mockResolvedValue(mockBooking);
+      //@ts-expect-error missing vitest type
+      db.booking.update.mockResolvedValue({
+        ...mockBooking,
+        status: BookingStatus.CANCELLED,
+      });
+      mockReconciliationCounts({}, {});
+
+      await cancelBooking({
+        id: "booking-1",
+        organizationId: "org-1",
+        hints: mockClientHints,
+      });
+
+      const queryRaw = vitest.mocked(db.$queryRaw);
+      const lockOn = (table: string) =>
+        queryRaw.mock.calls.flatMap(([strings], index) =>
+          Array.isArray(strings) &&
+          strings.join("?").includes(`FROM "${table}"`) &&
+          /FOR UPDATE/.test(strings.join("?"))
+            ? [queryRaw.mock.invocationCallOrder[index]]
+            : []
+        )[0];
+      const assetLock = vitest.mocked(lockAssetsForArchiveGuard).mock
+        .invocationCallOrder[0];
+      expect(lockOn("Booking")).toBeLessThan(lockOn("Kit"));
+      expect(lockOn("Kit")).toBeLessThan(assetLock);
+      expect(assetLock).toBeLessThan(
+        vitest.mocked(db.asset.updateMany).mock.invocationCallOrder[0]
+      );
+      expect(assetLock).toBeLessThan(
+        vitest.mocked(db.kit.updateMany).mock.invocationCallOrder[0]
+      );
+    });
 
     it("keeps asset CHECKED_OUT when another ongoing booking still holds it", async () => {
       // Scenario: Asset-1 is on this ONGOING booking AND on another ONGOING
@@ -14403,6 +14508,65 @@ describe("extendBooking", () => {
             bookingId: { not: "booking-1" },
           }),
         })
+      );
+    });
+
+    it("locks the models of the units it holds by name before the pools", async () => {
+      // The lock order every booking start takes: models, then assets. A
+      // reservation holding a model and waiting for the cable's row would
+      // otherwise deadlock against this extension holding the cable's row and
+      // waiting for the model.
+      //@ts-expect-error missing vitest type
+      db.booking.findUniqueOrThrow.mockResolvedValue({
+        ...bookingWithCablesOut(),
+        bookingAssets: [
+          ...bookingWithCablesOut().bookingAssets,
+          {
+            asset: {
+              id: "laptop-1",
+              status: AssetStatus.CHECKED_OUT,
+              type: AssetType.INDIVIDUAL,
+              assetModelId: "model-laptop",
+              title: "Laptop",
+              unitOfMeasure: null,
+            },
+            assetId: "laptop-1",
+            assetKitId: null,
+            quantity: 1,
+            id: "ba-laptop",
+            checkedOutAt: new Date("2025-01-01T10:00:00.000Z"),
+            checkedInAt: null,
+          },
+        ],
+      });
+      // No other booking reserves the laptop over the added days.
+      restoreMockImplementationAfterTest(
+        db.booking.findMany
+      ).fn.mockResolvedValue([]);
+      mockCableStock(30);
+
+      await extendBooking({
+        id: "booking-1",
+        organizationId: "org-1",
+        newEndDate: new Date("2025-01-03T17:00:00Z"),
+        hints: mockClientHints,
+        userId: "user-1",
+        access: accessFor([OrganizationRoles.ADMIN]),
+        roles: [OrganizationRoles.ADMIN],
+      });
+
+      const modelLock = vitest.mocked(lockAssetModelsForReservation);
+      const poolLock = vitest.mocked(
+        quantityLock.lockEveryAssetForQuantityUpdate
+      );
+      expect(modelLock).toHaveBeenCalledWith(
+        expect.anything(),
+        ["model-laptop"],
+        "org-1"
+      );
+      expect(poolLock).toHaveBeenCalled();
+      expect(modelLock.mock.invocationCallOrder[0]).toBeLessThan(
+        poolLock.mock.invocationCallOrder[0]
       );
     });
 
@@ -20662,6 +20826,72 @@ describe("bulkCancelBookings", () => {
     );
   });
 
+  it("locks every booking in one sorted pass, then the kits and assets, before writing", async () => {
+    // The lock order in `out-of-service-guard.server.ts`: one pass over the
+    // bookings in id order, then their kits, then their assets.
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue(
+      ["bk-b", "bk-a"].map((id) => ({
+        id,
+        name: id,
+        status: BookingStatus.ONGOING,
+        custodianUserId: null,
+        activeSchedulerReference: null,
+        bookingAssets: [
+          {
+            id: `ba-${id}`,
+            assetId: `asset-${id}`,
+            assetKitId: `ak-${id}`,
+            sourceKitId: "kit-1",
+            asset: {
+              id: `asset-${id}`,
+              type: AssetType.INDIVIDUAL,
+              assetKits: [{ kitId: "kit-1" }],
+            },
+          },
+        ],
+        from: new Date("2025-01-01T09:00:00Z"),
+        to: new Date("2025-01-02T17:00:00Z"),
+        organization: { customEmailFooter: null },
+        custodianUser: null,
+        custodianTeamMember: null,
+        _count: { bookingAssets: 1 },
+      }))
+    );
+
+    await bulkCancelBookings({
+      bookingIds: ["bk-b", "bk-a"],
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.OWNER]),
+      hints: mockClientHints,
+    });
+
+    const queryRaw = vitest.mocked(db.$queryRaw);
+    const lockOn = (table: string) =>
+      queryRaw.mock.calls.findIndex(
+        ([strings]) =>
+          Array.isArray(strings) &&
+          strings.join("?").includes(`FROM "${table}"`) &&
+          /FOR UPDATE/.test(strings.join("?"))
+      );
+    const bookingPass = lockOn("Booking");
+    const kitLock = lockOn("Kit");
+    // Sorted by id, so two bulk cancels over the same bookings queue.
+    expect(
+      (queryRaw.mock.calls[bookingPass][1] as { values: string[] }).values
+    ).toEqual(["bk-a", "bk-b"]);
+    const assetLock = vitest.mocked(lockAssetsForArchiveGuard).mock
+      .invocationCallOrder[0];
+    expect(queryRaw.mock.invocationCallOrder[bookingPass]).toBeLessThan(
+      queryRaw.mock.invocationCallOrder[kitLock]
+    );
+    expect(queryRaw.mock.invocationCallOrder[kitLock]).toBeLessThan(assetLock);
+    expect(assetLock).toBeLessThan(
+      vitest.mocked(db.booking.updateMany).mock.invocationCallOrder[0]
+    );
+  });
+
   /**
    * An asset can sit on two live bookings at once. Cancelling one of them says
    * nothing about the other, so the exit has to ask what commitment is left
@@ -25376,7 +25606,7 @@ describe("checkinBooking: units destroyed out of a kit slice leave the kit", () 
   };
 
   it("takes the consumed units of a kit slice out of the kit", async () => {
-    expect.assertions(2);
+    expect.assertions(3);
 
     arrangeBooking(ConsumptionType.ONE_WAY);
 
@@ -25391,7 +25621,69 @@ describe("checkinBooking: units destroyed out of a kit slice leave the kit", () 
       organizationId: "org-1",
       actorUserId: "user-1",
       bookingId: BOOKING_ID,
+      lockedBookingIds: expect.any(Set),
     });
+    // The check-in's own booking is among the rows it locked first.
+    const [[, { lockedBookingIds }]] = vitest.mocked(
+      removeDestroyedUnitsFromKits
+    ).mock.calls;
+    expect(lockedBookingIds.has(BOOKING_ID)).toBe(true);
+  });
+
+  it("locks the planning booking holding the kit with this one, then the kit, before the asset rows", async () => {
+    // Emptying or shrinking the kit's pens caps a planning booking's slice and
+    // writes it a note. That booking is locked with this one, in one pass,
+    // before the kit (the lock order in `out-of-service-guard.server.ts`): a
+    // reservation of it holds its row and then waits for the kit or the pens.
+    arrangeBooking(ConsumptionType.ONE_WAY);
+    const sliceReads = db.bookingAsset.findMany as unknown as {
+      getMockImplementation: () =>
+        | ((args: { select?: object }) => Promise<unknown>)
+        | undefined;
+      mockImplementation: (
+        impl: (args: { select?: object }) => Promise<unknown> | undefined
+      ) => void;
+    };
+    const answerSlices = sliceReads.getMockImplementation();
+    sliceReads.mockImplementation((args) =>
+      Object.keys(args?.select ?? {}).join() === "bookingId"
+        ? Promise.resolve([{ bookingId: "booking-next-week" }])
+        : answerSlices?.(args)
+    );
+
+    await checkinBooking(params);
+
+    const queryRaw = vitest.mocked(db.$queryRaw);
+    const orderOf = (predicate: (sql: string, values: unknown[]) => boolean) =>
+      queryRaw.mock.calls.flatMap(([strings, ...values], index) => {
+        const sql = Array.isArray(strings) ? strings.join("?") : "";
+        return predicate(sql, values)
+          ? [queryRaw.mock.invocationCallOrder[index]]
+          : [];
+      })[0];
+    const bookingPass = orderOf(
+      (sql, values) =>
+        sql.includes('SELECT id, status FROM "Booking"') &&
+        JSON.stringify(values).includes("booking-next-week") &&
+        JSON.stringify(values).includes(BOOKING_ID)
+    );
+    const kitLock = orderOf(
+      (sql) => sql.includes('FROM "Kit"') && /FOR UPDATE/.test(sql)
+    );
+    const assetLock = vitest.mocked(lockAssetsForArchiveGuard).mock
+      .invocationCallOrder[0];
+    expect(bookingPass).toBeLessThan(kitLock);
+    expect(kitLock).toBeLessThan(assetLock);
+    expect(assetLock).toBeLessThan(
+      vitest.mocked(db.asset.update).mock.invocationCallOrder[0]
+    );
+    const [[, { lockedBookingIds }]] = vitest.mocked(
+      removeDestroyedUnitsFromKits
+    ).mock.calls;
+    expect([...lockedBookingIds].sort()).toEqual([
+      BOOKING_ID,
+      "booking-next-week",
+    ]);
   });
 
   it("consumes nothing on a one-way kit slice that never went out", async () => {
@@ -25967,6 +26259,7 @@ describe("partialCheckinBooking: units destroyed out of a kit slice leave the ki
       organizationId: ORG,
       actorUserId: "user-1",
       bookingId: "booking-1",
+      lockedBookingIds: expect.any(Set),
     });
   });
 

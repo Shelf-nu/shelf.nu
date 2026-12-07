@@ -16,6 +16,7 @@ import {
   getAssetAvailability,
   getAssetAvailabilityBatch,
 } from "~/modules/asset/availability.server";
+import { lockAndAssertBookingStartIsInService } from "~/modules/booking/out-of-service-guard.server";
 import {
   createSystemBookingNote,
   createSystemBookingNotes,
@@ -1709,6 +1710,57 @@ describe("partialCheckoutBooking", () => {
         bookingId: "other-booking",
         content: expect.stringContaining("Test Booking"),
       })
+    );
+  });
+
+  it("locks the reservation it overrides with this booking, before the kit and asset rows", async () => {
+    // The note on the reservation locks its booking row. A check-out of that
+    // reservation holds its row and then waits for the asset, so both
+    // bookings are locked first, in one sorted pass (the lock order in
+    // `out-of-service-guard.server.ts`).
+    (
+      db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+    ).mockResolvedValue({ ...reservedBooking, status: BookingStatus.ONGOING });
+    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockImplementation(
+      (args?: IdInArgs) => {
+        const ids = args?.where?.id?.in;
+        return Promise.resolve(
+          Array.isArray(ids)
+            ? ids.map((assetId: string) => ({
+                id: assetId,
+                title: `Asset ${assetId}`,
+                status: AssetStatus.AVAILABLE,
+                assetKits: [],
+                bookingAssets: [
+                  {
+                    booking: {
+                      id: "other-booking",
+                      status: BookingStatus.RESERVED,
+                      name: "Forensic Event A",
+                    },
+                  },
+                ],
+              }))
+            : []
+        );
+      }
+    );
+
+    await partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] });
+
+    const queryRaw = vitest.mocked(db.$queryRaw);
+    const pass = queryRaw.mock.calls.findIndex(
+      ([strings, ...values]) =>
+        Array.isArray(strings) &&
+        strings.join("?").includes('SELECT id, status FROM "Booking"') &&
+        JSON.stringify(values).includes("other-booking") &&
+        JSON.stringify(values).includes("booking-1")
+    );
+    expect(pass).toBeGreaterThan(-1);
+    const [firstLockStart] = vitest.mocked(lockAndAssertBookingStartIsInService)
+      .mock.invocationCallOrder;
+    expect(queryRaw.mock.invocationCallOrder[pass]).toBeLessThan(
+      firstLockStart
     );
   });
 

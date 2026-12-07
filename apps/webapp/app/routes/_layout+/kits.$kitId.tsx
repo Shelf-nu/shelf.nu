@@ -34,6 +34,7 @@ import {
   validateBarcodeValue,
   normalizeBarcodeValue,
 } from "~/modules/barcode/validation";
+import { lockOrderedTransaction } from "~/modules/booking/out-of-service-guard.server";
 import { getCustodyCardHolderUserId } from "~/modules/custody/utils";
 import {
   KIT_MEMBER_OUT_OF_SERVICE_SELECT,
@@ -388,7 +389,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
          * `BookingAsset_manual_unique`. Detachment notes get the kit /
          * asset names from a snapshot taken before the merge.
          */
-        const { kit, detachmentImpact, slice } = await db.$transaction(
+        const { kit, detachmentImpact, slice } = await lockOrderedTransaction(
           async (tx) => {
             const assetKitRows = await tx.assetKit.findMany({
               where: { kitId, assetId },
@@ -411,6 +412,10 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
             // contents, so its slice is deleted rather than demoted to
             // standalone. Neither the impact snapshot nor the collision merge
             // should see a row that is about to disappear.
+            //
+            // Its first lock in this transaction: it locks the planning
+            // bookings that lose the slice, then the kit and the asset, in
+            // the lock order (`out-of-service-guard.server.ts`).
             await removeKitSlicesFromPlanningBookings(tx, assetKitIds, {
               actorUserId: userId,
               organizationId,
