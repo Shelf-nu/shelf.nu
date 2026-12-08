@@ -34,7 +34,10 @@ import {
   validateBarcodeValue,
   normalizeBarcodeValue,
 } from "~/modules/barcode/validation";
-import { lockOrderedTransaction } from "~/modules/booking/out-of-service-guard.server";
+import {
+  LockSetChangedError,
+  lockOrderedTransaction,
+} from "~/modules/booking/out-of-service-guard.server";
 import { getCustodyCardHolderUserId } from "~/modules/custody/utils";
 import {
   KIT_MEMBER_OUT_OF_SERVICE_SELECT,
@@ -420,6 +423,24 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
               actorUserId: userId,
               organizationId,
             });
+            // The delete below matches by asset, so it must remove exactly
+            // the memberships that went through the cleanup above. Read again
+            // after that call's locks: a membership that joined in between
+            // runs the whole transaction again. With no membership read,
+            // that call takes no kit lock, so this read is the only check.
+            const membershipsUnderLock = await tx.assetKit.findMany({
+              where: { kitId, assetId },
+              select: { id: true },
+            });
+            const cleanedIds = new Set(assetKitIds);
+            if (
+              membershipsUnderLock.length !== assetKitIds.length ||
+              membershipsUnderLock.some(
+                (ak: { id: string }) => !cleanedIds.has(ak.id)
+              )
+            ) {
+              throw new LockSetChangedError();
+            }
             const impact = await fetchAssetKitDetachmentImpact(tx, assetKitIds);
             await mergeStandaloneCollisionsForKitDetachment(tx, assetKitIds);
             // `AssetLocation.assetKit` is `onDelete: Cascade`, so the
@@ -432,10 +453,8 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
             const updatedKit = await tx.kit.update({
               where: { id: kitId, organizationId },
               data: {
-                // Remove the pivot rows read above, by id: only those went
-                // through the booking and placement cleanup. A membership
-                // added since that read is left in the kit untouched.
-                assetKits: { deleteMany: { id: { in: assetKitIds } } },
+                // Remove the pivot row that links this asset to the kit.
+                assetKits: { deleteMany: { assetId } },
               },
               select: {
                 name: true,
