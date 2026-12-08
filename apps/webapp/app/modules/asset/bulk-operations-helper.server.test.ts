@@ -14,6 +14,8 @@
  *    toggle), the same gate the index's cheap phase uses.
  *  - list scope: a Base or Self Service caller's select-all, in either mode,
  *    is limited to the assets their list shows (`bookableScope`).
+ *  - select-all limit: a selection past `MAX_SELECT_ALL_ITEMS` is refused in
+ *    either mode, unless the caller asks for every match (`unbounded`).
  *  - `buildAdvancedFilteredAssetIdsQuery` — the raw-SQL shape guard
  *    (SHELF-WEBAPP-21X): raw SQL isn't typechecked, so a string assertion
  *    ensures location joins through the `AssetLocation` pivot and never
@@ -26,6 +28,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Filter } from "~/components/assets/assets-index/advanced-filters/schema";
 import { db } from "~/database/db.server";
 import { ALL_SELECTED_KEY } from "~/utils/list";
+import {
+  MAX_SELECT_ALL_ITEMS,
+  SELECT_ALL_TAKE,
+} from "~/utils/select-all-limit";
 import {
   buildAdvancedFilteredAssetIdsQuery,
   resolveAssetIdsForBulkOperation,
@@ -592,4 +598,110 @@ describe("resolveAssetIdsForBulkOperation - custodian-name search scope", () => 
       expect(sentSql()).not.toContain('AND tm."userId" = ?');
     }
   );
+});
+
+describe("resolveAssetIdsForBulkOperation - select-all limit", () => {
+  const simpleSettings = {
+    mode: "SIMPLE",
+    columns: [],
+  } as unknown as AssetIndexSettings;
+
+  const capturedQueries: Prisma.Sql[] = [];
+
+  /** `count` asset rows, as either query would return them. */
+  const rows = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({ id: `asset-${i}` }));
+
+  const resolve = (
+    settings: AssetIndexSettings,
+    options: { unbounded?: boolean } = {}
+  ) =>
+    resolveAssetIdsForBulkOperation({
+      allowedTeamMemberIds: "all" as const,
+      custodySearchScope: "all",
+      lastAuditDateAccess: "available" as const,
+      assetIds: [ALL_SELECTED_KEY],
+      organizationId: "org-1",
+      currentSearchParams: "createdAt=is:2026-07-20",
+      settings,
+      bookableScope: null,
+      ...options,
+    });
+
+  /** Makes both resolution paths find `count` matching assets. */
+  const matchAssets = (count: number) => {
+    vi.mocked(db.asset.findMany).mockResolvedValue(
+      rows(count) as unknown as Awaited<ReturnType<typeof db.asset.findMany>>
+    );
+    vi.mocked(db.$queryRaw).mockImplementation(((query: Prisma.Sql) => {
+      capturedQueries.push(query);
+      return Promise.resolve(rows(count));
+    }) as unknown as typeof db.$queryRaw);
+  };
+
+  beforeEach(() => {
+    capturedQueries.length = 0;
+    vi.mocked(db.asset.findMany).mockReset();
+    vi.mocked(parseFiltersWithHierarchy).mockResolvedValue([createdAtFilter]);
+  });
+
+  it("reads one row past the limit in simple mode", async () => {
+    matchAssets(3);
+
+    await resolve(simpleSettings);
+
+    expect(vi.mocked(db.asset.findMany).mock.calls[0]?.[0]).toMatchObject({
+      take: SELECT_ALL_TAKE,
+    });
+  });
+
+  it("reads one row past the limit in advanced mode", async () => {
+    matchAssets(3);
+
+    await resolve(advancedSettings);
+
+    // The query ends in `LIMIT <SELECT_ALL_TAKE>`.
+    expect(capturedQueries[0]?.strings.at(-2)).toMatch(/LIMIT $/);
+    expect(capturedQueries[0]?.values.at(-1)).toBe(SELECT_ALL_TAKE);
+  });
+
+  it.each([
+    ["simple", simpleSettings],
+    ["advanced", advancedSettings],
+  ])("allows exactly the limit in %s mode", async (_mode, settings) => {
+    matchAssets(MAX_SELECT_ALL_ITEMS);
+
+    await expect(resolve(settings)).resolves.toHaveLength(MAX_SELECT_ALL_ITEMS);
+  });
+
+  it.each([
+    ["simple", simpleSettings],
+    ["advanced", advancedSettings],
+  ])(
+    "refuses a selection past the limit in %s mode",
+    async (_mode, settings) => {
+      matchAssets(SELECT_ALL_TAKE);
+
+      await expect(resolve(settings)).rejects.toMatchObject({
+        status: 400,
+        title: "Selection too large",
+      });
+    }
+  );
+
+  it("resolves every match when the caller writes in chunks", async () => {
+    matchAssets(SELECT_ALL_TAKE);
+
+    await expect(
+      resolve(simpleSettings, { unbounded: true })
+    ).resolves.toHaveLength(SELECT_ALL_TAKE);
+    expect(vi.mocked(db.asset.findMany).mock.calls[0]?.[0]).not.toHaveProperty(
+      "take"
+    );
+
+    await expect(
+      resolve(advancedSettings, { unbounded: true })
+    ).resolves.toHaveLength(SELECT_ALL_TAKE);
+    expect(capturedQueries[0]?.values).not.toContain(SELECT_ALL_TAKE);
+  });
 });

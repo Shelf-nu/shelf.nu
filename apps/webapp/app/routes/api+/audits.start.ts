@@ -211,6 +211,9 @@ export async function action({ request, context }: ActionFunctionArgs) {
           currentOrganization
         ),
         bookableScope: resolveBookableListScope({ access, userId }),
+        // An audit is expected to cover a whole workspace, so it skips the
+        // select-all limit; its rows are bulk inserts in one transaction.
+        unbounded: true,
       });
     } else {
       // Resolve asset IDs from either direct input or context

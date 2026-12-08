@@ -527,7 +527,7 @@ export type SentUnitsFields = {
 };
 
 /**
- * Units a slice sent out on its current trip.
+ * Units a slice has sent out, over every trip it made on the booking.
  *
  * The cumulative counter when it holds anything — it is only ever incremented
  * on dispatch, so a positive counter is itself proof units left; otherwise the
@@ -546,6 +546,26 @@ export function resolveSentUnits(slice: SentUnitsFields): number {
     return counted;
   }
   return slice.checkedOutAt ? slice.quantity : 0;
+}
+
+/**
+ * Units of a slice that went out and were settled on an earlier trip: what it
+ * sent past its booked quantity.
+ *
+ * A slice sends more than it booked only by going out again after units came
+ * back. Counting check-ins against the booked quantity, those earlier trips'
+ * logs come off first, so the current trip is measured on its own: a slice out
+ * again reads as still to check in, never as already back.
+ *
+ * Exact when the current trip sent the whole slice. While a later trip is only
+ * partly out, some of that trip's units read as earlier ones, and the units
+ * still out (sent minus logged) stay exact either way.
+ *
+ * @param slice - The slice's booked quantity and check-out markers
+ * @returns Units sent past the booked quantity, 0 for a slice on its first trip
+ */
+export function unitsSentOnEarlierTrips(slice: SentUnitsFields): number {
+  return Math.max(0, resolveSentUnits(slice) - slice.quantity);
 }
 
 /** Reconciles one slice into the row the sheet prints for it. */

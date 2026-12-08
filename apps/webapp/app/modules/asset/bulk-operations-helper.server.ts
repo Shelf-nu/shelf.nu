@@ -4,6 +4,10 @@ import { db } from "~/database/db.server";
 import { isLikeShelfError, ShelfError } from "~/utils/error";
 import { getParamsValues, ALL_SELECTED_KEY } from "~/utils/list";
 import {
+  SELECT_ALL_TAKE,
+  assertWithinSelectAllLimit,
+} from "~/utils/select-all-limit";
+import {
   LAST_AUDIT_DATE_COLUMN,
   canQueryLastAuditDate,
 } from "./last-audit-date-access";
@@ -97,6 +101,7 @@ export function buildAdvancedFilteredAssetIdsQuery(
  *   assets only. See {@link resolveAssetIdsForBulkOperation}.
  * @param lastAuditDateAccess - How the caller may use the last audit date. A
  *   `lastAuditDate` filter without `available` access refuses the selection.
+ * @param take - The most ids to return, or `null` for every match
  * @returns Promise resolving to array of asset IDs matching the filters
  * @throws {ShelfError} 400 when the selection carries a last audit date filter
  *   the caller may not use
@@ -110,6 +115,7 @@ async function getAdvancedFilteredAssetIds({
   honorArchivedView = false,
   lastAuditDateAccess,
   custodySearchScope,
+  take,
 }: {
   organizationId: string;
   filters: string;
@@ -119,6 +125,7 @@ async function getAdvancedFilteredAssetIds({
   honorArchivedView?: boolean;
   lastAuditDateAccess: LastAuditDateAccess;
   custodySearchScope: CustodySearchScope;
+  take: number | null;
 }): Promise<string[]> {
   try {
     const searchParams = new URLSearchParams(filters);
@@ -180,7 +187,9 @@ async function getAdvancedFilteredAssetIds({
       withPool: lowStockOnly || detectPoolKeys(parsedFilters, []),
     });
 
-    const results = await db.$queryRaw<Array<{ id: string }>>(query);
+    const results = await db.$queryRaw<Array<{ id: string }>>(
+      take === null ? query : Prisma.sql`${query} LIMIT ${take}`
+    );
     return results.map((r) => r.id);
   } catch (cause) {
     // Keep a deliberate refusal's status and message.
@@ -216,7 +225,10 @@ async function getAdvancedFilteredAssetIds({
  *   every asset
  * @param custodySearchScope - Whose custody the search matches by custodian
  *   name (see `custodySearchScopeFor`)
+ * @param unbounded - Skip the select-all limit (see the option's doc)
  * @returns Promise resolving to array of asset IDs to operate on
+ * @throws {ShelfError} 400 when select-all matches more than
+ *   `MAX_SELECT_ALL_ITEMS` assets and `unbounded` is not set
  *
  * @example
  * // Specific selection
@@ -249,6 +261,7 @@ export async function resolveAssetIdsForBulkOperation({
   bookableScope,
   custodySearchScope,
   honorArchivedView = false,
+  unbounded = false,
 }: {
   assetIds: Asset["id"][];
   organizationId: Asset["organizationId"];
@@ -292,6 +305,14 @@ export async function resolveAssetIdsForBulkOperation({
    * colleague's name would otherwise select exactly the assets they hold.
    */
   custodySearchScope: CustodySearchScope;
+  /**
+   * Resolve every matching asset instead of refusing a selection larger than
+   * `MAX_SELECT_ALL_ITEMS`. Only for actions expected to cover a whole
+   * workspace that write the result in bounded chunks (starting an audit,
+   * adding assets to one); every other bulk action keeps the limit, so one
+   * request never works on an unbounded number of rows in one transaction.
+   */
+  unbounded?: boolean;
 }): Promise<string[]> {
   // Case 1: Specific selection - return IDs as-is
   if (!assetIds.includes(ALL_SELECTED_KEY)) {
@@ -325,7 +346,7 @@ export async function resolveAssetIdsForBulkOperation({
 
     // ADVANCED MODE: Use dedicated function for advanced filters. The list
     // scope goes into the same `generateWhereClause` the advanced index uses.
-    return getAdvancedFilteredAssetIds({
+    const ids = await getAdvancedFilteredAssetIds({
       organizationId,
       filters: currentSearchParams,
       settings,
@@ -334,7 +355,10 @@ export async function resolveAssetIdsForBulkOperation({
       honorArchivedView,
       lastAuditDateAccess,
       custodySearchScope,
+      take: unbounded ? null : SELECT_ALL_TAKE,
     });
+    if (!unbounded) assertWithinSelectAllLimit(ids.length, { organizationId });
+    return ids;
   } else {
     // SIMPLE MODE: the simple index's own where, built from the same URL and
     // options as its loader, so select-all matches the rows the list showed.
@@ -359,7 +383,13 @@ export async function resolveAssetIdsForBulkOperation({
     const assets = await db.asset.findMany({
       where,
       select: { id: true },
+      // One past the limit, so an oversized selection is refused rather than
+      // silently cut short.
+      ...(unbounded ? {} : { take: SELECT_ALL_TAKE }),
     });
+    if (!unbounded) {
+      assertWithinSelectAllLimit(assets.length, { organizationId });
+    }
 
     return assets.map((a) => a.id);
   }
