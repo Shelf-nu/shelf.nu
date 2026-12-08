@@ -14,8 +14,8 @@
  *  3. `reportPushRegistrationFailure()` reports a background push
  *     registration or sign-out unregistration that failed, which the person
  *     would otherwise only notice as a push that never arrives.
- *  4. `reportPickerFailure()` reports a camera or photo picker that failed to
- *     open, which the person sees only as a generic notice.
+ *  4. `reportPickerFailure()` reports a camera or photo picker whose access
+ *     request or launch failed, which the person sees only as a notice.
  *
  * @see {@link file://./audit-scan-persistence.ts}
  * @see {@link file://./../hooks/use-scan-queue.ts}
@@ -24,7 +24,11 @@
 import * as Sentry from "@sentry/react-native";
 import * as Device from "expo-device";
 import * as Updates from "expo-updates";
-import type { PickerSource } from "./picker-failure";
+import {
+  pickerFailureEvent,
+  type PickerSource,
+  type PickerStep,
+} from "./picker-failure";
 import type { PushFailureStage } from "./push/token-record";
 import { resolveSentryEnvironment } from "./sentry-environment";
 import {
@@ -275,28 +279,29 @@ export function reportPushRegistrationFailure(
 }
 
 /**
- * Reports a camera or photo library picker that failed to open. The person
- * sees a notice (`describePickerFailure`); this records why, and on which
- * devices, so a picker that keeps failing is visible.
+ * Reports a camera or photo library picker that failed to open, at the access
+ * request or at the launch. The person sees a notice
+ * (`describePickerFailure`); this records why, and on which devices, so a
+ * picker that keeps failing is visible.
  *
  * @param source - The camera or the photo library
- * @param error - What the picker launch rejected with
+ * @param step - The step that rejected
+ * @param error - What it rejected with
  */
 export function reportPickerFailure(
   source: PickerSource,
+  step: PickerStep,
   error: unknown
 ): void {
-  if (__DEV__) console.warn(`[Picker] ${source} failed to open:`, error);
+  if (__DEV__) console.warn(`[Picker] ${source} ${step} failed:`, error);
   if (!dsn || __DEV__) return;
   try {
-    Sentry.captureMessage(`image-picker: ${source} failed to open`, {
+    const event = pickerFailureEvent(source, step, error);
+    Sentry.captureMessage(event.message, {
       level: "warning",
-      // One issue per picker, whatever screen launched it.
-      fingerprint: ["image-picker", source],
-      tags: { feature: "image-picker", picker_source: source },
-      extra: {
-        message: error instanceof Error ? error.message : String(error),
-      },
+      fingerprint: event.fingerprint,
+      tags: event.tags,
+      extra: event.extra,
     });
   } catch {
     // Telemetry must never throw into the photo flow.

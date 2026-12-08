@@ -751,6 +751,76 @@ describe("updateBarcodes", () => {
     });
   });
 
+  it("writes through the caller's transaction, one query after another", async () => {
+    expect.assertions(4);
+    const order: string[] = [];
+    /** A query that records when it runs, like a lazy Prisma promise. */
+    const query = (name: string, result: unknown = {}) =>
+      vitest.fn(() => ({
+        then: (resolve: (value: unknown) => unknown) => {
+          order.push(name);
+          return Promise.resolve(result).then(resolve);
+        },
+      }));
+    const tx = {
+      barcode: {
+        findMany: vitest.fn().mockResolvedValue([
+          { id: "barcode-1", type: BarcodeType.Code128, value: "OLD123" },
+          { id: "barcode-2", type: BarcodeType.Code39, value: "GONE456" },
+        ]),
+        deleteMany: query("deleteMany", { count: 0 }),
+        update: query("update"),
+        create: query("create"),
+      },
+    };
+
+    await updateBarcodes({
+      barcodes: [
+        { id: "barcode-1", type: BarcodeType.Code128, value: "NEW123" },
+        { type: BarcodeType.Code39, value: "ADDED789" },
+      ],
+      assetId: "asset-1",
+      organizationId: "org-1",
+      userId: "user-1",
+      tx: tx as never,
+    });
+
+    expect(db.$transaction).not.toHaveBeenCalled();
+    expect(db.barcode.findMany).not.toHaveBeenCalled();
+    expect(tx.barcode.findMany).toHaveBeenCalledWith({
+      where: { organizationId: "org-1", assetId: "asset-1" },
+    });
+    // Release unattached values, remove dropped rows, then update and create.
+    expect(order).toEqual(["deleteMany", "deleteMany", "update", "create"]);
+  });
+
+  it("leaves a value clash inside a caller's transaction to the caller", async () => {
+    const clash = Object.assign(new Error("Unique constraint failed"), {
+      code: "P2002",
+      meta: { target: ["value"] },
+    });
+    const tx = {
+      barcode: {
+        findMany: vitest.fn().mockResolvedValue([]),
+        deleteMany: vitest.fn().mockResolvedValue({ count: 0 }),
+        create: vitest.fn().mockRejectedValue(clash),
+      },
+    };
+
+    await expect(
+      updateBarcodes({
+        barcodes: [{ type: BarcodeType.Code128, value: "TAKEN123" }],
+        assetId: "asset-1",
+        organizationId: "org-1",
+        userId: "user-1",
+        tx: tx as never,
+      })
+    ).rejects.toBe(clash);
+    // The clash is explained after the caller's transaction rolls back,
+    // never with a second query while it is still open.
+    expect(db.barcode.findMany).not.toHaveBeenCalled();
+  });
+
   it("frees no unattached barcodes when the edit takes no new value", async () => {
     expect.assertions(2);
     //@ts-expect-error missing vitest type

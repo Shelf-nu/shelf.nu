@@ -2,11 +2,7 @@ import { useState } from "react";
 import { Alert, Platform, ActionSheetIOS } from "react-native";
 import * as Haptics from "expo-haptics";
 import { api, type AssetDetail } from "@/lib/api";
-import {
-  describePickerFailure,
-  launchPickerOrNull,
-} from "@/lib/picker-failure";
-import { reportPickerFailure } from "@/lib/sentry";
+import { pickPhoto } from "@/lib/photo-picker";
 
 // expo-image-picker requires native module — lazy-loaded to avoid crash
 // if the dev client hasn't been rebuilt yet
@@ -49,53 +45,15 @@ export function useImageUpload({
       return;
     }
 
-    // Request permissions
-    if (source === "camera") {
-      const { status } = await ImagePicker.requestCameraPermissionsAsync();
-      if (status !== "granted") {
-        Alert.alert(
-          "Permission needed",
-          "Camera access is required to take photos."
-        );
-        return;
-      }
-    } else {
-      const { status } =
-        await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (status !== "granted") {
-        Alert.alert(
-          "Permission needed",
-          "Photo library access is required to select images."
-        );
-        return;
-      }
-    }
-
-    // A picker that cannot start gives null: the failure is reported, and the
-    // notice tells the person.
-    const result = await launchPickerOrNull(
-      source,
-      source === "camera"
-        ? ImagePicker.launchCameraAsync({
-            mediaTypes: ["images"],
-            allowsEditing: true,
-            aspect: [4, 3],
-            quality: 0.8,
-          })
-        : ImagePicker.launchImageLibraryAsync({
-            mediaTypes: ["images"],
-            allowsEditing: true,
-            aspect: [4, 3],
-            quality: 0.8,
-          }),
-      reportPickerFailure
-    );
-
-    if (!result) {
-      const failure = describePickerFailure(source);
-      Alert.alert(failure.title, failure.message);
-      return;
-    }
+    // Asks for access and opens the picker; when it cannot, the person has
+    // already been told why.
+    const result = await pickPhoto(ImagePicker, source, {
+      mediaTypes: ["images"],
+      allowsEditing: true,
+      aspect: [4, 3],
+      quality: 0.8,
+    });
+    if (!result) return;
 
     if (result.canceled || !result.assets?.[0]) return;
 

@@ -41,11 +41,8 @@ import { useCentredSheetSpan } from "@/lib/use-safe-edges";
 import type { ScannedItem } from "@/hooks/use-audit-init";
 import { LinkedText } from "@/components/links/linked-text";
 import { hasUnsentEvidence } from "@/lib/audit-evidence-draft";
-import {
-  describePickerFailure,
-  launchPickerOrNull,
-} from "@/lib/picker-failure";
-import { reportPickerFailure } from "@/lib/sentry";
+import type { PickerSource } from "@/lib/picker-failure";
+import { pickPhoto } from "@/lib/photo-picker";
 
 // Lazy-load native image modules below all imports (keeps import/first happy)
 // to avoid a crash when the native module isn't present in the current build.
@@ -364,46 +361,17 @@ export function EvidenceModal({
       Alert.alert("Error", "Image picker not available");
       return;
     }
+    const source: PickerSource = useCamera ? "camera" : "library";
 
-    const permissionResult = useCamera
-      ? await ImagePicker.requestCameraPermissionsAsync()
-      : await ImagePicker.requestMediaLibraryPermissionsAsync();
-
-    if (!permissionResult.granted) {
-      Alert.alert(
-        "Permission Required",
-        `Please grant ${
-          useCamera ? "camera" : "photo library"
-        } access to add photos.`
-      );
-      return;
-    }
-
-    // A picker that cannot start gives null: the failure is reported, and the
-    // notice tells the person.
-    const result = await launchPickerOrNull(
-      useCamera ? "camera" : "library",
-      useCamera
-        ? ImagePicker.launchCameraAsync({
-            mediaTypes: ["images"],
-            quality: 0.8,
-            allowsEditing: false,
-            exif: true,
-          })
-        : ImagePicker.launchImageLibraryAsync({
-            mediaTypes: ["images"],
-            quality: 0.8,
-            allowsEditing: false,
-            exif: true,
-          }),
-      reportPickerFailure
-    );
-
-    if (!result) {
-      const failure = describePickerFailure(useCamera ? "camera" : "library");
-      Alert.alert(failure.title, failure.message);
-      return;
-    }
+    // Asks for access and opens the picker; when it cannot, the person has
+    // already been told why.
+    const result = await pickPhoto(ImagePicker, source, {
+      mediaTypes: ["images"],
+      quality: 0.8,
+      allowsEditing: false,
+      exif: true,
+    });
+    if (!result) return;
 
     if (!result.canceled && result.assets[0]) {
       const asset = result.assets[0];
