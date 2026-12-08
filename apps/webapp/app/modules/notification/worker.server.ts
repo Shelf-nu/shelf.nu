@@ -2,12 +2,14 @@
  * Notification queue worker
  *
  * Registers the pg-boss worker for `QueueNames.notificationQueue` and hands
- * each job to `deliverNotification`.
+ * each job to `deliverNotification`, or to `deliverMentionEmail` when it is a
+ * delayed mention email.
  *
  * A failing job is logged on its last attempt only and always rethrown, so
  * pg-boss retries it within the `retryLimit` set when it was queued.
  *
- * @see {@link file://./service.server.ts} what a job does
+ * @see {@link file://./service.server.ts} what a delivery job does
+ * @see {@link file://./mention-email.server.ts} what a mention email job does
  * @see {@link file://../../entry.server.tsx} where the worker is registered
  */
 import type PgBoss from "pg-boss";
@@ -15,6 +17,7 @@ import { ShelfError } from "~/utils/error";
 import { isLastAttempt } from "~/utils/job-retry";
 import { Logger } from "~/utils/logger";
 import { QueueNames, scheduler } from "~/utils/scheduler.server";
+import { deliverMentionEmail } from "./mention-email.server";
 import { deliverNotification } from "./service.server";
 import type { NotificationJob } from "./types";
 
@@ -42,7 +45,11 @@ export async function handleNotificationJob(
   job: PgBoss.JobWithMetadata<NotificationJob>
 ) {
   try {
-    await deliverNotification(job.data);
+    if ("kind" in job.data) {
+      await deliverMentionEmail(job.data);
+    } else {
+      await deliverNotification(job.data);
+    }
   } catch (cause) {
     if (isLastAttempt(job)) {
       Logger.error(
@@ -50,7 +57,7 @@ export async function handleNotificationJob(
           cause,
           message: "Notification job failed after exhausting all retries",
           additionalData: {
-            notificationId: job.data.notificationId,
+            job: job.data,
             retryCount: job.retrycount,
             retryLimit: job.retrylimit,
           },

@@ -23,6 +23,18 @@ const prefs = HARDCODED_DEFAULT_PREFS;
 describe("sanitizeNoteContent", () => {
   const sanitize = (content: string) => sanitizeNoteContent(content, prefs);
 
+  it("writes a mention as @Name, and as the viewer's fallback without a name", () => {
+    const content =
+      'hi {% mention id="user-1" /%}, see {% mention id="user-2" /%}';
+
+    expect(
+      sanitizeNoteContent(content, prefs, {
+        mentionNames: { "user-1": "Sam", "user-2": "Former member" },
+      })
+    ).toBe("hi @Sam, see @Former member");
+    expect(sanitize(content)).toBe("hi @member, see @member");
+  });
+
   it("strips markdoc link tags and decodes entities", () => {
     const content =
       '{% link to="/bookings/abc" text="Booking &quot;A&quot;" /%} updated.';

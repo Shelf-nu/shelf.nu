@@ -22,6 +22,7 @@ import { db } from "~/database/db.server";
 import * as bookingService from "~/modules/booking/service.server";
 import * as bookingNoteService from "~/modules/booking-note/service.server";
 import * as linkPreviewService from "~/modules/link-preview/service.server";
+import * as notificationService from "~/modules/notification/service.server";
 import type * as HttpServerModule from "~/utils/http.server";
 import * as httpServer from "~/utils/http.server";
 import {
@@ -50,7 +51,7 @@ vi.mock("~/utils/roles.server", () => ({
 
 // why: keep the note service from touching the DB during the action test.
 vi.mock("~/modules/booking-note/service.server", () => ({
-  createBookingNote: vi.fn().mockResolvedValue({}),
+  createBookingComment: vi.fn().mockResolvedValue({}),
   deleteBookingNote: vi.fn().mockResolvedValue({ count: 1 }),
   getBookingNotes: vi.fn().mockResolvedValue([]),
 }));
@@ -59,6 +60,13 @@ vi.mock("~/modules/booking-note/service.server", () => ({
 // loader tests pin what the loader hands it and what it does with the answer.
 vi.mock("~/modules/link-preview/service.server", () => ({
   getLinkTitles: vi.fn().mockResolvedValue({}),
+}));
+
+// why: both read the notification and membership tables. The loader tests
+// pin what the loader hands them and what it returns from their answers.
+vi.mock("~/modules/notification/service.server", () => ({
+  getMentionNamesForNotes: vi.fn().mockResolvedValue({}),
+  getUnreadRecordNotificationCount: vi.fn().mockResolvedValue(0),
 }));
 
 // why: the loader's gate reads the booking `getBooking` returns; stub the
@@ -142,7 +150,7 @@ describe("bookings.$bookingId.activity action — organization scoping", () => {
     expect((response as any).init?.status).toBe(404);
 
     // Cross-org bookingId must not reach the service
-    expect(bookingNoteService.createBookingNote).not.toHaveBeenCalled();
+    expect(bookingNoteService.createBookingComment).not.toHaveBeenCalled();
 
     // And the booking lookup must have been scoped to the attacker's org.
     // Both custody links are selected so the route can also gate self-service /
@@ -185,7 +193,10 @@ describe("bookings.$bookingId.activity action — organization scoping", () => {
     vi.mocked(httpServer.getParams).mockReturnValue({
       bookingId: "own-booking",
     });
-    vi.mocked(httpServer.parseData).mockReturnValue({ content: "Looks good" });
+    vi.mocked(httpServer.parseData).mockReturnValue({
+      content: "Looks good @[0]",
+      mentions: ["user-picked"],
+    });
 
     await action(
       createActionArgs({
@@ -195,8 +206,9 @@ describe("bookings.$bookingId.activity action — organization scoping", () => {
       })
     );
 
-    expect(bookingNoteService.createBookingNote).toHaveBeenCalledWith({
-      content: "Looks good",
+    expect(bookingNoteService.createBookingComment).toHaveBeenCalledWith({
+      content: "Looks good @[0]",
+      mentionUserIds: ["user-picked"],
       userId: "user-attacker",
       bookingId: "own-booking",
       organizationId: "org-attacker",
@@ -315,7 +327,7 @@ describe("bookings.$bookingId.activity action — organization scoping", () => {
     );
 
     expect((response as any).init?.status).toBe(403);
-    expect(bookingNoteService.createBookingNote).not.toHaveBeenCalled();
+    expect(bookingNoteService.createBookingComment).not.toHaveBeenCalled();
   });
 
   /**
@@ -343,7 +355,7 @@ describe("bookings.$bookingId.activity action — organization scoping", () => {
       })
     );
 
-    expect(bookingNoteService.createBookingNote).toHaveBeenCalled();
+    expect(bookingNoteService.createBookingComment).toHaveBeenCalled();
   });
 
   it("refuses a POST on a booking whose team-member link belongs to another user", async () => {
@@ -366,7 +378,7 @@ describe("bookings.$bookingId.activity action — organization scoping", () => {
     );
 
     expect((response as any).init?.status).toBe(403);
-    expect(bookingNoteService.createBookingNote).not.toHaveBeenCalled();
+    expect(bookingNoteService.createBookingComment).not.toHaveBeenCalled();
   });
 
   it("allows a POST on another user's booking when the requester can see all bookings", async () => {
@@ -397,7 +409,7 @@ describe("bookings.$bookingId.activity action — organization scoping", () => {
       })
     );
 
-    expect(bookingNoteService.createBookingNote).toHaveBeenCalled();
+    expect(bookingNoteService.createBookingComment).toHaveBeenCalled();
   });
 });
 
@@ -569,5 +581,53 @@ describe("bookings.$bookingId.activity loader — custody scoping", () => {
       vi.mocked(linkPreviewService.getLinkTitles).mock.calls[0][0].notes
     ).toBe(response.booking.notes);
     expect(response.linkTitles).toEqual(linkTitles);
+  });
+
+  it("returns the current names of the people the notes mention, and the reader's unread count for this booking", async () => {
+    vi.mocked(rolesServer.requirePermission).mockResolvedValue({
+      organizationId: "org-from-session",
+      access: accessFor(["ADMIN"]),
+    } as any);
+    vi.mocked(bookingService.getBooking).mockResolvedValue({
+      id: "victim-booking",
+      name: "Shoot day",
+      custodianUserId: "user-victim",
+      custodianTeamMember: { userId: "user-victim" },
+    } as any);
+    const notes = [
+      { id: "note-1", type: "COMMENT", content: 'hi {% mention id="u-1" /%}' },
+    ];
+    vi.mocked(bookingNoteService.getBookingNotes).mockResolvedValue(
+      notes as any
+    );
+    const mentionNames = { "u-1": "Sam", "u-2": "Former member" };
+    vi.mocked(notificationService.getMentionNamesForNotes).mockResolvedValue(
+      mentionNames
+    );
+    vi.mocked(
+      notificationService.getUnreadRecordNotificationCount
+    ).mockResolvedValue(2);
+
+    const response = (await loader(
+      createLoaderArgs({
+        request: makeLoaderRequest(),
+        params: { bookingId: "victim-booking" },
+        context: mockContext,
+      })
+    )) as any;
+
+    expect(notificationService.getMentionNamesForNotes).toHaveBeenCalledWith({
+      organizationId: "org-from-session",
+      notes,
+    });
+    expect(response.mentionNames).toEqual(mentionNames);
+    expect(
+      notificationService.getUnreadRecordNotificationCount
+    ).toHaveBeenCalledWith({
+      userId: "user-attacker",
+      organizationId: "org-from-session",
+      record: { bookingId: "victim-booking" },
+    });
+    expect(response.unreadMentions).toBe(2);
   });
 });

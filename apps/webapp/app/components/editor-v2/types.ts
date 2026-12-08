@@ -55,3 +55,39 @@ export interface SlashCommandItem {
   aliases: string[];
   command: PMCommand;
 }
+
+/** One person the "@" picker offers: a user id and the name to show. */
+export interface MentionCandidate {
+  id: string;
+  name: string;
+}
+
+/** The open "@" picker: the query typed so far and where the menu sits. */
+export interface MentionState {
+  active: boolean;
+  /** The text typed after "@". */
+  query: string;
+  /** Document position of the "@". */
+  from: number;
+  /** Document position of the caret, the end of the query. */
+  to: number;
+  /** Viewport coordinates of the menu's top-left corner. */
+  left: number;
+  top: number;
+}
+
+/**
+ * Turns mentions on for an editor: where the picker reads who can be
+ * mentioned, and the form field the picked user ids are submitted in.
+ */
+export interface EditorMentionsConfig {
+  /** An API route answering `{ users: MentionCandidate[] }`. */
+  api: string;
+  /** Submitted as `fieldName[0]`, `fieldName[1]`, one per mention chip. */
+  fieldName: string;
+  /**
+   * The editor's accessible name. The editor fills it in from its own label;
+   * a caller does not set it.
+   */
+  label?: string;
+}

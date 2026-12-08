@@ -5,6 +5,7 @@ import { EditorState } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 
 import {
+  collectMentionUserIds,
   countRawBlocks,
   parseMarkdoc,
   serializeMarkdoc,
@@ -59,6 +60,8 @@ export function useEditorView(
   const disabledRef = useRef(disabled);
   const [markdocValue, setMarkdocValue] = useState(defaultValue);
   const markdocValueRef = useRef(defaultValue);
+  // Who each `@[n]` placeholder in `markdocValue` stands for, in order.
+  const [mentionUserIds, setMentionUserIds] = useState<string[]>([]);
   const rawBlockTelemetryRef = useRef<number>(0);
 
   // Store callbacks in refs to avoid re-initializing the editor
@@ -118,6 +121,7 @@ export function useEditorView(
         currentView.updateState(nextState);
         if (tr.docChanged) {
           setMarkdocValue(nextMarkdoc);
+          setMentionUserIds(collectMentionUserIds(nextState.doc));
           markdocValueRef.current = nextMarkdoc;
           onChangeRef.current?.(nextMarkdoc);
           const rawCount = countRawBlocks(nextState.doc);
@@ -215,6 +219,7 @@ export function useEditorView(
 
     const initialValue = serializeMarkdoc(view.state.doc, schema);
     setMarkdocValue(initialValue);
+    setMentionUserIds(collectMentionUserIds(view.state.doc));
     markdocValueRef.current = initialValue;
     onStateUpdateRef.current?.(view.state, view);
 
@@ -276,5 +281,6 @@ export function useEditorView(
 
   return {
     markdocValue,
+    mentionUserIds,
   };
 }

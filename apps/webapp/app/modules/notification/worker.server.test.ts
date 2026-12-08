@@ -8,6 +8,7 @@ import type PgBoss from "pg-boss";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Logger } from "~/utils/logger";
 import { QueueNames, scheduler } from "~/utils/scheduler.server";
+import { deliverMentionEmail } from "./mention-email.server";
 import { deliverNotification } from "./service.server";
 import type { NotificationJob } from "./types";
 import {
@@ -26,6 +27,9 @@ vi.mock("~/utils/scheduler.server", () => ({
 // why: the job body is tested in service.server.test.ts; here only the
 // worker's handling of its outcome matters
 vi.mock("./service.server", () => ({ deliverNotification: vi.fn() }));
+
+// why: the email job body is tested in mention-email.server.test.ts
+vi.mock("./mention-email.server", () => ({ deliverMentionEmail: vi.fn() }));
 
 // why: assert on what is logged without printing it
 vi.mock("~/utils/logger", () => ({
@@ -64,6 +68,20 @@ describe("handleNotificationJob", () => {
     await handleNotificationJob(job(0));
 
     expect(deliverNotification).toHaveBeenCalledWith({ notificationId: "n-1" });
+  });
+
+  it("hands a delayed mention email job to the email sender", async () => {
+    const data = {
+      kind: "mentionEmail" as const,
+      organizationId: "org-1",
+      recipientUserId: "user-1",
+      bookingId: "booking-1",
+    };
+
+    await handleNotificationJob({ ...job(0), data });
+
+    expect(deliverMentionEmail).toHaveBeenCalledWith(data);
+    expect(deliverNotification).not.toHaveBeenCalled();
   });
 
   it("rethrows a failure without logging while retries remain", async () => {

@@ -78,6 +78,10 @@ const MESSAGES = {
   AUDIT_REMINDER_1H: PUSH_MESSAGES.AUDIT_REMINDER_1H(AUDIT),
   AUDIT_OVERDUE: PUSH_MESSAGES.AUDIT_OVERDUE(AUDIT),
   ASSET_REMINDER: PUSH_MESSAGES.ASSET_REMINDER(ASSET_REMINDER),
+  BOOKING_MENTION: PUSH_MESSAGES.BOOKING_MENTION({
+    ...BOOKING,
+    authorName: "ZZ Author",
+  }),
 } satisfies Record<PushEvent, unknown>;
 
 /** The messages whose title names the booking or the audit. */
@@ -105,6 +109,7 @@ describe("PUSH_MESSAGES", () => {
         "BOOKING_CUSTODIAN_REMOVED",
         "BOOKING_DELETE",
         "BOOKING_EXTEND",
+        "BOOKING_MENTION",
         "BOOKING_OVERDUE",
         "BOOKING_OVERDUE_REMINDER",
         "BOOKING_REQUEST_RECEIVED",
@@ -157,7 +162,9 @@ describe("PUSH_MESSAGES", () => {
     ).toEqual(
       Object.keys(MESSAGES).map((event) => [
         event,
-        event.startsWith("BOOKING_")
+        event === "BOOKING_MENTION"
+          ? "mentions"
+          : event.startsWith("BOOKING_")
           ? "bookings"
           : event.startsWith("AUDIT_")
           ? "audits"

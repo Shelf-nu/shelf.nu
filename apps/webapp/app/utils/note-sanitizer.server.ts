@@ -1,5 +1,16 @@
 import { formatDate, type ResolvedFormatPrefs } from "./date-format";
+import { MENTION_UNRESOLVED_NAME } from "./markdoc.config";
 import { cleanMarkdownFormatting } from "./markdown-cleaner";
+import { MENTION_TAG_NAME } from "./mention-markdoc";
+
+/** What {@link sanitizeNoteContent} needs besides the content. */
+export type SanitizeNoteContentOptions = {
+  /**
+   * Display name per mentioned user id, from `getMentionNamesForNotes`. A
+   * mention whose id is missing prints the same fallback the web viewer shows.
+   */
+  mentionNames?: Record<string, string>;
+};
 
 const decodeHtmlEntities = (text: string): string =>
   text
@@ -36,7 +47,8 @@ const parseMarkdocAttributes = (rawAttributes: string) => {
 
 const sanitizeMarkdocTags = (
   text: string,
-  prefs: ResolvedFormatPrefs
+  prefs: ResolvedFormatPrefs,
+  { mentionNames }: SanitizeNoteContentOptions
 ): string =>
   text.replace(
     MARKDOC_TAG_REGEX,
@@ -96,6 +108,14 @@ const sanitizeMarkdocTags = (
           }
           return newText || oldText;
         }
+        case MENTION_TAG_NAME: {
+          const id = attrs.id ?? "";
+          const name =
+            mentionNames && Object.hasOwn(mentionNames, id)
+              ? mentionNames[id]
+              : "";
+          return `@${name || MENTION_UNRESOLVED_NAME}`;
+        }
         default: {
           const textAttr = attrs.text ?? "";
           return textAttr ? decodeHtmlEntities(textAttr) : "";
@@ -110,15 +130,17 @@ const sanitizeMarkdocTags = (
  *
  * @param content - Raw note content (may contain Markdoc tags + markdown)
  * @param prefs - Fully-resolved format prefs (acting user for exports/PDFs)
+ * @param options - The names to print for mention tags
  * @returns Plain, human-readable text safe for CSV/PDF rendering
  */
 export const sanitizeNoteContent = (
   content: string,
-  prefs: ResolvedFormatPrefs
+  prefs: ResolvedFormatPrefs,
+  options: SanitizeNoteContentOptions = {}
 ): string => {
   if (!content) return "";
 
-  const withoutMarkdoc = sanitizeMarkdocTags(content, prefs);
+  const withoutMarkdoc = sanitizeMarkdocTags(content, prefs, options);
   const decodedEntities = decodeHtmlEntities(withoutMarkdoc);
 
   return cleanMarkdownFormatting(decodedEntities, {

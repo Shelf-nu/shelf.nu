@@ -324,7 +324,7 @@ describe("the mention tag in the Markdoc config", () => {
   it("renders the current name for the id", () => {
     expect(
       render(`hi ${buildMentionTag(ALICE)}`, { [ALICE]: "Alice Example" })
-    ).toContain("hi @Alice Example");
+    ).toContain('hi <span class="mention-chip">@Alice Example</span>');
   });
 
   it("escapes a name instead of rendering it as markup", () => {

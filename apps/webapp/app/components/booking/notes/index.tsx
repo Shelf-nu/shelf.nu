@@ -1,16 +1,60 @@
+import { useMemo } from "react";
+import { useAtomValue } from "jotai";
 import { useFetcher, useLoaderData } from "react-router";
+import { pickedMentionNamesAtom } from "~/atoms/mention-names";
 import type { NoteWithUser } from "~/components/assets/notes/note";
 import { Note } from "~/components/assets/notes/note";
 import { LinkTitlesProvider } from "~/components/links/link-titles-context";
+import { MentionNamesProvider } from "~/components/markdown/mention-names-context";
+import { NOTE_MENTIONS_FIELD } from "~/components/notes/markdown-note-form";
 import { Button } from "~/components/shared/button";
 import { useUserData } from "~/hooks/use-user-data";
 import type { loader } from "~/routes/_layout+/bookings.$bookingId.activity";
 import { isFormProcessing } from "~/utils/form";
+import {
+  buildNoteContentWithMentions,
+  isMentionUserId,
+} from "~/utils/mention-markdoc";
 import { BookingActionsDropdown } from "./actions-dropdown";
 import { NewBookingNote } from "./new";
 
+/**
+ * The comment to show while its submission is in flight: the submitted text
+ * with each `@[n]` placeholder turned into the mention tag it stands for, so
+ * it renders like the saved comment will. Display only: the server decides on
+ * its own who a comment mentions.
+ *
+ * @param formData - The submission in flight
+ * @returns The content to show, or an empty string when there is none
+ */
+function optimisticNoteContent(formData: FormData): string {
+  const content = formData.get("content");
+  if (typeof content !== "string" || !content) return "";
+
+  const mentionUserIds: string[] = [];
+  for (const [name, value] of formData.entries()) {
+    const index = new RegExp(`^${NOTE_MENTIONS_FIELD}\\[(\\d+)\\]$`).exec(name);
+    if (index && typeof value === "string") {
+      mentionUserIds[Number(index[1])] = value;
+    }
+  }
+
+  return buildNoteContentWithMentions({
+    content,
+    mentionUserIds,
+    allowedUserIds: mentionUserIds.filter(isMentionUserId),
+  }).content;
+}
+
 export const BookingNotes = () => {
-  const { booking, linkTitles } = useLoaderData<typeof loader>();
+  const { booking, linkTitles, mentionNames } = useLoaderData<typeof loader>();
+  // Names of people picked in the editor on this visit: a comment still being
+  // saved mentions people the loader has not answered for yet.
+  const pickedMentionNames = useAtomValue(pickedMentionNamesAtom);
+  const allMentionNames = useMemo(
+    () => ({ ...pickedMentionNames, ...mentionNames }),
+    [pickedMentionNames, mentionNames]
+  );
 
   /* Using user data here for the BookingNote component generated for frontend only as per the optimistic UI approach */
   const user = useUserData();
@@ -19,13 +63,9 @@ export const BookingNotes = () => {
 
   /* Importing fetcher here in the parent file such that we can use fetcher's states to know the status of form processing and form data render the frontend component on the fly (Optimistic UI) and in the new note form this fetcher is passed as a prop */
   const fetcher = useFetcher({ key: "add-note" });
-  let onSubmissionContent = "";
-  /* Getting the form data using fetcher and storing the content of form in onSubmissionContent Variable */
-  if (fetcher.formData) {
-    for (const data of fetcher.formData.entries()) {
-      onSubmissionContent = data[1].toString();
-    }
-  }
+  const onSubmissionContent = fetcher.formData
+    ? optimisticNoteContent(fetcher.formData)
+    : "";
 
   // Create optimistic note data that matches the NoteWithUser shape
   const optimisticNote: NoteWithUser | null =
@@ -60,26 +100,28 @@ export const BookingNotes = () => {
       <NewBookingNote fetcher={fetcher} />
       {hasNotes ? (
         <LinkTitlesProvider value={linkTitles}>
-          <ul className="notes-list mt-8 w-full">
-            {/* Render optimistic note using the same Note component */}
-            {optimisticNote && (
-              <Note
-                key={optimisticNote.id}
-                note={optimisticNote}
-                actionsDropdown={
-                  <BookingActionsDropdown noteId={optimisticNote.id} />
-                }
-              />
-            )}
-            {/* Render all existing notes */}
-            {(booking.notes as NoteWithUser[]).map((note) => (
-              <Note
-                key={note.id}
-                note={note}
-                actionsDropdown={<BookingActionsDropdown noteId={note.id} />}
-              />
-            ))}
-          </ul>
+          <MentionNamesProvider value={allMentionNames}>
+            <ul className="notes-list mt-8 w-full">
+              {/* Render optimistic note using the same Note component */}
+              {optimisticNote && (
+                <Note
+                  key={optimisticNote.id}
+                  note={optimisticNote}
+                  actionsDropdown={
+                    <BookingActionsDropdown noteId={optimisticNote.id} />
+                  }
+                />
+              )}
+              {/* Render all existing notes */}
+              {(booking.notes as NoteWithUser[]).map((note) => (
+                <Note
+                  key={note.id}
+                  note={note}
+                  actionsDropdown={<BookingActionsDropdown noteId={note.id} />}
+                />
+              ))}
+            </ul>
+          </MentionNamesProvider>
         </LinkTitlesProvider>
       ) : (
         <div className="flex h-[500px] items-center  justify-center">

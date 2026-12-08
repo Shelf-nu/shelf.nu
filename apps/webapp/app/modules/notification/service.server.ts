@@ -14,9 +14,10 @@
  *    {@link queueNotifications}, which queues one delivery job per row with a
  *    `singletonKey`, so a row never has two live jobs.
  * 3. The worker runs {@link deliverNotification}: it checks the recipient
- *    again ({@link checkNotificationDelivery}) and stamps `pushQueuedAt`.
- *    The inbox row is the only channel so far; a push or email sender is
- *    called from there, before the stamp.
+ *    again ({@link checkNotificationDelivery}), queues the delayed email job
+ *    ({@link queueMentionEmail}), stamps `pushQueuedAt`, and hands the push
+ *    to `sendPush` only when this run set the stamp, so a repeated job never
+ *    pushes twice. The inbox row needs no sending: it is the row itself.
  * 4. At boot {@link reconcileUnqueuedNotifications} queues every row that was
  *    never stamped, which covers a crash between steps 1 and 2 and a failed
  *    queue write.
@@ -25,7 +26,14 @@
  * {@link markRecordNotificationsRead} are called from actions, never from a
  * loader, so loading a page does not write.
  *
+ * Limits: a comment mentions at most `MAX_MENTIONS_PER_NOTE` people, and one
+ * author reaches one recipient with at most
+ * {@link MENTION_RATE_LIMIT_PER_HOUR} pushes and emails an hour
+ * ({@link isOverMentionRateLimit}). Past that the mention still shows in the
+ * comment and in the inbox.
+ *
  * @see {@link file://./mention-eligibility.server.ts} who can be mentioned
+ * @see {@link file://./mention-email.server.ts} the delayed mention email
  * @see {@link file://./worker.server.ts} the queue worker
  * @see {@link file://./../../utils/mention-markdoc.ts} the mention tag
  */
@@ -50,11 +58,15 @@ import type {
   MentionWorkspace,
 } from "./mention-eligibility.server";
 import type {
+  MentionEmailJob,
   NotificationDeliveryCheck,
-  NotificationJob,
+  NotificationDeliveryJob,
   NotificationRecordRef,
   SupportedMentionNoteRef,
 } from "./types";
+import { PUSH_MESSAGES } from "../push/messages";
+import { sendPush } from "../push/service.server";
+import type { PushMessage } from "../push/types";
 import { USER_NAME_SELECT } from "../user/fields";
 
 const label: ErrorLabel = "Notification";
@@ -72,6 +84,22 @@ const DELIVERY_JOB_OPTIONS = {
   retryDelay: 30,
   expireInMinutes: 5,
 };
+
+/**
+ * The most mention notifications one author can push and email to one
+ * recipient within {@link MENTION_RATE_LIMIT_WINDOW_MS}.
+ */
+export const MENTION_RATE_LIMIT_PER_HOUR = 20;
+
+/** The window {@link MENTION_RATE_LIMIT_PER_HOUR} is counted over. */
+const MENTION_RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
+
+/**
+ * How long a mention waits before it is emailed. Someone who opens the
+ * booking's activity within this time gets no email at all, and several
+ * mentions on one booking within it arrive as one email.
+ */
+export const MENTION_EMAIL_DELAY_SECONDS = 10 * 60;
 
 /** How many never-queued rows the boot reconcile reads per round. */
 const RECONCILE_BATCH_SIZE = 500;
@@ -271,7 +299,7 @@ export async function queueNotifications(
   let queued = 0;
   for (const notificationId of new Set(notificationIds)) {
     try {
-      const job: NotificationJob = { notificationId };
+      const job: NotificationDeliveryJob = { notificationId };
       const jobId = await scheduler.send(QueueNames.notificationQueue, job, {
         ...DELIVERY_JOB_OPTIONS,
         singletonKey: `notification:${notificationId}`,
@@ -392,7 +420,11 @@ export async function checkNotificationDelivery(
       roles: true,
       organization: { select: MENTION_WORKSPACE_SELECT },
       user: {
-        select: { notificationPreference: { select: { pushEnabled: true } } },
+        select: {
+          notificationPreference: {
+            select: { pushEnabled: true, mentions: true, mentionEmails: true },
+          },
+        },
       },
     },
   });
@@ -411,9 +443,112 @@ export async function checkNotificationDelivery(
   if (!eligible) return { deliver: false, reason: "notEligible" };
 
   // No preference row means every switch is on.
+  const preference = membership.user.notificationPreference;
   return {
     deliver: true,
-    push: membership.user.notificationPreference?.pushEnabled ?? true,
+    push: (preference?.pushEnabled ?? true) && (preference?.mentions ?? true),
+    email: preference?.mentionEmails ?? true,
+  };
+}
+
+/**
+ * Whether a mention notification is past the hourly limit from its author to
+ * its recipient: {@link MENTION_RATE_LIMIT_PER_HOUR} earlier notifications
+ * from the same author to the same recipient already fall in the hour before
+ * it. Such a row stays in the inbox and gets no push and no email.
+ *
+ * Counted from the rows themselves, relative to the row's own creation time,
+ * so the answer for a row never changes however late it is asked.
+ *
+ * @param notification - The row to judge
+ * @returns `true` when the row gets no push and no email
+ * @throws When the database read fails
+ */
+export async function isOverMentionRateLimit(notification: {
+  id: string;
+  recipientUserId: string;
+  actorUserId: string | null;
+  createdAt: Date;
+}): Promise<boolean> {
+  const { id, recipientUserId, actorUserId, createdAt } = notification;
+  if (!actorUserId) return false;
+
+  const earlier = await db.notification.count({
+    // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: `id` only leaves this row out of the count, nothing is looked up by it; the limit is per author and recipient across workspaces
+    where: {
+      kind: "MENTION",
+      recipientUserId,
+      actorUserId,
+      id: { not: id },
+      createdAt: {
+        gt: new Date(createdAt.getTime() - MENTION_RATE_LIMIT_WINDOW_MS),
+        lte: createdAt,
+      },
+    },
+  });
+  return earlier >= MENTION_RATE_LIMIT_PER_HOUR;
+}
+
+/**
+ * Queues the delayed email for one person's mentions on one booking.
+ *
+ * At most one job is queued per person and booking within each
+ * {@link MENTION_EMAIL_DELAY_SECONDS} slot of the clock, and it runs one delay
+ * after it was queued. A job therefore always runs in a later slot than the
+ * one it was queued in, so a mention that arrives while a job is running or
+ * after it ran falls in a slot of its own and gets its own job. A job that
+ * finds nothing unread sends nothing.
+ *
+ * @param job - Who to email, about which booking
+ * @throws When the queue write fails, so the delivery job is retried
+ */
+export async function queueMentionEmail(
+  job: Omit<MentionEmailJob, "kind">
+): Promise<void> {
+  const data: MentionEmailJob = { kind: "mentionEmail", ...job };
+  await scheduler.send(QueueNames.notificationQueue, data, {
+    ...DELIVERY_JOB_OPTIONS,
+    startAfter: MENTION_EMAIL_DELAY_SECONDS,
+    singletonSeconds: MENTION_EMAIL_DELAY_SECONDS,
+    singletonKey: `mention-email:${job.recipientUserId}:${job.bookingId}`,
+  });
+}
+
+/**
+ * Builds the push for a mention on a booking comment. The text names the
+ * booking and the author, never the comment.
+ *
+ * @returns The message, or null when the booking is gone
+ * @throws When a database read fails
+ */
+async function buildBookingMentionPush({
+  organizationId,
+  recipientUserId,
+  authorUserId,
+  bookingId,
+}: {
+  organizationId: string;
+  recipientUserId: string;
+  authorUserId: string;
+  bookingId: string;
+}): Promise<PushMessage | null> {
+  const [booking, names] = await Promise.all([
+    db.booking.findFirst({
+      where: { id: bookingId, organizationId },
+      select: { name: true },
+    }),
+    getMentionNames({ organizationId, userIds: [authorUserId] }),
+  ]);
+  if (!booking) return null;
+
+  return {
+    ...PUSH_MESSAGES.BOOKING_MENTION({
+      bookingId,
+      organizationId,
+      bookingName: booking.name,
+      authorName: names[authorUserId],
+    }),
+    userIds: [recipientUserId],
   };
 }
 
@@ -425,21 +560,32 @@ export async function checkNotificationDelivery(
  * told is not looked at again at every boot. A row that is not delivered is
  * marked read in the same write: its recipient will never be shown it, so it
  * must not sit in their unread count with no way to clear it. A row already
- * stamped, or gone (its comment was deleted), is left alone, which makes a
- * repeated job harmless.
+ * stamped, or gone (its comment was deleted), is left alone.
+ *
+ * A delivered row, unless it is past the hourly limit
+ * ({@link isOverMentionRateLimit}), gets an email job and a push. The order
+ * is fixed: everything that can fail (the email job, the reads the push text
+ * needs) runs before the stamp, so a failure is retried with nothing sent.
+ * The push goes out after the stamp, and only from the run whose write
+ * stamped the row, so a repeated or concurrent job never pushes twice.
+ * `sendPush` never rejects and applies the plan gate, the membership check
+ * and the push switches again when it sends.
  *
  * @param job - The delivery job
- * @throws When a database call fails, so pg-boss retries
+ * @throws When a database or queue call fails, so pg-boss retries
  */
 export async function deliverNotification({
   notificationId,
-}: NotificationJob): Promise<void> {
+}: NotificationDeliveryJob): Promise<void> {
   const notification = await db.notification.findUnique({
     // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: the id comes from a job this module queued, never from request input
     where: { id: notificationId },
     select: {
+      id: true,
       organizationId: true,
       recipientUserId: true,
+      actorUserId: true,
+      createdAt: true,
       pushQueuedAt: true,
       mention: { select: { authorUserId: true, bookingId: true } },
     },
@@ -454,13 +600,37 @@ export async function deliverNotification({
     });
   }
 
+  let push: PushMessage | null = null;
+  const { mention } = notification;
+  if (check.deliver && mention?.bookingId && (check.push || check.email)) {
+    if (await isOverMentionRateLimit(notification)) {
+      Logger.info("notification.deliver over the hourly limit: inbox only", {
+        notificationId,
+      });
+    } else {
+      const target = {
+        organizationId: notification.organizationId,
+        recipientUserId: notification.recipientUserId,
+        bookingId: mention.bookingId,
+      };
+      if (check.email) await queueMentionEmail(target);
+      if (check.push) {
+        push = await buildBookingMentionPush({
+          ...target,
+          authorUserId: mention.authorUserId,
+        });
+      }
+    }
+  }
+
   const now = new Date();
   // Scoped to unstamped rows so two runs of the same job cannot both stamp.
-  await db.notification.updateMany({
+  const { count } = await db.notification.updateMany({
     // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: same job-supplied id as the read above
     where: { id: notificationId, pushQueuedAt: null },
     data: { pushQueuedAt: now, ...(!check.deliver && { readAt: now }) },
   });
+  if (push && count === 1) await sendPush(push);
 }
 
 /**
@@ -538,6 +708,44 @@ export async function markRecordNotificationsRead({
     throw new ShelfError({
       cause,
       message: "Something went wrong while marking notifications as read.",
+      additionalData: { userId, organizationId, record },
+      label,
+    });
+  }
+}
+
+/**
+ * Counts the caller's unread notifications about one record, so the record's
+ * page knows whether there is anything to mark read.
+ *
+ * @param args.userId - The signed-in person
+ * @param args.organizationId - Their current workspace
+ * @param args.record - The record whose activity they are opening
+ * @returns The number of unread notifications about that record
+ * @throws {ShelfError} If the database read fails
+ */
+export async function getUnreadRecordNotificationCount({
+  userId,
+  organizationId,
+  record,
+}: {
+  userId: string;
+  organizationId: string;
+  record: NotificationRecordRef;
+}): Promise<number> {
+  try {
+    return await db.notification.count({
+      where: {
+        recipientUserId: userId,
+        organizationId,
+        readAt: null,
+        mention: record,
+      },
+    });
+  } catch (cause) {
+    throw new ShelfError({
+      cause,
+      message: "Something went wrong while counting unread notifications.",
       additionalData: { userId, organizationId, record },
       label,
     });
@@ -724,4 +932,38 @@ export async function getBookingMentionPickerUserIds({
       label,
     });
   }
+}
+
+/** One person an author's mention picker offers. */
+export type MentionPickerUser = {
+  id: string;
+  /** Their display name. */
+  name: string;
+};
+
+/**
+ * The people an author's picker offers on a booking comment, with the names
+ * to show, sorted by name. Only the id and the display name leave the server:
+ * no role, email or picture.
+ *
+ * @param args.organizationId - The author's (validated) workspace
+ * @param args.bookingId - The booking the comment is on
+ * @param args.authorUserId - Who writes the comment
+ * @returns The offered people; empty for the same reasons as
+ *   {@link getBookingMentionPickerUserIds}
+ * @throws {ShelfError} If a database read fails
+ */
+export async function getBookingMentionPickerUsers(args: {
+  organizationId: string;
+  bookingId: string;
+  authorUserId: string;
+}): Promise<MentionPickerUser[]> {
+  const userIds = await getBookingMentionPickerUserIds(args);
+  const names = await getMentionNames({
+    organizationId: args.organizationId,
+    userIds,
+  });
+  return userIds
+    .map((id) => ({ id, name: names[id] }))
+    .sort((a, b) => a.name.localeCompare(b.name));
 }

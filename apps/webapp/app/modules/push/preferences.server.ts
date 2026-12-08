@@ -20,6 +20,7 @@ const PREFERENCE_SELECT = {
   bookings: true,
   audits: true,
   stockAndReminders: true,
+  mentions: true,
 } satisfies Prisma.NotificationPreferenceSelect;
 
 /**

@@ -2339,9 +2339,9 @@ model PushToken {
   @@index([userId])
 }
 
-/// A person's push notification switches. A missing row means every switch
-/// is on, so no backfill is needed. The three category columns are named
-/// after `PushCategory` in apps/webapp/app/modules/push/types.ts.
+/// A person's notification switches. A missing row means every switch is on,
+/// so no backfill is needed. The four push category columns are named after
+/// `PushCategory` in apps/webapp/app/modules/push/types.ts.
 model NotificationPreference {
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
   userId String @id
@@ -2350,6 +2350,10 @@ model NotificationPreference {
   bookings          Boolean @default(true)
   audits            Boolean @default(true)
   stockAndReminders Boolean @default(true)
+  mentions          Boolean @default(true)
+
+  // Email, not push: whether mentions in comments are also emailed.
+  mentionEmails Boolean @default(true)
 
   updatedAt DateTime @updatedAt
 }

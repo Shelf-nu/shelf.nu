@@ -29,6 +29,7 @@ describe("getNotificationPreferences", () => {
       bookings: true,
       audits: true,
       stockAndReminders: true,
+      mentions: true,
     });
   });
 });

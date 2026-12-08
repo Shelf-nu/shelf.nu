@@ -164,3 +164,21 @@
     font-size: 1rem;
   }
 }
+
+/* A mentioned teammate ("@Name"), in a rendered comment and in the editor.
+   Text 9.9:1 on its background. */
+.mention-chip {
+  border-radius: 0.25rem;
+  background-color: #eff8ff;
+  padding: 0.0625rem 0.25rem;
+  font-weight: 500;
+  color: #175cd3;
+  white-space: nowrap;
+}
+
+/* The chip under the editor's caret selection (it is one unit: arrows step
+   over it and backspace removes it whole). */
+.ProseMirror .mention-chip.ProseMirror-selectednode {
+  outline: 2px solid #175cd3;
+  outline-offset: 1px;
+}

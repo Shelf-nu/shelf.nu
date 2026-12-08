@@ -14,19 +14,25 @@ import { buildMentionTag } from "~/utils/mention-markdoc";
 import { QueueNames, scheduler } from "~/utils/scheduler.server";
 import {
   FORMER_MEMBER_NAME,
+  MENTION_EMAIL_DELAY_SECONDS,
+  MENTION_RATE_LIMIT_PER_HOUR,
   checkNotificationDelivery,
   createMentionNotifications,
   deliverNotification,
   getBookingMentionPickerUserIds,
+  getBookingMentionPickerUsers,
   getMentionNames,
   getMentionNamesForNotes,
   getUnreadNotificationCount,
+  getUnreadRecordNotificationCount,
+  isOverMentionRateLimit,
   markNotificationsRead,
   markRecordNotificationsRead,
   queueNotifications,
   reconcileUnqueuedNotifications,
 } from "./service.server";
 import type { NotificationTxClient } from "./service.server";
+import { sendPush } from "../push/service.server";
 
 // @vitest-environment node
 
@@ -51,6 +57,10 @@ vi.mock("~/utils/scheduler.server", () => ({
   QueueNames: { notificationQueue: "notification-queue" },
   scheduler: { send: vi.fn() },
 }));
+
+// why: sending a push queues a pg-boss job; the message handed over is what
+// these tests assert on
+vi.mock("../push/service.server", () => ({ sendPush: vi.fn() }));
 
 // why: keep expected failures out of the test output and assert on them
 vi.mock("~/utils/logger", () => ({
@@ -371,9 +381,13 @@ describe("checkNotificationDelivery", () => {
     {
       workspace = {},
       pushEnabled,
+      mentions = true,
+      mentionEmails = true,
     }: {
       workspace?: Partial<typeof ALL_TOGGLES_OFF>;
       pushEnabled?: boolean;
+      mentions?: boolean;
+      mentionEmails?: boolean;
     } = {}
   ) =>
     ({
@@ -381,7 +395,9 @@ describe("checkNotificationDelivery", () => {
       organization: { ...ALL_TOGGLES_OFF, ...workspace },
       user: {
         notificationPreference:
-          pushEnabled === undefined ? null : { pushEnabled },
+          pushEnabled === undefined
+            ? null
+            : { pushEnabled, mentions, mentionEmails },
       },
     }) as never;
 
@@ -401,6 +417,7 @@ describe("checkNotificationDelivery", () => {
     expect(await checkNotificationDelivery(notification)).toEqual({
       deliver: true,
       push: true,
+      email: true,
     });
     expect(db.userOrganization.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -423,6 +440,39 @@ describe("checkNotificationDelivery", () => {
     expect(await checkNotificationDelivery(notification)).toEqual({
       deliver: true,
       push: false,
+      email: true,
+    });
+  });
+
+  it("reports push off when only the mentions switch is off", async () => {
+    vi.mocked(db.userOrganization.findFirst).mockResolvedValue(
+      membership([OrganizationRoles.ADMIN], {
+        pushEnabled: true,
+        mentions: false,
+      })
+    );
+    vi.mocked(db.booking.findFirst).mockResolvedValue(openBooking);
+
+    expect(await checkNotificationDelivery(notification)).toEqual({
+      deliver: true,
+      push: false,
+      email: true,
+    });
+  });
+
+  it("reports email off when the mention email switch is off", async () => {
+    vi.mocked(db.userOrganization.findFirst).mockResolvedValue(
+      membership([OrganizationRoles.ADMIN], {
+        pushEnabled: true,
+        mentionEmails: false,
+      })
+    );
+    vi.mocked(db.booking.findFirst).mockResolvedValue(openBooking);
+
+    expect(await checkNotificationDelivery(notification)).toEqual({
+      deliver: true,
+      push: true,
+      email: false,
     });
   });
 
@@ -511,30 +561,56 @@ describe("checkNotificationDelivery", () => {
 });
 
 describe("deliverNotification", () => {
+  const RECIPIENT = "user-recipient";
   const unstamped = {
+    id: "n-1",
     organizationId: ORG,
-    recipientUserId: "user-recipient",
+    recipientUserId: RECIPIENT,
+    actorUserId: AUTHOR,
+    createdAt: new Date("2026-12-01T10:00:00.000Z"),
     pushQueuedAt: null,
     mention: { authorUserId: AUTHOR, bookingId: "booking-1" },
   };
-  const adminMembership = {
+  /** The recipient's membership, with the given notification switches. */
+  const adminWith = (
+    notificationPreference: {
+      pushEnabled: boolean;
+      mentions: boolean;
+      mentionEmails: boolean;
+    } | null
+  ) => ({
     roles: [OrganizationRoles.ADMIN],
     organization: ALL_TOGGLES_OFF,
-    user: { notificationPreference: null },
-  };
+    user: { notificationPreference },
+  });
+  const adminMembership = adminWith(null);
   const openBooking = {
+    name: "ZZ Shoot day",
     status: "RESERVED",
     creatorId: AUTHOR,
     custodianUserId: null,
     custodianTeamMember: null,
   };
 
-  it("stamps a delivered row and leaves it unread", async () => {
+  /** A row that is delivered to an admin on an open booking. */
+  function arrangeDelivered(membership = adminMembership) {
     vi.mocked(db.notification.findUnique).mockResolvedValue(unstamped as never);
     vi.mocked(db.userOrganization.findFirst).mockResolvedValue(
-      adminMembership as never
+      membership as never
     );
     vi.mocked(db.booking.findFirst).mockResolvedValue(openBooking as never);
+    vi.mocked(db.userOrganization.findMany).mockResolvedValue([
+      {
+        userId: AUTHOR,
+        user: { firstName: "Robin", lastName: "Example", displayName: null },
+      },
+    ] as never);
+    vi.mocked(db.notification.count).mockResolvedValue(0);
+    vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 1 });
+  }
+
+  it("stamps a delivered row and leaves it unread", async () => {
+    arrangeDelivered();
 
     await deliverNotification({ notificationId: "n-1" });
 
@@ -543,6 +619,119 @@ describe("deliverNotification", () => {
       data: { pushQueuedAt: expect.any(Date) },
     });
     expect(Logger.info).not.toHaveBeenCalled();
+  });
+
+  it("pushes at once with text that names the booking and the author, and a link that carries the workspace", async () => {
+    arrangeDelivered();
+
+    await deliverNotification({ notificationId: "n-1" });
+
+    expect(sendPush).toHaveBeenCalledTimes(1);
+    expect(sendPush).toHaveBeenCalledWith({
+      organizationId: ORG,
+      category: "mentions",
+      title: "💬 You were mentioned (ZZ Shoot day)",
+      body: "Robin Example mentioned you in a comment.",
+      url: `/bookings/booking-1?orgId=${ORG}`,
+      userIds: [RECIPIENT],
+    });
+  });
+
+  it("queues one delayed email job per recipient and booking", async () => {
+    arrangeDelivered();
+
+    await deliverNotification({ notificationId: "n-1" });
+
+    expect(scheduler.send).toHaveBeenCalledTimes(1);
+    expect(scheduler.send).toHaveBeenCalledWith(
+      QueueNames.notificationQueue,
+      {
+        kind: "mentionEmail",
+        organizationId: ORG,
+        recipientUserId: RECIPIENT,
+        bookingId: "booking-1",
+      },
+      expect.objectContaining({
+        startAfter: MENTION_EMAIL_DELAY_SECONDS,
+        singletonSeconds: MENTION_EMAIL_DELAY_SECONDS,
+        singletonKey: `mention-email:${RECIPIENT}:booking-1`,
+      })
+    );
+    expect(MENTION_EMAIL_DELAY_SECONDS).toBe(600);
+  });
+
+  it("sends no push when the mentions switch is off, and still queues the email", async () => {
+    arrangeDelivered(
+      adminWith({ pushEnabled: true, mentions: false, mentionEmails: true })
+    );
+
+    await deliverNotification({ notificationId: "n-1" });
+
+    expect(sendPush).not.toHaveBeenCalled();
+    expect(scheduler.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("queues no email when the mention email switch is off, and still pushes", async () => {
+    arrangeDelivered(
+      adminWith({ pushEnabled: true, mentions: true, mentionEmails: false })
+    );
+
+    await deliverNotification({ notificationId: "n-1" });
+
+    expect(scheduler.send).not.toHaveBeenCalled();
+    expect(sendPush).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a row past the hourly limit in the inbox with no push and no email", async () => {
+    arrangeDelivered();
+    vi.mocked(db.notification.count).mockResolvedValue(
+      MENTION_RATE_LIMIT_PER_HOUR
+    );
+
+    await deliverNotification({ notificationId: "n-1" });
+
+    expect(sendPush).not.toHaveBeenCalled();
+    expect(scheduler.send).not.toHaveBeenCalled();
+    // Stamped and still unread: it stays an inbox row.
+    expect(db.notification.updateMany).toHaveBeenCalledWith({
+      where: { id: "n-1", pushQueuedAt: null },
+      data: { pushQueuedAt: expect.any(Date) },
+    });
+  });
+
+  it("does not push again when the same job runs twice", async () => {
+    arrangeDelivered();
+    await deliverNotification({ notificationId: "n-1" });
+
+    // The second run reads the row as the first one left it.
+    vi.mocked(db.notification.findUnique).mockResolvedValue({
+      ...unstamped,
+      pushQueuedAt: new Date(),
+    } as never);
+    await deliverNotification({ notificationId: "n-1" });
+
+    expect(sendPush).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not push from a run that lost the stamp to a concurrent run", async () => {
+    arrangeDelivered();
+    vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 0 });
+
+    await deliverNotification({ notificationId: "n-1" });
+
+    expect(sendPush).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing and leaves the row unstamped when queueing the email fails, so the retry delivers once", async () => {
+    arrangeDelivered();
+    vi.mocked(scheduler.send).mockRejectedValueOnce(new Error("queue down"));
+
+    await expect(
+      deliverNotification({ notificationId: "n-1" })
+    ).rejects.toThrow("queue down");
+
+    expect(sendPush).not.toHaveBeenCalled();
+    expect(db.notification.updateMany).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -591,6 +780,8 @@ describe("deliverNotification", () => {
         notificationId: "n-1",
         reason,
       });
+      expect(sendPush).not.toHaveBeenCalled();
+      expect(scheduler.send).not.toHaveBeenCalled();
     }
   );
 
@@ -618,6 +809,44 @@ describe("deliverNotification", () => {
     await expect(
       deliverNotification({ notificationId: "n-1" })
     ).rejects.toThrow("connection lost");
+  });
+});
+
+describe("isOverMentionRateLimit", () => {
+  const row = {
+    id: "n-21",
+    recipientUserId: "user-recipient",
+    actorUserId: AUTHOR,
+    createdAt: new Date("2026-12-01T10:00:00.000Z"),
+  };
+
+  it("counts the author's earlier mentions of the same person in the hour before the row", async () => {
+    vi.mocked(db.notification.count).mockResolvedValue(0);
+
+    await isOverMentionRateLimit(row);
+
+    expect(db.notification.count).toHaveBeenCalledWith({
+      where: {
+        kind: "MENTION",
+        recipientUserId: "user-recipient",
+        actorUserId: AUTHOR,
+        id: { not: "n-21" },
+        createdAt: {
+          gt: new Date("2026-12-01T09:00:00.000Z"),
+          lte: new Date("2026-12-01T10:00:00.000Z"),
+        },
+      },
+    });
+  });
+
+  it.each([
+    [MENTION_RATE_LIMIT_PER_HOUR - 1, false],
+    [MENTION_RATE_LIMIT_PER_HOUR, true],
+  ])("with %i earlier rows answers %s", async (earlier, expected) => {
+    vi.mocked(db.notification.count).mockResolvedValue(earlier);
+
+    expect(await isOverMentionRateLimit(row)).toBe(expected);
+    expect(MENTION_RATE_LIMIT_PER_HOUR).toBe(20);
   });
 });
 
@@ -672,6 +901,26 @@ describe("read state", () => {
         mention: { bookingId: "booking-1" },
       },
       data: { readAt: expect.any(Date) },
+    });
+  });
+
+  it("counts the caller's unread rows about one record", async () => {
+    vi.mocked(db.notification.count).mockResolvedValue(2);
+
+    expect(
+      await getUnreadRecordNotificationCount({
+        userId: "user-1",
+        organizationId: ORG,
+        record: { bookingId: "booking-1" },
+      })
+    ).toBe(2);
+    expect(db.notification.count).toHaveBeenCalledWith({
+      where: {
+        recipientUserId: "user-1",
+        organizationId: ORG,
+        readAt: null,
+        mention: { bookingId: "booking-1" },
+      },
     });
   });
 
@@ -886,5 +1135,50 @@ describe("getBookingMentionPickerUserIds", () => {
         authorUserId: "user-not-a-member",
       })
     ).toEqual([]);
+  });
+});
+
+describe("getBookingMentionPickerUsers", () => {
+  it("names the offered people and sorts them by name", async () => {
+    vi.mocked(db.organization.findUnique).mockResolvedValue({
+      ...ALL_TOGGLES_OFF,
+      baseUserCanSeeCustody: true,
+    } as never);
+    vi.mocked(db.booking.findFirst).mockResolvedValue({
+      status: "RESERVED",
+      creatorId: "user-admin",
+      custodianUserId: AUTHOR,
+      custodianTeamMember: null,
+    } as never);
+    vi.mocked(db.bookingNote.findMany).mockResolvedValue([]);
+    vi.mocked(db.userOrganization.findMany)
+      // The picker's membership read.
+      .mockResolvedValueOnce([
+        { userId: AUTHOR, roles: [OrganizationRoles.ADMIN] },
+        { userId: "user-zoe", roles: [OrganizationRoles.ADMIN] },
+        { userId: "user-sam", roles: [OrganizationRoles.OWNER] },
+      ] as never)
+      // The name read.
+      .mockResolvedValueOnce([
+        {
+          userId: "user-zoe",
+          user: { firstName: "Zoe", lastName: "Example", displayName: null },
+        },
+        {
+          userId: "user-sam",
+          user: { firstName: "Legal", lastName: "Name", displayName: "Sam" },
+        },
+      ] as never);
+
+    expect(
+      await getBookingMentionPickerUsers({
+        organizationId: ORG,
+        bookingId: "booking-1",
+        authorUserId: AUTHOR,
+      })
+    ).toEqual([
+      { id: "user-sam", name: "Sam" },
+      { id: "user-zoe", name: "Zoe Example" },
+    ]);
   });
 });

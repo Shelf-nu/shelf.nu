@@ -2,6 +2,12 @@ import Markdoc from "@markdoc/markdoc";
 import type { Config, Node } from "@markdoc/markdoc";
 import { MENTION_TAG_NAME } from "./mention-markdoc";
 
+/**
+ * The class of a mention chip, in a rendered comment and in the editor. Styled
+ * in `app/styles/pm-doc.css`.
+ */
+export const MENTION_CHIP_CLASS = "mention-chip";
+
 /** The name shown for a mention when the reader supplied no name for its id. */
 export const MENTION_UNRESOLVED_NAME = "member";
 
@@ -28,7 +34,7 @@ function collectRawContent(node: Node | undefined): string {
  * - link tag: Renders consistent links that open in new tabs
  * - booking_status tag: Renders booking status badges with consistent styling
  * - description tag: Renders truncated descriptions with popover for full text
- * - mention tag: Renders a mentioned teammate as "@Name"
+ * - mention tag: Renders a mentioned teammate as an "@Name" chip
  */
 
 export const markdocConfig: Config = {
@@ -214,7 +220,7 @@ export const markdocConfig: Config = {
     },
     [MENTION_TAG_NAME]: {
       description:
-        "A mentioned teammate, stored by user id. Renders as @Name, with the name read from the `mentionNames` variable (user id to display name).",
+        "A mentioned teammate, stored by user id. Renders as an @Name chip, with the name read from the `mentionNames` variable (user id to display name).",
       attributes: {
         id: {
           type: String,
@@ -233,9 +239,11 @@ export const markdocConfig: Config = {
           Object.hasOwn(names, id)
             ? (names as Record<string, unknown>)[id]
             : undefined;
-        return `@${
-          typeof name === "string" && name ? name : MENTION_UNRESOLVED_NAME
-        }`;
+        return new Markdoc.Tag("span", { class: MENTION_CHIP_CLASS }, [
+          `@${
+            typeof name === "string" && name ? name : MENTION_UNRESOLVED_NAME
+          }`,
+        ]);
       },
     },
     audit_images: {

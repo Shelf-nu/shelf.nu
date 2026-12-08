@@ -67,6 +67,12 @@ type AssetReminderPushContext = {
   assetTitle: string;
 };
 
+/** Identifies the booking a comment mentions someone on, and its author. */
+type BookingMentionPushContext = BookingPushContext & {
+  /** The comment author's display name. */
+  authorName: string;
+};
+
 /**
  * The audit events that notify: the assignment, each reminder before the due
  * date, and the overdue notice.
@@ -90,7 +96,8 @@ type PushContexts = Record<
   > &
   Record<`AUDIT_${Exclude<AuditNotice, "ASSIGNED">}`, AuditPushContext> &
   Record<"AUDIT_ASSIGNED", AuditAssignedPushContext> &
-  Record<"ASSET_REMINDER", AssetReminderPushContext>;
+  Record<"ASSET_REMINDER", AssetReminderPushContext> &
+  Record<"BOOKING_MENTION", BookingMentionPushContext>;
 
 /**
  * Every event that sends a push. Booking and audit events carry their domain
@@ -269,5 +276,15 @@ export const PUSH_MESSAGES: {
     title: "⏰ Asset Reminder Notice",
     body: `${c.reminderName} (${c.assetTitle})`,
     url: `/assets/${c.assetId}?orgId=${c.organizationId}`,
+  }),
+
+  // Names who and where, never what was written: a push shows on a locked
+  // screen, and the comment is read in the booking's activity.
+  BOOKING_MENTION: (c) => ({
+    organizationId: c.organizationId,
+    category: "mentions",
+    title: `💬 You were mentioned (${c.bookingName})`,
+    body: `${c.authorName} mentioned you in a comment.`,
+    url: bookingUrl(c),
   }),
 };

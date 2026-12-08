@@ -32,6 +32,19 @@ export const MarkdownNoteSchema = z.object({
     .pipe(z.string().min(3, "Content is required")),
 });
 
+/** The form field that carries the user id of each mention placeholder. */
+export const NOTE_MENTIONS_FIELD = "mentions";
+
+/**
+ * Schema for a comment that can mention people: the text, with a numbered
+ * placeholder (`@[0]`, `@[1]`) where each mention sits, and the user id each
+ * number stands for. The ids are only shaped here; the server decides which
+ * of them the author may mention.
+ */
+export const MarkdownNoteWithMentionsSchema = MarkdownNoteSchema.extend({
+  [NOTE_MENTIONS_FIELD]: z.array(z.string().max(64)).max(100).optional(),
+});
+
 interface MarkdownNoteFormProps {
   fetcher: FetcherWithComponents<any>;
   /** Jotai atom for managing editing state - shared across component instances */
@@ -44,6 +57,12 @@ interface MarkdownNoteFormProps {
   submitLabel?: string;
   cancelLabel?: string;
   editorLabel?: string;
+  /**
+   * The API route that lists who this author may mention here. When set,
+   * typing "@" in the editor opens a picker fed by it and the form submits
+   * the picked user ids in {@link NOTE_MENTIONS_FIELD}.
+   */
+  mentionsApi?: string;
 }
 
 /**
@@ -67,6 +86,7 @@ export function MarkdownNoteForm({
   submitLabel = "Create note",
   cancelLabel = "Cancel",
   editorLabel = "note",
+  mentionsApi,
 }: MarkdownNoteFormProps) {
   const zo = useZorm(formId, MarkdownNoteSchema);
   const hasError = zo.errors.content()?.message;
@@ -209,6 +229,11 @@ export function MarkdownNoteForm({
               onBlur={handleBlur}
               onKeyDown={handleKeyDown as any}
               disabled={disabled}
+              mentions={
+                mentionsApi
+                  ? { api: mentionsApi, fieldName: NOTE_MENTIONS_FIELD }
+                  : undefined
+              }
             />
             {/* Action buttons positioned in top-right corner */}
             <div className="flex justify-end gap-1 md:absolute md:right-2 md:top-2">

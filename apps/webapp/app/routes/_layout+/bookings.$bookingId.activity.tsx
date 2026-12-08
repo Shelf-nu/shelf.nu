@@ -3,23 +3,28 @@ import type {
   ActionFunctionArgs,
   MetaFunction,
 } from "react-router";
-import { data } from "react-router";
+import { data, useLoaderData } from "react-router";
 import { z } from "zod";
 import { BookingNotes } from "~/components/booking/notes";
 import { ErrorContent } from "~/components/errors";
 import { NoPermissionsIcon } from "~/components/icons/library";
 import type { HeaderData } from "~/components/layout/header/types";
-import { MarkdownNoteSchema } from "~/components/notes/markdown-note-form";
+import { MarkdownNoteWithMentionsSchema } from "~/components/notes/markdown-note-form";
 import TextualDivider from "~/components/shared/textual-divider";
 import { db } from "~/database/db.server";
+import { useMarkRecordNotificationsRead } from "~/hooks/use-mark-record-notifications-read";
 import { useOrganizationRoles } from "~/hooks/use-organization-roles";
 import { getBooking } from "~/modules/booking/service.server";
 import {
   getBookingNotes,
-  createBookingNote,
+  createBookingComment,
   deleteBookingNote,
 } from "~/modules/booking-note/service.server";
 import { getLinkTitles } from "~/modules/link-preview/service.server";
+import {
+  getMentionNamesForNotes,
+  getUnreadRecordNotificationCount,
+} from "~/modules/notification/service.server";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import { canSeeBooking } from "~/utils/booking-authorization.server";
 import { sendNotification } from "~/utils/emitter/send-notification.server";
@@ -93,16 +98,28 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       title: `${booking.name}'s activity`,
     };
 
-    /** Titles for the web links in the notes, for their chips. */
-    const linkTitles = await getLinkTitles({
-      organizationId,
-      notes: bookingNotes,
-    });
+    const [linkTitles, mentionNames, unreadMentions] = await Promise.all([
+      /** Titles for the web links in the notes, for their chips. */
+      getLinkTitles({ organizationId, notes: bookingNotes }),
+      /** Current names of the people the notes mention, for their tags. */
+      getMentionNamesForNotes({ organizationId, notes: bookingNotes }),
+      /**
+       * How many of the reader's notifications this page clears. Only read
+       * here: the page marks them read with an action call once it shows.
+       */
+      getUnreadRecordNotificationCount({
+        userId,
+        organizationId,
+        record: { bookingId: id },
+      }),
+    ]);
 
     return payload({
       booking: { ...booking, notes: bookingNotes },
       header,
       linkTitles,
+      mentionNames,
+      unreadMentions,
     });
   } catch (cause) {
     const reason = makeShelfError(cause);
@@ -192,16 +209,17 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
 
     switch (method) {
       case "POST": {
-        const { content } = parseData(
+        const { content, mentions } = parseData(
           await request.formData(),
-          MarkdownNoteSchema,
+          MarkdownNoteWithMentionsSchema,
           {
             additionalData: { userId, bookingId },
           }
         );
 
-        await createBookingNote({
+        await createBookingComment({
           content,
+          mentionUserIds: mentions,
           userId,
           bookingId,
           organizationId,
@@ -256,6 +274,13 @@ export const meta: MetaFunction<typeof loader> = ({ data }) => [
 ];
 
 export default function BookingActivity() {
+  const { booking, unreadMentions } = useLoaderData<typeof loader>();
+  // Seeing the activity is reading its comments: clear the reader's
+  // notifications about this booking.
+  useMarkRecordNotificationsRead({
+    bookingId: booking.id,
+    unread: unreadMentions,
+  });
   const roles = useOrganizationRoles();
   const canReadBookingNotes = userHasPermission({
     roles,

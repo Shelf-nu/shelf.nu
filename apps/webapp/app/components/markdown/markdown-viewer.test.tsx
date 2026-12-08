@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router";
 import { DateS } from "~/components/shared/date";
 import type * as DateFormatModule from "~/utils/date-format";
 import { MarkdownViewer } from "./markdown-viewer";
+import { MentionNamesProvider } from "./mention-names-context";
 
 // why: the hook reads the user's prefs from the root route loader, which a
 // MemoryRouter does not have. Keep the real pure formatter rather than a stub:
@@ -237,6 +238,37 @@ describe("MarkdownViewer", () => {
       );
 
       expect(container.querySelector("a")).toBeNull();
+    });
+  });
+
+  describe("mention tags", () => {
+    const content =
+      'Ask {% mention id="user-sam" /%} or {% mention id="user-left" /%}';
+
+    it("shows each mention as a chip with the name the page's loader gave", () => {
+      const { container } = render(
+        <MemoryRouter>
+          <MentionNamesProvider
+            value={{ "user-sam": "Sam", "user-left": "Former member" }}
+          >
+            <MarkdownViewer content={content} allowExternalLinks />
+          </MentionNamesProvider>
+        </MemoryRouter>
+      );
+
+      const chips = [...container.querySelectorAll(".mention-chip")];
+      expect(chips.map((chip) => chip.textContent)).toEqual([
+        "@Sam",
+        "@Former member",
+      ]);
+      // The stored id never reaches the page.
+      expect(container.innerHTML).not.toContain("user-sam");
+    });
+
+    it("shows a neutral word on a page that gives no names", () => {
+      const { container } = renderNote(content, true);
+
+      expect(container.textContent).toBe("Ask @member or @member");
     });
   });
 });

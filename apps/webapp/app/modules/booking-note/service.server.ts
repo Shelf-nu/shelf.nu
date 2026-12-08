@@ -1,6 +1,15 @@
 import type { Booking, BookingNote, Prisma, User } from "@prisma/client";
 import { db } from "~/database/db.server";
+import {
+  createMentionNotifications,
+  getBookingMentionPickerUserIds,
+  queueNotifications,
+} from "~/modules/notification/service.server";
 import { ShelfError } from "~/utils/error";
+import {
+  buildNoteContentWithMentions,
+  isMentionUserId,
+} from "~/utils/mention-markdoc";
 
 const label = "Booking";
 
@@ -172,6 +181,111 @@ export async function createBookingNote(
       cause,
       message: "Something went wrong while creating a booking note",
       additionalData: { type, userId, bookingId, organizationId },
+      label,
+    });
+  }
+}
+
+/**
+ * The most ids one comment submission may name. Far above the number of
+ * people a comment can mention; it only bounds the lookup.
+ */
+const MAX_SUBMITTED_MENTION_IDS = 50;
+
+/**
+ * Creates a member's comment on a booking, with the people it mentions.
+ *
+ * The editor sends the text with numbered placeholders (`@[0]`, `@[1]`) and
+ * the user id each number stands for. Every id is checked against what this
+ * author's picker offers on this booking, so an id sent by hand mentions
+ * someone only if the picker would have offered them; any other placeholder
+ * stays plain text and notifies nobody.
+ *
+ * The comment, its `Mention` rows and its `Notification` rows commit in one
+ * transaction, and the delivery jobs are queued after it. A queue failure is
+ * logged and never fails the comment.
+ *
+ * @param args.content - The comment text, with placeholders
+ * @param args.mentionUserIds - The user id each placeholder number stands
+ *   for, from request input
+ * @param args.userId - Who writes the comment
+ * @param args.bookingId - The booking the comment is on
+ * @param args.organizationId - The author's (validated) workspace
+ * @returns The created note
+ * @throws {ShelfError} 404 if the booking is not in `organizationId`
+ */
+export async function createBookingComment({
+  content,
+  mentionUserIds = [],
+  userId,
+  bookingId,
+  organizationId,
+}: {
+  content: string;
+  mentionUserIds?: readonly unknown[];
+  userId: User["id"];
+  bookingId: Booking["id"];
+  organizationId: string;
+}) {
+  const candidateUserIds = [...new Set(mentionUserIds.filter(isMentionUserId))];
+  if (candidateUserIds.length > MAX_SUBMITTED_MENTION_IDS) {
+    throw new ShelfError({
+      cause: null,
+      message: "A comment cannot mention that many people.",
+      additionalData: { userId, bookingId, organizationId },
+      label,
+      status: 400,
+      shouldBeCaptured: false,
+    });
+  }
+
+  const allowedUserIds =
+    candidateUserIds.length > 0
+      ? await getBookingMentionPickerUserIds({
+          organizationId,
+          bookingId,
+          authorUserId: userId,
+          candidateUserIds,
+        })
+      : [];
+
+  const built = buildNoteContentWithMentions({
+    content,
+    mentionUserIds,
+    allowedUserIds,
+  });
+
+  try {
+    const { note, notificationIds } = await db.$transaction(async (tx) => {
+      const note = await createBookingNote(
+        { content: built.content, userId, bookingId, organizationId },
+        tx
+      );
+      const notificationIds =
+        built.mentionedUserIds.length > 0
+          ? await createMentionNotifications(
+              {
+                organizationId,
+                authorUserId: userId,
+                mentionedUserIds: built.mentionedUserIds,
+                note: { bookingNoteId: note.id, bookingId },
+              },
+              tx
+            )
+          : [];
+      return { note, notificationIds };
+    });
+
+    await queueNotifications(notificationIds);
+    return note;
+  } catch (cause) {
+    if (cause instanceof ShelfError) {
+      throw cause;
+    }
+    throw new ShelfError({
+      cause,
+      message: "Something went wrong while creating a booking note",
+      additionalData: { userId, bookingId, organizationId },
       label,
     });
   }
