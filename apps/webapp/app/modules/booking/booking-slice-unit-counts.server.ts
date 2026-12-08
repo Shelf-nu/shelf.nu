@@ -136,16 +136,19 @@ type SliceDispositionLog = {
  * Places an asset's dispositions on its slices over every trip they made, so
  * {@link withoutEarlierTrips} can then take the earlier trips off.
  *
- * A log that names its slice lands on it. Untagged logs are placed in two
- * passes, standalone slices first in each:
+ * A log that names its slice lands on it. Untagged logs are placed in passes,
+ * standalone slices first in each, and each pass places only what the ones
+ * before it could not:
  *
- * 1. Each slice up to its booked units, the room every slice has on the
- *    trip it is on.
- * 2. Only the units pass 1 could not place, into the room a slice has from
- *    earlier trips: the units it sent minus those already on it.
+ * 1. The units each slice sent on the trip it is on: its booked units, but
+ *    never more than it sent. A slice that never left takes nothing.
+ * 2. The room a slice has from earlier trips: the units it sent minus those
+ *    already on it.
+ * 3. Each slice's booked units, for slices with no record of leaving (rows
+ *    from before check-outs were recorded per slice).
  *
  * A slice that went out again therefore takes an untagged unit only when no
- * slice's booked room can hold it, and never a sibling's returns. A unit past
+ * slice's current trip can hold it, and never a sibling's returns. A unit past
  * every slice's room lands nowhere.
  *
  * Untagged logs name neither a slice nor a trip, so the same logs can come
@@ -165,57 +168,72 @@ function placeDispositionsOverEveryTrip(
   logs: SliceDispositionLog[],
   sentByRow: ReadonlyMap<string, number>
 ): Map<string, DispositionCategoryBreakdown> {
+  const sent = (row: QtyBookingAssetRow) => sentByRow.get(row.id) ?? 0;
+  /** The most units each pass lets a slice hold, counting what is on it. */
+  const passLimits: Array<(row: QtyBookingAssetRow) => number> = [
+    (row) => Math.min(row.quantity, sent(row)),
+    (row) => sent(row),
+    (row) => row.quantity,
+  ];
+
+  const [firstLimit, ...laterLimits] = passLimits;
   const breakdowns = attributeCategorizedDispositionsByBookingAsset({
-    bookingAssetRows: rows,
+    bookingAssetRows: rows.map((row) => ({
+      ...row,
+      quantity: firstLimit(row),
+    })),
     consumptionLogs: logs,
   });
+  const onSlice = (rowId: string) => {
+    const placed = breakdowns.get(rowId);
+    return placed
+      ? placed.returned + placed.consumed + placed.lost + placed.damaged
+      : 0;
+  };
 
-  // What pass 1 left: every logged unit minus what is now on the slices. A
-  // log naming a slice always lands, so only untagged units can be left.
-  const leftover = new Map<BookingDispositionCategory, number>();
-  for (const log of logs) {
-    leftover.set(
-      log.category,
-      (leftover.get(log.category) ?? 0) + log.quantity
-    );
-  }
-  for (const breakdown of breakdowns.values()) {
-    for (const category of BOOKING_DISPOSITION_CATEGORIES) {
+  for (const limit of laterLimits) {
+    // What the passes so far left: every logged unit minus what is now on the
+    // slices. A log naming a slice always lands, so only untagged units can be
+    // left.
+    const leftover = new Map<BookingDispositionCategory, number>();
+    for (const log of logs) {
       leftover.set(
-        category,
-        (leftover.get(category) ?? 0) - breakdown[CATEGORY_FIELD[category]]
+        log.category,
+        (leftover.get(log.category) ?? 0) + log.quantity
       );
     }
-  }
-  const leftoverLogs: SliceDispositionLog[] = [...leftover]
-    .filter(([, quantity]) => quantity > 0)
-    .map(([category, quantity]) => ({
-      bookingAssetId: null,
-      category,
-      quantity,
-    }));
-  if (leftoverLogs.length === 0) return breakdowns;
+    for (const breakdown of breakdowns.values()) {
+      for (const category of BOOKING_DISPOSITION_CATEGORIES) {
+        leftover.set(
+          category,
+          (leftover.get(category) ?? 0) - breakdown[CATEGORY_FIELD[category]]
+        );
+      }
+    }
+    const leftoverLogs: SliceDispositionLog[] = [...leftover]
+      .filter(([, quantity]) => quantity > 0)
+      .map(([category, quantity]) => ({
+        bookingAssetId: null,
+        category,
+        quantity,
+      }));
+    if (leftoverLogs.length === 0) break;
 
-  const earlierTripRoom = attributeCategorizedDispositionsByBookingAsset({
-    bookingAssetRows: rows.map((row) => {
-      const placed = breakdowns.get(row.id);
-      const onSlice = placed
-        ? placed.returned + placed.consumed + placed.lost + placed.damaged
-        : 0;
-      return {
+    const placedThisPass = attributeCategorizedDispositionsByBookingAsset({
+      bookingAssetRows: rows.map((row) => ({
         ...row,
-        quantity: Math.max(0, (sentByRow.get(row.id) ?? 0) - onSlice),
-      };
-    }),
-    consumptionLogs: leftoverLogs,
-  });
-  for (const [rowId, extra] of earlierTripRoom) {
-    const breakdown = breakdowns.get(rowId);
-    if (!breakdown) continue;
-    breakdown.returned += extra.returned;
-    breakdown.consumed += extra.consumed;
-    breakdown.lost += extra.lost;
-    breakdown.damaged += extra.damaged;
+        quantity: Math.max(0, limit(row) - onSlice(row.id)),
+      })),
+      consumptionLogs: leftoverLogs,
+    });
+    for (const [rowId, extra] of placedThisPass) {
+      const breakdown = breakdowns.get(rowId);
+      if (!breakdown) continue;
+      breakdown.returned += extra.returned;
+      breakdown.consumed += extra.consumed;
+      breakdown.lost += extra.lost;
+      breakdown.damaged += extra.damaged;
+    }
   }
   return breakdowns;
 }
@@ -232,10 +250,10 @@ function placeDispositionsOverEveryTrip(
  * trip, and only the current trip's units count as back.
  *
  * A log or session entry that names its slice lands on that slice. One that
- * names only the asset is spread across the asset's slices, standalone first,
- * each up to its booked quantity. An untagged disposition that fits no booked
- * room goes to a slice's earlier-trip room ({@link placeDispositionsOverEveryTrip}),
- * since the earlier trips only come off afterwards. Dispositions are spread
+ * names only the asset is spread across the asset's slices, standalone first:
+ * a check-out entry up to each slice's booked quantity, a disposition over the
+ * units each slice sent ({@link placeDispositionsOverEveryTrip}), since the
+ * earlier trips only come off afterwards. Dispositions are spread
  * across all four
  * categories at once, because the slices' capacity is shared between them: a
  * pass per category would refill every slice for each category.
