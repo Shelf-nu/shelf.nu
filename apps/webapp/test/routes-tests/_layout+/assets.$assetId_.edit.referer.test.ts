@@ -36,7 +36,8 @@ vi.mock("~/modules/asset/service.server", () => ({
     assetLocations: [],
   }),
   updateAsset: vi.fn(),
-  updateAssetMainImage: vi.fn(),
+  uploadAssetMainImage: vi.fn().mockResolvedValue(null),
+  commitAssetMainImage: vi.fn(({ save }: { save: () => unknown }) => save()),
 }));
 vi.mock("~/modules/custom-field/service.server", () => ({
   getActiveCustomFields: vi.fn().mockResolvedValue([]),

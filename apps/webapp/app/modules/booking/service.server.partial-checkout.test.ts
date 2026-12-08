@@ -799,6 +799,41 @@ describe("partialCheckoutBooking", () => {
     });
   });
 
+  it("guards the check-in reminder against the job stored when the first scan commits", async () => {
+    expect.assertions(2);
+    // The row lock still reads the booking RESERVED.
+    (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
+      { status: BookingStatus.RESERVED },
+    ]);
+    const withReminder = {
+      ...reservedBooking,
+      activeSchedulerReference: "job-checkout-reminder",
+    };
+    // Read before the reservation stored its checkout reminder; the read under
+    // the row lock sees it.
+    (db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>)
+      .mockResolvedValueOnce({
+        ...withReminder,
+        activeSchedulerReference: null,
+      })
+      .mockResolvedValue({ ...withReminder, status: BookingStatus.ONGOING });
+
+    await partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] });
+
+    expect(scheduler.cancel).toHaveBeenCalledWith("job-checkout-reminder");
+
+    expect(db.booking.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id: "booking-1",
+          to: futureTo,
+          activeSchedulerReference: "job-checkout-reminder",
+          status: BookingStatus.ONGOING,
+        },
+      })
+    );
+  });
+
   it.each([BookingStatus.ARCHIVED, BookingStatus.CANCELLED])(
     "refuses the scan when the booking turned %s after it was read, writing nothing",
     async (lockedStatus) => {
