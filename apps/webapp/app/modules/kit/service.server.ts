@@ -2731,9 +2731,13 @@ export async function refreshExpiredKitImages<
  * kit still stores the image that was read, so a refresh that overlaps an
  * image change never puts the old image back.
  *
+ * A refresh records no activity event and no note: the kit shows the same
+ * picture before and after, and it runs whenever any viewer's link expires,
+ * so nobody changed the kit.
+ *
  * @param args.kitId - The kit whose image to refresh
  * @param args.organizationId - The caller's workspace; scopes the read and write
- * @param args.userId - The caller, recorded on the update's activity event
+ * @param args.userId - The caller, for error context only
  * @returns The kit as stored after the refresh
  * @throws {ShelfError} 404 when the kit is not in the workspace, has no image,
  *   or stores a path outside its own folder
@@ -2773,33 +2777,17 @@ export async function refreshKitImage({
     bucketName: "kits",
   });
 
-  return db.$transaction(async (tx) => {
-    const { count } = await tx.kit.updateMany({
-      // Guarded on the image read above: an image saved since then stays.
-      where: { id: kitId, organizationId, image: storedImage },
-      data: {
-        image: signedUrl,
-        // Matches the 72h lifetime `createSignedUrl` signs with.
-        imageExpiration: threeDaysFromNow(),
-      },
-    });
-
-    if (count > 0) {
-      await recordEvent(
-        {
-          organizationId,
-          actorUserId: userId,
-          action: "KIT_UPDATED",
-          entityType: "KIT",
-          entityId: kitId,
-          kitId,
-        },
-        tx
-      );
-    }
-
-    return tx.kit.findFirstOrThrow({ where: { id: kitId, organizationId } });
+  await db.kit.updateMany({
+    // Guarded on the image read above: an image saved since then stays.
+    where: { id: kitId, organizationId, image: storedImage },
+    data: {
+      image: signedUrl,
+      // Matches the 72h lifetime `createSignedUrl` signs with.
+      imageExpiration: threeDaysFromNow(),
+    },
   });
+
+  return db.kit.findFirstOrThrow({ where: { id: kitId, organizationId } });
 }
 
 export async function getPaginatedAndFilterableKits<
