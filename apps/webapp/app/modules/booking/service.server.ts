@@ -19691,19 +19691,6 @@ export async function bulkCancelBookings({
 
       await tx.note.createMany({ data: notesData });
 
-      /** Create booking status transition notes for each booking */
-      for (const booking of bookings) {
-        await createStatusTransitionNote({
-          bookingId: booking.id,
-          organizationId,
-          fromStatus: booking.status,
-          toStatus: BookingStatus.CANCELLED,
-          userId,
-          custodianUserId: booking.custodianUserId || undefined,
-          fromPendingApproval: pendingIds.has(booking.id),
-        });
-      }
-
       /**
        * Per-booking lifecycle event — mirrors the single
        * `cancelBooking` emission so reports treat bulk + single
@@ -19724,6 +19711,25 @@ export async function bulkCancelBookings({
         tx
       );
     });
+
+    /**
+     * One status transition note per cancelled booking, written after the
+     * transaction commits, as `cancelBooking` writes its own.
+     * `createStatusTransitionNote` writes through the global `db`, on another
+     * connection: inside the transaction the note's foreign key check would
+     * wait on the booking row lock the transaction holds, until it timed out.
+     */
+    for (const booking of bookings) {
+      await createStatusTransitionNote({
+        bookingId: booking.id,
+        organizationId,
+        fromStatus: booking.status,
+        toStatus: BookingStatus.CANCELLED,
+        userId,
+        custodianUserId: booking.custodianUserId || undefined,
+        fromPendingApproval: pendingIds.has(booking.id),
+      });
+    }
 
     /** Cancelling scheduler */
     await Promise.all(

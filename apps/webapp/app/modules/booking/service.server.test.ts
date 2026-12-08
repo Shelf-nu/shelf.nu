@@ -21082,6 +21082,61 @@ describe("bulkCancelBookings", () => {
       "both exiting bookings must be excluded from the held-elsewhere read"
     ).toEqual(["bk-a", "bk-b"]);
   });
+
+  /**
+   * The status note goes through the global `db`, on another connection. Its
+   * foreign key check waits on the booking row the transaction holds FOR
+   * UPDATE, so a note written inside the callback hangs the cancel until the
+   * transaction times out. It has to wait for the commit.
+   */
+  it("writes each booking's status note only after its transaction commits", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([
+      {
+        id: "bk-note",
+        name: "Booking",
+        status: BookingStatus.ONGOING,
+        custodianUserId: null,
+        activeSchedulerReference: null,
+        bookingAssets: [{ asset: { id: "asset-1", assetKits: [] } }],
+        from: new Date("2025-01-01T09:00:00Z"),
+        to: new Date("2025-01-02T17:00:00Z"),
+        organization: { customEmailFooter: null },
+        custodianUser: null,
+        custodianTeamMember: null,
+        _count: { bookingAssets: 1 },
+      },
+    ]);
+    (db.custody.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([]);
+
+    const order: string[] = [];
+    (db.$transaction as ReturnType<typeof vitest.fn>).mockImplementationOnce(
+      async (work: (tx: typeof db) => Promise<unknown>) => {
+        const result = await work(db);
+        order.push("transaction committed");
+        return result;
+      }
+    );
+    vitest
+      .mocked(bookingNoteService.createSystemBookingNote)
+      .mockImplementationOnce(() => {
+        order.push("status note");
+        return Promise.resolve({} as never);
+      });
+
+    await bulkCancelBookings({
+      bookingIds: ["bk-note"],
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.OWNER]),
+      hints: mockClientHints,
+    });
+
+    expect(order).toEqual(["transaction committed", "status note"]);
+    expect(bookingNoteService.createSystemBookingNote).toHaveBeenCalledWith(
+      expect.objectContaining({ bookingId: "bk-note" })
+    );
+  });
 });
 
 describe("bulkDeleteBookings", () => {
