@@ -1,0 +1,241 @@
+/**
+ * Mention eligibility
+ *
+ * The rules deciding who can be mentioned in a comment and which of those
+ * people a given author is offered, as pure functions over data the caller
+ * loaded. The picker, the check on submitted ids and the re-check before a
+ * notification is delivered all call these, so they cannot disagree.
+ *
+ * Two questions, kept apart:
+ * - {@link canBeMentioned}: may this member be told about a comment on this
+ *   record? They must be able to read that record's activity log, by the same
+ *   gate the log's own loader applies. A mention never grants access.
+ * - {@link mentionPickerScope}: may this author see the member list? The
+ *   picker shows names, so it follows the workspace switch that opens the
+ *   member list to restricted roles (`access.custody.seeAll`).
+ *
+ * Every role question is asked of `@shelf/permissions` (the matrix and the
+ * role policies). Nothing here names a role.
+ *
+ * Each kind of record has one entry in {@link MENTION_RULES}. Booking comments
+ * are the only kind so far; a new kind adds a variant to
+ * {@link MentionRecord} and the compiler then asks for its rule.
+ *
+ * @see {@link file://./service.server.ts} loads the data and applies these
+ * @see {@link file://./../../utils/booking-authorization.server.ts} `canSeeBooking`
+ */
+import {
+  canSeeBooking,
+  isBookingCustodian,
+} from "~/utils/booking-authorization.server";
+import type { BookingCustodyLinks } from "~/utils/booking-authorization.server";
+import {
+  PermissionAction,
+  PermissionEntity,
+  roleHasPermission,
+} from "~/utils/permissions/permission.data";
+import { resolveRoleAccess } from "~/utils/permissions/role-access";
+import type {
+  BookingStatusName,
+  RoleAccess,
+  WorkspaceAccessSettings,
+  WorkspaceGrantSettings,
+} from "~/utils/permissions/role-access";
+
+/** The workspace switches the rules read. A whole organization row is fine. */
+export type MentionWorkspace = WorkspaceAccessSettings & WorkspaceGrantSettings;
+
+/**
+ * A current member of the workspace with an account: one `UserOrganization`
+ * row. Team members without an account and pending invitees have no such row,
+ * so they can never be passed in, and never be mentioned.
+ */
+export type MentionMember = {
+  userId: string;
+  /** Every role on the membership. */
+  roles: readonly string[];
+};
+
+/** A booking, as far as the mention rules read it. */
+export type BookingMentionRecord = {
+  kind: "booking";
+  status: BookingStatusName;
+  creatorId: string;
+} & BookingCustodyLinks;
+
+/** The record a comment is on. One variant per kind of record. */
+export type MentionRecord = BookingMentionRecord;
+
+/** One kind of record's answer to "may this member be mentioned on it". */
+type MentionRule<Record extends MentionRecord> = (args: {
+  member: MentionMember;
+  access: RoleAccess;
+  record: Record;
+  workspace: MentionWorkspace;
+}) => boolean;
+
+/**
+ * Booking comments.
+ *
+ * The member must pass the activity log's own gate: `bookingNote: read` and
+ * `canSeeBooking`. On a draft, only its creator and its custodian are
+ * offered, on top of that gate: booking lists hide other people's drafts, so
+ * nobody else would expect to hear about one.
+ */
+const bookingRule: MentionRule<BookingMentionRecord> = ({
+  member,
+  access,
+  record,
+  workspace,
+}) => {
+  const mayReadNotes = roleHasPermission({
+    roles: member.roles,
+    entity: PermissionEntity.bookingNote,
+    action: PermissionAction.read,
+    workspace,
+  });
+  if (
+    !mayReadNotes ||
+    !canSeeBooking({ access, booking: record, userId: member.userId })
+  ) {
+    return false;
+  }
+
+  if (record.status === "DRAFT") {
+    return (
+      record.creatorId === member.userId ||
+      isBookingCustodian({ booking: record, userId: member.userId })
+    );
+  }
+
+  return true;
+};
+
+/** The rule for each kind of record. */
+const MENTION_RULES: {
+  [Kind in MentionRecord["kind"]]: MentionRule<
+    Extract<MentionRecord, { kind: Kind }>
+  >;
+} = {
+  booking: bookingRule,
+};
+
+/**
+ * Whether a member can be mentioned in a comment on a record.
+ *
+ * True only when the member is not the comment's author and passes the
+ * record's rule (see {@link MENTION_RULES}).
+ *
+ * @param args.member - A current member with an account
+ * @param args.authorUserId - Who writes, or wrote, the comment
+ * @param args.record - The record the comment is on
+ * @param args.workspace - The workspace's switches
+ * @returns Whether the member may be told about the comment
+ */
+export function canBeMentioned({
+  member,
+  authorUserId,
+  record,
+  workspace,
+}: {
+  member: MentionMember;
+  authorUserId: string;
+  record: MentionRecord;
+  workspace: MentionWorkspace;
+}): boolean {
+  if (member.userId === authorUserId) return false;
+
+  const access = resolveRoleAccess({ roles: member.roles, workspace });
+  return MENTION_RULES[record.kind]({ member, access, record, workspace });
+}
+
+/**
+ * How much of the member list an author's picker may show.
+ * - `everyone`: every member who can be mentioned.
+ * - `commentAuthors`: only people who already commented on the record, so the
+ *   author can answer whoever wrote to them without seeing the member list.
+ */
+export type MentionPickerScope = "everyone" | "commentAuthors";
+
+/**
+ * Which names an author's picker may show.
+ *
+ * @param authorAccess - The author's access in the workspace
+ * @returns `everyone` when the author may see the member list, else
+ *   `commentAuthors`
+ */
+export function mentionPickerScope(
+  authorAccess: RoleAccess
+): MentionPickerScope {
+  return authorAccess.custody.seeAll ? "everyone" : "commentAuthors";
+}
+
+/**
+ * The people an author's picker offers on a record: the members who can be
+ * mentioned there, narrowed to the record's comment authors when the author
+ * may not see the member list.
+ *
+ * @param args.author - The author's membership
+ * @param args.members - The workspace's current members with an account
+ * @param args.record - The record the comment is on
+ * @param args.workspace - The workspace's switches
+ * @param args.commentAuthorIds - Users who wrote a comment on the record
+ * @returns The user ids the picker offers, in the order of `members`
+ */
+export function listMentionableUserIds({
+  author,
+  members,
+  record,
+  workspace,
+  commentAuthorIds,
+}: {
+  author: MentionMember;
+  members: readonly MentionMember[];
+  record: MentionRecord;
+  workspace: MentionWorkspace;
+  commentAuthorIds: Iterable<string>;
+}): string[] {
+  const scope = mentionPickerScope(
+    resolveRoleAccess({ roles: author.roles, workspace })
+  );
+  const commentAuthors = new Set(commentAuthorIds);
+
+  return members
+    .filter(
+      (member) =>
+        canBeMentioned({
+          member,
+          authorUserId: author.userId,
+          record,
+          workspace,
+        }) &&
+        (scope === "everyone" || commentAuthors.has(member.userId))
+    )
+    .map((member) => member.userId);
+}
+
+/**
+ * Keeps the submitted ids the author's picker would have offered. An id typed
+ * by hand passes only if it is in that set; anything else is dropped and
+ * mentions nobody.
+ *
+ * @param args.submittedUserIds - The ids a request named, untrusted
+ * @param args.pickerUserIds - What {@link listMentionableUserIds} returned
+ *   for this author and record
+ * @returns The distinct submitted ids that are in the picker set, in
+ *   submitted order
+ */
+export function filterSubmittedMentions({
+  submittedUserIds,
+  pickerUserIds,
+}: {
+  submittedUserIds: readonly unknown[];
+  pickerUserIds: Iterable<string>;
+}): string[] {
+  const offered = new Set(pickerUserIds);
+  const kept = new Set<string>();
+  for (const id of submittedUserIds) {
+    if (typeof id === "string" && offered.has(id)) kept.add(id);
+  }
+  return [...kept];
+}

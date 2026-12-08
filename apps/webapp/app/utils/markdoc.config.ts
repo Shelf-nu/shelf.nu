@@ -1,5 +1,9 @@
 import Markdoc from "@markdoc/markdoc";
 import type { Config, Node } from "@markdoc/markdoc";
+import { MENTION_TAG_NAME } from "./mention-markdoc";
+
+/** The name shown for a mention when the reader supplied no name for its id. */
+export const MENTION_UNRESOLVED_NAME = "member";
 
 function collectRawContent(node: Node | undefined): string {
   if (!node) {
@@ -24,6 +28,7 @@ function collectRawContent(node: Node | undefined): string {
  * - link tag: Renders consistent links that open in new tabs
  * - booking_status tag: Renders booking status badges with consistent styling
  * - description tag: Renders truncated descriptions with popover for full text
+ * - mention tag: Renders a mentioned teammate as "@Name"
  */
 
 export const markdocConfig: Config = {
@@ -206,6 +211,32 @@ export const markdocConfig: Config = {
         },
       },
       selfClosing: true,
+    },
+    [MENTION_TAG_NAME]: {
+      description:
+        "A mentioned teammate, stored by user id. Renders as @Name, with the name read from the `mentionNames` variable (user id to display name).",
+      attributes: {
+        id: {
+          type: String,
+          required: true,
+          description: "The mentioned user's id",
+        },
+      },
+      selfClosing: true,
+      transform(node, config) {
+        const id: unknown = node.attributes.id;
+        const names: unknown = config.variables?.mentionNames;
+        const name =
+          typeof id === "string" &&
+          typeof names === "object" &&
+          names !== null &&
+          Object.hasOwn(names, id)
+            ? (names as Record<string, unknown>)[id]
+            : undefined;
+        return `@${
+          typeof name === "string" && name ? name : MENTION_UNRESOLVED_NAME
+        }`;
+      },
     },
     audit_images: {
       render: "AuditImagesComponent",

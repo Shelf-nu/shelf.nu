@@ -47,8 +47,8 @@ type HeaderBooking = Awaited<
 type PermissionResult = Awaited<
   ReturnType<typeof rolesServer.requirePermission>
 >;
-/** The loader's data payload; the `Response` branch is the `?orgId=` redirect. */
-type LoaderPayload = Exclude<Awaited<ReturnType<typeof loader>>, Response>;
+/** The loader's data payload. */
+type LoaderPayload = Awaited<ReturnType<typeof loader>>;
 
 /** The viewer. */
 const CALLER_ID = "user-caller";
@@ -87,13 +87,9 @@ function callLoader() {
   );
 }
 
-/** Runs the loader and returns its payload, failing on a redirect. */
-async function loadPayload(): Promise<LoaderPayload> {
-  const result = await callLoader();
-  if (result instanceof Response) {
-    throw new Error(`expected a payload, got a ${result.status} response`);
-  }
-  return result;
+/** Runs the loader and returns its payload. */
+function loadPayload(): Promise<LoaderPayload> {
+  return callLoader();
 }
 
 /** Runs the loader and returns what it threw, failing if it resolved. */

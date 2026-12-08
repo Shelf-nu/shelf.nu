@@ -15,6 +15,8 @@ import { regierAssetWorkers } from "./modules/asset-reminder/worker.server";
 import { registerAuditWorkers } from "./modules/audit/worker.server";
 import { registerBookingWorkers } from "./modules/booking/worker.server";
 import { registerLinkPreviewWorkers } from "./modules/link-preview/worker.server";
+import { reconcileUnqueuedNotifications } from "./modules/notification/service.server";
+import { registerNotificationWorkers } from "./modules/notification/worker.server";
 import { registerPushWorkers } from "./modules/push/worker.server";
 import { startNotificationBus } from "./utils/emitter/notification-bus.server";
 import { ShelfError } from "./utils/error";
@@ -119,6 +121,18 @@ schedulerService
             })
           );
         }),
+      registerNotificationWorkers()
+        .then(() => console.log("Notification workers registered"))
+        .catch((cause) => {
+          Logger.error(
+            new ShelfError({
+              cause,
+              message:
+                "Something went wrong while registering notification workers.",
+              label: "Scheduler",
+            })
+          );
+        }),
     ])
   )
   .then(() =>
@@ -141,6 +155,30 @@ schedulerService
             cause,
             message:
               "Something went wrong while reconciling recurring reminders.",
+            label: "Scheduler",
+          })
+        );
+      })
+  )
+  .then(() =>
+    /**
+     * Boot-time safety net for notifications: queues every row whose delivery
+     * job never ran (a crash right after the commit, a failed queue write).
+     * Runs after worker registration so the jobs are picked up immediately.
+     */
+    reconcileUnqueuedNotifications()
+      .then(({ scanned, queued }) => {
+        if (scanned > 0) {
+          Logger.info(
+            `Notifications reconciled: ${queued}/${scanned} queued for delivery`
+          );
+        }
+      })
+      .catch((cause) => {
+        Logger.error(
+          new ShelfError({
+            cause,
+            message: "Something went wrong while reconciling notifications.",
             label: "Scheduler",
           })
         );
