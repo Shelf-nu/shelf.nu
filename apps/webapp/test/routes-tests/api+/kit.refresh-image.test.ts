@@ -17,16 +17,18 @@
 
 const {
   mockKitFindFirst,
-  mockKitFindFirstOrThrow,
+  mockKitFindUnique,
   mockKitUpdateMany,
   mockCreateSignedUrl,
   mockRecordEvent,
+  mockTransaction,
 } = vi.hoisted(() => ({
   mockKitFindFirst: vi.fn(),
-  mockKitFindFirstOrThrow: vi.fn(),
+  mockKitFindUnique: vi.fn(),
   mockKitUpdateMany: vi.fn(),
   mockCreateSignedUrl: vi.fn(),
   mockRecordEvent: vi.fn(),
+  mockTransaction: vi.fn(),
 }));
 
 // why: the stored kit image is read, and the new URL written, with Prisma;
@@ -34,12 +36,11 @@ const {
 vi.mock("~/database/db.server", () => {
   const db = {
     $connect: vi.fn(),
-    // The guarded write and its event run in one transaction; the test
-    // client doubles as the transaction client.
-    $transaction: vi.fn((callback: (tx: unknown) => unknown) => callback(db)),
+    // A refresh makes one write and no event, so it opens no transaction.
+    $transaction: mockTransaction,
     kit: {
       findFirst: mockKitFindFirst,
-      findFirstOrThrow: mockKitFindFirstOrThrow,
+      findUnique: mockKitFindUnique,
       updateMany: mockKitUpdateMany,
     },
   };
@@ -52,11 +53,12 @@ vi.mock("~/utils/storage.server", () => ({
   createSignedUrl: mockCreateSignedUrl,
 }));
 
-// why: activity events are written with Prisma; the test only checks whether
-// one is recorded.
+// why: activity events are written with Prisma; the test checks that a
+// refresh records none. `recordEvent` and `recordEvents` share one mock, so a
+// single not-called check covers both.
 vi.mock("~/modules/activity-event/service.server", () => ({
   recordEvent: mockRecordEvent,
-  recordEvents: vi.fn(),
+  recordEvents: mockRecordEvent,
 }));
 
 // why: the RBAC gate is not under test; it must pass with the caller's org.
@@ -99,7 +101,7 @@ describe("kit image refresh action", () => {
     vi.clearAllMocks();
     mockCreateSignedUrl.mockResolvedValue(signedKitUrl(OWN_PATH));
     mockKitUpdateMany.mockResolvedValue({ count: 1 });
-    mockKitFindFirstOrThrow.mockResolvedValue({ id: KIT_ID });
+    mockKitFindUnique.mockResolvedValue({ id: KIT_ID });
   });
 
   it("re-signs the kit's stored image and ignores an image URL in the request", async () => {
@@ -134,11 +136,11 @@ describe("kit image refresh action", () => {
     });
   });
 
-  it("keeps an image saved since the read and records no event", async () => {
+  it("keeps an image saved since the read", async () => {
     mockKitFindFirst.mockResolvedValue({ image: signedKitUrl(OWN_PATH) });
     mockKitUpdateMany.mockResolvedValue({ count: 0 });
     const current = { id: KIT_ID, image: "https://example.com/newer.jpg" };
-    mockKitFindFirstOrThrow.mockResolvedValue(current);
+    mockKitFindUnique.mockResolvedValue(current);
 
     const response = await action(
       actionArgs(refreshRequest({ kitId: KIT_ID }))
@@ -149,15 +151,29 @@ describe("kit image refresh action", () => {
     expect(mockRecordEvent).not.toHaveBeenCalled();
   });
 
-  it("records the event in the transaction of the write", async () => {
+  it("records no activity event and opens no transaction for a refresh", async () => {
     mockKitFindFirst.mockResolvedValue({ image: signedKitUrl(OWN_PATH) });
 
-    await action(actionArgs(refreshRequest({ kitId: KIT_ID })));
-
-    expect(mockRecordEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "KIT_UPDATED", kitId: KIT_ID }),
-      expect.objectContaining({ kit: expect.any(Object) })
+    const response = await action(
+      actionArgs(refreshRequest({ kitId: KIT_ID }))
     );
+
+    expect(response.init?.status ?? 200).toBe(200);
+    expect(mockKitUpdateMany).toHaveBeenCalledTimes(1);
+    expect(mockRecordEvent).not.toHaveBeenCalled();
+    expect(mockTransaction).not.toHaveBeenCalled();
+  });
+
+  it("answers 404 when the kit is deleted during the refresh", async () => {
+    mockKitFindFirst.mockResolvedValue({ image: signedKitUrl(OWN_PATH) });
+    mockKitUpdateMany.mockResolvedValue({ count: 0 });
+    mockKitFindUnique.mockResolvedValue(null);
+
+    const response = await action(
+      actionArgs(refreshRequest({ kitId: KIT_ID }))
+    );
+
+    expect(response.init?.status).toBe(404);
   });
 
   it("signs nothing for a kit outside the caller's organization", async () => {
