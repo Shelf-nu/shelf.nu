@@ -187,8 +187,10 @@ never announced as ready. Conflicts, a branch behind `main`, a pending or
 failed check, requested changes or mergeability GitHub still has not computed
 after a few retries keep it quiet and are named in the report instead. When
 new feedback arrives, checks go red, you push, or the loop stops, the tab title
-is handed back. A human comment re-runs the check instead, since an approval
-arrives the same way. Tests: `scripts/__tests__/pr-ready-banner.test.mjs` (`pnpm test:tooling`).
+is handed back. A human comment or a review decision (an approval or a change
+request, which can arrive without a comment) re-runs the check while the loop
+is still quiet, and clears the title otherwise. Commit statuses count as
+checks, so a pending one keeps the loop from reading as quiet. Tests: `scripts/__tests__/pr-ready-banner.test.mjs` (`pnpm test:tooling`).
 
 ## Stopping
 

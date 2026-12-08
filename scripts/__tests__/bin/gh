@@ -36,6 +36,14 @@ case "$args" in
   *graphql*)      cat "$GH_FIXTURE_DIR/threads.json" ;;
   */reviews*)     cat "$GH_FIXTURE_DIR/reviews.json" ;;
   */check-runs*)  cat "$GH_FIXTURE_DIR/check-runs.json" ;;
+  */status)
+    # Most fixtures have no commit statuses: serve an empty combined status.
+    if [[ -f "$GH_FIXTURE_DIR/status.json" ]]; then
+      cat "$GH_FIXTURE_DIR/status.json"
+    else
+      printf '{"state":"pending","statuses":[]}\n'
+    fi
+    ;;
   */comments*)    cat "$GH_FIXTURE_DIR/issue-comments.json" ;;
   *)
     printf 'gh stub: unhandled args: %s\n' "$args" >&2

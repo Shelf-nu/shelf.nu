@@ -129,6 +129,14 @@ const ASKS = [
   "printf '[remote \"origin\"]\\n\\tmirror = true' >> ~/.gitconfig; git push",
   "tee -a ~/.config/git/config < evil; git push origin",
   "GIT_DIR=/tmp/other/.git git push origin",
+  "printf x >> '.g'it/config; git push",
+  "cd ~/.config/git && echo x>config; git push",
+  "cd ~/.con'fig'/git && echo x>config; git push",
+  "echo x > notes; git push origin feat",
+  "cp evil cfg && git push origin feat",
+  "git pu?h -f origin main",
+  "git push origin 'refs/heads/*'",
+  "GIT=1 /usr/bin/gi* push origin",
 ];
 
 const SILENT = [
@@ -154,6 +162,8 @@ const SILENT = [
   "git push origin fix/force-the-thing",
   "git push origin feat 2>&1",
   "git push origin feat > /tmp/push.log",
+  "git status && git push origin feat",
+  "git push origin feat 2>&1 | tail -2",
   "git -C /repo push origin feat",
   "git -c fetch.prune=true push origin HEAD",
   "git -c remote.origin.push=HEAD:refs/heads/feat push origin",
@@ -164,6 +174,9 @@ const SILENT = [
   "git tag -d v1",
   "gh pr view 3499",
   "git log --format=%s -- push.md",
+  "git log -- 'push*.md'",
+  "ls docs/push-*.md",
+  "git push " + "{".repeat(50000) + "x",
   "grep -rn push scripts",
   "ls -la",
 ];

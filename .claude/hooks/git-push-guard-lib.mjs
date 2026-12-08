@@ -242,18 +242,117 @@ function isDestructiveRefspec(refspec) {
 const PUSH_WORD = /\b(push|send-pack|http-push)\b/;
 
 /**
- * Raw-text features that change what git receives without the change being
- * visible in the parsed words: `$` (variables, `$(...)`, `$'...'` escapes),
- * backticks, brace expansion (`{a,b}`, `{1..3}`), pathname expansion
- * (`*`, `?`, `[...]`, as in `/usr/bin/gi[t]`), any `GIT_*` environment
- * variable (`GIT_CONFIG*`, `GIT_DIR`), and any path to git config: a `.git`
- * path component, `.gitconfig` or `git/config` (a redirect such as
- * `>> .git/config`, or `cd .git` followed by one, can turn the next push into
- * a mirror push). A remote URL ending in `.git` is not a path component. A command
- * mentioning a push with any of these is asked.
+ * Shell features, read on the raw text, that change what git receives in ways
+ * the parsed words do not show: `$` (variables, `$(...)`, `$'...'`),
+ * backticks, any `GIT_*` environment variable (`GIT_CONFIG*`, `GIT_DIR`), and
+ * any path to git config: a `.git` path component, `.gitconfig` or
+ * `git/config` (a redirect such as `>> .git/config` can turn the next push
+ * into a mirror push). A remote URL ending in `.git` is not a path component.
+ * Every alternative is linear: no nested or unbounded backtracking.
  */
 const RAW_INDIRECTION =
-  /[$`*?[\]]|\{[^}\s]*(,|\.\.)[^}\s]*\}|GIT_\w+|(^|[^\w.-])\.git\b|gitconfig|git\/config/i;
+  /[$`]|GIT_\w+|(^|[^\w.-])\.git\b|gitconfig|git\/config/i;
+
+/** Pathname expansion characters. */
+const GLOB = /[*?[\]]/;
+
+/**
+ * Whether a whitespace-free run of text holds a brace expansion: a `{` with
+ * a later `}` and a `,` or `..` between them (`{a,b}`, `{1..3}`). Found with
+ * index lookups rather than a regex, so a long run of `{` stays linear.
+ *
+ * @param {string} token - Text with no whitespace
+ * @returns {boolean}
+ */
+function hasBraceExpansion(token) {
+  const open = token.indexOf("{");
+  const close = token.lastIndexOf("}");
+  if (open < 0 || close < open) return false;
+  const inner = token.slice(open + 1, close);
+  return inner.includes(",") || inner.includes("..");
+}
+
+/**
+ * Whether pathname expansion could change which program runs or what a push
+ * receives: a glob in the program word (`/usr/bin/gi[t]`), in a git
+ * subcommand (`git pu?h`), or anywhere in a push. A glob in another git
+ * command's operands (`git log -- 'push*.md'`) cannot reach a push.
+ *
+ * @param {string[]} words - One simple command
+ * @returns {boolean}
+ */
+function globReachesPush(words) {
+  let i = 0;
+  while (i < words.length && /^[A-Za-z_]\w*=/.test(words[i])) i++;
+  const program = words[i] ?? "";
+  if (GLOB.test(program)) return true;
+  if (program.slice(program.lastIndexOf("/") + 1) !== "git") return false;
+  for (let j = i + 1; j < words.length; j++) {
+    const word = words[j];
+    if (word.startsWith("-")) {
+      if (GLOBAL_WITH_VALUE.has(word)) j++;
+      continue;
+    }
+    if (GLOB.test(word)) return true;
+    return PUSH_WORD.test(word) && words.slice(j + 1).some((w) => GLOB.test(w));
+  }
+  return false;
+}
+
+/**
+ * A path to git config, read on unquoted words so quoting such as `'.g'it`
+ * cannot hide it: a `.git` path component, `.gitconfig`, or a `git/config`
+ * or `.config/git` path.
+ */
+const CONFIG_PATH = /(^|[^\w.-])\.git\b|gitconfig|git\/config|\.config\/git\b/i;
+
+/**
+ * Programs that write or move files, or change the directory later commands
+ * write into. Next to a push, any of them could rewrite the config that push
+ * reads, and following each one's arguments is not worth the risk.
+ */
+const FILE_WRITERS = new Set([
+  "cd",
+  "pushd",
+  "popd",
+  "tee",
+  "cp",
+  "mv",
+  "ln",
+  "dd",
+  "install",
+  "rsync",
+  "truncate",
+  "sed",
+  "awk",
+  "gawk",
+]);
+
+/**
+ * Whether a word is an output redirection to a file (`>`, `>>`, `>file`,
+ * `2>file`, `&>file`), as opposed to duplicating a descriptor (`2>&1`, `>&2`).
+ *
+ * @param {string} word - One unquoted word
+ * @returns {boolean}
+ */
+function isOutputRedirect(word) {
+  return /^(\d*|&)>/.test(word) && !/^\d*>&\d*-?$/.test(word);
+}
+
+/**
+ * Whether a simple command writes files: an output redirection, or a program
+ * from FILE_WRITERS (by basename).
+ *
+ * @param {string[]} words - One simple command
+ * @returns {boolean}
+ */
+function writesFiles(words) {
+  const program = words[0] ?? "";
+  return (
+    FILE_WRITERS.has(program.slice(program.lastIndexOf("/") + 1)) ||
+    words.some(isOutputRedirect)
+  );
+}
 
 /**
  * Whether a word names a wrapper or interpreter, also when it is given by
@@ -507,8 +606,30 @@ export function findDestructivePush(command) {
   const mentionsPush =
     PUSH_WORD.test(command) ||
     commands.some((words) => words.some((w) => PUSH_WORD.test(w)));
-  if (mentionsPush && RAW_INDIRECTION.test(command)) {
+  if (
+    mentionsPush &&
+    (RAW_INDIRECTION.test(command) ||
+      command.split(/\s+/).some(hasBraceExpansion) ||
+      commands.some(globReachesPush))
+  ) {
     return "a push combined with shell expansion the guard does not read";
+  }
+  if (
+    mentionsPush &&
+    commands.some((words) => words.some((w) => CONFIG_PATH.test(w)))
+  ) {
+    return "a push combined with a path to git config";
+  }
+  // A push next to another command that writes files: that command could
+  // rewrite the config the push reads, wherever it points. The push's own
+  // redirection (`git push >push.log`) is allowed.
+  if (
+    mentionsPush &&
+    commands.some(
+      (words) => !words.some((w) => PUSH_WORD.test(w)) && writesFiles(words)
+    )
+  ) {
+    return "a push combined with a command that writes files";
   }
   if (mentionsPush && commands.some((words) => words.some(isWrapper))) {
     return "a push combined with a wrapper, interpreter or environment change";
