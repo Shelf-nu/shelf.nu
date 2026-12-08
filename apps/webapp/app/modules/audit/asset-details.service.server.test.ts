@@ -1,3 +1,4 @@
+import Markdoc from "@markdoc/markdoc";
 import type { Prisma } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -32,6 +33,10 @@ import {
   getAuditAssetNotes,
   updateAuditAssetNote,
 } from "./asset-details.service.server";
+
+/** Every tag node the Markdoc parser finds in a string. */
+const tagsIn = (content: string) =>
+  [...Markdoc.parse(content).walk()].filter((node) => node.type === "tag");
 
 describe("audit asset details service", () => {
   beforeEach(() => {
@@ -91,6 +96,22 @@ describe("audit asset details service", () => {
 
       expect(result).toEqual(mockNote);
       expect(result.user?.firstName).toBe("John");
+    });
+
+    it("stores typed Markdoc tags as plain text, so none can render", async () => {
+      vi.mocked(db.auditNote.create).mockResolvedValue({} as any);
+
+      await createAuditAssetNote({
+        content: `hi {% mention id="user-2" /%} {{% link to="javascript:alert(1)" /%}}`,
+        userId: "user-1",
+        auditSessionId: "audit-1",
+        auditAssetId: "audit-asset-1",
+      });
+
+      const stored = vi.mocked(db.auditNote.create).mock.calls[0][0].data
+        .content as string;
+      expect(tagsIn(stored)).toEqual([]);
+      expect(stored).toContain("hi");
     });
 
     it("throws ShelfError when database operation fails", async () => {
@@ -204,6 +225,27 @@ describe("audit asset details service", () => {
       );
 
       expect(result.content).toBe("Updated content");
+    });
+
+    it("stores typed Markdoc tags as plain text on an edit too", async () => {
+      vi.mocked(db.auditNote.findFirst).mockResolvedValue({
+        id: "note-1",
+        userId: "user-1",
+      } as never);
+      vi.mocked(db.auditNote.updateMany).mockResolvedValue({ count: 1 });
+      vi.mocked(db.auditNote.findFirstOrThrow).mockResolvedValue({} as never);
+
+      await updateAuditAssetNote({
+        noteId: "note-1",
+        content: `edited {% mention id="user-2" /%} {{% audit_images count=1 ids="x" /%}}`,
+        userId: "user-1",
+        organizationId: "org-1",
+      });
+
+      const stored = vi.mocked(db.auditNote.updateMany).mock.calls[0][0].data
+        .content as string;
+      expect(tagsIn(stored)).toEqual([]);
+      expect(stored).toContain("edited");
     });
 
     it("throws 404 when the scoped update matches nothing", async () => {

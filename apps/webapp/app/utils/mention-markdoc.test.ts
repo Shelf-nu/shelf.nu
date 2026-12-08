@@ -164,6 +164,103 @@ describe("buildNoteContentWithMentions", () => {
   });
 });
 
+describe("a placeholder where Markdoc reads no tag", () => {
+  /**
+   * What must hold wherever a placeholder sits: the returned ids are exactly
+   * the mentions the parser finds, and no tag text is left outside a parsed
+   * tag (which would render as raw `{% mention ... %}` with the person's id).
+   */
+  function expectAgreement(result: {
+    content: string;
+    mentionedUserIds: string[];
+  }) {
+    expect(result.mentionedUserIds).toEqual(
+      extractMentionedUserIds(result.content)
+    );
+    const tagTexts = result.content.match(/\{%/g)?.length ?? 0;
+    expect(tagTexts).toBe(tagNamesIn(result.content).length);
+  }
+
+  const build = (content: string) =>
+    buildNoteContentWithMentions({
+      content,
+      mentionUserIds: [ALICE, BOB],
+      allowedUserIds: [ALICE, BOB],
+    });
+
+  it.each([
+    ["inline code", "see `@[0]` here"],
+    ["after a backslash", "see \\@[0] here"],
+    ["image alt text", "![@[0]](/static/images/pic.png)"],
+  ])("mentions nobody from %s and leaves plain text", (_place, content) => {
+    const result = build(content);
+
+    expectAgreement(result);
+    expect(result.mentionedUserIds).toEqual([]);
+    expect(result.content).toContain("@[0]");
+    expect(result.content).not.toContain("{%");
+    expect(result.content).not.toContain(ALICE);
+  });
+
+  // Markdoc reads tags inside a fenced block and a link label, and the
+  // renderer shows the name there, so these two are real mentions.
+  it.each([
+    ["a fenced code block", "```\n@[0]\n```"],
+    ["a link label", "[ask @[0]](/bookings)"],
+  ])(
+    "mentions the person from %s, as the renderer shows them",
+    (_p, content) => {
+      const result = build(content);
+
+      expectAgreement(result);
+      expect(result.mentionedUserIds).toEqual([ALICE]);
+      const rendered = JSON.stringify(
+        Markdoc.transform(Markdoc.parse(result.content), {
+          ...markdocConfig,
+          variables: { mentionNames: { [ALICE]: "Sam" } },
+        })
+      );
+      expect(rendered).toContain("@Sam");
+      expect(rendered).not.toContain(ALICE);
+    }
+  );
+
+  it("agrees with the parser for a placeholder in a link label", () => {
+    const result = build("[ask @[0]](/bookings) and @[1]");
+
+    expectAgreement(result);
+    expect(result.mentionedUserIds).toContain(BOB);
+  });
+
+  it("still mentions the people placed in ordinary text beside one in code", () => {
+    const result = build("`@[0]` but really @[1] and @[0]");
+
+    expectAgreement(result);
+    expect(result.mentionedUserIds).toEqual([BOB, ALICE]);
+    expect(result.content).toContain("`@[0]`");
+  });
+
+  it("does not spend the limit on placeholders that are not tags", () => {
+    const ids = Array.from(
+      { length: MAX_MENTIONS_PER_NOTE + 1 },
+      (_, index) => `user-${index}`
+    );
+    const inCode = "`@[0]` ";
+    const rest = ids
+      .slice(1)
+      .map((_, index) => `@[${index + 1}]`)
+      .join(" ");
+    const result = buildNoteContentWithMentions({
+      content: inCode + rest,
+      mentionUserIds: ids,
+      allowedUserIds: ids,
+    });
+
+    expectAgreement(result);
+    expect(result.mentionedUserIds).toEqual(ids.slice(1));
+  });
+});
+
 describe("extractMentionedUserIds", () => {
   it("returns distinct ids in order and ignores other tags", () => {
     const content = `${buildMentionTag(

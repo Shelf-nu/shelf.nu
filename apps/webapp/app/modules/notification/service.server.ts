@@ -41,6 +41,7 @@ import { QueueNames, scheduler } from "~/utils/scheduler.server";
 import { resolveUserDisplayName } from "~/utils/user";
 import {
   canBeMentioned,
+  hasMentionRule,
   listMentionableUserIds,
 } from "./mention-eligibility.server";
 import type {
@@ -49,10 +50,10 @@ import type {
   MentionWorkspace,
 } from "./mention-eligibility.server";
 import type {
-  MentionNoteRef,
   NotificationDeliveryCheck,
   NotificationJob,
   NotificationRecordRef,
+  SupportedMentionNoteRef,
 } from "./types";
 import { USER_NAME_SELECT } from "../user/fields";
 
@@ -122,6 +123,27 @@ export type NotificationTxClient = OrgValidationTxClient & {
   };
 };
 
+/** The kind of record each note link belongs to. */
+const NOTE_LINK_KINDS = {
+  bookingNoteId: "booking",
+  noteId: "asset",
+  auditNoteId: "audit",
+  locationNoteId: "location",
+} as const;
+
+/**
+ * The kind of record a note ref is on, read from the data, not the type: a
+ * ref that reached here through a cast still gets the honest answer.
+ *
+ * @returns The kind, or `null` when the ref names no note link or several
+ */
+function noteRefKind(note: object): string | null {
+  const kinds = Object.entries(NOTE_LINK_KINDS).flatMap(([link, kind]) =>
+    Object.hasOwn(note, link) ? [kind] : []
+  );
+  return kinds.length === 1 ? kinds[0] : null;
+}
+
 /** The `dedupeKey` of the notification a mention produces. */
 function mentionDedupeKey(mentionId: string): string {
   return `mention:${mentionId}`;
@@ -143,11 +165,14 @@ function mentionDedupeKey(mentionId: string): string {
  * @param args.organizationId - The workspace the comment is in
  * @param args.authorUserId - Who wrote the comment
  * @param args.mentionedUserIds - Who it mentions
- * @param args.note - The comment and the record it is on
+ * @param args.note - The comment and the record it is on. Only a kind of
+ *   record with a mention rule is accepted: a row for any other kind would be
+ *   answered "unsupported" at delivery and never reach anyone
  * @param tx - The transaction writing the comment
  * @returns The ids of the notifications still to deliver. Pass them to
  *   {@link queueNotifications} after the transaction commits
- * @throws {ShelfError} If a database write fails
+ * @throws {ShelfError} If the note's kind of record has no mention rule, or a
+ *   database write fails
  */
 export async function createMentionNotifications(
   {
@@ -159,10 +184,20 @@ export async function createMentionNotifications(
     organizationId: string;
     authorUserId: string;
     mentionedUserIds: readonly string[];
-    note: MentionNoteRef;
+    note: SupportedMentionNoteRef;
   },
   tx: NotificationTxClient
 ): Promise<string[]> {
+  const kind = noteRefKind(note);
+  if (!kind || !hasMentionRule(kind)) {
+    throw new ShelfError({
+      cause: null,
+      message: "Mentions are not supported on this kind of comment.",
+      additionalData: { organizationId, authorUserId, note },
+      label,
+    });
+  }
+
   try {
     const members = await filterUsersInOrg(
       {
@@ -274,12 +309,14 @@ export async function reconcileUnqueuedNotifications(): Promise<{
 
   try {
     for (;;) {
+      // Keyset paging on the id. The workers are already running, so a row
+      // read in one round may be stamped before the next: the next round must
+      // not depend on that row still matching, which a Prisma `cursor` would.
       const rows = await db.notification.findMany({
-        where: { pushQueuedAt: null },
+        where: { pushQueuedAt: null, ...(cursor && { id: { gt: cursor } }) },
         select: { id: true },
         orderBy: { id: "asc" },
         take: RECONCILE_BATCH_SIZE,
-        ...(cursor && { cursor: { id: cursor }, skip: 1 }),
       });
       if (rows.length === 0) break;
 
@@ -385,9 +422,11 @@ export async function checkNotificationDelivery(
  *
  * Checks the recipient again and stamps `pushQueuedAt`, whatever the answer:
  * the stamp means "the job handled this row", so a recipient who is no longer
- * told is not looked at again at every boot. A row already stamped, or gone
- * (its comment was deleted), is left alone, which makes a repeated job
- * harmless.
+ * told is not looked at again at every boot. A row that is not delivered is
+ * marked read in the same write: its recipient will never be shown it, so it
+ * must not sit in their unread count with no way to clear it. A row already
+ * stamped, or gone (its comment was deleted), is left alone, which makes a
+ * repeated job harmless.
  *
  * @param job - The delivery job
  * @throws When a database call fails, so pg-boss retries
@@ -415,11 +454,12 @@ export async function deliverNotification({
     });
   }
 
+  const now = new Date();
   // Scoped to unstamped rows so two runs of the same job cannot both stamp.
   await db.notification.updateMany({
     // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: same job-supplied id as the read above
     where: { id: notificationId, pushQueuedAt: null },
-    data: { pushQueuedAt: new Date() },
+    data: { pushQueuedAt: now, ...(!check.deliver && { readAt: now }) },
   });
 }
 
@@ -616,7 +656,8 @@ export function getMentionNamesForNotes({
  * @param args.candidateUserIds - Optional: only consider these users, for
  *   checking submitted ids without loading every member
  * @returns The user ids the picker offers. Empty when the booking is not in
- *   the workspace or the author is not a member
+ *   the workspace, the author is not a member, or the author may not write a
+ *   comment on that booking (`canMention`): a caller needs no gate of its own
  * @throws {ShelfError} If a database read fails
  */
 export async function getBookingMentionPickerUserIds({

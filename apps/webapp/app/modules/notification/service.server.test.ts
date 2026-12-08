@@ -211,26 +211,29 @@ describe("createMentionNotifications", () => {
     expect(tx.notification.createMany).not.toHaveBeenCalled();
   });
 
-  it("supports every note table", async () => {
+  it("refuses a note on a kind of record that has no mention rule", async () => {
     for (const note of [
       { noteId: "n", assetId: "a" },
       { auditNoteId: "n", auditSessionId: "a" },
       { locationNoteId: "n", locationId: "l" },
+      {},
     ]) {
       const { tx, client } = makeTx(["user-a"]);
-      await createMentionNotifications(
-        {
-          organizationId: ORG,
-          authorUserId: AUTHOR,
-          mentionedUserIds: ["user-a"],
-          note,
-        },
-        client
-      );
-      expect(tx.mention.createMany.mock.calls[0][0].data[0]).toMatchObject(
-        note
-      );
-      expect(tx.mention.findMany.mock.calls[0][0].where).toMatchObject(note);
+      await expect(
+        createMentionNotifications(
+          {
+            organizationId: ORG,
+            authorUserId: AUTHOR,
+            mentionedUserIds: ["user-a"],
+            // @ts-expect-error only a booking note ref is accepted
+            note,
+          },
+          client
+        )
+      ).rejects.toThrow("Mentions are not supported on this kind of comment.");
+      expect(tx.$queryRaw).not.toHaveBeenCalled();
+      expect(tx.mention.createMany).not.toHaveBeenCalled();
+      expect(tx.notification.createMany).not.toHaveBeenCalled();
     }
   });
 });
@@ -268,41 +271,83 @@ describe("queueNotifications", () => {
 });
 
 describe("reconcileUnqueuedNotifications", () => {
+  /**
+   * A stand-in for the table: answers `findMany` from `rows` the way the
+   * database would. Unstamped rows, in id order, up to `take`, after the id
+   * bound in `where`. A Prisma `cursor` is honoured the way Prisma honours
+   * it: rows from the cursor's id onwards that still match the filter, then
+   * `skip`. So a cursor row that was stamped meanwhile costs the next row.
+   */
+  function serveRows(rows: { id: string; pushQueuedAt: Date | null }[]) {
+    vi.mocked(db.notification.findMany).mockImplementation(((args: {
+      where: { pushQueuedAt: null; id?: { gt: string } };
+      take: number;
+      cursor?: { id: string };
+      skip?: number;
+    }) => {
+      const after = args.where.id?.gt;
+      const from = args.cursor?.id;
+      return Promise.resolve(
+        rows
+          .filter((row) => row.pushQueuedAt === null)
+          .filter((row) => after === undefined || row.id > after)
+          .filter((row) => from === undefined || row.id >= from)
+          .sort((a, b) => (a.id < b.id ? -1 : 1))
+          .slice(args.skip ?? 0)
+          .slice(0, args.take)
+          .map(({ id }) => ({ id }))
+      );
+    }) as never);
+  }
+
+  const queuedIds = () =>
+    vi
+      .mocked(scheduler.send)
+      .mock.calls.map(
+        ([, job]) => (job as { notificationId: string }).notificationId
+      );
+
   it("queues every row whose delivery job never ran", async () => {
-    vi.mocked(db.notification.findMany).mockResolvedValueOnce([
-      { id: "n-1" },
-      { id: "n-2" },
-    ] as never);
+    serveRows([
+      { id: "n-1", pushQueuedAt: null },
+      { id: "n-2", pushQueuedAt: new Date() },
+      { id: "n-3", pushQueuedAt: null },
+    ]);
     vi.mocked(scheduler.send).mockResolvedValue("job-id");
 
     const result = await reconcileUnqueuedNotifications();
 
-    expect(db.notification.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { pushQueuedAt: null } })
-    );
+    expect(queuedIds()).toEqual(["n-1", "n-3"]);
     expect(result).toEqual({ scanned: 2, queued: 2 });
   });
 
-  it("reads on in batches until a short one", async () => {
-    const full = Array.from({ length: 500 }, (_, index) => ({
-      id: `n-${index}`,
+  it("skips no row when a worker stamps the last row of a batch before the next read", async () => {
+    // One full batch plus a few: the last row of the first batch is the paging
+    // bound, and the worker delivers it while the reconcile is still running.
+    const rows = Array.from({ length: 503 }, (_, index) => ({
+      id: `n-${String(index).padStart(4, "0")}`,
+      pushQueuedAt: null as Date | null,
     }));
-    vi.mocked(db.notification.findMany)
-      .mockResolvedValueOnce(full as never)
-      .mockResolvedValueOnce([{ id: "n-last" }] as never);
-    vi.mocked(scheduler.send).mockResolvedValue("job-id");
+    serveRows(rows);
+    vi.mocked(scheduler.send).mockImplementation(((
+      _queue: string,
+      job: { notificationId: string }
+    ) => {
+      // The worker handles each job at once: its row is stamped right away.
+      const row = rows.find(({ id }) => id === job.notificationId);
+      if (row) row.pushQueuedAt = new Date();
+      return Promise.resolve("job-id");
+    }) as never);
 
     const result = await reconcileUnqueuedNotifications();
 
-    expect(result).toEqual({ scanned: 501, queued: 501 });
-    expect(vi.mocked(db.notification.findMany).mock.calls[1][0]).toMatchObject({
-      cursor: { id: "n-499" },
-      skip: 1,
-    });
+    expect(result).toEqual({ scanned: 503, queued: 503 });
+    expect(new Set(queuedIds())).toEqual(new Set(rows.map(({ id }) => id)));
+    expect(rows.every((row) => row.pushQueuedAt !== null)).toBe(true);
   });
 
   it("does nothing when no row waits", async () => {
-    vi.mocked(db.notification.findMany).mockResolvedValueOnce([]);
+    serveRows([]);
 
     expect(await reconcileUnqueuedNotifications()).toEqual({
       scanned: 0,
@@ -466,14 +511,30 @@ describe("checkNotificationDelivery", () => {
 });
 
 describe("deliverNotification", () => {
-  it("stamps the row once the recipient was checked", async () => {
-    vi.mocked(db.notification.findUnique).mockResolvedValue({
-      organizationId: ORG,
-      recipientUserId: "user-recipient",
-      pushQueuedAt: null,
-      mention: { authorUserId: AUTHOR, bookingId: "booking-1" },
-    } as never);
-    vi.mocked(db.userOrganization.findFirst).mockResolvedValue(null);
+  const unstamped = {
+    organizationId: ORG,
+    recipientUserId: "user-recipient",
+    pushQueuedAt: null,
+    mention: { authorUserId: AUTHOR, bookingId: "booking-1" },
+  };
+  const adminMembership = {
+    roles: [OrganizationRoles.ADMIN],
+    organization: ALL_TOGGLES_OFF,
+    user: { notificationPreference: null },
+  };
+  const openBooking = {
+    status: "RESERVED",
+    creatorId: AUTHOR,
+    custodianUserId: null,
+    custodianTeamMember: null,
+  };
+
+  it("stamps a delivered row and leaves it unread", async () => {
+    vi.mocked(db.notification.findUnique).mockResolvedValue(unstamped as never);
+    vi.mocked(db.userOrganization.findFirst).mockResolvedValue(
+      adminMembership as never
+    );
+    vi.mocked(db.booking.findFirst).mockResolvedValue(openBooking as never);
 
     await deliverNotification({ notificationId: "n-1" });
 
@@ -481,7 +542,57 @@ describe("deliverNotification", () => {
       where: { id: "n-1", pushQueuedAt: null },
       data: { pushQueuedAt: expect.any(Date) },
     });
+    expect(Logger.info).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [
+      "notAMember",
+      () => vi.mocked(db.userOrganization.findFirst).mockResolvedValue(null),
+    ],
+    [
+      "recordGone",
+      () => {
+        vi.mocked(db.userOrganization.findFirst).mockResolvedValue(
+          adminMembership as never
+        );
+        vi.mocked(db.booking.findFirst).mockResolvedValue(null);
+      },
+    ],
+    [
+      "notEligible",
+      () => {
+        vi.mocked(db.userOrganization.findFirst).mockResolvedValue({
+          ...adminMembership,
+          roles: [OrganizationRoles.BASE],
+        } as never);
+        vi.mocked(db.booking.findFirst).mockResolvedValue(openBooking as never);
+      },
+    ],
+  ])(
+    "marks a row read when it is not delivered (%s), so it never counts as unread",
+    async (reason, arrange) => {
+      vi.mocked(db.notification.findUnique).mockResolvedValue(
+        unstamped as never
+      );
+      arrange();
+
+      await deliverNotification({ notificationId: "n-1" });
+
+      const [{ data }] = vi.mocked(db.notification.updateMany).mock.calls[0];
+      expect(data).toEqual({
+        pushQueuedAt: expect.any(Date),
+        readAt: expect.any(Date),
+      });
+      expect((data as { readAt: Date }).readAt).toBe(
+        (data as { pushQueuedAt: Date }).pushQueuedAt
+      );
+      expect(Logger.info).toHaveBeenCalledWith("notification.deliver skipped", {
+        notificationId: "n-1",
+        reason,
+      });
+    }
+  );
 
   it("leaves a row that is already stamped or gone alone", async () => {
     vi.mocked(db.notification.findUnique).mockResolvedValueOnce({
@@ -716,6 +827,28 @@ describe("getBookingMentionPickerUserIds", () => {
         authorUserId: AUTHOR,
       })
     ).toEqual(["user-admin", "user-manager"]);
+  });
+
+  it("offers nobody to an author who may not comment on the booking", async () => {
+    // Custody switch on, so only the author gate can keep this list empty:
+    // the author is a restricted member who neither holds the booking nor
+    // may see other people's.
+    vi.mocked(db.organization.findUnique).mockResolvedValue({
+      ...ALL_TOGGLES_OFF,
+      baseUserCanSeeCustody: true,
+    } as never);
+    vi.mocked(db.booking.findFirst).mockResolvedValue({
+      ...booking,
+      custodianUserId: "user-base",
+    } as never);
+
+    expect(
+      await getBookingMentionPickerUserIds({
+        organizationId: ORG,
+        bookingId: "booking-1",
+        authorUserId: AUTHOR,
+      })
+    ).toEqual([]);
   });
 
   it("narrows the membership read to the submitted ids and the author", async () => {

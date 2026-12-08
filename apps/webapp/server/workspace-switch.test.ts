@@ -164,13 +164,61 @@ describe("switchWorkspaceFromLink", () => {
     expect(setSelectedOrganizationIdCookie).not.toHaveBeenCalled();
   });
 
-  it("does nothing when the named workspace is already selected", async () => {
+  it("sends a member who already has the workspace selected to the clean URL", async () => {
     vi.mocked(getSelectedOrganizationIdCookie).mockResolvedValue("org-2");
 
-    const response = await app.request("/bookings/b-1?orgId=org-2");
+    const response = await app.request("/bookings/b-1?orgId=org-2&tab=notes");
 
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(302);
+    expect(response.headers.get("Location")).toBe("/bookings/b-1?tab=notes");
+    // Nothing changes, so no cookie is written and nothing is looked up.
+    expect(response.headers.get("Set-Cookie")).toBeNull();
+    expect(setSelectedOrganizationIdCookie).not.toHaveBeenCalled();
     expect(db.userOrganization.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("does the same for a single-fetch request, without a document reload", async () => {
+    vi.mocked(getSelectedOrganizationIdCookie).mockResolvedValue("org-2");
+
+    const response = await app.request("/bookings/b-1.data?orgId=org-2");
+
+    expect(response.status).toBe(204);
+    expect(response.headers.get("X-Remix-Redirect")).toBe("/bookings/b-1");
+    expect(response.headers.get("X-Remix-Reload-Document")).toBeNull();
+    expect(response.headers.get("Set-Cookie")).toBeNull();
+  });
+
+  it.each([
+    ["a switch", "org-1"],
+    ["an already selected workspace", "org-2"],
+  ])(
+    "does not loop: the redirect after %s is served",
+    async (_case, selected) => {
+      vi.mocked(getSelectedOrganizationIdCookie).mockResolvedValue(selected);
+
+      const first = await app.request("/bookings/b-1?orgId=org-2&tab=notes");
+      const location = first.headers.get("Location") ?? "";
+      expect(location).not.toContain("orgId");
+
+      const second = await app.request(location);
+      expect(second.status).toBe(200);
+      expect(await second.text()).toBe("page");
+    }
+  );
+
+  it("calls the page once when the person is not a member and the page fails", async () => {
+    vi.mocked(db.userOrganization.findFirst).mockResolvedValue(null);
+    const handler = vi.fn(() => {
+      throw new Error("page failed");
+    });
+    const failing = new Hono();
+    failing.use("*", switchWorkspaceFromLink());
+    failing.all("*", handler);
+
+    const response = await failing.request("/bookings/b-1?orgId=org-of-others");
+
+    expect(response.status).toBe(500);
+    expect(handler).toHaveBeenCalledTimes(1);
   });
 
   it("does nothing for a signed-out request", async () => {

@@ -42,7 +42,7 @@ export const PROTECTED_INDEXES = [
   "Mention_locationNoteId_mentionedUserId_key",
   // Unread notifications per recipient and workspace (partial).
   "Notification_unread_idx",
-  // Notifications whose delivery job has not run (partial).
+  // Notifications whose delivery job has not run, by id (partial).
   "Notification_never_queued_idx",
 ] as const;
 

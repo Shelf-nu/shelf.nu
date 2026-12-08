@@ -14,7 +14,9 @@ import { describe, expect, it } from "vitest";
 import { ALL_TOGGLES_OFF, accessFor } from "@helpers/role-access";
 import {
   canBeMentioned,
+  canMention,
   filterSubmittedMentions,
+  hasMentionRule,
   listMentionableUserIds,
   mentionPickerScope,
 } from "./mention-eligibility.server";
@@ -252,6 +254,74 @@ describe("canBeMentioned on a booking comment", () => {
   });
 });
 
+/**
+ * Whether an author may write a booking comment, and so mention at all: the
+ * comment action's gate. A draft makes no difference to the author.
+ */
+const CAN_MENTION: Record<"unrelated" | "custodian", Record<Role, Decider>> = {
+  unrelated: {
+    OWNER: true,
+    ADMIN: true,
+    MANAGER: true,
+    SELF_SERVICE: "selfServiceCanSeeBookings",
+    BASE: "baseUserCanSeeBookings",
+  },
+  custodian: {
+    OWNER: true,
+    ADMIN: true,
+    MANAGER: true,
+    SELF_SERVICE: true,
+    BASE: true,
+  },
+};
+
+describe("canMention on a booking", () => {
+  for (const relation of ["unrelated", "custodian"] as const) {
+    for (const status of ["RESERVED", "DRAFT"] as const) {
+      describe(`${status} booking, author is ${relation}`, () => {
+        const record = booking({
+          status,
+          ...(relation === "custodian" && { custodianUserId: AUTHOR }),
+        });
+
+        for (const role of ROLES) {
+          it.each(WORKSPACES.map((w) => [describeWorkspace(w), w] as const))(
+            `${role} with switches %s`,
+            (_name, workspace) => {
+              expect(
+                canMention({
+                  author: { userId: AUTHOR, roles: [role] },
+                  record,
+                  workspace,
+                })
+              ).toBe(expected(CAN_MENTION[relation][role], workspace));
+            }
+          );
+        }
+      });
+    }
+  }
+
+  it("refuses a membership with no roles it knows", () => {
+    expect(
+      canMention({
+        author: { userId: AUTHOR, roles: [] },
+        record: booking(),
+        workspace: ALL_TOGGLES_OFF,
+      })
+    ).toBe(false);
+  });
+});
+
+describe("hasMentionRule", () => {
+  it("knows booking comments and nothing else yet", () => {
+    expect(hasMentionRule("booking")).toBe(true);
+    for (const kind of ["asset", "audit", "location", "toString", ""]) {
+      expect(hasMentionRule(kind)).toBe(false);
+    }
+  });
+});
+
 describe("mentionPickerScope", () => {
   /** Whether the author sees every mentionable member, per role. */
   const SEES_EVERYONE: Record<Role, Decider> = {
@@ -364,6 +434,43 @@ describe("listMentionableUserIds", () => {
         commentAuthorIds: [],
       })
     ).toEqual(["manager", "base-custodian"]);
+  });
+});
+
+describe("listMentionableUserIds for an author who may not comment", () => {
+  const members = [
+    { userId: "owner", roles: [OrganizationRoles.OWNER] },
+    { userId: "base", roles: [OrganizationRoles.BASE] },
+    { userId: "base-custodian", roles: [OrganizationRoles.BASE] },
+  ];
+  const record = booking({ custodianUserId: "base-custodian" });
+
+  it("offers nobody, even people who commented, to a member who cannot open the booking", () => {
+    expect(
+      listMentionableUserIds({
+        author: members[1],
+        members,
+        record,
+        workspace: { ...ALL_TOGGLES_OFF, baseUserCanSeeCustody: true },
+        commentAuthorIds: ["owner", "base-custodian"],
+      })
+    ).toEqual([]);
+  });
+
+  it("offers the same author people again once they can open the booking", () => {
+    expect(
+      listMentionableUserIds({
+        author: members[1],
+        members,
+        record,
+        workspace: {
+          ...ALL_TOGGLES_OFF,
+          baseUserCanSeeCustody: true,
+          baseUserCanSeeBookings: true,
+        },
+        commentAuthorIds: [],
+      })
+    ).toEqual(["owner", "base-custodian"]);
   });
 });
 

@@ -6,10 +6,12 @@
  * loaded. The picker, the check on submitted ids and the re-check before a
  * notification is delivered all call these, so they cannot disagree.
  *
- * Two questions, kept apart:
+ * Three questions, kept apart:
  * - {@link canBeMentioned}: may this member be told about a comment on this
  *   record? They must be able to read that record's activity log, by the same
  *   gate the log's own loader applies. A mention never grants access.
+ * - {@link canMention}: may this author write a comment on the record at all?
+ *   An author who may not is offered nobody.
  * - {@link mentionPickerScope}: may this author see the member list? The
  *   picker shows names, so it follows the workspace switch that opens the
  *   member list to restricted roles (`access.custody.seeAll`).
@@ -66,13 +68,21 @@ export type BookingMentionRecord = {
 /** The record a comment is on. One variant per kind of record. */
 export type MentionRecord = BookingMentionRecord;
 
-/** One kind of record's answer to "may this member be mentioned on it". */
-type MentionRule<Record extends MentionRecord> = (args: {
+/** What a rule is asked about: one member and one record. */
+type MentionRuleArgs<Record extends MentionRecord> = {
   member: MentionMember;
   access: RoleAccess;
   record: Record;
   workspace: MentionWorkspace;
-}) => boolean;
+};
+
+/** One kind of record's two answers. */
+type MentionRule<Record extends MentionRecord> = {
+  /** May this member be mentioned in a comment on the record? */
+  mayBeMentioned: (args: MentionRuleArgs<Record>) => boolean;
+  /** May this member write a comment on the record, and so mention at all? */
+  mayComment: (args: MentionRuleArgs<Record>) => boolean;
+};
 
 /**
  * Booking comments.
@@ -82,34 +92,47 @@ type MentionRule<Record extends MentionRecord> = (args: {
  * offered, on top of that gate: booking lists hide other people's drafts, so
  * nobody else would expect to hear about one.
  */
-const bookingRule: MentionRule<BookingMentionRecord> = ({
+const bookingMayBeMentioned: MentionRule<BookingMentionRecord>["mayBeMentioned"] =
+  ({ member, access, record, workspace }) => {
+    const mayReadNotes = roleHasPermission({
+      roles: member.roles,
+      entity: PermissionEntity.bookingNote,
+      action: PermissionAction.read,
+      workspace,
+    });
+    if (
+      !mayReadNotes ||
+      !canSeeBooking({ access, booking: record, userId: member.userId })
+    ) {
+      return false;
+    }
+
+    if (record.status === "DRAFT") {
+      return (
+        record.creatorId === member.userId ||
+        isBookingCustodian({ booking: record, userId: member.userId })
+      );
+    }
+
+    return true;
+  };
+
+/**
+ * Writing a booking comment: the gate the comment action itself applies,
+ * `bookingNote: create` and `canSeeBooking`.
+ */
+const bookingMayComment: MentionRule<BookingMentionRecord>["mayComment"] = ({
   member,
   access,
   record,
   workspace,
-}) => {
-  const mayReadNotes = roleHasPermission({
+}) =>
+  roleHasPermission({
     roles: member.roles,
     entity: PermissionEntity.bookingNote,
-    action: PermissionAction.read,
+    action: PermissionAction.create,
     workspace,
-  });
-  if (
-    !mayReadNotes ||
-    !canSeeBooking({ access, booking: record, userId: member.userId })
-  ) {
-    return false;
-  }
-
-  if (record.status === "DRAFT") {
-    return (
-      record.creatorId === member.userId ||
-      isBookingCustodian({ booking: record, userId: member.userId })
-    );
-  }
-
-  return true;
-};
+  }) && canSeeBooking({ access, booking: record, userId: member.userId });
 
 /** The rule for each kind of record. */
 const MENTION_RULES: {
@@ -117,8 +140,26 @@ const MENTION_RULES: {
     Extract<MentionRecord, { kind: Kind }>
   >;
 } = {
-  booking: bookingRule,
+  booking: {
+    mayBeMentioned: bookingMayBeMentioned,
+    mayComment: bookingMayComment,
+  },
 };
+
+/** A kind of record that has a mention rule. */
+export type MentionRecordKind = MentionRecord["kind"];
+
+/**
+ * Whether a kind of record has a mention rule. Mentions may only be written
+ * for a kind that does: a row for any other kind could never pass the check
+ * made before delivery.
+ *
+ * @param kind - A record kind, such as `booking` or `asset`
+ * @returns `true` when {@link MENTION_RULES} has a rule for it
+ */
+export function hasMentionRule(kind: string): kind is MentionRecordKind {
+  return Object.hasOwn(MENTION_RULES, kind);
+}
 
 /**
  * Whether a member can be mentioned in a comment on a record.
@@ -146,7 +187,40 @@ export function canBeMentioned({
   if (member.userId === authorUserId) return false;
 
   const access = resolveRoleAccess({ roles: member.roles, workspace });
-  return MENTION_RULES[record.kind]({ member, access, record, workspace });
+  return MENTION_RULES[record.kind].mayBeMentioned({
+    member,
+    access,
+    record,
+    workspace,
+  });
+}
+
+/**
+ * Whether a member may mention anyone on a record at all: they must be able to
+ * write a comment there, by the gate the comment action applies. Asked here so
+ * no caller has to remember it before offering or accepting mentions.
+ *
+ * @param args.author - The member who writes the comment
+ * @param args.record - The record the comment is on
+ * @param args.workspace - The workspace's switches
+ * @returns Whether the member may write a comment on the record
+ */
+export function canMention({
+  author,
+  record,
+  workspace,
+}: {
+  author: MentionMember;
+  record: MentionRecord;
+  workspace: MentionWorkspace;
+}): boolean {
+  const access = resolveRoleAccess({ roles: author.roles, workspace });
+  return MENTION_RULES[record.kind].mayComment({
+    member: author,
+    access,
+    record,
+    workspace,
+  });
 }
 
 /**
@@ -180,7 +254,8 @@ export function mentionPickerScope(
  * @param args.record - The record the comment is on
  * @param args.workspace - The workspace's switches
  * @param args.commentAuthorIds - Users who wrote a comment on the record
- * @returns The user ids the picker offers, in the order of `members`
+ * @returns The user ids the picker offers, in the order of `members`. Empty
+ *   when the author may not write a comment on the record
  */
 export function listMentionableUserIds({
   author,
@@ -195,6 +270,8 @@ export function listMentionableUserIds({
   workspace: MentionWorkspace;
   commentAuthorIds: Iterable<string>;
 }): string[] {
+  if (!canMention({ author, record, workspace })) return [];
+
   const scope = mentionPickerScope(
     resolveRoleAccess({ roles: author.roles, workspace })
   );

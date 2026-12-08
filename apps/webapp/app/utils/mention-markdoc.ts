@@ -38,6 +38,12 @@ export const MAX_MENTIONS_PER_NOTE = 10;
  */
 const USER_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
+/**
+ * Prefix of the stand-in ids {@link buildNoteContentWithMentions} gives each
+ * placeholder while it asks the parser where a tag would really be a tag.
+ */
+const PROBE_ID_PREFIX = "probe-";
+
 /** A numbered placeholder as the editor sends it: `@[0]`, `@[12]`. */
 const PLACEHOLDER = /@\[(\d{1,3})\]/g;
 
@@ -79,6 +85,17 @@ export type NoteContentWithMentions = {
   mentionedUserIds: string[];
 };
 
+/** The ids of every parsed mention tag in a string, one per tag, in order. */
+function parsedMentionTagIds(content: string): string[] {
+  const ids: string[] = [];
+  for (const node of Markdoc.parse(content).walk()) {
+    if (node.type !== "tag" || node.tag !== MENTION_TAG_NAME) continue;
+    const id: unknown = node.attributes.id;
+    if (isMentionUserId(id)) ids.push(id);
+  }
+  return ids;
+}
+
 /**
  * Turns comment text with numbered placeholders into the content to store.
  *
@@ -87,6 +104,14 @@ export type NoteContentWithMentions = {
  * `allowedUserIds` becomes a mention tag. A placeholder with no id, with an id
  * that is not allowed, or past {@link MAX_MENTIONS_PER_NOTE} distinct people
  * stays as the text it was and mentions nobody.
+ *
+ * The stored content and the returned ids always agree with the parsed tree,
+ * which is what the renderer reads. A tag written where Markdoc reads no tags
+ * (inline code, a code block, after a backslash, image alt text) would show as
+ * raw tag text while its person was notified. So a placeholder becomes a tag
+ * only where a tag parses there; anywhere else it stays plain text and
+ * mentions nobody. Should the finished content still parse to other mentions
+ * than the ones written, nothing is swapped at all.
  *
  * @param args.content - The comment text as submitted
  * @param args.mentionUserIds - The user id each placeholder number stands for
@@ -104,22 +129,53 @@ export function buildNoteContentWithMentions({
   allowedUserIds: ReadonlySet<string> | readonly string[];
 }): NoteContentWithMentions {
   const allowed = new Set(allowedUserIds);
-  const mentioned = new Set<string>();
+  const stripped = stripMarkdocDelimiters(content);
 
-  const swapped = stripMarkdocDelimiters(content).replace(
+  /** The user a placeholder stands for, when the author may mention them. */
+  const candidate = (index: string): string | null => {
+    const userId = mentionUserIds[Number(index)];
+    return isMentionUserId(userId) && allowed.has(userId) ? userId : null;
+  };
+
+  // Probe: write every candidate as a tag whose id is its position in the
+  // text, and ask the parser which positions really are tags.
+  let position = 0;
+  const probe = stripped.replace(PLACEHOLDER, (placeholder, index: string) => {
+    const tag = candidate(index)
+      ? buildMentionTag(`${PROBE_ID_PREFIX}${position}`)
+      : placeholder;
+    position += 1;
+    return tag;
+  });
+  const parsedPositions = new Set(parsedMentionTagIds(probe));
+
+  const mentioned = new Set<string>();
+  const written: string[] = [];
+  position = 0;
+  const swapped = stripped.replace(
     PLACEHOLDER,
     (placeholder, index: string) => {
-      const userId = mentionUserIds[Number(index)];
-      if (!isMentionUserId(userId) || !allowed.has(userId)) {
-        return placeholder;
-      }
+      const here = `${PROBE_ID_PREFIX}${position}`;
+      position += 1;
+
+      const userId = candidate(index);
+      if (!userId || !parsedPositions.has(here)) return placeholder;
       if (!mentioned.has(userId) && mentioned.size >= MAX_MENTIONS_PER_NOTE) {
         return placeholder;
       }
       mentioned.add(userId);
+      written.push(userId);
       return buildMentionTag(userId);
     }
   );
+
+  // Leaving a placeholder as text can change how its neighbours parse, so the
+  // finished content is read once more and must hold exactly the tags written.
+  const parsed = parsedMentionTagIds(swapped);
+  const agrees =
+    parsed.length === written.length &&
+    parsed.every((id, index) => id === written[index]);
+  if (!agrees) return { content: stripped, mentionedUserIds: [] };
 
   return { content: swapped, mentionedUserIds: [...mentioned] };
 }
@@ -132,13 +188,7 @@ export function buildNoteContentWithMentions({
  * @returns The distinct mentioned user ids, in the order they first appear
  */
 export function extractMentionedUserIds(content: string): string[] {
-  const ids = new Set<string>();
-  for (const node of Markdoc.parse(content).walk()) {
-    if (node.type !== "tag" || node.tag !== MENTION_TAG_NAME) continue;
-    const id: unknown = node.attributes.id;
-    if (isMentionUserId(id)) ids.add(id);
-  }
-  return [...ids];
+  return [...new Set(parsedMentionTagIds(content))];
 }
 
 /**

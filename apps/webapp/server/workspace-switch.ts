@@ -13,6 +13,15 @@
  * passes through untouched, so a link cannot push a person out of the
  * workspace they are in.
  *
+ * The parameter never stays in the address bar. A person who already has the
+ * named workspace selected is still sent to the clean URL: a tab left on
+ * `?orgId=A` would otherwise switch them back to A at a later revalidation,
+ * after they chose another workspace elsewhere.
+ *
+ * `orgId` is for links that arrive from outside the app: emails and push
+ * notifications. Never put it on a link inside the app. Hovering such a link
+ * prefetches its data, and that request alone would switch the workspace.
+ *
  * The decision is {@link workspaceSwitchTarget}, a pure function of the
  * request URL; the middleware adds the session, the membership check and the
  * cookie.
@@ -103,12 +112,20 @@ export function workspaceSwitchTarget(url: URL): WorkspaceSwitchTarget | null {
 /**
  * Middleware that selects the workspace a link names before the page loads.
  *
- * For a GET request carrying `orgId`, from a signed-in member of that
- * workspace who has another one selected: sets the selected-workspace cookie
- * and redirects to the same path and query without the parameter. A document
- * request gets a 302. A single-fetch request gets the redirect React Router
- * reads (204 + `X-Remix-Redirect`) with a document reload, because every
- * loader on the page has to run again in the new workspace.
+ * For a GET request carrying `orgId`, from a signed-in person:
+ * - A member of that workspace who has another one selected: sets the
+ *   selected-workspace cookie and redirects to the same path and query
+ *   without the parameter. A single-fetch request gets a document reload
+ *   with it, because every loader on the page has to run again in the new
+ *   workspace.
+ * - Someone who already has that workspace selected: the same redirect, with
+ *   no cookie and no reload. The selected-workspace cookie is signed, so it
+ *   proves the workspace is theirs without a query.
+ * - Anyone else: the request passes through with the parameter in place.
+ *
+ * A document request is redirected with a 302, a single-fetch request with
+ * the redirect React Router reads (204 + `X-Remix-Redirect`). The target
+ * never carries `orgId`, so the redirect cannot loop.
  *
  * Mount it after `protect`, which has already turned away signed-out requests
  * to private pages. A failed membership lookup is logged and the request
@@ -126,17 +143,18 @@ export function switchWorkspaceFromLink() {
 
     const { organizationId, location, isDataRequest } = target;
     let setCookie: string | null = null;
+    let isTheirs = true;
     try {
       const selected = await getSelectedOrganizationIdCookie(c.req.raw);
-      const membership =
-        selected === organizationId
-          ? null
-          : await db.userOrganization.findFirst({
-              where: { userId: auth.userId, organizationId },
-              select: { id: true },
-            });
-      if (membership) {
-        setCookie = await setSelectedOrganizationIdCookie(organizationId);
+      if (selected !== organizationId) {
+        const membership = await db.userOrganization.findFirst({
+          where: { userId: auth.userId, organizationId },
+          select: { id: true },
+        });
+        isTheirs = membership !== null;
+        if (isTheirs) {
+          setCookie = await setSelectedOrganizationIdCookie(organizationId);
+        }
       }
     } catch (cause) {
       Logger.error(
@@ -149,17 +167,19 @@ export function switchWorkspaceFromLink() {
       );
       return next();
     }
-    if (!setCookie) return next();
+    if (!isTheirs) return next();
 
     if (isDataRequest) {
       return c.body(null, 204, {
-        "Set-Cookie": setCookie,
         "X-Remix-Redirect": location,
         "X-Remix-Status": "302",
-        "X-Remix-Reload-Document": "true",
+        ...(setCookie && {
+          "Set-Cookie": setCookie,
+          "X-Remix-Reload-Document": "true",
+        }),
       });
     }
-    c.header("Set-Cookie", setCookie, { append: true });
+    if (setCookie) c.header("Set-Cookie", setCookie, { append: true });
     return c.redirect(location);
   });
 }

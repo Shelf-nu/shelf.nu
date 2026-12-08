@@ -127,7 +127,8 @@ ALTER TABLE "Notification"
 CREATE INDEX "Notification_unread_idx" ON "Notification"("recipientUserId", "organizationId") WHERE "readAt" IS NULL;
 
 -- Rows whose delivery job has not run, which the boot reconcile queues again.
-CREATE INDEX "Notification_never_queued_idx" ON "Notification"("createdAt") WHERE "pushQueuedAt" IS NULL;
+-- On "id" because the reconcile pages through them in id order.
+CREATE INDEX "Notification_never_queued_idx" ON "Notification"("id") WHERE "pushQueuedAt" IS NULL;
 
 -- Enable RLS like every public table; the app connects as a role that bypasses it.
 ALTER TABLE "Mention" ENABLE ROW LEVEL SECURITY;
