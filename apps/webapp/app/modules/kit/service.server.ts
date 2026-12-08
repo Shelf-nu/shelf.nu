@@ -3567,9 +3567,10 @@ async function performKitDeletion({
     // Runs before the merge so that only surviving rows are merged.
     // Its first lock in this transaction: it locks the planning bookings
     // that lose these slices, then the kits and their members, in the lock
-    // order (`out-of-service-guard.server.ts`). Every kit being deleted is
-    // locked there, a kit with no member too, so the delete below takes no
-    // kit row after an asset row.
+    // order (`out-of-service-guard.server.ts`). When any kit being deleted
+    // has a member, every one of them is locked there, a kit with no member
+    // too, so the delete below takes no kit row after an asset row; when none
+    // has, no asset row is locked before the delete takes the kits.
     await removeKitSlicesFromPlanningBookings(tx, aksToDeleteIds, {
       actorUserId: userId,
       organizationId,
@@ -3577,6 +3578,42 @@ async function performKitDeletion({
       // The asset never left the kit here — the kit stopped existing.
       reason: "kit-deleted",
     });
+    // The events and notes above, the notes and custody release below and
+    // the planning-slice cleanup all come from `kits`, read before this
+    // transaction: a member that joined or left since would be cascaded
+    // away, or reported, without them. A retry would reuse the same stale
+    // read, so the delete is refused instead. When a kit being deleted has a
+    // member, every kit is locked by now and this read holds until the
+    // delete; kits that hold no member take no lock above, and this read
+    // still catches a member that joined before it.
+    const lockedMemberships = await tx.assetKit.findMany({
+      where: { kitId: { in: kitIdsToDelete }, organizationId },
+      select: { kitId: true, assetId: true },
+    });
+    const membershipKey = (kitId: string, assetId: string) =>
+      `${kitId}:${assetId}`;
+    const readMemberships = new Set(
+      kits.flatMap((k) => k.assets.map((a) => membershipKey(k.id, a.id)))
+    );
+    const lockedMembershipKeys = new Set(
+      lockedMemberships.map((ak: { kitId: string; assetId: string }) =>
+        membershipKey(ak.kitId, ak.assetId)
+      )
+    );
+    if (
+      lockedMembershipKeys.size !== readMemberships.size ||
+      [...lockedMembershipKeys].some((key) => !readMemberships.has(key))
+    ) {
+      throw new ShelfError({
+        cause: null,
+        label,
+        message:
+          "This kit changed while it was being deleted. Please refresh the page and try again.",
+        status: 400,
+        shouldBeCaptured: false,
+        additionalData: { kitIds: kitIdsToDelete, organizationId },
+      });
+    }
     // The merge was missing here: an asset held BOTH standalone and via the kit
     // on the same booking made the `SET NULL` cascade trip
     // `BookingAsset_manual_unique`, rolling back the whole kit deletion with a
@@ -3772,6 +3809,10 @@ export async function deleteKit({
 
     return kit;
   } catch (cause) {
+    // A refusal, such as a kit that changed while it was being deleted,
+    // keeps its own sentence and status.
+    rethrowIfClientError(cause);
+
     throw new ShelfError({
       cause,
       message: "Something went wrong while deleting kit",
@@ -8721,7 +8762,7 @@ export async function bulkRemoveAssetsFromKits({
           assetId: { in: allRemovedAssetIds },
           organizationId,
         },
-        select: { id: true },
+        select: { id: true, kitId: true, assetId: true },
       });
       const aksToDeleteIds = aksToDelete.map((ak: { id: string }) => ak.id);
       // A membership that joined since the read before the locks is in a kit
@@ -8731,6 +8772,34 @@ export async function bulkRemoveAssetsFromKits({
       );
       if (aksToDeleteIds.some((id: string) => !lockedMembershipIds.has(id))) {
         throw new LockSetChangedError();
+      }
+      // The custody release, the notes, the events and the count all come
+      // from `memberships`, read before this transaction. A membership that
+      // changed since would be removed without them, or reported though it
+      // is not removed. A retry would reuse that read, so this refuses.
+      const membershipKey = (kitId: string, assetId: string) =>
+        `${kitId}:${assetId}`;
+      const readMembershipKeys = new Set(
+        memberships.map(({ asset, kit }) => membershipKey(kit.id, asset.id))
+      );
+      const lockedMembershipKeys = new Set(
+        aksToDelete.map((ak: { kitId: string; assetId: string }) =>
+          membershipKey(ak.kitId, ak.assetId)
+        )
+      );
+      if (
+        lockedMembershipKeys.size !== readMembershipKeys.size ||
+        [...lockedMembershipKeys].some((key) => !readMembershipKeys.has(key))
+      ) {
+        throw new ShelfError({
+          cause: null,
+          label,
+          message:
+            "A kit changed while this was being saved. Please refresh the page and try again.",
+          status: 400,
+          shouldBeCaptured: false,
+          additionalData: { assetIds: allRemovedAssetIds, organizationId },
+        });
       }
 
       // Runs FIRST: slices on bookings that haven't started are deleted rather

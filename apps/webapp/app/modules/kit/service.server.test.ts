@@ -410,6 +410,118 @@ function answerBookingAssetReads(
   bookingAssetFindMany.mockImplementation(implementation);
 }
 
+/** One `AssetKit` row, as the membership reads under the locks return it. */
+type FixtureMembership = { id: string; kitId: string; assetId: string };
+
+/**
+ * Settles the mock reads a test handed out (`mock.results`), dropping any
+ * that rejected.
+ *
+ * @param reads - The read mocks whose answers to collect
+ */
+async function answersGivenBy(reads: unknown[]): Promise<unknown[]> {
+  const settled = await Promise.allSettled(
+    reads.flatMap((read) =>
+      (read as ReturnType<typeof vitest.fn>).mock.results.map(
+        (result) => result.value as unknown
+      )
+    )
+  );
+  return settled.flatMap((answer) =>
+    answer.status === "fulfilled" ? [answer.value].flat() : []
+  );
+}
+
+/**
+ * Lets a kit deletion or a bulk removal from kits find, under its locks, the
+ * memberships it read before its transaction: nobody changed them in
+ * between. Two reads are answered:
+ * - by kit (`kitId: { in }`), the kit deletion's, from the kits this test
+ *   handed to `kit.findUniqueOrThrow` and `kit.findMany`;
+ * - by asset (`assetId: { in }`, no kit named), the bulk removal's, from the
+ *   assets it handed to `asset.findMany`.
+ * Every other `assetKit.findMany` keeps the answer it had.
+ *
+ * @param changes.joined - Memberships added after the first read
+ * @param changes.left - Memberships removed after the first read
+ * @returns Gives the shared mock its previous implementation back
+ */
+function membershipsUnderLock(
+  changes: {
+    joined?: Array<{ kitId: string; assetId: string }>;
+    left?: Array<{ kitId: string; assetId: string }>;
+  } = {}
+): () => void {
+  const key = (m: { kitId: string; assetId: string }) =>
+    `${m.kitId}:${m.assetId}`;
+  const leftKeys = new Set((changes.left ?? []).map(key));
+  const membership = (kitId: string, assetId: string): FixtureMembership => ({
+    id: `ak-${assetId}-${kitId}`,
+    kitId,
+    assetId,
+  });
+  const assetKitFindMany = db.assetKit.findMany as ReturnType<typeof vitest.fn>;
+  const prior = assetKitFindMany.getMockImplementation() as
+    | ((args: unknown) => unknown)
+    | undefined;
+  assetKitFindMany.mockImplementation(
+    async (args?: {
+      where?: { kitId?: unknown; assetId?: { in?: string[] } };
+      select?: { assetId?: boolean };
+    }) => {
+      const kitIds = (args?.where?.kitId as { in?: string[] } | undefined)?.in;
+      const assetIds =
+        args?.where?.kitId === undefined ? args?.where?.assetId?.in : undefined;
+      let memberships: FixtureMembership[];
+      if (kitIds) {
+        const kits = (await answersGivenBy([
+          db.kit.findUniqueOrThrow,
+          db.kit.findMany,
+        ])) as Array<{
+          id: string;
+          assetKits?: Array<{ asset: { id: string } }>;
+        }>;
+        memberships = kits
+          .filter((kit) => kitIds.includes(kit.id))
+          .flatMap((kit) =>
+            (kit.assetKits ?? []).map((ak) => membership(kit.id, ak.asset.id))
+          );
+      } else if (assetIds) {
+        const assets = (await answersGivenBy([db.asset.findMany])) as Array<{
+          id: string;
+          assetKits?: Array<{ kit: { id: string } }>;
+        }>;
+        memberships = assets
+          .filter((asset) => assetIds.includes(asset.id))
+          .flatMap((asset) =>
+            (asset.assetKits ?? []).map((ak) => membership(ak.kit.id, asset.id))
+          );
+      } else {
+        return prior ? prior(args) : [];
+      }
+      return [
+        ...new Map(
+          [
+            ...memberships,
+            ...(changes.joined ?? []).map((m) =>
+              membership(m.kitId, m.assetId)
+            ),
+          ]
+            .filter((m) => !leftKeys.has(key(m)))
+            .map((m) => [key(m), m])
+        ).values(),
+      ];
+    }
+  );
+  return () => {
+    if (prior) {
+      assetKitFindMany.mockImplementation(prior);
+    } else {
+      assetKitFindMany.mockResolvedValue([]);
+    }
+  };
+}
+
 const mockKitData = {
   id: "kit-1",
   name: "Test Kit",
@@ -978,8 +1090,19 @@ describe("getKit", () => {
 });
 
 describe("deleteKit", () => {
+  /** Gives `assetKit.findMany` back its answer after each test. */
+  let restoreMembershipReads: () => void = () => {};
+
   beforeEach(() => {
     vitest.clearAllMocks();
+    // why: the deletion re-reads the kits' memberships under its kit locks
+    // and refuses a kit that changed since its first read; nothing changes
+    // them here unless a test says so.
+    restoreMembershipReads = membershipsUnderLock();
+  });
+
+  afterEach(() => {
+    restoreMembershipReads();
   });
 
   it("deletes an AVAILABLE kit (no custody) without firing events or notes", async () => {
@@ -1257,11 +1380,86 @@ describe("deleteKit", () => {
       })
     ).rejects.toThrow(ShelfError);
   });
+
+  /**
+   * The events, notes, custody release and planning-slice cleanup of a
+   * deletion come from the kit read before its transaction. A member that
+   * joins or leaves before the kit lock would be cascaded away, or reported,
+   * without them, and a retry would reuse the same read: the delete is
+   * refused instead.
+   */
+  it.each([
+    ["a member joined it", { joined: [{ kitId: "kit-1", assetId: "lens-1" }] }],
+    ["a member left it", { left: [{ kitId: "kit-1", assetId: "saw-1" }] }],
+  ])(
+    "refuses to delete a kit when %s since it was read, and deletes nothing",
+    async (_, changes) => {
+      //@ts-expect-error missing vitest type
+      db.kit.findUniqueOrThrow.mockResolvedValue({
+        ...mockKitData,
+        assetKits: ["drill-1", "saw-1"].map((id) => ({
+          quantity: 1,
+          asset: {
+            id,
+            title: id,
+            type: AssetType.INDIVIDUAL,
+            unitOfMeasure: null,
+          },
+        })),
+        custody: null,
+      });
+      restoreMembershipReads();
+      restoreMembershipReads = membershipsUnderLock(changes);
+
+      await expect(
+        deleteKit({
+          id: "kit-1",
+          organizationId: "org-1",
+          actorUserId: "user-1",
+        })
+      ).rejects.toMatchObject({
+        status: 400,
+        message:
+          "This kit changed while it was being deleted. Please refresh the page and try again.",
+      });
+      expect(db.kit.deleteMany).not.toHaveBeenCalled();
+      expect(db.note.createMany).not.toHaveBeenCalled();
+      expect(db.assetLocation.updateMany).not.toHaveBeenCalled();
+      // The membership that refuses it is read under the kit row lock.
+      const membershipRead = vitest
+        .mocked(db.assetKit.findMany)
+        .mock.calls.findIndex(([args]) => {
+          const { where, select } = (args ?? {}) as {
+            where?: { kitId?: { in?: string[] } };
+            select?: { kitId?: boolean; assetId?: boolean };
+          };
+          return Boolean(where?.kitId?.in && select?.kitId && select.assetId);
+        });
+      expect(membershipRead).toBeGreaterThan(-1);
+      const [kitLock] = rowLockOrders("Kit", "kit-1");
+      expect(kitLock).toBeLessThan(
+        vitest.mocked(db.assetKit.findMany).mock.invocationCallOrder[
+          membershipRead
+        ]
+      );
+    }
+  );
 });
 
 describe("bulkDeleteKits", () => {
+  /** Gives `assetKit.findMany` back its answer after each test. */
+  let restoreMembershipReads: () => void = () => {};
+
   beforeEach(() => {
     vitest.clearAllMocks();
+    // why: the deletion re-reads the kits' memberships under its kit locks
+    // and refuses a kit that changed since its first read; nothing changes
+    // them here unless a test says so.
+    restoreMembershipReads = membershipsUnderLock();
+  });
+
+  afterEach(() => {
+    restoreMembershipReads();
   });
 
   it("should bulk delete kits successfully (no custody on either)", async () => {
@@ -1711,8 +1909,19 @@ describe("bulkDeleteKits", () => {
 });
 
 describe("bulkRemoveAssetsFromKits", () => {
+  /** Gives `assetKit.findMany` back its answer after each test. */
+  let restoreMembershipReads: () => void = () => {};
+
   beforeEach(() => {
     vitest.clearAllMocks();
+    // why: the removal reads the assets' memberships again under its locks
+    // and refuses one that changed since its first read; nothing changes
+    // them here unless a test says so.
+    restoreMembershipReads = membershipsUnderLock();
+  });
+
+  afterEach(() => {
+    restoreMembershipReads();
   });
 
   it("should emit ASSET_KIT_CHANGED for each asset that left a kit", async () => {
@@ -2013,6 +2222,56 @@ describe("bulkRemoveAssetsFromKits", () => {
       .filter((event) => event.action === "CUSTODY_RELEASED");
     expect(released).toHaveLength(1);
   });
+
+  /**
+   * The custody release, notes, events and count all come from the
+   * memberships read before the transaction. A membership that changed since
+   * would be removed without them, or reported though it is not removed, and
+   * a retry would reuse the same read: the removal is refused instead.
+   */
+  it.each([
+    [
+      "joined another kit",
+      { joined: [{ kitId: "kit-2", assetId: "asset-1" }] },
+    ],
+    ["left its kit", { left: [{ kitId: "kit-1", assetId: "asset-1" }] }],
+  ])(
+    "refuses when an asset %s since it was read, and removes nothing",
+    async (_, changes) => {
+      //@ts-expect-error missing vitest type
+      db.asset.findMany.mockResolvedValue([
+        {
+          id: "asset-1",
+          title: "Asset 1",
+          assetKits: [{ kit: { id: "kit-1", name: "Kit 1", custody: null } }],
+          custody: [],
+        },
+      ]);
+      restoreMembershipReads();
+      restoreMembershipReads = membershipsUnderLock(changes);
+
+      await expect(
+        bulkRemoveAssetsFromKits({
+          lastAuditDateAccess: "hidden",
+          bookableScope: null,
+          assetIds: ["asset-1"],
+          organizationId: "org-1",
+          userId: "user-1",
+          request: new Request("http://test.com"),
+          currentSearchParams: null,
+          // @ts-expect-error settings shape not relevant
+          settings: {},
+        })
+      ).rejects.toMatchObject({
+        status: 400,
+        message:
+          "A kit changed while this was being saved. Please refresh the page and try again.",
+      });
+      expect(db.assetKit.deleteMany).not.toHaveBeenCalled();
+      expect(db.note.createMany).not.toHaveBeenCalled();
+      expect(recordEvents).not.toHaveBeenCalled();
+    }
+  );
 });
 
 /**
@@ -7778,29 +8037,52 @@ describe("kit detach flows — helper wiring", () => {
   });
 
   it("updateKitAssets runs again when a booking took the kit after it read what to lock", async () => {
-    // The read before the locks sees no planning booking; the draft takes the
-    // kit before the kit lock. Writing its note now would lock it after the
-    // kit, so the transaction rolls back and the next run locks it first.
-    let lockReads = 0;
-    (
-      db.bookingAsset.findMany as unknown as ReturnType<typeof vitest.fn>
-    ).mockImplementation(
-      (args: { where?: Record<string, any>; select?: object }) => {
-        const statuses = args?.where?.booking?.status?.in as
-          | string[]
-          | undefined;
-        if (!statuses || statuses.includes(BookingStatus.ONGOING)) {
-          return Promise.resolve([]);
-        }
-        // The read that decides what to lock selects the booking id alone.
-        const isLockRead =
-          Object.keys(args?.select ?? {}).join() === "bookingId";
-        if (isLockRead) lockReads += 1;
-        return Promise.resolve(
-          isLockRead && lockReads === 1 ? [] : [planningSlice]
-        );
+    // The read before the locks sees no planning booking. The draft takes the
+    // kit as the first kit lock is granted, so only the reads under that lock
+    // find its slice. Writing its note then would lock the draft after the
+    // kit: the attempt rolls back, and the next one locks the draft first.
+    let draftHoldsKit = false;
+    const queryRaw = vitest.mocked(db.$queryRaw);
+    const answerRowLock = queryRaw.getMockImplementation();
+    onTestFinished(() => {
+      if (answerRowLock) queryRaw.mockImplementation(answerRowLock);
+    });
+    queryRaw.mockImplementation(((strings: unknown, ...values: unknown[]) => {
+      const sql = Array.isArray(strings) ? strings.join("?") : "";
+      if (sql.includes('FROM "Kit"') && /FOR UPDATE/.test(sql)) {
+        draftHoldsKit = true;
       }
-    );
+      return answerRowLock?.(strings as never, ...(values as never[]));
+    }) as never);
+    answerBookingAssetReads((args) => {
+      const statuses = (
+        args?.where?.booking as { status?: { in?: string[] } } | undefined
+      )?.status?.in;
+      // Only the planning reads find the draft's slice, once it exists.
+      const isPlanningRead =
+        statuses && !statuses.includes(BookingStatus.ONGOING);
+      return Promise.resolve(
+        isPlanningRead && draftHoldsKit ? [planningSlice] : []
+      );
+    });
+    // Each attempt's start and end, in the order every mock was called.
+    const transaction = vitest.mocked(db.$transaction);
+    const runTransaction = transaction.getMockImplementation();
+    onTestFinished(() => {
+      if (runTransaction) transaction.mockImplementation(runTransaction);
+    });
+    const boundary = vitest.fn();
+    transaction.mockImplementation((async (work: unknown) => {
+      boundary("begin");
+      try {
+        const result = await runTransaction?.(work as never);
+        boundary("commit");
+        return result;
+      } catch (cause) {
+        boundary("rollback");
+        throw cause;
+      }
+    }) as never);
     //@ts-expect-error missing vitest type
     db.kit.findUniqueOrThrow.mockResolvedValue(kitHoldingSwitch);
     //@ts-expect-error missing vitest type
@@ -7815,15 +8097,56 @@ describe("kit detach flows — helper wiring", () => {
       request: new Request("http://test.com"),
     });
 
-    expect(lockReads).toBe(2);
-    expect(db.bookingAsset.deleteMany).toHaveBeenCalledTimes(1);
-    const bookingLocks = rowLockOrders("Booking", "booking-draft");
+    expect(boundary.mock.calls.map(([marker]) => marker)).toEqual([
+      "begin",
+      "rollback",
+      "begin",
+      "commit",
+    ]);
+    const [firstBegin, firstEnd, secondBegin, secondEnd] =
+      boundary.mock.invocationCallOrder;
+    const within = (order: number, from: number, to: number) =>
+      order > from && order < to;
     const kitLocks = rowLockOrders("Kit", "kit-1");
+    const bookingLocks = rowLockOrders("Booking", "booking-draft");
+    // The first attempt took the kit lock, found the draft under it, and
+    // wrote nothing before it rolled back.
+    expect(kitLocks.some((order) => within(order, firstBegin, firstEnd))).toBe(
+      true
+    );
+    for (const write of [
+      db.bookingAsset.deleteMany,
+      db.assetKit.deleteMany,
+      createSystemBookingNotes,
+    ]) {
+      expect(
+        vitest
+          .mocked(write)
+          .mock.invocationCallOrder.filter((order) =>
+            within(order, firstBegin, firstEnd)
+          )
+      ).toEqual([]);
+    }
+    // The second locks the draft, then the kit, and commits the one deletion.
     expect(bookingLocks).toHaveLength(1);
-    expect(bookingLocks[0]).toBeLessThan(kitLocks[kitLocks.length - 1]);
+    expect(within(bookingLocks[0], secondBegin, secondEnd)).toBe(true);
+    const secondKitLock = kitLocks.find((order) =>
+      within(order, secondBegin, secondEnd)
+    );
+    expect(bookingLocks[0]).toBeLessThan(secondKitLock ?? -1);
+    expect(db.bookingAsset.deleteMany).toHaveBeenCalledTimes(1);
+    expect(
+      within(
+        vitest.mocked(db.bookingAsset.deleteMany).mock.invocationCallOrder[0],
+        secondBegin,
+        secondEnd
+      )
+    ).toBe(true);
   });
 
   it("bulkRemoveAssetsFromKits locks the planning booking before the kit", async () => {
+    // why: nobody changes the assets' memberships while they are removed.
+    onTestFinished(membershipsUnderLock());
     routeBookingAssetReads({ planning: [planningSlice] });
     //@ts-expect-error missing vitest type
     db.asset.findMany.mockResolvedValue([
@@ -7901,6 +8224,8 @@ describe("kit detach flows — helper wiring", () => {
   it("bulkRemoveAssetsFromKits deletes planning slices", async () => {
     expect.assertions(1);
 
+    // why: nobody changes the assets' memberships while they are removed.
+    onTestFinished(membershipsUnderLock());
     routeBookingAssetReads({ planning: [planningSlice] });
     //@ts-expect-error missing vitest type
     db.asset.findMany.mockResolvedValue([
@@ -7934,6 +8259,8 @@ describe("kit detach flows — helper wiring", () => {
     // violates `BookingAsset_manual_unique` and rolls back the whole bulk op.
     expect.assertions(2);
 
+    // why: nobody changes the assets' memberships while they are removed.
+    onTestFinished(membershipsUnderLock());
     routeBookingAssetReads({
       mergeKitDriven: [
         { id: "ba-kit", bookingId: "b-1", assetId: "battery", quantity: 6 },
@@ -7979,6 +8306,8 @@ describe("kit detach flows — helper wiring", () => {
   });
 
   it("bulkRemoveAssetsFromKits expands select-all with the list's submitted filters", async () => {
+    // why: nobody changes the assets' memberships while they are removed.
+    onTestFinished(membershipsUnderLock());
     routeBookingAssetReads({});
     const findMany = vitest.mocked(db.asset.findMany);
     findMany.mockClear();
@@ -8007,6 +8336,8 @@ describe("kit detach flows — helper wiring", () => {
   it("deleteKit deletes planning slices and merges standalone collisions", async () => {
     expect.assertions(3);
 
+    // why: nobody changes the kit's membership while it is being deleted.
+    onTestFinished(membershipsUnderLock());
     routeBookingAssetReads({
       planning: [planningSlice],
       mergeKitDriven: [
@@ -8055,6 +8386,8 @@ describe("kit detach flows — helper wiring", () => {
   });
 
   it("deleteKit locks the planning booking, then the kit, before its first write", async () => {
+    // why: nobody changes the kit's membership while it is being deleted.
+    onTestFinished(membershipsUnderLock());
     routeBookingAssetReads({ planning: [planningSlice] });
     //@ts-expect-error missing vitest type
     db.kit.findUniqueOrThrow.mockResolvedValue({
