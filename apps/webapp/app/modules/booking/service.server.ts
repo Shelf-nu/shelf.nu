@@ -3243,6 +3243,14 @@ async function scheduleCheckinReminderForBooking(
       where: { id: booking.id },
       include: BOOKING_INCLUDE_FOR_EMAIL,
     });
+    // The reminder describes the booking this call's job was stored against;
+    // a change committed since then owns its own reminder.
+    if (
+      bookingForEmail.status !== BookingStatus.ONGOING ||
+      bookingForEmail.to?.getTime() !== effectiveTo.getTime()
+    ) {
+      return;
+    }
 
     await sendCheckinReminder(
       bookingForEmail,

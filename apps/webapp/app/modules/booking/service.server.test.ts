@@ -28472,8 +28472,15 @@ describe("booking emails name who acted", () => {
           },
         ],
       };
-      //@ts-expect-error missing vitest type
-      db.booking.findUniqueOrThrow.mockResolvedValue(reserved);
+      // why: the reminder's own read sees the booking the check-out committed.
+      vitest
+        .mocked(db.booking.findUniqueOrThrow)
+        .mockImplementation(((args: { include?: unknown }) =>
+          Promise.resolve(
+            args?.include === BOOKING_INCLUDE_FOR_EMAIL
+              ? { ...reserved, status: BookingStatus.ONGOING }
+              : reserved
+          )) as never);
       //@ts-expect-error missing vitest type
       db.booking.update.mockResolvedValue({
         ...reserved,
@@ -28580,6 +28587,39 @@ describe("booking emails name who acted", () => {
       });
 
       expectSubjects([]);
+    });
+
+    it("sends no reminder when the booking was extended after its job was stored", async () => {
+      const reserved = mockReservedBookingEndingSoon(59);
+      const read = vitest.mocked(db.booking.findUniqueOrThrow);
+      const readBooking = read.getMockImplementation();
+      // why: an extension commits between the stored job and the reminder's read.
+      read.mockImplementation(((args: { include?: unknown }) =>
+        Promise.resolve(
+          args?.include === BOOKING_INCLUDE_FOR_EMAIL
+            ? {
+                ...reserved,
+                status: BookingStatus.ONGOING,
+                to: new Date(ACTED_AT.getTime() + 4 * 60 * 60 * 1000),
+              }
+            : reserved
+        )) as never);
+
+      try {
+        await checkoutBooking({
+          id: "booking-1",
+          organizationId: "org-1",
+          hints: mockClientHints,
+          from: reserved.from,
+          to: reserved.to,
+          userId: "user-1",
+          provenance: { surface: "web", method: "quick" },
+        });
+
+        expectSubjects([]);
+      } finally {
+        read.mockImplementation(readBooking as never);
+      }
     });
 
     it("emails but does not push the custodian who checks out themself", async () => {
