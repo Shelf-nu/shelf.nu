@@ -324,12 +324,30 @@ function readFor(model: string, method: string, args: unknown): unknown {
       }
       return kits;
     }
-    case "bookingAsset.findMany":
-      // The kit's slices on an unfinished booking: one booking took the kit
-      // since the kit page read it.
-      return where?.sourceKitId === KIT.id && fake.kitBookedSinceRead
-        ? [{ booking: { id: "booking-new", status: "RESERVED" } }]
-        : [];
+    case "bookingAsset.findMany": {
+      // The kit's slices on an unfinished booking: the booking the world
+      // puts the kit on, and one that took the kit since the kit page read
+      // it. Only the reads naming the kit get any.
+      if (where?.sourceKitId !== KIT.id) return [];
+      const bookings = [
+        ...(fake.world.kitBookingStatus
+          ? [{ id: "booking-1", status: fake.world.kitBookingStatus }]
+          : []),
+        ...(fake.kitBookedSinceRead
+          ? [{ id: "booking-new", status: "RESERVED" }]
+          : []),
+      ];
+      const bookingIds = idsOf(where.bookingId);
+      return bookings
+        .filter((booking) => !bookingIds || bookingIds.includes(booking.id))
+        .flatMap((booking) =>
+          activeMembers().map((member) => ({
+            assetId: member.id,
+            bookingId: booking.id,
+            booking,
+          }))
+        );
+    }
     case "kit.findUniqueOrThrow": {
       if (fake.staleKitCustodyReads > 0) {
         fake.staleKitCustodyReads -= 1;

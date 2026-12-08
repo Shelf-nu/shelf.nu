@@ -344,6 +344,72 @@ vitest.mock("~/modules/asset/utils.server", async (importOriginal) => ({
     .mockReturnValue("Mock note content"),
 }));
 
+/** One booking slice of a kit, as the kit fixtures carry it on a member. */
+type FixtureKitSlice = {
+  assetId: string;
+  bookingId: string;
+  assetKitId: string | null;
+  sourceKitId: string | null;
+  booking: { id: string; status: BookingStatus };
+};
+
+/**
+ * The slices a kit slice read of `updateKitAssets` gets, by its own `where`:
+ * the membership transaction's read (which unfinished bookings hold the kit,
+ * by booking status) and the propagation's re-read (which of them still do,
+ * by booking id). Both name the kit through `sourceKitId` and ask for
+ * kit-driven slices only.
+ *
+ * @param slices - The kit's slices in the database at the time of the read
+ * @param args - The read's arguments
+ */
+function kitSlicesMatching(
+  slices: FixtureKitSlice[],
+  args?: {
+    where?: {
+      sourceKitId?: string;
+      bookingId?: { in?: string[] };
+      booking?: { status?: { in?: BookingStatus[] } };
+    };
+  }
+): FixtureKitSlice[] {
+  const where = args?.where;
+  return slices.filter(
+    (slice) =>
+      slice.sourceKitId === where?.sourceKitId &&
+      slice.assetKitId !== null &&
+      (!where?.bookingId?.in || where.bookingId.in.includes(slice.bookingId)) &&
+      (!where?.booking?.status?.in ||
+        where.booking.status.in.includes(slice.booking.status))
+  );
+}
+
+/**
+ * Hands `bookingAsset.findMany` an implementation for one test, and gives the
+ * shared mock its previous one back when the test ends.
+ *
+ * @param implementation - What the reads answer during the test
+ */
+function answerBookingAssetReads(
+  implementation: (args?: {
+    select?: Record<string, unknown>;
+    where?: Record<string, unknown>;
+  }) => Promise<unknown>
+) {
+  const bookingAssetFindMany = db.bookingAsset.findMany as ReturnType<
+    typeof vitest.fn
+  >;
+  const prior = bookingAssetFindMany.getMockImplementation();
+  onTestFinished(() => {
+    if (prior) {
+      bookingAssetFindMany.mockImplementation(prior);
+    } else {
+      bookingAssetFindMany.mockResolvedValue([]);
+    }
+  });
+  bookingAssetFindMany.mockImplementation(implementation);
+}
+
 const mockKitData = {
   id: "kit-1",
   name: "Test Kit",
@@ -3883,6 +3949,82 @@ describe("updateKitAssets - kit-allocated custody threading", () => {
       ]),
       expect.anything()
     );
+  });
+
+  it("gives no custody to a newcomer that left the kit before the inheritance read it", async () => {
+    // Both join a kit in custody. The membership commits; one of them is
+    // removed from the kit before the inheritance transaction locks the kit,
+    // so only the other is still a member when custody is passed on.
+    const mockKit = {
+      id: "kit-1",
+      location: null,
+      assetKits: [],
+      custody: {
+        id: "kc-1",
+        custodian: { id: "tm-1", name: "Alice", user: null },
+      },
+    };
+    const newcomers = ["asset-stays", "asset-left"].map((id) => ({
+      id,
+      title: id,
+      type: AssetType.INDIVIDUAL,
+      quantity: null,
+      assetKits: [{ kitId: "kit-1", quantity: 1 }],
+      custody: [],
+      location: null,
+    }));
+    /** The kit's members when the inheritance reads them. */
+    const membersAtInheritance = new Set(["asset-stays"]);
+
+    //@ts-expect-error missing vitest type
+    db.kit.findUniqueOrThrow.mockResolvedValue(mockKit);
+    // why: the inheritance re-reads the kit's custody under the kit lock and
+    // passes nothing on for a kit released since; still in custody here.
+    const custodyRead = vitest.mocked(db.kitCustody.findUnique);
+    custodyRead.mockResolvedValue({ id: "kc-1" } as never);
+    onTestFinished(() => {
+      custodyRead.mockResolvedValue(null as never);
+    });
+    //@ts-expect-error missing vitest type
+    db.asset.findMany.mockImplementation(
+      // why: no newcomer is out of service. A read that asks for current
+      // members of a kit gets the kit's members at that moment; every other
+      // read gets both newcomers.
+      (args?: {
+        where?: {
+          outOfServiceAt?: unknown;
+          assetKits?: { some?: { kitId?: string } };
+        };
+      }) =>
+        Promise.resolve(
+          args?.where?.outOfServiceAt
+            ? []
+            : args?.where?.assetKits?.some?.kitId === "kit-1"
+            ? newcomers.filter((asset) => membersAtInheritance.has(asset.id))
+            : newcomers
+        )
+    );
+
+    const { updateKitAssets } = await import("./service.server");
+    await updateKitAssets({
+      kitId: "kit-1",
+      assetIds: ["asset-stays", "asset-left"],
+      userId: "user-1",
+      organizationId: "org-1",
+      request: new Request("http://test.com"),
+    });
+
+    expect(db.custody.createMany).toHaveBeenCalledTimes(1);
+    expect(db.custody.createMany).toHaveBeenCalledWith({
+      data: [
+        {
+          teamMemberId: "tm-1",
+          assetId: "asset-stays",
+          kitCustodyId: "kc-1",
+          quantity: 1,
+        },
+      ],
+    });
   });
 });
 
@@ -8171,6 +8313,18 @@ describe("updateKitAssets - kit-booking propagation scope", () => {
 
     //@ts-expect-error missing vitest type
     db.kit.findUniqueOrThrow.mockResolvedValue(mockKit);
+    // why: the bookings that hold Kit B are read under its locks, from the
+    // slices its members carry; `booking-foreign`'s slice names Kit A.
+    answerBookingAssetReads((args) =>
+      Promise.resolve(
+        kitSlicesMatching(
+          mockKit.assetKits.flatMap(
+            (ak): FixtureKitSlice[] => ak.asset.bookingAssets
+          ),
+          args as never
+        )
+      )
+    );
     //@ts-expect-error missing vitest type
     db.asset.findMany.mockImplementation(
       // why: the propagation asks which new members were archived (issue
@@ -8285,6 +8439,202 @@ describe("updateKitAssets - kit-booking propagation scope", () => {
       ]),
       expect.anything()
     );
+  });
+});
+
+/**
+ * Which bookings a new kit member joins: the ones that hold the kit, read
+ * under the kit lock in the membership transaction, and confirmed again under
+ * the booking and kit locks when the member is propagated.
+ */
+describe("updateKitAssets - which bookings take a new member", () => {
+  beforeEach(() => {
+    vitest.clearAllMocks();
+  });
+
+  /** A slice of kit-1 that `member` holds on `bookingId`. */
+  const sliceOf = (member: string, bookingId: string): FixtureKitSlice => ({
+    assetId: member,
+    bookingId,
+    assetKitId: `ak-${member}`,
+    sourceKitId: "kit-1",
+    booking: { id: bookingId, status: BookingStatus.RESERVED },
+  });
+
+  /**
+   * Kit-1 as the page read it, and the kit's slices at each later read.
+   *
+   * @param args.members - The kit's members when the page read it
+   * @param args.slicesReadBeforeLock - The slices the page read showed
+   * @param args.slicesUnderMembershipLock - The slices under the membership
+   *   transaction's kit lock
+   * @param args.slicesAtPropagation - The slices once the membership has
+   *   committed, read under the propagation's booking and kit locks
+   */
+  function arrange({
+    members,
+    slicesReadBeforeLock,
+    slicesUnderMembershipLock,
+    slicesAtPropagation,
+  }: {
+    members: string[];
+    slicesReadBeforeLock: FixtureKitSlice[];
+    slicesUnderMembershipLock: FixtureKitSlice[];
+    slicesAtPropagation: FixtureKitSlice[];
+  }) {
+    //@ts-expect-error missing vitest type
+    db.kit.findUniqueOrThrow.mockResolvedValue({
+      id: "kit-1",
+      name: "Kit 1",
+      status: KitStatus.AVAILABLE,
+      location: null,
+      custody: null,
+      assetKits: members.map((member) => ({
+        id: `ak-${member}`,
+        kitId: "kit-1",
+        quantity: 1,
+        asset: {
+          id: member,
+          title: member,
+          type: AssetType.INDIVIDUAL,
+          unitOfMeasure: null,
+          assetKits: [{ kitId: "kit-1" }],
+          bookingAssets: slicesReadBeforeLock
+            .filter((slice) => slice.assetId === member)
+            .map((slice) => ({ ...slice, id: `ba-${slice.bookingId}` })),
+        },
+      })),
+    });
+    // why: the membership transaction reads the kit's bookings by status; the
+    // propagation reads them again by booking id. Each is answered from the
+    // kit's slices at that moment.
+    answerBookingAssetReads((args) =>
+      Promise.resolve(
+        kitSlicesMatching(
+          args?.where?.bookingId
+            ? slicesAtPropagation
+            : slicesUnderMembershipLock,
+          args as never
+        )
+      )
+    );
+    //@ts-expect-error missing vitest type
+    db.asset.findMany.mockImplementation(
+      // why: no new member is archived or out of service; every other read
+      // gets the submitted assets.
+      (args?: {
+        where?: {
+          archivedAt?: { not?: null } | null;
+          outOfServiceAt?: unknown;
+        };
+      }) =>
+        Promise.resolve(
+          args?.where?.archivedAt?.not === null || args?.where?.outOfServiceAt
+            ? []
+            : ["newcomer", ...members].map((id) => ({
+                id,
+                title: id,
+                type: AssetType.INDIVIDUAL,
+                quantity: null,
+                unitOfMeasure: null,
+                assetKits: id === "newcomer" ? [] : [{ kitId: "kit-1" }],
+                custody: [],
+                bookingAssets: [],
+                assetLocations: [],
+              }))
+        )
+    );
+    //@ts-expect-error missing vitest type
+    db.assetKit.findMany.mockImplementation(
+      // why: the propagation reads back the membership the insert created for
+      // the newcomer; no other membership read finds a row here.
+      (args?: { where?: { assetId?: { in?: string[] } } }) =>
+        Promise.resolve(
+          args?.where?.assetId?.in?.includes("newcomer")
+            ? [{ id: "ak-newcomer", assetId: "newcomer", quantity: 1 }]
+            : []
+        )
+    );
+    const assetKitFindMany = db.assetKit.findMany as ReturnType<
+      typeof vitest.fn
+    >;
+    onTestFinished(() => {
+      assetKitFindMany.mockResolvedValue([]);
+    });
+  }
+
+  /** Booking ids that received a propagated row. */
+  function propagatedBookingIds(): string[] {
+    const calls = (db.bookingAsset.createMany as ReturnType<typeof vitest.fn>)
+      .mock.calls as Array<[{ data: Array<{ bookingId: string }> }]>;
+    return calls.flatMap(([arg]) => arg.data.map((row) => row.bookingId));
+  }
+
+  async function submit(assetIds: string[]) {
+    const { updateKitAssets } = await import("./service.server");
+    await updateKitAssets({
+      kitId: "kit-1",
+      assetIds,
+      userId: "user-1",
+      organizationId: "org-1",
+      request: new Request("http://test.com"),
+    });
+  }
+
+  it("leaves out a booking that dropped the kit before the membership locked it", async () => {
+    // The page read the kit on two bookings; one dropped it before the
+    // membership transaction took the kit lock.
+    arrange({
+      members: ["sitting"],
+      slicesReadBeforeLock: [
+        sliceOf("sitting", "booking-kept"),
+        sliceOf("sitting", "booking-gone"),
+      ],
+      slicesUnderMembershipLock: [sliceOf("sitting", "booking-kept")],
+      slicesAtPropagation: [sliceOf("sitting", "booking-kept")],
+    });
+
+    await submit(["sitting", "newcomer"]);
+
+    expect(propagatedBookingIds()).toEqual(["booking-kept"]);
+  });
+
+  it("leaves out a booking that dropped the kit after the membership committed", async () => {
+    // Both held the kit under the membership lock; one dropped it before the
+    // propagation locked the bookings and the kit.
+    arrange({
+      members: ["sitting"],
+      slicesReadBeforeLock: [
+        sliceOf("sitting", "booking-kept"),
+        sliceOf("sitting", "booking-gone"),
+      ],
+      slicesUnderMembershipLock: [
+        sliceOf("sitting", "booking-kept"),
+        sliceOf("sitting", "booking-gone"),
+      ],
+      slicesAtPropagation: [sliceOf("sitting", "booking-kept")],
+    });
+
+    await submit(["sitting", "newcomer"]);
+
+    expect(propagatedBookingIds()).toEqual(["booking-kept"]);
+  });
+
+  it("still gives the newcomer to a booking whose every kit slice was of a member this edit removed", async () => {
+    // A full swap: `outgoing` leaves the kit and `newcomer` joins it in one
+    // edit. The booking's only slice of the kit was the outgoing member's,
+    // which left with its membership, so it holds no slice of the kit when
+    // the propagation reads it again, and still holds the kit.
+    arrange({
+      members: ["outgoing"],
+      slicesReadBeforeLock: [sliceOf("outgoing", "booking-swap")],
+      slicesUnderMembershipLock: [sliceOf("outgoing", "booking-swap")],
+      slicesAtPropagation: [],
+    });
+
+    await submit(["newcomer"]);
+
+    expect(propagatedBookingIds()).toEqual(["booking-swap"]);
   });
 });
 
@@ -8481,11 +8831,24 @@ describe("updateKitAssets - CHECKED_OUT stamp is booking-derived, not Kit.status
   ) {
     const { extraBookings = [], priorSlices } = options;
 
+    // The sitting member's slices of this kit, one per booking that holds it.
+    const kitSlices: FixtureKitSlice[] = [
+      { id: "booking-1", status: existingBookingStatus },
+      ...extraBookings,
+    ].map((booking) => ({
+      assetId: "sitting-member",
+      bookingId: booking.id,
+      assetKitId: "ak-sitting",
+      sourceKitId: "kit-1",
+      booking,
+    }));
+
     // why: the service reads this kit's pre-existing slices to decide, per
-    // booking, whether the whole kit left it. Discriminated on the `select`
-    // because `updateKitAssets` also calls `bookingAsset.findMany` for
-    // detachment impact and planning-booking removal, and those must keep
-    // seeing the empty default — no other call site selects `checkedOutAt`.
+    // booking, whether the whole kit left it, and reads which bookings hold
+    // the kit under its locks (`kitSlicesMatching`). Discriminated on the
+    // `select` and the `sourceKitId` filter because `updateKitAssets` also
+    // calls `bookingAsset.findMany` for detachment impact and planning-booking
+    // removal, and those must keep seeing the empty default.
     const slices: PriorSlice[] = priorSlices ?? [
       {
         bookingId: "booking-1",
@@ -8493,9 +8856,12 @@ describe("updateKitAssets - CHECKED_OUT stamp is booking-derived, not Kit.status
         checkedInAt: null,
       },
     ];
-    //@ts-expect-error missing vitest type
-    db.bookingAsset.findMany.mockImplementation((args) =>
-      Promise.resolve(args?.select?.checkedOutAt ? slices : [])
+    answerBookingAssetReads((args) =>
+      Promise.resolve(
+        args?.select?.checkedOutAt
+          ? slices
+          : kitSlicesMatching(kitSlices, args as never)
+      )
     );
 
     // why: the service locks each live booking row and re-reads its status
@@ -8528,26 +8894,11 @@ describe("updateKitAssets - CHECKED_OUT stamp is booking-derived, not Kit.status
             type: AssetType.INDIVIDUAL,
             unitOfMeasure: null,
             assetKits: [{ kitId: "kit-1" }],
-            bookingAssets: [
-              {
-                id: "ba-sitting",
-                bookingId: "booking-1",
-                assetId: "sitting-member",
-                assetKitId: "ak-sitting",
-                sourceKitId: "kit-1",
-                quantity: 1,
-                booking: { id: "booking-1", status: existingBookingStatus },
-              },
-              ...extraBookings.map((b) => ({
-                id: `ba-sitting-${b.id}`,
-                bookingId: b.id,
-                assetId: "sitting-member",
-                assetKitId: "ak-sitting",
-                sourceKitId: "kit-1",
-                quantity: 1,
-                booking: { id: b.id, status: b.status },
-              })),
-            ],
+            bookingAssets: kitSlices.map((slice) => ({
+              ...slice,
+              id: `ba-sitting-${slice.bookingId}`,
+              quantity: 1,
+            })),
           },
         },
       ],
