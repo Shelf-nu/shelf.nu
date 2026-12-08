@@ -65,7 +65,10 @@ import { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
 import { wrapBookingStatusForNote } from "~/utils/markdoc-wrappers";
 import { scheduler } from "~/utils/scheduler.server";
-import { BOOKING_SCHEDULER_EVENTS_ENUM } from "./constants";
+import {
+  BOOKING_INCLUDE_FOR_EMAIL,
+  BOOKING_SCHEDULER_EVENTS_ENUM,
+} from "./constants";
 import { sendBookingUpdatedEmail } from "./email-helpers";
 import { getBookingNotificationRecipients } from "./notification-recipients.server";
 import { hashRequest } from "./request-version.server";
@@ -28485,6 +28488,42 @@ describe("booking emails name who acted", () => {
       });
 
       expectSubjects(["🔔 Checkin reminder (Test Booking) - shelf.nu"]);
+    });
+
+    it("queues the overdue job before reading the booking for the reminder", async () => {
+      const reserved = mockReservedBookingEndingSoon(59);
+      const read = vitest.mocked(db.booking.findUniqueOrThrow);
+      const readBooking = read.getMockImplementation();
+      // why: only the reminder's own read fails, after the check-out committed.
+      read.mockImplementation(((args: { include?: unknown }) =>
+        args?.include === BOOKING_INCLUDE_FOR_EMAIL
+          ? Promise.reject(new Error("read failed"))
+          : Promise.resolve(reserved)) as never);
+
+      try {
+        await expect(
+          checkoutBooking({
+            id: "booking-1",
+            organizationId: "org-1",
+            hints: mockClientHints,
+            from: reserved.from,
+            to: reserved.to,
+            userId: "user-1",
+            provenance: { surface: "web", method: "quick" },
+          })
+        ).rejects.toThrow();
+
+        expect(scheduler.sendAfter).toHaveBeenCalledWith(
+          "booking-queue",
+          expect.objectContaining({
+            eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueHandler,
+          }),
+          {},
+          reserved.to
+        );
+      } finally {
+        read.mockImplementation(readBooking as never);
+      }
     });
 
     it("emails but does not push the custodian who checks out themself", async () => {

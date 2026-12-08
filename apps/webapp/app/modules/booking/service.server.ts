@@ -3218,12 +3218,19 @@ async function scheduleCheckinReminderForBooking(
     effectiveTo.getTime() - Date.now() < ONE_HOUR;
 
   // For any checkout (early or not), what matters is time until check-in.
-  /**
-   * If less than 1 hour until check-in time, then
-   * send checkin reminder immediately.
-   * We also schedule the overdue handler for the booking
-   */
+  // Under an hour left: schedule the overdue job first, then send the
+  // reminder now, so a failed reminder never costs the overdue flip.
   if (lessThanOneHourToCheckin) {
+    await scheduleNextBookingJob({
+      data: {
+        id: booking.id,
+        hints,
+        eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueHandler,
+      },
+      when: new Date(effectiveTo),
+      expected,
+    });
+
     // Re-hydrate the email-shaped booking only when we actually need to email.
     // BOOKING_INCLUDE_FOR_EMAIL carries `_count.bookingAssets` used for the email body.
     const bookingForEmail = await db.booking.findUniqueOrThrow({
@@ -3239,17 +3246,6 @@ async function scheduleCheckinReminderForBooking(
       organizationId,
       { actorUserId }
     );
-
-    const when = new Date(effectiveTo);
-    await scheduleNextBookingJob({
-      data: {
-        id: booking.id,
-        hints,
-        eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueHandler,
-      },
-      when,
-      expected,
-    });
   } else {
     /**
      * If the checkout is performed more than 1 hour before booking.to
