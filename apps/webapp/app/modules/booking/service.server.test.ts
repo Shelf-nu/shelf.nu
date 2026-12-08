@@ -10261,6 +10261,33 @@ describe("cancelBooking", () => {
     expect(result).toEqual(cancelledBooking);
   });
 
+  it("refuses a booking checked out since it was read, and writes nothing", async () => {
+    // Read as RESERVED, so nothing would be handed back; the row lock then
+    // reads ONGOING, a check-out having committed in between. Cancelling on
+    // the stale read would leave its assets checked out on a closed booking.
+    const mockBooking = {
+      ...mockBookingData,
+      status: BookingStatus.RESERVED,
+      bookingAssets: [],
+    };
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue(mockBooking);
+    vitest
+      .mocked(db.$queryRaw)
+      .mockResolvedValueOnce([
+        { id: mockBooking.id, status: BookingStatus.ONGOING },
+      ]);
+
+    await expect(
+      cancelBooking({
+        id: mockBooking.id,
+        organizationId: "org-1",
+        hints: mockClientHints,
+      })
+    ).rejects.toMatchObject({ status: 400 });
+    expect(db.booking.update).not.toHaveBeenCalled();
+  });
+
   it("should throw error when booking is already COMPLETE", async () => {
     expect.assertions(1);
 

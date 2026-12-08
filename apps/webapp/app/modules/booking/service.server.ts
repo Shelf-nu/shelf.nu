@@ -9352,7 +9352,12 @@ export async function partialCheckinBooking({
       pendingAfter: number;
     };
 
+    const submittedDispositions = dispositions;
     const txResult = await lockOrderedTransaction(async (tx) => {
+      // A copy per run: the loop below writes the default of a bare quantity
+      // scan onto its disposition, and a run that starts again has to work
+      // that default out from what is out by then.
+      const dispositions = submittedDispositions.map((d) => ({ ...d }));
       // The lock order (`out-of-service-guard.server.ts`) before the first
       // write: this booking and the planning bookings that can lose kit
       // slices to units destroyed here, then the booking's kits, then the
@@ -14025,6 +14030,45 @@ export async function createKitBookingNote({
 }
 
 /**
+ * Refuses a booking end whose booking changed sides since it was read.
+ *
+ * Cancel and delete decide before their transaction, from the status they
+ * read, whether a booking hands assets and kits back. A check-out or check-in
+ * committing in between would leave assets checked out on a closed booking,
+ * or hand back ones another booking now holds. Asked right after the booking
+ * row locks, with the statuses those locks read.
+ *
+ * @param lockedStatusById - Each locked booking's status, as its lock read it
+ * @param bookings - The bookings as read before the transaction
+ * @throws {ShelfError} 400 when a booking moved between checked out and not
+ */
+function assertBookingsUnchangedSinceRead(
+  lockedStatusById: Map<string, BookingStatus>,
+  bookings: Array<{ id: string; status: BookingStatus }>
+): void {
+  const isOut = (status: BookingStatus) =>
+    status === BookingStatus.ONGOING || status === BookingStatus.OVERDUE;
+  const changed = bookings.filter((booking) => {
+    const lockedStatus = lockedStatusById.get(booking.id);
+    return (
+      lockedStatus !== undefined &&
+      isOut(lockedStatus) !== isOut(booking.status)
+    );
+  });
+  if (changed.length > 0) {
+    throw new ShelfError({
+      cause: null,
+      label,
+      message:
+        "A booking changed while this was being saved. Please refresh the page and try again.",
+      status: 400,
+      shouldBeCaptured: false,
+      additionalData: { bookingIds: changed.map((booking) => booking.id) },
+    });
+  }
+}
+
+/**
  * Moves a booking to ARCHIVED.
  *
  * Two entry points share this write. A plain archive takes a booking that is
@@ -14260,10 +14304,13 @@ export async function cancelBooking({
     const booking = await db.$transaction(async (tx) => {
       // The lock order (`out-of-service-guard.server.ts`) before the first
       // write: the booking, then the kits and assets its end hands back.
-      await lockBookingsForUpdate(tx, {
-        bookingIds: [bookingFound.id],
-        organizationId,
-      });
+      assertBookingsUnchangedSinceRead(
+        await lockBookingsForUpdate(tx, {
+          bookingIds: [bookingFound.id],
+          organizationId,
+        }),
+        [bookingFound]
+      );
       if (bookingFound.status !== BookingStatus.RESERVED) {
         await lockKitsForHolderCheck(tx, { kitIds, organizationId });
         await lockAssetsForArchiveGuard(
@@ -19048,10 +19095,13 @@ export async function bulkDeleteBookings({
     await db.$transaction(async (tx) => {
       // The lock order (`out-of-service-guard.server.ts`) before the first
       // write: the bookings, then the kits and assets they hand back.
-      await lockBookingsForUpdate(tx, {
-        bookingIds: bookings.map((booking) => booking.id),
-        organizationId,
-      });
+      assertBookingsUnchangedSinceRead(
+        await lockBookingsForUpdate(tx, {
+          bookingIds: bookings.map((booking) => booking.id),
+          organizationId,
+        }),
+        bookings
+      );
       await lockKitsForHolderCheck(tx, {
         kitIds: releasedKitIds,
         organizationId,
@@ -19575,10 +19625,13 @@ export async function bulkCancelBookings({
     await db.$transaction(async (tx) => {
       // The lock order (`out-of-service-guard.server.ts`) before the first
       // write: the bookings, then the kits and assets they hand back.
-      await lockBookingsForUpdate(tx, {
-        bookingIds: bookings.map((b) => b.id),
-        organizationId,
-      });
+      assertBookingsUnchangedSinceRead(
+        await lockBookingsForUpdate(tx, {
+          bookingIds: bookings.map((b) => b.id),
+          organizationId,
+        }),
+        bookings
+      );
       await lockKitsForHolderCheck(tx, {
         kitIds: releasedKitIds,
         organizationId,
