@@ -13,7 +13,10 @@ import { describe, expect, it, vi } from "vitest";
 import type { ScanListItems } from "~/atoms/qr-scanner";
 import type { AssetFromQr } from "~/routes/api+/get-scanned-item.$qrId";
 
-import { buildFulfilReservationsBlockers } from "./fulfil-reservations-blockers";
+import {
+  buildFulfilReservationsBlockers,
+  sentOutAssetKitIdsOf,
+} from "./fulfil-reservations-blockers";
 import type { ScanBlockers } from "./scan-blocker-helpers";
 
 /** Every blocker the drawer declares, in order. */
@@ -42,7 +45,11 @@ function assetItem(asset: Partial<AssetFromQr> & { id: string }) {
   };
 }
 
-/** A scanned kit row whose members are in service unless overridden. */
+/**
+ * A scanned kit row whose members are in service unless overridden. Member
+ * `i` of kit `id` is the asset `${id}-m${i}`, in the membership
+ * `ak-${id}-m${i}`.
+ */
 function kitItem(
   id: string,
   members: { archivedAt?: string | null; outOfServiceAt?: string | null }[]
@@ -53,6 +60,7 @@ function kitItem(
       id,
       status: "AVAILABLE",
       assetKits: members.map((m, i) => ({
+        id: `ak-${id}-m${i}`,
         asset: {
           id: `${id}-m${i}`,
           title: `${id} member ${i}`,
@@ -65,11 +73,17 @@ function kitItem(
   };
 }
 
+/** A slice of the booking that has left: standalone, or of a membership. */
+const sentOut = (assetKitId: string | null) => ({
+  assetKitId,
+  checkedOutAt: new Date(OUT),
+});
+
 /** Builds with spies so resolve wiring can be asserted too. */
 function build(
   items: ScanListItems,
   kitMemberScanIds: string[] = [],
-  sentOutAssetIds: string[] = []
+  sentOutSlices: ReturnType<typeof sentOut>[] = []
 ) {
   // why: the drawer passes jotai atom setters; a spy records what is dropped
   const removeAssetsFromList = vi.fn();
@@ -78,7 +92,7 @@ function build(
     ...buildFulfilReservationsBlockers({
       items,
       kitMemberScanIds,
-      sentOutAssetIds: new Set(sentOutAssetIds),
+      sentOutAssetKitIds: sentOutAssetKitIdsOf(sentOutSlices),
       removeAssetsFromList,
       removeItemsFromList,
     }),
@@ -152,15 +166,35 @@ describe("buildFulfilReservationsBlockers", () => {
     expect(removedBy(built.removeItemsFromList)).toEqual(["qr1"]);
   });
 
-  it("kits-with-out-of-service-assets: a member the booking already sent out does not hold the kit back", () => {
-    // Sent out (and since returned) before it went out of service, as the
-    // server's kit guard exempts it. The other member is in service.
+  it("kits-with-out-of-service-assets: a member the booking already sent out with the kit does not hold it back", () => {
+    // Sent out (and since returned) as a slice of this kit, before it went
+    // out of service. The other member is in service.
     const built = build(
       { qr1: kitItem("k1", [{}, { outOfServiceAt: OUT }]) },
       [],
-      ["k1-m1"]
+      [sentOut("ak-k1-m1")]
     );
     expect(activeIds(built)).toEqual([]);
+  });
+
+  it("kits-with-out-of-service-assets: a member the booking sent out only on its own still holds the kit back", () => {
+    // The member went out on a standalone slice before it joined the kit; its
+    // slice of the kit has not gone out, and the check-out refuses it.
+    const built = build(
+      { qr1: kitItem("k1", [{}, { outOfServiceAt: OUT }]) },
+      [],
+      [sentOut(null)]
+    );
+    expect(activeIds(built)).toEqual(["kits-with-out-of-service-assets"]);
+  });
+
+  it("kits-with-out-of-service-assets: a member sent out with another kit still holds this one back", () => {
+    const built = build(
+      { qr1: kitItem("k1", [{}, { outOfServiceAt: OUT }]) },
+      [],
+      [sentOut("ak-k2-m1")]
+    );
+    expect(activeIds(built)).toEqual(["kits-with-out-of-service-assets"]);
   });
 
   it("kits-with-out-of-service-assets: a sent-out member does not excuse another one still to go", () => {
@@ -169,7 +203,7 @@ describe("buildFulfilReservationsBlockers", () => {
         qr1: kitItem("k1", [{ outOfServiceAt: OUT }, { outOfServiceAt: OUT }]),
       },
       [],
-      ["k1-m1"]
+      [sentOut("ak-k1-m1")]
     );
     expect(activeIds(built)).toEqual(["kits-with-out-of-service-assets"]);
   });

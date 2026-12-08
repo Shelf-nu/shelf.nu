@@ -37,21 +37,42 @@ export type FulfilReservationsBlockerArgs = ScanBlockerRemovers & {
    */
   kitMemberScanIds: string[];
   /**
-   * Assets this booking has sent out, whether they came back or not (a slice
-   * of theirs carries `checkedOutAt`). Such a member started before it went
-   * out of service, so it does not hold its kit back, as on the server
-   * (`outOfServiceKitMemberWhere`).
+   * Kit memberships (`AssetKit` ids) this booking has sent out as kit slices,
+   * whether they came back or not (the slice carries `checkedOutAt` and names
+   * the membership). Such a member went out with that kit before it went out
+   * of service, so it does not hold the kit back. A member the booking sent
+   * out only on its own still has its slice of the kit to go out, and the
+   * check-out refuses that slice.
    */
-  sentOutAssetIds: ReadonlySet<string>;
+  sentOutAssetKitIds: ReadonlySet<string>;
 };
+
+/**
+ * The kit memberships a booking has sent out as kit slices: the `AssetKit` id
+ * of every slice that carries one and has left, whether it came back or not.
+ * A standalone slice names no membership, so a member sent out only on its
+ * own is not among them.
+ *
+ * @param slices - The booking's slices
+ * @returns The memberships' `AssetKit` ids
+ */
+export function sentOutAssetKitIdsOf(
+  slices: Array<{ assetKitId: string | null; checkedOutAt: unknown }>
+): Set<string> {
+  return new Set(
+    slices.flatMap((slice) =>
+      slice.checkedOutAt && slice.assetKitId ? [slice.assetKitId] : []
+    )
+  );
+}
 
 /**
  * Blockers for the fulfil-reservations drawer.
  *
  * An out-of-service asset cannot be checked out, and a kit holding one cannot
  * either: the kit goes out whole. Both are refused by the server, which takes
- * the whole check-out with them. A member this booking already sent out does
- * not hold its kit back.
+ * the whole check-out with them. A member this booking already sent out as
+ * part of the same kit does not hold that kit back.
  *
  * @param args - The scanned rows, the split kit members and the removers
  * @returns The blocker configs, in display order
@@ -59,7 +80,7 @@ export type FulfilReservationsBlockerArgs = ScanBlockerRemovers & {
 export function buildFulfilReservationsBlockers({
   items,
   kitMemberScanIds,
-  sentOutAssetIds,
+  sentOutAssetKitIds,
   removeAssetsFromList,
   removeItemsFromList,
 }: FulfilReservationsBlockerArgs): ScanBlockers {
@@ -88,7 +109,8 @@ export function buildFulfilReservationsBlockers({
         items,
         kitIdsWithOutOfServiceAssetsOf(
           kitsOf(items),
-          (member) => !sentOutAssetIds.has(member.id)
+          (_member, membership) =>
+            !sentOutAssetKitIds.has(membership.assetKitId)
         )
       ),
       removeItemsFromList,

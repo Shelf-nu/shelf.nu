@@ -116,7 +116,10 @@ import {
   ScanSubmitFailureAlert,
 } from "../scan-submit-failure-alert";
 import { ScannedAssetIdentifiers } from "../scanned-asset-identifiers";
-import { buildFulfilReservationsBlockers } from "./fulfil-reservations-blockers";
+import {
+  buildFulfilReservationsBlockers,
+  sentOutAssetKitIdsOf,
+} from "./fulfil-reservations-blockers";
 
 /**
  * Zod schema for the fulfil-and-checkout form payload.
@@ -364,17 +367,13 @@ export default function FulfilReservationsDrawer({
   );
 
   /**
-   * Assets this booking has sent out, returned or not, read from the route's
-   * booking. A kit member among them does not hold its kit back.
+   * Kit memberships this booking has sent out as kit slices, returned or not,
+   * read from the route's booking. A member sent out with its kit does not
+   * hold that kit back; one sent out only on its own does.
    */
   const bookingSlices = useLoaderData<typeof loader>().booking.bookingAssets;
-  const sentOutAssetIds = useMemo(
-    () =>
-      new Set(
-        bookingSlices
-          .filter((slice) => slice.checkedOutAt)
-          .map((slice) => slice.assetId)
-      ),
+  const sentOutAssetKitIds = useMemo(
+    () => sentOutAssetKitIdsOf(bookingSlices),
     [bookingSlices]
   );
 
@@ -422,7 +421,7 @@ export default function FulfilReservationsDrawer({
   const { blockerConfigs } = buildFulfilReservationsBlockers({
     items,
     kitMemberScanIds,
-    sentOutAssetIds,
+    sentOutAssetKitIds,
     removeAssetsFromList,
     removeItemsFromList,
   });
