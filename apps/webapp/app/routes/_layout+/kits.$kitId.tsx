@@ -432,8 +432,10 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
             const updatedKit = await tx.kit.update({
               where: { id: kitId, organizationId },
               data: {
-                // Remove the pivot row that links this asset to the kit.
-                assetKits: { deleteMany: { assetId } },
+                // Remove the pivot rows read above, by id: only those went
+                // through the booking and placement cleanup. A membership
+                // added since that read is left in the kit untouched.
+                assetKits: { deleteMany: { id: { in: assetKitIds } } },
               },
               select: {
                 name: true,
