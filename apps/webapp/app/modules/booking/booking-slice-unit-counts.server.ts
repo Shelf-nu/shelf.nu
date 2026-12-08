@@ -151,9 +151,9 @@ type SliceDispositionLog = {
  * Untagged logs name neither a slice nor a trip, so the same logs can come
  * from different histories and no placement is right for all of them: when a
  * slice that went out again returned on every trip while a sibling is still
- * out, the sibling can read back. Every check-in writer tags its logs, so
- * only bookings holding logs written before slices were tagged can meet this,
- * and the server's check-in bounds stay exact at the asset level.
+ * out, the sibling can read back. A log is untagged when it was written before
+ * slices were tagged, when a check-in's units fit on no slice, or when its
+ * slice is removed from the booking (the foreign key sets it to NULL).
  *
  * @param rows - The asset's slices on the booking
  * @param logs - The asset's disposition logs over every trip
