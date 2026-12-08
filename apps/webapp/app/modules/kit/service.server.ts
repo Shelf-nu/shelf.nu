@@ -421,6 +421,9 @@ export type RemovedPlanningBookingSlice = {
  * @param options.organizationId Acting org — rows outside it are never touched
  * @param options.lockedBookingIds The bookings the transaction locked first;
  *   leave out to have this lock them
+ * @param options.alsoLockKitIds Kits to lock with the memberships' kits when
+ *   this takes the locks itself: kits the transaction writes later that may
+ *   hold none of these memberships
  * @throws {LockSetChangedError} When a planning booking it would write to
  *   is not among the locked ones: it took the kit after they were read
  * @param options.reason What removed the membership — picks the note wording.
@@ -438,11 +441,13 @@ export async function removeKitSlicesFromPlanningBookings(
     actorUserId,
     organizationId,
     lockedBookingIds,
+    alsoLockKitIds = [],
     reason = "membership-removed",
   }: {
     actorUserId: string;
     organizationId: string;
     lockedBookingIds?: ReadonlySet<string>;
+    alsoLockKitIds?: string[];
     reason?: "membership-removed" | "kit-deleted" | "units-not-returned";
   }
 ): Promise<RemovedPlanningBookingSlice[]> {
@@ -458,7 +463,7 @@ export async function removeKitSlicesFromPlanningBookings(
         });
       const locks = await lockForKitSliceRemoval(tx, {
         assetKitIds,
-        kitIds: memberships.map((ak) => ak.kitId),
+        kitIds: [...memberships.map((ak) => ak.kitId), ...alsoLockKitIds],
         assetIds: memberships.map((ak) => ak.assetId),
         organizationId,
       });
@@ -3440,6 +3445,7 @@ async function performKitDeletion({
     `${kitCustodyId}:${assetId}`;
 
   await lockOrderedTransaction(async (tx) => {
+    releasedQty.clear();
     const kitCustodyIds = inCustodyKits
       .map((k) => k.custody?.id)
       .filter((id): id is string => Boolean(id));
@@ -3548,11 +3554,13 @@ async function performKitDeletion({
     // Runs before the merge so that only surviving rows are merged.
     // Its first lock in this transaction: it locks the planning bookings
     // that lose these slices, then the kits and their members, in the lock
-    // order (`out-of-service-guard.server.ts`). A kit with no member has
-    // nothing to remove, and the delete below locks it.
+    // order (`out-of-service-guard.server.ts`). Every kit being deleted is
+    // locked there, a kit with no member too, so the delete below takes no
+    // kit row after an asset row.
     await removeKitSlicesFromPlanningBookings(tx, aksToDeleteIds, {
       actorUserId: userId,
       organizationId,
+      alsoLockKitIds: kitIdsToDelete,
       // The asset never left the kit here — the kit stopped existing.
       reason: "kit-deleted",
     });
@@ -7003,9 +7011,10 @@ export async function updateKitAssets({
      * transaction). Completed under the kit row lock inside that
      * transaction, with any booking that took the kit since this read.
      */
-    let bookingsToUpdate = kitBookings.filter((b) =>
+    const bookingsReadBeforeLock = kitBookings.filter((b) =>
       ADDABLE_BOOKING_STATUSES.includes(b.status)
     );
+    let bookingsToUpdate = bookingsReadBeforeLock;
 
     /**
      * Nothing new starts on an out-of-service asset. A new member inherits the
@@ -7142,7 +7151,7 @@ export async function updateKitAssets({
       bookingsToUpdate = [
         ...new Map(
           [
-            ...bookingsToUpdate,
+            ...bookingsReadBeforeLock,
             ...lockedKitSlices.map((slice) => slice.booking),
           ].map((booking) => [booking.id, booking] as const)
         ).values(),
