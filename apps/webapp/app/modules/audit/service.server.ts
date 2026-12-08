@@ -10,6 +10,7 @@ import type {
 import type { UserOrganization } from "@prisma/client";
 import type { ITXClientDenyList } from "@prisma/client/runtime/library";
 import { deleteConfirmationMatches } from "@shelf/labels";
+import chunk from "lodash/chunk";
 import { z } from "zod";
 
 import type { SortingDirection } from "~/components/list/filters/sort-by";
@@ -35,7 +36,11 @@ import type { ClientHint } from "~/utils/client-hints";
 import type { RawFormatPrefs } from "~/utils/date-format";
 import { assertBulkDeleteConfirmed } from "~/utils/delete-confirmation.server";
 import type { ErrorLabel } from "~/utils/error";
-import { isLikeShelfError, ShelfError } from "~/utils/error";
+import {
+  isHandledClientError,
+  isLikeShelfError,
+  ShelfError,
+} from "~/utils/error";
 import { getRedirectUrlFromRequest } from "~/utils/http";
 import { ALL_SELECTED_KEY, resolveListSort } from "~/utils/list";
 import { Logger } from "~/utils/logger";
@@ -3899,9 +3904,184 @@ export async function getPendingAuditsForOrganization({
 }
 
 /**
- * Adds assets to an existing pending audit.
- * Skips assets that are already in the audit.
- * Creates automatic activity note with counts.
+ * Audit asset rows written per transaction when assets are added to an
+ * existing audit. A selection may cover a whole workspace, so its rows (and
+ * the event and note per asset) are written in transactions of this size:
+ * each one holds a pooled connection and the audit row's lock for a bounded
+ * time, however many assets are added.
+ */
+export const AUDIT_ASSET_WRITE_CHUNK_SIZE = 1_000;
+
+/**
+ * Writes expected rows for `assetIds` into a pending audit, inside `tx`.
+ *
+ * Skips assets already in the audit, proves the rest belong to the workspace,
+ * inserts their rows with an expected-quantity snapshot, raises the audit's
+ * counts by the rows it inserted (refusing unless the audit is still
+ * pending), and records one event and one timeline note per asset. A row another
+ * writer inserted between the duplicate read and the insert is skipped and
+ * left to that writer's count.
+ *
+ * @param tx - The transaction the rows commit or roll back with
+ * @param args.auditSessionId - The audit receiving the assets
+ * @param args.assetIds - Assets to add, without repeats
+ * @param args.organizationId - The caller's workspace
+ * @param args.userId - Who adds them (event actor and note author)
+ * @param args.audit - The audit's id, name and stored scope (for notes and
+ *   the expected-quantity snapshot)
+ * @returns The ids of the assets this call inserted
+ * @throws {ShelfError} When an asset is outside the workspace or the audit is
+ *   no longer pending
+ */
+async function writeExpectedAuditAssets(
+  tx: Omit<ExtendedPrismaClient, ITXClientDenyList>,
+  {
+    auditSessionId,
+    assetIds,
+    organizationId,
+    userId,
+    audit,
+  }: {
+    auditSessionId: string;
+    assetIds: string[];
+    organizationId: string;
+    userId: string;
+    audit: { id: string; name: string; scopeMeta: unknown };
+  }
+): Promise<string[]> {
+  const existing = await tx.auditAsset.findMany({
+    where: { auditSessionId, assetId: { in: assetIds } },
+    select: { assetId: true },
+  });
+  const existingIds = new Set(existing.map((row) => row.assetId));
+  const newIds = assetIds.filter((id) => !existingIds.has(id));
+  if (newIds.length === 0) return newIds;
+
+  // why: assetIds come from request input. Prove every one belongs to the
+  // caller's org before connecting them to the audit, so no request can
+  // attach another workspace's assets to its audit.
+  await assertAssetsBelongToOrg({ assetIds: newIds, organizationId }, tx);
+
+  const newAssets = await tx.asset.findMany({
+    // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: reads the unit snapshot of assets already proven to be in the org; an archived asset added to an audit is counted like any other
+    where: { id: { in: newIds }, organizationId },
+    select: { id: true, type: true, quantity: true },
+  });
+  const expectedQuantityById = await snapshotExpectedQuantities(
+    newAssets,
+    auditUnitScope(audit.scopeMeta),
+    tx
+  );
+
+  // A concurrent add can insert some of these rows between the read above and
+  // this write. Skip those conflicts and keep only the rows inserted here, so
+  // counts, events and notes cover each asset once.
+  const inserted = await tx.auditAsset.createManyAndReturn({
+    data: newIds.map((assetId) => ({
+      auditSessionId,
+      assetId,
+      expected: true,
+      status: AuditAssetStatus.PENDING,
+      expectedQuantity: expectedQuantityById.get(assetId) ?? null,
+    })),
+    skipDuplicates: true,
+    select: { assetId: true },
+  });
+  const insertedIds = inserted.map((row) => row.assetId);
+  if (insertedIds.length === 0) return insertedIds;
+
+  // Raise the counts only while the audit is still pending; a refusal rolls
+  // back these rows with it.
+  await updateAuditSessionWhileInStatus(tx, {
+    auditSessionId,
+    organizationId,
+    allowedStatuses: [AuditStatus.PENDING],
+    data: {
+      expectedAssetCount: { increment: insertedIds.length },
+      missingAssetCount: { increment: insertedIds.length },
+    },
+  });
+
+  await recordEvents(
+    insertedIds.map((assetId) => ({
+      organizationId,
+      actorUserId: userId,
+      action: "AUDIT_ASSETS_ADDED" as const,
+      entityType: "AUDIT" as const,
+      entityId: auditSessionId,
+      auditSessionId,
+      assetId,
+    })),
+    tx
+  );
+
+  await createAssetNotesForAuditAddition(
+    {
+      assetIds: insertedIds,
+      userId,
+      organizationId,
+      audit: { id: audit.id, name: audit.name },
+    },
+    tx
+  );
+
+  return insertedIds;
+}
+
+/**
+ * Adds assets to a pending audit in transactions of
+ * {@link AUDIT_ASSET_WRITE_CHUNK_SIZE} assets, each written by
+ * {@link writeExpectedAuditAssets}. A failure rolls back only its own chunk:
+ * earlier chunks stay, counts included, and running the add again skips them.
+ *
+ * @param args.assetIds - Assets to add; repeats and assets already in the
+ *   audit are skipped
+ * @param args.onChunkWritten - Called after each chunk commits, with the ids
+ *   it added and how many input ids it covered (added plus already present)
+ * @returns The ids of the assets added, in input order
+ * @throws {ShelfError} When a chunk fails; earlier chunks stay committed
+ */
+async function addExpectedAuditAssetsInChunks({
+  onChunkWritten,
+  assetIds,
+  ...args
+}: Parameters<typeof writeExpectedAuditAssets>[1] & {
+  onChunkWritten: (addedIds: string[], processedCount: number) => void;
+}): Promise<string[]> {
+  const added: string[] = [];
+  // One row per asset: a repeated id must not count, note or event twice.
+  const uniqueAssetIds = Array.from(new Set(assetIds));
+
+  for (const chunkIds of chunk(uniqueAssetIds, AUDIT_ASSET_WRITE_CHUNK_SIZE)) {
+    const chunkAdded = await db.$transaction(
+      (tx) => writeExpectedAuditAssets(tx, { ...args, assetIds: chunkIds }),
+      // A chunk writes up to its size in rows, events and notes; the 5s
+      // default is too short when the pool is busy.
+      LONG_TRANSACTION_OPTIONS
+    );
+
+    added.push(...chunkAdded);
+    onChunkWritten(chunkAdded, chunkIds.length);
+  }
+
+  return added;
+}
+
+/**
+ * Adds assets to an existing pending audit, skipping assets already in it.
+ *
+ * The rows are written in bounded transactions (see
+ * {@link addExpectedAuditAssetsInChunks}), so adding a whole workspace never
+ * holds one connection for long. One activity note on the audit sums up what
+ * was added. If a chunk fails, the assets added before it stay, the note
+ * records them, and the error says how many were added. A server failure
+ * suggests adding again, which skips them and adds the rest; a refusal (an
+ * asset outside the workspace, the audit no longer pending) keeps its own
+ * status and message, since a retry would be refused the same way.
+ *
+ * @returns How many assets were added and how many were already in the audit
+ * @throws {ShelfError} 404 when the audit is not in the workspace, 400 when it
+ *   is not pending, or when a chunk fails (with the count added before it)
  */
 export async function addAssetsToAudit({
   auditId,
@@ -3917,135 +4097,140 @@ export async function addAssetsToAudit({
   addedCount: number;
   skippedCount: number;
 }> {
-  return db.$transaction(
-    async (tx) => {
-      // Verify audit exists and is PENDING
-      const audit = await tx.auditSession.findUnique({
-        where: { id: auditId, organizationId },
-        select: { id: true, name: true, status: true, scopeMeta: true },
+  const audit = await db.auditSession.findUnique({
+    where: { id: auditId, organizationId },
+    select: { id: true, name: true, status: true, scopeMeta: true },
+  });
+
+  if (!audit) {
+    throw new ShelfError({
+      cause: null,
+      message: "Audit not found",
+      additionalData: { auditId, organizationId },
+      label,
+      status: 404,
+    });
+  }
+
+  if (audit.status !== AuditStatus.PENDING) {
+    throw new ShelfError({
+      cause: null,
+      message: "Can only add assets to pending audits",
+      additionalData: { auditId, status: audit.status },
+      label,
+      status: 400,
+    });
+  }
+
+  const addedIds: string[] = [];
+  /** Distinct input ids covered by committed chunks, added or already in. */
+  let processedCount = 0;
+  /** A repeated id is one asset: it is neither added twice nor "skipped". */
+  const requestedCount = new Set(assetIds).size;
+
+  /**
+   * One note on the audit for every asset added, however many chunks. Its
+   * skipped count is only the assets found already in the audit: after a
+   * failure, the ids no chunk reached are neither added nor skipped.
+   *
+   * The rows, their events and their asset notes are already committed, so a
+   * failure here is logged rather than thrown: the caller still learns what
+   * was added.
+   */
+  const writeSummaryNote = async () => {
+    if (addedIds.length === 0) return;
+    try {
+      await createAssetsAddedToAuditNote({
+        auditSessionId: auditId,
+        userId,
+        addedAssetIds: addedIds,
+        organizationId,
+        skippedCount: processedCount - addedIds.length,
+        tx: db,
       });
-
-      if (!audit) {
-        throw new ShelfError({
-          cause: null,
-          message: "Audit not found",
-          additionalData: { auditId, organizationId },
-          label,
-          status: 404,
-        });
-      }
-
-      if (audit.status !== AuditStatus.PENDING) {
-        throw new ShelfError({
-          cause: null,
-          message: "Can only add assets to pending audits",
-          additionalData: { auditId, status: audit.status },
-          label,
-          status: 400,
-        });
-      }
-
-      // Fetch existing audit assets to filter out duplicates
-      const existingAuditAssets = await tx.auditAsset.findMany({
-        where: {
-          auditSessionId: auditId,
-          assetId: { in: assetIds },
-        },
-        select: { assetId: true },
-      });
-
-      const existingAssetIds = new Set(
-        existingAuditAssets.map((aa) => aa.assetId)
-      );
-
-      // Filter out assets already in audit
-      const newAssetIds = assetIds.filter((id) => !existingAssetIds.has(id));
-
-      // Create new audit asset entries
-      if (newAssetIds.length > 0) {
-        // why: assetIds come from request input. Prove every one belongs to the
-        // caller's org before connecting them to the audit; otherwise an
-        // attacker could attach another tenant's assets to their own audit
-        // (cross-org IDOR on the create path; the singular createAuditSession
-        // already org-validates its assets, this is bulk parity).
-        await assertAssetsBelongToOrg(
-          { assetIds: newAssetIds, organizationId },
-          tx
-        );
-
-        const newAssets = await tx.asset.findMany({
-          // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: reads the unit snapshot of assets already proven to be in the org; an archived asset added to an audit is counted like any other
-          where: { id: { in: newAssetIds }, organizationId },
-          select: { id: true, type: true, quantity: true },
-        });
-        const expectedQuantityById = await snapshotExpectedQuantities(
-          newAssets,
-          auditUnitScope(audit.scopeMeta),
-          tx
-        );
-
-        await tx.auditAsset.createMany({
-          data: newAssetIds.map((assetId) => ({
-            auditSessionId: auditId,
-            assetId,
-            expected: true,
-            status: AuditAssetStatus.PENDING,
-            expectedQuantity: expectedQuantityById.get(assetId) ?? null,
-          })),
-        });
-
-        // Update audit session counts, only while it is still pending.
-        await updateAuditSessionWhileInStatus(tx, {
-          auditSessionId: auditId,
-          organizationId,
-          allowedStatuses: [AuditStatus.PENDING],
-          data: {
-            expectedAssetCount: { increment: newAssetIds.length },
-            missingAssetCount: { increment: newAssetIds.length },
-          },
-        });
-      }
-
-      const addedCount = newAssetIds.length;
-      const skippedCount = assetIds.length - addedCount;
-
-      // Create activity note with asset details
-      if (addedCount > 0) {
-        await createAssetsAddedToAuditNote({
-          auditSessionId: auditId,
-          userId,
-          addedAssetIds: newAssetIds,
-          organizationId,
-          skippedCount,
-          tx,
-        });
-
-        // Activity events: one AUDIT_ASSETS_ADDED per asset, inside the tx.
-        await recordEvents(
-          newAssetIds.map((assetId) => ({
+    } catch (cause) {
+      Logger.error(
+        new ShelfError({
+          cause,
+          message: "Failed to write the audit note for added assets",
+          additionalData: {
+            auditId,
             organizationId,
-            actorUserId: userId,
-            action: "AUDIT_ASSETS_ADDED",
-            entityType: "AUDIT",
-            entityId: auditId,
-            auditSessionId: auditId,
-            assetId,
-          })),
-          tx
-        );
+            addedCount: addedIds.length,
+          },
+          label,
+        })
+      );
+    }
+  };
 
-        await createAssetNotesForAuditAddition(
-          { assetIds: newAssetIds, userId, organizationId, audit },
-          tx
-        );
-      }
+  try {
+    await addExpectedAuditAssetsInChunks({
+      auditSessionId: auditId,
+      assetIds,
+      organizationId,
+      userId,
+      audit,
+      onChunkWritten: (ids, processed) => {
+        addedIds.push(...ids);
+        processedCount += processed;
+      },
+    });
+  } catch (cause) {
+    if (addedIds.length === 0) throw cause;
+    await writeSummaryNote();
 
-      return { addedCount, skippedCount };
-    },
-    // The body grows with the asset list: audit rows, one event and one note
-    // per asset. Large selections outgrow the 5s default.
-    LONG_TRANSACTION_OPTIONS
-  );
+    const added = `${addedIds.length} of ${requestedCount} assets were added`;
+    const additionalData = {
+      auditId,
+      organizationId,
+      addedCount: addedIds.length,
+    };
+    // A 409 means the audit left PENDING (started or cancelled), and any
+    // other client error refuses the same assets on every retry: report it
+    // with its own status and no retry advice.
+    if (isHandledClientError(cause) && isLikeShelfError(cause)) {
+      throw new ShelfError({
+        cause: null,
+        title: "Some assets were not added",
+        message:
+          cause.status === 409
+            ? `${added}. The audit is no longer pending, so the rest could not be added.`
+            : `${added}. The rest were refused: ${cause.message}`,
+        additionalData,
+        label,
+        status: cause.status,
+        shouldBeCaptured: false,
+      });
+    }
+
+    // The chunk's own failure is logged here and kept off the thrown error:
+    // `makeShelfError` replaces any error with a database cause by a generic
+    // connectivity message, and the user needs the count of what committed.
+    Logger.error(
+      new ShelfError({
+        cause,
+        message: "An audit asset chunk failed after earlier chunks committed",
+        additionalData,
+        label,
+      })
+    );
+    throw new ShelfError({
+      cause: null,
+      title: "Some assets were not added",
+      message: `${added} before an error. Add the assets again to add the rest; the ones already in the audit are skipped.`,
+      additionalData,
+      label,
+      shouldBeCaptured: false,
+    });
+  }
+
+  await writeSummaryNote();
+
+  return {
+    addedCount: addedIds.length,
+    skippedCount: requestedCount - addedIds.length,
+  };
 }
 
 /**

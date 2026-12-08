@@ -21,6 +21,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { action } from "~/routes/api+/audits.start";
+import { requirePermission } from "~/utils/roles.server";
+import { resolveRoleAccess } from "~/utils/permissions/role-access";
 
 // why: assert on the UTC instant handed to the persistence layer; also lets us
 // short-circuit the reminder-scheduling / email branches with a null dueDate on
@@ -31,7 +33,9 @@ const {
   resolveAssetIdsForLocationSelection,
   resolveUserFormatPrefsById,
   sendAuditAssignedEmails,
+  resolveAssetIdsForBulkOperation,
 } = vi.hoisted(() => ({
+  resolveAssetIdsForBulkOperation: vi.fn(),
   createAuditSession: vi.fn(),
   resolveAssetIdsForAudit: vi.fn(),
   resolveAssetIdsForLocationSelection: vi.fn(),
@@ -78,9 +82,10 @@ vi.mock("~/modules/audit/service.server", () => ({
   scheduleNextAuditJob: vi.fn(),
 }));
 
-// why: bulk-selection helpers aren't exercised by this direct-assetIds flow.
+// why: a select-all resolves through the bulk helper, which reads the asset
+// index from the database; the select-all case asserts how it is called.
 vi.mock("~/modules/asset/bulk-operations-helper.server", () => ({
-  resolveAssetIdsForBulkOperation: vi.fn(),
+  resolveAssetIdsForBulkOperation,
 }));
 vi.mock("~/modules/asset-index-settings/service.server", () => ({
   getAssetIndexSettings: vi.fn(),
@@ -316,6 +321,47 @@ describe("start-audit action, location scope", () => {
 
     expect(createAuditSession).toHaveBeenCalledWith(
       expect.objectContaining({ scopeMeta: null })
+    );
+  });
+});
+
+describe("start-audit action, select all", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resolveAssetIdsForBulkOperation.mockResolvedValue(["asset-1", "asset-2"]);
+    createAuditSession.mockResolvedValue({
+      session: { id: "session-1", dueDate: null },
+    });
+    resolveUserFormatPrefsById.mockResolvedValue({ timeZone: "Europe/London" });
+  });
+
+  it("resolves every matching asset, past the select-all limit", async () => {
+    // The select-all branch reads the admin's real reach.
+    const workspace = {
+      id: "org-1",
+      auditsEnabled: true,
+      managersCanEditAssets: false,
+      selfServiceCanSeeBookings: false,
+      baseUserCanSeeBookings: false,
+      selfServiceCanSeeCustody: false,
+      baseUserCanSeeCustody: false,
+    };
+    vi.mocked(requirePermission).mockResolvedValueOnce({
+      organizationId: "org-1",
+      canUseBarcodes: false,
+      role: "ADMIN",
+      currentOrganization: workspace,
+      access: resolveRoleAccess({ roles: ["ADMIN"], workspace }),
+    } as unknown as Awaited<ReturnType<typeof requirePermission>>);
+
+    await action(buildArgs(undefined, { "assetIds[0]": "all-selected" }));
+
+    // An audit is expected to cover a whole workspace.
+    expect(resolveAssetIdsForBulkOperation).toHaveBeenCalledWith(
+      expect.objectContaining({ unbounded: true })
+    );
+    expect(createAuditSession).toHaveBeenCalledWith(
+      expect.objectContaining({ assetIds: ["asset-1", "asset-2"] })
     );
   });
 });
