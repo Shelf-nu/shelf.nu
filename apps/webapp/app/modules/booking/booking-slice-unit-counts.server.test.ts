@@ -288,6 +288,46 @@ describe("computeBookingSliceUnitCounts", () => {
       expect(counts.dispositionedByBookingAsset.get("ba-standalone")).toBe(2);
     });
 
+    it("leaves a kit slice its own untagged returns while a loose slice of the asset is out again", () => {
+      // Loose slice (booked 3): out 3, back 3, out 3. Kit slice (booked 2):
+      // out 2, back 2. Every return was logged with no slice named.
+      const counts = computeBookingSliceUnitCounts({
+        bookingAssetRowsByAsset: new Map<string, QtyBookingAssetRow[]>([
+          [
+            "batteries",
+            [
+              {
+                id: "ba-standalone",
+                quantity: 3,
+                assetKitId: null,
+                checkedOutAt: OUT_AT,
+                checkedOutQuantity: 6,
+              },
+              {
+                id: "ba-kit",
+                quantity: 2,
+                assetKitId: "asset-kit-1",
+                checkedOutAt: OUT_AT,
+                checkedOutQuantity: 2,
+              },
+            ],
+          ],
+        ]),
+        dispositionLogs: [
+          {
+            assetId: "batteries",
+            bookingAssetId: null,
+            category: "RETURN",
+            quantity: 5,
+          },
+        ],
+        checkoutSessions: [],
+      });
+
+      expect(counts.dispositionedByBookingAsset.get("ba-standalone")).toBe(0);
+      expect(counts.dispositionedByBookingAsset.get("ba-kit")).toBe(2);
+    });
+
     it("takes an earlier trip's loss off once its returns are used up", () => {
       // Out 2, 1 back and 1 lost, out 2 again, 1 lost: 1 unit is still out.
       const counts = countsFor(4, [
