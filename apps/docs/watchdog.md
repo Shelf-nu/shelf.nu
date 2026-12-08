@@ -166,6 +166,32 @@ Grep, Glob, Skill` only. Even a fully successful prompt injection has
   the test is whether following it would _change_ the answer, not merely
   _inform_ it.
 
+## Ready-to-merge signal
+
+When the loop is done (bots caught up, every thread answered, checks green),
+`scripts/pr-ready-banner.sh` asks GitHub whether the PR now waits only on a
+person: an approval, or marking a draft ready. If it does, you get three
+signals, so you notice it while working in another tab:
+
+- **Tab title:** the terminal tab running the session is renamed
+  `✅ READY TO MERGE #<n>` (or `✅ APPROVED: merge #<n>` once approved) and
+  the bell rings, so the tab stands out in the tab bar. When the script finds
+  no terminal to write to, the report says so and the banner is the only
+  signal.
+- **Chat banner:** the message ends with green rows and a large `READY`, so it
+  is the first thing you see when you switch to the tab.
+- **Notification:** a desktop (and, with Remote Control, phone) notification.
+
+The check is pinned to the commit the loop found quiet, so a later push is
+never announced as ready. Conflicts, a branch behind `main`, a pending or
+failed check, requested changes or mergeability GitHub still has not computed
+after a few retries keep it quiet and are named in the report instead. When
+new feedback arrives, checks go red, you push, or the loop stops, the tab title
+is handed back. A human comment or a review decision (an approval or a change
+request, which can arrive without a comment) re-runs the check while the loop
+is still quiet, and clears the title otherwise. Commit statuses count as
+checks, so a pending one keeps the loop from reading as quiet. Tests: `scripts/__tests__/pr-ready-banner.test.mjs` (`pnpm test:tooling`).
+
 ## Stopping
 
 **The loop never stops on its own.** It ends only when you say so: "stop the
