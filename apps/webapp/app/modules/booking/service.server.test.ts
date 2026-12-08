@@ -21341,6 +21341,46 @@ describe("bulkCancelBookings", () => {
       expect.objectContaining({ bookingId: "bk-note" })
     );
   });
+
+  /**
+   * The bookings are cancelled once the transaction commits. A status note
+   * that fails after that is logged; the scheduler job still has to go.
+   */
+  it("still cancels the scheduler job when a status note fails", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([
+      {
+        id: "bk-note-fails",
+        name: "Booking",
+        status: BookingStatus.RESERVED,
+        custodianUserId: null,
+        activeSchedulerReference: "job-1",
+        bookingAssets: [
+          { id: "ba-1", asset: { id: "asset-1", assetKits: [] } },
+        ],
+        from: new Date("2025-01-01T09:00:00Z"),
+        to: new Date("2025-01-02T17:00:00Z"),
+        organization: { customEmailFooter: null },
+        custodianUser: null,
+        custodianTeamMember: null,
+        _count: { bookingAssets: 1 },
+      },
+    ]);
+    (db.custody.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([]);
+    vitest
+      .mocked(bookingNoteService.createSystemBookingNote)
+      .mockRejectedValueOnce(new Error("note write failed"));
+
+    await bulkCancelBookings({
+      bookingIds: ["bk-note-fails"],
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.OWNER]),
+      hints: mockClientHints,
+    });
+
+    expect(scheduler.cancel).toHaveBeenCalledWith("job-1");
+  });
 });
 
 describe("bulkDeleteBookings", () => {

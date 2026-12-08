@@ -8027,19 +8027,23 @@ export async function updateKitAssets({
       // kit-custody row (and all INDIVIDUAL assets) keep the prior wording.
       // why: assetIds derived from this kit's org-scoped assets — same-tenant
       // by construction.
-      const releaseNoteData = removedCustodyMembers.map((asset) => {
-        const count = formatUnitCount(
-          asset,
-          releasedQtyByAssetId.get(asset.id)
-        );
-        const custodyPhrase = count ? `custody of ${count}` : "custody";
-        return {
-          content: `${actor} released ${custodianDisplay}'s ${custodyPhrase}.`,
-          type: NoteType.UPDATE,
-          userId,
-          assetId: asset.id,
-        };
-      });
+      // Only a member whose kit custody row was removed above gets the
+      // release note: one that never inherited the kit's custody released none.
+      const releaseNoteData = removedCustodyMembers
+        .filter((asset) => releasedQtyByAssetId.has(asset.id))
+        .map((asset) => {
+          const count = formatUnitCount(
+            asset,
+            releasedQtyByAssetId.get(asset.id)
+          );
+          const custodyPhrase = count ? `custody of ${count}` : "custody";
+          return {
+            content: `${actor} released ${custodianDisplay}'s ${custodyPhrase}.`,
+            type: NoteType.UPDATE,
+            userId,
+            assetId: asset.id,
+          };
+        });
       if (releaseNoteData.length > 0) {
         await db.note.createMany({ data: releaseNoteData });
       }

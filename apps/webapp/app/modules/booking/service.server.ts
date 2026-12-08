@@ -19794,15 +19794,28 @@ export async function bulkCancelBookings({
      * wait on the booking row lock the transaction holds, until it timed out.
      */
     for (const booking of bookings) {
-      await createStatusTransitionNote({
-        bookingId: booking.id,
-        organizationId,
-        fromStatus: booking.status,
-        toStatus: BookingStatus.CANCELLED,
-        userId,
-        custodianUserId: booking.custodianUserId || undefined,
-        fromPendingApproval: pendingIds.has(booking.id),
-      });
+      try {
+        await createStatusTransitionNote({
+          bookingId: booking.id,
+          organizationId,
+          fromStatus: booking.status,
+          toStatus: BookingStatus.CANCELLED,
+          userId,
+          custodianUserId: booking.custodianUserId || undefined,
+          fromPendingApproval: pendingIds.has(booking.id),
+        });
+      } catch (cause) {
+        // The bookings are already cancelled: a note that fails is logged
+        // and the scheduler cancellation and emails below still run.
+        Logger.error(
+          new ShelfError({
+            cause,
+            message: "Failed to write the status note of a cancelled booking",
+            additionalData: { bookingId: booking.id, organizationId },
+            label,
+          })
+        );
+      }
     }
 
     /** Cancelling scheduler */

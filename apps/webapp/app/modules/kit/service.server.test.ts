@@ -369,16 +369,20 @@ function kitSlicesMatching(
   args?: {
     where?: {
       sourceKitId?: string;
+      assetKitId?: { not?: null };
       bookingId?: { in?: string[] };
       booking?: { status?: { in?: BookingStatus[] } };
     };
   }
 ): FixtureKitSlice[] {
   const where = args?.where;
+  // A detached slice keeps its `sourceKitId` and has no `assetKitId`: it is
+  // left out only when the query itself asks for kit slices.
+  const kitSlicesOnly = where?.assetKitId?.not === null;
   return slices.filter(
     (slice) =>
       slice.sourceKitId === where?.sourceKitId &&
-      slice.assetKitId !== null &&
+      (!kitSlicesOnly || slice.assetKitId !== null) &&
       (!where?.bookingId?.in || where.bookingId.in.includes(slice.bookingId)) &&
       (!where?.booking?.status?.in ||
         where.booking.status.in.includes(slice.booking.status))
@@ -8924,7 +8928,11 @@ describe("updateKitAssets - which bookings take a new member", () => {
         sliceOf("sitting", "booking-kept"),
         sliceOf("sitting", "booking-gone"),
       ],
-      slicesUnderMembershipLock: [sliceOf("sitting", "booking-kept")],
+      // `booking-gone` keeps a detached slice that still names the kit.
+      slicesUnderMembershipLock: [
+        sliceOf("sitting", "booking-kept"),
+        { ...sliceOf("sitting", "booking-gone"), assetKitId: null },
+      ],
       slicesAtPropagation: [sliceOf("sitting", "booking-kept")],
     });
 
@@ -8946,7 +8954,11 @@ describe("updateKitAssets - which bookings take a new member", () => {
         sliceOf("sitting", "booking-kept"),
         sliceOf("sitting", "booking-gone"),
       ],
-      slicesAtPropagation: [sliceOf("sitting", "booking-kept")],
+      // `booking-gone` keeps a detached slice that still names the kit.
+      slicesAtPropagation: [
+        sliceOf("sitting", "booking-kept"),
+        { ...sliceOf("sitting", "booking-gone"), assetKitId: null },
+      ],
     });
 
     await submit(["sitting", "newcomer"]);
