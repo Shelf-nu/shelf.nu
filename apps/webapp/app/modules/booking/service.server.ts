@@ -3219,9 +3219,11 @@ async function scheduleCheckinReminderForBooking(
 
   // For any checkout (early or not), what matters is time until check-in.
   // Under an hour left: schedule the overdue job first, then send the
-  // reminder now, so a failed reminder never costs the overdue flip.
+  // reminder now, so a failed reminder never costs the overdue flip. The
+  // reminder goes out only when this call stored its job: a request that
+  // changed the booking first owns the reminder.
   if (lessThanOneHourToCheckin) {
-    await scheduleNextBookingJob({
+    const stored = await scheduleNextBookingJob({
       data: {
         id: booking.id,
         hints,
@@ -3230,6 +3232,9 @@ async function scheduleCheckinReminderForBooking(
       when: new Date(effectiveTo),
       expected,
     });
+    if (!stored) {
+      return;
+    }
 
     // Re-hydrate the email-shaped booking only when we actually need to email.
     // BOOKING_INCLUDE_FOR_EMAIL carries `_count.bookingAssets` used for the email body.
@@ -15146,9 +15151,10 @@ export async function extendBooking({
 
         // Under an hour to the new end: schedule the overdue job first, then
         // send the reminder now, so a failed reminder email never costs the
-        // overdue flip.
+        // overdue flip. The reminder goes out only when this call stored its
+        // job: a request that changed the booking first owns the reminder.
         if (newEndDate.getTime() - Date.now() < ONE_HOUR) {
-          await scheduleNextBookingJob({
+          const stored = await scheduleNextBookingJob({
             data: {
               id: updatedBooking.id,
               hints,
@@ -15160,13 +15166,15 @@ export async function extendBooking({
 
           // The end-date change is this booking event's push; the reminder
           // only emails
-          await sendCheckinReminder(
-            updatedBooking,
-            updatedBooking._count.bookingAssets,
-            hints,
-            updatedBooking.organizationId,
-            { push: false }
-          );
+          if (stored) {
+            await sendCheckinReminder(
+              updatedBooking,
+              updatedBooking._count.bookingAssets,
+              hints,
+              updatedBooking.organizationId,
+              { push: false }
+            );
+          }
         } else {
           // A copy: `expected.to` must stay the stored end.
           const when = new Date(newEndDate);

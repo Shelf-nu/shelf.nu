@@ -13363,6 +13363,39 @@ describe("extendBooking", () => {
     ).toBeLessThan(lookups.invocationCallOrder[reminderLookup]);
   });
 
+  it("sends no reminder when the booking changed before the overdue job was stored", async () => {
+    expect.assertions(2);
+    const newEndDate = new Date("2025-01-01T12:30:00Z");
+    const booking = bookingWithOneAssetOut(BookingStatus.ONGOING);
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue(booking);
+    //@ts-expect-error missing vitest type
+    db.booking.update.mockResolvedValue({
+      ...booking,
+      to: newEndDate,
+      _count: { bookingAssets: 1 },
+    });
+    //@ts-expect-error missing vitest type
+    db.booking.findUnique.mockResolvedValueOnce({
+      to: newEndDate,
+      activeSchedulerReference: "reminder-job",
+    });
+    //@ts-expect-error missing vitest type
+    scheduler.sendAfter.mockResolvedValueOnce("overdue-job");
+    // why: a check-in committed first, so the guarded write matches no row.
+    //@ts-expect-error missing vitest type
+    db.booking.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    await changeEndTo(newEndDate);
+
+    expect(scheduler.cancel).toHaveBeenCalled();
+    expect(
+      vitest
+        .mocked(getBookingNotificationRecipients)
+        .mock.calls.some(([args]) => args.eventType === "CHECKIN_REMINDER")
+    ).toBe(false);
+  });
+
   it("moves an overdue booking's end earlier and reopens it as ongoing", async () => {
     expect.assertions(1);
     // The overdue job flips the status without reading the end, so a job
@@ -28453,6 +28486,9 @@ describe("booking emails name who acted", () => {
       (
         db.partialBookingCheckout.findMany as ReturnType<typeof vitest.fn>
       ).mockResolvedValue([]);
+      // why: the overdue job's guarded write finds the booking unchanged.
+      //@ts-expect-error missing vitest type
+      db.booking.updateMany.mockResolvedValue({ count: 1 });
       mockBerlinRecipient();
       return reserved;
     }
@@ -28524,6 +28560,26 @@ describe("booking emails name who acted", () => {
       } finally {
         read.mockImplementation(readBooking as never);
       }
+    });
+
+    it("sends no reminder when another request changed the booking first", async () => {
+      const reserved = mockReservedBookingEndingSoon(59);
+      // why: an extension or check-in committed between the check-out and
+      // the overdue job's guarded write, and owns the reminder now.
+      //@ts-expect-error missing vitest type
+      db.booking.updateMany.mockResolvedValue({ count: 0 });
+
+      await checkoutBooking({
+        id: "booking-1",
+        organizationId: "org-1",
+        hints: mockClientHints,
+        from: reserved.from,
+        to: reserved.to,
+        userId: "user-1",
+        provenance: { surface: "web", method: "quick" },
+      });
+
+      expectSubjects([]);
     });
 
     it("emails but does not push the custodian who checks out themself", async () => {
