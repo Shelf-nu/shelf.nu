@@ -2740,7 +2740,7 @@ export async function refreshExpiredKitImages<
  * @param args.userId - The caller, for error context only
  * @returns The kit as stored after the refresh
  * @throws {ShelfError} 404 when the kit is not in the workspace, has no image,
- *   or stores a path outside its own folder
+ *   stores a path outside its own folder, or is deleted during the refresh
  */
 export async function refreshKitImage({
   kitId,
@@ -2787,7 +2787,21 @@ export async function refreshKitImage({
     },
   });
 
-  return db.kit.findFirstOrThrow({ where: { id: kitId, organizationId } });
+  // Read after the write so the caller gets what is stored now, which is the
+  // newer image when the guard above matched nothing.
+  const kit = await db.kit.findUnique({ where: { id: kitId, organizationId } });
+  if (!kit) {
+    // Deleted between the read and now: nothing left to show.
+    throw new ShelfError({
+      cause: null,
+      message: "Kit not found",
+      additionalData: { userId, kitId, organizationId },
+      label,
+      status: 404,
+      shouldBeCaptured: false,
+    });
+  }
+  return kit;
 }
 
 export async function getPaginatedAndFilterableKits<
