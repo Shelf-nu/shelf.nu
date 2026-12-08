@@ -3,7 +3,7 @@ import type { ResolvedFormatPrefs } from "~/utils/date-format";
 import {
   calcTimeDifference,
   dateForDateTimeInputValue,
-  getTimeRemainingMessage,
+  formatTimeUntil,
   getWeekStartingAndEndingDates,
 } from "./date-fns";
 
@@ -109,22 +109,25 @@ describe("calcTimeDifference", () => {
   });
 });
 
-describe("getTimeRemainingMessage", () => {
+describe("formatTimeUntil", () => {
   const now = new Date("2026-08-19T12:00:00.000Z");
   const inMinutes = (minutes: number) =>
     new Date(now.getTime() + minutes * 60 * 1000);
 
   it("names the whole hours left", () => {
-    expect(getTimeRemainingMessage(inMinutes(125), now)).toBe("2 hours");
+    expect(formatTimeUntil(inMinutes(125), now)).toBe("in 2 hours");
+    expect(formatTimeUntil(inMinutes(58), now)).toBe("in 1 hour");
   });
 
   it("names the minutes when under an hour is left", () => {
-    expect(getTimeRemainingMessage(inMinutes(30), now)).toBe("30 minutes");
+    expect(formatTimeUntil(inMinutes(30), now)).toBe("in 30 minutes");
+    expect(formatTimeUntil(inMinutes(1), now)).toBe("in 1 minute");
   });
 
-  it("says less than a minute when no whole minute is left", () => {
-    expect(getTimeRemainingMessage(inMinutes(-5), now)).toBe(
-      "less than a minute"
+  it("says now once the time has come or passed", () => {
+    expect(formatTimeUntil(new Date(now.getTime() + 30 * 1000), now)).toBe(
+      "now"
     );
+    expect(formatTimeUntil(inMinutes(-20), now)).toBe("now");
   });
 });

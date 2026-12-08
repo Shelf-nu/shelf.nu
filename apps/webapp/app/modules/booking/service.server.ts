@@ -2925,40 +2925,27 @@ export async function reserveBooking({
       });
     }, LONG_TRANSACTION_OPTIONS);
 
-    const moreThanOneHourToCheckOut =
-      updatedBooking.from!.getTime() - Date.now() > ONE_HOUR;
-
-    /**
-     * We send the checkout reminder, when there is 1 h left to booking.from
-     * This is to make sure that the user is reminded to check out the booking
-     *
-     * If there is more than 1 hour to check out, we need to schedule the reminder
-     * else we don't need to send a reminder
-     * Start the reminder scheduler
-     * */
-
-    if (moreThanOneHourToCheckOut) {
-      const when = new Date(from);
-      when.setHours(when.getHours() - 1); // send the reminder 1 hour before the booking starts
-
-      await scheduleNextBookingJob({
-        data: {
-          id: bookingFound.id,
-          hints,
-          eventType: BOOKING_SCHEDULER_EVENTS_ENUM.checkoutReminder,
-        },
-        when,
-        // The reminder fires an hour before this start, so it is stored only
-        // while the booking still holds this reservation, not a later one of
-        // the same booking with another start.
-        expected: {
-          to: updatedBooking.to,
-          activeSchedulerReference: updatedBooking.activeSchedulerReference,
-          status: BookingStatus.RESERVED,
-          from: updatedBooking.from,
-        },
-      });
-    }
+    // The checkout reminder goes out an hour before the start. A reservation
+    // starting sooner than that is reminded at once: the job's publish floor
+    // moves a time already passed to the earliest publish time, and the
+    // worker re-checks the status and approval before it sends.
+    const when = new Date(updatedBooking.from!.getTime() - ONE_HOUR);
+    await scheduleNextBookingJob({
+      data: {
+        id: bookingFound.id,
+        hints,
+        eventType: BOOKING_SCHEDULER_EVENTS_ENUM.checkoutReminder,
+      },
+      when,
+      // Stored only while the booking still holds this reservation, not a
+      // later one of the same booking with another start.
+      expected: {
+        to: updatedBooking.to,
+        activeSchedulerReference: updatedBooking.activeSchedulerReference,
+        status: BookingStatus.RESERVED,
+        from: updatedBooking.from,
+      },
+    });
 
     /**
      * If the org auto-archives expired reservations, schedule the one-shot
@@ -3179,8 +3166,11 @@ async function scheduleOverdueReminderForBooking(
  * so callers don't need to supply a full `BookingForEmail`.
  *
  * Behaviour:
- * - If less than 1 hour remains until `to`, the check-in reminder is sent
- *   immediately and an overdue handler is scheduled for `to`.
+ * - If less than 1 hour remains until `to`, an overdue handler is scheduled
+ *   for `to` first, then the check-in reminder is sent at once. The reminder
+ *   is skipped when that job was not stored, or when the booking is no longer
+ *   ONGOING with this end by the time it is read for the email: the request
+ *   that changed it owns the reminder.
  * - Otherwise the check-in reminder is scheduled for 1 hour before `to`.
  *
  * Either job is stored only while the booking is still ONGOING with this end
@@ -15174,14 +15164,28 @@ export async function extendBooking({
 
           // The end-date change is this booking event's push; the reminder
           // only emails
+          // A failed reminder is logged on its own: the overdue job is stored,
+          // so it must not report the jobs as not rescheduled.
           if (stored) {
-            await sendCheckinReminder(
-              updatedBooking,
-              updatedBooking._count.bookingAssets,
-              hints,
-              updatedBooking.organizationId,
-              { push: false }
-            );
+            try {
+              await sendCheckinReminder(
+                updatedBooking,
+                updatedBooking._count.bookingAssets,
+                hints,
+                updatedBooking.organizationId,
+                { push: false }
+              );
+            } catch (cause) {
+              Logger.error(
+                new ShelfError({
+                  cause,
+                  message:
+                    "Failed to send the check-in reminder after an end-date change.",
+                  additionalData: { bookingId: booking.id, newEndDate },
+                  label,
+                })
+              );
+            }
           }
         } else {
           // A copy: `expected.to` must stay the stored end.

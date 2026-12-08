@@ -65,22 +65,23 @@ export function calcTimeDifference(
 }
 
 /**
- * Words for the time left until `target`, for reminder emails and pushes:
- * "2 hours", "30 minutes", or "less than a minute".
+ * When `target` is due, for reminder emails and pushes: "in 2 hours",
+ * "in 30 minutes", or "now" once less than a minute is left or the time has
+ * passed. Reads as the end of "Your booking is due for checkout ...".
  *
  * @param target - The instant being counted down to.
  * @param now - The instant counted from.
  */
-export function getTimeRemainingMessage(target: Date, now: Date): string {
+export function formatTimeUntil(target: Date, now: Date): string {
   const { hours, minutes } = calcTimeDifference(target, now);
 
   if (hours > 0) {
-    return `${hours} hour${hours > 1 ? "s" : ""}`;
+    return `in ${hours} hour${hours > 1 ? "s" : ""}`;
   }
   if (minutes > 0) {
-    return `${minutes} minute${minutes > 1 ? "s" : ""}`;
+    return `in ${minutes} minute${minutes > 1 ? "s" : ""}`;
   }
-  return "less than a minute";
+  return "now";
 }
 
 /**
