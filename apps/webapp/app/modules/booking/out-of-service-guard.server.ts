@@ -51,6 +51,7 @@ import type { OutOfServiceFix, OutOfServiceRefusedAction } from "@shelf/labels";
 import type { ExtendedPrismaClient } from "~/database/db.server";
 import { db } from "~/database/db.server";
 import { lockAssetsForArchiveGuard } from "~/modules/asset/archive-lock.server";
+import { ShelfError } from "~/utils/error";
 import type { OrgValidationTxClient } from "~/utils/org-validation.server";
 import { assertAssetsAreInService } from "~/utils/org-validation.server";
 import { PLANNING_BOOKING_STATUSES } from "./constants";
@@ -183,6 +184,57 @@ export async function lockBookingsForUpdate(
     FOR UPDATE
   `;
   return new Map((rows ?? []).map((row) => [row.id, row.status]));
+}
+
+/**
+ * Refuses a booking end whose bookings hold a slice it did not read.
+ *
+ * A check-in, cancel or delete decides what to hand back (asset statuses,
+ * kits, notes) from the slices it read before its transaction. A kit
+ * membership change can add a slice to one of those bookings in between, and
+ * an end working from the older read would leave that slice's asset
+ * CHECKED_OUT with nothing holding it. Inserting a slice takes a key-share
+ * lock on its booking row (the foreign key check), so once the transaction
+ * holds the booking rows (tier 1 of the lock order above) no slice can join
+ * them: call this right after that lock, before the first write.
+ *
+ * @param tx - The transaction, holding the bookings' row locks
+ * @param args.bookingIds - The locked bookings
+ * @param args.knownAssetIds - The asset of every slice the caller read for
+ *   these bookings, all of them, not a filtered subset
+ * @param args.organizationId - The caller's workspace
+ * @throws {ShelfError} 400 when a slice of these bookings names an asset the
+ *   read did not hold
+ */
+export async function assertNoSliceAddedSinceRead(
+  tx: Pick<ExtendedPrismaClient, "bookingAsset">,
+  {
+    bookingIds,
+    knownAssetIds,
+    organizationId,
+  }: { bookingIds: string[]; knownAssetIds: string[]; organizationId: string }
+): Promise<void> {
+  if (bookingIds.length === 0) return;
+  const added = await tx.bookingAsset.findFirst({
+    where: {
+      bookingId: { in: [...new Set(bookingIds)] },
+      assetId: { notIn: [...new Set(knownAssetIds)] },
+      booking: { organizationId },
+    },
+    select: { bookingId: true, assetId: true },
+  });
+  // A unit-test client may answer nothing at all: no row, no change.
+  if (added) {
+    throw new ShelfError({
+      cause: null,
+      label: "Booking",
+      message:
+        "A booking changed while this was being saved. Please refresh the page and try again.",
+      status: 400,
+      shouldBeCaptured: false,
+      additionalData: { bookingId: added.bookingId, assetId: added.assetId },
+    });
+  }
 }
 
 /**

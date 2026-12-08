@@ -297,6 +297,9 @@ function worldReaders(state: BookingWorldState) {
     if (ids && !ids.includes(sliceId(slice.assetId))) return false;
     const assetIds = idsOf(where.assetId);
     if (assetIds && !assetIds.includes(slice.assetId)) return false;
+    // "A slice naming an asset the caller did not read".
+    const notIn = (where.assetId as { notIn?: string[] } | undefined)?.notIn;
+    if (notIn?.includes(slice.assetId)) return false;
     if (
       !matchesNullable(slice.checkedOut ? 1 : null, where.checkedOutAt) ||
       !matchesNullable(slice.checkedIn ? 1 : null, where.checkedInAt)

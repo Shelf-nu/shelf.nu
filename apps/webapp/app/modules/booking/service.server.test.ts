@@ -21311,6 +21311,227 @@ describe("bulkDeleteBookings", () => {
   });
 });
 
+/**
+ * A booking end decides what to hand back from the slices it read before its
+ * transaction. A kit membership change can add a slice to the booking in
+ * between; ending it from the older read would leave the new slice's asset
+ * CHECKED_OUT on a closed booking. Under the booking row lock no slice can
+ * join, so each end asks there whether one did, and refuses before writing.
+ */
+describe("booking ends refuse a slice that joined after their read", () => {
+  beforeEach(() => {
+    vitest.clearAllMocks();
+  });
+
+  /**
+   * Answers the end's in-transaction probe from the slices the bookings hold
+   * once their rows are locked, by the probe's own `where`: the slices read,
+   * plus one a kit membership change inserted in between.
+   *
+   * @param slices - Every slice the bookings hold under the lock
+   */
+  function slicesUnderTheLock(
+    slices: Array<{ bookingId: string; assetId: string }>
+  ) {
+    (
+      db.bookingAsset.findFirst as ReturnType<typeof vitest.fn>
+    ).mockImplementationOnce(
+      (args: {
+        where: { bookingId: { in: string[] }; assetId: { notIn: string[] } };
+      }) =>
+        Promise.resolve(
+          slices.find(
+            (slice) =>
+              args.where.bookingId.in.includes(slice.bookingId) &&
+              !args.where.assetId.notIn.includes(slice.assetId)
+          ) ?? null
+        )
+    );
+  }
+
+  const REFUSAL = {
+    status: 400,
+    message:
+      "A booking changed while this was being saved. Please refresh the page and try again.",
+  };
+
+  /** No booking, asset, kit, slice or note row was written. */
+  function expectNothingWritten() {
+    expect(db.booking.update).not.toHaveBeenCalled();
+    expect(db.booking.updateMany).not.toHaveBeenCalled();
+    expect(db.booking.deleteMany).not.toHaveBeenCalled();
+    expect(db.asset.updateMany).not.toHaveBeenCalled();
+    expect(db.kit.updateMany).not.toHaveBeenCalled();
+    expect(db.bookingAsset.updateMany).not.toHaveBeenCalled();
+    expect(db.note.createMany).not.toHaveBeenCalled();
+    expect(activityEventService.recordEvents).not.toHaveBeenCalled();
+    expect(bookingNoteService.createSystemBookingNote).not.toHaveBeenCalled();
+  }
+
+  /** A checked-out booking in the shape the bulk ends read. */
+  const bulkRow = (id: string, assetIds: string[]) => ({
+    id,
+    name: id,
+    status: BookingStatus.ONGOING,
+    creatorId: "user-1",
+    custodianUserId: null,
+    activeSchedulerReference: null,
+    bookingAssets: assetIds.map((assetId) => ({
+      assetId,
+      asset: { id: assetId, type: AssetType.INDIVIDUAL, assetKits: [] },
+    })),
+    from: new Date("2025-01-01T09:00:00Z"),
+    to: new Date("2025-01-02T17:00:00Z"),
+    organization: { customEmailFooter: null },
+    custodianUser: null,
+    custodianTeamMember: null,
+    _count: { bookingAssets: assetIds.length },
+  });
+
+  it("checkinBooking", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue({
+      ...mockBookingData,
+      status: BookingStatus.ONGOING,
+      bookingAssets: [
+        {
+          id: "ba-read",
+          assetId: "asset-read",
+          quantity: 1,
+          checkedOutAt: new Date("2026-01-01T10:00:00.000Z"),
+          checkedInAt: null,
+          asset: {
+            id: "asset-read",
+            type: AssetType.INDIVIDUAL,
+            assetKits: [],
+            status: AssetStatus.CHECKED_OUT,
+            bookingAssets: [
+              { booking: { id: "booking-1", status: BookingStatus.ONGOING } },
+            ],
+          },
+        },
+      ],
+      partialCheckins: [],
+    });
+    slicesUnderTheLock([
+      { bookingId: "booking-1", assetId: "asset-read" },
+      { bookingId: "booking-1", assetId: "asset-joined" },
+    ]);
+
+    await expect(
+      checkinBooking({
+        id: "booking-1",
+        organizationId: "org-1",
+        hints: mockClientHints,
+        userId: "user-1",
+      })
+    ).rejects.toMatchObject(REFUSAL);
+    expectNothingWritten();
+  });
+
+  it("cancelBooking", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue({
+      ...mockBookingData,
+      status: BookingStatus.ONGOING,
+      bookingAssets: [
+        {
+          id: "ba-read",
+          assetId: "asset-read",
+          asset: {
+            id: "asset-read",
+            type: AssetType.INDIVIDUAL,
+            assetKits: [],
+          },
+        },
+      ],
+    });
+    slicesUnderTheLock([
+      { bookingId: "booking-1", assetId: "asset-read" },
+      { bookingId: "booking-1", assetId: "asset-joined" },
+    ]);
+
+    await expect(
+      cancelBooking({
+        id: "booking-1",
+        organizationId: "org-1",
+        hints: mockClientHints,
+        userId: "user-1",
+      })
+    ).rejects.toMatchObject(REFUSAL);
+    expectNothingWritten();
+  });
+
+  it("bulkCancelBookings", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([
+      bulkRow("bk-a", ["asset-a"]),
+      bulkRow("bk-b", ["asset-b"]),
+    ]);
+    // The second booking gained a slice of an asset neither read holds.
+    slicesUnderTheLock([
+      { bookingId: "bk-a", assetId: "asset-a" },
+      { bookingId: "bk-b", assetId: "asset-b" },
+      { bookingId: "bk-b", assetId: "asset-joined" },
+    ]);
+
+    await expect(
+      bulkCancelBookings({
+        bookingIds: ["bk-a", "bk-b"],
+        organizationId: "org-1",
+        userId: "user-1",
+        access: accessFor([OrganizationRoles.OWNER]),
+        hints: mockClientHints,
+      })
+    ).rejects.toMatchObject(REFUSAL);
+    expectNothingWritten();
+  });
+
+  it("bulkDeleteBookings", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([
+      bulkRow("bk-a", ["asset-a"]),
+      bulkRow("bk-b", ["asset-b"]),
+    ]);
+    slicesUnderTheLock([
+      { bookingId: "bk-a", assetId: "asset-a" },
+      { bookingId: "bk-a", assetId: "asset-joined" },
+      { bookingId: "bk-b", assetId: "asset-b" },
+    ]);
+
+    await expect(
+      bulkDeleteBookings({
+        bookingIds: ["bk-a", "bk-b"],
+        confirmation: "2",
+        organizationId: "org-1",
+        userId: "user-1",
+        access: accessFor([OrganizationRoles.OWNER]),
+        hints: mockClientHints,
+      })
+    ).rejects.toMatchObject(REFUSAL);
+    expectNothingWritten();
+  });
+
+  it("lets an end through when every slice under the lock was read", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([bulkRow("bk-a", ["asset-a"])]);
+    slicesUnderTheLock([{ bookingId: "bk-a", assetId: "asset-a" }]);
+    (db.custody.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([]);
+
+    await bulkCancelBookings({
+      bookingIds: ["bk-a"],
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.OWNER]),
+      hints: mockClientHints,
+    });
+
+    expect(db.booking.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { status: BookingStatus.CANCELLED } })
+    );
+  });
+});
+
 describe("addScannedAssetsToBooking", () => {
   beforeEach(() => {
     vitest.clearAllMocks();

@@ -100,6 +100,7 @@ import type {
 import {
   SLICE_STILL_TO_GO_OUT,
   assertBookingStartIsInService,
+  assertNoSliceAddedSinceRead,
   lockAndAssertBookingStartIsInService,
   lockBookingAmong,
   lockBookingsForUpdate,
@@ -7652,6 +7653,13 @@ export async function checkinBooking({
           status: lockedBookings.ownStatus as BookingStatus,
           bookingId: id,
         });
+        // What this check-in hands back was decided from the slices read
+        // before the transaction; refuse when one joined since.
+        await assertNoSliceAddedSinceRead(tx, {
+          bookingIds: [id],
+          knownAssetIds: bookingFoundAssets.map((asset) => asset.id),
+          organizationId,
+        });
 
         /**
          * Per-qty-tracked-asset disposition work. Runs FIRST so the
@@ -14311,6 +14319,13 @@ export async function cancelBooking({
         }),
         [bookingFound]
       );
+      // What this cancel hands back was decided from the slices read before
+      // the transaction; refuse when one joined since.
+      await assertNoSliceAddedSinceRead(tx, {
+        bookingIds: [bookingFound.id],
+        knownAssetIds: cancelAssets.map((asset) => asset.id),
+        organizationId,
+      });
       if (bookingFound.status !== BookingStatus.RESERVED) {
         await lockKitsForHolderCheck(tx, { kitIds, organizationId });
         await lockAssetsForArchiveGuard(
@@ -19102,6 +19117,15 @@ export async function bulkDeleteBookings({
         }),
         bookings
       );
+      // What this delete hands back and notes was decided from the slices
+      // read before the transaction; refuse when one joined since.
+      await assertNoSliceAddedSinceRead(tx, {
+        bookingIds: bookings.map((booking) => booking.id),
+        knownAssetIds: bookings.flatMap((booking) =>
+          booking.bookingAssets.map((ba) => ba.asset.id)
+        ),
+        organizationId,
+      });
       await lockKitsForHolderCheck(tx, {
         kitIds: releasedKitIds,
         organizationId,
@@ -19632,6 +19656,15 @@ export async function bulkCancelBookings({
         }),
         bookings
       );
+      // What this cancel hands back and notes was decided from the slices
+      // read before the transaction; refuse when one joined since.
+      await assertNoSliceAddedSinceRead(tx, {
+        bookingIds: bookings.map((b) => b.id),
+        knownAssetIds: bookings.flatMap((b) =>
+          b.bookingAssets.map((ba) => ba.asset.id)
+        ),
+        organizationId,
+      });
       await lockKitsForHolderCheck(tx, {
         kitIds: releasedKitIds,
         organizationId,
