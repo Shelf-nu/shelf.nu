@@ -143,12 +143,11 @@ import {
 } from "~/utils/bookings";
 import { getStatusClasses, isOneDayEvent } from "~/utils/calendar";
 import { getClientHint, type ClientHint } from "~/utils/client-hints";
-import { DATE_TIME_FORMAT } from "~/utils/constants";
+import { DATE_TIME_FORMAT, ONE_HOUR } from "~/utils/constants";
 import {
   getFiltersFromRequest,
   updateCookieWithPerPage,
 } from "~/utils/cookies.server";
-import { calcTimeDifference } from "~/utils/date-fns";
 import {
   formatDate,
   resolveFormatPrefs,
@@ -2926,9 +2925,8 @@ export async function reserveBooking({
       });
     }, LONG_TRANSACTION_OPTIONS);
 
-    /** Calculate the time difference between the booking.to and the current time */
-    const { hours } = calcTimeDifference(updatedBooking.from!, new Date());
-    const moreThanOneHourToCheckOut = hours > 1;
+    const moreThanOneHourToCheckOut =
+      updatedBooking.from!.getTime() - Date.now() > ONE_HOUR;
 
     /**
      * We send the checkout reminder, when there is 1 h left to booking.from
@@ -3216,9 +3214,8 @@ async function scheduleCheckinReminderForBooking(
     status: BookingStatus.ONGOING,
   };
 
-  /** Calculate the time difference between the booking.to and the current time */
-  const { hours } = calcTimeDifference(effectiveTo, new Date());
-  const lessThanOneHourToCheckin = hours < 1;
+  const lessThanOneHourToCheckin =
+    effectiveTo.getTime() - Date.now() < ONE_HOUR;
 
   // For any checkout (early or not), what matters is time until check-in.
   /**
@@ -15151,12 +15148,10 @@ export async function extendBooking({
           status: BookingStatus.ONGOING,
         };
 
-        const { hours } = calcTimeDifference(newEndDate, new Date());
-
         // Under an hour to the new end: schedule the overdue job first, then
         // send the reminder now, so a failed reminder email never costs the
         // overdue flip.
-        if (hours < 1) {
+        if (newEndDate.getTime() - Date.now() < ONE_HOUR) {
           await scheduleNextBookingJob({
             data: {
               id: updatedBooking.id,

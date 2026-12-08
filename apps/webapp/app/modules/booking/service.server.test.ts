@@ -4791,6 +4791,61 @@ describe("reserveBooking", () => {
     );
   });
 
+  it("queues the checkout reminder for a reservation that starts 90 minutes out", async () => {
+    expect.assertions(1);
+    // why: the reminder decision compares the start with the clock.
+    vitest.useFakeTimers({ toFake: ["Date"] });
+    const now = new Date("2030-06-01T12:00:00Z");
+    vitest.setSystemTime(now);
+    const from = new Date(now.getTime() + 90 * 60 * 1000);
+    const to = new Date(now.getTime() + 5 * 60 * 60 * 1000);
+    const mockBooking = {
+      ...mockBookingData,
+      status: BookingStatus.DRAFT,
+      from,
+      to,
+      bookingAssets: [
+        {
+          asset: {
+            id: "asset-1",
+            title: "Asset 1",
+            status: "AVAILABLE",
+            availableToBook: true,
+            bookingAssets: [],
+          },
+          assetId: "asset-1",
+          quantity: 1,
+          id: "ba-reserve-soon",
+          checkedOutAt: null,
+          checkedInAt: null,
+        },
+      ],
+    };
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue(mockBooking);
+    //@ts-expect-error missing vitest type
+    db.booking.update.mockResolvedValue({
+      ...mockBooking,
+      status: BookingStatus.RESERVED,
+      activeSchedulerReference: null,
+    });
+
+    try {
+      await reserveBooking({ ...mockReserveParams, from, to });
+
+      expect(scheduler.sendAfter).toHaveBeenCalledWith(
+        "booking-queue",
+        expect.objectContaining({
+          eventType: BOOKING_SCHEDULER_EVENTS_ENUM.checkoutReminder,
+        }),
+        {},
+        new Date(from.getTime() - 60 * 60 * 1000)
+      );
+    } finally {
+      vitest.useRealTimers();
+    }
+  });
+
   it("refuses when the locked row is no longer a draft", async () => {
     // why: a reservation or check-out that committed after the read before
     // the transaction must not be overwritten by this one.
@@ -28356,14 +28411,14 @@ describe("booking emails name who acted", () => {
   });
 
   describe("checkout with under an hour to checkin", () => {
-    /** A reserved booking that ends 30 minutes after the checkout. */
-    function mockReservedBookingEndingSoon() {
+    /** A reserved booking that ends `minutesLeft` minutes after the checkout. */
+    function mockReservedBookingEndingSoon(minutesLeft = 30) {
       const reserved = {
         ...mockBookingData,
         ...EMAIL_FIELDS,
         status: BookingStatus.RESERVED,
         from: new Date(ACTED_AT.getTime() - 60 * 60 * 1000),
-        to: new Date(ACTED_AT.getTime() + 30 * 60 * 1000),
+        to: new Date(ACTED_AT.getTime() + minutesLeft * 60 * 1000),
         bookingAssets: [
           {
             asset: {
@@ -28414,6 +28469,22 @@ describe("booking emails name who acted", () => {
 
       expectSubjects(["🔔 Checkin reminder (Test Booking) - shelf.nu"]);
       expectCustodianPushes(["🔔 Checkin reminder (Test Booking)"]);
+    });
+
+    it("sends the checkin reminder at once with 59 minutes left", async () => {
+      const reserved = mockReservedBookingEndingSoon(59);
+
+      await checkoutBooking({
+        id: "booking-1",
+        organizationId: "org-1",
+        hints: mockClientHints,
+        from: reserved.from,
+        to: reserved.to,
+        userId: "user-1",
+        provenance: { surface: "web", method: "quick" },
+      });
+
+      expectSubjects(["🔔 Checkin reminder (Test Booking) - shelf.nu"]);
     });
 
     it("emails but does not push the custodian who checks out themself", async () => {

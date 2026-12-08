@@ -32,35 +32,55 @@ export function getDifferenceInSeconds(
 export const dateForDateTimeInputValue = (date: Date, timeZone: string) =>
   DateTime.fromJSDate(date).setZone(timeZone).toFormat("yyyy-MM-dd'T'HH:mm:ss");
 
+/**
+ * Splits the time left until `target` into whole hours and leftover minutes.
+ *
+ * A leftover of 58 or 59 minutes carries into the next hour, so a reminder
+ * that runs a minute or two late still reads "1 hour". A `target` already
+ * passed has no time left and returns zero for both.
+ *
+ * Display only: decide scheduling on the raw milliseconds, never on these
+ * rounded values.
+ *
+ * @param target - The instant being counted down to.
+ * @param now - The instant counted from.
+ * @returns Whole hours and the minutes (0 to 57) left over.
+ */
 export function calcTimeDifference(
-  date1: Date,
-  date2: Date
+  target: Date,
+  now: Date
 ): { hours: number; minutes: number } {
-  // Calculate the time difference in milliseconds
-  const diffInMs = Math.abs(date2.getTime() - date1.getTime());
+  const msLeft = Math.max(0, target.getTime() - now.getTime());
+  const totalMinutes = Math.floor(msLeft / (1000 * 60));
 
-  // Convert milliseconds to minutes and hours
-  let minutes = Math.floor(diffInMs / (1000 * 60));
-  let hours = Math.floor(minutes / 60);
+  let hours = Math.floor(totalMinutes / 60);
+  let minutes = totalMinutes % 60;
 
   if (minutes >= 58) {
-    hours++; //just to round it to hours
+    hours++;
     minutes = 0;
   }
 
   return { hours, minutes };
 }
 
-export function getTimeRemainingMessage(date1: Date, date2: Date): string {
-  const { hours, minutes } = calcTimeDifference(date1, date2);
+/**
+ * Words for the time left until `target`, for reminder emails and pushes:
+ * "2 hours", "30 minutes", or "less than a minute".
+ *
+ * @param target - The instant being counted down to.
+ * @param now - The instant counted from.
+ */
+export function getTimeRemainingMessage(target: Date, now: Date): string {
+  const { hours, minutes } = calcTimeDifference(target, now);
 
   if (hours > 0) {
     return `${hours} hour${hours > 1 ? "s" : ""}`;
-  } else if (minutes > 0) {
-    return `${minutes} minute${minutes > 1 ? "s" : ""}`;
-  } else {
-    return ""; //this should not happen
   }
+  if (minutes > 0) {
+    return `${minutes} minute${minutes > 1 ? "s" : ""}`;
+  }
+  return "less than a minute";
 }
 
 /**
