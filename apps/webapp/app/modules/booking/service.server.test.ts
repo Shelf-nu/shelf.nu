@@ -16278,7 +16278,13 @@ describe("computeBookingCheckinRemaining", () => {
    * by asset and slice.
    */
   function arrangeRemaining(
-    slices: Array<{ id: string; assetId: string; quantity: number }>,
+    slices: Array<{
+      id: string;
+      assetId: string;
+      quantity: number;
+      checkedOutAt?: Date | null;
+      checkedOutQuantity?: number;
+    }>,
     logged: Array<{
       assetId: string;
       bookingAssetId: string | null;
@@ -16345,6 +16351,34 @@ describe("computeBookingCheckinRemaining", () => {
     expect(byAsset.get("asset-pens")).toBe(0);
     expect(bySlice.get("ba-loose")).toBe(0);
     expect(byAsset.get("asset-elsewhere")).toBe(0);
+  });
+
+  it("counts only the current trip of a slice that went out again after coming back", async () => {
+    expect.assertions(2);
+
+    // Pens: a slice of 3 went out, came back in full and went out again, so
+    // it has sent 6 units and logged 3 back. All 3 are out now.
+    arrangeRemaining(
+      [
+        {
+          id: "ba-loose",
+          assetId: "asset-pens",
+          quantity: 3,
+          checkedOutAt: new Date("2026-11-01T09:00:00Z"),
+          checkedOutQuantity: 6,
+        },
+      ],
+      [{ assetId: "asset-pens", bookingAssetId: "ba-loose", quantity: 3 }]
+    );
+
+    const { byAsset, bySlice } = await computeBookingCheckinRemaining(
+      db,
+      "booking-1",
+      ["asset-pens"]
+    );
+
+    expect(bySlice.get("ba-loose")).toBe(3);
+    expect(byAsset.get("asset-pens")).toBe(3);
   });
 
   it("issues no query for an empty batch", async () => {
@@ -18760,6 +18794,176 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
       ]);
     });
 
+    it("checks in a slice that went out again after its first trip came back", async () => {
+      // The loose slice booked 4: they went out, all 4 came back, and the
+      // 4 went out again, so it has sent 8 and logged 4 back.
+      const looseOnSecondTrip = {
+        checkedOutQuantity: 8,
+        checkedOutAt: new Date("2026-01-07T09:00:00.000Z"),
+      };
+      arrangeLooseAndKitSlices(looseOnSecondTrip);
+      // why: the limits are read from the booking's slices and logs under the
+      // lock. The shared mocks answer with one generic row and no logs, so
+      // these hand them the slices as they stand and the first trip's return.
+      const sliceRows = db.bookingAsset.findMany as ReturnType<
+        typeof vitest.fn
+      >;
+      const genericRows = sliceRows.getMockImplementation() as
+        | ((args: unknown) => Promise<unknown>)
+        | undefined;
+      sliceRows.mockImplementation((args: { where: { assetId?: unknown } }) =>
+        args.where.assetId
+          ? Promise.resolve([
+              {
+                id: "ba-kit",
+                assetId: mockQtyAssetId,
+                quantity: 6,
+                checkedOutQuantity: 6,
+                checkedOutAt: new Date("2026-01-05T09:00:00.000Z"),
+                checkedInAt: null,
+                sourceLocationId: "loc-kit-shelf",
+                sourceKitId: "kit-1",
+              },
+              {
+                id: "ba-loose",
+                assetId: mockQtyAssetId,
+                quantity: 4,
+                ...looseOnSecondTrip,
+                checkedInAt: null,
+                sourceLocationId: "loc-studio",
+                sourceKitId: null,
+              },
+            ])
+          : genericRows?.(args)
+      );
+      (
+        db.consumptionLog.groupBy as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue([
+        {
+          assetId: mockQtyAssetId,
+          bookingAssetId: "ba-loose",
+          _sum: { quantity: 4 },
+        },
+      ]);
+
+      await partialCheckinBooking({
+        ...baseParams,
+        checkins: [
+          { assetId: mockQtyAssetId, bookingAssetId: "ba-loose", returned: 4 },
+        ],
+      });
+
+      expect(returnLogs()).toEqual([["ba-loose", 4]]);
+    });
+
+    describe("an unnamed claim while one slice is on its second trip", () => {
+      /**
+       * The kit slice (booked 6) has sent 2 on its only trip. The loose slice
+       * (booked 4) went out, came back in full and went out again, so it has
+       * sent 8 and logged 4 back. 6 units are out in all.
+       */
+      function arrangeSecondTripBesideKit() {
+        const looseOnSecondTrip = {
+          checkedOutQuantity: 8,
+          checkedOutAt: new Date("2026-01-07T09:00:00.000Z"),
+        };
+        arrangeLooseAndKitSlices(looseOnSecondTrip);
+        // why: the limits and the split are read from the booking's slices
+        // and logs under the lock. The shared mocks answer with one generic
+        // row and no logs, so these hand them both slices as they stand and
+        // the first trip's return.
+        const sliceRows = db.bookingAsset.findMany as ReturnType<
+          typeof vitest.fn
+        >;
+        const genericRows = sliceRows.getMockImplementation() as
+          | ((args: unknown) => Promise<unknown>)
+          | undefined;
+        sliceRows.mockImplementation(
+          (args: { where: { assetId?: unknown } }) =>
+            args.where.assetId
+              ? Promise.resolve([
+                  {
+                    id: "ba-kit",
+                    assetId: mockQtyAssetId,
+                    quantity: 6,
+                    checkedOutQuantity: 2,
+                    checkedOutAt: new Date("2026-01-05T09:00:00.000Z"),
+                    checkedInAt: null,
+                    sourceLocationId: "loc-kit-shelf",
+                    sourceKitId: "kit-1",
+                  },
+                  {
+                    id: "ba-loose",
+                    assetId: mockQtyAssetId,
+                    quantity: 4,
+                    ...looseOnSecondTrip,
+                    checkedInAt: null,
+                    sourceLocationId: "loc-studio",
+                    sourceKitId: null,
+                  },
+                ])
+              : genericRows?.(args)
+        );
+        (
+          db.consumptionLog.groupBy as ReturnType<typeof vitest.fn>
+        ).mockResolvedValue([
+          {
+            assetId: mockQtyAssetId,
+            bookingAssetId: "ba-loose",
+            _sum: { quantity: 4 },
+          },
+        ]);
+        priorLogs.mockResolvedValue([
+          {
+            assetId: mockQtyAssetId,
+            bookingAssetId: "ba-loose",
+            category: "RETURN",
+            quantity: 4,
+          },
+        ]);
+      }
+
+      /** The prior-logs read, which the shared setup leaves alone. */
+      const priorLogs = db.consumptionLog.findMany as ReturnType<
+        typeof vitest.fn
+      >;
+      let sharedPriorLogs: ReturnType<typeof priorLogs.getMockImplementation>;
+      beforeEach(() => {
+        sharedPriorLogs = priorLogs.getMockImplementation();
+      });
+      // why: hand the next test the prior-logs read it had before, so the
+      // first trip's return stays in this block.
+      afterEach(() => {
+        priorLogs.mockReset();
+        if (sharedPriorLogs) priorLogs.mockImplementation(sharedPriorLogs);
+      });
+
+      it("refuses more units than the two slices have out", async () => {
+        arrangeSecondTripBesideKit();
+
+        await expect(
+          partialCheckinBooking({
+            ...baseParams,
+            checkins: [{ assetId: mockQtyAssetId, returned: 8 }],
+          })
+        ).rejects.toThrow("Only 6 are out on this booking.");
+      });
+
+      it("returns the units out on each slice", async () => {
+        arrangeSecondTripBesideKit();
+
+        await partialCheckinBooking({
+          ...baseParams,
+          checkins: [{ assetId: mockQtyAssetId, returned: 6 }],
+        });
+
+        expect(returnLogs()).toEqual([
+          ["ba-loose", 4],
+          ["ba-kit", 2],
+        ]);
+      });
+    });
+
     it("sizes each slice by what it sent as read inside the transaction", async () => {
       arrangeLooseAndKitSlices();
       // why: the booking is loaded before the asset lock, so a check-out that
@@ -18772,8 +18976,8 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
         | ((args: unknown) => Promise<unknown>)
         | undefined;
       sliceRows.mockImplementation(
-        (args: { select?: { checkedOutQuantity?: boolean } }) =>
-          args.select?.checkedOutQuantity
+        (args: { select?: { sourceLocationId?: boolean } }) =>
+          args.select?.sourceLocationId
             ? Promise.resolve([
                 {
                   id: "ba-loose",
@@ -18825,7 +19029,7 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
       // back, as from the database.
       sliceRows.mockImplementation(
         (args: { select?: Record<string, boolean> }) =>
-          args.select?.checkedOutQuantity
+          args.select?.sourceLocationId
             ? Promise.resolve([
                 Object.fromEntries(
                   Object.keys(args.select).map((key) => [key, looseNow[key]])
@@ -18959,8 +19163,8 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
         | ((args: unknown) => Promise<unknown>)
         | undefined;
       sliceRows.mockImplementation(
-        (args: { select?: { checkedOutQuantity?: boolean } }) =>
-          args.select?.checkedOutQuantity
+        (args: { select?: { sourceLocationId?: boolean } }) =>
+          args.select?.sourceLocationId
             ? Promise.resolve([
                 {
                   id: "ba-loose",
