@@ -22,6 +22,7 @@ import {
   assertAssetsBelongToOrg,
   assertKitsBelongToOrg,
 } from "~/utils/org-validation.server";
+import { MAX_BARCODES_PER_ITEM } from "./constants";
 import { validateBarcodeValue, normalizeBarcodeValue } from "./validation";
 import type { CreateAssetFromContentImportPayload } from "../asset/types";
 
@@ -144,7 +145,8 @@ export function releaseUnattachedBarcodes(
 /**
  * Create a single barcode
  *
- * @throws {ShelfError} 400 when the target asset or kit is not in `organizationId`
+ * @throws {ShelfError} 400 when the target asset or kit is not in
+ *   `organizationId`, or already holds {@link MAX_BARCODES_PER_ITEM} barcodes
  */
 export async function createBarcode({
   type,
@@ -155,6 +157,26 @@ export async function createBarcode({
   kitId,
 }: CreateBarcodeParams): Promise<Barcode> {
   await assertBarcodeTargetBelongsToOrg({ assetId, kitId, organizationId });
+
+  // The same ceiling the asset and kit forms apply when they add barcodes.
+  const heldCount = await db.barcode.count({
+    where: {
+      organizationId,
+      ...(assetId && { assetId }),
+      ...(kitId && { kitId }),
+    },
+  });
+  if (heldCount >= MAX_BARCODES_PER_ITEM) {
+    throw new ShelfError({
+      cause: null,
+      title: "Too many barcodes",
+      message: `An item can have up to ${MAX_BARCODES_PER_ITEM} barcodes. Remove one, then add this one again.`,
+      status: 400,
+      additionalData: { assetId, kitId, organizationId },
+      shouldBeCaptured: false,
+      label,
+    });
+  }
 
   try {
     // Validate barcode value format (preserve case for ExternalQR)
@@ -703,6 +725,68 @@ export async function validateBarcodeUniqueness(
       shouldBeCaptured: false,
       label,
     });
+  }
+}
+
+/**
+ * Refuses a save that would leave an asset or kit with more than
+ * {@link MAX_BARCODES_PER_ITEM} barcodes by adding new ones. Saving writes one
+ * statement per barcode while the item is locked, so the count needs a ceiling.
+ *
+ * On an edit, a barcode with an `id` is one the item already holds (the caller
+ * checks that with {@link assertBarcodeIdsBelongToItem} and `updateBarcodes`),
+ * and each id may appear once. An item that already holds more than the limit
+ * can still be saved, and its barcodes removed; only adding is refused.
+ *
+ * @param params.barcodes - The barcodes the save leaves on the item
+ * @param params.item - `"new"` when the save creates the item, so every
+ *   barcode is new; `"existing"` when it edits one
+ * @throws {ShelfError} 400 with a validation error on `barcodes` when an id is
+ *   repeated, or when new barcodes would take the item past the limit
+ */
+export function assertBarcodeCountWithinLimit({
+  barcodes,
+  item,
+}: {
+  barcodes: { id?: string }[];
+  item: "new" | "existing";
+}): void {
+  const refuse = (title: string, message: string) => {
+    throw new ShelfError({
+      cause: null,
+      title,
+      message,
+      status: 400,
+      additionalData: {
+        [VALIDATION_ERROR]: { barcodes: { message } },
+        submitted: barcodes.length,
+      },
+      shouldBeCaptured: false,
+      label,
+    });
+  };
+
+  if (item === "existing") {
+    const ids = barcodes
+      .map((barcode) => barcode.id)
+      .filter((id): id is string => Boolean(id));
+    if (new Set(ids).size !== ids.length) {
+      refuse(
+        "Barcode listed twice",
+        "A barcode appears more than once on this form. Reload the page and try again."
+      );
+    }
+  }
+
+  if (barcodes.length <= MAX_BARCODES_PER_ITEM) return;
+
+  const addsBarcodes =
+    item === "new" || barcodes.some((barcode) => !barcode.id);
+  if (addsBarcodes) {
+    refuse(
+      "Too many barcodes",
+      `An item can have up to ${MAX_BARCODES_PER_ITEM} barcodes. Remove some, then save again.`
+    );
   }
 }
 

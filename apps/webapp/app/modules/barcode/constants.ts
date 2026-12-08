@@ -33,9 +33,9 @@ export const BARCODE_TYPE_OPTIONS = [
 ];
 
 /**
- * The most barcodes one asset or kit form may save at once. Saving reconciles
- * every submitted barcode one statement at a time while the item is locked,
- * so the count needs a ceiling. The form stops offering "Add another barcode"
- * here, and `extractBarcodesFromFormData` refuses a larger submission.
+ * The most barcodes a save may leave on one asset or kit by adding new ones.
+ * Saving writes one statement per barcode while the item is locked, so the
+ * count needs a ceiling. The form stops offering "Add another barcode" here,
+ * and `assertBarcodeCountWithinLimit` refuses a save that adds past it.
  */
 export const MAX_BARCODES_PER_ITEM = 100;

@@ -4,6 +4,7 @@ import {
   useImperativeHandle,
   useMemo,
   useEffect,
+  useId,
 } from "react";
 import type { CSSProperties } from "react";
 import { BarcodeType } from "@prisma/client";
@@ -128,8 +129,11 @@ const BarcodesInput = forwardRef<BarcodesInputRef, BarcodesInputProps>(
       new Set()
     );
     const { isMd } = useViewportHeight();
-    // The server refuses more than this many barcodes on one item.
-    const atBarcodeLimit = barcodes.length >= MAX_BARCODES_PER_ITEM;
+    // The server refuses adding barcodes past this many. Blank rows are not
+    // saved, so only filled ones count.
+    const filledBarcodeCount = barcodes.filter((b) => b.value.trim()).length;
+    const atBarcodeLimit = filledBarcodeCount >= MAX_BARCODES_PER_ITEM;
+    const limitHintId = useId();
 
     // Get server-side validation errors from action data
     const actionData = useActionData<{ error?: any }>();
@@ -384,7 +388,7 @@ const BarcodesInput = forwardRef<BarcodesInputRef, BarcodesInputProps>(
           variant="link"
           type="button"
           disabled={disabled || atBarcodeLimit}
-          aria-describedby={atBarcodeLimit ? "barcode-limit-hint" : undefined}
+          aria-describedby={atBarcodeLimit ? limitHintId : undefined}
           onClick={() => {
             setBarcodes((prev) => [
               ...prev,
@@ -399,8 +403,14 @@ const BarcodesInput = forwardRef<BarcodesInputRef, BarcodesInputProps>(
           {barcodes.length === 0 ? "Add barcode" : "Add another barcode"}
         </Button>
         {atBarcodeLimit ? (
-          <p id="barcode-limit-hint" className="text-sm text-gray-600">
+          <p id={limitHintId} className="text-sm text-gray-600">
             An item can have up to {MAX_BARCODES_PER_ITEM} barcodes.
+          </p>
+        ) : null}
+        {/* A refusal for the barcode list as a whole, such as too many. */}
+        {serverValidationErrors?.barcodes?.message ? (
+          <p role="alert" className="text-sm text-error-500">
+            {serverValidationErrors.barcodes.message}
           </p>
         ) : null}
       </div>

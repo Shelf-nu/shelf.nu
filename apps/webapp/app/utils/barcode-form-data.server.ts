@@ -7,8 +7,6 @@
  * @see {@link file://./../components/forms/barcodes-input.tsx}
  */
 import type { BarcodeType } from "@prisma/client";
-import { MAX_BARCODES_PER_ITEM } from "~/modules/barcode/constants";
-import { ShelfError } from "./error";
 
 export interface BarcodeFormData {
   id?: string; // ID for existing barcodes
@@ -21,12 +19,12 @@ export interface BarcodeFormData {
  * missing its type or value is dropped.
  *
  * Rows are collected by their index in a map, so a submitted index is only a
- * key: a very large one costs no more than a small one.
+ * key: a very large one costs no more than a small one. How many barcodes an
+ * item may hold is checked by the asset and kit services
+ * (`assertBarcodeCountWithinLimit`), which know which barcodes it holds.
  *
  * @param formData - The submitted asset or kit form
  * @returns The complete barcode rows
- * @throws {ShelfError} 400 when more than {@link MAX_BARCODES_PER_ITEM} rows
- *   are submitted
  */
 export function extractBarcodesFromFormData(
   formData: FormData
@@ -54,25 +52,11 @@ export function extractBarcodesFromFormData(
     }
   }
 
-  const barcodes = [...rows.entries()]
+  return [...rows.entries()]
     .sort(([a], [b]) => a - b)
     .map(([, row]) => row)
     .filter(
       (barcode): barcode is BarcodeFormData =>
         barcode.type !== null && !!barcode.value.trim()
     );
-
-  if (barcodes.length > MAX_BARCODES_PER_ITEM) {
-    throw new ShelfError({
-      cause: null,
-      title: "Too many barcodes",
-      message: `An item can have up to ${MAX_BARCODES_PER_ITEM} barcodes. Remove some, then save again.`,
-      additionalData: { submitted: barcodes.length },
-      label: "Barcode",
-      status: 400,
-      shouldBeCaptured: false,
-    });
-  }
-
-  return barcodes;
 }

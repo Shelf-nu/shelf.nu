@@ -29,6 +29,7 @@ import { getSupabaseAdmin } from "~/integrations/supabase/client";
 import { lockAssetsForArchiveGuard } from "~/modules/asset/archive-lock.server";
 import { getPeakReservedUnitsByAsset } from "~/modules/asset/availability-primitives.server";
 import {
+  assertBarcodeCountWithinLimit,
   assertBarcodeIdsBelongToItem,
   assertBarcodeValuesValid,
   explainBarcodeValueConflict,
@@ -2097,6 +2098,9 @@ export async function createKit({
   qrId?: Qr["id"];
   barcodes?: Pick<Barcode, "type" | "value">[];
 }) {
+  // Before the try: its catch rewrites errors into a generic message.
+  assertBarcodeCountWithinLimit({ barcodes: barcodes ?? [], item: "new" });
+
   try {
     /** User connection data */
     const user = {
@@ -2309,6 +2313,7 @@ export async function updateKit({
      * so a value another item takes in between still rolls the edit back.
      */
     if (barcodes !== undefined && barcodes.length > 0) {
+      assertBarcodeCountWithinLimit({ barcodes, item: "existing" });
       assertBarcodeValuesValid(barcodes, organizationId);
       await assertBarcodeIdsBelongToItem({
         barcodes,

@@ -1,13 +1,11 @@
 /**
  * `extractBarcodesFromFormData`: reads the barcode rows the asset and kit
- * forms submit, in index order, and refuses more than an item may hold.
+ * forms submit, in index order.
  *
  * @see {@link file://./barcode-form-data.server.ts}
  */
 import { BarcodeType } from "@prisma/client";
-import { MAX_BARCODES_PER_ITEM } from "~/modules/barcode/constants";
 import { extractBarcodesFromFormData } from "./barcode-form-data.server";
-import { ShelfError } from "./error";
 
 function formWithBarcodes(
   rows: Array<{ index: number; type?: string; value?: string; id?: string }>
@@ -46,38 +44,5 @@ describe("extractBarcodesFromFormData", () => {
     expect(extractBarcodesFromFormData(formData)).toEqual([
       { type: BarcodeType.Code128, value: "FAR-AWAY" },
     ]);
-  });
-
-  it("accepts exactly the limit", () => {
-    const formData = formWithBarcodes(
-      Array.from({ length: MAX_BARCODES_PER_ITEM }, (_, index) => ({
-        index,
-        type: BarcodeType.Code128,
-        value: `CODE-${index}`,
-      }))
-    );
-
-    expect(extractBarcodesFromFormData(formData)).toHaveLength(
-      MAX_BARCODES_PER_ITEM
-    );
-  });
-
-  it("refuses one barcode past the limit with a 400", () => {
-    const formData = formWithBarcodes(
-      Array.from({ length: MAX_BARCODES_PER_ITEM + 1 }, (_, index) => ({
-        index,
-        type: BarcodeType.Code128,
-        value: `CODE-${index}`,
-      }))
-    );
-
-    expect.assertions(3);
-    try {
-      extractBarcodesFromFormData(formData);
-    } catch (error) {
-      expect(error).toBeInstanceOf(ShelfError);
-      expect((error as ShelfError).status).toBe(400);
-      expect((error as ShelfError).title).toBe("Too many barcodes");
-    }
   });
 });
