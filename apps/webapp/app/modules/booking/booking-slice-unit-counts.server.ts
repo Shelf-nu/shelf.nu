@@ -126,8 +126,11 @@ function withoutEarlierTrips(
  * trip, and only the current trip's units count as back.
  *
  * A log or session entry that names its slice lands on that slice. One that
- * names only the asset is spread across the asset's slices, standalone first,
- * each up to its booked quantity. Dispositions are spread across all four
+ * names only the asset is spread across the asset's slices, standalone first.
+ * A check-out entry fills each slice up to its booked quantity; a disposition
+ * fills it up to the larger of that and the units it sent over every trip,
+ * since the earlier trips only come off afterwards. Dispositions are spread
+ * across all four
  * categories at once, because the slices' capacity is shared between them: a
  * pass per category would refill every slice for each category.
  *
@@ -187,28 +190,41 @@ export function computeBookingSliceUnitCounts({
   // One asset's slices per call: an untagged entry is a single pool across the
   // rows it is handed, so two assets' rows together would share one pool.
   for (const [assetId, rows] of bookingAssetRowsByAsset) {
-    const breakdowns = attributeCategorizedDispositionsByBookingAsset({
-      bookingAssetRows: rows,
-      consumptionLogs: logsByAsset.get(assetId) ?? [],
-    });
     const checkedOut = attributeDispositionsByBookingAsset({
       bookingAssetRows: rows,
       consumptionLogs: checkoutLogsByAsset.get(assetId) ?? [],
     });
+    // The Check out button writes no session, so a slice it sent out is
+    // counted from its own markers. Sessions still place untagged scans on
+    // the slices; whichever record says more units left wins. Both add up
+    // every trip the slice makes.
+    const sentByRow = new Map(
+      rows.map((row) => [
+        row.id,
+        Math.max(
+          checkedOut.get(row.id) ?? 0,
+          resolveSentUnits({
+            quantity: row.quantity,
+            checkedOutAt: row.checkedOutAt ? new Date(row.checkedOutAt) : null,
+            checkedOutQuantity: row.checkedOutQuantity,
+          })
+        ),
+      ])
+    );
+    // Dispositions are placed over every trip before the earlier trips come
+    // off, so a slice has room for every unit it sent, not only its booked
+    // units. Otherwise an untagged log finds the room taken by tagged logs of
+    // a later trip and is dropped.
+    const breakdowns = attributeCategorizedDispositionsByBookingAsset({
+      bookingAssetRows: rows.map((row) => ({
+        ...row,
+        quantity: Math.max(row.quantity, sentByRow.get(row.id) ?? 0),
+      })),
+      consumptionLogs: logsByAsset.get(assetId) ?? [],
+    });
 
     for (const row of rows) {
-      // The Check out button writes no session, so a slice it sent out is
-      // counted from its own markers. Sessions still place untagged scans on
-      // the slices; whichever record says more units left wins. Both add up
-      // every trip the slice makes.
-      const sent = Math.max(
-        checkedOut.get(row.id) ?? 0,
-        resolveSentUnits({
-          quantity: row.quantity,
-          checkedOutAt: row.checkedOutAt ? new Date(row.checkedOutAt) : null,
-          checkedOutQuantity: row.checkedOutQuantity,
-        })
-      );
+      const sent = sentByRow.get(row.id) ?? 0;
       // How far through the booking the slice is, so never past its booked
       // units.
       checkedOutByBookingAsset.set(row.id, Math.min(row.quantity, sent));
