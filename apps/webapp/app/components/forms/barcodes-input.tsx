@@ -16,7 +16,10 @@ import {
 import { useActionData } from "react-router";
 import { ChevronRight, HelpIcon } from "~/components/icons/library";
 import { useViewportHeight } from "~/hooks/use-viewport-height";
-import { BARCODE_TYPE_OPTIONS } from "~/modules/barcode/constants";
+import {
+  BARCODE_TYPE_OPTIONS,
+  MAX_BARCODES_PER_ITEM,
+} from "~/modules/barcode/constants";
 import {
   validateBarcodeValue,
   normalizeBarcodeValue,
@@ -125,6 +128,8 @@ const BarcodesInput = forwardRef<BarcodesInputRef, BarcodesInputProps>(
       new Set()
     );
     const { isMd } = useViewportHeight();
+    // The server refuses more than this many barcodes on one item.
+    const atBarcodeLimit = barcodes.length >= MAX_BARCODES_PER_ITEM;
 
     // Get server-side validation errors from action data
     const actionData = useActionData<{ error?: any }>();
@@ -378,7 +383,8 @@ const BarcodesInput = forwardRef<BarcodesInputRef, BarcodesInputProps>(
           className="py-3"
           variant="link"
           type="button"
-          disabled={disabled}
+          disabled={disabled || atBarcodeLimit}
+          aria-describedby={atBarcodeLimit ? "barcode-limit-hint" : undefined}
           onClick={() => {
             setBarcodes((prev) => [
               ...prev,
@@ -392,6 +398,11 @@ const BarcodesInput = forwardRef<BarcodesInputRef, BarcodesInputProps>(
         >
           {barcodes.length === 0 ? "Add barcode" : "Add another barcode"}
         </Button>
+        {atBarcodeLimit ? (
+          <p id="barcode-limit-hint" className="text-sm text-gray-600">
+            An item can have up to {MAX_BARCODES_PER_ITEM} barcodes.
+          </p>
+        ) : null}
       </div>
     );
   }

@@ -31,3 +31,11 @@ export const BARCODE_TYPE_OPTIONS = [
       "Exactly 13 numeric digits. For retail barcodes (13-digit product identification codes)",
   },
 ];
+
+/**
+ * The most barcodes one asset or kit form may save at once. Saving reconciles
+ * every submitted barcode one statement at a time while the item is locked,
+ * so the count needs a ceiling. The form stops offering "Add another barcode"
+ * here, and `extractBarcodesFromFormData` refuses a larger submission.
+ */
+export const MAX_BARCODES_PER_ITEM = 100;
