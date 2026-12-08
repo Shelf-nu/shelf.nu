@@ -1048,6 +1048,31 @@ describe("the booking fake", () => {
     ]);
     expect(transactionOf(fake.log, fake.log.indexOf(committed[0]))).toBe(-1);
   });
+
+  it("keeps a slice the root client created when the open transaction rolls back", async () => {
+    resetBookingWorld(fake, {
+      status: "DRAFT",
+      assets: [saw, lens(false)],
+      slices: [],
+    });
+    const { db } = await import("~/database/db.server");
+    const refused = new Error("refused");
+    const addSlice = (assetId: string) => ({
+      where: { id: BOOKING_ID, organizationId: ORG },
+      data: { bookingAssets: { create: [{ assetId, assetKitId: null }] } },
+    });
+
+    await expect(
+      db.$transaction(async (tx) => {
+        await tx.booking.update(addSlice(LENS));
+        await db.booking.update(addSlice(SAW));
+        throw refused;
+      })
+    ).rejects.toBe(refused);
+
+    // The transaction's slice went with it; the root client's stayed.
+    expect(fake.world.slices.map((slice) => slice.assetId)).toEqual([SAW]);
+  });
 });
 
 describe("lock order", () => {

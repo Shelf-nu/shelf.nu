@@ -19815,6 +19815,15 @@ export async function bulkCancelBookings({
             label,
           })
         );
+        // The note writes the status change event after itself, so a note
+        // that failed left none. Reports still get the transition.
+        await recordBookingStatusChangedEvent({
+          organizationId,
+          bookingId: booking.id,
+          userId,
+          fromStatus: booking.status,
+          toStatus: BookingStatus.CANCELLED,
+        });
       }
     }
 

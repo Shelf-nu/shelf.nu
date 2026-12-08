@@ -4517,7 +4517,7 @@ describe("bulkAssignKitCustody - kit-allocated custody threading", () => {
   });
 
   it("skips fully-allocated qty-tracked assets (remaining <= 0)", async () => {
-    expect.assertions(1);
+    expect.assertions(3);
 
     const availableKits = [
       {
@@ -4599,6 +4599,18 @@ describe("bulkAssignKitCustody - kit-allocated custody threading", () => {
         },
       ],
     });
+    // The note and the event follow the custody rows: none for Pens.
+    const noted = vitest
+      .mocked(db.note.createMany)
+      .mock.calls.flatMap(
+        ([args]) => (args as { data: { assetId: string }[] }).data
+      );
+    expect(noted.map((note) => note.assetId)).toEqual(["drill"]);
+    const assigned = vitest
+      .mocked(recordEvents)
+      .mock.calls.flatMap(([events]) => events)
+      .filter((event) => event.action === "CUSTODY_ASSIGNED");
+    expect(assigned.map((event) => event.assetId)).toEqual(["drill"]);
   });
 });
 
@@ -9679,6 +9691,35 @@ describe("updateKitAssets - CHECKED_OUT stamp is booking-derived, not Kit.status
     expect(
       vitest.mocked(db.asset.findMany).mock.invocationCallOrder[reread]
     ).toBeGreaterThan(assetLocks[assetLocks.length - 1]);
+  });
+
+  it("gives a newcomer that left the kit since the membership no slice, stamp or event", async () => {
+    // The membership transaction committed and the newcomer was removed
+    // again before the propagation locked the kit. A slice written here
+    // always names a membership, so a newcomer without one gets nothing:
+    // no standalone row either.
+    arrange(BookingStatus.ONGOING, KitStatus.CHECKED_OUT, true);
+    //@ts-expect-error missing vitest type
+    db.assetKit.findMany.mockResolvedValue([]);
+
+    await act();
+
+    const written = vitest
+      .mocked(db.bookingAsset.createMany)
+      .mock.calls.flatMap(
+        ([args]) => (args as { data: { assetId: string }[] }).data
+      );
+    expect(written).toEqual([]);
+    expect(checkedOutStamps()).toEqual([]);
+    expect(sliceCheckoutMarkers()).toEqual([]);
+    expect(propagatedAddedEvents()).toEqual([]);
+    // The memberships are read under the propagation's kit row lock.
+    const kitLocks = rowLockOrders("Kit");
+    const membershipReads = vitest.mocked(db.assetKit.findMany).mock
+      .invocationCallOrder;
+    expect(membershipReads[membershipReads.length - 1]).toBeGreaterThan(
+      kitLocks[kitLocks.length - 1]
+    );
   });
 
   it("takes the booking row lock before inserting any row that references it", async () => {

@@ -21380,6 +21380,25 @@ describe("bulkCancelBookings", () => {
     });
 
     expect(scheduler.cancel).toHaveBeenCalledWith("job-1");
+    // The note records the status change event after itself: without the
+    // note, the bulk cancel records it, once.
+    const statusChanges = vitest
+      .mocked(activityEventService.recordEvent)
+      .mock.calls.filter(
+        ([event]) =>
+          (event as { action?: string }).action === "BOOKING_STATUS_CHANGED"
+      );
+    expect(statusChanges).toEqual([
+      [
+        expect.objectContaining({
+          bookingId: "bk-note-fails",
+          actorUserId: "user-1",
+          field: "status",
+          fromValue: BookingStatus.RESERVED,
+          toValue: BookingStatus.CANCELLED,
+        }),
+      ],
+    ]);
   });
 });
 

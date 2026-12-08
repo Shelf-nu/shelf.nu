@@ -4845,27 +4845,6 @@ export async function bulkAssignKitCustody({
         await tx.custody.createMany({ data: inheritData });
       }
 
-      /**
-       * The members read before this transaction may have been archived since.
-       * Their archive lock is held (above), so this re-read is authoritative:
-       * only active members take the status, note and event.
-       */
-      const activeMemberIds = new Set(
-        (
-          await tx.asset.findMany({
-            where: {
-              id: { in: allAssetsOfAllKits.map((asset) => asset.id) },
-              organizationId,
-              archivedAt: null,
-            },
-            select: { id: true },
-          })
-        ).map((asset) => asset.id)
-      );
-      const custodyMembers = allAssetsOfAllKits.filter((asset) =>
-        activeMemberIds.has(asset.id)
-      );
-
       // Per-(kit-custody, asset) inherited quantity — the units this kit
       // actually moved into custody (kit slice capped by free pool), NOT the
       // asset's total. Drives the qty-tracked unit count in the note + event.
@@ -4883,6 +4862,17 @@ export async function bulkAssignKitCustody({
           ? inheritedQtyByKey.get(`${kitCustodyId}:${asset.id}`)
           : undefined;
       };
+
+      /**
+       * Only an asset that received a Custody row takes the status, the note
+       * and the event. The row builder reads under the locks above and leaves
+       * out an archived or out-of-service asset, one that left its kit since
+       * the read before this transaction, and a quantity-tracked asset with
+       * no free units left.
+       */
+      const custodyMembers = allAssetsOfAllKits.filter(
+        (asset) => inheritedQtyFor(asset) !== undefined
+      );
 
       // Guarded, and org-scoped by the helper.
       // @see {@link file://./../asset/custody-status.server.ts}
@@ -8064,15 +8054,7 @@ export async function updateKitAssets({
       // booking UI) and `quantity` (inherits the kit's slice qty rather
       // than defaulting to 1, which would silently mis-count
       // QUANTITY_TRACKED assets in the booking).
-      const newAssetIds = newlyAddedAssets.map((a) => a.id);
-      const newAssetKits =
-        newAssetIds.length > 0
-          ? await db.assetKit.findMany({
-              where: { kitId: kit.id, assetId: { in: newAssetIds } },
-              select: { id: true, assetId: true, quantity: true },
-            })
-          : [];
-      const akByAssetId = new Map(newAssetKits.map((ak) => [ak.assetId, ak]));
+      type NewMembership = { id: string; assetId: string; quantity: number };
 
       /**
        * Reporting events for the rows just propagated above.
@@ -8098,13 +8080,12 @@ export async function updateKitAssets({
        * Scoped to assets with a resolved `AssetKit`: those rows are keyed on a
        * brand-new `assetKitId`, so the `(bookingId, assetKitId)` partial unique
        * cannot collide and `skipDuplicates` cannot have silently dropped them.
-       * The `ak`-less fallback writes a standalone row that MAY be skipped
-       * against an existing one, and claiming an add that did not happen would
-       * make the trail lie.
+       * A newcomer with no membership gets no row, so it gets no event.
        */
       const buildPropagatedEvents = (
         bookings: typeof bookingsToUpdate,
-        assets: typeof newlyAddedAssets
+        assets: typeof newlyAddedAssets,
+        akByAssetId: Map<string, NewMembership>
       ) =>
         bookings.flatMap((booking) =>
           assets.flatMap((asset) => {
@@ -8260,25 +8241,38 @@ export async function updateKitAssets({
               })
             ).map((a) => a.id)
           );
-          const assetsToPropagate = newlyAddedAssets.filter((a) =>
-            stillEligibleIds.has(a.id)
+          /**
+           * The newcomers' memberships, read under the kit lock: the
+           * membership transaction has committed, and a newcomer can have
+           * left the kit again since. One with no membership now gets no
+           * slice and no event. A slice written here always names its
+           * membership, so this never writes a standalone row.
+           */
+          const newMemberships: NewMembership[] = await tx.assetKit.findMany({
+            where: { kitId: kit.id, assetId: { in: newAssetIds } },
+            select: { id: true, assetId: true, quantity: true },
+          });
+          const akByAssetId = new Map(
+            newMemberships.map((ak) => [ak.assetId, ak])
+          );
+          const assetsToPropagate = newlyAddedAssets.filter(
+            (a) => stillEligibleIds.has(a.id) && akByAssetId.has(a.id)
           );
 
           for (const booking of bookingsReceivingRows) {
             await tx.bookingAsset.createMany({
-              data: assetsToPropagate.map((a) => {
+              data: assetsToPropagate.flatMap((a) => {
                 const ak = akByAssetId.get(a.id);
-                return {
-                  bookingId: booking.id,
-                  assetId: a.id,
-                  quantity: ak?.quantity ?? 1,
-                  assetKitId: ak?.id ?? null,
-                  // Mirror the assetKitId branch exactly: a row that falls
-                  // back to standalone has no kit provenance either. Writing
-                  // one without the other breaks the
-                  // "assetKitId non-null ⇔ sourceKitId non-null" invariant.
-                  sourceKitId: ak ? kit.id : null,
-                };
+                if (!ak) return [];
+                return [
+                  {
+                    bookingId: booking.id,
+                    assetId: a.id,
+                    quantity: ak.quantity,
+                    assetKitId: ak.id,
+                    sourceKitId: kit.id,
+                  },
+                ];
               }),
               skipDuplicates: true,
             });
@@ -8288,7 +8282,8 @@ export async function updateKitAssets({
           // reports exactly what persisted.
           const propagatedEvents = buildPropagatedEvents(
             bookingsReceivingRows,
-            assetsToPropagate
+            assetsToPropagate,
+            akByAssetId
           );
           if (propagatedEvents.length > 0) {
             await recordEvents(propagatedEvents, tx);
@@ -8376,12 +8371,9 @@ export async function updateKitAssets({
               /**
                * The members whose kit-driven slice this call actually wrote.
                *
-               * An asset with no resolved `AssetKit` fell back to a standalone
-               * row above, which `skipDuplicates` may have dropped against one
-               * that already existed — so there is no slice this call can
-               * prove it created. Stamping its status anyway would mint the
-               * status-without-a-marker state the pair below exists to avoid.
-               * Same scoping as `propagatedEvents`, for the same reason.
+               * `assetsToPropagate` holds only newcomers with a membership
+               * read under the kit lock, the same set the rows and
+               * `propagatedEvents` were built from.
                */
               const stampable = assetsToPropagate.flatMap((a) => {
                 const ak = akByAssetId.get(a.id);

@@ -68,7 +68,7 @@ import { checkExhaustiveSwitch } from "~/utils/check-exhaustive-switch";
 import { redactCustodianForViewer } from "~/utils/custody-visibility.server";
 import { DeleteConfirmationSchema } from "~/utils/delete-confirmation";
 import { sendNotification } from "~/utils/emitter/send-notification.server";
-import { makeShelfError } from "~/utils/error";
+import { makeShelfError, ShelfError } from "~/utils/error";
 import { payload, error, getParams, parseData } from "~/utils/http.server";
 import { wrapLinkForNote, wrapUserLinkForNote } from "~/utils/markdoc-wrappers";
 import { userCanViewSpecificCustody } from "~/utils/permissions/custody-and-bookings-permissions.validator.client";
@@ -411,6 +411,21 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
               },
             });
             const assetKitIds = assetKitRows.map((ak: { id: string }) => ak.id);
+            // Nothing to remove: the asset left the kit since the page
+            // loaded. Refused before any write, so the delete, the custody
+            // cleanup and the note below only ever run for a membership that
+            // went through the cleanup under the kit lock.
+            if (assetKitIds.length === 0) {
+              throw new ShelfError({
+                cause: null,
+                message:
+                  "This asset is no longer in this kit. Please refresh the page.",
+                additionalData: { kitId, assetId, userId },
+                label: "Kit",
+                status: 400,
+                shouldBeCaptured: false,
+              });
+            }
             // Runs FIRST: a booking that hasn't started tracks the kit's
             // contents, so its slice is deleted rather than demoted to
             // standalone. Neither the impact snapshot nor the collision merge
@@ -425,9 +440,8 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
             });
             // The delete below matches by asset, so it must remove exactly
             // the memberships that went through the cleanup above. Read again
-            // after that call's locks: a membership that joined in between
-            // runs the whole transaction again. With no membership read,
-            // that call takes no kit lock, so this read is the only check.
+            // after that call's locks, the kit row among them: a membership
+            // that changed in between runs the whole transaction again.
             const membershipsUnderLock = await tx.assetKit.findMany({
               where: { kitId, assetId },
               select: { id: true },

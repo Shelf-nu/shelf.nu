@@ -482,6 +482,34 @@ function worldReaders(state: BookingWorldState) {
     }
   };
 
+  /**
+   * The world after a booking write: the slices it created through the
+   * booking are on it, or the same world when it created none.
+   *
+   * @param before - The world the write runs against
+   * @param args - The booking write's arguments
+   */
+  const withSlicesCreatedBy = (before: World, args: unknown): World => {
+    const { where, data } = (args ?? {}) as {
+      where?: { id?: unknown };
+      data?: { bookingAssets?: { create?: unknown } };
+    };
+    const created = data?.bookingAssets?.create;
+    if (!Array.isArray(created) || where?.id !== BOOKING_ID) return before;
+    return {
+      ...before,
+      slices: [
+        ...before.slices,
+        ...(created as { assetId: string; assetKitId: string | null }[]).map(
+          (row) => ({
+            assetId: row.assetId,
+            viaKit: row.assetKitId !== null,
+          })
+        ),
+      ],
+    };
+  };
+
   const write = (model: string, method: string, args: unknown): unknown => {
     const { where, data } = (args ?? {}) as {
       where?: { id?: unknown };
@@ -495,24 +523,8 @@ function worldReaders(state: BookingWorldState) {
     }
     if (model === "booking") {
       // Slices created through the booking (the scan-to-add path) are on it
-      // for every later read, until a rollback restores the world.
-      const created = (
-        data as { bookingAssets?: { create?: unknown } } | undefined
-      )?.bookingAssets?.create;
-      if (Array.isArray(created) && where?.id === BOOKING_ID) {
-        state.world = {
-          ...world(),
-          slices: [
-            ...world().slices,
-            ...(
-              created as { assetId: string; assetKitId: string | null }[]
-            ).map((row) => ({
-              assetId: row.assetId,
-              viaKit: row.assetKitId !== null,
-            })),
-          ],
-        };
-      }
+      // for every later read, unless their transaction rolls back.
+      state.world = withSlicesCreatedBy(world(), args);
       return {
         ...bookingRow(),
         ...(method === "create" ? { id: "booking-new" } : {}),
@@ -524,7 +536,7 @@ function worldReaders(state: BookingWorldState) {
     return { id: `${model}-new` };
   };
 
-  return { read, write };
+  return { read, write, withSlicesCreatedBy };
 }
 
 /**
@@ -542,7 +554,7 @@ function worldReaders(state: BookingWorldState) {
  * @returns An object to hand out as `db`
  */
 export function createBookingWorldDb(state: BookingWorldState): object {
-  const { read, write } = worldReaders(state);
+  const { read, write, withSlicesCreatedBy } = worldReaders(state);
   state.read = read;
   state.write = write;
   let transactionsOpened = 0;
@@ -596,12 +608,13 @@ export function createBookingWorldDb(state: BookingWorldState): object {
     const txId = transactionsOpened;
     // The recording client's `begin` / `commit` / `rollback` markers, tagged
     // with the transaction they open and close.
-    state.log.push({
+    const begin: DbCall = {
       model: "$transaction",
       method: "begin",
       args: null,
       txId,
-    });
+    };
+    state.log.push(begin);
     const worldBefore = state.world;
     try {
       const result = await (work as (tx: unknown) => unknown)(clientFor(txId));
@@ -624,7 +637,15 @@ export function createBookingWorldDb(state: BookingWorldState): object {
         args: null,
         txId,
       });
-      state.world = worldBefore;
+      // The world goes back to where the transaction began, and keeps the
+      // slices the root client created on the booking in the meantime.
+      state.world = state.log
+        .slice(state.log.indexOf(begin) + 1)
+        .filter((call) => call.txId === undefined && call.model === "booking")
+        .reduce(
+          (world, call) => withSlicesCreatedBy(world, call.args),
+          worldBefore
+        );
       throw cause;
     }
   };

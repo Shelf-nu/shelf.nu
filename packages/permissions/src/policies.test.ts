@@ -148,8 +148,8 @@ describe("ROLE_POLICIES", () => {
   });
 
   // Seeing archived assets and archiving them are separate questions: the
-  // Manager sees which assets are archived but cannot archive one or
-  // reinstate it.
+  // Manager sees why an asset is out of service but cannot take one out or
+  // put it back.
   test("the Manager sees archived assets but cannot archive them", () => {
     const seesArchived = Object.fromEntries(
       ORGANIZATION_ROLES.map((role) => [
