@@ -26,6 +26,13 @@
  * `?orgId=A` would otherwise switch them back to A at a later navigation,
  * after they chose another workspace elsewhere.
  *
+ * A navigation from another site is accepted by design. The purpose is a link
+ * opened from an email, and a link clicked in webmail is exactly that: a
+ * top-level navigation from another site. Refusing those would break the
+ * feature. What keeps it safe is that only a member is switched, only to a
+ * workspace of their own, and that the switch is announced: the page they land
+ * on shows a "Workspace switched" notice naming the workspace.
+ *
  * `orgId` is for links that arrive from outside the app: emails and push
  * notifications. A link inside the app has no use for it, since the reader is
  * already in the workspace.
@@ -47,7 +54,7 @@ import {
 import { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
 import { isPathWithin, normalizeRequestPath } from "./request-path";
-import type { FlashData, SessionData } from "./session";
+import type { FlashData, FlashNotice, SessionData } from "./session";
 import { authSessionKey } from "./session";
 
 /** The query parameter naming the workspace a link belongs to. */
@@ -152,6 +159,19 @@ export function isTopLevelNavigation(headers: Headers): boolean {
 }
 
 /**
+ * The notice a person sees after a link switched their workspace.
+ *
+ * @param workspaceName - The name of the workspace now selected
+ * @returns The notice to flash for the next page
+ */
+export function workspaceSwitchedNotice(workspaceName: string): FlashNotice {
+  return {
+    title: "Workspace switched",
+    message: `You are now in ${workspaceName}.`,
+  };
+}
+
+/**
  * Middleware that selects the workspace a link names before the page loads.
  *
  * For a GET request carrying `orgId`, from a signed-in person:
@@ -159,8 +179,9 @@ export function isTopLevelNavigation(headers: Headers): boolean {
  *   query without the parameter. Nothing is written. The selected-workspace
  *   cookie is signed, so it proves the workspace is theirs without a query.
  * - A member with another workspace selected, opening the page (see
- *   {@link isTopLevelNavigation}): the selected-workspace cookie is set and
- *   the browser is redirected to the clean URL.
+ *   {@link isTopLevelNavigation}): the selected-workspace cookie is set, a
+ *   notice naming the workspace is left for the page they land on (a session
+ *   flash, shown once), and the browser is redirected to the clean URL.
  * - The same member, but a single-fetch data request: no cookie. The answer
  *   is a document reload of the same URL, `orgId` included, which arrives
  *   here again as a navigation.
@@ -183,7 +204,8 @@ export function switchWorkspaceFromLink() {
     const target = workspaceSwitchTarget(new URL(c.req.url), c.req.path);
     if (!target) return next();
 
-    const auth = getSession<SessionData, FlashData>(c).get(authSessionKey);
+    const session = getSession<SessionData, FlashData>(c);
+    const auth = session.get(authSessionKey);
     if (!auth) return next();
 
     const { organizationId, isDataRequest } = target;
@@ -201,13 +223,17 @@ export function switchWorkspaceFromLink() {
       } else {
         const membership = await db.userOrganization.findFirst({
           where: { userId: auth.userId, organizationId },
-          select: { id: true },
+          select: { organization: { select: { name: true } } },
         });
         if (membership) {
           answer = "switch";
-          // Only a navigation writes the cookie.
+          // Only a navigation writes the cookie, and every write is announced.
           if (isNavigation) {
             setCookie = await setSelectedOrganizationIdCookie(organizationId);
+            session.flash(
+              "notice",
+              workspaceSwitchedNotice(membership.organization.name)
+            );
           }
         }
       }

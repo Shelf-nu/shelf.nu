@@ -23,7 +23,7 @@ import {
 
 // why: the session lives in a signed cookie managed by remix-hono; each case
 // supplies the session state directly
-const session = { get: vi.fn() };
+const session = { get: vi.fn(), flash: vi.fn() };
 vi.mock("remix-hono/session", () => ({ getSession: () => session }));
 
 // why: the membership lookup is a database query
@@ -213,7 +213,7 @@ describe("switchWorkspaceFromLink", () => {
     vi.mocked(getSelectedOrganizationIdCookie).mockResolvedValue("org-1");
     vi.mocked(setSelectedOrganizationIdCookie).mockResolvedValue(SET_COOKIE);
     vi.mocked(db.userOrganization.findFirst).mockResolvedValue({
-      id: "membership",
+      organization: { name: "ZZ Test Workspace" },
     } as never);
   });
 
@@ -230,8 +230,53 @@ describe("switchWorkspaceFromLink", () => {
     expect(setSelectedOrganizationIdCookie).toHaveBeenCalledWith("org-2");
     expect(db.userOrganization.findFirst).toHaveBeenCalledWith({
       where: { userId: "user-1", organizationId: "org-2" },
-      select: { id: true },
+      select: { organization: { select: { name: true } } },
     });
+  });
+
+  it("leaves a notice naming the workspace for the page the person lands on", async () => {
+    await app.request("/bookings/b-1?orgId=org-2", { headers: NAVIGATION });
+
+    expect(session.flash).toHaveBeenCalledTimes(1);
+    expect(session.flash).toHaveBeenCalledWith("notice", {
+      title: "Workspace switched",
+      message: "You are now in ZZ Test Workspace.",
+    });
+  });
+
+  it.each([
+    [
+      "the workspace is already selected",
+      "/bookings/b-1?orgId=org-2",
+      NAVIGATION,
+      () =>
+        vi.mocked(getSelectedOrganizationIdCookie).mockResolvedValue("org-2"),
+    ],
+    [
+      "the person is not a member",
+      "/bookings/b-1?orgId=org-of-others",
+      NAVIGATION,
+      () => vi.mocked(db.userOrganization.findFirst).mockResolvedValue(null),
+    ],
+    [
+      "the request is a data request",
+      "/bookings/b-1.data?orgId=org-2",
+      DATA_FETCH,
+      () => undefined,
+    ],
+    [
+      "the request is an image",
+      "/bookings/b-1?orgId=org-2",
+      { "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "image" },
+      () => undefined,
+    ],
+  ])("leaves no notice when %s", async (_case, url, headers, arrange) => {
+    arrange();
+
+    await app.request(url, { headers });
+
+    expect(session.flash).not.toHaveBeenCalled();
+    expect(setSelectedOrganizationIdCookie).not.toHaveBeenCalled();
   });
 
   it("switches for a navigation that says it is one", async () => {
