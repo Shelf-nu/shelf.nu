@@ -437,9 +437,34 @@ describe("GET /api/mobile/bookings/:bookingId: check-out of a kit with an out-of
   beforeEach(() => {
     // The caller may check out, so only the booking's state decides the flag.
     vi.mocked(hasPermission).mockResolvedValue(true);
-    // Nothing has gone out on the reserved booking.
-    vi.mocked(db.bookingAsset.findMany).mockResolvedValue([]);
+    stillToGoOut({ membership: "ak1" });
   });
+
+  /**
+   * Answers the reads of the booking's slices: a1 is still to go out, as a
+   * kit slice or standalone, and nothing has gone out yet. Only the read of
+   * the slices still to go names `sourceKitId`; the loader's other slice
+   * reads get none.
+   */
+  function stillToGoOut({ membership }: { membership: string | null }) {
+    vi.mocked(db.bookingAsset.findMany).mockImplementation(((args?: {
+      select?: { sourceKitId?: boolean };
+    }) =>
+      Promise.resolve(
+        args?.select?.sourceKitId
+          ? [
+              {
+                id: "ba1",
+                assetId: "a1",
+                assetKitId: membership,
+                sourceKitId: membership ? AUDIO.id : null,
+                checkedOutAt: null,
+                asset: { type: "INDIVIDUAL", assetKits: [{ kitId: AUDIO.id }] },
+              },
+            ]
+          : []
+      )) as never);
+  }
 
   /** A reserved booking holding one member of Audio Package. */
   function reservedWithAudioMember() {
@@ -510,6 +535,21 @@ describe("GET /api/mobile/bookings/:bookingId: check-out of a kit with an out-of
         },
       })
     );
+  });
+
+  it("is not offered while a standalone asset's kit holds an out-of-service member", async () => {
+    // a1 is on the booking by itself, not through its kit. Its check-out
+    // still takes the kit it sits in, so the server refuses it over a9.
+    findFirstMock.mockResolvedValue({
+      ...(bookingRow([
+        slice({ id: "ba1", assetId: "a1", membership: null, kit: null }),
+      ]) as object),
+      status: "RESERVED",
+    } as never);
+    stillToGoOut({ membership: null });
+    kitReads([{ id: "a9", title: "Cracked lens" }]);
+
+    expect(await canCheckout()).toBe(false);
   });
 
   it("is offered when every member of the kit is in service", async () => {
