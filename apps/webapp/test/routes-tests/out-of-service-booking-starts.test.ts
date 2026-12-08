@@ -44,9 +44,10 @@ import {
   bookingWindow,
   committedWrites,
   resetBookingWorld,
+  transactionOf,
 } from "@helpers/out-of-service-booking-world";
 import type { DbCall } from "@helpers/recording-db";
-import { rawText, rawValues, transactionOpenAt } from "@helpers/recording-db";
+import { rawText, rawValues } from "@helpers/recording-db";
 import { accessFor } from "@helpers/role-access";
 import { getMobileUserContext } from "~/modules/api/mobile-auth.server";
 import { mobileOutOfServiceRefusalFrom } from "~/modules/api/mobile-out-of-service.server";
@@ -727,7 +728,10 @@ function sliceWritesNaming(assetId: string) {
   );
 }
 
-/** A slice write that sends an asset out: stamped out, check-in cleared. */
+/**
+ * A slice write that sends an asset out: stamped out, check-in cleared,
+ * through a transaction's client.
+ */
 const SENDS_OUT = {
   model: "bookingAsset",
   method: "updateMany",
@@ -739,6 +743,7 @@ const SENDS_OUT = {
       checkedInById: null,
     },
   }),
+  txId: expect.any(Number),
 };
 
 describe("only what would leave is refused", () => {
@@ -990,6 +995,59 @@ describe("the booking fake", () => {
     expect(await outOfServiceUnlessSentOutOn(BOOKING_ID)).toEqual([]);
     expect(await outOfServiceUnlessSentOutOn("booking-other")).toEqual([LENS]);
   });
+
+  /**
+   * The control for every "in the transaction that holds the locks" check
+   * here: a transaction's callback gets a client of its own, and a call
+   * through the root client while it is open runs outside it, on another
+   * connection, and survives its rollback.
+   */
+  it("tells a call through the transaction's client from one through the root client", async () => {
+    resetBookingWorld(fake, { status: "DRAFT", assets: [saw], slices: [] });
+    const { db } = await import("~/database/db.server");
+    const refused = new Error("refused");
+
+    await expect(
+      db.$transaction(async (tx) => {
+        await tx.asset.update({
+          where: { id: SAW, organizationId: ORG },
+          data: { title: "Through the transaction" },
+        });
+        await db.asset.update({
+          where: { id: SAW, organizationId: ORG },
+          data: { title: "Through the root client" },
+        });
+        throw refused;
+      })
+    ).rejects.toBe(refused);
+
+    const begin = fake.log.findIndex(
+      (call) => call.model === "$transaction" && call.method === "begin"
+    );
+    const transaction = transactionOf(fake.log, begin);
+    expect(transaction).toBeGreaterThan(0);
+    // The transaction's write carried its id and was rolled back with it.
+    expect(fake.rolledBack).toEqual([
+      expect.objectContaining({
+        model: "asset",
+        args: expect.objectContaining({
+          data: { title: "Through the transaction" },
+        }),
+        txId: transaction,
+      }),
+    ]);
+    // The root client's write carried none and committed on its own.
+    const committed = committedWrites(fake);
+    expect(committed).toEqual([
+      expect.objectContaining({
+        model: "asset",
+        args: expect.objectContaining({
+          data: { title: "Through the root client" },
+        }),
+      }),
+    ]);
+    expect(transactionOf(fake.log, fake.log.indexOf(committed[0]))).toBe(-1);
+  });
 });
 
 describe("lock order", () => {
@@ -1095,21 +1153,24 @@ describe("a kit member with no slice on the booking is locked before the kit gua
     rawText(call.args).includes(`FROM "${table}"`) &&
     /FOR UPDATE/.test(rawText(call.args));
 
-  /** Log position of the last kit guard read (a kit's out-of-service members). */
-  function lastKitGuardRead(): number {
-    const index = [...fake.log].reverse().findIndex((call) => {
+  /**
+   * Log positions of the kit guard's reads (a kit's out-of-service members)
+   * made inside a transaction. A preflight read through the root client
+   * decides nothing: the guard asks again under the locks.
+   */
+  function kitGuardReadsInTransactions(): number[] {
+    return fake.log.flatMap((call, index) => {
       const where = (call.args as { where?: Record<string, unknown> })?.where;
       const some = (where?.assetKits as { some?: { asset?: unknown } })?.some;
-      return (
+      const isGuardRead =
         call.model === "kit" &&
         call.method === "findMany" &&
         Boolean(
           (some?.asset as { outOfServiceAt?: unknown } | undefined)
             ?.outOfServiceAt
-        )
-      );
+        );
+      return isGuardRead && transactionOf(fake.log, index) > 0 ? [index] : [];
     });
-    return index === -1 ? -1 : fake.log.length - 1 - index;
   }
 
   /**
@@ -1118,14 +1179,14 @@ describe("a kit member with no slice on the booking is locked before the kit gua
    * in a transaction that has committed holds nothing.
    */
   function unlockedAt(read: number, memberIds: string[]): string[] {
-    const transaction = transactionOpenAt(fake.log, read);
+    const transaction = transactionOf(fake.log, read);
     const locked = new Set(
       fake.log
         .slice(0, read)
         .filter(
           (call, index) =>
             isLockOn(call, "Asset") &&
-            transactionOpenAt(fake.log, index) === transaction
+            transactionOf(fake.log, index) === transaction
         )
         .flatMap(rawValues)
     );
@@ -1133,23 +1194,25 @@ describe("a kit member with no slice on the booking is locked before the kit gua
   }
 
   /**
-   * Log position of the first write after `from` that starts something: a
+   * Log positions of every write that starts something, wherever it falls: a
    * booking moved to RESERVED or ONGOING, an asset marked checked out, or a
    * slice stamped as sent out.
    */
-  function startWriteAfter(from: number): number {
-    return fake.log.findIndex((call, index) => {
-      if (index <= from || !call.method.startsWith("update")) return false;
+  function startWrites(): number[] {
+    return fake.log.flatMap((call, index) => {
+      if (!call.method.startsWith("update")) return [];
       const data = (call.args as { data?: Record<string, unknown> })?.data;
       switch (call.model) {
         case "booking":
-          return data?.status === "RESERVED" || data?.status === "ONGOING";
+          return data?.status === "RESERVED" || data?.status === "ONGOING"
+            ? [index]
+            : [];
         case "asset":
-          return data?.status === "CHECKED_OUT";
+          return data?.status === "CHECKED_OUT" ? [index] : [];
         case "bookingAsset":
-          return data?.checkedOutAt !== undefined;
+          return data?.checkedOutAt !== undefined ? [index] : [];
         default:
-          return false;
+          return [];
       }
     });
   }
@@ -1160,6 +1223,8 @@ describe("a kit member with no slice on the booking is locked before the kit gua
   const ROWS = [
     {
       name: "reserveBooking",
+      // The status write.
+      startWrites: ["booking"],
       world: (): World => ({
         status: "DRAFT",
         assets: [lens(false), body],
@@ -1181,6 +1246,8 @@ describe("a kit member with no slice on the booking is locked before the kit gua
     },
     {
       name: "checkoutBooking (full check-out)",
+      // The status write, the asset marked out and the departing slice.
+      startWrites: ["asset", "booking", "bookingAsset"],
       world: (): World => ({
         status: "RESERVED",
         assets: [lens(false), body],
@@ -1197,6 +1264,9 @@ describe("a kit member with no slice on the booking is locked before the kit gua
     },
     {
       name: "partialCheckoutBooking (partial check-out)",
+      // The asset marked out and the departing slice; the booking is out
+      // already.
+      startWrites: ["asset", "bookingAsset"],
       world: (): World => ({
         status: "ONGOING",
         assets: [lens(false), body, saw],
@@ -1224,9 +1294,14 @@ describe("a kit member with no slice on the booking is locked before the kit gua
       const error = await errorOf(row.run);
 
       expect(error).toBeNull();
-      const read = lastKitGuardRead();
-      expect(read).toBeGreaterThan(-1);
-      expect(unlockedAt(read, [LENS, BODY])).toEqual([]);
+      // The decisive read: the first the guard makes under the locks. Every
+      // read it makes there finds both members' rows locked.
+      const reads = kitGuardReadsInTransactions();
+      expect(reads.length).toBeGreaterThan(0);
+      const [read] = reads;
+      for (const guardRead of reads) {
+        expect(unlockedAt(guardRead, [LENS, BODY])).toEqual([]);
+      }
       // Kit row, then the member's asset row: the order every kit path takes.
       const kitLock = fake.log.findIndex((call) => isLockOn(call, "Kit"));
       const lensLock = fake.log.findIndex(
@@ -1234,18 +1309,21 @@ describe("a kit member with no slice on the booking is locked before the kit gua
       );
       expect(kitLock).toBeGreaterThan(-1);
       expect(kitLock).toBeLessThan(lensLock);
-      // The locks, the guard's read and the write that starts the booking
-      // share one open transaction: a start written after that transaction
-      // committed would go out without the check.
-      const start = startWriteAfter(kitLock);
-      expect(start).toBeGreaterThan(-1);
-      const transaction = transactionOpenAt(fake.log, read);
-      expect(transaction).toBeGreaterThanOrEqual(0);
-      expect(
-        [kitLock, lensLock, start].map((index) =>
-          transactionOpenAt(fake.log, index)
-        )
-      ).toEqual([transaction, transaction, transaction]);
+      // The locks, the decisive read and every write that starts the booking
+      // share one transaction, and every start comes after that read: a
+      // start written before it, or outside the transaction holding the
+      // locks, would go out without the check.
+      const transaction = transactionOf(fake.log, read);
+      expect(transactionOf(fake.log, kitLock)).toBe(transaction);
+      expect(transactionOf(fake.log, lensLock)).toBe(transaction);
+      const starts = startWrites();
+      expect(starts.map((index) => fake.log[index].model).sort()).toEqual(
+        row.startWrites
+      );
+      for (const start of starts) {
+        expect(start).toBeGreaterThan(read);
+        expect(transactionOf(fake.log, start)).toBe(transaction);
+      }
     }
   );
 

@@ -13,14 +13,16 @@
  *   answers the world's status, so the services get past it;
  * - slices created through the booking (`bookingAssets: { create }`) join
  *   the world, so a later transaction of the same flow reads them;
- * - a transaction that throws rolls back: the writes it logged are moved to
- *   `rolledBack`, as the database would discard them, and the world is put
- *   back as it was. "Nothing written" then means nothing committed, and
- *   `rolledBack` says whether a refusal came before the transaction's first
- *   write or after it.
+ * - a transaction that throws rolls back: the writes its client logged are
+ *   moved to `rolledBack`, as the database would discard them, and the world
+ *   is put back as it was. "Nothing written" then means nothing committed,
+ *   and `rolledBack` says whether a refusal came before the transaction's
+ *   first write or after it.
  *
- * Transactions log the recording client's `begin` / `commit` / `rollback`
- * markers, so `transactionOpenAt` says which transaction a call ran in.
+ * Each transaction's callback gets a client of its own, and every call it
+ * makes carries the transaction's id, so {@link transactionOf} says which
+ * transaction a call ran in. A call through the root client carries none,
+ * even while a transaction is open.
  *
  * @see {@link file://./recording-db.ts}
  * @see {@link file://./../routes-tests/out-of-service-booking-starts.test.ts}
@@ -529,6 +531,13 @@ function worldReaders(state: BookingWorldState) {
  * Builds the fake client for one hoisted state. The state's `read` and
  * `write` are replaced with the world's.
  *
+ * Each interactive transaction hands its callback a client of its own, as
+ * Prisma does, and every call through it carries the transaction's id
+ * (`DbCall.txId`, see {@link transactionOf}). A call through the root client
+ * while a transaction is open carries none: in the database it runs on
+ * another connection, outside the transaction's locks, and a rollback does
+ * not undo it.
+ *
  * @param state - Hoisted state the test mutates: set `state.world` per test
  * @returns An object to hand out as `db`
  */
@@ -536,76 +545,103 @@ export function createBookingWorldDb(state: BookingWorldState): object {
   const { read, write } = worldReaders(state);
   state.read = read;
   state.write = write;
-  const recording = createRecordingDb(state) as Record<
-    string | symbol,
-    unknown
-  >;
+  let transactionsOpened = 0;
 
-  const client: object = new Proxy(
-    {},
-    {
-      get: (_target, prop) => {
-        if (prop === "$transaction") {
-          return async (work: unknown) => {
-            if (typeof work !== "function") {
-              return Promise.all(work as unknown[]);
-            }
-            // The same `begin` / `commit` / `rollback` markers the recording
-            // client writes, so `transactionOpenAt` can say which transaction
-            // a call ran in.
-            state.log.push({
-              model: "$transaction",
-              method: "begin",
-              args: null,
-            });
-            const mark = state.log.length;
-            const worldBefore = state.world;
-            try {
-              const result = await (work as (tx: unknown) => unknown)(client);
+  /** The root client (no `txId`) or one transaction's client. */
+  const clientFor = (txId?: number): object => {
+    const recording = createRecordingDb(state, txId) as Record<
+      string | symbol,
+      unknown
+    >;
+    const tag = txId === undefined ? {} : { txId };
+    const client: object = new Proxy(
+      {},
+      {
+        get: (_target, prop) => {
+          if (prop === "$transaction") {
+            // A transaction's client has no `$transaction`, as in Prisma.
+            return txId === undefined ? transaction : undefined;
+          }
+          if (prop === "$queryRaw") {
+            return (query: unknown, ...values: unknown[]) => {
+              // The values are logged too, so a test can say which rows a
+              // lock covered (`rawValues`).
               state.log.push({
-                model: "$transaction",
-                method: "commit",
-                args: null,
+                model: "$raw",
+                method: "$queryRaw",
+                args: query,
+                values,
+                ...tag,
               });
-              return result;
-            } catch (cause) {
-              // Roll back: what the transaction wrote never committed.
-              const dropped = writesIn(state.log.slice(mark));
-              state.rolledBack.push(...dropped);
-              state.log = state.log.filter((call) => !dropped.includes(call));
-              state.log.push({
-                model: "$transaction",
-                method: "rollback",
-                args: null,
-              });
-              state.world = worldBefore;
-              throw cause;
-            }
-          };
-        }
-        if (prop === "$queryRaw") {
-          return (query: unknown, ...values: unknown[]) => {
-            // The values are logged too, so a test can say which rows a lock
-            // covered (`rawValues`).
-            state.log.push({
-              model: "$raw",
-              method: "$queryRaw",
-              args: query,
-              values,
-            });
-            // The booking row lock reads the status it locked.
-            return Promise.resolve(
-              rawText(query).includes('FROM "Booking"')
-                ? [{ status: state.world.status }]
-                : []
-            );
-          };
-        }
-        return recording[prop];
-      },
+              // The booking row lock reads the status it locked.
+              return Promise.resolve(
+                rawText(query).includes('FROM "Booking"')
+                  ? [{ status: state.world.status }]
+                  : []
+              );
+            };
+          }
+          return recording[prop];
+        },
+      }
+    );
+    return client;
+  };
+
+  const transaction = async (work: unknown) => {
+    if (typeof work !== "function") {
+      return Promise.all(work as unknown[]);
     }
-  );
-  return client;
+    transactionsOpened += 1;
+    const txId = transactionsOpened;
+    // The recording client's `begin` / `commit` / `rollback` markers, tagged
+    // with the transaction they open and close.
+    state.log.push({
+      model: "$transaction",
+      method: "begin",
+      args: null,
+      txId,
+    });
+    const worldBefore = state.world;
+    try {
+      const result = await (work as (tx: unknown) => unknown)(clientFor(txId));
+      state.log.push({
+        model: "$transaction",
+        method: "commit",
+        args: null,
+        txId,
+      });
+      return result;
+    } catch (cause) {
+      // Roll back what this transaction's client wrote. A write through the
+      // root client in the meantime committed on its own connection.
+      const dropped = writesIn(state.log.filter((call) => call.txId === txId));
+      state.rolledBack.push(...dropped);
+      state.log = state.log.filter((call) => !dropped.includes(call));
+      state.log.push({
+        model: "$transaction",
+        method: "rollback",
+        args: null,
+        txId,
+      });
+      state.world = worldBefore;
+      throw cause;
+    }
+  };
+
+  return clientFor();
+}
+
+/**
+ * The transaction whose client made the call at `index`: its id, or -1 for a
+ * call through the root client, inside an open transaction or not. Two calls
+ * ran in the same transaction when both give the same id.
+ *
+ * @param log - The fake's call log
+ * @param index - A call's position in `log`
+ */
+export function transactionOf(log: DbCall[], index: number): number {
+  return log[index]?.txId ?? -1;
 }
 
 /**
