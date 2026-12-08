@@ -5,6 +5,7 @@
  * @see {@link file://./workspace-switch.ts}
  */
 import { Hono } from "hono";
+import { getPath } from "hono/utils/url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "~/database/db.server";
 import {
@@ -13,6 +14,7 @@ import {
 } from "~/modules/organization/context.server";
 import { authSessionKey } from "./session";
 import {
+  isTopLevelNavigation,
   switchWorkspaceFromLink,
   workspaceSwitchTarget,
 } from "./workspace-switch";
@@ -41,13 +43,15 @@ vi.mock("~/utils/logger", () => ({
   Logger: { error: vi.fn(), info: vi.fn(), warn: vi.fn() },
 }));
 
-const target = (url: string) => workspaceSwitchTarget(new URL(url));
+/** The decision for a URL, with the path decoded the way Hono decodes it. */
+const target = (url: string) =>
+  workspaceSwitchTarget(new URL(url), getPath(new Request(url)));
 
 describe("workspaceSwitchTarget", () => {
   it("keeps the full path and the rest of the query", () => {
     expect(
       target("https://app.test/bookings/b-1/activity?orgId=org-2&tab=notes")
-    ).toEqual({
+    ).toMatchObject({
       organizationId: "org-2",
       location: "/bookings/b-1/activity?tab=notes",
       isDataRequest: false,
@@ -55,7 +59,9 @@ describe("workspaceSwitchTarget", () => {
   });
 
   it("drops the question mark when orgId was the only parameter", () => {
-    expect(target("https://app.test/audits/a-1/overview?orgId=org-2")).toEqual({
+    expect(
+      target("https://app.test/audits/a-1/overview?orgId=org-2")
+    ).toMatchObject({
       organizationId: "org-2",
       location: "/audits/a-1/overview",
       isDataRequest: false,
@@ -67,7 +73,7 @@ describe("workspaceSwitchTarget", () => {
       target(
         "https://app.test/bookings/b-1.data?orgId=org-2&_routes=routes%2F_layout&page=2"
       )
-    ).toEqual({
+    ).toMatchObject({
       organizationId: "org-2",
       location: "/bookings/b-1?page=2",
       isDataRequest: true,
@@ -94,6 +100,53 @@ describe("workspaceSwitchTarget", () => {
     expect(target(url)).toBeNull();
   });
 
+  it("also returns the page with the workspace kept, for a data request to reload", () => {
+    expect(
+      target(
+        "https://app.test/bookings/b-1.data?orgId=org-2&tab=notes&_routes=a%2Cb"
+      )
+    ).toEqual({
+      organizationId: "org-2",
+      location: "/bookings/b-1?tab=notes",
+      locationWithWorkspace: "/bookings/b-1?orgId=org-2&tab=notes",
+      isDataRequest: true,
+    });
+  });
+
+  it.each([
+    "https://app.test/%61pi/mobile/bookings?orgId=org-2",
+    "https://app.test/%41PI/mobile/bookings?orgId=org-2",
+    "https://app.test/ap%69?orgId=org-2",
+    "https://app.test/%5F%5Fmanifest?orgId=org-2",
+    "https://app.test/%5F_x?orgId=org-2",
+  ])("leaves a percent-encoded API or framework route alone: %s", (url) => {
+    expect(target(url)).toBeNull();
+  });
+
+  it("reads a percent-encoded data suffix as a data request, and leaves it alone", () => {
+    expect(
+      target("https://app.test/bookings/b-1.dat%61?orgId=org-2")
+    ).toBeNull();
+  });
+
+  it.each([
+    "https://app.test/%2F%2Fevil.example/path?orgId=org-2",
+    "https://app.test/%5Cevil.example/path?orgId=org-2",
+    "https://app.test//evil.example/path.data?orgId=org-2",
+  ])("keeps both locations on this origin: %s", (url) => {
+    const found = target(url);
+    for (const location of [
+      found?.location ?? "",
+      found?.locationWithWorkspace ?? "",
+    ]) {
+      expect(location.startsWith("/")).toBe(true);
+      expect(location.startsWith("//")).toBe(false);
+      expect(new URL(location, "https://app.test").origin).toBe(
+        "https://app.test"
+      );
+    }
+  });
+
   it.each([
     "https://app.test//evil.example/path?orgId=org-2",
     "https://app.test/\\evil.example/path?orgId=org-2",
@@ -108,6 +161,42 @@ describe("workspaceSwitchTarget", () => {
     );
   });
 });
+
+describe("isTopLevelNavigation", () => {
+  const headers = (init: Record<string, string>) => new Headers(init);
+
+  it("accepts a document navigation", () => {
+    expect(
+      isTopLevelNavigation(
+        headers({ "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document" })
+      )
+    ).toBe(true);
+  });
+
+  it.each([
+    ["an image", { "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "image" }],
+    ["a fetch", { "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty" }],
+    ["a prefetch", { "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "empty" }],
+    ["an iframe", { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe" }],
+    ["a navigation with no destination", { "Sec-Fetch-Mode": "navigate" }],
+  ])("refuses %s", (_what, init) => {
+    expect(isTopLevelNavigation(headers(init))).toBe(false);
+  });
+
+  it("counts a request without fetch metadata as a navigation", () => {
+    expect(isTopLevelNavigation(headers({}))).toBe(true);
+  });
+});
+
+/** Headers a browser sends when a person opens a page. */
+const NAVIGATION = {
+  "Sec-Fetch-Mode": "navigate",
+  "Sec-Fetch-Dest": "document",
+  "Sec-Fetch-Site": "none",
+};
+
+/** Headers of React Router's own data fetch and of a hover prefetch. */
+const DATA_FETCH = { "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty" };
 
 describe("switchWorkspaceFromLink", () => {
   const app = new Hono();
@@ -145,13 +234,79 @@ describe("switchWorkspaceFromLink", () => {
     });
   });
 
-  it("answers a single-fetch request with the redirect React Router reads", async () => {
-    const response = await app.request("/bookings/b-1.data?orgId=org-2");
+  it("switches for a navigation that says it is one", async () => {
+    const response = await app.request("/bookings/b-1?orgId=org-2", {
+      headers: NAVIGATION,
+    });
 
-    expect(response.status).toBe(204);
-    expect(response.headers.get("X-Remix-Redirect")).toBe("/bookings/b-1");
-    expect(response.headers.get("X-Remix-Reload-Document")).toBe("true");
+    expect(response.status).toBe(302);
+    expect(response.headers.get("Location")).toBe("/bookings/b-1");
     expect(response.headers.get("Set-Cookie")).toBe(SET_COOKIE);
+  });
+
+  it.each([
+    ["with fetch metadata", DATA_FETCH],
+    ["from a browser that sends none", {}],
+  ])(
+    "never switches for a single-fetch request (%s): it asks for a document reload of the same link",
+    async (_case, headers) => {
+      const response = await app.request(
+        "/bookings/b-1.data?orgId=org-2&tab=notes&_routes=routes%2Fx",
+        { headers }
+      );
+
+      expect(response.status).toBe(204);
+      expect(response.headers.get("X-Remix-Redirect")).toBe(
+        "/bookings/b-1?orgId=org-2&tab=notes"
+      );
+      expect(response.headers.get("X-Remix-Reload-Document")).toBe("true");
+      expect(response.headers.get("Set-Cookie")).toBeNull();
+      expect(setSelectedOrganizationIdCookie).not.toHaveBeenCalled();
+    }
+  );
+
+  it("the reload a data request asks for is a navigation that switches, then stops", async () => {
+    const data = await app.request("/bookings/b-1.data?orgId=org-2&tab=notes", {
+      headers: DATA_FETCH,
+    });
+    const reload = data.headers.get("X-Remix-Redirect") ?? "";
+
+    const navigation = await app.request(reload, { headers: NAVIGATION });
+    expect(navigation.status).toBe(302);
+    expect(navigation.headers.get("Set-Cookie")).toBe(SET_COOKIE);
+    expect(navigation.headers.get("Location")).toBe("/bookings/b-1?tab=notes");
+
+    vi.mocked(getSelectedOrganizationIdCookie).mockResolvedValue("org-2");
+    const page = await app.request(navigation.headers.get("Location") ?? "", {
+      headers: NAVIGATION,
+    });
+    expect(page.status).toBe(200);
+  });
+
+  it.each([
+    ["an image", { "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "image" }],
+    ["a fetch of the page", DATA_FETCH],
+    ["an iframe", { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe" }],
+  ])("does not switch for %s naming the page", async (_what, headers) => {
+    const response = await app.request("/bookings/b-1?orgId=org-2", {
+      headers,
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("page");
+    expect(response.headers.get("Set-Cookie")).toBeNull();
+    expect(setSelectedOrganizationIdCookie).not.toHaveBeenCalled();
+    expect(db.userOrganization.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("leaves a percent-encoded API path alone", async () => {
+    const response = await app.request("/%61pi/mobile/bookings?orgId=org-2", {
+      headers: NAVIGATION,
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Set-Cookie")).toBeNull();
+    expect(db.userOrganization.findFirst).not.toHaveBeenCalled();
   });
 
   it("leaves the workspace alone for someone who is not a member of the named one", async () => {
