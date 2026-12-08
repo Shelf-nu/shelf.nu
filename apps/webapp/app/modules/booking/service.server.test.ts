@@ -25964,9 +25964,11 @@ describe("checkinBooking: units destroyed out of a kit slice leave the kit", () 
           ? [queryRaw.mock.invocationCallOrder[index]]
           : [];
       })[0];
+    // A row lock, not a plain read: the pass must hold both bookings.
     const bookingPass = orderOf(
       (sql, values) =>
         sql.includes('SELECT id, status FROM "Booking"') &&
+        /FOR UPDATE/.test(sql) &&
         JSON.stringify(values).includes("booking-next-week") &&
         JSON.stringify(values).includes(BOOKING_ID)
     );

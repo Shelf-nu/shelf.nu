@@ -1749,10 +1749,12 @@ describe("partialCheckoutBooking", () => {
     await partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] });
 
     const queryRaw = vitest.mocked(db.$queryRaw);
+    // A row lock, not a plain read: the pass must hold both bookings.
     const pass = queryRaw.mock.calls.findIndex(
       ([strings, ...values]) =>
         Array.isArray(strings) &&
         strings.join("?").includes('SELECT id, status FROM "Booking"') &&
+        /FOR UPDATE/.test(strings.join("?")) &&
         JSON.stringify(values).includes("other-booking") &&
         JSON.stringify(values).includes("booking-1")
     );
