@@ -7694,7 +7694,7 @@ export async function checkinBooking({
         // before the transaction; refuse when one joined since.
         await assertNoSliceAddedSinceRead(tx, {
           bookingIds: [id],
-          knownAssetIds: bookingFoundAssets.map((asset) => asset.id),
+          knownSliceIds: bookingFound.bookingAssets.map((ba) => ba.id),
           organizationId,
         });
 
@@ -14364,7 +14364,7 @@ export async function cancelBooking({
       // the transaction; refuse when one joined since.
       await assertNoSliceAddedSinceRead(tx, {
         bookingIds: [bookingFound.id],
-        knownAssetIds: cancelAssets.map((asset) => asset.id),
+        knownSliceIds: bookingFound.bookingAssets.map((ba) => ba.id),
         organizationId,
       });
       if (bookingFound.status !== BookingStatus.RESERVED) {
@@ -19162,8 +19162,8 @@ export async function bulkDeleteBookings({
       // read before the transaction; refuse when one joined since.
       await assertNoSliceAddedSinceRead(tx, {
         bookingIds: bookings.map((booking) => booking.id),
-        knownAssetIds: bookings.flatMap((booking) =>
-          booking.bookingAssets.map((ba) => ba.asset.id)
+        knownSliceIds: bookings.flatMap((booking) =>
+          booking.bookingAssets.map((ba) => ba.id)
         ),
         organizationId,
       });
@@ -19701,8 +19701,8 @@ export async function bulkCancelBookings({
       // read before the transaction; refuse when one joined since.
       await assertNoSliceAddedSinceRead(tx, {
         bookingIds: bookings.map((b) => b.id),
-        knownAssetIds: bookings.flatMap((b) =>
-          b.bookingAssets.map((ba) => ba.asset.id)
+        knownSliceIds: bookings.flatMap((b) =>
+          b.bookingAssets.map((ba) => ba.id)
         ),
         organizationId,
       });

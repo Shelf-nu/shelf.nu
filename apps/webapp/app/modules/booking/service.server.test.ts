@@ -21530,24 +21530,25 @@ describe("booking ends refuse a slice that joined after their read", () => {
   /**
    * Answers the end's in-transaction probe from the slices the bookings hold
    * once their rows are locked, by the probe's own `where`: the slices read,
-   * plus one a kit membership change inserted in between.
+   * plus one a kit membership change inserted in between. Matched by slice
+   * id, so a second slice of an asset already held counts as joined.
    *
    * @param slices - Every slice the bookings hold under the lock
    */
   function slicesUnderTheLock(
-    slices: Array<{ bookingId: string; assetId: string }>
+    slices: Array<{ id: string; bookingId: string }>
   ) {
     (
       db.bookingAsset.findFirst as ReturnType<typeof vitest.fn>
     ).mockImplementationOnce(
       (args: {
-        where: { bookingId: { in: string[] }; assetId: { notIn: string[] } };
+        where: { bookingId: { in: string[] }; id: { notIn: string[] } };
       }) =>
         Promise.resolve(
           slices.find(
             (slice) =>
               args.where.bookingId.in.includes(slice.bookingId) &&
-              !args.where.assetId.notIn.includes(slice.assetId)
+              !args.where.id.notIn.includes(slice.id)
           ) ?? null
         )
     );
@@ -21581,6 +21582,7 @@ describe("booking ends refuse a slice that joined after their read", () => {
     custodianUserId: null,
     activeSchedulerReference: null,
     bookingAssets: assetIds.map((assetId) => ({
+      id: `ba-${assetId}`,
       assetId,
       asset: { id: assetId, type: AssetType.INDIVIDUAL, assetKits: [] },
     })),
@@ -21618,8 +21620,9 @@ describe("booking ends refuse a slice that joined after their read", () => {
       partialCheckins: [],
     });
     slicesUnderTheLock([
-      { bookingId: "booking-1", assetId: "asset-read" },
-      { bookingId: "booking-1", assetId: "asset-joined" },
+      { id: "ba-read", bookingId: "booking-1" },
+      // A kit slice of the asset the read already held on its own.
+      { id: "ba-joined", bookingId: "booking-1" },
     ]);
 
     await expect(
@@ -21651,8 +21654,9 @@ describe("booking ends refuse a slice that joined after their read", () => {
       ],
     });
     slicesUnderTheLock([
-      { bookingId: "booking-1", assetId: "asset-read" },
-      { bookingId: "booking-1", assetId: "asset-joined" },
+      { id: "ba-read", bookingId: "booking-1" },
+      // A kit slice of the asset the read already held on its own.
+      { id: "ba-joined", bookingId: "booking-1" },
     ]);
 
     await expect(
@@ -21674,9 +21678,10 @@ describe("booking ends refuse a slice that joined after their read", () => {
     ]);
     // The second booking gained a slice of an asset neither read holds.
     slicesUnderTheLock([
-      { bookingId: "bk-a", assetId: "asset-a" },
-      { bookingId: "bk-b", assetId: "asset-b" },
-      { bookingId: "bk-b", assetId: "asset-joined" },
+      { id: "ba-asset-a", bookingId: "bk-a" },
+      { id: "ba-asset-b", bookingId: "bk-b" },
+      // A slice of the asset the other selected booking holds.
+      { id: "ba-joined", bookingId: "bk-b" },
     ]);
 
     await expect(
@@ -21698,9 +21703,9 @@ describe("booking ends refuse a slice that joined after their read", () => {
       bulkRow("bk-b", ["asset-b"]),
     ]);
     slicesUnderTheLock([
-      { bookingId: "bk-a", assetId: "asset-a" },
-      { bookingId: "bk-a", assetId: "asset-joined" },
-      { bookingId: "bk-b", assetId: "asset-b" },
+      { id: "ba-asset-a", bookingId: "bk-a" },
+      { id: "ba-joined", bookingId: "bk-a" },
+      { id: "ba-asset-b", bookingId: "bk-b" },
     ]);
 
     await expect(
@@ -21719,7 +21724,7 @@ describe("booking ends refuse a slice that joined after their read", () => {
   it("lets an end through when every slice under the lock was read", async () => {
     //@ts-expect-error missing vitest type
     db.booking.findMany.mockResolvedValue([bulkRow("bk-a", ["asset-a"])]);
-    slicesUnderTheLock([{ bookingId: "bk-a", assetId: "asset-a" }]);
+    slicesUnderTheLock([{ id: "ba-asset-a", bookingId: "bk-a" }]);
     (db.custody.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([]);
 
     await bulkCancelBookings({

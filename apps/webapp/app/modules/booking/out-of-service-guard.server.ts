@@ -200,25 +200,26 @@ export async function lockBookingsForUpdate(
  *
  * @param tx - The transaction, holding the bookings' row locks
  * @param args.bookingIds - The locked bookings
- * @param args.knownAssetIds - The asset of every slice the caller read for
- *   these bookings, all of them, not a filtered subset
+ * @param args.knownSliceIds - The id of every slice the caller read for
+ *   these bookings, all of them, not a filtered subset. Compared by slice,
+ *   not by asset: a booking can gain a second slice of an asset it already
+ *   holds (a kit slice next to a standalone one)
  * @param args.organizationId - The caller's workspace
- * @throws {ShelfError} 400 when a slice of these bookings names an asset the
- *   read did not hold
+ * @throws {ShelfError} 400 when these bookings hold a slice the read did not
  */
 export async function assertNoSliceAddedSinceRead(
   tx: Pick<ExtendedPrismaClient, "bookingAsset">,
   {
     bookingIds,
-    knownAssetIds,
+    knownSliceIds,
     organizationId,
-  }: { bookingIds: string[]; knownAssetIds: string[]; organizationId: string }
+  }: { bookingIds: string[]; knownSliceIds: string[]; organizationId: string }
 ): Promise<void> {
   if (bookingIds.length === 0) return;
   const added = await tx.bookingAsset.findFirst({
     where: {
       bookingId: { in: [...new Set(bookingIds)] },
-      assetId: { notIn: [...new Set(knownAssetIds)] },
+      id: { notIn: [...new Set(knownSliceIds)] },
       booking: { organizationId },
     },
     select: { bookingId: true, assetId: true },
