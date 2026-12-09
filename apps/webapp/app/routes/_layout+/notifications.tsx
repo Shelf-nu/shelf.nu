@@ -41,13 +41,12 @@ import {
 import { z } from "zod";
 import Header from "~/components/layout/header";
 import type { HeaderData } from "~/components/layout/header/types";
-import { List } from "~/components/list";
 import { ListContentWrapper } from "~/components/list/content-wrapper";
+import { EmptyState } from "~/components/list/empty-state";
 import PerPageItemsSelect from "~/components/list/pagination/per-page-items-select";
 import { Button } from "~/components/shared/button";
-import { DateS } from "~/components/shared/date";
-import { Td, Th } from "~/components/table";
 import { useSearchParams } from "~/hooks/search-params";
+import { useDateFormatter } from "~/hooks/use-date-formatter";
 import { useDisabled } from "~/hooks/use-disabled";
 import {
   inboxHasNewNotificationsAtom,
@@ -75,6 +74,7 @@ import {
   payload,
 } from "~/utils/http.server";
 import { getParamsValues } from "~/utils/list";
+import { timeAgo } from "~/utils/time-ago";
 import { tw } from "~/utils/tw";
 
 /** The path the row and "Mark all" calls post to. */
@@ -221,17 +221,31 @@ export default function NotificationsPage() {
       </Header>
       <ListContentWrapper className="mb-4">
         <NewNotificationsButton />
-        <List
-          customPagination={<InboxPagination />}
-          className="overflow-x-hidden"
-          ItemComponent={NotificationRow}
-          hideFirstHeaderColumn
-          headerChildren={<Th>Notification</Th>}
-          customEmptyStateContent={{
-            title: "No notifications yet",
-            text: "When a teammate mentions you in a booking comment, it shows up here.",
-          }}
-        />
+        <div className="-mx-4 overflow-hidden border border-gray-200 bg-white md:mx-0 md:rounded">
+          {items.length === 0 ? (
+            <EmptyState
+              customContent={{
+                title: "No notifications yet",
+                text: "When a teammate mentions you in a booking comment, it shows up here.",
+              }}
+            />
+          ) : (
+            <>
+              {/* A plain list, so screen readers announce "list, N items". */}
+              <ul
+                aria-label="Notifications"
+                className="divide-y divide-gray-200"
+              >
+                {items.map((item) => (
+                  <li key={item.id}>
+                    <NotificationRow item={item} />
+                  </li>
+                ))}
+              </ul>
+              <InboxPagination />
+            </>
+          )}
+        </div>
       </ListContentWrapper>
     </>
   );
@@ -394,7 +408,7 @@ export function NotificationRow({ item }: { item: NotificationRowItem }) {
 
   const content = (
     <>
-      <span className="mt-1.5 flex size-2 shrink-0 items-center">
+      <span className="mt-2 flex size-2 shrink-0 items-center">
         {unread ? (
           <span
             data-testid="notification-unread-marker"
@@ -403,17 +417,30 @@ export function NotificationRow({ item }: { item: NotificationRowItem }) {
         ) : null}
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-1">
-        <span className={tw("text-gray-900", unread && "font-semibold")}>
+        <span
+          data-testid="notification-first-line"
+          className={tw(
+            "text-gray-900",
+            unread ? "font-semibold" : "font-normal"
+          )}
+        >
           {unread ? <span className="sr-only">Unread: </span> : null}
-          <span className="font-semibold">{item.actorName}</span> mentioned{" "}
+          <span className={tw(!unread && "font-medium")}>
+            {item.actorName}
+          </span>{" "}
+          mentioned{" "}
           {item.groupName ? (
-            <span className="font-semibold">{item.groupName}</span>
+            <span className={tw(!unread && "font-medium")}>
+              {item.groupName}
+            </span>
           ) : (
             "you"
           )}{" "}
           on{" "}
           {item.booking ? (
-            <span className="font-semibold">{item.booking.name}</span>
+            <span className={tw(!unread && "font-medium")}>
+              {item.booking.name}
+            </span>
           ) : (
             <span className="italic text-gray-600">
               a booking you can no longer open
@@ -425,25 +452,29 @@ export function NotificationRow({ item }: { item: NotificationRowItem }) {
             {item.excerpt}
           </span>
         ) : null}
-        <span className="text-xs text-gray-500">
-          <DateS date={item.createdAt} includeTime />
-        </span>
+        <NotificationTime date={item.createdAt} />
       </span>
     </>
   );
 
+  // Unread rows carry a light brand tint on top of the dot and the bold
+  // first line, so they stand out at a glance; read rows stay plain.
+  const rowTone = unread
+    ? "bg-primary-25 hover:bg-primary-50 focus-visible:bg-primary-50"
+    : "bg-white hover:bg-gray-50 focus-visible:bg-gray-50";
+
   return (
-    <Td className="w-full whitespace-normal p-0">
+    <div data-testid="notification-row" data-unread={unread}>
       {item.booking ? (
         <Link
           to={`/bookings/${item.booking.id}/activity`}
           onClick={open}
-          className="flex gap-3 px-4 py-3 hover:bg-gray-50 focus-visible:bg-gray-50"
+          className={tw("flex gap-3 px-4 py-3", rowTone)}
         >
           {content}
         </Link>
       ) : (
-        <div className="flex items-start gap-3 px-4 py-3">
+        <div className={tw("flex items-start gap-3 px-4 py-3", rowTone)}>
           {content}
           {unread ? (
             <Button
@@ -457,6 +488,27 @@ export function NotificationRow({ item }: { item: NotificationRowItem }) {
           ) : null}
         </div>
       )}
-    </Td>
+    </div>
+  );
+}
+
+/**
+ * When a notification arrived, as the activity log shows it ("52 minutes
+ * ago"), with the exact date and time, in the reader's date format, on hover
+ * and for screen readers.
+ *
+ * @param props.date - When the notification was created
+ */
+export function NotificationTime({ date }: { date: string | Date }) {
+  const { formatDate } = useDateFormatter();
+  const exact = formatDate(date, { includeTime: true });
+  const iso = new Date(date).toISOString();
+  return (
+    <time dateTime={iso} title={exact} className="text-xs text-gray-500">
+      {/* The relative text is computed at render, so server and browser can
+          be a minute apart; the browser's value wins without a warning. */}
+      <span suppressHydrationWarning>{timeAgo(date)}</span>
+      <span className="sr-only">, {exact}</span>
+    </time>
   );
 }

@@ -1,6 +1,6 @@
 /**
- * One row of the Notifications inbox: what it says, where it leads, and the
- * unread marker.
+ * One row of the Notifications inbox: what it says, where it leads, how an
+ * unread row stands out, and how its time reads.
  *
  * @see {@link file://../../../app/routes/_layout+/notifications.tsx}
  */
@@ -10,10 +10,13 @@ import { describe, expect, it, vi } from "vitest";
 import type { NotificationRowItem } from "~/routes/_layout+/notifications";
 import { NotificationRow } from "~/routes/_layout+/notifications";
 
-// why: the real date component reads the root loader's locale hints, which
-// a stubbed router has none of; the date text is not under test here
-vi.mock("~/components/shared/date", () => ({
-  DateS: ({ date }: { date: string | Date }) => <time>{String(date)}</time>,
+// why: the real date formatter reads the root loader's locale hints, which
+// a stubbed router has none of; the exact text is not under test here
+vi.mock("~/hooks/use-date-formatter", () => ({
+  useDateFormatter: () => ({
+    formatDate: (value: string | Date) =>
+      `exact ${new Date(value).toISOString()}`,
+  }),
 }));
 
 const base: NotificationRowItem = {
@@ -26,19 +29,17 @@ const base: NotificationRowItem = {
   excerpt: "Can you check this?",
 };
 
-/** Renders one row inside a table, under a router. */
+/** Renders one row in a list, under a router. */
 async function renderRow(item: NotificationRowItem) {
   const Stub = createRoutesStub([
     {
       path: "/notifications",
       Component: () => (
-        <table>
-          <tbody>
-            <tr>
-              <NotificationRow item={item} />
-            </tr>
-          </tbody>
-        </table>
+        <ul>
+          <li>
+            <NotificationRow item={item} />
+          </li>
+        </ul>
       ),
     },
   ]);
@@ -86,5 +87,55 @@ describe("NotificationRow", () => {
     await renderRow({ ...base, unread: false });
 
     expect(screen.queryByTestId("notification-unread-marker")).toBeNull();
+  });
+});
+
+describe("NotificationRow unread and read styling", () => {
+  it("tints an unread row and bolds its first line, keeping the dot and the spoken word", async () => {
+    await renderRow(base);
+
+    const row = screen.getByTestId("notification-row");
+    expect(row).toHaveAttribute("data-unread", "true");
+    expect(screen.getByRole("link")).toHaveClass("bg-primary-25");
+    expect(screen.getByTestId("notification-first-line")).toHaveClass(
+      "font-semibold"
+    );
+    expect(
+      screen.getByTestId("notification-unread-marker")
+    ).toBeInTheDocument();
+    expect(screen.getByText("Unread:")).toHaveClass("sr-only");
+  });
+
+  it("leaves a read row plain", async () => {
+    await renderRow({ ...base, unread: false });
+
+    expect(screen.getByRole("link")).not.toHaveClass("bg-primary-25");
+    expect(screen.getByRole("link")).toHaveClass("bg-white");
+    expect(screen.getByTestId("notification-first-line")).not.toHaveClass(
+      "font-semibold"
+    );
+    expect(screen.queryByText("Unread:")).toBeNull();
+  });
+
+  it("tints an unread row the reader can no longer open too", async () => {
+    await renderRow({ ...base, booking: null, excerpt: null });
+
+    expect(
+      screen.getByTestId("notification-row").firstElementChild
+    ).toHaveClass("bg-primary-25");
+  });
+});
+
+describe("NotificationRow time", () => {
+  it("reads as relative time, like the activity log, with the exact time on hover", async () => {
+    const createdAt = new Date(Date.now() - 52 * 60 * 1000).toISOString();
+
+    await renderRow({ ...base, createdAt });
+
+    const time = screen.getByText("52 minutes ago").closest("time");
+    expect(time).toHaveAttribute("dateTime", createdAt);
+    expect(time).toHaveAttribute("title", `exact ${createdAt}`);
+    // Screen readers hear the exact time as well.
+    expect(time).toHaveTextContent(`52 minutes ago, exact ${createdAt}`);
   });
 });

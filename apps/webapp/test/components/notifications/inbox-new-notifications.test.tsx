@@ -9,7 +9,7 @@
  */
 import { useSyncExternalStore } from "react";
 import { OrganizationRoles } from "@prisma/client";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createStore, Provider } from "jotai";
 import { createRoutesStub, Outlet } from "react-router";
@@ -61,9 +61,14 @@ vi.mock("~/components/assets/assets-index/use-advanced-sticky-header", () => ({
   }),
 }));
 
-// why: the real date component reads the root loader's locale hints, which
-// a stubbed router has none of
-vi.mock("~/components/shared/date", () => ({ DateS: () => <time /> }));
+// why: the real date formatter reads the root loader's locale hints, which
+// a stubbed router has none of; the exact text is not under test here
+vi.mock("~/hooks/use-date-formatter", () => ({
+  useDateFormatter: () => ({
+    formatDate: (value: string | Date) =>
+      `exact ${new Date(value).toISOString()}`,
+  }),
+}));
 
 const ORG = "org-current";
 
@@ -204,5 +209,18 @@ describe("new notifications while the inbox is open", () => {
       screen.queryByRole("link", { name: "New notifications" })
     ).toBeNull();
     expect(inboxLoads).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the inbox page layout", () => {
+  it("is a list of notifications, without a table header or a count line", async () => {
+    renderInbox();
+    await screen.findByText("Comment n-1");
+
+    const list = screen.getByRole("list", { name: "Notifications" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByRole("columnheader")).toBeNull();
+    expect(screen.queryByText(/^\d+ notifications?$/)).toBeNull();
   });
 });

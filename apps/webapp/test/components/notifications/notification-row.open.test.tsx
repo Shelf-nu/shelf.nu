@@ -20,10 +20,13 @@ import { getSelectedOrganization } from "~/modules/organization/context.server";
 import type { NotificationRowItem } from "~/routes/_layout+/notifications";
 import { action, NotificationRow } from "~/routes/_layout+/notifications";
 
-// why: the real date component reads the root loader's locale hints, which
-// a stubbed router has none of; the date text is not under test here
-vi.mock("~/components/shared/date", () => ({
-  DateS: ({ date }: { date: string | Date }) => <time>{String(date)}</time>,
+// why: the real date formatter reads the root loader's locale hints, which
+// a stubbed router has none of; the exact text is not under test here
+vi.mock("~/hooks/use-date-formatter", () => ({
+  useDateFormatter: () => ({
+    formatDate: (value: string | Date) =>
+      `exact ${new Date(value).toISOString()}`,
+  }),
 }));
 
 // why: the selected workspace is read from a cookie and the database
@@ -69,13 +72,11 @@ function renderInbox(item: NotificationRowItem) {
         } as never);
       },
       Component: () => (
-        <table>
-          <tbody>
-            <tr>
-              <NotificationRow item={item} />
-            </tr>
-          </tbody>
-        </table>
+        <ul>
+          <li>
+            <NotificationRow item={item} />
+          </li>
+        </ul>
       ),
     },
     {
