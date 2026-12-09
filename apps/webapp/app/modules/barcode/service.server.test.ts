@@ -3,7 +3,9 @@ import { BarcodeType } from "@prisma/client";
 import { db } from "~/database/db.server";
 import { ShelfError } from "~/utils/error";
 
+import { MAX_BARCODES_PER_ITEM } from "./constants";
 import {
+  assertBarcodeCountWithinLimit,
   createBarcode,
   createBarcodes,
   updateBarcode,
@@ -24,6 +26,8 @@ import {
 vitest.mock("~/database/db.server", () => ({
   db: {
     $transaction: vitest.fn(),
+    // Adding one barcode locks the asset or kit row first.
+    $queryRaw: vitest.fn().mockResolvedValue([]),
     // The org guards look the target up by id + organizationId. Default:
     // every requested id is found, i.e. it belongs to the caller's workspace.
     asset: {
@@ -33,6 +37,8 @@ vitest.mock("~/database/db.server", () => ({
       findMany: vitest.fn(),
     },
     barcode: {
+      // How many barcodes the item holds; below the limit by default.
+      count: vitest.fn().mockResolvedValue(0),
       create: vitest.fn().mockResolvedValue({}),
       createMany: vitest.fn().mockResolvedValue({}),
       update: vitest.fn().mockResolvedValue({}),
@@ -84,6 +90,30 @@ const mockCreateParams = {
 describe("createBarcode", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
+  });
+
+  it("locks the item before counting its barcodes", async () => {
+    await createBarcode(mockCreateParams);
+
+    const lockOrder = (db.$queryRaw as ReturnType<typeof vitest.fn>).mock
+      .invocationCallOrder[0];
+    const countOrder = (db.barcode.count as ReturnType<typeof vitest.fn>).mock
+      .invocationCallOrder[0];
+    expect(lockOrder).toBeLessThan(countOrder);
+    // The count runs on the transaction that holds the lock.
+    expect(mockTransaction).toHaveBeenCalledWith(expect.any(Function));
+  });
+
+  it("refuses a barcode on an item that already holds the limit", async () => {
+    //@ts-expect-error missing vitest type
+    db.barcode.count.mockResolvedValueOnce(MAX_BARCODES_PER_ITEM);
+
+    const error = await createBarcode(mockCreateParams).catch((e) => e);
+
+    expect(error).toBeInstanceOf(ShelfError);
+    expect(error.status).toBe(400);
+    expect(error.title).toBe("Too many barcodes");
+    expect(db.barcode.create).not.toHaveBeenCalled();
   });
 
   it("refuses to attach a barcode to an asset outside the caller's workspace", async () => {
@@ -1408,6 +1438,26 @@ describe("parseBarcodesFromImportData", () => {
     vitest.clearAllMocks();
   });
 
+  it("refuses an asset with more barcodes than it may hold", async () => {
+    const values = Array.from({ length: 101 }, (_, i) => `CODE-${1000 + i}`);
+
+    const error = await parseBarcodesFromImportData({
+      data: [
+        {
+          key: "asset-1",
+          title: "ZZ Big Asset",
+          barcode_Code128: values.join(","),
+        },
+      ] as never,
+      userId: "user-1",
+      organizationId: "org-1",
+    }).catch((e) => e);
+
+    expect(error).toBeInstanceOf(ShelfError);
+    expect(error.status).toBe(400);
+    expect(error.message).toContain("up to 100");
+  });
+
   it("should parse barcodes from import data successfully", async () => {
     expect.assertions(3);
     //@ts-expect-error missing vitest type
@@ -1940,5 +1990,78 @@ describe("parseBarcodesFromImportData", () => {
     ).rejects.toThrow(
       "Some barcodes are already linked to other assets or kits in your organization"
     );
+  });
+});
+
+describe("assertBarcodeCountWithinLimit", () => {
+  const newRows = (count: number) =>
+    Array.from({ length: count }, () => ({}) as { id?: string });
+  const heldRows = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({ id: `bc-${index}` }));
+
+  function refusal(run: () => void) {
+    try {
+      run();
+    } catch (error) {
+      return error as ShelfError;
+    }
+    throw new Error("expected a refusal");
+  }
+
+  it("accepts exactly the limit on a new item", () => {
+    expect(() =>
+      assertBarcodeCountWithinLimit({
+        barcodes: newRows(MAX_BARCODES_PER_ITEM),
+        item: "new",
+      })
+    ).not.toThrow();
+  });
+
+  it("refuses a new item past the limit, even when its rows carry ids", () => {
+    const error = refusal(() =>
+      assertBarcodeCountWithinLimit({
+        barcodes: heldRows(MAX_BARCODES_PER_ITEM + 1),
+        item: "new",
+      })
+    );
+
+    expect(error).toBeInstanceOf(ShelfError);
+    expect(error.status).toBe(400);
+    expect(error.title).toBe("Too many barcodes");
+    expect(error.additionalData?.validationErrors).toEqual({
+      barcodes: { message: expect.stringContaining("up to 100") },
+    });
+  });
+
+  it("still saves an item that already holds more than the limit", () => {
+    expect(() =>
+      assertBarcodeCountWithinLimit({
+        barcodes: heldRows(150),
+        item: "existing",
+      })
+    ).not.toThrow();
+  });
+
+  it("refuses adding a barcode to an item at or past the limit", () => {
+    const error = refusal(() =>
+      assertBarcodeCountWithinLimit({
+        barcodes: [...heldRows(MAX_BARCODES_PER_ITEM), {}],
+        item: "existing",
+      })
+    );
+
+    expect(error.title).toBe("Too many barcodes");
+  });
+
+  it("refuses an edit that lists one held barcode twice", () => {
+    const error = refusal(() =>
+      assertBarcodeCountWithinLimit({
+        barcodes: [{ id: "bc-1" }, { id: "bc-1" }],
+        item: "existing",
+      })
+    );
+
+    expect(error.status).toBe(400);
+    expect(error.title).toBe("Barcode listed twice");
   });
 });

@@ -90,6 +90,7 @@ import {
   getAssetModelsDefaults,
 } from "~/modules/asset-model/defaults.server";
 import {
+  assertBarcodeCountWithinLimit,
   assertBarcodeIdsBelongToItem,
   assertBarcodeValuesValid,
   explainBarcodeValueConflict,
@@ -1112,6 +1113,8 @@ export async function createAsset({
    */
   writeLocationNote?: boolean;
 }) {
+  assertBarcodeCountWithinLimit({ barcodes: barcodes ?? [], item: "new" });
+
   // Server-side validation for quantity-tracked assets
   if (isQuantityTracked(type)) {
     if (!quantity || quantity <= 0) {
@@ -2528,6 +2531,7 @@ export async function updateAsset({
      * rolls the whole edit back.
      */
     if (barcodes !== undefined && barcodes.length > 0) {
+      assertBarcodeCountWithinLimit({ barcodes, item: "existing" });
       assertBarcodeValuesValid(barcodes, organizationId);
       await assertBarcodeIdsBelongToItem({
         barcodes,
