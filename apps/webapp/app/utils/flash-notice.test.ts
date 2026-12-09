@@ -52,6 +52,39 @@ describe("serializeFlashNoticeCookie", () => {
   });
 });
 
+describe("a long notice", () => {
+  it("is shortened on write, so the reader still accepts it", () => {
+    const longName = "ZZ Test Workspace ".repeat(30);
+    const header = serializeFlashNoticeCookie(
+      { title: "T".repeat(500), message: `You are now in ${longName}.` },
+      { secure: false, maxAgeSeconds: 60 }
+    );
+
+    const notice = readFlashNotice(sentBack(header));
+
+    expect(notice?.title).toHaveLength(120);
+    expect(notice?.title.endsWith("...")).toBe(true);
+    expect(
+      notice?.message?.startsWith("You are now in ZZ Test Workspace")
+    ).toBe(true);
+    expect(notice?.message?.length).toBeLessThanOrEqual(300);
+    expect(notice?.message?.endsWith("...")).toBe(true);
+  });
+
+  it("keeps a short notice exactly as it was", () => {
+    const notice = {
+      title: "Workspace switched",
+      message: "You are now in A.",
+    };
+    const header = serializeFlashNoticeCookie(notice, {
+      secure: false,
+      maxAgeSeconds: 60,
+    });
+
+    expect(readFlashNotice(sentBack(header))).toEqual(notice);
+  });
+});
+
 describe("readFlashNotice", () => {
   const cookieWith = (value: string) => `${FLASH_NOTICE_COOKIE}=${value}`;
   const encoded = (value: unknown) =>

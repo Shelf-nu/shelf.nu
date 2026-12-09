@@ -31,9 +31,18 @@
 /** The cookie's name. */
 export const FLASH_NOTICE_COOKIE = "flash-notice";
 
-/** Longest title and message kept; anything longer is not a notice of ours. */
+/**
+ * Longest title and message. The writer shortens longer text to fit, and the
+ * reader treats anything longer as not a notice of ours, so a notice the
+ * server writes is never one the browser drops.
+ */
 const MAX_TITLE_LENGTH = 120;
 const MAX_MESSAGE_LENGTH = 300;
+
+/** Shortens text to `max` characters, ending in `...` when it was cut. */
+function fitWithin(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 3).trimEnd()}...` : text;
+}
 
 /** A notice to show once on the next page. */
 export type FlashNotice = {
@@ -47,7 +56,8 @@ export type FlashNotice = {
  * The `Set-Cookie` value that leaves a notice for the next page.
  *
  * Not `HttpOnly`: the browser has to read it. `SameSite=Lax` and `Path=/`, so
- * it reaches whatever page the redirects end on.
+ * it reaches whatever page the redirects end on. A title or message longer
+ * than the reader accepts is shortened, never left for the reader to drop.
  *
  * @param notice - The notice to show
  * @param options.secure - Add `Secure`, as every cookie in production does
@@ -60,7 +70,13 @@ export function serializeFlashNoticeCookie(
   notice: FlashNotice,
   { secure, maxAgeSeconds }: { secure: boolean; maxAgeSeconds: number }
 ): string {
-  const value = encodeURIComponent(JSON.stringify(notice));
+  const fitted: FlashNotice = {
+    title: fitWithin(notice.title, MAX_TITLE_LENGTH),
+    ...(notice.message !== undefined && {
+      message: fitWithin(notice.message, MAX_MESSAGE_LENGTH),
+    }),
+  };
+  const value = encodeURIComponent(JSON.stringify(fitted));
   return [
     `${FLASH_NOTICE_COOKIE}=${value}`,
     "Path=/",
