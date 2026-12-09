@@ -23,6 +23,19 @@ const prefs = HARDCODED_DEFAULT_PREFS;
 describe("sanitizeNoteContent", () => {
   const sanitize = (content: string) => sanitizeNoteContent(content, prefs);
 
+  it("prints a backslash-escaped character as the character the author typed", () => {
+    // The editor escapes typed Markdown characters: `@[0]` is stored escaped.
+    expect(sanitize("typed by hand: @\\[0\\] and 2 \\* 3")).toBe(
+      "typed by hand: @[0] and 2 * 3"
+    );
+  });
+
+  it("keeps the characters inside code as typed", () => {
+    expect(sanitize("see `a_[0]_b` and\n\n```\n@[0] stays *text*\n```")).toBe(
+      "see a_[0]_b and\n\n@[0] stays *text*"
+    );
+  });
+
   it("writes a mention as @Name, and as the viewer's fallback without a name", () => {
     const content =
       'hi {% mention id="user-1" /%}, see {% mention id="user-2" /%}';

@@ -11,10 +11,16 @@
  * refs, because it runs outside React's render and must see the menu as it is
  * at that keystroke.
  *
- * For screen readers the editor itself owns the list: it is a labelled
- * multi-line textbox with list autocomplete that gets `aria-expanded`,
- * `aria-controls` and `aria-activedescendant` while the menu is open, and
- * {@link describeMentionMenu} is announced in a live region.
+ * The people are loaded when the editor opens, once per editor life, and
+ * kept for a minute across editors on the same page, so the list is there by
+ * the first "@" and reopening the editor for the next comment loads nothing.
+ *
+ * For screen readers: the editable area is the editor's one textbox, labelled
+ * and marked as suggesting from a list from its first render (see
+ * `editorDomAttributes`). While the list is open it also points at the list
+ * (`aria-controls`) and at the highlighted person (`aria-activedescendant`),
+ * and {@link describeMentionMenu} announces the count and the highlighted
+ * person in a live region. A textbox takes no `aria-expanded`.
  *
  * @see {@link file://./use-slash-commands.ts}
  * @see {@link file://../components/mention-menu.tsx}
@@ -35,7 +41,6 @@ import type { EditorState } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 
 import { pickedMentionNamesAtom } from "~/atoms/mention-names";
-import useApiQuery from "~/hooks/use-api-query";
 import {
   collectMentionUserIds,
   MENTION_NODE_NAME,
@@ -52,6 +57,47 @@ import type {
   MentionCandidate,
   MentionState,
 } from "../types";
+
+/** How long loaded people are reused by the next editor on the page. */
+const CANDIDATES_FRESH_MS = 60_000;
+
+const candidateCache = new Map<
+  string,
+  { loadedAt: number; request: Promise<MentionCandidate[]> }
+>();
+
+/**
+ * The people a picker route offers, loaded once and reused for
+ * {@link CANDIDATES_FRESH_MS}. A failed request is not kept, so the next
+ * editor asks again.
+ *
+ * @param api - The picker route
+ * @param now - The current time; for tests
+ * @returns The people, or none when the route refused or failed
+ */
+export function loadMentionCandidates(
+  api: string,
+  now: number = Date.now()
+): Promise<MentionCandidate[]> {
+  const cached = candidateCache.get(api);
+  if (cached && now - cached.loadedAt < CANDIDATES_FRESH_MS) {
+    return cached.request;
+  }
+  const request = fetch(api, { headers: { Accept: "application/json" } })
+    .then((response) => (response.ok ? response.json() : null))
+    .then(readMentionCandidates)
+    .catch(() => {
+      candidateCache.delete(api);
+      return [];
+    });
+  candidateCache.set(api, { loadedAt: now, request });
+  return request;
+}
+
+/** Forgets every loaded list; for tests. */
+export function clearMentionCandidateCache() {
+  candidateCache.clear();
+}
 
 /** The DOM id of one option, for `aria-activedescendant`. */
 export function mentionOptionId(menuId: string, userId: string): string {
@@ -76,11 +122,33 @@ export function useMentionMenu(
   const menuId = useId();
   const setPickedNames = useSetAtom(pickedMentionNamesAtom);
 
-  const { data, isLoading } = useApiQuery<unknown>({
-    api: config?.api ?? "",
-    enabled,
-  });
-  const candidates = useMemo(() => readMentionCandidates(data), [data]);
+  const api = config?.api;
+  const [loaded, setLoaded] = useState<{
+    api: string;
+    candidates: MentionCandidate[];
+  } | null>(null);
+  useEffect(() => {
+    if (!api) return;
+    let current = true;
+    void loadMentionCandidates(api).then((candidates) => {
+      if (current) setLoaded({ api, candidates });
+    });
+    return () => {
+      current = false;
+    };
+  }, [api]);
+  const isLoading = Boolean(api) && loaded?.api !== api;
+  const candidates = useMemo(
+    () => (loaded && loaded.api === api ? loaded.candidates : []),
+    [loaded, api]
+  );
+  const candidateIdsRef = useRef<ReadonlySet<string>>(new Set());
+  candidateIdsRef.current = new Set(candidates.map(({ id }) => id));
+  /** Whether a pasted chip for this person may stay a chip here. */
+  const canKeepMention = useCallback(
+    (userId: string) => candidateIdsRef.current.has(userId),
+    []
+  );
 
   const [mentionState, setMentionState] = useState<MentionState | null>(null);
   const mentionStateRef = useRef<MentionState | null>(null);
@@ -106,8 +174,8 @@ export function useMentionMenu(
       if (!enabled) return;
       const { selection } = state;
       const { $from } = selection;
-      // No picker over a selection, or in a code block: a tag does not parse
-      // there, so a chip would be submitted as plain text.
+      // No picker over a selection, or in a code block: a code block holds
+      // plain text only, so a chip cannot go there.
       if (!selection.empty || $from.parent.type.spec.code) {
         if (mentionStateRef.current) clearMention();
         return;
@@ -258,18 +326,12 @@ export function useMentionMenu(
     ? mentionOptionId(menuId, activeOption.id)
     : undefined;
 
-  // The editor owns the list: it keeps focus while the menu is open, so
-  // the menu is tied to it with ARIA instead of moving focus.
+  // The editor keeps focus while the list is open, so it points at the list
+  // and at the highlighted person instead of moving focus. Its other
+  // attributes are set when the editor is created.
   useEffect(() => {
     const dom = viewRef.current?.dom;
     if (!dom || !enabled) return;
-    // The states below are only announced on an element with a role.
-    dom.setAttribute("role", "textbox");
-    dom.setAttribute("aria-multiline", "true");
-    dom.setAttribute("aria-autocomplete", "list");
-    if (config?.label) dom.setAttribute("aria-label", config.label);
-    dom.setAttribute("aria-haspopup", "listbox");
-    dom.setAttribute("aria-expanded", open ? "true" : "false");
     if (open) {
       dom.setAttribute("aria-controls", menuId);
     } else {
@@ -280,7 +342,7 @@ export function useMentionMenu(
     } else {
       dom.removeAttribute("aria-activedescendant");
     }
-  }, [activeOptionId, config?.label, enabled, menuId, open, viewRef]);
+  }, [activeOptionId, enabled, menuId, open, viewRef]);
 
   const announcement = describeMentionMenu({
     open,
@@ -301,5 +363,6 @@ export function useMentionMenu(
     handleMentionKeyDown,
     setMentionIndex,
     clearMention,
+    canKeepMention,
   };
 }

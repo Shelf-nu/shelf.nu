@@ -83,11 +83,9 @@ export interface MentionState {
 export interface EditorMentionsConfig {
   /** An API route answering `{ users: MentionCandidate[] }`. */
   api: string;
-  /** Submitted as `fieldName[0]`, `fieldName[1]`, one per mention chip. */
-  fieldName: string;
   /**
-   * The editor's accessible name. The editor fills it in from its own label;
-   * a caller does not set it.
+   * Submitted as `fieldName[0]`, `fieldName[1]`: entry n is who the text's
+   * `@[n]` stands for, empty for a number the text holds as typed text.
    */
-  label?: string;
+  fieldName: string;
 }

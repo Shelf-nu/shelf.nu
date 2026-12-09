@@ -15,6 +15,12 @@ import { ShelfError } from "~/utils/error";
 import type { NotificationPreferences, PushCategory } from "./types";
 import { DEFAULT_NOTIFICATION_PREFERENCES } from "./types";
 
+/**
+ * Every switch, for the settings screens that show them all. A send path never
+ * reads this: it selects only the master switch and its own category's column
+ * (see {@link filterRecipientsByPreference}), so a build whose new category
+ * column is not migrated yet still sends every other category.
+ */
 const PREFERENCE_SELECT = {
   pushEnabled: true,
   bookings: true,
@@ -95,10 +101,14 @@ export async function filterRecipientsByPreference({
   userIds: string[];
   category: PushCategory;
 }): Promise<string[]> {
-  const rows = await db.notificationPreference.findMany({
+  // Only the master switch and this category's own column. The select is
+  // built from `category`, so Prisma cannot type the row: it is declared.
+  const rows = (await db.notificationPreference.findMany({
     where: { userId: { in: userIds } },
-    select: { userId: true, ...PREFERENCE_SELECT },
-  });
+    select: { userId: true, pushEnabled: true, [category]: true },
+  })) as unknown as ({ userId: string; pushEnabled: boolean } & Partial<
+    Record<PushCategory, boolean>
+  >)[];
   const switchedOff = new Set(
     rows
       .filter((row) => !row.pushEnabled || !row[category])

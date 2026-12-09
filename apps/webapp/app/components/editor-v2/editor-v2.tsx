@@ -16,7 +16,6 @@ import type { EditorView } from "prosemirror-view";
 
 import { CharacterCount } from "~/components/shared/character-count";
 import { createEditorSchema } from "~/modules/editor-v2/markdoc-utils";
-import { handleActivationKeyPress } from "~/utils/keyboard";
 import { tw } from "~/utils/tw";
 
 import { BubbleMenu } from "./components/bubble-menu";
@@ -115,15 +114,14 @@ export const EditorV2 = forwardRef<HTMLTextAreaElement, EditorV2Props>(
       clearSlash,
     } = useSlashCommands(commands, viewRef);
 
-    // The picker names the editor for screen readers with the field's label.
     const mentionsApi = mentions?.api;
     const mentionsFieldName = mentions?.fieldName;
     const mentionsConfig = useMemo(
       () =>
         mentionsApi && mentionsFieldName
-          ? { api: mentionsApi, fieldName: mentionsFieldName, label }
+          ? { api: mentionsApi, fieldName: mentionsFieldName }
           : undefined,
-      [mentionsApi, mentionsFieldName, label]
+      [mentionsApi, mentionsFieldName]
     );
 
     const {
@@ -138,6 +136,7 @@ export const EditorV2 = forwardRef<HTMLTextAreaElement, EditorV2Props>(
       handleMentionKeyDown,
       setMentionIndex,
       clearMention,
+      canKeepMention,
     } = useMentionMenu(mentionsConfig, schema, viewRef);
 
     const { runCommand, handleParagraphChange } = useEditorCommands(
@@ -188,6 +187,9 @@ export const EditorV2 = forwardRef<HTMLTextAreaElement, EditorV2Props>(
         },
         openLinkDialog,
         openRawBlockEditor,
+        label,
+        mentions: Boolean(mentionsConfig),
+        canKeepMention,
       }
     );
 
@@ -246,10 +248,11 @@ export const EditorV2 = forwardRef<HTMLTextAreaElement, EditorV2Props>(
               hasDivider={Boolean(schema.nodes.horizontal_rule)}
             />
           </div>
+          {/* The editable area inside is the field's one textbox and its tab
+              stop; a click anywhere around it puts the caret in it. */}
           <div
             className="relative bg-gray-50 px-3 py-4 focus-within:ring-2 focus-within:ring-gray-300"
-            role="textbox"
-            tabIndex={0}
+            role="presentation"
             onMouseDown={(event) => {
               if (!(event.target instanceof HTMLElement)) {
                 return;
@@ -260,7 +263,6 @@ export const EditorV2 = forwardRef<HTMLTextAreaElement, EditorV2Props>(
               event.preventDefault();
               viewRef.current?.focus();
             }}
-            onKeyDown={handleActivationKeyPress(() => viewRef.current?.focus())}
           >
             <div
               ref={editorContainerRef}

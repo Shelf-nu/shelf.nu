@@ -23,9 +23,11 @@ vi.mock("react-router", async (importOriginal) => ({
 
 const submit = vi.fn();
 
-/** Makes the hook's fetcher report the given state. */
-const fetcherIs = (state: "idle" | "submitting") =>
-  vi.mocked(useFetcher).mockReturnValue({ state, submit } as never);
+/** Makes the hook's fetcher report the given state and last answer. */
+const fetcherIs = (
+  state: "idle" | "submitting",
+  data?: { error: unknown } | { marked: number; error: null }
+) => vi.mocked(useFetcher).mockReturnValue({ state, data, submit } as never);
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -73,6 +75,39 @@ describe("useMarkRecordNotificationsRead", () => {
     rerender({ unread: 1 });
 
     expect(submit).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not post again when the action answers with an error", () => {
+    const { rerender } = renderHook(() =>
+      useMarkRecordNotificationsRead({ bookingId: "booking-1", unread: 2 })
+    );
+    expect(submit).toHaveBeenCalledTimes(1);
+
+    // The call is in flight, then the action refuses it: React Router skips
+    // revalidation, so the loader's count stays at 2.
+    fetcherIs("submitting");
+    rerender();
+    fetcherIs("idle", { error: { message: "Something went wrong" } });
+    rerender();
+    rerender();
+    fetcherIs("submitting");
+    rerender();
+    fetcherIs("idle", { error: { message: "Something went wrong" } });
+    rerender();
+
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not post twice for the same unread count after a success", () => {
+    const { rerender } = renderHook(() =>
+      useMarkRecordNotificationsRead({ bookingId: "booking-1", unread: 2 })
+    );
+    fetcherIs("submitting");
+    rerender();
+    fetcherIs("idle", { marked: 2, error: null });
+    rerender();
+
+    expect(submit).toHaveBeenCalledTimes(1);
   });
 
   it("runs on a fetcher the global progress bar ignores", () => {

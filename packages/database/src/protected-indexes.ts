@@ -72,6 +72,9 @@ export const PROTECTED_FOREIGN_KEYS = [
   "Mention_auditNoteId_fkey",
   "Mention_locationNoteId_fkey",
   "Notification_recipientUserId_fkey",
+  // The mention hourly limit leaves with either account (CASCADE).
+  "MentionRateLimit_actorUserId_fkey",
+  "MentionRateLimit_recipientUserId_fkey",
 ] as const;
 
 /** Escapes a database object name for use inside a regular expression. */

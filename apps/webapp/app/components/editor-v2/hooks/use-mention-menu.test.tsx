@@ -3,8 +3,10 @@
  * it: text in a real ProseMirror view, then keys.
  *
  * Covers what the picker offers, that the keyboard alone can pick someone,
- * what the chip submits, and what a screen reader is told: the editor owns
- * the list, so its ARIA attributes are asserted on the editor's own element.
+ * what the chip submits, how the people are loaded, and what the list adds
+ * to the editor for a screen reader while it is open. The attributes the
+ * editor has from its first render are covered on the real editor in
+ * `test/components/editor-v2/editor-v2.test.tsx`.
  *
  * @see {@link file://./use-mention-menu.ts}
  * @see {@link file://../components/mention-menu.tsx}
@@ -13,27 +15,49 @@ import { act, render, renderHook, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { EditorState, Selection } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MENTION_CANDIDATES_FIXTURE } from "@helpers/mention-candidates-fixture";
-import useApiQuery from "~/hooks/use-api-query";
 import {
   collectMentionUserIds,
   createEditorSchema,
-  serializeMarkdoc,
+  serializeEditorDocument,
 } from "~/modules/editor-v2/markdoc-utils";
-import { mentionOptionId, useMentionMenu } from "./use-mention-menu";
+import {
+  clearMentionCandidateCache,
+  loadMentionCandidates,
+  mentionOptionId,
+  useMentionMenu,
+} from "./use-mention-menu";
 import { MentionMenu } from "../components/mention-menu";
-
-// why: the picker reads its people over the network; each test sets the
-// answer, in the shape the route test proves the route emits
-vi.mock("~/hooks/use-api-query", () => ({ default: vi.fn() }));
 
 const schema = createEditorSchema();
 const CONFIG = {
   api: "/api/bookings/b-1/mention-candidates",
   fieldName: "mentions",
-  label: "Note",
 };
+
+/** The route's answer, in the shape the route test proves it emits. */
+const answer = () =>
+  Promise.resolve(
+    new Response(
+      JSON.stringify({ error: null, ...MENTION_CANDIDATES_FIXTURE }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    )
+  );
+
+const fetchMock = vi.fn();
+
+beforeEach(() => {
+  clearMentionCandidateCache();
+  // why: the picker reads its people over the network; each test sets the
+  // answer
+  fetchMock.mockReset().mockImplementation(answer);
+  vi.stubGlobal("fetch", fetchMock);
+});
+
+/** The text an editor with mentions submits for a document. */
+const submitted = (doc: EditorState["doc"]) =>
+  serializeEditorDocument(doc, schema).text.trim();
 const [SAM, ZOE] = MENTION_CANDIDATES_FIXTURE.users;
 
 let view: EditorView | null = null;
@@ -41,20 +65,18 @@ let view: EditorView | null = null;
 afterEach(() => {
   view?.destroy();
   view = null;
+  vi.unstubAllGlobals();
 });
 
 /** An editor holding `text`, caret at the end, with the picker attached. */
-function setup(
+async function setup(
   text: string,
   {
     loading = false,
     enabled = true,
   }: { loading?: boolean; enabled?: boolean } = {}
 ) {
-  vi.mocked(useApiQuery).mockReturnValue({
-    data: loading ? undefined : { error: null, ...MENTION_CANDIDATES_FIXTURE },
-    isLoading: loading,
-  } as never);
+  if (loading) fetchMock.mockImplementation(() => new Promise(() => {}));
 
   const mount = document.createElement("div");
   document.body.appendChild(mount);
@@ -87,44 +109,74 @@ function setup(
     });
     return handled;
   };
+  // Let the people arrive, as they do between opening the editor and "@".
+  await act(async () => {});
   sync();
   return { editor, hook, sync, press };
 }
 
 describe("useMentionMenu", () => {
-  it("opens on @ and offers the people the route sent", () => {
-    const { hook } = setup("hi @");
+  it("opens on @ and offers the people the route sent", async () => {
+    const { hook } = await setup("hi @");
 
     expect(hook.result.current.mentionState?.active).toBe(true);
     expect(hook.result.current.mentionOptions).toEqual([SAM, ZOE]);
-    expect(useApiQuery).toHaveBeenCalledWith({
-      api: CONFIG.api,
-      enabled: true,
-    });
+    expect(fetchMock).toHaveBeenCalledWith(CONFIG.api, expect.anything());
   });
 
-  it("narrows the list as the person types", () => {
-    const { hook } = setup("hi @zo");
+  it("loads the people once, when the editor opens, and reuses them for the next editor", async () => {
+    await setup("hi");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    view?.destroy();
+
+    const { hook } = await setup("@");
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.mentionLoading).toBe(false);
+    expect(hook.result.current.mentionOptions).toEqual([SAM, ZOE]);
+  });
+
+  it("loads the people again after a minute", async () => {
+    await loadMentionCandidates(CONFIG.api, 0);
+    await loadMentionCandidates(CONFIG.api, 59_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await loadMentionCandidates(CONFIG.api, 61_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks again next time when the request failed", async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError("offline"));
+
+    expect(await loadMentionCandidates(CONFIG.api, 0)).toEqual([]);
+    expect(await loadMentionCandidates(CONFIG.api, 1)).toEqual([SAM, ZOE]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("narrows the list as the person types", async () => {
+    const { hook } = await setup("hi @zo");
 
     expect(hook.result.current.mentionOptions).toEqual([ZOE]);
   });
 
-  it("stays closed without an @ and inside an email address", () => {
-    expect(setup("hello").hook.result.current.mentionState).toBeNull();
+  it("stays closed without an @ and inside an email address", async () => {
+    expect((await setup("hello")).hook.result.current.mentionState).toBeNull();
     view?.destroy();
-    expect(setup("sam@example").hook.result.current.mentionState).toBeNull();
+    expect(
+      (await setup("sam@example")).hook.result.current.mentionState
+    ).toBeNull();
   });
 
-  it("does nothing when the editor has no picker", () => {
-    const { hook, press } = setup("hi @", { enabled: false });
+  it("does nothing when the editor has no picker", async () => {
+    const { hook, press } = await setup("hi @", { enabled: false });
 
     expect(hook.result.current.mentionState).toBeNull();
     expect(press("Enter")).toBe(false);
-    expect(useApiQuery).toHaveBeenCalledWith({ api: "", enabled: false });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("picks a person with the keyboard alone: arrow down, then Enter", () => {
-    const { editor, hook, press } = setup("hi @");
+  it("picks a person with the keyboard alone: arrow down, then Enter", async () => {
+    const { editor, hook, press } = await setup("hi @");
 
     expect(press("ArrowDown")).toBe(true);
     expect(hook.result.current.mentionIndex).toBe(1);
@@ -132,14 +184,14 @@ describe("useMentionMenu", () => {
 
     // The "@" is replaced by one chip that submits Zoe's id as a placeholder.
     expect(collectMentionUserIds(editor.state.doc)).toEqual([ZOE.id]);
-    expect(serializeMarkdoc(editor.state.doc, schema).trim()).toBe("hi @[0]");
+    expect(submitted(editor.state.doc)).toBe("hi @[0]");
     // Nothing follows the chip: the person types their own space.
     expect(editor.state.doc.textContent).toBe(`hi @${ZOE.name}`);
     expect(hook.result.current.mentionState).toBeNull();
   });
 
-  it("wraps around with the arrow keys and picks with Tab", () => {
-    const { editor, hook, press } = setup("@");
+  it("wraps around with the arrow keys and picks with Tab", async () => {
+    const { editor, hook, press } = await setup("@");
 
     press("ArrowUp");
     expect(hook.result.current.mentionIndex).toBe(1);
@@ -150,16 +202,16 @@ describe("useMentionMenu", () => {
     expect(collectMentionUserIds(editor.state.doc)).toEqual([SAM.id]);
   });
 
-  it("replaces the typed query with the chip", () => {
-    const { editor, press } = setup("ask @zo");
+  it("replaces the typed query with the chip", async () => {
+    const { editor, press } = await setup("ask @zo");
 
     press("Enter");
 
-    expect(serializeMarkdoc(editor.state.doc, schema).trim()).toBe("ask @[0]");
+    expect(submitted(editor.state.doc)).toBe("ask @[0]");
   });
 
-  it("closes on Escape and stays closed for that @", () => {
-    const { hook, press, sync } = setup("hi @");
+  it("closes on Escape and stays closed for that @", async () => {
+    const { hook, press, sync } = await setup("hi @");
 
     expect(press("Escape")).toBe(true);
     expect(hook.result.current.mentionState).toBeNull();
@@ -170,23 +222,17 @@ describe("useMentionMenu", () => {
     expect(press("Enter")).toBe(false);
   });
 
-  it("leaves Enter to the editor when nobody matches", () => {
-    const { hook, press } = setup("hi @zzz");
+  it("leaves Enter to the editor when nobody matches", async () => {
+    const { hook, press } = await setup("hi @zzz");
 
     expect(hook.result.current.mentionOptions).toEqual([]);
     expect(press("Enter")).toBe(false);
   });
 
-  it("tells a screen reader the editor has a list, whether it is open, and which person is highlighted", () => {
-    const { editor, hook, press } = setup("hi @");
+  it("points the editor at the open list and the highlighted person, and never sets aria-expanded on it", async () => {
+    const { editor, hook, press } = await setup("hi @");
     const { menuId } = hook.result.current;
 
-    expect(editor.dom.getAttribute("role")).toBe("textbox");
-    expect(editor.dom.getAttribute("aria-multiline")).toBe("true");
-    expect(editor.dom.getAttribute("aria-autocomplete")).toBe("list");
-    expect(editor.dom.getAttribute("aria-label")).toBe("Note");
-    expect(editor.dom.getAttribute("aria-haspopup")).toBe("listbox");
-    expect(editor.dom.getAttribute("aria-expanded")).toBe("true");
     expect(editor.dom.getAttribute("aria-controls")).toBe(menuId);
     expect(editor.dom.getAttribute("aria-activedescendant")).toBe(
       mentionOptionId(menuId, SAM.id)
@@ -204,14 +250,14 @@ describe("useMentionMenu", () => {
     );
 
     press("Escape");
-    expect(editor.dom.getAttribute("aria-expanded")).toBe("false");
     expect(editor.dom.hasAttribute("aria-controls")).toBe(false);
     expect(editor.dom.hasAttribute("aria-activedescendant")).toBe(false);
+    expect(editor.dom.hasAttribute("aria-expanded")).toBe(false);
     expect(hook.result.current.mentionAnnouncement).toBe("");
   });
 
-  it("announces that people are loading", () => {
-    const { hook } = setup("hi @", { loading: true });
+  it("announces that people are loading", async () => {
+    const { hook } = await setup("hi @", { loading: true });
 
     expect(hook.result.current.mentionAnnouncement).toBe("Loading people.");
   });

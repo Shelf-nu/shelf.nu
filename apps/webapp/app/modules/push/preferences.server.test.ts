@@ -3,8 +3,12 @@
  *
  * @see {@link file://./preferences.server.ts}
  */
-import { resetPushStore } from "@helpers/in-memory-push-db";
-import { getNotificationPreferences } from "./preferences.server";
+import { pushDb, resetPushStore } from "@helpers/in-memory-push-db";
+import {
+  filterRecipientsByPreference,
+  getNotificationPreferences,
+} from "./preferences.server";
+import { PUSH_CATEGORIES } from "./types";
 
 // @vitest-environment node
 
@@ -32,4 +36,23 @@ describe("getNotificationPreferences", () => {
       mentions: true,
     });
   });
+});
+
+describe("filterRecipientsByPreference", () => {
+  // A push of one category must not read another category's column: a build
+  // deployed before a new column's migration would fail every push otherwise.
+  it.each(PUSH_CATEGORIES)(
+    "reads only the master switch and the %s column",
+    async (category) => {
+      const findMany = vi.spyOn(pushDb.notificationPreference, "findMany");
+
+      await filterRecipientsByPreference({ userIds: ["user-1"], category });
+
+      expect(findMany).toHaveBeenCalledWith({
+        where: { userId: { in: ["user-1"] } },
+        select: { userId: true, pushEnabled: true, [category]: true },
+      });
+      findMany.mockRestore();
+    }
+  );
 });

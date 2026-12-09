@@ -28,9 +28,9 @@
  *
  * Limits: a comment mentions at most `MAX_MENTIONS_PER_NOTE` people, and one
  * author reaches one recipient with at most
- * {@link MENTION_RATE_LIMIT_PER_HOUR} pushes and emails an hour
- * ({@link isOverMentionRateLimit}). Past that the mention still shows in the
- * comment and in the inbox.
+ * {@link MENTION_RATE_LIMIT_PER_HOUR} delivered mentions an hour, counted in
+ * `MentionRateLimit` ({@link recordDeliveredMention}). Past that the mention
+ * still shows in the comment and in the inbox, with no push and no email.
  *
  * @see {@link file://./mention-eligibility.server.ts} who can be mentioned
  * @see {@link file://./mention-email.server.ts} the delayed mention email
@@ -452,63 +452,82 @@ export async function checkNotificationDelivery(
 }
 
 /**
- * Whether a mention notification is past the hourly limit from its author to
- * its recipient: {@link MENTION_RATE_LIMIT_PER_HOUR} earlier notifications
- * from the same author to the same recipient already fall in the hour before
- * it. Such a row stays in the inbox and gets no push and no email.
+ * Counts one delivered mention from `actorUserId` to `recipientUserId` and
+ * answers whether it is within the hourly limit.
  *
- * Counted from the rows themselves, relative to the row's own creation time,
- * so the answer for a row never changes however late it is asked.
+ * The count lives in its own table, one row per author and recipient, not in
+ * the notifications: deleting a comment deletes its notifications, and that
+ * must not reset the count. The window is fixed: it starts with the first
+ * mention counted after the previous window ran out, and lasts
+ * `MENTION_RATE_LIMIT_WINDOW_MS`. One statement reads, resets and counts, so
+ * two deliveries at the same moment both count.
  *
- * @param notification - The row to judge
- * @returns `true` when the row gets no push and no email
- * @throws When the database read fails
+ * Call it once per notification, in the transaction that stamps the row, so a
+ * repeated delivery job never counts the same mention twice.
+ *
+ * @param tx - The transaction stamping the notification
+ * @param args.actorUserId - Who wrote the mention
+ * @param args.recipientUserId - Who it mentions
+ * @param args.now - The delivery time
+ * @returns `true` while the mention is within the limit
+ * @throws When the database write fails
  */
-export async function isOverMentionRateLimit(notification: {
-  id: string;
-  recipientUserId: string;
-  actorUserId: string | null;
-  createdAt: Date;
-}): Promise<boolean> {
-  const { id, recipientUserId, actorUserId, createdAt } = notification;
-  if (!actorUserId) return false;
-
-  const earlier = await db.notification.count({
-    // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: `id` only leaves this row out of the count, nothing is looked up by it; the limit is per author and recipient across workspaces
-    where: {
-      kind: "MENTION",
-      recipientUserId,
-      actorUserId,
-      id: { not: id },
-      createdAt: {
-        gt: new Date(createdAt.getTime() - MENTION_RATE_LIMIT_WINDOW_MS),
-        lte: createdAt,
-      },
-    },
-  });
-  return earlier >= MENTION_RATE_LIMIT_PER_HOUR;
+export async function recordDeliveredMention(
+  tx: Pick<Prisma.TransactionClient, "$queryRaw">,
+  {
+    actorUserId,
+    recipientUserId,
+    now,
+  }: { actorUserId: string; recipientUserId: string; now: Date }
+): Promise<boolean> {
+  // `windowStart` is a timestamp without time zone holding UTC, as Prisma
+  // writes it; an ISO string cast to `timestamp` keeps the UTC value.
+  const at = now.toISOString();
+  const windowExpired = new Date(
+    now.getTime() - MENTION_RATE_LIMIT_WINDOW_MS
+  ).toISOString();
+  const rows = await tx.$queryRaw<{ count: number }[]>`
+    INSERT INTO "MentionRateLimit" ("actorUserId", "recipientUserId", "windowStart", "count")
+    VALUES (${actorUserId}, ${recipientUserId}, CAST(${at} AS timestamp), 1)
+    ON CONFLICT ("actorUserId", "recipientUserId") DO UPDATE SET
+      "windowStart" = CASE
+        WHEN "MentionRateLimit"."windowStart" <= CAST(${windowExpired} AS timestamp)
+        THEN EXCLUDED."windowStart"
+        ELSE "MentionRateLimit"."windowStart"
+      END,
+      "count" = CASE
+        WHEN "MentionRateLimit"."windowStart" <= CAST(${windowExpired} AS timestamp)
+        THEN 1
+        ELSE "MentionRateLimit"."count" + 1
+      END
+    RETURNING "count"
+  `;
+  return Number(rows[0]?.count ?? 0) <= MENTION_RATE_LIMIT_PER_HOUR;
 }
 
 /**
  * Queues the delayed email for one person's mentions on one booking.
  *
  * At most one job is queued per person and booking within each
- * {@link MENTION_EMAIL_DELAY_SECONDS} slot of the clock, and it runs one delay
- * after it was queued. A job therefore always runs in a later slot than the
- * one it was queued in, so a mention that arrives while a job is running or
- * after it ran falls in a slot of its own and gets its own job. A job that
- * finds nothing unread sends nothing.
+ * {@link MENTION_EMAIL_DELAY_SECONDS} slot of the clock. A job sends only the
+ * mentions that are at least that old and still unread, and queues a
+ * follow-up for the rest (see `deliverMentionEmail`), so a mention is never
+ * emailed before the delay and none is left behind. A job runs in a later
+ * slot than the one it was queued in, so its own follow-up is never refused
+ * as a repeat of itself.
  *
  * @param job - Who to email, about which booking
- * @throws When the queue write fails, so the delivery job is retried
+ * @param options.startAfter - When to run; one delay from now when left out
+ * @throws When the queue write fails, so the calling job is retried
  */
 export async function queueMentionEmail(
-  job: Omit<MentionEmailJob, "kind">
+  job: Omit<MentionEmailJob, "kind">,
+  options: { startAfter?: Date } = {}
 ): Promise<void> {
   const data: MentionEmailJob = { kind: "mentionEmail", ...job };
   await scheduler.send(QueueNames.notificationQueue, data, {
     ...DELIVERY_JOB_OPTIONS,
-    startAfter: MENTION_EMAIL_DELAY_SECONDS,
+    startAfter: options.startAfter ?? MENTION_EMAIL_DELAY_SECONDS,
     singletonSeconds: MENTION_EMAIL_DELAY_SECONDS,
     singletonKey: `mention-email:${job.recipientUserId}:${job.bookingId}`,
   });
@@ -562,14 +581,16 @@ async function buildBookingMentionPush({
  * must not sit in their unread count with no way to clear it. A row already
  * stamped, or gone (its comment was deleted), is left alone.
  *
- * A delivered row, unless it is past the hourly limit
- * ({@link isOverMentionRateLimit}), gets an email job and a push. The order
- * is fixed: everything that can fail (the email job, the reads the push text
- * needs) runs before the stamp, so a failure is retried with nothing sent.
- * The push goes out after the stamp, and only from the run whose write
- * stamped the row, so a repeated or concurrent job never pushes twice.
- * `sendPush` never rejects and applies the plan gate, the membership check
- * and the push switches again when it sends.
+ * A delivered row gets an email job and a push. Everything that can fail
+ * before anything is sent (the email job, the reads the push text needs) runs
+ * before the stamp, so a failure is retried with nothing sent; a queued email
+ * job sends nothing for a row that turns out to be over the limit. The stamp
+ * and the hourly count ({@link recordDeliveredMention}) commit together, so a
+ * mention is counted once. A row past the limit keeps its inbox entry and has
+ * its email step closed (`emailSentAt`) with nothing sent. The push goes out
+ * after the commit, only from the run that stamped the row, so a repeated or
+ * concurrent job never pushes twice. `sendPush` never rejects and applies the
+ * plan gate, the membership check and the push switches again when it sends.
  *
  * @param job - The delivery job
  * @throws When a database or queue call fails, so pg-boss retries
@@ -600,37 +621,58 @@ export async function deliverNotification({
     });
   }
 
-  let push: PushMessage | null = null;
   const { mention } = notification;
-  if (check.deliver && mention?.bookingId && (check.push || check.email)) {
-    if (await isOverMentionRateLimit(notification)) {
-      Logger.info("notification.deliver over the hourly limit: inbox only", {
-        notificationId,
+  const sends = Boolean(
+    check.deliver && mention?.bookingId && (check.push || check.email)
+  );
+  let push: PushMessage | null = null;
+  if (check.deliver && sends && mention?.bookingId) {
+    const target = {
+      organizationId: notification.organizationId,
+      recipientUserId: notification.recipientUserId,
+      bookingId: mention.bookingId,
+    };
+    if (check.email) await queueMentionEmail(target);
+    if (check.push) {
+      push = await buildBookingMentionPush({
+        ...target,
+        authorUserId: mention.authorUserId,
       });
-    } else {
-      const target = {
-        organizationId: notification.organizationId,
-        recipientUserId: notification.recipientUserId,
-        bookingId: mention.bookingId,
-      };
-      if (check.email) await queueMentionEmail(target);
-      if (check.push) {
-        push = await buildBookingMentionPush({
-          ...target,
-          authorUserId: mention.authorUserId,
-        });
-      }
     }
   }
 
   const now = new Date();
-  // Scoped to unstamped rows so two runs of the same job cannot both stamp.
-  const { count } = await db.notification.updateMany({
-    // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: same job-supplied id as the read above
-    where: { id: notificationId, pushQueuedAt: null },
-    data: { pushQueuedAt: now, ...(!check.deliver && { readAt: now }) },
+  const { stamped, withinLimit } = await db.$transaction(async (tx) => {
+    // Scoped to unstamped rows so two runs of the same job cannot both stamp.
+    const { count } = await tx.notification.updateMany({
+      // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: same job-supplied id as the read above
+      where: { id: notificationId, pushQueuedAt: null },
+      data: { pushQueuedAt: now, ...(!check.deliver && { readAt: now }) },
+    });
+    if (count !== 1 || !sends || !mention) {
+      return { stamped: count === 1, withinLimit: true };
+    }
+    const within = await recordDeliveredMention(tx, {
+      actorUserId: mention.authorUserId,
+      recipientUserId: notification.recipientUserId,
+      now,
+    });
+    if (!within) {
+      await tx.notification.updateMany({
+        // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: same job-supplied id as the read above
+        where: { id: notificationId, emailSentAt: null },
+        data: { emailSentAt: now },
+      });
+    }
+    return { stamped: true, withinLimit: within };
   });
-  if (push && count === 1) await sendPush(push);
+
+  if (!withinLimit) {
+    Logger.info("notification.deliver over the hourly limit: inbox only", {
+      notificationId,
+    });
+  }
+  if (push && stamped && withinLimit) await sendPush(push);
 }
 
 /**
@@ -836,9 +878,12 @@ export async function getMentionNames({
  * Resolves the names of everyone mentioned in a list of notes, for the
  * loaders and exports that show them.
  *
+ * Only comments are read: a mention tag is only ever written into a comment,
+ * and system notes are many and long, so they are not parsed for one.
+ *
  * @param args.organizationId - The workspace the notes belong to
- * @param args.notes - The notes about to be shown
- * @returns A name for every user id mentioned in the notes
+ * @param args.notes - The notes about to be shown, with their type
+ * @returns A name for every user id mentioned in the comments
  * @throws {ShelfError} If the database read fails
  */
 export function getMentionNamesForNotes({
@@ -846,11 +891,13 @@ export function getMentionNamesForNotes({
   notes,
 }: {
   organizationId: string;
-  notes: readonly { content: string }[];
+  notes: readonly { content: string; type: string }[];
 }): Promise<Record<string, string>> {
   return getMentionNames({
     organizationId,
-    userIds: notes.flatMap(({ content }) => extractMentionedUserIds(content)),
+    userIds: notes.flatMap(({ content, type }) =>
+      type === "COMMENT" ? extractMentionedUserIds(content) : []
+    ),
   });
 }
 

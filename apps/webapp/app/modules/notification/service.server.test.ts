@@ -25,11 +25,11 @@ import {
   getMentionNamesForNotes,
   getUnreadNotificationCount,
   getUnreadRecordNotificationCount,
-  isOverMentionRateLimit,
   markNotificationsRead,
   markRecordNotificationsRead,
   queueNotifications,
   reconcileUnqueuedNotifications,
+  recordDeliveredMention,
 } from "./service.server";
 import type { NotificationTxClient } from "./service.server";
 import { sendPush } from "../push/service.server";
@@ -39,6 +39,8 @@ import { sendPush } from "../push/service.server";
 // why: no database in unit tests; each case sets what the queries return
 vi.mock("~/database/db.server", () => ({
   db: {
+    $transaction: vi.fn(),
+    $queryRaw: vi.fn(),
     notification: {
       findMany: vi.fn(),
       findUnique: vi.fn(),
@@ -605,8 +607,13 @@ describe("deliverNotification", () => {
         user: { firstName: "Robin", lastName: "Example", displayName: null },
       },
     ] as never);
-    vi.mocked(db.notification.count).mockResolvedValue(0);
     vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 1 });
+    // The stamp and the hourly count share one transaction on the same client.
+    vi.mocked(db.$transaction).mockImplementation(((
+      fn: (tx: typeof db) => unknown
+    ) => fn(db)) as never);
+    // First mention from this author to this recipient in the window.
+    vi.mocked(db.$queryRaw).mockResolvedValue([{ count: 1 }] as never);
   }
 
   it("stamps a delivered row and leaves it unread", async () => {
@@ -682,21 +689,57 @@ describe("deliverNotification", () => {
     expect(sendPush).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps a row past the hourly limit in the inbox with no push and no email", async () => {
+  it("keeps a row past the hourly limit in the inbox, with no push and its email step closed", async () => {
     arrangeDelivered();
-    vi.mocked(db.notification.count).mockResolvedValue(
-      MENTION_RATE_LIMIT_PER_HOUR
-    );
+    vi.mocked(db.$queryRaw).mockResolvedValue([
+      { count: MENTION_RATE_LIMIT_PER_HOUR + 1 },
+    ] as never);
 
     await deliverNotification({ notificationId: "n-1" });
 
     expect(sendPush).not.toHaveBeenCalled();
-    expect(scheduler.send).not.toHaveBeenCalled();
     // Stamped and still unread: it stays an inbox row.
     expect(db.notification.updateMany).toHaveBeenCalledWith({
       where: { id: "n-1", pushQueuedAt: null },
       data: { pushQueuedAt: expect.any(Date) },
     });
+    // The email job finds this row already handled and sends nothing for it.
+    expect(db.notification.updateMany).toHaveBeenCalledWith({
+      where: { id: "n-1", emailSentAt: null },
+      data: { emailSentAt: expect.any(Date) },
+    });
+  });
+
+  it("delivers the twentieth mention in the hour", async () => {
+    arrangeDelivered();
+    vi.mocked(db.$queryRaw).mockResolvedValue([
+      { count: MENTION_RATE_LIMIT_PER_HOUR },
+    ] as never);
+
+    await deliverNotification({ notificationId: "n-1" });
+
+    expect(sendPush).toHaveBeenCalledTimes(1);
+    expect(MENTION_RATE_LIMIT_PER_HOUR).toBe(20);
+  });
+
+  it("counts the mention in the counter table, not in the notifications a deleted comment takes with it", async () => {
+    arrangeDelivered();
+
+    await deliverNotification({ notificationId: "n-1" });
+
+    expect(db.$queryRaw).toHaveBeenCalledTimes(1);
+    const sql = vi.mocked(db.$queryRaw).mock.calls[0][0] as unknown as string[];
+    expect(sql.join("?")).toContain('INSERT INTO "MentionRateLimit"');
+    expect(db.notification.count).not.toHaveBeenCalled();
+  });
+
+  it("does not count a mention again when the same job runs twice", async () => {
+    arrangeDelivered();
+    await deliverNotification({ notificationId: "n-1" });
+    vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 0 });
+    await deliverNotification({ notificationId: "n-1" });
+
+    expect(db.$queryRaw).toHaveBeenCalledTimes(1);
   });
 
   it("does not push again when the same job runs twice", async () => {
@@ -812,41 +855,39 @@ describe("deliverNotification", () => {
   });
 });
 
-describe("isOverMentionRateLimit", () => {
-  const row = {
-    id: "n-21",
-    recipientUserId: "user-recipient",
-    actorUserId: AUTHOR,
-    createdAt: new Date("2026-12-01T10:00:00.000Z"),
-  };
+describe("recordDeliveredMention", () => {
+  const now = new Date("2026-12-01T10:00:00.000Z");
+  const tx = { $queryRaw: vi.fn() };
+  const args = { actorUserId: AUTHOR, recipientUserId: "user-r", now };
 
-  it("counts the author's earlier mentions of the same person in the hour before the row", async () => {
-    vi.mocked(db.notification.count).mockResolvedValue(0);
+  it("counts in one statement that starts a new window once the last one ran out", async () => {
+    tx.$queryRaw.mockResolvedValue([{ count: 1 }]);
 
-    await isOverMentionRateLimit(row);
+    await recordDeliveredMention(tx as never, args);
 
-    expect(db.notification.count).toHaveBeenCalledWith({
-      where: {
-        kind: "MENTION",
-        recipientUserId: "user-recipient",
-        actorUserId: AUTHOR,
-        id: { not: "n-21" },
-        createdAt: {
-          gt: new Date("2026-12-01T09:00:00.000Z"),
-          lte: new Date("2026-12-01T10:00:00.000Z"),
-        },
-      },
-    });
+    const [strings, ...values] = tx.$queryRaw.mock.calls[0];
+    const sql = (strings as string[]).join("?");
+    expect(sql).toContain('INSERT INTO "MentionRateLimit"');
+    expect(sql).toContain('ON CONFLICT ("actorUserId", "recipientUserId")');
+    expect(sql).toContain("THEN 1");
+    expect(sql).toContain('"count" + 1');
+    expect(sql).toContain('RETURNING "count"');
+    expect(values).toEqual([
+      AUTHOR,
+      "user-r",
+      "2026-12-01T10:00:00.000Z",
+      "2026-12-01T09:00:00.000Z",
+      "2026-12-01T09:00:00.000Z",
+    ]);
   });
 
   it.each([
-    [MENTION_RATE_LIMIT_PER_HOUR - 1, false],
     [MENTION_RATE_LIMIT_PER_HOUR, true],
-  ])("with %i earlier rows answers %s", async (earlier, expected) => {
-    vi.mocked(db.notification.count).mockResolvedValue(earlier);
+    [MENTION_RATE_LIMIT_PER_HOUR + 1, false],
+  ])("with a count of %i answers %s", async (count, within) => {
+    tx.$queryRaw.mockResolvedValue([{ count }]);
 
-    expect(await isOverMentionRateLimit(row)).toBe(expected);
-    expect(MENTION_RATE_LIMIT_PER_HOUR).toBe(20);
+    expect(await recordDeliveredMention(tx as never, args)).toBe(within);
   });
 });
 
@@ -1000,15 +1041,28 @@ describe("getMentionNames", () => {
     const names = await getMentionNamesForNotes({
       organizationId: ORG,
       notes: [
-        { content: `hi ${buildMentionTag("user-a")}` },
-        { content: "no mention here" },
+        { content: `hi ${buildMentionTag("user-a")}`, type: "COMMENT" },
+        { content: "no mention here", type: "COMMENT" },
         {
           content: `${buildMentionTag("user-b")} ${buildMentionTag("user-a")}`,
+          type: "COMMENT",
         },
       ],
     });
 
     expect(Object.keys(names)).toEqual(["user-a", "user-b"]);
+  });
+
+  it("does not parse system notes", async () => {
+    vi.mocked(db.userOrganization.findMany).mockResolvedValue([]);
+
+    const names = await getMentionNamesForNotes({
+      organizationId: ORG,
+      notes: [{ content: `${buildMentionTag("user-c")}`, type: "UPDATE" }],
+    });
+
+    expect(names).toEqual({});
+    expect(db.userOrganization.findMany).not.toHaveBeenCalled();
   });
 });
 

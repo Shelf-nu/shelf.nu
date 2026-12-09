@@ -124,6 +124,16 @@ const sanitizeMarkdocTags = (
     }
   );
 
+/** A fenced code block or an inline code span, with its fence captured. */
+const CODE = /(```)[\s\S]*?```|`[^`\n]+`/g;
+
+/** A Markdown backslash escape: a backslash before ASCII punctuation. */
+const ESCAPED_CHARACTER = /\\([!-/:-@[-`{-~])/g;
+
+/** A character {@link sanitizeNoteContent} set aside, by its code. */
+// eslint-disable-next-line no-control-regex -- why: NUL marks a set-aside character on purpose; stored text cannot contain one
+const SHIELDED_CHARACTER = /\u0000(\d+)\u0000/g;
+
 /**
  * Strips Markdoc tags from a note and formats any `{% date %}` tags with the
  * caller's resolved date/time preferences.
@@ -143,7 +153,24 @@ export const sanitizeNoteContent = (
   const withoutMarkdoc = sanitizeMarkdocTags(content, prefs, options);
   const decodedEntities = decodeHtmlEntities(withoutMarkdoc);
 
-  return cleanMarkdownFormatting(decodedEntities, {
+  // Text the author typed literally keeps its characters: a backslash
+  // escape (`@\[0\]`, `\*`) and the inside of code (`@[0]` in a code block)
+  // are set aside before the formatting is stripped and put back as
+  // themselves. NUL is free to mark them: Postgres text cannot hold one.
+  const shield = (character: string) =>
+    `\u0000${character.charCodeAt(0)}\u0000`;
+  const shielded = decodedEntities
+    .replace(CODE, (code, fence?: string) => {
+      const marker = fence ?? "`";
+      const inner = code.slice(marker.length, code.length - marker.length);
+      return `${marker}${inner.replace(/[!-/:-@[-`{-~]/g, shield)}${marker}`;
+    })
+    .replace(ESCAPED_CHARACTER, (_escape, character: string) =>
+      shield(character)
+    );
+  return cleanMarkdownFormatting(shielded, {
     preserveLineBreaks: true,
-  });
+  }).replace(SHIELDED_CHARACTER, (_shield, code: string) =>
+    String.fromCharCode(Number(code))
+  );
 };

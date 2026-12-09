@@ -10,14 +10,12 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "~/database/db.server";
-import { sendEmailAndWait } from "~/emails/mail.server";
+import { triggerEmail } from "~/emails/email.worker.server";
+import * as digest from "~/emails/mention-digest";
 import { HARDCODED_DEFAULT_PREFS } from "~/utils/date-format";
 import { buildMentionTag } from "~/utils/mention-markdoc";
 import { deliverMentionEmail } from "./mention-email.server";
-import {
-  checkNotificationDelivery,
-  isOverMentionRateLimit,
-} from "./service.server";
+import { checkNotificationDelivery, queueMentionEmail } from "./service.server";
 
 // @vitest-environment node
 
@@ -32,14 +30,16 @@ vi.mock("~/database/db.server", () => ({
 }));
 
 // why: the mailer talks to SMTP; the payload handed to it is the assertion
-vi.mock("~/emails/mail.server", () => ({ sendEmailAndWait: vi.fn() }));
+vi.mock("~/emails/email.worker.server", () => ({ triggerEmail: vi.fn() }));
 
-// why: the eligibility check and the hourly limit are tested in
-// service.server.test.ts; here each case sets their answer per row. The name
-// helpers read the membership table, which this file does not model.
+// why: the eligibility check and the queue are tested in
+// service.server.test.ts; here each case sets the check's answer per row and
+// observes the follow-up job. The name helpers read the membership table,
+// which this file does not model.
 vi.mock("./service.server", () => ({
+  MENTION_EMAIL_DELAY_SECONDS: 600,
   checkNotificationDelivery: vi.fn(),
-  isOverMentionRateLimit: vi.fn(),
+  queueMentionEmail: vi.fn(),
   getMentionNames: vi.fn(() =>
     Promise.resolve({ "user-author": "Robin Example", "user-other": "Zoe" })
   ),
@@ -67,13 +67,23 @@ const JOB = {
   bookingId: "booking-1",
 };
 
+/** When the mentions in these tests were written. */
+const WRITTEN = new Date("2026-12-01T10:00:00.000Z");
+/** When the job runs: ten minutes later, so a mention written then is due. */
+const RUNS = new Date("2026-12-01T10:10:00.000Z");
+
 /** An unread, unsent mention row on the booking. */
-const row = (id: string, noteId: string, authorUserId = "user-author") => ({
+const row = (
+  id: string,
+  noteId: string,
+  authorUserId = "user-author",
+  createdAt = WRITTEN
+) => ({
   id,
   organizationId: "org-1",
   recipientUserId: "user-recipient",
   actorUserId: authorUserId,
-  createdAt: new Date("2026-12-01T10:00:00.000Z"),
+  createdAt,
   mention: { authorUserId, bookingId: "booking-1", bookingNoteId: noteId },
 });
 
@@ -97,10 +107,12 @@ function arrange(rows: ReturnType<typeof row>[]) {
     {
       id: "note-1",
       content: `${buildMentionTag("user-recipient")} can you **check** this?`,
+      type: "COMMENT",
     },
     {
       id: "note-2",
       content: `second one for ${buildMentionTag("user-recipient")}`,
+      type: "COMMENT",
     },
   ] as never);
   vi.mocked(checkNotificationDelivery).mockResolvedValue({
@@ -108,22 +120,21 @@ function arrange(rows: ReturnType<typeof row>[]) {
     push: true,
     email: true,
   });
-  vi.mocked(isOverMentionRateLimit).mockResolvedValue(false);
-  vi.mocked(sendEmailAndWait).mockResolvedValue(true);
+  vi.mocked(triggerEmail).mockResolvedValue(undefined);
 }
 
 /** The one email handed to the mailer. */
-const sentEmail = () => vi.mocked(sendEmailAndWait).mock.calls[0][0];
+const sentEmail = () => vi.mocked(triggerEmail).mock.calls[0][0];
 
 beforeEach(() => {
   vi.clearAllMocks();
 });
 
 describe("deliverMentionEmail", () => {
-  it("reads only the recipient's unread, unsent mentions on that booking", async () => {
+  it("reads only the recipient's unread, unsent mentions on that booking that the delivery job handled", async () => {
     arrange([]);
 
-    await deliverMentionEmail(JOB);
+    await deliverMentionEmail(JOB, RUNS);
 
     expect(db.notification.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -133,6 +144,7 @@ describe("deliverMentionEmail", () => {
           recipientUserId: "user-recipient",
           readAt: null,
           emailSentAt: null,
+          pushQueuedAt: { not: null },
           mention: { bookingId: "booking-1" },
         },
       })
@@ -143,18 +155,18 @@ describe("deliverMentionEmail", () => {
     // A read row no longer matches `readAt: null`, so the read returns none.
     arrange([]);
 
-    await deliverMentionEmail(JOB);
+    await deliverMentionEmail(JOB, RUNS);
 
-    expect(sendEmailAndWait).not.toHaveBeenCalled();
+    expect(triggerEmail).not.toHaveBeenCalled();
     expect(db.notification.updateMany).not.toHaveBeenCalled();
   });
 
   it("sends one email that lists every unread mention as plain text", async () => {
     arrange([row("n-1", "note-1"), row("n-2", "note-2", "user-other")]);
 
-    await deliverMentionEmail(JOB);
+    await deliverMentionEmail(JOB, RUNS);
 
-    expect(sendEmailAndWait).toHaveBeenCalledTimes(1);
+    expect(triggerEmail).toHaveBeenCalledTimes(1);
     const email = sentEmail();
     expect(email.to).toBe("sam@example.com");
     expect(email.subject).toBe(
@@ -172,7 +184,7 @@ describe("deliverMentionEmail", () => {
   it("links to the booking's activity with the workspace in the link", async () => {
     arrange([row("n-1", "note-1")]);
 
-    await deliverMentionEmail(JOB);
+    await deliverMentionEmail(JOB, RUNS);
 
     const url = "http://localhost:3000/bookings/booking-1/activity?orgId=org-1";
     expect(sentEmail().text).toContain(url);
@@ -182,7 +194,7 @@ describe("deliverMentionEmail", () => {
   it("stamps emailSentAt on exactly the rows the email covers", async () => {
     arrange([row("n-1", "note-1"), row("n-2", "note-2")]);
 
-    await deliverMentionEmail(JOB);
+    await deliverMentionEmail(JOB, RUNS);
 
     expect(db.notification.updateMany).toHaveBeenCalledTimes(1);
     expect(db.notification.updateMany).toHaveBeenCalledWith({
@@ -196,22 +208,18 @@ describe("deliverMentionEmail", () => {
     });
   });
 
-  it("leaves out a row whose recipient is no longer told, switched the email off, or is past the hourly limit", async () => {
+  it("leaves out a row whose recipient is no longer told or switched the email off", async () => {
     arrange([
       row("n-gone", "note-1"),
       row("n-off", "note-1"),
-      row("n-limit", "note-1"),
       row("n-ok", "note-2"),
     ]);
     vi.mocked(checkNotificationDelivery)
       .mockResolvedValueOnce({ deliver: false, reason: "notEligible" })
       .mockResolvedValueOnce({ deliver: true, push: true, email: false });
-    vi.mocked(isOverMentionRateLimit).mockImplementation((notification) =>
-      Promise.resolve(notification.id === "n-limit")
-    );
     vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 1 });
 
-    await deliverMentionEmail(JOB);
+    await deliverMentionEmail(JOB, RUNS);
 
     expect(sentEmail().text).toContain("You were mentioned in a comment");
     expect(sentEmail().text).toContain("second one for @Sam");
@@ -219,6 +227,54 @@ describe("deliverMentionEmail", () => {
     expect(
       vi.mocked(db.notification.updateMany).mock.calls[0][0].where
     ).toEqual(expect.objectContaining({ id: { in: ["n-ok"] } }));
+  });
+
+  it("does not email a mention younger than ten minutes, and queues one job for when the oldest of those comes due", async () => {
+    const at = (time: string) => new Date(`2026-12-01T${time}.000Z`);
+    // Job runs at 10:10. Due: written 10:00. Waiting: 10:09:30 and 10:09:50.
+    arrange([
+      row("n-due", "note-1"),
+      row("n-new", "note-2", "user-author", at("10:09:30")),
+      row("n-newer", "note-2", "user-author", at("10:09:50")),
+    ]);
+    vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 1 });
+
+    await deliverMentionEmail(JOB, RUNS);
+
+    expect(sentEmail().text).toContain("You were mentioned in a comment");
+    expect(sentEmail().text).not.toContain("second one for @Sam");
+    expect(
+      vi.mocked(db.notification.updateMany).mock.calls[0][0].where
+    ).toEqual(expect.objectContaining({ id: { in: ["n-due"] } }));
+    expect(queueMentionEmail).toHaveBeenCalledTimes(1);
+    expect(queueMentionEmail).toHaveBeenCalledWith(
+      {
+        organizationId: "org-1",
+        recipientUserId: "user-recipient",
+        bookingId: "booking-1",
+      },
+      { startAfter: at("10:19:30") }
+    );
+  });
+
+  it("sends nothing yet when every unread mention is younger than ten minutes", async () => {
+    arrange([
+      row("n-new", "note-1", "user-author", new Date("2026-12-01T10:09:30Z")),
+    ]);
+
+    await deliverMentionEmail(JOB, RUNS);
+
+    expect(triggerEmail).not.toHaveBeenCalled();
+    expect(db.notification.updateMany).not.toHaveBeenCalled();
+    expect(queueMentionEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it("queues no follow-up when nothing is left waiting", async () => {
+    arrange([row("n-1", "note-1")]);
+
+    await deliverMentionEmail(JOB, RUNS);
+
+    expect(queueMentionEmail).not.toHaveBeenCalled();
   });
 
   it("sends nothing when no row is left after the checks", async () => {
@@ -229,9 +285,9 @@ describe("deliverMentionEmail", () => {
       email: false,
     });
 
-    await deliverMentionEmail(JOB);
+    await deliverMentionEmail(JOB, RUNS);
 
-    expect(sendEmailAndWait).not.toHaveBeenCalled();
+    expect(triggerEmail).not.toHaveBeenCalled();
     expect(db.notification.updateMany).not.toHaveBeenCalled();
   });
 
@@ -239,22 +295,41 @@ describe("deliverMentionEmail", () => {
     arrange([row("n-1", "note-1")]);
     vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 0 });
 
-    await deliverMentionEmail(JOB);
+    await deliverMentionEmail(JOB, RUNS);
 
-    expect(sendEmailAndWait).not.toHaveBeenCalled();
+    expect(triggerEmail).not.toHaveBeenCalled();
   });
 
-  it("releases the rows and rejects when the email could be neither sent nor queued", async () => {
+  it("releases the rows and rejects when the email could not be sent, so the job's retry sends it", async () => {
     arrange([row("n-1", "note-1")]);
-    vi.mocked(sendEmailAndWait).mockResolvedValue(false);
+    vi.mocked(triggerEmail).mockRejectedValue(new Error("smtp down"));
 
-    await expect(deliverMentionEmail(JOB)).rejects.toThrow(
-      "A mention email could be neither sent nor queued."
+    await expect(deliverMentionEmail(JOB, RUNS)).rejects.toThrow(
+      "A mention email could not be sent."
     );
 
     expect(db.notification.updateMany).toHaveBeenLastCalledWith({
-      where: { id: { in: ["n-1"] }, organizationId: "org-1" },
+      where: {
+        id: { in: ["n-1"] },
+        organizationId: "org-1",
+        emailSentAt: expect.any(Date),
+      },
       data: { emailSentAt: null },
     });
+  });
+
+  it("claims no row when the email cannot be rendered", async () => {
+    arrange([row("n-1", "note-1")]);
+    const html = vi
+      .spyOn(digest, "mentionEmailHtml")
+      .mockRejectedValue(new Error("render failed"));
+
+    await expect(deliverMentionEmail(JOB, RUNS)).rejects.toThrow(
+      "render failed"
+    );
+
+    expect(db.notification.updateMany).not.toHaveBeenCalled();
+    expect(triggerEmail).not.toHaveBeenCalled();
+    html.mockRestore();
   });
 });

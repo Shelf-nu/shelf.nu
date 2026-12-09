@@ -45,6 +45,8 @@ keeps the `ON DELETE` behaviour while Prisma does not know the key exists.
 | `Mention_mentionedUserId_fkey`                    | `CASCADE`                                   |
 | `Mention_noteId_fkey`                             | `CASCADE`: a mention goes with its comment  |
 | `Notification_recipientUserId_fkey`               | `CASCADE`                                   |
+| `MentionRateLimit_actorUserId_fkey`               | `CASCADE`                                   |
+| `MentionRateLimit_recipientUserId_fkey`           | `CASCADE`                                   |
 
 ## Adding a new one
 
