@@ -69,6 +69,19 @@ test("a comment's mention tags read as names from the same answer", () => {
   );
 });
 
+test("a mention followed straight on by a word keeps a space before it", () => {
+  assert.equal(
+    markdocToPlainText(
+      'Hi {% mention id="user-2" /%}can you, {% mention group="admins" /%}.',
+      {
+        ...format,
+        mention: mentionWords(contract.bookingActivity),
+      }
+    ),
+    "Hi @ZZ Reader can you, @Admins."
+  );
+});
+
 test("the picker answer feeds the picker, the group first", () => {
   assert.deepEqual(
     filterMentionOptions(contract.mentionCandidates, "").map(({ id }) => id),

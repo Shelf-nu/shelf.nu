@@ -80,6 +80,28 @@ export function findMentionQuery(
 }
 
 /**
+ * Whether the "@" being typed is a name already picked: the picker stays
+ * closed over it, also while the author types on after it.
+ *
+ * @param text - The comment text
+ * @param query - The "@" name being typed
+ * @param picks - The picks made so far
+ * @returns True when a picked name starts at the "@" and the cursor is past it
+ */
+export function isPickedMention(
+  text: string,
+  query: MentionQuery,
+  picks: readonly MentionPick[]
+): boolean {
+  return picks.some(
+    ({ label }) =>
+      label !== "" &&
+      text.startsWith(label, query.start + 1) &&
+      query.query.length >= label.length
+  );
+}
+
+/**
  * The picker rows for a query: groups and people whose name contains it,
  * case and accents ignored, groups first, at most
  * {@link MENTION_PICKER_LIMIT}.

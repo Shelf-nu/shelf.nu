@@ -142,7 +142,10 @@ export function markdocToPlainText(
       // {% mention id="..." /%} -> @Name, {% mention group="admins" /%} -> @Admins
       .replace(
         tagPattern("mention"),
-        readTag((a) => format.mention?.(mentionAttributes(a)))
+        (tag: string, attributes: string, offset: number, whole: string) => {
+          const words = format.mention?.(mentionAttributes(attributes));
+          return words ? words + chipGap(whole, offset + tag.length) : tag;
+        }
       )
       // {% description newText="..." /%} -> (description updated)
       .replace(tagPattern("description"), "(description updated)")
@@ -172,6 +175,19 @@ const NAME_TAG = tagPattern("name");
 
 /** A Markdoc `mention` tag, with its attributes in group 1. */
 const MENTION_TAG = tagPattern("mention");
+
+/**
+ * The space a mention needs after it when a word follows straight on. The web
+ * shows a mention as a chip, which stands apart from the next word on its
+ * own; as plain text it needs the space.
+ *
+ * @param text - The note around the tag
+ * @param end - Where the tag ends
+ * @returns A space when a letter or digit follows the tag, else nothing
+ */
+function chipGap(text: string, end: number): string {
+  return /[\p{L}\p{N}]/u.test(text.charAt(end)) ? " " : "";
+}
 
 /** The `id` and `group` of a `mention` tag. */
 function mentionAttributes(attributes: string): {
@@ -306,10 +322,18 @@ export function markdocToSegments(
         : hold({ type: "text", text: cleanRunText(text) });
     })
     // A mention reads as "@Name", plain text: a name never links.
-    .replace(MENTION_TAG, (tag, attributes: string) => {
-      const words = format.mention?.(mentionAttributes(attributes));
-      return words ? hold({ type: "text", text: cleanRunText(words) }) : tag;
-    });
+    .replace(
+      MENTION_TAG,
+      (tag: string, attributes: string, offset: number, whole: string) => {
+        const words = format.mention?.(mentionAttributes(attributes));
+        return words
+          ? hold({
+              type: "text",
+              text: cleanRunText(words) + chipGap(whole, offset + tag.length),
+            })
+          : tag;
+      }
+    );
   if (options.allowExternalLinks) {
     source = source.replace(
       MARKDOWN_LINK,

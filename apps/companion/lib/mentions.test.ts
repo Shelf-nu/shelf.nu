@@ -11,6 +11,7 @@ import {
   filterMentionOptions,
   findMentionQuery,
   insertMention,
+  isPickedMention,
   mentionTagText,
   MENTION_PICKER_LIMIT,
 } from "./mentions";
@@ -130,4 +131,21 @@ test("a mention tag reads as the person's current name, a group's name, or a for
   assert.equal(mentionTagText({ group: "admins" }, names), "@Admins");
   assert.equal(mentionTagText({ group: "everyone" }, names), null);
   assert.equal(mentionTagText({ group: "constructor" }, names), null);
+});
+
+test("a picked name keeps the picker closed, also while typing on after it", () => {
+  const picks = [{ id: "u-sam", label: "Sam Lee" }];
+  const done = "Hi @Sam Lee ";
+  const afterPick = findMentionQuery(done, done.length);
+  assert.ok(afterPick);
+  assert.equal(isPickedMention(done, afterPick, picks), true);
+  const typedOn = "Hi @Sam Lee please";
+  const later = findMentionQuery(typedOn, typedOn.length);
+  assert.ok(later);
+  assert.equal(isPickedMention(typedOn, later, picks), true);
+  // A name still being typed is not a pick yet.
+  const typing = "Hi @Sam L";
+  const open = findMentionQuery(typing, typing.length);
+  assert.ok(open);
+  assert.equal(isPickedMention(typing, open, picks), false);
 });

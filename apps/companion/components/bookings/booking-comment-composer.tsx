@@ -29,6 +29,7 @@ import {
   filterMentionOptions,
   findMentionQuery,
   insertMention,
+  isPickedMention,
   type CommentSubmission,
   type MentionOption,
   type MentionPick,
@@ -72,10 +73,11 @@ export const BookingCommentComposer = memo(function BookingCommentComposer({
   const [picks, setPicks] = useState<MentionPick[]>([]);
   const [isSending, setIsSending] = useState(false);
 
-  const query = useMemo(
-    () => findMentionQuery(text, selection.end),
-    [text, selection.end]
-  );
+  const query = useMemo(() => {
+    const found = findMentionQuery(text, selection.end);
+    // A finished pick, and text typed after it, opens no picker.
+    return found && !isPickedMention(text, found, picks) ? found : null;
+  }, [text, selection.end, picks]);
   const options = useMemo(
     () =>
       query && candidates ? filterMentionOptions(candidates, query.query) : [],
