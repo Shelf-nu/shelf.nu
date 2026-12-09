@@ -372,8 +372,6 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
           | AssetImportNoticePayload
           | null,
         hasUnpaidInvoice: user.hasUnpaidInvoice,
-        // A notice a redirect left for this page; present on one request only.
-        notice: context.notice,
         warnForNoPaymentMethod: user.warnForNoPaymentMethod,
         needsSequentialIdMigration,
         /** THis is used to disable team organizations when the currentOrg is Team and no subscription is present  */
@@ -434,7 +432,6 @@ export default function App() {
     needsSequentialIdMigration,
     currentOrganizationId,
     activeAssetImport,
-    notice,
   } = useLoaderData<typeof loader>();
   const isHydrated = useHydrated();
   // Several authenticated routes (assets._index, kits._index, locations.*, …)
@@ -502,7 +499,7 @@ export default function App() {
             </>
           )}
           <Toaster />
-          <FlashNoticeToast notice={notice} />
+          <FlashNoticeToast />
           {isFullImportPayload(activeAssetImport) ? (
             <AssetImportCard
               key={activeAssetImport.id}

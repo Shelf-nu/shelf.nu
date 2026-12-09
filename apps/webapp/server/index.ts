@@ -33,7 +33,6 @@ import { runWithRequestCache } from "./request-cache.server";
 import { normalizeRequestPath } from "./request-path";
 import { securityHeaders } from "./security-headers";
 import { authSessionKey, createSessionStorage } from "./session";
-import type { FlashNotice } from "./session";
 import type { FlashData, SessionData } from "./session";
 import { serverTiming } from "./timing.server";
 import { switchWorkspaceFromLink } from "./workspace-switch";
@@ -82,7 +81,6 @@ export const getLoadContext: HonoServerOptions<ServerEnv>["getLoadContext"] = (
       session.unset(authSessionKey);
     },
     errorMessage: session.get("errorMessage") || null,
-    notice: session.get("notice") || null,
     contactOwnerRateLimited: c.get(CONTACT_OWNER_LIMITED_KEY) === true,
   } satisfies AppLoadContext;
 };
@@ -366,12 +364,6 @@ declare module "react-router" {
      * The flash error message related to session
      */
     errorMessage: string | null;
-    /**
-     * A notice a redirect left for the page the person lands on, or `null`.
-     * A session flash: it is present on one request only. The app layout's
-     * loader returns it and the layout shows it as a toast.
-     */
-    readonly notice: FlashNotice | null;
     /**
      * Whether this submission to a QR's public "contact owner" form is over
      * one of its rate limits. Set by `contactOwnerGuard`; the route's action

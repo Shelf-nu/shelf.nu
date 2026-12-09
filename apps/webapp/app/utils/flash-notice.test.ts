@@ -1,0 +1,92 @@
+/**
+ * Tests for the flash notice cookie: what the server writes and what the
+ * browser accepts back.
+ *
+ * @see {@link file://./flash-notice.ts}
+ */
+import { describe, expect, it } from "vitest";
+import {
+  FLASH_NOTICE_COOKIE,
+  FLASH_NOTICE_MAX_AGE_SECONDS,
+  readFlashNotice,
+  serializeFlashNoticeCookie,
+} from "./flash-notice";
+
+// @vitest-environment node
+
+/** The `name=value` part of a `Set-Cookie` value, as a browser sends it back. */
+const sentBack = (setCookie: string) => setCookie.split(";")[0];
+
+describe("serializeFlashNoticeCookie", () => {
+  it("writes a short-lived cookie the browser can read on every page", () => {
+    const header = serializeFlashNoticeCookie(
+      { title: "Workspace switched" },
+      { secure: false }
+    );
+    const attributes = header.split("; ").slice(1);
+
+    expect(header.startsWith(`${FLASH_NOTICE_COOKIE}=`)).toBe(true);
+    expect(attributes).toEqual([
+      "Path=/",
+      `Max-Age=${FLASH_NOTICE_MAX_AGE_SECONDS}`,
+      "SameSite=Lax",
+    ]);
+    expect(header).not.toMatch(/HttpOnly/i);
+  });
+
+  it("adds Secure when asked to", () => {
+    expect(
+      serializeFlashNoticeCookie({ title: "T" }, { secure: true })
+    ).toMatch(/; Secure$/);
+  });
+
+  it("keeps characters a cookie value cannot hold", () => {
+    const notice = { title: "Workspace switched", message: 'A; B, "C" = D é' };
+    const header = serializeFlashNoticeCookie(notice, { secure: false });
+
+    expect(sentBack(header)).not.toMatch(/[;,\s"]/);
+    expect(readFlashNotice(`other=1; ${sentBack(header)}; more=2`)).toEqual(
+      notice
+    );
+  });
+});
+
+describe("readFlashNotice", () => {
+  const cookieWith = (value: string) => `${FLASH_NOTICE_COOKIE}=${value}`;
+  const encoded = (value: unknown) =>
+    cookieWith(encodeURIComponent(JSON.stringify(value)));
+
+  it("reads a notice with or without a message", () => {
+    expect(readFlashNotice(encoded({ title: "T" }))).toEqual({ title: "T" });
+    expect(readFlashNotice(encoded({ title: "T", message: "M" }))).toEqual({
+      title: "T",
+      message: "M",
+    });
+  });
+
+  it("drops anything else in the value", () => {
+    expect(
+      readFlashNotice(encoded({ title: "T", message: "M", html: "<b>" }))
+    ).toEqual({ title: "T", message: "M" });
+  });
+
+  it.each([
+    ["no cookie", ""],
+    ["another cookie only", "a-flash-notice=x"],
+    ["an empty value", cookieWith("")],
+    ["bad encoding", cookieWith("%E0%A4%A")],
+    ["bad JSON", cookieWith("not%20json")],
+    ["no title", encoded({ message: "M" })],
+    ["an empty title", encoded({ title: "" })],
+    ["a title that is not text", encoded({ title: 1 })],
+    ["a message that is not text", encoded({ title: "T", message: {} })],
+    ["a title that is too long", encoded({ title: "x".repeat(121) })],
+    [
+      "a message that is too long",
+      encoded({ title: "T", message: "x".repeat(301) }),
+    ],
+    ["a list", encoded(["T"])],
+  ])("reads %s as no notice", (_case, cookie) => {
+    expect(readFlashNotice(cookie)).toBeNull();
+  });
+});

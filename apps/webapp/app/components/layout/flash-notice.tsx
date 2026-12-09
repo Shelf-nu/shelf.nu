@@ -1,45 +1,43 @@
 /**
  * Flash notice
  *
- * Shows a notice the server left for this page as the app's normal toast. A
- * redirect that changed something for the person (a link that switched their
- * workspace, for example) flashes the notice into the session; the layout
- * loader returns it on the one request that carries it.
+ * Shows, once, a notice the server left for the first page a person sees
+ * after a redirect, as the app's normal toast. It reads the notice cookie when
+ * the layout mounts in the browser, deletes it, and opens the toast.
  *
- * @see {@link file://./../../../server/session.ts} `FlashNotice`
+ * The layout mounts on every document load, and the notice cookie is only set
+ * on a document redirect, so reading it on mount is enough.
+ *
+ * @see {@link file://./../../utils/flash-notice.ts} the cookie and why it is one
  * @see {@link file://./../shared/toast.tsx} the toast it opens
  */
 import { useEffect } from "react";
 import { useSetAtom } from "jotai";
 import { showNotificationAtom } from "~/atoms/notifications";
+import {
+  FLASH_NOTICE_COOKIE,
+  expireFlashNoticeCookie,
+  readFlashNotice,
+} from "~/utils/flash-notice";
 
-/** The notice as the layout loader returns it. */
-export type FlashNoticeData = { title: string; message?: string };
-
-/**
- * Opens the toast once for a notice, and renders nothing itself.
- *
- * @param props.notice - The notice from the layout loader, or `null` when the
- *   server left none
- */
-export function FlashNoticeToast({
-  notice,
-}: {
-  notice: FlashNoticeData | null | undefined;
-}) {
+/** Opens the toast for a waiting notice, once. Renders nothing itself. */
+export function FlashNoticeToast() {
   const showNotification = useSetAtom(showNotificationAtom);
-  const title = notice?.title;
-  const message = notice?.message;
 
   useEffect(() => {
-    if (!title) return;
+    if (!document.cookie.includes(`${FLASH_NOTICE_COOKIE}=`)) return;
+    const notice = readFlashNotice(document.cookie);
+    // Delete first, a malformed value included, so it is never read twice.
+    document.cookie = expireFlashNoticeCookie();
+    if (!notice) return;
+
     showNotification({
-      title,
-      message: message ?? null,
+      title: notice.title,
+      message: notice.message ?? null,
       icon: { name: "success", variant: "success" },
       senderId: null,
     });
-  }, [title, message, showNotification]);
+  }, [showNotification]);
 
   return null;
 }

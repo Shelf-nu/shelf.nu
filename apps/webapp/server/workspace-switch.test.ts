@@ -12,6 +12,11 @@ import {
   getSelectedOrganizationIdCookie,
   setSelectedOrganizationIdCookie,
 } from "~/modules/organization/context.server";
+import {
+  FLASH_NOTICE_COOKIE,
+  FLASH_NOTICE_MAX_AGE_SECONDS,
+  readFlashNotice,
+} from "~/utils/flash-notice";
 import { authSessionKey } from "./session";
 import {
   isTopLevelNavigation,
@@ -23,7 +28,7 @@ import {
 
 // why: the session lives in a signed cookie managed by remix-hono; each case
 // supplies the session state directly
-const session = { get: vi.fn(), flash: vi.fn() };
+const session = { get: vi.fn() };
 vi.mock("remix-hono/session", () => ({ getSession: () => session }));
 
 // why: the membership lookup is a database query
@@ -226,7 +231,7 @@ describe("switchWorkspaceFromLink", () => {
     expect(response.headers.get("Location")).toBe(
       "/bookings/b-1/activity?tab=notes"
     );
-    expect(response.headers.get("Set-Cookie")).toBe(SET_COOKIE);
+    expect(response.headers.getSetCookie()).toContain(SET_COOKIE);
     expect(setSelectedOrganizationIdCookie).toHaveBeenCalledWith("org-2");
     expect(db.userOrganization.findFirst).toHaveBeenCalledWith({
       where: { userId: "user-1", organizationId: "org-2" },
@@ -234,11 +239,67 @@ describe("switchWorkspaceFromLink", () => {
     });
   });
 
-  it("leaves a notice naming the workspace for the page the person lands on", async () => {
-    await app.request("/bookings/b-1?orgId=org-2", { headers: NAVIGATION });
+  /** The flash notice cookie in a response, as `name=value`, or undefined. */
+  const noticeCookieIn = (response: Response) =>
+    response.headers
+      .getSetCookie()
+      .find((cookie) => cookie.startsWith(`${FLASH_NOTICE_COOKIE}=`));
 
-    expect(session.flash).toHaveBeenCalledTimes(1);
-    expect(session.flash).toHaveBeenCalledWith("notice", {
+  it("leaves a notice naming the workspace for the page the person lands on", async () => {
+    const response = await app.request("/bookings/b-1?orgId=org-2", {
+      headers: NAVIGATION,
+    });
+
+    const cookie = noticeCookieIn(response) ?? "";
+    expect(cookie).toContain("Path=/");
+    expect(cookie).toContain(`Max-Age=${FLASH_NOTICE_MAX_AGE_SECONDS}`);
+    expect(readFlashNotice(cookie.split(";")[0])).toEqual({
+      title: "Workspace switched",
+      message: "You are now in ZZ Test Workspace.",
+    });
+    // The workspace cookie is still set beside it.
+    expect(response.headers.getSetCookie()).toContain(SET_COOKIE);
+  });
+
+  it("keeps the notice through the redirects a page makes before it renders", async () => {
+    // A list that restores its saved filters and a record that opens its
+    // default tab both redirect once more. The server never reads the notice,
+    // so whatever page finally renders still finds it.
+    const chain = new Hono();
+    chain.use("*", switchWorkspaceFromLink());
+    chain.get("/assets", (c) =>
+      c.req.query("per_page")
+        ? c.text("page")
+        : c.redirect("/assets?per_page=20")
+    );
+
+    /** A browser's cookie jar: name to value, updated by each response. */
+    const jar = new Map<string, string>();
+    const remember = (response: Response) => {
+      for (const header of response.headers.getSetCookie()) {
+        const [pair, ...attributes] = header.split("; ");
+        const [name] = pair.split("=");
+        const expired = attributes.some((a) => /^Max-Age=0$/i.test(a));
+        if (expired) jar.delete(name);
+        else jar.set(name, pair);
+      }
+    };
+
+    let url = "/assets?orgId=org-2";
+    let response = await chain.request(url, { headers: NAVIGATION });
+    for (let hops = 0; response.status === 302 && hops < 5; hops += 1) {
+      remember(response);
+      // The next request is in the new workspace.
+      vi.mocked(getSelectedOrganizationIdCookie).mockResolvedValue("org-2");
+      url = response.headers.get("Location") ?? "";
+      response = await chain.request(url, {
+        headers: { ...NAVIGATION, Cookie: [...jar.values()].join("; ") },
+      });
+    }
+
+    expect(url).toBe("/assets?per_page=20");
+    expect(await response.text()).toBe("page");
+    expect(readFlashNotice([...jar.values()].join("; "))).toEqual({
       title: "Workspace switched",
       message: "You are now in ZZ Test Workspace.",
     });
@@ -273,9 +334,9 @@ describe("switchWorkspaceFromLink", () => {
   ])("leaves no notice when %s", async (_case, url, headers, arrange) => {
     arrange();
 
-    await app.request(url, { headers });
+    const response = await app.request(url, { headers });
 
-    expect(session.flash).not.toHaveBeenCalled();
+    expect(noticeCookieIn(response)).toBeUndefined();
     expect(setSelectedOrganizationIdCookie).not.toHaveBeenCalled();
   });
 
@@ -286,7 +347,7 @@ describe("switchWorkspaceFromLink", () => {
 
     expect(response.status).toBe(302);
     expect(response.headers.get("Location")).toBe("/bookings/b-1");
-    expect(response.headers.get("Set-Cookie")).toBe(SET_COOKIE);
+    expect(response.headers.getSetCookie()).toContain(SET_COOKIE);
   });
 
   it.each([
@@ -318,7 +379,7 @@ describe("switchWorkspaceFromLink", () => {
 
     const navigation = await app.request(reload, { headers: NAVIGATION });
     expect(navigation.status).toBe(302);
-    expect(navigation.headers.get("Set-Cookie")).toBe(SET_COOKIE);
+    expect(navigation.headers.getSetCookie()).toContain(SET_COOKIE);
     expect(navigation.headers.get("Location")).toBe("/bookings/b-1?tab=notes");
 
     vi.mocked(getSelectedOrganizationIdCookie).mockResolvedValue("org-2");

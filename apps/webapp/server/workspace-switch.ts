@@ -51,10 +51,13 @@ import {
   getSelectedOrganizationIdCookie,
   setSelectedOrganizationIdCookie,
 } from "~/modules/organization/context.server";
+import { env } from "~/utils/env";
 import { ShelfError } from "~/utils/error";
+import { serializeFlashNoticeCookie } from "~/utils/flash-notice";
+import type { FlashNotice } from "~/utils/flash-notice";
 import { Logger } from "~/utils/logger";
 import { isPathWithin, normalizeRequestPath } from "./request-path";
-import type { FlashData, FlashNotice, SessionData } from "./session";
+import type { FlashData, SessionData } from "./session";
 import { authSessionKey } from "./session";
 
 /** The query parameter naming the workspace a link belongs to. */
@@ -180,8 +183,9 @@ export function workspaceSwitchedNotice(workspaceName: string): FlashNotice {
  *   cookie is signed, so it proves the workspace is theirs without a query.
  * - A member with another workspace selected, opening the page (see
  *   {@link isTopLevelNavigation}): the selected-workspace cookie is set, a
- *   notice naming the workspace is left for the page they land on (a session
- *   flash, shown once), and the browser is redirected to the clean URL.
+ *   notice naming the workspace is left for the page they land on (a
+ *   short-lived cookie the browser reads once, see `~/utils/flash-notice`),
+ *   and the browser is redirected to the clean URL.
  * - The same member, but a single-fetch data request: no cookie. The answer
  *   is a document reload of the same URL, `orgId` included, which arrives
  *   here again as a navigation.
@@ -204,8 +208,7 @@ export function switchWorkspaceFromLink() {
     const target = workspaceSwitchTarget(new URL(c.req.url), c.req.path);
     if (!target) return next();
 
-    const session = getSession<SessionData, FlashData>(c);
-    const auth = session.get(authSessionKey);
+    const auth = getSession<SessionData, FlashData>(c).get(authSessionKey);
     if (!auth) return next();
 
     const { organizationId, isDataRequest } = target;
@@ -216,6 +219,7 @@ export function switchWorkspaceFromLink() {
     /** What to answer: nothing, the clean URL, or a switch to make first. */
     let answer: "pass" | "clean" | "switch" = "pass";
     let setCookie: string | null = null;
+    let noticeCookie: string | null = null;
     try {
       const selected = await getSelectedOrganizationIdCookie(c.req.raw);
       if (selected === organizationId) {
@@ -230,9 +234,9 @@ export function switchWorkspaceFromLink() {
           // Only a navigation writes the cookie, and every write is announced.
           if (isNavigation) {
             setCookie = await setSelectedOrganizationIdCookie(organizationId);
-            session.flash(
-              "notice",
-              workspaceSwitchedNotice(membership.organization.name)
+            noticeCookie = serializeFlashNoticeCookie(
+              workspaceSwitchedNotice(membership.organization.name),
+              { secure: env.NODE_ENV === "production" }
             );
           }
         }
@@ -262,6 +266,7 @@ export function switchWorkspaceFromLink() {
       });
     }
     if (setCookie) c.header("Set-Cookie", setCookie, { append: true });
+    if (noticeCookie) c.header("Set-Cookie", noticeCookie, { append: true });
     return c.redirect(target.location);
   });
 }
