@@ -7815,6 +7815,16 @@ describe("checkoutBooking", () => {
 describe("fulfilModelRequestsAndCheckout", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
+    // why: the out-of-service guard reads the booking's slices still to go
+    // out inside the transaction, before every other `bookingAsset.findMany`
+    // the tests below queue in call order. Answer it with no departures
+    // (nothing here is out of service) so each test's own chain starts at the
+    // scan. `mockReset` first drops answers a test refused before reading,
+    // then the suite's default (no rows) is put back.
+    (db.bookingAsset.findMany as ReturnType<typeof vitest.fn>)
+      .mockReset()
+      .mockResolvedValue([])
+      .mockResolvedValueOnce([]);
   });
 
   const mockFulfilParams = {
@@ -9056,6 +9066,15 @@ describe("fulfilModelRequestsAndCheckout", () => {
       bookingAssets: [kitSlice],
       _count: { bookingAssets: 1 },
     };
+
+    beforeEach(() => {
+      // why: `mockHeldKitElsewhere` answers every slice read by its arguments,
+      // the out-of-service guard's included, so the queued answer the outer
+      // `beforeEach` leaves for that read would go to the wrong call here.
+      (db.bookingAsset.findMany as ReturnType<typeof vitest.fn>)
+        .mockReset()
+        .mockResolvedValue([]);
+    });
 
     it("refuses to check out a kit another booking has reserved for the same period", async () => {
       expect.assertions(2);
