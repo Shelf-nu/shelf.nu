@@ -15,6 +15,7 @@
  * @see {@link file://../../routes/_layout+/bookings.$bookingId.overview.tsx}
  * @see {@link file://../../routes/api+/mobile+/bookings.$bookingId.ts}
  */
+import { resolveSentUnits } from "./checkin-receipt";
 import {
   attributeDispositionsByBookingAsset,
   BOOKING_DISPOSITION_CATEGORIES,
@@ -51,6 +52,10 @@ export type QtyBookingAssetRow = {
   quantity: number;
   /** `null` for the standalone slice, the `AssetKit.id` for a kit-driven one. */
   assetKitId: string | null;
+  /** When the slice last went out; `null` when it never did. */
+  checkedOutAt: Date | string | null;
+  /** Cumulative units the slice has sent out. */
+  checkedOutQuantity: number | null;
 };
 
 /** A `ConsumptionLog` row recorded against the booking. */
@@ -73,12 +78,183 @@ export type BookingSliceUnitCounts = {
 };
 
 /**
+ * Drops the units of a slice's earlier trips from its disposition breakdown.
+ *
+ * A slice sends out more units than it booked only by going out again after
+ * units came back, so every unit sent past the booked quantity was settled on
+ * an earlier trip. Leaving those settlements in would count the slice back
+ * while its units are out again, and count more units back than it booked.
+ *
+ * The logs carry no trip, so the earlier trips' units come off the returns
+ * first: a slice goes out again with units that came back. A unit consumed,
+ * lost or damaged on an earlier trip only comes off once the returns are used
+ * up.
+ *
+ * Exact when the current trip sent the whole slice. When it sent only part of
+ * it, the units sent past the booked quantity undercount the earlier trips, so
+ * some of their returns stay in and read as back on this trip. The units still
+ * out (sent minus dispositioned) stay exact either way; the logs carry no trip
+ * to tell the two apart.
+ *
+ * @param breakdown - The slice's dispositions over every trip
+ * @param earlierTripUnits - Units the slice sent past its booked quantity
+ * @returns The dispositions of the slice's current trip
+ */
+function withoutEarlierTrips(
+  breakdown: DispositionCategoryBreakdown,
+  earlierTripUnits: number
+): DispositionCategoryBreakdown {
+  const current = { ...breakdown };
+  let remaining = earlierTripUnits;
+  for (const field of ["returned", "consumed", "lost", "damaged"] as const) {
+    const drop = Math.min(current[field], remaining);
+    current[field] -= drop;
+    remaining -= drop;
+  }
+  return current;
+}
+
+/** The breakdown field each disposition category counts into. */
+const CATEGORY_FIELD = {
+  RETURN: "returned",
+  CONSUME: "consumed",
+  LOSS: "lost",
+  DAMAGE: "damaged",
+} as const satisfies Record<
+  BookingDispositionCategory,
+  keyof DispositionCategoryBreakdown
+>;
+
+/** One disposition log of an asset, as the attribution reads it. */
+type SliceDispositionLog = {
+  bookingAssetId: string | null;
+  category: BookingDispositionCategory;
+  quantity: number;
+};
+
+/**
+ * Places an asset's dispositions on its slices over every trip they made, so
+ * {@link withoutEarlierTrips} can then take the earlier trips off.
+ *
+ * A log that names its slice lands on it. Untagged logs are placed in passes,
+ * standalone slices first in each, and each pass places only what the ones
+ * before it could not:
+ *
+ * 1. The units each slice sent on the trip it is on: its booked units, but
+ *    never more than it sent. A slice that never left takes nothing.
+ * 2. The room a slice has from earlier trips: the units it sent minus those
+ *    already on it.
+ * 3. Each slice's booked units, for slices with no record of leaving (rows
+ *    from before check-outs were recorded per slice).
+ *
+ * A slice that went out again therefore takes an untagged unit only when no
+ * slice's current trip can hold it, and never a sibling's returns. A unit past
+ * every slice's room lands nowhere.
+ *
+ * Untagged logs name neither a slice nor a trip, so the same logs can come
+ * from different histories and no placement is right for all of them: when a
+ * slice that went out again returned on every trip while a sibling is still
+ * out, the sibling can read back. A log is untagged when it was written before
+ * slices were tagged, when a check-in's units fit on no slice, or when its
+ * slice is removed from the booking (the foreign key sets it to NULL).
+ *
+ * @param rows - The asset's slices on the booking
+ * @param logs - The asset's disposition logs over every trip
+ * @param sentByRow - Units each slice sent over every trip, by slice id
+ * @returns Each slice's dispositions over every trip, by slice id
+ */
+function placeDispositionsOverEveryTrip(
+  rows: QtyBookingAssetRow[],
+  logs: SliceDispositionLog[],
+  sentByRow: ReadonlyMap<string, number>
+): Map<string, DispositionCategoryBreakdown> {
+  const sent = (row: QtyBookingAssetRow) => sentByRow.get(row.id) ?? 0;
+  /** The most units each pass lets a slice hold, counting what is on it. */
+  const passLimits: Array<(row: QtyBookingAssetRow) => number> = [
+    (row) => Math.min(row.quantity, sent(row)),
+    (row) => sent(row),
+    (row) => row.quantity,
+  ];
+
+  const [firstLimit, ...laterLimits] = passLimits;
+  const breakdowns = attributeCategorizedDispositionsByBookingAsset({
+    bookingAssetRows: rows.map((row) => ({
+      ...row,
+      quantity: firstLimit(row),
+    })),
+    consumptionLogs: logs,
+  });
+  const onSlice = (rowId: string) => {
+    const placed = breakdowns.get(rowId);
+    return placed
+      ? placed.returned + placed.consumed + placed.lost + placed.damaged
+      : 0;
+  };
+
+  for (const limit of laterLimits) {
+    // What the passes so far left: every logged unit minus what is now on the
+    // slices. A log naming a slice always lands, so only untagged units can be
+    // left.
+    const leftover = new Map<BookingDispositionCategory, number>();
+    for (const log of logs) {
+      leftover.set(
+        log.category,
+        (leftover.get(log.category) ?? 0) + log.quantity
+      );
+    }
+    for (const breakdown of breakdowns.values()) {
+      for (const category of BOOKING_DISPOSITION_CATEGORIES) {
+        leftover.set(
+          category,
+          (leftover.get(category) ?? 0) - breakdown[CATEGORY_FIELD[category]]
+        );
+      }
+    }
+    const leftoverLogs: SliceDispositionLog[] = [...leftover]
+      .filter(([, quantity]) => quantity > 0)
+      .map(([category, quantity]) => ({
+        bookingAssetId: null,
+        category,
+        quantity,
+      }));
+    if (leftoverLogs.length === 0) break;
+
+    const placedThisPass = attributeCategorizedDispositionsByBookingAsset({
+      bookingAssetRows: rows.map((row) => ({
+        ...row,
+        quantity: Math.max(0, limit(row) - onSlice(row.id)),
+      })),
+      consumptionLogs: leftoverLogs,
+    });
+    for (const [rowId, extra] of placedThisPass) {
+      const breakdown = breakdowns.get(rowId);
+      if (!breakdown) continue;
+      breakdown.returned += extra.returned;
+      breakdown.consumed += extra.consumed;
+      breakdown.lost += extra.lost;
+      breakdown.damaged += extra.damaged;
+    }
+  }
+  return breakdowns;
+}
+
+/**
  * Counts the checked-out and dispositioned units of every quantity-tracked
  * slice on a booking.
  *
+ * A slice's checked-out units are the larger of what its check-out sessions
+ * put on it and what its own markers say left (`resolveSentUnits`): the Check
+ * out button stamps the markers and writes no session. Both add up every trip
+ * the slice makes, so the count is capped at the slice's booked units, and the
+ * units sent past it come off its dispositions: they were settled on an earlier
+ * trip, and only the current trip's units count as back.
+ *
  * A log or session entry that names its slice lands on that slice. One that
- * names only the asset is spread across the asset's slices, standalone first,
- * each up to its booked quantity. Dispositions are spread across all four
+ * names only the asset is spread across the asset's slices, standalone first:
+ * a check-out entry up to each slice's booked quantity, a disposition over the
+ * units each slice sent ({@link placeDispositionsOverEveryTrip}), since the
+ * earlier trips only come off afterwards. Dispositions are spread
+ * across all four
  * categories at once, because the slices' capacity is shared between them: a
  * pass per category would refill every slice for each category.
  *
@@ -138,27 +314,56 @@ export function computeBookingSliceUnitCounts({
   // One asset's slices per call: an untagged entry is a single pool across the
   // rows it is handed, so two assets' rows together would share one pool.
   for (const [assetId, rows] of bookingAssetRowsByAsset) {
-    const breakdowns = attributeCategorizedDispositionsByBookingAsset({
+    const checkedOut = attributeDispositionsByBookingAsset({
       bookingAssetRows: rows,
-      consumptionLogs: logsByAsset.get(assetId) ?? [],
+      consumptionLogs: checkoutLogsByAsset.get(assetId) ?? [],
     });
-    for (const [bookingAssetId, breakdown] of breakdowns) {
-      breakdownByBookingAsset.set(bookingAssetId, breakdown);
+    // The Check out button writes no session, so a slice it sent out is
+    // counted from its own markers. Sessions still place untagged scans on
+    // the slices; whichever record says more units left wins. Both add up
+    // every trip the slice makes.
+    const sentByRow = new Map(
+      rows.map((row) => [
+        row.id,
+        Math.max(
+          checkedOut.get(row.id) ?? 0,
+          resolveSentUnits({
+            quantity: row.quantity,
+            checkedOutAt: row.checkedOutAt ? new Date(row.checkedOutAt) : null,
+            checkedOutQuantity: row.checkedOutQuantity,
+          })
+        ),
+      ])
+    );
+    const breakdowns = placeDispositionsOverEveryTrip(
+      rows,
+      logsByAsset.get(assetId) ?? [],
+      sentByRow
+    );
+
+    for (const row of rows) {
+      const sent = sentByRow.get(row.id) ?? 0;
+      // How far through the booking the slice is, so never past its booked
+      // units.
+      checkedOutByBookingAsset.set(row.id, Math.min(row.quantity, sent));
+
+      const breakdown = withoutEarlierTrips(
+        breakdowns.get(row.id) ?? {
+          returned: 0,
+          consumed: 0,
+          lost: 0,
+          damaged: 0,
+        },
+        Math.max(0, sent - row.quantity)
+      );
+      breakdownByBookingAsset.set(row.id, breakdown);
       dispositionedByBookingAsset.set(
-        bookingAssetId,
+        row.id,
         breakdown.returned +
           breakdown.consumed +
           breakdown.lost +
           breakdown.damaged
       );
-    }
-
-    const checkedOut = attributeDispositionsByBookingAsset({
-      bookingAssetRows: rows,
-      consumptionLogs: checkoutLogsByAsset.get(assetId) ?? [],
-    });
-    for (const [bookingAssetId, units] of checkedOut) {
-      checkedOutByBookingAsset.set(bookingAssetId, units);
     }
   }
 

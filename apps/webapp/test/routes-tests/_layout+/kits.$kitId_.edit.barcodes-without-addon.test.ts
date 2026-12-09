@@ -20,7 +20,8 @@ import { action } from "~/routes/_layout+/kits.$kitId_.edit";
 vi.mock("~/modules/kit/service.server", () => ({
   getKit: vi.fn().mockResolvedValue({ id: "kit-1", locationId: null }),
   updateKit: vi.fn().mockResolvedValue({ id: "kit-1" }),
-  updateKitImage: vi.fn().mockResolvedValue(undefined),
+  uploadKitImage: vi.fn().mockResolvedValue(null),
+  commitKitImage: vi.fn(({ save }: { save: () => Promise<unknown> }) => save()),
   updateKitLocation: vi.fn().mockResolvedValue(undefined),
 }));
 // why: the loader reads categories and locations through Prisma; the action

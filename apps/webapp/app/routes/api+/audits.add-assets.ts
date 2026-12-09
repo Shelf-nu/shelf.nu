@@ -128,6 +128,10 @@ export async function action({ request, context }: ActionFunctionArgs) {
           currentOrganization
         ),
         bookableScope: resolveBookableListScope({ access, userId }),
+        // Adding a whole workspace to an audit is expected, so it skips the
+        // select-all limit; the audit service writes the rows in bounded
+        // chunks instead.
+        unbounded: true,
       });
     } else {
       assetIds = directAssetIds;

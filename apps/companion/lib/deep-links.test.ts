@@ -26,6 +26,7 @@ const calls = {
   pushed: [] as Array<[string, string | undefined]>,
   web: [] as string[],
   routes: [] as string[],
+  notices: [] as Array<[string, string]>,
 };
 
 /** What the next mount's `getInitialURL` resolves with, settled by the test. */
@@ -67,6 +68,21 @@ mock.module(pathToFileURL(join(__dirname, "navigation.ts")).href, {
     },
     openLinkedRoute: (route: string) => {
       calls.routes.push(route);
+    },
+  },
+});
+
+/** The platform the code under test sees; a test flips it to iOS. */
+const platform = { OS: "android" as "android" | "ios" };
+
+// why: react-native cannot load under node; only `Platform.OS` is read.
+mock.module("react-native", { namedExports: { Platform: platform } });
+
+// why: the notice is a native Alert with a clipboard button.
+mock.module(pathToFileURL(join(__dirname, "web-only-notice.ts")).href, {
+  namedExports: {
+    showWebOnlyNotice: (url: string, reason: string) => {
+      calls.notices.push([url, reason]);
     },
   },
 });
@@ -133,6 +149,9 @@ beforeEach(() => {
   calls.pushed.length = 0;
   calls.web.length = 0;
   calls.routes.length = 0;
+  calls.notices.length = 0;
+  deepLinks.qrBrowserHandoffs.clear();
+  platform.OS = "android";
 });
 
 describe("resolveQrAndNavigate", () => {
@@ -172,11 +191,82 @@ describe("resolveQrAndNavigate", () => {
     assert.deepEqual(calls.web, ["https://app.shelf.test/qr/qr_1"]);
   });
 
+  it("stops when the web QR page comes straight back to the app", async () => {
+    lookupResult = { data: null, error: "Not found" };
+
+    await deepLinks.resolveQrAndNavigate("qr_1", "https://app.shelf.test");
+    // The phone hands the page the browser was opening back to the app.
+    await deepLinks.resolveQrAndNavigate("qr_1", "https://app.shelf.test");
+
+    assert.equal(calls.recordingResolve, 1);
+    assert.deepEqual(calls.web, ["https://app.shelf.test/qr/qr_1"]);
+    assert.deepEqual(calls.notices, [
+      ["https://app.shelf.test/qr/qr_1", "qr-bounced"],
+    ]);
+  });
+
+  it("does not treat a code from another server as a bounce", async () => {
+    lookupResult = { data: null, error: "Not found" };
+
+    await deepLinks.resolveQrAndNavigate("qr_1", "https://other.example");
+    lookupResult = { data: { qr: { asset: { id: "as_1" } } }, error: null };
+    await deepLinks.resolveQrAndNavigate("qr_1", "https://app.shelf.test");
+
+    assert.deepEqual(calls.notices, []);
+    assert.deepEqual(calls.pushed, [["/(tabs)/assets", "/(tabs)/assets/as_1"]]);
+  });
+
+  it("never treats a shelf:// link as a bounce", async () => {
+    lookupResult = { data: null, error: "Not found" };
+
+    await deepLinks.resolveQrAndNavigate("qr_1", "https://app.shelf.test");
+    await deepLinks.resolveQrAndNavigate("qr_1");
+
+    assert.deepEqual(calls.notices, []);
+    assert.equal(calls.lookup.length, 1);
+  });
+
+  it("opens the web QR page again when the label is scanned after a bounce", async () => {
+    lookupResult = { data: null, error: "Not found" };
+
+    const origin = "https://app.shelf.test";
+    await deepLinks.resolveQrAndNavigate("qr_1", origin);
+    await deepLinks.resolveQrAndNavigate("qr_1", origin);
+    await deepLinks.resolveQrAndNavigate("qr_1", origin);
+
+    assert.equal(calls.recordingResolve, 2);
+    assert.equal(calls.web.length, 2);
+  });
+
+  it("does not treat a rescan on iOS as a bounce", async () => {
+    platform.OS = "ios";
+    lookupResult = { data: null, error: "Not found" };
+
+    await deepLinks.resolveQrAndNavigate("qr_1", "https://app.shelf.test");
+    await deepLinks.resolveQrAndNavigate("qr_1", "https://app.shelf.test");
+
+    assert.deepEqual(calls.notices, []);
+    assert.equal(calls.web.length, 2);
+  });
+
   it("sends a code from another server to that server without a lookup", async () => {
     await deepLinks.resolveQrAndNavigate("qr_1", "https://other.example");
 
     assert.deepEqual(calls.lookup, []);
     assert.deepEqual(calls.web, ["https://other.example/qr/qr_1"]);
+  });
+});
+
+describe("openQrWebPage", () => {
+  it("catches the page coming back after the scanner opened it", async () => {
+    deepLinks.openQrWebPage("https://app.shelf.test/qr/qr_1", "qr_1");
+    await deepLinks.resolveQrAndNavigate("qr_1", "https://app.shelf.test");
+
+    assert.equal(calls.recordingResolve, 0);
+    assert.deepEqual(calls.web, ["https://app.shelf.test/qr/qr_1"]);
+    assert.deepEqual(calls.notices, [
+      ["https://app.shelf.test/qr/qr_1", "qr-bounced"],
+    ]);
   });
 });
 

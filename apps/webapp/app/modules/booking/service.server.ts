@@ -143,12 +143,11 @@ import {
 } from "~/utils/bookings";
 import { getStatusClasses, isOneDayEvent } from "~/utils/calendar";
 import { getClientHint, type ClientHint } from "~/utils/client-hints";
-import { DATE_TIME_FORMAT } from "~/utils/constants";
+import { DATE_TIME_FORMAT, ONE_HOUR } from "~/utils/constants";
 import {
   getFiltersFromRequest,
   updateCookieWithPerPage,
 } from "~/utils/cookies.server";
-import { calcTimeDifference } from "~/utils/date-fns";
 import {
   formatDate,
   resolveFormatPrefs,
@@ -211,7 +210,7 @@ import { QueueNames, scheduler } from "~/utils/scheduler.server";
 import { resolveUserDisplayName } from "~/utils/user";
 import type { MergeInclude } from "~/utils/utils";
 import { buildCalendarCustodian } from "./calendar-custodian";
-import { resolveSentUnits } from "./checkin-receipt";
+import { resolveSentUnits, unitsSentOnEarlierTrips } from "./checkin-receipt";
 import {
   attributeDispositionsByBookingAsset,
   attributeSessionCheckoutToSlices,
@@ -298,6 +297,7 @@ import type {
   BookingEventType,
   NotificationRecipient,
 } from "./notification-recipients.server";
+import { nextOverdueReminderAt } from "./overdue-reminder";
 import {
   sendBookingPushToCustodian,
   sendBookingPushToReplacedCustodian,
@@ -782,15 +782,27 @@ export function getSystemActionText(
 }
 
 /**
+ * The soonest a booking job is published to fire. It covers the time between
+ * publishing a job and storing its id on the booking, so no worker can fetch
+ * a job its booking does not hold yet.
+ */
+const JOB_PUBLISH_FLOOR_MS = 30_000;
+
+/**
  * Schedules a booking's next lifecycle job and stores its id as the booking's
  * `activeSchedulerReference`.
  *
  * @param params.data - The job payload; `data.id` is the booking
- * @param params.when - When the job fires
- * @param params.expected - The booking state this job was planned for. When
- *   given, the reference is stored only while the booking still has this end
- *   and this reference; otherwise a concurrent write has planned its own job,
- *   so the new one is cancelled and the booking left as it is.
+ * @param params.when - When the job fires; a time sooner than
+ *   {@link JOB_PUBLISH_FLOOR_MS} from now fires at that floor instead
+ * @param params.expected - The booking state this job was planned for. The
+ *   reference is stored only while the booking still has this end, this
+ *   reference, this status and, when `from` is given, this start; otherwise a
+ *   concurrent write has changed the booking, so the new job is cancelled,
+ *   the drop is logged and the booking left as it is. Required: an unguarded write could
+ *   overwrite a job a concurrent flow stored, leaving it uncancellable.
+ * @returns `true` when the job was stored on the booking, `false` when the
+ *   `expected` guard dropped it
  * @throws {ShelfError} When the job cannot be sent or stored
  */
 export async function scheduleNextBookingJob({
@@ -800,36 +812,59 @@ export async function scheduleNextBookingJob({
 }: {
   data: SchedulerData;
   when: Date;
-  expected?: { to: Date; activeSchedulerReference: string | null };
-}) {
+  expected: {
+    to: Date;
+    activeSchedulerReference: string | null;
+    status: BookingStatus;
+    /** The start the job was planned for, when its timing follows it. */
+    from?: Date;
+  };
+}): Promise<boolean> {
+  // The id the queue returned, so a job whose id cannot be stored is
+  // cancelled instead of left running untracked.
+  let publishedId: string | null = null;
   try {
+    // A job is never fetchable before its id is stored: the check-in and
+    // overdue reminder handlers treat a job the booking does not hold as
+    // replaced. The floor also absorbs skew between this clock and the
+    // database's, which pg-boss compares `startAfter` against.
+    const startAfter = new Date(
+      Math.max(when.getTime(), Date.now() + JOB_PUBLISH_FLOOR_MS)
+    );
     const id = await scheduler.sendAfter(
       QueueNames.bookingQueue,
       data,
       {},
-      when
+      startAfter
     );
-    if (expected) {
-      const { count } = await db.booking.updateMany({
-        // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: internal scheduler bookkeeping; data.id always comes from a booking already org-validated by the caller and SchedulerData carries no organizationId; this only writes activeSchedulerReference, not a data read
-        where: {
-          id: data.id,
-          to: expected.to,
-          activeSchedulerReference: expected.activeSchedulerReference,
-        },
-        data: { activeSchedulerReference: id },
-      });
-      if (count === 0) {
-        await cancelScheduler({ id: data.id, activeSchedulerReference: id });
-      }
-      return;
-    }
-    await db.booking.update({
-      // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: internal scheduler bookkeeping; data.id always comes from a booking already org-validated by every caller (e.g. checkoutBooking L1265, reserveBooking L1020) and SchedulerData carries no organizationId; this only writes activeSchedulerReference, not a data read
-      where: { id: data.id },
+    publishedId = id;
+    const { count } = await db.booking.updateMany({
+      // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: internal scheduler bookkeeping; data.id always comes from a booking already org-validated by the caller and SchedulerData carries no organizationId; this only writes activeSchedulerReference, not a data read
+      where: {
+        id: data.id,
+        to: expected.to,
+        activeSchedulerReference: expected.activeSchedulerReference,
+        status: expected.status,
+        ...(expected.from ? { from: expected.from } : {}),
+      },
       data: { activeSchedulerReference: id },
     });
+    if (count === 0) {
+      await cancelScheduler({ id: data.id, activeSchedulerReference: id });
+      Logger.warn(
+        `Dropped a booking job for booking ${data.id}: the booking changed since the job was planned.`,
+        { eventType: data.eventType, when, expected }
+      );
+      return false;
+    }
+    return true;
   } catch (cause) {
+    if (publishedId) {
+      await cancelScheduler({
+        id: data.id,
+        activeSchedulerReference: publishedId,
+      });
+    }
     throw new ShelfError({
       cause,
       message: "Something went wrong while scheduling the next booking job.",
@@ -2900,32 +2935,31 @@ export async function reserveBooking({
       });
     }, LONG_TRANSACTION_OPTIONS);
 
-    /** Calculate the time difference between the booking.to and the current time */
-    const { hours } = calcTimeDifference(updatedBooking.from!, new Date());
-    const moreThanOneHourToCheckOut = hours > 1;
-
-    /**
-     * We send the checkout reminder, when there is 1 h left to booking.from
-     * This is to make sure that the user is reminded to check out the booking
-     *
-     * If there is more than 1 hour to check out, we need to schedule the reminder
-     * else we don't need to send a reminder
-     * Start the reminder scheduler
-     * */
-
-    if (moreThanOneHourToCheckOut) {
-      const when = new Date(from);
-      when.setHours(when.getHours() - 1); // send the reminder 1 hour before the booking starts
-
-      await scheduleNextBookingJob({
+    // The checkout reminder goes out an hour before the start. A reservation
+    // starting sooner than that is reminded at once: the job's publish floor
+    // moves a time already passed to the earliest publish time, and the
+    // worker re-checks the status and approval before it sends.
+    // Best-effort: the booking is already RESERVED, so a queue failure is
+    // logged and the notifications and status note still go out.
+    await scheduleBookingJobAfterCommit(
+      {
         data: {
           id: bookingFound.id,
           hints,
           eventType: BOOKING_SCHEDULER_EVENTS_ENUM.checkoutReminder,
         },
-        when,
-      });
-    }
+        when: new Date(updatedBooking.from!.getTime() - ONE_HOUR),
+        // Stored only while the booking still holds this reservation, not a
+        // later one of the same booking with another start.
+        expected: {
+          to: updatedBooking.to,
+          activeSchedulerReference: updatedBooking.activeSchedulerReference,
+          status: BookingStatus.RESERVED,
+          from: updatedBooking.from,
+        },
+      },
+      "Failed to schedule the checkout reminder after reserving booking"
+    );
 
     /**
      * If the org auto-archives expired reservations, schedule the one-shot
@@ -3079,6 +3113,89 @@ export async function reserveBooking({
 }
 
 /**
+ * Starts the daily overdue reminders for a booking that a check-out lands
+ * straight in OVERDUE (an expired reservation checked out as overdue). The
+ * overdue handler never runs for such a booking, so the check-out queues the
+ * first reminder itself, at the next `to + N days` still in the future. Every
+ * later reminder is queued by the reminder job.
+ *
+ * The write is guarded like every reminder in the chain: it lands only while
+ * the booking is still OVERDUE with the end and tracked job read at check-out,
+ * so a flow that changed the booking meanwhile keeps its own job.
+ *
+ * Best-effort: it runs after the check-out has committed, so a queue failure
+ * is logged and never fails the check-out. That booking then gets no daily
+ * reminders, as when the reminder job itself fails to queue the next one.
+ *
+ * @param booking - The checked-out booking with the job reference read with
+ *   it; nothing is queued without a `to`
+ * @param hints - Client hints forwarded to the scheduled job
+ * @see {@link file://./worker.server.ts} the overdue reminder job
+ */
+async function scheduleOverdueReminderForBooking(
+  booking: {
+    id: string;
+    to: Date | null;
+    activeSchedulerReference?: string | null;
+  },
+  hints: ClientHint
+) {
+  if (!booking.to) return;
+  await scheduleBookingJobAfterCommit(
+    {
+      data: {
+        id: booking.id,
+        hints,
+        eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueReminder,
+      },
+      when: nextOverdueReminderAt(booking.to, new Date()),
+      expected: {
+        to: booking.to,
+        activeSchedulerReference: booking.activeSchedulerReference ?? null,
+        status: BookingStatus.OVERDUE,
+      },
+    },
+    "Failed to schedule the first overdue reminder after check-out"
+  );
+}
+
+/**
+ * Queues a booking job after the booking change it follows has committed.
+ *
+ * Best-effort: the change has already happened, so a queue failure is logged
+ * instead of failing the request and skipping the notifications that follow
+ * it.
+ *
+ * @param args - The job and the booking state it is stored against, as for
+ *   {@link scheduleNextBookingJob}
+ * @param failureMessage - What to log when the queue rejects the job
+ * @returns `stored`; `dropped` when the booking changed since the job was
+ *   planned, so the request that changed it owns the next job; or `failed`
+ *   when the queue rejected it
+ */
+async function scheduleBookingJobAfterCommit(
+  args: Parameters<typeof scheduleNextBookingJob>[0],
+  failureMessage: string
+): Promise<"stored" | "dropped" | "failed"> {
+  try {
+    return (await scheduleNextBookingJob(args)) ? "stored" : "dropped";
+  } catch (cause) {
+    Logger.error(
+      new ShelfError({
+        cause,
+        message: failureMessage,
+        additionalData: {
+          bookingId: args.data.id,
+          eventType: args.data.eventType,
+        },
+        label,
+      })
+    );
+    return "failed";
+  }
+}
+
+/**
  * Schedules the post-checkout check-in reminder (and overdue handler) for a
  * booking that has just transitioned into an active (ONGOING) state.
  *
@@ -3090,19 +3207,34 @@ export async function reserveBooking({
  * so callers don't need to supply a full `BookingForEmail`.
  *
  * Behaviour:
- * - If less than 1 hour remains until `to`, the check-in reminder is sent
- *   immediately and an overdue handler is scheduled for `to`.
+ * - If less than 1 hour remains until `to`, an overdue handler is scheduled
+ *   for `to` first, then the check-in reminder is sent at once. The reminder
+ *   is skipped when that job was dropped, or when the booking is no longer
+ *   ONGOING with this end by the time it is read for the email: the request
+ *   that changed it owns the reminder.
  * - Otherwise the check-in reminder is scheduled for 1 hour before `to`.
  *
- * @param booking - The effective (post-checkout) booking; must include `id` and
- *   a non-null `to`
+ * Either job is stored only while the booking is still ONGOING with this end
+ * and the job reference read at check-out, so a flow that changed the booking
+ * meanwhile keeps its own job.
+ *
+ * Runs after the check-out has committed, so a queue failure is logged and
+ * never fails the check-out. With under an hour left the reminder still goes
+ * out, but that booking gets no overdue flip from this call.
+ *
+ * @param booking - The effective (post-checkout) booking: its `id`, its
+ *   non-null `to`, and the `activeSchedulerReference` read with it
  * @param hints - Client hints forwarded to the scheduled jobs and email
  * @param organizationId - Booking's organization (for recipient resolution)
  * @param actorUserId - The user who checked the booking out; an immediate
  *   reminder emails them but does not push them about their own checkout
  */
 async function scheduleCheckinReminderForBooking(
-  booking: { id: string; to: Date | null },
+  booking: {
+    id: string;
+    to: Date | null;
+    activeSchedulerReference: string | null;
+  },
   hints: ClientHint,
   organizationId: string,
   actorUserId: string | undefined
@@ -3111,43 +3243,75 @@ async function scheduleCheckinReminderForBooking(
   if (!effectiveTo) {
     return;
   }
+  const expected = {
+    to: effectiveTo,
+    activeSchedulerReference: booking.activeSchedulerReference,
+    status: BookingStatus.ONGOING,
+  };
 
-  /** Calculate the time difference between the booking.to and the current time */
-  const { hours } = calcTimeDifference(effectiveTo, new Date());
-  const lessThanOneHourToCheckin = hours < 1;
+  const lessThanOneHourToCheckin =
+    effectiveTo.getTime() - Date.now() < ONE_HOUR;
 
   // For any checkout (early or not), what matters is time until check-in.
-  /**
-   * If less than 1 hour until check-in time, then
-   * send checkin reminder immediately.
-   * We also schedule the overdue handler for the booking
-   */
+  // Under an hour left: schedule the overdue job first, then send the
+  // reminder now, so a failed reminder never costs the overdue flip. The
+  // reminder goes out only when this call stored its job: a request that
+  // changed the booking first owns the reminder.
   if (lessThanOneHourToCheckin) {
-    // Re-hydrate the email-shaped booking only when we actually need to email.
-    // BOOKING_INCLUDE_FOR_EMAIL carries `_count.bookingAssets` used for the email body.
-    const bookingForEmail = await db.booking.findUniqueOrThrow({
-      // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: caller already org-checked this booking id before invoking the helper
-      where: { id: booking.id },
-      include: BOOKING_INCLUDE_FOR_EMAIL,
-    });
-
-    await sendCheckinReminder(
-      bookingForEmail,
-      bookingForEmail._count.bookingAssets,
-      hints,
-      organizationId,
-      { actorUserId }
-    );
-
-    const when = new Date(effectiveTo);
-    await scheduleNextBookingJob({
-      data: {
-        id: booking.id,
-        hints,
-        eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueHandler,
+    const overdueJob = await scheduleBookingJobAfterCommit(
+      {
+        data: {
+          id: booking.id,
+          hints,
+          eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueHandler,
+        },
+        when: new Date(effectiveTo),
+        expected,
       },
-      when,
-    });
+      "Failed to schedule the overdue job after a check-out."
+    );
+    // A dropped job means another request changed the booking and owns the
+    // reminder. A queue failure does not, so the reminder still goes out.
+    if (overdueJob === "dropped") {
+      return;
+    }
+
+    // The check-out has committed and its overdue job is stored, so a failed
+    // reminder is logged rather than failing the check-out.
+    try {
+      // Re-hydrate the email-shaped booking only when we actually need to email.
+      // BOOKING_INCLUDE_FOR_EMAIL carries `_count.bookingAssets` used for the email body.
+      const bookingForEmail = await db.booking.findUniqueOrThrow({
+        // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: caller already org-checked this booking id before invoking the helper
+        where: { id: booking.id },
+        include: BOOKING_INCLUDE_FOR_EMAIL,
+      });
+      // The reminder describes the booking this call's job was stored against;
+      // a change committed since then owns its own reminder.
+      if (
+        bookingForEmail.status !== BookingStatus.ONGOING ||
+        bookingForEmail.to?.getTime() !== effectiveTo.getTime()
+      ) {
+        return;
+      }
+
+      await sendCheckinReminder(
+        bookingForEmail,
+        bookingForEmail._count.bookingAssets,
+        hints,
+        organizationId,
+        { actorUserId }
+      );
+    } catch (cause) {
+      Logger.error(
+        new ShelfError({
+          cause,
+          message: "Failed to send the check-in reminder after a check-out.",
+          additionalData: { bookingId: booking.id },
+          label,
+        })
+      );
+    }
   } else {
     /**
      * If the checkout is performed more than 1 hour before booking.to
@@ -3156,14 +3320,18 @@ async function scheduleCheckinReminderForBooking(
      */
     const when = new Date(effectiveTo);
     when.setHours(when.getHours() - 1); // send the reminder 1 hour before the booking ends
-    await scheduleNextBookingJob({
-      data: {
-        id: booking.id,
-        hints,
-        eventType: BOOKING_SCHEDULER_EVENTS_ENUM.checkinReminder,
+    await scheduleBookingJobAfterCommit(
+      {
+        data: {
+          id: booking.id,
+          hints,
+          eventType: BOOKING_SCHEDULER_EVENTS_ENUM.checkinReminder,
+        },
+        when,
+        expected,
       },
-      when,
-    });
+      "Failed to schedule the check-in reminder after a check-out."
+    );
   }
 }
 
@@ -3462,7 +3630,9 @@ export async function assertRequestApprovedWithinTx(
  * @returns `departedSlices`: every slice whose units left in this call, each
  *   with its asset, read before the stamps made them indistinguishable from
  *   slices an earlier batch sent out. Callers name these assets in the
- *   post-commit "checked out" line.
+ *   post-commit "checked out" line. `activeSchedulerReference` and `to`: the
+ *   booking's job reference and end as the row lock holds them, which the
+ *   scheduler tail cancels, schedules and guards against.
  * @throws {ShelfError} 400 when the booking holds no items to check out
  * @throws {ShelfError} 400 when the booking is a pending request
  * @throws {ShelfError} 400 when any QUANTITY_TRACKED asset lacks sufficient pool availability
@@ -3540,7 +3710,11 @@ async function checkoutBookingWritesWithinTx(
      */
     sourceLocations?: SourceLocationSubmission;
   }
-): Promise<{ departedSlices: Array<{ id: string; assetId: string }> }> {
+): Promise<{
+  departedSlices: Array<{ id: string; assetId: string }>;
+  activeSchedulerReference: string | null;
+  to: Date | undefined;
+}> {
   /**
    * A check-out sends at least one item out. `bookingAssetIds` is read after
    * any scan in the same transaction has landed, so a reservation-only booking
@@ -3881,11 +4055,15 @@ async function checkoutBookingWritesWithinTx(
     data: { checkedInAt: null, checkedInById: null },
   });
 
-  await tx.booking.update({
+  // The end and the job reference are read with the write, under the
+  // booking's row lock, so the scheduler tail cancels, schedules and guards
+  // against the booking as it is now: an extension may have moved both since
+  // the caller's first read.
+  const { to: storedTo, activeSchedulerReference } = await tx.booking.update({
     // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: bookingId already org-checked by the caller via findUniqueOrThrow({where:{id,organizationId}}); this is the write on that same proven id
     where: { id: bookingId },
     data: dataToUpdate,
-    select: { id: true },
+    select: { id: true, to: true, activeSchedulerReference: true },
   });
 
   if (hasKits) {
@@ -3901,7 +4079,11 @@ async function checkoutBookingWritesWithinTx(
   for (const slice of [...departingSlices, ...checkoutTopUps]) {
     departedSlices.set(slice.id, { id: slice.id, assetId: slice.assetId });
   }
-  return { departedSlices: [...departedSlices.values()] };
+  return {
+    departedSlices: [...departedSlices.values()],
+    activeSchedulerReference: activeSchedulerReference ?? null,
+    to: storedTo,
+  };
 }
 
 /**
@@ -4058,6 +4240,7 @@ async function createWholeBookingAssetNotes({
  */
 async function runCheckoutSideEffects({
   bookingFound,
+  storedJobReference,
   userId,
   effectiveStatus,
   effectiveTo,
@@ -4071,6 +4254,12 @@ async function runCheckoutSideEffects({
   unscannedSliceIds,
 }: {
   bookingFound: BookingForEmail;
+  /**
+   * The booking's job reference read under the check-out's row lock. A job a
+   * concurrent flow stored after `bookingFound` was read is cancelled and
+   * guarded against through this, never through `bookingFound`.
+   */
+  storedJobReference: string | null;
   userId?: string;
   effectiveStatus: BookingStatus;
   effectiveTo: Date | null | undefined;
@@ -4137,24 +4326,35 @@ async function runCheckoutSideEffects({
   }
 
   /** We cancel just in case there is something pending */
-  await cancelScheduler(bookingFound);
+  await cancelScheduler({
+    id: bookingFound.id,
+    activeSchedulerReference: storedJobReference,
+  });
 
   /**
-   * If its expired that means its status will directly go to OVERDUE,
-   * so we can cancel everything and don't schedule any more events
+   * An expired booking skips the check-in reminder and the overdue handler.
+   * When it lands in OVERDUE it starts the daily overdue reminders instead.
    */
   if (isExpired) {
-    return db.booking.findUniqueOrThrow({
+    const checkedOut = await db.booking.findUniqueOrThrow({
       // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: `bookingFound.id` already org-checked via findUniqueOrThrow({where:{id,organizationId}}); this re-fetches the same proven id for the return payload
       where: { id: bookingFound.id },
       include: { ...BOOKING_INCLUDE_FOR_EMAIL, bookingAssets: true },
     });
+    if (checkedOut.status === BookingStatus.OVERDUE) {
+      await scheduleOverdueReminderForBooking(checkedOut, hints);
+    }
+    return checkedOut;
   }
 
   // Delegate to the shared scheduler helper so the progressive-checkout path
   // and the full-checkout path use identical scheduling behaviour.
   await scheduleCheckinReminderForBooking(
-    { id: bookingFound.id, to: effectiveTo ?? null },
+    {
+      id: bookingFound.id,
+      to: effectiveTo ?? null,
+      activeSchedulerReference: storedJobReference,
+    },
     hints,
     organizationId,
     userId
@@ -4759,6 +4959,9 @@ export async function checkoutBooking({
 
     /** The slices this check-out sent out, set inside the transaction. */
     let departedSlices: Array<{ id: string; assetId: string }> = [];
+    /** The booking's job reference and end as the row lock holds them. */
+    let storedJobReference = bookingFound.activeSchedulerReference;
+    let storedTo: Date | undefined;
 
     await db.$transaction(
       async (tx) => {
@@ -4868,7 +5071,11 @@ export async function checkoutBooking({
           });
         }
 
-        ({ departedSlices } = await checkoutBookingWritesWithinTx(tx, {
+        ({
+          departedSlices,
+          activeSchedulerReference: storedJobReference,
+          to: storedTo,
+        } = await checkoutBookingWritesWithinTx(tx, {
           bookingId: bookingFound.id,
           // The status this transaction holds, not the pre-transaction read:
           // it decides whether the model-reservation guard runs.
@@ -4953,11 +5160,12 @@ export async function checkoutBooking({
       { timeout: 15000 }
     );
 
-    /** The post-checkout values, taken from `dataToUpdate` where it changed
-     * them and from `bookingFound` otherwise. Avoids re-reading the row, and
-     * keeps downstream logic (notes, scheduling) on post-checkout truth. */
+    /** The post-checkout values. The end is the one the locked write read,
+     * which already holds a reschedule's new end and any extension that
+     * committed since `bookingFound` was read, so notes and scheduling see
+     * post-checkout truth. */
     const effectiveTo =
-      (dataToUpdate.to as Date | undefined) ?? bookingFound.to;
+      storedTo ?? (dataToUpdate.to as Date | undefined) ?? bookingFound.to;
     const effectiveStatus =
       (dataToUpdate.status as BookingStatus) ?? bookingFound.status;
 
@@ -4967,6 +5175,7 @@ export async function checkoutBooking({
     // {@link runCheckoutSideEffects}.
     return await runCheckoutSideEffects({
       bookingFound,
+      storedJobReference,
       userId,
       effectiveStatus,
       effectiveTo,
@@ -5291,6 +5500,9 @@ export async function fulfilModelRequestsAndCheckout({
     let unscannedSliceIds = new Set<string>();
     /** The slices this check-out sent out, set inside the transaction. */
     let departedSlices: Array<{ id: string; assetId: string }> = [];
+    /** The booking's job reference and end as the row lock holds them. */
+    let storedJobReference = bookingFound.activeSchedulerReference;
+    let storedTo: Date | undefined;
     await db.$transaction(
       async (tx) => {
         // Hold the booking and its model requests for the rest of the
@@ -5393,7 +5605,11 @@ export async function fulfilModelRequestsAndCheckout({
         );
         const hasKits = unionKitIds.length > 0;
 
-        ({ departedSlices } = await checkoutBookingWritesWithinTx(tx, {
+        ({
+          departedSlices,
+          activeSchedulerReference: storedJobReference,
+          to: storedTo,
+        } = await checkoutBookingWritesWithinTx(tx, {
           bookingId,
           organizationId,
           // Read under the booking's row lock above, so a concurrent reserve
@@ -5483,15 +5699,17 @@ export async function fulfilModelRequestsAndCheckout({
     });
 
     /** The post-checkout values, so the status-transition note and the email
-     * scheduler see post-checkout truth without re-reading the row. */
+     * scheduler see post-checkout truth. The end is the one the locked write
+     * read, which already holds a reschedule's new end. */
     const effectiveTo =
-      (dataToUpdate.to as Date | undefined) ?? bookingFound.to;
+      storedTo ?? (dataToUpdate.to as Date | undefined) ?? bookingFound.to;
     const effectiveStatus =
       (dataToUpdate.status as BookingStatus) ?? bookingFound.status;
 
     /** Post-commit checkout side-effects shared with `checkoutBooking` */
     return await runCheckoutSideEffects({
       bookingFound,
+      storedJobReference,
       userId,
       effectiveStatus,
       effectiveTo,
@@ -5881,7 +6099,19 @@ export type BookingCheckinRemaining = {
  *   asset)`, legacy untagged logs included.
  * - Slice level: `slice.quantity − Σ(logs tagged with that slice)`.
  *
+ * Only the current trip counts. A slice that came back and went out again
+ * has sent more than it booked, and that excess
+ * ({@link unitsSentOnEarlierTrips}) is taken off its logs first, so the units
+ * out again read as still to check in.
+ *
  * Both floor at 0. An asset or slice not on the booking reads 0.
+ *
+ * These are booked units not yet reconciled, not units out: a slice that has
+ * not gone out yet counts its whole booked quantity. A slice figure can also
+ * read high while legacy untagged logs exist, since only the asset figure
+ * sees them. A check-in therefore caps each claim by the asset figure and
+ * bounds it by the units actually out (sent minus logged), never by the slice
+ * figure alone.
  *
  * @param tx - Prisma transaction client (or the default `db` client)
  * @param bookingId - Booking the assets belong to
@@ -5901,7 +6131,13 @@ export async function computeBookingCheckinRemaining(
   const [slices, loggedGroups] = (await Promise.all([
     tx.bookingAsset.findMany({
       where: { bookingId, assetId: { in: ids } },
-      select: { id: true, assetId: true, quantity: true },
+      select: {
+        id: true,
+        assetId: true,
+        quantity: true,
+        checkedOutAt: true,
+        checkedOutQuantity: true,
+      },
     }),
     tx.consumptionLog.groupBy({
       by: ["assetId", "bookingAssetId"],
@@ -5913,7 +6149,13 @@ export async function computeBookingCheckinRemaining(
       _sum: { quantity: true },
     }),
   ])) as [
-    Array<{ id: string; assetId: string; quantity: number | null }>,
+    Array<{
+      id: string;
+      assetId: string;
+      quantity: number | null;
+      checkedOutAt?: Date | null;
+      checkedOutQuantity?: number | null;
+    }>,
     Array<{
       assetId: string;
       bookingAssetId: string | null;
@@ -5938,24 +6180,37 @@ export async function computeBookingCheckinRemaining(
   }
 
   const bookedByAsset = new Map<string, number>();
+  const earlierTripUnitsByAsset = new Map<string, number>();
   for (const slice of slices) {
     const booked = slice.quantity ?? 0;
+    const earlierTripUnits = unitsSentOnEarlierTrips({
+      quantity: booked,
+      checkedOutAt: slice.checkedOutAt ?? null,
+      checkedOutQuantity: slice.checkedOutQuantity ?? null,
+    });
     bookedByAsset.set(
       slice.assetId,
       (bookedByAsset.get(slice.assetId) ?? 0) + booked
     );
-    bySlice.set(
-      slice.id,
-      Math.max(0, booked - (loggedBySlice.get(slice.id) ?? 0))
+    earlierTripUnitsByAsset.set(
+      slice.assetId,
+      (earlierTripUnitsByAsset.get(slice.assetId) ?? 0) + earlierTripUnits
     );
+    const loggedOnThisTrip = Math.max(
+      0,
+      (loggedBySlice.get(slice.id) ?? 0) - earlierTripUnits
+    );
+    bySlice.set(slice.id, Math.max(0, booked - loggedOnThisTrip));
   }
   for (const assetId of ids) {
+    const loggedOnThisTrip = Math.max(
+      0,
+      (loggedByAsset.get(assetId) ?? 0) -
+        (earlierTripUnitsByAsset.get(assetId) ?? 0)
+    );
     byAsset.set(
       assetId,
-      Math.max(
-        0,
-        (bookedByAsset.get(assetId) ?? 0) - (loggedByAsset.get(assetId) ?? 0)
-      )
+      Math.max(0, (bookedByAsset.get(assetId) ?? 0) - loggedOnThisTrip)
     );
   }
   return { byAsset, bySlice };
@@ -8088,14 +8343,24 @@ export async function checkinBooking({
       const when = new Date();
       when.setDate(when.getDate() + bookingSettings.autoArchiveDays);
 
-      await scheduleNextBookingJob({
-        data: {
-          id: updatedBooking.id,
-          hints,
-          eventType: BOOKING_SCHEDULER_EVENTS_ENUM.autoArchiveHandler,
+      await scheduleBookingJobAfterCommit(
+        {
+          data: {
+            id: updatedBooking.id,
+            hints,
+            eventType: BOOKING_SCHEDULER_EVENTS_ENUM.autoArchiveHandler,
+          },
+          when,
+          // `cancelScheduler` leaves the cancelled job's id on the row, so the
+          // reference read with the check-in is still the one stored.
+          expected: {
+            to: updatedBooking.to,
+            activeSchedulerReference: updatedBooking.activeSchedulerReference,
+            status: BookingStatus.COMPLETE,
+          },
         },
-        when,
-      });
+        "Failed to schedule the auto-archive job after a check-in."
+      );
     }
 
     // Resolve notification recipients and send personalized emails
@@ -9213,12 +9478,16 @@ export async function partialCheckinBooking({
         const slicesOfAsset = lockedSlices.filter(
           (slice) => slice.assetId === disp.assetId
         );
+        /**
+         * Units a slice sent on its current trip. The remaining figures count
+         * only the current trip's logs, so the units sent must match:
+         * subtracting one from the other leaves the units still out.
+         */
+        const sentOnThisTrip = (slice: (typeof slicesOfAsset)[number]) =>
+          resolveSentUnits(slice) - unitsSentOnEarlierTrips(slice);
         const unitsStillOut = Math.max(
           0,
-          slicesOfAsset.reduce(
-            (sum, slice) => sum + resolveSentUnits(slice),
-            0
-          ) -
+          slicesOfAsset.reduce((sum, slice) => sum + sentOnThisTrip(slice), 0) -
             (slicesOfAsset.reduce((sum, slice) => sum + slice.quantity, 0) -
               remaining)
         );
@@ -9233,7 +9502,7 @@ export async function partialCheckinBooking({
         const sliceStillOut = namedSlice
           ? Math.max(
               0,
-              resolveSentUnits(namedSlice) -
+              sentOnThisTrip(namedSlice) -
                 (namedSlice.quantity -
                   (checkinRemaining.bySlice.get(namedSlice.id) ?? 0))
             )
@@ -12462,15 +12731,36 @@ export async function partialCheckoutBooking({
         toStatus: result.booking.status,
       });
 
-      await cancelScheduler(bookingFound);
+      // `result.booking` is read under the row lock, so its end and job
+      // reference are the ones stored now, including a job a concurrent flow
+      // stored after `bookingFound` was read.
+      const storedJobReference = result.booking.activeSchedulerReference;
+      await cancelScheduler({
+        id: bookingFound.id,
+        activeSchedulerReference: storedJobReference,
+      });
 
-      const effectiveTo = bookingFound.to;
+      const effectiveTo = result.booking.to;
       if (!isExpired && effectiveTo) {
         await scheduleCheckinReminderForBooking(
-          { id: bookingFound.id, to: effectiveTo },
+          {
+            id: bookingFound.id,
+            to: effectiveTo,
+            activeSchedulerReference: storedJobReference,
+          },
           hints,
           organizationId,
           userId
+        );
+      } else if (isExpired) {
+        // An expired reservation's first scan lands it in OVERDUE.
+        await scheduleOverdueReminderForBooking(
+          {
+            id: bookingFound.id,
+            to: effectiveTo,
+            activeSchedulerReference: storedJobReference,
+          },
+          hints
         );
       }
     }
@@ -14959,18 +15249,20 @@ export async function extendBooking({
           id: booking.id,
           activeSchedulerReference: storedReference,
         });
+        // Stored only while the booking is still ongoing: a check-in that
+        // commits before this step keeps its own auto-archive job.
         const expected = {
           to: newEndDate,
           activeSchedulerReference: storedReference,
+          status: BookingStatus.ONGOING,
         };
-
-        const { hours } = calcTimeDifference(newEndDate, new Date());
 
         // Under an hour to the new end: schedule the overdue job first, then
         // send the reminder now, so a failed reminder email never costs the
-        // overdue flip.
-        if (hours < 1) {
-          await scheduleNextBookingJob({
+        // overdue flip. The reminder goes out only when this call stored its
+        // job: a request that changed the booking first owns the reminder.
+        if (newEndDate.getTime() - Date.now() < ONE_HOUR) {
+          const stored = await scheduleNextBookingJob({
             data: {
               id: updatedBooking.id,
               hints,
@@ -14982,13 +15274,29 @@ export async function extendBooking({
 
           // The end-date change is this booking event's push; the reminder
           // only emails
-          await sendCheckinReminder(
-            updatedBooking,
-            updatedBooking._count.bookingAssets,
-            hints,
-            updatedBooking.organizationId,
-            { push: false }
-          );
+          // A failed reminder is logged on its own: the overdue job is stored,
+          // so it must not report the jobs as not rescheduled.
+          if (stored) {
+            try {
+              await sendCheckinReminder(
+                updatedBooking,
+                updatedBooking._count.bookingAssets,
+                hints,
+                updatedBooking.organizationId,
+                { push: false }
+              );
+            } catch (cause) {
+              Logger.error(
+                new ShelfError({
+                  cause,
+                  message:
+                    "Failed to send the check-in reminder after an end-date change.",
+                  additionalData: { bookingId: booking.id, newEndDate },
+                  label,
+                })
+              );
+            }
+          }
         } else {
           // A copy: `expected.to` must stay the stored end.
           const when = new Date(newEndDate);
@@ -17005,12 +17313,14 @@ export async function getBooking<T extends Prisma.BookingInclude | undefined>(
 /**
  * Lightweight booking fetch for the booking layout header.
  *
- * Returns only the scalar fields the header needs — it does NOT load the
- * booking's assets/relations — but applies the EXACT same organization-scoping
- * and cross-org redirect behavior as {@link getBooking}, so authorization is
- * identical. Use this instead of `getBooking` anywhere the full asset list is
- * not needed (e.g. the `bookings.$bookingId` layout route, which previously
- * loaded every booking asset just to render the title/status).
+ * Returns only the fields the header needs, without the booking's assets, and
+ * applies the same organization scoping and cross-org redirect as
+ * {@link getBooking}. Use it wherever the full asset list is not needed, such
+ * as the `bookings.$bookingId` layout route.
+ *
+ * This is org scoping only. A caller that returns the result must also gate on
+ * `canSeeBooking` (`~/utils/booking-authorization.server`): a restricted member
+ * may belong to the org and still be refused the booking.
  *
  * @param args.id - The booking id (from route params)
  * @param args.organizationId - The caller's active organization id
@@ -17018,7 +17328,7 @@ export async function getBooking<T extends Prisma.BookingInclude | undefined>(
  *   viewing a booking from another org the user belongs to (cross-org link)
  * @param args.request - The request, used to build the cross-org redirect URL
  * @returns The booking's header fields (id, name, status, from, to,
- *   custodianUserId, organizationId)
+ *   custodianUserId, custodianTeamMember.userId, organizationId, approvedAt)
  * @throws {ShelfError} 404 when the booking is not found or not accessible
  */
 export async function getBookingHeaderData({
@@ -17043,6 +17353,8 @@ export async function getBookingHeaderData({
         from: true,
         to: true,
         custodianUserId: true,
+        // The second custody link, read by the caller's `canSeeBooking` gate.
+        custodianTeamMember: { select: { userId: true } },
         organizationId: true,
         // Feeds the derived "Pending approval" badge in the booking header.
         approvedAt: true,

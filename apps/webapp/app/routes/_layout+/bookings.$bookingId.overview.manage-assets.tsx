@@ -148,6 +148,10 @@ import {
 } from "~/utils/permissions/permission.data";
 import { canManageBookingItems } from "~/utils/permissions/role-access";
 import { requirePermission } from "~/utils/roles.server";
+import {
+  assertWithinSelectAllLimit,
+  SELECT_ALL_TAKE,
+} from "~/utils/select-all-limit";
 import { tw } from "~/utils/tw";
 import { MAX_LIST_ITEMS } from "~/utils/zod";
 
@@ -829,6 +833,12 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       const allAssets = await db.asset.findMany({
         where: assetsWhere,
         select: { id: true },
+        // One past the select-all limit, so an oversized selection is refused.
+        take: SELECT_ALL_TAKE,
+      });
+      assertWithinSelectAllLimit(allAssets.length, {
+        organizationId,
+        bookingId,
       });
       const bookingAssetRows = await db.bookingAsset.findMany({
         where: {

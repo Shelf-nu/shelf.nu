@@ -20,6 +20,7 @@ import * as bookingAssets from "~/utils/booking-assets";
 import * as httpServer from "~/utils/http.server";
 import { CUSTODY_FILTER_REFUSED } from "~/utils/custody-filter";
 import { ALL_SELECTED_KEY } from "~/utils/list";
+import { SELECT_ALL_TAKE } from "~/utils/select-all-limit";
 import * as rolesServer from "~/utils/roles.server";
 
 // Import the action + loader functions
@@ -2246,6 +2247,26 @@ describe("manage-assets: include assets from child locations", () => {
         ?.locationId) as { in: string[] } | undefined;
     return inLocations?.in;
   }
+
+  it("refuses a select-all past the limit before touching the booking", async () => {
+    vi.mocked(db.asset.findMany).mockResolvedValue(
+      Array.from({ length: SELECT_ALL_TAKE }, (_, i) => ({
+        id: `asset-${i}`,
+      })) as any
+    );
+
+    const response = await submitSelectAll("");
+
+    // One past the limit is read, so the overflow shows without a count.
+    expect(db.asset.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ select: { id: true }, take: SELECT_ALL_TAKE })
+    );
+    expect(response).toMatchObject({
+      init: { status: 400 },
+      data: { title: "Selection too large", status: 400 },
+    });
+    expect(db.booking.findUniqueOrThrow).not.toHaveBeenCalled();
+  });
 
   it("keeps both on the ticked location exactly while the checkbox is off", async () => {
     const query = "location=campus";

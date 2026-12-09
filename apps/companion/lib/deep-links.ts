@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { Platform } from "react-native";
 import * as Linking from "expo-linking";
 import { accountGeneration, api, getApiBaseUrl } from "./api";
 import { linkAction } from "./link-routing";
@@ -14,6 +15,8 @@ import {
   splitLinkUrl,
 } from "./resource-path";
 import { getScanCoordinates } from "./scan-location";
+import { createWebHandoffGuard } from "./web-handoff-guard";
+import { showWebOnlyNotice } from "./web-only-notice";
 
 /**
  * Supported deep link patterns:
@@ -153,6 +156,58 @@ const QR_LOOKUPS: QrLookups = {
 };
 
 /**
+ * QR web pages just opened in the in-app browser, keyed by
+ * {@link qrPageKey}. A phone that passes the claimed `/qr/` link straight
+ * back to the app delivers the same page's link again at once; see
+ * `./web-handoff-guard.ts`.
+ */
+export const qrBrowserHandoffs = createWebHandoffGuard();
+
+/**
+ * Whether a claimed `/qr/` page can come back from the in-app browser. Only
+ * Android hands a claimed App Link from Custom Tabs back to the app; iOS keeps
+ * a universal link inside the Safari view that opened it, so there a QR link
+ * arriving again is always someone opening the code on purpose.
+ */
+function qrPagesCanBounce(): boolean {
+  return Platform.OS === "android";
+}
+
+/**
+ * The QR web page a URL belongs to: its server's origin, lowercased, plus the
+ * code id. QR ids are per server, so the origin is part of the key. It is
+ * lowercased because the URL polyfill on device keeps a host's case as typed
+ * while the browser hands the page back with a lowercase host (see
+ * `isSameOrigin`).
+ *
+ * @param qrId - The QR code id.
+ * @param url - Any URL on the page's server (a link origin or the page itself).
+ * @returns The key, or null when the URL does not parse.
+ */
+function qrPageKey(qrId: string, url: string): string | null {
+  try {
+    return `${new URL(url).origin.toLowerCase()}/qr/${qrId}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Opens a QR code's web page in the in-app browser and remembers it, so the
+ * page coming straight back to the app is caught by
+ * {@link resolveQrAndNavigate} as a bounce. Every place that opens a `/qr/`
+ * page goes through here, the scanner included.
+ *
+ * @param url - The web QR page to open.
+ * @param qrId - The code the page is for.
+ */
+export function openQrWebPage(url: string, qrId: string): void {
+  const key = qrPageKey(qrId, url);
+  if (key && qrPagesCanBounce()) qrBrowserHandoffs.handOff(key);
+  void openShelfWebUrl(url);
+}
+
+/**
  * Resolves a QR code link the OS delivered and opens its asset or kit.
  *
  * An https link from the connected server records a scan, exactly as opening
@@ -165,13 +220,29 @@ const QR_LOOKUPS: QrLookups = {
  * not authorized, or a failed lookup), or one from another Shelf server,
  * opens the web QR page, which renders the right flow (claim, link,
  * contact-owner, sign-in). It opens in the in-app browser via
- * {@link openShelfWebUrl}, never `Linking.openURL`: `/qr/*` is a verified
+ * {@link openQrWebPage}, never `Linking.openURL`: `/qr/*` is a verified
  * App Link, and `Linking.openURL` would re-enter the app and loop back here.
+ *
+ * Some Android phones pass even the in-app browser's `/qr/` page back to the
+ * app. An https link to a page opened within the bounce window is that
+ * bounce: it gets a notice with Copy link, and no lookup, so it records no
+ * scan and opens no browser. A person who closes the page and scans the same
+ * label within the bounce window gets that notice too; that rare case is
+ * accepted, because the loop records a scan on every pass.
  *
  * @param qrId - The linked QR code id.
  * @param origin - The origin the link carried, when it had one.
  */
 export async function resolveQrAndNavigate(qrId: string, origin?: string) {
+  // Only a link with an origin can be a bounce: the page comes back as the web
+  // link it was opened as, so a `shelf://` link is always someone opening the
+  // code on purpose. The key carries the scheme, and the app claims only https
+  // links, so an http link never matches a hand-off.
+  const bounceKey = origin ? qrPageKey(qrId, origin) : null;
+  if (bounceKey && qrBrowserHandoffs.bouncedBack(bounceKey)) {
+    showWebOnlyNotice(bounceKey, "qr-bounced");
+    return;
+  }
   const accountAtStart = accountGeneration.current();
   const outcome = await resolveQrOutcome(
     qrId,
@@ -187,7 +258,7 @@ export async function resolveQrAndNavigate(qrId: string, origin?: string) {
     pushIntoTab(outcome.tabRoot, outcome.href ?? undefined);
     return;
   }
-  void openShelfWebUrl(outcome.url);
+  openQrWebPage(outcome.url, qrId);
 }
 
 /**

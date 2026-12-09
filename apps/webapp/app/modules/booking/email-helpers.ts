@@ -11,7 +11,7 @@ import type {
 } from "~/emails/types";
 import { bookingEmailSubject } from "~/modules/push/messages";
 import type { ClientHint } from "~/utils/client-hints";
-import { getTimeRemainingMessage } from "~/utils/date-fns";
+import { formatTimeUntil } from "~/utils/date-fns";
 import type { ResolvedFormatPrefs } from "~/utils/date-format";
 import { formatDate, resolveFormatPrefs } from "~/utils/date-format";
 import { SERVER_URL } from "~/utils/env";
@@ -204,7 +204,7 @@ export const bookingApprovedEmailContent = (args: BasicEmailContentArgs) =>
 export const checkoutReminderEmailContent = (args: BasicEmailContentArgs) =>
   baseBookingTextEmailContent({
     ...args,
-    emailContent: `Your booking is due for checkout in ${getTimeRemainingMessage(
+    emailContent: `Your booking is due for checkout ${formatTimeUntil(
       new Date(args.from),
       new Date()
     )}.`,
@@ -217,7 +217,7 @@ export const checkoutReminderEmailContent = (args: BasicEmailContentArgs) =>
 export const checkinReminderEmailContent = (args: BasicEmailContentArgs) =>
   baseBookingTextEmailContent({
     ...args,
-    emailContent: `Your booking is due for checkin in ${getTimeRemainingMessage(
+    emailContent: `Your booking is due for checkin ${formatTimeUntil(
       new Date(args.to),
       new Date()
     )}.`,
@@ -282,7 +282,7 @@ export async function sendCheckinReminder(
 
     const html = await bookingUpdatesTemplateString({
       booking,
-      heading: `Your booking is due for checkin in ${getTimeRemainingMessage(
+      heading: `Your booking is due for checkin ${formatTimeUntil(
         new Date(booking.to!),
         new Date()
       )}.`,
@@ -321,6 +321,41 @@ export const overdueBookingEmailContent = (args: BasicEmailContentArgs) =>
     ...args,
     emailContent: `You have passed the deadline for checking in your booking "${args.bookingName}".`,
   });
+
+/** "1 day" or "N days", for the overdue reminder's wording. */
+const dayCount = (days: number) => (days === 1 ? "1 day" : `${days} days`);
+
+/**
+ * Booking is still overdue
+ *
+ * The plain-text body of the daily reminder sent while a booking stays
+ * overdue, after the first overdue email.
+ *
+ * @param args.daysOverdue - Whole days since the booking's end, at least 1
+ */
+export const overdueReminderEmailContent = (
+  args: BasicEmailContentArgs & { daysOverdue: number }
+) =>
+  baseBookingTextEmailContent({
+    ...args,
+    emailContent: `Your booking "${
+      args.bookingName
+    }" is still overdue. It was due back ${dayCount(
+      args.daysOverdue
+    )} ago. Please check it in as soon as possible.`,
+  });
+
+/**
+ * The HTML heading of the daily overdue reminder email.
+ *
+ * @param bookingName - The booking's name
+ * @param daysOverdue - Whole days since the booking's end, at least 1
+ * @returns The heading sentence
+ */
+export const overdueReminderHeading = (
+  bookingName: string,
+  daysOverdue: number
+) => `Your booking "${bookingName}" is ${dayCount(daysOverdue)} overdue.`;
 
 /**
  * Booking is completed

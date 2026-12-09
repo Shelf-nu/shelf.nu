@@ -71,7 +71,11 @@ breaks web login / password reset / invites for everyone with the app.
 (e.g. `https://app.shelf.nu/qr/...`) is re-intercepted by Android App Links and
 re-opens the app → infinite loop. Use `openShelfWebUrl()` (`lib/navigation.ts`,
 in-app browser) instead. Every web page the app opens goes through it,
-tapped links included (`openLink` in `lib/link-actions.ts`).
+tapped links included (`openLink` in `lib/link-actions.ts`). Some Android
+phones pass even the in-app browser's claimed page back to the app, so code
+that opens a claimed path there must also catch the bounce: open a `/qr/` page
+with `openQrWebPage` (`lib/deep-links.ts`), which records it for the bounce
+check in `resolveQrAndNavigate`.
 
 ✅ Allowlist mirrors a real native screen, is path-scoped (trailing slash so
 index pages aren't claimed), is matched in `resource-path.ts` (#3),

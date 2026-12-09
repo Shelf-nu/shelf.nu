@@ -373,6 +373,52 @@ describe("api/bookings/:bookingId/assets-sidebar — payload", () => {
     expect(body.checkedOutBySlice).toEqual({ "ba-1-loose": 2, "ba-2-kit": 1 });
   });
 
+  it("counts a slice the Check out button sent out, which writes no session, after a sibling came back", async () => {
+    // Both slices went out with the button; the kit's 1 unit is back, so the
+    // pool reads AVAILABLE, but the 5 loose units are still out.
+    dbMocks.bookingFindFirst.mockResolvedValue(
+      bookingRow({
+        bookingAssets: [
+          {
+            id: "ba-1-loose",
+            quantity: 5,
+            assetKitId: null,
+            checkedOutAt: new Date("2026-11-01T09:00:00Z"),
+            checkedOutQuantity: 5,
+            asset: { ...QT_ASSET, status: "AVAILABLE" },
+          },
+          {
+            id: "ba-2-kit",
+            quantity: 1,
+            assetKitId: "ak-1",
+            checkedOutAt: new Date("2026-11-01T09:00:00Z"),
+            checkedOutQuantity: 1,
+            asset: { ...QT_ASSET, status: "AVAILABLE" },
+          },
+        ],
+      })
+    );
+    dbMocks.consumptionLogGroupBy.mockResolvedValue([
+      {
+        assetId: "asset-1",
+        bookingAssetId: "ba-2-kit",
+        category: "RETURN",
+        _sum: { quantity: 1 },
+      },
+    ]);
+
+    const response = (await loader(buildArgs())) as unknown as Response;
+    const body = await response.json();
+
+    expect(body.checkedOutBySlice).toEqual({ "ba-1-loose": 5, "ba-2-kit": 1 });
+    expect(body.dispositionedBySlice).toEqual({ "ba-2-kit": 1 });
+    // The markers come from the booking's own slice select.
+    const select = dbMocks.bookingFindFirst.mock.calls[0][0].select;
+    expect(select.bookingAssets.select).toEqual(
+      expect.objectContaining({ checkedOutAt: true, checkedOutQuantity: true })
+    );
+  });
+
   it("leaves out a slice the booking no longer has", async () => {
     // A session can still name a slice since removed from the booking.
     dbMocks.bookingFindFirst.mockResolvedValue(

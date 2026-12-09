@@ -16,6 +16,7 @@ import type * as AssetUtilsModule from "~/modules/asset/utils.server";
 import { ShelfError } from "~/utils/error";
 import { ALL_SELECTED_KEY } from "~/utils/list";
 import { Logger } from "~/utils/logger";
+import { SELECT_ALL_TAKE } from "~/utils/select-all-limit";
 
 import {
   createKit,
@@ -37,9 +38,14 @@ import {
   getPaginatedAndFilterableKits,
   emitAssetKitDetachmentNotes,
 } from "./service.server";
-import { recordEvents } from "../activity-event/service.server";
+import { recordEvent, recordEvents } from "../activity-event/service.server";
 import { lockAssetsForArchiveGuard } from "../asset/archive-lock.server";
-import { releaseUnattachedBarcodes } from "../barcode/service.server";
+import {
+  assertBarcodeIdsBelongToItem,
+  explainBarcodeValueConflict,
+  releaseUnattachedBarcodes,
+  updateBarcodes,
+} from "../barcode/service.server";
 import {
   createSystemBookingNote,
   createSystemBookingNotes,
@@ -251,6 +257,10 @@ vitest.mock("~/modules/qr/service.server", () => ({
 
 // why: testing kit barcode operations without triggering barcode validation and updates
 vitest.mock("~/modules/barcode/service.server", () => ({
+  assertBarcodeCountWithinLimit: vitest.fn(),
+  assertBarcodeIdsBelongToItem: vitest.fn(),
+  assertBarcodeValuesValid: vitest.fn(),
+  explainBarcodeValueConflict: vitest.fn(),
   releaseUnattachedBarcodes: vitest.fn(),
   updateBarcodes: vitest.fn(),
   validateBarcodeUniqueness: vitest.fn(),
@@ -591,6 +601,76 @@ describe("updateKit", () => {
     );
   });
 
+  it("explains a barcode value clash after the kit's transaction", async () => {
+    const clash = Object.assign(new Error("Unique constraint failed"), {
+      code: "P2002",
+      meta: { target: ["value"] },
+    });
+    //@ts-expect-error missing vitest type
+    updateBarcodes.mockRejectedValueOnce(clash);
+    const named = new ShelfError({
+      cause: null,
+      message: "Some barcode values are already in use.",
+      label: "Barcode",
+      status: 400,
+    });
+    //@ts-expect-error missing vitest type
+    explainBarcodeValueConflict.mockRejectedValueOnce(named);
+    const barcodes = [{ type: BarcodeType.Code128, value: "TAKEN123" }];
+
+    await expect(
+      updateKit({
+        id: "kit-1",
+        name: "Updated Kit",
+        createdById: "user-1",
+        organizationId: "org-1",
+        barcodes,
+        locationId: null,
+      })
+    ).rejects.toBe(named);
+    expect(explainBarcodeValueConflict).toHaveBeenCalledWith(clash, {
+      barcodes,
+      organizationId: "org-1",
+      kitId: "kit-1",
+    });
+  });
+
+  it("refuses a barcode the kit does not hold before saving the kit", async () => {
+    expect.assertions(4);
+    //@ts-expect-error missing vitest type
+    assertBarcodeIdsBelongToItem.mockRejectedValueOnce(
+      new ShelfError({
+        cause: null,
+        title: "Barcode not found",
+        message:
+          "A barcode on this form no longer belongs to this item. Reload the page and try again.",
+        status: 400,
+        label: "Barcode",
+        shouldBeCaptured: false,
+      })
+    );
+
+    await expect(
+      updateKit({
+        id: "kit-1",
+        name: "Updated Kit",
+        createdById: "user-1",
+        organizationId: "org-1",
+        locationId: null,
+        barcodes: [{ id: "barcode-other", type: "Code128", value: "ABC123" }],
+      })
+    ).rejects.toMatchObject({
+      status: 400,
+      message: expect.stringContaining("no longer belongs to this item"),
+    });
+
+    expect(assertBarcodeIdsBelongToItem).toHaveBeenCalledWith(
+      expect.objectContaining({ organizationId: "org-1", kitId: "kit-1" })
+    );
+    expect(db.kit.update).not.toHaveBeenCalled();
+    expect(updateBarcodes).not.toHaveBeenCalled();
+  });
+
   it("should update kit successfully with category", async () => {
     expect.assertions(2);
     const updatedKit = { ...mockKitData, name: "Updated Kit" };
@@ -701,8 +781,8 @@ describe("updateKit", () => {
     });
   });
 
-  it("should update barcodes when provided", async () => {
-    expect.assertions(2);
+  it("writes the barcodes and the event in the kit's transaction", async () => {
+    expect.assertions(4);
     //@ts-expect-error missing vitest type
     db.kit.update.mockResolvedValue(mockKitData);
     const { updateBarcodes } = await import("~/modules/barcode/service.server");
@@ -719,12 +799,19 @@ describe("updateKit", () => {
     });
 
     expect(db.kit.update).toHaveBeenCalled();
+    expect(db.$transaction).toHaveBeenCalled();
+    // `db` doubles as the transaction client in this suite.
     expect(updateBarcodes).toHaveBeenCalledWith({
       barcodes,
       kitId: "kit-1",
       organizationId: "org-1",
       userId: "user-1",
+      tx: db,
     });
+    expect(recordEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "KIT_UPDATED", kitId: "kit-1" }),
+      db
+    );
   });
 
   it("refuses to change the kit's location, which would skip the asset cascade", async () => {
@@ -9917,5 +10004,199 @@ describe("kit-driven moves write the location activity log", () => {
         )}. Moved to ${loc("loc-kit", "Kit Shelf")}.`,
       ],
     ]);
+  });
+});
+
+describe("kit bulk actions - select-all limit", () => {
+  beforeEach(() => {
+    vitest.clearAllMocks();
+    // why: `assertLocationBelongsToOrg` reads the target location.
+    //@ts-expect-error missing vitest type
+    db.location.findFirst.mockResolvedValue({ id: "loc-new", name: "New" });
+  });
+
+  it("refuses a select-all that matches more kits than the limit, before writing", async () => {
+    const tooMany = Array.from({ length: SELECT_ALL_TAKE }, (_, i) => ({
+      id: `kit-${i}`,
+      name: `Kit ${i}`,
+      locationId: null,
+      location: null,
+      assetKits: [],
+    }));
+    //@ts-expect-error missing vitest type
+    db.kit.findMany.mockResolvedValue(tooMany);
+
+    const { bulkUpdateKitLocation } = await import("./service.server");
+
+    await expect(
+      bulkUpdateKitLocation({
+        kitIds: [ALL_SELECTED_KEY],
+        organizationId: "org-1",
+        newLocationId: "loc-new",
+        userId: "user-1",
+      })
+    ).rejects.toMatchObject({ status: 400, title: "Selection too large" });
+
+    // One past the limit is read, so the overflow shows without a count.
+    expect(db.kit.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ take: SELECT_ALL_TAKE })
+    );
+    expect(db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      name: "bulkDeleteKits",
+      run: async () =>
+        (await import("./service.server")).bulkDeleteKits({
+          kitIds: [ALL_SELECTED_KEY],
+          organizationId: "org-1",
+          userId: "user-1",
+          confirmation: String(SELECT_ALL_TAKE),
+        }),
+    },
+    {
+      name: "bulkAssignKitCustody",
+      run: async () =>
+        (await import("./service.server")).bulkAssignKitCustody({
+          kitIds: [ALL_SELECTED_KEY],
+          organizationId: "org-1",
+          custodianId: "tm-1",
+          custodianName: "Custodian",
+          userId: "user-1",
+          allowedTeamMemberIds: "all",
+        }),
+    },
+    {
+      name: "bulkReleaseKitCustody",
+      run: async () =>
+        (await import("./service.server")).bulkReleaseKitCustody({
+          kitIds: [ALL_SELECTED_KEY],
+          organizationId: "org-1",
+          userId: "user-1",
+          custodyAssign: "anyone",
+          allowedTeamMemberIds: "all",
+        }),
+    },
+  ])(
+    "$name refuses a select-all past the limit, before writing",
+    async ({ run }) => {
+      //@ts-expect-error missing vitest type
+      db.kit.findMany.mockResolvedValue(
+        Array.from({ length: SELECT_ALL_TAKE }, (_, i) => ({
+          id: `kit-${i}`,
+          name: `Kit ${i}`,
+          status: "AVAILABLE",
+          image: null,
+          custody: null,
+          assetKits: [],
+        }))
+      );
+
+      await expect(run()).rejects.toMatchObject({
+        status: 400,
+        title: "Selection too large",
+      });
+      expect(db.kit.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ take: SELECT_ALL_TAKE })
+      );
+      expect(db.$transaction).not.toHaveBeenCalled();
+    }
+  );
+
+  it("refuses a select-all of assets past the limit when updating a kit", async () => {
+    //@ts-expect-error missing vitest type
+    db.kit.findUniqueOrThrow.mockResolvedValue({
+      id: "kit-1",
+      name: "Kit",
+      status: "AVAILABLE",
+      location: null,
+      assetKits: [],
+      custody: null,
+    });
+    //@ts-expect-error missing vitest type
+    db.asset.findMany.mockResolvedValue(
+      Array.from({ length: SELECT_ALL_TAKE }, (_, i) => ({ id: `asset-${i}` }))
+    );
+
+    const { updateKitAssets } = await import("./service.server");
+
+    await expect(
+      updateKitAssets({
+        kitId: "kit-1",
+        assetIds: [ALL_SELECTED_KEY],
+        userId: "user-1",
+        organizationId: "org-1",
+        request: new Request("http://test.com/kits/kit-1/assets"),
+      })
+    ).rejects.toMatchObject({ status: 400, title: "Selection too large" });
+    expect(db.asset.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ take: SELECT_ALL_TAKE })
+    );
+    expect(db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("leaves an explicit kit list uncapped, such as an import's", async () => {
+    const kitIds = Array.from(
+      { length: SELECT_ALL_TAKE },
+      (_, i) => `kit-${i}`
+    );
+    //@ts-expect-error missing vitest type
+    db.kit.findMany.mockResolvedValue(
+      kitIds.map((id) => ({
+        id,
+        name: id,
+        locationId: null,
+        location: null,
+        assetKits: [],
+      }))
+    );
+    //@ts-expect-error missing vitest type
+    db.$transaction.mockImplementation((callback) => callback(db));
+
+    const { bulkUpdateKitLocation } = await import("./service.server");
+
+    await expect(
+      bulkUpdateKitLocation({
+        kitIds,
+        organizationId: "org-1",
+        newLocationId: "loc-new",
+        userId: "user-1",
+      })
+    ).resolves.not.toThrow();
+    // No limit of any size on the read, and every submitted kit is moved.
+    //@ts-expect-error missing vitest type
+    expect(db.kit.findMany.mock.calls[0][0]).not.toHaveProperty("take");
+    expect(db.location.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: {
+          kits: { connect: kitIds.map((id) => ({ id })) },
+        },
+      })
+    );
+  });
+
+  it("clears the location of only the kits a select-all read and checked", async () => {
+    //@ts-expect-error missing vitest type
+    db.kit.findMany.mockResolvedValue([
+      { id: "kit-1", name: "Kit 1", locationId: "loc-1", assetKits: [] },
+    ]);
+    //@ts-expect-error missing vitest type
+    db.$transaction.mockImplementation((callback) => callback(db));
+
+    const { bulkUpdateKitLocation } = await import("./service.server");
+
+    await bulkUpdateKitLocation({
+      kitIds: [ALL_SELECTED_KEY],
+      organizationId: "org-1",
+      newLocationId: null,
+      userId: "user-1",
+    });
+
+    // A kit that starts matching the filter after the read is left alone.
+    expect(db.kit.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ["kit-1"] }, organizationId: "org-1" },
+      data: { locationId: null },
+    });
   });
 });

@@ -19,11 +19,12 @@ const { mockAssetFindUnique, mockAssetUpdate, mockCreateSignedUrl } =
   }));
 
 // why: the stored image is read, and the new URL written, with Prisma; no
-// real database in tests.
+// real database in tests. `mockAssetUpdate` stands for the guarded
+// `updateMany` write.
 vi.mock("~/database/db.server", () => ({
   db: {
     $connect: vi.fn(),
-    asset: { findUnique: mockAssetFindUnique, update: mockAssetUpdate },
+    asset: { findUnique: mockAssetFindUnique, updateMany: mockAssetUpdate },
   },
 }));
 
@@ -84,9 +85,7 @@ describe("asset main image refresh loader", () => {
     mockCreateSignedUrl.mockImplementation(({ filename }) =>
       Promise.resolve(signedAssetUrl(filename))
     );
-    mockAssetUpdate.mockImplementation(({ data: update }) =>
-      Promise.resolve({ id: ASSET_ID, ...update })
-    );
+    mockAssetUpdate.mockResolvedValue({ count: 1 });
   });
 
   it("signs the asset's stored image and ignores a path in the query string", async () => {
@@ -113,12 +112,37 @@ describe("asset main image refresh loader", () => {
     expect(signedFiles).not.toContain(OTHER_WORKSPACE_PATH);
     expect(mockAssetUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: ASSET_ID, organizationId: "org-1" },
+        where: {
+          id: ASSET_ID,
+          organizationId: "org-1",
+          mainImage: signedAssetUrl(OWN_PATH),
+          thumbnailImage: signedAssetUrl(OWN_THUMB),
+        },
         data: expect.objectContaining({
           mainImage: signedAssetUrl(OWN_PATH),
         }),
       })
     );
+  });
+
+  it("answers with the stored image when it changed since the read", async () => {
+    const newer = {
+      id: ASSET_ID,
+      mainImage: "https://example.com/newer.jpg",
+      thumbnailImage: null,
+    };
+    mockAssetFindUnique
+      .mockResolvedValueOnce({
+        id: ASSET_ID,
+        mainImage: signedAssetUrl(OWN_PATH),
+        thumbnailImage: signedAssetUrl(OWN_THUMB),
+      })
+      .mockResolvedValueOnce(newer);
+    mockAssetUpdate.mockResolvedValue({ count: 0 });
+
+    const response = await loader(loaderArgs({ assetId: ASSET_ID }));
+
+    expect(response.data).toMatchObject({ asset: newer });
   });
 
   it("signs nothing for an asset without a stored image", async () => {
