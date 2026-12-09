@@ -1,6 +1,10 @@
 import Markdoc from "@markdoc/markdoc";
 import type { Config, Node } from "@markdoc/markdoc";
-import { MENTION_TAG_NAME } from "./mention-markdoc";
+import {
+  isMentionGroup,
+  MENTION_GROUPS,
+  MENTION_TAG_NAME,
+} from "./mention-markdoc";
 
 /**
  * The class of a mention chip, in a rendered comment and in the editor. Styled
@@ -225,12 +229,22 @@ export const markdocConfig: Config = {
       attributes: {
         id: {
           type: String,
-          required: true,
           description: "The mentioned user's id",
+        },
+        group: {
+          type: String,
+          description:
+            "A mentioned group instead of a person, e.g. `admins`. Shown by name only, never linked or listed.",
         },
       },
       selfClosing: true,
       transform(node, config) {
+        const group: unknown = node.attributes.group;
+        if (isMentionGroup(group)) {
+          return new Markdoc.Tag("span", { class: MENTION_CHIP_CLASS }, [
+            `@${MENTION_GROUPS[group].name}`,
+          ]);
+        }
         const id: unknown = node.attributes.id;
         const names: unknown = config.variables?.mentionNames;
         const memberIds: unknown = config.variables?.mentionMemberIds;

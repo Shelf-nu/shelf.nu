@@ -103,10 +103,25 @@ describe("filterMentionCandidates", () => {
 });
 
 describe("readMentionCandidates", () => {
-  it("reads the people out of the picker route's payload", () => {
+  it("reads the people, then the groups, out of the picker route's payload", () => {
     expect(
       readMentionCandidates({ error: null, ...MENTION_CANDIDATES_FIXTURE })
-    ).toEqual(MENTION_CANDIDATES_FIXTURE.users);
+    ).toEqual([
+      ...MENTION_CANDIDATES_FIXTURE.users,
+      {
+        id: "group:admins",
+        name: "Admins",
+        description: "Owners, admins and managers",
+      },
+    ]);
+  });
+
+  it("drops a group without its describing line", () => {
+    expect(
+      readMentionCandidates({
+        groups: [{ id: "group:admins", name: "Admins" }],
+      })
+    ).toEqual([]);
   });
 
   it.each([
@@ -140,10 +155,12 @@ describe("describeMentionMenu", () => {
   });
 
   it("names the highlighted person and their place in the list", () => {
-    expect(describeMentionMenu(base)).toBe("4 people. Robin Example, 2 of 4.");
+    expect(describeMentionMenu(base)).toBe(
+      "4 suggestions. Robin Example, 2 of 4."
+    );
     expect(
       describeMentionMenu({ ...base, options: [PEOPLE[0]], index: 0 })
-    ).toBe("1 person. Alex Stone, 1 of 1.");
+    ).toBe("1 suggestion. Alex Stone, 1 of 1.");
   });
 
   it("says when the list is loading or empty", () => {

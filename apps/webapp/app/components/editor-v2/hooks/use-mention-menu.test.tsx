@@ -59,6 +59,7 @@ beforeEach(() => {
 const submitted = (doc: EditorState["doc"]) =>
   serializeEditorDocument(doc, schema).text.trim();
 const [SAM, ZOE] = MENTION_CANDIDATES_FIXTURE.users;
+const [ADMINS] = MENTION_CANDIDATES_FIXTURE.groups;
 
 let view: EditorView | null = null;
 
@@ -120,7 +121,8 @@ describe("useMentionMenu", () => {
     const { hook } = await setup("hi @");
 
     expect(hook.result.current.mentionState?.active).toBe(true);
-    expect(hook.result.current.mentionOptions).toEqual([SAM, ZOE]);
+    // The people, then the Admins group as one entry.
+    expect(hook.result.current.mentionOptions).toEqual([SAM, ZOE, ADMINS]);
     expect(fetchMock).toHaveBeenCalledWith(CONFIG.api, expect.anything());
   });
 
@@ -133,7 +135,7 @@ describe("useMentionMenu", () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(hook.result.current.mentionLoading).toBe(false);
-    expect(hook.result.current.mentionOptions).toEqual([SAM, ZOE]);
+    expect(hook.result.current.mentionOptions).toEqual([SAM, ZOE, ADMINS]);
   });
 
   it("loads the people again after a minute", async () => {
@@ -149,7 +151,11 @@ describe("useMentionMenu", () => {
     fetchMock.mockRejectedValueOnce(new TypeError("offline"));
 
     expect(await loadMentionCandidates(CONFIG.api, 0)).toEqual([]);
-    expect(await loadMentionCandidates(CONFIG.api, 1)).toEqual([SAM, ZOE]);
+    expect(await loadMentionCandidates(CONFIG.api, 1)).toEqual([
+      SAM,
+      ZOE,
+      ADMINS,
+    ]);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
@@ -190,11 +196,27 @@ describe("useMentionMenu", () => {
     expect(hook.result.current.mentionState).toBeNull();
   });
 
+  it("picks the Admins group as one chip that submits the group, not its members", async () => {
+    const { editor, hook, press } = await setup("ask @adm");
+
+    expect(hook.result.current.mentionOptions).toEqual([ADMINS]);
+    expect(hook.result.current.mentionAnnouncement).toBe(
+      "1 suggestion. Admins, Owners, admins and managers, 1 of 1."
+    );
+    press("Enter");
+
+    expect(editor.state.doc.textContent).toBe("ask @Admins");
+    expect(serializeEditorDocument(editor.state.doc, schema)).toEqual({
+      text: "ask @[0]\n",
+      mentionUserIds: ["group:admins"],
+    });
+  });
+
   it("wraps around with the arrow keys and picks with Tab", async () => {
     const { editor, hook, press } = await setup("@");
 
     press("ArrowUp");
-    expect(hook.result.current.mentionIndex).toBe(1);
+    expect(hook.result.current.mentionIndex).toBe(2);
     press("ArrowDown");
     expect(hook.result.current.mentionIndex).toBe(0);
     press("Tab");
@@ -238,7 +260,7 @@ describe("useMentionMenu", () => {
       mentionOptionId(menuId, SAM.id)
     );
     expect(hook.result.current.mentionAnnouncement).toBe(
-      "2 people. Sam Example, 1 of 2."
+      "3 suggestions. Sam Example, 1 of 3."
     );
 
     press("ArrowDown");
@@ -246,7 +268,7 @@ describe("useMentionMenu", () => {
       mentionOptionId(menuId, ZOE.id)
     );
     expect(hook.result.current.mentionAnnouncement).toBe(
-      "2 people. Zoe Example, 2 of 2."
+      "3 suggestions. Zoe Example, 2 of 3."
     );
 
     press("Escape");

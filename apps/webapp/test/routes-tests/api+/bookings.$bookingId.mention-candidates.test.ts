@@ -12,7 +12,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MENTION_CANDIDATES_FIXTURE } from "@helpers/mention-candidates-fixture";
 import { createLoaderArgs } from "@mocks/remix";
-import { getBookingMentionPickerUsers } from "~/modules/notification/service.server";
+import { getBookingMentionPicker } from "~/modules/notification/service.server";
 import { loader } from "~/routes/api+/bookings.$bookingId.mention-candidates";
 import { ShelfError } from "~/utils/error";
 import {
@@ -29,7 +29,7 @@ vi.mock("~/utils/roles.server", () => ({ requirePermission: vi.fn() }));
 // why: who the picker offers is tested in the notification service; here the
 // route's wiring and the shape it emits are under test
 vi.mock("~/modules/notification/service.server", () => ({
-  getBookingMentionPickerUsers: vi.fn(),
+  getBookingMentionPicker: vi.fn(),
 }));
 
 const context = { getSession: () => ({ userId: "user-author" }) } as never;
@@ -50,8 +50,8 @@ beforeEach(() => {
   vi.mocked(requirePermission).mockResolvedValue({
     organizationId: "org-from-session",
   } as never);
-  vi.mocked(getBookingMentionPickerUsers).mockResolvedValue(
-    MENTION_CANDIDATES_FIXTURE.users
+  vi.mocked(getBookingMentionPicker).mockResolvedValue(
+    MENTION_CANDIDATES_FIXTURE
   );
 });
 
@@ -66,14 +66,14 @@ describe("mention candidates loader", () => {
         action: PermissionAction.create,
       })
     );
-    expect(getBookingMentionPickerUsers).toHaveBeenCalledWith({
+    expect(getBookingMentionPicker).toHaveBeenCalledWith({
       organizationId: "org-from-session",
       bookingId: "booking-1",
       authorUserId: "user-author",
     });
   });
 
-  it("emits the people as `users`, each with an id and a name", async () => {
+  it("emits the people as `users` and the groups as `groups`, in the shape the picker reads", async () => {
     const response = (await load()) as unknown as { data: unknown };
 
     expect(response.data).toEqual({
@@ -99,6 +99,6 @@ describe("mention candidates loader", () => {
 
     expect(response.init.status).toBe(403);
     expect(response.data.users).toBeUndefined();
-    expect(getBookingMentionPickerUsers).not.toHaveBeenCalled();
+    expect(getBookingMentionPicker).not.toHaveBeenCalled();
   });
 });

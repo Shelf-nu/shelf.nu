@@ -292,6 +292,52 @@ export function listMentionableUserIds({
 }
 
 /**
+ * The people a group mention reaches on a record: every member of the group
+ * who can be mentioned there by the normal rule ({@link canBeMentioned}: may
+ * read the record's activity, the draft rule, not the author).
+ *
+ * The author may mention the group whenever they may comment
+ * ({@link canMention}), whatever their picker shows: the group exists so a
+ * member who cannot see the member list can still reach the admins. Who is
+ * in the group is decided by `@shelf/permissions` (`inAdminsMention`), so
+ * Base and Self Service are never reached.
+ *
+ * @param args.author - The author's membership
+ * @param args.members - The workspace's current members with an account
+ * @param args.record - The record the comment is on
+ * @param args.workspace - The workspace's switches
+ * @returns `null` when the author may not mention anyone here, else the user
+ *   ids the group reaches (possibly none), in the order of `members`
+ */
+export function listAdminsGroupUserIds({
+  author,
+  members,
+  record,
+  workspace,
+}: {
+  author: MentionMember;
+  members: readonly MentionMember[];
+  record: MentionRecord;
+  workspace: MentionWorkspace;
+}): string[] | null {
+  if (!canMention({ author, record, workspace })) return null;
+
+  return members
+    .filter(
+      (member) =>
+        resolveRoleAccess({ roles: member.roles, workspace }).policy
+          .notifications.inAdminsMention &&
+        canBeMentioned({
+          member,
+          authorUserId: author.userId,
+          record,
+          workspace,
+        })
+    )
+    .map((member) => member.userId);
+}
+
+/**
  * Keeps the submitted ids the author's picker would have offered. An id typed
  * by hand passes only if it is in that set; anything else is dropped and
  * mentions nobody.

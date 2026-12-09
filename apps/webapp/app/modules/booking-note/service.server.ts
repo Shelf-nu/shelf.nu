@@ -2,6 +2,7 @@ import type { Booking, BookingNote, Prisma, User } from "@prisma/client";
 import { db } from "~/database/db.server";
 import {
   createMentionNotifications,
+  getBookingAdminsGroupUserIds,
   getBookingMentionPickerUserIds,
   queueNotifications,
 } from "~/modules/notification/service.server";
@@ -9,6 +10,7 @@ import { ShelfError } from "~/utils/error";
 import {
   buildNoteContentWithMentions,
   isMentionUserId,
+  mentionGroupFromPick,
 } from "~/utils/mention-markdoc";
 
 const label = "Booking";
@@ -201,6 +203,13 @@ const MAX_SUBMITTED_MENTION_IDS = 50;
  * someone only if the picker would have offered them; any other placeholder
  * stays plain text and notifies nobody.
  *
+ * A placeholder may also stand for the `@Admins` group (`group:admins`). It is
+ * accepted whenever the author may comment, and stored as a group tag. The
+ * group reaches every member of it who could be mentioned by name on this
+ * booking (`getBookingAdminsGroupUserIds`); someone mentioned both ways gets
+ * one mention and one notification. When it reaches nobody the chip is still
+ * stored and nobody is told.
+ *
  * The comment, its `Mention` rows and its `Notification` rows commit in one
  * transaction, and the delivery jobs are queued after it. A queue failure is
  * logged and never fails the comment.
@@ -239,21 +248,41 @@ export async function createBookingComment({
     });
   }
 
-  const allowedUserIds =
+  const wantsAdmins = mentionUserIds.some(
+    (entry) => mentionGroupFromPick(entry) === "admins"
+  );
+  const [allowedUserIds, adminsUserIds] = await Promise.all([
     candidateUserIds.length > 0
-      ? await getBookingMentionPickerUserIds({
+      ? getBookingMentionPickerUserIds({
           organizationId,
           bookingId,
           authorUserId: userId,
           candidateUserIds,
         })
-      : [];
+      : Promise.resolve([]),
+    wantsAdmins
+      ? getBookingAdminsGroupUserIds({
+          organizationId,
+          bookingId,
+          authorUserId: userId,
+        })
+      : Promise.resolve(null),
+  ]);
 
   const built = buildNoteContentWithMentions({
     content,
     mentionUserIds,
     allowedUserIds,
+    // The group may be mentioned whenever the author may mention anyone.
+    allowedGroups: adminsUserIds === null ? [] : ["admins"],
   });
+  // Named people first, then whoever the group reaches; each person once.
+  const notifiedUserIds = [
+    ...new Set([
+      ...built.mentionedUserIds,
+      ...(built.mentionedGroups.includes("admins") ? adminsUserIds ?? [] : []),
+    ]),
+  ];
 
   try {
     const { note, notificationIds } = await db.$transaction(async (tx) => {
@@ -262,12 +291,12 @@ export async function createBookingComment({
         tx
       );
       const notificationIds =
-        built.mentionedUserIds.length > 0
+        notifiedUserIds.length > 0
           ? await createMentionNotifications(
               {
                 organizationId,
                 authorUserId: userId,
-                mentionedUserIds: built.mentionedUserIds,
+                mentionedUserIds: notifiedUserIds,
                 note: { bookingNoteId: note.id, bookingId },
               },
               tx

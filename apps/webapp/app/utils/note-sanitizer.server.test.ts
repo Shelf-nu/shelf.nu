@@ -36,6 +36,12 @@ describe("sanitizeNoteContent", () => {
     );
   });
 
+  it("writes a group mention as @Admins", () => {
+    expect(sanitize('ask {% mention group="admins" /%} please')).toBe(
+      "ask @Admins please"
+    );
+  });
+
   it("writes a mention as @Name, and as the viewer's fallback without a name", () => {
     const content =
       'hi {% mention id="user-1" /%}, see {% mention id="user-2" /%}';

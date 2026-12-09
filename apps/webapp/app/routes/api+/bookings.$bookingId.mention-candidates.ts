@@ -8,7 +8,8 @@
  *
  * Only an id and a display name leave the server. A member whose role does
  * not see the member list is offered the authors of comments on the booking
- * and nobody else.
+ * and nobody else. Every member who may comment is also offered the `@Admins`
+ * group, named and described but never listed.
  *
  * @see {@link file://./../../components/editor-v2/hooks/use-mention-menu.ts}
  * @see {@link file://./../../modules/notification/service.server.ts}
@@ -16,8 +17,11 @@
  */
 import { data, type LoaderFunctionArgs } from "react-router";
 import { z } from "zod";
-import { getBookingMentionPickerUsers } from "~/modules/notification/service.server";
-import type { MentionPickerUser } from "~/modules/notification/service.server";
+import { getBookingMentionPicker } from "~/modules/notification/service.server";
+import type {
+  MentionPickerGroup,
+  MentionPickerUser,
+} from "~/modules/notification/service.server";
 import { makeShelfError } from "~/utils/error";
 import { error, getParams, payload } from "~/utils/http.server";
 import {
@@ -29,10 +33,11 @@ import { requirePermission } from "~/utils/roles.server";
 /** What the picker reads from this route. */
 export type MentionCandidatesPayload = {
   users: MentionPickerUser[];
+  groups: MentionPickerGroup[];
 };
 
 /**
- * Lists the people the caller may mention on the booking.
+ * Lists the people and groups the caller may mention on the booking.
  *
  * The caller needs `bookingNote:create`. The list itself is empty unless the
  * booking is in their workspace and they may write a comment on it, so a
@@ -58,13 +63,13 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       action: PermissionAction.create,
     });
 
-    const users = await getBookingMentionPickerUsers({
+    const { users, groups } = await getBookingMentionPicker({
       organizationId,
       bookingId,
       authorUserId: userId,
     });
 
-    return data(payload({ users } satisfies MentionCandidatesPayload));
+    return data(payload({ users, groups } satisfies MentionCandidatesPayload));
   } catch (cause) {
     const reason = makeShelfError(cause, { userId, bookingId });
     return data(error(reason), { status: reason.status });

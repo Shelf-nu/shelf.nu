@@ -90,21 +90,40 @@ export function filterMentionCandidates({
 }
 
 /**
- * Reads the picker route's answer. The body is whatever the server sent (an
- * error answer has no `users`), so every entry is checked instead of trusted.
+ * Reads the picker route's answer: the people, then the groups. The body is
+ * whatever the server sent (an error answer has neither), so every entry is
+ * checked instead of trusted.
  *
  * @param body - The parsed JSON body
- * @returns The offered people; empty when the body is not the expected shape
+ * @returns The offered people and groups; empty when the body is not the
+ *   expected shape
  */
 export function readMentionCandidates(body: unknown): MentionCandidate[] {
   if (typeof body !== "object" || body === null) return [];
-  const users: unknown = (body as { users?: unknown }).users;
-  if (!Array.isArray(users)) return [];
-  return users.flatMap((user: unknown) => {
-    if (typeof user !== "object" || user === null) return [];
-    const { id, name } = user as { id?: unknown; name?: unknown };
+  const { users, groups } = body as { users?: unknown; groups?: unknown };
+  const people = readEntries(users).map(({ id, name }) => ({ id, name }));
+  const named = readEntries(groups).flatMap((group) =>
+    typeof group.description === "string"
+      ? [{ id: group.id, name: group.name, description: group.description }]
+      : []
+  );
+  return [...people, ...named];
+}
+
+/** The entries of a list that carry a non-empty string id and name. */
+function readEntries(
+  list: unknown
+): { id: string; name: string; description?: unknown }[] {
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((entry: unknown) => {
+    if (typeof entry !== "object" || entry === null) return [];
+    const { id, name, description } = entry as {
+      id?: unknown;
+      name?: unknown;
+      description?: unknown;
+    };
     return typeof id === "string" && typeof name === "string" && id && name
-      ? [{ id, name }]
+      ? [{ id, name, description }]
       : [];
   });
 }
@@ -133,6 +152,11 @@ export function describeMentionMenu({
   if (loading) return "Loading people.";
   if (options.length === 0) return "No one to mention matches.";
   const current = options[index] ?? options[0];
-  const count = options.length === 1 ? "1 person" : `${options.length} people`;
-  return `${count}. ${current.name}, ${index + 1} of ${options.length}.`;
+  // "Suggestions": the list holds people and groups.
+  const count =
+    options.length === 1 ? "1 suggestion" : `${options.length} suggestions`;
+  const label = current.description
+    ? `${current.name}, ${current.description}`
+    : current.name;
+  return `${count}. ${label}, ${index + 1} of ${options.length}.`;
 }

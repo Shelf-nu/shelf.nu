@@ -12,6 +12,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "~/database/db.server";
 import {
   createMentionNotifications,
+  getBookingAdminsGroupUserIds,
   getBookingMentionPickerUserIds,
   queueNotifications,
 } from "~/modules/notification/service.server";
@@ -37,12 +38,14 @@ vi.mock("~/database/db.server", () => ({
 // on what this service hands over
 vi.mock("~/modules/notification/service.server", () => ({
   getBookingMentionPickerUserIds: vi.fn(),
+  getBookingAdminsGroupUserIds: vi.fn(),
   createMentionNotifications: vi.fn(),
   queueNotifications: vi.fn(),
 }));
 
 const ALICE = "5f0c8a52-3d0e-4a53-9a4e-1f6c2f1f8a01";
 const BOB = "clx9z3k2p0001abcd1234efgh";
+const ADMIN = "clx9z3k2p0002admin000000a";
 const BASE = {
   userId: "user-author",
   bookingId: "booking-1",
@@ -54,6 +57,16 @@ const mentionIdsIn = (content: string) =>
   [...Markdoc.parse(content).walk()]
     .filter((node) => node.type === "tag" && node.tag === "mention")
     .map((node) => node.attributes.id as string);
+
+/** Every `mention` tag the parser finds: `user:<id>` or `group:<name>`. */
+const mentionsIn = (content: string) =>
+  [...Markdoc.parse(content).walk()]
+    .filter((node) => node.type === "tag" && node.tag === "mention")
+    .map((node) =>
+      node.attributes.group
+        ? `group:${node.attributes.group as string}`
+        : `user:${node.attributes.id as string}`
+    );
 
 /** The content the service stored. */
 const storedContent = () =>
@@ -67,6 +80,8 @@ beforeEach(() => {
   tx.booking.findFirst.mockResolvedValue({ id: "booking-1" });
   tx.bookingNote.create.mockResolvedValue({ id: "note-1" });
   vi.mocked(getBookingMentionPickerUserIds).mockResolvedValue([ALICE, BOB]);
+  // The Admins group reaches one admin, who is not Alice or Bob.
+  vi.mocked(getBookingAdminsGroupUserIds).mockResolvedValue([ADMIN]);
   vi.mocked(createMentionNotifications).mockResolvedValue(["n-1"]);
   vi.mocked(queueNotifications).mockResolvedValue(1);
 });
@@ -230,5 +245,103 @@ describe("createBookingComment", () => {
 
     expect(getBookingMentionPickerUserIds).not.toHaveBeenCalled();
     expect(storedContent()).toBe("plain comment");
+  });
+});
+
+describe("createBookingComment with the Admins group", () => {
+  /** Who the service asked to notify. */
+  const notified = () =>
+    vi.mocked(createMentionNotifications).mock.calls[0]?.[0].mentionedUserIds;
+
+  it("stores a group tag and notifies everyone the group reaches", async () => {
+    await createBookingComment({
+      ...BASE,
+      content: "please check @[0]",
+      mentionUserIds: ["group:admins"],
+    });
+
+    expect(mentionsIn(storedContent())).toEqual(["group:admins"]);
+    expect(getBookingAdminsGroupUserIds).toHaveBeenCalledWith({
+      organizationId: "org-1",
+      bookingId: "booking-1",
+      authorUserId: "user-author",
+    });
+    expect(notified()).toEqual([ADMIN]);
+  });
+
+  it("gives someone named and reached through the group one notification", async () => {
+    vi.mocked(getBookingAdminsGroupUserIds).mockResolvedValue([ALICE, ADMIN]);
+
+    await createBookingComment({
+      ...BASE,
+      content: "@[0] and @[1]",
+      mentionUserIds: [ALICE, "group:admins"],
+    });
+
+    expect(mentionsIn(storedContent())).toEqual([
+      `user:${ALICE}`,
+      "group:admins",
+    ]);
+    expect(notified()).toEqual([ALICE, ADMIN]);
+  });
+
+  it("stores the chip and notifies nobody when the group reaches nobody", async () => {
+    vi.mocked(getBookingAdminsGroupUserIds).mockResolvedValue([]);
+
+    await createBookingComment({
+      ...BASE,
+      content: "@[0]",
+      mentionUserIds: ["group:admins"],
+    });
+
+    expect(mentionsIn(storedContent())).toEqual(["group:admins"]);
+    expect(createMentionNotifications).not.toHaveBeenCalled();
+  });
+
+  it("keeps the group as text when the author may not mention anyone here", async () => {
+    vi.mocked(getBookingAdminsGroupUserIds).mockResolvedValue(null);
+
+    await createBookingComment({
+      ...BASE,
+      content: "@[0]",
+      mentionUserIds: ["group:admins"],
+    });
+
+    expect(mentionsIn(storedContent())).toEqual([]);
+    expect(createMentionNotifications).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a typed group tag", '{% mention group="admins" /%}', []],
+    ["an unknown group name", "@[0]", ["group:everyone"]],
+    ["a group name typed as a user id", "@[0]", ["admins"]],
+  ])("keeps %s as text and notifies nobody", async (_case, content, ids) => {
+    await createBookingComment({ ...BASE, content, mentionUserIds: ids });
+
+    expect(mentionsIn(storedContent())).toEqual([]);
+    expect(createMentionNotifications).not.toHaveBeenCalled();
+  });
+
+  it("counts the group as one of the ten", async () => {
+    const people = Array.from(
+      { length: MAX_MENTIONS_PER_NOTE },
+      (_, index) => `clx9z3k2p0003person0000${String(index).padStart(2, "0")}`
+    );
+    vi.mocked(getBookingMentionPickerUserIds).mockResolvedValue(people);
+    vi.mocked(getBookingAdminsGroupUserIds).mockResolvedValue([]);
+
+    // The group first, then ten people: the tenth person is one too many.
+    await createBookingComment({
+      ...BASE,
+      content: ["@[0]", ...people.map((_, index) => `@[${index + 1}]`)].join(
+        " "
+      ),
+      mentionUserIds: ["group:admins", ...people],
+    });
+
+    const stored = mentionsIn(storedContent());
+    expect(stored).toHaveLength(MAX_MENTIONS_PER_NOTE);
+    expect(stored[0]).toBe("group:admins");
+    expect(stored).not.toContain(`user:${people[people.length - 1]}`);
   });
 });

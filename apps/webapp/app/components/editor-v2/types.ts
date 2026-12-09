@@ -56,10 +56,16 @@ export interface SlashCommandItem {
   command: PMCommand;
 }
 
-/** One person the "@" picker offers: a user id and the name to show. */
+/**
+ * One person or group the "@" picker offers: what the editor submits for it
+ * (a user id, or `group:admins`) and the name to show. A group also carries a
+ * short line saying who it is, never who is in it.
+ */
 export interface MentionCandidate {
   id: string;
   name: string;
+  /** A group's secondary line, e.g. "Owners, admins and managers". */
+  description?: string;
 }
 
 /** The open "@" picker: the query typed so far and where the menu sits. */

@@ -104,6 +104,11 @@ type RolePolicyShape = {
     selectableAsRecipient: boolean;
     /** Receives the email when a member reports a problem with an asset. */
     problemReports: boolean;
+    /**
+     * Reached by the `@Admins` group mention in a comment. A group mention
+     * never targets the roles without it.
+     */
+    inAdminsMention: boolean;
   };
   ui: {
     /** Where `/` sends the user. */
@@ -186,6 +191,7 @@ export const ROLE_POLICIES: Record<OrganizationRole, RolePolicy> = {
       inventoryAlerts: true,
       selectableAsRecipient: true,
       problemReports: true,
+      inAdminsMention: true,
     },
     ui: {
       landing: "/assets",
@@ -229,6 +235,7 @@ export const ROLE_POLICIES: Record<OrganizationRole, RolePolicy> = {
       inventoryAlerts: true,
       selectableAsRecipient: true,
       problemReports: true,
+      inAdminsMention: true,
     },
     ui: {
       landing: "/assets",
@@ -277,6 +284,7 @@ export const ROLE_POLICIES: Record<OrganizationRole, RolePolicy> = {
       inventoryAlerts: false,
       selectableAsRecipient: true,
       problemReports: true,
+      inAdminsMention: true,
     },
     ui: {
       landing: "/bookings",
@@ -322,6 +330,7 @@ export const ROLE_POLICIES: Record<OrganizationRole, RolePolicy> = {
       inventoryAlerts: false,
       selectableAsRecipient: false,
       problemReports: false,
+      inAdminsMention: false,
     },
     ui: {
       landing: "/assets",
@@ -365,6 +374,7 @@ export const ROLE_POLICIES: Record<OrganizationRole, RolePolicy> = {
       inventoryAlerts: false,
       selectableAsRecipient: false,
       problemReports: false,
+      inAdminsMention: false,
     },
     ui: {
       landing: "/assets",

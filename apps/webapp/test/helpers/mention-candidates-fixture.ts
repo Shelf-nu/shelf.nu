@@ -8,10 +8,20 @@
  */
 import type { MentionCandidatesPayload } from "~/routes/api+/bookings.$bookingId.mention-candidates";
 
-/** Two people the picker offers, sorted by name as the route sends them. */
+/**
+ * Two people the picker offers, sorted by name as the route sends them, and
+ * the Admins group.
+ */
 export const MENTION_CANDIDATES_FIXTURE: MentionCandidatesPayload = {
   users: [
     { id: "user-sam", name: "Sam Example" },
     { id: "user-zoe", name: "Zoe Example" },
+  ],
+  groups: [
+    {
+      id: "group:admins",
+      name: "Admins",
+      description: "Owners, admins and managers",
+    },
   ],
 };

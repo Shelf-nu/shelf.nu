@@ -36,6 +36,11 @@ export type MentionEmailComment = {
   authorName: string;
   /** The comment as plain text, with mentions written as "@Name". */
   text: string;
+  /**
+   * The group the comment reached the recipient through (e.g. "Admins"), when
+   * it mentions the group and not them by name.
+   */
+  groupName?: string | null;
 };
 
 /** One recipient's mentions on one booking. */
@@ -77,11 +82,19 @@ export function mentionEmailBookingUrl({
 /** The settings page that holds the switch for these emails. */
 export const MENTION_EMAIL_SETTINGS_URL = `${SERVER_URL}/account-details/notifications`;
 
-/** The sentence under the greeting. */
+/**
+ * The sentence under the greeting. When every comment reached the recipient
+ * through the same group, it names the group instead of "you".
+ */
 function lead({ comments, bookingName, workspaceName }: MentionEmailProps) {
   const count =
     comments.length === 1 ? "a comment" : `${comments.length} comments`;
-  return `You were mentioned in ${count} on the booking "${bookingName}" in ${workspaceName}.`;
+  const group = comments[0]?.groupName;
+  const who =
+    group && comments.every((comment) => comment.groupName === group)
+      ? `${group} were`
+      : "You were";
+  return `${who} mentioned in ${count} on the booking "${bookingName}" in ${workspaceName}.`;
 }
 
 function MentionEmailTemplate(props: MentionEmailProps) {

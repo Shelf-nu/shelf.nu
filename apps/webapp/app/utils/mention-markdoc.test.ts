@@ -17,6 +17,9 @@ import {
   extractMentionedUserIds,
   isMentionUserId,
   sanitizeNoteContentKeepingMentions,
+  buildMentionGroupTag,
+  extractMentionedGroups,
+  mentionedThroughGroup,
 } from "./mention-markdoc";
 
 // @vitest-environment node
@@ -311,6 +314,35 @@ describe("sanitizeNoteContentKeepingMentions", () => {
   });
 });
 
+describe("group mention tags", () => {
+  it("keeps a stored group tag when the note is rewritten", () => {
+    const stored = `ask ${buildMentionGroupTag("admins")} now`;
+
+    expect(sanitizeNoteContentKeepingMentions(stored)).toBe(stored);
+  });
+
+  it("reads groups and people apart", () => {
+    const stored = `${buildMentionTag(ALICE)} ${buildMentionGroupTag(
+      "admins"
+    )}`;
+
+    expect(extractMentionedUserIds(stored)).toEqual([ALICE]);
+    expect(extractMentionedGroups(stored)).toEqual(["admins"]);
+  });
+
+  it("says whether someone was reached through the group or by name", () => {
+    const groupOnly = `ask ${buildMentionGroupTag("admins")}`;
+    const both = `${buildMentionTag(ALICE)} ${buildMentionGroupTag("admins")}`;
+
+    expect(
+      mentionedThroughGroup({ content: groupOnly, recipientUserId: ALICE })
+    ).toBe("admins");
+    expect(
+      mentionedThroughGroup({ content: both, recipientUserId: ALICE })
+    ).toBeNull();
+  });
+});
+
 describe("the mention tag in the Markdoc config", () => {
   /** The text a note renders to, with the given id-to-name map. */
   const render = (content: string, mentionNames?: Record<string, string>) =>
@@ -320,6 +352,16 @@ describe("the mention tag in the Markdoc config", () => {
         variables: { mentionNames },
       })
     );
+
+  it("renders a group as its name, with no link and nobody listed", () => {
+    const html = render(buildMentionGroupTag("admins"), {
+      [ALICE]: "Alice Example",
+    });
+
+    expect(html).toContain('<span class="mention-chip">@Admins</span>');
+    expect(html).not.toContain("href");
+    expect(html).not.toContain("Alice");
+  });
 
   it("renders the current name for the id", () => {
     expect(

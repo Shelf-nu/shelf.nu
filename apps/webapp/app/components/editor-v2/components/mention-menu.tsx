@@ -90,6 +90,11 @@ export function MentionMenu({
               onMouseEnter={() => onSelect(index)}
             >
               {candidate.name}
+              {candidate.description ? (
+                <span className="block truncate text-xs text-gray-600">
+                  {candidate.description}
+                </span>
+              ) : null}
             </li>
           ))}
         </ul>

@@ -72,6 +72,9 @@ describe("BookingNotes", () => {
           },
         ],
       },
+      // The activity loader always answers these two, in this shape.
+      mentionNames: {},
+      mentionMemberIds: [],
     });
   });
 

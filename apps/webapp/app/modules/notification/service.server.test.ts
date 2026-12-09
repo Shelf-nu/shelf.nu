@@ -20,7 +20,8 @@ import {
   createMentionNotifications,
   deliverNotification,
   getBookingMentionPickerUserIds,
-  getBookingMentionPickerUsers,
+  getBookingAdminsGroupUserIds,
+  getBookingMentionPicker,
   getMentionNames,
   getMentionNamesForNotes,
   getMentionedPeople,
@@ -51,7 +52,7 @@ vi.mock("~/database/db.server", () => ({
     userOrganization: { findFirst: vi.fn(), findMany: vi.fn() },
     organization: { findUnique: vi.fn() },
     booking: { findFirst: vi.fn() },
-    bookingNote: { findMany: vi.fn() },
+    bookingNote: { findMany: vi.fn(), findFirst: vi.fn() },
   },
 }));
 
@@ -645,6 +646,26 @@ describe("deliverNotification", () => {
     });
   });
 
+  it("says the push came through the Admins group when the comment mentions the group and not the reader", async () => {
+    arrangeDelivered();
+    vi.mocked(db.notification.findUnique).mockResolvedValue({
+      ...unstamped,
+      mention: { ...unstamped.mention, bookingNoteId: "note-1" },
+    } as never);
+    vi.mocked(db.bookingNote.findFirst).mockResolvedValue({
+      content: 'please check {% mention group="admins" /%}',
+    } as never);
+
+    await deliverNotification({ notificationId: "n-1" });
+
+    expect(sendPush).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "💬 Admins were mentioned (ZZ Shoot day)",
+        body: "Robin Example mentioned Admins in a comment.",
+      })
+    );
+  });
+
   it("queues one delayed email job per recipient and booking", async () => {
     arrangeDelivered();
 
@@ -1214,8 +1235,8 @@ describe("getBookingMentionPickerUserIds", () => {
   });
 });
 
-describe("getBookingMentionPickerUsers", () => {
-  it("names the offered people and sorts them by name", async () => {
+describe("getBookingMentionPicker", () => {
+  it("names the offered people, sorts them by name, and offers the Admins group", async () => {
     vi.mocked(db.organization.findUnique).mockResolvedValue({
       ...ALL_TOGGLES_OFF,
       baseUserCanSeeCustody: true,
@@ -1247,14 +1268,139 @@ describe("getBookingMentionPickerUsers", () => {
       ] as never);
 
     expect(
-      await getBookingMentionPickerUsers({
+      await getBookingMentionPicker({
         organizationId: ORG,
         bookingId: "booking-1",
         authorUserId: AUTHOR,
       })
-    ).toEqual([
-      { id: "user-sam", name: "Sam" },
-      { id: "user-zoe", name: "Zoe Example" },
+    ).toEqual({
+      users: [
+        { id: "user-sam", name: "Sam" },
+        { id: "user-zoe", name: "Zoe Example" },
+      ],
+      groups: [
+        {
+          id: "group:admins",
+          name: "Admins",
+          description: "Owners, admins and managers",
+        },
+      ],
+    });
+  });
+
+  /** A Base author on a reserved booking they hold, in a workspace with `toggles`. */
+  function arrangeBaseAuthor(toggles = ALL_TOGGLES_OFF) {
+    vi.mocked(db.organization.findUnique).mockResolvedValue(toggles as never);
+    vi.mocked(db.booking.findFirst).mockResolvedValue({
+      status: "RESERVED",
+      creatorId: AUTHOR,
+      custodianUserId: AUTHOR,
+      custodianTeamMember: null,
+    } as never);
+    vi.mocked(db.bookingNote.findMany).mockResolvedValue([]);
+    vi.mocked(db.userOrganization.findMany)
+      .mockResolvedValueOnce([
+        { userId: AUTHOR, roles: [OrganizationRoles.BASE] },
+        { userId: "user-admin", roles: [OrganizationRoles.ADMIN] },
+      ] as never)
+      .mockResolvedValueOnce([] as never);
+  }
+
+  it("offers the Admins group to a Base author with the custody switch off, and nobody by name", async () => {
+    arrangeBaseAuthor();
+
+    const picker = await getBookingMentionPicker({
+      organizationId: ORG,
+      bookingId: "booking-1",
+      authorUserId: AUTHOR,
+    });
+
+    expect(picker.users).toEqual([]);
+    expect(picker.groups.map(({ id }) => id)).toEqual(["group:admins"]);
+  });
+
+  it("offers no group to an author who may not comment on the booking", async () => {
+    arrangeBaseAuthor();
+    // Someone else's booking, which a Base member cannot see.
+    vi.mocked(db.booking.findFirst).mockResolvedValue({
+      status: "RESERVED",
+      creatorId: "user-admin",
+      custodianUserId: "user-admin",
+      custodianTeamMember: null,
+    } as never);
+
+    const picker = await getBookingMentionPicker({
+      organizationId: ORG,
+      bookingId: "booking-1",
+      authorUserId: AUTHOR,
+    });
+
+    expect(picker).toEqual({ users: [], groups: [] });
+  });
+});
+
+describe("getBookingAdminsGroupUserIds", () => {
+  const members = [
+    { userId: AUTHOR, roles: [OrganizationRoles.MANAGER] },
+    { userId: "user-owner", roles: [OrganizationRoles.OWNER] },
+    { userId: "user-admin", roles: [OrganizationRoles.ADMIN] },
+    { userId: "user-manager", roles: [OrganizationRoles.MANAGER] },
+    { userId: "user-base", roles: [OrganizationRoles.BASE] },
+    { userId: "user-self", roles: [OrganizationRoles.SELF_SERVICE] },
+  ];
+
+  /** The workspace, a booking in `status` and every member. */
+  function arrange(
+    status: string,
+    toggles: object = {
+      ...ALL_TOGGLES_OFF,
+      baseUserCanSeeBookings: true,
+      selfServiceCanSeeBookings: true,
+    }
+  ) {
+    vi.mocked(db.organization.findUnique).mockResolvedValue(toggles as never);
+    vi.mocked(db.booking.findFirst).mockResolvedValue({
+      status,
+      creatorId: AUTHOR,
+      custodianUserId: AUTHOR,
+      custodianTeamMember: null,
+    } as never);
+    // Reset, so no one-off answer queued by an earlier test leaks in.
+    vi.mocked(db.userOrganization.findMany)
+      .mockReset()
+      .mockResolvedValue(members as never);
+  }
+
+  const args = {
+    organizationId: ORG,
+    bookingId: "booking-1",
+    authorUserId: AUTHOR,
+  };
+
+  it("reaches owners, admins and managers, never the author, Base or Self Service", async () => {
+    // Base and Self Service may see every booking here, so only their role
+    // keeps them out of the group.
+    arrange("RESERVED");
+
+    expect(await getBookingAdminsGroupUserIds(args)).toEqual([
+      "user-owner",
+      "user-admin",
+      "user-manager",
     ]);
+  });
+
+  it("follows the draft rule: on a draft only its creator and custodian, so nobody here", async () => {
+    arrange("DRAFT");
+
+    expect(await getBookingAdminsGroupUserIds(args)).toEqual([]);
+  });
+
+  it("answers null when the author may not comment, so the group stays text", async () => {
+    arrange("RESERVED");
+    vi.mocked(db.userOrganization.findMany).mockResolvedValue(
+      members.filter(({ userId }) => userId !== AUTHOR) as never
+    );
+
+    expect(await getBookingAdminsGroupUserIds(args)).toBeNull();
   });
 });

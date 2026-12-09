@@ -42,7 +42,13 @@ import { db } from "~/database/db.server";
 import { ShelfError } from "~/utils/error";
 import type { ErrorLabel } from "~/utils/error";
 import { Logger } from "~/utils/logger";
-import { extractMentionedUserIds } from "~/utils/mention-markdoc";
+import {
+  extractMentionedUserIds,
+  MENTION_GROUP_PICK_PREFIX,
+  MENTION_GROUPS,
+  mentionedThroughGroup,
+} from "~/utils/mention-markdoc";
+import type { MentionGroup } from "~/utils/mention-markdoc";
 import { filterUsersInOrg } from "~/utils/org-validation.server";
 import type { OrgValidationTxClient } from "~/utils/org-validation.server";
 import { QueueNames, scheduler } from "~/utils/scheduler.server";
@@ -50,6 +56,7 @@ import { resolveUserDisplayName } from "~/utils/user";
 import {
   canBeMentioned,
   hasMentionRule,
+  listAdminsGroupUserIds,
   listMentionableUserIds,
 } from "./mention-eligibility.server";
 import type {
@@ -545,27 +552,39 @@ async function buildBookingMentionPush({
   recipientUserId,
   authorUserId,
   bookingId,
+  bookingNoteId,
 }: {
   organizationId: string;
   recipientUserId: string;
   authorUserId: string;
   bookingId: string;
+  bookingNoteId: string | null;
 }): Promise<PushMessage | null> {
-  const [booking, names] = await Promise.all([
+  const [booking, names, note] = await Promise.all([
     db.booking.findFirst({
       where: { id: bookingId, organizationId },
       select: { name: true },
     }),
     getMentionNames({ organizationId, userIds: [authorUserId] }),
+    bookingNoteId
+      ? db.bookingNote.findFirst({
+          where: { id: bookingNoteId, bookingId, booking: { organizationId } },
+          select: { content: true },
+        })
+      : Promise.resolve(null),
   ]);
   if (!booking) return null;
 
+  const group = note
+    ? mentionedThroughGroup({ content: note.content, recipientUserId })
+    : null;
   return {
     ...PUSH_MESSAGES.BOOKING_MENTION({
       bookingId,
       organizationId,
       bookingName: booking.name,
       authorName: names[authorUserId],
+      groupName: group ? MENTION_GROUPS[group].name : undefined,
     }),
     userIds: [recipientUserId],
   };
@@ -608,7 +627,9 @@ export async function deliverNotification({
       actorUserId: true,
       createdAt: true,
       pushQueuedAt: true,
-      mention: { select: { authorUserId: true, bookingId: true } },
+      mention: {
+        select: { authorUserId: true, bookingId: true, bookingNoteId: true },
+      },
     },
   });
   if (!notification || notification.pushQueuedAt) return;
@@ -637,6 +658,7 @@ export async function deliverNotification({
       push = await buildBookingMentionPush({
         ...target,
         authorUserId: mention.authorUserId,
+        bookingNoteId: mention.bookingNoteId,
       });
     }
   }
@@ -984,6 +1006,61 @@ export async function getBookingMentionPickerUserIds({
   authorUserId: string;
   candidateUserIds?: readonly string[];
 }): Promise<string[]> {
+  const context = await loadBookingMentionContext({
+    organizationId,
+    bookingId,
+    authorUserId,
+    candidateUserIds,
+    withCommentAuthors: true,
+  });
+  if (!context) return [];
+  return listMentionableUserIds(context);
+}
+
+/**
+ * Who the `@Admins` group mention reaches on a booking comment, by the same
+ * rule as a named mention, whatever the author's picker shows.
+ *
+ * @param args.organizationId - The author's (validated) workspace
+ * @param args.bookingId - The booking the comment is on
+ * @param args.authorUserId - Who writes the comment
+ * @returns `null` when the author may not mention anyone on the booking (or
+ *   the booking or author is not in the workspace), else the user ids it
+ *   reaches, possibly none
+ * @throws {ShelfError} If a database read fails
+ */
+export async function getBookingAdminsGroupUserIds(args: {
+  organizationId: string;
+  bookingId: string;
+  authorUserId: string;
+}): Promise<string[] | null> {
+  const context = await loadBookingMentionContext({
+    ...args,
+    withCommentAuthors: false,
+  });
+  return context ? listAdminsGroupUserIds(context) : null;
+}
+
+/**
+ * Loads what the booking mention rules read: the workspace switches, the
+ * booking, the members (optionally only some) and the comment authors.
+ *
+ * @returns `null` when the booking or the author is not in the workspace
+ * @throws {ShelfError} If a database read fails
+ */
+async function loadBookingMentionContext({
+  organizationId,
+  bookingId,
+  authorUserId,
+  candidateUserIds,
+  withCommentAuthors,
+}: {
+  organizationId: string;
+  bookingId: string;
+  authorUserId: string;
+  candidateUserIds?: readonly string[];
+  withCommentAuthors: boolean;
+}) {
   try {
     const [workspace, booking, memberships, comments] = await Promise.all([
       db.organization.findUnique({
@@ -1003,32 +1080,34 @@ export async function getBookingMentionPickerUserIds({
         },
         select: { userId: true, roles: true },
       }),
-      db.bookingNote.findMany({
-        where: {
-          bookingId,
-          booking: { organizationId },
-          type: "COMMENT",
-          userId: { not: null },
-        },
-        select: { userId: true },
-        distinct: ["userId"],
-      }),
+      withCommentAuthors
+        ? db.bookingNote.findMany({
+            where: {
+              bookingId,
+              booking: { organizationId },
+              type: "COMMENT",
+              userId: { not: null },
+            },
+            select: { userId: true },
+            distinct: ["userId"],
+          })
+        : Promise.resolve([]),
     ]);
 
     const members: MentionMember[] = memberships;
     const author = members.find((member) => member.userId === authorUserId);
-    if (!workspace || !booking || !author) return [];
+    if (!workspace || !booking || !author) return null;
 
     const settings: MentionWorkspace = workspace;
-    return listMentionableUserIds({
+    return {
       author,
       members,
-      record: { kind: "booking", ...booking },
+      record: { kind: "booking" as const, ...booking },
       workspace: settings,
       commentAuthorIds: comments.flatMap(({ userId }) =>
         userId ? [userId] : []
       ),
-    });
+    };
   } catch (cause) {
     throw new ShelfError({
       cause,
@@ -1046,29 +1125,67 @@ export type MentionPickerUser = {
   name: string;
 };
 
+/** One group an author's mention picker offers. */
+export type MentionPickerGroup = {
+  /** What the editor submits for it: `group:admins`. */
+  id: string;
+  /** The group's name, "Admins". */
+  name: string;
+  /** Who the group is, in words; never a list of its members. */
+  description: string;
+};
+
+/** What an author's mention picker offers on a booking comment. */
+export type BookingMentionPicker = {
+  /** The people, sorted by name. */
+  users: MentionPickerUser[];
+  /** The groups, offered whenever the author may mention anyone here. */
+  groups: MentionPickerGroup[];
+};
+
 /**
- * The people an author's picker offers on a booking comment, with the names
- * to show, sorted by name. Only the id and the display name leave the server:
- * no role, email or picture.
+ * What an author's picker offers on a booking comment: the people, with the
+ * names to show and sorted by name, and the groups. Only the id and the
+ * display name of a person leave the server: no role, email or picture. A
+ * group carries its name and a description, never who is in it.
  *
  * @param args.organizationId - The author's (validated) workspace
  * @param args.bookingId - The booking the comment is on
  * @param args.authorUserId - Who writes the comment
- * @returns The offered people; empty for the same reasons as
- *   {@link getBookingMentionPickerUserIds}
+ * @returns The offered people and groups; both empty when the author may not
+ *   mention anyone on the booking
  * @throws {ShelfError} If a database read fails
  */
-export async function getBookingMentionPickerUsers(args: {
+export async function getBookingMentionPicker(args: {
   organizationId: string;
   bookingId: string;
   authorUserId: string;
-}): Promise<MentionPickerUser[]> {
-  const userIds = await getBookingMentionPickerUserIds(args);
+}): Promise<BookingMentionPicker> {
+  const context = await loadBookingMentionContext({
+    ...args,
+    withCommentAuthors: true,
+  });
+  if (!context) return { users: [], groups: [] };
+
+  const userIds = listMentionableUserIds(context);
+  // The group is offered whenever the author may mention anyone, even when
+  // it reaches nobody: who is in it is never shown.
+  const groups: MentionPickerGroup[] =
+    listAdminsGroupUserIds(context) === null
+      ? []
+      : (Object.keys(MENTION_GROUPS) as MentionGroup[]).map((group) => ({
+          id: `${MENTION_GROUP_PICK_PREFIX}${group}`,
+          name: MENTION_GROUPS[group].name,
+          description: MENTION_GROUPS[group].description,
+        }));
   const names = await getMentionNames({
     organizationId: args.organizationId,
     userIds,
   });
-  return userIds
-    .map((id) => ({ id, name: names[id] }))
-    .sort((a, b) => a.name.localeCompare(b.name));
+  return {
+    users: userIds
+      .map((id) => ({ id, name: names[id] }))
+      .sort((a, b) => a.name.localeCompare(b.name)),
+    groups,
+  };
 }

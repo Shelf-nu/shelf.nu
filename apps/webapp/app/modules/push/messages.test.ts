@@ -279,6 +279,21 @@ describe("PUSH_MESSAGES", () => {
   });
 });
 
+describe("mention push through a group", () => {
+  it("names the group instead of the reader, and stays generic", () => {
+    const message = PUSH_MESSAGES.BOOKING_MENTION({
+      ...BOOKING,
+      authorName: "ZZ Author",
+      groupName: "Admins",
+    });
+
+    expect(message.title).toBe(
+      `💬 Admins were mentioned (${BOOKING.bookingName})`
+    );
+    expect(message.body).toBe("ZZ Author mentioned Admins in a comment.");
+  });
+});
+
 describe("overdue reminder push", () => {
   it("says the booking is still overdue and when it was due", () => {
     expect(MESSAGES.BOOKING_OVERDUE_REMINDER).toEqual({

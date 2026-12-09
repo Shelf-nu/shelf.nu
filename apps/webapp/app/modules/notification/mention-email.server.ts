@@ -38,6 +38,7 @@ import type { MentionEmailProps } from "~/emails/mention-digest";
 import { resolveUserFormatPrefsById } from "~/utils/date-format.server";
 import { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
+import { MENTION_GROUPS, mentionedThroughGroup } from "~/utils/mention-markdoc";
 import { sanitizeNoteContent } from "~/utils/note-sanitizer.server";
 import { resolveUserGreetingName } from "~/utils/user";
 import {
@@ -154,11 +155,13 @@ export async function deliverMentionEmail(
     const content =
       mention?.bookingNoteId && contentByNoteId.get(mention.bookingNoteId);
     if (!mention || !content) return [];
+    const group = mentionedThroughGroup({ content, recipientUserId });
     return [
       {
         id: notification.id,
         authorName: authorNames[mention.authorUserId],
         text: sanitizeNoteContent(content, prefs, { mentionNames }),
+        groupName: group ? MENTION_GROUPS[group].name : null,
       },
     ];
   });
@@ -173,7 +176,11 @@ export async function deliverMentionEmail(
       organizationId,
       bookingId,
       bookingName: booking.name,
-      comments: comments.map(({ authorName, text }) => ({ authorName, text })),
+      comments: comments.map(({ authorName, text, groupName }) => ({
+        authorName,
+        text,
+        groupName,
+      })),
       customEmailFooter: booking.organization.customEmailFooter,
     };
     return {

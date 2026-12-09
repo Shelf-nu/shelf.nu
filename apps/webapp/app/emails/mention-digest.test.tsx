@@ -72,4 +72,31 @@ describe("mention email", () => {
     expect(html).not.toContain("<img src=x");
     expect(html).toContain("&lt;img src=x");
   });
+
+  it("names the group when every comment reached the reader through it", () => {
+    const text = mentionEmailText({
+      ...props,
+      comments: [
+        {
+          authorName: "Robin",
+          text: "@Admins please check",
+          groupName: "Admins",
+        },
+      ],
+    });
+
+    expect(text).toContain("Admins were mentioned in a comment on the booking");
+  });
+
+  it("says you when any comment named the reader", () => {
+    const text = mentionEmailText({
+      ...props,
+      comments: [
+        { authorName: "Robin", text: "@Admins check", groupName: "Admins" },
+        { authorName: "Robin", text: "@Sam check", groupName: null },
+      ],
+    });
+
+    expect(text).toContain("You were mentioned in 2 comments");
+  });
 });

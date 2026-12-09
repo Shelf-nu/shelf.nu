@@ -71,6 +71,11 @@ type AssetReminderPushContext = {
 type BookingMentionPushContext = BookingPushContext & {
   /** The comment author's display name. */
   authorName: string;
+  /**
+   * The group the recipient was reached through (e.g. "Admins"), when the
+   * comment mentions the group and not them by name.
+   */
+  groupName?: string;
 };
 
 /**
@@ -283,8 +288,10 @@ export const PUSH_MESSAGES: {
   BOOKING_MENTION: (c) => ({
     organizationId: c.organizationId,
     category: "mentions",
-    title: `💬 You were mentioned (${c.bookingName})`,
-    body: `${c.authorName} mentioned you in a comment.`,
+    title: c.groupName
+      ? `💬 ${c.groupName} were mentioned (${c.bookingName})`
+      : `💬 You were mentioned (${c.bookingName})`,
+    body: `${c.authorName} mentioned ${c.groupName ?? "you"} in a comment.`,
     url: bookingUrl(c),
   }),
 };

@@ -1,7 +1,11 @@
 import { formatDate, type ResolvedFormatPrefs } from "./date-format";
 import { MENTION_UNRESOLVED_NAME } from "./markdoc.config";
 import { cleanMarkdownFormatting } from "./markdown-cleaner";
-import { MENTION_TAG_NAME } from "./mention-markdoc";
+import {
+  isMentionGroup,
+  MENTION_GROUPS,
+  MENTION_TAG_NAME,
+} from "./mention-markdoc";
 
 /** What {@link sanitizeNoteContent} needs besides the content. */
 export type SanitizeNoteContentOptions = {
@@ -109,6 +113,9 @@ const sanitizeMarkdocTags = (
           return newText || oldText;
         }
         case MENTION_TAG_NAME: {
+          if (isMentionGroup(attrs.group)) {
+            return `@${MENTION_GROUPS[attrs.group].name}`;
+          }
           const id = attrs.id ?? "";
           const name =
             mentionNames && Object.hasOwn(mentionNames, id)

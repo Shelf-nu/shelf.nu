@@ -13,6 +13,7 @@ import type { loader } from "~/routes/_layout+/bookings.$bookingId.activity";
 import { isFormProcessing } from "~/utils/form";
 import {
   buildNoteContentWithMentions,
+  mentionGroupFromPick,
   isMentionUserId,
 } from "~/utils/mention-markdoc";
 import { BookingActionsDropdown } from "./actions-dropdown";
@@ -43,6 +44,10 @@ function optimisticNoteContent(formData: FormData): string {
     content,
     mentionUserIds,
     allowedUserIds: mentionUserIds.filter(isMentionUserId),
+    allowedGroups: mentionUserIds.flatMap((entry) => {
+      const group = mentionGroupFromPick(entry);
+      return group ? [group] : [];
+    }),
   }).content;
 }
 
