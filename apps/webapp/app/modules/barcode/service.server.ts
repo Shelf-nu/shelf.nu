@@ -748,7 +748,8 @@ export function assertBarcodeCountWithinLimit({
   barcodes,
   item,
 }: {
-  barcodes: { id?: string }[];
+  /** `value` is listed so any barcode shape is accepted, with or without an id. */
+  barcodes: { id?: string; value?: string }[];
   item: "new" | "existing";
 }): void {
   const refuse = (title: string, message: string) => {
