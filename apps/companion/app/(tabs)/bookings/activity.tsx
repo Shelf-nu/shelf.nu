@@ -4,8 +4,13 @@
  *
  * Opened from the booking screen, from an inbox row, from a mention push
  * (`/bookings/:id/activity`) and from a link to that page. The booking comes
- * from `?id=`. Mention chips read as plain `@Name` text, with the current
- * names the server sends beside the notes.
+ * from `?id=`. With `?comment=<noteId>` (an inbox row, or a link that names
+ * a comment) the screen scrolls that comment into view, moves screen-reader
+ * focus to it and tints it for a moment; the tint fades, or just goes with
+ * Reduce Motion on. A comment that is not in the activity leaves the reader
+ * at the top. Mentions read as `@Name` chips, with the current names the
+ * server sends beside the notes. Each note shows how long ago it was written,
+ * as the web inbox does, with the exact time for screen readers.
  *
  * Seeing the activity is reading its comments: once it shows with unread
  * mentions, the screen marks the reader's notifications about the booking
@@ -18,14 +23,18 @@ import {
   memo,
   type ComponentRef,
   useCallback,
+  useEffect,
   useMemo,
   useReducer,
   useRef,
   useState,
 } from "react";
 import {
+  AccessibilityInfo,
   ActivityIndicator,
   Alert,
+  Animated,
+  findNodeHandle,
   FlatList,
   KeyboardAvoidingView,
   Platform,
@@ -51,6 +60,13 @@ import {
   type ActivityRow,
 } from "@/lib/booking-activity-view";
 import { markBookingDirty } from "@/lib/booking-refresh";
+import {
+  LINKED_COMMENT_HIGHLIGHT_MS,
+  MAX_COMMENT_SCROLL_ATTEMPTS,
+  linkedCommentStep,
+  readLinkedCommentParam,
+} from "@/lib/comment-link";
+import { useReducedMotion } from "@/lib/a11y";
 import { borderRadius, fontSize, formatStatus, spacing } from "@/lib/constants";
 import { createStyles } from "@/lib/create-styles";
 import type { CommentSubmission } from "@/lib/mentions";
@@ -58,7 +74,13 @@ import { markdocToSegments } from "@/lib/note-plain-text";
 import { useOrg } from "@/lib/org-context";
 import { getActiveServer } from "@/lib/server/active-server";
 import { useTheme } from "@/lib/theme-context";
+import { timeAgo } from "@/lib/time-ago";
 import { useDateFormatter } from "@/lib/use-date-formatter";
+
+/** How long the linked comment's tint takes to fade once its time is up. */
+const HIGHLIGHT_FADE_MS = 600;
+/** How long to wait for the list to lay out rows before scrolling again. */
+const SCROLL_RETRY_MS = 120;
 
 export default function BookingActivityScreen() {
   return (
@@ -69,7 +91,11 @@ export default function BookingActivityScreen() {
 }
 
 function BookingActivityContent() {
-  const { id } = useLocalSearchParams<{ id?: string }>();
+  const { id, comment } = useLocalSearchParams<{
+    id?: string;
+    comment?: string;
+  }>();
+  const linkedId = readLinkedCommentParam(comment);
   const { currentOrg } = useOrg();
   const orgId = currentOrg?.id ?? null;
   const styles = useStyles();
@@ -82,6 +108,82 @@ function BookingActivityContent() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const keyboardViewRef = useRef<ComponentRef<typeof View>>(null);
   const [keyboardOffset, setKeyboardOffset] = useState(0);
+  const listRef = useRef<FlatList<ActivityRow>>(null);
+  // The linked comment already opened (or found missing), so a refresh of
+  // the activity never scrolls the reader back to it.
+  const openedRef = useRef<string | null>(null);
+  const scrollAttemptsRef = useRef(0);
+  const [highlighted, setHighlighted] = useState<string | null>(null);
+  const reduceMotion = useReducedMotion();
+
+  const rows = useMemo(
+    () => (state.kind === "loaded" ? toActivityRows(state.activity) : null),
+    [state]
+  );
+
+  /** Scrolls the row at `index` to the middle of the list. */
+  const scrollToRow = useCallback(
+    (index: number) => {
+      listRef.current?.scrollToIndex({
+        index,
+        viewPosition: 0.5,
+        animated: !reduceMotion,
+      });
+    },
+    [reduceMotion]
+  );
+
+  useEffect(() => {
+    if (!rows) return;
+    const step = linkedCommentStep({
+      rows,
+      linkedId,
+      openedId: openedRef.current,
+    });
+    if (step.kind === "none") return;
+    openedRef.current = step.noteId;
+    if (step.kind === "missing") return;
+    scrollAttemptsRef.current = 0;
+    // After this frame's layout, so the list has its first rows measured.
+    const frame = requestAnimationFrame(() => scrollToRow(step.index));
+    setHighlighted(step.noteId);
+    return () => cancelAnimationFrame(frame);
+  }, [rows, linkedId, scrollToRow]);
+
+  // The tint's own timer, apart from the effect above: a refresh of the
+  // activity must not cancel the fade.
+  useEffect(() => {
+    if (!highlighted) return;
+    const timer = setTimeout(
+      () => setHighlighted(null),
+      LINKED_COMMENT_HIGHLIGHT_MS
+    );
+    return () => clearTimeout(timer);
+  }, [highlighted]);
+
+  /**
+   * A row the list has not laid out yet: jump near it by the average row
+   * height, then try again, a few times at most. After that the reader stays
+   * where the list is.
+   */
+  const onScrollToIndexFailed = useCallback(
+    ({
+      index,
+      averageItemLength,
+    }: {
+      index: number;
+      averageItemLength: number;
+    }) => {
+      scrollAttemptsRef.current += 1;
+      if (scrollAttemptsRef.current > MAX_COMMENT_SCROLL_ATTEMPTS) return;
+      listRef.current?.scrollToOffset({
+        offset: averageItemLength * index,
+        animated: false,
+      });
+      setTimeout(() => scrollToRow(index), SCROLL_RETRY_MS);
+    },
+    [scrollToRow]
+  );
 
   /**
    * The keyboard offset is where this view starts in the window: the status
@@ -179,6 +281,7 @@ function BookingActivityContent() {
   }
 
   const { activity, refreshError } = state;
+  const shownRows = rows ?? [];
   return (
     <View
       ref={keyboardViewRef}
@@ -207,10 +310,12 @@ function BookingActivityContent() {
           </View>
         ) : null}
         <FlatList
+          ref={listRef}
           style={styles.flex}
           contentContainerStyle={styles.list}
-          data={toActivityRows(activity)}
+          data={shownRows}
           keyExtractor={(row) => row.id}
+          onScrollToIndexFailed={onScrollToIndexFailed}
           keyboardShouldPersistTaps="handled"
           refreshControl={
             <RefreshControl refreshing={isRefreshing} onRefresh={refresh} />
@@ -223,8 +328,14 @@ function BookingActivityContent() {
             ) : undefined
           }
           ListEmptyComponent={<Text style={styles.empty}>No activity yet</Text>}
+          extraData={highlighted}
           renderItem={({ item }) => (
-            <ActivityNote row={item} activity={activity} />
+            <ActivityNote
+              row={item}
+              activity={activity}
+              highlighted={item.id === highlighted}
+              reduceMotion={reduceMotion}
+            />
           )}
         />
       </KeyboardAvoidingView>
@@ -232,17 +343,57 @@ function BookingActivityContent() {
   );
 }
 
-/** One note of the activity. */
+/**
+ * One note of the activity.
+ *
+ * @param props.highlighted - The note is the comment a link opened: tinted
+ *   now, the tint fading once this turns false
+ * @param props.reduceMotion - Drop the tint at once instead of fading it
+ */
 const ActivityNote = memo(function ActivityNote({
   row,
   activity,
+  highlighted,
+  reduceMotion,
 }: {
   row: ActivityRow;
   activity: BookingActivityResponse;
+  highlighted: boolean;
+  reduceMotion: boolean;
 }) {
   const styles = useStyles();
   const { colors } = useTheme();
   const { formatDateTime, formatDate } = useDateFormatter();
+  const noteRef = useRef<ComponentRef<typeof View>>(null);
+  const tint = useRef(new Animated.Value(highlighted ? 1 : 0)).current;
+  // Whether this note has been tinted, so only a tinted note ever fades.
+  const wasHighlightedRef = useRef(false);
+
+  useEffect(() => {
+    if (highlighted) {
+      wasHighlightedRef.current = true;
+      tint.setValue(1);
+      // Screen readers start at the comment the link opened.
+      const node = noteRef.current ? findNodeHandle(noteRef.current) : null;
+      if (node) AccessibilityInfo.setAccessibilityFocus(node);
+      return;
+    }
+    if (!wasHighlightedRef.current || reduceMotion) {
+      // Never tinted, a fade cut short, or Reduce Motion on: the tint goes
+      // at once, with no animation.
+      wasHighlightedRef.current = false;
+      tint.setValue(0);
+      return;
+    }
+    wasHighlightedRef.current = false;
+    const fade = Animated.timing(tint, {
+      toValue: 0,
+      duration: HIGHLIGHT_FADE_MS,
+      useNativeDriver: true,
+    });
+    fade.start();
+    return () => fade.stop();
+  }, [highlighted, reduceMotion, tint]);
   const baseUrl = getActiveServer().baseUrl;
   const segments = useMemo(
     () =>
@@ -263,9 +414,15 @@ const ActivityNote = memo(function ActivityNote({
 
   return (
     <View
+      ref={noteRef}
       style={[styles.note, row.isUpdate && styles.noteUpdate]}
       testID={`activity-note-${row.id}`}
     >
+      <Animated.View
+        pointerEvents="none"
+        style={[styles.noteTint, { opacity: tint }]}
+        testID={highlighted ? "activity-note-highlighted" : undefined}
+      />
       <View style={styles.noteHeader}>
         <View style={styles.noteAuthor}>
           <Ionicons
@@ -275,7 +432,12 @@ const ActivityNote = memo(function ActivityNote({
           />
           <Text style={styles.noteAuthorName}>{row.authorName}</Text>
         </View>
-        <Text style={styles.noteTime}>{formatDateTime(row.createdAt)}</Text>
+        <Text
+          style={styles.noteTime}
+          accessibilityLabel={formatDateTime(row.createdAt)}
+        >
+          {timeAgo(row.createdAt)}
+        </Text>
       </View>
       <LinkedParagraph
         text={row.content}
@@ -344,6 +506,19 @@ const useStyles = createStyles((colors) => ({
   noteUpdate: {
     borderColor: colors.borderLight,
     backgroundColor: colors.backgroundTertiary,
+  },
+  // Over the note's own border, under its text: the web's primary-50 fill
+  // and primary-300 border.
+  noteTint: {
+    position: "absolute",
+    top: -1,
+    left: -1,
+    right: -1,
+    bottom: -1,
+    borderRadius: borderRadius.lg,
+    borderWidth: 1,
+    borderColor: colors.primaryLight,
+    backgroundColor: colors.primaryBg,
   },
   noteHeader: {
     flexDirection: "row",

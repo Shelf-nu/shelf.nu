@@ -104,6 +104,8 @@ beforeEach(() => {
   } as never);
   vi.mocked(openNotification).mockResolvedValue({
     path: "/bookings/booking-1/activity?comment=note-1",
+    bookingId: "booking-1",
+    noteId: "note-1",
   });
 });
 
@@ -130,7 +132,11 @@ describe("opening a notification row", () => {
   });
 
   it("goes back to the inbox when the reader may not open the booking", async () => {
-    vi.mocked(openNotification).mockResolvedValue({ path: null });
+    vi.mocked(openNotification).mockResolvedValue({
+      path: null,
+      bookingId: null,
+      noteId: null,
+    });
     renderInbox(row);
 
     await userEvent.click(await screen.findByRole("link"));

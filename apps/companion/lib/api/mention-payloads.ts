@@ -219,8 +219,10 @@ function readNotificationItem(value: unknown): NotificationItem | null {
     const b = record(item.booking);
     const bookingId = str(b?.id);
     const name = str(b?.name);
-    if (bookingId === undefined || name === undefined) return null;
-    booking = { id: bookingId, name };
+    const noteId = strOrNull(b?.noteId);
+    if (bookingId === undefined || name === undefined || noteId === undefined)
+      return null;
+    booking = { id: bookingId, name, noteId };
   }
   return {
     id,
@@ -263,13 +265,18 @@ export function readNotifications(body: unknown): NotificationsResponse | null {
  * Reads `POST /api/mobile/notifications` with `intent: "open"`.
  *
  * @param body - The parsed JSON body
- * @returns The booking to open, or null when the body is not the shape
+ * @returns The booking and comment to open, or null when the body is not
+ *   the shape
  */
 export function readOpenNotification(
   body: unknown
 ): OpenNotificationResponse | null {
-  const bookingId = strOrNull(record(body)?.bookingId);
-  return bookingId === undefined ? null : { bookingId };
+  const answer = record(body);
+  const bookingId = strOrNull(answer?.bookingId);
+  const noteId = strOrNull(answer?.noteId);
+  return bookingId === undefined || noteId === undefined
+    ? null
+    : { bookingId, noteId };
 }
 
 /**

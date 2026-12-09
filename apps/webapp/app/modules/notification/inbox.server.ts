@@ -58,11 +58,17 @@ export type NotificationInboxItem = {
    */
   groupName: string | null;
   /**
-   * The booking the comment is on, and the in-app path that opens the
-   * comment itself on its activity page, while the recipient may read that
-   * activity; `null` when they may not (or it can no longer be found).
+   * The booking the comment is on, the comment's note id (`null` when the
+   * row names no comment) and the in-app path that opens that comment on the
+   * activity page, while the recipient may read that activity; `null` when
+   * they may not (or it can no longer be found).
    */
-  booking: { id: string; name: string; path: string } | null;
+  booking: {
+    id: string;
+    name: string;
+    noteId: string | null;
+    path: string;
+  } | null;
   /** The comment as short plain text; only set while `booking` is. */
   excerpt: string | null;
 };
@@ -304,6 +310,7 @@ export async function getNotificationInbox({
           notificationId: row.id,
           booking,
           note,
+          noteId: mention.bookingNoteId,
           path: inboxRowPath({
             bookingId: booking.id,
             noteId: mention.bookingNoteId,
@@ -326,7 +333,7 @@ export async function getNotificationInbox({
         : Promise.resolve(null),
     ]);
     const shownById = new Map(
-      readable.map(({ notificationId, booking, note, path }) => {
+      readable.map(({ notificationId, booking, note, noteId, path }) => {
         const group = note
           ? mentionedThroughGroup({
               content: note.content,
@@ -336,7 +343,7 @@ export async function getNotificationInbox({
         return [
           notificationId,
           {
-            booking: { id: booking.id, name: booking.name, path },
+            booking: { id: booking.id, name: booking.name, noteId, path },
             groupName: group ? MENTION_GROUPS[group].name : null,
             excerpt:
               note && prefs
@@ -415,6 +422,16 @@ export async function markAllNotificationsRead({
   }
 }
 
+/** Where an opened notification leads; every field `null` when nowhere. */
+export type OpenedNotification = {
+  /** The in-app path (the web page opens it). */
+  path: string | null;
+  /** The booking whose activity it opens. */
+  bookingId: string | null;
+  /** The comment to show on that activity, when the row names one. */
+  noteId: string | null;
+};
+
 /**
  * Opens one of the caller's notifications: marks it read and answers where
  * it leads, the comment on its booking's activity page. The booking and the
@@ -425,7 +442,9 @@ export async function markAllNotificationsRead({
  * @param args.userId - The signed-in person; only their own row matches
  * @param args.organizationId - Their current workspace
  * @param args.notificationId - The row they opened, from request input
- * @returns The in-app path to open, or `null` when the row is not theirs,
+ * @returns The in-app path to open, with the booking and the comment's note
+ *   id it names (for the phone, which opens them on its own screen); all
+ *   `null` when the row is not theirs,
  *   its booking is gone, or they may not read its activity
  * @throws {ShelfError} If a database call fails
  */
@@ -437,8 +456,12 @@ export async function openNotification({
   userId: string;
   organizationId: string;
   notificationId: string;
-}): Promise<{ path: string | null }> {
-  let path: string | null = null;
+}): Promise<OpenedNotification> {
+  let opened: OpenedNotification = {
+    path: null,
+    bookingId: null,
+    noteId: null,
+  };
   try {
     const row = await db.notification.findFirst({
       where: { id: notificationId, recipientUserId: userId, organizationId },
@@ -474,10 +497,14 @@ export async function openNotification({
           authorUserId: mention.authorUserId,
         })
       ) {
-        path = inboxRowPath({
+        opened = {
+          path: inboxRowPath({
+            bookingId: booking.id,
+            noteId: mention.bookingNoteId,
+          }),
           bookingId: booking.id,
           noteId: mention.bookingNoteId,
-        });
+        };
       }
     }
   } catch (cause) {
@@ -494,7 +521,7 @@ export async function openNotification({
     organizationId,
     notificationIds: [notificationId],
   });
-  return { path };
+  return opened;
 }
 
 /**

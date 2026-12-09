@@ -76,6 +76,7 @@ export const LINK_ID_PARAMS: readonly string[] = [
   "auditId",
   "bookingId",
   "orgId",
+  "comment",
 ];
 
 /**

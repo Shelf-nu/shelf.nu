@@ -3,11 +3,13 @@
  * workspace, newest first, as the web inbox lists them.
  *
  * Opened from the bell in the Home header. Tapping an unread row marks it
- * read on the server (`intent: "open"`, which answers the booking from the
- * stored row) and opens that booking's activity; a read row opens it
- * directly. "Mark all as read" marks every row. A row for a booking the
- * reader can no longer open names none and opens nothing; tapping it marks
- * it read. Older rows load by the cursor the server answers.
+ * read on the server (`intent: "open"`, which answers the booking and the
+ * comment from the stored row) and opens that booking's activity at the
+ * comment; a read row opens it directly. "Mark all as read" marks every row.
+ * A row for a booking the reader can no longer open names none and opens
+ * nothing; tapping it marks it read. Older rows load by the cursor the
+ * server answers. Each row shows how long ago it arrived, as the web inbox
+ * does, with the exact time for screen readers.
  *
  * @see {@link file://../../../webapp/app/routes/api+/mobile+/notifications.ts}
  * @see {@link file://../../lib/booking-activity-view.ts} the row text
@@ -31,9 +33,11 @@ import {
 } from "@/lib/booking-activity-view";
 import { borderRadius, fontSize, spacing } from "@/lib/constants";
 import { createStyles } from "@/lib/create-styles";
+import { bookingActivityHref } from "@/lib/comment-link";
 import { pushIntoTab } from "@/lib/navigation";
 import { useOrg } from "@/lib/org-context";
 import { useTheme } from "@/lib/theme-context";
+import { timeAgo } from "@/lib/time-ago";
 import { useDateFormatter } from "@/lib/use-date-formatter";
 
 export default function NotificationsScreen() {
@@ -137,17 +141,16 @@ function NotificationsContent() {
         return;
       }
       let bookingId: string | null = item.booking.id;
+      let noteId: string | null = item.booking.noteId;
       if (item.unread) {
         showRead(item.id);
-        // The booking to open comes from the stored row on the server.
+        // The booking and comment to open come from the stored row.
         const { data } = await api.openNotification(orgId, item.id);
-        if (data) bookingId = data.bookingId;
+        if (data) ({ bookingId, noteId } = data);
       }
       if (!bookingId) return;
-      pushIntoTab(
-        "/(tabs)/bookings",
-        `/(tabs)/bookings/activity?id=${encodeURIComponent(bookingId)}`
-      );
+      // Opens the activity at the comment, as the web row's link does.
+      pushIntoTab("/(tabs)/bookings", bookingActivityHref(bookingId, noteId));
     },
     [orgId, showRead]
   );
@@ -289,7 +292,12 @@ const NotificationRow = memo(function NotificationRow({
             {text.excerpt}
           </Text>
         ) : null}
-        <Text style={styles.time}>{formatDateTime(item.createdAt)}</Text>
+        <Text
+          style={styles.time}
+          accessibilityLabel={formatDateTime(item.createdAt)}
+        >
+          {timeAgo(item.createdAt)}
+        </Text>
       </View>
       {item.booking ? (
         <Ionicons name="chevron-forward" size={16} color={colors.muted} />

@@ -2310,10 +2310,11 @@ export type NotificationItem = {
    */
   groupName: string | null;
   /**
-   * The booking the comment is on, while the reader may read its activity;
-   * null when they may not or it is gone.
+   * The booking the comment is on and the comment's note id (null when the
+   * row names no comment), while the reader may read its activity; null
+   * when they may not or it is gone.
    */
-  booking: { id: string; name: string } | null;
+  booking: { id: string; name: string; noteId: string | null } | null;
   /** Short plain text; only set while `booking` is. */
   excerpt: string | null;
 };
@@ -2332,8 +2333,15 @@ export type NotificationsResponse = {
   unreadCount: number;
 };
 
-/** Answer of `POST /api/mobile/notifications` with `intent: "open"`. */
-export type OpenNotificationResponse = { bookingId: string | null };
+/**
+ * Answer of `POST /api/mobile/notifications` with `intent: "open"`: the
+ * booking whose activity to open and the comment to show there, both null
+ * when the row leads nowhere.
+ */
+export type OpenNotificationResponse = {
+  bookingId: string | null;
+  noteId: string | null;
+};
 
 /** Answer of the inbox calls that mark rows read. */
 export type MarkedNotificationsResponse = { marked: number };

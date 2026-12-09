@@ -171,7 +171,7 @@ function shelfDestination(
     // look the id up in the workspace the app is showing.
     return webOnly("other-workspace");
   }
-  const destination = toDestination(match);
+  const destination = toDestination(match, query);
   return destination
     ? { opener: "screen", ...destination }
     : webOnly("no-screen");

@@ -157,6 +157,12 @@ test("a delivered link maps to its native screen, keeping the query", () => {
       "https://app.shelf.nu/bookings/bk_1/activity?orgId=org_b",
       "/bookings/activity?id=bk_1&orgId=org_b",
     ],
+    [
+      "https://app.shelf.nu/bookings/bk_1/activity?comment=note_1&orgId=org_b",
+      "/bookings/activity?id=bk_1&comment=note_1&orgId=org_b",
+    ],
+    // A comment that is not a plain record id refuses the whole link.
+    ["https://app.shelf.nu/bookings/bk_1/activity?comment=a%2Fb", "/"],
     ["https://app.shelf.nu/audits/au_1/overview", "/audits/au_1"],
     ["https://app.shelf.nu/audits", "/audits"],
     ["https://app.shelf.nu/qr/qr_1", "/"],

@@ -95,8 +95,13 @@ beforeEach(() => {
   vi.mocked(getNotificationInbox).mockResolvedValue({
     ...paging,
     isFirstPage: true,
+    // The service also answers the web's link; the phone gets the ids only.
     items: items.map((item) => ({
       ...item,
+      booking: item.booking && {
+        ...item.booking,
+        path: `/bookings/${item.booking.id}/activity?comment=${item.booking.noteId}`,
+      },
       createdAt: new Date(item.createdAt),
     })),
   });
@@ -193,8 +198,11 @@ describe("GET /api/mobile/notifications", () => {
 });
 
 describe("POST /api/mobile/notifications", () => {
-  it("opens a row: marks it read and answers its booking from the stored row", async () => {
-    vi.mocked(openNotification).mockResolvedValue(contract.notificationOpen);
+  it("opens a row: marks it read and answers its booking and comment from the stored row", async () => {
+    vi.mocked(openNotification).mockResolvedValue({
+      ...contract.notificationOpen,
+      path: "/bookings/booking-1/activity?comment=note-1",
+    });
 
     const { body } = answerOf(
       await action(

@@ -49,10 +49,11 @@ export type MobileNotificationItem = {
    */
   groupName: string | null;
   /**
-   * The booking the comment is on, while the reader may read its activity;
-   * `null` when they may not or it is gone. The row then names no booking.
+   * The booking the comment is on and the comment's note id (`null` when the
+   * row names no comment), while the reader may read its activity; `null`
+   * when they may not or it is gone. The row then names no booking.
    */
-  booking: { id: string; name: string } | null;
+  booking: { id: string; name: string; noteId: string | null } | null;
   /** Short plain text; only set while `booking` is. */
   excerpt: string | null;
 };
@@ -71,12 +72,13 @@ export type MobileNotificationsPayload = {
 
 /**
  * What `POST /api/mobile/notifications` answers: for `open`, the booking whose
- * activity the row leads to, read from the stored row (`null` when the row is
- * not the caller's or its booking is gone); for the other intents, how many
- * rows became read.
+ * activity the row leads to and the comment to show there, read from the
+ * stored row (both `null` when the row is not the caller's, its booking is
+ * gone or the caller may not read its activity); for the other intents, how
+ * many rows became read.
  */
 export type MobileNotificationsActionPayload =
-  | { bookingId: string | null }
+  | { bookingId: string | null; noteId: string | null }
   | { marked: number };
 
 /** The writes the inbox makes, as on the web page. */
@@ -145,7 +147,11 @@ export async function loader({ request }: LoaderFunctionArgs) {
         createdAt: item.createdAt.toISOString(),
         actorName: item.actorName,
         groupName: item.groupName,
-        booking: item.booking,
+        booking: item.booking && {
+          id: item.booking.id,
+          name: item.booking.name,
+          noteId: item.booking.noteId,
+        },
         excerpt: item.excerpt,
       })),
       perPage: inbox.perPage,
@@ -185,12 +191,12 @@ export async function action({ request }: ActionFunctionArgs) {
     let payload: MobileNotificationsActionPayload;
     if (parsed.intent === "open") {
       // The booking comes from the stored row, never from the request.
-      const { bookingId } = await openNotification({
+      const { bookingId, noteId } = await openNotification({
         userId: user.id,
         organizationId,
         notificationId: parsed.notificationId,
       });
-      payload = { bookingId };
+      payload = { bookingId, noteId };
     } else if (parsed.intent === "markAll") {
       payload = {
         marked: await markAllNotificationsRead({

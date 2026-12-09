@@ -1,0 +1,121 @@
+/**
+ * Links to one comment on a booking, as the phone reads and builds them.
+ *
+ * A link to a comment is the booking's activity page with the comment's note
+ * id in the `comment` query parameter:
+ *
+ *   /bookings/<bookingId>/activity?comment=<noteId>
+ *
+ * A mention push carries that link, an inbox row names the note id, and a
+ * tapped Shelf link can be one. Each opens the phone's activity screen with
+ * `?id=<bookingId>&comment=<noteId>`, which scrolls that comment into view and
+ * tints it for {@link LINKED_COMMENT_HIGHLIGHT_MS}.
+ *
+ * MIRROR of `apps/webapp/app/modules/booking-note/comment-link.ts`
+ * (`BOOKING_COMMENT_PARAM`, the shape `bookingCommentPath` builds) and of
+ * `LINKED_COMMENT_HIGHLIGHT_MS` in `apps/webapp/app/hooks/use-linked-comment.ts`.
+ * The server decides who may read a booking's activity; this copy only reads
+ * where to scroll. Extraction target: a pure `packages/*` mentions module
+ * (none yet).
+ *
+ * Pure on purpose (no React Native, Expo or `@/` imports) so `node:test` can
+ * load it.
+ *
+ * @see {@link file://./comment-link.test.ts}
+ * @see {@link file://../app/(tabs)/bookings/activity.tsx} the scroll and tint
+ */
+import { isPlainRecordId } from "./resource-path";
+
+/** The query parameter naming the comment to open. */
+export const BOOKING_COMMENT_PARAM = "comment";
+
+/** How long the linked comment stays tinted before the tint fades. */
+export const LINKED_COMMENT_HIGHLIGHT_MS = 3000;
+
+/**
+ * How many times the activity screen tries to scroll to a comment the list
+ * has not laid out yet before it leaves the reader at the top.
+ */
+export const MAX_COMMENT_SCROLL_ATTEMPTS = 3;
+
+/**
+ * The comment a link's query names.
+ *
+ * @param query - The query string, without its `?`
+ * @returns The note id, or null when the link names none or names something
+ *   that is not a plain record id
+ */
+export function readLinkedCommentId(query: string): string | null {
+  const value = new URLSearchParams(query).get(BOOKING_COMMENT_PARAM)?.trim();
+  return value && isPlainRecordId(value) ? value : null;
+}
+
+/**
+ * The comment the activity screen's own `comment` route parameter names.
+ *
+ * @param value - The parameter as the router hands it (a string, a repeated
+ *   parameter's list, or nothing)
+ * @returns The note id, or null when it is absent or not a plain record id
+ */
+export function readLinkedCommentParam(value: unknown): string | null {
+  const first = Array.isArray(value) ? value[0] : value;
+  if (typeof first !== "string") return null;
+  const id = first.trim();
+  return id && isPlainRecordId(id) ? id : null;
+}
+
+/**
+ * The phone route of a booking's activity, opened at one comment when a note
+ * id is given.
+ *
+ * @param bookingId - The booking
+ * @param noteId - The comment to open, or null for the top of the activity
+ * @returns The route, e.g. `/(tabs)/bookings/activity?id=b1&comment=n1`
+ */
+export function bookingActivityHref(
+  bookingId: string,
+  noteId?: string | null
+): `/(tabs)/bookings/activity?id=${string}` {
+  const query = new URLSearchParams({ id: bookingId });
+  if (noteId) query.set(BOOKING_COMMENT_PARAM, noteId);
+  return `/(tabs)/bookings/activity?id=${query.toString().slice("id=".length)}`;
+}
+
+/** What the activity screen does with the comment a link names. */
+export type LinkedCommentStep =
+  /** No link, or this comment was already opened: leave the list alone. */
+  | { kind: "none" }
+  /** Scroll the row at `index` into view and tint it. */
+  | { kind: "open"; noteId: string; index: number }
+  /**
+   * The answer has no such comment (deleted, or never on this booking): stay
+   * at the top, and never try again for it.
+   */
+  | { kind: "missing"; noteId: string };
+
+/**
+ * Decides what to do with a linked comment once the activity has loaded.
+ *
+ * Runs once per comment id: a refresh of the activity (after posting, or the
+ * pull to refresh) never scrolls the reader back to it.
+ *
+ * @param args.rows - The rows the list shows, in order
+ * @param args.linkedId - The note id the screen was opened with, or null
+ * @param args.openedId - The note id already opened (or found missing)
+ * @returns The step to take
+ */
+export function linkedCommentStep({
+  rows,
+  linkedId,
+  openedId,
+}: {
+  rows: readonly { id: string }[];
+  linkedId: string | null;
+  openedId: string | null;
+}): LinkedCommentStep {
+  if (!linkedId || linkedId === openedId) return { kind: "none" };
+  const index = rows.findIndex((row) => row.id === linkedId);
+  return index === -1
+    ? { kind: "missing", noteId: linkedId }
+    : { kind: "open", noteId: linkedId, index };
+}

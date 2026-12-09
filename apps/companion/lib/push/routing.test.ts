@@ -134,16 +134,29 @@ test("the workspace comes from ?orgId= when the payload has no organizationId", 
   );
 });
 
-test("a mention push that names its comment still opens the booking", () => {
+test("a mention push that names its comment opens the activity at that comment", () => {
   // The web builds `/bookings/:id/activity?comment=<noteId>&orgId=`
-  // (`bookingCommentPath`); the phone has no comment view yet.
+  // (`bookingCommentPath`).
   assert.deepEqual(
     resolvePushRoute({
       url: "/bookings/bk_1/activity?comment=note_1&orgId=org_b",
     }),
     {
       tabRoot: "/(tabs)/bookings",
-      href: "/(tabs)/bookings/bk_1",
+      href: "/(tabs)/bookings/activity?id=bk_1&comment=note_1",
+      organizationId: "org_b",
+    }
+  );
+});
+
+test("a comment link whose comment is not a plain id opens the activity top", () => {
+  assert.deepEqual(
+    resolvePushRoute({
+      url: "/bookings/bk_1/activity?comment=..%2Fsettings&orgId=org_b",
+    }),
+    {
+      tabRoot: "/(tabs)/bookings",
+      href: "/(tabs)/bookings/activity?id=bk_1",
       organizationId: "org_b",
     }
   );

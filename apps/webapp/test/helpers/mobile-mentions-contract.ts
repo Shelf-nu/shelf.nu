@@ -50,7 +50,7 @@ export type MobileMentionsContract = {
       createdAt: string;
       actorName: string;
       groupName: string | null;
-      booking: { id: string; name: string } | null;
+      booking: { id: string; name: string; noteId: string | null } | null;
       excerpt: string | null;
     }[];
     perPage: number;
@@ -58,7 +58,7 @@ export type MobileMentionsContract = {
     nextCursor: string | null;
     unreadCount: number;
   };
-  notificationOpen: { bookingId: string | null };
+  notificationOpen: { bookingId: string | null; noteId: string | null };
   notificationsMarked: { marked: number };
   unreadCount: { unreadCount: number };
   markRecordRead: { marked: number };

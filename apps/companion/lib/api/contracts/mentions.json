@@ -45,7 +45,11 @@
         "createdAt": "2026-12-09T10:00:00.000Z",
         "actorName": "ZZ Author",
         "groupName": null,
-        "booking": { "id": "booking-1", "name": "ZZ Camera kit" },
+        "booking": {
+          "id": "booking-1",
+          "name": "ZZ Camera kit",
+          "noteId": "note-1"
+        },
         "excerpt": "Can you check this, @ZZ Reader?"
       }
     ],
@@ -54,7 +58,7 @@
     "nextCursor": null,
     "unreadCount": 1
   },
-  "notificationOpen": { "bookingId": "booking-1" },
+  "notificationOpen": { "bookingId": "booking-1", "noteId": "note-1" },
   "notificationsMarked": { "marked": 1 },
   "unreadCount": { "unreadCount": 1 },
   "markRecordRead": { "marked": 1 }

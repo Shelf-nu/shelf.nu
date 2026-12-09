@@ -33,6 +33,7 @@
  * @see {@link file://./handlers.ts} where a tap is routed
  * @see {@link file://../resource-path.ts} the shared path allowlist
  */
+import { bookingActivityHref, readLinkedCommentId } from "../comment-link";
 import {
   matchResourcePath,
   splitLinkUrl,
@@ -111,20 +112,21 @@ export const NOT_A_DETAIL: Record<
  * (or a tapped Shelf link, see `../open-link.ts`) must not open it.
  *
  * @param path - The resource and id `matchResourcePath` read.
+ * @param query - The link's query string, without its `?`. Only a booking's
+ *   activity reads it: its `comment` opens the activity at that comment.
  * @returns The tab and nested route to open, or null.
  */
-export function toDestination({
-  resource,
-  id,
-  section,
-}: ResourcePath): PushDestination | null {
+export function toDestination(
+  { resource, id, section }: ResourcePath,
+  query = ""
+): PushDestination | null {
   switch (resource) {
     case "bookings":
       if (id && NOT_A_DETAIL.bookings.includes(id)) return null;
       if (id && section === "activity") {
         return {
           tabRoot: "/(tabs)/bookings",
-          href: `/(tabs)/bookings/activity?id=${encodeURIComponent(id)}`,
+          href: bookingActivityHref(id, readLinkedCommentId(query)),
         };
       }
       return {
@@ -164,7 +166,8 @@ export function toDestination({
  *
  * - `/bookings/:id` opens the booking
  * - `/bookings/:id/activity` opens the booking's activity (a mention push),
- *   which marks the reader's notifications about it read once it shows
+ *   which marks the reader's notifications about it read once it shows; with
+ *   `?comment=<noteId>` it opens at that comment
  * - `/audits/:id`, `/audits/:id/overview` and deeper open the audit
  * - `/assets/:id` and deeper open the asset
  * - `/assets/kits/:id` and `/kits/:id` open the kit
@@ -185,7 +188,7 @@ export function resolvePushRoute(data: unknown): PushRoute | null {
 
   const { segments, query } = splitLinkUrl(url);
   const match = matchResourcePath(segments);
-  const destination = match && toDestination(match);
+  const destination = match && toDestination(match, query);
   if (!destination) return null;
 
   const organizationId =

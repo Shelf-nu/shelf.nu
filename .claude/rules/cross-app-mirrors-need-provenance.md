@@ -65,6 +65,8 @@ Existing mirrors:
 | `lib/mentions.ts` → `filterMentionOptions` (only picked ids once the cap is reached)                        | `apps/webapp/app/components/editor-v2/mention-helpers.ts` → `filterMentionCandidates`                                            | a pure `packages/*` mentions module (none yet)        |
 | `components/bookings/booking-comment-composer.tsx` → `COMMENT_MAX_LENGTH`                                   | `apps/webapp/app/utils/constants.ts` → `NOTE_MAX_CONTENT_LENGTH`                                                                 | a pure `packages/*` limits module (none yet)          |
 | `lib/booking-activity-view.ts` → `notificationRowText`                                                      | `apps/webapp/app/routes/_layout+/notifications.tsx` → `NotificationRow`                                                          | `@shelf/labels`                                       |
+| `lib/comment-link.ts` → `BOOKING_COMMENT_PARAM`, `readLinkedCommentId`, `LINKED_COMMENT_HIGHLIGHT_MS`       | `apps/webapp/app/modules/booking-note/comment-link.ts` + the highlight time in `hooks/use-linked-comment.ts`                     | a pure `packages/*` mentions module (none yet)        |
+| `lib/time-ago.ts` → `timeAgo`                                                                               | `apps/webapp/app/utils/time-ago.ts` → `timeAgo`                                                                                  | `@shelf/datetime`                                     |
 
 The permissions mirror is gone — it was extracted to `@shelf/permissions`
 (packages/permissions). If you create a new mirror, add it to this table; when
