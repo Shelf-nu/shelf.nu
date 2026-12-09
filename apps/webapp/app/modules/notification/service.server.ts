@@ -831,27 +831,37 @@ export async function getUnreadNotificationCount({
   }
 }
 
+/** Who a set of mentions names: the names to show, and who is a member. */
+export type MentionedPeople = {
+  /** A name for every given id. */
+  names: Record<string, string>;
+  /** The ids that belong to a current member of the workspace. */
+  memberIds: string[];
+};
+
 /**
- * Resolves mentioned user ids to the names to show, for one workspace.
+ * Resolves mentioned user ids to the names to show and to who is still a
+ * member, for one workspace.
  *
  * A current member resolves to their display name. Every other id, whether a
  * member who left or an id that never belonged to the workspace, resolves to
- * {@link FORMER_MEMBER_NAME}, so a name never crosses a workspace boundary.
+ * {@link FORMER_MEMBER_NAME} and is left out of `memberIds`, so a name never
+ * crosses a workspace boundary and a former member is never linked.
  *
  * @param args.organizationId - The workspace the notes belong to
  * @param args.userIds - The mentioned user ids
- * @returns A name for every given id
+ * @returns The names and the member ids
  * @throws {ShelfError} If the database read fails
  */
-export async function getMentionNames({
+export async function getMentionedPeople({
   organizationId,
   userIds,
 }: {
   organizationId: string;
   userIds: readonly string[];
-}): Promise<Record<string, string>> {
+}): Promise<MentionedPeople> {
   const uniqueIds = [...new Set(userIds)];
-  if (uniqueIds.length === 0) return {};
+  if (uniqueIds.length === 0) return { names: {}, memberIds: [] };
 
   try {
     const members = await db.userOrganization.findMany({
@@ -861,9 +871,12 @@ export async function getMentionNames({
     const nameById = new Map(
       members.map(({ userId, user }) => [userId, resolveUserDisplayName(user)])
     );
-    return Object.fromEntries(
-      uniqueIds.map((id) => [id, nameById.get(id) || FORMER_MEMBER_NAME])
-    );
+    return {
+      names: Object.fromEntries(
+        uniqueIds.map((id) => [id, nameById.get(id) || FORMER_MEMBER_NAME])
+      ),
+      memberIds: uniqueIds.filter((id) => nameById.has(id)),
+    };
   } catch (cause) {
     throw new ShelfError({
       cause,
@@ -875,11 +888,35 @@ export async function getMentionNames({
 }
 
 /**
- * Resolves the names of everyone mentioned in a list of notes, for the
- * loaders and exports that show them.
+ * Resolves mentioned user ids to the names to show, for one workspace. See
+ * {@link getMentionedPeople}.
  *
- * Only comments are read: a mention tag is only ever written into a comment,
- * and system notes are many and long, so they are not parsed for one.
+ * @param args.organizationId - The workspace the notes belong to
+ * @param args.userIds - The mentioned user ids
+ * @returns A name for every given id
+ * @throws {ShelfError} If the database read fails
+ */
+export async function getMentionNames(args: {
+  organizationId: string;
+  userIds: readonly string[];
+}): Promise<Record<string, string>> {
+  return (await getMentionedPeople(args)).names;
+}
+
+/** The ids mentioned in the comments among some notes, in order. */
+function mentionedIdsInComments(
+  notes: readonly { content: string; type: string }[]
+): string[] {
+  // Only comments: a mention tag is only ever written into a comment, and
+  // system notes are many and long, so they are not parsed for one.
+  return notes.flatMap(({ content, type }) =>
+    type === "COMMENT" ? extractMentionedUserIds(content) : []
+  );
+}
+
+/**
+ * Resolves the names of everyone mentioned in a list of notes, for the
+ * exports and emails that print them.
  *
  * @param args.organizationId - The workspace the notes belong to
  * @param args.notes - The notes about to be shown, with their type
@@ -895,9 +932,30 @@ export function getMentionNamesForNotes({
 }): Promise<Record<string, string>> {
   return getMentionNames({
     organizationId,
-    userIds: notes.flatMap(({ content, type }) =>
-      type === "COMMENT" ? extractMentionedUserIds(content) : []
-    ),
+    userIds: mentionedIdsInComments(notes),
+  });
+}
+
+/**
+ * Who the comments in a list of notes mention, for a page that shows them:
+ * their names, and which of them are still members (a member's chip can link
+ * to their team member page).
+ *
+ * @param args.organizationId - The workspace the notes belong to
+ * @param args.notes - The notes about to be shown, with their type
+ * @returns The names and the member ids
+ * @throws {ShelfError} If the database read fails
+ */
+export function getMentionedPeopleForNotes({
+  organizationId,
+  notes,
+}: {
+  organizationId: string;
+  notes: readonly { content: string; type: string }[];
+}): Promise<MentionedPeople> {
+  return getMentionedPeople({
+    organizationId,
+    userIds: mentionedIdsInComments(notes),
   });
 }
 

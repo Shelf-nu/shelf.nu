@@ -65,7 +65,9 @@ vi.mock("~/modules/link-preview/service.server", () => ({
 // why: both read the notification and membership tables. The loader tests
 // pin what the loader hands them and what it returns from their answers.
 vi.mock("~/modules/notification/service.server", () => ({
-  getMentionNamesForNotes: vi.fn().mockResolvedValue({}),
+  getMentionedPeopleForNotes: vi
+    .fn()
+    .mockResolvedValue({ names: {}, memberIds: [] }),
   getUnreadRecordNotificationCount: vi.fn().mockResolvedValue(0),
 }));
 
@@ -601,8 +603,8 @@ describe("bookings.$bookingId.activity loader — custody scoping", () => {
       notes as any
     );
     const mentionNames = { "u-1": "Sam", "u-2": "Former member" };
-    vi.mocked(notificationService.getMentionNamesForNotes).mockResolvedValue(
-      mentionNames
+    vi.mocked(notificationService.getMentionedPeopleForNotes).mockResolvedValue(
+      { names: mentionNames, memberIds: ["u-1"] }
     );
     vi.mocked(
       notificationService.getUnreadRecordNotificationCount
@@ -616,11 +618,15 @@ describe("bookings.$bookingId.activity loader — custody scoping", () => {
       })
     )) as any;
 
-    expect(notificationService.getMentionNamesForNotes).toHaveBeenCalledWith({
-      organizationId: "org-from-session",
-      notes,
-    });
+    expect(notificationService.getMentionedPeopleForNotes).toHaveBeenCalledWith(
+      {
+        organizationId: "org-from-session",
+        notes,
+      }
+    );
     expect(response.mentionNames).toEqual(mentionNames);
+    // Only a current member's chip may link.
+    expect(response.mentionMemberIds).toEqual(["u-1"]);
     expect(
       notificationService.getUnreadRecordNotificationCount
     ).toHaveBeenCalledWith({

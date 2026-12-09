@@ -23,6 +23,7 @@ import {
   getBookingMentionPickerUsers,
   getMentionNames,
   getMentionNamesForNotes,
+  getMentionedPeople,
   getUnreadNotificationCount,
   getUnreadRecordNotificationCount,
   markNotificationsRead,
@@ -1063,6 +1064,27 @@ describe("getMentionNames", () => {
 
     expect(names).toEqual({});
     expect(db.userOrganization.findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe("getMentionedPeople", () => {
+  it("lists only current members as members; everyone else is a former member", async () => {
+    vi.mocked(db.userOrganization.findMany).mockResolvedValue([
+      {
+        userId: "user-a",
+        user: { firstName: "Sam", lastName: "Example", displayName: null },
+      },
+    ] as never);
+
+    const people = await getMentionedPeople({
+      organizationId: ORG,
+      userIds: ["user-a", "user-left", "user-a"],
+    });
+
+    expect(people).toEqual({
+      names: { "user-a": "Sam Example", "user-left": FORMER_MEMBER_NAME },
+      memberIds: ["user-a"],
+    });
   });
 });
 

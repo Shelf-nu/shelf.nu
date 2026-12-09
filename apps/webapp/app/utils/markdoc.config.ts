@@ -219,8 +219,9 @@ export const markdocConfig: Config = {
       selfClosing: true,
     },
     [MENTION_TAG_NAME]: {
+      render: "MentionComponent",
       description:
-        "A mentioned teammate, stored by user id. Renders as an @Name chip, with the name read from the `mentionNames` variable (user id to display name).",
+        "A mentioned teammate, stored by user id. Renders as an @Name chip, with the name read from the `mentionNames` variable (user id to display name); a current member (`mentionMemberIds`) may be linked by the component.",
       attributes: {
         id: {
           type: String,
@@ -232,6 +233,7 @@ export const markdocConfig: Config = {
       transform(node, config) {
         const id: unknown = node.attributes.id;
         const names: unknown = config.variables?.mentionNames;
+        const memberIds: unknown = config.variables?.mentionMemberIds;
         const name =
           typeof id === "string" &&
           typeof names === "object" &&
@@ -239,10 +241,19 @@ export const markdocConfig: Config = {
           Object.hasOwn(names, id)
             ? (names as Record<string, unknown>)[id]
             : undefined;
+        const shown =
+          typeof name === "string" && name ? name : MENTION_UNRESOLVED_NAME;
+        // Only a current member's chip may link, which needs their id; every
+        // other chip is the plain span, and the id never reaches the page.
+        if (
+          typeof id === "string" &&
+          Array.isArray(memberIds) &&
+          memberIds.includes(id)
+        ) {
+          return new Markdoc.Tag("MentionComponent", { id, name: shown });
+        }
         return new Markdoc.Tag("span", { class: MENTION_CHIP_CLASS }, [
-          `@${
-            typeof name === "string" && name ? name : MENTION_UNRESOLVED_NAME
-          }`,
+          `@${shown}`,
         ]);
       },
     },

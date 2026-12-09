@@ -22,7 +22,7 @@ import {
 } from "~/modules/booking-note/service.server";
 import { getLinkTitles } from "~/modules/link-preview/service.server";
 import {
-  getMentionNamesForNotes,
+  getMentionedPeopleForNotes,
   getUnreadRecordNotificationCount,
 } from "~/modules/notification/service.server";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
@@ -98,11 +98,14 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       title: `${booking.name}'s activity`,
     };
 
-    const [linkTitles, mentionNames, unreadMentions] = await Promise.all([
+    const [linkTitles, mentionedPeople, unreadMentions] = await Promise.all([
       /** Titles for the web links in the notes, for their chips. */
       getLinkTitles({ organizationId, notes: bookingNotes }),
-      /** Current names of the people the notes mention, for their tags. */
-      getMentionNamesForNotes({ organizationId, notes: bookingNotes }),
+      /**
+       * Current names of the people the notes mention, for their tags, and
+       * which of them are still members, whose chips may link.
+       */
+      getMentionedPeopleForNotes({ organizationId, notes: bookingNotes }),
       /**
        * How many of the reader's notifications this page clears. Only read
        * here: the page marks them read with an action call once it shows.
@@ -118,7 +121,8 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       booking: { ...booking, notes: bookingNotes },
       header,
       linkTitles,
-      mentionNames,
+      mentionNames: mentionedPeople.names,
+      mentionMemberIds: mentionedPeople.memberIds,
       unreadMentions,
     });
   } catch (cause) {

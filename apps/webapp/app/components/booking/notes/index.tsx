@@ -47,13 +47,20 @@ function optimisticNoteContent(formData: FormData): string {
 }
 
 export const BookingNotes = () => {
-  const { booking, linkTitles, mentionNames } = useLoaderData<typeof loader>();
+  const { booking, linkTitles, mentionNames, mentionMemberIds } =
+    useLoaderData<typeof loader>();
   // Names of people picked in the editor on this visit: a comment still being
-  // saved mentions people the loader has not answered for yet.
+  // saved mentions people the loader has not answered for yet. The picker
+  // offers current members only, so they count as members until it answers.
   const pickedMentionNames = useAtomValue(pickedMentionNamesAtom);
   const allMentionNames = useMemo(
-    () => ({ ...pickedMentionNames, ...mentionNames }),
-    [pickedMentionNames, mentionNames]
+    () => ({
+      names: { ...pickedMentionNames, ...mentionNames },
+      memberIds: [
+        ...new Set([...Object.keys(pickedMentionNames), ...mentionMemberIds]),
+      ],
+    }),
+    [pickedMentionNames, mentionNames, mentionMemberIds]
   );
 
   /* Using user data here for the BookingNote component generated for frontend only as per the optimistic UI approach */

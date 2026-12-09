@@ -16,6 +16,7 @@ import { DescriptionComponent } from "./description-component";
 import { KitsListComponent } from "./kits-list-component";
 import { LinkChipComponent } from "./link-chip-component";
 import { LinkComponent } from "./link-component";
+import { MentionComponent } from "./mention-component";
 import { useMentionNames } from "./mention-names-context";
 import { NameComponent } from "./name-component";
 import { TagComponent } from "./tag-component";
@@ -78,6 +79,7 @@ const defaultComponents = {
   KitsListComponent,
   LinkComponent,
   LinkChipComponent,
+  MentionComponent,
   NameComponent,
   BookingStatusComponent,
   DescriptionComponent,
@@ -115,7 +117,7 @@ export const MarkdownViewer = ({
   const styles = tw("pm-doc", className);
   // Names for `mention` tags, from the page's loader. Undefined on pages that
   // show no mentions.
-  const mentionNames = useMentionNames();
+  const mentionDirectory = useMentionNames();
 
   // Select which AuditImagesComponent variant to render based on disablePortal.
   const WrappedAuditImages = disablePortal
@@ -146,7 +148,15 @@ export const MarkdownViewer = ({
       typeof content === "string"
         ? parseMarkdownToReact(
             content,
-            withTags ? { ...markdocConfig, variables: { mentionNames } } : {}
+            withTags
+              ? {
+                  ...markdocConfig,
+                  variables: {
+                    mentionNames: mentionDirectory?.names,
+                    mentionMemberIds: mentionDirectory?.memberIds,
+                  },
+                }
+              : {}
           )
         : content;
 
@@ -154,7 +164,7 @@ export const MarkdownViewer = ({
     return linkChips && allowExternalLinks
       ? chipBareUrls(sanitized)
       : sanitized;
-  }, [content, allowExternalLinks, linkChips, withTags, mentionNames]);
+  }, [content, allowExternalLinks, linkChips, withTags, mentionDirectory]);
 
   return (
     <div className={styles}>
