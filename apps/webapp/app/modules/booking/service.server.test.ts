@@ -1226,10 +1226,12 @@ describe("partialCheckinBooking", () => {
     // a removal of its slices instead of logging between its two steps.
     const lockCall = (
       db.$queryRaw as ReturnType<typeof vitest.fn>
-    ).mock.calls.findIndex(
-      ([sql, ...values]: [TemplateStringsArray, ...unknown[]]) =>
+    ).mock.calls.findIndex((call: unknown[]) => {
+      const [sql, ...values] = call as [TemplateStringsArray, ...unknown[]];
+      return (
         sql.join("").includes("FOR UPDATE") && values.includes("booking-1")
-    );
+      );
+    });
     expect(
       (db.$queryRaw as ReturnType<typeof vitest.fn>).mock.invocationCallOrder[
         lockCall
@@ -15134,8 +15136,7 @@ describe("removeAssets", () => {
         bookingAssetIds: [""],
       },
     ]);
-    //@ts-expect-error missing vitest type
-    db.consumptionLog.findMany
+    (db.consumptionLog.findMany as ReturnType<typeof vitest.fn>)
       .mockResolvedValueOnce([
         {
           id: "log-1",
