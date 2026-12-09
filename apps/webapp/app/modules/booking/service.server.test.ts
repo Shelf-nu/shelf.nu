@@ -9703,70 +9703,6 @@ describe("checkinBooking", () => {
     );
   });
 
-  it("completes the check-in and sends its emails when the auto-archive job cannot be queued", async () => {
-    const mockBooking = {
-      ...mockBookingData,
-      status: BookingStatus.ONGOING,
-      bookingAssets: [
-        {
-          asset: {
-            id: "asset-1",
-            assetKits: [],
-            status: AssetStatus.CHECKED_OUT,
-            bookingAssets: [
-              { booking: { id: "booking-1", status: BookingStatus.ONGOING } },
-            ],
-          },
-          assetId: "asset-1",
-          quantity: 1,
-          id: "ba-archive-queue-down",
-          // Fixture default: this slice went out with the booking.
-          checkedOutAt: new Date("2026-01-01T10:00:00.000Z"),
-          checkedInAt: null,
-        },
-      ],
-      partialCheckins: [],
-    };
-
-    //@ts-expect-error missing vitest type
-    db.booking.findUniqueOrThrow.mockResolvedValue(mockBooking);
-    //@ts-expect-error missing vitest type
-    db.booking.update.mockResolvedValue({
-      ...mockBooking,
-      status: BookingStatus.COMPLETE,
-    });
-    //@ts-expect-error missing vitest type
-    db.bookingSettings.findUnique.mockResolvedValue({
-      autoArchiveBookings: true,
-      autoArchiveDays: 3,
-    });
-
-    // why: the job queue is down after the check-in committed.
-    vitest
-      .mocked(scheduler.sendAfter)
-      .mockRejectedValueOnce(new Error("queue down"));
-
-    const logged = vitest.spyOn(Logger, "error").mockImplementation(() => {});
-    try {
-      await expect(checkinBooking(mockCheckinParams)).resolves.toBeDefined();
-
-      expect(scheduler.sendAfter).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({ eventType: "booking-auto-archive-handler" }),
-        expect.any(Object),
-        expect.any(Date)
-      );
-      expect(logged).toHaveBeenCalled();
-      expect(
-        vitest
-          .mocked(getBookingNotificationRecipients)
-          .mock.calls.some(([args]) => args.eventType === "CHECKIN")
-      ).toBe(true);
-    } finally {
-      logged.mockRestore();
-    }
-  });
-
   it("stores the auto-archive job only while the checked-in booking is unchanged", async () => {
     expect.assertions(1);
     const mockBooking = {
@@ -28175,6 +28111,76 @@ describe("booking emails name who acted", () => {
     expect(payload.html).not.toContain("Checked in by");
   });
 
+  it("checkinBooking: still sends its emails when the auto-archive job cannot be queued", async () => {
+    const ongoing = {
+      ...mockBookingData,
+      ...EMAIL_FIELDS,
+      status: BookingStatus.ONGOING,
+      bookingAssets: [
+        {
+          asset: {
+            id: "asset-1",
+            assetKits: [],
+            status: AssetStatus.CHECKED_OUT,
+            bookingAssets: [
+              { booking: { id: "booking-1", status: BookingStatus.ONGOING } },
+            ],
+          },
+          assetId: "asset-1",
+          quantity: 1,
+          id: "ba-archive-queue-down",
+          checkedOutAt: new Date("2026-01-01T10:00:00.000Z"),
+          checkedInAt: null,
+        },
+      ],
+      partialCheckins: [],
+    };
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue(ongoing);
+    //@ts-expect-error missing vitest type
+    db.booking.update.mockResolvedValue({
+      ...ongoing,
+      status: BookingStatus.COMPLETE,
+    });
+    mockBerlinRecipient();
+    const settings = vitest.mocked(db.bookingSettings.findUnique);
+    const readSettings = settings.getMockImplementation();
+    // why: the workspace auto-archives bookings, so check-in queues that job.
+    settings.mockResolvedValue({
+      autoArchiveBookings: true,
+      autoArchiveDays: 3,
+    } as never);
+    // why: the job queue is down after the check-in committed.
+    vitest
+      .mocked(scheduler.sendAfter)
+      .mockRejectedValueOnce(new Error("queue down"));
+    const logged = vitest.spyOn(Logger, "error").mockImplementation(() => {});
+
+    try {
+      await checkinBooking({
+        id: "booking-1",
+        organizationId: "org-1",
+        hints: mockClientHints,
+        userId: "user-1",
+      });
+
+      expect(logged).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: "Failed to schedule the auto-archive job after a check-in.",
+          additionalData: expect.objectContaining({
+            bookingId: "booking-1",
+            eventType: "booking-auto-archive-handler",
+          }),
+        })
+      );
+      expectSubjects(["🎉 Booking complete (Test Booking) - shelf.nu"]);
+    } finally {
+      logged.mockRestore();
+      if (readSettings) settings.mockImplementation(readSettings);
+      else settings.mockReset();
+    }
+  });
+
   it("cancelBooking: Cancelled by, above the cancellation reason", async () => {
     const reserved = {
       ...mockBookingData,
@@ -29092,7 +29098,15 @@ describe("booking emails name who acted", () => {
           {},
           expect.any(Date)
         );
-        expect(logged).toHaveBeenCalled();
+        expect(logged).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: "Failed to schedule the overdue job after a check-out.",
+            additionalData: expect.objectContaining({
+              bookingId: "booking-1",
+              eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueHandler,
+            }),
+          })
+        );
         // A queue failure is not another request owning the reminder.
         expectSubjects(["🔔 Checkin reminder (Test Booking) - shelf.nu"]);
       } finally {
@@ -29129,7 +29143,16 @@ describe("booking emails name who acted", () => {
           {},
           expect.any(Date)
         );
-        expect(logged).toHaveBeenCalled();
+        expect(logged).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message:
+              "Failed to schedule the check-in reminder after a check-out.",
+            additionalData: expect.objectContaining({
+              bookingId: "booking-1",
+              eventType: BOOKING_SCHEDULER_EVENTS_ENUM.checkinReminder,
+            }),
+          })
+        );
       } finally {
         logged.mockRestore();
       }
