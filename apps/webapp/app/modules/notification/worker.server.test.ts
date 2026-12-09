@@ -1,14 +1,20 @@
 /**
- * Tests for the notification queue worker: registration options and how a
- * failing job is logged and retried.
+ * Tests for the notification queue worker: registration options, and what a
+ * job does end to end through the real delivery service (the check before
+ * delivery and the stamp), including how a failure is logged and retried.
+ *
+ * Only the boundaries are mocked: the database client and pg-boss.
  *
  * @see {@link file://./worker.server.ts}
+ * @see {@link file://./service.server.ts} `deliverNotification`, run for real
  */
+import { OrganizationRoles } from "@prisma/client";
 import type PgBoss from "pg-boss";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ALL_TOGGLES_OFF } from "@helpers/role-access";
+import { db } from "~/database/db.server";
 import { Logger } from "~/utils/logger";
 import { QueueNames, scheduler } from "~/utils/scheduler.server";
-import { deliverNotification } from "./service.server";
 import type { NotificationJob } from "./types";
 import {
   handleNotificationJob,
@@ -17,15 +23,20 @@ import {
 
 // @vitest-environment node
 
+// why: no database in unit tests; each case sets what the queries return
+vi.mock("~/database/db.server", () => ({
+  db: {
+    notification: { findUnique: vi.fn(), updateMany: vi.fn() },
+    userOrganization: { findFirst: vi.fn() },
+    booking: { findFirst: vi.fn() },
+  },
+}));
+
 // why: pg-boss needs a live Postgres connection
 vi.mock("~/utils/scheduler.server", () => ({
   QueueNames: { notificationQueue: "notification-queue" },
-  scheduler: { work: vi.fn() },
+  scheduler: { work: vi.fn(), send: vi.fn() },
 }));
-
-// why: the job body is tested in service.server.test.ts; here only the
-// worker's handling of its outcome matters
-vi.mock("./service.server", () => ({ deliverNotification: vi.fn() }));
 
 // why: assert on what is logged without printing it
 vi.mock("~/utils/logger", () => ({
@@ -40,8 +51,37 @@ const job = (retrycount: number) =>
     retrylimit: 3,
   }) as PgBoss.JobWithMetadata<NotificationJob>;
 
+/** A mention notification waiting for delivery, on an open booking. */
+const WAITING = {
+  organizationId: "org-1",
+  recipientUserId: "user-recipient",
+  pushQueuedAt: null,
+  mention: { authorUserId: "user-author", bookingId: "booking-1" },
+};
+
+const OPEN_BOOKING = {
+  status: "RESERVED",
+  creatorId: "user-author",
+  custodianUserId: null,
+  custodianTeamMember: null,
+};
+
+/** The recipient's membership as the delivery check reads it. */
+const membership = (role: OrganizationRoles) => ({
+  roles: [role],
+  organization: ALL_TOGGLES_OFF,
+  user: { notificationPreference: null },
+});
+
+/** The data the job's stamp wrote. */
+const stampData = () =>
+  vi.mocked(db.notification.updateMany).mock.calls[0]?.[0].data;
+
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(db.notification.findUnique).mockResolvedValue(WAITING as never);
+  vi.mocked(db.booking.findFirst).mockResolvedValue(OPEN_BOOKING as never);
+  vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 1 });
 });
 
 describe("registerNotificationWorkers", () => {
@@ -60,21 +100,75 @@ describe("registerNotificationWorkers", () => {
 });
 
 describe("handleNotificationJob", () => {
-  it("delivers the notification the job names", async () => {
+  it("delivers to a recipient who still qualifies and stamps the row, leaving it unread", async () => {
+    vi.mocked(db.userOrganization.findFirst).mockResolvedValue(
+      membership(OrganizationRoles.ADMIN) as never
+    );
+
     await handleNotificationJob(job(0));
 
-    expect(deliverNotification).toHaveBeenCalledWith({ notificationId: "n-1" });
+    expect(db.notification.updateMany).toHaveBeenCalledWith({
+      where: { id: "n-1", pushQueuedAt: null },
+      data: { pushQueuedAt: expect.any(Date) },
+    });
+    expect(Logger.error).not.toHaveBeenCalled();
   });
 
-  it("rethrows a failure without logging while retries remain", async () => {
-    vi.mocked(deliverNotification).mockRejectedValue(new Error("db down"));
+  it.each([
+    [
+      "has left the workspace",
+      () => vi.mocked(db.userOrganization.findFirst).mockResolvedValue(null),
+    ],
+    [
+      "may no longer read the booking",
+      () =>
+        vi
+          .mocked(db.userOrganization.findFirst)
+          .mockResolvedValue(membership(OrganizationRoles.BASE) as never),
+    ],
+  ])(
+    "stamps the row and marks it read when the recipient %s",
+    async (_case, arrange) => {
+      arrange();
+
+      await handleNotificationJob(job(0));
+
+      expect(stampData()).toEqual({
+        pushQueuedAt: expect.any(Date),
+        readAt: expect.any(Date),
+      });
+      expect(Logger.error).not.toHaveBeenCalled();
+    }
+  );
+
+  it("leaves a row another run already stamped alone", async () => {
+    vi.mocked(db.notification.findUnique).mockResolvedValue({
+      ...WAITING,
+      pushQueuedAt: new Date(),
+    } as never);
+
+    await handleNotificationJob(job(0));
+
+    expect(db.userOrganization.findFirst).not.toHaveBeenCalled();
+    expect(db.notification.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("rethrows a database failure without logging while retries remain", async () => {
+    vi.mocked(db.notification.findUnique).mockRejectedValue(
+      new Error("db down")
+    );
 
     await expect(handleNotificationJob(job(1))).rejects.toThrow("db down");
     expect(Logger.error).not.toHaveBeenCalled();
   });
 
-  it("logs on the last attempt and still rethrows", async () => {
-    vi.mocked(deliverNotification).mockRejectedValue(new Error("db down"));
+  it("logs a database failure on the last attempt and still rethrows", async () => {
+    vi.mocked(db.userOrganization.findFirst).mockResolvedValue(
+      membership(OrganizationRoles.ADMIN) as never
+    );
+    vi.mocked(db.notification.updateMany).mockRejectedValue(
+      new Error("db down")
+    );
 
     await expect(handleNotificationJob(job(3))).rejects.toThrow("db down");
     expect(Logger.error).toHaveBeenCalledTimes(1);
