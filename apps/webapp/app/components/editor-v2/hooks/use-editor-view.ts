@@ -315,9 +315,11 @@ export function useEditorView(
       return;
     }
     const attributes = editorDomAttributes({ disabled, label, mentions });
+    // `setProps` applies the class next to ProseMirror's own `ProseMirror`
+    // class, whose `white-space: pre-wrap` keeps a typed or inserted space
+    // at the end of a line. Never set `className` by hand here.
     view.setProps({ editable: () => !disabled, attributes });
     const dom = view.dom as HTMLElement;
-    dom.className = attributes.class;
     if (disabled) {
       dom.setAttribute("aria-disabled", "true");
     } else {

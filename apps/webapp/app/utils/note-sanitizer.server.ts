@@ -113,15 +113,16 @@ const sanitizeMarkdocTags = (
           return newText || oldText;
         }
         case MENTION_TAG_NAME: {
+          // Marked as a word of its own; see `spaceMentionWords`.
           if (isMentionGroup(attrs.group)) {
-            return `@${MENTION_GROUPS[attrs.group].name}`;
+            return markMention(`@${MENTION_GROUPS[attrs.group].name}`);
           }
           const id = attrs.id ?? "";
           const name =
             mentionNames && Object.hasOwn(mentionNames, id)
               ? mentionNames[id]
               : "";
-          return `@${name || MENTION_UNRESOLVED_NAME}`;
+          return markMention(`@${name || MENTION_UNRESOLVED_NAME}`);
         }
         default: {
           const textAttr = attrs.text ?? "";
@@ -130,6 +131,44 @@ const sanitizeMarkdocTags = (
       }
     }
   );
+
+/**
+ * The marks around a printed mention while the text is cleaned. NUL starts
+ * each, so no stored text can hold them (Postgres text cannot hold NUL), and
+ * neither `<` nor `>` is touched by the Markdown cleaner here.
+ */
+const MENTION_START = "\u0000<";
+const MENTION_END = "\u0000>";
+
+/** A printed mention, marked so it can be spaced from its neighbours. */
+function markMention(text: string): string {
+  return `${MENTION_START}${text}${MENTION_END}`;
+}
+
+/* eslint-disable no-control-regex -- why: NUL marks a mention on purpose; stored text cannot contain one */
+/** A letter or digit right before a mention. */
+const GLUED_BEFORE_MENTION = /([\p{L}\p{N}])\u0000</gu;
+/** A mention right before a letter, a digit or another mention. */
+const GLUED_AFTER_MENTION = /\u0000>(?=[\p{L}\p{N}]|\u0000<)/gu;
+/** Any mention mark. */
+const MENTION_MARK = /\u0000[<>]/g;
+/* eslint-enable no-control-regex */
+
+/**
+ * Makes each printed mention a word of its own: a mention that touches a
+ * letter, a digit or another mention gets one space on that side, so a
+ * stored `{% mention ... /%}can` prints as "@Sam can", not "@Samcan".
+ * Punctuation stays attached: "@Sam," and "(@Sam)". Then drops the marks.
+ *
+ * @param text - Cleaned text with marked mentions
+ * @returns The text with the marks gone
+ */
+function spaceMentionWords(text: string): string {
+  return text
+    .replace(GLUED_BEFORE_MENTION, `$1 ${MENTION_START}`)
+    .replace(GLUED_AFTER_MENTION, `${MENTION_END} `)
+    .replace(MENTION_MARK, "");
+}
 
 /** A fenced code block or an inline code span, with its fence captured. */
 const CODE = /(```)[\s\S]*?```|`[^`\n]+`/g;
@@ -142,13 +181,17 @@ const ESCAPED_CHARACTER = /\\([!-/:-@[-`{-~])/g;
 const SHIELDED_CHARACTER = /\u0000(\d+)\u0000/g;
 
 /**
- * Strips Markdoc tags from a note and formats any `{% date %}` tags with the
- * caller's resolved date/time preferences.
+ * Turns stored note content into the plain text people read outside the web
+ * page: the CSV export, the mention email, PDFs, and the inbox and phone
+ * excerpts. Markdoc tags become their words (a mention is "@Name" or
+ * "@Admins", always a word of its own), `{% date %}` tags are formatted with
+ * the caller's resolved date/time preferences, Markdown formatting is
+ * stripped, and line breaks are kept.
  *
  * @param content - Raw note content (may contain Markdoc tags + markdown)
  * @param prefs - Fully-resolved format prefs (acting user for exports/PDFs)
  * @param options - The names to print for mention tags
- * @returns Plain, human-readable text safe for CSV/PDF rendering
+ * @returns Plain, human-readable text
  */
 export const sanitizeNoteContent = (
   content: string,
@@ -175,9 +218,9 @@ export const sanitizeNoteContent = (
     .replace(ESCAPED_CHARACTER, (_escape, character: string) =>
       shield(character)
     );
-  return cleanMarkdownFormatting(shielded, {
-    preserveLineBreaks: true,
-  }).replace(SHIELDED_CHARACTER, (_shield, code: string) =>
+  return spaceMentionWords(
+    cleanMarkdownFormatting(shielded, { preserveLineBreaks: true })
+  ).replace(SHIELDED_CHARACTER, (_shield, code: string) =>
     String.fromCharCode(Number(code))
   );
 };

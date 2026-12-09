@@ -549,6 +549,20 @@ describe("EditorV2", () => {
     expect(view.dom.className.includes("prose")).toBe(false);
   });
 
+  it("keeps ProseMirror's own class, whose pre-wrap keeps a trailing space, after the attributes update", async () => {
+    const { view, rerender } = await setupEditor({ disabled: false });
+    // Any change of the editor's props re-applies its attributes.
+    rerender(
+      <EditorV2 defaultValue="" label="Content" name="content" disabled />
+    );
+    rerender(<EditorV2 defaultValue="" label="Content" name="content" />);
+
+    await waitFor(() => {
+      expect(view.dom.classList.contains("ProseMirror")).toBe(true);
+    });
+    expect(view.dom.classList.contains("pm-doc")).toBe(true);
+  });
+
   it("applies the pm-doc spacing rules while editing", async () => {
     const { view } = await setupEditor({ defaultValue: PM_DOC_FIXTURE });
 

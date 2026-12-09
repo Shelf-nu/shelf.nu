@@ -99,6 +99,9 @@ export function clearMentionCandidateCache() {
   candidateCache.clear();
 }
 
+/** A character after a chip that needs no space of its own before it. */
+const SPACE_OR_PUNCTUATION = /^[\s\p{P}]/u;
+
 /** The DOM id of one option, for `aria-activedescendant`. */
 export function mentionOptionId(menuId: string, userId: string): string {
   return `${menuId}-option-${userId}`;
@@ -268,13 +271,20 @@ export function useMentionMenu(
 
       setPickedNames((names) => ({ ...names, [candidate.id]: candidate.name }));
       // The chip carries no marks, so it never lands inside inline code.
-      // Nothing is added after it: the editor's text collapses white space,
-      // so a space inserted here is dropped by the browser on the next
-      // keystroke, while a space the person types is kept.
       const chip = nodeType.create({ id: candidate.id, name: candidate.name });
-      view.dispatch(
-        state.tr.replaceWith(current.from, to, chip).scrollIntoView()
+      const tr = state.tr.replaceWith(current.from, to, chip);
+      // One plain space after the chip, so the stored text keeps the mention
+      // apart from the next word, unless a space or punctuation already
+      // follows it. The caret lands after the space.
+      const after = current.from + chip.nodeSize;
+      const next = tr.doc.textBetween(
+        after,
+        Math.min(after + 1, tr.doc.content.size),
+        undefined,
+        LEAF_PLACEHOLDER
       );
+      if (!SPACE_OR_PUNCTUATION.test(next)) tr.insertText(" ", after);
+      view.dispatch(tr.scrollIntoView());
       view.focus();
     },
     [clearMention, schema, setPickedNames, viewRef]
