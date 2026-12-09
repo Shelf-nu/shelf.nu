@@ -8,7 +8,8 @@
  *
  * Gates: bearer auth, workspace membership, the TEAM-tier booking gate and
  * `bookingNote:create`, like the web route, then the booking gate of the
- * activity route (workspace, draft rule, `canSeeBooking`). The service also
+ * activity route (workspace, `canSeeBooking`, drafts for their creator and
+ * custodian). The service also
  * answers an empty list unless the caller may comment on the booking.
  *
  * @see {@link file://../bookings.$bookingId.mention-candidates.ts} web twin
@@ -66,8 +67,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       z.object({ bookingId: z.string().min(1) })
     );
 
-    // The booking gate the activity route applies, so someone else's draft
-    // or a booking the caller cannot open answers like the activity does.
+    // The booking gate the activity route applies, so a booking the caller
+    // cannot open answers here as it does there.
     const { access } = await getMobileUserContext(user.id, organizationId);
     await requireMobileVisibleBooking({
       bookingId,

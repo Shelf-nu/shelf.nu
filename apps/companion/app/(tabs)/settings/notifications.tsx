@@ -34,6 +34,8 @@ import {
 import * as Haptics from "expo-haptics";
 import { Ionicons } from "@expo/vector-icons";
 import { usePushSettings } from "@/hooks/use-push-settings";
+import { useMentionsSupport } from "@/hooks/use-mentions-support";
+import { pushCategoriesOnServer } from "@/lib/mentions-support";
 import { borderRadius, fontSize, spacing } from "@/lib/constants";
 import { createStyles } from "@/lib/create-styles";
 import type {
@@ -41,7 +43,7 @@ import type {
   NotificationPreferences,
 } from "@/lib/push/preferences";
 import { openAppSettings } from "@/lib/open-app-settings";
-import { PUSH_CATEGORIES, type PushCategory } from "@/lib/push/routing";
+import type { PushCategory } from "@/lib/push/routing";
 import { useTheme } from "@/lib/theme-context";
 
 /** Label and one-sentence description for each category switch. */
@@ -67,6 +69,7 @@ const CATEGORY_COPY: Record<PushCategory, { label: string; hint: string }> = {
 
 /** What the explainer promises, one line per category. */
 const EXPLAINER_LINES: {
+  category: PushCategory;
   icon:
     | "calendar-outline"
     | "clipboard-outline"
@@ -75,21 +78,32 @@ const EXPLAINER_LINES: {
   text: string;
 }[] = [
   {
+    category: "bookings",
     icon: "calendar-outline",
     text: "A reminder before your booking goes out or is due back, and when it is overdue.",
   },
   {
+    category: "audits",
     icon: "clipboard-outline",
     text: "A heads-up when you are assigned an audit, and before it is due.",
   },
-  { icon: "alarm-outline", text: "Asset reminders that include you." },
-  { icon: "at-outline", text: "When someone mentions you in a comment." },
+  {
+    category: "stockAndReminders",
+    icon: "alarm-outline",
+    text: "Asset reminders that include you.",
+  },
+  {
+    category: "mentions",
+    icon: "at-outline",
+    text: "When someone mentions you in a comment.",
+  },
 ];
 
 /** The Notifications screen in the Settings stack. */
 export default function NotificationsScreen() {
   const { state, turnOn, retryRegistration, setPreference, reload } =
     usePushSettings();
+  const mentionsSupport = useMentionsSupport();
   const styles = useStyles();
   const { colors } = useTheme();
   const [isRequesting, setIsRequesting] = useState(false);
@@ -162,7 +176,12 @@ export default function NotificationsScreen() {
         >
           <Text style={styles.title}>Get notified about your work</Text>
           <View style={styles.card}>
-            {EXPLAINER_LINES.map((line) => (
+            {EXPLAINER_LINES.filter(
+              // A server without mentions sends no mention pushes.
+              (line) =>
+                line.category !== "mentions" ||
+                mentionsSupport !== "unsupported"
+            ).map((line) => (
               <View key={line.icon} style={styles.explainerRow}>
                 <Ionicons
                   name={line.icon}
@@ -329,7 +348,9 @@ function PreferenceSwitches({
         />
       </View>
       <View style={styles.card}>
-        {PUSH_CATEGORIES.map((category, index) => (
+        {/* Only the switches the server holds: an older server has no
+            Mentions switch and would refuse a save of one. */}
+        {pushCategoriesOnServer(preferences).map((category, index) => (
           <View key={category}>
             {index > 0 && <View style={styles.separator} />}
             <PreferenceRow

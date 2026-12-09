@@ -7,13 +7,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  applyTextEdit,
   buildCommentSubmission,
   filterMentionOptions,
   findMentionQuery,
   insertMention,
   isPickedMention,
   mentionTagText,
+  MAX_MENTIONS_PER_NOTE,
   MENTION_PICKER_LIMIT,
+  type MentionPick,
 } from "./mentions";
 
 const OPTIONS = {
@@ -75,6 +78,28 @@ test("the picker matches names ignoring case and accents, groups first", () => {
   assert.equal(filterMentionOptions(many, "").length, MENTION_PICKER_LIMIT);
 });
 
+/** Types `typed` at the end of `text`, moving the picks like the box does. */
+function typeOn(
+  state: { text: string; picks: MentionPick[] },
+  typed: string
+): { text: string; picks: MentionPick[] } {
+  const text = state.text + typed;
+  return { text, picks: applyTextEdit(state.picks, state.text, text) };
+}
+
+/** Types "@" plus `query`, then picks `option`. */
+function pick(
+  state: { text: string; picks: MentionPick[] },
+  query: string,
+  option: { id: string; name: string }
+): { text: string; picks: MentionPick[] } {
+  const typed = typeOn(state, `@${query}`);
+  const found = findMentionQuery(typed.text, typed.text.length);
+  assert.ok(found);
+  const result = insertMention(typed.text, found, option, typed.picks);
+  return { text: result.text, picks: result.picks };
+}
+
 test("a pick replaces the typed @ name and leaves the cursor after a space", () => {
   const text = "Hi @sa, please";
   const query = findMentionQuery(text, 6);
@@ -82,46 +107,92 @@ test("a pick replaces the typed @ name and leaves the cursor after a space", () 
   const result = insertMention(text, query, OPTIONS.users[0]);
   assert.equal(result.text, "Hi @Sam Lee , please");
   assert.equal(result.cursor, 12);
-  assert.deepEqual(result.pick, { id: "u-sam", label: "Sam Lee" });
+  assert.deepEqual(result.picks, [{ id: "u-sam", label: "Sam Lee", start: 3 }]);
 });
 
-test("each picked name still in the text becomes a numbered placeholder with its id", () => {
-  assert.deepEqual(
-    buildCommentSubmission("Hi @Sam Lee and @Admins, check @Sam Lee again", [
-      { id: "u-sam", label: "Sam Lee" },
-      { id: "group:admins", label: "Admins" },
-    ]),
-    {
-      content: "Hi @[0] and @[1], check @[0] again",
-      mentions: ["u-sam", "group:admins"],
-    }
-  );
+test("each pick in place becomes a numbered placeholder with its id", () => {
+  let state = { text: "", picks: [] as MentionPick[] };
+  state = typeOn(state, "Hi ");
+  state = pick(state, "sam l", { id: "u-sam", name: "Sam Lee" });
+  state = typeOn(state, "and ");
+  state = pick(state, "adm", { id: "group:admins", name: "Admins" });
+  state = typeOn(state, ", check ");
+  state = pick(state, "sam l", { id: "u-sam", name: "Sam Lee" });
+  assert.deepEqual(buildCommentSubmission(state.text, state.picks), {
+    content: "Hi @[0] and @[1] , check @[0] ",
+    mentions: ["u-sam", "group:admins"],
+  });
 });
 
-test("the longer of two names is matched first, and a longer word is not a name", () => {
-  assert.deepEqual(
-    buildCommentSubmission("@Sam Lee and @Sam and @Samuel", [
-      { id: "u-sammy", label: "Sam" },
-      { id: "u-sam", label: "Sam Lee" },
-    ]),
-    { content: "@[0] and @[1] and @Samuel", mentions: ["u-sam", "u-sammy"] }
+test("two people with the same name stay two mentions, each with its own id", () => {
+  let state = { text: "", picks: [] as MentionPick[] };
+  state = pick(state, "sam", { id: "u-sam-1", name: "Sam Lee" });
+  state = typeOn(state, "and ");
+  state = pick(state, "sam", { id: "u-sam-2", name: "Sam Lee" });
+  assert.deepEqual(buildCommentSubmission(state.text, state.picks), {
+    content: "@[0] and @[1] ",
+    mentions: ["u-sam-1", "u-sam-2"],
+  });
+  // Inserted in the other order, each name keeps the id picked for it.
+  let reversed = { text: "and ", picks: [] as MentionPick[] };
+  reversed = pick(reversed, "sam", { id: "u-sam-2", name: "Sam Lee" });
+  const query = { start: 0, end: 0, query: "" };
+  const first = insertMention(
+    `@${reversed.text}`,
+    { ...query, end: 1 },
+    { id: "u-sam-1", name: "Sam Lee" },
+    applyTextEdit(reversed.picks, reversed.text, `@${reversed.text}`)
   );
+  assert.deepEqual(buildCommentSubmission(first.text, first.picks), {
+    content: "@[0] and @[1] ",
+    mentions: ["u-sam-1", "u-sam-2"],
+  });
 });
 
-test("a pick whose name was edited away mentions nobody", () => {
-  assert.deepEqual(
-    buildCommentSubmission("Hi @Sa Lee", [{ id: "u-sam", label: "Sam Lee" }]),
-    { content: "Hi @Sa Lee", mentions: [] }
-  );
+test("typing before a pick moves it, and editing inside it drops it", () => {
+  const state = pick({ text: "", picks: [] }, "sam", {
+    id: "u-sam",
+    name: "Sam Lee",
+  });
+  const moved = applyTextEdit(state.picks, state.text, `Hi ${state.text}`);
+  assert.deepEqual(moved, [{ id: "u-sam", label: "Sam Lee", start: 3 }]);
+  assert.deepEqual(buildCommentSubmission(`Hi ${state.text}`, moved).mentions, [
+    "u-sam",
+  ]);
+  const edited = state.text.replace("Lee", "Le");
+  assert.deepEqual(applyTextEdit(state.picks, state.text, edited), []);
+  assert.deepEqual(buildCommentSubmission(edited, []), {
+    content: "@Sam Le ",
+    mentions: [],
+  });
 });
 
 test("a typed placeholder is escaped, so it can never mention anyone", () => {
+  const state = pick({ text: "see @[0] and ", picks: [] }, "sam", {
+    id: "u-sammy",
+    name: "Sam",
+  });
+  assert.deepEqual(buildCommentSubmission(state.text, state.picks), {
+    content: "see @\\[0] and @[0] ",
+    mentions: ["u-sammy"],
+  });
+});
+
+test("after ten people only those ten are offered, as in the web editor", () => {
+  const users = Array.from({ length: 12 }, (_, i) => ({
+    id: `u-${i}`,
+    name: `Person ${i}`,
+  }));
+  const options = { users, groups: OPTIONS.groups };
+  const nine = users.slice(0, 9).map(({ id }) => id);
+  assert.equal(filterMentionOptions(options, "person 1", nine).length, 3);
+  const ten = [...nine, "group:admins"];
+  assert.equal(MAX_MENTIONS_PER_NOTE, 10);
   assert.deepEqual(
-    buildCommentSubmission("see @[0] and @Sam", [
-      { id: "u-sammy", label: "Sam" },
-    ]),
-    { content: "see @\\[0] and @[0]", mentions: ["u-sammy"] }
+    filterMentionOptions(options, "person", ten).map(({ id }) => id),
+    nine.slice(0, MENTION_PICKER_LIMIT)
   );
+  assert.deepEqual(filterMentionOptions(options, "person 11", ten), []);
 });
 
 test("a mention tag reads as the person's current name, a group's name, or a former member", () => {
@@ -134,18 +205,19 @@ test("a mention tag reads as the person's current name, a group's name, or a for
 });
 
 test("a picked name keeps the picker closed, also while typing on after it", () => {
-  const picks = [{ id: "u-sam", label: "Sam Lee" }];
-  const done = "Hi @Sam Lee ";
-  const afterPick = findMentionQuery(done, done.length);
+  const state = pick({ text: "Hi ", picks: [] }, "sam", {
+    id: "u-sam",
+    name: "Sam Lee",
+  });
+  const afterPick = findMentionQuery(state.text, state.text.length);
   assert.ok(afterPick);
-  assert.equal(isPickedMention(done, afterPick, picks), true);
-  const typedOn = "Hi @Sam Lee please";
-  const later = findMentionQuery(typedOn, typedOn.length);
+  assert.equal(isPickedMention(afterPick, state.picks), true);
+  const typedOn = typeOn(state, "please");
+  const later = findMentionQuery(typedOn.text, typedOn.text.length);
   assert.ok(later);
-  assert.equal(isPickedMention(typedOn, later, picks), true);
+  assert.equal(isPickedMention(later, typedOn.picks), true);
   // A name still being typed is not a pick yet.
-  const typing = "Hi @Sam L";
-  const open = findMentionQuery(typing, typing.length);
+  const open = findMentionQuery("Hi @Sam L", 9);
   assert.ok(open);
-  assert.equal(isPickedMention(typing, open, picks), false);
+  assert.equal(isPickedMention(open, []), false);
 });

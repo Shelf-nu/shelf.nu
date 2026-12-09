@@ -12,11 +12,14 @@
  * @see {@link file://../push/registration.ts} the only caller of the token calls
  */
 import { apiFetch } from "./client";
+import {
+  readAnswer,
+  readMarked,
+  readNotifications,
+  readOpenNotification,
+  readUnreadCount,
+} from "./mention-payloads";
 import type {
-  MarkedNotificationsResponse,
-  NotificationsResponse,
-  OpenNotificationResponse,
-  UnreadNotificationCountResponse,
   NotificationPreferencesResponse,
   PushTokenResponse,
   RegisterPushTokenPayload,
@@ -81,57 +84,81 @@ export const notificationsApi = {
    * unread count. Without a cursor, the newest page; with the previous
    * page's `nextCursor`, the page after it.
    */
-  notificationsInbox: (orgId: string, cursor?: string | null) =>
-    apiFetch<NotificationsResponse>(
-      `/api/mobile/notifications?${new URLSearchParams(
-        cursor ? { orgId, cursor } : { orgId }
-      ).toString()}`
+  notificationsInbox: async (orgId: string, cursor?: string | null) =>
+    readAnswer(
+      await apiFetch<unknown>(
+        `/api/mobile/notifications?${new URLSearchParams(
+          cursor ? { orgId, cursor } : { orgId }
+        ).toString()}`
+      ),
+      readNotifications
     ),
 
   /** The caller's unread count in the workspace. */
-  unreadNotificationCount: (orgId: string) =>
-    apiFetch<UnreadNotificationCountResponse>(
-      `/api/mobile/notifications/unread-count?${new URLSearchParams({
-        orgId,
-      }).toString()}`
+  unreadNotificationCount: async (orgId: string) =>
+    readAnswer(
+      await apiFetch<unknown>(
+        `/api/mobile/notifications/unread-count?${new URLSearchParams({
+          orgId,
+        }).toString()}`
+      ),
+      readUnreadCount
     ),
 
   /**
    * Opens an inbox row: marks it read and answers the booking it leads to,
    * read from the stored row.
    */
-  openNotification: (orgId: string, notificationId: string) =>
-    apiFetch<OpenNotificationResponse>(
-      `/api/mobile/notifications?${new URLSearchParams({ orgId }).toString()}`,
-      {
-        method: "POST",
-        body: JSON.stringify({ intent: "open", notificationId }),
-      }
+  openNotification: async (orgId: string, notificationId: string) =>
+    readAnswer(
+      await apiFetch<unknown>(
+        `/api/mobile/notifications?${new URLSearchParams({
+          orgId,
+        }).toString()}`,
+        {
+          method: "POST",
+          body: JSON.stringify({ intent: "open", notificationId }),
+        }
+      ),
+      readOpenNotification
     ),
 
   /** Marks one row of the caller's inbox read, without opening anything. */
-  markNotificationRead: (orgId: string, notificationId: string) =>
-    apiFetch<MarkedNotificationsResponse>(
-      `/api/mobile/notifications?${new URLSearchParams({ orgId }).toString()}`,
-      {
-        method: "POST",
-        body: JSON.stringify({ intent: "markRead", notificationId }),
-      }
+  markNotificationRead: async (orgId: string, notificationId: string) =>
+    readAnswer(
+      await apiFetch<unknown>(
+        `/api/mobile/notifications?${new URLSearchParams({
+          orgId,
+        }).toString()}`,
+        {
+          method: "POST",
+          body: JSON.stringify({ intent: "markRead", notificationId }),
+        }
+      ),
+      readMarked
     ),
 
   /** Marks every row of the caller's inbox in the workspace read. */
-  markAllNotificationsRead: (orgId: string) =>
-    apiFetch<MarkedNotificationsResponse>(
-      `/api/mobile/notifications?${new URLSearchParams({ orgId }).toString()}`,
-      { method: "POST", body: JSON.stringify({ intent: "markAll" }) }
+  markAllNotificationsRead: async (orgId: string) =>
+    readAnswer(
+      await apiFetch<unknown>(
+        `/api/mobile/notifications?${new URLSearchParams({
+          orgId,
+        }).toString()}`,
+        { method: "POST", body: JSON.stringify({ intent: "markAll" }) }
+      ),
+      readMarked
     ),
 
   /** Marks the caller's notifications about one booking read. */
-  markBookingNotificationsRead: (orgId: string, bookingId: string) =>
-    apiFetch<MarkedNotificationsResponse>(
-      `/api/mobile/notifications/mark-record-read?${new URLSearchParams({
-        orgId,
-      }).toString()}`,
-      { method: "POST", body: JSON.stringify({ bookingId }) }
+  markBookingNotificationsRead: async (orgId: string, bookingId: string) =>
+    readAnswer(
+      await apiFetch<unknown>(
+        `/api/mobile/notifications/mark-record-read?${new URLSearchParams({
+          orgId,
+        }).toString()}`,
+        { method: "POST", body: JSON.stringify({ bookingId }) }
+      ),
+      readMarked
     ),
 };

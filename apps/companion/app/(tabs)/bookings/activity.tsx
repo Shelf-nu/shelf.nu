@@ -14,7 +14,15 @@
  * @see {@link file://../../../../webapp/app/routes/api+/mobile+/bookings.$bookingId.activity.ts}
  * @see {@link file://../../../components/bookings/booking-comment-composer.tsx}
  */
-import { memo, useCallback, useMemo, useState } from "react";
+import {
+  memo,
+  type ComponentRef,
+  useCallback,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -37,6 +45,7 @@ import {
   type MentionCandidatesResponse,
 } from "@/lib/api";
 import {
+  activityLoadReducer,
   mentionWords,
   toActivityRows,
   type ActivityRow,
@@ -59,35 +68,45 @@ export default function BookingActivityScreen() {
   );
 }
 
-/** What the screen has loaded. */
-type LoadState =
-  | { kind: "loading" }
-  | { kind: "error"; message: string }
-  | { kind: "loaded"; activity: BookingActivityResponse };
-
 function BookingActivityContent() {
   const { id } = useLocalSearchParams<{ id?: string }>();
   const { currentOrg } = useOrg();
   const orgId = currentOrg?.id ?? null;
   const styles = useStyles();
   const { colors } = useTheme();
-  const [state, setState] = useState<LoadState>({ kind: "loading" });
+  const [state, dispatch] = useReducer(activityLoadReducer, {
+    kind: "loading",
+  });
   const [candidates, setCandidates] =
     useState<MentionCandidatesResponse | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const keyboardViewRef = useRef<ComponentRef<typeof View>>(null);
+  const [keyboardOffset, setKeyboardOffset] = useState(0);
+
+  /**
+   * The keyboard offset is where this view starts in the window: the status
+   * bar and the header above it, whatever their height on this phone.
+   */
+  const measureKeyboardOffset = useCallback(() => {
+    keyboardViewRef.current?.measureInWindow((_x: number, y: number) =>
+      setKeyboardOffset(y)
+    );
+  }, []);
 
   /** Reads the activity, then clears the reader's unread mentions on it. */
   const load = useCallback(async () => {
     if (!id || !orgId) return;
     const { data, error } = await api.bookingActivity(id, orgId);
     if (!data) {
-      setState({
-        kind: "error",
+      // Once loaded, a failed refresh keeps the activity and the comment box
+      // on screen and shows the error over them.
+      dispatch({
+        type: "failed",
         message: error ?? "Could not load the activity.",
       });
       return;
     }
-    setState({ kind: "loaded", activity: data });
+    dispatch({ type: "loaded", activity: data });
     if (data.unreadMentions > 0) {
       // A failure only leaves the notifications unread; nothing to show.
       void api.markBookingNotificationsRead(orgId, id);
@@ -141,14 +160,14 @@ function BookingActivityContent() {
     );
   }
 
-  if (state.kind === "error") {
+  if (state.kind === "failed") {
     return (
       <View style={styles.center}>
         <Text style={styles.errorText}>{state.message}</Text>
         <TouchableOpacity
           style={styles.retryButton}
           onPress={() => {
-            setState({ kind: "loading" });
+            dispatch({ type: "retry" });
             void load();
           }}
           accessibilityRole="button"
@@ -159,35 +178,57 @@ function BookingActivityContent() {
     );
   }
 
-  const { activity } = state;
+  const { activity, refreshError } = state;
   return (
-    <KeyboardAvoidingView
+    <View
+      ref={keyboardViewRef}
+      onLayout={measureKeyboardOffset}
       style={styles.flex}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
-      keyboardVerticalOffset={Platform.OS === "ios" ? 100 : 0}
     >
-      <FlatList
+      <KeyboardAvoidingView
         style={styles.flex}
-        contentContainerStyle={styles.list}
-        data={toActivityRows(activity)}
-        keyExtractor={(row) => row.id}
-        keyboardShouldPersistTaps="handled"
-        refreshControl={
-          <RefreshControl refreshing={isRefreshing} onRefresh={refresh} />
-        }
-        ListHeaderComponent={
-          activity.canComment ? (
-            <View style={styles.composer}>
-              <BookingCommentComposer candidates={candidates} onSend={send} />
-            </View>
-          ) : undefined
-        }
-        ListEmptyComponent={<Text style={styles.empty}>No activity yet</Text>}
-        renderItem={({ item }) => (
-          <ActivityNote row={item} activity={activity} />
-        )}
-      />
-    </KeyboardAvoidingView>
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        keyboardVerticalOffset={keyboardOffset}
+      >
+        {refreshError ? (
+          <View
+            style={styles.banner}
+            accessibilityRole="alert"
+            testID="activity-refresh-error"
+          >
+            <Text style={styles.bannerText}>{refreshError}</Text>
+            <TouchableOpacity
+              onPress={refresh}
+              accessibilityRole="button"
+              style={styles.bannerButton}
+            >
+              <Text style={styles.bannerAction}>Try again</Text>
+            </TouchableOpacity>
+          </View>
+        ) : null}
+        <FlatList
+          style={styles.flex}
+          contentContainerStyle={styles.list}
+          data={toActivityRows(activity)}
+          keyExtractor={(row) => row.id}
+          keyboardShouldPersistTaps="handled"
+          refreshControl={
+            <RefreshControl refreshing={isRefreshing} onRefresh={refresh} />
+          }
+          ListHeaderComponent={
+            activity.canComment ? (
+              <View style={styles.composer}>
+                <BookingCommentComposer candidates={candidates} onSend={send} />
+              </View>
+            ) : undefined
+          }
+          ListEmptyComponent={<Text style={styles.empty}>No activity yet</Text>}
+          renderItem={({ item }) => (
+            <ActivityNote row={item} activity={activity} />
+          )}
+        />
+      </KeyboardAvoidingView>
+    </View>
   );
 }
 
@@ -272,6 +313,21 @@ const useStyles = createStyles((colors) => ({
     justifyContent: "center",
   },
   retryText: { color: colors.primaryForeground, fontWeight: "600" },
+  banner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm,
+    backgroundColor: colors.warningBg,
+  },
+  bannerText: { flex: 1, fontSize: fontSize.sm, color: colors.warningText },
+  bannerButton: { minHeight: 44, justifyContent: "center" },
+  bannerAction: {
+    fontSize: fontSize.sm,
+    fontWeight: "600",
+    color: colors.warningText,
+  },
   empty: {
     fontSize: fontSize.base,
     color: colors.mutedLight,

@@ -29,6 +29,7 @@ import {
   bookingApprovalView,
 } from "@/lib/booking-approval-view";
 import { pushIntoTab } from "@/lib/navigation";
+import { useMentionsSupport } from "@/hooks/use-mentions-support";
 import { formatPersonName } from "@/lib/person-name";
 import { TagChip } from "@/components/tag-chip";
 import {
@@ -162,6 +163,7 @@ export default function BookingDetailRoute() {
 function BookingDetailScreen({ id }: { id: string }) {
   const router = useRouter();
   const { currentOrg } = useOrg();
+  const mentionsSupport = useMentionsSupport();
   // Current auth user — the booking's creator/custodian ids are compared
   // against it to mirror the server's ownership gate for restricted roles.
   const { user } = useAuth();
@@ -2090,9 +2092,11 @@ function BookingDetailScreen({ id }: { id: string }) {
               </View>
 
               {/* The booking's comments and system notes, on their own
-                  screen. Hidden without bookingNote:read; the activity route
-                  refuses it on the server either way. */}
-              {userHasPermission({
+                  screen. Hidden without bookingNote:read (the activity route
+                  refuses it on the server either way) and on a server
+                  without the activity route. */}
+              {mentionsSupport === "supported" &&
+              userHasPermission({
                 roles: currentOrg?.roles,
                 workspace: currentOrg,
                 entity: "bookingNote",

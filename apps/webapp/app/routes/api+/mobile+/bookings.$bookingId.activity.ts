@@ -10,9 +10,10 @@
  *
  * Gates, in order: bearer auth, workspace membership, the TEAM-tier booking
  * gate, the `bookingNote` permission for the verb (`read` or `create`), then
- * the booking: in the caller's workspace, not someone else's draft (the rule
- * the mobile booking detail applies), and `canSeeBooking`. A refusal of the
- * last answers 403, a booking outside those rules 404.
+ * the booking gate of the web activity page (`requireMobileVisibleBooking`):
+ * in the caller's workspace, `canSeeBooking`, and a draft only for its
+ * creator and custodian, the people a mention on it can reach. A refusal
+ * answers 403, a booking outside the workspace 404.
  *
  * Reading never writes: the app marks the booking's notifications read with
  * its own call (`notifications.mark-record-read.ts`) once the screen shows.

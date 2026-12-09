@@ -3,7 +3,8 @@
  * unread count of the open workspace, like the web sidebar's Notifications
  * item.
  *
- * The count is read when Home comes into view, when the workspace changes,
+ * Hidden on a server without the notification routes
+ * (`useMentionsSupport`). The count is read when Home comes into view, when the workspace changes,
  * when the app returns to the foreground, and when a push arrives while the
  * app is open. It is never polled.
  *
@@ -15,7 +16,13 @@ import { AppState, Text, TouchableOpacity, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import * as Notifications from "expo-notifications";
 import { Ionicons } from "@expo/vector-icons";
+import { useMentionsSupport } from "@/hooks/use-mentions-support";
 import { api } from "@/lib/api";
+import {
+  mentionsSupportFromAnswer,
+  rememberMentionsSupport,
+} from "@/lib/mentions-support";
+import { getActiveServer } from "@/lib/server/active-server";
 import { unreadBadgeText } from "@/lib/booking-activity-view";
 import { fontSize, hitSlop, spacing } from "@/lib/constants";
 import { createStyles } from "@/lib/create-styles";
@@ -30,15 +37,20 @@ export function NotificationsBell() {
   const { colors } = useTheme();
   const styles = useStyles();
   const [count, setCount] = useState(0);
+  const support = useMentionsSupport();
 
   const refresh = useCallback(async () => {
     if (!orgId) {
       setCount(0);
       return;
     }
-    const { data } = await api.unreadNotificationCount(orgId);
+    const answer = await api.unreadNotificationCount(orgId);
+    rememberMentionsSupport(
+      getActiveServer().baseUrl,
+      mentionsSupportFromAnswer(answer)
+    );
     // A failed read keeps the last count rather than showing zero.
-    if (data) setCount(data.unreadCount);
+    if (answer.data) setCount(answer.data.unreadCount);
   }, [orgId]);
 
   useFocusEffect(
@@ -59,6 +71,9 @@ export function NotificationsBell() {
       received.remove();
     };
   }, [refresh]);
+
+  // A server without the notification routes has no inbox to open.
+  if (support === "unsupported") return null;
 
   const badge = unreadBadgeText(count);
   return (

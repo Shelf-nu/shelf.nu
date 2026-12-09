@@ -123,3 +123,49 @@ export function unreadBadgeText(count: number): string | null {
   if (!Number.isFinite(count) || count <= 0) return null;
   return count > 99 ? "99+" : String(Math.floor(count));
 }
+
+/** What the activity screen has loaded, and the last load's error. */
+export type ActivityLoadState =
+  | { kind: "loading" }
+  /** The first load failed: nothing to show but the error. */
+  | { kind: "failed"; message: string }
+  /**
+   * The activity is on screen. `refreshError` is set while the latest
+   * refresh failed; the loaded activity, and the comment box with what was
+   * typed in it, stay.
+   */
+  | {
+      kind: "loaded";
+      activity: BookingActivityResponse;
+      refreshError: string | null;
+    };
+
+/** A change to the activity screen's load state. */
+export type ActivityLoadAction =
+  | { type: "retry" }
+  | { type: "loaded"; activity: BookingActivityResponse }
+  | { type: "failed"; message: string };
+
+/**
+ * Applies one load result. A failed refresh never drops a loaded activity:
+ * the screen keeps it and shows the error above it.
+ *
+ * @param state - The current state
+ * @param action - What happened
+ * @returns The next state
+ */
+export function activityLoadReducer(
+  state: ActivityLoadState,
+  action: ActivityLoadAction
+): ActivityLoadState {
+  switch (action.type) {
+    case "retry":
+      return state.kind === "failed" ? { kind: "loading" } : state;
+    case "loaded":
+      return { kind: "loaded", activity: action.activity, refreshError: null };
+    case "failed":
+      return state.kind === "loaded"
+        ? { ...state, refreshError: action.message }
+        : { kind: "failed", message: action.message };
+  }
+}

@@ -24,10 +24,10 @@
  * @see {@link file://../../app/(tabs)/bookings/[id].tsx} booking description
  * @see {@link file://../../app/(tabs)/audits/[id].tsx} audit description
  */
+import type { NoteRun } from "@/lib/note-runs";
 import { memo, useCallback, useState } from "react";
 import { Text, TouchableOpacity, View } from "react-native";
 import type { StyleProp, TextLayoutEvent, TextStyle } from "react-native";
-import type { TextSegment } from "@shelf/links";
 import { fontSize, spacing } from "@/lib/constants";
 import { createStyles } from "@/lib/create-styles";
 import { LinkedText } from "../links/linked-text";
@@ -60,7 +60,7 @@ export const ExpandableText = memo(function ExpandableText({
   testID,
 }: {
   text: string;
-  segments?: readonly TextSegment[];
+  segments?: readonly NoteRun[];
   onLeave?: LeaveHandler;
   label: string;
   numberOfLines: number;

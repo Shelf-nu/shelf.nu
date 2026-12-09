@@ -85,6 +85,31 @@ export function isBookingCustodian({
 }
 
 /**
+ * Whether a person takes part in a booking's activity while it is a draft.
+ *
+ * A draft's activity belongs to the people the draft is about: its creator
+ * and its custodian (either custody link). Any booking that is not a draft
+ * answers true, so callers apply it on top of their read gate. The mention
+ * rules read drafts the same way (`mention-eligibility.server.ts`).
+ *
+ * @param params.booking - The booking's status, creator and custody links
+ * @param params.userId - The person
+ * @returns `false` only for a draft the person neither created nor holds
+ */
+export function isDraftParticipant({
+  booking,
+  userId,
+}: {
+  booking: BookingCustodyLinks & { status: string; creatorId: string | null };
+  userId: string;
+}): boolean {
+  if (booking.status !== "DRAFT") return true;
+  return (
+    booking.creatorId === userId || isBookingCustodian({ booking, userId })
+  );
+}
+
+/**
  * Refuses a booking PDF / .ics download the caller may not have.
  *
  * Roles whose policy grants `bookings.documentsForOthers` download any

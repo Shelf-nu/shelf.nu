@@ -1,19 +1,23 @@
 /**
- * Mobile booking visibility gate for the booking activity routes.
+ * Mobile booking gate for the booking activity routes.
  *
  * Loads a booking the caller is about to read, comment on or mention people
- * on, by the rules the mobile booking detail applies: in the caller's
- * workspace, not someone else's draft (`bookingDraftVisibilityClause`), and
- * `canSeeBooking`. A refusal of the last answers 403, so "you may not see
- * this" is not reported as a missing row.
+ * on, by the rules of the web activity page: in the caller's workspace and
+ * `canSeeBooking`. A draft is read only by the people it is about, its
+ * creator and its custodian (`isDraftParticipant`), the rule the mention
+ * eligibility applies, so whoever a mention on a draft reaches can open it.
+ * A refusal answers 403, so "you may not see this" is not reported as a
+ * missing row; a booking outside the workspace answers 404.
  *
  * @see {@link file://../../routes/api+/mobile+/bookings.$bookingId.ts} the same gate on the detail
  * @see {@link file://../../routes/api+/mobile+/bookings.$bookingId.activity.ts}
  * @see {@link file://../../routes/api+/mobile+/bookings.$bookingId.mention-candidates.ts}
  */
 import { db } from "~/database/db.server";
-import { bookingDraftVisibilityClause } from "~/modules/booking/draft-visibility";
-import { canSeeBooking } from "~/utils/booking-authorization.server";
+import {
+  canSeeBooking,
+  isDraftParticipant,
+} from "~/utils/booking-authorization.server";
 import { ShelfError } from "~/utils/error";
 import type { RoleAccess } from "~/utils/permissions/role-access";
 
@@ -25,8 +29,9 @@ import type { RoleAccess } from "~/utils/permissions/role-access";
  * @param args.userId - The caller
  * @param args.access - The caller's reach (`getMobileUserContext`)
  * @returns The booking's id and custody links
- * @throws {ShelfError} 404 when the booking is not in the workspace or is
- *   someone else's draft; 403 when `canSeeBooking` refuses it
+ * @throws {ShelfError} 404 when the booking is not in the workspace; 403
+ *   when `canSeeBooking` refuses it or it is a draft the caller neither
+ *   created nor holds
  */
 export async function requireMobileVisibleBooking({
   bookingId,
@@ -43,11 +48,11 @@ export async function requireMobileVisibleBooking({
     where: {
       id: bookingId,
       organizationId,
-      // A draft is private to its creator, on the web and on the phone.
-      AND: [bookingDraftVisibilityClause(userId)],
     },
     select: {
       id: true,
+      status: true,
+      creatorId: true,
       // `canSeeBooking` reads both custody links.
       custodianUserId: true,
       custodianTeamMember: { select: { userId: true } },
@@ -65,7 +70,10 @@ export async function requireMobileVisibleBooking({
     });
   }
 
-  if (!canSeeBooking({ access, booking, userId })) {
+  if (
+    !canSeeBooking({ access, booking, userId }) ||
+    !isDraftParticipant({ booking, userId })
+  ) {
     throw new ShelfError({
       cause: null,
       message: "You are not authorized to view this booking",

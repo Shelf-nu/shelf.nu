@@ -97,9 +97,14 @@ const findFirstMock = vi.mocked(db.booking.findFirst);
 const contract = mobileMentionsContract();
 
 /** A booking row as the gate selects it. */
-function bookingRow(custodianUserId: string | null) {
+function bookingRow(
+  custodianUserId: string | null,
+  draft: { status?: string; creatorId?: string } = {}
+) {
   return {
     id: BOOKING,
+    status: draft.status ?? "RESERVED",
+    creatorId: draft.creatorId ?? SOMEONE_ELSE,
     custodianUserId,
     custodianTeamMember: null,
   } as never;
@@ -220,23 +225,47 @@ describe("GET /api/mobile/bookings/:bookingId/activity", () => {
     expect(getBookingNotes).not.toHaveBeenCalled();
   });
 
-  it("reads the booking in the caller's workspace with the draft rule", async () => {
+  it("reads the booking in the caller's workspace", async () => {
     await get();
 
-    const where = lastWhere();
-    expect(where).toMatchObject({ id: BOOKING, organizationId: ORG });
-    // Someone else's draft never matches: drafts belong to their creator.
-    expect(where?.AND).toEqual([
-      {
-        OR: [
-          { status: { not: "DRAFT" } },
-          { AND: [{ status: "DRAFT" }, { creatorId: CALLER }] },
-        ],
-      },
-    ]);
+    expect(lastWhere()).toEqual({ id: BOOKING, organizationId: ORG });
   });
 
-  it("answers 404 for another workspace's booking or someone else's draft, and reads no notes", async () => {
+  it("opens a draft's activity for its custodian, who did not create it", async () => {
+    vi.mocked(getMobileUserContext).mockResolvedValue(
+      mobileUserContext({ roles: [OrganizationRoles.BASE] })
+    );
+    findFirstMock.mockResolvedValue(
+      bookingRow(CALLER, { status: "DRAFT", creatorId: SOMEONE_ELSE })
+    );
+
+    const { status } = answerOf(await get());
+
+    expect(status).toBe(200);
+  });
+
+  it("opens a draft's activity for its creator", async () => {
+    findFirstMock.mockResolvedValue(
+      bookingRow(SOMEONE_ELSE, { status: "DRAFT", creatorId: CALLER })
+    );
+
+    const { status } = answerOf(await get());
+
+    expect(status).toBe(200);
+  });
+
+  it("refuses a draft to an admin who neither created nor holds it, and reads no notes", async () => {
+    findFirstMock.mockResolvedValue(
+      bookingRow(SOMEONE_ELSE, { status: "DRAFT", creatorId: "user-8" })
+    );
+
+    const { status } = answerOf(await get());
+
+    expect(status).toBe(403);
+    expect(getBookingNotes).not.toHaveBeenCalled();
+  });
+
+  it("answers 404 for another workspace's booking, and reads no notes", async () => {
     findFirstMock.mockResolvedValue(null);
 
     const { status } = answerOf(await get());
@@ -333,7 +362,24 @@ describe("POST /api/mobile/bookings/:bookingId/activity", () => {
     expect(createBookingComment).not.toHaveBeenCalled();
   });
 
-  it("answers 404 and writes nothing for another workspace's booking or someone else's draft", async () => {
+  it("lets a draft's custodian comment, and refuses a draft to anyone else", async () => {
+    vi.mocked(getMobileUserContext).mockResolvedValue(
+      mobileUserContext({ roles: [OrganizationRoles.BASE] })
+    );
+    findFirstMock.mockResolvedValue(
+      bookingRow(CALLER, { status: "DRAFT", creatorId: SOMEONE_ELSE })
+    );
+    expect(answerOf(await post({ content: "Hello there" })).status).toBe(200);
+
+    vi.mocked(getMobileUserContext).mockResolvedValue(mobileUserContext());
+    findFirstMock.mockResolvedValue(
+      bookingRow(SOMEONE_ELSE, { status: "DRAFT", creatorId: "user-8" })
+    );
+    expect(answerOf(await post({ content: "Hello there" })).status).toBe(403);
+    expect(createBookingComment).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers 404 and writes nothing for another workspace's booking", async () => {
     findFirstMock.mockResolvedValue(null);
 
     const { status } = answerOf(await post({ content: "Hello there" }));

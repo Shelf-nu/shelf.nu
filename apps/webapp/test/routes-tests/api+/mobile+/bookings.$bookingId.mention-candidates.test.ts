@@ -90,6 +90,8 @@ beforeEach(() => {
   vi.mocked(getMobileUserContext).mockResolvedValue(mobileUserContext());
   vi.mocked(db.booking.findFirst).mockResolvedValue({
     id: BOOKING,
+    status: "RESERVED",
+    creatorId: "user-9",
     custodianUserId: "user-9",
     custodianTeamMember: null,
   } as never);
@@ -122,7 +124,32 @@ describe("GET /api/mobile/bookings/:bookingId/mention-candidates", () => {
     });
   });
 
-  it("names nobody for another workspace's booking or someone else's draft", async () => {
+  it("offers the picker to a draft's custodian and names nobody on someone else's draft", async () => {
+    vi.mocked(getMobileUserContext).mockResolvedValue(
+      mobileUserContext({ roles: [OrganizationRoles.BASE] })
+    );
+    vi.mocked(db.booking.findFirst).mockResolvedValue({
+      id: BOOKING,
+      status: "DRAFT",
+      creatorId: "user-9",
+      custodianUserId: CALLER,
+      custodianTeamMember: null,
+    } as never);
+    expect(answerOf(await get()).status).toBe(200);
+
+    vi.mocked(getMobileUserContext).mockResolvedValue(mobileUserContext());
+    vi.mocked(db.booking.findFirst).mockResolvedValue({
+      id: BOOKING,
+      status: "DRAFT",
+      creatorId: "user-9",
+      custodianUserId: "user-9",
+      custodianTeamMember: null,
+    } as never);
+    expect(answerOf(await get()).status).toBe(403);
+    expect(getBookingMentionPicker).toHaveBeenCalledTimes(1);
+  });
+
+  it("names nobody for another workspace's booking", async () => {
     vi.mocked(db.booking.findFirst).mockResolvedValue(null);
 
     const { status } = answerOf(await get());

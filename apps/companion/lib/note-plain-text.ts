@@ -23,6 +23,7 @@
  */
 
 import { segmentText, type TextSegment } from "@shelf/links";
+import type { NoteRun } from "./note-runs";
 import { opensInApp, parseWebUrl } from "./open-link";
 import { findTextLinks } from "./text-links";
 
@@ -283,9 +284,9 @@ export function markdocToSegments(
   format: NoteTextFormatters,
   shelfBaseUrl: string,
   options: NoteLinkOptions
-): readonly TextSegment[] {
-  const held: (readonly TextSegment[])[] = [];
-  const hold = (...runs: readonly TextSegment[]) =>
+): readonly NoteRun[] {
+  const held: (readonly NoteRun[])[] = [];
+  const hold = (...runs: readonly NoteRun[]) =>
     `\uE000${held.push(runs) - 1}\uE001`;
 
   let source = content
@@ -327,10 +328,12 @@ export function markdocToSegments(
       (tag: string, attributes: string, offset: number, whole: string) => {
         const words = format.mention?.(mentionAttributes(attributes));
         return words
-          ? hold({
-              type: "text",
-              text: cleanRunText(words) + chipGap(whole, offset + tag.length),
-            })
+          ? hold(
+              { type: "mention", text: cleanRunText(words) },
+              ...(chipGap(whole, offset + tag.length)
+                ? [{ type: "text" as const, text: " " }]
+                : [])
+            )
           : tag;
       }
     );
@@ -345,7 +348,7 @@ export function markdocToSegments(
   }
 
   const plain = markdocToPlainText(source, format);
-  const segments: TextSegment[] = [];
+  const segments: NoteRun[] = [];
   let cursor = 0;
   for (const match of plain.matchAll(HELD_RUN)) {
     const runs = held[Number(match[1])];
@@ -387,8 +390,8 @@ function linkPlainText(text: string): TextSegment[] {
  * and never two in a row across a run boundary. A run's own text is left
  * alone otherwise, so "Sam" next to " Lee" still reads "Sam Lee".
  */
-function collapseBoundaries(segments: readonly TextSegment[]): TextSegment[] {
-  const out: TextSegment[] = [];
+function collapseBoundaries(segments: readonly NoteRun[]): NoteRun[] {
+  const out: NoteRun[] = [];
   let endsWithSpace = true;
   for (const segment of segments) {
     let text = segment.text;

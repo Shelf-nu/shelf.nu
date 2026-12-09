@@ -11,9 +11,10 @@
  * @see {@link file://../../lib/mentions.ts}
  * @see {@link file://../../app/(tabs)/bookings/activity.tsx}
  */
-import { memo, useCallback, useMemo, useState } from "react";
+import { memo, useCallback, useMemo, useReducer, useState } from "react";
 import {
   ActivityIndicator,
+  ScrollView,
   Text,
   TextInput,
   TouchableOpacity,
@@ -25,19 +26,23 @@ import type { MentionCandidatesResponse } from "@/lib/api";
 import { borderRadius, fontSize, spacing } from "@/lib/constants";
 import { createStyles } from "@/lib/create-styles";
 import {
-  buildCommentSubmission,
-  filterMentionOptions,
-  findMentionQuery,
-  insertMention,
-  isPickedMention,
-  type CommentSubmission,
-  type MentionOption,
-  type MentionPick,
-} from "@/lib/mentions";
+  composerQuery,
+  composerReducer,
+  composerSubmission,
+  EMPTY_COMPOSER,
+} from "@/lib/comment-composer";
+import { filterMentionOptions, type CommentSubmission } from "@/lib/mentions";
 import { useTheme } from "@/lib/theme-context";
 
-/** The longest comment the web note form accepts. */
+/**
+ * The longest comment the web note form accepts. MIRROR of
+ * `NOTE_MAX_CONTENT_LENGTH` in `apps/webapp/app/utils/constants.ts`; the
+ * server enforces it.
+ */
 const COMMENT_MAX_LENGTH = 5000;
+
+/** The picker's height cap: three and a half rows, the rest scrolls. */
+const PICKER_MAX_HEIGHT = 44 * 3.5 + 8;
 
 /**
  * Props of {@link BookingCommentComposer}.
@@ -59,112 +64,52 @@ export const BookingCommentComposer = memo(function BookingCommentComposer({
 }: BookingCommentComposerProps) {
   const { colors } = useTheme();
   const styles = useStyles();
-  const [text, setText] = useState("");
-  const [selection, setSelection] = useState({ start: 0, end: 0 });
-  /**
-   * The cursor to move to after a pick, handed to the input once. The input
-   * owns its cursor otherwise: a selection held as a controlled prop makes
-   * typing jump on React Native.
-   */
-  const [forcedSelection, setForcedSelection] = useState<{
-    start: number;
-    end: number;
-  } | null>(null);
-  const [picks, setPicks] = useState<MentionPick[]>([]);
+  const [state, dispatch] = useReducer(composerReducer, EMPTY_COMPOSER);
   const [isSending, setIsSending] = useState(false);
 
-  const query = useMemo(() => {
-    const found = findMentionQuery(text, selection.end);
-    // A finished pick, and text typed after it, opens no picker.
-    return found && !isPickedMention(text, found, picks) ? found : null;
-  }, [text, selection.end, picks]);
+  const query = useMemo(() => composerQuery(state), [state]);
   const options = useMemo(
     () =>
-      query && candidates ? filterMentionOptions(candidates, query.query) : [],
-    [query, candidates]
+      query && candidates
+        ? filterMentionOptions(
+            candidates,
+            query.query,
+            state.picks.map(({ id }) => id)
+          )
+        : [],
+    [query, candidates, state.picks]
   );
 
   const onSelectionChange = useCallback(
-    (event: TextInputSelectionChangeEvent) => {
-      setSelection(event.nativeEvent.selection);
-      setForcedSelection(null);
-    },
+    (event: TextInputSelectionChangeEvent) =>
+      dispatch({ type: "select", selection: event.nativeEvent.selection }),
+    []
+  );
+  const onChangeText = useCallback(
+    (text: string) => dispatch({ type: "change", text }),
     []
   );
 
-  const pick = useCallback(
-    (option: MentionOption) => {
-      if (!query) return;
-      const result = insertMention(text, query, option);
-      setText(result.text);
-      const cursor = { start: result.cursor, end: result.cursor };
-      setSelection(cursor);
-      setForcedSelection(cursor);
-      setPicks((current) => [...current, result.pick]);
-    },
-    [query, text]
-  );
-
   const send = useCallback(async () => {
-    const trimmed = text.trim();
-    if (!trimmed || isSending) return;
+    const submission = composerSubmission(state);
+    if (!submission || isSending) return;
     setIsSending(true);
-    const saved = await onSend(buildCommentSubmission(trimmed, picks));
+    const saved = await onSend(submission);
     setIsSending(false);
-    if (saved) {
-      setText("");
-      setPicks([]);
-      setSelection({ start: 0, end: 0 });
-    }
-  }, [text, picks, isSending, onSend]);
+    // A comment that did not save stays in the box, to send again.
+    if (saved) dispatch({ type: "sent" });
+  }, [state, isSending, onSend]);
 
-  const sendDisabled = !text.trim() || isSending;
+  const sendDisabled = !state.text.trim() || isSending;
 
   return (
     <View style={styles.container}>
-      {options.length > 0 ? (
-        <View
-          style={styles.picker}
-          accessibilityRole="menu"
-          accessibilityLabel="People you can mention"
-          testID="mention-picker"
-        >
-          {options.map((option) => (
-            <TouchableOpacity
-              key={option.id}
-              style={styles.option}
-              onPress={() => pick(option)}
-              accessibilityRole="menuitem"
-              accessibilityLabel={`Mention ${option.name}`}
-              accessibilityHint={option.description}
-              testID={`mention-option-${option.id}`}
-            >
-              <Ionicons
-                name={option.description ? "people-outline" : "person-outline"}
-                size={16}
-                color={colors.muted}
-              />
-              <View style={styles.optionText}>
-                <Text style={styles.optionName} numberOfLines={1}>
-                  {option.name}
-                </Text>
-                {option.description ? (
-                  <Text style={styles.optionDescription} numberOfLines={1}>
-                    {option.description}
-                  </Text>
-                ) : null}
-              </View>
-            </TouchableOpacity>
-          ))}
-        </View>
-      ) : null}
-
       <View style={styles.inputRow}>
         <TextInput
           style={styles.input}
-          value={text}
-          onChangeText={setText}
-          selection={forcedSelection ?? undefined}
+          value={state.text}
+          onChangeText={onChangeText}
+          selection={state.forcedSelection ?? undefined}
           onSelectionChange={onSelectionChange}
           placeholder="Write a comment, @ to mention"
           placeholderTextColor={colors.placeholderText}
@@ -190,6 +135,46 @@ export const BookingCommentComposer = memo(function BookingCommentComposer({
           )}
         </TouchableOpacity>
       </View>
+      {/* Below the box, so the box never moves while the picker opens, and
+          capped so it stays above the keyboard on a small phone. */}
+      {options.length > 0 ? (
+        <ScrollView
+          style={styles.picker}
+          nestedScrollEnabled
+          keyboardShouldPersistTaps="handled"
+          accessibilityRole="menu"
+          accessibilityLabel="People you can mention"
+          testID="mention-picker"
+        >
+          {options.map((option) => (
+            <TouchableOpacity
+              key={option.id}
+              style={styles.option}
+              onPress={() => dispatch({ type: "pick", option })}
+              accessibilityRole="menuitem"
+              accessibilityLabel={`Mention ${option.name}`}
+              accessibilityHint={option.description}
+              testID={`mention-option-${option.id}`}
+            >
+              <Ionicons
+                name={option.description ? "people-outline" : "person-outline"}
+                size={16}
+                color={colors.muted}
+              />
+              <View style={styles.optionText}>
+                <Text style={styles.optionName} numberOfLines={1}>
+                  {option.name}
+                </Text>
+                {option.description ? (
+                  <Text style={styles.optionDescription} numberOfLines={1}>
+                    {option.description}
+                  </Text>
+                ) : null}
+              </View>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+      ) : null}
     </View>
   );
 });
@@ -197,6 +182,7 @@ export const BookingCommentComposer = memo(function BookingCommentComposer({
 const useStyles = createStyles((colors, shadows) => ({
   container: { gap: spacing.sm },
   picker: {
+    maxHeight: PICKER_MAX_HEIGHT,
     backgroundColor: colors.white,
     borderRadius: borderRadius.lg,
     borderWidth: 1,

@@ -28,7 +28,7 @@
  */
 import {
   canSeeBooking,
-  isBookingCustodian,
+  isDraftParticipant,
 } from "~/utils/booking-authorization.server";
 import type { BookingCustodyLinks } from "~/utils/booking-authorization.server";
 import {
@@ -107,14 +107,7 @@ const bookingMayBeMentioned: MentionRule<BookingMentionRecord>["mayBeMentioned"]
       return false;
     }
 
-    if (record.status === "DRAFT") {
-      return (
-        record.creatorId === member.userId ||
-        isBookingCustodian({ booking: record, userId: member.userId })
-      );
-    }
-
-    return true;
+    return isDraftParticipant({ booking: record, userId: member.userId });
   };
 
 /**
