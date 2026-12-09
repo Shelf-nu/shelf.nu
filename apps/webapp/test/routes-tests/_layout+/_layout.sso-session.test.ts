@@ -109,6 +109,20 @@ describe("_layout loader SSO session guard", () => {
     expect(response.headers.get("Location")).toBe("/login?sso_required=true");
   });
 
+  it("leaves no switch notice behind when it signs the user out", async () => {
+    vi.mocked(getUserByID).mockResolvedValue(USER as never);
+    vi.mocked(getLegacyLoginDecisionForUser).mockResolvedValue({
+      allowed: false,
+      reason: "sso_domain",
+    });
+
+    const { response } = await load();
+
+    expect(response.headers.getSetCookie()).toContainEqual(
+      expect.stringMatching(/^flash-notice=; Path=\/; Max-Age=0/)
+    );
+  });
+
   it("keeps the session of an allowed non-SSO user", async () => {
     vi.mocked(getUserByID).mockResolvedValue(USER as never);
 

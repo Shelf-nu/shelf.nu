@@ -76,6 +76,7 @@ import {
   userPrefs,
 } from "~/utils/cookies.server";
 import { isLikeShelfError, makeShelfError, ShelfError } from "~/utils/error";
+import { expireFlashNoticeCookie } from "~/utils/flash-notice";
 import { isRouteError } from "~/utils/http";
 import { payload, error } from "~/utils/http.server";
 import { skipRevalidationOnClientViewChange } from "~/utils/list-view-params";
@@ -196,7 +197,10 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       if (!decision.allowed) {
         await revokeAllSessions(authSession.accessToken);
         context.destroySession();
-        return redirect("/login?sso_required=true");
+        // Like a normal sign-out, leave no notice for the next sign-in.
+        return redirect("/login?sso_required=true", {
+          headers: [["Set-Cookie", expireFlashNoticeCookie()]],
+        });
       }
     }
 
