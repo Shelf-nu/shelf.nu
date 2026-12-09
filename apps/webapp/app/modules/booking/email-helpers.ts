@@ -11,7 +11,7 @@ import type {
 } from "~/emails/types";
 import { bookingEmailSubject } from "~/modules/push/messages";
 import type { ClientHint } from "~/utils/client-hints";
-import { getTimeRemainingMessage } from "~/utils/date-fns";
+import { formatTimeUntil } from "~/utils/date-fns";
 import type { ResolvedFormatPrefs } from "~/utils/date-format";
 import { formatDate, resolveFormatPrefs } from "~/utils/date-format";
 import { SERVER_URL } from "~/utils/env";
@@ -204,7 +204,7 @@ export const bookingApprovedEmailContent = (args: BasicEmailContentArgs) =>
 export const checkoutReminderEmailContent = (args: BasicEmailContentArgs) =>
   baseBookingTextEmailContent({
     ...args,
-    emailContent: `Your booking is due for checkout in ${getTimeRemainingMessage(
+    emailContent: `Your booking is due for checkout ${formatTimeUntil(
       new Date(args.from),
       new Date()
     )}.`,
@@ -217,7 +217,7 @@ export const checkoutReminderEmailContent = (args: BasicEmailContentArgs) =>
 export const checkinReminderEmailContent = (args: BasicEmailContentArgs) =>
   baseBookingTextEmailContent({
     ...args,
-    emailContent: `Your booking is due for checkin in ${getTimeRemainingMessage(
+    emailContent: `Your booking is due for checkin ${formatTimeUntil(
       new Date(args.to),
       new Date()
     )}.`,
@@ -282,7 +282,7 @@ export async function sendCheckinReminder(
 
     const html = await bookingUpdatesTemplateString({
       booking,
-      heading: `Your booking is due for checkin in ${getTimeRemainingMessage(
+      heading: `Your booking is due for checkin ${formatTimeUntil(
         new Date(booking.to!),
         new Date()
       )}.`,

@@ -143,12 +143,11 @@ import {
 } from "~/utils/bookings";
 import { getStatusClasses, isOneDayEvent } from "~/utils/calendar";
 import { getClientHint, type ClientHint } from "~/utils/client-hints";
-import { DATE_TIME_FORMAT } from "~/utils/constants";
+import { DATE_TIME_FORMAT, ONE_HOUR } from "~/utils/constants";
 import {
   getFiltersFromRequest,
   updateCookieWithPerPage,
 } from "~/utils/cookies.server";
-import { calcTimeDifference } from "~/utils/date-fns";
 import {
   formatDate,
   resolveFormatPrefs,
@@ -2926,23 +2925,14 @@ export async function reserveBooking({
       });
     }, LONG_TRANSACTION_OPTIONS);
 
-    /** Calculate the time difference between the booking.to and the current time */
-    const { hours } = calcTimeDifference(updatedBooking.from!, new Date());
-    const moreThanOneHourToCheckOut = hours > 1;
-
-    /**
-     * We send the checkout reminder, when there is 1 h left to booking.from
-     * This is to make sure that the user is reminded to check out the booking
-     *
-     * If there is more than 1 hour to check out, we need to schedule the reminder
-     * else we don't need to send a reminder
-     * Start the reminder scheduler
-     * */
-
-    if (moreThanOneHourToCheckOut) {
-      const when = new Date(from);
-      when.setHours(when.getHours() - 1); // send the reminder 1 hour before the booking starts
-
+    // The checkout reminder goes out an hour before the start. A reservation
+    // starting sooner than that is reminded at once: the job's publish floor
+    // moves a time already passed to the earliest publish time, and the
+    // worker re-checks the status and approval before it sends.
+    // Best-effort: the booking is already RESERVED, so a queue failure is
+    // logged and the notifications and status note still go out.
+    try {
+      const when = new Date(updatedBooking.from!.getTime() - ONE_HOUR);
       await scheduleNextBookingJob({
         data: {
           id: bookingFound.id,
@@ -2950,9 +2940,8 @@ export async function reserveBooking({
           eventType: BOOKING_SCHEDULER_EVENTS_ENUM.checkoutReminder,
         },
         when,
-        // The reminder fires an hour before this start, so it is stored only
-        // while the booking still holds this reservation, not a later one of
-        // the same booking with another start.
+        // Stored only while the booking still holds this reservation, not a
+        // later one of the same booking with another start.
         expected: {
           to: updatedBooking.to,
           activeSchedulerReference: updatedBooking.activeSchedulerReference,
@@ -2960,6 +2949,16 @@ export async function reserveBooking({
           from: updatedBooking.from,
         },
       });
+    } catch (cause) {
+      Logger.error(
+        new ShelfError({
+          cause,
+          message:
+            "Failed to schedule the checkout reminder after reserving booking",
+          additionalData: { bookingId: bookingFound.id, organizationId },
+          label,
+        })
+      );
     }
 
     /**
@@ -3181,8 +3180,11 @@ async function scheduleOverdueReminderForBooking(
  * so callers don't need to supply a full `BookingForEmail`.
  *
  * Behaviour:
- * - If less than 1 hour remains until `to`, the check-in reminder is sent
- *   immediately and an overdue handler is scheduled for `to`.
+ * - If less than 1 hour remains until `to`, an overdue handler is scheduled
+ *   for `to` first, then the check-in reminder is sent at once. The reminder
+ *   is skipped when that job was not stored, or when the booking is no longer
+ *   ONGOING with this end by the time it is read for the email: the request
+ *   that changed it owns the reminder.
  * - Otherwise the check-in reminder is scheduled for 1 hour before `to`.
  *
  * Either job is stored only while the booking is still ONGOING with this end
@@ -3216,43 +3218,64 @@ async function scheduleCheckinReminderForBooking(
     status: BookingStatus.ONGOING,
   };
 
-  /** Calculate the time difference between the booking.to and the current time */
-  const { hours } = calcTimeDifference(effectiveTo, new Date());
-  const lessThanOneHourToCheckin = hours < 1;
+  const lessThanOneHourToCheckin =
+    effectiveTo.getTime() - Date.now() < ONE_HOUR;
 
   // For any checkout (early or not), what matters is time until check-in.
-  /**
-   * If less than 1 hour until check-in time, then
-   * send checkin reminder immediately.
-   * We also schedule the overdue handler for the booking
-   */
+  // Under an hour left: schedule the overdue job first, then send the
+  // reminder now, so a failed reminder never costs the overdue flip. The
+  // reminder goes out only when this call stored its job: a request that
+  // changed the booking first owns the reminder.
   if (lessThanOneHourToCheckin) {
-    // Re-hydrate the email-shaped booking only when we actually need to email.
-    // BOOKING_INCLUDE_FOR_EMAIL carries `_count.bookingAssets` used for the email body.
-    const bookingForEmail = await db.booking.findUniqueOrThrow({
-      // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: caller already org-checked this booking id before invoking the helper
-      where: { id: booking.id },
-      include: BOOKING_INCLUDE_FOR_EMAIL,
-    });
-
-    await sendCheckinReminder(
-      bookingForEmail,
-      bookingForEmail._count.bookingAssets,
-      hints,
-      organizationId,
-      { actorUserId }
-    );
-
-    const when = new Date(effectiveTo);
-    await scheduleNextBookingJob({
+    const stored = await scheduleNextBookingJob({
       data: {
         id: booking.id,
         hints,
         eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueHandler,
       },
-      when,
+      when: new Date(effectiveTo),
       expected,
     });
+    if (!stored) {
+      return;
+    }
+
+    // The check-out has committed and its overdue job is stored, so a failed
+    // reminder is logged rather than failing the check-out.
+    try {
+      // Re-hydrate the email-shaped booking only when we actually need to email.
+      // BOOKING_INCLUDE_FOR_EMAIL carries `_count.bookingAssets` used for the email body.
+      const bookingForEmail = await db.booking.findUniqueOrThrow({
+        // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: caller already org-checked this booking id before invoking the helper
+        where: { id: booking.id },
+        include: BOOKING_INCLUDE_FOR_EMAIL,
+      });
+      // The reminder describes the booking this call's job was stored against;
+      // a change committed since then owns its own reminder.
+      if (
+        bookingForEmail.status !== BookingStatus.ONGOING ||
+        bookingForEmail.to?.getTime() !== effectiveTo.getTime()
+      ) {
+        return;
+      }
+
+      await sendCheckinReminder(
+        bookingForEmail,
+        bookingForEmail._count.bookingAssets,
+        hints,
+        organizationId,
+        { actorUserId }
+      );
+    } catch (cause) {
+      Logger.error(
+        new ShelfError({
+          cause,
+          message: "Failed to send the check-in reminder after a check-out.",
+          additionalData: { bookingId: booking.id },
+          label,
+        })
+      );
+    }
   } else {
     /**
      * If the checkout is performed more than 1 hour before booking.to
@@ -15192,13 +15215,12 @@ export async function extendBooking({
           status: BookingStatus.ONGOING,
         };
 
-        const { hours } = calcTimeDifference(newEndDate, new Date());
-
         // Under an hour to the new end: schedule the overdue job first, then
         // send the reminder now, so a failed reminder email never costs the
-        // overdue flip.
-        if (hours < 1) {
-          await scheduleNextBookingJob({
+        // overdue flip. The reminder goes out only when this call stored its
+        // job: a request that changed the booking first owns the reminder.
+        if (newEndDate.getTime() - Date.now() < ONE_HOUR) {
+          const stored = await scheduleNextBookingJob({
             data: {
               id: updatedBooking.id,
               hints,
@@ -15210,13 +15232,29 @@ export async function extendBooking({
 
           // The end-date change is this booking event's push; the reminder
           // only emails
-          await sendCheckinReminder(
-            updatedBooking,
-            updatedBooking._count.bookingAssets,
-            hints,
-            updatedBooking.organizationId,
-            { push: false }
-          );
+          // A failed reminder is logged on its own: the overdue job is stored,
+          // so it must not report the jobs as not rescheduled.
+          if (stored) {
+            try {
+              await sendCheckinReminder(
+                updatedBooking,
+                updatedBooking._count.bookingAssets,
+                hints,
+                updatedBooking.organizationId,
+                { push: false }
+              );
+            } catch (cause) {
+              Logger.error(
+                new ShelfError({
+                  cause,
+                  message:
+                    "Failed to send the check-in reminder after an end-date change.",
+                  additionalData: { bookingId: booking.id, newEndDate },
+                  label,
+                })
+              );
+            }
+          }
         } else {
           // A copy: `expected.to` must stay the stored end.
           const when = new Date(newEndDate);

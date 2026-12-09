@@ -120,7 +120,7 @@ vitest.mock("~/utils/markdoc-wrappers", () => ({
 
 // why: preventing actual date utility execution during tests
 vitest.mock("~/utils/date-fns", () => ({
-  getTimeRemainingMessage: vitest.fn().mockReturnValue("1 hour"),
+  formatTimeUntil: vitest.fn().mockReturnValue("in 1 hour"),
 }));
 
 // why: spying on Logger to verify logging behavior without side effects

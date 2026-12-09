@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { ResolvedFormatPrefs } from "~/utils/date-format";
 import {
+  calcTimeDifference,
   dateForDateTimeInputValue,
+  formatTimeUntil,
   getWeekStartingAndEndingDates,
 } from "./date-fns";
 
@@ -78,5 +80,54 @@ describe("getWeekStartingAndEndingDates", () => {
     expect(start).toMatch(/April/);
     expect(end).toMatch(/19/);
     expect(end).toMatch(/April/);
+  });
+});
+
+describe("calcTimeDifference", () => {
+  const now = new Date("2026-08-19T12:00:00.000Z");
+  const inMinutes = (minutes: number) =>
+    new Date(now.getTime() + minutes * 60 * 1000);
+
+  it.each([
+    [57, { hours: 0, minutes: 57 }],
+    [58, { hours: 1, minutes: 0 }],
+    [125, { hours: 2, minutes: 5 }],
+    [10 * 60 + 5, { hours: 10, minutes: 5 }],
+    [60 + 58, { hours: 2, minutes: 0 }],
+  ])(
+    "splits %i minutes into whole hours and the minutes left over",
+    (gap, expected) => {
+      expect(calcTimeDifference(inMinutes(gap), now)).toEqual(expected);
+    }
+  );
+
+  it("counts a date already passed as no time left", () => {
+    expect(calcTimeDifference(inMinutes(-90), now)).toEqual({
+      hours: 0,
+      minutes: 0,
+    });
+  });
+});
+
+describe("formatTimeUntil", () => {
+  const now = new Date("2026-08-19T12:00:00.000Z");
+  const inMinutes = (minutes: number) =>
+    new Date(now.getTime() + minutes * 60 * 1000);
+
+  it("names the whole hours left", () => {
+    expect(formatTimeUntil(inMinutes(125), now)).toBe("in 2 hours");
+    expect(formatTimeUntil(inMinutes(58), now)).toBe("in 1 hour");
+  });
+
+  it("names the minutes when under an hour is left", () => {
+    expect(formatTimeUntil(inMinutes(30), now)).toBe("in 30 minutes");
+    expect(formatTimeUntil(inMinutes(1), now)).toBe("in 1 minute");
+  });
+
+  it("says now once the time has come or passed", () => {
+    expect(formatTimeUntil(new Date(now.getTime() + 30 * 1000), now)).toBe(
+      "now"
+    );
+    expect(formatTimeUntil(inMinutes(-20), now)).toBe("now");
   });
 });

@@ -10,7 +10,7 @@ import {
   isBookingApprovalEnabled,
   isBookingPendingApproval,
 } from "~/utils/bookings";
-import { getTimeRemainingMessage } from "~/utils/date-fns";
+import { formatTimeUntil } from "~/utils/date-fns";
 import { resolveFormatPrefs } from "~/utils/date-format";
 import { isNotFoundError, ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
@@ -113,7 +113,7 @@ const checkoutReminder = async ({ data }: PgBoss.Job<SchedulerData>) => {
 
         const html = await bookingUpdatesTemplateString({
           booking,
-          heading: `Your booking is due for checkout in ${getTimeRemainingMessage(
+          heading: `Your booking is due for checkout ${formatTimeUntil(
             new Date(booking.from),
             new Date()
           )}.`,

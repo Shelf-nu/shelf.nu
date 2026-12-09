@@ -17,6 +17,7 @@
 import type { BarcodeType, Organization } from "@prisma/client";
 import { db } from "~/database/db.server";
 import type { CreateAssetFromContentImportPayload } from "~/modules/asset/types";
+import { MAX_BARCODES_PER_ITEM } from "~/modules/barcode/constants";
 import { BARCODE_IMPORT_COLUMNS } from "~/modules/barcode/service.server";
 import {
   normalizeBarcodeValue,
@@ -202,11 +203,13 @@ async function collectBarcodeProblems({
 
   for (const [index, asset] of data.entries()) {
     const row = spreadsheetRowNumber(index);
+    let rowBarcodeCount = 0;
     for (const { column, type } of BARCODE_IMPORT_COLUMNS) {
       const cellValue = filledCell(asset[column]);
       if (!cellValue) {
         continue;
       }
+      rowBarcodeCount += decodeCsvListCell(cellValue).length;
       // One cell may carry several barcodes of this type, read back
       // quote-aware exactly as the importer reads them.
       for (const rawValue of decodeCsvListCell(cellValue)) {
@@ -224,6 +227,14 @@ async function collectBarcodeProblems({
         occurrences.push({ row, type, value });
         occurrencesByValue.set(value, occurrences);
       }
+    }
+    // The same ceiling the asset form applies.
+    if (rowBarcodeCount > MAX_BARCODES_PER_ITEM) {
+      errors.push({
+        row,
+        title: "Too many barcodes",
+        message: `This row has ${rowBarcodeCount} barcodes. An asset can have up to ${MAX_BARCODES_PER_ITEM}.`,
+      });
     }
   }
 
