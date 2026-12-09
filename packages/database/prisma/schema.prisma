@@ -1816,13 +1816,23 @@ model ConsumptionLog {
   // `ON DELETE SET NULL` so removing a BookingAsset row doesn't lose
   // history — the log stays but loses its per-row attribution.
   //
-  // `NULL` when the writer did not name a row: rows from before per-row
-  // attribution, and check-ins that send only asset ids. Readers place
-  // those with `attributeDispositionsByBookingAsset`
+  // `NULL` when no row is named: rows from before per-row attribution,
+  // check-in units that fit on no slice, and the logs of a slice removed
+  // from its booking (see `removedFromBookingAt`). Readers place untagged
+  // logs with `attributeDispositionsByBookingAsset`
   // (`apps/webapp/app/modules/booking/checkout-attribution.ts`):
   // standalone slice first, then kit-driven ones. Every reader uses that
   // one order, so the stock reads and the booking surfaces agree.
   bookingAssetId String?
+
+  // When the slice this log was tagged with was removed from its booking.
+  // Removing a slice takes its units off the booking, so its logs leave the
+  // booking's reconciliation with it: every read that counts what a booking
+  // still has out, still owes or still holds skips a log with this set.
+  // History reads (activity, receipts, the stock ledger, reports) keep it.
+  // Set in the same transaction that deletes the slice, before the delete
+  // clears `bookingAssetId`. NULL on every other log.
+  removedFromBookingAt DateTime?
 
   // The location the units left or arrived at, when the movement had one:
   // the custody source for CHECKOUT / RETURN / CONSUME, and the chosen

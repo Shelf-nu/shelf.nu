@@ -30,6 +30,7 @@ import {
   getDetailedPartialCheckinData,
 } from "~/modules/booking/service.server";
 import { calculatePartialCheckinProgress } from "~/modules/booking/utils.server";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import scannerCss from "~/styles/scanner.css?url";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 
@@ -177,6 +178,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       qtyAssetIds.length > 0
         ? await db.consumptionLog.findMany({
             where: {
+              ...COUNTS_ON_BOOKING,
               bookingId: booking.id,
               assetId: { in: qtyAssetIds },
               category: { in: ["RETURN", "CONSUME", "LOSS", "DAMAGE"] },

@@ -104,6 +104,7 @@ import {
   writeBookingModelRequestInTx,
 } from "~/modules/booking-model-request/service.server";
 import type { ReducedModelReservation } from "~/modules/booking-model-request/service.server";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import { checkAndNotifyLowStock } from "~/modules/consumption-log/low-stock.server";
 import {
   lockAssetForQuantityUpdate,
@@ -6080,6 +6081,7 @@ export async function computeBookingCheckinRemaining(
     tx.consumptionLog.groupBy({
       by: ["assetId", "bookingAssetId"],
       where: {
+        ...COUNTS_ON_BOOKING,
         bookingId,
         assetId: { in: ids },
         category: { in: [...CHECKIN_DISPOSITION_CATEGORIES] },
@@ -6881,6 +6883,7 @@ export async function isBookingFullyCheckedIn(
     // way the cap above hid the departure, so read the log directly.
     const reconciledSum = await tx.consumptionLog.aggregate({
       where: {
+        ...COUNTS_ON_BOOKING,
         assetId: ba.assetId,
         bookingId,
         category: { in: CHECKIN_DISPOSITION_CATEGORIES },
@@ -7567,6 +7570,7 @@ export async function checkinBooking({
         if (qtyTrackedAssetIds.length > 0) {
           const loggedRows = await tx.consumptionLog.findMany({
             where: {
+              ...COUNTS_ON_BOOKING,
               bookingId: id,
               assetId: { in: qtyTrackedAssetIds },
               category: { in: [...CHECKIN_DISPOSITION_CATEGORIES] },
@@ -9332,6 +9336,7 @@ export async function partialCheckinBooking({
       if (kitHoldingAssetIds.length > 0) {
         const priorLogs = (await tx.consumptionLog.findMany({
           where: {
+            ...COUNTS_ON_BOOKING,
             bookingId: id,
             assetId: { in: kitHoldingAssetIds },
             category: { in: [...CHECKIN_DISPOSITION_CATEGORIES] },
@@ -9916,6 +9921,7 @@ export async function partialCheckinBooking({
       if (qtyAssetIdsTouched.length > 0) {
         const dispositionLogs = await tx.consumptionLog.findMany({
           where: {
+            ...COUNTS_ON_BOOKING,
             bookingId: id,
             assetId: { in: qtyAssetIdsTouched },
             category: { in: [...CHECKIN_DISPOSITION_CATEGORIES] },
@@ -14985,6 +14991,7 @@ export async function extendBooking({
             // damaged are no longer out, so they ask nothing of the pool.
             const returnLogs = await tx.consumptionLog.findMany({
               where: {
+                ...COUNTS_ON_BOOKING,
                 bookingId: booking.id,
                 assetId: { in: countedAssetIds },
                 category: { in: [...RESERVATION_REDUCING_CATEGORIES] },
@@ -16437,13 +16444,32 @@ export async function removeAssets({
       const rowsBeingDeleted = await tx.bookingAsset.findMany({
         where: rowsToDeleteWhere,
         // `bookingModelRequestId` drives the reservation rollback below.
-        select: { assetId: true, quantity: true, bookingModelRequestId: true },
+        select: {
+          id: true,
+          assetId: true,
+          quantity: true,
+          bookingModelRequestId: true,
+        },
       });
       for (const row of rowsBeingDeleted) {
         removedQtyByAssetId.set(
           row.assetId,
           (removedQtyByAssetId.get(row.assetId) ?? 0) + row.quantity
         );
+      }
+
+      // A removed slice's units leave the booking, so its logs leave the
+      // booking's counts too. Marked before the delete: the foreign key then
+      // clears `bookingAssetId`, and nothing would tell these logs apart from
+      // any other untagged log.
+      if (rowsBeingDeleted.length > 0) {
+        await tx.consumptionLog.updateMany({
+          where: {
+            bookingId: id,
+            bookingAssetId: { in: rowsBeingDeleted.map((row) => row.id) },
+          },
+          data: { removedFromBookingAt: new Date() },
+        });
       }
 
       await tx.bookingAsset.deleteMany({ where: rowsToDeleteWhere });

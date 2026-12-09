@@ -2676,6 +2676,8 @@ export const POOL_AGGREGATE_JOIN = Prisma.sql`
       WHERE cl."assetId" = a.id
         AND cl."bookingId" IN (SELECT "bookingId" FROM active)
         AND cl.category IN ('RETURN', 'CONSUME', 'LOSS', 'DAMAGE')
+        -- Skips logs of slices removed from their booking.
+        AND cl."removedFromBookingAt" IS NULL
       GROUP BY cl."bookingId", cl."bookingAssetId"
     ),
     -- Check-out session claims for this asset, per booking and slice tag. The

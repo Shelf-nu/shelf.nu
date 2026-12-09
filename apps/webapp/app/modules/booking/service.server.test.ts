@@ -373,6 +373,8 @@ vitest.mock("~/database/db.server", () => ({
     },
     consumptionLog: {
       create: vitest.fn().mockResolvedValue({}),
+      // why: removing a slice marks its logs before the delete clears their tag
+      updateMany: vitest.fn().mockResolvedValue({ count: 0 }),
       findMany: vitest.fn().mockResolvedValue([]),
       aggregate: vitest.fn().mockResolvedValue({ _sum: { quantity: 0 } }),
       groupBy: vitest.fn().mockResolvedValue([]),
@@ -15019,6 +15021,52 @@ describe("removeAssets", () => {
       //@ts-expect-error missing vitest type
       db.bookingModelRequest.count.mockResolvedValue(0);
     });
+  });
+
+  it("takes a removed slice's logs off the booking's counts before deleting it", async () => {
+    const mockBooking = { id: "booking-1", assetIds: ["asset-1"] };
+    // why: the slice read before the delete names the rows the logs belong to
+    //@ts-expect-error missing vitest type
+    db.bookingAsset.findMany.mockResolvedValueOnce([
+      {
+        id: "ba-returned",
+        assetId: "asset-1",
+        quantity: 3,
+        bookingModelRequestId: null,
+      },
+    ]);
+    //@ts-expect-error missing vitest type
+    db.bookingAsset.deleteMany.mockResolvedValue({ count: 1 });
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue({
+      ...mockBooking,
+      name: "Test Booking",
+      status: BookingStatus.ONGOING,
+    });
+
+    await removeAssets({
+      booking: mockBooking,
+      firstName: "Test",
+      lastName: "User",
+      displayName: null,
+      userId: "user-1",
+      organizationId: "org-1",
+    });
+
+    expect(db.consumptionLog.updateMany).toHaveBeenCalledWith({
+      where: {
+        bookingId: "booking-1",
+        bookingAssetId: { in: ["ba-returned"] },
+      },
+      data: { removedFromBookingAt: expect.any(Date) },
+    });
+    // The delete clears `bookingAssetId`, so the logs are marked first.
+    const marked = (
+      db.consumptionLog.updateMany as ReturnType<typeof vitest.fn>
+    ).mock.invocationCallOrder[0];
+    const deleted = (db.bookingAsset.deleteMany as ReturnType<typeof vitest.fn>)
+      .mock.invocationCallOrder[0];
+    expect(marked).toBeLessThan(deleted);
   });
 
   it("removes only the standalone row when the caller names one and no kit", async () => {

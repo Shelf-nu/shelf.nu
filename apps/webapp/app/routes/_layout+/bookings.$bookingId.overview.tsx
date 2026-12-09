@@ -102,6 +102,7 @@ import {
   assertQuickCheckoutAllowed,
 } from "~/modules/booking-settings/explicit-checkout";
 import { getBookingSettingsForOrganization } from "~/modules/booking-settings/service.server";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import { createNotes } from "~/modules/note/service.server";
 import { setSelectedOrganizationIdCookie } from "~/modules/organization/context.server";
 import { TAG_WITH_COLOR_SELECT } from "~/modules/tag/constants";
@@ -874,6 +875,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       qtyAssetIdsInBooking.length > 0
         ? await db.consumptionLog.findMany({
             where: {
+              ...COUNTS_ON_BOOKING,
               bookingId: booking.id,
               assetId: { in: qtyAssetIdsInBooking },
               category: { in: [...BOOKING_DISPOSITION_CATEGORIES] },

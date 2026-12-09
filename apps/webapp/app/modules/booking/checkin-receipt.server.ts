@@ -21,6 +21,7 @@
 
 import { AssetType, BookingStatus } from "@prisma/client";
 import { db } from "~/database/db.server";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import { resolveCheckInTimes } from "~/modules/reports/check-in-time.server";
 import { USER_NAME_SELECT } from "~/modules/user/fields";
 import { rethrowIfClientError, ShelfError } from "~/utils/error";
@@ -209,6 +210,7 @@ export async function fetchCheckinReceiptData(
         }),
         db.consumptionLog.findMany({
           where: {
+            ...COUNTS_ON_BOOKING,
             bookingId,
             booking: { organizationId },
             category: { in: [...CHECKIN_DISPOSITION_CATEGORIES] },

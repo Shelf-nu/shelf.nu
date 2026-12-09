@@ -33,6 +33,7 @@
 import { AssetStatus, AssetType, BookingStatus } from "@prisma/client";
 
 import { db } from "~/database/db.server";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
 import { isCheckinReceiptAvailable } from "./checkin-receipt-availability";
@@ -376,6 +377,7 @@ export async function getBookingIdsWithCheckinReceipt({
         }),
         dbOrTx.consumptionLog.findMany({
           where: {
+            ...COUNTS_ON_BOOKING,
             bookingId: { in: bookingIds },
             // A log has no organization column; scope through its booking.
             booking: { organizationId },

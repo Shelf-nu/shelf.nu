@@ -60,6 +60,7 @@ import { formatUnitCount } from "~/utils/asset-quantity";
 import type { ErrorLabel } from "~/utils/error";
 import { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
+import { COUNTS_ON_BOOKING } from "./constants";
 import { lockAssetForQuantityUpdate } from "./quantity-lock.server";
 import { readStockState, recordStockChanges } from "./stock-ledger.server";
 
@@ -429,6 +430,7 @@ export async function computeBookingAvailableQuantity(
       const loggedGroups = await db.consumptionLog.groupBy({
         by: ["bookingAssetId", "bookingId", "assetId"],
         where: {
+          ...COUNTS_ON_BOOKING,
           assetId,
           bookingId: { in: bookingIds },
           category: {
