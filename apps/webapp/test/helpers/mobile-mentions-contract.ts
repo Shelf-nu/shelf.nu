@@ -20,6 +20,7 @@ const CONTRACT_PATH = fileURLToPath(
 type ContractNote = {
   id: string;
   content: string;
+  runs: { type: "text" | "mention"; text: string }[] | null;
   type: "COMMENT" | "UPDATE";
   createdAt: string;
   user: {
@@ -34,7 +35,6 @@ type ContractNote = {
 export type MobileMentionsContract = {
   bookingActivity: {
     notes: ContractNote[];
-    mentionNames: Record<string, string>;
     unreadMentions: number;
     canComment: boolean;
   };

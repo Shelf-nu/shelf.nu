@@ -20,12 +20,14 @@
  * @see {@link file://../app/(tabs)/notifications.tsx}
  */
 import type {
+  ActivityTextRun,
   BookingActivityNote,
   BookingActivityResponse,
   NotificationItem,
 } from "./api/types";
-import { mentionTagText } from "./mentions";
+import type { NoteRun } from "./note-runs";
 import { formatPersonName } from "./person-name";
+import { findTextLinks } from "./text-links";
 
 /** One note of the activity, ready to render. */
 export type ActivityRow = {
@@ -35,8 +37,10 @@ export type ActivityRow = {
   /** The comment's author, or "System" for a system note. */
   authorName: string;
   createdAt: string;
-  /** The stored Markdoc, read by `markdocToSegments` with {@link mentionWords}. */
+  /** The stored Markdoc; a system note is read from it by `markdocToSegments`. */
   content: string;
+  /** A comment's text and mention runs from the server; null for a system note. */
+  runs: ActivityTextRun[] | null;
 };
 
 /**
@@ -54,21 +58,23 @@ export function toActivityRows(
     authorName: note.user ? formatPersonName(note.user) ?? "User" : "System",
     createdAt: note.createdAt,
     content: note.content,
+    runs: note.runs,
   }));
 }
 
 /**
- * The words for the mention tags of one activity answer, for
- * `NoteTextFormatters.mention`.
+ * The runs a comment is shown in: its mentions set apart, and a URL typed in
+ * its text tappable, as in any other note.
  *
- * @param activity - The activity answer, whose `mentionNames` name every
- *   mentioned user id
- * @returns A reader for a tag's attributes
+ * @param runs - The comment's runs from the activity answer
+ * @returns The runs to render
  */
-export function mentionWords(
-  activity: Pick<BookingActivityResponse, "mentionNames">
-): (attributes: { id?: string; group?: string }) => string | null {
-  return (attributes) => mentionTagText(attributes, activity.mentionNames);
+export function commentSegments(runs: readonly ActivityTextRun[]): NoteRun[] {
+  return runs.flatMap((run): NoteRun[] =>
+    run.type === "mention"
+      ? [{ type: "mention", text: run.text }]
+      : [...findTextLinks(run.text)]
+  );
 }
 
 /**

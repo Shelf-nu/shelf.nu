@@ -2242,6 +2242,9 @@ export type UpdateNotificationPreferencesResponse = {
 // which the webapp's route tests also read: change a route's payload and the
 // sample together.
 
+/** One run of a comment's text: words, or one mention ("@Name", "@Admins"). */
+export type ActivityTextRun = { type: "text" | "mention"; text: string };
+
 /**
  * One note of a booking's activity.
  *
@@ -2249,8 +2252,14 @@ export type UpdateNotificationPreferencesResponse = {
  */
 export type BookingActivityNote = {
   id: string;
-  /** Stored Markdoc; a comment may hold `{% mention ... /%}` tags. */
+  /** Stored Markdoc; read for a system note, whose link tags open screens. */
   content: string;
+  /**
+   * A comment's display text as text and mention runs: the plain text the
+   * server's `sanitizeNoteContent` gives the inbox and email, split at each
+   * mention. Null for a system note.
+   */
+  runs: ActivityTextRun[] | null;
   type: "COMMENT" | "UPDATE";
   createdAt: string;
   /** The author of a comment; null for a system note. */
@@ -2266,8 +2275,6 @@ export type BookingActivityNote = {
 export type BookingActivityResponse = {
   /** Newest first. */
   notes: BookingActivityNote[];
-  /** The name to show for every user id the comments mention. */
-  mentionNames: Record<string, string>;
   /** The caller's unread notifications about this booking. */
   unreadMentions: number;
   /** Whether the caller may write a comment here. */

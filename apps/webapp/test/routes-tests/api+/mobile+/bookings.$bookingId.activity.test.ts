@@ -38,6 +38,8 @@ import {
   action,
   loader,
 } from "~/routes/api+/mobile+/bookings.$bookingId.activity";
+import { HARDCODED_DEFAULT_PREFS } from "~/utils/date-format";
+import { resolveUserFormatPrefsById } from "~/utils/date-format.server";
 import { ShelfError } from "~/utils/error";
 import {
   PermissionAction,
@@ -84,6 +86,12 @@ vi.mock("~/modules/notification/service.server", () => ({
 }));
 
 // why: the matrix lookup reads the database; `canComment` follows its answer.
+// why: the reader's date preferences come from their user row; the suite
+// has no database, and the sample comment holds no date.
+vi.mock("~/utils/date-format.server", () => ({
+  resolveUserFormatPrefsById: vi.fn(),
+}));
+
 vi.mock("~/utils/permissions/permission.validator.server", () => ({
   hasPermission: vi.fn(),
 }));
@@ -95,6 +103,8 @@ const BOOKING = "booking-1";
 
 const findFirstMock = vi.mocked(db.booking.findFirst);
 const contract = mobileMentionsContract();
+/** The names `getMentionedPeopleForNotes` answers for the sample's mention. */
+const MENTION_NAMES = { "user-2": "ZZ Reader" };
 
 /** A booking row as the gate selects it. */
 function bookingRow(
@@ -173,9 +183,12 @@ beforeEach(() => {
   vi.mocked(hasPermission).mockResolvedValue(true);
   vi.mocked(getBookingNotes).mockResolvedValue(notesForSample() as never);
   vi.mocked(getMentionedPeopleForNotes).mockResolvedValue({
-    names: contract.bookingActivity.mentionNames,
-    memberIds: Object.keys(contract.bookingActivity.mentionNames),
+    names: MENTION_NAMES,
+    memberIds: Object.keys(MENTION_NAMES),
   });
+  vi.mocked(resolveUserFormatPrefsById).mockResolvedValue(
+    HARDCODED_DEFAULT_PREFS
+  );
   vi.mocked(getUnreadRecordNotificationCount).mockResolvedValue(
     contract.bookingActivity.unreadMentions
   );
@@ -186,7 +199,7 @@ beforeEach(() => {
 });
 
 describe("GET /api/mobile/bookings/:bookingId/activity", () => {
-  it("answers the notes, mention names and unread count in the shape the app reads", async () => {
+  it("answers each comment's sanitized text as runs, and the unread count, in the shape the app reads", async () => {
     const { status, body } = answerOf(await get());
 
     expect(status).toBe(200);

@@ -36,7 +36,6 @@ export interface NoteTextFormatters {
   /**
    * A `mention` tag's words (`@Name`, `@Admins`), from its `id` or `group`;
    * null keeps the tag's fallback. Notes without mentions need none.
-   * See `mentionTagText` in `./mentions.ts`.
    */
   mention?: (attributes: { id?: string; group?: string }) => string | null;
 }

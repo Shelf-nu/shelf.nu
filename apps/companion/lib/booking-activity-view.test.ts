@@ -20,13 +20,12 @@ import {
 } from "./api/mention-payloads";
 import {
   activityLoadReducer,
-  mentionWords,
+  commentSegments,
   notificationRowText,
   toActivityRows,
   unreadBadgeText,
 } from "./booking-activity-view";
 import { filterMentionOptions } from "./mentions";
-import { markdocToPlainText, markdocToSegments } from "./note-plain-text";
 
 /**
  * The samples, read through the same readers the API calls use, so no type
@@ -56,11 +55,6 @@ const contract = {
   markRecordRead: sample("markRecordRead", readMarked),
 };
 
-const format = {
-  date: (iso: string) => iso,
-  status: (status: string) => status,
-};
-
 test("the activity answer reads as rows with each author's display name", () => {
   assert.deepEqual(
     toActivityRows(contract.bookingActivity).map(
@@ -70,30 +64,6 @@ test("the activity answer reads as rows with each author's display name", () => 
       { id: "note-2", isUpdate: false, authorName: "ZZ Author" },
       { id: "note-1", isUpdate: true, authorName: "System" },
     ]
-  );
-});
-
-test("a comment's mention tags read as names from the same answer", () => {
-  const [comment] = contract.bookingActivity.notes;
-  assert.equal(
-    markdocToPlainText(comment.content, {
-      ...format,
-      mention: mentionWords(contract.bookingActivity),
-    }),
-    "Can you check this, @ZZ Reader? Also @Admins"
-  );
-});
-
-test("a mention followed straight on by a word keeps a space before it", () => {
-  assert.equal(
-    markdocToPlainText(
-      'Hi {% mention id="user-2" /%}can you, {% mention group="admins" /%}.',
-      {
-        ...format,
-        mention: mentionWords(contract.bookingActivity),
-      }
-    ),
-    "Hi @ZZ Reader can you, @Admins."
   );
 });
 
@@ -192,14 +162,10 @@ test("a failed first load shows the error, and a retry loads again", () => {
   });
 });
 
-test("a comment's mentions come out as mention runs, set apart from the text", () => {
-  const [comment] = contract.bookingActivity.notes;
-  const runs = markdocToSegments(
-    comment.content,
-    { ...format, mention: mentionWords(contract.bookingActivity) },
-    "https://app.example.com",
-    { allowExternalLinks: true }
-  );
+test("a comment shows the server's runs: mentions set apart, a typed placeholder as typed", () => {
+  const [comment] = toActivityRows(contract.bookingActivity);
+  assert.ok(comment.runs);
+  const runs = commentSegments(comment.runs);
   assert.deepEqual(
     runs.filter((run) => run.type === "mention"),
     [
@@ -209,6 +175,30 @@ test("a comment's mentions come out as mention runs, set apart from the text", (
   );
   assert.equal(
     runs.map((run) => run.text).join(""),
-    "Can you check this, @ZZ Reader? Also @Admins"
+    "Can you check this, @ZZ Reader? Typed: @[0]. Also @Admins"
   );
+});
+
+test("a URL typed in a comment stays tappable", () => {
+  assert.deepEqual(
+    commentSegments([
+      { type: "mention", text: "@Sam" },
+      { type: "text", text: " see https://example.com/x" },
+    ]),
+    [
+      { type: "mention", text: "@Sam" },
+      { type: "text", text: " see " },
+      {
+        type: "link",
+        text: "https://example.com/x",
+        url: "https://example.com/x",
+      },
+    ]
+  );
+});
+
+test("a system note has no runs and is read from its Markdoc", () => {
+  const [, update] = toActivityRows(contract.bookingActivity);
+  assert.equal(update.runs, null);
+  assert.equal(update.content, "Booking was reserved");
 });

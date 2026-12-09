@@ -158,32 +158,75 @@ const MENTION_MARK = /\u0000[<>]/g;
  * Makes each printed mention a word of its own: a mention that touches a
  * letter, a digit or another mention gets one space on that side, so a
  * stored `{% mention ... /%}can` prints as "@Sam can", not "@Samcan".
- * Punctuation stays attached: "@Sam," and "(@Sam)". Then drops the marks.
+ * Punctuation stays attached: "@Sam," and "(@Sam)". The marks stay, for
+ * {@link toNoteTextRuns} to split on.
  *
  * @param text - Cleaned text with marked mentions
- * @returns The text with the marks gone
+ * @returns The text with each mention spaced from its neighbours
  */
 function spaceMentionWords(text: string): string {
   return text
     .replace(GLUED_BEFORE_MENTION, `$1 ${MENTION_START}`)
-    .replace(GLUED_AFTER_MENTION, `${MENTION_END} `)
-    .replace(MENTION_MARK, "");
+    .replace(GLUED_AFTER_MENTION, `${MENTION_END} `);
 }
 
-/** A fenced code block or an inline code span, with its fence captured. */
-const CODE = /(```)[\s\S]*?```|`[^`\n]+`/g;
+/** One run of a note's plain text: words, or one printed mention. */
+export type NoteTextRun = {
+  type: "text" | "mention";
+  /** The words; a mention reads "@Name" or "@Admins". */
+  text: string;
+};
+
+/**
+ * Splits marked text into text and mention runs, dropping the marks and
+ * empty runs.
+ *
+ * @param text - Spaced text with marked mentions
+ * @returns The runs, in order
+ */
+function toNoteTextRuns(text: string): NoteTextRun[] {
+  const runs: NoteTextRun[] = [];
+  let rest = text;
+  while (rest) {
+    const start = rest.indexOf(MENTION_START);
+    const end = start === -1 ? -1 : rest.indexOf(MENTION_END, start);
+    if (start === -1 || end === -1) {
+      runs.push({ type: "text", text: rest });
+      break;
+    }
+    if (start > 0) runs.push({ type: "text", text: rest.slice(0, start) });
+    runs.push({
+      type: "mention",
+      text: rest.slice(start + MENTION_START.length, end),
+    });
+    rest = rest.slice(end + MENTION_END.length);
+  }
+  return runs
+    .map((run) => ({ ...run, text: run.text.replace(MENTION_MARK, "") }))
+    .filter((run) => run.text !== "");
+}
+
+/**
+ * A fenced code block or an inline code span, with its fence captured. An
+ * escaped backtick (`` \` ``) is a typed character, never the start of code.
+ */
+const CODE = /(?<!\\)(```)[\s\S]*?```|(?<!\\)`[^`\n]+`/g;
 
 /** A Markdown backslash escape: a backslash before ASCII punctuation. */
 const ESCAPED_CHARACTER = /\\([!-/:-@[-`{-~])/g;
 
-/** A character {@link sanitizeNoteContent} set aside, by its code. */
+/**
+ * A character {@link sanitizeNoteRuns} set aside, by its code. It ends in
+ * `;`, never NUL, so a `<` or `>` typed right after it cannot read as a
+ * mention mark.
+ */
 // eslint-disable-next-line no-control-regex -- why: NUL marks a set-aside character on purpose; stored text cannot contain one
-const SHIELDED_CHARACTER = /\u0000(\d+)\u0000/g;
+const SHIELDED_CHARACTER = /\u0000(\d+);/g;
 
 /**
  * Turns stored note content into the plain text people read outside the web
- * page: the CSV export, the mention email, PDFs, and the inbox and phone
- * excerpts. Markdoc tags become their words (a mention is "@Name" or
+ * page: the CSV export, the mention email, PDFs, the inbox and phone
+ * excerpts, and the phone's activity. Markdoc tags become their words (a mention is "@Name" or
  * "@Admins", always a word of its own), `{% date %}` tags are formatted with
  * the caller's resolved date/time preferences, Markdown formatting is
  * stripped, and line breaks are kept.
@@ -197,8 +240,27 @@ export const sanitizeNoteContent = (
   content: string,
   prefs: ResolvedFormatPrefs,
   options: SanitizeNoteContentOptions = {}
-): string => {
-  if (!content) return "";
+): string =>
+  sanitizeNoteRuns(content, prefs, options)
+    .map((run) => run.text)
+    .join("");
+
+/**
+ * The same plain text as {@link sanitizeNoteContent}, split into runs so a
+ * reader can set each mention apart (the phone shows them in an accent
+ * style). Joined, the runs are exactly the sanitized text.
+ *
+ * @param content - Raw note content (may contain Markdoc tags + markdown)
+ * @param prefs - Fully-resolved format prefs, for `{% date %}` tags
+ * @param options - The names to print for mention tags
+ * @returns Text and mention runs, in order; none for empty content
+ */
+export const sanitizeNoteRuns = (
+  content: string,
+  prefs: ResolvedFormatPrefs,
+  options: SanitizeNoteContentOptions = {}
+): NoteTextRun[] => {
+  if (!content) return [];
 
   const withoutMarkdoc = sanitizeMarkdocTags(content, prefs, options);
   const decodedEntities = decodeHtmlEntities(withoutMarkdoc);
@@ -207,8 +269,7 @@ export const sanitizeNoteContent = (
   // escape (`@\[0\]`, `\*`) and the inside of code (`@[0]` in a code block)
   // are set aside before the formatting is stripped and put back as
   // themselves. NUL is free to mark them: Postgres text cannot hold one.
-  const shield = (character: string) =>
-    `\u0000${character.charCodeAt(0)}\u0000`;
+  const shield = (character: string) => `\u0000${character.charCodeAt(0)};`;
   const shielded = decodedEntities
     .replace(CODE, (code, fence?: string) => {
       const marker = fence ?? "`";
@@ -218,9 +279,14 @@ export const sanitizeNoteContent = (
     .replace(ESCAPED_CHARACTER, (_escape, character: string) =>
       shield(character)
     );
-  return spaceMentionWords(
-    cleanMarkdownFormatting(shielded, { preserveLineBreaks: true })
-  ).replace(SHIELDED_CHARACTER, (_shield, code: string) =>
-    String.fromCharCode(Number(code))
-  );
+  return toNoteTextRuns(
+    spaceMentionWords(
+      cleanMarkdownFormatting(shielded, { preserveLineBreaks: true })
+    )
+  ).map((run) => ({
+    ...run,
+    text: run.text.replace(SHIELDED_CHARACTER, (_shield, code: string) =>
+      String.fromCharCode(Number(code))
+    ),
+  }));
 };

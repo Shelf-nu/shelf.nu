@@ -21,7 +21,6 @@
  *   further person as plain text.
  * - The picker's cap rule in {@link filterMentionOptions}: `filterMentionCandidates`
  *   in `apps/webapp/app/components/editor-v2/mention-helpers.ts`.
- * - `FORMER_MEMBER_NAME`: `apps/webapp/app/modules/notification/service.server.ts`.
  * Extraction target: a pure `packages/*` mentions module (none yet).
  *
  * Pure on purpose (no React Native, Expo or `@/` imports) so `node:test` can
@@ -35,9 +34,6 @@
 export const MENTION_GROUPS: Record<string, { name: string }> = {
   admins: { name: "Admins" },
 };
-
-/** The name shown for a mentioned person who is no longer a member. */
-export const FORMER_MEMBER_NAME = "Former member";
 
 /**
  * The most people and groups one comment mentions. The server leaves any
@@ -258,29 +254,4 @@ export function buildCommentSubmission(
 /** Escapes an `@[` the author typed, so the server never reads a placeholder. */
 function escapePlaceholders(plain: string): string {
   return plain.replace(/@\[/g, "@\\[");
-}
-
-/**
- * The words a stored mention tag shows on the phone: `@Name` for a person,
- * `@Admins` for a group. A chip is plain text here.
- *
- * @param attributes - The tag's `id` or `group`
- * @param names - The name for each mentioned user id, from the activity
- *   answer
- * @returns The words, or null for a tag that names neither
- */
-export function mentionTagText(
-  attributes: { id?: string; group?: string },
-  names: Readonly<Record<string, string>>
-): string | null {
-  if (attributes.id !== undefined) {
-    return `@${names[attributes.id] ?? FORMER_MEMBER_NAME}`;
-  }
-  if (attributes.group !== undefined) {
-    const group = Object.hasOwn(MENTION_GROUPS, attributes.group)
-      ? MENTION_GROUPS[attributes.group]
-      : undefined;
-    return group ? `@${group.name}` : null;
-  }
-  return null;
 }

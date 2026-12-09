@@ -8,9 +8,10 @@
  * a comment) the screen scrolls that comment into view, moves screen-reader
  * focus to it and tints it for a moment; the tint fades, or just goes with
  * Reduce Motion on. A comment that is not in the activity leaves the reader
- * at the top. Mentions read as `@Name` chips, with the current names the
- * server sends beside the notes. Each note shows how long ago it was written,
- * as the web inbox does, with the exact time for screen readers.
+ * at the top. A comment reads as the plain text the server sanitized (as in
+ * the inbox and email), with each mention set apart in an accent style.
+ * Each note shows how long ago it was written, as the web inbox does, with
+ * the exact time for screen readers.
  *
  * Seeing the activity is reading its comments: once it shows with unread
  * mentions, the screen marks the reader's notifications about the booking
@@ -48,14 +49,10 @@ import { Ionicons } from "@expo/vector-icons";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { BookingCommentComposer } from "@/components/bookings/booking-comment-composer";
 import { LinkedParagraph } from "@/components/links/linked-paragraph";
-import {
-  api,
-  type BookingActivityResponse,
-  type MentionCandidatesResponse,
-} from "@/lib/api";
+import { api, type MentionCandidatesResponse } from "@/lib/api";
 import {
   activityLoadReducer,
-  mentionWords,
+  commentSegments,
   toActivityRows,
   type ActivityRow,
 } from "@/lib/booking-activity-view";
@@ -332,7 +329,6 @@ function BookingActivityContent() {
           renderItem={({ item }) => (
             <ActivityNote
               row={item}
-              activity={activity}
               highlighted={item.id === highlighted}
               reduceMotion={reduceMotion}
             />
@@ -352,12 +348,10 @@ function BookingActivityContent() {
  */
 const ActivityNote = memo(function ActivityNote({
   row,
-  activity,
   highlighted,
   reduceMotion,
 }: {
   row: ActivityRow;
-  activity: BookingActivityResponse;
   highlighted: boolean;
   reduceMotion: boolean;
 }) {
@@ -395,22 +389,24 @@ const ActivityNote = memo(function ActivityNote({
     return () => fade.stop();
   }, [highlighted, reduceMotion, tint]);
   const baseUrl = getActiveServer().baseUrl;
+  // A comment shows the text and mention runs the server sanitized; a
+  // system note is read from its Markdoc, whose link tags open screens and
+  // whose typed values never hide an outside link (as on the web).
   const segments = useMemo(
     () =>
-      markdocToSegments(
-        row.content,
-        {
-          date: (iso) => formatDate(iso),
-          status: formatStatus,
-          mention: mentionWords(activity),
-        },
-        baseUrl,
-        // A comment's Markdown links read as their labels; a system note's
-        // typed values never hide an outside link (as on the web).
-        { allowExternalLinks: !row.isUpdate }
-      ),
-    [row.content, row.isUpdate, activity, baseUrl, formatDate]
+      row.runs
+        ? commentSegments(row.runs)
+        : markdocToSegments(
+            row.content,
+            { date: (iso) => formatDate(iso), status: formatStatus },
+            baseUrl,
+            { allowExternalLinks: false }
+          ),
+    [row.runs, row.content, baseUrl, formatDate]
   );
+  const plainText = row.runs
+    ? row.runs.map((run) => run.text).join("")
+    : row.content;
 
   return (
     <View
@@ -440,7 +436,7 @@ const ActivityNote = memo(function ActivityNote({
         </Text>
       </View>
       <LinkedParagraph
-        text={row.content}
+        text={plainText}
         segments={segments}
         style={styles.noteContent}
         selectable

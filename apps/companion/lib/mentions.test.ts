@@ -13,7 +13,6 @@ import {
   findMentionQuery,
   insertMention,
   isPickedMention,
-  mentionTagText,
   MAX_MENTIONS_PER_NOTE,
   MENTION_PICKER_LIMIT,
   type MentionPick,
@@ -193,15 +192,6 @@ test("after ten people only those ten are offered, as in the web editor", () => 
     nine.slice(0, MENTION_PICKER_LIMIT)
   );
   assert.deepEqual(filterMentionOptions(options, "person 11", ten), []);
-});
-
-test("a mention tag reads as the person's current name, a group's name, or a former member", () => {
-  const names = { "u-sam": "Sam Lee" };
-  assert.equal(mentionTagText({ id: "u-sam" }, names), "@Sam Lee");
-  assert.equal(mentionTagText({ id: "u-gone" }, names), "@Former member");
-  assert.equal(mentionTagText({ group: "admins" }, names), "@Admins");
-  assert.equal(mentionTagText({ group: "everyone" }, names), null);
-  assert.equal(mentionTagText({ group: "constructor" }, names), null);
 });
 
 test("a picked name keeps the picker closed, also while typing on after it", () => {

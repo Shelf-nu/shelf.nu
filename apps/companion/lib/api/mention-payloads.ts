@@ -15,6 +15,7 @@
  * @see {@link file://./mention-payloads.test.ts}
  */
 import type {
+  ActivityTextRun,
   BookingActivityNote,
   BookingActivityResponse,
   BookingCommentResponse,
@@ -72,6 +73,10 @@ function readNote(value: unknown): BookingActivityNote | null {
   const note = record(value);
   if (!note) return null;
   const { id, content, type, createdAt } = note;
+  const runs = note.runs === null ? null : list(note.runs, readRun);
+  if (runs === null && note.runs !== null) {
+    return null;
+  }
   if (
     str(id) === undefined ||
     str(content) === undefined ||
@@ -99,22 +104,21 @@ function readNote(value: unknown): BookingActivityNote | null {
   return {
     id: id as string,
     content: content as string,
+    runs,
     type,
     createdAt: createdAt as string,
     user,
   };
 }
 
-/** A map of strings to strings. */
-function readNames(value: unknown): Record<string, string> | null {
-  const names = record(value);
-  if (!names) return null;
-  const out: Record<string, string> = {};
-  for (const [key, name] of Object.entries(names)) {
-    if (str(name) === undefined) return null;
-    out[key] = name as string;
-  }
-  return out;
+/** One run of a comment's text. */
+function readRun(value: unknown): ActivityTextRun | null {
+  const run = record(value);
+  const text = str(run?.text);
+  if (!run || text === undefined) return null;
+  return run.type === "text" || run.type === "mention"
+    ? { type: run.type, text }
+    : null;
 }
 
 /**
@@ -129,11 +133,9 @@ export function readBookingActivity(
   const activity = record(body);
   if (!activity) return null;
   const notes = list(activity.notes, readNote);
-  const mentionNames = readNames(activity.mentionNames);
   const unreadMentions = num(activity.unreadMentions);
   if (
     !notes ||
-    !mentionNames ||
     unreadMentions === undefined ||
     typeof activity.canComment !== "boolean"
   ) {
@@ -141,7 +143,6 @@ export function readBookingActivity(
   }
   return {
     notes,
-    mentionNames,
     unreadMentions,
     canComment: activity.canComment,
   };

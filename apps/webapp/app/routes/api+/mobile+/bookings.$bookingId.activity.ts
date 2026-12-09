@@ -15,6 +15,13 @@
  * creator and custodian, the people a mention on it can reach. A refusal
  * answers 403, a booking outside the workspace 404.
  *
+ * A comment answers its display text as runs (`runs`): the plain text
+ * `sanitizeNoteContent` gives the inbox, the email and the CSV, split so
+ * each mention can be set apart. Typed Markdown reads as the author typed
+ * it (an escaped `@[0]` as `@[0]`, code without its fences), and a mention
+ * touching a word gets a space, as on the web. A system note keeps its
+ * stored Markdoc (`content`), whose link tags the app opens.
+ *
  * Reading never writes: the app marks the booking's notifications read with
  * its own call (`notifications.mark-record-read.ts`) once the screen shows.
  *
@@ -47,8 +54,13 @@ import {
   getMentionedPeopleForNotes,
   getUnreadRecordNotificationCount,
 } from "~/modules/notification/service.server";
+import { resolveUserFormatPrefsById } from "~/utils/date-format.server";
 import { makeShelfError, notAllowedMethod } from "~/utils/error";
 import { getActionMethod, getParams } from "~/utils/http.server";
+import {
+  sanitizeNoteRuns,
+  type NoteTextRun,
+} from "~/utils/note-sanitizer.server";
 import {
   PermissionAction,
   PermissionEntity,
@@ -58,8 +70,13 @@ import { hasPermission } from "~/utils/permissions/permission.validator.server";
 /** One note of the activity, as the phone reads it. */
 export type MobileBookingActivityNote = {
   id: string;
-  /** Stored Markdoc; comments may hold `{% mention ... /%}` tags. */
+  /** Stored Markdoc; the app reads it for a system note. */
   content: string;
+  /**
+   * A comment's display text as text and mention runs, from
+   * `sanitizeNoteRuns`; `null` for a system note.
+   */
+  runs: NoteTextRun[] | null;
   type: BookingNote["type"];
   createdAt: string;
   /** The author of a comment; `null` for a system note. */
@@ -75,11 +92,6 @@ export type MobileBookingActivityNote = {
 export type MobileBookingActivityPayload = {
   /** Newest first, like the web activity. */
   notes: MobileBookingActivityNote[];
-  /**
-   * The name to show for every user id the comments mention: a current
-   * member's display name, or the former member text.
-   */
-  mentionNames: Record<string, string>;
   /** The caller's unread notifications about this booking. */
   unreadMentions: number;
   /** Whether the caller may write a comment here (`bookingNote:create`). */
@@ -135,27 +147,35 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     });
 
     const notes = await getBookingNotes({ bookingId, organizationId });
-    const [mentionedPeople, unreadMentions, canComment] = await Promise.all([
-      getMentionedPeopleForNotes({ organizationId, notes }),
-      getUnreadRecordNotificationCount({
-        userId: user.id,
-        organizationId,
-        record: { bookingId },
-      }),
-      hasPermission({
-        userId: user.id,
-        organizationId,
-        roles,
-        workspace: access.workspaceGrants,
-        entity: PermissionEntity.bookingNote,
-        action: PermissionAction.create,
-      }),
-    ]);
+    const [mentionedPeople, unreadMentions, canComment, prefs] =
+      await Promise.all([
+        getMentionedPeopleForNotes({ organizationId, notes }),
+        getUnreadRecordNotificationCount({
+          userId: user.id,
+          organizationId,
+          record: { bookingId },
+        }),
+        hasPermission({
+          userId: user.id,
+          organizationId,
+          roles,
+          workspace: access.workspaceGrants,
+          entity: PermissionEntity.bookingNote,
+          action: PermissionAction.create,
+        }),
+        resolveUserFormatPrefsById(user.id, null),
+      ]);
 
     const payload: MobileBookingActivityPayload = {
       notes: notes.map((note) => ({
         id: note.id,
         content: note.content,
+        runs:
+          note.type === "COMMENT"
+            ? sanitizeNoteRuns(note.content, prefs, {
+                mentionNames: mentionedPeople.names,
+              })
+            : null,
         type: note.type,
         createdAt: note.createdAt.toISOString(),
         user: note.user
@@ -167,7 +187,6 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
             }
           : null,
       })),
-      mentionNames: mentionedPeople.names,
       unreadMentions,
       canComment,
     };
