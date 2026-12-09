@@ -10,7 +10,8 @@
  * page is open, a "New notifications" button offers to reload it.
  *
  * Opening an unread row is one POST to the action, which marks it read and
- * redirects to the booking's activity; a read row is a plain link. "Mark all
+ * redirects to the comment on the booking's activity; a read row is a plain
+ * link to the same place. "Mark all
  * as read" marks every row. The loader never writes, so
  * loading or prefetching the page changes nothing. Every write is scoped to
  * the caller's own rows in the workspace, so an id from someone else's inbox
@@ -81,7 +82,7 @@ const NOTIFICATIONS_ACTION_PATH = "/notifications";
 
 /** The writes the page makes. */
 export const NotificationsActionSchema = z.discriminatedUnion("intent", [
-  // Opening a row: mark it read, then go to its booking's activity.
+  // Opening a row: mark it read, then go to its comment.
   z.object({
     intent: z.literal("open"),
     notificationId: z.string().min(1).max(64),
@@ -153,7 +154,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
  * @param args.context - Carries the auth session
  * @param args.request - A POST with `intent`: `open` or `markRead` with
  *   `notificationId`, or `markAll`
- * @returns For `open`, a redirect to the row's booking activity (or back to
+ * @returns For `open`, a redirect to the row's comment (or back to
  *   the inbox when the reader may not open it); else `{ marked }`, the number of
  *   rows that became read
  */
@@ -180,16 +181,12 @@ export async function action({ context, request }: ActionFunctionArgs) {
     // id from the form needs no ownership check of its own.
     if (parsed.intent === "open") {
       // The destination comes from the stored row, never from the request.
-      const { bookingId } = await openNotification({
+      const { path } = await openNotification({
         userId,
         organizationId,
         notificationId: parsed.notificationId,
       });
-      return redirect(
-        bookingId
-          ? `/bookings/${encodeURIComponent(bookingId)}/activity`
-          : NOTIFICATIONS_ACTION_PATH
-      );
+      return redirect(path ?? NOTIFICATIONS_ACTION_PATH);
     }
 
     const marked =
@@ -341,7 +338,8 @@ export type NotificationRowItem = {
   createdAt: string | Date;
   actorName: string;
   groupName: string | null;
-  booking: { id: string; name: string } | null;
+  /** With `path`, the in-app link to the comment on its booking. */
+  booking: { id: string; name: string; path: string } | null;
   excerpt: string | null;
 };
 
@@ -365,9 +363,9 @@ function isPlainLeftClick(event: MouseEvent) {
 
 /**
  * One notification. With its booking, the whole row is a link to the
- * booking's activity. A plain click on an unread row is one POST to the
- * page action, which marks it read and redirects there: marking and moving
- * are one request, so neither can cancel the other. A read row, or a click
+ * comment on the booking's activity. A plain click on an unread row is one
+ * POST to the page action, which marks it read and redirects there: marking
+ * and moving are one request, so neither can cancel the other. A read row, or a click
  * that opens a new tab, follows the link (the activity page marks the
  * booking's rows read itself). When the reader may not open the booking
  * now, the row names neither the booking nor the comment, has no link, and
@@ -467,7 +465,7 @@ export function NotificationRow({ item }: { item: NotificationRowItem }) {
     <div data-testid="notification-row" data-unread={unread}>
       {item.booking ? (
         <Link
-          to={`/bookings/${item.booking.id}/activity`}
+          to={item.booking.path}
           onClick={open}
           className={tw("flex gap-3 px-4 py-3", rowTone)}
         >

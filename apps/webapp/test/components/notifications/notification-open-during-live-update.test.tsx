@@ -80,7 +80,7 @@ describe("opening a row while its change event arrives", () => {
             action: async ({ request }) => {
               const form = await request.formData();
               return form.get("intent") === "open"
-                ? redirect("/bookings/booking-1/activity")
+                ? redirect("/bookings/booking-1/activity?comment=note-1")
                 : null;
             },
             Component: () => (
@@ -93,7 +93,11 @@ describe("opening a row while its change event arrives", () => {
                       createdAt: "2026-12-01T10:00:00.000Z",
                       actorName: "Ada A.",
                       groupName: null,
-                      booking: { id: "booking-1", name: "ZZ Camera kit" },
+                      booking: {
+                        id: "booking-1",
+                        name: "ZZ Camera kit",
+                        path: "/bookings/booking-1/activity?comment=note-1",
+                      },
                       excerpt: null,
                     }}
                   />

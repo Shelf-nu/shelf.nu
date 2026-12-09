@@ -9,7 +9,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ActionFunctionArgs } from "react-router";
-import { createRoutesStub } from "react-router";
+import { createRoutesStub, useLocation } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   markAllNotificationsRead,
@@ -51,7 +51,11 @@ const row: NotificationRowItem = {
   createdAt: "2026-12-01T10:00:00.000Z",
   actorName: "Ada A.",
   groupName: null,
-  booking: { id: "booking-1", name: "ZZ Camera kit" },
+  booking: {
+    id: "booking-1",
+    name: "ZZ Camera kit",
+    path: "/bookings/booking-1/activity?comment=note-1",
+  },
   excerpt: "Can you check this?",
 };
 
@@ -81,7 +85,12 @@ function renderInbox(item: NotificationRowItem) {
     },
     {
       path: "/bookings/:bookingId/activity",
-      Component: () => <h1>Booking activity</h1>,
+      Component: () => (
+        <>
+          <h1>Booking activity</h1>
+          <output data-testid="landed-at">{useLocation().search}</output>
+        </>
+      ),
     },
   ]);
   render(<Stub initialEntries={["/notifications"]} />);
@@ -93,11 +102,13 @@ beforeEach(() => {
   vi.mocked(getSelectedOrganization).mockResolvedValue({
     organizationId: "org-current",
   } as never);
-  vi.mocked(openNotification).mockResolvedValue({ bookingId: "booking-1" });
+  vi.mocked(openNotification).mockResolvedValue({
+    path: "/bookings/booking-1/activity?comment=note-1",
+  });
 });
 
 describe("opening a notification row", () => {
-  it("marks an unread row read and lands on the booking's activity, in one request", async () => {
+  it("marks an unread row read and lands on the exact comment, in one request", async () => {
     const { actionCalls } = renderInbox(row);
 
     await userEvent.click(await screen.findByRole("link"));
@@ -105,6 +116,9 @@ describe("opening a notification row", () => {
     expect(
       await screen.findByRole("heading", { name: "Booking activity" })
     ).toBeInTheDocument();
+    expect(screen.getByTestId("landed-at")).toHaveTextContent(
+      "?comment=note-1"
+    );
     expect(actionCalls).toHaveBeenCalledTimes(1);
     expect(openNotification).toHaveBeenCalledWith({
       userId: "user-reader",
@@ -116,7 +130,7 @@ describe("opening a notification row", () => {
   });
 
   it("goes back to the inbox when the reader may not open the booking", async () => {
-    vi.mocked(openNotification).mockResolvedValue({ bookingId: null });
+    vi.mocked(openNotification).mockResolvedValue({ path: null });
     renderInbox(row);
 
     await userEvent.click(await screen.findByRole("link"));

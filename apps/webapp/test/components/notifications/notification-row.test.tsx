@@ -25,7 +25,11 @@ const base: NotificationRowItem = {
   createdAt: "2026-12-01T10:00:00.000Z",
   actorName: "Ada A.",
   groupName: null,
-  booking: { id: "booking-1", name: "ZZ Camera kit" },
+  booking: {
+    id: "booking-1",
+    name: "ZZ Camera kit",
+    path: "/bookings/booking-1/activity?comment=note-1",
+  },
   excerpt: "Can you check this?",
 };
 
@@ -52,7 +56,11 @@ describe("NotificationRow", () => {
     await renderRow(base);
 
     const link = screen.getByRole("link");
-    expect(link).toHaveAttribute("href", "/bookings/booking-1/activity");
+    // The exact comment, not just the booking's activity.
+    expect(link).toHaveAttribute(
+      "href",
+      "/bookings/booking-1/activity?comment=note-1"
+    );
     expect(link).toHaveTextContent(
       "Unread: Ada A. mentioned you on ZZ Camera kit"
     );

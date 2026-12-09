@@ -90,7 +90,11 @@ const inboxRow = (id: string) => ({
   createdAt: "2026-12-01T10:00:00.000Z",
   actorName: "Ada A.",
   groupName: null,
-  booking: { id: "booking-1", name: "ZZ Camera kit" },
+  booking: {
+    id: "booking-1",
+    name: "ZZ Camera kit",
+    path: "/bookings/booking-1/activity?comment=note-1",
+  },
   excerpt: `Comment ${id}`,
 });
 

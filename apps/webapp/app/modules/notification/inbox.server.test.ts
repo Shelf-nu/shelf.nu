@@ -194,7 +194,12 @@ describe("getNotificationInbox", () => {
         unread: true,
         actorName: "Ada A.",
         groupName: null,
-        booking: { id: "booking-1", name: "ZZ Camera kit" },
+        booking: {
+          id: "booking-1",
+          name: "ZZ Camera kit",
+          // The exact comment, inside the app, so no workspace in the link.
+          path: "/bookings/booking-1/activity?comment=note-n-2",
+        },
         excerpt: "Can you check this, @Rey R.?",
       }),
       expect.objectContaining({ id: "n-1", unread: false }),
@@ -250,6 +255,10 @@ describe("getNotificationInbox", () => {
     const { items } = await inbox();
 
     expect(items.map((item) => item.groupName)).toEqual(["Admins", null]);
+    // A group mention opens its own comment too.
+    expect(items[0].booking?.path).toBe(
+      "/bookings/booking-1/activity?comment=note-n-group"
+    );
   });
 
   it("falls back to the default page size for an out-of-range one", async () => {
@@ -371,7 +380,11 @@ describe("openNotification", () => {
     booking?: typeof RESERVED_BOOKING | null;
   } = {}) {
     vi.mocked(db.notification.findFirst).mockResolvedValue({
-      mention: { authorUserId: AUTHOR, bookingId: "booking-1" },
+      mention: {
+        authorUserId: AUTHOR,
+        bookingId: "booking-1",
+        bookingNoteId: "note-1",
+      },
     } as never);
     vi.mocked(db.userOrganization.findFirst).mockResolvedValue({
       roles,
@@ -384,7 +397,9 @@ describe("openNotification", () => {
   it("reads the caller's own row in the workspace, marks it read and answers its booking", async () => {
     arrange();
 
-    expect(await open()).toEqual({ bookingId: "booking-1" });
+    expect(await open()).toEqual({
+      path: "/bookings/booking-1/activity?comment=note-1",
+    });
     expect(db.notification.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: "n-1", recipientUserId: READER, organizationId: ORG },
@@ -409,7 +424,7 @@ describe("openNotification", () => {
   it("answers no booking, but still marks the row read, once the caller may not read its activity", async () => {
     arrange({ roles: [OrganizationRoles.BASE] });
 
-    expect(await open()).toEqual({ bookingId: null });
+    expect(await open()).toEqual({ path: null });
     expect(db.notification.updateMany).toHaveBeenCalled();
   });
 
@@ -417,7 +432,7 @@ describe("openNotification", () => {
     vi.mocked(db.notification.findFirst).mockResolvedValue(null);
     vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 0 });
 
-    expect(await open()).toEqual({ bookingId: null });
+    expect(await open()).toEqual({ path: null });
     expect(db.booking.findFirst).not.toHaveBeenCalled();
   });
 });
