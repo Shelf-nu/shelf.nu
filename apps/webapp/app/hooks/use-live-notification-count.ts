@@ -6,7 +6,8 @@
  * mention arrived, or rows were read in another tab or on the phone). This
  * tab then fetches the count again from a small resource route, so nothing
  * polls and no page loader re-runs. On the Notifications page itself the page
- * is revalidated instead, so new rows show as well.
+ * is revalidated instead, so new rows show as well, unless a navigation is
+ * under way: revalidating would cancel it.
  *
  * {@link useNotificationCountListener} runs once, in the layout. Any component
  * reads the current number with {@link useUnreadNotificationCount}.
@@ -19,6 +20,7 @@ import { atom, useAtomValue, useSetAtom } from "jotai";
 import {
   useFetcher,
   useLocation,
+  useNavigation,
   useRevalidator,
   useRouteLoaderData,
 } from "react-router";
@@ -88,6 +90,7 @@ export function useNotificationCountListener() {
   const setLive = useSetAtom(liveUnreadNotificationCountAtom);
   const { pathname } = useLocation();
   const { revalidate } = useRevalidator();
+  const navigation = useNavigation();
   const { load, data } = useFetcher<UnreadCountAnswer>({
     key: UNREAD_NOTIFICATION_COUNT_FETCHER_KEY,
   });
@@ -105,7 +108,11 @@ export function useNotificationCountListener() {
 
   useEffect(() => {
     if (!changed) return;
-    if (onNotificationsPage) {
+    // Revalidating while a navigation is under way cancels it (opening a row
+    // leaves this page while its mark-read publishes a change). The page the
+    // navigation lands on loads fresh data anyway, so only the count is
+    // fetched then.
+    if (onNotificationsPage && navigation.state === "idle") {
       void revalidate();
       return;
     }

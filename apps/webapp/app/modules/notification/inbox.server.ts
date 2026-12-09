@@ -25,6 +25,7 @@ import {
   BOOKING_MENTION_SELECT,
   getMentionNames,
   getMentionNamesForNotes,
+  markNotificationsRead,
   MENTION_WORKSPACE_SELECT,
 } from "./service.server";
 
@@ -293,6 +294,59 @@ export async function markAllNotificationsRead({
       label: "Notification",
     });
   }
+}
+
+/**
+ * Opens one of the caller's notifications: marks it read and answers which
+ * booking's activity it leads to. The booking is read from the stored row,
+ * never from the request, so the answer can only be a booking of this
+ * workspace that the row is about.
+ *
+ * @param args.userId - The signed-in person; only their own row matches
+ * @param args.organizationId - Their current workspace
+ * @param args.notificationId - The row they opened, from request input
+ * @returns The booking id to open, or `null` when the row is not theirs or
+ *   its booking is gone
+ * @throws {ShelfError} If a database call fails
+ */
+export async function openNotification({
+  userId,
+  organizationId,
+  notificationId,
+}: {
+  userId: string;
+  organizationId: string;
+  notificationId: string;
+}): Promise<{ bookingId: string | null }> {
+  let bookingId: string | null = null;
+  try {
+    const row = await db.notification.findFirst({
+      where: { id: notificationId, recipientUserId: userId, organizationId },
+      select: { mention: { select: { bookingId: true } } },
+    });
+    const mentionBookingId = row?.mention?.bookingId;
+    if (mentionBookingId) {
+      const booking = await db.booking.findFirst({
+        where: { id: mentionBookingId, organizationId },
+        select: { id: true },
+      });
+      bookingId = booking?.id ?? null;
+    }
+  } catch (cause) {
+    throw new ShelfError({
+      cause,
+      message: "Something went wrong while opening the notification.",
+      additionalData: { userId, organizationId, notificationId },
+      label: "Notification",
+    });
+  }
+  // Scoped to the caller's own rows, like the read above.
+  await markNotificationsRead({
+    userId,
+    organizationId,
+    notificationIds: [notificationId],
+  });
+  return { bookingId };
 }
 
 /** The distinct non-empty values of a list. */

@@ -16,6 +16,7 @@ import {
   getNotificationInbox,
   markAllNotificationsRead,
   NOTIFICATION_EXCERPT_MAX_LENGTH,
+  openNotification,
   NOTIFICATION_INBOX_PER_PAGE,
   toNotificationExcerpt,
 } from "./inbox.server";
@@ -26,9 +27,14 @@ import { publishNotificationsChanged } from "./live-update.server";
 // why: no database in unit tests; each case sets what the queries return
 vi.mock("~/database/db.server", () => ({
   db: {
-    notification: { findMany: vi.fn(), count: vi.fn(), updateMany: vi.fn() },
+    notification: {
+      findFirst: vi.fn(),
+      findMany: vi.fn(),
+      count: vi.fn(),
+      updateMany: vi.fn(),
+    },
     userOrganization: { findFirst: vi.fn(), findMany: vi.fn() },
-    booking: { findMany: vi.fn() },
+    booking: { findFirst: vi.fn(), findMany: vi.fn() },
     bookingNote: { findMany: vi.fn() },
     user: { findFirst: vi.fn() },
   },
@@ -283,5 +289,63 @@ describe("markAllNotificationsRead", () => {
     await markAllNotificationsRead({ userId: READER, organizationId: ORG });
 
     expect(publishNotificationsChanged).not.toHaveBeenCalled();
+  });
+});
+
+describe("openNotification", () => {
+  const open = () =>
+    openNotification({
+      userId: READER,
+      organizationId: ORG,
+      notificationId: "n-1",
+    });
+
+  it("reads the caller's own row in the workspace, marks it read and answers its booking", async () => {
+    vi.mocked(db.notification.findFirst).mockResolvedValue({
+      mention: { bookingId: "booking-1" },
+    } as never);
+    vi.mocked(db.booking.findFirst).mockResolvedValue({
+      id: "booking-1",
+    } as never);
+    vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 1 });
+
+    expect(await open()).toEqual({ bookingId: "booking-1" });
+    expect(db.notification.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "n-1", recipientUserId: READER, organizationId: ORG },
+      })
+    );
+    expect(db.booking.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "booking-1", organizationId: ORG },
+      })
+    );
+    expect(db.notification.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: { in: ["n-1"] },
+        recipientUserId: READER,
+        organizationId: ORG,
+        readAt: null,
+      },
+      data: { readAt: expect.any(Date) },
+    });
+  });
+
+  it("answers no booking for a row that is not the caller's", async () => {
+    vi.mocked(db.notification.findFirst).mockResolvedValue(null);
+    vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 0 });
+
+    expect(await open()).toEqual({ bookingId: null });
+    expect(db.booking.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("answers no booking when the row's booking is gone", async () => {
+    vi.mocked(db.notification.findFirst).mockResolvedValue({
+      mention: { bookingId: "booking-1" },
+    } as never);
+    vi.mocked(db.booking.findFirst).mockResolvedValue(null);
+    vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 1 });
+
+    expect(await open()).toEqual({ bookingId: null });
   });
 });

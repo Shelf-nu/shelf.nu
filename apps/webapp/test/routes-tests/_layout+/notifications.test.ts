@@ -10,6 +10,7 @@ import { createActionArgs, createLoaderArgs } from "@mocks/remix";
 import {
   getNotificationInbox,
   markAllNotificationsRead,
+  openNotification,
 } from "~/modules/notification/inbox.server";
 import { markNotificationsRead } from "~/modules/notification/service.server";
 import { getSelectedOrganization } from "~/modules/organization/context.server";
@@ -27,6 +28,7 @@ vi.mock("~/modules/organization/context.server", () => ({
 vi.mock("~/modules/notification/inbox.server", () => ({
   getNotificationInbox: vi.fn(),
   markAllNotificationsRead: vi.fn(),
+  openNotification: vi.fn(),
 }));
 vi.mock("~/modules/notification/service.server", () => ({
   markNotificationsRead: vi.fn(),
@@ -106,6 +108,36 @@ describe("notifications page action", () => {
     });
     expect(markAllNotificationsRead).not.toHaveBeenCalled();
     expect(response.data).toEqual({ error: null, marked: 1 });
+  });
+
+  it("opens a row: marks it read and redirects to the booking the stored row names", async () => {
+    vi.mocked(openNotification).mockResolvedValue({ bookingId: "booking-9" });
+
+    const response = (await submit("POST", {
+      intent: "open",
+      notificationId: "notification-1",
+    })) as unknown as Response;
+
+    expect(openNotification).toHaveBeenCalledWith({
+      userId: "user-reader",
+      organizationId: "org-current",
+      notificationId: "notification-1",
+    });
+    expect(response.status).toBe(302);
+    expect(response.headers.get("Location")).toBe(
+      "/bookings/booking-9/activity"
+    );
+  });
+
+  it("sends an opened row whose booking is gone back to the inbox", async () => {
+    vi.mocked(openNotification).mockResolvedValue({ bookingId: null });
+
+    const response = (await submit("POST", {
+      intent: "open",
+      notificationId: "notification-1",
+    })) as unknown as Response;
+
+    expect(response.headers.get("Location")).toBe("/notifications");
   });
 
   it("marks all the caller's rows in their current workspace", async () => {
