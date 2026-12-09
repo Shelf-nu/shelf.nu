@@ -53,6 +53,7 @@ import { filterUsersInOrg } from "~/utils/org-validation.server";
 import type { OrgValidationTxClient } from "~/utils/org-validation.server";
 import { QueueNames, scheduler } from "~/utils/scheduler.server";
 import { resolveUserDisplayName } from "~/utils/user";
+import { publishNotificationsChanged } from "./live-update.server";
 import {
   canBeMentioned,
   hasMentionRule,
@@ -112,7 +113,7 @@ export const MENTION_EMAIL_DELAY_SECONDS = 10 * 60;
 const RECONCILE_BATCH_SIZE = 500;
 
 /** The workspace switches the mention rules read. */
-const MENTION_WORKSPACE_SELECT = {
+export const MENTION_WORKSPACE_SELECT = {
   selfServiceCanSeeBookings: true,
   baseUserCanSeeBookings: true,
   selfServiceCanSeeCustody: true,
@@ -121,7 +122,7 @@ const MENTION_WORKSPACE_SELECT = {
 } satisfies Prisma.OrganizationSelect;
 
 /** The booking fields the mention rules read. */
-const BOOKING_MENTION_SELECT = {
+export const BOOKING_MENTION_SELECT = {
   status: true,
   creatorId: true,
   custodianUserId: true,
@@ -297,6 +298,10 @@ export async function createMentionNotifications(
  * the action that caused it. The `singletonKey` keeps a row to one live job,
  * so queueing an id twice is harmless.
  *
+ * The recipients' open tabs are told at once, so their unread count shows a
+ * new row without waiting for the job; the job tells them again once it has
+ * decided whether the row is delivered.
+ *
  * @param notificationIds - Ids returned by the function that wrote the rows
  * @returns How many jobs were queued (a row with a live job is not counted)
  */
@@ -323,7 +328,44 @@ export async function queueNotifications(
       );
     }
   }
+  await announceNotifications(notificationIds);
   return queued;
+}
+
+/**
+ * Tells each recipient of the given notifications that their count changed,
+ * once per person and workspace. Never rejects: a missed update only leaves a
+ * tab's count stale until its next page load.
+ *
+ * @param notificationIds - Rows that were just written
+ */
+async function announceNotifications(
+  notificationIds: readonly string[]
+): Promise<void> {
+  if (notificationIds.length === 0) return;
+  try {
+    const rows = await db.notification.findMany({
+      // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: ids returned by the write in this module, never request input
+      where: { id: { in: [...new Set(notificationIds)] } },
+      select: { recipientUserId: true, organizationId: true },
+    });
+    const told = new Set<string>();
+    for (const { recipientUserId, organizationId } of rows) {
+      const key = `${recipientUserId}:${organizationId}`;
+      if (told.has(key)) continue;
+      told.add(key);
+      publishNotificationsChanged({ userId: recipientUserId, organizationId });
+    }
+  } catch (cause) {
+    Logger.warn(
+      new ShelfError({
+        cause,
+        message: "Could not tell recipients about new notifications.",
+        additionalData: { notificationIds },
+        label,
+      })
+    );
+  }
 }
 
 /**
@@ -689,6 +731,14 @@ export async function deliverNotification({
     return { stamped: true, withinLimit: within };
   });
 
+  // The row is now final for the count (delivered unread, or read when it is
+  // not delivered), so the recipient's open tabs fetch the count again.
+  if (stamped) {
+    publishNotificationsChanged({
+      userId: notification.recipientUserId,
+      organizationId: notification.organizationId,
+    });
+  }
   if (!withinLimit) {
     Logger.info("notification.deliver over the hourly limit: inbox only", {
       notificationId,
@@ -700,6 +750,7 @@ export async function deliverNotification({
 /**
  * Marks notifications read, by id. Only the caller's own rows in the given
  * workspace match, so an id from someone else's inbox changes nothing.
+ * When a row changes, the caller's open tabs are told to fetch their count.
  *
  * @param args.userId - The signed-in person
  * @param args.organizationId - Their current workspace
@@ -727,6 +778,7 @@ export async function markNotificationsRead({
       },
       data: { readAt: new Date() },
     });
+    if (count > 0) publishNotificationsChanged({ userId, organizationId });
     return count;
   } catch (cause) {
     throw new ShelfError({
@@ -741,6 +793,7 @@ export async function markNotificationsRead({
 /**
  * Marks read every notification the caller has about one record, for when
  * they open that record's activity.
+ * When a row changes, the caller's open tabs are told to fetch their count.
  *
  * @param args.userId - The signed-in person
  * @param args.organizationId - Their current workspace
@@ -767,6 +820,7 @@ export async function markRecordNotificationsRead({
       },
       data: { readAt: new Date() },
     });
+    if (count > 0) publishNotificationsChanged({ userId, organizationId });
     return count;
   } catch (cause) {
     throw new ShelfError({

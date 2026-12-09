@@ -45,6 +45,7 @@ import { MissingPaymentMethodBanner } from "~/components/subscription/missing-pa
 import { NoSubscription } from "~/components/subscription/no-subscription";
 import { UnpaidInvoiceBanner } from "~/components/subscription/unpaid-invoice-banner";
 import { config } from "~/config/shelf.config";
+import { NotificationCountListener } from "~/hooks/use-live-notification-count";
 import { useRememberListFilters } from "~/hooks/use-remembered-list-href";
 import { getActiveAssetImport } from "~/modules/asset-import/service.server";
 import type {
@@ -59,6 +60,7 @@ import { revokeAllSessions } from "~/modules/auth/service.server";
 import { getLegacyLoginDecisionForUser } from "~/modules/auth/sso-enforcement.server";
 import { getPendingApprovalCount } from "~/modules/booking/service.server";
 import { getBookingSettingsForOrganization } from "~/modules/booking-settings/service.server";
+import { getUnreadNotificationCount } from "~/modules/notification/service.server";
 import {
   getSelectedOrganization,
   setSelectedOrganizationIdCookie,
@@ -323,6 +325,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       unreadUpdatesCount,
       activeAssetImport,
       pendingApprovalCount,
+      unreadNotificationCount,
     ] = await Promise.all([
       bookingSettingsPromise,
       getWorkingHoursForOrganization(currentOrganization.id),
@@ -347,6 +350,21 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
           settings,
         })
       ),
+      // The Notifications item's count, for this workspace only. A failure
+      // shows no count rather than taking every page down.
+      getUnreadNotificationCount({
+        userId: authSession.userId,
+        organizationId,
+      }).catch((cause: unknown) => {
+        Logger.error(
+          new ShelfError({
+            cause,
+            message: "Could not count unread notifications.",
+            label: "Notification",
+          })
+        );
+        return 0;
+      }),
     ]);
 
     return data(
@@ -369,6 +387,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
         canUseBookings: canUseBookings(currentOrganization),
         canUseAudits: canUseAudits(currentOrganization),
         unreadUpdatesCount,
+        unreadNotificationCount,
         // Explicit annotation keeps the loader's inferred type small.
         activeAssetImport: activeAssetImport as
           | AssetImportStatusPayload
@@ -503,6 +522,7 @@ export default function App() {
             </>
           )}
           <Toaster />
+          <NotificationCountListener />
           <FlashNoticeToast
             userId={user.id}
             organizationId={currentOrganizationId}

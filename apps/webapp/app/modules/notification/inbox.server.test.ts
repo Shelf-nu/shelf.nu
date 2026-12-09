@@ -1,0 +1,287 @@
+/**
+ * Tests for the notification inbox: which rows are read and in what order,
+ * what each row shows, and marking all read.
+ *
+ * The real-database companion, `inbox.server.db.test.ts`, proves the same
+ * scoping against Postgres.
+ *
+ * @see {@link file://./inbox.server.ts}
+ */
+import { OrganizationRoles } from "@prisma/client";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ALL_TOGGLES_OFF } from "@helpers/role-access";
+import { db } from "~/database/db.server";
+import { buildMentionGroupTag, buildMentionTag } from "~/utils/mention-markdoc";
+import {
+  getNotificationInbox,
+  markAllNotificationsRead,
+  NOTIFICATION_EXCERPT_MAX_LENGTH,
+  NOTIFICATION_INBOX_PER_PAGE,
+  toNotificationExcerpt,
+} from "./inbox.server";
+import { publishNotificationsChanged } from "./live-update.server";
+
+// @vitest-environment node
+
+// why: no database in unit tests; each case sets what the queries return
+vi.mock("~/database/db.server", () => ({
+  db: {
+    notification: { findMany: vi.fn(), count: vi.fn(), updateMany: vi.fn() },
+    userOrganization: { findFirst: vi.fn(), findMany: vi.fn() },
+    booking: { findMany: vi.fn() },
+    bookingNote: { findMany: vi.fn() },
+    user: { findFirst: vi.fn() },
+  },
+}));
+
+// why: the publish goes to the cross-machine bus; what is published is
+// asserted here, the delivery is tested on the stream route
+vi.mock("./live-update.server", () => ({
+  publishNotificationsChanged: vi.fn(),
+}));
+
+const ORG = "org-1";
+const READER = "user-reader";
+const AUTHOR = "user-author";
+
+/** A notification row as the inbox query selects it. */
+function row(
+  id: string,
+  {
+    readAt = null,
+    bookingId = "booking-1",
+    bookingNoteId = `note-${id}`,
+  }: {
+    readAt?: Date | null;
+    bookingId?: string | null;
+    bookingNoteId?: string | null;
+  } = {}
+) {
+  return {
+    id,
+    readAt,
+    createdAt: new Date("2026-12-01T10:00:00Z"),
+    actorUserId: AUTHOR,
+    mention: { authorUserId: AUTHOR, bookingId, bookingNoteId },
+  };
+}
+
+const RESERVED_BOOKING = {
+  id: "booking-1",
+  name: "ZZ Camera kit",
+  status: "RESERVED",
+  creatorId: AUTHOR,
+  custodianUserId: null,
+  custodianTeamMember: null,
+};
+
+/** Sets what each query answers. */
+function given({
+  roles = [OrganizationRoles.ADMIN],
+  member = true,
+  rows = [row("n-1")],
+  total = rows.length,
+  bookings = [RESERVED_BOOKING],
+  notes = rows.map((r) => ({
+    id: r.mention.bookingNoteId ?? "",
+    content: `Can you check this, ${buildMentionTag(READER)}?`,
+    type: "COMMENT",
+  })),
+}: {
+  roles?: OrganizationRoles[];
+  member?: boolean;
+  rows?: ReturnType<typeof row>[];
+  total?: number;
+  bookings?: (typeof RESERVED_BOOKING)[];
+  notes?: { id: string; content: string; type: string }[];
+} = {}) {
+  vi.mocked(db.userOrganization.findFirst).mockResolvedValue(
+    (member ? { roles, organization: ALL_TOGGLES_OFF } : null) as never
+  );
+  vi.mocked(db.notification.findMany).mockResolvedValue(rows as never);
+  vi.mocked(db.notification.count).mockResolvedValue(total);
+  vi.mocked(db.booking.findMany).mockResolvedValue(bookings as never);
+  vi.mocked(db.bookingNote.findMany).mockResolvedValue(notes as never);
+  vi.mocked(db.userOrganization.findMany).mockResolvedValue([
+    {
+      userId: AUTHOR,
+      user: { firstName: "Ada", lastName: "Author", displayName: "Ada A." },
+    },
+    {
+      userId: READER,
+      user: { firstName: "Rey", lastName: "Reader", displayName: "Rey R." },
+    },
+  ] as never);
+  vi.mocked(db.user.findFirst).mockResolvedValue(null as never);
+}
+
+const inbox = (page = 1, perPage = NOTIFICATION_INBOX_PER_PAGE) =>
+  getNotificationInbox({ userId: READER, organizationId: ORG, page, perPage });
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+describe("getNotificationInbox", () => {
+  it("reads only the caller's own rows in the given workspace, newest first with an id tiebreaker", async () => {
+    given();
+
+    await inbox(3, 20);
+
+    expect(db.notification.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { recipientUserId: READER, organizationId: ORG },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        skip: 40,
+        take: 20,
+      })
+    );
+    expect(db.notification.count).toHaveBeenCalledWith({
+      where: { recipientUserId: READER, organizationId: ORG },
+    });
+    expect(db.booking.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: { in: ["booking-1"] }, organizationId: ORG },
+      })
+    );
+  });
+
+  it("shows nothing for a workspace the caller is no longer a member of", async () => {
+    given({ member: false });
+
+    const result = await inbox();
+
+    expect(result.items).toEqual([]);
+    expect(result.totalItems).toBe(0);
+    expect(db.notification.findMany).not.toHaveBeenCalled();
+  });
+
+  it("shows who mentioned them, on which booking, the read state and a plain-text excerpt", async () => {
+    given({
+      rows: [row("n-2"), row("n-1", { readAt: new Date() })],
+      total: 2,
+    });
+
+    const { items, totalItems, totalPages } = await inbox();
+
+    expect(totalItems).toBe(2);
+    expect(totalPages).toBe(1);
+    expect(items).toEqual([
+      expect.objectContaining({
+        id: "n-2",
+        unread: true,
+        actorName: "Ada A.",
+        groupName: null,
+        booking: { id: "booking-1", name: "ZZ Camera kit" },
+        excerpt: "Can you check this, @Rey R.?",
+      }),
+      expect.objectContaining({ id: "n-1", unread: false }),
+    ]);
+  });
+
+  it("hides the excerpt once the caller may no longer read that booking's activity", async () => {
+    // A Base member with the bookings switch off sees only bookings that are
+    // theirs; this one was created by the author and has no custodian.
+    given({ roles: [OrganizationRoles.BASE] });
+
+    const { items } = await inbox();
+
+    expect(items[0]).toEqual(
+      expect.objectContaining({
+        booking: { id: "booking-1", name: "ZZ Camera kit" },
+        excerpt: null,
+      })
+    );
+  });
+
+  it("shows a row whose booking is gone as removed, with no excerpt", async () => {
+    given({ bookings: [] });
+
+    const { items } = await inbox();
+
+    expect(items[0]).toEqual(
+      expect.objectContaining({ id: "n-1", booking: null, excerpt: null })
+    );
+  });
+
+  it("names the group when the comment reached them through one, as the push does", async () => {
+    given({
+      rows: [row("n-group"), row("n-named")],
+      notes: [
+        {
+          id: "note-n-group",
+          content: `Please check ${buildMentionGroupTag("admins")}`,
+          type: "COMMENT",
+        },
+        {
+          id: "note-n-named",
+          content: `${buildMentionGroupTag("admins")} and ${buildMentionTag(
+            READER
+          )}`,
+          type: "COMMENT",
+        },
+      ],
+    });
+
+    const { items } = await inbox();
+
+    expect(items.map((item) => item.groupName)).toEqual(["Admins", null]);
+  });
+
+  it("falls back to the default page size for an out-of-range one", async () => {
+    given();
+
+    await inbox(1, 5000);
+
+    expect(db.notification.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ take: NOTIFICATION_INBOX_PER_PAGE })
+    );
+  });
+});
+
+describe("toNotificationExcerpt", () => {
+  it("keeps a short comment whole, on one line", () => {
+    expect(toNotificationExcerpt("Hi\n\nthere  you")).toBe("Hi there you");
+  });
+
+  it("cuts a long comment at a word, within the limit", () => {
+    const long = "word ".repeat(100);
+    const excerpt = toNotificationExcerpt(long) ?? "";
+
+    expect(excerpt.length).toBeLessThanOrEqual(NOTIFICATION_EXCERPT_MAX_LENGTH);
+    expect(excerpt.endsWith("word...")).toBe(true);
+  });
+
+  it("answers null for an empty comment", () => {
+    expect(toNotificationExcerpt("   ")).toBeNull();
+  });
+});
+
+describe("markAllNotificationsRead", () => {
+  it("marks only the caller's unread rows in the workspace and tells their tabs", async () => {
+    vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 3 });
+
+    const marked = await markAllNotificationsRead({
+      userId: READER,
+      organizationId: ORG,
+    });
+
+    expect(marked).toBe(3);
+    expect(db.notification.updateMany).toHaveBeenCalledWith({
+      where: { recipientUserId: READER, organizationId: ORG, readAt: null },
+      data: { readAt: expect.any(Date) },
+    });
+    expect(publishNotificationsChanged).toHaveBeenCalledWith({
+      userId: READER,
+      organizationId: ORG,
+    });
+  });
+
+  it("tells no tab when nothing changed", async () => {
+    vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 0 });
+
+    await markAllNotificationsRead({ userId: READER, organizationId: ORG });
+
+    expect(publishNotificationsChanged).not.toHaveBeenCalled();
+  });
+});

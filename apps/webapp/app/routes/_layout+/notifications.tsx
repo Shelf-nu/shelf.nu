@@ -1,0 +1,308 @@
+/**
+ * Notifications inbox
+ *
+ * The signed-in person's notifications in their current workspace, newest
+ * first: who mentioned them, on which booking, when, and a short excerpt of
+ * the comment while they may still read that booking's activity.
+ *
+ * Opening a row marks it read with an action call and goes to the booking's
+ * activity; "Mark all as read" marks every row. The loader never writes, so
+ * loading or prefetching the page changes nothing. Every write is scoped to
+ * the caller's own rows in the workspace, so an id from someone else's inbox
+ * changes nothing.
+ *
+ * Every member has an inbox, so no matrix grant is asked: the page only ever
+ * reads and writes the caller's own rows.
+ *
+ * @see {@link file://./../../modules/notification/inbox.server.ts}
+ * @see {@link file://./../../components/layout/sidebar/notifications-nav-item.tsx}
+ */
+import type {
+  ActionFunctionArgs,
+  LoaderFunctionArgs,
+  MetaFunction,
+} from "react-router";
+import { data, Link, useFetcher } from "react-router";
+import { z } from "zod";
+import Header from "~/components/layout/header";
+import type { HeaderData } from "~/components/layout/header/types";
+import { List } from "~/components/list";
+import { ListContentWrapper } from "~/components/list/content-wrapper";
+import { Button } from "~/components/shared/button";
+import { DateS } from "~/components/shared/date";
+import { Td, Th } from "~/components/table";
+import { useDisabled } from "~/hooks/use-disabled";
+import { useUnreadNotificationCount } from "~/hooks/use-live-notification-count";
+import {
+  getNotificationInbox,
+  markAllNotificationsRead,
+} from "~/modules/notification/inbox.server";
+import { markNotificationsRead } from "~/modules/notification/service.server";
+import { getSelectedOrganization } from "~/modules/organization/context.server";
+import { appendToMetaTitle } from "~/utils/append-to-meta-title";
+import { updateCookieWithPerPage } from "~/utils/cookies.server";
+import { makeShelfError, notAllowedMethod } from "~/utils/error";
+import {
+  error,
+  getActionMethod,
+  getCurrentSearchParams,
+  parseData,
+  payload,
+} from "~/utils/http.server";
+import { getParamsValues } from "~/utils/list";
+import { tw } from "~/utils/tw";
+
+/** The path the row and "Mark all" calls post to. */
+const NOTIFICATIONS_ACTION_PATH = "/notifications";
+
+/** The two writes the page makes. */
+export const NotificationsActionSchema = z.discriminatedUnion("intent", [
+  z.object({
+    intent: z.literal("markRead"),
+    notificationId: z.string().min(1).max(64),
+  }),
+  z.object({ intent: z.literal("markAll") }),
+]);
+
+export const meta: MetaFunction = () => [
+  { title: appendToMetaTitle("Notifications") },
+];
+
+export const handle = {
+  breadcrumb: () => <Link to="/notifications">Notifications</Link>,
+};
+
+/**
+ * Loads one page of the caller's notifications in their current workspace.
+ *
+ * @param args.context - Carries the auth session
+ * @param args.request - Carries `page`, `per_page` and the workspace cookie
+ */
+export async function loader({ context, request }: LoaderFunctionArgs) {
+  const { userId } = context.getSession();
+
+  try {
+    const { organizationId } = await getSelectedOrganization({
+      userId,
+      request,
+    });
+    const { page, perPageParam } = getParamsValues(
+      getCurrentSearchParams(request)
+    );
+    const cookie = await updateCookieWithPerPage(request, perPageParam);
+
+    const inbox = await getNotificationInbox({
+      userId,
+      organizationId,
+      page,
+      perPage: cookie.perPage,
+    });
+
+    const header: HeaderData = { title: "Notifications" };
+    return data(
+      payload({
+        header,
+        modelName: { singular: "notification", plural: "notifications" },
+        search: null,
+        ...inbox,
+      })
+    );
+  } catch (cause) {
+    const reason = makeShelfError(cause, { userId });
+    throw data(error(reason), { status: reason.status });
+  }
+}
+
+/**
+ * Marks one of the caller's notifications read, or all of them.
+ *
+ * @param args.context - Carries the auth session
+ * @param args.request - A POST with `intent` (`markRead` with
+ *   `notificationId`, or `markAll`)
+ * @returns `{ marked }`, the number of rows that became read
+ */
+export async function action({ context, request }: ActionFunctionArgs) {
+  const { userId } = context.getSession();
+
+  try {
+    const method = getActionMethod(request);
+    if (method !== "POST") {
+      throw notAllowedMethod(method);
+    }
+
+    const { organizationId } = await getSelectedOrganization({
+      userId,
+      request,
+    });
+    const parsed = parseData(
+      await request.formData(),
+      NotificationsActionSchema,
+      { additionalData: { userId } }
+    );
+
+    // Both writes match only the caller's own rows in this workspace, so the
+    // id from the form needs no ownership check of its own.
+    const marked =
+      parsed.intent === "markAll"
+        ? await markAllNotificationsRead({ userId, organizationId })
+        : await markNotificationsRead({
+            userId,
+            organizationId,
+            notificationIds: [parsed.notificationId],
+          });
+
+    return data(payload({ marked }));
+  } catch (cause) {
+    const reason = makeShelfError(cause, { userId });
+    return data(error(reason), { status: reason.status });
+  }
+}
+
+export default function NotificationsPage() {
+  return (
+    <>
+      <Header hidePageDescription>
+        <MarkAllReadButton />
+      </Header>
+      <ListContentWrapper className="mb-4">
+        <List
+          className="overflow-x-hidden"
+          ItemComponent={NotificationRow}
+          hideFirstHeaderColumn
+          headerChildren={<Th>Notification</Th>}
+          customEmptyStateContent={{
+            title: "No notifications yet",
+            text: "When a teammate mentions you in a booking comment, it shows up here.",
+          }}
+        />
+      </ListContentWrapper>
+    </>
+  );
+}
+
+/** Marks every notification in the workspace read. */
+function MarkAllReadButton() {
+  const fetcher = useFetcher({ key: "mark-all-notifications-read" });
+  const disabled = useDisabled(fetcher);
+  const unread = useUnreadNotificationCount();
+
+  return (
+    <fetcher.Form method="post" action={NOTIFICATIONS_ACTION_PATH}>
+      <input type="hidden" name="intent" value="markAll" />
+      <Button
+        type="submit"
+        variant="secondary"
+        disabled={disabled || unread === 0}
+      >
+        {disabled ? "Marking..." : "Mark all as read"}
+      </Button>
+    </fetcher.Form>
+  );
+}
+
+/** One inbox row, as the loader sends it. */
+export type NotificationRowItem = {
+  id: string;
+  unread: boolean;
+  createdAt: string | Date;
+  actorName: string;
+  groupName: string | null;
+  booking: { id: string; name: string } | null;
+  excerpt: string | null;
+};
+
+/**
+ * One notification. With its booking, the whole row is a link to the
+ * booking's activity that marks the row read on the way. Without one (the
+ * booking was deleted), it says so and can be marked read in place.
+ *
+ * @param props.item - The row
+ */
+export function NotificationRow({ item }: { item: NotificationRowItem }) {
+  const fetcher = useFetcher<{ error?: unknown }>({
+    key: `mark-notification-read-${item.id}`,
+  });
+  // Shown read while the call is in flight and once it succeeded; a refused
+  // call shows the row unread again. `payload()` stamps `error: null` onto a
+  // success, so the value is tested, not the key.
+  const markedHere =
+    fetcher.state !== "idle" ||
+    (fetcher.data != null && fetcher.data.error == null);
+  const unread = item.unread && !markedHere;
+
+  const markRead = () => {
+    if (!unread) return;
+    void fetcher.submit(
+      { intent: "markRead", notificationId: item.id },
+      { method: "post", action: NOTIFICATIONS_ACTION_PATH }
+    );
+  };
+
+  const content = (
+    <>
+      <span className="mt-1.5 flex size-2 shrink-0 items-center">
+        {unread ? (
+          <span
+            data-testid="notification-unread-marker"
+            className="size-2 rounded-full bg-primary-500"
+          />
+        ) : null}
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col gap-1">
+        <span className={tw("text-gray-900", unread && "font-semibold")}>
+          {unread ? <span className="sr-only">Unread: </span> : null}
+          <span className="font-semibold">{item.actorName}</span> mentioned{" "}
+          {item.groupName ? (
+            <span className="font-semibold">{item.groupName}</span>
+          ) : (
+            "you"
+          )}{" "}
+          on{" "}
+          {item.booking ? (
+            <span className="font-semibold">{item.booking.name}</span>
+          ) : (
+            <span className="italic text-gray-600">
+              a booking that was deleted
+            </span>
+          )}
+        </span>
+        {item.excerpt ? (
+          <span className="line-clamp-2 break-words text-gray-600">
+            {item.excerpt}
+          </span>
+        ) : null}
+        <span className="text-xs text-gray-500">
+          <DateS date={item.createdAt} includeTime />
+        </span>
+      </span>
+    </>
+  );
+
+  return (
+    <Td className="w-full whitespace-normal p-0">
+      {item.booking ? (
+        <Link
+          to={`/bookings/${item.booking.id}/activity`}
+          onClick={markRead}
+          className="flex gap-3 px-4 py-3 hover:bg-gray-50 focus-visible:bg-gray-50"
+        >
+          {content}
+        </Link>
+      ) : (
+        <div className="flex items-start gap-3 px-4 py-3">
+          {content}
+          {unread ? (
+            <Button
+              type="button"
+              variant="link"
+              className="shrink-0 text-sm"
+              onClick={markRead}
+            >
+              Mark as read
+            </Button>
+          ) : null}
+        </div>
+      )}
+    </Td>
+  );
+}
