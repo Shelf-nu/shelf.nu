@@ -97,6 +97,21 @@ test("the workspace comes from ?orgId= when the payload has no organizationId", 
   );
 });
 
+test("a mention push that names its comment still opens the booking", () => {
+  // The web builds `/bookings/:id/activity?comment=<noteId>&orgId=`
+  // (`bookingCommentPath`); the phone has no comment view yet.
+  assert.deepEqual(
+    resolvePushRoute({
+      url: "/bookings/bk_1/activity?comment=note_1&orgId=org_b",
+    }),
+    {
+      tabRoot: "/(tabs)/bookings",
+      href: "/(tabs)/bookings/bk_1",
+      organizationId: "org_b",
+    }
+  );
+});
+
 test("the payload's organizationId wins over the path's ?orgId=", () => {
   assert.equal(
     resolvePushRoute(

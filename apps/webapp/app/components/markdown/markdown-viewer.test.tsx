@@ -299,8 +299,13 @@ describe("MarkdownViewer", () => {
       const link = screen.getByRole("link", { name: /@Sam/ });
       expect(link.getAttribute("href")).toBe("/settings/team/users/user-sam");
       expect(link.getAttribute("target")).toBe("_blank");
-      // The chip keeps its look inside the link.
-      expect(link.querySelector(".mention-chip")?.textContent).toBe("@Sam");
+      // The chip itself is the link: its look, the person's name as title,
+      // an underline on hover, and no new-tab icon after it.
+      expect(link.className).toContain("mention-chip");
+      expect(link.className).toContain("hover:underline");
+      expect(link.getAttribute("title")).toBe("Sam");
+      expect(link.textContent).toBe("@Sam");
+      expect(link.querySelector("svg")).toBeNull();
       expect(container.querySelectorAll("a")).toHaveLength(1);
     });
 

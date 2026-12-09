@@ -8,7 +8,9 @@ import { LinkTitlesProvider } from "~/components/links/link-titles-context";
 import { MentionNamesProvider } from "~/components/markdown/mention-names-context";
 import { NOTE_MENTIONS_FIELD } from "~/components/notes/markdown-note-form";
 import { Button } from "~/components/shared/button";
+import { useLinkedComment } from "~/hooks/use-linked-comment";
 import { useUserData } from "~/hooks/use-user-data";
+import { bookingCommentAnchorId } from "~/modules/booking-note/comment-link";
 import type { loader } from "~/routes/_layout+/bookings.$bookingId.activity";
 import { isFormProcessing } from "~/utils/form";
 import {
@@ -73,6 +75,16 @@ export const BookingNotes = () => {
 
   const hasNotes = booking?.notes && booking?.notes.length > 0;
 
+  // A link to one comment (`?comment=<noteId>`) scrolls to and tints it.
+  const commentIds = useMemo(
+    () =>
+      ((booking?.notes ?? []) as NoteWithUser[])
+        .filter((note) => note.type === "COMMENT")
+        .map((note) => note.id),
+    [booking?.notes]
+  );
+  const linkedCommentId = useLinkedComment(commentIds);
+
   /* Importing fetcher here in the parent file such that we can use fetcher's states to know the status of form processing and form data render the frontend component on the fly (Optimistic UI) and in the new note form this fetcher is passed as a prop */
   const fetcher = useFetcher({ key: "add-note" });
   const onSubmissionContent = fetcher.formData
@@ -130,6 +142,12 @@ export const BookingNotes = () => {
                   key={note.id}
                   note={note}
                   actionsDropdown={<BookingActionsDropdown noteId={note.id} />}
+                  anchorId={
+                    note.type === "COMMENT"
+                      ? bookingCommentAnchorId(note.id)
+                      : undefined
+                  }
+                  highlighted={note.id === linkedCommentId}
                 />
               ))}
             </ul>

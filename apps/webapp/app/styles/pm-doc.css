@@ -176,6 +176,16 @@
   white-space: nowrap;
 }
 
+/* A chip that links to the person's team member page: the chip itself is
+   the link, underlined only on hover (note links are underlined otherwise). */
+.pm-doc a.mention-chip {
+  text-decoration: none;
+}
+
+.pm-doc a.mention-chip:hover {
+  text-decoration: underline;
+}
+
 /* The chip under the editor's caret selection (it is one unit: arrows step
    over it and backspace removes it whole). */
 .ProseMirror .mention-chip.ProseMirror-selectednode {
