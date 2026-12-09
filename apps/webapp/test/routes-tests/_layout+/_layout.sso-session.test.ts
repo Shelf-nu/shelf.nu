@@ -109,7 +109,7 @@ describe("_layout loader SSO session guard", () => {
     expect(response.headers.get("Location")).toBe("/login?sso_required=true");
   });
 
-  it("leaves no switch notice behind when it signs the user out", async () => {
+  it("keeps a waiting switch notice through the forced sign-out", async () => {
     vi.mocked(getUserByID).mockResolvedValue(USER as never);
     vi.mocked(getLegacyLoginDecisionForUser).mockResolvedValue({
       allowed: false,
@@ -118,9 +118,13 @@ describe("_layout loader SSO session guard", () => {
 
     const { response } = await load();
 
-    expect(response.headers.getSetCookie()).toContainEqual(
-      expect.stringMatching(/^flash-notice=; Path=\/; Max-Age=0/)
-    );
+    // The selected workspace survives the sign-out, so its notice must too.
+    expect(response.status).toBe(302);
+    expect(
+      response.headers
+        .getSetCookie()
+        .some((cookie) => cookie.startsWith("flash-notice="))
+    ).toBe(false);
   });
 
   it("keeps the session of an allowed non-SSO user", async () => {

@@ -76,7 +76,6 @@ import {
   userPrefs,
 } from "~/utils/cookies.server";
 import { isLikeShelfError, makeShelfError, ShelfError } from "~/utils/error";
-import { expireFlashNoticeCookie } from "~/utils/flash-notice";
 import { isRouteError } from "~/utils/http";
 import { payload, error } from "~/utils/http.server";
 import { skipRevalidationOnClientViewChange } from "~/utils/list-view-params";
@@ -197,10 +196,10 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       if (!decision.allowed) {
         await revokeAllSessions(authSession.accessToken);
         context.destroySession();
-        // Like a normal sign-out, leave no notice for the next sign-in.
-        return redirect("/login?sso_required=true", {
-          headers: [["Set-Cookie", expireFlashNoticeCookie()]],
-        });
+        // A waiting switch notice is left in place: the selected workspace
+        // survives this sign-out, so the person must still be told after they
+        // sign back in. The notice is scoped to them and to that workspace.
+        return redirect("/login?sso_required=true");
       }
     }
 
