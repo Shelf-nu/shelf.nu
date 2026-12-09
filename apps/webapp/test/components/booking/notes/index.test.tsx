@@ -1,5 +1,6 @@
-import { render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { StrictMode } from "react";
+import { act, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BookingNotes } from "~/components/booking/notes";
 import { useFetcher, useLoaderData } from "react-router";
@@ -47,6 +48,13 @@ vi.mock("~/hooks/use-user-data", () => ({
   })),
 }));
 
+// why: the page's URL comes from the router, which is not mounted here; each
+// case sets the query string it opens with
+let currentSearch = "";
+vi.mock("~/hooks/search-params", () => ({
+  useSearchParams: () => [new URLSearchParams(currentSearch), vi.fn()],
+}));
+
 // why: bypass Remix navigation context requirement inside actions dropdown hooks
 vi.mock("~/hooks/use-disabled", () => ({
   useDisabled: vi.fn(() => false),
@@ -85,5 +93,112 @@ describe("BookingNotes", () => {
     const link = screen.getByRole("link", { name: "Export activity CSV" });
     expect(link).toHaveAttribute("download");
     expect(link).toHaveAttribute("href", "/bookings/booking-42/activity.csv");
+  });
+
+  describe("a link to one comment", () => {
+    const scrollIntoView = vi.fn();
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      // why: happy-dom does not lay out the page, so scrolling is observed
+      Element.prototype.scrollIntoView = scrollIntoView;
+      scrollIntoView.mockClear();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      currentSearch = "";
+    });
+
+    it("gives each comment an anchor id built from its note id", () => {
+      const { container } = render(<BookingNotes />);
+
+      expect(container.querySelector("#comment-booking-note-1")).not.toBeNull();
+    });
+
+    it("scrolls to the linked comment, focuses it and tints it, then lets the tint fade", () => {
+      currentSearch = "comment=booking-note-1";
+      const { container } = render(<BookingNotes />);
+      const comment = container.querySelector(
+        "#comment-booking-note-1"
+      ) as HTMLElement;
+
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(scrollIntoView).toHaveBeenCalledWith(
+        expect.objectContaining({ block: "center" })
+      );
+      expect(document.activeElement).toBe(comment);
+      expect(comment.className).toContain("bg-primary-50");
+
+      act(() => {
+        vi.advanceTimersByTime(3000);
+      });
+      expect(comment.className).toContain("bg-white");
+      expect(comment.className).not.toContain("bg-primary-50");
+    });
+
+    it("does not scroll back, and still fades the tint, when the page's data reloads", () => {
+      currentSearch = "comment=booking-note-1";
+      const { container, rerender } = render(<BookingNotes />);
+
+      // The loader answers again (after the mark-read call) with a new note.
+      useLoaderDataMock.mockReturnValue({
+        booking: {
+          id: "booking-42",
+          name: "Studio Session",
+          notes: [
+            {
+              id: "booking-note-2",
+              content: "New one",
+              type: "COMMENT",
+              createdAt: new Date(),
+              dateDisplay: "Today",
+            },
+            {
+              id: "booking-note-1",
+              content: "Bring lenses",
+              type: "COMMENT",
+              createdAt: new Date(),
+              dateDisplay: "Today",
+            },
+          ],
+        },
+        mentionNames: {},
+        mentionMemberIds: [],
+      });
+      rerender(<BookingNotes />);
+      act(() => {
+        vi.advanceTimersByTime(3000);
+      });
+
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(
+        container.querySelector("#comment-booking-note-1")?.className
+      ).not.toContain("bg-primary-50");
+    });
+
+    it("still fades the tint under React's strict mode, which runs effects twice", () => {
+      currentSearch = "comment=booking-note-1";
+      const { container } = render(
+        <StrictMode>
+          <BookingNotes />
+        </StrictMode>
+      );
+      const comment = container.querySelector("#comment-booking-note-1");
+      expect(comment?.className).toContain("bg-primary-50");
+
+      act(() => {
+        vi.advanceTimersByTime(3000);
+      });
+
+      expect(comment?.className).not.toContain("bg-primary-50");
+    });
+
+    it("does nothing for a note that is not on the page", () => {
+      currentSearch = "comment=someone-elses-note";
+      render(<BookingNotes />);
+
+      expect(scrollIntoView).not.toHaveBeenCalled();
+    });
   });
 });

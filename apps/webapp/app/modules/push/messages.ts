@@ -29,6 +29,7 @@
 import { AUDIT_REMINDER_TIMEFRAMES } from "~/modules/audit/constants";
 import type { AuditReminder } from "~/modules/audit/constants";
 import type { BookingEventType } from "~/modules/booking/notification-recipients.server";
+import { bookingCommentPath } from "~/modules/booking-note/comment-link";
 import type { PushMessage } from "./types";
 
 /** Identifies a booking in its push. */
@@ -76,6 +77,8 @@ type BookingMentionPushContext = BookingPushContext & {
    * comment mentions the group and not them by name.
    */
   groupName?: string;
+  /** The comment's note id, so the push opens that comment. */
+  noteId: string | null;
 };
 
 /**
@@ -300,6 +303,13 @@ export const PUSH_MESSAGES: {
       ? `💬 ${c.groupName} were mentioned (${c.bookingName})`
       : `💬 You were mentioned (${c.bookingName})`,
     body: `${c.authorName} mentioned ${c.groupName ?? "you"} in a comment.`,
-    url: bookingActivityUrl(c),
+    // The comment itself when it is known, else the booking's activity.
+    url: c.noteId
+      ? bookingCommentPath({
+          bookingId: c.bookingId,
+          noteId: c.noteId,
+          organizationId: c.organizationId,
+        })
+      : bookingActivityUrl(c),
   }),
 };

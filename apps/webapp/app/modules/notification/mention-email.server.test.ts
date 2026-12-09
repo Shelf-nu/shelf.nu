@@ -181,14 +181,16 @@ describe("deliverMentionEmail", () => {
     expect(email.html).not.toContain("{%");
   });
 
-  it("links to the booking's activity with the workspace in the link", async () => {
-    arrange([row("n-1", "note-1")]);
+  it("links to each comment on the booking's activity, with the workspace in the link", async () => {
+    arrange([row("n-1", "note-1"), row("n-2", "note-2", "user-other")]);
 
     await deliverMentionEmail(JOB, RUNS);
 
-    const url = "http://localhost:3000/bookings/booking-1/activity?orgId=org-1";
-    expect(sentEmail().text).toContain(url);
-    expect(sentEmail().html).toContain(url.replace("&", "&amp;"));
+    for (const noteId of ["note-1", "note-2"]) {
+      const url = `http://localhost:3000/bookings/booking-1/activity?comment=${noteId}&orgId=org-1`;
+      expect(sentEmail().text).toContain(url);
+      expect(sentEmail().html).toContain(url.replace("&", "&amp;"));
+    }
   });
 
   it("stamps emailSentAt on exactly the rows the email covers", async () => {

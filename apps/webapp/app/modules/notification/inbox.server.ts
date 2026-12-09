@@ -20,6 +20,7 @@
  */
 import type { Prisma } from "@prisma/client";
 import { db } from "~/database/db.server";
+import { bookingCommentPath } from "~/modules/booking-note/comment-link";
 import { resolveUserFormatPrefsById } from "~/utils/date-format.server";
 import { ShelfError } from "~/utils/error";
 import { MENTION_GROUPS, mentionedThroughGroup } from "~/utils/mention-markdoc";
@@ -57,10 +58,11 @@ export type NotificationInboxItem = {
    */
   groupName: string | null;
   /**
-   * The booking the comment is on, while the recipient may read its
+   * The booking the comment is on, and the in-app path that opens the
+   * comment itself on its activity page, while the recipient may read that
    * activity; `null` when they may not (or it can no longer be found).
    */
-  booking: { id: string; name: string } | null;
+  booking: { id: string; name: string; path: string } | null;
   /** The comment as short plain text; only set while `booking` is. */
   excerpt: string | null;
 };
@@ -297,7 +299,17 @@ export async function getNotificationInbox({
       const note = mention.bookingNoteId
         ? noteById.get(mention.bookingNoteId)
         : undefined;
-      return [{ notificationId: row.id, booking, note }];
+      return [
+        {
+          notificationId: row.id,
+          booking,
+          note,
+          path: inboxRowPath({
+            bookingId: booking.id,
+            noteId: mention.bookingNoteId,
+          }),
+        },
+      ];
     });
     const readableNotes = readable.flatMap(({ note }) => (note ? [note] : []));
 
@@ -314,7 +326,7 @@ export async function getNotificationInbox({
         : Promise.resolve(null),
     ]);
     const shownById = new Map(
-      readable.map(({ notificationId, booking, note }) => {
+      readable.map(({ notificationId, booking, note, path }) => {
         const group = note
           ? mentionedThroughGroup({
               content: note.content,
@@ -324,7 +336,7 @@ export async function getNotificationInbox({
         return [
           notificationId,
           {
-            booking: { id: booking.id, name: booking.name },
+            booking: { id: booking.id, name: booking.name, path },
             groupName: group ? MENTION_GROUPS[group].name : null,
             excerpt:
               note && prefs
@@ -404,16 +416,17 @@ export async function markAllNotificationsRead({
 }
 
 /**
- * Opens one of the caller's notifications: marks it read and answers which
- * booking's activity it leads to. The booking is read from the stored row,
- * never from the request, and only answered while the caller may read its
- * activity (the rule the inbox applies to show the link).
+ * Opens one of the caller's notifications: marks it read and answers where
+ * it leads, the comment on its booking's activity page. The booking and the
+ * comment are read from the stored row, never from the request, and only
+ * answered while the caller may read that activity (the rule the inbox
+ * applies to show the link).
  *
  * @param args.userId - The signed-in person; only their own row matches
  * @param args.organizationId - Their current workspace
  * @param args.notificationId - The row they opened, from request input
- * @returns The booking id to open, or `null` when the row is not theirs, its
- *   booking is gone, or they may not read its activity
+ * @returns The in-app path to open, or `null` when the row is not theirs,
+ *   its booking is gone, or they may not read its activity
  * @throws {ShelfError} If a database call fails
  */
 export async function openNotification({
@@ -424,13 +437,15 @@ export async function openNotification({
   userId: string;
   organizationId: string;
   notificationId: string;
-}): Promise<{ bookingId: string | null }> {
-  let bookingId: string | null = null;
+}): Promise<{ path: string | null }> {
+  let path: string | null = null;
   try {
     const row = await db.notification.findFirst({
       where: { id: notificationId, recipientUserId: userId, organizationId },
       select: {
-        mention: { select: { authorUserId: true, bookingId: true } },
+        mention: {
+          select: { authorUserId: true, bookingId: true, bookingNoteId: true },
+        },
       },
     });
     const mention = row?.mention;
@@ -459,7 +474,10 @@ export async function openNotification({
           authorUserId: mention.authorUserId,
         })
       ) {
-        bookingId = booking.id;
+        path = inboxRowPath({
+          bookingId: booking.id,
+          noteId: mention.bookingNoteId,
+        });
       }
     }
   } catch (cause) {
@@ -476,7 +494,24 @@ export async function openNotification({
     organizationId,
     notificationIds: [notificationId],
   });
-  return { bookingId };
+  return { path };
+}
+
+/**
+ * Where a row leads: the comment itself on the booking's activity page, or
+ * the activity page when the row names no comment. An in-app path, so it
+ * never carries the workspace.
+ */
+function inboxRowPath({
+  bookingId,
+  noteId,
+}: {
+  bookingId: string;
+  noteId: string | null;
+}): string {
+  return noteId
+    ? bookingCommentPath({ bookingId, noteId })
+    : `/bookings/${encodeURIComponent(bookingId)}/activity`;
 }
 
 /** The distinct non-empty values of a list. */

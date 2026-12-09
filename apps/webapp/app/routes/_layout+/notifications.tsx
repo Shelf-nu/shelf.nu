@@ -10,7 +10,8 @@
  * page is open, a "New notifications" button offers to reload it.
  *
  * Opening an unread row is one POST to the action, which marks it read and
- * redirects to the booking's activity; a read row is a plain link. "Mark all
+ * redirects to the comment on the booking's activity; a read row is a plain
+ * link to the same place. "Mark all
  * as read" marks every row. The loader never writes, so
  * loading or prefetching the page changes nothing. Every write is scoped to
  * the caller's own rows in the workspace, so an id from someone else's inbox
@@ -23,8 +24,7 @@
  * @see {@link file://./../../components/layout/sidebar/notifications-nav-item.tsx}
  */
 import type { MouseEvent } from "react";
-import { useEffect } from "react";
-import { useAtomValue, useSetAtom } from "jotai";
+import { useAtomValue } from "jotai";
 import type {
   ActionFunctionArgs,
   LoaderFunctionArgs,
@@ -41,16 +41,15 @@ import {
 import { z } from "zod";
 import Header from "~/components/layout/header";
 import type { HeaderData } from "~/components/layout/header/types";
-import { List } from "~/components/list";
 import { ListContentWrapper } from "~/components/list/content-wrapper";
+import { EmptyState } from "~/components/list/empty-state";
 import PerPageItemsSelect from "~/components/list/pagination/per-page-items-select";
 import { Button } from "~/components/shared/button";
-import { DateS } from "~/components/shared/date";
-import { Td, Th } from "~/components/table";
 import { useSearchParams } from "~/hooks/search-params";
+import { useDateFormatter } from "~/hooks/use-date-formatter";
 import { useDisabled } from "~/hooks/use-disabled";
 import {
-  inboxHasNewNotificationsAtom,
+  latestNotificationCreatedAtAtom,
   useUnreadNotificationCount,
 } from "~/hooks/use-live-notification-count";
 import {
@@ -75,6 +74,7 @@ import {
   payload,
 } from "~/utils/http.server";
 import { getParamsValues } from "~/utils/list";
+import { timeAgo } from "~/utils/time-ago";
 import { tw } from "~/utils/tw";
 
 /** The path the row and "Mark all" calls post to. */
@@ -82,7 +82,7 @@ const NOTIFICATIONS_ACTION_PATH = "/notifications";
 
 /** The writes the page makes. */
 export const NotificationsActionSchema = z.discriminatedUnion("intent", [
-  // Opening a row: mark it read, then go to its booking's activity.
+  // Opening a row: mark it read, then go to its comment.
   z.object({
     intent: z.literal("open"),
     notificationId: z.string().min(1).max(64),
@@ -122,6 +122,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     const { perPageParam } = getParamsValues(searchParams);
     const cookie = await updateCookieWithPerPage(request, perPageParam);
 
+    const listedAt = Date.now();
     const inbox = await getNotificationInbox({
       userId,
       organizationId,
@@ -135,6 +136,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
         header,
         modelName: { singular: "notification", plural: "notifications" },
         search: null,
+        // When the list was read; a notification created later is new to it.
+        listedAt,
         ...inbox,
       }),
       { headers: [setCookie(await userPrefs.serialize(cookie))] }
@@ -151,7 +154,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
  * @param args.context - Carries the auth session
  * @param args.request - A POST with `intent`: `open` or `markRead` with
  *   `notificationId`, or `markAll`
- * @returns For `open`, a redirect to the row's booking activity (or back to
+ * @returns For `open`, a redirect to the row's comment (or back to
  *   the inbox when the reader may not open it); else `{ marked }`, the number of
  *   rows that became read
  */
@@ -178,16 +181,12 @@ export async function action({ context, request }: ActionFunctionArgs) {
     // id from the form needs no ownership check of its own.
     if (parsed.intent === "open") {
       // The destination comes from the stored row, never from the request.
-      const { bookingId } = await openNotification({
+      const { path } = await openNotification({
         userId,
         organizationId,
         notificationId: parsed.notificationId,
       });
-      return redirect(
-        bookingId
-          ? `/bookings/${encodeURIComponent(bookingId)}/activity`
-          : NOTIFICATIONS_ACTION_PATH
-      );
+      return redirect(path ?? NOTIFICATIONS_ACTION_PATH);
     }
 
     const marked =
@@ -208,11 +207,6 @@ export async function action({ context, request }: ActionFunctionArgs) {
 
 export default function NotificationsPage() {
   const { items } = useLoaderData<typeof loader>();
-  const setInboxHasNew = useSetAtom(inboxHasNewNotificationsAtom);
-  // The list just loaded, so it holds whatever had arrived.
-  useEffect(() => {
-    setInboxHasNew(false);
-  }, [items, setInboxHasNew]);
 
   return (
     <>
@@ -221,17 +215,31 @@ export default function NotificationsPage() {
       </Header>
       <ListContentWrapper className="mb-4">
         <NewNotificationsButton />
-        <List
-          customPagination={<InboxPagination />}
-          className="overflow-x-hidden"
-          ItemComponent={NotificationRow}
-          hideFirstHeaderColumn
-          headerChildren={<Th>Notification</Th>}
-          customEmptyStateContent={{
-            title: "No notifications yet",
-            text: "When a teammate mentions you in a booking comment, it shows up here.",
-          }}
-        />
+        <div className="-mx-4 overflow-hidden border border-gray-200 bg-white md:mx-0 md:rounded">
+          {items.length === 0 ? (
+            <EmptyState
+              customContent={{
+                title: "No notifications yet",
+                text: "When a teammate mentions you in a booking comment, it shows up here.",
+              }}
+            />
+          ) : (
+            <>
+              {/* A plain list, so screen readers announce "list, N items". */}
+              <ul
+                aria-label="Notifications"
+                className="divide-y divide-gray-200"
+              >
+                {items.map((item) => (
+                  <li key={item.id}>
+                    <NotificationRow item={item} />
+                  </li>
+                ))}
+              </ul>
+              <InboxPagination />
+            </>
+          )}
+        </div>
       </ListContentWrapper>
     </>
   );
@@ -242,8 +250,11 @@ export default function NotificationsPage() {
  * page, which reloads the list.
  */
 export function NewNotificationsButton() {
-  const hasNew = useAtomValue(inboxHasNewNotificationsAtom);
-  if (!hasNew) return null;
+  const { listedAt } = useLoaderData<typeof loader>();
+  const latestCreatedAt = useAtomValue(latestNotificationCreatedAtAtom);
+  // Both are server times, so the list holds a notification created before
+  // it was read; only a later one is new.
+  if (latestCreatedAt <= listedAt) return null;
   return (
     <div className="mb-2 flex justify-center">
       <Button to={NOTIFICATIONS_ACTION_PATH} variant="secondary" size="sm">
@@ -327,7 +338,8 @@ export type NotificationRowItem = {
   createdAt: string | Date;
   actorName: string;
   groupName: string | null;
-  booking: { id: string; name: string } | null;
+  /** With `path`, the in-app link to the comment on its booking. */
+  booking: { id: string; name: string; path: string } | null;
   excerpt: string | null;
 };
 
@@ -351,9 +363,9 @@ function isPlainLeftClick(event: MouseEvent) {
 
 /**
  * One notification. With its booking, the whole row is a link to the
- * booking's activity. A plain click on an unread row is one POST to the
- * page action, which marks it read and redirects there: marking and moving
- * are one request, so neither can cancel the other. A read row, or a click
+ * comment on the booking's activity. A plain click on an unread row is one
+ * POST to the page action, which marks it read and redirects there: marking
+ * and moving are one request, so neither can cancel the other. A read row, or a click
  * that opens a new tab, follows the link (the activity page marks the
  * booking's rows read itself). When the reader may not open the booking
  * now, the row names neither the booking nor the comment, has no link, and
@@ -394,7 +406,7 @@ export function NotificationRow({ item }: { item: NotificationRowItem }) {
 
   const content = (
     <>
-      <span className="mt-1.5 flex size-2 shrink-0 items-center">
+      <span className="mt-2 flex size-2 shrink-0 items-center">
         {unread ? (
           <span
             data-testid="notification-unread-marker"
@@ -403,17 +415,30 @@ export function NotificationRow({ item }: { item: NotificationRowItem }) {
         ) : null}
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-1">
-        <span className={tw("text-gray-900", unread && "font-semibold")}>
+        <span
+          data-testid="notification-first-line"
+          className={tw(
+            "text-gray-900",
+            unread ? "font-semibold" : "font-normal"
+          )}
+        >
           {unread ? <span className="sr-only">Unread: </span> : null}
-          <span className="font-semibold">{item.actorName}</span> mentioned{" "}
+          <span className={tw(!unread && "font-medium")}>
+            {item.actorName}
+          </span>{" "}
+          mentioned{" "}
           {item.groupName ? (
-            <span className="font-semibold">{item.groupName}</span>
+            <span className={tw(!unread && "font-medium")}>
+              {item.groupName}
+            </span>
           ) : (
             "you"
           )}{" "}
           on{" "}
           {item.booking ? (
-            <span className="font-semibold">{item.booking.name}</span>
+            <span className={tw(!unread && "font-medium")}>
+              {item.booking.name}
+            </span>
           ) : (
             <span className="italic text-gray-600">
               a booking you can no longer open
@@ -425,25 +450,29 @@ export function NotificationRow({ item }: { item: NotificationRowItem }) {
             {item.excerpt}
           </span>
         ) : null}
-        <span className="text-xs text-gray-500">
-          <DateS date={item.createdAt} includeTime />
-        </span>
+        <NotificationTime date={item.createdAt} />
       </span>
     </>
   );
 
+  // Unread rows carry a light brand tint on top of the dot and the bold
+  // first line, so they stand out at a glance; read rows stay plain.
+  const rowTone = unread
+    ? "bg-primary-25 hover:bg-primary-50 focus-visible:bg-primary-50"
+    : "bg-white hover:bg-gray-50 focus-visible:bg-gray-50";
+
   return (
-    <Td className="w-full whitespace-normal p-0">
+    <div data-testid="notification-row" data-unread={unread}>
       {item.booking ? (
         <Link
-          to={`/bookings/${item.booking.id}/activity`}
+          to={item.booking.path}
           onClick={open}
-          className="flex gap-3 px-4 py-3 hover:bg-gray-50 focus-visible:bg-gray-50"
+          className={tw("flex gap-3 px-4 py-3", rowTone)}
         >
           {content}
         </Link>
       ) : (
-        <div className="flex items-start gap-3 px-4 py-3">
+        <div className={tw("flex items-start gap-3 px-4 py-3", rowTone)}>
           {content}
           {unread ? (
             <Button
@@ -457,6 +486,27 @@ export function NotificationRow({ item }: { item: NotificationRowItem }) {
           ) : null}
         </div>
       )}
-    </Td>
+    </div>
+  );
+}
+
+/**
+ * When a notification arrived, as the activity log shows it ("52 minutes
+ * ago"), with the exact date and time, in the reader's date format, on hover
+ * and for screen readers.
+ *
+ * @param props.date - When the notification was created
+ */
+export function NotificationTime({ date }: { date: string | Date }) {
+  const { formatDate } = useDateFormatter();
+  const exact = formatDate(date, { includeTime: true });
+  const iso = new Date(date).toISOString();
+  return (
+    <time dateTime={iso} title={exact} className="text-xs text-gray-500">
+      {/* The relative text is computed at render, so server and browser can
+          be a minute apart; the browser's value wins without a warning. */}
+      <span suppressHydrationWarning>{timeAgo(date)}</span>
+      <span className="sr-only">, {exact}</span>
+    </time>
   );
 }

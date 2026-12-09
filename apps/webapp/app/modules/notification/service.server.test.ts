@@ -662,6 +662,8 @@ describe("deliverNotification", () => {
       expect.objectContaining({
         title: "💬 Admins were mentioned (ZZ Shoot day)",
         body: "Robin Example mentioned Admins in a comment.",
+        // Opens that comment, in its workspace.
+        url: `/bookings/booking-1/activity?comment=note-1&orgId=${ORG}`,
       })
     );
   });

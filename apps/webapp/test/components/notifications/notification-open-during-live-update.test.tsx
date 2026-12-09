@@ -44,9 +44,14 @@ vi.mock("remix-utils/sse/react", () => ({
 // read-only; only the tab id it returns matters here
 vi.mock("~/hooks/use-tab-id", () => ({ useTabId: () => "tab-1" }));
 
-// why: the real date component reads the root loader's locale hints, which
-// a stubbed router has none of
-vi.mock("~/components/shared/date", () => ({ DateS: () => <time /> }));
+// why: the real date formatter reads the root loader's locale hints, which
+// a stubbed router has none of; the exact text is not under test here
+vi.mock("~/hooks/use-date-formatter", () => ({
+  useDateFormatter: () => ({
+    formatDate: (value: string | Date) =>
+      `exact ${new Date(value).toISOString()}`,
+  }),
+}));
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -75,27 +80,29 @@ describe("opening a row while its change event arrives", () => {
             action: async ({ request }) => {
               const form = await request.formData();
               return form.get("intent") === "open"
-                ? redirect("/bookings/booking-1/activity")
+                ? redirect("/bookings/booking-1/activity?comment=note-1")
                 : null;
             },
             Component: () => (
-              <table>
-                <tbody>
-                  <tr>
-                    <NotificationRow
-                      item={{
-                        id: "n-1",
-                        unread: true,
-                        createdAt: "2026-12-01T10:00:00.000Z",
-                        actorName: "Ada A.",
-                        groupName: null,
-                        booking: { id: "booking-1", name: "ZZ Camera kit" },
-                        excerpt: null,
-                      }}
-                    />
-                  </tr>
-                </tbody>
-              </table>
+              <ul>
+                <li>
+                  <NotificationRow
+                    item={{
+                      id: "n-1",
+                      unread: true,
+                      createdAt: "2026-12-01T10:00:00.000Z",
+                      actorName: "Ada A.",
+                      groupName: null,
+                      booking: {
+                        id: "booking-1",
+                        name: "ZZ Camera kit",
+                        path: "/bookings/booking-1/activity?comment=note-1",
+                      },
+                      excerpt: null,
+                    }}
+                  />
+                </li>
+              </ul>
             ),
           },
           {

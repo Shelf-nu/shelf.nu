@@ -32,6 +32,9 @@ export const MarkdownNoteSchema = z.object({
     .pipe(z.string().min(3, "Content is required")),
 });
 
+/** Added to the collapsed box's text where the editor offers mentions. */
+export const MENTION_PLACEHOLDER_HINT = ", type @ to mention someone";
+
 /** The form field that carries the user id of each mention placeholder. */
 export const NOTE_MENTIONS_FIELD = "mentions";
 
@@ -252,12 +255,17 @@ export function MarkdownNoteForm({
             </div>
           </div>
         ) : (
-          // Collapsed mode: Simple input that expands on focus
+          // Collapsed mode: Simple input that expands on focus. Where
+          // mentions are on, it says how to mention someone.
           <Input
             icon="write"
             className="text-gray-700"
             label=""
-            placeholder={placeholder}
+            placeholder={
+              mentionsApi
+                ? `${placeholder}${MENTION_PLACEHOLDER_HINT}`
+                : placeholder
+            }
             onFocus={() => setIsEditing(true)}
           />
         )}

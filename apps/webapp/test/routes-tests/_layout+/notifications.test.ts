@@ -175,9 +175,13 @@ describe("notifications page action", () => {
     expect(response.data).toEqual({ error: null, marked: 4 });
   });
 
-  it("opens a row: marks it read and redirects to the booking the stored row names", async () => {
+  it("opens a row: marks it read and redirects to the comment the stored row names", async () => {
     vi.mocked(db.notification.findFirst).mockResolvedValue({
-      mention: { authorUserId: "user-author", bookingId: "booking-9" },
+      mention: {
+        authorUserId: "user-author",
+        bookingId: "booking-9",
+        bookingNoteId: "note-7",
+      },
     } as never);
     vi.mocked(db.booking.findFirst).mockResolvedValue({
       id: "booking-9",
@@ -201,8 +205,9 @@ describe("notifications page action", () => {
       data: { readAt: expect.any(Date) },
     });
     expect(response.status).toBe(302);
+    // The exact comment, inside the app, so no workspace in the link.
     expect(response.headers.get("Location")).toBe(
-      "/bookings/booking-9/activity"
+      "/bookings/booking-9/activity?comment=note-7"
     );
   });
 

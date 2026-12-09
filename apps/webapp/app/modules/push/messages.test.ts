@@ -81,6 +81,7 @@ const MESSAGES = {
   BOOKING_MENTION: PUSH_MESSAGES.BOOKING_MENTION({
     ...BOOKING,
     authorName: "ZZ Author",
+    noteId: "note-1",
   }),
 } satisfies Record<PushEvent, unknown>;
 
@@ -125,7 +126,11 @@ describe("PUSH_MESSAGES", () => {
     "%s opens a page in the event's workspace",
     (_event, message) => {
       expect(message.organizationId).toBe("org-1");
-      expect(message.url).toMatch(/^\/[a-z]+(\/[\w-]+)*\?orgId=org-1$/);
+      // A page path, any plain parameters (the mention push names its
+      // comment), and the workspace last.
+      expect(message.url).toMatch(
+        /^\/[a-z]+(\/[\w-]+)*\?([a-z]+=[\w-]+&)*orgId=org-1$/
+      );
     }
   );
 
@@ -285,6 +290,7 @@ describe("mention push through a group", () => {
       ...BOOKING,
       authorName: "ZZ Author",
       groupName: "Admins",
+      noteId: "note-1",
     });
 
     expect(message.title).toBe(
@@ -295,10 +301,26 @@ describe("mention push through a group", () => {
 });
 
 describe("mention push link", () => {
-  it("opens the booking's activity in the mention's workspace", () => {
-    // A companion build without an activity screen reads any path under
-    // `/bookings/:id/` as the booking itself, so this stays safe for it.
-    expect(MESSAGES.BOOKING_MENTION.url).toBe(
+  it("opens the comment, in its workspace", () => {
+    const message = PUSH_MESSAGES.BOOKING_MENTION({
+      ...BOOKING,
+      authorName: "ZZ Author",
+      noteId: "note-1",
+    });
+
+    expect(message.url).toBe(
+      `/bookings/${BOOKING.bookingId}/activity?comment=note-1&orgId=${BOOKING.organizationId}`
+    );
+  });
+
+  it("opens the booking's activity when the comment is not known", () => {
+    const message = PUSH_MESSAGES.BOOKING_MENTION({
+      ...BOOKING,
+      authorName: "ZZ Author",
+      noteId: null,
+    });
+
+    expect(message.url).toBe(
       `/bookings/${BOOKING.bookingId}/activity?orgId=${BOOKING.organizationId}`
     );
   });
