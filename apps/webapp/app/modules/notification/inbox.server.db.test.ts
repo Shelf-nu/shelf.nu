@@ -127,13 +127,30 @@ describe.skipIf(!DATABASE_URL)("notification inbox (real database)", () => {
     );
   }
 
-  const read = (organizationId: string, page = 1, perPage = 20) =>
+  const read = (
+    organizationId: string,
+    cursor: string | null = null,
+    perPage = 20
+  ) =>
     inbox.getNotificationInbox({
       userId: users.reader,
       organizationId,
-      page,
+      cursor,
       perPage,
     });
+
+  /** Every row id, page by page of `perPage`, following the cursors. */
+  async function readAllPages(organizationId: string, perPage: number) {
+    const ids: string[] = [];
+    let cursor: string | null = null;
+    for (let guard = 0; guard < 20; guard++) {
+      const page = await read(organizationId, cursor, perPage);
+      ids.push(...page.items.map((item) => item.id));
+      if (!page.nextCursor) break;
+      cursor = page.nextCursor;
+    }
+    return ids;
+  }
 
   const unread = (organizationId: string, userId = users.reader) =>
     service.getUnreadNotificationCount({ userId, organizationId });
@@ -195,17 +212,37 @@ describe.skipIf(!DATABASE_URL)("notification inbox (real database)", () => {
       data: { createdAt: sameTime },
     });
 
-    const pages = await Promise.all(
-      [1, 2, 3].map((p) => read(orgs.main, p, 1))
-    );
-    const again = await Promise.all(
-      [1, 2, 3].map((p) => read(orgs.main, p, 1))
-    );
-    const ids = pages.map((p) => p.items[0]?.id);
+    const ids = await readAllPages(orgs.main, 1);
+    const again = await readAllPages(orgs.main, 1);
 
+    expect(ids).toHaveLength(3);
     expect(new Set(ids).size).toBe(3);
-    expect(again.map((p) => p.items[0]?.id)).toEqual(ids);
+    expect(again).toEqual(ids);
     expect([...ids].sort().reverse()).toEqual(ids);
+  });
+
+  it("repeats no row and skips none when a row arrives or is deleted between pages", async () => {
+    const before = await readAllPages(orgs.main, 20);
+    const first = await read(orgs.main, null, 1);
+    expect(first.items[0].id).toBe(before[0]);
+
+    // A new mention arrives at the top, and the row the next page would
+    // start with is deleted, both while the reader looks at page one.
+    await mention("main", [users.reader], "ZZ arrives between pages");
+    await db.notification.deleteMany({
+      where: { id: before[1], organizationId: orgs.main },
+    });
+
+    const rest: string[] = [];
+    let cursor = first.nextCursor;
+    while (cursor) {
+      const page = await read(orgs.main, cursor, 1);
+      rest.push(...page.items.map((item) => item.id));
+      cursor = page.nextCursor;
+    }
+
+    // Exactly the older rows that still exist, once each, in order.
+    expect(rest).toEqual(before.slice(2));
   });
 
   it("cannot mark another person's row or another workspace's row", async () => {
@@ -253,8 +290,16 @@ describe.skipIf(!DATABASE_URL)("notification inbox (real database)", () => {
 
     const { items } = await read(orgs.main);
 
-    expect(items).toHaveLength(3);
-    expect(items.every((item) => item.excerpt === null)).toBe(true);
+    expect(items.length).toBeGreaterThan(0);
+    // Neither the booking, its link nor the comment is named.
+    expect(
+      items.every(
+        (item) =>
+          item.excerpt === null &&
+          item.booking === null &&
+          item.groupName === null
+      )
+    ).toBe(true);
 
     await db.userOrganization.updateMany({
       where: { userId: users.reader, organizationId: orgs.main },

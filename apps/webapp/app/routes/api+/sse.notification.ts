@@ -4,7 +4,9 @@
  * It also carries the "notifications changed" signal, sent as its own
  * `notifications-changed` event so it never shows as a toast. That payload
  * has no `tabId`, so every tab of the person gets it and fetches its unread
- * count again (see `modules/notification/live-update.ts`).
+ * count again (see `modules/notification/live-update.ts`). A
+ * `notifications-sync` event goes out on every (re)connect, so the tab can
+ * catch up on changes it missed while disconnected.
  *
  * Payloads are read from this machine's local emitter, which the notification
  * bus feeds with toasts published by ANY machine, so the action that sent a
@@ -17,6 +19,7 @@ import { eventStream } from "remix-utils/sse/server";
 import {
   isNotificationsChangedPayload,
   NOTIFICATIONS_CHANGED_EVENT,
+  NOTIFICATIONS_SYNC_EVENT,
 } from "~/modules/notification/live-update";
 import { emitter } from "~/utils/emitter/emitter.server";
 import { ShelfError } from "~/utils/error";
@@ -85,6 +88,14 @@ export function loader({ context, request }: LoaderFunctionArgs) {
       }
     }
     emitter.on("notification", handle);
+
+    // Sent on every (re)connect: a tab refetches its unread count, catching
+    // up on whatever changed while it was disconnected.
+    try {
+      send({ event: NOTIFICATIONS_SYNC_EVENT, data: String(Date.now()) });
+    } catch {
+      // The connection closed before it opened; nothing to catch up.
+    }
 
     return function clear() {
       emitter.off("notification", handle);

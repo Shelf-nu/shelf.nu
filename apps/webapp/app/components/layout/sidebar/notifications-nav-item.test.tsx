@@ -2,25 +2,35 @@
  * The sidebar's Notifications item and the live count behind it.
  *
  * The item shows the layout loader's unread count. When the stream says the
- * person's notifications changed, the tab fetches the count again and the
- * item follows without a page load. A count fetched for another workspace is
- * never shown.
+ * person's notifications changed, or the stream (re)connects, the tab fetches
+ * the count with a plain `fetch` and the item follows without a page load.
+ * A failed fetch changes nothing and never reaches an error boundary; events
+ * for another workspace, and a read this tab made itself, are ignored; of two
+ * counts, the one the server read last wins.
+ *
+ * Each test renders with its own jotai store, so no count leaks between them.
  *
  * @see {@link file://./notifications-nav-item.tsx}
  * @see {@link file://./../../../hooks/use-live-notification-count.ts}
  */
 import { useSyncExternalStore } from "react";
 import { act, render, screen, waitFor } from "@testing-library/react";
+import { createStore, Provider } from "jotai";
 import { createRoutesStub, Outlet } from "react-router";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   NotificationCountListener,
   pickUnreadNotificationCount,
   useUnreadNotificationCount,
 } from "~/hooks/use-live-notification-count";
-import { NOTIFICATIONS_CHANGED_EVENT } from "~/modules/notification/live-update";
+import {
+  NOTIFICATIONS_CHANGED_EVENT,
+  NOTIFICATIONS_CHANGED_TYPE,
+  NOTIFICATIONS_SYNC_EVENT,
+} from "~/modules/notification/live-update";
 import NotificationsNavItem, {
   formatUnreadCount,
+  NotificationsMenuDot,
 } from "./notifications-nav-item";
 import { SidebarProvider } from "./sidebar";
 
@@ -30,12 +40,12 @@ const stream = {
   listeners: new Set<() => void>(),
   send(event: string, data: string) {
     this.events = new Map(this.events).set(event, data);
-    this.listeners.forEach((l) => l());
+    this.listeners.forEach((listener) => listener());
   },
 };
 
 // why: a real EventSource needs a server; the fake one lets a test send
-// the "notifications changed" event the server would
+// the events the server would
 vi.mock("remix-utils/sse/react", () => ({
   useEventSource: (_url: string, { event }: { event: string }) =>
     useSyncExternalStore(
@@ -51,108 +61,226 @@ vi.mock("remix-utils/sse/react", () => ({
 // read-only; only the tab id it returns matters here
 vi.mock("~/hooks/use-tab-id", () => ({ useTabId: () => "tab-1" }));
 
+const ORG = "org-current";
+/** The server time the layout loader read its count at. */
+const LOADER_AT = 1_000;
+
+/** A "notifications changed" event as the stream sends it. */
+function changedEvent(overrides: Record<string, unknown> = {}) {
+  return JSON.stringify({
+    type: NOTIFICATIONS_CHANGED_TYPE,
+    senderId: "user-1",
+    organizationId: ORG,
+    time: Math.random(),
+    reason: "created",
+    ...overrides,
+  });
+}
+
+/** A count route answer. */
+const countAnswer = (count: number, countedAt = LOADER_AT + 1) =>
+  new Response(JSON.stringify({ count, organizationId: ORG, countedAt }), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+
+// why: the count is fetched from the server; each test answers the request
+const fetchCount = vi.fn<typeof fetch>();
+
+/** Lets pending promises and effects settle. */
+const settle = () =>
+  act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+
 /**
- * Renders the item the way the layout does: the listener mounted once, the
- * count read from the layout loader, and the count route stubbed.
+ * Renders the item the way the layout does: the listener mounted once and
+ * the count read from the layout loader. The layout's error boundary shows
+ * if any error escapes.
  */
-function renderItem({
-  loaderCount,
-  liveAnswer,
-}: {
-  loaderCount: number;
-  liveAnswer: () => { count: number; organizationId: string };
-}) {
-  const countRoute = vi.fn(liveAnswer);
+async function renderItem(loaderCount: number) {
   const Stub = createRoutesStub([
     {
       id: "routes/_layout+/_layout",
       path: "/",
       loader: () => ({
         unreadNotificationCount: loaderCount,
-        currentOrganizationId: "org-current",
+        unreadNotificationCountAt: LOADER_AT,
+        currentOrganizationId: ORG,
       }),
       HydrateFallback: () => null,
+      ErrorBoundary: () => <p>Layout error</p>,
       Component: () => (
         <SidebarProvider defaultOpen>
           <NotificationCountListener />
           <ul>
             <NotificationsNavItem />
           </ul>
+          <NotificationsMenuDot />
+          <Outlet />
         </SidebarProvider>
       ),
     },
-    { path: "/api/notifications/unread-count", loader: countRoute },
     { path: "/api/user/prefs/minimized-sidebar", action: () => null },
   ]);
-  render(<Stub initialEntries={["/"]} />);
-  return { countRoute };
+  render(
+    <Provider store={createStore()}>
+      <Stub initialEntries={["/"]} />
+    </Provider>
+  );
+  await screen.findByRole("link", { name: /Notifications/ });
 }
+
+/** The count the item shows, or `null` when it shows none. */
+const shownCount = () =>
+  screen.queryByTestId("notifications-unread-count")?.textContent ?? null;
 
 beforeEach(() => {
   stream.events = new Map();
   stream.listeners.clear();
   window.innerWidth = 1400;
+  fetchCount.mockReset();
+  vi.stubGlobal("fetch", fetchCount);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe("Notifications sidebar item", () => {
-  it("shows the layout loader's unread count", async () => {
-    renderItem({
-      loaderCount: 2,
-      liveAnswer: () => ({ count: 0, organizationId: "org-current" }),
-    });
+  it("shows the layout loader's unread count and links to the inbox", async () => {
+    await renderItem(2);
 
-    expect(
-      await screen.findByTestId("notifications-unread-count")
-    ).toHaveTextContent("2");
+    expect(shownCount()).toBe("2");
     expect(
       screen.getByRole("link", { name: "Notifications, 2 unread" })
     ).toHaveAttribute("href", "/notifications");
+    expect(fetchCount).not.toHaveBeenCalled();
   });
 
   it("shows no count when nothing is unread", async () => {
-    renderItem({
-      loaderCount: 0,
-      liveAnswer: () => ({ count: 0, organizationId: "org-current" }),
-    });
+    await renderItem(0);
 
-    expect(
-      await screen.findByRole("link", { name: "Notifications" })
-    ).toBeInTheDocument();
-    expect(screen.queryByTestId("notifications-unread-count")).toBeNull();
+    expect(shownCount()).toBeNull();
+    expect(screen.queryByTestId("notifications-menu-dot")).toBeNull();
   });
 
-  it("fetches the count again when the stream says it changed, and shows it", async () => {
-    const { countRoute } = renderItem({
-      loaderCount: 2,
-      liveAnswer: () => ({ count: 3, organizationId: "org-current" }),
-    });
-    await screen.findByTestId("notifications-unread-count");
-    expect(countRoute).not.toHaveBeenCalled();
+  it("fetches the count with a plain request when the stream says it changed, and shows it", async () => {
+    fetchCount.mockResolvedValue(countAnswer(3));
+    await renderItem(2);
 
-    act(() => stream.send(NOTIFICATIONS_CHANGED_EVENT, '{"time":1}'));
+    act(() => stream.send(NOTIFICATIONS_CHANGED_EVENT, changedEvent()));
 
-    await waitFor(() =>
-      expect(
-        screen.getByTestId("notifications-unread-count")
-      ).toHaveTextContent("3")
-    );
-    expect(countRoute).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(shownCount()).toBe("3"));
+    expect(fetchCount).toHaveBeenCalledTimes(1);
+    expect(fetchCount.mock.calls[0][0]).toBe("/api/notifications/unread-count");
   });
 
-  it("ignores a toast on the same stream", async () => {
-    const { countRoute } = renderItem({
-      loaderCount: 2,
-      liveAnswer: () => ({ count: 3, organizationId: "org-current" }),
-    });
-    await screen.findByTestId("notifications-unread-count");
+  it.each([
+    [
+      "a rate limit (429)",
+      () => new Response('{"error":"slow down"}', { status: 429 }),
+    ],
+    ["a deploy (502)", () => new Response("Bad gateway", { status: 502 })],
+    [
+      "an answer that is not a count",
+      () => new Response("<html></html>", { status: 200 }),
+    ],
+  ])("keeps the page and the last count after %s", async (_name, answer) => {
+    fetchCount.mockResolvedValue(answer());
+    await renderItem(2);
 
-    act(() => stream.send("new-notification", '{"title":"Saved"}'));
+    act(() => stream.send(NOTIFICATIONS_CHANGED_EVENT, changedEvent()));
 
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(countRoute).not.toHaveBeenCalled();
-    expect(screen.getByTestId("notifications-unread-count")).toHaveTextContent(
-      "2"
+    await waitFor(() => expect(fetchCount).toHaveBeenCalledTimes(1));
+    await settle();
+    expect(screen.queryByText("Layout error")).toBeNull();
+    expect(shownCount()).toBe("2");
+  });
+
+  it("keeps the page and the last count when the network drops", async () => {
+    fetchCount.mockRejectedValue(new TypeError("Failed to fetch"));
+    await renderItem(2);
+
+    act(() => stream.send(NOTIFICATIONS_CHANGED_EVENT, changedEvent()));
+
+    await waitFor(() => expect(fetchCount).toHaveBeenCalledTimes(1));
+    await settle();
+    expect(screen.queryByText("Layout error")).toBeNull();
+    expect(shownCount()).toBe("2");
+  });
+
+  it("ignores a change in another workspace", async () => {
+    fetchCount.mockResolvedValue(countAnswer(9));
+    await renderItem(2);
+
+    act(() =>
+      stream.send(
+        NOTIFICATIONS_CHANGED_EVENT,
+        changedEvent({ organizationId: "org-other" })
+      )
     );
+
+    await settle();
+    expect(fetchCount).not.toHaveBeenCalled();
+    expect(shownCount()).toBe("2");
+  });
+
+  it("ignores a read this tab made itself, but not one made in another tab", async () => {
+    fetchCount.mockResolvedValue(countAnswer(1));
+    await renderItem(2);
+
+    act(() =>
+      stream.send(
+        NOTIFICATIONS_CHANGED_EVENT,
+        changedEvent({ reason: "read", originTabId: "tab-1" })
+      )
+    );
+    await settle();
+    expect(fetchCount).not.toHaveBeenCalled();
+
+    act(() =>
+      stream.send(
+        NOTIFICATIONS_CHANGED_EVENT,
+        changedEvent({ reason: "read", originTabId: "tab-2" })
+      )
+    );
+    await waitFor(() => expect(shownCount()).toBe("1"));
+  });
+
+  it("catches up when the stream (re)connects", async () => {
+    fetchCount.mockResolvedValue(countAnswer(4));
+    await renderItem(2);
+
+    act(() => stream.send(NOTIFICATIONS_SYNC_EVENT, "1"));
+
+    await waitFor(() => expect(shownCount()).toBe("4"));
+  });
+
+  it("never lets an older answer replace a newer one", async () => {
+    let answerFirst: (response: Response) => void = () => {};
+    fetchCount
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            answerFirst = resolve;
+          })
+      )
+      .mockResolvedValueOnce(countAnswer(5, LOADER_AT + 20));
+    await renderItem(2);
+
+    // Two changes; the first request answers last, with an older count.
+    act(() => stream.send(NOTIFICATIONS_CHANGED_EVENT, changedEvent()));
+    act(() => stream.send(NOTIFICATIONS_CHANGED_EVENT, changedEvent()));
+    await waitFor(() => expect(shownCount()).toBe("5"));
+    answerFirst(countAnswer(7, LOADER_AT + 10));
+    await settle();
+
+    expect(shownCount()).toBe("5");
+  });
+
+  it("shows a dot on the phone menu button while anything is unread", async () => {
+    await renderItem(1);
+
+    expect(screen.getByTestId("notifications-menu-dot")).toBeInTheDocument();
   });
 });
 
@@ -169,7 +297,8 @@ describe("useUnreadNotificationCount on a page inside the layout", () => {
         path: "/",
         loader: () => ({
           unreadNotificationCount: 4,
-          currentOrganizationId: "org-current",
+          unreadNotificationCountAt: LOADER_AT,
+          currentOrganizationId: ORG,
         }),
         HydrateFallback: () => null,
         Component: Outlet,
@@ -182,29 +311,45 @@ describe("useUnreadNotificationCount on a page inside the layout", () => {
         ],
       },
     ]);
-    render(<Stub initialEntries={["/notifications"]} />);
+    render(
+      <Provider store={createStore()}>
+        <Stub initialEntries={["/notifications"]} />
+      </Provider>
+    );
 
     expect(await screen.findByTestId("page-count")).toHaveTextContent("4");
   });
 });
 
 describe("pickUnreadNotificationCount", () => {
-  it("prefers a live count for the current workspace", () => {
+  const loader = { count: 2, countedAt: LOADER_AT };
+
+  it("prefers a live count read after the loader's", () => {
     expect(
       pickUnreadNotificationCount({
-        loaderCount: 2,
-        live: { count: 5, organizationId: "org-current" },
-        organizationId: "org-current",
+        loader,
+        live: { count: 5, organizationId: ORG, countedAt: LOADER_AT + 1 },
+        organizationId: ORG,
       })
     ).toBe(5);
+  });
+
+  it("keeps the loader's count when it was read after the live one", () => {
+    expect(
+      pickUnreadNotificationCount({
+        loader,
+        live: { count: 5, organizationId: ORG, countedAt: LOADER_AT - 1 },
+        organizationId: ORG,
+      })
+    ).toBe(2);
   });
 
   it("never shows a count fetched for another workspace", () => {
     expect(
       pickUnreadNotificationCount({
-        loaderCount: 2,
-        live: { count: 5, organizationId: "org-other" },
-        organizationId: "org-current",
+        loader,
+        live: { count: 5, organizationId: "org-other", countedAt: 9_999 },
+        organizationId: ORG,
       })
     ).toBe(2);
   });

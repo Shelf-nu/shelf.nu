@@ -69,11 +69,14 @@ describe("NotificationRow", () => {
     );
   });
 
-  it("shows a removed booking without a link, and offers to mark it read", async () => {
+  it("names no booking for one the reader can no longer open, has no link, and offers to mark it read", async () => {
     await renderRow({ ...base, booking: null, excerpt: null });
 
     expect(screen.queryByRole("link")).toBeNull();
-    expect(screen.getByText("a booking that was deleted")).toBeInTheDocument();
+    expect(screen.queryByText("ZZ Camera kit")).toBeNull();
+    expect(
+      screen.getByText("a booking you can no longer open")
+    ).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Mark as read" })
     ).toBeInTheDocument();

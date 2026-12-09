@@ -1,0 +1,208 @@
+/**
+ * The Notifications page never reloads its list on its own. When a new
+ * notification arrives while it is open, it shows a "New notifications"
+ * button; opening it loads the newest page and the button goes away. Reads
+ * and other changes do not show it.
+ *
+ * @see {@link file://../../../app/routes/_layout+/notifications.tsx}
+ * @see {@link file://../../../app/hooks/use-live-notification-count.ts}
+ */
+import { useSyncExternalStore } from "react";
+import { OrganizationRoles } from "@prisma/client";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { createStore, Provider } from "jotai";
+import { createRoutesStub, Outlet } from "react-router";
+import { ALL_TOGGLES_OFF } from "@helpers/role-access";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NotificationCountListener } from "~/hooks/use-live-notification-count";
+import {
+  NOTIFICATIONS_CHANGED_EVENT,
+  NOTIFICATIONS_CHANGED_TYPE,
+} from "~/modules/notification/live-update";
+import NotificationsPage from "~/routes/_layout+/notifications";
+import { resolveRoleAccess } from "~/utils/permissions/role-access";
+
+/** The last event the fake stream sent, per event name. */
+const stream = {
+  events: new Map<string, string>(),
+  listeners: new Set<() => void>(),
+  send(event: string, data: string) {
+    this.events = new Map(this.events).set(event, data);
+    this.listeners.forEach((listener) => listener());
+  },
+};
+
+// why: a real EventSource needs a server; the fake one lets the test send
+// the events the server would
+vi.mock("remix-utils/sse/react", () => ({
+  useEventSource: (_url: string, { event }: { event: string }) =>
+    useSyncExternalStore(
+      (listener: () => void) => {
+        stream.listeners.add(listener);
+        return () => stream.listeners.delete(listener);
+      },
+      () => stream.events.get(event) ?? null
+    ),
+}));
+
+// why: the real hook patches `window.fetch`, which the test DOM keeps
+// read-only; only the tab id it returns matters here
+vi.mock("~/hooks/use-tab-id", () => ({ useTabId: () => "tab-1" }));
+
+// why: the sticky list header measures table rows, which the test DOM does
+// not lay out; the header is not under test here
+vi.mock("~/components/assets/assets-index/use-advanced-sticky-header", () => ({
+  useStickyHeaderPortal: () => ({
+    originalHeaderRef: { current: null },
+    stickyHeaderRef: { current: null },
+    isSticky: false,
+    coords: { top: 0, left: 0, width: 0, columnCoords: [] },
+  }),
+}));
+
+// why: the real date component reads the root loader's locale hints, which
+// a stubbed router has none of
+vi.mock("~/components/shared/date", () => ({ DateS: () => <time /> }));
+
+const ORG = "org-current";
+
+/** A "notifications changed" event as the stream sends it. */
+const changedEvent = (reason: string) =>
+  JSON.stringify({
+    type: NOTIFICATIONS_CHANGED_TYPE,
+    senderId: "user-1",
+    organizationId: ORG,
+    time: Math.random(),
+    reason,
+  });
+
+/** One inbox row as the page loader sends it. */
+const inboxRow = (id: string) => ({
+  id,
+  unread: true,
+  createdAt: "2026-12-01T10:00:00.000Z",
+  actorName: "Ada A.",
+  groupName: null,
+  booking: { id: "booking-1", name: "ZZ Camera kit" },
+  excerpt: `Comment ${id}`,
+});
+
+/** Renders the real page inside a layout with the listener mounted. */
+function renderInbox() {
+  const inboxLoads = vi.fn();
+  const Stub = createRoutesStub([
+    {
+      id: "routes/_layout+/_layout",
+      path: "/",
+      loader: () => ({
+        unreadNotificationCount: 1,
+        unreadNotificationCountAt: 1,
+        currentOrganizationId: ORG,
+        // The list reads the member's roles from the layout.
+        currentOrganizationUserRoles: [OrganizationRoles.ADMIN],
+        roleAccess: resolveRoleAccess({
+          roles: [OrganizationRoles.ADMIN],
+          workspace: ALL_TOGGLES_OFF,
+        }),
+      }),
+      HydrateFallback: () => null,
+      Component: () => (
+        <>
+          <NotificationCountListener />
+          <Outlet />
+        </>
+      ),
+      children: [
+        {
+          path: "notifications",
+          loader: () => {
+            inboxLoads();
+            const ids =
+              inboxLoads.mock.calls.length > 1 ? ["n-2", "n-1"] : ["n-1"];
+            return {
+              header: { title: "Notifications" },
+              modelName: { singular: "notification", plural: "notifications" },
+              search: null,
+              items: ids.map(inboxRow),
+              totalItems: ids.length,
+              perPage: 20,
+              nextCursor: null,
+              isFirstPage: true,
+            };
+          },
+          Component: NotificationsPage,
+        },
+      ],
+    },
+  ]);
+  render(
+    <Provider store={createStore()}>
+      <Stub initialEntries={["/notifications"]} />
+    </Provider>
+  );
+  return { inboxLoads };
+}
+
+/** Lets pending promises and effects settle. */
+const settle = () =>
+  act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+
+beforeEach(() => {
+  stream.events = new Map();
+  stream.listeners.clear();
+  // why: the count is fetched from the server; it is not under test here
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => Promise.resolve(new Response("{}", { status: 200 })))
+  );
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("new notifications while the inbox is open", () => {
+  it("offers a button instead of reloading, and loads the newest page when it is used", async () => {
+    const { inboxLoads } = renderInbox();
+    await screen.findByText("Comment n-1");
+    expect(inboxLoads).toHaveBeenCalledTimes(1);
+
+    act(() =>
+      stream.send(NOTIFICATIONS_CHANGED_EVENT, changedEvent("created"))
+    );
+    const button = await screen.findByRole("link", {
+      name: "New notifications",
+    });
+    await settle();
+    // The event alone reloads nothing.
+    expect(inboxLoads).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("Comment n-2")).toBeNull();
+
+    await userEvent.click(button);
+
+    expect(await screen.findByText("Comment n-2")).toBeInTheDocument();
+    expect(inboxLoads).toHaveBeenCalledTimes(2);
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("link", { name: "New notifications" })
+      ).toBeNull()
+    );
+  });
+
+  it("shows no button for reads or other changes", async () => {
+    const { inboxLoads } = renderInbox();
+    await screen.findByText("Comment n-1");
+
+    act(() => stream.send(NOTIFICATIONS_CHANGED_EVENT, changedEvent("read")));
+    act(() =>
+      stream.send(NOTIFICATIONS_CHANGED_EVENT, changedEvent("updated"))
+    );
+    await settle();
+
+    expect(
+      screen.queryByRole("link", { name: "New notifications" })
+    ).toBeNull();
+    expect(inboxLoads).toHaveBeenCalledTimes(1);
+  });
+});

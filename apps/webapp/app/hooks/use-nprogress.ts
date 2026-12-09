@@ -23,7 +23,6 @@ const excludeFetchers = [
   "archive-audit",
   "cancel-audit",
   "sidebar-toggler",
-  "unread-notification-count",
   "team-upgrade-banner",
   "managersCanEditAssets",
   "mark-record-notifications-read",

@@ -3,38 +3,40 @@
  *
  * The layout loader sends the count with every page. Between page loads, the
  * server says on the SSE stream that a person's notifications changed (a
- * mention arrived, or rows were read in another tab or on the phone). This
- * tab then fetches the count again from a small resource route, so nothing
- * polls and no page loader re-runs. On the Notifications page itself the page
- * is revalidated instead, so new rows show as well, unless a navigation is
- * under way: revalidating would cancel it.
+ * mention arrived, rows were read in another tab or on the phone, a comment
+ * was deleted), and sends a sync event each time the stream (re)connects.
+ * On either, this tab fetches the count with a plain `fetch`. Nothing polls,
+ * no page loader re-runs, and a failed fetch is ignored: the last good count
+ * stays, and no error can reach an error boundary.
  *
- * {@link useNotificationCountListener} runs once, in the layout. Any component
- * reads the current number with {@link useUnreadNotificationCount}.
+ * Of the loader's count and a fetched one, the one the server read last wins
+ * (`countedAt`), whichever arrived first.
+ *
+ * Ignored events: a change in another workspace (the count covers the current
+ * one), and a `read` change this tab made itself (it reloads its own data
+ * after the request). A `created` change also raises
+ * {@link inboxHasNewNotificationsAtom}, which the Notifications page shows as
+ * a "New notifications" button instead of reloading the list on its own.
+ *
+ * {@link useNotificationCountListener} runs once, in the layout. Components
+ * read the number with {@link useUnreadNotificationCount}.
  *
  * @see {@link file://./../modules/notification/live-update.ts}
  * @see {@link file://./../routes/api+/notifications.unread-count.ts}
  */
-import { useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { atom, useAtomValue, useSetAtom } from "jotai";
-import {
-  useFetcher,
-  useLocation,
-  useNavigation,
-  useRevalidator,
-  useRouteLoaderData,
-} from "react-router";
+import { useRouteLoaderData } from "react-router";
 import { useEventSource } from "remix-utils/sse/react";
 import {
+  isNotificationsChangedPayload,
   NOTIFICATIONS_CHANGED_EVENT,
+  NOTIFICATIONS_SYNC_EVENT,
   NOTIFICATIONS_UNREAD_COUNT_PATH,
 } from "~/modules/notification/live-update";
+import type { UnreadNotificationCount } from "~/modules/notification/live-update";
 import type { loader } from "~/routes/_layout+/_layout";
 import { useTabId } from "./use-tab-id";
-
-/** The fetcher key, listed in `use-nprogress.ts` so the bar stays still. */
-export const UNREAD_NOTIFICATION_COUNT_FETCHER_KEY =
-  "unread-notification-count";
 
 /** The layout route, whose loader sends the count with every page. */
 const LAYOUT_ROUTE_ID = "routes/_layout+/_layout";
@@ -42,116 +44,149 @@ const LAYOUT_ROUTE_ID = "routes/_layout+/_layout";
 /** The path of the Notifications page. */
 export const NOTIFICATIONS_PAGE_PATH = "/notifications";
 
+/** The newest count fetched after a change or a reconnect. */
+export const liveUnreadNotificationCountAtom =
+  atom<UnreadNotificationCount | null>(null);
+
 /**
- * A count fetched after a change, newer than the one the layout loader sent.
- * Cleared whenever the layout loader runs again, which is then the newer one.
+ * Whether a notification arrived since the Notifications page last loaded
+ * its list. The page clears it when its list loads.
  */
-export const liveUnreadNotificationCountAtom = atom<{
-  count: number;
-  organizationId: string;
-} | null>(null);
-
-/** What the unread count route answers. */
-type UnreadCountAnswer = {
-  count?: number;
-  organizationId?: string;
-  error?: unknown;
-};
+export const inboxHasNewNotificationsAtom = atom(false);
 
 /**
- * Picks the count to show: the live one while it is for the current
- * workspace, else the loader's.
+ * Fetches the current workspace's unread count. Never throws.
  *
- * @param args.loaderCount - The count the layout loader sent
+ * @param fetchImpl - The fetch to use; for tests
+ * @returns The count, or `null` when the request failed or the answer is not
+ *   a count (a rate limit, a deploy, a dropped connection)
+ */
+export async function fetchUnreadNotificationCount(
+  fetchImpl: typeof fetch = fetch
+): Promise<UnreadNotificationCount | null> {
+  try {
+    const response = await fetchImpl(NOTIFICATIONS_UNREAD_COUNT_PATH, {
+      headers: { Accept: "application/json" },
+      credentials: "same-origin",
+    });
+    if (!response.ok) return null;
+    const body: unknown = await response.json();
+    if (typeof body !== "object" || body === null) return null;
+    const { count, organizationId, countedAt } = body as Record<
+      string,
+      unknown
+    >;
+    if (
+      typeof count !== "number" ||
+      typeof organizationId !== "string" ||
+      typeof countedAt !== "number"
+    ) {
+      return null;
+    }
+    return { count, organizationId, countedAt };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Picks the count to show: of the loader's and the live one, the one the
+ * server read last; a live count for another workspace never shows.
+ *
+ * @param args.loader - The count the layout loader sent, with its time
  * @param args.live - A count fetched after a change, if any
  * @param args.organizationId - The current workspace
  * @returns The unread count to show
  */
 export function pickUnreadNotificationCount({
-  loaderCount,
+  loader,
   live,
   organizationId,
 }: {
-  loaderCount: number;
-  live: { count: number; organizationId: string } | null;
+  loader: { count: number; countedAt: number };
+  live: UnreadNotificationCount | null;
   organizationId: string;
 }): number {
-  return live && live.organizationId === organizationId
+  return live &&
+    live.organizationId === organizationId &&
+    live.countedAt > loader.countedAt
     ? live.count
-    : loaderCount;
+    : loader.count;
 }
 
 /**
- * Listens for "notifications changed" on the SSE stream and fetches the
- * count again. Mount it once, inside the layout route.
+ * Listens on the SSE stream and fetches the count when it changed or the
+ * stream (re)connected. Mount it once, inside the layout route.
  */
 export function useNotificationCountListener() {
   const layoutData = useRouteLoaderData<typeof loader>(LAYOUT_ROUTE_ID);
+  const organizationId = layoutData?.currentOrganizationId;
   const setLive = useSetAtom(liveUnreadNotificationCountAtom);
-  const { pathname } = useLocation();
-  const { revalidate } = useRevalidator();
-  const navigation = useNavigation();
-  const { load, data } = useFetcher<UnreadCountAnswer>({
-    key: UNREAD_NOTIFICATION_COUNT_FETCHER_KEY,
-  });
+  const setInboxHasNew = useSetAtom(inboxHasNewNotificationsAtom);
 
   // Same URL as the toast stream, so the tab keeps one connection.
   const tabId = useTabId();
-  const changed = useEventSource(
-    `/api/sse/notification${tabId ? `?tabId=${tabId}` : ""}`,
-    { event: NOTIFICATIONS_CHANGED_EVENT }
-  );
+  const streamUrl = `/api/sse/notification${tabId ? `?tabId=${tabId}` : ""}`;
+  const changed = useEventSource(streamUrl, {
+    event: NOTIFICATIONS_CHANGED_EVENT,
+  });
+  const synced = useEventSource(streamUrl, { event: NOTIFICATIONS_SYNC_EVENT });
 
-  const onNotificationsPage =
-    pathname === NOTIFICATIONS_PAGE_PATH ||
-    pathname.startsWith(`${NOTIFICATIONS_PAGE_PATH}/`);
+  const refresh = useCallback(async () => {
+    const answer = await fetchUnreadNotificationCount();
+    if (!answer) return;
+    // The newest answer wins: a slow, older one never replaces a newer one.
+    setLive((current) =>
+      current && current.countedAt >= answer.countedAt ? current : answer
+    );
+  }, [setLive]);
+
+  // The effects below run on new events only; these are read at that time.
+  const latest = useRef({ organizationId, tabId, refresh });
+  latest.current = { organizationId, tabId, refresh };
 
   useEffect(() => {
     if (!changed) return;
-    // Revalidating while a navigation is under way cancels it (opening a row
-    // leaves this page while its mark-read publishes a change). The page the
-    // navigation lands on loads fresh data anyway, so only the count is
-    // fetched then.
-    if (onNotificationsPage && navigation.state === "idle") {
-      void revalidate();
+    let payload: unknown;
+    try {
+      payload = JSON.parse(changed);
+    } catch {
       return;
     }
-    void load(NOTIFICATIONS_UNREAD_COUNT_PATH);
-    // Only a new event triggers a fetch; a route change alone does not.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [changed]);
+    if (!isNotificationsChangedPayload(payload)) return;
+    const current = latest.current;
+    if (payload.organizationId !== current.organizationId) return;
+    if (payload.originTabId && payload.originTabId === current.tabId) return;
+    void current.refresh();
+    if (payload.reason === "created") setInboxHasNew(true);
+  }, [changed, setInboxHasNew]);
 
   useEffect(() => {
-    if (typeof data?.count === "number" && data.organizationId) {
-      setLive({ count: data.count, organizationId: data.organizationId });
-    }
-  }, [data, setLive]);
-
-  // A fresh layout loader answer is at least as new as any fetched count.
-  useEffect(() => {
-    setLive(null);
-  }, [layoutData, setLive]);
-}
-
-/**
- * The unread notification count to show for the current workspace.
- *
- * @returns The live count when one was fetched since the last page load,
- *   else the layout loader's
- */
-export function useUnreadNotificationCount(): number {
-  // Read by route id, so a page inside the layout gets the layout's count.
-  const layoutData = useRouteLoaderData<typeof loader>(LAYOUT_ROUTE_ID);
-  const live = useAtomValue(liveUnreadNotificationCountAtom);
-  return pickUnreadNotificationCount({
-    loaderCount: layoutData?.unreadNotificationCount ?? 0,
-    live,
-    organizationId: layoutData?.currentOrganizationId ?? "",
-  });
+    if (synced) void latest.current.refresh();
+  }, [synced]);
 }
 
 /** Mounts {@link useNotificationCountListener}. Renders nothing. */
 export function NotificationCountListener() {
   useNotificationCountListener();
   return null;
+}
+
+/**
+ * The unread notification count to show for the current workspace.
+ *
+ * @returns The newest of the layout loader's count and a live one
+ */
+export function useUnreadNotificationCount(): number {
+  // Read by route id, so a page inside the layout gets the layout's count.
+  const layoutData = useRouteLoaderData<typeof loader>(LAYOUT_ROUTE_ID);
+  const live = useAtomValue(liveUnreadNotificationCountAtom);
+  return pickUnreadNotificationCount({
+    loader: {
+      count: layoutData?.unreadNotificationCount ?? 0,
+      countedAt: layoutData?.unreadNotificationCountAt ?? 0,
+    },
+    live,
+    organizationId: layoutData?.currentOrganizationId ?? "",
+  });
 }

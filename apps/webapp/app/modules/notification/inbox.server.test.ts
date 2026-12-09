@@ -14,6 +14,8 @@ import { db } from "~/database/db.server";
 import { buildMentionGroupTag, buildMentionTag } from "~/utils/mention-markdoc";
 import {
   getNotificationInbox,
+  decodeInboxCursor,
+  encodeInboxCursor,
   markAllNotificationsRead,
   NOTIFICATION_EXCERPT_MAX_LENGTH,
   openNotification,
@@ -121,8 +123,19 @@ function given({
   vi.mocked(db.user.findFirst).mockResolvedValue(null as never);
 }
 
-const inbox = (page = 1, perPage = NOTIFICATION_INBOX_PER_PAGE) =>
-  getNotificationInbox({ userId: READER, organizationId: ORG, page, perPage });
+/** A cursor-shaped string this module never wrote. */
+const encodeForged = (text: string) => Buffer.from(text).toString("base64url");
+
+const inbox = (
+  cursor: string | null = null,
+  perPage = NOTIFICATION_INBOX_PER_PAGE
+) =>
+  getNotificationInbox({
+    userId: READER,
+    organizationId: ORG,
+    cursor,
+    perPage,
+  });
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -132,15 +145,18 @@ describe("getNotificationInbox", () => {
   it("reads only the caller's own rows in the given workspace, newest first with an id tiebreaker", async () => {
     given();
 
-    await inbox(3, 20);
+    await inbox(null, 20);
 
     expect(db.notification.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { recipientUserId: READER, organizationId: ORG },
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-        skip: 40,
-        take: 20,
+        // One more than a page, to know whether an older page exists.
+        take: 21,
       })
+    );
+    expect(db.notification.findMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ skip: expect.anything() })
     );
     expect(db.notification.count).toHaveBeenCalledWith({
       where: { recipientUserId: READER, organizationId: ORG },
@@ -168,10 +184,10 @@ describe("getNotificationInbox", () => {
       total: 2,
     });
 
-    const { items, totalItems, totalPages } = await inbox();
+    const { items, totalItems, nextCursor } = await inbox();
 
     expect(totalItems).toBe(2);
-    expect(totalPages).toBe(1);
+    expect(nextCursor).toBeNull();
     expect(items).toEqual([
       expect.objectContaining({
         id: "n-2",
@@ -185,28 +201,30 @@ describe("getNotificationInbox", () => {
     ]);
   });
 
-  it("hides the excerpt once the caller may no longer read that booking's activity", async () => {
+  it("names neither the booking nor the comment once the caller may no longer read its activity", async () => {
     // A Base member with the bookings switch off sees only bookings that are
     // theirs; this one was created by the author and has no custodian.
-    given({ roles: [OrganizationRoles.BASE] });
+    given({
+      roles: [OrganizationRoles.BASE],
+      notes: [
+        {
+          id: "note-n-1",
+          content: `Check ${buildMentionGroupTag("admins")}`,
+          type: "COMMENT",
+        },
+      ],
+    });
 
     const { items } = await inbox();
 
     expect(items[0]).toEqual(
       expect.objectContaining({
-        booking: { id: "booking-1", name: "ZZ Camera kit" },
+        id: "n-1",
+        unread: true,
+        booking: null,
+        groupName: null,
         excerpt: null,
       })
-    );
-  });
-
-  it("shows a row whose booking is gone as removed, with no excerpt", async () => {
-    given({ bookings: [] });
-
-    const { items } = await inbox();
-
-    expect(items[0]).toEqual(
-      expect.objectContaining({ id: "n-1", booking: null, excerpt: null })
     );
   });
 
@@ -237,11 +255,54 @@ describe("getNotificationInbox", () => {
   it("falls back to the default page size for an out-of-range one", async () => {
     given();
 
-    await inbox(1, 5000);
+    await inbox(null, 5000);
 
     expect(db.notification.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ take: NOTIFICATION_INBOX_PER_PAGE })
+      expect.objectContaining({ take: NOTIFICATION_INBOX_PER_PAGE + 1 })
     );
+  });
+
+  it("starts the next page strictly after the last row shown, and hands back its cursor", async () => {
+    const rows = [row("n-3"), row("n-2"), row("n-1")];
+    given({ rows, total: 3 });
+
+    const first = await inbox(null, 2);
+
+    expect(first.items.map((item) => item.id)).toEqual(["n-3", "n-2"]);
+    expect(first.isFirstPage).toBe(true);
+    const cursor = decodeInboxCursor(first.nextCursor);
+    expect(cursor).toEqual({ createdAt: rows[1].createdAt, id: "n-2" });
+
+    vi.mocked(db.notification.findMany).mockClear();
+    await inbox(first.nextCursor, 2);
+
+    expect(db.notification.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          recipientUserId: READER,
+          organizationId: ORG,
+          OR: [
+            { createdAt: { lt: rows[1].createdAt } },
+            { createdAt: rows[1].createdAt, id: { lt: "n-2" } },
+          ],
+        },
+      })
+    );
+  });
+
+  it("ignores a cursor it did not write, and shows the newest page", async () => {
+    given();
+
+    for (const forged of ["not-a-cursor", encodeForged("x|y|z")]) {
+      vi.mocked(db.notification.findMany).mockClear();
+      const page = await inbox(forged);
+      expect(page.isFirstPage).toBe(true);
+      expect(db.notification.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { recipientUserId: READER, organizationId: ORG },
+        })
+      );
+    }
   });
 });
 
@@ -280,6 +341,7 @@ describe("markAllNotificationsRead", () => {
     expect(publishNotificationsChanged).toHaveBeenCalledWith({
       userId: READER,
       organizationId: ORG,
+      reason: "read",
     });
   });
 
@@ -300,14 +362,27 @@ describe("openNotification", () => {
       notificationId: "n-1",
     });
 
-  it("reads the caller's own row in the workspace, marks it read and answers its booking", async () => {
+  /** The caller's row, their membership with these roles, and the booking. */
+  function arrange({
+    roles = [OrganizationRoles.ADMIN],
+    booking = RESERVED_BOOKING,
+  }: {
+    roles?: OrganizationRoles[];
+    booking?: typeof RESERVED_BOOKING | null;
+  } = {}) {
     vi.mocked(db.notification.findFirst).mockResolvedValue({
-      mention: { bookingId: "booking-1" },
+      mention: { authorUserId: AUTHOR, bookingId: "booking-1" },
     } as never);
-    vi.mocked(db.booking.findFirst).mockResolvedValue({
-      id: "booking-1",
+    vi.mocked(db.userOrganization.findFirst).mockResolvedValue({
+      roles,
+      organization: ALL_TOGGLES_OFF,
     } as never);
+    vi.mocked(db.booking.findFirst).mockResolvedValue(booking as never);
     vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 1 });
+  }
+
+  it("reads the caller's own row in the workspace, marks it read and answers its booking", async () => {
+    arrange();
 
     expect(await open()).toEqual({ bookingId: "booking-1" });
     expect(db.notification.findFirst).toHaveBeenCalledWith(
@@ -331,6 +406,13 @@ describe("openNotification", () => {
     });
   });
 
+  it("answers no booking, but still marks the row read, once the caller may not read its activity", async () => {
+    arrange({ roles: [OrganizationRoles.BASE] });
+
+    expect(await open()).toEqual({ bookingId: null });
+    expect(db.notification.updateMany).toHaveBeenCalled();
+  });
+
   it("answers no booking for a row that is not the caller's", async () => {
     vi.mocked(db.notification.findFirst).mockResolvedValue(null);
     vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 0 });
@@ -338,14 +420,25 @@ describe("openNotification", () => {
     expect(await open()).toEqual({ bookingId: null });
     expect(db.booking.findFirst).not.toHaveBeenCalled();
   });
+});
 
-  it("answers no booking when the row's booking is gone", async () => {
-    vi.mocked(db.notification.findFirst).mockResolvedValue({
-      mention: { bookingId: "booking-1" },
-    } as never);
-    vi.mocked(db.booking.findFirst).mockResolvedValue(null);
-    vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 1 });
+describe("inbox cursors", () => {
+  it("round-trip the last row of a page", () => {
+    const row = { createdAt: new Date("2026-12-01T10:00:00.123Z"), id: "n-9" };
 
-    expect(await open()).toEqual({ bookingId: null });
+    expect(decodeInboxCursor(encodeInboxCursor(row))).toEqual(row);
+  });
+
+  it("refuse anything else", () => {
+    for (const value of [
+      null,
+      "",
+      encodeForged("2026-12-01T10:00:00.123Z"),
+      encodeForged("not-a-date|n-1"),
+      encodeForged("2026-12-01T10:00:00.123Z|bad id!"),
+      "x".repeat(500),
+    ]) {
+      expect(decodeInboxCursor(value)).toBeNull();
+    }
   });
 });

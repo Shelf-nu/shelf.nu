@@ -77,6 +77,7 @@ describe("marking read tells the reader's tabs", () => {
     expect(publishNotificationsChanged).toHaveBeenCalledWith({
       userId: READER,
       organizationId: ORG,
+      reason: "read",
     });
   });
 
@@ -92,6 +93,7 @@ describe("marking read tells the reader's tabs", () => {
     expect(publishNotificationsChanged).toHaveBeenCalledWith({
       userId: READER,
       organizationId: ORG,
+      reason: "read",
     });
   });
 
@@ -162,6 +164,7 @@ describe("delivery tells the recipient's tabs", () => {
     expect(publishNotificationsChanged).toHaveBeenCalledWith({
       userId: READER,
       organizationId: ORG,
+      reason: "updated",
     });
   });
 
@@ -188,10 +191,12 @@ describe("new rows tell their recipients' tabs at once", () => {
     expect(publishNotificationsChanged).toHaveBeenCalledWith({
       userId: READER,
       organizationId: ORG,
+      reason: "created",
     });
     expect(publishNotificationsChanged).toHaveBeenCalledWith({
       userId: "user-other",
       organizationId: ORG,
+      reason: "created",
     });
   });
 

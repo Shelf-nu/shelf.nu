@@ -2,24 +2,30 @@
  * Notification inbox
  *
  * Reads one person's notifications in their current workspace for the
- * Notifications page, and marks all of them read. Rows are always scoped to
- * the signed-in recipient and the workspace, and joined to the recipient's
- * current membership: a workspace they left shows nothing.
+ * Notifications page, opens one, and marks all of them read. Rows are always
+ * scoped to the signed-in recipient and the workspace, and joined to the
+ * recipient's current membership: a workspace they left shows nothing.
  *
  * What a row shows is decided when the page is read, not when the row was
- * written: the comment's excerpt is shown only while the recipient may still
- * read that booking's activity, by the same rule the delivery check applies
- * (`canBeMentioned`).
+ * written: the booking's name, its link and the comment's excerpt are shown
+ * only while the recipient may read that booking's activity, by the same rule
+ * the delivery check applies (`canBeMentioned`). Otherwise the row only says
+ * that the booking can no longer be opened.
+ *
+ * Pages are read by keyset, newest first on (createdAt, id): a row that
+ * arrives or is deleted between two pages neither repeats nor skips a row.
  *
  * @see {@link file://./service.server.ts} writing, delivering and marking rows
  * @see {@link file://./../../routes/_layout+/notifications.tsx} the page
  */
+import type { Prisma } from "@prisma/client";
 import { db } from "~/database/db.server";
 import { resolveUserFormatPrefsById } from "~/utils/date-format.server";
 import { ShelfError } from "~/utils/error";
 import { MENTION_GROUPS, mentionedThroughGroup } from "~/utils/mention-markdoc";
 import { sanitizeNoteContent } from "~/utils/note-sanitizer.server";
 import { publishNotificationsChanged } from "./live-update.server";
+import type { MentionWorkspace } from "./mention-eligibility.server";
 import { canBeMentioned } from "./mention-eligibility.server";
 import {
   BOOKING_MENTION_SELECT,
@@ -47,26 +53,68 @@ export type NotificationInboxItem = {
   /**
    * The group the comment reached them through (such as "Admins"), when it
    * mentions a group and not them by name; else `null`. Read the same way as
-   * the push and email text.
+   * the push and email text. Only set while `booking` is.
    */
   groupName: string | null;
-  /** The booking the comment is on; `null` when the booking is gone. */
-  booking: { id: string; name: string } | null;
   /**
-   * The comment as short plain text, or `null` when the recipient may no
-   * longer read that booking's activity, or the comment is gone.
+   * The booking the comment is on, while the recipient may read its
+   * activity; `null` when they may not (or it can no longer be found).
    */
+  booking: { id: string; name: string } | null;
+  /** The comment as short plain text; only set while `booking` is. */
   excerpt: string | null;
 };
 
 /** One page of the inbox. */
 export type NotificationInboxPage = {
   items: NotificationInboxItem[];
+  /** Every row the recipient has in the workspace. */
   totalItems: number;
-  page: number;
   perPage: number;
-  totalPages: number;
+  /** Where the next, older page starts; `null` on the last page. */
+  nextCursor: string | null;
+  /** Whether this is the newest page (no cursor was given). */
+  isFirstPage: boolean;
 };
+
+/** A position in the inbox: the last row of a page. */
+type InboxCursor = { createdAt: Date; id: string };
+
+/**
+ * Encodes the last row of a page as an opaque cursor for the next one.
+ *
+ * @param row - The last row shown
+ * @returns A URL-safe string
+ */
+export function encodeInboxCursor(row: InboxCursor): string {
+  return Buffer.from(`${row.createdAt.toISOString()}|${row.id}`).toString(
+    "base64url"
+  );
+}
+
+/**
+ * Reads a cursor from the request. Anything that is not one this module
+ * wrote is ignored, which shows the newest page.
+ *
+ * @param value - The `cursor` search param
+ * @returns The position, or `null`
+ */
+export function decodeInboxCursor(
+  value: string | null | undefined
+): InboxCursor | null {
+  if (!value || value.length > 200) return null;
+  const [iso, id, extra] = Buffer.from(value, "base64url")
+    .toString("utf8")
+    .split("|");
+  if (extra !== undefined || !iso || !id || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
+    return null;
+  }
+  const createdAt = new Date(iso);
+  if (Number.isNaN(createdAt.getTime()) || createdAt.toISOString() !== iso) {
+    return null;
+  }
+  return { createdAt, id };
+}
 
 /**
  * Shortens a comment to one line of at most `max` characters, cut at a word
@@ -89,14 +137,52 @@ export function toNotificationExcerpt(
   return `${atWord.trimEnd()}...`;
 }
 
+/** The booking fields the read rule needs, plus what a row shows. */
+const INBOX_BOOKING_SELECT = {
+  id: true,
+  name: true,
+  ...BOOKING_MENTION_SELECT,
+} satisfies Prisma.BookingSelect;
+
+type InboxBooking = Prisma.BookingGetPayload<{
+  select: typeof INBOX_BOOKING_SELECT;
+}>;
+
+/**
+ * Whether a member may read a booking's activity right now: the rule the
+ * delivery check applies, asked for the comment's author.
+ */
+function mayReadBookingActivity({
+  userId,
+  roles,
+  workspace,
+  booking,
+  authorUserId,
+}: {
+  userId: string;
+  roles: readonly string[];
+  workspace: MentionWorkspace;
+  booking: InboxBooking;
+  authorUserId: string;
+}): boolean {
+  return canBeMentioned({
+    member: { userId, roles },
+    authorUserId,
+    record: { ...booking, kind: "booking" },
+    workspace,
+  });
+}
+
 /**
  * Reads one page of a person's notifications in their current workspace,
- * newest first. Rows with the same time are ordered by id, so a row never
- * shows on two pages or on none.
+ * newest first, ordered on (createdAt, id). The next page starts strictly
+ * after the last row of this one, so a row that arrives or is deleted in
+ * between neither repeats a row nor skips one.
  *
  * @param args.userId - The signed-in person; only their own rows are read
  * @param args.organizationId - Their current workspace
- * @param args.page - The page, from 1
+ * @param args.cursor - The `cursor` search param, or nothing for the newest
+ *   page. It only narrows the caller's own rows, so any value is safe.
  * @param args.perPage - Rows per page; out-of-range values use the default
  * @returns The page; empty when the person is not a member of the workspace
  * @throws {ShelfError} If a database read fails
@@ -104,28 +190,27 @@ export function toNotificationExcerpt(
 export async function getNotificationInbox({
   userId,
   organizationId,
-  page: requestedPage,
+  cursor: cursorParam,
   perPage: requestedPerPage,
 }: {
   userId: string;
   organizationId: string;
-  page: number;
+  cursor?: string | null;
   perPage: number;
 }): Promise<NotificationInboxPage> {
-  const page =
-    Number.isInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
   const perPage =
     Number.isInteger(requestedPerPage) &&
     requestedPerPage >= 1 &&
     requestedPerPage <= NOTIFICATION_INBOX_MAX_PER_PAGE
       ? requestedPerPage
       : NOTIFICATION_INBOX_PER_PAGE;
+  const cursor = decodeInboxCursor(cursorParam);
   const empty: NotificationInboxPage = {
     items: [],
     totalItems: 0,
-    page,
     perPage,
-    totalPages: 0,
+    nextCursor: null,
+    isFirstPage: !cursor,
   };
 
   try {
@@ -138,13 +223,21 @@ export async function getNotificationInbox({
     });
     if (!membership) return empty;
 
-    const where = { recipientUserId: userId, organizationId };
-    const [rows, totalItems] = await Promise.all([
+    const own = { recipientUserId: userId, organizationId };
+    const [found, totalItems] = await Promise.all([
       db.notification.findMany({
-        where,
+        where: cursor
+          ? {
+              ...own,
+              OR: [
+                { createdAt: { lt: cursor.createdAt } },
+                { createdAt: cursor.createdAt, id: { lt: cursor.id } },
+              ],
+            }
+          : own,
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-        skip: (page - 1) * perPage,
-        take: perPage,
+        // One more than a page, to know whether an older page exists.
+        take: perPage + 1,
         select: {
           id: true,
           readAt: true,
@@ -159,17 +252,20 @@ export async function getNotificationInbox({
           },
         },
       }),
-      db.notification.count({ where }),
+      db.notification.count({ where: own }),
     ]);
-    const totalPages = Math.ceil(totalItems / perPage);
-    if (rows.length === 0) return { ...empty, totalItems, totalPages };
+    const rows = found.slice(0, perPage);
+    const last = rows[rows.length - 1];
+    const nextCursor =
+      found.length > perPage && last ? encodeInboxCursor(last) : null;
+    if (rows.length === 0) return { ...empty, totalItems };
 
     const bookingIds = unique(rows.map((row) => row.mention?.bookingId));
     const noteIds = unique(rows.map((row) => row.mention?.bookingNoteId));
     const [bookings, notes] = await Promise.all([
       db.booking.findMany({
         where: { id: { in: bookingIds }, organizationId },
-        select: { id: true, name: true, ...BOOKING_MENTION_SELECT },
+        select: INBOX_BOOKING_SELECT,
       }),
       db.bookingNote.findMany({
         where: {
@@ -183,22 +279,27 @@ export async function getNotificationInbox({
     const bookingById = new Map(bookings.map((b) => [b.id, b]));
     const noteById = new Map(notes.map((n) => [n.id, n]));
 
-    // Only the comments the recipient may still read are turned into text,
-    // so no name or content from a hidden comment is even loaded for them.
+    // The rows whose booking the recipient may read now. Only these show the
+    // booking, its link, the group and the excerpt. Every comment on the page
+    // is loaded, but only these are read for a name or turned into text.
     const readable = rows.flatMap((row) => {
       const mention = row.mention;
       const booking = mention?.bookingId && bookingById.get(mention.bookingId);
-      const note =
-        mention?.bookingNoteId && noteById.get(mention.bookingNoteId);
-      if (!mention || !booking || !note) return [];
-      const mayRead = canBeMentioned({
-        member: { userId, roles: membership.roles },
-        authorUserId: mention.authorUserId,
-        record: { ...booking, kind: "booking" },
+      if (!mention || !booking) return [];
+      const mayRead = mayReadBookingActivity({
+        userId,
+        roles: membership.roles,
         workspace: membership.organization,
+        booking,
+        authorUserId: mention.authorUserId,
       });
-      return mayRead ? [{ notificationId: row.id, note }] : [];
+      if (!mayRead) return [];
+      const note = mention.bookingNoteId
+        ? noteById.get(mention.bookingNoteId)
+        : undefined;
+      return [{ notificationId: row.id, booking, note }];
     });
+    const readableNotes = readable.flatMap(({ note }) => (note ? [note] : []));
 
     const [actorNames, mentionNames, prefs] = await Promise.all([
       getMentionNames({
@@ -207,52 +308,56 @@ export async function getNotificationInbox({
           rows.map((row) => row.mention?.authorUserId ?? row.actorUserId)
         ),
       }),
-      getMentionNamesForNotes({
-        organizationId,
-        notes: readable.map(({ note }) => note),
-      }),
-      readable.length > 0
+      getMentionNamesForNotes({ organizationId, notes: readableNotes }),
+      readableNotes.length > 0
         ? resolveUserFormatPrefsById(userId, null)
         : Promise.resolve(null),
     ]);
-    const excerptById = new Map(
-      readable.map(({ notificationId, note }) => [
-        notificationId,
-        prefs
-          ? toNotificationExcerpt(
-              sanitizeNoteContent(note.content, prefs, { mentionNames })
-            )
-          : null,
-      ])
+    const shownById = new Map(
+      readable.map(({ notificationId, booking, note }) => {
+        const group = note
+          ? mentionedThroughGroup({
+              content: note.content,
+              recipientUserId: userId,
+            })
+          : null;
+        return [
+          notificationId,
+          {
+            booking: { id: booking.id, name: booking.name },
+            groupName: group ? MENTION_GROUPS[group].name : null,
+            excerpt:
+              note && prefs
+                ? toNotificationExcerpt(
+                    sanitizeNoteContent(note.content, prefs, { mentionNames })
+                  )
+                : null,
+          },
+        ] as const;
+      })
     );
 
     const items = rows.map((row): NotificationInboxItem => {
       const actorId = row.mention?.authorUserId ?? row.actorUserId;
-      const booking = row.mention?.bookingId
-        ? bookingById.get(row.mention.bookingId)
-        : undefined;
-      const note = row.mention?.bookingNoteId
-        ? noteById.get(row.mention.bookingNoteId)
-        : undefined;
-      // Only the group's name leaves the comment here, as in the push text.
-      const group = note
-        ? mentionedThroughGroup({
-            content: note.content,
-            recipientUserId: userId,
-          })
-        : null;
+      const shown = shownById.get(row.id);
       return {
         id: row.id,
         unread: row.readAt === null,
         createdAt: row.createdAt,
         actorName: actorId ? actorNames[actorId] : "Shelf",
-        groupName: group ? MENTION_GROUPS[group].name : null,
-        booking: booking ? { id: booking.id, name: booking.name } : null,
-        excerpt: excerptById.get(row.id) ?? null,
+        groupName: shown?.groupName ?? null,
+        booking: shown?.booking ?? null,
+        excerpt: shown?.excerpt ?? null,
       };
     });
 
-    return { items, totalItems, page, perPage, totalPages };
+    return {
+      items,
+      totalItems,
+      perPage,
+      nextCursor,
+      isFirstPage: !cursor,
+    };
   } catch (cause) {
     throw new ShelfError({
       cause,
@@ -284,7 +389,9 @@ export async function markAllNotificationsRead({
       where: { recipientUserId: userId, organizationId, readAt: null },
       data: { readAt: new Date() },
     });
-    if (count > 0) publishNotificationsChanged({ userId, organizationId });
+    if (count > 0) {
+      publishNotificationsChanged({ userId, organizationId, reason: "read" });
+    }
     return count;
   } catch (cause) {
     throw new ShelfError({
@@ -299,14 +406,14 @@ export async function markAllNotificationsRead({
 /**
  * Opens one of the caller's notifications: marks it read and answers which
  * booking's activity it leads to. The booking is read from the stored row,
- * never from the request, so the answer can only be a booking of this
- * workspace that the row is about.
+ * never from the request, and only answered while the caller may read its
+ * activity (the rule the inbox applies to show the link).
  *
  * @param args.userId - The signed-in person; only their own row matches
  * @param args.organizationId - Their current workspace
  * @param args.notificationId - The row they opened, from request input
- * @returns The booking id to open, or `null` when the row is not theirs or
- *   its booking is gone
+ * @returns The booking id to open, or `null` when the row is not theirs, its
+ *   booking is gone, or they may not read its activity
  * @throws {ShelfError} If a database call fails
  */
 export async function openNotification({
@@ -322,15 +429,38 @@ export async function openNotification({
   try {
     const row = await db.notification.findFirst({
       where: { id: notificationId, recipientUserId: userId, organizationId },
-      select: { mention: { select: { bookingId: true } } },
+      select: {
+        mention: { select: { authorUserId: true, bookingId: true } },
+      },
     });
-    const mentionBookingId = row?.mention?.bookingId;
-    if (mentionBookingId) {
-      const booking = await db.booking.findFirst({
-        where: { id: mentionBookingId, organizationId },
-        select: { id: true },
-      });
-      bookingId = booking?.id ?? null;
+    const mention = row?.mention;
+    if (mention?.bookingId) {
+      const [membership, booking] = await Promise.all([
+        db.userOrganization.findFirst({
+          where: { userId, organizationId },
+          select: {
+            roles: true,
+            organization: { select: MENTION_WORKSPACE_SELECT },
+          },
+        }),
+        db.booking.findFirst({
+          where: { id: mention.bookingId, organizationId },
+          select: INBOX_BOOKING_SELECT,
+        }),
+      ]);
+      if (
+        membership &&
+        booking &&
+        mayReadBookingActivity({
+          userId,
+          roles: membership.roles,
+          workspace: membership.organization,
+          booking,
+          authorUserId: mention.authorUserId,
+        })
+      ) {
+        bookingId = booking.id;
+      }
     }
   } catch (cause) {
     throw new ShelfError({

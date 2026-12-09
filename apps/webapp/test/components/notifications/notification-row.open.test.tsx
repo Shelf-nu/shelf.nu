@@ -114,7 +114,7 @@ describe("opening a notification row", () => {
     expect(markAllNotificationsRead).not.toHaveBeenCalled();
   });
 
-  it("goes back to the inbox when the row's booking is gone", async () => {
+  it("goes back to the inbox when the reader may not open the booking", async () => {
     vi.mocked(openNotification).mockResolvedValue({ bookingId: null });
     renderInbox(row);
 

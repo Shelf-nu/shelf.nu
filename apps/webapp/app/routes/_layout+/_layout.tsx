@@ -30,6 +30,7 @@ import {
 import { FlashNoticeToast } from "~/components/layout/flash-notice";
 import { NewVersionPrompt } from "~/components/layout/new-version-prompt";
 import AppSidebar from "~/components/layout/sidebar/app-sidebar";
+import { NotificationsMenuDot } from "~/components/layout/sidebar/notifications-nav-item";
 import {
   SidebarInset,
   SidebarProvider,
@@ -319,6 +320,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     const bookingSettingsPromise = getBookingSettingsForOrganization(
       currentOrganization.id
     );
+    // When the count below is read; the client keeps whichever count was
+    // read last (see `use-live-notification-count.ts`).
+    const unreadNotificationCountAt = Date.now();
     const [
       bookingSettings,
       workingHours,
@@ -388,6 +392,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
         canUseAudits: canUseAudits(currentOrganization),
         unreadUpdatesCount,
         unreadNotificationCount,
+        unreadNotificationCountAt,
         // Explicit annotation keeps the loader's inferred type small.
         activeAssetImport: activeAssetImport as
           | AssetImportStatusPayload
@@ -514,7 +519,10 @@ export default function App() {
                   >
                     <ScanBarcodeIcon />
                   </NavLink>
-                  <SidebarTrigger />
+                  <span className="relative flex">
+                    <SidebarTrigger />
+                    <NotificationsMenuDot />
+                  </span>
                 </div>
               </header>
               <AssetImportNotice activeAssetImport={activeAssetImport} />

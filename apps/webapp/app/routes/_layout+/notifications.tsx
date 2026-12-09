@@ -2,8 +2,12 @@
  * Notifications inbox
  *
  * The signed-in person's notifications in their current workspace, newest
- * first: who mentioned them, on which booking, when, and a short excerpt of
- * the comment while they may still read that booking's activity.
+ * first, a page at a time by cursor: who mentioned them, when, and, while
+ * they may read that booking's activity, the booking and a short excerpt of
+ * the comment. A row for a booking they can no longer open says so.
+ *
+ * The list does not reload on its own. When a notification arrives while the
+ * page is open, a "New notifications" button offers to reload it.
  *
  * Opening an unread row is one POST to the action, which marks it read and
  * redirects to the booking's activity; a read row is a plain link. "Mark all
@@ -19,22 +23,36 @@
  * @see {@link file://./../../components/layout/sidebar/notifications-nav-item.tsx}
  */
 import type { MouseEvent } from "react";
+import { useEffect } from "react";
+import { useAtomValue, useSetAtom } from "jotai";
 import type {
   ActionFunctionArgs,
   LoaderFunctionArgs,
   MetaFunction,
 } from "react-router";
-import { data, Link, redirect, useFetcher, useSubmit } from "react-router";
+import {
+  data,
+  Link,
+  redirect,
+  useFetcher,
+  useLoaderData,
+  useSubmit,
+} from "react-router";
 import { z } from "zod";
 import Header from "~/components/layout/header";
 import type { HeaderData } from "~/components/layout/header/types";
 import { List } from "~/components/list";
 import { ListContentWrapper } from "~/components/list/content-wrapper";
+import PerPageItemsSelect from "~/components/list/pagination/per-page-items-select";
 import { Button } from "~/components/shared/button";
 import { DateS } from "~/components/shared/date";
 import { Td, Th } from "~/components/table";
+import { useSearchParams } from "~/hooks/search-params";
 import { useDisabled } from "~/hooks/use-disabled";
-import { useUnreadNotificationCount } from "~/hooks/use-live-notification-count";
+import {
+  inboxHasNewNotificationsAtom,
+  useUnreadNotificationCount,
+} from "~/hooks/use-live-notification-count";
 import {
   getNotificationInbox,
   markAllNotificationsRead,
@@ -43,7 +61,11 @@ import {
 import { markNotificationsRead } from "~/modules/notification/service.server";
 import { getSelectedOrganization } from "~/modules/organization/context.server";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
-import { updateCookieWithPerPage } from "~/utils/cookies.server";
+import {
+  setCookie,
+  updateCookieWithPerPage,
+  userPrefs,
+} from "~/utils/cookies.server";
 import { makeShelfError, notAllowedMethod } from "~/utils/error";
 import {
   error,
@@ -84,7 +106,9 @@ export const handle = {
  * Loads one page of the caller's notifications in their current workspace.
  *
  * @param args.context - Carries the auth session
- * @param args.request - Carries `page`, `per_page` and the workspace cookie
+ * @param args.request - Carries `cursor`, `per_page` and the workspace
+ *   cookie; the page size is saved in the preferences cookie like the other
+ *   lists
  */
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const { userId } = context.getSession();
@@ -94,15 +118,14 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       userId,
       request,
     });
-    const { page, perPageParam } = getParamsValues(
-      getCurrentSearchParams(request)
-    );
+    const searchParams = getCurrentSearchParams(request);
+    const { perPageParam } = getParamsValues(searchParams);
     const cookie = await updateCookieWithPerPage(request, perPageParam);
 
     const inbox = await getNotificationInbox({
       userId,
       organizationId,
-      page,
+      cursor: searchParams.get("cursor"),
       perPage: cookie.perPage,
     });
 
@@ -113,7 +136,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
         modelName: { singular: "notification", plural: "notifications" },
         search: null,
         ...inbox,
-      })
+      }),
+      { headers: [setCookie(await userPrefs.serialize(cookie))] }
     );
   } catch (cause) {
     const reason = makeShelfError(cause, { userId });
@@ -128,7 +152,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
  * @param args.request - A POST with `intent`: `open` or `markRead` with
  *   `notificationId`, or `markAll`
  * @returns For `open`, a redirect to the row's booking activity (or back to
- *   the inbox when its booking is gone); else `{ marked }`, the number of
+ *   the inbox when the reader may not open it); else `{ marked }`, the number of
  *   rows that became read
  */
 export async function action({ context, request }: ActionFunctionArgs) {
@@ -183,13 +207,22 @@ export async function action({ context, request }: ActionFunctionArgs) {
 }
 
 export default function NotificationsPage() {
+  const { items } = useLoaderData<typeof loader>();
+  const setInboxHasNew = useSetAtom(inboxHasNewNotificationsAtom);
+  // The list just loaded, so it holds whatever had arrived.
+  useEffect(() => {
+    setInboxHasNew(false);
+  }, [items, setInboxHasNew]);
+
   return (
     <>
       <Header hidePageDescription>
         <MarkAllReadButton />
       </Header>
       <ListContentWrapper className="mb-4">
+        <NewNotificationsButton />
         <List
+          customPagination={<InboxPagination />}
           className="overflow-x-hidden"
           ItemComponent={NotificationRow}
           hideFirstHeaderColumn
@@ -201,6 +234,69 @@ export default function NotificationsPage() {
         />
       </ListContentWrapper>
     </>
+  );
+}
+
+/**
+ * Shown while a notification arrived after the list loaded. Opens the newest
+ * page, which reloads the list.
+ */
+export function NewNotificationsButton() {
+  const hasNew = useAtomValue(inboxHasNewNotificationsAtom);
+  if (!hasNew) return null;
+  return (
+    <div className="mb-2 flex justify-center">
+      <Button to={NOTIFICATIONS_ACTION_PATH} variant="secondary" size="sm">
+        New notifications
+      </Button>
+    </div>
+  );
+}
+
+/**
+ * Pages by cursor: back to the newest page, or on to older notifications.
+ * The page size is the same choice as on the other lists.
+ */
+function InboxPagination() {
+  const { nextCursor, isFirstPage, items } = useLoaderData<typeof loader>();
+  const [searchParams] = useSearchParams();
+  if (items.length === 0) return null;
+
+  const olderParams = new URLSearchParams(searchParams);
+  if (nextCursor) olderParams.set("cursor", nextCursor);
+  const newestParams = new URLSearchParams(searchParams);
+  newestParams.delete("cursor");
+  const newestSearch = newestParams.toString();
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-3">
+      <div className="flex items-center gap-2">
+        {!isFirstPage ? (
+          <Button
+            to={`${NOTIFICATIONS_ACTION_PATH}${
+              newestSearch ? `?${newestSearch}` : ""
+            }`}
+            variant="secondary"
+            size="sm"
+          >
+            Newest
+          </Button>
+        ) : null}
+        {nextCursor ? (
+          <Button
+            to={`${NOTIFICATIONS_ACTION_PATH}?${olderParams.toString()}`}
+            variant="secondary"
+            size="sm"
+          >
+            Older notifications
+          </Button>
+        ) : null}
+      </div>
+      <div className="flex items-center gap-2">
+        <PerPageItemsSelect />
+        <span className="text-sm text-gray-600">per page</span>
+      </div>
+    </div>
   );
 }
 
@@ -259,8 +355,9 @@ function isPlainLeftClick(event: MouseEvent) {
  * page action, which marks it read and redirects there: marking and moving
  * are one request, so neither can cancel the other. A read row, or a click
  * that opens a new tab, follows the link (the activity page marks the
- * booking's rows read itself). Without a booking (it was deleted), the row
- * says so and can be marked read in place.
+ * booking's rows read itself). When the reader may not open the booking
+ * now, the row names neither the booking nor the comment, has no link, and
+ * can be marked read in place.
  *
  * @param props.item - The row
  */
@@ -319,7 +416,7 @@ export function NotificationRow({ item }: { item: NotificationRowItem }) {
             <span className="font-semibold">{item.booking.name}</span>
           ) : (
             <span className="italic text-gray-600">
-              a booking that was deleted
+              a booking you can no longer open
             </span>
           )}
         </span>

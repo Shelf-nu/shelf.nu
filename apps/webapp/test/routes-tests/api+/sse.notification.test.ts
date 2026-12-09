@@ -80,6 +80,12 @@ describe("notification stream", () => {
     expect(await other.received()).not.toContain("notifications-changed");
   });
 
+  it("sends a sync event as soon as a tab connects, so it can catch up", async () => {
+    const tab = await openStream("user-1", "tab-a");
+
+    expect(await tab.received()).toContain("event: notifications-sync");
+  });
+
   it("keeps sending toasts as new-notification events", async () => {
     const tab = await openStream("user-1", "tab-a");
 

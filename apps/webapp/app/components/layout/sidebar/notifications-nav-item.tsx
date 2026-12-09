@@ -96,3 +96,21 @@ export default function NotificationsNavItem({
     </SidebarMenuItem>
   );
 }
+
+/**
+ * A dot for the phone header's menu button while notifications are unread,
+ * since the sidebar (and its count) is hidden behind that button there.
+ * Place it inside a `relative` wrapper around the button.
+ */
+export function NotificationsMenuDot() {
+  const count = useUnreadNotificationCount();
+  if (count <= 0) return null;
+  return (
+    <span
+      data-testid="notifications-menu-dot"
+      className="pointer-events-none absolute right-0 top-0 size-2 rounded-full bg-primary-500"
+    >
+      <span className="sr-only">Unread notifications</span>
+    </span>
+  );
+}

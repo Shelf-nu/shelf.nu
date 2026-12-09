@@ -122,6 +122,7 @@ import {
   type DestroyedKitUnitsResult,
   type EmptiedKitMembership,
 } from "~/modules/kit/service.server";
+import { prepareNotificationsRemovedAnnouncement } from "~/modules/notification/live-update.server";
 import { bookingEmailSubject } from "~/modules/push/messages";
 import { assetQtyMeta, formatUnitCount } from "~/utils/asset-quantity";
 import {
@@ -17009,6 +17010,12 @@ export async function deleteBooking(
     const activeAssetIds =
       activeBooking?.bookingAssets.map((ba) => ba.asset.id) ?? [];
 
+    // The booking's notifications leave with it; tell their readers after.
+    const announceRemoved = await prepareNotificationsRemovedAnnouncement({
+      organizationId,
+      records: { bookingIds: [id] },
+    });
+
     /**
      * Single transaction wraps the booking delete and (when applicable) the
      * per-asset reconciliation. See the function-level JSDoc for the full
@@ -17046,6 +17053,7 @@ export async function deleteBooking(
 
       return deleted;
     });
+    announceRemoved();
 
     // Resolve notification recipients and send personalized emails
     const recipients = await getBookingNotificationRecipients({
@@ -18517,6 +18525,12 @@ export async function bulkDeleteBookings({
       (booking) => !!booking.activeSchedulerReference
     );
 
+    // The bookings' notifications leave with them; tell their readers after.
+    const announceRemoved = await prepareNotificationsRemovedAnnouncement({
+      organizationId,
+      records: { bookingIds: bookings.map((booking) => booking.id) },
+    });
+
     await db.$transaction(async (tx) => {
       /** Deleting all selected bookings */
       await tx.booking.deleteMany({
@@ -18583,6 +18597,7 @@ export async function bulkDeleteBookings({
 
       await tx.note.createMany({ data: notesData });
     });
+    announceRemoved();
 
     /** Cancelling scheduler */
     await Promise.all(

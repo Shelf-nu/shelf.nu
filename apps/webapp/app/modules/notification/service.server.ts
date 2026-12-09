@@ -354,7 +354,11 @@ async function announceNotifications(
       const key = `${recipientUserId}:${organizationId}`;
       if (told.has(key)) continue;
       told.add(key);
-      publishNotificationsChanged({ userId: recipientUserId, organizationId });
+      publishNotificationsChanged({
+        userId: recipientUserId,
+        organizationId,
+        reason: "created",
+      });
     }
   } catch (cause) {
     Logger.warn(
@@ -737,6 +741,7 @@ export async function deliverNotification({
     publishNotificationsChanged({
       userId: notification.recipientUserId,
       organizationId: notification.organizationId,
+      reason: "updated",
     });
   }
   if (!withinLimit) {
@@ -778,7 +783,9 @@ export async function markNotificationsRead({
       },
       data: { readAt: new Date() },
     });
-    if (count > 0) publishNotificationsChanged({ userId, organizationId });
+    if (count > 0) {
+      publishNotificationsChanged({ userId, organizationId, reason: "read" });
+    }
     return count;
   } catch (cause) {
     throw new ShelfError({
@@ -820,7 +827,9 @@ export async function markRecordNotificationsRead({
       },
       data: { readAt: new Date() },
     });
-    if (count > 0) publishNotificationsChanged({ userId, organizationId });
+    if (count > 0) {
+      publishNotificationsChanged({ userId, organizationId, reason: "read" });
+    }
     return count;
   } catch (cause) {
     throw new ShelfError({
