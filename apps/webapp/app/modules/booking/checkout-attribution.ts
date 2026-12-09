@@ -630,3 +630,118 @@ export function computeUnitsStillOutBySlice(args: {
   }
   return stillOut;
 }
+
+/**
+ * The {@link DispositionCategoryBreakdown} field each disposition category
+ * fills. Every category in {@link BOOKING_DISPOSITION_CATEGORIES} needs an
+ * entry, or its units silently drop out of every breakdown built from it.
+ */
+export const CATEGORY_FIELD = {
+  RETURN: "returned",
+  CONSUME: "consumed",
+  LOSS: "lost",
+  DAMAGE: "damaged",
+} as const satisfies Record<
+  (typeof BOOKING_DISPOSITION_CATEGORIES)[number],
+  keyof DispositionCategoryBreakdown
+>;
+
+/** Per-category disposition split for a single BookingAsset row. */
+export type DispositionCategoryBreakdown = {
+  returned: number;
+  consumed: number;
+  lost: number;
+  damaged: number;
+};
+
+/**
+ * Like {@link attributeDispositionsByBookingAsset} but produces a
+ * per-category breakdown (returned / consumed / lost / damaged) per
+ * BookingAsset row, with capacity **shared across categories**.
+ *
+ * This is the correct primitive when you need both the per-row total
+ * AND the category split. Naïvely running the simple attributor once
+ * per category over-counts: each pass would refill a kit-driven row to
+ * its full quantity, so RETURN + CONSUME + LOSS could each independently
+ * fill the same 33-unit row to 33 (= 99 attributed against 33 booked).
+ *
+ * Here a single running total per row is shared: categories are
+ * processed in a fixed order (RETURN → CONSUME → LOSS → DAMAGE) and each
+ * row only accepts units up to its remaining capacity
+ * (`quantity − runningTotal`). The per-category split of legacy
+ * (`bookingAssetId IS NULL`) logs is therefore deterministic but
+ * somewhat arbitrary: that's inherent to legacy data that never
+ * recorded which slice each disposition hit. Logs WITH a
+ * `bookingAssetId` are always attributed exactly.
+ *
+ * Pure derivation, no DB calls.
+ */
+export function attributeCategorizedDispositionsByBookingAsset(args: {
+  bookingAssetRows: Array<{
+    id: string;
+    quantity: number;
+    assetKitId: string | null;
+  }>;
+  consumptionLogs: Array<{
+    bookingAssetId: string | null;
+    category: "RETURN" | "CONSUME" | "LOSS" | "DAMAGE";
+    quantity: number;
+  }>;
+}): Map<string, DispositionCategoryBreakdown> {
+  const { bookingAssetRows, consumptionLogs } = args;
+
+  const breakdown = new Map<string, DispositionCategoryBreakdown>();
+  const runningTotal = new Map<string, number>();
+  for (const row of bookingAssetRows) {
+    breakdown.set(row.id, { returned: 0, consumed: 0, lost: 0, damaged: 0 });
+    runningTotal.set(row.id, 0);
+  }
+
+  // Exact pass: logs that already know their slice land precisely.
+  const legacyByCategory = new Map<string, number>();
+  for (const log of consumptionLogs) {
+    if (log.bookingAssetId && breakdown.has(log.bookingAssetId)) {
+      const b = breakdown.get(log.bookingAssetId)!;
+      b[CATEGORY_FIELD[log.category]] += log.quantity ?? 0;
+      runningTotal.set(
+        log.bookingAssetId,
+        (runningTotal.get(log.bookingAssetId) ?? 0) + (log.quantity ?? 0)
+      );
+    } else {
+      legacyByCategory.set(
+        log.category,
+        (legacyByCategory.get(log.category) ?? 0) + (log.quantity ?? 0)
+      );
+    }
+  }
+
+  // Greedy pass: fill legacy pool category-by-category, standalone rows
+  // first (loose items are scanned/returned individually; kits are handled
+  // as a whole), then kit-driven, consistent with
+  // {@link attributeDispositionsByBookingAsset}'s check-out fallback so both
+  // surfaces credit the same slice for identical untagged data. Respects the
+  // SHARED running total so a row never exceeds its booked quantity across
+  // all categories combined.
+  const ordered = [...bookingAssetRows].sort((a, b) => {
+    const aIsKit = a.assetKitId != null;
+    const bIsKit = b.assetKitId != null;
+    if (aIsKit !== bIsKit) return aIsKit ? 1 : -1;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+  for (const category of ["RETURN", "CONSUME", "LOSS", "DAMAGE"] as const) {
+    let pool = legacyByCategory.get(category) ?? 0;
+    if (pool === 0) continue;
+    for (const row of ordered) {
+      if (pool === 0) break;
+      const used = runningTotal.get(row.id) ?? 0;
+      const capacity = Math.max(0, row.quantity - used);
+      if (capacity === 0) continue;
+      const take = Math.min(capacity, pool);
+      breakdown.get(row.id)![CATEGORY_FIELD[category]] += take;
+      runningTotal.set(row.id, used + take);
+      pool -= take;
+    }
+  }
+
+  return breakdown;
+}

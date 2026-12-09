@@ -1828,10 +1828,12 @@ model ConsumptionLog {
   // When the slice this log was tagged with was removed from its booking.
   // Removing a slice takes its units off the booking, so its logs leave the
   // booking's reconciliation with it: every read that counts what a booking
-  // still has out, still owes or still holds skips a log with this set.
-  // History reads (activity, receipts, the stock ledger, reports) keep it.
-  // Set in the same transaction that deletes the slice, before the delete
-  // clears `bookingAssetId`. NULL on every other log.
+  // still has out, still owes or still holds skips a log with this set, and
+  // so does the check-in receipt. History reads (activity, the stock ledger,
+  // reports) keep it. Set in the same transaction that deletes the slice,
+  // before the delete clears `bookingAssetId`; an untagged log is first named
+  // (and split if it spans slices), so a removal takes exactly the removed
+  // slice's share. NULL on every other log.
   removedFromBookingAt DateTime?
 
   // The location the units left or arrived at, when the movement had one:

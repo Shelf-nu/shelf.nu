@@ -11,21 +11,21 @@
  * sessions, and keeps control of its own queries.
  *
  * @see {@link file://./checkout-attribution.ts} the session parser and the greedy attributor
- * @see {@link file://./service.server.ts} attributeCategorizedDispositionsByBookingAsset
+ * @see {@link file://./checkout-attribution.ts} attributeCategorizedDispositionsByBookingAsset
  * @see {@link file://../../routes/_layout+/bookings.$bookingId.overview.tsx}
  * @see {@link file://../../routes/api+/mobile+/bookings.$bookingId.ts}
  */
 import { resolveSentUnits } from "./checkin-receipt";
 import {
+  attributeCategorizedDispositionsByBookingAsset,
   attributeDispositionsByBookingAsset,
   BOOKING_DISPOSITION_CATEGORIES,
+  CATEGORY_FIELD,
   checkoutSessionsToLogsByAsset,
+  compareSlicesForGreedyFill,
   type CheckoutSession,
-} from "./checkout-attribution";
-import {
-  attributeCategorizedDispositionsByBookingAsset,
   type DispositionCategoryBreakdown,
-} from "./service.server";
+} from "./checkout-attribution";
 
 // Defined in the pure attribution module so readers that must not load the
 // booking service (it would close an import cycle) can share it.
@@ -113,17 +113,6 @@ function withoutEarlierTrips(
   }
   return current;
 }
-
-/** The breakdown field each disposition category counts into. */
-const CATEGORY_FIELD = {
-  RETURN: "returned",
-  CONSUME: "consumed",
-  LOSS: "lost",
-  DAMAGE: "damaged",
-} as const satisfies Record<
-  BookingDispositionCategory,
-  keyof DispositionCategoryBreakdown
->;
 
 /** One disposition log of an asset, as the attribution reads it. */
 type SliceDispositionLog = {
@@ -239,6 +228,37 @@ function placeDispositionsOverEveryTrip(
 }
 
 /**
+ * Units each slice sent out over every trip.
+ *
+ * The Check out button writes no session, so a slice it sent out is counted
+ * from its own markers. Sessions still place untagged scans on the slices;
+ * whichever record says more units left wins. Both add up every trip the slice
+ * makes.
+ *
+ * @param rows - One asset's slices on the booking
+ * @param checkedOut - The asset's check-out claims placed on those slices
+ * @returns Units sent, by slice id
+ */
+function sentUnitsByRow(
+  rows: QtyBookingAssetRow[],
+  checkedOut: ReadonlyMap<string, number>
+): Map<string, number> {
+  return new Map(
+    rows.map((row) => [
+      row.id,
+      Math.max(
+        checkedOut.get(row.id) ?? 0,
+        resolveSentUnits({
+          quantity: row.quantity,
+          checkedOutAt: row.checkedOutAt ? new Date(row.checkedOutAt) : null,
+          checkedOutQuantity: row.checkedOutQuantity,
+        })
+      ),
+    ])
+  );
+}
+
+/**
  * Counts the checked-out and dispositioned units of every quantity-tracked
  * slice on a booking.
  *
@@ -318,23 +338,7 @@ export function computeBookingSliceUnitCounts({
       bookingAssetRows: rows,
       consumptionLogs: checkoutLogsByAsset.get(assetId) ?? [],
     });
-    // The Check out button writes no session, so a slice it sent out is
-    // counted from its own markers. Sessions still place untagged scans on
-    // the slices; whichever record says more units left wins. Both add up
-    // every trip the slice makes.
-    const sentByRow = new Map(
-      rows.map((row) => [
-        row.id,
-        Math.max(
-          checkedOut.get(row.id) ?? 0,
-          resolveSentUnits({
-            quantity: row.quantity,
-            checkedOutAt: row.checkedOutAt ? new Date(row.checkedOutAt) : null,
-            checkedOutQuantity: row.checkedOutQuantity,
-          })
-        ),
-      ])
-    );
+    const sentByRow = sentUnitsByRow(rows, checkedOut);
     const breakdowns = placeDispositionsOverEveryTrip(
       rows,
       logsByAsset.get(assetId) ?? [],
@@ -372,4 +376,231 @@ export function computeBookingSliceUnitCounts({
     dispositionedByBookingAsset,
     breakdownByBookingAsset,
   };
+}
+
+/** A stored check-out session, as naming its slices rewrites it. */
+export type StoredCheckoutSession = CheckoutSession & { id: string };
+
+/** A stored disposition log, as naming its slices splits it. */
+export type StoredDispositionLog = BookingDispositionLog & {
+  id: string;
+  /** The signed change to stock, or `null` when the log moved none. */
+  stockChange: number | null;
+};
+
+/** One part of a disposition log once it names the slice it belongs to. */
+export type DispositionLogPart = {
+  /** The slice, or `null` for units no slice has room for. */
+  bookingAssetId: string | null;
+  quantity: number;
+  stockChange: number | null;
+};
+
+/** The untagged records of a booking, rewritten to name their slices. */
+export type SliceNamingPlan = {
+  /** Sessions whose entries changed, with their new arrays. */
+  sessions: StoredCheckoutSession[];
+  /**
+   * Logs that changed. The first part stays on the log's row; every other
+   * part is a new log with the same time, author and booking.
+   */
+  logs: Array<{ id: string; parts: DispositionLogPart[] }>;
+};
+
+/**
+ * Names the slice of every check-out entry and disposition log of the given
+ * assets that names none, crediting each the way the booking's counts already
+ * credit it.
+ *
+ * Readers credit untagged records to slices when they read them, and not all
+ * by the same rule. Once a slice is removed, its credit would move to the
+ * slices that stay: a slice that never left would read as out, one still out
+ * would read as back. Naming every record first leaves nothing to move, and
+ * every reader then reads the same slices. A removal runs this, then takes the
+ * removed slices' named records off the booking.
+ *
+ * Credit follows the booking's slice counts ({@link computeBookingSliceUnitCounts}):
+ * check-out entries up to each slice's booked units, dispositions with the
+ * trip-aware passes of {@link placeDispositionsOverEveryTrip}. Entries and
+ * logs are named oldest first, slices in the order an untagged claim fills
+ * them, and a record that spans slices is split. A split log keeps its stock
+ * change summing to what it was. Units no slice has room for stay untagged.
+ *
+ * @param args.bookingAssetRowsByAsset - Every slice of each asset to name,
+ *   keyed by asset id
+ * @param args.checkoutSessions - The booking's sessions, oldest first
+ * @param args.dispositionLogs - The booking's disposition logs for those
+ *   assets that still count on it, oldest first
+ * @returns The sessions and logs to rewrite
+ */
+export function planSliceNaming({
+  bookingAssetRowsByAsset,
+  checkoutSessions,
+  dispositionLogs,
+}: {
+  bookingAssetRowsByAsset: ReadonlyMap<string, QtyBookingAssetRow[]>;
+  checkoutSessions: StoredCheckoutSession[];
+  dispositionLogs: StoredDispositionLog[];
+}): SliceNamingPlan {
+  // Working copies with aligned arrays, made on first change. A short
+  // `bookingAssetIds` reads as untagged, and a misaligned `quantities` as one
+  // unit per entry, so the copy spells out what the reader already assumed.
+  const changedSessions = new Map<string, StoredCheckoutSession>();
+  const sessionCopy = (session: StoredCheckoutSession) => {
+    const existing = changedSessions.get(session.id);
+    if (existing) return existing;
+    const assetIds = [...(session.assetIds ?? [])];
+    const quantities =
+      (session.quantities ?? []).length === assetIds.length
+        ? [...session.quantities]
+        : assetIds.map(() => 1);
+    const bookingAssetIds = assetIds.map(
+      (_, i) => (session.bookingAssetIds ?? [])[i] ?? ""
+    );
+    const copy = { id: session.id, assetIds, quantities, bookingAssetIds };
+    changedSessions.set(session.id, copy);
+    return copy;
+  };
+  const logParts = new Map<string, DispositionLogPart[]>();
+
+  for (const [assetId, rows] of bookingAssetRowsByAsset) {
+    const ordered = [...rows].sort(compareSlicesForGreedyFill);
+
+    // Check-out entries: each slice's credit beyond the entries naming it.
+    const claims =
+      checkoutSessionsToLogsByAsset(
+        checkoutSessions,
+        (id) => id === assetId
+      ).get(assetId) ?? [];
+    const checkedOut = attributeDispositionsByBookingAsset({
+      bookingAssetRows: rows,
+      consumptionLogs: claims,
+    });
+    const claimShares = ordered.map((row) => ({
+      sliceId: row.id,
+      units: Math.max(
+        0,
+        (checkedOut.get(row.id) ?? 0) -
+          claims
+            .filter((claim) => claim.bookingAssetId === row.id)
+            .reduce((sum, claim) => sum + claim.quantity, 0)
+      ),
+    }));
+    for (const session of checkoutSessions) {
+      const entryCount = (session.assetIds ?? []).length;
+      for (let i = 0; i < entryCount; i++) {
+        const entries = changedSessions.get(session.id) ?? session;
+        if (entries.assetIds[i] !== assetId) continue;
+        if ((entries.bookingAssetIds ?? [])[i]) continue;
+        const aligned =
+          (entries.quantities ?? []).length === entries.assetIds.length;
+        let units = aligned ? entries.quantities[i] ?? 1 : 1;
+        const parts: Array<{ sliceId: string; units: number }> = [];
+        for (const share of claimShares) {
+          if (units === 0) break;
+          const take = Math.min(units, share.units);
+          if (take === 0) continue;
+          parts.push({ sliceId: share.sliceId, units: take });
+          share.units -= take;
+          units -= take;
+        }
+        if (parts.length === 0) continue;
+        const copy = sessionCopy(session);
+        // The entry keeps its place for the first part; units no slice has
+        // room for stay on it untagged.
+        const [first, ...rest] = parts;
+        if (units > 0) {
+          copy.quantities[i] = units;
+          rest.unshift(first);
+        } else {
+          copy.quantities[i] = first.units;
+          copy.bookingAssetIds[i] = first.sliceId;
+        }
+        for (const part of rest) {
+          copy.assetIds.push(assetId);
+          copy.quantities.push(part.units);
+          copy.bookingAssetIds.push(part.sliceId);
+        }
+      }
+    }
+
+    // Dispositions: each slice's credit per category beyond the logs naming it.
+    const assetLogs = dispositionLogs.filter(
+      (
+        log
+      ): log is StoredDispositionLog & {
+        category: BookingDispositionCategory;
+      } => log.assetId === assetId && isBookingDispositionCategory(log.category)
+    );
+    const placed = placeDispositionsOverEveryTrip(
+      rows,
+      assetLogs.map((log) => ({
+        bookingAssetId: log.bookingAssetId ?? null,
+        category: log.category,
+        quantity: log.quantity,
+      })),
+      sentUnitsByRow(rows, checkedOut)
+    );
+    for (const category of BOOKING_DISPOSITION_CATEGORIES) {
+      const shares = ordered.map((row) => ({
+        sliceId: row.id,
+        units: Math.max(
+          0,
+          (placed.get(row.id)?.[CATEGORY_FIELD[category]] ?? 0) -
+            assetLogs
+              .filter(
+                (log) =>
+                  log.bookingAssetId === row.id && log.category === category
+              )
+              .reduce((sum, log) => sum + log.quantity, 0)
+        ),
+      }));
+      for (const log of assetLogs) {
+        if (log.bookingAssetId || log.category !== category) continue;
+        let units = log.quantity;
+        const parts: Array<{
+          bookingAssetId: string | null;
+          quantity: number;
+        }> = [];
+        for (const share of shares) {
+          if (units === 0) break;
+          const take = Math.min(units, share.units);
+          if (take === 0) continue;
+          parts.push({ bookingAssetId: share.sliceId, quantity: take });
+          share.units -= take;
+          units -= take;
+        }
+        if (parts.length === 0) continue;
+        if (units > 0) parts.push({ bookingAssetId: null, quantity: units });
+        logParts.set(log.id, withStockChange(parts, log));
+      }
+    }
+  }
+
+  return {
+    sessions: [...changedSessions.values()],
+    logs: [...logParts].map(([id, parts]) => ({ id, parts })),
+  };
+}
+
+/**
+ * Shares a log's stock change over its parts in proportion to their units,
+ * rounded toward zero, the last part taking the rest so the parts sum to it.
+ */
+function withStockChange(
+  parts: Array<{ bookingAssetId: string | null; quantity: number }>,
+  log: StoredDispositionLog
+): DispositionLogPart[] {
+  let left = log.stockChange;
+  return parts.map((part, i) => {
+    if (log.stockChange === null || left === null) {
+      return { ...part, stockChange: null };
+    }
+    const stockChange =
+      i === parts.length - 1
+        ? left
+        : Math.trunc((log.stockChange * part.quantity) / log.quantity);
+    left -= stockChange;
+    return { ...part, stockChange };
+  });
 }

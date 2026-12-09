@@ -8,9 +8,9 @@
  * mistake: the query compiles, and every mocked test still passes.
  *
  * So this scans the source. A `ConsumptionLog` query whose arguments name
- * `bookingId` must spread the fragment, or be listed in {@link HISTORY_READS}
- * with the reason it keeps those logs. Raw SQL over the table must filter the
- * column by hand.
+ * `bookingId` or `bookingAssetId` must spread the fragment, or be listed in
+ * {@link HISTORY_READS} with the reason it keeps those logs. Raw SQL over the
+ * table must filter the column by hand.
  *
  * @see {@link file://./constants.ts}
  */
@@ -75,7 +75,8 @@ describe("booking reads of ConsumptionLog", () => {
     for (const { name, source } of files) {
       const count = logReads(source).filter(
         (call) =>
-          /\bbookingId\b/.test(call) && !call.includes("COUNTS_ON_BOOKING")
+          /\bbooking(Asset)?Id\b/.test(call) &&
+          !call.includes("COUNTS_ON_BOOKING")
       ).length;
       if (count > 0) unfiltered[name] = count;
     }
