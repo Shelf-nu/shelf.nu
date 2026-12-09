@@ -28674,7 +28674,7 @@ describe("booking emails name who acted", () => {
       expectSubjects(["🔔 Checkin reminder (Test Booking) - shelf.nu"]);
     });
 
-    it("queues the overdue job before reading the booking for the reminder", async () => {
+    it("keeps the check-out and its overdue job when the reminder read fails", async () => {
       const reserved = mockReservedBookingEndingSoon(59);
       const read = vitest.mocked(db.booking.findUniqueOrThrow);
       const readBooking = read.getMockImplementation();
@@ -28695,7 +28695,7 @@ describe("booking emails name who acted", () => {
             userId: "user-1",
             provenance: { surface: "web", method: "quick" },
           })
-        ).rejects.toThrow();
+        ).resolves.toBeDefined();
 
         expect(scheduler.sendAfter).toHaveBeenCalledWith(
           "booking-queue",

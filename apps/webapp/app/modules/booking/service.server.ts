@@ -3240,29 +3240,42 @@ async function scheduleCheckinReminderForBooking(
       return;
     }
 
-    // Re-hydrate the email-shaped booking only when we actually need to email.
-    // BOOKING_INCLUDE_FOR_EMAIL carries `_count.bookingAssets` used for the email body.
-    const bookingForEmail = await db.booking.findUniqueOrThrow({
-      // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: caller already org-checked this booking id before invoking the helper
-      where: { id: booking.id },
-      include: BOOKING_INCLUDE_FOR_EMAIL,
-    });
-    // The reminder describes the booking this call's job was stored against;
-    // a change committed since then owns its own reminder.
-    if (
-      bookingForEmail.status !== BookingStatus.ONGOING ||
-      bookingForEmail.to?.getTime() !== effectiveTo.getTime()
-    ) {
-      return;
-    }
+    // The check-out has committed and its overdue job is stored, so a failed
+    // reminder is logged rather than failing the check-out.
+    try {
+      // Re-hydrate the email-shaped booking only when we actually need to email.
+      // BOOKING_INCLUDE_FOR_EMAIL carries `_count.bookingAssets` used for the email body.
+      const bookingForEmail = await db.booking.findUniqueOrThrow({
+        // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: caller already org-checked this booking id before invoking the helper
+        where: { id: booking.id },
+        include: BOOKING_INCLUDE_FOR_EMAIL,
+      });
+      // The reminder describes the booking this call's job was stored against;
+      // a change committed since then owns its own reminder.
+      if (
+        bookingForEmail.status !== BookingStatus.ONGOING ||
+        bookingForEmail.to?.getTime() !== effectiveTo.getTime()
+      ) {
+        return;
+      }
 
-    await sendCheckinReminder(
-      bookingForEmail,
-      bookingForEmail._count.bookingAssets,
-      hints,
-      organizationId,
-      { actorUserId }
-    );
+      await sendCheckinReminder(
+        bookingForEmail,
+        bookingForEmail._count.bookingAssets,
+        hints,
+        organizationId,
+        { actorUserId }
+      );
+    } catch (cause) {
+      Logger.error(
+        new ShelfError({
+          cause,
+          message: "Failed to send the check-in reminder after a check-out.",
+          additionalData: { bookingId: booking.id },
+          label,
+        })
+      );
+    }
   } else {
     /**
      * If the checkout is performed more than 1 hour before booking.to
