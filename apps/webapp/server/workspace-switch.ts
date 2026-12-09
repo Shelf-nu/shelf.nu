@@ -30,8 +30,8 @@
  * opened from an email, and a link clicked in webmail is exactly that: a
  * top-level navigation from another site. Refusing those would break the
  * feature. What keeps it safe is that only a member is switched, only to a
- * workspace of their own, and that the switch is announced: the page they land
- * on shows a "Workspace switched" notice naming the workspace.
+ * workspace of their own, and that the switch is announced: the next app page
+ * they see shows a "Workspace switched" notice naming the workspace.
  *
  * `orgId` is for links that arrive from outside the app: emails and push
  * notifications. A link inside the app has no use for it, since the reader is
@@ -162,15 +162,36 @@ export function isTopLevelNavigation(headers: Headers): boolean {
 }
 
 /**
+ * How long the switch notice may wait to be shown: as long as the
+ * selected-workspace cookie it describes, so the person always learns of the
+ * switch before they next work in the app, however they land.
+ */
+const SWITCH_NOTICE_MAX_AGE_SECONDS = 60 * 60 * 24 * 365;
+
+/**
+ * Longest workspace name the notice quotes. Workspace names have no length
+ * limit on the server, and a cookie over the browser's size limit is dropped,
+ * which would lose the notice.
+ */
+const MAX_NOTICE_WORKSPACE_NAME_LENGTH = 80;
+
+/**
  * The notice a person sees after a link switched their workspace.
  *
- * @param workspaceName - The name of the workspace now selected
- * @returns The notice to flash for the next page
+ * @param workspaceName - The name of the workspace now selected; a long one
+ *   is shortened
+ * @returns The notice to leave for the next app page
  */
 export function workspaceSwitchedNotice(workspaceName: string): FlashNotice {
+  const name =
+    workspaceName.length > MAX_NOTICE_WORKSPACE_NAME_LENGTH
+      ? `${workspaceName
+          .slice(0, MAX_NOTICE_WORKSPACE_NAME_LENGTH)
+          .trimEnd()}...`
+      : workspaceName;
   return {
     title: "Workspace switched",
-    message: `You are now in ${workspaceName}.`,
+    message: `You are now in ${name}.`,
   };
 }
 
@@ -183,9 +204,9 @@ export function workspaceSwitchedNotice(workspaceName: string): FlashNotice {
  *   cookie is signed, so it proves the workspace is theirs without a query.
  * - A member with another workspace selected, opening the page (see
  *   {@link isTopLevelNavigation}): the selected-workspace cookie is set, a
- *   notice naming the workspace is left for the page they land on (a
- *   short-lived cookie the browser reads once, see `~/utils/flash-notice`),
- *   and the browser is redirected to the clean URL.
+ *   notice naming the workspace is left for the next app page (a cookie the
+ *   browser reads once, see `~/utils/flash-notice`), and the browser is
+ *   redirected to the clean URL.
  * - The same member, but a single-fetch data request: no cookie. The answer
  *   is a document reload of the same URL, `orgId` included, which arrives
  *   here again as a navigation.
@@ -236,7 +257,10 @@ export function switchWorkspaceFromLink() {
             setCookie = await setSelectedOrganizationIdCookie(organizationId);
             noticeCookie = serializeFlashNoticeCookie(
               workspaceSwitchedNotice(membership.organization.name),
-              { secure: env.NODE_ENV === "production" }
+              {
+                secure: env.NODE_ENV === "production",
+                maxAgeSeconds: SWITCH_NOTICE_MAX_AGE_SECONDS,
+              }
             );
           }
         }

@@ -12,11 +12,7 @@ import {
   getSelectedOrganizationIdCookie,
   setSelectedOrganizationIdCookie,
 } from "~/modules/organization/context.server";
-import {
-  FLASH_NOTICE_COOKIE,
-  FLASH_NOTICE_MAX_AGE_SECONDS,
-  readFlashNotice,
-} from "~/utils/flash-notice";
+import { FLASH_NOTICE_COOKIE, readFlashNotice } from "~/utils/flash-notice";
 import { authSessionKey } from "./session";
 import {
   isTopLevelNavigation,
@@ -252,13 +248,29 @@ describe("switchWorkspaceFromLink", () => {
 
     const cookie = noticeCookieIn(response) ?? "";
     expect(cookie).toContain("Path=/");
-    expect(cookie).toContain(`Max-Age=${FLASH_NOTICE_MAX_AGE_SECONDS}`);
+    // It waits as long as the workspace cookie it describes: one year.
+    expect(cookie).toContain(`Max-Age=${60 * 60 * 24 * 365}`);
     expect(readFlashNotice(cookie.split(";")[0])).toEqual({
       title: "Workspace switched",
       message: "You are now in ZZ Test Workspace.",
     });
     // The workspace cookie is still set beside it.
     expect(response.headers.getSetCookie()).toContain(SET_COOKIE);
+  });
+
+  it("shortens a long workspace name so the notice cookie stays small", async () => {
+    vi.mocked(db.userOrganization.findFirst).mockResolvedValue({
+      organization: { name: "ZZ ".repeat(2000) },
+    } as never);
+
+    const response = await app.request("/bookings/b-1?orgId=org-2", {
+      headers: NAVIGATION,
+    });
+
+    const cookie = noticeCookieIn(response) ?? "";
+    expect(cookie.length).toBeLessThan(400);
+    const notice = readFlashNotice(cookie.split(";")[0]);
+    expect(notice?.message).toMatch(/^You are now in (ZZ ?)+\.\.\.\.$/);
   });
 
   it("keeps the notice through the redirects a page makes before it renders", async () => {

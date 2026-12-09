@@ -5,13 +5,17 @@
  * the app's normal toast. It is for a redirect that changed something the
  * person did not change by hand, such as a link that switched their workspace.
  *
- * The notice travels in a short-lived cookie that only the browser reads.
- * The server writes it and never reads it, so a page that redirects again
- * before it renders (a list restoring its saved filters, a record opening its
- * default tab) cannot use it up: the first layout that mounts after the
- * redirects reads it, deletes it and shows the toast. A session flash would
- * be consumed by the first request that reads the session, which is often one
- * of those intermediate redirects.
+ * The notice travels in a cookie that only the browser reads. The server
+ * writes it and never reads it, so a page that redirects again before it
+ * renders (a list restoring its saved filters, a record opening its default
+ * tab) cannot use it up: the first app page that mounts reads it, deletes it
+ * and shows the toast. A session flash would be consumed by the first request
+ * that reads the session, which is often one of those intermediate redirects.
+ *
+ * The cookie stays until an app page shows it, whatever page the redirects end
+ * on: a sign-in page, a QR page or a "not found" page has no toast, and the
+ * person sees the notice on the next app page they open. The writer chooses
+ * how long that may be (see {@link serializeFlashNoticeCookie}).
  *
  * The value is the notice as JSON, percent-encoded. It is not signed: anything
  * that can set a cookie on this site can already do far more, and the notice
@@ -26,13 +30,6 @@
 
 /** The cookie's name. */
 export const FLASH_NOTICE_COOKIE = "flash-notice";
-
-/**
- * How long the notice waits, in seconds. Long enough for any chain of
- * redirects, short enough that a notice left behind by a redirect that ended
- * outside the app does not turn up on a much later visit.
- */
-export const FLASH_NOTICE_MAX_AGE_SECONDS = 60;
 
 /** Longest title and message kept; anything longer is not a notice of ours. */
 const MAX_TITLE_LENGTH = 120;
@@ -54,17 +51,20 @@ export type FlashNotice = {
  *
  * @param notice - The notice to show
  * @param options.secure - Add `Secure`, as every cookie in production does
+ * @param options.maxAgeSeconds - How long the notice may wait to be shown.
+ *   For a notice about a change kept in another cookie, that cookie's own
+ *   lifetime: the notice is true for as long as that cookie holds.
  * @returns The header value
  */
 export function serializeFlashNoticeCookie(
   notice: FlashNotice,
-  { secure }: { secure: boolean }
+  { secure, maxAgeSeconds }: { secure: boolean; maxAgeSeconds: number }
 ): string {
   const value = encodeURIComponent(JSON.stringify(notice));
   return [
     `${FLASH_NOTICE_COOKIE}=${value}`,
     "Path=/",
-    `Max-Age=${FLASH_NOTICE_MAX_AGE_SECONDS}`,
+    `Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`,
     "SameSite=Lax",
     ...(secure ? ["Secure"] : []),
   ].join("; ");

@@ -19,7 +19,10 @@ import { FlashNoticeToast } from "./flash-notice";
 /** Leaves a notice cookie the way the server's `Set-Cookie` does. */
 function leaveNotice(notice: { title: string; message?: string }) {
   // `document.cookie` takes one cookie with its attributes, as a header would.
-  document.cookie = serializeFlashNoticeCookie(notice, { secure: false });
+  document.cookie = serializeFlashNoticeCookie(notice, {
+    secure: false,
+    maxAgeSeconds: 60,
+  });
 }
 
 /** Mounts the component the way the layout does, on a fresh store. */
@@ -85,7 +88,7 @@ describe("FlashNoticeToast", () => {
     // Same attributes as the server writes, with a value that is no notice.
     document.cookie = serializeFlashNoticeCookie(
       { title: "T" },
-      { secure: false }
+      { secure: false, maxAgeSeconds: 60 }
     ).replace(/^[^;]+/, `${FLASH_NOTICE_COOKIE}=not%20json`);
 
     const store = mount();

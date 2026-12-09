@@ -7,7 +7,6 @@
 import { describe, expect, it } from "vitest";
 import {
   FLASH_NOTICE_COOKIE,
-  FLASH_NOTICE_MAX_AGE_SECONDS,
   readFlashNotice,
   serializeFlashNoticeCookie,
 } from "./flash-notice";
@@ -21,28 +20,30 @@ describe("serializeFlashNoticeCookie", () => {
   it("writes a short-lived cookie the browser can read on every page", () => {
     const header = serializeFlashNoticeCookie(
       { title: "Workspace switched" },
-      { secure: false }
+      { secure: false, maxAgeSeconds: 60 }
     );
     const attributes = header.split("; ").slice(1);
 
     expect(header.startsWith(`${FLASH_NOTICE_COOKIE}=`)).toBe(true);
-    expect(attributes).toEqual([
-      "Path=/",
-      `Max-Age=${FLASH_NOTICE_MAX_AGE_SECONDS}`,
-      "SameSite=Lax",
-    ]);
+    expect(attributes).toEqual(["Path=/", "Max-Age=60", "SameSite=Lax"]);
     expect(header).not.toMatch(/HttpOnly/i);
   });
 
   it("adds Secure when asked to", () => {
     expect(
-      serializeFlashNoticeCookie({ title: "T" }, { secure: true })
+      serializeFlashNoticeCookie(
+        { title: "T" },
+        { secure: true, maxAgeSeconds: 60 }
+      )
     ).toMatch(/; Secure$/);
   });
 
   it("keeps characters a cookie value cannot hold", () => {
     const notice = { title: "Workspace switched", message: 'A; B, "C" = D é' };
-    const header = serializeFlashNoticeCookie(notice, { secure: false });
+    const header = serializeFlashNoticeCookie(notice, {
+      secure: false,
+      maxAgeSeconds: 60,
+    });
 
     expect(sentBack(header)).not.toMatch(/[;,\s"]/);
     expect(readFlashNotice(`other=1; ${sentBack(header)}; more=2`)).toEqual(
