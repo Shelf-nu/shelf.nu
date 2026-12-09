@@ -152,13 +152,14 @@ export async function deliverMentionEmail(
   // comment's cascade and is not listed.
   const listed = sendable.flatMap((notification) => {
     const mention = notification.mention;
-    const content =
-      mention?.bookingNoteId && contentByNoteId.get(mention.bookingNoteId);
-    if (!mention || !content) return [];
+    const noteId = mention?.bookingNoteId;
+    const content = noteId && contentByNoteId.get(noteId);
+    if (!mention || !noteId || !content) return [];
     const group = mentionedThroughGroup({ content, recipientUserId });
     return [
       {
         id: notification.id,
+        noteId,
         authorName: authorNames[mention.authorUserId],
         text: sanitizeNoteContent(content, prefs, { mentionNames }),
         groupName: group ? MENTION_GROUPS[group].name : null,
@@ -176,10 +177,11 @@ export async function deliverMentionEmail(
       organizationId,
       bookingId,
       bookingName: booking.name,
-      comments: comments.map(({ authorName, text, groupName }) => ({
+      comments: comments.map(({ authorName, text, groupName, noteId }) => ({
         authorName,
         text,
         groupName,
+        noteId,
       })),
       customEmailFooter: booking.organization.customEmailFooter,
     };

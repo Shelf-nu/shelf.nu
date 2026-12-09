@@ -8,7 +8,7 @@
 import { describe, expect, it } from "vitest";
 import {
   MENTION_EMAIL_SETTINGS_URL,
-  mentionEmailBookingUrl,
+  mentionEmailButtonUrl,
   mentionEmailHtml,
   mentionEmailSubject,
   mentionEmailText,
@@ -24,7 +24,13 @@ const props: MentionEmailProps = {
   organizationId: "org-1",
   bookingId: "booking-1",
   bookingName: "ZZ Shoot day",
-  comments: [{ authorName: "Robin Example", text: "@Sam please check" }],
+  comments: [
+    {
+      authorName: "Robin Example",
+      text: "@Sam please check",
+      noteId: "note-1",
+    },
+  ],
   customEmailFooter: null,
 };
 
@@ -46,11 +52,15 @@ describe("mention email", () => {
     expect(html).toContain(`href="${MENTION_EMAIL_SETTINGS_URL}"`);
   });
 
-  it("opens the booking's activity in its workspace", () => {
-    expect(mentionEmailBookingUrl(props)).toBe(
-      "http://localhost:3000/bookings/booking-1/activity?orgId=org-1"
+  it("opens the comment on the booking's activity, in its workspace", async () => {
+    const url =
+      "http://localhost:3000/bookings/booking-1/activity?comment=note-1&orgId=org-1";
+
+    expect(mentionEmailButtonUrl(props)).toBe(url);
+    expect(mentionEmailText(props)).toContain(`Open this comment: ${url}`);
+    expect(await mentionEmailHtml(props)).toContain(
+      `href="${url.replace("&", "&amp;")}"`
     );
-    expect(mentionEmailText(props)).toContain(mentionEmailBookingUrl(props));
   });
 
   it("greets by name and names the booking in the subject", () => {
@@ -65,7 +75,11 @@ describe("mention email", () => {
     const html = await mentionEmailHtml({
       ...props,
       comments: [
-        { authorName: "Robin", text: '<img src=x onerror="alert(1)">' },
+        {
+          authorName: "Robin",
+          text: '<img src=x onerror="alert(1)">',
+          noteId: "note-1",
+        },
       ],
     });
 
@@ -81,6 +95,7 @@ describe("mention email", () => {
           authorName: "Robin",
           text: "@Admins please check",
           groupName: "Admins",
+          noteId: "note-1",
         },
       ],
     });
@@ -92,8 +107,18 @@ describe("mention email", () => {
     const text = mentionEmailText({
       ...props,
       comments: [
-        { authorName: "Robin", text: "@Admins check", groupName: "Admins" },
-        { authorName: "Robin", text: "@Sam check", groupName: null },
+        {
+          authorName: "Robin",
+          text: "@Admins check",
+          groupName: "Admins",
+          noteId: "note-1",
+        },
+        {
+          authorName: "Robin",
+          text: "@Sam check",
+          groupName: null,
+          noteId: "n2",
+        },
       ],
     });
 

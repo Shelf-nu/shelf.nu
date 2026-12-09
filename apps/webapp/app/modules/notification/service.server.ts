@@ -585,6 +585,7 @@ async function buildBookingMentionPush({
       bookingName: booking.name,
       authorName: names[authorUserId],
       groupName: group ? MENTION_GROUPS[group].name : undefined,
+      noteId: note ? bookingNoteId : null,
     }),
     userIds: [recipientUserId],
   };

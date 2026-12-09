@@ -25,6 +25,7 @@ import {
   Text,
 } from "@react-email/components";
 import { config } from "~/config/shelf.config";
+import { bookingCommentPath } from "~/modules/booking-note/comment-link";
 import { SERVER_URL } from "~/utils/env";
 import { CustomEmailFooter } from "./components/custom-footer";
 import { LogoForEmail } from "./logo";
@@ -41,6 +42,8 @@ export type MentionEmailComment = {
    * it mentions the group and not them by name.
    */
   groupName?: string | null;
+  /** The comment's note id, for the link that opens it. */
+  noteId: string;
 };
 
 /** One recipient's mentions on one booking. */
@@ -69,14 +72,38 @@ export function mentionEmailSubject(bookingName: string) {
 }
 
 /**
- * The booking's activity, where the comments are. The link carries the
- * workspace, so it opens in the right one whichever the reader was last in.
+ * The link that opens one comment on the booking's activity, scrolled to and
+ * highlighted. It carries the workspace, so it opens in the right one
+ * whichever the reader was last in.
+ *
+ * @param args.bookingId - The booking
+ * @param args.organizationId - Its workspace
+ * @param noteId - The comment's note id
+ * @returns The absolute URL
  */
-export function mentionEmailBookingUrl({
-  bookingId,
-  organizationId,
-}: Pick<MentionEmailProps, "bookingId" | "organizationId">) {
-  return `${SERVER_URL}/bookings/${bookingId}/activity?orgId=${organizationId}`;
+export function mentionEmailCommentUrl(
+  {
+    bookingId,
+    organizationId,
+  }: Pick<MentionEmailProps, "bookingId" | "organizationId">,
+  noteId: string
+) {
+  return `${SERVER_URL}${bookingCommentPath({
+    bookingId,
+    noteId,
+    organizationId,
+  })}`;
+}
+
+/**
+ * Where the email's button goes: the oldest comment it lists, the first one
+ * the reader has not read.
+ *
+ * @param props - The email
+ * @returns The absolute URL
+ */
+export function mentionEmailButtonUrl(props: MentionEmailProps) {
+  return mentionEmailCommentUrl(props, props.comments[0].noteId);
 }
 
 /** The settings page that holds the switch for these emails. */
@@ -134,11 +161,19 @@ function MentionEmailTemplate(props: MentionEmailProps) {
               <Text style={{ ...styles.p, margin: 0, whiteSpace: "pre-wrap" }}>
                 {comment.text}
               </Text>
+              <Text style={{ ...styles.p, margin: "8px 0 0" }}>
+                <a
+                  href={mentionEmailCommentUrl(props, comment.noteId)}
+                  style={{ color: config.emailPrimaryColor }}
+                >
+                  Open this comment
+                </a>
+              </Text>
             </div>
           ))}
 
           <Button
-            href={mentionEmailBookingUrl(props)}
+            href={mentionEmailButtonUrl(props)}
             style={{
               ...styles.button,
               textAlign: "center" as const,
@@ -147,7 +182,7 @@ function MentionEmailTemplate(props: MentionEmailProps) {
               marginBottom: "24px",
             }}
           >
-            View comments
+            {props.comments.length === 1 ? "View comment" : "View comments"}
           </Button>
 
           <Text style={{ marginTop: "24px", ...styles.p }}>
@@ -200,10 +235,13 @@ export const mentionEmailText = (props: MentionEmailProps) => `Hey${
 ${lead(props)}
 
 ${props.comments
-  .map((comment) => `${comment.authorName}:\n${comment.text}`)
+  .map(
+    (comment) =>
+      `${comment.authorName}:\n${
+        comment.text
+      }\nOpen this comment: ${mentionEmailCommentUrl(props, comment.noteId)}`
+  )
   .join("\n\n")}
-
-View comments: ${mentionEmailBookingUrl(props)}
 ${props.customEmailFooter ? `\n---\n${props.customEmailFooter}\n` : ""}
 Thanks,
 The Shelf Team
