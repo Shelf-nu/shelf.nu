@@ -43,21 +43,28 @@ export type MobileNotificationItem = {
   createdAt: string;
   /** Who mentioned the reader: a member's name or the former member text. */
   actorName: string;
-  /** The group the comment reached them through ("Admins"), else `null`. */
+  /**
+   * The group the comment reached them through ("Admins"), else `null`.
+   * Only set while `booking` is.
+   */
   groupName: string | null;
-  /** The booking the comment is on; `null` when the booking is gone. */
+  /**
+   * The booking the comment is on, while the reader may read its activity;
+   * `null` when they may not or it is gone. The row then names no booking.
+   */
   booking: { id: string; name: string } | null;
-  /** Short plain text, or `null` when the reader may no longer read it. */
+  /** Short plain text; only set while `booking` is. */
   excerpt: string | null;
 };
 
 /** What `GET /api/mobile/notifications` answers. */
 export type MobileNotificationsPayload = {
   items: MobileNotificationItem[];
-  page: number;
   perPage: number;
+  /** Every row the caller has in the workspace. */
   totalItems: number;
-  totalPages: number;
+  /** Pass as `cursor` for the next, older page; `null` on the last page. */
+  nextCursor: string | null;
   /** The caller's unread notifications in the workspace. */
   unreadCount: number;
 };
@@ -85,9 +92,12 @@ const NotificationsActionSchema = z.discriminatedUnion("intent", [
   z.object({ intent: z.literal("markAll") }),
 ]);
 
-/** Reads `page` and `perPage` from the query; bad values fall back. */
+/**
+ * Reads `cursor` and `perPage` from the query. A bad page size falls back to
+ * the default; a cursor the inbox did not write shows the newest page.
+ */
 const PagingSchema = z.object({
-  page: z.coerce.number().int().min(1).catch(1),
+  cursor: z.string().max(200).nullish().catch(null),
   perPage: z.coerce.number().int().catch(NOTIFICATION_INBOX_PER_PAGE),
 });
 
@@ -101,7 +111,7 @@ function errorResponse(cause: unknown, userId: string | undefined) {
 }
 
 /**
- * GET /api/mobile/notifications?orgId=&page=&perPage=
+ * GET /api/mobile/notifications?orgId=&cursor=&perPage=
  *
  * @returns {@link MobileNotificationsPayload}
  */
@@ -113,13 +123,18 @@ export async function loader({ request }: LoaderFunctionArgs) {
     const organizationId = await requireOrganizationAccess(request, user.id);
 
     const searchParams = new URL(request.url).searchParams;
-    const { page, perPage } = PagingSchema.parse({
-      page: searchParams.get("page") ?? undefined,
+    const { cursor, perPage } = PagingSchema.parse({
+      cursor: searchParams.get("cursor"),
       perPage: searchParams.get("perPage") ?? undefined,
     });
 
     const [inbox, unreadCount] = await Promise.all([
-      getNotificationInbox({ userId: user.id, organizationId, page, perPage }),
+      getNotificationInbox({
+        userId: user.id,
+        organizationId,
+        cursor,
+        perPage,
+      }),
       getUnreadNotificationCount({ userId: user.id, organizationId }),
     ]);
 
@@ -133,10 +148,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
         booking: item.booking,
         excerpt: item.excerpt,
       })),
-      page: inbox.page,
       perPage: inbox.perPage,
       totalItems: inbox.totalItems,
-      totalPages: inbox.totalPages,
+      nextCursor: inbox.nextCursor,
       unreadCount,
     };
     return data(payload);

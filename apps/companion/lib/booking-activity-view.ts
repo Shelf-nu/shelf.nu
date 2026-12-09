@@ -71,12 +71,19 @@ export function mentionWords(
   return (attributes) => mentionTagText(attributes, activity.mentionNames);
 }
 
+/**
+ * What a row says in place of a booking the reader can no longer open
+ * (they lost access, or it is gone). Such a row names no group and shows no
+ * excerpt either: the server sends neither.
+ */
+export const NO_BOOKING_TEXT = "a booking you can no longer open";
+
 /** One inbox row's text, split where the row sets words in bold. */
 export type NotificationRowText = {
   actor: string;
   /** "you", or the group the comment reached the reader through. */
   target: string;
-  /** The booking's name; null when the booking was deleted. */
+  /** The booking's name; null when the reader can no longer open it. */
   bookingName: string | null;
   /** The whole sentence, for screen readers. */
   sentence: string;
@@ -94,7 +101,7 @@ export function notificationRowText(
 ): NotificationRowText {
   const target = item.groupName ?? "you";
   const bookingName = item.booking?.name ?? null;
-  const where = bookingName ?? "a booking that was deleted";
+  const where = bookingName ?? NO_BOOKING_TEXT;
   return {
     actor: item.actorName,
     target,

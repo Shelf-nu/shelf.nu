@@ -90,14 +90,31 @@ test("an inbox row reads like the web inbox row", () => {
       ...item,
       unread: false,
       groupName: "Admins",
-      booking: null,
     }).sentence,
-    "ZZ Author mentioned Admins on a booking that was deleted"
+    "ZZ Author mentioned Admins on ZZ Camera kit"
+  );
+  // A booking the reader can no longer open: no name, group or excerpt.
+  assert.deepEqual(
+    notificationRowText({
+      ...item,
+      groupName: null,
+      booking: null,
+      excerpt: null,
+    }),
+    {
+      actor: "ZZ Author",
+      target: "you",
+      bookingName: null,
+      sentence:
+        "Unread: ZZ Author mentioned you on a booking you can no longer open",
+      excerpt: null,
+    }
   );
 });
 
 test("the count answers carry the numbers the screens read", () => {
   assert.equal(contract.notifications.unreadCount, 1);
+  assert.equal(contract.notifications.nextCursor, null);
   assert.equal(unreadBadgeText(contract.unreadCount.unreadCount), "1");
   assert.equal(contract.notificationOpen.bookingId, "booking-1");
   assert.equal(typeof contract.notificationsMarked.marked, "number");

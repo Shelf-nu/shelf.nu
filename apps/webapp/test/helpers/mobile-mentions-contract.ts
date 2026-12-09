@@ -53,10 +53,9 @@ export type MobileMentionsContract = {
       booking: { id: string; name: string } | null;
       excerpt: string | null;
     }[];
-    page: number;
     perPage: number;
     totalItems: number;
-    totalPages: number;
+    nextCursor: string | null;
     unreadCount: number;
   };
   notificationOpen: { bookingId: string | null };

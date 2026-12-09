@@ -5,8 +5,9 @@
  * Opened from the bell in the Home header. Tapping an unread row marks it
  * read on the server (`intent: "open"`, which answers the booking from the
  * stored row) and opens that booking's activity; a read row opens it
- * directly. "Mark all as read" marks every row. A row whose booking was
- * deleted opens nothing.
+ * directly. "Mark all as read" marks every row. A row for a booking the
+ * reader can no longer open names none and opens nothing; tapping it marks
+ * it read. Older rows load by the cursor the server answers.
  *
  * @see {@link file://../../../webapp/app/routes/api+/mobile+/notifications.ts}
  * @see {@link file://../../lib/booking-activity-view.ts} the row text
@@ -24,7 +25,10 @@ import { useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { api, type NotificationItem } from "@/lib/api";
-import { notificationRowText } from "@/lib/booking-activity-view";
+import {
+  NO_BOOKING_TEXT,
+  notificationRowText,
+} from "@/lib/booking-activity-view";
 import { borderRadius, fontSize, spacing } from "@/lib/constants";
 import { createStyles } from "@/lib/create-styles";
 import { pushIntoTab } from "@/lib/navigation";
@@ -43,8 +47,8 @@ export default function NotificationsScreen() {
 /** The inbox as loaded so far. */
 type Inbox = {
   items: NotificationItem[];
-  page: number;
-  totalPages: number;
+  /** Where the next, older page starts; null once the last page is in. */
+  nextCursor: string | null;
   unreadCount: number;
 };
 
@@ -58,13 +62,16 @@ function NotificationsContent() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
 
-  /** Reads one page; page 1 replaces the list, later pages append. */
+  /**
+   * Reads one page. Without a cursor, the newest page replaces the list;
+   * with one, the next older page is appended.
+   */
   const loadPage = useCallback(
-    async (page: number) => {
+    async (cursor: string | null) => {
       if (!orgId) return;
       const { data, error: loadError } = await api.notificationsInbox(
         orgId,
-        page
+        cursor
       );
       if (!data) {
         setError(loadError ?? "Could not load your notifications.");
@@ -73,11 +80,10 @@ function NotificationsContent() {
       setError(null);
       setInbox((current) => ({
         items:
-          page === 1 || !current
+          cursor === null || !current
             ? data.items
             : [...current.items, ...data.items],
-        page: data.page,
-        totalPages: data.totalPages,
+        nextCursor: data.nextCursor,
         unreadCount: data.unreadCount,
       }));
     },
@@ -86,20 +92,20 @@ function NotificationsContent() {
 
   useFocusEffect(
     useCallback(() => {
-      void loadPage(1);
+      void loadPage(null);
     }, [loadPage])
   );
 
   const refresh = useCallback(async () => {
     setIsRefreshing(true);
-    await loadPage(1);
+    await loadPage(null);
     setIsRefreshing(false);
   }, [loadPage]);
 
   const loadMore = useCallback(async () => {
-    if (!inbox || isLoadingMore || inbox.page >= inbox.totalPages) return;
+    if (!inbox || isLoadingMore || inbox.nextCursor === null) return;
     setIsLoadingMore(true);
-    await loadPage(inbox.page + 1);
+    await loadPage(inbox.nextCursor);
     setIsLoadingMore(false);
   }, [inbox, isLoadingMore, loadPage]);
 
@@ -121,7 +127,16 @@ function NotificationsContent() {
   const open = useCallback(
     async (item: NotificationItem) => {
       if (!orgId) return;
-      let bookingId = item.booking?.id ?? null;
+      if (!item.booking) {
+        // A booking the reader can no longer open: the tap only marks the
+        // row read, as the web row's own button does.
+        if (item.unread) {
+          showRead(item.id);
+          await api.markNotificationRead(orgId, item.id);
+        }
+        return;
+      }
+      let bookingId: string | null = item.booking.id;
       if (item.unread) {
         showRead(item.id);
         // The booking to open comes from the stored row on the server.
@@ -149,7 +164,7 @@ function NotificationsContent() {
         : current
     );
     await api.markAllNotificationsRead(orgId);
-    await loadPage(1);
+    await loadPage(null);
   }, [orgId, loadPage]);
 
   if (!inbox) {
@@ -160,7 +175,7 @@ function NotificationsContent() {
             <Text style={styles.message}>{error}</Text>
             <TouchableOpacity
               style={styles.retryButton}
-              onPress={() => void loadPage(1)}
+              onPress={() => void loadPage(null)}
               accessibilityRole="button"
             >
               <Text style={styles.retryText}>Try again</Text>
@@ -266,7 +281,7 @@ const NotificationRow = memo(function NotificationRow({
           {text.bookingName ? (
             <Text style={styles.bold}>{text.bookingName}</Text>
           ) : (
-            <Text style={styles.italic}>a booking that was deleted</Text>
+            <Text style={styles.italic}>{NO_BOOKING_TEXT}</Text>
           )}
         </Text>
         {text.excerpt ? (

@@ -76,13 +76,16 @@ export const notificationsApi = {
       { method: "PUT", body: JSON.stringify(changes) }
     ),
 
-  /** One page of the caller's inbox in the workspace, with the unread count. */
-  notificationsInbox: (orgId: string, page = 1) =>
+  /**
+   * One page of the caller's inbox in the workspace, newest first, with the
+   * unread count. Without a cursor, the newest page; with the previous
+   * page's `nextCursor`, the page after it.
+   */
+  notificationsInbox: (orgId: string, cursor?: string | null) =>
     apiFetch<NotificationsResponse>(
-      `/api/mobile/notifications?${new URLSearchParams({
-        orgId,
-        page: String(page),
-      }).toString()}`
+      `/api/mobile/notifications?${new URLSearchParams(
+        cursor ? { orgId, cursor } : { orgId }
+      ).toString()}`
     ),
 
   /** The caller's unread count in the workspace. */
@@ -103,6 +106,16 @@ export const notificationsApi = {
       {
         method: "POST",
         body: JSON.stringify({ intent: "open", notificationId }),
+      }
+    ),
+
+  /** Marks one row of the caller's inbox read, without opening anything. */
+  markNotificationRead: (orgId: string, notificationId: string) =>
+    apiFetch<MarkedNotificationsResponse>(
+      `/api/mobile/notifications?${new URLSearchParams({ orgId }).toString()}`,
+      {
+        method: "POST",
+        body: JSON.stringify({ intent: "markRead", notificationId }),
       }
     ),
 

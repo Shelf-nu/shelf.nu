@@ -49,10 +49,9 @@
         "excerpt": "Can you check this, @ZZ Reader?"
       }
     ],
-    "page": 1,
     "perPage": 20,
     "totalItems": 1,
-    "totalPages": 1,
+    "nextCursor": null,
     "unreadCount": 1
   },
   "notificationOpen": { "bookingId": "booking-1" },

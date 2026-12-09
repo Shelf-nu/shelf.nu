@@ -2304,11 +2304,17 @@ export type NotificationItem = {
   createdAt: string;
   /** Who mentioned the reader. */
   actorName: string;
-  /** The group the comment reached them through ("Admins"), else null. */
+  /**
+   * The group the comment reached them through ("Admins"), else null. Only
+   * set while `booking` is.
+   */
   groupName: string | null;
-  /** The booking the comment is on; null when it is gone. */
+  /**
+   * The booking the comment is on, while the reader may read its activity;
+   * null when they may not or it is gone.
+   */
   booking: { id: string; name: string } | null;
-  /** Short plain text; null when the reader may no longer read it. */
+  /** Short plain text; only set while `booking` is. */
   excerpt: string | null;
 };
 
@@ -2319,10 +2325,10 @@ export type NotificationItem = {
  */
 export type NotificationsResponse = {
   items: NotificationItem[];
-  page: number;
   perPage: number;
   totalItems: number;
-  totalPages: number;
+  /** Pass as `cursor` for the next, older page; null on the last page. */
+  nextCursor: string | null;
   unreadCount: number;
 };
 

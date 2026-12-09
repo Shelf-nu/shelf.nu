@@ -94,6 +94,7 @@ beforeEach(() => {
   const { unreadCount, items, ...paging } = contract.notifications;
   vi.mocked(getNotificationInbox).mockResolvedValue({
     ...paging,
+    isFirstPage: true,
     items: items.map((item) => ({
       ...item,
       createdAt: new Date(item.createdAt),
@@ -107,7 +108,9 @@ describe("GET /api/mobile/notifications", () => {
     const { status, body } = answerOf(
       await loader(
         createLoaderArgs({
-          request: new Request(`${BASE_URL}?orgId=${ORG}&page=2&perPage=5`),
+          request: new Request(
+            `${BASE_URL}?orgId=${ORG}&cursor=abc_123&perPage=5`
+          ),
         })
       )
     );
@@ -117,7 +120,7 @@ describe("GET /api/mobile/notifications", () => {
     expect(getNotificationInbox).toHaveBeenCalledWith({
       userId: CALLER,
       organizationId: ORG,
-      page: 2,
+      cursor: "abc_123",
       perPage: 5,
     });
     expect(getUnreadNotificationCount).toHaveBeenCalledWith({
@@ -126,16 +129,46 @@ describe("GET /api/mobile/notifications", () => {
     });
   });
 
-  it("reads the first page for a page that is not a number", async () => {
+  it("reads the newest page without a cursor, and the default size for a bad one", async () => {
     await loader(
       createLoaderArgs({
-        request: new Request(`${BASE_URL}?orgId=${ORG}&page=abc`),
+        request: new Request(`${BASE_URL}?orgId=${ORG}&perPage=abc`),
       })
     );
 
     expect(getNotificationInbox).toHaveBeenCalledWith(
-      expect.objectContaining({ page: 1, perPage: 20 })
+      expect.objectContaining({ cursor: null, perPage: 20 })
     );
+  });
+
+  it("names no booking, group or excerpt on a row the reader can no longer open", async () => {
+    vi.mocked(getNotificationInbox).mockResolvedValue({
+      items: [
+        {
+          id: "notification-2",
+          unread: true,
+          createdAt: new Date("2026-12-09T09:00:00.000Z"),
+          actorName: "ZZ Author",
+          groupName: null,
+          booking: null,
+          excerpt: null,
+        },
+      ],
+      totalItems: 1,
+      perPage: 20,
+      nextCursor: null,
+      isFirstPage: true,
+    });
+
+    const { body } = answerOf(
+      await loader(
+        createLoaderArgs({ request: new Request(`${BASE_URL}?orgId=${ORG}`) })
+      )
+    );
+
+    expect(body).toMatchObject({
+      items: [{ booking: null, groupName: null, excerpt: null }],
+    });
   });
 
   it("reads nothing for a workspace the caller is not a member of", async () => {
