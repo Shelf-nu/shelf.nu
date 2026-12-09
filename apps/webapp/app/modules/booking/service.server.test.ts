@@ -9746,13 +9746,25 @@ describe("checkinBooking", () => {
       .mocked(scheduler.sendAfter)
       .mockRejectedValueOnce(new Error("queue down"));
 
-    await expect(checkinBooking(mockCheckinParams)).resolves.toBeDefined();
+    const logged = vitest.spyOn(Logger, "error").mockImplementation(() => {});
+    try {
+      await expect(checkinBooking(mockCheckinParams)).resolves.toBeDefined();
 
-    expect(
-      vitest
-        .mocked(getBookingNotificationRecipients)
-        .mock.calls.some(([args]) => args.eventType === "CHECKIN")
-    ).toBe(true);
+      expect(scheduler.sendAfter).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ eventType: "booking-auto-archive-handler" }),
+        expect.any(Object),
+        expect.any(Date)
+      );
+      expect(logged).toHaveBeenCalled();
+      expect(
+        vitest
+          .mocked(getBookingNotificationRecipients)
+          .mock.calls.some(([args]) => args.eventType === "CHECKIN")
+      ).toBe(true);
+    } finally {
+      logged.mockRestore();
+    }
   });
 
   it("stores the auto-archive job only while the checked-in booking is unchanged", async () => {
@@ -29051,18 +29063,15 @@ describe("booking emails name who acted", () => {
       }
     });
 
-    it.each([
-      ["under an hour", 59],
-      ["more than an hour", 120],
-    ])(
-      "completes the check-out when its job cannot be queued with %s left",
-      async (_label, minutesLeft) => {
-        const reserved = mockReservedBookingEndingSoon(minutesLeft);
-        // why: the job queue is down after the check-out committed.
-        vitest
-          .mocked(scheduler.sendAfter)
-          .mockRejectedValueOnce(new Error("queue down"));
+    it("completes the check-out and still sends the reminder when the overdue job cannot be queued", async () => {
+      const reserved = mockReservedBookingEndingSoon(59);
+      const logged = vitest.spyOn(Logger, "error").mockImplementation(() => {});
+      // why: the job queue is down after the check-out committed.
+      vitest
+        .mocked(scheduler.sendAfter)
+        .mockRejectedValueOnce(new Error("queue down"));
 
+      try {
         await expect(
           checkoutBooking({
             id: "booking-1",
@@ -29074,8 +29083,57 @@ describe("booking emails name who acted", () => {
             provenance: { surface: "web", method: "quick" },
           })
         ).resolves.toBeDefined();
+
+        expect(scheduler.sendAfter).toHaveBeenCalledWith(
+          "booking-queue",
+          expect.objectContaining({
+            eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueHandler,
+          }),
+          {},
+          expect.any(Date)
+        );
+        expect(logged).toHaveBeenCalled();
+        // A queue failure is not another request owning the reminder.
+        expectSubjects(["🔔 Checkin reminder (Test Booking) - shelf.nu"]);
+      } finally {
+        logged.mockRestore();
       }
-    );
+    });
+
+    it("completes the check-out when the check-in reminder job cannot be queued", async () => {
+      const reserved = mockReservedBookingEndingSoon(120);
+      const logged = vitest.spyOn(Logger, "error").mockImplementation(() => {});
+      // why: the job queue is down after the check-out committed.
+      vitest
+        .mocked(scheduler.sendAfter)
+        .mockRejectedValueOnce(new Error("queue down"));
+
+      try {
+        await expect(
+          checkoutBooking({
+            id: "booking-1",
+            organizationId: "org-1",
+            hints: mockClientHints,
+            from: reserved.from,
+            to: reserved.to,
+            userId: "user-1",
+            provenance: { surface: "web", method: "quick" },
+          })
+        ).resolves.toBeDefined();
+
+        expect(scheduler.sendAfter).toHaveBeenCalledWith(
+          "booking-queue",
+          expect.objectContaining({
+            eventType: BOOKING_SCHEDULER_EVENTS_ENUM.checkinReminder,
+          }),
+          {},
+          expect.any(Date)
+        );
+        expect(logged).toHaveBeenCalled();
+      } finally {
+        logged.mockRestore();
+      }
+    });
 
     it("emails but does not push the custodian who checks out themself", async () => {
       const reserved = mockReservedBookingEndingSoon();
@@ -29491,6 +29549,15 @@ describe("scheduleNextBookingJob with an expected state", () => {
       {},
       new Date(now.getTime() + 30_000)
     );
+  });
+
+  it("cancels the published job when its id cannot be stored", async () => {
+    // why: the database fails after the queue accepted the job.
+    //@ts-expect-error missing vitest type
+    db.booking.updateMany.mockRejectedValueOnce(new Error("db down"));
+
+    await expect(scheduleNextBookingJob(job)).rejects.toThrow();
+    expect(scheduler.cancel).toHaveBeenCalledWith("job-2");
   });
 
   it("publishes a later job at its own time", async () => {
