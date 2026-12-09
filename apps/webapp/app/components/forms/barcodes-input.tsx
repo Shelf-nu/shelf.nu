@@ -134,10 +134,18 @@ const BarcodesInput = forwardRef<BarcodesInputRef, BarcodesInputProps>(
     const filledBarcodeCount = barcodes.filter((b) => b.value.trim()).length;
     const atBarcodeLimit = filledBarcodeCount >= MAX_BARCODES_PER_ITEM;
     const limitHintId = useId();
+    const listErrorId = useId();
 
     // Get server-side validation errors from action data
     const actionData = useActionData<{ error?: any }>();
     const serverValidationErrors = getValidationErrors(actionData?.error);
+    // A refusal for the barcode list as a whole, such as too many.
+    const listError = serverValidationErrors?.barcodes?.message;
+    // The add button is described by the limit hint and the list refusal.
+    const addButtonDescribedBy =
+      [atBarcodeLimit && limitHintId, listError && listErrorId]
+        .filter(Boolean)
+        .join(" ") || undefined;
 
     // Reset cleared server errors when we get new action data (e.g., after form submission)
     useEffect(() => {
@@ -388,7 +396,7 @@ const BarcodesInput = forwardRef<BarcodesInputRef, BarcodesInputProps>(
           variant="link"
           type="button"
           disabled={disabled || atBarcodeLimit}
-          aria-describedby={atBarcodeLimit ? limitHintId : undefined}
+          aria-describedby={addButtonDescribedBy}
           onClick={() => {
             setBarcodes((prev) => [
               ...prev,
@@ -407,10 +415,9 @@ const BarcodesInput = forwardRef<BarcodesInputRef, BarcodesInputProps>(
             An item can have up to {MAX_BARCODES_PER_ITEM} barcodes.
           </p>
         ) : null}
-        {/* A refusal for the barcode list as a whole, such as too many. */}
-        {serverValidationErrors?.barcodes?.message ? (
-          <p role="alert" className="text-sm text-error-500">
-            {serverValidationErrors.barcodes.message}
+        {listError ? (
+          <p id={listErrorId} role="alert" className="text-sm text-error-500">
+            {listError}
           </p>
         ) : null}
       </div>

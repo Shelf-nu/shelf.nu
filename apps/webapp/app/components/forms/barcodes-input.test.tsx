@@ -81,8 +81,10 @@ describe("BarcodesInput barcode limit", () => {
 
     renderInput(filledRows(3));
 
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "An item can have up to 100 barcodes."
-    );
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("An item can have up to 100 barcodes.");
+    expect(
+      screen.getByRole("button", { name: /add another barcode/i })
+    ).toHaveAttribute("aria-describedby", alert.id);
   });
 });

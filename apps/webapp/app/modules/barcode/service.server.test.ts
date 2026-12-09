@@ -26,6 +26,8 @@ import {
 vitest.mock("~/database/db.server", () => ({
   db: {
     $transaction: vitest.fn(),
+    // Adding one barcode locks the asset or kit row first.
+    $queryRaw: vitest.fn().mockResolvedValue([]),
     // The org guards look the target up by id + organizationId. Default:
     // every requested id is found, i.e. it belongs to the caller's workspace.
     asset: {
@@ -88,6 +90,18 @@ const mockCreateParams = {
 describe("createBarcode", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
+  });
+
+  it("locks the item before counting its barcodes", async () => {
+    await createBarcode(mockCreateParams);
+
+    const lockOrder = (db.$queryRaw as ReturnType<typeof vitest.fn>).mock
+      .invocationCallOrder[0];
+    const countOrder = (db.barcode.count as ReturnType<typeof vitest.fn>).mock
+      .invocationCallOrder[0];
+    expect(lockOrder).toBeLessThan(countOrder);
+    // The count runs on the transaction that holds the lock.
+    expect(mockTransaction).toHaveBeenCalledWith(expect.any(Function));
   });
 
   it("refuses a barcode on an item that already holds the limit", async () => {
@@ -1422,6 +1436,26 @@ describe("parseBarcodesFromImportData", () => {
 
   beforeEach(() => {
     vitest.clearAllMocks();
+  });
+
+  it("refuses an asset with more barcodes than it may hold", async () => {
+    const values = Array.from({ length: 101 }, (_, i) => `CODE-${1000 + i}`);
+
+    const error = await parseBarcodesFromImportData({
+      data: [
+        {
+          key: "asset-1",
+          title: "ZZ Big Asset",
+          barcode_Code128: values.join(","),
+        },
+      ] as never,
+      userId: "user-1",
+      organizationId: "org-1",
+    }).catch((e) => e);
+
+    expect(error).toBeInstanceOf(ShelfError);
+    expect(error.status).toBe(400);
+    expect(error.message).toContain("up to 100");
   });
 
   it("should parse barcodes from import data successfully", async () => {
