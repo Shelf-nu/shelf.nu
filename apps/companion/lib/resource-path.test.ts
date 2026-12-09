@@ -42,6 +42,19 @@ test("a detail path names its resource and id, however deep the web path is", ()
   });
 });
 
+test("a booking's activity path names the booking and its activity", () => {
+  assert.deepEqual(matchResourcePath(["bookings", "bk_1", "activity"]), {
+    resource: "bookings",
+    id: "bk_1",
+    section: "activity",
+  });
+  // Any other page under the booking names the booking itself.
+  assert.deepEqual(matchResourcePath(["bookings", "bk_1", "overview"]), {
+    resource: "bookings",
+    id: "bk_1",
+  });
+});
+
 test("a kit is a kit under both its own prefix and the assets prefix", () => {
   assert.deepEqual(matchResourcePath(["kits", "kt_1"]), {
     resource: "kits",
@@ -136,6 +149,14 @@ test("a delivered link maps to its native screen, keeping the query", () => {
       "/bookings/bk_1?orgId=org_b",
     ],
     ["https://app.shelf.nu/bookings", "/bookings"],
+    [
+      "https://app.shelf.nu/bookings/bk_1/activity",
+      "/bookings/activity?id=bk_1",
+    ],
+    [
+      "https://app.shelf.nu/bookings/bk_1/activity?orgId=org_b",
+      "/bookings/activity?id=bk_1&orgId=org_b",
+    ],
     ["https://app.shelf.nu/audits/au_1/overview", "/audits/au_1"],
     ["https://app.shelf.nu/audits", "/audits"],
     ["https://app.shelf.nu/qr/qr_1", "/"],

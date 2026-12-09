@@ -26,9 +26,45 @@ import type {
   ModelRequestMutationResponse,
   BookingTagsResponse,
   CalendarBookingsResponse,
+  BookingActivityResponse,
+  BookingCommentResponse,
+  MentionCandidatesResponse,
 } from "./types";
 
 export const bookingsApi = {
+  /** A booking's comments and system notes, newest first. */
+  bookingActivity: (bookingId: string, orgId: string) =>
+    apiFetch<BookingActivityResponse>(
+      mobilePaths.bookingActivity(bookingId, orgId)
+    ),
+
+  /**
+   * Writes a comment on a booking. `content` holds a placeholder (`@[0]`)
+   * for each mention and `mentions[n]` the id it stands for, as built by
+   * `buildCommentSubmission` (`lib/mentions.ts`).
+   */
+  addBookingComment: (
+    bookingId: string,
+    orgId: string,
+    comment: { content: string; mentions: string[] }
+  ) =>
+    apiFetch<BookingCommentResponse>(
+      mobilePaths.bookingActivity(bookingId, orgId),
+      {
+        method: "POST",
+        body: JSON.stringify(comment),
+        // why: not retried. Each call writes a comment and notifies the
+        // people it mentions, so a retried request could do both twice.
+        retry: false,
+      }
+    ),
+
+  /** Who the caller may mention in a comment on the booking. */
+  bookingMentionCandidates: (bookingId: string, orgId: string) =>
+    apiFetch<MentionCandidatesResponse>(
+      mobilePaths.bookingMentionCandidates(bookingId, orgId)
+    ),
+
   /**
    * Bookings overlapping a date window, for the calendar view. Ranges are
    * inclusive on both ends; the server caps the window it will answer.

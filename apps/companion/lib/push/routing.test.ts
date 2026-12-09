@@ -38,6 +38,43 @@ test("a booking push opens the booking in the Bookings tab", () => {
   });
 });
 
+test("a mention push opens the booking's activity in the mention's workspace", () => {
+  assert.deepEqual(
+    resolvePushRoute(
+      payload({
+        url: "/bookings/bk_1/activity?orgId=org_b",
+        category: "mentions",
+        organizationId: "org_b",
+      })
+    ),
+    {
+      tabRoot: "/(tabs)/bookings",
+      href: "/(tabs)/bookings/activity?id=bk_1",
+      organizationId: "org_b",
+    }
+  );
+});
+
+test("a mention push from a server that links the booking itself opens the booking", () => {
+  assert.deepEqual(
+    resolvePushRoute(
+      payload({ url: "/bookings/bk_1?orgId=org_a", category: "mentions" })
+    ),
+    {
+      tabRoot: "/(tabs)/bookings",
+      href: "/(tabs)/bookings/bk_1",
+      organizationId: "org_a",
+    }
+  );
+});
+
+test("the activity screen's own name is never read as a booking id", () => {
+  assert.equal(
+    resolvePushRoute(payload({ url: "/bookings/activity?orgId=org_a" })),
+    null
+  );
+});
+
 test("an audit push opens the audit, from its overview path or its bare path", () => {
   const expected = {
     tabRoot: "/(tabs)/audits",

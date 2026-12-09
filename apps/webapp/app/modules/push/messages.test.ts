@@ -294,6 +294,16 @@ describe("mention push through a group", () => {
   });
 });
 
+describe("mention push link", () => {
+  it("opens the booking's activity in the mention's workspace", () => {
+    // A companion build without an activity screen reads any path under
+    // `/bookings/:id/` as the booking itself, so this stays safe for it.
+    expect(MESSAGES.BOOKING_MENTION.url).toBe(
+      `/bookings/${BOOKING.bookingId}/activity?orgId=${BOOKING.organizationId}`
+    );
+  });
+});
+
 describe("overdue reminder push", () => {
   it("says the booking is still overdue and when it was due", () => {
     expect(MESSAGES.BOOKING_OVERDUE_REMINDER).toEqual({

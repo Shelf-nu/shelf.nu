@@ -1,0 +1,74 @@
+/**
+ * The sample payloads of the mobile mention and notification routes, read
+ * from the file the companion's tests also read
+ * (`apps/companion/lib/api/contracts/mentions.json`).
+ *
+ * A route test answers with the sample's data and must emit exactly the
+ * sample; the companion feeds the same sample to the code that reads it. A
+ * payload change that updates one side only fails the other side's test.
+ *
+ * @see {@link file://../../../companion/lib/api/contracts/mentions.json}
+ */
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+const CONTRACT_PATH = fileURLToPath(
+  new URL("../../../companion/lib/api/contracts/mentions.json", import.meta.url)
+);
+
+/** One note of the booking activity sample. */
+type ContractNote = {
+  id: string;
+  content: string;
+  type: "COMMENT" | "UPDATE";
+  createdAt: string;
+  user: {
+    id: string;
+    displayName: string | null;
+    firstName: string | null;
+    lastName: string | null;
+  } | null;
+};
+
+/** The samples, one per route answer. */
+export type MobileMentionsContract = {
+  bookingActivity: {
+    notes: ContractNote[];
+    mentionNames: Record<string, string>;
+    unreadMentions: number;
+    canComment: boolean;
+  };
+  bookingComment: { note: { id: string } };
+  mentionCandidates: {
+    users: { id: string; name: string }[];
+    groups: { id: string; name: string; description: string }[];
+  };
+  notifications: {
+    items: {
+      id: string;
+      unread: boolean;
+      createdAt: string;
+      actorName: string;
+      groupName: string | null;
+      booking: { id: string; name: string } | null;
+      excerpt: string | null;
+    }[];
+    page: number;
+    perPage: number;
+    totalItems: number;
+    totalPages: number;
+    unreadCount: number;
+  };
+  notificationOpen: { bookingId: string | null };
+  notificationsMarked: { marked: number };
+  unreadCount: { unreadCount: number };
+  markRecordRead: { marked: number };
+};
+
+/** Reads the samples fresh, so a test cannot change them for the next. */
+export function mobileMentionsContract(): MobileMentionsContract {
+  const { $comment: _comment, ...samples } = JSON.parse(
+    readFileSync(CONTRACT_PATH, "utf8")
+  ) as MobileMentionsContract & { $comment: string };
+  return samples;
+}

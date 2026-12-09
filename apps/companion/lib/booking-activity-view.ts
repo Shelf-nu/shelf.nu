@@ -1,0 +1,118 @@
+/**
+ * What the phone shows for a booking's activity and the Notifications inbox,
+ * read from the mobile API answers.
+ *
+ * Every answer is read through a function with a declared parameter type, so
+ * a renamed field is a build error here, and the tests feed these functions
+ * the samples the webapp's route tests check the routes against
+ * (`lib/api/contracts/mentions.json`).
+ *
+ * The inbox sentence MIRRORS the row of the web inbox
+ * (`apps/webapp/app/routes/_layout+/notifications.tsx`, `NotificationRow`):
+ * "<actor> mentioned you|<group> on <booking>". Display only. Extraction
+ * target: `@shelf/labels`.
+ *
+ * Pure on purpose (no React Native, Expo or `@/` imports) so `node:test` can
+ * load it.
+ *
+ * @see {@link file://./booking-activity-view.test.ts}
+ * @see {@link file://../app/(tabs)/bookings/activity.tsx}
+ * @see {@link file://../app/(tabs)/notifications.tsx}
+ */
+import type {
+  BookingActivityNote,
+  BookingActivityResponse,
+  NotificationItem,
+} from "./api/types";
+import { mentionTagText } from "./mentions";
+import { formatPersonName } from "./person-name";
+
+/** One note of the activity, ready to render. */
+export type ActivityRow = {
+  id: string;
+  /** A system note (a change the app or the web recorded). */
+  isUpdate: boolean;
+  /** The comment's author, or "System" for a system note. */
+  authorName: string;
+  createdAt: string;
+  /** The stored Markdoc, read by `markdocToSegments` with {@link mentionWords}. */
+  content: string;
+};
+
+/**
+ * The rows of a booking's activity, newest first as the server sends them.
+ *
+ * @param activity - The activity answer
+ * @returns One row per note
+ */
+export function toActivityRows(
+  activity: BookingActivityResponse
+): ActivityRow[] {
+  return activity.notes.map((note: BookingActivityNote) => ({
+    id: note.id,
+    isUpdate: note.type === "UPDATE",
+    authorName: note.user ? formatPersonName(note.user) ?? "User" : "System",
+    createdAt: note.createdAt,
+    content: note.content,
+  }));
+}
+
+/**
+ * The words for the mention tags of one activity answer, for
+ * `NoteTextFormatters.mention`.
+ *
+ * @param activity - The activity answer, whose `mentionNames` name every
+ *   mentioned user id
+ * @returns A reader for a tag's attributes
+ */
+export function mentionWords(
+  activity: Pick<BookingActivityResponse, "mentionNames">
+): (attributes: { id?: string; group?: string }) => string | null {
+  return (attributes) => mentionTagText(attributes, activity.mentionNames);
+}
+
+/** One inbox row's text, split where the row sets words in bold. */
+export type NotificationRowText = {
+  actor: string;
+  /** "you", or the group the comment reached the reader through. */
+  target: string;
+  /** The booking's name; null when the booking was deleted. */
+  bookingName: string | null;
+  /** The whole sentence, for screen readers. */
+  sentence: string;
+  excerpt: string | null;
+};
+
+/**
+ * The text of one inbox row, as the web inbox words it.
+ *
+ * @param item - One row of the inbox answer
+ * @returns The parts and the whole sentence
+ */
+export function notificationRowText(
+  item: NotificationItem
+): NotificationRowText {
+  const target = item.groupName ?? "you";
+  const bookingName = item.booking?.name ?? null;
+  const where = bookingName ?? "a booking that was deleted";
+  return {
+    actor: item.actorName,
+    target,
+    bookingName,
+    sentence: `${item.unread ? "Unread: " : ""}${
+      item.actorName
+    } mentioned ${target} on ${where}`,
+    excerpt: item.excerpt,
+  };
+}
+
+/**
+ * The count a badge shows: nothing for zero, "99+" past 99.
+ *
+ * @param count - The unread count
+ * @returns The badge text, or null to show no badge
+ */
+export function unreadBadgeText(count: number): string | null {
+  if (!Number.isFinite(count) || count <= 0) return null;
+  return count > 99 ? "99+" : String(Math.floor(count));
+}

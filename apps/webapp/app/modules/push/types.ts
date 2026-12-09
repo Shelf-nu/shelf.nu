@@ -53,10 +53,11 @@ export type NotificationPreferenceKey =
   (typeof NOTIFICATION_PREFERENCE_KEYS)[number];
 
 /**
- * The Android notification channel each category's pushes are sent on. A
- * phone drops a push sent on a channel its build never created, so a category
- * is sent on a channel every installed build has. `mentions` shares the
- * `bookings` channel: the companion creates no channel of its own for it.
+ * The Android channel a category falls back to on a device that has not
+ * reported creating the category's own channel. A phone drops (or files under
+ * its default channel) a push sent on a channel its app never created, so the
+ * fallback is a channel every installed build has. `mentions` falls back to
+ * `bookings`: builds that predate the `mentions` channel only have that one.
  */
 export const PUSH_ANDROID_CHANNELS: Record<PushCategory, string> = {
   bookings: "bookings",
@@ -64,6 +65,26 @@ export const PUSH_ANDROID_CHANNELS: Record<PushCategory, string> = {
   stockAndReminders: "stockAndReminders",
   mentions: "bookings",
 };
+
+/**
+ * The Android channel to send a category's push on, for one device. Every
+ * channel id is a category name. A device that reported creating the
+ * category's own channel at registration (`PushToken.channels`) gets it;
+ * any other device, an iOS one or one whose app reports no channels, gets
+ * the fallback in {@link PUSH_ANDROID_CHANNELS}.
+ *
+ * @param category - The push's category
+ * @param deviceChannels - The channel ids the device reported
+ * @returns The channel id to put on the message
+ */
+export function pushAndroidChannel(
+  category: PushCategory,
+  deviceChannels: readonly string[]
+): string {
+  return deviceChannels.includes(category)
+    ? category
+    : PUSH_ANDROID_CHANNELS[category];
+}
 
 /**
  * One push event, addressed to people rather than devices. The worker turns it

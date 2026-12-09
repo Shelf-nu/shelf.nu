@@ -82,6 +82,16 @@ describe("mobilePaths", () => {
     ],
     ["kit", (id) => mobilePaths.kit(id, "org_1"), ["kits"]],
     [
+      "bookingActivity",
+      (id) => mobilePaths.bookingActivity(id, "org_1"),
+      ["bookings"],
+    ],
+    [
+      "bookingMentionCandidates",
+      (id) => mobilePaths.bookingMentionCandidates(id, "org_1"),
+      ["bookings"],
+    ],
+    [
       "assetBookings",
       (id) => mobilePaths.assetBookings(id, "org_1"),
       ["assets"],
@@ -126,6 +136,14 @@ describe("mobilePaths", () => {
     assert.equal(
       mobilePaths.bookingModelRequests("bk_1", "org_1"),
       "/api/mobile/bookings/bk_1/model-requests?orgId=org_1"
+    );
+    assert.equal(
+      mobilePaths.bookingActivity("bk_1", "org_1"),
+      "/api/mobile/bookings/bk_1/activity?orgId=org_1"
+    );
+    assert.equal(
+      mobilePaths.bookingMentionCandidates("bk_1", "org_1"),
+      "/api/mobile/bookings/bk_1/mention-candidates?orgId=org_1"
     );
   });
 

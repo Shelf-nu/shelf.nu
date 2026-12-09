@@ -2206,6 +2206,12 @@ export type RegisterPushTokenPayload = {
   deviceName: string | null;
   /** This build's version, at most 20 characters; null when unknown. */
   appVersion: string | null;
+  /**
+   * The Android notification channels this app created, by id. The server
+   * sends a category on its own channel only when it is listed here. Empty
+   * on iOS.
+   */
+  channels: string[];
 };
 
 /** Answer of both `POST` and `DELETE /api/mobile/push-token`. */
@@ -2229,3 +2235,102 @@ export type NotificationPreferencesResponse = {
 export type UpdateNotificationPreferencesResponse = {
   preferences: NotificationPreferences;
 };
+
+// ── Mentions and the notifications inbox ───────────────
+//
+// Sample answers of every route below live in `./contracts/mentions.json`,
+// which the webapp's route tests also read: change a route's payload and the
+// sample together.
+
+/**
+ * One note of a booking's activity.
+ *
+ * @see {@link file://../../../webapp/app/routes/api+/mobile+/bookings.$bookingId.activity.ts}
+ */
+export type BookingActivityNote = {
+  id: string;
+  /** Stored Markdoc; a comment may hold `{% mention ... /%}` tags. */
+  content: string;
+  type: "COMMENT" | "UPDATE";
+  createdAt: string;
+  /** The author of a comment; null for a system note. */
+  user: {
+    id: string;
+    displayName: string | null;
+    firstName: string | null;
+    lastName: string | null;
+  } | null;
+};
+
+/** Answer of `GET /api/mobile/bookings/:bookingId/activity`. */
+export type BookingActivityResponse = {
+  /** Newest first. */
+  notes: BookingActivityNote[];
+  /** The name to show for every user id the comments mention. */
+  mentionNames: Record<string, string>;
+  /** The caller's unread notifications about this booking. */
+  unreadMentions: number;
+  /** Whether the caller may write a comment here. */
+  canComment: boolean;
+};
+
+/** Answer of `POST /api/mobile/bookings/:bookingId/activity`. */
+export type BookingCommentResponse = { note: { id: string } };
+
+/** A person the "@" picker offers. */
+export type MentionCandidateUser = { id: string; name: string };
+
+/** A group the "@" picker offers; `id` is what is submitted (`group:admins`). */
+export type MentionCandidateGroup = {
+  id: string;
+  name: string;
+  description: string;
+};
+
+/**
+ * Answer of `GET /api/mobile/bookings/:bookingId/mention-candidates`.
+ *
+ * @see {@link file://../../../webapp/app/routes/api+/mobile+/bookings.$bookingId.mention-candidates.ts}
+ */
+export type MentionCandidatesResponse = {
+  users: MentionCandidateUser[];
+  groups: MentionCandidateGroup[];
+};
+
+/** One row of the Notifications inbox. */
+export type NotificationItem = {
+  id: string;
+  unread: boolean;
+  createdAt: string;
+  /** Who mentioned the reader. */
+  actorName: string;
+  /** The group the comment reached them through ("Admins"), else null. */
+  groupName: string | null;
+  /** The booking the comment is on; null when it is gone. */
+  booking: { id: string; name: string } | null;
+  /** Short plain text; null when the reader may no longer read it. */
+  excerpt: string | null;
+};
+
+/**
+ * Answer of `GET /api/mobile/notifications`.
+ *
+ * @see {@link file://../../../webapp/app/routes/api+/mobile+/notifications.ts}
+ */
+export type NotificationsResponse = {
+  items: NotificationItem[];
+  page: number;
+  perPage: number;
+  totalItems: number;
+  totalPages: number;
+  unreadCount: number;
+};
+
+/** Answer of `POST /api/mobile/notifications` with `intent: "open"`. */
+export type OpenNotificationResponse = { bookingId: string | null };
+
+/** Answer of the inbox calls that mark rows read. */
+export type MarkedNotificationsResponse = { marked: number };
+
+/** Answer of `GET /api/mobile/notifications/unread-count`. */
+export type UnreadNotificationCountResponse = { unreadCount: number };

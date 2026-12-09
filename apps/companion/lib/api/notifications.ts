@@ -1,16 +1,22 @@
 /**
  * Push notification endpoints: device registration and the person's switches.
  *
- * All four calls carry the bearer token only, never an organization: a device
+ * The push calls carry the bearer token only, never an organization: a device
  * and its switches belong to the person, and the server applies each
- * workspace's plan at send time.
+ * workspace's plan at send time. The inbox calls are per workspace, like the
+ * web inbox, and match only the caller's own rows there.
  *
  * @see {@link file://../../../webapp/app/routes/api+/mobile+/push-token.ts}
  * @see {@link file://../../../webapp/app/routes/api+/mobile+/notification-preferences.ts}
+ * @see {@link file://../../../webapp/app/routes/api+/mobile+/notifications.ts}
  * @see {@link file://../push/registration.ts} the only caller of the token calls
  */
 import { apiFetch } from "./client";
 import type {
+  MarkedNotificationsResponse,
+  NotificationsResponse,
+  OpenNotificationResponse,
+  UnreadNotificationCountResponse,
   NotificationPreferencesResponse,
   PushTokenResponse,
   RegisterPushTokenPayload,
@@ -68,5 +74,51 @@ export const notificationsApi = {
     apiFetch<UpdateNotificationPreferencesResponse>(
       "/api/mobile/notification-preferences",
       { method: "PUT", body: JSON.stringify(changes) }
+    ),
+
+  /** One page of the caller's inbox in the workspace, with the unread count. */
+  notificationsInbox: (orgId: string, page = 1) =>
+    apiFetch<NotificationsResponse>(
+      `/api/mobile/notifications?${new URLSearchParams({
+        orgId,
+        page: String(page),
+      }).toString()}`
+    ),
+
+  /** The caller's unread count in the workspace. */
+  unreadNotificationCount: (orgId: string) =>
+    apiFetch<UnreadNotificationCountResponse>(
+      `/api/mobile/notifications/unread-count?${new URLSearchParams({
+        orgId,
+      }).toString()}`
+    ),
+
+  /**
+   * Opens an inbox row: marks it read and answers the booking it leads to,
+   * read from the stored row.
+   */
+  openNotification: (orgId: string, notificationId: string) =>
+    apiFetch<OpenNotificationResponse>(
+      `/api/mobile/notifications?${new URLSearchParams({ orgId }).toString()}`,
+      {
+        method: "POST",
+        body: JSON.stringify({ intent: "open", notificationId }),
+      }
+    ),
+
+  /** Marks every row of the caller's inbox in the workspace read. */
+  markAllNotificationsRead: (orgId: string) =>
+    apiFetch<MarkedNotificationsResponse>(
+      `/api/mobile/notifications?${new URLSearchParams({ orgId }).toString()}`,
+      { method: "POST", body: JSON.stringify({ intent: "markAll" }) }
+    ),
+
+  /** Marks the caller's notifications about one booking read. */
+  markBookingNotificationsRead: (orgId: string, bookingId: string) =>
+    apiFetch<MarkedNotificationsResponse>(
+      `/api/mobile/notifications/mark-record-read?${new URLSearchParams({
+        orgId,
+      }).toString()}`,
+      { method: "POST", body: JSON.stringify({ bookingId }) }
     ),
 };

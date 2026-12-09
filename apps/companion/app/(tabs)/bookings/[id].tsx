@@ -2089,6 +2089,44 @@ function BookingDetailScreen({ id }: { id: string }) {
                 ) : null}
               </View>
 
+              {/* The booking's comments and system notes, on their own
+                  screen. Hidden without bookingNote:read; the activity route
+                  refuses it on the server either way. */}
+              {userHasPermission({
+                roles: currentOrg?.roles,
+                workspace: currentOrg,
+                entity: "bookingNote",
+                action: "read",
+              }) ? (
+                <TouchableOpacity
+                  style={styles.activityRow}
+                  onPress={() =>
+                    router.push(
+                      `/(tabs)/bookings/activity?id=${encodeURIComponent(
+                        booking.id
+                      )}`
+                    )
+                  }
+                  accessibilityRole="button"
+                  accessibilityLabel="Activity and comments"
+                  testID="booking-activity-link"
+                >
+                  <Ionicons
+                    name="chatbubbles-outline"
+                    size={16}
+                    color={colors.primaryText}
+                  />
+                  <Text style={styles.activityRowText}>
+                    Activity and comments
+                  </Text>
+                  <Ionicons
+                    name="chevron-forward"
+                    size={16}
+                    color={colors.muted}
+                  />
+                </TouchableOpacity>
+              ) : null}
+
               {/* Each chip carries its tag's colour as well as its name, so
                   the phone tells two tags apart the way web does. */}
               {booking.tags?.length ? (
@@ -3221,6 +3259,25 @@ const useStyles = createStyles((colors, shadows) => ({
     fontSize: fontSize.sm,
     color: colors.foreground,
     fontWeight: "500",
+  },
+  activityRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+    marginTop: spacing.md,
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.md,
+    borderRadius: borderRadius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.white,
+    minHeight: 44,
+  },
+  activityRowText: {
+    flex: 1,
+    fontSize: fontSize.base,
+    fontWeight: "500",
+    color: colors.foreground,
   },
 
   // Status badges

@@ -58,11 +58,20 @@ const CATEGORY_COPY: Record<PushCategory, { label: string; hint: string }> = {
     label: "Stock and reminders",
     hint: "Asset reminders that include you.",
   },
+  // Same words as the web switch (account-details.notifications.tsx).
+  mentions: {
+    label: "Mentions",
+    hint: "When someone mentions you in a comment.",
+  },
 };
 
 /** What the explainer promises, one line per category. */
 const EXPLAINER_LINES: {
-  icon: "calendar-outline" | "clipboard-outline" | "alarm-outline";
+  icon:
+    | "calendar-outline"
+    | "clipboard-outline"
+    | "alarm-outline"
+    | "at-outline";
   text: string;
 }[] = [
   {
@@ -74,6 +83,7 @@ const EXPLAINER_LINES: {
     text: "A heads-up when you are assigned an audit, and before it is due.",
   },
   { icon: "alarm-outline", text: "Asset reminders that include you." },
+  { icon: "at-outline", text: "When someone mentions you in a comment." },
 ];
 
 /** The Notifications screen in the Settings stack. */

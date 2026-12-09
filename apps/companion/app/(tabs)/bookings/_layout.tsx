@@ -44,6 +44,7 @@ export default function BookingsLayout() {
       <Stack.Screen name="[id]" options={{ title: "Booking Details" }} />
       <Stack.Screen name="new" options={{ title: "New Booking" }} />
       <Stack.Screen name="edit" options={{ title: "Edit Booking" }} />
+      <Stack.Screen name="activity" options={{ title: "Activity" }} />
       <Stack.Screen
         name="scan"
         options={{ title: "Booking Scanner", headerShown: false }}

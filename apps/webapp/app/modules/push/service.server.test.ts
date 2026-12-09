@@ -203,6 +203,24 @@ describe("registerPushToken", () => {
     ]);
   });
 
+  it("replaces the reported channels on every registration", async () => {
+    await registerPushToken({
+      userId: "user-a",
+      token: LIVE_TOKEN,
+      platform: "ANDROID",
+      channels: ["bookings", "mentions", "mentions"],
+    });
+    expect(pushStore.pushTokens[0].channels).toEqual(["bookings", "mentions"]);
+
+    // A build that reports no channels must not keep the earlier list.
+    await registerPushToken({
+      userId: "user-a",
+      token: LIVE_TOKEN,
+      platform: "ANDROID",
+    });
+    expect(pushStore.pushTokens[0].channels).toEqual([]);
+  });
+
   it("keeps one row when the same device registers twice", async () => {
     const registration = {
       userId: "user-a",
@@ -529,6 +547,30 @@ describe("deliverPush", () => {
         data: expect.objectContaining({ category: "mentions" }),
       }),
     ]);
+  });
+
+  it("sends a mention on its own channel only to a device that reported creating it", async () => {
+    seedPushToken({
+      token: LIVE_TOKEN,
+      userId: "user-1",
+      platform: "ANDROID",
+      channels: ["bookings", "audits", "stockAndReminders", "mentions"],
+    });
+    seedPushToken({
+      token: OTHER_TOKEN,
+      userId: "user-1",
+      platform: "ANDROID",
+      channels: ["bookings", "audits", "stockAndReminders"],
+    });
+
+    await sendAndDeliver({ category: "mentions" });
+
+    expect(sentMessages()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ to: LIVE_TOKEN, channelId: "mentions" }),
+        expect.objectContaining({ to: OTHER_TOKEN, channelId: "bookings" }),
+      ])
+    );
   });
 
   it("silences a mention with the mentions switch, not with the bookings switch", async () => {

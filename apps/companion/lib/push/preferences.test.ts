@@ -30,6 +30,7 @@ const ALL_ON: NotificationPreferences = {
   bookings: true,
   audits: true,
   stockAndReminders: true,
+  mentions: true,
 };
 
 /** Runs the actions through the reducer from the initial model. */

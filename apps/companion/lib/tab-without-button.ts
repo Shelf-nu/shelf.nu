@@ -1,8 +1,9 @@
 /**
  * Options for a tab that has screens but no button in the tab bar.
  *
- * Audits and Custody are reached from other screens (the Home tiles, a deep
- * link, a push notification), never from the tab bar. They still have to be
+ * Audits, Custody and Notifications are reached from other screens (the Home
+ * tiles, the Home bell, a deep link, a push notification), never from the
+ * tab bar. They still have to be
  * ordinary tabs: expo-router sends the user back to the start tab whenever
  * the focused tab is hidden, and `href: null` is one way of hiding it. So a
  * tab like this stays an ordinary tab and only its slot in the tab bar is

@@ -1,0 +1,294 @@
+/**
+ * The phone's Notifications inbox, unread count and "mark this booking read".
+ *
+ * Asserts each route reads and writes only the caller's rows in the
+ * workspace the mobile auth validated, through the web's own services, behind
+ * the same gates as the web twins, and answers in the shape the companion
+ * reads.
+ *
+ * @see {@link file://./../../../../app/routes/api+/mobile+/notifications.ts}
+ * @see {@link file://./../../../../app/routes/api+/mobile+/notifications.unread-count.ts}
+ * @see {@link file://./../../../../app/routes/api+/mobile+/notifications.mark-record-read.ts}
+ */
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createActionArgs, createLoaderArgs } from "@mocks/remix";
+import { assertIsDataWithResponseInit } from "@helpers/assertions";
+import { mobileMentionsContract } from "@helpers/mobile-mentions-contract";
+
+import {
+  requireMobileAuth,
+  requireMobilePermission,
+  requireOrganizationAccess,
+} from "~/modules/api/mobile-auth.server";
+import {
+  getNotificationInbox,
+  markAllNotificationsRead,
+  openNotification,
+} from "~/modules/notification/inbox.server";
+import {
+  getUnreadNotificationCount,
+  markNotificationsRead,
+  markRecordNotificationsRead,
+} from "~/modules/notification/service.server";
+import { action as markRecordRead } from "~/routes/api+/mobile+/notifications.mark-record-read";
+import { action, loader } from "~/routes/api+/mobile+/notifications";
+import { loader as unreadCountLoader } from "~/routes/api+/mobile+/notifications.unread-count";
+import { ShelfError } from "~/utils/error";
+import {
+  PermissionAction,
+  PermissionEntity,
+} from "~/utils/permissions/permission.data";
+
+// @vitest-environment node
+
+// why: JWT validation, membership and the matrix lookup need a database.
+vi.mock("~/modules/api/mobile-auth.server", () => ({
+  requireMobileAuth: vi.fn(),
+  requireOrganizationAccess: vi.fn(),
+  requireMobilePermission: vi.fn(),
+}));
+
+// why: the inbox services read and write the database; their own suites
+// cover membership, excerpts and scoping. The route's job is what it passes.
+vi.mock("~/modules/notification/inbox.server", () => ({
+  NOTIFICATION_INBOX_PER_PAGE: 20,
+  getNotificationInbox: vi.fn(),
+  markAllNotificationsRead: vi.fn(),
+  openNotification: vi.fn(),
+}));
+
+// why: database reads and writes covered by the service's own suites.
+vi.mock("~/modules/notification/service.server", () => ({
+  getUnreadNotificationCount: vi.fn(),
+  markNotificationsRead: vi.fn(),
+  markRecordNotificationsRead: vi.fn(),
+}));
+
+const CALLER = "user-1";
+const ORG = "org-1";
+const BASE_URL = "http://localhost/api/mobile/notifications";
+const contract = mobileMentionsContract();
+
+function answerOf(response: unknown) {
+  assertIsDataWithResponseInit(response);
+  return { status: response.init?.status ?? 200, body: response.data };
+}
+
+function postTo(url: string, body: Record<string, unknown>) {
+  return createActionArgs({
+    request: new Request(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  });
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(requireMobileAuth).mockResolvedValue({
+    user: { id: CALLER },
+  } as Awaited<ReturnType<typeof requireMobileAuth>>);
+  vi.mocked(requireOrganizationAccess).mockResolvedValue(ORG);
+  vi.mocked(requireMobilePermission).mockResolvedValue(undefined);
+  const { unreadCount, items, ...paging } = contract.notifications;
+  vi.mocked(getNotificationInbox).mockResolvedValue({
+    ...paging,
+    items: items.map((item) => ({
+      ...item,
+      createdAt: new Date(item.createdAt),
+    })),
+  });
+  vi.mocked(getUnreadNotificationCount).mockResolvedValue(unreadCount);
+});
+
+describe("GET /api/mobile/notifications", () => {
+  it("answers the caller's inbox page and unread count in the shape the app reads", async () => {
+    const { status, body } = answerOf(
+      await loader(
+        createLoaderArgs({
+          request: new Request(`${BASE_URL}?orgId=${ORG}&page=2&perPage=5`),
+        })
+      )
+    );
+
+    expect(status).toBe(200);
+    expect(body).toEqual(contract.notifications);
+    expect(getNotificationInbox).toHaveBeenCalledWith({
+      userId: CALLER,
+      organizationId: ORG,
+      page: 2,
+      perPage: 5,
+    });
+    expect(getUnreadNotificationCount).toHaveBeenCalledWith({
+      userId: CALLER,
+      organizationId: ORG,
+    });
+  });
+
+  it("reads the first page for a page that is not a number", async () => {
+    await loader(
+      createLoaderArgs({
+        request: new Request(`${BASE_URL}?orgId=${ORG}&page=abc`),
+      })
+    );
+
+    expect(getNotificationInbox).toHaveBeenCalledWith(
+      expect.objectContaining({ page: 1, perPage: 20 })
+    );
+  });
+
+  it("reads nothing for a workspace the caller is not a member of", async () => {
+    vi.mocked(requireOrganizationAccess).mockRejectedValue(
+      new ShelfError({
+        cause: null,
+        message: "Not a member",
+        label: "Auth",
+        status: 403,
+      })
+    );
+
+    const { status } = answerOf(
+      await loader(
+        createLoaderArgs({ request: new Request(`${BASE_URL}?orgId=org-9`) })
+      )
+    );
+
+    expect(status).toBe(403);
+    expect(getNotificationInbox).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /api/mobile/notifications", () => {
+  it("opens a row: marks it read and answers its booking from the stored row", async () => {
+    vi.mocked(openNotification).mockResolvedValue(contract.notificationOpen);
+
+    const { body } = answerOf(
+      await action(
+        postTo(`${BASE_URL}?orgId=${ORG}`, {
+          intent: "open",
+          notificationId: "notification-1",
+        })
+      )
+    );
+
+    expect(body).toEqual(contract.notificationOpen);
+    expect(openNotification).toHaveBeenCalledWith({
+      userId: CALLER,
+      organizationId: ORG,
+      notificationId: "notification-1",
+    });
+  });
+
+  it("marks one row read, scoped to the caller and workspace", async () => {
+    vi.mocked(markNotificationsRead).mockResolvedValue(1);
+
+    const { body } = answerOf(
+      await action(
+        postTo(`${BASE_URL}?orgId=${ORG}`, {
+          intent: "markRead",
+          notificationId: "notification-1",
+        })
+      )
+    );
+
+    expect(body).toEqual(contract.notificationsMarked);
+    expect(markNotificationsRead).toHaveBeenCalledWith({
+      userId: CALLER,
+      organizationId: ORG,
+      notificationIds: ["notification-1"],
+    });
+  });
+
+  it("marks every row read, scoped to the caller and workspace", async () => {
+    vi.mocked(markAllNotificationsRead).mockResolvedValue(1);
+
+    const { body } = answerOf(
+      await action(postTo(`${BASE_URL}?orgId=${ORG}`, { intent: "markAll" }))
+    );
+
+    expect(body).toEqual(contract.notificationsMarked);
+    expect(markAllNotificationsRead).toHaveBeenCalledWith({
+      userId: CALLER,
+      organizationId: ORG,
+    });
+  });
+
+  it("refuses an unknown intent and writes nothing", async () => {
+    const { status } = answerOf(
+      await action(postTo(`${BASE_URL}?orgId=${ORG}`, { intent: "delete" }))
+    );
+
+    expect(status).toBe(400);
+    expect(markAllNotificationsRead).not.toHaveBeenCalled();
+    expect(markNotificationsRead).not.toHaveBeenCalled();
+    expect(openNotification).not.toHaveBeenCalled();
+  });
+});
+
+describe("GET /api/mobile/notifications/unread-count", () => {
+  it("answers the caller's count in the workspace, in the shape the app reads", async () => {
+    const { body } = answerOf(
+      await unreadCountLoader(
+        createLoaderArgs({
+          request: new Request(`${BASE_URL}/unread-count?orgId=${ORG}`),
+        })
+      )
+    );
+
+    expect(body).toEqual(contract.unreadCount);
+    expect(getUnreadNotificationCount).toHaveBeenCalledWith({
+      userId: CALLER,
+      organizationId: ORG,
+    });
+  });
+});
+
+describe("POST /api/mobile/notifications/mark-record-read", () => {
+  it("marks the caller's notifications about the booking read", async () => {
+    vi.mocked(markRecordNotificationsRead).mockResolvedValue(1);
+
+    const { body } = answerOf(
+      await markRecordRead(
+        postTo(`${BASE_URL}/mark-record-read?orgId=${ORG}`, {
+          bookingId: "booking-1",
+        })
+      )
+    );
+
+    expect(body).toEqual(contract.markRecordRead);
+    expect(markRecordNotificationsRead).toHaveBeenCalledWith({
+      userId: CALLER,
+      organizationId: ORG,
+      record: { bookingId: "booking-1" },
+    });
+  });
+
+  it("asks for bookingNote:read, as the web twin does, and writes nothing without it", async () => {
+    vi.mocked(requireMobilePermission).mockRejectedValue(
+      new ShelfError({
+        cause: null,
+        message: "You do not have permission",
+        label: "Permission",
+        status: 403,
+      })
+    );
+
+    const { status } = answerOf(
+      await markRecordRead(
+        postTo(`${BASE_URL}/mark-record-read?orgId=${ORG}`, {
+          bookingId: "booking-1",
+        })
+      )
+    );
+
+    expect(status).toBe(403);
+    expect(requireMobilePermission).toHaveBeenCalledWith({
+      userId: CALLER,
+      organizationId: ORG,
+      entity: PermissionEntity.bookingNote,
+      action: PermissionAction.read,
+    });
+    expect(markRecordNotificationsRead).not.toHaveBeenCalled();
+  });
+});
