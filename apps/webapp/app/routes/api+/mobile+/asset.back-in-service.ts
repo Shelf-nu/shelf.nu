@@ -33,7 +33,16 @@ import {
 import { enforceUserRateLimit } from "~/utils/rate-limit.server";
 import { requiredError } from "~/utils/zod";
 
-/** Puts the asset back in service. See the file header for body and answer. */
+/**
+ * Puts the asset back in service. The body and the answer are described in
+ * the file header.
+ *
+ * @param args - The route's action args
+ * @returns The asset's new state
+ * @throws Never: failures are answered as `{ error: { message } }` with their
+ *   status (400 for an invalid body or a refused asset, 403, 404, 409 when it
+ *   is already in service)
+ */
 export async function action({ request }: ActionFunctionArgs) {
   let userId: string | undefined;
   try {

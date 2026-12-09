@@ -5606,7 +5606,10 @@ export async function fulfilModelRequestsAndCheckout({
         // request rows: the reservation writers lock the model first and hold
         // no booking lock, so taking the request rows first inverts that pair
         // and deadlocks the two transactions against each other. The scan and
-        // the check-out re-take rows this transaction already holds.
+        // the check-out re-take rows this transaction already holds. The
+        // booking's slices are read here, under the booking row lock, so a
+        // slice added since the read above is judged, and its asset locked,
+        // in this same pass.
         const scannedAssetIds = [
           ...assetIds,
           ...kitSlices.map((slice) => slice.assetId),
@@ -5618,7 +5621,6 @@ export async function fulfilModelRequestsAndCheckout({
             organizationId,
             action: "checkout",
             actorUserId: userId,
-            slices: bookingFound.bookingAssets,
           },
           {
             kitIds: [

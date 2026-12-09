@@ -322,17 +322,25 @@ export class LockSetChangedError extends Error {
 /** How many times a transaction runs before a lock set that keeps changing fails it. */
 const LOCK_SET_ATTEMPTS = 3;
 
+/** What the caller hears when the lock set changed on every run. */
+export const LOCK_SET_KEPT_CHANGING =
+  "This was changed by someone else at the same time. Nothing was saved. Please try again.";
+
 /** The client an interactive transaction hands its callback. */
 type TransactionClient = Parameters<Parameters<typeof db.$transaction>[0]>[0];
 
 /**
  * `db.$transaction` for a transaction that reads what to lock before it
  * locks: it runs again when the callback throws {@link LockSetChangedError},
- * up to three times. Any other error, and the last attempt's, is thrown.
+ * up to three times. Any other error is thrown as it is. When the lock set
+ * still changes on the last run, the caller gets a 409 asking to try again:
+ * another request kept changing the same rows, which is a conflict, not a
+ * fault worth reporting.
  *
  * @param work - The transaction's callback; must reset what an earlier
  *   attempt set outside it
  * @param options - As `db.$transaction` takes them
+ * @throws {ShelfError} 409 when the lock set changed on every run
  */
 export async function lockOrderedTransaction<T>(
   work: (tx: TransactionClient) => Promise<T>,
@@ -342,11 +350,16 @@ export async function lockOrderedTransaction<T>(
     try {
       return await db.$transaction(work, options);
     } catch (cause) {
-      if (
-        !(cause instanceof LockSetChangedError) ||
-        attempt >= LOCK_SET_ATTEMPTS
-      ) {
-        throw cause;
+      if (!(cause instanceof LockSetChangedError)) throw cause;
+      if (attempt >= LOCK_SET_ATTEMPTS) {
+        throw new ShelfError({
+          cause,
+          title: "Changed at the same time",
+          message: LOCK_SET_KEPT_CHANGING,
+          label: "Booking",
+          status: 409,
+          shouldBeCaptured: false,
+        });
       }
     }
   }

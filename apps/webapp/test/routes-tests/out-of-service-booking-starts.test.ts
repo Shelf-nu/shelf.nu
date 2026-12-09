@@ -965,6 +965,62 @@ describe("a reservation judges what the booking holds when it locks it", () => {
     expect(refusal).toMatchObject({ outOfServiceAssetIds: [DRILL] });
     expect(committedWrites(fake)).toEqual([]);
   });
+
+  it("fulfil-and-check-out locks a slice added after its read in its first asset pass", async () => {
+    // The fulfil reads the reservation empty (its `findUniqueOrThrow`); the
+    // drill is added before its transaction locks the booking. The
+    // departures are read under the booking lock, so the drill's row is
+    // locked with the others, in the one sorted pass, before anything is
+    // written.
+    resetBookingWorld(fake, {
+      status: "RESERVED",
+      assets: [drill(false), saw],
+      slices: [],
+    });
+    const read = fake.read;
+    let drillAdded = false;
+    fake.read = (model, method, args) => {
+      const answer = read(model, method, args);
+      if (
+        !drillAdded &&
+        model === "booking" &&
+        method === "findUniqueOrThrow"
+      ) {
+        drillAdded = true;
+        fake.world = {
+          ...fake.world,
+          slices: [...fake.world.slices, { assetId: DRILL }],
+        };
+      }
+      return answer;
+    };
+    onTestFinished(() => {
+      fake.read = read;
+    });
+
+    const error = await errorOf(() =>
+      fulfilAndCheckOut({
+        bookingId: BOOKING_ID,
+        organizationId: ORG,
+        userId: USER,
+        assetIds: [SAW],
+        hints: HINTS,
+        requireExplicitCheckout: false,
+      })
+    );
+
+    expect(error).toBeNull();
+    const firstAssetLock = fake.log.find(
+      (call, index) =>
+        call.model === "$raw" &&
+        rawText(call.args).includes('FROM "Asset"') &&
+        /FOR UPDATE/.test(rawText(call.args)) &&
+        transactionOf(fake.log, index) > 0
+    );
+    expect(firstAssetLock && rawValues(firstAssetLock)).toEqual(
+      expect.arrayContaining([DRILL, SAW])
+    );
+  });
 });
 
 describe("the booking fake", () => {

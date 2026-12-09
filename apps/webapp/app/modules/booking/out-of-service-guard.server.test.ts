@@ -11,14 +11,22 @@
  *
  * @see {@link file://./out-of-service-guard.server.ts}
  */
+import { db } from "~/database/db.server";
 import {
+  LOCK_SET_KEPT_CHANGING,
+  LockSetChangedError,
   assertBookingStartIsInService,
   lockAndAssertBookingStartIsInService,
+  lockOrderedTransaction,
 } from "./out-of-service-guard.server";
 
-// why: importing the module pulls in the Prisma client; every call here passes
-// its own fake client, so a hollow mock keeps the suite DB-free.
-vitest.mock("~/database/db.server", () => ({ db: {} }));
+// why: importing the module pulls in the Prisma client; every guard call here
+// passes its own fake client, and lockOrderedTransaction only needs a
+// `$transaction` that runs its callback, so a hollow mock keeps the suite
+// DB-free.
+vitest.mock("~/database/db.server", () => ({
+  db: { $transaction: vitest.fn() },
+}));
 
 // why: who may put an asset back only changes the refusal's last sentence.
 vitest.mock("~/utils/permissions/permission.validator.server", () => ({
@@ -233,5 +241,47 @@ describe("lockAndAssertBookingStartIsInService", () => {
     });
 
     expect(steps).toEqual([]);
+  });
+});
+
+describe("lockOrderedTransaction", () => {
+  /** Runs every transaction callback against an empty client. */
+  function runCallbacks() {
+    vitest
+      .mocked(db.$transaction)
+      .mockImplementation(((work: (tx: unknown) => Promise<unknown>) =>
+        work({})) as never);
+  }
+
+  it("runs again when the lock set changed, and returns the run that settled", async () => {
+    runCallbacks();
+    const work = vitest
+      .fn()
+      .mockRejectedValueOnce(new LockSetChangedError())
+      .mockResolvedValueOnce("done");
+
+    await expect(lockOrderedTransaction(work)).resolves.toBe("done");
+    expect(work).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops after three runs with a 409 to retry when the lock set keeps changing", async () => {
+    runCallbacks();
+    const work = vitest.fn().mockRejectedValue(new LockSetChangedError());
+
+    await expect(lockOrderedTransaction(work)).rejects.toMatchObject({
+      status: 409,
+      shouldBeCaptured: false,
+      message: LOCK_SET_KEPT_CHANGING,
+    });
+    expect(work).toHaveBeenCalledTimes(3);
+  });
+
+  it("throws any other error at once, without running again", async () => {
+    runCallbacks();
+    const failure = new Error("connection lost");
+    const work = vitest.fn().mockRejectedValue(failure);
+
+    await expect(lockOrderedTransaction(work)).rejects.toBe(failure);
+    expect(work).toHaveBeenCalledTimes(1);
   });
 });

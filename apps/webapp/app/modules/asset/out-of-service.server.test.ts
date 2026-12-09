@@ -148,6 +148,9 @@ vi.mock("~/database/db.server", () => {
     asset: { ...assetReads, updateMany: rootWrites.assetUpdateMany },
     note: { createMany: rootWrites.noteCreateMany },
     booking: { count: vi.fn(() => Promise.resolve(2)) },
+    // The asset's kit memberships, then those kits' memberships: none unless
+    // a case stages them.
+    assetKit: { findMany: vi.fn(() => Promise.resolve([])) },
     $transaction: vi.fn(async (work: (tx: unknown) => Promise<unknown>) => {
       transaction.undo = [];
       try {
@@ -784,7 +787,64 @@ describe("countActiveBookingsHoldingAsset", () => {
         // Kit-driven rows are rows of the asset too. A row already sent out
         // is not refused over the asset, so its booking is not counted: the
         // dialog says the counted ones cannot be reserved or checked out.
-        bookingAssets: { some: { assetId: "a1", checkedOutAt: null } },
+        OR: [
+          { bookingAssets: { some: { assetId: "a1", checkedOutAt: null } } },
+        ],
+      },
+    });
+  });
+
+  it("also counts bookings that hold one of the asset's kits still to go out", async () => {
+    // a1 is in Camera Kit (k1), whose memberships are ak-a1 and ak-body.
+    vi.mocked(db.assetKit.findMany)
+      .mockResolvedValueOnce([{ kitId: "k1" }] as never)
+      .mockResolvedValueOnce([{ id: "ak-a1" }, { id: "ak-body" }] as never);
+
+    await countActiveBookingsHoldingAsset({
+      assetId: "a1",
+      organizationId: ORG,
+    });
+
+    expect(db.assetKit.findMany).toHaveBeenNthCalledWith(1, {
+      where: { assetId: "a1", organizationId: ORG },
+      select: { kitId: true },
+    });
+    expect(db.booking.count).toHaveBeenCalledWith({
+      where: {
+        organizationId: ORG,
+        status: { in: ["RESERVED", "ONGOING", "OVERDUE"] },
+        OR: [
+          { bookingAssets: { some: { assetId: "a1", checkedOutAt: null } } },
+          {
+            // A row is the kit's when it names the kit or one of its
+            // memberships, or is a loose member of it: the kit guard refuses
+            // the kit over a1 even when a1 has no row on the booking.
+            bookingAssets: {
+              some: {
+                checkedOutAt: null,
+                OR: [
+                  { sourceKitId: { in: ["k1"] } },
+                  { assetKitId: { in: ["ak-a1", "ak-body"] } },
+                  {
+                    assetKitId: null,
+                    sourceKitId: null,
+                    asset: {
+                      type: "INDIVIDUAL",
+                      assetKits: { some: { kitId: { in: ["k1"] } } },
+                    },
+                  },
+                ],
+              },
+            },
+            // The guard lets a kit through over a member the booking
+            // already sent out.
+            NOT: {
+              bookingAssets: {
+                some: { assetId: "a1", checkedOutAt: { not: null } },
+              },
+            },
+          },
+        ],
       },
     });
   });

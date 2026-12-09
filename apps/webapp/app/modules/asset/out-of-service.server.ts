@@ -734,6 +734,17 @@ function refusal(
  * bookings cannot be reserved or checked out until the asset is back in
  * service, which is what the departure guard refuses them over.
  *
+ * A booking also holds the asset through a kit it belongs to: the kit guard
+ * judges a kit by its current members, so a kit still to go out on the
+ * booking is refused over the asset even when the asset has no row there
+ * (it joined the kit after the booking took it). A row is the kit's when it
+ * names the kit (`sourceKitId`, or `assetKitId` for one of the kit's
+ * memberships), or when it is a loose INDIVIDUAL asset that is itself a
+ * member, the same attribution the departure guard reads
+ * (`getKitIdsToAcquireBySlice`). Such a booking is not counted when the asset
+ * already went out on it: the guard does not refuse a kit over a member that
+ * booking sent out.
+ *
  * A booking that already has the asset out is not counted: it may still
  * bring the asset back, and nothing it holds is refused over it. A row's
  * `checkedOutAt` is the recorded fact that it left; the booking's status and
@@ -742,7 +753,8 @@ function refusal(
  * @param args.assetId - The asset, from the request
  * @param args.organizationId - The caller's workspace; bookings outside it
  *   are not counted, so a foreign asset id counts 0
- * @returns How many bookings hold the asset still to go out
+ * @returns How many bookings hold the asset, or one of its kits, still to
+ *   go out
  */
 export async function countActiveBookingsHoldingAsset({
   assetId,
@@ -752,11 +764,56 @@ export async function countActiveBookingsHoldingAsset({
   organizationId: string;
 }): Promise<number> {
   try {
+    const kitIds = (
+      await db.assetKit.findMany({
+        where: { assetId, organizationId },
+        select: { kitId: true },
+      })
+    ).map(({ kitId }) => kitId);
+    const kitMembershipIds =
+      kitIds.length === 0
+        ? []
+        : (
+            await db.assetKit.findMany({
+              where: { kitId: { in: kitIds }, organizationId },
+              select: { id: true },
+            })
+          ).map(({ id }) => id);
+
+    const holdsTheAsset: Prisma.BookingWhereInput = {
+      bookingAssets: { some: { assetId, ...SLICE_STILL_TO_GO_OUT } },
+    };
+    const holdsOneOfItsKits: Prisma.BookingWhereInput = {
+      bookingAssets: {
+        some: {
+          ...SLICE_STILL_TO_GO_OUT,
+          OR: [
+            { sourceKitId: { in: kitIds } },
+            { assetKitId: { in: kitMembershipIds } },
+            {
+              assetKitId: null,
+              sourceKitId: null,
+              asset: {
+                type: AssetType.INDIVIDUAL,
+                assetKits: { some: { kitId: { in: kitIds } } },
+              },
+            },
+          ],
+        },
+      },
+      NOT: {
+        bookingAssets: { some: { assetId, checkedOutAt: { not: null } } },
+      },
+    };
+
     return await db.booking.count({
       where: {
         organizationId,
         status: { in: HOLDING_BOOKING_STATUSES },
-        bookingAssets: { some: { assetId, ...SLICE_STILL_TO_GO_OUT } },
+        OR:
+          kitIds.length === 0
+            ? [holdsTheAsset]
+            : [holdsTheAsset, holdsOneOfItsKits],
       },
     });
   } catch (cause) {
@@ -894,6 +951,10 @@ class AssetMovedModelError extends Error {
 /** How many times a change runs before a model move that keeps recurring fails it. */
 const LOCKED_CHANGE_ATTEMPTS = 3;
 
+/** What the caller hears when the asset moved model on every run. */
+export const LOCKED_CHANGE_KEPT_MOVING =
+  "An asset was moved to another model while this change ran. Nothing was changed. Please try again.";
+
 /**
  * Locks the rows a change is about to write and reads their state again.
  *
@@ -973,11 +1034,12 @@ async function lockAndClassify(
  * locks and hands `change` what it decided. When an asset turns out to have
  * moved to another model, the transaction is rolled back and run again with
  * the model read under the lock, so the new model is locked before the asset
- * row. Up to {@link LOCKED_CHANGE_ATTEMPTS} runs.
+ * row. Up to {@link LOCKED_CHANGE_ATTEMPTS} runs; after the last, a 409.
  *
  * @param args - The rows to lock and which way the change goes
  * @param change - The writes, given the transaction and the classification
  * @returns What `change` returned
+ * @throws {ShelfError} 409 when the asset moved model on every run
  */
 async function inLockedChange<T>(
   {
@@ -1005,11 +1067,18 @@ async function inLockedChange<T>(
         )
       );
     } catch (cause) {
-      if (
-        !(cause instanceof AssetMovedModelError) ||
-        attempt >= LOCKED_CHANGE_ATTEMPTS
-      ) {
-        throw cause;
+      if (!(cause instanceof AssetMovedModelError)) throw cause;
+      if (attempt >= LOCKED_CHANGE_ATTEMPTS) {
+        // Another request kept moving the asset between models: a conflict
+        // to retry, not a fault to report.
+        throw new ShelfError({
+          cause,
+          title: "Changed at the same time",
+          message: LOCKED_CHANGE_KEPT_MOVING,
+          label,
+          status: 409,
+          shouldBeCaptured: false,
+        });
       }
       current = cause.rows;
     }

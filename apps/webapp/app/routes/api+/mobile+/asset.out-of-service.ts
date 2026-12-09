@@ -80,7 +80,15 @@ async function requireOutOfServiceCaller(
   return { userId: user.id, organizationId };
 }
 
-/** How many bookings still hold the asset, for the take-out dialog. */
+/**
+ * How many bookings still hold the asset, for the take-out dialog.
+ *
+ * @param args - The route's loader args; `?assetId=` names the asset
+ * @returns `{ activeBookingCount }`
+ * @throws Never: failures are answered as `{ error: { message } }` with their
+ *   status (400 without `assetId`, 403 without `asset: out-of-service`, 404
+ *   for an asset outside the workspace)
+ */
 export async function loader({ request }: LoaderFunctionArgs) {
   let userId: string | undefined;
   try {
@@ -117,7 +125,16 @@ export async function loader({ request }: LoaderFunctionArgs) {
   }
 }
 
-/** Takes the asset out of service. See the file header for body and answer. */
+/**
+ * Takes the asset out of service. The body and the answer are described in
+ * the file header.
+ *
+ * @param args - The route's action args
+ * @returns The asset's new state and the model reservations it leaves short
+ * @throws Never: failures are answered as `{ error: { message } }` with their
+ *   status (400 for an invalid body or a refused asset, 403, 404, 409 when it
+ *   is already out of service)
+ */
 export async function action({ request }: ActionFunctionArgs) {
   let userId: string | undefined;
   try {

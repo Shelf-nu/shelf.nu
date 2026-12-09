@@ -16,6 +16,7 @@ import type { DbCall } from "@helpers/recording-db";
 import { idsOf, rawText, rawValues } from "@helpers/recording-db";
 import type * as ModelRequests from "~/modules/booking-model-request/service.server";
 import {
+  LOCKED_CHANGE_KEPT_MOVING,
   putAssetBackInService,
   takeAssetOutOfService,
 } from "./out-of-service.server";
@@ -39,6 +40,11 @@ const fake = vi.hoisted(() => ({
    * first read and before the asset row lock, or null.
    */
   reassignedTo: null as string | null,
+  /**
+   * When set, every asset row lock finds the asset on yet another model, so
+   * the change never settles.
+   */
+  keepsMoving: false,
   outOfService: false,
 }));
 
@@ -76,6 +82,19 @@ vi.mock(
 
 /** The one asset as the service selects it, at this point of the log. */
 function assetRow() {
+  const assetLocks = fake.log.filter((call) => isLockOn(call, "Asset")).length;
+  if (fake.keepsMoving && assetLocks > 0) {
+    return {
+      id: ASSET_ID,
+      title: "Camera",
+      type: "INDIVIDUAL",
+      archivedAt: null,
+      outOfServiceAt: fake.outOfService
+        ? new Date("2026-11-30T09:00:00Z")
+        : null,
+      assetModelId: `model-moved-${assetLocks}`,
+    };
+  }
   const reassigned = fake.reassignedTo !== null && lockOn("Asset") >= 0;
   return {
     id: ASSET_ID,
@@ -197,6 +216,7 @@ beforeEach(() => {
   fake.log = [];
   fake.assetModelId = MODEL_ID;
   fake.reassignedTo = null;
+  fake.keepsMoving = false;
   fake.outOfService = false;
 });
 
@@ -287,5 +307,31 @@ describe("putting an asset back in service", () => {
     });
 
     expectRunAgainWithTheNewModelFirst();
+  });
+});
+
+describe("an asset that keeps moving to another model", () => {
+  it("stops after three runs with a 409 to retry, and writes nothing", async () => {
+    fake.keepsMoving = true;
+
+    const error = await takeAssetOutOfService({
+      assetId: ASSET_ID,
+      organizationId: ORG,
+      userId: USER,
+      reason: "Cracked lens",
+      until: null,
+    }).catch((cause: unknown) => cause);
+
+    expect(error).toMatchObject({
+      status: 409,
+      shouldBeCaptured: false,
+      message: LOCKED_CHANGE_KEPT_MOVING,
+    });
+    expect(
+      fake.log.filter(
+        (call) => call.model === "$transaction" && call.method === "rollback"
+      )
+    ).toHaveLength(3);
+    expect(assetWrite()).toBe(-1);
   });
 });

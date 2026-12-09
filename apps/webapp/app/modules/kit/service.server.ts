@@ -9074,7 +9074,7 @@ export async function moveAssetKitUnits(
       // 2. Lock both kits, then the asset row, for the duration of the tx.
       //    The lock order (`out-of-service-guard.server.ts`) puts kits before
       //    assets, and the asset lock serializes concurrent moves on the same
-      //    asset (Phase 2 pattern).
+      //    asset.
       await lockKitsForHolderCheck(tx, {
         kitIds: [fromKit.id, toKit.id],
         organizationId,
