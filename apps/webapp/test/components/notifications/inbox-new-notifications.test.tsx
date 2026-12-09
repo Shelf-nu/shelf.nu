@@ -78,7 +78,8 @@ const changedEvent = (reason: string) =>
     type: NOTIFICATIONS_CHANGED_TYPE,
     senderId: "user-1",
     organizationId: ORG,
-    time: Math.random(),
+    // Between the first list (read at 1000) and the reload (3000).
+    time: 2_000,
     reason,
   });
 
@@ -134,6 +135,8 @@ function renderInbox() {
               perPage: 20,
               nextCursor: null,
               isFirstPage: true,
+              // Server time the list was read: 1000, then 3000 on reload.
+              listedAt: inboxLoads.mock.calls.length > 1 ? 3_000 : 1_000,
             };
           },
           Component: NotificationsPage,

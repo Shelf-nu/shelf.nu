@@ -23,8 +23,7 @@
  * @see {@link file://./../../components/layout/sidebar/notifications-nav-item.tsx}
  */
 import type { MouseEvent } from "react";
-import { useEffect } from "react";
-import { useAtomValue, useSetAtom } from "jotai";
+import { useAtomValue } from "jotai";
 import type {
   ActionFunctionArgs,
   LoaderFunctionArgs,
@@ -49,7 +48,7 @@ import { useSearchParams } from "~/hooks/search-params";
 import { useDateFormatter } from "~/hooks/use-date-formatter";
 import { useDisabled } from "~/hooks/use-disabled";
 import {
-  inboxHasNewNotificationsAtom,
+  latestNotificationCreatedAtAtom,
   useUnreadNotificationCount,
 } from "~/hooks/use-live-notification-count";
 import {
@@ -122,6 +121,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     const { perPageParam } = getParamsValues(searchParams);
     const cookie = await updateCookieWithPerPage(request, perPageParam);
 
+    const listedAt = Date.now();
     const inbox = await getNotificationInbox({
       userId,
       organizationId,
@@ -135,6 +135,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
         header,
         modelName: { singular: "notification", plural: "notifications" },
         search: null,
+        // When the list was read; a notification created later is new to it.
+        listedAt,
         ...inbox,
       }),
       { headers: [setCookie(await userPrefs.serialize(cookie))] }
@@ -208,11 +210,6 @@ export async function action({ context, request }: ActionFunctionArgs) {
 
 export default function NotificationsPage() {
   const { items } = useLoaderData<typeof loader>();
-  const setInboxHasNew = useSetAtom(inboxHasNewNotificationsAtom);
-  // The list just loaded, so it holds whatever had arrived.
-  useEffect(() => {
-    setInboxHasNew(false);
-  }, [items, setInboxHasNew]);
 
   return (
     <>
@@ -256,8 +253,11 @@ export default function NotificationsPage() {
  * page, which reloads the list.
  */
 export function NewNotificationsButton() {
-  const hasNew = useAtomValue(inboxHasNewNotificationsAtom);
-  if (!hasNew) return null;
+  const { listedAt } = useLoaderData<typeof loader>();
+  const latestCreatedAt = useAtomValue(latestNotificationCreatedAtAtom);
+  // Both are server times, so the list holds a notification created before
+  // it was read; only a later one is new.
+  if (latestCreatedAt <= listedAt) return null;
   return (
     <div className="mb-2 flex justify-center">
       <Button to={NOTIFICATIONS_ACTION_PATH} variant="secondary" size="sm">

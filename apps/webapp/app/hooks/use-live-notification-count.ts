@@ -14,9 +14,10 @@
  *
  * Ignored events: a change in another workspace (the count covers the current
  * one), and a `read` change this tab made itself (it reloads its own data
- * after the request). A `created` change also raises
- * {@link inboxHasNewNotificationsAtom}, which the Notifications page shows as
- * a "New notifications" button instead of reloading the list on its own.
+ * after the request). A `created` change also records its server time in
+ * {@link latestNotificationCreatedAtAtom}; the Notifications page shows a
+ * "New notifications" button while that is newer than its list, instead of
+ * reloading the list on its own.
  *
  * {@link useNotificationCountListener} runs once, in the layout. Components
  * read the number with {@link useUnreadNotificationCount}.
@@ -49,10 +50,11 @@ export const liveUnreadNotificationCountAtom =
   atom<UnreadNotificationCount | null>(null);
 
 /**
- * Whether a notification arrived since the Notifications page last loaded
- * its list. The page clears it when its list loads.
+ * Server time, in ms, of the newest notification this tab heard of. The
+ * Notifications page compares it with the time its list was read, so there
+ * is nothing to reset when the list loads.
  */
-export const inboxHasNewNotificationsAtom = atom(false);
+export const latestNotificationCreatedAtAtom = atom(0);
 
 /**
  * Fetches the current workspace's unread count. Never throws.
@@ -122,7 +124,7 @@ export function useNotificationCountListener() {
   const layoutData = useRouteLoaderData<typeof loader>(LAYOUT_ROUTE_ID);
   const organizationId = layoutData?.currentOrganizationId;
   const setLive = useSetAtom(liveUnreadNotificationCountAtom);
-  const setInboxHasNew = useSetAtom(inboxHasNewNotificationsAtom);
+  const setLatestCreatedAt = useSetAtom(latestNotificationCreatedAtAtom);
 
   // Same URL as the toast stream, so the tab keeps one connection.
   const tabId = useTabId();
@@ -158,8 +160,11 @@ export function useNotificationCountListener() {
     if (payload.organizationId !== current.organizationId) return;
     if (payload.originTabId && payload.originTabId === current.tabId) return;
     void current.refresh();
-    if (payload.reason === "created") setInboxHasNew(true);
-  }, [changed, setInboxHasNew]);
+    if (payload.reason === "created") {
+      const createdAt = payload.time;
+      setLatestCreatedAt((current) => Math.max(current, createdAt));
+    }
+  }, [changed, setLatestCreatedAt]);
 
   useEffect(() => {
     if (synced) void latest.current.refresh();
