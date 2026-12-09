@@ -191,8 +191,9 @@ describe("useMentionMenu", () => {
     // The "@" is replaced by one chip that submits Zoe's id as a placeholder.
     expect(collectMentionUserIds(editor.state.doc)).toEqual([ZOE.id]);
     expect(submitted(editor.state.doc)).toBe("hi @[0]");
-    // Nothing follows the chip: the person types their own space.
-    expect(editor.state.doc.textContent).toBe(`hi @${ZOE.name}`);
+    // One plain space follows the chip, and the caret is after it.
+    expect(editor.state.doc.textContent).toBe(`hi @${ZOE.name} `);
+    expect(editor.state.selection.from).toBe(editor.state.doc.content.size - 1);
     expect(hook.result.current.mentionState).toBeNull();
   });
 
@@ -205,12 +206,46 @@ describe("useMentionMenu", () => {
     );
     press("Enter");
 
-    expect(editor.state.doc.textContent).toBe("ask @Admins");
+    expect(editor.state.doc.textContent).toBe("ask @Admins ");
     expect(serializeEditorDocument(editor.state.doc, schema)).toEqual({
-      text: "ask @[0]\n",
+      text: "ask @[0] \n",
       mentionUserIds: ["group:admins"],
     });
   });
+
+  it("stores the space after a chip, so the next word stays apart", async () => {
+    const { editor, press } = await setup("ask @");
+    press("Enter");
+
+    act(() => {
+      editor.dispatch(editor.state.tr.insertText("can you check"));
+    });
+
+    expect(submitted(editor.state.doc)).toBe("ask @[0] can you check");
+  });
+
+  it.each([
+    ["a comma", ", thanks", "ask @[0], thanks"],
+    ["a space", " thanks", "ask @[0] thanks"],
+  ])(
+    "adds no space when %s already follows the chip",
+    async (_case, after, expected) => {
+      const { editor, press, sync } = await setup("ask @");
+      // Text after the "@", then the caret back right after it.
+      act(() => {
+        editor.dispatch(editor.state.tr.insertText(after));
+        editor.dispatch(
+          editor.state.tr.setSelection(
+            Selection.near(editor.state.doc.resolve(6))
+          )
+        );
+      });
+      sync();
+      press("Enter");
+
+      expect(submitted(editor.state.doc)).toBe(expected);
+    }
+  );
 
   it("wraps around with the arrow keys and picks with Tab", async () => {
     const { editor, hook, press } = await setup("@");

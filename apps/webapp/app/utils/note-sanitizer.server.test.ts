@@ -36,6 +36,63 @@ describe("sanitizeNoteContent", () => {
     );
   });
 
+  describe("a mention prints as a word of its own", () => {
+    const sam = '{% mention id="user-1" /%}';
+    const zoe = '{% mention id="user-2" /%}';
+    const admins = '{% mention group="admins" /%}';
+    const names = { "user-1": "QA Base", "user-2": "Zoe" };
+
+    it.each([
+      [
+        "followed by a word",
+        `hi ${sam} can you check`,
+        "hi @QA Base can you check",
+      ],
+      [
+        "glued to the next word",
+        `hi ${sam}can you check`,
+        "hi @QA Base can you check",
+      ],
+      ["glued to the word before", `hi${sam} there`, "hi @QA Base there"],
+      [
+        "followed by a comma",
+        `thanks ${sam}, see you`,
+        "thanks @QA Base, see you",
+      ],
+      ["in brackets", `ask (${sam})`, "ask (@QA Base)"],
+      ["at the end", `thanks ${sam}`, "thanks @QA Base"],
+      ["at the start", `${sam}can you check`, "@QA Base can you check"],
+      [
+        "next to another mention",
+        `${sam}${zoe} please`,
+        "@QA Base @Zoe please",
+      ],
+      [
+        "a group glued to a word",
+        `${admins}please check`,
+        "@Admins please check",
+      ],
+      [
+        "next to a typed placeholder",
+        `${sam} typed @\\[0\\]`,
+        "@QA Base typed @[0]",
+      ],
+      ["before inline code", `${sam}\`npm test\``, "@QA Base npm test"],
+      [
+        "before a fenced block",
+        `${sam}\n\n\`\`\`\n@[0] code\n\`\`\``,
+        "@QA Base\n\n@[0] code",
+      ],
+      ["before a link", `${sam}[the docs](/docs)`, "@QA Base the docs"],
+      ["inside bold", `**${sam}**can`, "@QA Base can"],
+      ["glued to a digit", `room 4${sam}2`, "room 4 @QA Base 2"],
+    ])("%s", (_case, content, expected) => {
+      expect(sanitizeNoteContent(content, prefs, { mentionNames: names })).toBe(
+        expected
+      );
+    });
+  });
+
   it("writes a group mention as @Admins", () => {
     expect(sanitize('ask {% mention group="admins" /%} please')).toBe(
       "ask @Admins please"
