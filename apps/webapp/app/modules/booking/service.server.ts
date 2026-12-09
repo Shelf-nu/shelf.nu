@@ -2929,23 +2929,37 @@ export async function reserveBooking({
     // starting sooner than that is reminded at once: the job's publish floor
     // moves a time already passed to the earliest publish time, and the
     // worker re-checks the status and approval before it sends.
-    const when = new Date(updatedBooking.from!.getTime() - ONE_HOUR);
-    await scheduleNextBookingJob({
-      data: {
-        id: bookingFound.id,
-        hints,
-        eventType: BOOKING_SCHEDULER_EVENTS_ENUM.checkoutReminder,
-      },
-      when,
-      // Stored only while the booking still holds this reservation, not a
-      // later one of the same booking with another start.
-      expected: {
-        to: updatedBooking.to,
-        activeSchedulerReference: updatedBooking.activeSchedulerReference,
-        status: BookingStatus.RESERVED,
-        from: updatedBooking.from,
-      },
-    });
+    // Best-effort: the booking is already RESERVED, so a queue failure is
+    // logged and the notifications and status note still go out.
+    try {
+      const when = new Date(updatedBooking.from!.getTime() - ONE_HOUR);
+      await scheduleNextBookingJob({
+        data: {
+          id: bookingFound.id,
+          hints,
+          eventType: BOOKING_SCHEDULER_EVENTS_ENUM.checkoutReminder,
+        },
+        when,
+        // Stored only while the booking still holds this reservation, not a
+        // later one of the same booking with another start.
+        expected: {
+          to: updatedBooking.to,
+          activeSchedulerReference: updatedBooking.activeSchedulerReference,
+          status: BookingStatus.RESERVED,
+          from: updatedBooking.from,
+        },
+      });
+    } catch (cause) {
+      Logger.error(
+        new ShelfError({
+          cause,
+          message:
+            "Failed to schedule the checkout reminder after reserving booking",
+          additionalData: { bookingId: bookingFound.id, organizationId },
+          label,
+        })
+      );
+    }
 
     /**
      * If the org auto-archives expired reservations, schedule the one-shot

@@ -4906,6 +4906,59 @@ describe("reserveBooking", () => {
     }
   });
 
+  it("completes the reservation when the checkout reminder cannot be queued", async () => {
+    expect.assertions(1);
+    // why: the reminder decision compares the start with the clock.
+    vitest.useFakeTimers({ toFake: ["Date"] });
+    const now = new Date("2030-06-01T12:00:00Z");
+    vitest.setSystemTime(now);
+    const from = new Date(now.getTime() + 45 * 60 * 1000);
+    const to = new Date(now.getTime() + 5 * 60 * 60 * 1000);
+    const mockBooking = {
+      ...mockBookingData,
+      status: BookingStatus.DRAFT,
+      from,
+      to,
+      bookingAssets: [
+        {
+          asset: {
+            id: "asset-1",
+            title: "Asset 1",
+            status: "AVAILABLE",
+            availableToBook: true,
+            bookingAssets: [],
+          },
+          assetId: "asset-1",
+          quantity: 1,
+          id: "ba-reserve-queue-down",
+          checkedOutAt: null,
+          checkedInAt: null,
+        },
+      ],
+    };
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue(mockBooking);
+    //@ts-expect-error missing vitest type
+    db.booking.update.mockResolvedValue({
+      ...mockBooking,
+      status: BookingStatus.RESERVED,
+      activeSchedulerReference: null,
+    });
+
+    // why: the job queue is down after the reservation committed.
+    vitest
+      .mocked(scheduler.sendAfter)
+      .mockRejectedValueOnce(new Error("queue down"));
+
+    try {
+      await expect(
+        reserveBooking({ ...mockReserveParams, from, to })
+      ).resolves.toMatchObject({ status: BookingStatus.RESERVED });
+    } finally {
+      vitest.useRealTimers();
+    }
+  });
+
   it("refuses when the locked row is no longer a draft", async () => {
     // why: a reservation or check-out that committed after the read before
     // the transaction must not be overwritten by this one.
