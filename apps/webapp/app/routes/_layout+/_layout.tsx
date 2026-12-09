@@ -432,6 +432,7 @@ export default function App() {
     needsSequentialIdMigration,
     currentOrganizationId,
     activeAssetImport,
+    user,
   } = useLoaderData<typeof loader>();
   const isHydrated = useHydrated();
   // Several authenticated routes (assets._index, kits._index, locations.*, …)
@@ -499,7 +500,10 @@ export default function App() {
             </>
           )}
           <Toaster />
-          <FlashNoticeToast />
+          <FlashNoticeToast
+            userId={user.id}
+            organizationId={currentOrganizationId}
+          />
           {isFullImportPayload(activeAssetImport) ? (
             <AssetImportCard
               key={activeAssetImport.id}

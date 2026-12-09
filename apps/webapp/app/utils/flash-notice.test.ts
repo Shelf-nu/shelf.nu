@@ -7,6 +7,7 @@
 import { describe, expect, it } from "vitest";
 import {
   FLASH_NOTICE_COOKIE,
+  flashNoticeApplies,
   readFlashNotice,
   serializeFlashNoticeCookie,
 } from "./flash-notice";
@@ -98,6 +99,14 @@ describe("readFlashNotice", () => {
     });
   });
 
+  it("reads the user and workspace a notice names", () => {
+    expect(
+      readFlashNotice(
+        encoded({ title: "T", userId: "user-1", organizationId: "org-2" })
+      )
+    ).toEqual({ title: "T", userId: "user-1", organizationId: "org-2" });
+  });
+
   it("drops anything else in the value", () => {
     expect(
       readFlashNotice(encoded({ title: "T", message: "M", html: "<b>" }))
@@ -120,7 +129,33 @@ describe("readFlashNotice", () => {
       encoded({ title: "T", message: "x".repeat(301) }),
     ],
     ["a list", encoded(["T"])],
+    ["a user id that is not an id", encoded({ title: "T", userId: "a b" })],
+    [
+      "a workspace id that is not text",
+      encoded({ title: "T", organizationId: 2 }),
+    ],
   ])("reads %s as no notice", (_case, cookie) => {
     expect(readFlashNotice(cookie)).toBeNull();
+  });
+});
+
+describe("flashNoticeApplies", () => {
+  const current = { userId: "user-1", organizationId: "org-2" };
+
+  it("applies a notice that names nobody", () => {
+    expect(flashNoticeApplies({ title: "T" }, current)).toBe(true);
+  });
+
+  it("applies a notice for this person and this workspace", () => {
+    expect(flashNoticeApplies({ title: "T", ...current }, current)).toBe(true);
+  });
+
+  it.each([
+    ["another person", { userId: "user-other" }],
+    ["another workspace", { organizationId: "org-other" }],
+  ])("does not apply a notice about %s", (_case, named) => {
+    expect(
+      flashNoticeApplies({ title: "T", ...current, ...named }, current)
+    ).toBe(false);
   });
 });

@@ -3,7 +3,8 @@
  *
  * Shows, once, a notice the server left for the first page a person sees
  * after a redirect, as the app's normal toast. It reads the notice cookie when
- * the layout mounts in the browser, deletes it, and opens the toast.
+ * the layout mounts in the browser, deletes it, and opens the toast when the
+ * notice is for the signed-in user and the selected workspace.
  *
  * The layout mounts on every document load, and the notice cookie is only set
  * on a document redirect, so reading it on mount is enough.
@@ -17,11 +18,23 @@ import { showNotificationAtom } from "~/atoms/notifications";
 import {
   FLASH_NOTICE_COOKIE,
   expireFlashNoticeCookie,
+  flashNoticeApplies,
   readFlashNotice,
 } from "~/utils/flash-notice";
 
-/** Opens the toast for a waiting notice, once. Renders nothing itself. */
-export function FlashNoticeToast() {
+/**
+ * Opens the toast for a waiting notice, once. Renders nothing itself.
+ *
+ * @param props.userId - The signed-in user
+ * @param props.organizationId - The selected workspace
+ */
+export function FlashNoticeToast({
+  userId,
+  organizationId,
+}: {
+  userId: string;
+  organizationId: string;
+}) {
   const showNotification = useSetAtom(showNotificationAtom);
 
   useEffect(() => {
@@ -29,7 +42,9 @@ export function FlashNoticeToast() {
     const notice = readFlashNotice(document.cookie);
     // Delete first, a malformed value included, so it is never read twice.
     document.cookie = expireFlashNoticeCookie();
-    if (!notice) return;
+    if (!notice || !flashNoticeApplies(notice, { userId, organizationId })) {
+      return;
+    }
 
     showNotification({
       title: notice.title,
@@ -37,7 +52,7 @@ export function FlashNoticeToast() {
       icon: { name: "success", variant: "success" },
       senderId: null,
     });
-  }, [showNotification]);
+  }, [showNotification, userId, organizationId]);
 
   return null;
 }

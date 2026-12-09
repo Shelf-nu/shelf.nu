@@ -178,11 +178,21 @@ const MAX_NOTICE_WORKSPACE_NAME_LENGTH = 80;
 /**
  * The notice a person sees after a link switched their workspace.
  *
- * @param workspaceName - The name of the workspace now selected; a long one
- *   is shortened
+ * @param args.workspaceName - The name of the workspace now selected; a long
+ *   one is shortened
+ * @param args.userId - The person switched
+ * @param args.organizationId - The workspace now selected
  * @returns The notice to leave for the next app page
  */
-export function workspaceSwitchedNotice(workspaceName: string): FlashNotice {
+export function workspaceSwitchedNotice({
+  workspaceName,
+  userId,
+  organizationId,
+}: {
+  workspaceName: string;
+  userId: string;
+  organizationId: string;
+}): FlashNotice {
   const name =
     workspaceName.length > MAX_NOTICE_WORKSPACE_NAME_LENGTH
       ? `${workspaceName
@@ -192,6 +202,9 @@ export function workspaceSwitchedNotice(workspaceName: string): FlashNotice {
   return {
     title: "Workspace switched",
     message: `You are now in ${name}.`,
+    // Shown only to this person while this workspace is still selected.
+    userId,
+    organizationId,
   };
 }
 
@@ -256,7 +269,11 @@ export function switchWorkspaceFromLink() {
           if (isNavigation) {
             setCookie = await setSelectedOrganizationIdCookie(organizationId);
             noticeCookie = serializeFlashNoticeCookie(
-              workspaceSwitchedNotice(membership.organization.name),
+              workspaceSwitchedNotice({
+                workspaceName: membership.organization.name,
+                userId: auth.userId,
+                organizationId,
+              }),
               {
                 secure: env.NODE_ENV === "production",
                 maxAgeSeconds: SWITCH_NOTICE_MAX_AGE_SECONDS,

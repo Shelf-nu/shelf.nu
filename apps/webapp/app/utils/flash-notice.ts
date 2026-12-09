@@ -17,6 +17,13 @@
  * person sees the notice on the next app page they open. The writer chooses
  * how long that may be (see {@link serializeFlashNoticeCookie}).
  *
+ * A notice can name the user it is for and the workspace it is about. It is
+ * shown only to that user while that workspace is selected
+ * ({@link flashNoticeApplies}); otherwise it is deleted unseen, so the next
+ * person on a shared browser, or the same person after choosing another
+ * workspace, is never told something that is not about them or no longer
+ * true. Signing out deletes it too.
+ *
  * The value is the notice as JSON, percent-encoded. It is not signed: anything
  * that can set a cookie on this site can already do far more, and the notice
  * is shown as plain text. It carries nothing the person may not see.
@@ -50,7 +57,14 @@ export type FlashNotice = {
   title: string;
   /** Optional second line. Shown as text, never as markup. */
   message?: string;
+  /** Show it only to this signed-in user. */
+  userId?: string;
+  /** Show it only while this workspace is selected. */
+  organizationId?: string;
 };
+
+/** The shape of a user or workspace id a notice may name. */
+const NOTICE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 /**
  * The `Set-Cookie` value that leaves a notice for the next page.
@@ -71,6 +85,7 @@ export function serializeFlashNoticeCookie(
   { secure, maxAgeSeconds }: { secure: boolean; maxAgeSeconds: number }
 ): string {
   const fitted: FlashNotice = {
+    ...notice,
     title: fitWithin(notice.title, MAX_TITLE_LENGTH),
     ...(notice.message !== undefined && {
       message: fitWithin(notice.message, MAX_MESSAGE_LENGTH),
@@ -123,13 +138,48 @@ export function readFlashNotice(
   }
   if (!parsed || typeof parsed !== "object") return null;
 
-  const { title, message } = parsed as Record<string, unknown>;
+  const { title, message, userId, organizationId } = parsed as Record<
+    string,
+    unknown
+  >;
   if (typeof title !== "string" || !title || title.length > MAX_TITLE_LENGTH) {
     return null;
   }
-  if (message === undefined) return { title };
-  if (typeof message !== "string" || message.length > MAX_MESSAGE_LENGTH) {
+  if (
+    message !== undefined &&
+    (typeof message !== "string" || message.length > MAX_MESSAGE_LENGTH)
+  ) {
     return null;
   }
-  return { title, message };
+  for (const id of [userId, organizationId]) {
+    if (id !== undefined && (typeof id !== "string" || !NOTICE_ID.test(id))) {
+      return null;
+    }
+  }
+  return {
+    title,
+    ...(typeof message === "string" && { message }),
+    ...(typeof userId === "string" && { userId }),
+    ...(typeof organizationId === "string" && { organizationId }),
+  };
+}
+
+/**
+ * Whether a notice is for the person now signed in, about the workspace now
+ * selected. A notice that names neither applies to anyone.
+ *
+ * @param notice - The notice read from the cookie
+ * @param current.userId - The signed-in user
+ * @param current.organizationId - The selected workspace
+ * @returns `true` when the notice may be shown
+ */
+export function flashNoticeApplies(
+  notice: FlashNotice,
+  current: { userId: string; organizationId: string }
+): boolean {
+  return (
+    (notice.userId === undefined || notice.userId === current.userId) &&
+    (notice.organizationId === undefined ||
+      notice.organizationId === current.organizationId)
+  );
 }

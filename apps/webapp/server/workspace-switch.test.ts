@@ -253,6 +253,8 @@ describe("switchWorkspaceFromLink", () => {
     expect(readFlashNotice(cookie.split(";")[0])).toEqual({
       title: "Workspace switched",
       message: "You are now in ZZ Test Workspace.",
+      userId: "user-1",
+      organizationId: "org-2",
     });
     // The workspace cookie is still set beside it.
     expect(response.headers.getSetCookie()).toContain(SET_COOKIE);
@@ -314,6 +316,8 @@ describe("switchWorkspaceFromLink", () => {
     expect(readFlashNotice([...jar.values()].join("; "))).toEqual({
       title: "Workspace switched",
       message: "You are now in ZZ Test Workspace.",
+      userId: "user-1",
+      organizationId: "org-2",
     });
   });
 

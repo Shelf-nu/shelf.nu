@@ -14,10 +14,11 @@ import {
   expireFlashNoticeCookie,
   serializeFlashNoticeCookie,
 } from "~/utils/flash-notice";
+import type { FlashNotice } from "~/utils/flash-notice";
 import { FlashNoticeToast } from "./flash-notice";
 
 /** Leaves a notice cookie the way the server's `Set-Cookie` does. */
-function leaveNotice(notice: { title: string; message?: string }) {
+function leaveNotice(notice: FlashNotice) {
   // `document.cookie` takes one cookie with its attributes, as a header would.
   document.cookie = serializeFlashNoticeCookie(notice, {
     secure: false,
@@ -26,11 +27,14 @@ function leaveNotice(notice: { title: string; message?: string }) {
 }
 
 /** Mounts the component the way the layout does, on a fresh store. */
-function mount() {
+function mount({
+  userId = "user-1",
+  organizationId = "org-2",
+}: { userId?: string; organizationId?: string } = {}) {
   const store = createStore();
   render(
     <Provider store={store}>
-      <FlashNoticeToast />
+      <FlashNoticeToast userId={userId} organizationId={organizationId} />
     </Provider>
   );
   return store;
@@ -95,6 +99,34 @@ describe("FlashNoticeToast", () => {
 
     expect(store.get(notificationAtom).open).toBe(false);
     expect(hasNoticeCookie()).toBe(false);
+  });
+
+  it.each([
+    ["another person signed in on this browser", { userId: "user-other" }],
+    ["another workspace selected since", { organizationId: "org-other" }],
+  ])("deletes a notice without showing it when %s", (_case, current) => {
+    leaveNotice({
+      title: "Workspace switched",
+      message: "You are now in ZZ Test Workspace.",
+      userId: "user-1",
+      organizationId: "org-2",
+    });
+
+    const store = mount(current);
+
+    expect(store.get(notificationAtom).open).toBe(false);
+    expect(hasNoticeCookie()).toBe(false);
+  });
+
+  it("shows a notice to the person and workspace it names", () => {
+    leaveNotice({
+      title: "Workspace switched",
+      message: "You are now in ZZ Test Workspace.",
+      userId: "user-1",
+      organizationId: "org-2",
+    });
+
+    expect(mount().get(notificationAtom).open).toBe(true);
   });
 
   it("keeps a name with markup in it as plain text", () => {
