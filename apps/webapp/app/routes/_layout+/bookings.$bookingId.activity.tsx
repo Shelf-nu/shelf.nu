@@ -15,6 +15,7 @@ import { db } from "~/database/db.server";
 import { useMarkRecordNotificationsRead } from "~/hooks/use-mark-record-notifications-read";
 import { useOrganizationRoles } from "~/hooks/use-organization-roles";
 import { getBooking } from "~/modules/booking/service.server";
+import { mayReadBookingActivity } from "~/modules/booking-note/activity-access.server";
 import {
   getBookingNotes,
   createBookingComment,
@@ -58,28 +59,37 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
   try {
     // Parent route already enforces booking.read permission
     // Only check bookingNote.read permission here
-    const { organizationId, access } = await requirePermission({
-      userId,
-      request,
-      entity: PermissionEntity.bookingNote,
-      action: PermissionAction.read,
-    });
+    const { organizationId, userOrganizations, currentOrganization } =
+      await requirePermission({
+        userId,
+        request,
+        entity: PermissionEntity.bookingNote,
+        action: PermissionAction.read,
+      });
 
     const booking = await getBooking({ id, organizationId, request });
 
     /**
-     * For self service & base users, we only allow them to read their own
-     * bookings. Neither the `bookingNote.read` permission above nor the parent
-     * route's `booking.read` gate provides this: both are granted to BASE and
-     * SELF_SERVICE, and `getBooking` is org-scoped only. Without this check any
-     * booking's activity feed is readable by id. Mirrors the gate the overview
-     * route applies.
+     * Who may read this booking's activity: the one rule the mention code
+     * uses too (`canReadBookingActivity`). The permission checks above pass
+     * for BASE and SELF_SERVICE, and `getBooking` is org-scoped only, so
+     * without this any booking's activity feed would be readable by id.
      *
-     * Gate BEFORE fetching notes so an unauthorized request never reads another
-     * user's activity rows — the custody check is a precondition, not a filter
-     * applied after the data is already in memory.
+     * Gate BEFORE fetching notes so an unauthorized request never reads
+     * another user's activity rows: a precondition, not a filter applied
+     * after the data is in memory.
      */
-    if (!canSeeBooking({ access, booking, userId })) {
+    const roles = userOrganizations.find(
+      (membership) => membership.organization.id === organizationId
+    )?.roles;
+    if (
+      !mayReadBookingActivity({
+        userId,
+        roles,
+        workspace: currentOrganization,
+        booking,
+      })
+    ) {
       throw new ShelfError({
         cause: null,
         message: "You are not authorized to view this booking",

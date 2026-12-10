@@ -15,7 +15,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createActionArgs, createLoaderArgs } from "@mocks/remix";
-import { accessFor } from "@helpers/role-access";
+import { permissionContext } from "@helpers/role-access";
 
 import { action, loader } from "~/routes/_layout+/bookings.$bookingId.activity";
 import { db } from "~/database/db.server";
@@ -119,15 +119,11 @@ describe("bookings.$bookingId.activity action — organization scoping", () => {
 
     // The attacker's session org (Org A)
     vi.mocked(rolesServer.requirePermission).mockResolvedValue({
-      organizationId: "org-attacker",
+      ...permissionContext({ roles: ["BASE"], organizationId: "org-attacker" }),
       organizations: [],
-      currentOrganization: {} as any,
-      role: {} as any,
-      userOrganizations: [],
       canUseBarcodes: false,
       canUseAudits: false,
-      access: accessFor(["BASE"]),
-    });
+    } as any);
 
     vi.mocked(httpServer.getParams).mockReturnValue({
       bookingId: "victim-booking",
@@ -385,15 +381,14 @@ describe("bookings.$bookingId.activity action — organization scoping", () => {
 
   it("allows a POST on another user's booking when the requester can see all bookings", async () => {
     vi.mocked(rolesServer.requirePermission).mockResolvedValue({
-      organizationId: "org-attacker",
+      ...permissionContext({
+        roles: ["ADMIN"],
+        organizationId: "org-attacker",
+      }),
       organizations: [],
-      currentOrganization: {} as any,
-      role: {} as any,
-      userOrganizations: [],
       canUseBarcodes: false,
       canUseAudits: false,
-      access: accessFor(["ADMIN"]),
-    });
+    } as any);
     vi.mocked(db.booking.findFirst).mockResolvedValue({
       id: "someone-elses-booking",
       custodianUserId: "user-victim",
@@ -426,8 +421,7 @@ describe("bookings.$bookingId.activity loader — custody scoping", () => {
     vi.clearAllMocks();
 
     vi.mocked(rolesServer.requirePermission).mockResolvedValue({
-      organizationId: "org-attacker",
-      access: accessFor(["BASE"]),
+      ...permissionContext({ roles: ["BASE"], organizationId: "org-attacker" }),
     } as any);
 
     vi.mocked(httpServer.getParams).mockReturnValue({
@@ -516,8 +510,10 @@ describe("bookings.$bookingId.activity loader — custody scoping", () => {
 
   it("reads another user's booking when the caller can see all bookings", async () => {
     vi.mocked(rolesServer.requirePermission).mockResolvedValue({
-      organizationId: "org-attacker",
-      access: accessFor(["ADMIN"]),
+      ...permissionContext({
+        roles: ["ADMIN"],
+        organizationId: "org-attacker",
+      }),
     } as any);
     vi.mocked(bookingService.getBooking).mockResolvedValue({
       id: "victim-booking",
@@ -540,8 +536,10 @@ describe("bookings.$bookingId.activity loader — custody scoping", () => {
   it("reads the titles of the links in the booking's notes once, for the session's workspace", async () => {
     // The workspace comes from the permission check, never from the URL.
     vi.mocked(rolesServer.requirePermission).mockResolvedValue({
-      organizationId: "org-from-session",
-      access: accessFor(["ADMIN"]),
+      ...permissionContext({
+        roles: ["ADMIN"],
+        organizationId: "org-from-session",
+      }),
     } as any);
     vi.mocked(bookingService.getBooking).mockResolvedValue({
       id: "victim-booking",
@@ -587,8 +585,10 @@ describe("bookings.$bookingId.activity loader — custody scoping", () => {
 
   it("returns the current names of the people the notes mention, and the reader's unread count for this booking", async () => {
     vi.mocked(rolesServer.requirePermission).mockResolvedValue({
-      organizationId: "org-from-session",
-      access: accessFor(["ADMIN"]),
+      ...permissionContext({
+        roles: ["ADMIN"],
+        organizationId: "org-from-session",
+      }),
     } as any);
     vi.mocked(bookingService.getBooking).mockResolvedValue({
       id: "victim-booking",
