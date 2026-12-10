@@ -115,6 +115,7 @@ export async function action({ request }: ActionFunctionArgs) {
         to: true,
         creatorId: true,
         custodianUserId: true,
+        status: true,
       },
     });
 

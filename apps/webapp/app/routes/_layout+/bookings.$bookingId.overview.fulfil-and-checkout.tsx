@@ -317,6 +317,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         to: true,
         creatorId: true,
         custodianUserId: true,
+        status: true,
       },
     });
 

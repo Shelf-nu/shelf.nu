@@ -162,6 +162,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
     // route.
     validateBookingOwnership({
       booking: {
+        status: bookingInfo.status,
         creatorId: bookingInfo.creatorId,
         custodianUserId: bookingInfo.custodianUserId,
       },

@@ -119,6 +119,8 @@ async function resolveVisibleBookingId({
     select: {
       id: true,
       custodianUserId: true,
+      status: true,
+      creatorId: true,
       custodianTeamMember: { select: { userId: true } },
     },
   });

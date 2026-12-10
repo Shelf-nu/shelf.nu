@@ -21,6 +21,7 @@ import { useFillViewportHeight } from "~/hooks/use-fill-viewport-height";
 import { useScannerCameraId } from "~/hooks/use-scanner-camera-id";
 import { resolveAssetImage } from "~/modules/asset/image-resolution";
 import { getCheckoutSourceQuestions } from "~/modules/booking/checkout-source-location.server";
+import { isOthersDraft } from "~/modules/booking/draft-visibility";
 import { outranksReservations } from "~/modules/booking/helpers";
 import {
   checkoutAssets,
@@ -90,15 +91,18 @@ async function assertUserCanCheckoutBooking({
     request,
   });
 
-  const canCheckout = canPartialCheckInOut({
-    access,
-    booking: {
-      status: booking.status,
-      custodianUserId: booking.custodianUserId,
-    },
-    userId,
-    direction: "checkout",
-  });
+  // Someone else's draft is out of reach for every role, as in the lists.
+  const canCheckout =
+    !isOthersDraft({ booking, userId }) &&
+    canPartialCheckInOut({
+      access,
+      booking: {
+        status: booking.status,
+        custodianUserId: booking.custodianUserId,
+      },
+      userId,
+      direction: "checkout",
+    });
 
   if (!canCheckout) {
     throw new ShelfError({

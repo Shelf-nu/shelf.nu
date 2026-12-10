@@ -79,7 +79,12 @@ export async function action({ request }: ActionFunctionArgs) {
     // Org-scoped lookup (foreign-org id 404s) + ownership fields for the guard.
     const booking = await db.booking.findFirst({
       where: { id: bookingId, organizationId },
-      select: { id: true, creatorId: true, custodianUserId: true },
+      select: {
+        id: true,
+        status: true,
+        creatorId: true,
+        custodianUserId: true,
+      },
     });
 
     if (!booking) {

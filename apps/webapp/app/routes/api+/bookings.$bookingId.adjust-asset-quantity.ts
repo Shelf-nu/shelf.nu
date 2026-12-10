@@ -93,6 +93,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           select: {
             id: true,
             name: true,
+            status: true,
             creatorId: true,
             custodianUserId: true,
             from: true,
@@ -122,6 +123,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
      */
     validateBookingOwnership({
       booking: {
+        status: bookingAsset.booking.status,
         creatorId: bookingAsset.booking.creatorId,
         custodianUserId: bookingAsset.booking.custodianUserId,
       },

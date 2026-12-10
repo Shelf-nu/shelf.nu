@@ -40,6 +40,16 @@ Settings → Bookings has four switches: _Self service can see bookings_,
 _Base can see bookings_, _Self service can see custody_, _Base can see custody_.
 Each widens what one role may **see**. None widens what it may **change**.
 
+## Draft bookings
+
+A DRAFT booking is visible only to the person who created it, whatever their
+role or the toggles above. Lists apply `bookingDraftVisibilityClause`; every
+guard that opens one booking (`canSeeBooking`, `canWriteBooking` and so
+`validateBookingOwnership`, the document download gate, the partial check-in
+and check-out pages, the bulk actions' posted ids) applies its single-row
+mirror, `isOthersDraft`, both in `app/modules/booking/draft-visibility.ts`.
+Being the draft's custodian does not open it either.
+
 ## Workspace permission switches
 
 Settings → General → Permissions has the owner-only switch _Managers: Add and

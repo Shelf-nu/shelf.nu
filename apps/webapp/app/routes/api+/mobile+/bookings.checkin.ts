@@ -63,7 +63,7 @@ export async function action({ request }: ActionFunctionArgs) {
     // Org-scoped, so a foreign-org id 404s before ownership is evaluated.
     const existingBooking = await db.booking.findFirst({
       where: { id: bookingId, organizationId },
-      select: { creatorId: true, custodianUserId: true },
+      select: { status: true, creatorId: true, custodianUserId: true },
     });
 
     if (!existingBooking) {

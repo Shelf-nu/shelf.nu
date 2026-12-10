@@ -146,13 +146,16 @@ describe("bookings.$bookingId.activity action — organization scoping", () => {
 
     // And the booking lookup must have been scoped to the attacker's org.
     // Both custody links are selected so the route can also gate self-service /
-    // base callers to their own bookings — custody recorded on the team-member
-    // link alone still belongs to the user behind it.
+    // base callers to their own bookings (custody recorded on the team-member
+    // link alone still belongs to the user behind it), and status and creator
+    // so someone else's draft is refused.
     expect(db.booking.findFirst).toHaveBeenCalledWith({
       where: { id: "victim-booking", organizationId: "org-attacker" },
       select: {
         id: true,
         custodianUserId: true,
+        status: true,
+        creatorId: true,
         custodianTeamMember: { select: { userId: true } },
       },
     });

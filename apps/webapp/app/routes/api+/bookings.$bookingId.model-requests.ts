@@ -98,7 +98,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
     if (!access.bookings.writeAll) {
       const booking = await db.booking.findFirst({
         where: { id: bookingId, organizationId },
-        select: { creatorId: true, custodianUserId: true },
+        select: { status: true, creatorId: true, custodianUserId: true },
       });
 
       if (!booking) {

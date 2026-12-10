@@ -206,7 +206,7 @@ function bookingRow(bookingAssets: ReturnType<typeof slice>[]) {
     to: null,
     createdAt: new Date("2026-01-01T00:00:00.000Z"),
     updatedAt: new Date("2026-01-01T00:00:00.000Z"),
-    creator: null,
+    creator: { id: "user-1" },
     custodianUserId: null,
     custodianUser: null,
     custodianTeamMember: null,

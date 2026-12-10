@@ -127,6 +127,7 @@ export async function action({ request }: ActionFunctionArgs) {
     // guard as web). A no-op when `access.bookings.writeAll`.
     validateBookingOwnership({
       booking: {
+        status: bookingAsset.booking.status,
         creatorId: bookingAsset.booking.creatorId,
         custodianUserId: bookingAsset.booking.custodianUserId,
       },

@@ -16235,6 +16235,8 @@ describe("getOngoingBookingForAsset", () => {
     id: true,
     name: true,
     custodianUserId: true,
+    status: true,
+    creatorId: true,
     custodianTeamMember: { select: { userId: true } },
   };
 
