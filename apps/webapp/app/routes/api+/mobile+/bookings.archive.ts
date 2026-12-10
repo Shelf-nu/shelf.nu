@@ -32,11 +32,10 @@ import { enforceUserRateLimit } from "~/utils/rate-limit.server";
  *
  * PARITY: gate on `PermissionAction.archive` (the web ActionsDropdown shows the
  * archive action via `userHasPermission(archive)`). `booking:update` is not the
- * gate: roles without archive hold it too. We also add the
- * shared `validateBookingOwnership` guard (someone else's draft is refused to
- * every role; otherwise a caller whose access does not write every booking must
- * be creator or custodian) since the web relies on
- * the page loader's read-filter that a direct POST bypasses. Mobile must never
+ * gate: roles without archive hold it too. It also runs the shared
+ * `validateBookingOwnership` guard that the web booking page's action runs:
+ * someone else's draft is refused to every role, and a caller whose access does
+ * not write every booking must be its creator or custodian. Mobile must never
  * be more permissive.
  *
  * Body: { bookingId: string, discardDraft?: boolean }

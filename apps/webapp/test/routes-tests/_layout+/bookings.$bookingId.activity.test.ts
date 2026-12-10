@@ -13,9 +13,11 @@
  * serve this test file to the client — crashing the dev server on its
  * server-only imports.
  */
+import type { Booking } from "@prisma/client";
+import { BookingStatus, OrganizationRoles } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createActionArgs, createLoaderArgs } from "@mocks/remix";
-import { accessFor } from "@helpers/role-access";
+import { accessFor, permissionContext } from "@helpers/role-access";
 
 import { action, loader } from "~/routes/_layout+/bookings.$bookingId.activity";
 import { db } from "~/database/db.server";
@@ -327,23 +329,26 @@ describe("bookings.$bookingId.activity action — organization scoping", () => {
   ] as const)(
     "rejects a POST from %s on a draft someone else created",
     async (_label, role, custodianUserId) => {
-      vi.mocked(rolesServer.requirePermission).mockResolvedValue({
-        organizationId: "org-attacker",
-        organizations: [],
-        currentOrganization: {} as any,
-        role: {} as any,
-        userOrganizations: [],
-        canUseBarcodes: false,
-        canUseAudits: false,
-        access: accessFor([role]),
-      });
-      vi.mocked(db.booking.findFirst).mockResolvedValue({
+      vi.mocked(rolesServer.requirePermission).mockResolvedValue(
+        permissionContext({
+          roles: [OrganizationRoles[role]],
+          organizationId: "org-attacker",
+        }) as Awaited<ReturnType<typeof rolesServer.requirePermission>>
+      );
+      /** The row the action's ownership lookup selects. */
+      const draft: Pick<
+        Booking,
+        "id" | "status" | "creatorId" | "custodianUserId"
+      > & { custodianTeamMember: null } = {
         id: "someone-elses-draft",
-        status: "DRAFT",
+        status: BookingStatus.DRAFT,
         creatorId: "user-victim",
         custodianUserId,
         custodianTeamMember: null,
-      } as any);
+      };
+      vi.mocked(db.booking.findFirst).mockResolvedValue(
+        draft as Awaited<ReturnType<typeof db.booking.findFirst>>
+      );
       vi.mocked(httpServer.getParams).mockReturnValue({
         bookingId: "someone-elses-draft",
       });
@@ -357,7 +362,7 @@ describe("bookings.$bookingId.activity action — organization scoping", () => {
         })
       );
 
-      expect((response as any).init?.status).toBe(403);
+      expect(response).toMatchObject({ init: { status: 403 } });
       expect(bookingNoteService.createBookingNote).not.toHaveBeenCalled();
     }
   );
