@@ -346,9 +346,8 @@ describe("bookings.$bookingId.activity action — organization scoping", () => {
         custodianUserId,
         custodianTeamMember: null,
       };
-      vi.mocked(db.booking.findFirst).mockResolvedValue(
-        draft as Awaited<ReturnType<typeof db.booking.findFirst>>
-      );
+      // `findFirst` is typed as the full row; the action selects only these.
+      vi.mocked(db.booking.findFirst).mockResolvedValue(draft as never);
       vi.mocked(httpServer.getParams).mockReturnValue({
         bookingId: "someone-elses-draft",
       });
