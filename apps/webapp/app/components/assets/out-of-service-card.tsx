@@ -6,8 +6,9 @@
  * an out-of-service asset cannot be booked whatever that switch says, and the
  * switch comes back with its stored setting once the asset is put back.
  *
- * The card says who took the asset out and when, the reason (folded to three
- * lines with "Show more" when longer), and offers "Put back in service" to
+ * The card leads with the reason (folded to three lines with "Show more" when
+ * longer), then says who took the asset out and when, and offers a small
+ * "Put back in service" to
  * members holding `asset: out-of-service`. Every role that can see the asset
  * sees the card. The expected-back date and its "Overdue" mark are on the
  * header line beside the status badge, which every tab shows.
@@ -124,44 +125,42 @@ function OutOfServiceCardShown({
 
   return (
     <Card className="my-3 py-3 md:border">
-      <section aria-labelledby={titleId} className="flex flex-col gap-3">
-        <div className="flex items-start gap-3">
-          <div className="flex size-11 shrink-0 items-center justify-center rounded-full bg-error-50/50">
-            <div className="flex size-7 items-center justify-center rounded-full bg-error-100">
-              <WrenchIcon className="size-4 text-error-600" aria-hidden />
-            </div>
-          </div>
-          <div className="min-w-0 flex-1">
-            <h3 id={titleId} className="text-sm font-semibold text-gray-900">
-              {ASSET_DISPLAY_STATE_LABELS.OUT_OF_SERVICE}
-            </h3>
-            <p className="text-xs text-gray-600">
-              {byName ? (
-                <>
-                  By {byName} on {since}.
-                </>
-              ) : (
-                <>Since {since}.</>
-              )}{" "}
-              It can&apos;t be booked until it is back in service.
-            </p>
+      {/* Everything sits in the column beside the icon, as on the kit and
+          location cards: the reason first, since it is what the reader came
+          for, then who and when, then the action. */}
+      <section aria-labelledby={titleId} className="flex items-start gap-3">
+        <div className="flex size-11 shrink-0 items-center justify-center rounded-full bg-error-50/50">
+          <div className="flex size-7 items-center justify-center rounded-full bg-error-100">
+            <WrenchIcon className="size-4 text-error-600" aria-hidden />
           </div>
         </div>
-
-        <OutOfServiceReason reason={asset.outOfServiceReason ?? ""} />
-
-        {canPutBack ? (
-          <Button
-            ref={putBackButtonRef}
-            type="button"
-            variant="secondary"
-            width="full"
-            className="justify-center"
-            onClick={() => setIsPutBackOpen(true)}
-          >
-            {OUT_OF_SERVICE_ACTION_LABELS.PUT_BACK}
-          </Button>
-        ) : null}
+        <div className="flex min-w-0 flex-1 flex-col items-start gap-1">
+          <h3 id={titleId} className="text-sm font-semibold text-gray-900">
+            {ASSET_DISPLAY_STATE_LABELS.OUT_OF_SERVICE}
+          </h3>
+          <OutOfServiceReason reason={asset.outOfServiceReason ?? ""} />
+          <p className="text-xs text-gray-500">
+            {byName ? (
+              <>
+                By {byName} on {since}
+              </>
+            ) : (
+              <>Since {since}</>
+            )}
+          </p>
+          {canPutBack ? (
+            <Button
+              ref={putBackButtonRef}
+              type="button"
+              variant="secondary"
+              size="xs"
+              className="mt-2"
+              onClick={() => setIsPutBackOpen(true)}
+            >
+              {OUT_OF_SERVICE_ACTION_LABELS.PUT_BACK}
+            </Button>
+          ) : null}
+        </div>
       </section>
 
       {canPutBack && isPutBackOpen ? (
@@ -207,7 +206,7 @@ function OutOfServiceReason({ reason }: { reason: string }) {
   }, [reason, expanded]);
 
   return (
-    <div className="flex flex-col items-start gap-1">
+    <div className="flex w-full flex-col items-start gap-0.5">
       {/* `break-words`: a long link or serial in the reason wraps inside the
           card instead of running past it. */}
       <p

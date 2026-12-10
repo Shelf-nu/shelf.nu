@@ -373,7 +373,12 @@ export function AssetStatusBadge({
       </HoverCardTrigger>
 
       {hasDetails ? (
-        <HoverCardContent side="top" className="w-max min-w-36 max-w-72">
+        // Wide enough for a reason near its length cap to read in a few
+        // lines, never wider than the screen.
+        <HoverCardContent
+          side="top"
+          className="w-max min-w-36 max-w-[min(24rem,calc(100vw-2rem))]"
+        >
           {outOfServiceState ? (
             <div className="flex flex-col gap-2">
               <p className="text-sm font-semibold text-gray-900">

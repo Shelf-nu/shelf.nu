@@ -64,7 +64,7 @@ afterEach(() => {
 });
 
 describe("OutOfServiceCard", () => {
-  it("prints by whom, since when and the reason to a Base member, with no button", () => {
+  it("prints the reason, by whom and since when to a Base member, with no button", () => {
     caller.roles = [OrganizationRoles.BASE];
 
     render(
@@ -76,7 +76,7 @@ describe("OutOfServiceCard", () => {
 
     const card = screen.getByRole("region", { name: "Out of service" });
     expect(card).toHaveTextContent(
-      "By Sam Rivers on 2026-12-01T09:30:00.000Z. It can't be booked until it is back in service.Lens cracked"
+      "Out of serviceLens crackedBy Sam Rivers on 2026-12-01T09:30:00.000Z"
     );
     expect(
       screen.queryByRole("button", { name: "Put back in service" })
@@ -214,7 +214,7 @@ describe("OutOfServiceCard", () => {
     );
 
     const card = screen.getByRole("region", { name: "Out of service" });
-    expect(card).toHaveTextContent("Since 2026-12-01T09:30:00.000Z.");
+    expect(card).toHaveTextContent("Since 2026-12-01T09:30:00.000Z");
     expect(card).not.toHaveTextContent("By");
   });
 
