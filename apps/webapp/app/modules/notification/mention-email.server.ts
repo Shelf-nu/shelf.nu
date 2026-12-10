@@ -32,7 +32,6 @@
  * @see {@link file://../../emails/mention-digest.tsx} the email
  */
 import { db } from "~/database/db.server";
-import { scheduler } from "~/utils/scheduler.server";
 import { triggerEmail } from "~/emails/email.worker.server";
 import {
   mentionEmailHtml,
@@ -45,6 +44,7 @@ import { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
 import { MENTION_GROUPS, mentionedThroughGroup } from "~/utils/mention-markdoc";
 import { sanitizeNoteContent } from "~/utils/note-sanitizer.server";
+import { scheduler } from "~/utils/scheduler.server";
 import { resolveUserGreetingName } from "~/utils/user";
 import {
   checkNotificationDelivery,
