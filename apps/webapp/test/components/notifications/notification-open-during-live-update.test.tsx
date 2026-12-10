@@ -1,9 +1,9 @@
 /**
- * Opening an unread row publishes "notifications changed", so the stream
- * event can arrive while the click's navigation is still loading, with the
- * browser still on the inbox. The listener must not revalidate then: a
- * revalidation in the middle of a navigation can cancel it. The click must
- * land on the booking activity, and the layout must load once for it.
+ * A "notifications changed" event can arrive while a click on an inbox row
+ * is still loading the booking activity, with the browser still on the
+ * inbox. The listener answers it by fetching the count, never by reloading
+ * the page: a reload in the middle of a navigation can cancel it. The click
+ * must land, the count must be fetched, and the layout must load once.
  *
  * @see {@link file://../../../app/hooks/use-live-notification-count.ts}
  * @see {@link file://../../../app/routes/_layout+/notifications.tsx}
@@ -14,7 +14,10 @@ import userEvent from "@testing-library/user-event";
 import { createRoutesStub, Outlet, redirect } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import { NotificationCountListener } from "~/hooks/use-live-notification-count";
-import { NOTIFICATIONS_CHANGED_EVENT } from "~/modules/notification/live-update";
+import {
+  NOTIFICATIONS_CHANGED_EVENT,
+  NOTIFICATIONS_CHANGED_TYPE,
+} from "~/modules/notification/live-update";
 import { NotificationRow } from "~/routes/_layout+/notifications";
 
 /** The last event the fake stream sent, per event name. */
@@ -114,25 +117,50 @@ describe("opening a row while its change event arrives", () => {
             },
             Component: () => <h1>Booking activity</h1>,
           },
-          {
-            path: "api/notifications/unread-count",
-            loader: () => ({ count: 0, organizationId: "org" }),
-          },
         ],
       },
     ]);
+    // why: the listener fetches the count from the server; the request
+    // itself is what the test watches for
+    const fetchCount = vi.fn(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({ count: 0, organizationId: "org", countedAt: 2 }),
+          { status: 200 }
+        )
+      )
+    );
+    vi.stubGlobal("fetch", fetchCount);
     render(<Stub initialEntries={["/notifications"]} />);
     await screen.findByText("Ada A.");
     const loadsBeforeClick = layoutLoads;
 
     await userEvent.click(screen.getByRole("link"));
     await wait(25);
-    act(() => stream.send(NOTIFICATIONS_CHANGED_EVENT, '{"time":1}'));
+    // A new mention for this workspace: an event the listener acts on.
+    act(() =>
+      stream.send(
+        NOTIFICATIONS_CHANGED_EVENT,
+        JSON.stringify({
+          type: NOTIFICATIONS_CHANGED_TYPE,
+          senderId: "user-1",
+          organizationId: "org",
+          time: 1,
+          reason: "created",
+        })
+      )
+    );
 
     expect(
       await screen.findByRole("heading", { name: "Booking activity" })
     ).toBeInTheDocument();
+    // The event was acted on: the count was fetched, the page not reloaded.
+    expect(fetchCount).toHaveBeenCalledWith(
+      "/api/notifications/unread-count",
+      expect.anything()
+    );
     // One layout load for the navigation, none for a revalidation.
     expect(layoutLoads - loadsBeforeClick).toBe(1);
+    vi.unstubAllGlobals();
   });
 });
