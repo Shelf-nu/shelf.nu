@@ -1524,6 +1524,7 @@ export default function AssetOverview() {
           <OutOfServiceCard
             asset={outOfService.asset}
             focusAfterPutBack={outOfService.focusAfterPutBack}
+            availableToBook={asset.availableToBook}
           />
           <When
             truthy={

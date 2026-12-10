@@ -216,6 +216,48 @@ describe("assets index bulk menu: custody of kit members", () => {
   });
 });
 
+describe("assets index bulk menu: custody of out-of-service assets", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    capturedDisabled = {};
+  });
+
+  it("disables Assign custody up front and names the out-of-service asset", () => {
+    renderWithSelection([
+      row({ id: "drill" }),
+      row({
+        id: "zz-lens",
+        title: "ZZ Lens",
+        outOfServiceAt: "2026-12-01T09:30:00.000Z",
+      }),
+    ]);
+
+    expect(capturedDisabled["assign-custody"]).toEqual({
+      reason:
+        '"ZZ Lens" is out of service and cannot be put into custody. Remove it from the list and try again.',
+    });
+  });
+
+  it("names the out-of-service asset beside the kit-member reason", () => {
+    renderWithSelection([
+      row({
+        id: "tripod",
+        title: "Tripod",
+        assetKits: [{ kit: { id: "kit-camera", name: "Camera Kit" } }],
+      }),
+      row({
+        id: "zz-lens",
+        title: "ZZ Lens",
+        outOfServiceAt: "2026-12-01T09:30:00.000Z",
+      }),
+    ]);
+
+    expect(capturedDisabled["assign-custody"]).toEqual({
+      reason: `${KIT_MEMBERS_REASON} "ZZ Lens" is out of service and cannot be put into custody. Remove it from the list and try again.`,
+    });
+  });
+});
+
 /**
  * The older "custody assigned via a kit" reason must fire in both index modes.
  * Simple-mode rows carry the kit only in `assetKits`; reading `row.kit` alone

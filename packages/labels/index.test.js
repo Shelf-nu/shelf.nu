@@ -73,6 +73,7 @@ import {
   alreadyOutOfServiceRefusal,
   assetDisplayState,
   isOutOfService,
+  kitDisplayState,
   kitsWithOutOfServiceAssetsRefusal,
   outOfServiceAssetsRefusal,
   outOfServiceIsOverdue,
@@ -1293,4 +1294,51 @@ test("out-of-service wording carries no dashes", () => {
   for (const text of sentences) {
     assert.doesNotMatch(text, /[\u2013\u2014]/);
   }
+});
+
+// ---------------------------------------------------------------------------
+// kitDisplayState
+// ---------------------------------------------------------------------------
+
+test("an available kit with an out-of-service member reads Out of service, with no chip", () => {
+  assert.deepEqual(
+    kitDisplayState({ status: "AVAILABLE", outOfServiceMemberCount: 1 }),
+    {
+      state: "OUT_OF_SERVICE",
+      label: "Out of service",
+      outOfServiceChip: false,
+    }
+  );
+});
+
+test("a held kit with an out-of-service member keeps its status and gets the chip", () => {
+  for (const [status, label] of [
+    ["IN_CUSTODY", "In custody"],
+    ["CHECKED_OUT", "Checked out"],
+    ["PARTIALLY_CHECKED_IN", "Already checked in"],
+  ]) {
+    assert.deepEqual(kitDisplayState({ status, outOfServiceMemberCount: 2 }), {
+      state: status,
+      label: KIT_STATUS_LABELS[status],
+      outOfServiceChip: true,
+    });
+    assert.equal(KIT_STATUS_LABELS[status], label);
+  }
+});
+
+test("a kit with no out-of-service member shows its status", () => {
+  for (const status of Object.keys(KIT_STATUS_LABELS)) {
+    assert.deepEqual(kitDisplayState({ status, outOfServiceMemberCount: 0 }), {
+      state: status,
+      label: KIT_STATUS_LABELS[status],
+      outOfServiceChip: false,
+    });
+  }
+});
+
+test("a kit and an asset that are out of service read the same", () => {
+  assert.equal(
+    kitDisplayState({ status: "AVAILABLE", outOfServiceMemberCount: 1 }).label,
+    assetDisplayState({ status: "AVAILABLE", outOfServiceAt: new Date() }).label
+  );
 });

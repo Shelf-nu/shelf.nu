@@ -1,9 +1,6 @@
 import { lazy, useState } from "react";
 import type { ReactNode } from "react";
-import {
-  KIT_MEMBERS_CUSTODY_BLOCKED_REASON,
-  OUT_OF_SERVICE_ACTION_LABELS,
-} from "@shelf/labels";
+import { OUT_OF_SERVICE_ACTION_LABELS } from "@shelf/labels";
 import { useAtomValue } from "jotai";
 import { DownloadIcon } from "lucide-react";
 import { useNavigation } from "react-router";
@@ -37,6 +34,10 @@ import BulkArchiveDialog from "./bulk-archive-dialog";
 import BulkAssetModelRemoveDialog from "./bulk-asset-model-remove-dialog";
 import BulkAssetModelUpdateDialog from "./bulk-asset-model-update-dialog";
 import BulkAssignCustodyDialog from "./bulk-assign-custody-dialog";
+import {
+  CUSTODY_VIA_KIT_REASON,
+  resolveAssignCustodyDisabledReason,
+} from "./bulk-assign-custody-disabled-reason";
 import BulkAssignTagsDialog from "./bulk-assign-tags-dialog";
 import BulkCategoryUpdateDialog from "./bulk-category-update-dialog";
 import BulkCustomFieldUpdateDialog from "./bulk-custom-field-update-dialog";
@@ -249,6 +250,17 @@ function ConditionalDropdown() {
   const someAssetIsIndividualKitMember = selectedAssets.some((asset) =>
     isIndividualKitMember(asset)
   );
+
+  /**
+   * Every reason bulk "Assign custody" is refused for this selection, the
+   * out-of-service assets named among them.
+   */
+  const assignCustodyDisabled = resolveAssignCustodyDisabledReason({
+    selectedRows: selectedAssets,
+    allAvailable: allAssetsAreAvailable,
+    someCustodyViaKit: someAssetPartOfUnavailableKit,
+    someIndividualKitMember: someAssetIsIndividualKitMember,
+  });
 
   const selfUserCustody = selectedAssets.some((a) => {
     const primary = getPrimaryCustody(
@@ -484,7 +496,7 @@ function ConditionalDropdown() {
                     disableReleaseCustody
                       ? {
                           reason: someAssetPartOfUnavailableKit
-                            ? "Some of the selected assets have custody assigned via a kit. If you want to change their custody, please update the kit instead."
+                            ? CUSTODY_VIA_KIT_REASON
                             : disableReleaseCustody
                             ? "Self service can only release their own custody."
                             : "Some of the selected assets are not in custody.",
@@ -499,18 +511,7 @@ function ConditionalDropdown() {
                   label={assignsSelfOnly ? "Take custody" : "Assign custody"}
                   onClick={closeMenu}
                   disabled={
-                    archivedBulkDisabled ||
-                    (!allAssetsAreAvailable ||
-                    someAssetPartOfUnavailableKit ||
-                    someAssetIsIndividualKitMember
-                      ? {
-                          reason: someAssetPartOfUnavailableKit
-                            ? "Some of the selected assets have custody assigned via a kit. If you want to change their custody, please update the kit instead."
-                            : someAssetIsIndividualKitMember
-                            ? KIT_MEMBERS_CUSTODY_BLOCKED_REASON
-                            : "Some of the selected assets are not available.",
-                        }
-                      : isLoading)
+                    archivedBulkDisabled || assignCustodyDisabled || isLoading
                   }
                 />
               </DropdownMenuItem>
