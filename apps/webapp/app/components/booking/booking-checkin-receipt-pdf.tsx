@@ -334,6 +334,90 @@ function TotalsLine({
 }
 
 /**
+ * The units a removed slice accounted for, as one phrase per non-zero
+ * category ("4 returned, 1 lost").
+ */
+function describeRemovedLine(
+  line: CheckinReceiptView["removedFromBooking"][number]
+) {
+  return [
+    [line.returned, "returned"],
+    [line.consumed, "consumed"],
+    [line.lost, "lost"],
+    [line.damaged, "damaged"],
+  ]
+    .filter(([count]) => Number(count) > 0)
+    .map(([count, label]) => `${count} ${label}`)
+    .join(", ");
+}
+
+/**
+ * The "Removed from booking" section: what came back on slices taken off the
+ * booking after units were checked in on them, who received it and when.
+ *
+ * These units are outside the rows and the totals, which reconcile only what
+ * is still booked, so the sheet keeps the hand-over without counting it twice.
+ * Renders nothing when there is no such line.
+ *
+ * @param props.lines - One line per asset, from the receipt API.
+ */
+function RemovedFromBookingSection({
+  lines,
+}: {
+  lines: CheckinReceiptView["removedFromBooking"];
+}) {
+  if (lines.length === 0) return null;
+  return (
+    <div data-section="removed-from-booking" className="mt-6">
+      <h3 className="mb-1 text-sm font-semibold">Removed from booking</h3>
+      <p className="mb-2 text-xs text-gray-500">
+        Checked in before these items were taken off the booking. Not counted in
+        the totals above.
+      </p>
+      <table className="w-full table-fixed border-collapse border border-gray-300">
+        <thead>
+          <tr>
+            <th className="w-[30%] border-b border-r border-gray-300 p-2.5 text-left text-xs font-medium">
+              Name
+            </th>
+            <th className="border-b border-r border-gray-300 p-2.5 text-left text-xs font-medium">
+              Checked in
+            </th>
+            <th className="border-b border-r border-gray-300 px-1.5 py-2.5 text-left text-xs font-medium">
+              Last returned on
+            </th>
+            <th className="border-b border-gray-300 p-2.5 text-left text-xs font-medium">
+              Checked in by
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {lines.map((line) => (
+            <tr
+              key={line.assetId}
+              className="border-b border-gray-300 align-top"
+            >
+              <td className="break-words border-r border-gray-300 p-2.5 text-sm text-gray-600">
+                {line.title}
+              </td>
+              <td className="border-r border-gray-300 p-2.5 text-sm text-gray-600">
+                {describeRemovedLine(line)}
+              </td>
+              <td className="break-words border-r border-gray-300 px-1.5 py-2.5 font-mono text-xs text-gray-600">
+                {line.lastReturnedOn}
+              </td>
+              <td className="break-words p-2.5 text-sm text-gray-600">
+                {line.returnedByName}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/**
  * The printable body of the check-in receipt: the sheet `react-to-print` copies
  * to paper, and what the dialog shows as its preview.
  *
@@ -579,6 +663,8 @@ export const BookingCheckinReceiptPreview = ({
           <div className="col-span-2 my-1 border-t border-black" />
           <TotalsLine label="Still out" value={totals.stillOut} isSum />
         </div>
+
+        <RemovedFromBookingSection lines={pdfMeta.removedFromBooking} />
 
         <div className="mt-8 grid grid-cols-2 gap-6">
           <div className="border-t border-gray-400 pt-1.5 text-xs text-gray-600">

@@ -33,7 +33,6 @@
 import { AssetStatus, AssetType, BookingStatus } from "@prisma/client";
 
 import { db } from "~/database/db.server";
-import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
 import { isCheckinReceiptAvailable } from "./checkin-receipt-availability";
@@ -325,8 +324,9 @@ const RECORDED_MARKER = new Date(0);
  *   their quantity-tracked slices;
  * - the bookings with a checked-in slice, ids only;
  * - the distinct (booking, asset) pairs with a disposition log. Like the
- *   overview loader's `hasDispositionedUnits`, a log counts only while its
- *   asset is still a quantity-tracked asset on the booking.
+ *   overview loader's `hasDispositionedUnits`, a log counts while its asset is
+ *   still a quantity-tracked asset on the booking, or when it belongs to a
+ *   slice since removed (the receipt prints those in their own section).
  *
  * Three bounded queries per page, run concurrently, whatever the row count.
  *
@@ -375,23 +375,33 @@ export async function getBookingIdsWithCheckinReceipt({
           },
           select: { id: true },
         }),
+        // Removed slices' logs included: the receipt prints them in their
+        // own section, so they make it available like any other hand-over.
         dbOrTx.consumptionLog.findMany({
           where: {
-            ...COUNTS_ON_BOOKING,
             bookingId: { in: bookingIds },
             // A log has no organization column; scope through its booking.
             booking: { organizationId },
             category: { in: [...BOOKING_DISPOSITION_CATEGORIES] },
           },
-          select: { bookingId: true, assetId: true },
-          distinct: ["bookingId", "assetId"],
+          select: {
+            bookingId: true,
+            assetId: true,
+            removedFromBookingAt: true,
+          },
+          distinct: ["bookingId", "assetId", "removedFromBookingAt"],
         }),
       ]);
 
     const checkedInIds = new Set(checkedInBookings.map((row) => row.id));
     const loggedAssetsByBooking = new Map<string, Set<string>>();
+    const bookingsWithRemovedSliceLogs = new Set<string>();
     for (const log of dispositionLogs) {
       if (!log.bookingId) continue;
+      if (log.removedFromBookingAt) {
+        bookingsWithRemovedSliceLogs.add(log.bookingId);
+        continue;
+      }
       const assets = loggedAssetsByBooking.get(log.bookingId) ?? new Set();
       assets.add(log.assetId);
       loggedAssetsByBooking.set(log.bookingId, assets);
@@ -403,8 +413,9 @@ export async function getBookingIdsWithCheckinReceipt({
           const logged = loggedAssetsByBooking.get(booking.id);
           // The selected slices are the quantity-tracked ones only.
           const hasDispositionedUnits =
-            !!logged &&
-            booking.bookingAssets.some((slice) => logged.has(slice.assetId));
+            bookingsWithRemovedSliceLogs.has(booking.id) ||
+            (!!logged &&
+              booking.bookingAssets.some((slice) => logged.has(slice.assetId)));
           return isCheckinReceiptAvailable({
             status: booking.status,
             // One synthetic slice carries what the queries found: the

@@ -889,6 +889,20 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
           })
         : [];
 
+    // The check-in receipt prints a removed slice's returns in their own
+    // section, so they make the receipt available as well. Asked only when no
+    // counted log already answers it.
+    const hasRemovedSliceDispositions =
+      dispositionLogs.length === 0 &&
+      (await db.consumptionLog.findFirst({
+        where: {
+          bookingId: booking.id,
+          removedFromBookingAt: { not: null },
+          category: { in: [...BOOKING_DISPOSITION_CATEGORIES] },
+        },
+        select: { id: true },
+      })) !== null;
+
     type DispositionBreakdown = {
       returned: number;
       consumed: number;
@@ -1310,7 +1324,8 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
          * The check-in receipt is offered for exactly the partial-quantity
          * case, and reads this alongside the slice markers.
          */
-        hasDispositionedUnits: dispositionLogs.length > 0,
+        hasDispositionedUnits:
+          dispositionLogs.length > 0 || hasRemovedSliceDispositions,
         nextReservations,
         // Shaped view for first paint (same field names the component reads),
         // post-enriched with per-row qty disposition data (Polish-6 multi-row).

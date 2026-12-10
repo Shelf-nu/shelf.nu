@@ -27,6 +27,18 @@ const APP_DIR = path.resolve(__dirname, "../..");
  * `app/`), with how many such reads the file holds.
  */
 const HISTORY_READS: Record<string, { count: number; why: string }> = {
+  "modules/booking/checkin-receipt.server.ts": {
+    count: 1,
+    why: "prints a removed slice's returns in their own section, off the rows",
+  },
+  "modules/booking/list-flags.server.ts": {
+    count: 1,
+    why: "receipt availability: a removed slice's returns print in its own section",
+  },
+  "routes/_layout+/bookings.$bookingId.overview.tsx": {
+    count: 1,
+    why: "receipt availability: a removed slice's returns print in its own section",
+  },
   "modules/consumption-log/low-stock.server.ts": {
     count: 2,
     why: "the latest stock movement: a removed slice's returns really moved stock",

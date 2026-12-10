@@ -21,17 +21,18 @@
 
 import { AssetType, BookingStatus } from "@prisma/client";
 import { db } from "~/database/db.server";
-import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import { resolveCheckInTimes } from "~/modules/reports/check-in-time.server";
 import { USER_NAME_SELECT } from "~/modules/user/fields";
 import { rethrowIfClientError, ShelfError } from "~/utils/error";
 import type { RoleAccess } from "~/utils/permissions/role-access";
 import { resolveUserDisplayName } from "~/utils/user";
 import type {
+  CheckinDispositionCategory,
   CheckinLatenessNote,
   CheckinReceiptRow,
   CheckinReceiptRowAsset,
   CheckinReceiptTotals,
+  RemovedFromBookingLine,
 } from "./checkin-receipt";
 import {
   buildCheckinReceipt,
@@ -40,6 +41,7 @@ import {
   resolveReceiptMoments,
   resolveSentUnits,
   summariseCheckinMethods,
+  summariseRemovedSliceDispositions,
 } from "./checkin-receipt";
 import {
   describeBookingMethodCapitalised,
@@ -121,6 +123,17 @@ export type CheckinReceiptDbResult = {
    * same method; `null` when they differ or none recorded one.
    */
   checkedInHow: string | null;
+  /**
+   * What came back, or was written off, on slices since removed from the
+   * booking, one line per asset. Kept off the rows and totals, which reconcile
+   * only the slices still booked. Empty when no removed slice logged anything.
+   */
+  removedFromBooking: Array<
+    Omit<RemovedFromBookingLine, "returnedByIds"> & {
+      /** The receivers of those returns, comma-separated. */
+      returnedByName: string;
+    }
+  >;
 };
 
 /**
@@ -191,7 +204,7 @@ export async function fetchCheckinReceiptData(
     // returns, and the slice projection behind its rows keeps only the columns
     // the checklist prints — so the markers this sheet is built on need their
     // own read.
-    const [slices, dispositionLogs, checkInTimes, dispatchEvents] =
+    const [slices, bookingDispositionLogs, checkInTimes, dispatchEvents] =
       await Promise.all([
         db.bookingAsset.findMany({
           where: { bookingId, booking: { organizationId } },
@@ -209,8 +222,10 @@ export async function fetchCheckinReceiptData(
           },
         }),
         db.consumptionLog.findMany({
+          // Every log, removed slices' included: the rows count only the logs
+          // still on the booking, and the "Removed from booking" section prints
+          // the rest, so the sheet keeps the record of everything handed back.
           where: {
-            ...COUNTS_ON_BOOKING,
             bookingId,
             booking: { organizationId },
             category: { in: [...CHECKIN_DISPOSITION_CATEGORIES] },
@@ -225,6 +240,8 @@ export async function fetchCheckinReceiptData(
             // who took them.
             createdAt: true,
             userId: true,
+            removedFromBookingAt: true,
+            asset: { select: { title: true } },
           },
         }),
         resolveCheckInTimes([bookingId]),
@@ -243,6 +260,25 @@ export async function fetchCheckinReceiptData(
           orderBy: { occurredAt: "asc" },
         }),
       ]);
+
+    // A removed slice's logs name no slice (the delete cleared the tag), so
+    // they must stay out of the attribution below, which would hand them to
+    // the slices still booked.
+    const dispositionLogs = bookingDispositionLogs.filter(
+      (log) => !log.removedFromBookingAt
+    );
+    const removedFromBookingLines = summariseRemovedSliceDispositions(
+      bookingDispositionLogs
+        .filter((log) => Boolean(log.removedFromBookingAt))
+        .map((log) => ({
+          assetId: log.assetId,
+          title: log.asset.title,
+          category: log.category as CheckinDispositionCategory,
+          quantity: log.quantity,
+          createdAt: log.createdAt,
+          userId: log.userId,
+        }))
+    );
 
     // When each asset last left: the start of the dispatch the receipt prints
     // the return of. An asset with no check-out event (one dispatched before
@@ -468,6 +504,7 @@ export async function fetchCheckinReceiptData(
           moments.checkedOutById,
           ...slices.map((slice) => slice.checkedInById),
           ...dispositionLogs.map((log) => log.userId),
+          ...removedFromBookingLines.flatMap((line) => line.returnedByIds),
         ].filter((id): id is string => id !== null)
       ),
     ];
@@ -542,6 +579,15 @@ export async function fetchCheckinReceiptData(
         .map((id) => nameByUserId.get(id) ?? "")
         .filter((name) => name !== ""),
       checkedInHow: summariseCheckinMethods(rows),
+      removedFromBooking: removedFromBookingLines.map(
+        ({ returnedByIds, ...line }) => ({
+          ...line,
+          returnedByName: returnedByIds
+            .map((id) => nameByUserId.get(id) ?? "")
+            .filter((name) => name !== "")
+            .join(", "),
+        })
+      ),
     };
   } catch (cause) {
     // A refusal (the caller may not see this booking or its documents) keeps

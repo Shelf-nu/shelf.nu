@@ -797,6 +797,24 @@ describe("getBookingIdsWithCheckinReceipt", () => {
     expect(ids.size).toBe(0);
   });
 
+  it("counts a log of a slice since removed from the booking: the receipt prints it in its own section", async () => {
+    answerFrom([STORED[2]]);
+    logFindManyMock.mockResolvedValue([
+      {
+        bookingId: "part-returned-quantity",
+        assetId: "gone",
+        removedFromBookingAt: new Date("2026-09-03T09:00:00Z"),
+      },
+    ]);
+
+    const ids = await getBookingIdsWithCheckinReceipt({
+      bookingIds: ["part-returned-quantity"],
+      organizationId: ORG_ID,
+    });
+
+    expect([...ids]).toEqual(["part-returned-quantity"]);
+  });
+
   it("does not count a log on an asset the booking holds as an individual item", async () => {
     answerFrom([
       {
