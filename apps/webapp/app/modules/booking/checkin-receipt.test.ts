@@ -699,6 +699,25 @@ describe("buildCheckinReceipt — quantity-tracked slices", () => {
 });
 
 describe("buildCheckinReceipt — status stamp", () => {
+  it("does not call everything returned when an item since removed was written off", () => {
+    const result = build({
+      slices: [
+        slice({
+          bookingAssetId: "ba-1",
+          checkedOutAt: CHECKED_OUT_AT,
+          checkedInAt: CHECKED_IN_AT,
+          checkedInById: "user-1",
+        }),
+      ],
+      breakdownByBookingAsset: new Map(),
+      hasRemovedItemsCheckedIn: true,
+      hasRemovedItemsWrittenOff: true,
+    });
+
+    expect(result.totals.stillOut).toBe(0);
+    expect(result.stamp).toBe("All items accounted for");
+  });
+
   it("says only items since removed went out when the booked rows never left", () => {
     const result = build({
       slices: [slice({ bookingAssetId: "ba-1" })],

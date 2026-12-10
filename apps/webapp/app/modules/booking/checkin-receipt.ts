@@ -434,6 +434,11 @@ export type BuildCheckinReceiptArgs = {
    * instead of saying nothing was checked out.
    */
   hasRemovedItemsCheckedIn?: boolean;
+  /**
+   * Whether any of those removed units were consumed, lost or damaged rather
+   * than returned. The stamp then never says every item came back.
+   */
+  hasRemovedItemsWrittenOff?: boolean;
 };
 
 const NO_DISPOSITIONS: CheckinReceiptDispositionBreakdown = {
@@ -667,6 +672,7 @@ export function buildCheckinReceipt(
     breakdownByBookingAsset,
     isBookingFinished,
     hasRemovedItemsCheckedIn = false,
+    hasRemovedItemsWrittenOff = false,
   } = args;
 
   const rows = slices.map((slice) =>
@@ -722,7 +728,7 @@ export function buildCheckinReceipt(
       ? anyReturned
         ? `Partial return · ${totals.stillOut} still out`
         : `Nothing returned · ${totals.stillOut} still out`
-      : totals.returned === totals.unitsSentOut
+      : totals.returned === totals.unitsSentOut && !hasRemovedItemsWrittenOff
       ? "All items returned"
       : "All items accounted for";
 
