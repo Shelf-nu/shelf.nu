@@ -102,6 +102,7 @@ import {
   assertQuickCheckoutAllowed,
 } from "~/modules/booking-settings/explicit-checkout";
 import { getBookingSettingsForOrganization } from "~/modules/booking-settings/service.server";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import { createNotes } from "~/modules/note/service.server";
 import { setSelectedOrganizationIdCookie } from "~/modules/organization/context.server";
 import { TAG_WITH_COLOR_SELECT } from "~/modules/tag/constants";
@@ -874,6 +875,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       qtyAssetIdsInBooking.length > 0
         ? await db.consumptionLog.findMany({
             where: {
+              ...COUNTS_ON_BOOKING,
               bookingId: booking.id,
               assetId: { in: qtyAssetIdsInBooking },
               category: { in: [...BOOKING_DISPOSITION_CATEGORIES] },
@@ -886,6 +888,19 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
             },
           })
         : [];
+
+    // The check-in receipt prints a removed slice's returns in their own
+    // section, so they make the receipt available as well, even when no slice
+    // still on the booking went out.
+    const hasRemovedSliceDispositions =
+      (await db.consumptionLog.findFirst({
+        where: {
+          bookingId: booking.id,
+          removedFromBookingAt: { not: null },
+          category: { in: [...BOOKING_DISPOSITION_CATEGORIES] },
+        },
+        select: { id: true },
+      })) !== null;
 
     type DispositionBreakdown = {
       returned: number;
@@ -1309,6 +1324,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
          * case, and reads this alongside the slice markers.
          */
         hasDispositionedUnits: dispositionLogs.length > 0,
+        hasRemovedSliceDispositions,
         nextReservations,
         // Shaped view for first paint (same field names the component reads),
         // post-enriched with per-row qty disposition data (Polish-6 multi-row).

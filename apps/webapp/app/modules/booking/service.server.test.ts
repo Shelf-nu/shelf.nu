@@ -282,6 +282,8 @@ vitest.mock("~/database/db.server", () => ({
       create: vitest.fn().mockResolvedValue({}),
       count: vitest.fn().mockResolvedValue(0),
       findMany: vitest.fn().mockResolvedValue([]),
+      // why: removing a slice names the untagged entries of its sessions
+      update: vitest.fn().mockResolvedValue({}),
     },
     user: {
       findUniqueOrThrow: vitest.fn().mockResolvedValue({
@@ -376,6 +378,11 @@ vitest.mock("~/database/db.server", () => ({
     },
     consumptionLog: {
       create: vitest.fn().mockResolvedValue({}),
+      // why: removing a slice marks its logs before the delete clears their
+      // tag, naming (and splitting) its untagged logs first
+      updateMany: vitest.fn().mockResolvedValue({ count: 0 }),
+      update: vitest.fn().mockResolvedValue({}),
+      createMany: vitest.fn().mockResolvedValue({ count: 0 }),
       findMany: vitest.fn().mockResolvedValue([]),
       aggregate: vitest.fn().mockResolvedValue({ _sum: { quantity: 0 } }),
       groupBy: vitest.fn().mockResolvedValue([]),
@@ -1114,7 +1121,7 @@ describe("partialCheckinBooking", () => {
   };
 
   it("should perform partial check-in successfully", async () => {
-    expect.assertions(4);
+    expect.assertions(5);
 
     // Mock booking with assets for initial validation
     const bookingWithAssets = {
@@ -1217,6 +1224,25 @@ describe("partialCheckinBooking", () => {
     ]);
 
     const result = await partialCheckinBooking(mockPartialCheckinParams);
+
+    // The booking row is locked before any write, so a check-in queues behind
+    // a removal of its slices instead of logging between its two steps.
+    const lockCall = (
+      db.$queryRaw as ReturnType<typeof vitest.fn>
+    ).mock.calls.findIndex((call: unknown[]) => {
+      const [sql, ...values] = call as [TemplateStringsArray, ...unknown[]];
+      return (
+        sql.join("").includes("FOR UPDATE") && values.includes("booking-1")
+      );
+    });
+    expect(
+      (db.$queryRaw as ReturnType<typeof vitest.fn>).mock.invocationCallOrder[
+        lockCall
+      ]
+    ).toBeLessThan(
+      (db.asset.updateMany as ReturnType<typeof vitest.fn>).mock
+        .invocationCallOrder[0]
+    );
 
     // Verify assets status updated (only INDIVIDUAL assets get status reset).
     // The service filters by type in JS now (Phase 3c), so the where clause
@@ -15251,6 +15277,185 @@ describe("removeAssets", () => {
       //@ts-expect-error missing vitest type
       db.bookingModelRequest.count.mockResolvedValue(0);
     });
+  });
+
+  it("takes a removed slice's logs off the booking's counts before deleting it", async () => {
+    const mockBooking = { id: "booking-1", assetIds: ["asset-1"] };
+    // why: the slice read before the delete names the rows the logs belong to
+    //@ts-expect-error missing vitest type
+    db.bookingAsset.findMany.mockResolvedValueOnce([
+      {
+        id: "ba-returned",
+        assetId: "asset-1",
+        quantity: 3,
+        bookingModelRequestId: null,
+      },
+    ]);
+    //@ts-expect-error missing vitest type
+    db.bookingAsset.deleteMany.mockResolvedValue({ count: 1 });
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue({
+      ...mockBooking,
+      name: "Test Booking",
+      status: BookingStatus.ONGOING,
+    });
+
+    await removeAssets({
+      booking: mockBooking,
+      firstName: "Test",
+      lastName: "User",
+      displayName: null,
+      userId: "user-1",
+      organizationId: "org-1",
+    });
+
+    expect(db.consumptionLog.updateMany).toHaveBeenCalledWith({
+      where: {
+        bookingId: "booking-1",
+        bookingAssetId: { in: ["ba-returned"] },
+      },
+      data: { removedFromBookingAt: expect.any(Date) },
+    });
+    // The delete clears `bookingAssetId`, so the logs are marked first.
+    const marked = (
+      db.consumptionLog.updateMany as ReturnType<typeof vitest.fn>
+    ).mock.invocationCallOrder[0];
+    const deleted = (db.bookingAsset.deleteMany as ReturnType<typeof vitest.fn>)
+      .mock.invocationCallOrder[0];
+    expect(marked).toBeLessThan(deleted);
+  });
+
+  it("names the untagged records of a quantity-tracked slice before deleting it", async () => {
+    const mockBooking = { id: "booking-1", assetIds: ["asset-1"] };
+    // why: the first read names the slice being removed, the second every
+    // slice of its asset; four units went out naming no slice, credited to
+    // the loose slice, and one return of 4 named none either
+    //@ts-expect-error missing vitest type
+    db.bookingAsset.findMany.mockResolvedValueOnce([
+      {
+        id: "ba-loose",
+        assetId: "asset-1",
+        quantity: 4,
+        bookingModelRequestId: null,
+        asset: { type: AssetType.QUANTITY_TRACKED },
+      },
+    ]);
+    //@ts-expect-error missing vitest type
+    db.bookingAsset.findMany.mockResolvedValueOnce([
+      {
+        id: "ba-loose",
+        assetId: "asset-1",
+        quantity: 4,
+        assetKitId: null,
+        checkedOutAt: new Date("2026-11-01T09:00:00Z"),
+        checkedOutQuantity: 4,
+      },
+      {
+        id: "ba-kit",
+        assetId: "asset-1",
+        quantity: 4,
+        assetKitId: "ak-1",
+        checkedOutAt: null,
+        checkedOutQuantity: 0,
+      },
+    ]);
+    //@ts-expect-error missing vitest type
+    db.partialBookingCheckout.findMany.mockResolvedValueOnce([
+      {
+        id: "session-1",
+        assetIds: ["asset-1"],
+        quantities: [4],
+        bookingAssetIds: [""],
+      },
+    ]);
+    (db.consumptionLog.findMany as ReturnType<typeof vitest.fn>)
+      .mockResolvedValueOnce([
+        {
+          id: "log-1",
+          assetId: "asset-1",
+          bookingAssetId: null,
+          category: "RETURN",
+          quantity: 4,
+          stockChange: null,
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          id: "log-1",
+          assetId: "asset-1",
+          category: "RETURN",
+          note: null,
+          userId: "user-1",
+          bookingId: "booking-1",
+          custodianId: null,
+          locationId: null,
+          createdAt: new Date("2026-11-02T09:00:00Z"),
+        },
+      ]);
+    //@ts-expect-error missing vitest type
+    db.bookingAsset.deleteMany.mockResolvedValue({ count: 1 });
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue({
+      ...mockBooking,
+      name: "Test Booking",
+      status: BookingStatus.ONGOING,
+    });
+
+    await removeAssets({
+      booking: mockBooking,
+      firstName: "Test",
+      lastName: "User",
+      displayName: null,
+      userId: "user-1",
+      organizationId: "org-1",
+    });
+
+    expect(db.partialBookingCheckout.update).toHaveBeenCalledWith({
+      where: { id: "session-1" },
+      data: {
+        assetIds: ["asset-1"],
+        quantities: [4],
+        bookingAssetIds: ["ba-loose"],
+      },
+    });
+    expect(db.consumptionLog.update).toHaveBeenCalledWith({
+      where: { id: "log-1" },
+      data: { bookingAssetId: "ba-loose", quantity: 4, stockChange: null },
+    });
+    // Named before the removed slice's logs are marked and the slice deleted.
+    const order = (fn: unknown) =>
+      (fn as ReturnType<typeof vitest.fn>).mock.invocationCallOrder[0];
+    expect(order(db.consumptionLog.update)).toBeLessThan(
+      order(db.consumptionLog.updateMany)
+    );
+    expect(order(db.consumptionLog.updateMany)).toBeLessThan(
+      order(db.bookingAsset.deleteMany)
+    );
+  });
+
+  it("marks no logs when no slice matches the removal", async () => {
+    const mockBooking = { id: "booking-1", assetIds: ["asset-1"] };
+    // why: the asset holds no slice on this booking
+    //@ts-expect-error missing vitest type
+    db.bookingAsset.findMany.mockResolvedValueOnce([]);
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue({
+      ...mockBooking,
+      name: "Test Booking",
+      status: BookingStatus.ONGOING,
+    });
+
+    await removeAssets({
+      booking: mockBooking,
+      firstName: "Test",
+      lastName: "User",
+      displayName: null,
+      userId: "user-1",
+      organizationId: "org-1",
+    });
+
+    expect(db.consumptionLog.updateMany).not.toHaveBeenCalled();
+    expect(db.partialBookingCheckout.update).not.toHaveBeenCalled();
   });
 
   it("removes only the standalone row when the caller names one and no kit", async () => {

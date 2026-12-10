@@ -44,6 +44,7 @@ import {
   assertKitsHaveActiveAssets,
 } from "~/modules/booking/kit-holds.server";
 import { resolveSliceKitIds } from "~/modules/booking/slice-kit-attribution";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import { lockAssetsForKitMembership } from "~/modules/custody/service.server";
 import { assetQtyMeta, formatUnitCount } from "~/utils/asset-quantity";
 import { getClientHint } from "~/utils/client-hints";
@@ -7208,6 +7209,7 @@ export async function updateKitAssets({
             const logSums = await tx.consumptionLog.groupBy({
               by: ["bookingAssetId"],
               where: {
+                ...COUNTS_ON_BOOKING,
                 bookingAssetId: {
                   in: drivenRows.map((r: { id: string }) => r.id),
                 },
