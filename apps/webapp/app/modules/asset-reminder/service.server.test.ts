@@ -16,6 +16,7 @@
 import { db } from "~/database/db.server";
 import { updateCookieWithPerPage } from "~/utils/cookies.server";
 import { ShelfError } from "~/utils/error";
+import { Logger } from "~/utils/logger";
 import {
   findUndeliveredReminderJobIds,
   recurringReminderJobOptions,
@@ -518,5 +519,76 @@ describe("getPaginatedAndFilterableReminders delivery state", () => {
       false,
       false,
     ]);
+  });
+});
+
+describe("reminder saves survive a job queue failure", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    (db.$transaction as ReturnType<typeof vi.fn>).mockImplementation(
+      // why: run the transaction body against the same mocked client
+      (callback: (tx: typeof db) => unknown) => callback(db)
+    );
+    vi.mocked(db.teamMember.count).mockResolvedValue(1);
+    vi.mocked(db.asset.findMany).mockResolvedValue([
+      { id: "asset-1" },
+    ] as never);
+    vi.mocked(db.assetReminder.create).mockResolvedValue({
+      id: "reminder-1",
+      name: REMINDER_ARGS.name,
+    } as never);
+    vi.mocked(db.note.create).mockResolvedValue({} as never);
+    vi.mocked(db.assetReminder.update).mockResolvedValue({
+      id: "reminder-1",
+    } as never);
+    vi.mocked(db.assetReminder.findFirstOrThrow).mockResolvedValue(
+      ONE_SHOT_ROW as never
+    );
+    vi.mocked(scheduleAssetReminder).mockRejectedValueOnce(
+      new ShelfError({ cause: null, message: "queue down", label: "Unknown" })
+    );
+  });
+
+  it("returns the created reminder and logs the scheduling failure", async () => {
+    // why: Logger.error also reports to Sentry; the test only reads the call
+    const logged = vi.spyOn(Logger, "error").mockImplementation(() => {});
+    try {
+      const reminder = await createAssetReminder(REMINDER_ARGS);
+
+      expect(reminder).toEqual(expect.objectContaining({ id: "reminder-1" }));
+      expect(logged).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: "Failed to queue the job for a saved asset reminder",
+          additionalData: expect.objectContaining({
+            reminderId: "reminder-1",
+          }),
+        })
+      );
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it("returns the edited reminder and logs the scheduling failure", async () => {
+    // why: Logger.error also reports to Sentry; the test only reads the call
+    const logged = vi.spyOn(Logger, "error").mockImplementation(() => {});
+    try {
+      const reminder = await editAssetReminder({
+        ...EDIT_ARGS,
+        recurrence: null,
+      });
+
+      expect(reminder).toEqual(expect.objectContaining({ id: "reminder-1" }));
+      expect(logged).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: "Failed to queue the job for a saved asset reminder",
+          additionalData: expect.objectContaining({
+            reminderId: "reminder-1",
+          }),
+        })
+      );
+    } finally {
+      logged.mockRestore();
+    }
   });
 });

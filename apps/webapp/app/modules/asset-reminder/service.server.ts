@@ -137,7 +137,7 @@ export async function createAssetReminder({
       return reminder;
     });
 
-    await scheduleAssetReminder({
+    await scheduleSavedReminderJob({
       data: {
         reminderId: assetReminder.id,
         eventType: ASSETS_EVENT_TYPE_MAP.REMINDER,
@@ -161,6 +161,34 @@ export async function createAssetReminder({
       additionalData: { assetId, organizationId, createdById },
       shouldBeCaptured: isLikeShelfError(cause) ? cause.shouldBeCaptured : true,
     });
+  }
+}
+
+/**
+ * Queues the job for a reminder that is already saved.
+ *
+ * The reminder row is committed before this runs, so a queue failure must not
+ * fail the request: the user would see an error for a reminder that exists,
+ * and a retry would create a duplicate. The failure is logged (and reported to
+ * Sentry) and the request carries on. Worker and chain callers use
+ * {@link scheduleAssetReminder} directly, which throws so pg-boss retries.
+ *
+ * @param args - The same arguments {@link scheduleAssetReminder} takes
+ */
+async function scheduleSavedReminderJob(
+  args: Parameters<typeof scheduleAssetReminder>[0]
+) {
+  try {
+    await scheduleAssetReminder(args);
+  } catch (cause) {
+    Logger.error(
+      new ShelfError({
+        cause,
+        message: "Failed to queue the job for a saved asset reminder",
+        additionalData: { ...args.data, when: args.when },
+        label,
+      })
+    );
   }
 }
 
@@ -476,7 +504,7 @@ export async function editAssetReminder({
     /** Reschedule Reminder */
     await cancelAssetReminderScheduler(reminder);
     const when = new Date(alertDateTime);
-    await scheduleAssetReminder({
+    await scheduleSavedReminderJob({
       data: {
         reminderId: reminder.id,
         eventType: ASSETS_EVENT_TYPE_MAP.REMINDER,

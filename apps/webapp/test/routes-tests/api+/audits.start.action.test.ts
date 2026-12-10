@@ -34,7 +34,9 @@ const {
   resolveUserFormatPrefsById,
   sendAuditAssignedEmails,
   resolveAssetIdsForBulkOperation,
+  scheduleNextAuditJob,
 } = vi.hoisted(() => ({
+  scheduleNextAuditJob: vi.fn(),
   resolveAssetIdsForBulkOperation: vi.fn(),
   createAuditSession: vi.fn(),
   resolveAssetIdsForAudit: vi.fn(),
@@ -79,7 +81,7 @@ vi.mock("~/modules/audit/context-helpers.server", () => ({
 // the downstream reminder-scheduling branch is skipped.
 vi.mock("~/modules/audit/service.server", () => ({
   createAuditSession,
-  scheduleNextAuditJob: vi.fn(),
+  scheduleNextAuditJob,
 }));
 
 // why: a select-all resolves through the bulk helper, which reads the asset
@@ -362,6 +364,38 @@ describe("start-audit action, select all", () => {
     );
     expect(createAuditSession).toHaveBeenCalledWith(
       expect.objectContaining({ assetIds: ["asset-1", "asset-2"] })
+    );
+  });
+});
+
+describe("start-audit action, reminder queue down", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resolveAssetIdsForAudit.mockResolvedValue({
+      assetIds: ["asset-1"],
+      unitScope: null,
+    });
+    resolveUserFormatPrefsById.mockResolvedValue({ timeZone: "Europe/London" });
+  });
+
+  it("still reports the started audit when its first reminder cannot be queued", async () => {
+    createAuditSession.mockResolvedValue({
+      session: {
+        id: "session-1",
+        dueDate: new Date(Date.now() + 48 * 60 * 60 * 1000),
+      },
+    });
+    // scheduleNextAuditJob logs its own failure before rethrowing.
+    scheduleNextAuditJob.mockRejectedValue(new Error("queue down"));
+
+    const response = await action(buildArgs());
+
+    expect(scheduleNextAuditJob).toHaveBeenCalledTimes(1);
+    expect((response as any).data).toEqual(
+      expect.objectContaining({
+        success: true,
+        redirectTo: "/audits/session-1/scan",
+      })
     );
   });
 });
