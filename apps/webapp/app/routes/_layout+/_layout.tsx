@@ -319,8 +319,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     const bookingSettingsPromise = getBookingSettingsForOrganization(
       currentOrganization.id
     );
-    // When the count below is read; the client keeps whichever count was
-    // read last (see `use-live-notification-count.ts`).
+    // Server time just before the unread count below is read. Of this count
+    // and one a tab fetches later, the tab shows the one read last.
     const unreadNotificationCountAt = Date.now();
     const [
       bookingSettings,

@@ -17052,7 +17052,8 @@ export async function deleteBooking(
     const activeAssetIds =
       activeBooking?.bookingAssets.map((ba) => ba.asset.id) ?? [];
 
-    // The booking's notifications leave with it; tell their readers after.
+    // Deleting the booking deletes its notifications too: read who had
+    // unread ones now, and tell them once the delete has committed.
     const announceRemoved = await prepareNotificationsRemovedAnnouncement({
       organizationId,
       records: { bookingIds: [id] },
@@ -18567,7 +18568,8 @@ export async function bulkDeleteBookings({
       (booking) => !!booking.activeSchedulerReference
     );
 
-    // The bookings' notifications leave with them; tell their readers after.
+    // Deleting the bookings deletes their notifications too: read who had
+    // unread ones now, and tell them once the delete has committed.
     const announceRemoved = await prepareNotificationsRemovedAnnouncement({
       organizationId,
       records: { bookingIds: bookings.map((booking) => booking.id) },

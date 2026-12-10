@@ -89,8 +89,6 @@ export function loader({ context, request }: LoaderFunctionArgs) {
     }
     emitter.on("notification", handle);
 
-    // Sent on every (re)connect: a tab refetches its unread count, catching
-    // up on whatever changed while it was disconnected.
     try {
       send({ event: NOTIFICATIONS_SYNC_EVENT, data: String(Date.now()) });
     } catch {

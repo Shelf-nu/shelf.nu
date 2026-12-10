@@ -50,17 +50,6 @@ vi.mock("remix-utils/sse/react", () => ({
 // read-only; only the tab id it returns matters here
 vi.mock("~/hooks/use-tab-id", () => ({ useTabId: () => "tab-1" }));
 
-// why: the sticky list header measures table rows, which the test DOM does
-// not lay out; the header is not under test here
-vi.mock("~/components/assets/assets-index/use-advanced-sticky-header", () => ({
-  useStickyHeaderPortal: () => ({
-    originalHeaderRef: { current: null },
-    stickyHeaderRef: { current: null },
-    isSticky: false,
-    coords: { top: 0, left: 0, width: 0, columnCoords: [] },
-  }),
-}));
-
 // why: the real date formatter reads the root loader's locale hints, which
 // a stubbed router has none of; the exact text is not under test here
 vi.mock("~/hooks/use-date-formatter", () => ({
