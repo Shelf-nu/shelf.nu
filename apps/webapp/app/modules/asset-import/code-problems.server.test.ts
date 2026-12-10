@@ -64,6 +64,19 @@ describe("collectImportCodeProblems", () => {
     barcodeFindMany.mockResolvedValue([]);
   });
 
+  it("reports a row with more barcodes than an asset may hold", async () => {
+    const values = Array.from({ length: 101 }, (_, i) => `CODE-${1000 + i}`);
+
+    const errors = await collect([
+      row({ barcode_Code128: values.join(",") }),
+      row({ barcode_Code128: "SINGLE-1" }),
+    ]);
+
+    expect(errors).toEqual([
+      expect.objectContaining({ row: 2, title: "Too many barcodes" }),
+    ]);
+  });
+
   it("returns nothing and skips the lookups for a file without codes", async () => {
     expect(await collect([row(), row()])).toEqual([]);
     expect(qrFindMany).not.toHaveBeenCalled();

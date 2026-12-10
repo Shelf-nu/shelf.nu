@@ -111,6 +111,7 @@ import {
   readOwnNamedUnits,
 } from "~/modules/booking-model-request/service.server";
 import { createSystemBookingNote } from "~/modules/booking-note/service.server";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import {
   hasTickedLocationWithChildren,
   resolveLocationFilterIds,
@@ -1188,6 +1189,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       const loggedSums = await db.consumptionLog.groupBy({
         by: ["assetId"],
         where: {
+          ...COUNTS_ON_BOOKING,
           bookingId,
           assetId: { in: changedAssetIds },
           category: { in: ["RETURN", "CONSUME", "LOSS", "DAMAGE"] },

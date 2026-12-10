@@ -33,6 +33,7 @@ import {
 } from "~/modules/booking/booking-slice-unit-counts.server";
 import { BOOKINGS_LIST_ASSETS_INCLUDE } from "~/modules/booking/constants";
 import { bookingDraftVisibilityClause } from "~/modules/booking/service.server";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import { canSeeBooking } from "~/utils/booking-authorization.server";
 import { makeShelfError, ShelfError } from "~/utils/error";
 import { error, getParams, payload } from "~/utils/http.server";
@@ -124,6 +125,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       db.consumptionLog.groupBy({
         by: ["assetId", "bookingAssetId", "category"],
         where: {
+          ...COUNTS_ON_BOOKING,
           bookingId,
           category: { in: [...BOOKING_DISPOSITION_CATEGORIES] },
         },

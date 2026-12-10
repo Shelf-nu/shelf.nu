@@ -122,6 +122,7 @@ import {
   writeBookingModelRequestInTx,
 } from "~/modules/booking-model-request/service.server";
 import type { ReducedModelReservation } from "~/modules/booking-model-request/service.server";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import { checkAndNotifyLowStock } from "~/modules/consumption-log/low-stock.server";
 import {
   lockAssetForQuantityUpdate,
@@ -161,12 +162,11 @@ import {
 } from "~/utils/bookings";
 import { getStatusClasses, isOneDayEvent } from "~/utils/calendar";
 import { getClientHint, type ClientHint } from "~/utils/client-hints";
-import { DATE_TIME_FORMAT } from "~/utils/constants";
+import { DATE_TIME_FORMAT, ONE_HOUR } from "~/utils/constants";
 import {
   getFiltersFromRequest,
   updateCookieWithPerPage,
 } from "~/utils/cookies.server";
-import { calcTimeDifference } from "~/utils/date-fns";
 import {
   formatDate,
   resolveFormatPrefs,
@@ -228,15 +228,20 @@ import type { RoleAccess } from "~/utils/permissions/role-access";
 import { QueueNames, scheduler } from "~/utils/scheduler.server";
 import { resolveUserDisplayName } from "~/utils/user";
 import type { MergeInclude } from "~/utils/utils";
+import { planSliceNaming } from "./booking-slice-unit-counts.server";
 import { buildCalendarCustodian } from "./calendar-custodian";
 import { resolveSentUnits, unitsSentOnEarlierTrips } from "./checkin-receipt";
 import {
+  attributeCategorizedDispositionsByBookingAsset,
   attributeDispositionsByBookingAsset,
   attributeSessionCheckoutToSlices,
+  BOOKING_DISPOSITION_CATEGORIES,
+  CATEGORY_FIELD,
   checkoutSessionsToLogsByAsset,
   compareSlicesForGreedyFill,
   computeDispatchedUnitsTotalByAsset,
   computeSlicesRemainingToCheckOut,
+  type DispositionCategoryBreakdown,
 } from "./checkout-attribution";
 import {
   bookingMethodClause,
@@ -841,6 +846,9 @@ export async function scheduleNextBookingJob({
     from?: Date;
   };
 }): Promise<boolean> {
+  // The id the queue returned, so a job whose id cannot be stored is
+  // cancelled instead of left running untracked.
+  let publishedId: string | null = null;
   try {
     // A job is never fetchable before its id is stored: the check-in and
     // overdue reminder handlers treat a job the booking does not hold as
@@ -855,6 +863,7 @@ export async function scheduleNextBookingJob({
       {},
       startAfter
     );
+    publishedId = id;
     const { count } = await db.booking.updateMany({
       // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: internal scheduler bookkeeping; data.id always comes from a booking already org-validated by the caller and SchedulerData carries no organizationId; this only writes activeSchedulerReference, not a data read
       where: {
@@ -876,6 +885,12 @@ export async function scheduleNextBookingJob({
     }
     return true;
   } catch (cause) {
+    if (publishedId) {
+      await cancelScheduler({
+        id: data.id,
+        activeSchedulerReference: publishedId,
+      });
+    }
     throw new ShelfError({
       cause,
       message: "Something went wrong while scheduling the next booking job.",
@@ -3001,41 +3016,31 @@ export async function reserveBooking({
       });
     }, LONG_TRANSACTION_OPTIONS);
 
-    /** Calculate the time difference between the booking.to and the current time */
-    const { hours } = calcTimeDifference(updatedBooking.from!, new Date());
-    const moreThanOneHourToCheckOut = hours > 1;
-
-    /**
-     * We send the checkout reminder, when there is 1 h left to booking.from
-     * This is to make sure that the user is reminded to check out the booking
-     *
-     * If there is more than 1 hour to check out, we need to schedule the reminder
-     * else we don't need to send a reminder
-     * Start the reminder scheduler
-     * */
-
-    if (moreThanOneHourToCheckOut) {
-      const when = new Date(from);
-      when.setHours(when.getHours() - 1); // send the reminder 1 hour before the booking starts
-
-      await scheduleNextBookingJob({
+    // The checkout reminder goes out an hour before the start. A reservation
+    // starting sooner than that is reminded at once: the job's publish floor
+    // moves a time already passed to the earliest publish time, and the
+    // worker re-checks the status and approval before it sends.
+    // Best-effort: the booking is already RESERVED, so a queue failure is
+    // logged and the notifications and status note still go out.
+    await scheduleBookingJobAfterCommit(
+      {
         data: {
           id: bookingFound.id,
           hints,
           eventType: BOOKING_SCHEDULER_EVENTS_ENUM.checkoutReminder,
         },
-        when,
-        // The reminder fires an hour before this start, so it is stored only
-        // while the booking still holds this reservation, not a later one of
-        // the same booking with another start.
+        when: new Date(updatedBooking.from!.getTime() - ONE_HOUR),
+        // Stored only while the booking still holds this reservation, not a
+        // later one of the same booking with another start.
         expected: {
           to: updatedBooking.to,
           activeSchedulerReference: updatedBooking.activeSchedulerReference,
           status: BookingStatus.RESERVED,
           from: updatedBooking.from,
         },
-      });
-    }
+      },
+      "Failed to schedule the checkout reminder after reserving booking"
+    );
 
     /**
      * If the org auto-archives expired reservations, schedule the one-shot
@@ -3217,8 +3222,8 @@ async function scheduleOverdueReminderForBooking(
   hints: ClientHint
 ) {
   if (!booking.to) return;
-  try {
-    await scheduleNextBookingJob({
+  await scheduleBookingJobAfterCommit(
+    {
       data: {
         id: booking.id,
         hints,
@@ -3230,17 +3235,44 @@ async function scheduleOverdueReminderForBooking(
         activeSchedulerReference: booking.activeSchedulerReference ?? null,
         status: BookingStatus.OVERDUE,
       },
-    });
+    },
+    "Failed to schedule the first overdue reminder after check-out"
+  );
+}
+
+/**
+ * Queues a booking job after the booking change it follows has committed.
+ *
+ * Best-effort: the change has already happened, so a queue failure is logged
+ * instead of failing the request and skipping the notifications that follow
+ * it.
+ *
+ * @param args - The job and the booking state it is stored against, as for
+ *   {@link scheduleNextBookingJob}
+ * @param failureMessage - What to log when the queue rejects the job
+ * @returns `stored`; `dropped` when the booking changed since the job was
+ *   planned, so the request that changed it owns the next job; or `failed`
+ *   when the queue rejected it
+ */
+async function scheduleBookingJobAfterCommit(
+  args: Parameters<typeof scheduleNextBookingJob>[0],
+  failureMessage: string
+): Promise<"stored" | "dropped" | "failed"> {
+  try {
+    return (await scheduleNextBookingJob(args)) ? "stored" : "dropped";
   } catch (cause) {
     Logger.error(
       new ShelfError({
         cause,
-        message:
-          "Failed to schedule the first overdue reminder after check-out",
-        additionalData: { bookingId: booking.id },
+        message: failureMessage,
+        additionalData: {
+          bookingId: args.data.id,
+          eventType: args.data.eventType,
+        },
         label,
       })
     );
+    return "failed";
   }
 }
 
@@ -3256,13 +3288,20 @@ async function scheduleOverdueReminderForBooking(
  * so callers don't need to supply a full `BookingForEmail`.
  *
  * Behaviour:
- * - If less than 1 hour remains until `to`, the check-in reminder is sent
- *   immediately and an overdue handler is scheduled for `to`.
+ * - If less than 1 hour remains until `to`, an overdue handler is scheduled
+ *   for `to` first, then the check-in reminder is sent at once. The reminder
+ *   is skipped when that job was dropped, or when the booking is no longer
+ *   ONGOING with this end by the time it is read for the email: the request
+ *   that changed it owns the reminder.
  * - Otherwise the check-in reminder is scheduled for 1 hour before `to`.
  *
  * Either job is stored only while the booking is still ONGOING with this end
  * and the job reference read at check-out, so a flow that changed the booking
  * meanwhile keeps its own job.
+ *
+ * Runs after the check-out has committed, so a queue failure is logged and
+ * never fails the check-out. With under an hour left the reminder still goes
+ * out, but that booking gets no overdue flip from this call.
  *
  * @param booking - The effective (post-checkout) booking: its `id`, its
  *   non-null `to`, and the `activeSchedulerReference` read with it
@@ -3291,43 +3330,69 @@ async function scheduleCheckinReminderForBooking(
     status: BookingStatus.ONGOING,
   };
 
-  /** Calculate the time difference between the booking.to and the current time */
-  const { hours } = calcTimeDifference(effectiveTo, new Date());
-  const lessThanOneHourToCheckin = hours < 1;
+  const lessThanOneHourToCheckin =
+    effectiveTo.getTime() - Date.now() < ONE_HOUR;
 
   // For any checkout (early or not), what matters is time until check-in.
-  /**
-   * If less than 1 hour until check-in time, then
-   * send checkin reminder immediately.
-   * We also schedule the overdue handler for the booking
-   */
+  // Under an hour left: schedule the overdue job first, then send the
+  // reminder now, so a failed reminder never costs the overdue flip. The
+  // reminder goes out only when this call stored its job: a request that
+  // changed the booking first owns the reminder.
   if (lessThanOneHourToCheckin) {
-    // Re-hydrate the email-shaped booking only when we actually need to email.
-    // BOOKING_INCLUDE_FOR_EMAIL carries `_count.bookingAssets` used for the email body.
-    const bookingForEmail = await db.booking.findUniqueOrThrow({
-      // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: caller already org-checked this booking id before invoking the helper
-      where: { id: booking.id },
-      include: BOOKING_INCLUDE_FOR_EMAIL,
-    });
-
-    await sendCheckinReminder(
-      bookingForEmail,
-      bookingForEmail._count.bookingAssets,
-      hints,
-      organizationId,
-      { actorUserId }
-    );
-
-    const when = new Date(effectiveTo);
-    await scheduleNextBookingJob({
-      data: {
-        id: booking.id,
-        hints,
-        eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueHandler,
+    const overdueJob = await scheduleBookingJobAfterCommit(
+      {
+        data: {
+          id: booking.id,
+          hints,
+          eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueHandler,
+        },
+        when: new Date(effectiveTo),
+        expected,
       },
-      when,
-      expected,
-    });
+      "Failed to schedule the overdue job after a check-out."
+    );
+    // A dropped job means another request changed the booking and owns the
+    // reminder. A queue failure does not, so the reminder still goes out.
+    if (overdueJob === "dropped") {
+      return;
+    }
+
+    // The check-out has committed and its overdue job is stored, so a failed
+    // reminder is logged rather than failing the check-out.
+    try {
+      // Re-hydrate the email-shaped booking only when we actually need to email.
+      // BOOKING_INCLUDE_FOR_EMAIL carries `_count.bookingAssets` used for the email body.
+      const bookingForEmail = await db.booking.findUniqueOrThrow({
+        // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: caller already org-checked this booking id before invoking the helper
+        where: { id: booking.id },
+        include: BOOKING_INCLUDE_FOR_EMAIL,
+      });
+      // The reminder describes the booking this call's job was stored against;
+      // a change committed since then owns its own reminder.
+      if (
+        bookingForEmail.status !== BookingStatus.ONGOING ||
+        bookingForEmail.to?.getTime() !== effectiveTo.getTime()
+      ) {
+        return;
+      }
+
+      await sendCheckinReminder(
+        bookingForEmail,
+        bookingForEmail._count.bookingAssets,
+        hints,
+        organizationId,
+        { actorUserId }
+      );
+    } catch (cause) {
+      Logger.error(
+        new ShelfError({
+          cause,
+          message: "Failed to send the check-in reminder after a check-out.",
+          additionalData: { bookingId: booking.id },
+          label,
+        })
+      );
+    }
   } else {
     /**
      * If the checkout is performed more than 1 hour before booking.to
@@ -3336,15 +3401,18 @@ async function scheduleCheckinReminderForBooking(
      */
     const when = new Date(effectiveTo);
     when.setHours(when.getHours() - 1); // send the reminder 1 hour before the booking ends
-    await scheduleNextBookingJob({
-      data: {
-        id: booking.id,
-        hints,
-        eventType: BOOKING_SCHEDULER_EVENTS_ENUM.checkinReminder,
+    await scheduleBookingJobAfterCommit(
+      {
+        data: {
+          id: booking.id,
+          hints,
+          eventType: BOOKING_SCHEDULER_EVENTS_ENUM.checkinReminder,
+        },
+        when,
+        expected,
       },
-      when,
-      expected,
-    });
+      "Failed to schedule the check-in reminder after a check-out."
+    );
   }
 }
 
@@ -5890,21 +5958,6 @@ function isCheckinDispositionCategory(
 }
 
 /**
- * The {@link DispositionCategoryBreakdown} field each disposition category
- * fills. Every category in {@link CHECKIN_DISPOSITION_CATEGORIES} needs an
- * entry, or its units silently drop out of every breakdown built from it.
- */
-const CATEGORY_FIELD = {
-  RETURN: "returned",
-  CONSUME: "consumed",
-  LOSS: "lost",
-  DAMAGE: "damaged",
-} as const satisfies Record<
-  (typeof CHECKIN_DISPOSITION_CATEGORIES)[number],
-  keyof DispositionCategoryBreakdown
->;
-
-/**
  * Returns how many units of a QUANTITY_TRACKED asset still need to be
  * accounted for in a booking.
  *
@@ -5929,105 +5982,10 @@ const CATEGORY_FIELD = {
 // import sites (routes, tests) keep working unchanged.
 export { attributeDispositionsByBookingAsset };
 
-/** Per-category disposition split for a single BookingAsset row. */
-export type DispositionCategoryBreakdown = {
-  returned: number;
-  consumed: number;
-  lost: number;
-  damaged: number;
-};
-
-/**
- * Like {@link attributeDispositionsByBookingAsset} but produces a
- * per-category breakdown (returned / consumed / lost / damaged) per
- * BookingAsset row, with capacity **shared across categories**.
- *
- * This is the correct primitive when you need both the per-row total
- * AND the category split. Naïvely running the simple attributor once
- * per category over-counts: each pass would refill a kit-driven row to
- * its full quantity, so RETURN + CONSUME + LOSS could each independently
- * fill the same 33-unit row to 33 (= 99 attributed against 33 booked).
- *
- * Here a single running total per row is shared: categories are
- * processed in a fixed order (RETURN → CONSUME → LOSS → DAMAGE) and each
- * row only accepts units up to its remaining capacity
- * (`quantity − runningTotal`). The per-category split of legacy
- * (`bookingAssetId IS NULL`) logs is therefore deterministic but
- * somewhat arbitrary — that's inherent to legacy data that never
- * recorded which slice each disposition hit. Logs WITH a
- * `bookingAssetId` are always attributed exactly.
- *
- * Pure derivation — no DB calls.
- */
-export function attributeCategorizedDispositionsByBookingAsset(args: {
-  bookingAssetRows: Array<{
-    id: string;
-    quantity: number;
-    assetKitId: string | null;
-  }>;
-  consumptionLogs: Array<{
-    bookingAssetId: string | null;
-    category: "RETURN" | "CONSUME" | "LOSS" | "DAMAGE";
-    quantity: number;
-  }>;
-}): Map<string, DispositionCategoryBreakdown> {
-  const { bookingAssetRows, consumptionLogs } = args;
-
-  const breakdown = new Map<string, DispositionCategoryBreakdown>();
-  const runningTotal = new Map<string, number>();
-  for (const row of bookingAssetRows) {
-    breakdown.set(row.id, { returned: 0, consumed: 0, lost: 0, damaged: 0 });
-    runningTotal.set(row.id, 0);
-  }
-
-  // Exact pass: logs that already know their slice land precisely.
-  const legacyByCategory = new Map<string, number>();
-  for (const log of consumptionLogs) {
-    if (log.bookingAssetId && breakdown.has(log.bookingAssetId)) {
-      const b = breakdown.get(log.bookingAssetId)!;
-      b[CATEGORY_FIELD[log.category]] += log.quantity ?? 0;
-      runningTotal.set(
-        log.bookingAssetId,
-        (runningTotal.get(log.bookingAssetId) ?? 0) + (log.quantity ?? 0)
-      );
-    } else {
-      legacyByCategory.set(
-        log.category,
-        (legacyByCategory.get(log.category) ?? 0) + (log.quantity ?? 0)
-      );
-    }
-  }
-
-  // Greedy pass: fill legacy pool category-by-category, standalone rows
-  // first (loose items are scanned/returned individually; kits are handled
-  // as a whole), then kit-driven — consistent with
-  // {@link attributeDispositionsByBookingAsset}'s check-out fallback so both
-  // surfaces credit the same slice for identical untagged data. Respects the
-  // SHARED running total so a row never exceeds its booked quantity across
-  // all categories combined.
-  const ordered = [...bookingAssetRows].sort((a, b) => {
-    const aIsKit = a.assetKitId != null;
-    const bIsKit = b.assetKitId != null;
-    if (aIsKit !== bIsKit) return aIsKit ? 1 : -1;
-    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-  });
-  for (const category of ["RETURN", "CONSUME", "LOSS", "DAMAGE"] as const) {
-    let pool = legacyByCategory.get(category) ?? 0;
-    if (pool === 0) continue;
-    for (const row of ordered) {
-      if (pool === 0) break;
-      const used = runningTotal.get(row.id) ?? 0;
-      const capacity = Math.max(0, row.quantity - used);
-      if (capacity === 0) continue;
-      const take = Math.min(capacity, pool);
-      breakdown.get(row.id)![CATEGORY_FIELD[category]] += take;
-      runningTotal.set(row.id, used + take);
-      pool -= take;
-    }
-  }
-
-  return breakdown;
-}
+// Lives in `./checkout-attribution` for the same reason, so the pure slice
+// count module can use it without importing this one.
+export { attributeCategorizedDispositionsByBookingAsset };
+export type { DispositionCategoryBreakdown };
 
 /** A check-in disposition category, as `ConsumptionLog.category` stores it. */
 type CheckinDispositionCategory =
@@ -6254,6 +6212,7 @@ export async function computeBookingCheckinRemaining(
     tx.consumptionLog.groupBy({
       by: ["assetId", "bookingAssetId"],
       where: {
+        ...COUNTS_ON_BOOKING,
         bookingId,
         assetId: { in: ids },
         category: { in: [...CHECKIN_DISPOSITION_CATEGORIES] },
@@ -7055,6 +7014,7 @@ export async function isBookingFullyCheckedIn(
     // way the cap above hid the departure, so read the log directly.
     const reconciledSum = await tx.consumptionLog.aggregate({
       where: {
+        ...COUNTS_ON_BOOKING,
         assetId: ba.assetId,
         bookingId,
         category: { in: CHECKIN_DISPOSITION_CATEGORIES },
@@ -7773,6 +7733,7 @@ export async function checkinBooking({
         if (qtyTrackedAssetIds.length > 0) {
           const loggedRows = await tx.consumptionLog.findMany({
             where: {
+              ...COUNTS_ON_BOOKING,
               bookingId: id,
               assetId: { in: qtyTrackedAssetIds },
               category: { in: [...CHECKIN_DISPOSITION_CATEGORIES] },
@@ -8488,21 +8449,24 @@ export async function checkinBooking({
       const when = new Date();
       when.setDate(when.getDate() + bookingSettings.autoArchiveDays);
 
-      await scheduleNextBookingJob({
-        data: {
-          id: updatedBooking.id,
-          hints,
-          eventType: BOOKING_SCHEDULER_EVENTS_ENUM.autoArchiveHandler,
+      await scheduleBookingJobAfterCommit(
+        {
+          data: {
+            id: updatedBooking.id,
+            hints,
+            eventType: BOOKING_SCHEDULER_EVENTS_ENUM.autoArchiveHandler,
+          },
+          when,
+          // `cancelScheduler` leaves the cancelled job's id on the row, so the
+          // reference read with the check-in is still the one stored.
+          expected: {
+            to: updatedBooking.to,
+            activeSchedulerReference: updatedBooking.activeSchedulerReference,
+            status: BookingStatus.COMPLETE,
+          },
         },
-        when,
-        // `cancelScheduler` leaves the cancelled job's id on the row, so the
-        // reference read with the check-in is still the one stored.
-        expected: {
-          to: updatedBooking.to,
-          activeSchedulerReference: updatedBooking.activeSchedulerReference,
-          status: BookingStatus.COMPLETE,
-        },
-      });
+        "Failed to schedule the auto-archive job after a check-in."
+      );
     }
 
     // Resolve notification recipients and send personalized emails
@@ -9408,7 +9372,9 @@ export async function partialCheckinBooking({
       // The lock order (`out-of-service-guard.server.ts`) before the first
       // write: this booking and the planning bookings that can lose kit
       // slices to units destroyed here, then the booking's kits, then the
-      // asset rows this session writes.
+      // asset rows this session writes. The booking row comes first: removing
+      // a slice holds it while it marks the slice's logs and deletes it, so a
+      // check-in queues behind it and never writes a log between the two.
       const lockedBookings = await lockForKitSliceRemoval(tx, {
         assetKitIds: bookingFound.bookingAssets.flatMap((ba) =>
           ba.assetKitId &&
@@ -9561,6 +9527,7 @@ export async function partialCheckinBooking({
       if (kitHoldingAssetIds.length > 0) {
         const priorLogs = (await tx.consumptionLog.findMany({
           where: {
+            ...COUNTS_ON_BOOKING,
             bookingId: id,
             assetId: { in: kitHoldingAssetIds },
             category: { in: [...CHECKIN_DISPOSITION_CATEGORIES] },
@@ -10145,6 +10112,7 @@ export async function partialCheckinBooking({
       if (qtyAssetIdsTouched.length > 0) {
         const dispositionLogs = await tx.consumptionLog.findMany({
           where: {
+            ...COUNTS_ON_BOOKING,
             bookingId: id,
             assetId: { in: qtyAssetIdsTouched },
             category: { in: [...CHECKIN_DISPOSITION_CATEGORIES] },
@@ -15403,6 +15371,7 @@ export async function extendBooking({
             // damaged are no longer out, so they ask nothing of the pool.
             const returnLogs = await tx.consumptionLog.findMany({
               where: {
+                ...COUNTS_ON_BOOKING,
                 bookingId: booking.id,
                 assetId: { in: countedAssetIds },
                 category: { in: [...RESERVATION_REDUCING_CATEGORIES] },
@@ -15608,13 +15577,12 @@ export async function extendBooking({
           status: BookingStatus.ONGOING,
         };
 
-        const { hours } = calcTimeDifference(newEndDate, new Date());
-
         // Under an hour to the new end: schedule the overdue job first, then
         // send the reminder now, so a failed reminder email never costs the
-        // overdue flip.
-        if (hours < 1) {
-          await scheduleNextBookingJob({
+        // overdue flip. The reminder goes out only when this call stored its
+        // job: a request that changed the booking first owns the reminder.
+        if (newEndDate.getTime() - Date.now() < ONE_HOUR) {
+          const stored = await scheduleNextBookingJob({
             data: {
               id: updatedBooking.id,
               hints,
@@ -15626,13 +15594,29 @@ export async function extendBooking({
 
           // The end-date change is this booking event's push; the reminder
           // only emails
-          await sendCheckinReminder(
-            updatedBooking,
-            updatedBooking._count.bookingAssets,
-            hints,
-            updatedBooking.organizationId,
-            { push: false }
-          );
+          // A failed reminder is logged on its own: the overdue job is stored,
+          // so it must not report the jobs as not rescheduled.
+          if (stored) {
+            try {
+              await sendCheckinReminder(
+                updatedBooking,
+                updatedBooking._count.bookingAssets,
+                hints,
+                updatedBooking.organizationId,
+                { push: false }
+              );
+            } catch (cause) {
+              Logger.error(
+                new ShelfError({
+                  cause,
+                  message:
+                    "Failed to send the check-in reminder after an end-date change.",
+                  additionalData: { bookingId: booking.id, newEndDate },
+                  label,
+                })
+              );
+            }
+          }
         } else {
           // A copy: `expected.to` must stay the stored end.
           const when = new Date(newEndDate);
@@ -16599,6 +16583,154 @@ export async function getBookings(
   }
 }
 
+/** The Prisma surface {@link nameUntaggedRecordsBeforeRemoval} touches. */
+type SliceNamingTxClient = Pick<
+  ExtendedPrismaClient,
+  "bookingAsset" | "partialBookingCheckout" | "consumptionLog"
+>;
+
+/**
+ * Names the slice of every untagged check-out entry and disposition log of
+ * the assets losing a slice, before those slices are deleted.
+ *
+ * An untagged record is credited to slices when it is read, so a deleted
+ * slice's credit would move to the slices that stay ({@link planSliceNaming}).
+ * Once every record names its slice, the removal takes the removed slices'
+ * records off the booking like any tagged ones and nothing else moves.
+ * Quantity-tracked assets only: an INDIVIDUAL asset's slices are reconciled
+ * by their markers.
+ *
+ * Must run in the removal's transaction, after the booking row is locked, so
+ * no check-out or check-in of the booking writes in between.
+ *
+ * @param tx - The removal's transaction
+ * @param args.bookingId - The booking losing the slices
+ * @param args.removedSlices - The slices about to be deleted, with the asset
+ *   type of each
+ */
+async function nameUntaggedRecordsBeforeRemoval(
+  tx: SliceNamingTxClient,
+  {
+    bookingId,
+    removedSlices,
+  }: {
+    bookingId: string;
+    removedSlices: Array<{
+      assetId: string;
+      asset?: { type: AssetType } | null;
+    }>;
+  }
+) {
+  const qtyAssetIds = [
+    ...new Set(
+      removedSlices
+        .filter((slice) => slice.asset?.type === AssetType.QUANTITY_TRACKED)
+        .map((slice) => slice.assetId)
+    ),
+  ];
+  if (qtyAssetIds.length === 0) return;
+
+  const [rows, checkoutSessions, dispositionLogs] = await Promise.all([
+    tx.bookingAsset.findMany({
+      where: { bookingId, assetId: { in: qtyAssetIds } },
+      select: {
+        id: true,
+        assetId: true,
+        quantity: true,
+        assetKitId: true,
+        checkedOutAt: true,
+        checkedOutQuantity: true,
+      },
+    }),
+    tx.partialBookingCheckout.findMany({
+      where: { bookingId },
+      orderBy: [{ checkoutTimestamp: "asc" }, { id: "asc" }],
+      select: {
+        id: true,
+        assetIds: true,
+        quantities: true,
+        bookingAssetIds: true,
+      },
+    }),
+    tx.consumptionLog.findMany({
+      where: {
+        ...COUNTS_ON_BOOKING,
+        bookingId,
+        assetId: { in: qtyAssetIds },
+        category: { in: [...BOOKING_DISPOSITION_CATEGORIES] },
+      },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      select: {
+        id: true,
+        assetId: true,
+        bookingAssetId: true,
+        category: true,
+        quantity: true,
+        stockChange: true,
+      },
+    }),
+  ]);
+
+  const bookingAssetRowsByAsset = new Map<string, typeof rows>();
+  for (const row of rows) {
+    const group = bookingAssetRowsByAsset.get(row.assetId) ?? [];
+    group.push(row);
+    bookingAssetRowsByAsset.set(row.assetId, group);
+  }
+
+  const plan = planSliceNaming({
+    bookingAssetRowsByAsset,
+    checkoutSessions,
+    dispositionLogs,
+  });
+
+  for (const session of plan.sessions) {
+    await tx.partialBookingCheckout.update({
+      where: { id: session.id },
+      data: {
+        assetIds: session.assetIds,
+        quantities: session.quantities,
+        bookingAssetIds: session.bookingAssetIds,
+      },
+    });
+  }
+
+  if (plan.logs.length === 0) return;
+  const originals = await tx.consumptionLog.findMany({
+    where: {
+      ...COUNTS_ON_BOOKING,
+      id: { in: plan.logs.map((log) => log.id) },
+      bookingId,
+    },
+    select: {
+      id: true,
+      assetId: true,
+      category: true,
+      note: true,
+      userId: true,
+      bookingId: true,
+      custodianId: true,
+      locationId: true,
+      createdAt: true,
+    },
+  });
+  const originalById = new Map(originals.map((log) => [log.id, log]));
+  for (const { id, parts } of plan.logs) {
+    const original = originalById.get(id);
+    if (!original) continue;
+    const [first, ...rest] = parts;
+    await tx.consumptionLog.update({ where: { id }, data: first });
+    if (rest.length > 0) {
+      // The other parts keep the original's time and author, so history
+      // still reads one movement at that moment.
+      const { id: _id, ...copy } = original;
+      await tx.consumptionLog.createMany({
+        data: rest.map((part) => ({ ...copy, ...part })),
+      });
+    }
+  }
+}
+
 export async function removeAssets({
   booking,
   firstName,
@@ -16853,13 +16985,38 @@ export async function removeAssets({
       const rowsBeingDeleted = await tx.bookingAsset.findMany({
         where: rowsToDeleteWhere,
         // `bookingModelRequestId` drives the reservation rollback below.
-        select: { assetId: true, quantity: true, bookingModelRequestId: true },
+        select: {
+          id: true,
+          assetId: true,
+          quantity: true,
+          bookingModelRequestId: true,
+          asset: { select: { type: true } },
+        },
       });
       for (const row of rowsBeingDeleted) {
         removedQtyByAssetId.set(
           row.assetId,
           (removedQtyByAssetId.get(row.assetId) ?? 0) + row.quantity
         );
+      }
+
+      // A removed slice's units leave the booking, so its records leave the
+      // booking's counts too. Written before the delete: the foreign key then
+      // clears `bookingAssetId`, and nothing would tell these logs apart from
+      // any other untagged log. The records that name no slice are named
+      // first, while the slices they are credited to still stand.
+      if (rowsBeingDeleted.length > 0) {
+        await nameUntaggedRecordsBeforeRemoval(tx, {
+          bookingId: id,
+          removedSlices: rowsBeingDeleted,
+        });
+        await tx.consumptionLog.updateMany({
+          where: {
+            bookingId: id,
+            bookingAssetId: { in: rowsBeingDeleted.map((row) => row.id) },
+          },
+          data: { removedFromBookingAt: new Date() },
+        });
       }
 
       await tx.bookingAsset.deleteMany({ where: rowsToDeleteWhere });

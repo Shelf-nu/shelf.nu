@@ -29,6 +29,7 @@ import {
   resolvePlannedEnd,
   resolvePlannedStart,
 } from "~/modules/booking/lateness";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import {
   MOVE_CATEGORY,
   OPENING_BALANCE_CATEGORY,
@@ -1383,6 +1384,7 @@ async function loadOverdueDispositionLogs(
   const rows = await db.consumptionLog.groupBy({
     by: ["bookingId", "assetId", "bookingAssetId"],
     where: {
+      ...COUNTS_ON_BOOKING,
       bookingId: { in: bookingIds },
       category: { in: [...BOOKING_DISPOSITION_CATEGORIES] },
     },

@@ -280,6 +280,7 @@ vitest.mock("~/modules/qr/service.server", () => ({
 
 // why: testing kit barcode operations without triggering barcode validation and updates
 vitest.mock("~/modules/barcode/service.server", () => ({
+  assertBarcodeCountWithinLimit: vitest.fn(),
   assertBarcodeIdsBelongToItem: vitest.fn(),
   assertBarcodeValuesValid: vitest.fn(),
   explainBarcodeValueConflict: vitest.fn(),

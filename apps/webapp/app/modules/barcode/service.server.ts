@@ -14,6 +14,7 @@ import type { ErrorLabel } from "~/utils/error";
 import {
   ShelfError,
   maybeUniqueConstraintViolation,
+  rethrowIfClientError,
   VALIDATION_ERROR,
   isLikeShelfError,
 } from "~/utils/error";
@@ -22,6 +23,7 @@ import {
   assertAssetsBelongToOrg,
   assertKitsBelongToOrg,
 } from "~/utils/org-validation.server";
+import { MAX_BARCODES_PER_ITEM } from "./constants";
 import { validateBarcodeValue, normalizeBarcodeValue } from "./validation";
 import type { CreateAssetFromContentImportPayload } from "../asset/types";
 
@@ -142,9 +144,37 @@ export function releaseUnattachedBarcodes(
 }
 
 /**
+ * Locks the asset or kit row a barcode is added to, until the transaction
+ * ends, so adds to one item run one after another. Asset and kit edits take
+ * the same row lock when they update the item.
+ *
+ * @param tx - The interactive transaction the add runs in
+ * @param target - The asset or the kit, scoped to its workspace
+ */
+async function lockBarcodeTarget(
+  tx: Pick<ExtendedPrismaClient, "$queryRaw">,
+  {
+    assetId,
+    kitId,
+    organizationId,
+  }: {
+    assetId?: Asset["id"];
+    kitId?: Kit["id"];
+    organizationId: Organization["id"];
+  }
+): Promise<void> {
+  if (assetId) {
+    await tx.$queryRaw`SELECT id FROM "Asset" WHERE id = ${assetId} AND "organizationId" = ${organizationId} FOR UPDATE`;
+  } else if (kitId) {
+    await tx.$queryRaw`SELECT id FROM "Kit" WHERE id = ${kitId} AND "organizationId" = ${organizationId} FOR UPDATE`;
+  }
+}
+
+/**
  * Create a single barcode
  *
- * @throws {ShelfError} 400 when the target asset or kit is not in `organizationId`
+ * @throws {ShelfError} 400 when the target asset or kit is not in
+ *   `organizationId`, or already holds {@link MAX_BARCODES_PER_ITEM} barcodes
  */
 export async function createBarcode({
   type,
@@ -170,12 +200,36 @@ export async function createBarcode({
       });
     }
 
-    const [, barcode] = await db.$transaction([
-      releaseUnattachedBarcodes(db, {
+    return await db.$transaction(async (tx) => {
+      // The item's row is locked first, so two adds to one item count and
+      // insert one after the other and cannot both pass the ceiling.
+      await lockBarcodeTarget(tx, { assetId, kitId, organizationId });
+
+      // The same ceiling the asset and kit forms apply when they add barcodes.
+      const heldCount = await tx.barcode.count({
+        where: {
+          organizationId,
+          ...(assetId && { assetId }),
+          ...(kitId && { kitId }),
+        },
+      });
+      if (heldCount >= MAX_BARCODES_PER_ITEM) {
+        throw new ShelfError({
+          cause: null,
+          title: "Too many barcodes",
+          message: `An item can have up to ${MAX_BARCODES_PER_ITEM} barcodes. Remove one, then add this one again.`,
+          status: 400,
+          additionalData: { assetId, kitId, organizationId },
+          shouldBeCaptured: false,
+          label,
+        });
+      }
+
+      await releaseUnattachedBarcodes(tx, {
         barcodes: [{ type, value }],
         organizationId,
-      }),
-      db.barcode.create({
+      });
+      return tx.barcode.create({
         data: {
           type,
           value: normalizedValue, // Preserve case for ExternalQR, uppercase others
@@ -183,10 +237,12 @@ export async function createBarcode({
           ...(assetId && { assetId }),
           ...(kitId && { kitId }),
         },
-      }),
-    ]);
-    return barcode;
+      });
+    });
   } catch (cause) {
+    // A refusal written for the user (400) reaches them as it is.
+    rethrowIfClientError(cause);
+
     // If it's a Prisma unique constraint violation on barcode values,
     // use our detailed validation to provide specific field errors
     if (cause instanceof Error && "code" in cause && cause.code === "P2002") {
@@ -707,6 +763,69 @@ export async function validateBarcodeUniqueness(
 }
 
 /**
+ * Refuses a save that would leave an asset or kit with more than
+ * {@link MAX_BARCODES_PER_ITEM} barcodes by adding new ones. Saving writes one
+ * statement per barcode while the item is locked, so the count needs a ceiling.
+ *
+ * On an edit, a barcode with an `id` is one the item already holds (the caller
+ * checks that with {@link assertBarcodeIdsBelongToItem} and `updateBarcodes`),
+ * and each id may appear once. An item that already holds more than the limit
+ * can still be saved, and its barcodes removed; only adding is refused.
+ *
+ * @param params.barcodes - The barcodes the save leaves on the item
+ * @param params.item - `"new"` when the save creates the item, so every
+ *   barcode is new; `"existing"` when it edits one
+ * @throws {ShelfError} 400 with a validation error on `barcodes` when an id is
+ *   repeated, or when new barcodes would take the item past the limit
+ */
+export function assertBarcodeCountWithinLimit({
+  barcodes,
+  item,
+}: {
+  /** `value` is listed so any barcode shape is accepted, with or without an id. */
+  barcodes: { id?: string; value?: string }[];
+  item: "new" | "existing";
+}): void {
+  const refuse = (title: string, message: string) => {
+    throw new ShelfError({
+      cause: null,
+      title,
+      message,
+      status: 400,
+      additionalData: {
+        [VALIDATION_ERROR]: { barcodes: { message } },
+        submitted: barcodes.length,
+      },
+      shouldBeCaptured: false,
+      label,
+    });
+  };
+
+  if (item === "existing") {
+    const ids = barcodes
+      .map((barcode) => barcode.id)
+      .filter((id): id is string => Boolean(id));
+    if (new Set(ids).size !== ids.length) {
+      refuse(
+        "Barcode listed twice",
+        "A barcode appears more than once on this form. Reload the page and try again."
+      );
+    }
+  }
+
+  if (barcodes.length <= MAX_BARCODES_PER_ITEM) return;
+
+  const addsBarcodes =
+    item === "new" || barcodes.some((barcode) => !barcode.id);
+  if (addsBarcodes) {
+    refuse(
+      "Too many barcodes",
+      `An item can have up to ${MAX_BARCODES_PER_ITEM} barcodes. Remove some, then save again.`
+    );
+  }
+}
+
+/**
  * Refuses a barcode whose value does not fit its type (length, characters).
  * Values are normalised first, preserving case for ExternalQR.
  *
@@ -1145,6 +1264,21 @@ export async function parseBarcodesFromImportData({
           });
         }
       });
+
+      // The same ceiling the asset form applies.
+      if (assetBarcodes.length > MAX_BARCODES_PER_ITEM) {
+        throw new ShelfError({
+          cause: null,
+          title: "Too many barcodes",
+          message: `Asset "${asset.title}" (row ${index + 2}) has ${
+            assetBarcodes.length
+          } barcodes. An asset can have up to ${MAX_BARCODES_PER_ITEM}.`,
+          additionalData: { asset: asset.title, count: assetBarcodes.length },
+          status: 400,
+          label,
+          shouldBeCaptured: false,
+        });
+      }
 
       // Only add to results if asset has barcodes
       if (assetBarcodes.length > 0) {

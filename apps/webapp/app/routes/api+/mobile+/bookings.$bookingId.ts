@@ -67,6 +67,7 @@ import { sortCollapsedBookingAssets } from "~/modules/booking/shape-booking-asse
 import { calculateBookingLifecycleProgress } from "~/modules/booking/utils.server";
 import { findModelRequestShortfallsForBooking } from "~/modules/booking-model-request/service.server";
 import { getBookingSettingsForOrganization } from "~/modules/booking-settings/service.server";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import { refreshExpiredKitImages } from "~/modules/kit/service.server";
 import {
   canSeeBooking,
@@ -550,6 +551,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         qtyBookingAssetRowsByAsset.size > 0
           ? db.consumptionLog.findMany({
               where: {
+                ...COUNTS_ON_BOOKING,
                 bookingId: booking.id,
                 assetId: { in: [...qtyBookingAssetRowsByAsset.keys()] },
                 category: { in: [...BOOKING_DISPOSITION_CATEGORIES] },

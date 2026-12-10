@@ -34,8 +34,12 @@ import RevertToDraftDialog from "./revert-to-draft-dialog";
  * the booking document and the check-in receipt.
  */
 export const ActionsDropdown = () => {
-  const { booking, hasDispositionedUnits, nextReservations } =
-    useLoaderData<typeof loader>();
+  const {
+    booking,
+    hasDispositionedUnits,
+    hasRemovedSliceDispositions,
+    nextReservations,
+  } = useLoaderData<typeof loader>();
 
   // The PDFs list assets in the order the page is showing them.
   const [searchParams] = useSearchParams();
@@ -45,6 +49,7 @@ export const ActionsDropdown = () => {
     status: booking.status,
     bookingAssets: booking.bookingAssets,
     hasDispositionedUnits,
+    hasRemovedSliceDispositions,
   });
 
   // The page names what is missing; the list row shows the rule's generic text.

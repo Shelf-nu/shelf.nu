@@ -1120,3 +1120,81 @@ describe("fetchCheckinReceiptData — failures", () => {
     await expect(run()).rejects.toMatchObject({ status: 403 });
   });
 });
+
+describe("fetchCheckinReceiptData: slices removed from the booking", () => {
+  it("prints a removed slice's returns in their own section, never on the slices still booked", async () => {
+    const returnedAt = new Date("2026-09-02T16:10:00Z");
+    mockOf(fetchAllPdfRelatedData).mockResolvedValue(
+      pdfResultWith(
+        [pdfRow("ba-kit", "asset-1", "Boards")],
+        BookingStatus.ONGOING
+      )
+    );
+    // The kit's slice is still out with all 3 units it sent.
+    mockOf(db.bookingAsset.findMany).mockResolvedValue([
+      {
+        id: "ba-kit",
+        assetId: "asset-1",
+        quantity: 3,
+        assetKitId: "kit-1",
+        checkedOutAt: CHECKED_OUT_AT,
+        checkedOutById: "user-1",
+        checkedOutQuantity: 3,
+        checkedInAt: null,
+        checkedInById: null,
+        asset: { type: AssetType.QUANTITY_TRACKED },
+      },
+    ]);
+    // The loose slice came back and was then removed: its log names no slice
+    // and carries the removal marker.
+    mockOf(db.consumptionLog.findMany).mockResolvedValue([
+      {
+        assetId: "asset-1",
+        bookingAssetId: null,
+        category: "RETURN",
+        quantity: 4,
+        createdAt: returnedAt,
+        userId: "user-7",
+        removedFromBookingAt: new Date("2026-09-03T09:00:00Z"),
+        asset: { title: "Boards" },
+      },
+    ]);
+    mockOf(db.user.findMany).mockResolvedValue([
+      {
+        id: "user-1",
+        displayName: "Ada Lovelace",
+        firstName: null,
+        lastName: null,
+      },
+      {
+        id: "user-7",
+        displayName: "Grace Hopper",
+        firstName: null,
+        lastName: null,
+      },
+    ]);
+
+    const receipt = await run();
+
+    // The kit's row has no return: the removed slice's return neither dates
+    // it nor names its receiver. (The attribution mock skips untagged logs, so
+    // the counts below are pinned by the moment and receiver, not by `returned`.)
+    expect(receipt.rows[0].checkedInAt).toBeNull();
+    expect(receipt.rows[0].checkedInByIds).toEqual([]);
+    expect(receipt.checkedInByNames).toEqual([]);
+    expect(receipt.totals.returned).toBe(0);
+    expect(receipt.totals.stillOut).toBe(3);
+    expect(receipt.removedFromBooking).toEqual([
+      {
+        assetId: "asset-1",
+        title: "Boards",
+        returned: 4,
+        consumed: 0,
+        lost: 0,
+        damaged: 0,
+        lastReturnedAt: returnedAt,
+        returnedByName: "Grace Hopper",
+      },
+    ]);
+  });
+});

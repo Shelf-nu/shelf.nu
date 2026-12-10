@@ -29,6 +29,7 @@ import { getSupabaseAdmin } from "~/integrations/supabase/client";
 import { lockAssetsForArchiveGuard } from "~/modules/asset/archive-lock.server";
 import { getPeakReservedUnitsByAsset } from "~/modules/asset/availability-primitives.server";
 import {
+  assertBarcodeCountWithinLimit,
   assertBarcodeIdsBelongToItem,
   assertBarcodeValuesValid,
   explainBarcodeValueConflict,
@@ -56,6 +57,7 @@ import {
   resolveSliceKitIds,
   sliceHoldsKitsWhere,
 } from "~/modules/booking/slice-kit-attribution";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import { lockAssetsForKitMembership } from "~/modules/custody/service.server";
 import { assetQtyMeta, formatUnitCount } from "~/utils/asset-quantity";
 import { getClientHint } from "~/utils/client-hints";
@@ -2182,6 +2184,9 @@ export async function createKit({
   qrId?: Qr["id"];
   barcodes?: Pick<Barcode, "type" | "value">[];
 }) {
+  // Before the try: its catch rewrites errors into a generic message.
+  assertBarcodeCountWithinLimit({ barcodes: barcodes ?? [], item: "new" });
+
   try {
     /** User connection data */
     const user = {
@@ -2394,6 +2399,7 @@ export async function updateKit({
      * so a value another item takes in between still rolls the edit back.
      */
     if (barcodes !== undefined && barcodes.length > 0) {
+      assertBarcodeCountWithinLimit({ barcodes, item: "existing" });
       assertBarcodeValuesValid(barcodes, organizationId);
       await assertBarcodeIdsBelongToItem({
         barcodes,
@@ -7508,6 +7514,7 @@ export async function updateKitAssets({
             const logSums = await tx.consumptionLog.groupBy({
               by: ["bookingAssetId"],
               where: {
+                ...COUNTS_ON_BOOKING,
                 bookingAssetId: {
                   in: drivenRows.map((r: { id: string }) => r.id),
                 },

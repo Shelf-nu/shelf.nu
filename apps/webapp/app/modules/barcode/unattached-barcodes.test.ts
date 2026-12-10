@@ -111,6 +111,8 @@ vi.mock("~/database/db.server", () => {
   };
 
   const barcode = {
+    count: ({ where }: { where: Where }) =>
+      Promise.resolve(table.rows.filter((row) => matches(row, where)).length),
     create: ({ data }: { data: Partial<Row> }) =>
       Promise.resolve().then(() => insert(data)),
     createMany: ({ data }: { data: Partial<Row>[] }) =>
@@ -150,6 +152,8 @@ vi.mock("~/database/db.server", () => {
 
   const db = {
     barcode,
+    // Adding one barcode locks the asset or kit row; one caller at a time here.
+    $queryRaw: () => Promise.resolve([]),
     asset: { findMany: findAllRequestedIds },
     kit: { findMany: findAllRequestedIds },
     // Batch entries are awaited in order, as a real batch runs them. When
