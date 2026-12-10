@@ -16,7 +16,7 @@ import {
   buildNoteContentWithMentions,
   extractMentionedUserIds,
   isMentionUserId,
-  sanitizeNoteContentKeepingMentions,
+  sanitizeStoredNoteContentKeepingMentions,
 } from "./mention-markdoc";
 
 // @vitest-environment node
@@ -277,13 +277,13 @@ describe("extractMentionedUserIds", () => {
   });
 });
 
-describe("sanitizeNoteContentKeepingMentions", () => {
+describe("sanitizeStoredNoteContentKeepingMentions", () => {
   it("keeps mention tags and the spaces around them", () => {
     const stored = `thanks ${buildMentionTag(ALICE)} and ${buildMentionTag(
       BOB
     )}!`;
 
-    expect(sanitizeNoteContentKeepingMentions(stored)).toBe(stored);
+    expect(sanitizeStoredNoteContentKeepingMentions(stored)).toBe(stored);
   });
 
   it("strips every other delimiter", () => {
@@ -291,14 +291,14 @@ describe("sanitizeNoteContentKeepingMentions", () => {
       ALICE
     )} {{% link to="javascript:alert(1)" text="x" /%}}`;
 
-    const sanitized = sanitizeNoteContentKeepingMentions(stored);
+    const sanitized = sanitizeStoredNoteContentKeepingMentions(stored);
 
     expect(tagNamesIn(sanitized)).toEqual(["mention"]);
     expect(extractMentionedUserIds(sanitized)).toEqual([ALICE]);
   });
 
   it("does not keep a tag that is not exactly the server's shape", () => {
-    const sanitized = sanitizeNoteContentKeepingMentions(
+    const sanitized = sanitizeStoredNoteContentKeepingMentions(
       `{% mention id="${ALICE}" name="x" /%} {%mention id="${ALICE}"/%}`
     );
 
@@ -306,8 +306,8 @@ describe("sanitizeNoteContentKeepingMentions", () => {
   });
 
   it("treats nullish content as empty", () => {
-    expect(sanitizeNoteContentKeepingMentions(null)).toBe("");
-    expect(sanitizeNoteContentKeepingMentions(undefined)).toBe("");
+    expect(sanitizeStoredNoteContentKeepingMentions(null)).toBe("");
+    expect(sanitizeStoredNoteContentKeepingMentions(undefined)).toBe("");
   });
 });
 

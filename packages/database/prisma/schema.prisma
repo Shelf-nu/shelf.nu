@@ -2445,9 +2445,9 @@ model Notification {
   // When the recipient saw it. Null means unread.
   readAt DateTime?
 
-  // When the delivery job handled this row (re-checked the recipient and
-  // handed the push on). Null means the job still has to run; rows left null
-  // are queued again at boot.
+  // When a delivery job handled this row, delivered or not: it re-checked the
+  // recipient and sent what they still get. Null means no job has finished
+  // with it; the sweep and the boot reconcile queue those rows again.
   pushQueuedAt DateTime?
 
   // When an email covering this row went out.

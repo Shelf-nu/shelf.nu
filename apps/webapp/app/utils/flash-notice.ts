@@ -22,7 +22,7 @@
  * ({@link flashNoticeApplies}); otherwise it is deleted unseen, so the next
  * person on a shared browser, or the same person after choosing another
  * workspace, is never told something that is not about them or no longer
- * true. Signing out deletes it too.
+ * true. The logout action deletes it too.
  *
  * The value is the notice as JSON, percent-encoded. It is not signed: anything
  * that can set a cookie on this site can already do far more, and the notice
@@ -32,7 +32,7 @@
  * this module has no server imports.
  *
  * @see {@link file://./../components/layout/flash-notice.tsx} where it is shown
- * @see {@link file://./../../server/workspace-switch.ts} what sets it today
+ * @see {@link file://./../../server/workspace-switch.ts} what sets it
  */
 
 /** The cookie's name. */
@@ -102,9 +102,11 @@ export function serializeFlashNoticeCookie(
 }
 
 /**
- * The cookie string that deletes the notice, for `document.cookie`.
+ * The cookie value that deletes the notice: a `Set-Cookie` header value on the
+ * server (the logout action sends it), or an assignment to `document.cookie`
+ * in the browser (the layout, once it has shown the notice).
  *
- * @returns The assignment that expires the cookie
+ * @returns The value that expires the cookie
  */
 export function expireFlashNoticeCookie(): string {
   return `${FLASH_NOTICE_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`;
