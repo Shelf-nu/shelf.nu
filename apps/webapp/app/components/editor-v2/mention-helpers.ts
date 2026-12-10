@@ -10,7 +10,7 @@
 import { MAX_MENTIONS_PER_NOTE } from "~/utils/mention-markdoc";
 import type { MentionCandidate } from "./types";
 
-/** The most people the menu lists at once. Typing narrows the rest down. */
+/** The most entries the menu lists at once. Typing narrows the rest down. */
 export const MENTION_MENU_SIZE = 8;
 
 /** The longest query the picker follows; a longer run of text is not a name. */
@@ -49,18 +49,19 @@ export function readMentionQuery(textBefore: string): string | null {
 }
 
 /**
- * The people the menu lists for a query.
+ * The people and groups the menu lists for a query.
  *
  * A name matches when any of its words starts with the query, or failing
  * that when it holds the query anywhere; word-start matches come first. Case
  * is ignored. Once a comment mentions {@link MAX_MENTIONS_PER_NOTE} different
- * people only they are offered, because the server leaves any further person
- * as plain text.
+ * people and groups (a group counts as one), only those are offered, because
+ * the server leaves any further one as plain text.
  *
- * @param args.candidates - Everyone the author may mention, sorted by name
+ * @param args.candidates - Everyone and every group the author may mention
  * @param args.query - The text typed after "@"
- * @param args.mentionedUserIds - Who the comment already mentions
- * @returns At most {@link MENTION_MENU_SIZE} people, best match first
+ * @param args.mentionedUserIds - Who the comment already mentions (user ids
+ *   and `group:admins`)
+ * @returns At most {@link MENTION_MENU_SIZE} entries, best match first
  */
 export function filterMentionCandidates({
   candidates,

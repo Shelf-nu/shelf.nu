@@ -38,7 +38,7 @@ export type MentionEmailComment = {
   /** The comment as plain text, with mentions written as "@Name". */
   text: string;
   /**
-   * The group the comment reached the recipient through (e.g. "Admins"), when
+   * The group the comment reached the recipient through ("Admins"), when
    * it mentions the group and not them by name.
    */
   groupName?: string | null;
@@ -65,7 +65,7 @@ export type MentionEmailProps = {
  * The subject line, shared by the sender and the tests.
  *
  * @param bookingName - The booking the comments are on
- * @returns e.g. `You were mentioned (Shoot day 2) - shelf.nu`
+ * @returns For example `💬 You were mentioned (Shoot day 2) - shelf.nu`
  */
 export function mentionEmailSubject(bookingName: string) {
   return `💬 You were mentioned (${bookingName}) - shelf.nu`;
@@ -143,10 +143,9 @@ function MentionEmailTemplate(props: MentionEmailProps) {
 
           <Text style={{ ...styles.p }}>{lead(props)}</Text>
 
-          {props.comments.map((comment, index) => (
+          {props.comments.map((comment) => (
             <div
-              // Comments are listed once, in a fixed order, and never reordered.
-              key={index}
+              key={comment.noteId}
               style={{
                 backgroundColor: "#F9FAFB",
                 border: "1px solid #EAECF0",

@@ -28,7 +28,7 @@ import type * as Service from "./service.server";
 // why: pg-boss is not started in tests; the queue write is observed instead
 vi.mock("~/utils/scheduler.server", () => ({
   QueueNames: { notificationQueue: "notification-queue" },
-  scheduler: { send: vi.fn() },
+  scheduler: { send: vi.fn(), insert: vi.fn() },
 }));
 
 // why: keep the expected "skipped" lines out of the test output
@@ -301,17 +301,19 @@ describe.skipIf(!DATABASE_URL)("notification service (real database)", () => {
     }
     expect(waiting).toHaveLength(6);
 
-    // The worker handles each job at once: its row is stamped right away.
+    // The worker handles each delivery job at once: its rows are stamped
+    // right away. Email jobs the delivery queues are not run here.
     const queued: string[] = [];
-    vi.mocked(scheduler.send).mockImplementation((async (
-      _queue: string,
-      job: { notificationId: string }
+    vi.mocked(scheduler.insert).mockImplementation((async (
+      jobs: { data: { kind: string; notificationIds?: string[] } }[]
     ) => {
-      queued.push(job.notificationId);
-      if (waiting.includes(job.notificationId)) {
-        await service.deliverNotification(job);
+      for (const { data } of jobs) {
+        if (data.kind !== "notificationBatch" || !data.notificationIds)
+          continue;
+        queued.push(...data.notificationIds);
+        const ours = data.notificationIds.filter((id) => waiting.includes(id));
+        if (ours.length > 0) await service.deliverNotifications(ours);
       }
-      return "job-id";
     }) as never);
 
     await service.reconcileUnqueuedNotifications();

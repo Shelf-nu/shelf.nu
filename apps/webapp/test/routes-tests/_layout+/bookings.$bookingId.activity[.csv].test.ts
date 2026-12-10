@@ -6,7 +6,7 @@ import {
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLoaderArgs } from "@mocks/remix";
 import { locationDescendantsMock } from "@mocks/location-descendants";
-import { accessFor } from "@helpers/role-access";
+import { permissionContext } from "@helpers/role-access";
 
 // why: mocking location descendants to avoid database queries during tests
 vi.mock("~/modules/location/descendants.server", () => locationDescendantsMock);
@@ -85,8 +85,7 @@ describe("app/routes/_layout+/bookings.$bookingId.activity[.csv] loader", () => 
     // assertions are about. The route also gates self-service/base callers to
     // their own bookings; that gate has its own test below.
     requirePermissionMock.mockResolvedValue({
-      organizationId: "org-9",
-      access: accessFor(["ADMIN"]),
+      ...permissionContext({ roles: ["ADMIN"], organizationId: "org-9" }),
     } as any);
     dbMock.booking.findFirstOrThrow.mockResolvedValue({
       id: "booking-789",
@@ -212,8 +211,7 @@ describe("app/routes/_layout+/bookings.$bookingId.activity[.csv] loader", () => 
    */
   it("refuses to export another user's booking for a caller who cannot see all bookings", async () => {
     requirePermissionMock.mockResolvedValue({
-      organizationId: "org-9",
-      access: accessFor(["BASE"]),
+      ...permissionContext({ roles: ["BASE"], organizationId: "org-9" }),
     } as any);
     dbMock.booking.findFirstOrThrow.mockResolvedValue({
       id: "booking-789",
@@ -239,8 +237,7 @@ describe("app/routes/_layout+/bookings.$bookingId.activity[.csv] loader", () => 
 
   it("exports the caller's own booking when they cannot see all bookings", async () => {
     requirePermissionMock.mockResolvedValue({
-      organizationId: "org-9",
-      access: accessFor(["BASE"]),
+      ...permissionContext({ roles: ["BASE"], organizationId: "org-9" }),
     } as any);
     dbMock.booking.findFirstOrThrow.mockResolvedValue({
       id: "booking-789",
@@ -271,8 +268,7 @@ describe("app/routes/_layout+/bookings.$bookingId.activity[.csv] loader", () => 
    */
   it("exports a legacy booking held via the caller's team-member link alone", async () => {
     requirePermissionMock.mockResolvedValue({
-      organizationId: "org-9",
-      access: accessFor(["BASE"]),
+      ...permissionContext({ roles: ["BASE"], organizationId: "org-9" }),
     } as any);
     dbMock.booking.findFirstOrThrow.mockResolvedValue({
       id: "booking-789",
@@ -297,8 +293,7 @@ describe("app/routes/_layout+/bookings.$bookingId.activity[.csv] loader", () => 
 
   it("refuses to export a booking whose team-member link belongs to another user", async () => {
     requirePermissionMock.mockResolvedValue({
-      organizationId: "org-9",
-      access: accessFor(["BASE"]),
+      ...permissionContext({ roles: ["BASE"], organizationId: "org-9" }),
     } as any);
     dbMock.booking.findFirstOrThrow.mockResolvedValue({
       id: "booking-789",

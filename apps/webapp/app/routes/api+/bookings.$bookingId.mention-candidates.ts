@@ -46,7 +46,7 @@ export type MentionCandidatesPayload = {
  * @param args.context - Carries the auth session
  * @param args.request - Read for the active organization
  * @param args.params - Carries `bookingId`
- * @returns `{ users }`, or an error body with status 403 (no
+ * @returns `{ users, groups }`, or an error body with status 403 (no
  *   `bookingNote:create`)
  */
 export async function loader({ context, request, params }: LoaderFunctionArgs) {

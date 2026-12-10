@@ -199,9 +199,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       if (!decision.allowed) {
         await revokeAllSessions(authSession.accessToken);
         context.destroySession();
-        // A waiting switch notice is left in place: the selected workspace
-        // survives this sign-out, so the person must still be told after they
-        // sign back in. The notice is scoped to them and to that workspace.
+        // The switch notice stays: the selected workspace outlives this
+        // sign-out.
         return redirect("/login?sso_required=true");
       }
     }

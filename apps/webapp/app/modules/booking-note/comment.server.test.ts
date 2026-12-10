@@ -14,6 +14,7 @@ import {
   createMentionNotifications,
   getBookingAdminsGroupUserIds,
   getBookingMentionPickerUserIds,
+  getMentionNames,
   queueNotifications,
 } from "~/modules/notification/service.server";
 import { MAX_MENTIONS_PER_NOTE } from "~/utils/mention-markdoc";
@@ -37,6 +38,7 @@ vi.mock("~/database/db.server", () => ({
 // notification service; here each case sets the picker's answer and asserts
 // on what this service hands over
 vi.mock("~/modules/notification/service.server", () => ({
+  getMentionNames: vi.fn(),
   getBookingMentionPickerUserIds: vi.fn(),
   getBookingAdminsGroupUserIds: vi.fn(),
   createMentionNotifications: vi.fn(),
@@ -121,44 +123,46 @@ describe("createBookingComment", () => {
     });
   });
 
-  it("mentions and notifies nobody for an id the picker would not offer", async () => {
-    vi.mocked(getBookingMentionPickerUserIds).mockResolvedValue([]);
+  it("refuses a chip for someone the picker no longer offers, naming them, and writes nothing", async () => {
+    vi.mocked(getBookingMentionPickerUserIds).mockResolvedValue([BOB]);
+    vi.mocked(getMentionNames).mockResolvedValue({ [ALICE]: "Alice Example" });
 
-    await createBookingComment({
-      ...BASE,
-      content: "hi @[0]",
-      mentionUserIds: [ALICE],
+    await expect(
+      createBookingComment({
+        ...BASE,
+        content: "hi @[0] and @[1]",
+        mentionUserIds: [ALICE, BOB],
+      })
+    ).rejects.toMatchObject({
+      status: 400,
+      message:
+        "Alice Example can no longer be mentioned here. Reload to update the list.",
     });
 
-    expect(mentionIdsIn(storedContent())).toEqual([]);
+    expect(db.$transaction).not.toHaveBeenCalled();
     expect(createMentionNotifications).not.toHaveBeenCalled();
-    expect(queueNotifications).toHaveBeenCalledWith([]);
+    expect(queueNotifications).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ["a typed tag", `hi {% mention id="${ALICE}" /%}`, []],
-    ["a typed placeholder with no picked person", "hi @[0]", []],
-    [
-      "a typed tag next to ids the picker offers",
-      `hi {% mention id="${ALICE}" /%}`,
-      [ALICE],
-    ],
-    [
-      "the placeholder the editor writes for typed text",
-      "hi @\\[0\\]",
-      [ALICE],
-    ],
-  ])(
-    "cannot forge a mention with %s",
-    async (_case, content, mentionUserIds) => {
-      await createBookingComment({ ...BASE, content, mentionUserIds });
+  it("names everyone it refuses, in one sentence", async () => {
+    vi.mocked(getBookingMentionPickerUserIds).mockResolvedValue([]);
+    vi.mocked(getMentionNames).mockResolvedValue({
+      [ALICE]: "Alice Example",
+      [BOB]: "Former member",
+    });
 
-      expect(mentionIdsIn(storedContent())).toEqual([]);
-      expect(createMentionNotifications).not.toHaveBeenCalled();
-    }
-  );
+    await expect(
+      createBookingComment({
+        ...BASE,
+        content: "@[0] @[1]",
+        mentionUserIds: [ALICE, BOB],
+      })
+    ).rejects.toThrow(
+      "Alice Example and Former member can no longer be mentioned here."
+    );
+  });
 
-  it(`mentions at most ${MAX_MENTIONS_PER_NOTE} people in one comment`, async () => {
+  it(`mentions at most ${MAX_MENTIONS_PER_NOTE} people and groups in one comment`, async () => {
     const ids = Array.from(
       { length: MAX_MENTIONS_PER_NOTE + 3 },
       (_, index) => `user-${index}`
@@ -298,28 +302,40 @@ describe("createBookingComment with the Admins group", () => {
     expect(createMentionNotifications).not.toHaveBeenCalled();
   });
 
-  it("keeps the group as text when the author may not mention anyone here", async () => {
+  it("refuses the group when the author may no longer mention anyone here", async () => {
     vi.mocked(getBookingAdminsGroupUserIds).mockResolvedValue(null);
 
-    await createBookingComment({
-      ...BASE,
-      content: "@[0]",
-      mentionUserIds: ["group:admins"],
-    });
-
-    expect(mentionsIn(storedContent())).toEqual([]);
-    expect(createMentionNotifications).not.toHaveBeenCalled();
+    await expect(
+      createBookingComment({
+        ...BASE,
+        content: "@[0]",
+        mentionUserIds: ["group:admins"],
+      })
+    ).rejects.toThrow("Admins can no longer be mentioned here.");
+    expect(db.$transaction).not.toHaveBeenCalled();
   });
 
   it.each([
     ["a typed group tag", '{% mention group="admins" /%}', []],
     ["an unknown group name", "@[0]", ["group:everyone"]],
-    ["a group name typed as a user id", "@[0]", ["admins"]],
   ])("keeps %s as text and notifies nobody", async (_case, content, ids) => {
     await createBookingComment({ ...BASE, content, mentionUserIds: ids });
 
     expect(mentionsIn(storedContent())).toEqual([]);
     expect(createMentionNotifications).not.toHaveBeenCalled();
+  });
+
+  it("refuses a group name sent as a user id, writing nothing", async () => {
+    vi.mocked(getMentionNames).mockResolvedValue({ admins: "Former member" });
+
+    await expect(
+      createBookingComment({
+        ...BASE,
+        content: "@[0]",
+        mentionUserIds: ["admins"],
+      })
+    ).rejects.toMatchObject({ status: 400 });
+    expect(db.$transaction).not.toHaveBeenCalled();
   });
 
   it("counts the group as one of the ten", async () => {

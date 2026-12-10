@@ -35,7 +35,7 @@ interface NoteProps {
   actionsDropdown?: ReactNode;
   /** Base URL for asset links (e.g., '/audits/audit-id/scan') */
   assetLinkBase?: string;
-  /** The element id a link can point at, e.g. `comment-<noteId>`. */
+  /** The element id a link can point at, such as `comment-<noteId>`. */
   anchorId?: string;
   /**
    * Tint the note for a moment, for the one a link opened. Turning it off
