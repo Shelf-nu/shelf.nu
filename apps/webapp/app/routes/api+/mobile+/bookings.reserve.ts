@@ -13,6 +13,7 @@ import {
   assertMobileCanUseBookings,
 } from "~/modules/api/mobile-auth.server";
 import { parseMobileBody } from "~/modules/api/mobile-body.server";
+import { isOthersDraft } from "~/modules/booking/draft-visibility";
 import {
   MOBILE_OUT_OF_SERVICE_STATUS,
   mobileOutOfServiceRefusalFrom,
@@ -103,6 +104,7 @@ export async function action({ request }: ActionFunctionArgs) {
       select: {
         id: true,
         status: true,
+        creatorId: true,
         name: true,
         description: true,
         from: true,
@@ -124,9 +126,13 @@ export async function action({ request }: ActionFunctionArgs) {
       );
     }
 
-    // A caller who does not write every booking may only reserve bookings
-    // they are the custodian of.
-    if (!access.bookings.writeAll && booking.custodianUserId !== user.id) {
+    // Someone else's draft is out of reach for every role. Otherwise a caller
+    // who does not write every booking may only reserve bookings they are the
+    // custodian of.
+    if (
+      isOthersDraft({ booking, userId: user.id }) ||
+      (!access.bookings.writeAll && booking.custodianUserId !== user.id)
+    ) {
       throw new ShelfError({
         cause: null,
         message: "You can only reserve your own bookings.",

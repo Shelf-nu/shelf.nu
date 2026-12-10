@@ -21,6 +21,7 @@ import {
   type AppliedBookedQuantityChange,
   type BookedQuantityChange,
 } from "~/modules/booking/booked-quantity.server";
+import { isOthersDraft } from "~/modules/booking/draft-visibility";
 import {
   addScannedAssetsToBooking,
   buildKitSlicesForBooking,
@@ -164,6 +165,7 @@ export async function action({ request }: ActionFunctionArgs) {
         id: true,
         name: true,
         status: true,
+        creatorId: true,
         from: true,
         to: true,
         custodianUserId: true,
@@ -204,7 +206,11 @@ export async function action({ request }: ActionFunctionArgs) {
     const { access } = await getMobileUserContext(user.id, organizationId);
 
     // A caller who does not write every booking may only modify their own.
-    if (!access.bookings.writeAll && booking.custodianUserId !== user.id) {
+    // Someone else's draft is out of reach for every role.
+    if (
+      isOthersDraft({ booking, userId: user.id }) ||
+      (!access.bookings.writeAll && booking.custodianUserId !== user.id)
+    ) {
       throw new ShelfError({
         cause: null,
         message: "You can only modify your own bookings.",

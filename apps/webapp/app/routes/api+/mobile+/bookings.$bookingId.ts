@@ -334,7 +334,13 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
      * and this same status, so a booking that opens on one platform opens on
      * the other.
      */
-    if (!canSeeBooking({ access, booking, userId: user.id })) {
+    if (
+      !canSeeBooking({
+        access,
+        booking: { ...booking, creatorId: booking.creator?.id ?? null },
+        userId: user.id,
+      })
+    ) {
       return data(
         { error: { message: "You are not authorized to view this booking" } },
         { status: 403 }
@@ -877,6 +883,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     // this caller may only read offers no actions.
     const writesBooking = canWriteBooking({
       booking: {
+        status: booking.status,
         creatorId: booking.creator?.id ?? null,
         custodianUserId: booking.custodianUserId,
       },

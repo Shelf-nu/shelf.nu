@@ -235,6 +235,9 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
                 id: true,
                 name: true,
                 from: true,
+                // Read by `canSeeBooking` for the draft rule.
+                status: true,
+                creatorId: true,
                 custodianTeamMember: {
                   select: { id: true, name: true, userId: true },
                 },
@@ -613,6 +616,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
             canOpen: canSeeBooking({
               access,
               booking: {
+                status: checkedOutOn.status,
+                creatorId: checkedOutOn.creatorId,
                 custodianUserId: checkedOutOn.custodianUser?.id ?? null,
                 custodianTeamMember: checkedOutOn.custodianTeamMember,
               },

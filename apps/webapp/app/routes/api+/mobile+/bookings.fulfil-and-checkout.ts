@@ -119,6 +119,7 @@ export async function action({ request }: ActionFunctionArgs) {
         to: true,
         creatorId: true,
         custodianUserId: true,
+        status: true,
       },
     });
 
@@ -132,8 +133,8 @@ export async function action({ request }: ActionFunctionArgs) {
     // Cross-user IDOR guard: SELF_SERVICE/BASE hold `booking:checkout` in the
     // permission map, so the role gate above passes for ANY booking id they
     // send. They may only fulfil + check out bookings they created or are
-    // custodian of. No-op when `access.bookings.writeAll`. Web enforces the
-    // equivalent via `validateBookingOwnership` in the fulfil-and-checkout
+    // custodian of; `writeAll` skips only that check, and someone else's draft
+    // is refused to every role. Web enforces the equivalent via `validateBookingOwnership` in the fulfil-and-checkout
     // loader and action, and `fulfilAndCheckOut` does NOT check ownership
     // itself (unlike the scan-add path, whose guard lives in `processBooking`),
     // so without this the mobile route would be more permissive than web.

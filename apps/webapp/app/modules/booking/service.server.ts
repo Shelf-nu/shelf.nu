@@ -17846,6 +17846,8 @@ export async function getBookingHeaderData({
         from: true,
         to: true,
         custodianUserId: true,
+        // Read by the caller's `canSeeBooking` gate for the draft rule.
+        creatorId: true,
         // The second custody link, read by the caller's `canSeeBooking` gate.
         custodianTeamMember: { select: { userId: true } },
         organizationId: true,
@@ -18970,7 +18972,9 @@ export async function getBookingFlags(
  *
  * The ownership predicate is AND-ed onto BOTH branches on purpose. Applying it
  * only to "select all" would still let a restricted caller act on someone
- * else's booking by posting its id directly.
+ * else's booking by posting its id directly. The draft rule (someone else's
+ * draft is never reached, whatever the role) is part of the list's own where,
+ * and the explicit-ids branch adds it for the same reason.
  *
  * @param params.bookingIds - Explicit ids, or `[ALL_SELECTED_KEY]` for select-all
  * @param params.organizationId - The caller's (validated) organization
@@ -19023,7 +19027,13 @@ export async function getBulkBookingsWhereInput({
           access,
           userId,
         })
-      : { id: { in: bookingIds }, organizationId };
+      : {
+          id: { in: bookingIds },
+          organizationId,
+          // The list already hides someone else's draft; posted ids must not
+          // reach one either.
+          ...(userId ? { AND: [bookingDraftVisibilityClause(userId)] } : {}),
+        };
 
   if (!ownership) {
     return base;
@@ -21607,6 +21617,7 @@ export async function processBooking(
     // mutation-shaping logic below.
     validateBookingOwnership({
       booking: {
+        status: bookingInfo.status,
         creatorId: bookingInfo.creatorId,
         custodianUserId: bookingInfo.custodianUserId,
       },
@@ -23432,6 +23443,8 @@ export async function getOngoingBookingForAsset({
         id: true,
         name: true,
         custodianUserId: true,
+        status: true,
+        creatorId: true,
         custodianTeamMember: { select: { userId: true } },
       },
     });
