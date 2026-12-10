@@ -53,6 +53,7 @@ import {
 import type { MentionGroup } from "~/utils/mention-markdoc";
 import { filterUsersInOrg } from "~/utils/org-validation.server";
 import type { OrgValidationTxClient } from "~/utils/org-validation.server";
+import { rolesWhere } from "~/utils/permissions/role-access";
 import { QueueNames, scheduler } from "~/utils/scheduler.server";
 import { resolveUserDisplayName } from "~/utils/user";
 import {
@@ -1175,6 +1176,9 @@ export async function getBookingAdminsGroupUserIds(args: {
   const context = await loadBookingMentionContext({
     ...args,
     withCommentAuthors: false,
+    // Only the group's roles are read from the database (and the author),
+    // so a big workspace's other members are never loaded.
+    onlyAdminsGroup: true,
   });
   return context ? listAdminsGroupUserIds(context) : null;
 }
@@ -1192,12 +1196,15 @@ async function loadBookingMentionContext({
   authorUserId,
   candidateUserIds,
   withCommentAuthors,
+  onlyAdminsGroup = false,
 }: {
   organizationId: string;
   bookingId: string;
   authorUserId: string;
   candidateUserIds?: readonly string[];
   withCommentAuthors: boolean;
+  /** Read only the author and the members in the `@Admins` group. */
+  onlyAdminsGroup?: boolean;
 }) {
   try {
     const [workspace, booking, memberships, comments] = await Promise.all([
@@ -1214,6 +1221,18 @@ async function loadBookingMentionContext({
           organizationId,
           ...(candidateUserIds && {
             userId: { in: [...candidateUserIds, authorUserId] },
+          }),
+          ...(onlyAdminsGroup && {
+            OR: [
+              { userId: authorUserId },
+              {
+                roles: {
+                  hasSome: rolesWhere(
+                    (policy) => policy.notifications.inAdminsMention
+                  ),
+                },
+              },
+            ],
           }),
         },
         select: { userId: true, roles: true },

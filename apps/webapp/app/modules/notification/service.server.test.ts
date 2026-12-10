@@ -1499,6 +1499,32 @@ describe("getBookingAdminsGroupUserIds", () => {
     ]);
   });
 
+  it("reads only the author and the group's roles from the database", async () => {
+    arrange("RESERVED");
+
+    await getBookingAdminsGroupUserIds(args);
+
+    expect(db.userOrganization.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          organizationId: ORG,
+          OR: [
+            { userId: AUTHOR },
+            {
+              roles: {
+                hasSome: [
+                  OrganizationRoles.OWNER,
+                  OrganizationRoles.ADMIN,
+                  OrganizationRoles.MANAGER,
+                ],
+              },
+            },
+          ],
+        },
+      })
+    );
+  });
+
   it("follows the draft rule: on a draft only its creator and custodian, so nobody here", async () => {
     arrange("DRAFT");
 
