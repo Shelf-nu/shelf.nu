@@ -8,9 +8,9 @@
  *
  * What a row shows is decided when the page is read, not when the row was
  * written: the booking's name, its link and the comment's excerpt are shown
- * only while the recipient may read that booking's activity, by the same rule
- * the delivery check applies (`canBeMentioned`). Otherwise the row only says
- * that the booking can no longer be opened.
+ * only while the recipient may read that booking's activity, by the gate the
+ * activity log applies (`canReadBookingActivity`). Otherwise the row only
+ * says that the booking can no longer be opened.
  *
  * Pages are read by keyset, newest first on (createdAt, id): a row that
  * arrives or is deleted between two pages neither repeats nor skips a row.
@@ -27,7 +27,7 @@ import { MENTION_GROUPS, mentionedThroughGroup } from "~/utils/mention-markdoc";
 import { sanitizeNoteContent } from "~/utils/note-sanitizer.server";
 import { publishNotificationsChanged } from "./live-update.server";
 import type { MentionWorkspace } from "./mention-eligibility.server";
-import { canBeMentioned } from "./mention-eligibility.server";
+import { canReadBookingActivity } from "./mention-eligibility.server";
 import {
   BOOKING_MENTION_SELECT,
   getMentionNames,
@@ -39,8 +39,10 @@ import {
 /** The longest excerpt a row shows, in characters, before it is cut. */
 export const NOTIFICATION_EXCERPT_MAX_LENGTH = 160;
 
-/** The default and largest page size of the inbox. */
+/** Rows per page when the request asks for none, or for a size out of range. */
 export const NOTIFICATION_INBOX_PER_PAGE = 20;
+
+/** The most rows one page may hold, whatever the request asks for. */
 const NOTIFICATION_INBOX_MAX_PER_PAGE = 100;
 
 /** One row of the inbox, as the page shows it. */
@@ -151,25 +153,23 @@ type InboxBooking = Prisma.BookingGetPayload<{
 }>;
 
 /**
- * Whether a member may read a booking's activity right now: the rule the
- * delivery check applies, asked for the comment's author.
+ * Whether a member may read a booking's activity now, by the gate the
+ * activity log itself applies ({@link canReadBookingActivity}). Who may be
+ * told about a comment is a different question and is not asked here.
  */
 function mayReadBookingActivity({
   userId,
   roles,
   workspace,
   booking,
-  authorUserId,
 }: {
   userId: string;
   roles: readonly string[];
   workspace: MentionWorkspace;
   booking: InboxBooking;
-  authorUserId: string;
 }): boolean {
-  return canBeMentioned({
+  return canReadBookingActivity({
     member: { userId, roles },
-    authorUserId,
     record: { ...booking, kind: "booking" },
     workspace,
   });
@@ -293,7 +293,6 @@ export async function getNotificationInbox({
         roles: membership.roles,
         workspace: membership.organization,
         booking,
-        authorUserId: mention.authorUserId,
       });
       if (!mayRead) return [];
       const note = mention.bookingNoteId
@@ -471,7 +470,6 @@ export async function openNotification({
           roles: membership.roles,
           workspace: membership.organization,
           booking,
-          authorUserId: mention.authorUserId,
         })
       ) {
         path = inboxRowPath({
