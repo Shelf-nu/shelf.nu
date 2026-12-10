@@ -1,7 +1,8 @@
 /**
- * Tests for the notification queue worker: registration options, and what a
- * job does end to end through the real delivery service (the check before
- * delivery and the stamp), including how a failure is logged and retried.
+ * Tests for the notification queue workers: registration options, what a
+ * delivery job does end to end through the real delivery service (the check
+ * before delivery and the stamp), how a failure is logged and retried, and
+ * the sweep that queues dropped rows again and schedules itself.
  *
  * Only the boundaries are mocked: the database client and pg-boss.
  *
@@ -17,7 +18,9 @@ import { Logger } from "~/utils/logger";
 import { QueueNames, scheduler } from "~/utils/scheduler.server";
 import type { NotificationJob } from "./types";
 import {
+  SWEEP_INTERVAL_SECONDS,
   handleNotificationJob,
+  handleNotificationSweepJob,
   registerNotificationWorkers,
 } from "./worker.server";
 
@@ -26,7 +29,11 @@ import {
 // why: no database in unit tests; each case sets what the queries return
 vi.mock("~/database/db.server", () => ({
   db: {
-    notification: { findUnique: vi.fn(), updateMany: vi.fn() },
+    notification: {
+      findUnique: vi.fn(),
+      findMany: vi.fn(),
+      updateMany: vi.fn(),
+    },
     userOrganization: { findFirst: vi.fn() },
     booking: { findFirst: vi.fn() },
   },
@@ -56,6 +63,7 @@ const WAITING = {
   organizationId: "org-1",
   recipientUserId: "user-recipient",
   pushQueuedAt: null,
+  readAt: null,
   mention: { authorUserId: "user-author", bookingId: "booking-1" },
 };
 
@@ -84,6 +92,13 @@ beforeEach(() => {
   vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 1 });
 });
 
+/** The options the sweep job is queued with, every time. */
+const SWEEP_OPTIONS = {
+  singletonKey: "notification-sweep",
+  useSingletonQueue: true,
+  startAfter: SWEEP_INTERVAL_SECONDS,
+};
+
 describe("registerNotificationWorkers", () => {
   it("polls the notification queue every five seconds", async () => {
     await registerNotificationWorkers();
@@ -96,6 +111,71 @@ describe("registerNotificationWorkers", () => {
       }),
       handleNotificationJob
     );
+  });
+
+  it("registers the sweep and queues the first one", async () => {
+    await registerNotificationWorkers();
+
+    expect(scheduler.work).toHaveBeenCalledWith(
+      QueueNames.notificationSweepQueue,
+      expect.any(Object),
+      handleNotificationSweepJob
+    );
+    expect(scheduler.send).toHaveBeenCalledWith(
+      QueueNames.notificationSweepQueue,
+      {},
+      expect.objectContaining(SWEEP_OPTIONS)
+    );
+  });
+});
+
+describe("handleNotificationSweepJob", () => {
+  it("queues rows that waited longer than a sweep, then queues the next sweep", async () => {
+    vi.mocked(db.notification.findMany).mockResolvedValue([
+      { id: "n-lost" },
+    ] as never);
+    vi.mocked(scheduler.send).mockResolvedValue("job-id");
+    const before = Date.now();
+
+    await handleNotificationSweepJob();
+
+    const where = vi.mocked(db.notification.findMany).mock.calls[0][0]
+      ?.where as { pushQueuedAt: null; createdAt: { lt: Date } };
+    expect(where.pushQueuedAt).toBeNull();
+    expect(where.createdAt.lt.getTime()).toBeLessThanOrEqual(
+      before - 5 * 60 * 1000
+    );
+    expect(scheduler.send).toHaveBeenCalledWith(
+      QueueNames.notificationQueue,
+      { notificationId: "n-lost" },
+      expect.objectContaining({ singletonKey: "notification:n-lost" })
+    );
+    expect(vi.mocked(scheduler.send).mock.calls.at(-1)).toEqual([
+      QueueNames.notificationSweepQueue,
+      {},
+      expect.objectContaining(SWEEP_OPTIONS),
+    ]);
+  });
+
+  it("still queues the next sweep when a sweep fails, and logs the failure", async () => {
+    vi.mocked(db.notification.findMany).mockRejectedValue(new Error("db down"));
+
+    await expect(handleNotificationSweepJob()).resolves.toBeUndefined();
+
+    expect(Logger.error).toHaveBeenCalledTimes(1);
+    expect(scheduler.send).toHaveBeenCalledWith(
+      QueueNames.notificationSweepQueue,
+      {},
+      expect.objectContaining(SWEEP_OPTIONS)
+    );
+  });
+
+  it("logs, and does not throw, when the next sweep cannot be queued", async () => {
+    vi.mocked(db.notification.findMany).mockResolvedValue([]);
+    vi.mocked(scheduler.send).mockRejectedValue(new Error("queue down"));
+
+    await expect(handleNotificationSweepJob()).resolves.toBeUndefined();
+    expect(Logger.error).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -151,6 +231,34 @@ describe("handleNotificationJob", () => {
 
     expect(db.userOrganization.findFirst).not.toHaveBeenCalled();
     expect(db.notification.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("fails a row it cannot check instead of marking it read", async () => {
+    vi.mocked(db.userOrganization.findFirst).mockResolvedValue(
+      membership(OrganizationRoles.ADMIN) as never
+    );
+    vi.mocked(db.notification.findUnique).mockResolvedValue({
+      ...WAITING,
+      mention: { authorUserId: "user-author", bookingId: null },
+    } as never);
+
+    await expect(handleNotificationJob(job(3))).rejects.toThrow(
+      "no mention rule"
+    );
+    expect(db.notification.updateMany).not.toHaveBeenCalled();
+    expect(Logger.error).toHaveBeenCalledTimes(1);
+  });
+
+  it("stamps a row the recipient already read without sending", async () => {
+    vi.mocked(db.notification.findUnique).mockResolvedValue({
+      ...WAITING,
+      readAt: new Date(),
+    } as never);
+
+    await handleNotificationJob(job(0));
+
+    expect(db.userOrganization.findFirst).not.toHaveBeenCalled();
+    expect(stampData()).toEqual({ pushQueuedAt: expect.any(Date) });
   });
 
   it("rethrows a database failure without logging while retries remain", async () => {

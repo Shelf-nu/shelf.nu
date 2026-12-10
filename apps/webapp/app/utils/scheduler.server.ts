@@ -17,6 +17,7 @@ export enum QueueNames {
   pushQueue = "push-queue",
   linkPreviewQueue = "link-preview-queue",
   notificationQueue = "notification-queue",
+  notificationSweepQueue = "notification-sweep-queue",
 }
 
 let pgBossInstance!: PgBoss;
