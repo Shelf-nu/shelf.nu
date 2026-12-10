@@ -368,15 +368,21 @@ type NotificationToCheck = {
  * @returns The record, or `null` when it is gone
  * @throws {ShelfError} When the mention's kind of record has no mention rule
  */
+/** The client an interactive transaction on the extended `db` hands out. */
+type MentionTxClient = Parameters<Parameters<typeof db.$transaction>[0]>[0];
+
 async function loadMentionRecord({
+  client,
   organizationId,
   mention,
 }: {
+  /** The transaction the caller reads inside, so the read shares its snapshot. */
+  client: Pick<MentionTxClient, "booking">;
   organizationId: string;
   mention: NonNullable<NotificationToCheck["mention"]>;
 }): Promise<MentionRecord | null> {
   if (mention.bookingId) {
-    const booking = await db.booking.findFirst({
+    const booking = await client.booking.findFirst({
       where: { id: mention.bookingId, organizationId },
       select: BOOKING_MENTION_SELECT,
     });
@@ -419,19 +425,36 @@ export async function checkNotificationDelivery(
     });
   }
 
-  const membership = await db.userOrganization.findFirst({
-    where: { userId: recipientUserId, organizationId },
-    select: {
-      roles: true,
-      organization: { select: MENTION_WORKSPACE_SELECT },
-      user: {
-        select: { notificationPreference: { select: { pushEnabled: true } } },
-      },
-    },
-  });
-  if (!membership) return { deliver: false, reason: "notAMember" };
+  // One snapshot for the membership and the record, so the roles and the
+  // record checked below were read at the same moment.
+  const snapshot = await db.$transaction(
+    async (tx) => {
+      const membership = await tx.userOrganization.findFirst({
+        where: { userId: recipientUserId, organizationId },
+        select: {
+          roles: true,
+          organization: { select: MENTION_WORKSPACE_SELECT },
+          user: {
+            select: {
+              notificationPreference: { select: { pushEnabled: true } },
+            },
+          },
+        },
+      });
+      if (!membership) return null;
 
-  const record = await loadMentionRecord({ organizationId, mention });
+      const record = await loadMentionRecord({
+        client: tx,
+        organizationId,
+        mention,
+      });
+      return { membership, record };
+    },
+    { isolationLevel: "RepeatableRead" }
+  );
+  if (!snapshot) return { deliver: false, reason: "notAMember" };
+
+  const { membership, record } = snapshot;
   if (record === null) return { deliver: false, reason: "recordGone" };
 
   const eligible = canBeMentioned({
@@ -456,7 +479,8 @@ export async function checkNotificationDelivery(
  * the stamp means "the job handled this row", so a recipient who is no longer
  * told is not looked at again at every boot. A row that is not delivered is
  * marked read in the same write: its recipient will never be shown it, so it
- * must not sit in their unread count with no way to clear it. A row the
+ * must not sit in their unread count with no way to clear it (both writes run
+ * in one transaction). A row the
  * recipient already read is stamped without being checked or sent. A row
  * already stamped, or gone (its comment was deleted), is left alone, which
  * makes a repeated job harmless.
@@ -494,14 +518,27 @@ export async function deliverNotification({
 
   const now = new Date();
   // Scoped to unstamped rows so two runs of the same job cannot both stamp.
-  await db.notification.updateMany({
+  const stamp = db.notification.updateMany({
     // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: same job-supplied id as the read above
     where: { id: notificationId, pushQueuedAt: null },
-    data: {
-      pushQueuedAt: now,
-      ...(!check.deliver && !notification.readAt && { readAt: now }),
-    },
+    data: { pushQueuedAt: now },
   });
+  // Scoped to unread rows: a read that happened during the check keeps its own
+  // time. Both writes commit together, so a row is never stamped without its
+  // read mark.
+  const markRead =
+    !check.deliver && !notification.readAt
+      ? db.notification.updateMany({
+          // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: same job-supplied id as the read above
+          where: { id: notificationId, readAt: null },
+          data: { readAt: now },
+        })
+      : null;
+  if (markRead) {
+    await db.$transaction([stamp, markRead]);
+  } else {
+    await stamp;
+  }
 }
 
 /**

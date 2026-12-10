@@ -164,10 +164,14 @@ export function workspaceSwitchedNotice({
   userId: string;
   organizationId: string;
 }): FlashNotice {
+  // Cut by code point, not UTF-16 unit, so an emoji or other astral character
+  // is never split into a lone surrogate.
+  const characters = [...workspaceName];
   const name =
-    workspaceName.length > MAX_NOTICE_WORKSPACE_NAME_LENGTH
-      ? `${workspaceName
+    characters.length > MAX_NOTICE_WORKSPACE_NAME_LENGTH
+      ? `${characters
           .slice(0, MAX_NOTICE_WORKSPACE_NAME_LENGTH)
+          .join("")
           .trimEnd()}...`
       : workspaceName;
   return {

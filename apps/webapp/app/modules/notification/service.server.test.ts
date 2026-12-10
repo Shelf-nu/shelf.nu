@@ -31,8 +31,8 @@ import type { NotificationTxClient } from "./service.server";
 // @vitest-environment node
 
 // why: no database in unit tests; each case sets what the queries return
-vi.mock("~/database/db.server", () => ({
-  db: {
+vi.mock("~/database/db.server", () => {
+  const db = {
     notification: {
       findMany: vi.fn(),
       findUnique: vi.fn(),
@@ -43,8 +43,16 @@ vi.mock("~/database/db.server", () => ({
     organization: { findUnique: vi.fn() },
     booking: { findFirst: vi.fn() },
     bookingNote: { findMany: vi.fn() },
-  },
-}));
+    $transaction: vi.fn(),
+  };
+  // why: runs a transaction callback against the same mocks, and a batch of
+  // writes as one Promise.all, so the delivery reads and writes stay assertable
+  db.$transaction.mockImplementation(
+    (arg: ((tx: typeof db) => unknown) | Promise<unknown>[]) =>
+      typeof arg === "function" ? arg(db) : Promise.all(arg)
+  );
+  return { db };
+});
 
 // why: pg-boss needs a live Postgres connection
 vi.mock("~/utils/scheduler.server", () => ({
@@ -652,7 +660,13 @@ describe("deliverNotification", () => {
 
       await deliverNotification({ notificationId: "n-1" });
 
-      const [{ data }] = vi.mocked(db.notification.updateMany).mock.calls[0];
+      // Both writes of the one transaction, merged into the fields they set.
+      const data = Object.assign(
+        {},
+        ...vi
+          .mocked(db.notification.updateMany)
+          .mock.calls.map(([args]) => args.data)
+      );
       expect(data).toEqual({
         pushQueuedAt: expect.any(Date),
         readAt: expect.any(Date),
