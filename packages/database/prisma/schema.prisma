@@ -2458,6 +2458,11 @@ model Notification {
   // or the hourly mention limit closed the step with nothing sent.
   emailSentAt DateTime?
 
+  // When an email job claimed this row to send it. A claim older than the
+  // job's lease is treated as abandoned (a crashed worker) and can be taken
+  // again. Cleared when the send fails; `emailSentAt` is set when it works.
+  emailClaimedAt DateTime?
+
   createdAt DateTime @default(now())
 
   @@index([mentionId])

@@ -45,7 +45,7 @@ vi.mock("~/database/db.server", () => {
 // why: pg-boss needs a live Postgres connection
 vi.mock("~/utils/scheduler.server", () => ({
   QueueNames: { notificationQueue: "notification-queue" },
-  scheduler: { work: vi.fn(), send: vi.fn() },
+  scheduler: { work: vi.fn(), send: vi.fn(), insert: vi.fn() },
 }));
 
 // why: sending a push queues its own job and re-checks the recipient; it is
@@ -133,6 +133,22 @@ describe("handleNotificationJob", () => {
       data: { pushQueuedAt: expect.any(Date) },
     });
     expect(Logger.error).not.toHaveBeenCalled();
+  });
+
+  it("delivers every row of a batch job, the shape a comment's notifications are queued in", async () => {
+    vi.mocked(db.userOrganization.findFirst).mockResolvedValue(
+      membership(OrganizationRoles.ADMIN) as never
+    );
+
+    await handleNotificationJob({
+      ...job(0),
+      data: { kind: "notificationBatch", notificationIds: ["n-1", "n-2"] },
+    } as never);
+
+    const stamped = vi
+      .mocked(db.notification.updateMany)
+      .mock.calls.map(([args]) => (args.where as { id: string }).id);
+    expect(stamped).toEqual(["n-1", "n-2"]);
   });
 
   it("hands a delayed mention email job to the email sender", async () => {

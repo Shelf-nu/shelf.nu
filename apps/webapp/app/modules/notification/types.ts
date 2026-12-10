@@ -26,7 +26,17 @@ export type MentionEmailJob = {
 };
 
 /** A job on the notification queue. */
-export type NotificationJob = NotificationDeliveryJob | MentionEmailJob;
+/** A job that delivers several notifications, written together. */
+export type NotificationBatchJob = {
+  kind: "notificationBatch";
+  /** The `Notification` rows to deliver. */
+  notificationIds: string[];
+};
+
+export type NotificationJob =
+  | NotificationDeliveryJob
+  | NotificationBatchJob
+  | MentionEmailJob;
 
 /**
  * The comment a mention is in and the record that comment is on. One variant

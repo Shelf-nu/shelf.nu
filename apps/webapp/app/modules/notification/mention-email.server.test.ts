@@ -15,7 +15,7 @@ import * as digest from "~/emails/mention-digest";
 import { HARDCODED_DEFAULT_PREFS } from "~/utils/date-format";
 import { buildMentionTag } from "~/utils/mention-markdoc";
 import { deliverMentionEmail } from "./mention-email.server";
-import { checkNotificationDelivery, queueMentionEmail } from "./service.server";
+import { checkNotificationDelivery } from "./service.server";
 
 // @vitest-environment node
 
@@ -32,14 +32,12 @@ vi.mock("~/database/db.server", () => ({
 // why: the mailer talks to SMTP; the payload handed to it is the assertion
 vi.mock("~/emails/email.worker.server", () => ({ triggerEmail: vi.fn() }));
 
-// why: the eligibility check and the queue are tested in
-// service.server.test.ts; here each case sets the check's answer per row and
-// observes the follow-up job. The name helpers read the membership table,
+// why: the eligibility check is tested in service.server.test.ts; here each
+// case sets its answer per row. The name helpers read the membership table,
 // which this file does not model.
 vi.mock("./service.server", () => ({
   MENTION_EMAIL_DELAY_SECONDS: 600,
   checkNotificationDelivery: vi.fn(),
-  queueMentionEmail: vi.fn(),
   getMentionNames: vi.fn(() =>
     Promise.resolve({ "user-author": "Robin Example", "user-other": "Zoe" })
   ),
@@ -145,7 +143,14 @@ describe("deliverMentionEmail", () => {
           readAt: null,
           emailSentAt: null,
           pushQueuedAt: { not: null },
+          // Ten minutes before the job runs at 10:10.
+          createdAt: { lte: new Date("2026-12-01T10:00:00.000Z") },
           mention: { bookingId: "booking-1" },
+          // Free, or held past the lease by a job that died.
+          OR: [
+            { emailClaimedAt: null },
+            { emailClaimedAt: { lt: new Date("2026-12-01T10:00:00.000Z") } },
+          ],
         },
       })
     );
@@ -193,18 +198,38 @@ describe("deliverMentionEmail", () => {
     }
   });
 
-  it("stamps emailSentAt on exactly the rows the email covers", async () => {
+  it("claims the rows with a lease, sends, and only then stamps emailSentAt on exactly those rows", async () => {
     arrange([row("n-1", "note-1"), row("n-2", "note-2")]);
+    const order: string[] = [];
+    vi.mocked(db.notification.updateMany).mockImplementation(((args: {
+      data: Record<string, unknown>;
+    }) => {
+      order.push(Object.keys(args.data)[0]);
+      return Promise.resolve({ count: 2 });
+    }) as never);
+    vi.mocked(triggerEmail).mockImplementation(() => {
+      order.push("send");
+      return Promise.resolve();
+    });
 
     await deliverMentionEmail(JOB, RUNS);
 
-    expect(db.notification.updateMany).toHaveBeenCalledTimes(1);
-    expect(db.notification.updateMany).toHaveBeenCalledWith({
+    expect(order).toEqual(["emailClaimedAt", "send", "emailSentAt"]);
+    const [claim, stamp] = vi
+      .mocked(db.notification.updateMany)
+      .mock.calls.map(([args]) => args);
+    expect(claim.where).toEqual(
+      expect.objectContaining({
+        id: { in: ["n-1", "n-2"] },
+        readAt: null,
+        emailSentAt: null,
+      })
+    );
+    expect(stamp).toEqual({
       where: {
         id: { in: ["n-1", "n-2"] },
         organizationId: "org-1",
-        readAt: null,
-        emailSentAt: null,
+        emailClaimedAt: claim.data.emailClaimedAt,
       },
       data: { emailSentAt: expect.any(Date) },
     });
@@ -229,54 +254,6 @@ describe("deliverMentionEmail", () => {
     expect(
       vi.mocked(db.notification.updateMany).mock.calls[0][0].where
     ).toEqual(expect.objectContaining({ id: { in: ["n-ok"] } }));
-  });
-
-  it("does not email a mention younger than ten minutes, and queues one job for when the oldest of those comes due", async () => {
-    const at = (time: string) => new Date(`2026-12-01T${time}.000Z`);
-    // Job runs at 10:10. Due: written 10:00. Waiting: 10:09:30 and 10:09:50.
-    arrange([
-      row("n-due", "note-1"),
-      row("n-new", "note-2", "user-author", at("10:09:30")),
-      row("n-newer", "note-2", "user-author", at("10:09:50")),
-    ]);
-    vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 1 });
-
-    await deliverMentionEmail(JOB, RUNS);
-
-    expect(sentEmail().text).toContain("You were mentioned in a comment");
-    expect(sentEmail().text).not.toContain("second one for @Sam");
-    expect(
-      vi.mocked(db.notification.updateMany).mock.calls[0][0].where
-    ).toEqual(expect.objectContaining({ id: { in: ["n-due"] } }));
-    expect(queueMentionEmail).toHaveBeenCalledTimes(1);
-    expect(queueMentionEmail).toHaveBeenCalledWith(
-      {
-        organizationId: "org-1",
-        recipientUserId: "user-recipient",
-        bookingId: "booking-1",
-      },
-      { startAfter: at("10:19:30") }
-    );
-  });
-
-  it("sends nothing yet when every unread mention is younger than ten minutes", async () => {
-    arrange([
-      row("n-new", "note-1", "user-author", new Date("2026-12-01T10:09:30Z")),
-    ]);
-
-    await deliverMentionEmail(JOB, RUNS);
-
-    expect(triggerEmail).not.toHaveBeenCalled();
-    expect(db.notification.updateMany).not.toHaveBeenCalled();
-    expect(queueMentionEmail).toHaveBeenCalledTimes(1);
-  });
-
-  it("queues no follow-up when nothing is left waiting", async () => {
-    arrange([row("n-1", "note-1")]);
-
-    await deliverMentionEmail(JOB, RUNS);
-
-    expect(queueMentionEmail).not.toHaveBeenCalled();
   });
 
   it("sends nothing when no row is left after the checks", async () => {
@@ -310,14 +287,20 @@ describe("deliverMentionEmail", () => {
       "A mention email could not be sent."
     );
 
+    // The claim is released and nothing is stamped as sent.
     expect(db.notification.updateMany).toHaveBeenLastCalledWith({
       where: {
         id: { in: ["n-1"] },
         organizationId: "org-1",
-        emailSentAt: expect.any(Date),
+        emailClaimedAt: expect.any(Date),
       },
-      data: { emailSentAt: null },
+      data: { emailClaimedAt: null },
     });
+    expect(
+      vi
+        .mocked(db.notification.updateMany)
+        .mock.calls.some(([args]) => "emailSentAt" in args.data)
+    ).toBe(false);
   });
 
   it("claims no row when the email cannot be rendered", async () => {

@@ -8,21 +8,25 @@
  * reads the rows as they are then, so a mention read in the meantime is left
  * out, and when all are read no email goes out at all.
  *
- * Timing: a mention younger than the delay is not sent yet. When some are
- * left, the job queues one follow-up for the moment the oldest of them turns
- * old enough, so none is emailed early and none is left behind.
+ * Timing: every mention has its own job, which starts once that mention is
+ * old enough (`mentionEmailJob`). A job sends every mention of the person on
+ * the booking that is old enough by then, so an email can carry several; a
+ * mention younger than the delay is left for its own job. None is emailed
+ * early, and none is left without a job.
  *
  * Each row is checked again before it is listed: the recipient is still a
  * member, may still read the booking's activity, and has the mention email
  * switch on. Only rows the delivery job already handled are read: that job
  * decides the hourly limit and closes the email step of a row past it.
  *
- * Sending: the email is rendered first, then the rows are claimed by
- * stamping `emailSentAt`, then it is handed straight to the mail server.
- * There is no fallback to the general email queue, which would send the
- * rendered comments later with no check. When the send fails the claim is
- * released and the job throws, so its own retry checks the rows again and
- * sends them.
+ * Sending: the email is rendered first. Then the rows are claimed with a
+ * lease (`emailClaimedAt`), so two jobs never send the same mention; a claim
+ * older than {@link EMAIL_CLAIM_LEASE_MS} belongs to a job that died and can
+ * be taken again. The email goes straight to the mail server, and
+ * `emailSentAt` is stamped only once it was accepted. There is no fallback to
+ * the general email queue, which would send the rendered comments later with
+ * no check. When the send fails the claim is released and the job throws, so
+ * its own retry checks the rows again and sends them.
  *
  * @see {@link file://./service.server.ts} where the job is queued
  * @see {@link file://../../emails/mention-digest.tsx} the email
@@ -46,7 +50,6 @@ import {
   getMentionNames,
   getMentionNamesForNotes,
   MENTION_EMAIL_DELAY_SECONDS,
-  queueMentionEmail,
 } from "./service.server";
 import type { MentionEmailJob } from "./types";
 import { USER_NAME_SELECT } from "../user/fields";
@@ -54,13 +57,19 @@ import { USER_NAME_SELECT } from "../user/fields";
 const MENTION_EMAIL_DELAY_MS = MENTION_EMAIL_DELAY_SECONDS * 1000;
 
 /**
+ * How long a claim holds. Longer than a job may run (it expires after five
+ * minutes), so a live job never loses its rows to another.
+ */
+export const EMAIL_CLAIM_LEASE_MS = 10 * 60 * 1000;
+
+/**
  * Sends one person the mentions they have left unread for at least the delay
  * on one booking, or nothing when there are none.
  *
  * @param job - Who to email, about which booking
  * @param now - The time the job runs; for tests
- * @throws When a database call or the queue fails, or the email could not be
- *   sent, so pg-boss retries
+ * @throws When a database call fails or the email could not be sent, so
+ *   pg-boss retries
  */
 export async function deliverMentionEmail(
   { organizationId, recipientUserId, bookingId }: MentionEmailJob,
@@ -75,7 +84,18 @@ export async function deliverMentionEmail(
       emailSentAt: null,
       // Handled by the delivery job, which decides the hourly limit.
       pushQueuedAt: { not: null },
+      // Old enough; a younger mention waits for its own job.
+      createdAt: { lte: new Date(now.getTime() - MENTION_EMAIL_DELAY_MS) },
       mention: { bookingId },
+      // Not claimed by another job that is still within its lease.
+      OR: [
+        { emailClaimedAt: null },
+        {
+          emailClaimedAt: {
+            lt: new Date(now.getTime() - EMAIL_CLAIM_LEASE_MS),
+          },
+        },
+      ],
     },
     select: {
       id: true,
@@ -90,23 +110,8 @@ export async function deliverMentionEmail(
     orderBy: { createdAt: "asc" },
   });
 
-  const dueBy = now.getTime() - MENTION_EMAIL_DELAY_MS;
-  const due = unread.filter(({ createdAt }) => createdAt.getTime() <= dueBy);
-  // Oldest first, so the first one left is the next to come due.
-  const waiting = unread.find(({ createdAt }) => createdAt.getTime() > dueBy);
-  if (waiting) {
-    await queueMentionEmail(
-      { organizationId, recipientUserId, bookingId },
-      {
-        startAfter: new Date(
-          waiting.createdAt.getTime() + MENTION_EMAIL_DELAY_MS
-        ),
-      }
-    );
-  }
-
-  const sendable: typeof due = [];
-  for (const notification of due) {
+  const sendable: typeof unread = [];
+  for (const notification of unread) {
     const check = await checkNotificationDelivery(notification);
     if (check.deliver && check.email) sendable.push(notification);
   }
@@ -196,14 +201,27 @@ export async function deliverMentionEmail(
   // Rendered before any row is claimed, so a render failure loses nothing.
   let email = await render(listed);
 
-  // Claim the rows: only rows still unread and unsent are stamped, and only
-  // an email whose rows were all claimed here goes out, so two runs can never
-  // both send.
-  const sentAt = new Date();
+  // Claim the rows: only rows still unread, unsent and free (or held past
+  // the lease) are taken, and only the rows this run took go in the email,
+  // so two runs can never send the same mention.
+  const claimedAt = new Date();
   const ids = listed.map(({ id }) => id);
   const { count } = await db.notification.updateMany({
-    where: { id: { in: ids }, organizationId, readAt: null, emailSentAt: null },
-    data: { emailSentAt: sentAt },
+    where: {
+      id: { in: ids },
+      organizationId,
+      readAt: null,
+      emailSentAt: null,
+      OR: [
+        { emailClaimedAt: null },
+        {
+          emailClaimedAt: {
+            lt: new Date(claimedAt.getTime() - EMAIL_CLAIM_LEASE_MS),
+          },
+        },
+      ],
+    },
+    data: { emailClaimedAt: claimedAt },
   });
   if (count === 0) return;
 
@@ -211,7 +229,7 @@ export async function deliverMentionEmail(
   try {
     if (count < ids.length) {
       const rows = await db.notification.findMany({
-        where: { id: { in: ids }, organizationId, emailSentAt: sentAt },
+        where: { id: { in: ids }, organizationId, emailClaimedAt: claimedAt },
         select: { id: true },
       });
       const claimedIds = new Set(rows.map(({ id }) => id));
@@ -225,9 +243,9 @@ export async function deliverMentionEmail(
       where: {
         id: { in: claimed.map(({ id }) => id) },
         organizationId,
-        emailSentAt: sentAt,
+        emailClaimedAt: claimedAt,
       },
-      data: { emailSentAt: null },
+      data: { emailClaimedAt: null },
     });
     throw new ShelfError({
       cause,
@@ -236,6 +254,16 @@ export async function deliverMentionEmail(
       label: "Notification",
     });
   }
+
+  // Sent: stamp the rows this run claimed.
+  await db.notification.updateMany({
+    where: {
+      id: { in: claimed.map(({ id }) => id) },
+      organizationId,
+      emailClaimedAt: claimedAt,
+    },
+    data: { emailSentAt: new Date() },
+  });
 
   Logger.info("notification.mention-email sent", {
     organizationId,

@@ -18,7 +18,7 @@ import { isLastAttempt } from "~/utils/job-retry";
 import { Logger } from "~/utils/logger";
 import { QueueNames, scheduler } from "~/utils/scheduler.server";
 import { deliverMentionEmail } from "./mention-email.server";
-import { deliverNotification } from "./service.server";
+import { deliverNotification, deliverNotifications } from "./service.server";
 import type { NotificationJob } from "./types";
 
 /**
@@ -45,10 +45,13 @@ export async function handleNotificationJob(
   job: PgBoss.JobWithMetadata<NotificationJob>
 ) {
   try {
-    if ("kind" in job.data) {
-      await deliverMentionEmail(job.data);
+    const { data } = job;
+    if (!("kind" in data)) {
+      await deliverNotification(data);
+    } else if (data.kind === "notificationBatch") {
+      await deliverNotifications(data.notificationIds);
     } else {
-      await deliverNotification(job.data);
+      await deliverMentionEmail(data);
     }
   } catch (cause) {
     if (isLastAttempt(job)) {

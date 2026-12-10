@@ -19,6 +19,7 @@ import {
   checkNotificationDelivery,
   createMentionNotifications,
   deliverNotification,
+  deliverNotifications,
   getBookingMentionPickerUserIds,
   getBookingAdminsGroupUserIds,
   getBookingMentionPicker,
@@ -59,7 +60,7 @@ vi.mock("~/database/db.server", () => ({
 // why: pg-boss needs a live Postgres connection
 vi.mock("~/utils/scheduler.server", () => ({
   QueueNames: { notificationQueue: "notification-queue" },
-  scheduler: { send: vi.fn() },
+  scheduler: { send: vi.fn(), insert: vi.fn() },
 }));
 
 // why: sending a push queues a pg-boss job; the message handed over is what
@@ -253,33 +254,47 @@ describe("createMentionNotifications", () => {
 });
 
 describe("queueNotifications", () => {
-  it("queues one job per notification, keyed so a row has one live job", async () => {
-    vi.mocked(scheduler.send).mockResolvedValue("job-id");
+  /** The jobs handed to the one insert call. */
+  const insertedJobs = () =>
+    vi.mocked(scheduler.insert).mock.calls[0][0] as {
+      name: string;
+      data: { kind: string; notificationIds: string[] };
+      singletonKey: string;
+    }[];
+
+  it("queues a comment's notifications in one insert, one job per batch", async () => {
+    vi.mocked(scheduler.insert).mockResolvedValue(undefined);
 
     const queued = await queueNotifications(["n-1", "n-2", "n-1"]);
 
     expect(queued).toBe(2);
-    expect(scheduler.send).toHaveBeenCalledTimes(2);
-    expect(scheduler.send).toHaveBeenCalledWith(
-      QueueNames.notificationQueue,
-      { notificationId: "n-1" },
-      expect.objectContaining({ singletonKey: "notification:n-1" })
-    );
+    expect(scheduler.insert).toHaveBeenCalledTimes(1);
+    expect(scheduler.send).not.toHaveBeenCalled();
+    expect(insertedJobs()).toEqual([
+      expect.objectContaining({
+        name: QueueNames.notificationQueue,
+        data: { kind: "notificationBatch", notificationIds: ["n-1", "n-2"] },
+        singletonKey: "notifications:n-1",
+      }),
+    ]);
   });
 
-  it("does not count a row that already has a live job", async () => {
-    // pg-boss answers null when the singletonKey is taken
-    vi.mocked(scheduler.send).mockResolvedValue(null);
+  it("splits a large fan-out into batches of fifty, still in one insert", async () => {
+    vi.mocked(scheduler.insert).mockResolvedValue(undefined);
+    const ids = Array.from({ length: 120 }, (_, index) => `n-${index}`);
 
-    expect(await queueNotifications(["n-1"])).toBe(0);
+    await queueNotifications(ids);
+
+    expect(scheduler.insert).toHaveBeenCalledTimes(1);
+    expect(
+      insertedJobs().map(({ data }) => data.notificationIds.length)
+    ).toEqual([50, 50, 20]);
   });
 
-  it("never rejects: a queue failure is logged and the rest still queue", async () => {
-    vi.mocked(scheduler.send)
-      .mockRejectedValueOnce(new Error("queue down"))
-      .mockResolvedValueOnce("job-id");
+  it("never rejects: a queue failure is logged and leaves the rows for the boot reconcile", async () => {
+    vi.mocked(scheduler.insert).mockRejectedValueOnce(new Error("queue down"));
 
-    await expect(queueNotifications(["n-1", "n-2"])).resolves.toBe(1);
+    await expect(queueNotifications(["n-1", "n-2"])).resolves.toBe(0);
     expect(Logger.error).toHaveBeenCalledTimes(1);
   });
 });
@@ -316,9 +331,11 @@ describe("reconcileUnqueuedNotifications", () => {
 
   const queuedIds = () =>
     vi
-      .mocked(scheduler.send)
-      .mock.calls.map(
-        ([, job]) => (job as { notificationId: string }).notificationId
+      .mocked(scheduler.insert)
+      .mock.calls.flatMap(([jobs]) =>
+        (jobs as { data: { notificationIds: string[] } }[]).flatMap(
+          ({ data }) => data.notificationIds
+        )
       );
 
   it("queues every row whose delivery job never ran", async () => {
@@ -327,7 +344,7 @@ describe("reconcileUnqueuedNotifications", () => {
       { id: "n-2", pushQueuedAt: new Date() },
       { id: "n-3", pushQueuedAt: null },
     ]);
-    vi.mocked(scheduler.send).mockResolvedValue("job-id");
+    vi.mocked(scheduler.insert).mockResolvedValue(undefined);
 
     const result = await reconcileUnqueuedNotifications();
 
@@ -343,14 +360,15 @@ describe("reconcileUnqueuedNotifications", () => {
       pushQueuedAt: null as Date | null,
     }));
     serveRows(rows);
-    vi.mocked(scheduler.send).mockImplementation(((
-      _queue: string,
-      job: { notificationId: string }
+    vi.mocked(scheduler.insert).mockImplementation(((
+      jobs: { data: { notificationIds: string[] } }[]
     ) => {
-      // The worker handles each job at once: its row is stamped right away.
-      const row = rows.find(({ id }) => id === job.notificationId);
-      if (row) row.pushQueuedAt = new Date();
-      return Promise.resolve("job-id");
+      // The worker handles each job at once: its rows are stamped right away.
+      for (const id of jobs.flatMap(({ data }) => data.notificationIds)) {
+        const row = rows.find((candidate) => candidate.id === id);
+        if (row) row.pushQueuedAt = new Date();
+      }
+      return Promise.resolve();
     }) as never);
 
     const result = await reconcileUnqueuedNotifications();
@@ -367,7 +385,7 @@ describe("reconcileUnqueuedNotifications", () => {
       scanned: 0,
       queued: 0,
     });
-    expect(scheduler.send).not.toHaveBeenCalled();
+    expect(scheduler.insert).not.toHaveBeenCalled();
   });
 });
 
@@ -668,25 +686,33 @@ describe("deliverNotification", () => {
     );
   });
 
-  it("queues one delayed email job per recipient and booking", async () => {
+  it("queues one delayed email job per notification, ten minutes out, with no shared slot", async () => {
     arrangeDelivered();
+    const before = Date.now();
 
     await deliverNotification({ notificationId: "n-1" });
 
-    expect(scheduler.send).toHaveBeenCalledTimes(1);
-    expect(scheduler.send).toHaveBeenCalledWith(
-      QueueNames.notificationQueue,
-      {
-        kind: "mentionEmail",
-        organizationId: ORG,
-        recipientUserId: RECIPIENT,
-        bookingId: "booking-1",
-      },
+    expect(scheduler.insert).toHaveBeenCalledTimes(1);
+    const [[job]] = vi.mocked(scheduler.insert).mock.calls[0] as unknown as [
+      [Record<string, unknown> & { startAfter: Date }],
+    ];
+    expect(job).toEqual(
       expect.objectContaining({
-        startAfter: MENTION_EMAIL_DELAY_SECONDS,
-        singletonSeconds: MENTION_EMAIL_DELAY_SECONDS,
-        singletonKey: `mention-email:${RECIPIENT}:booking-1`,
+        name: QueueNames.notificationQueue,
+        data: {
+          kind: "mentionEmail",
+          organizationId: ORG,
+          recipientUserId: RECIPIENT,
+          bookingId: "booking-1",
+        },
+        singletonKey: "mention-email:n-1",
+        retryBackoff: true,
       })
+    );
+    // A slot shared between notifications is what dropped emails.
+    expect(job).not.toHaveProperty("singletonSeconds");
+    expect(job.startAfter.getTime()).toBeGreaterThanOrEqual(
+      before + MENTION_EMAIL_DELAY_SECONDS * 1000
     );
     expect(MENTION_EMAIL_DELAY_SECONDS).toBe(600);
   });
@@ -699,7 +725,7 @@ describe("deliverNotification", () => {
     await deliverNotification({ notificationId: "n-1" });
 
     expect(sendPush).not.toHaveBeenCalled();
-    expect(scheduler.send).toHaveBeenCalledTimes(1);
+    expect(scheduler.insert).toHaveBeenCalledTimes(1);
   });
 
   it("queues no email when the mention email switch is off, and still pushes", async () => {
@@ -709,7 +735,7 @@ describe("deliverNotification", () => {
 
     await deliverNotification({ notificationId: "n-1" });
 
-    expect(scheduler.send).not.toHaveBeenCalled();
+    expect(scheduler.insert).not.toHaveBeenCalled();
     expect(sendPush).toHaveBeenCalledTimes(1);
   });
 
@@ -766,6 +792,88 @@ describe("deliverNotification", () => {
     expect(db.$queryRaw).toHaveBeenCalledTimes(1);
   });
 
+  /** Rows n-1, n-2, n-3 for three recipients, all on the same comment. */
+  function arrangeComment() {
+    arrangeDelivered();
+    vi.mocked(db.notification.findUnique).mockImplementation(((args: {
+      where: { id: string };
+    }) =>
+      Promise.resolve({
+        ...unstamped,
+        id: args.where.id,
+        recipientUserId: `user-${args.where.id}`,
+        mention: { ...unstamped.mention, bookingNoteId: "note-1" },
+      })) as never);
+  }
+
+  it("sends one push for a comment's recipients, with all of them in it", async () => {
+    arrangeComment();
+    vi.mocked(db.bookingNote.findFirst).mockResolvedValue({
+      content:
+        'hi {% mention id="user-n-1" /%} {% mention id="user-n-2" /%} {% mention id="user-n-3" /%}',
+    } as never);
+
+    await deliverNotifications(["n-1", "n-2", "n-3"]);
+
+    expect(sendPush).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(sendPush).mock.calls[0][0].userIds).toEqual([
+      "user-n-1",
+      "user-n-2",
+      "user-n-3",
+    ]);
+    // The booking, author and comment are read once for the comment.
+    expect(db.bookingNote.findFirst).toHaveBeenCalledTimes(1);
+    // And the three email jobs go in one insert.
+    expect(scheduler.insert).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(scheduler.insert).mock.calls[0][0]).toHaveLength(3);
+  });
+
+  it("splits the push between people named and people reached through the group", async () => {
+    arrangeComment();
+    vi.mocked(db.bookingNote.findFirst).mockResolvedValue({
+      content:
+        'hi {% mention id="user-n-1" /%} and {% mention group="admins" /%}',
+    } as never);
+
+    await deliverNotifications(["n-1", "n-2", "n-3"]);
+
+    const pushes = vi.mocked(sendPush).mock.calls.map(([push]) => ({
+      title: push.title,
+      userIds: push.userIds,
+    }));
+    expect(pushes).toEqual([
+      {
+        title: "💬 You were mentioned (ZZ Shoot day)",
+        userIds: ["user-n-1"],
+      },
+      {
+        title: "💬 Admins were mentioned (ZZ Shoot day)",
+        userIds: ["user-n-2", "user-n-3"],
+      },
+    ]);
+  });
+
+  it("still pushes to the rows it stamped when another row's stamp fails, then rejects for a retry", async () => {
+    arrangeComment();
+    vi.mocked(db.bookingNote.findFirst).mockResolvedValue({
+      content: "hi",
+    } as never);
+    vi.mocked(db.notification.updateMany)
+      .mockResolvedValueOnce({ count: 1 })
+      .mockRejectedValueOnce(new Error("db down"))
+      .mockResolvedValueOnce({ count: 1 });
+
+    await expect(deliverNotifications(["n-1", "n-2", "n-3"])).rejects.toThrow(
+      "db down"
+    );
+
+    expect(sendPush).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(sendPush).mock.calls[0][0].userIds).toEqual([
+      "user-n-1",
+      "user-n-3",
+    ]);
+  });
+
   it("does not push again when the same job runs twice", async () => {
     arrangeDelivered();
     await deliverNotification({ notificationId: "n-1" });
@@ -791,7 +899,7 @@ describe("deliverNotification", () => {
 
   it("sends nothing and leaves the row unstamped when queueing the email fails, so the retry delivers once", async () => {
     arrangeDelivered();
-    vi.mocked(scheduler.send).mockRejectedValueOnce(new Error("queue down"));
+    vi.mocked(scheduler.insert).mockRejectedValueOnce(new Error("queue down"));
 
     await expect(
       deliverNotification({ notificationId: "n-1" })
@@ -848,7 +956,7 @@ describe("deliverNotification", () => {
         reason,
       });
       expect(sendPush).not.toHaveBeenCalled();
-      expect(scheduler.send).not.toHaveBeenCalled();
+      expect(scheduler.insert).not.toHaveBeenCalled();
     }
   );
 
