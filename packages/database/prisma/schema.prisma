@@ -2470,9 +2470,8 @@ model Notification {
 }
 
 // The hourly limit on mention pushes and emails from one author to one
-// recipient: one row per pair, counting the mentions delivered in the current
-// window. Kept apart from `Notification` on purpose: deleting a comment
-// deletes its notifications, and must not hand its author a fresh count.
+// recipient: one row per pair. Why it is its own table:
+// `recordDeliveredMention` in apps/webapp/app/modules/notification.
 model MentionRateLimit {
   // Who wrote the mentions. Plain column, for the same reason as
   // `Mention.mentionedUserId`; the foreign key (ON DELETE CASCADE) is created

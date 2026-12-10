@@ -203,7 +203,7 @@ export async function createBookingNote(
 
 /**
  * The most ids one comment submission may name. Far above the number of
- * people a comment can mention; it only bounds the lookup.
+ * people and groups a comment can mention; it only bounds the lookup.
  */
 const MAX_SUBMITTED_MENTION_IDS = 50;
 

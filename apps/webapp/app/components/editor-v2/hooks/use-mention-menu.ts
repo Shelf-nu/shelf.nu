@@ -1,17 +1,18 @@
 /**
  * The editor's "@" mention picker.
  *
- * Typing "@" opens a menu of the people the author may mention here, read
- * from the API route the editor was given. Typing narrows it, the arrow keys
- * move through it, Enter or Tab inserts the highlighted person as a chip, and
- * Escape closes it. The chip is one inline node holding the person's user id;
- * the form submits the ids next to the text (see `serializeMarkdoc`).
+ * Typing "@" opens a menu of the people and groups the author may mention
+ * here, read from the API route the editor was given. Typing narrows it, the
+ * arrow keys move through it, Enter or Tab inserts the highlighted entry as a
+ * chip, and Escape closes it. The chip is one inline node holding a user id
+ * or `group:admins`; the form submits those next to the text (see
+ * `serializeEditorDocument`).
  *
  * Modelled on `use-slash-commands.ts`: the ProseMirror keydown handler reads
  * refs, because it runs outside React's render and must see the menu as it is
  * at that keystroke.
  *
- * The people are loaded when the editor opens, once per editor life, and
+ * The list is loaded when the editor opens, once per editor life, and
  * kept for a minute across editors on the same page, so the list is there by
  * the first "@" and reopening the editor for the next comment loads nothing.
  *

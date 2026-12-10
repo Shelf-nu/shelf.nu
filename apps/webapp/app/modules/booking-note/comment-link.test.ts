@@ -1,6 +1,6 @@
 /**
- * Tests for the link to one booking comment: the shape the push, the email,
- * the inbox and the phone app all build.
+ * Tests for the link to one booking comment: the shape the push and the
+ * email build.
  *
  * @see {@link file://./comment-link.ts}
  */

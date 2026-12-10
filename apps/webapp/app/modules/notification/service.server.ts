@@ -27,11 +27,11 @@
  * {@link markRecordNotificationsRead} are called from actions, never from a
  * loader, so loading a page does not write.
  *
- * Limits: a comment mentions at most `MAX_MENTIONS_PER_NOTE` people, and one
- * author reaches one recipient with at most
- * {@link MENTION_RATE_LIMIT_PER_HOUR} delivered mentions an hour, counted in
- * `MentionRateLimit` ({@link recordDeliveredMention}). Past that the mention
- * still shows in the comment and in the inbox, with no push and no email.
+ * Limits: a comment mentions at most `MAX_MENTIONS_PER_NOTE` people and
+ * groups, and one author reaches one recipient with at most
+ * {@link MENTION_RATE_LIMIT_PER_HOUR} delivered mentions an hour
+ * ({@link recordDeliveredMention}). Past that the mention still shows in the
+ * comment and in the inbox, with no push and no email.
  *
  * @see {@link file://./mention-eligibility.server.ts} who can be mentioned
  * @see {@link file://./mention-email.server.ts} the delayed mention email
@@ -121,9 +121,8 @@ export const MENTION_RATE_LIMIT_PER_HOUR = 20;
 const MENTION_RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
 
 /**
- * How long a mention waits before it is emailed. Someone who opens the
- * booking's activity within this time gets no email at all, and several
- * mentions on one booking within it arrive as one email.
+ * How long a mention waits before it is emailed (see `mention-email.server.ts`
+ * for how the wait, the batching and the claims work).
  */
 export const MENTION_EMAIL_DELAY_SECONDS = 10 * 60;
 
@@ -543,16 +542,10 @@ export async function recordDeliveredMention(
 }
 
 /**
- * The delayed email job for one mention notification.
- *
- * One job per notification, keyed by its id, starting
- * {@link MENTION_EMAIL_DELAY_SECONDS} from now. The delivery job runs right
- * after the mention is written, so the job never starts before the mention
- * is that old. When it runs, it emails every mention of that person on that
- * booking that is old enough and still unread and unsent (see
- * `deliverMentionEmail`); the other mentions' jobs then find nothing left. No
- * slot is shared between notifications, so no job can be refused as a repeat
- * of another and none is lost.
+ * The delayed email job for one mention notification: keyed by its id, so no
+ * job is ever refused as a repeat of another's, and starting
+ * {@link MENTION_EMAIL_DELAY_SECONDS} from now. What it sends is described in
+ * `mention-email.server.ts`.
  *
  * @param notificationId - The notification the job is for
  * @param job - Who to email, about which booking

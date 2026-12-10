@@ -46,8 +46,21 @@ export const NOTE_MENTIONS_FIELD = "mentions";
  * number stands for. The ids are only shaped here; the server decides which
  * of them the author may mention.
  */
+/**
+ * The most entries the mention field may carry. One entry per placeholder
+ * number, and a number the text holds as typed text keeps an empty entry, so
+ * this is above the ten mentions a comment counts; it only bounds the input.
+ */
+const MAX_MENTION_ENTRIES = 100;
+
+/** The longest entry: a user id (64) or `group:<name>`. */
+const MAX_MENTION_ENTRY_LENGTH = 64;
+
 export const MarkdownNoteWithMentionsSchema = MarkdownNoteSchema.extend({
-  [NOTE_MENTIONS_FIELD]: z.array(z.string().max(64)).max(100).optional(),
+  [NOTE_MENTIONS_FIELD]: z
+    .array(z.string().max(MAX_MENTION_ENTRY_LENGTH))
+    .max(MAX_MENTION_ENTRIES)
+    .optional(),
 });
 
 interface MarkdownNoteFormProps {

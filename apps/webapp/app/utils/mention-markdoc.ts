@@ -5,8 +5,9 @@
  * only, never a name, so a rename shows everywhere and no name has to be
  * escaped into a tag attribute. A group mention is stored as
  * `{% mention group="admins" /%}` and names nobody: the server expands it to
- * people when the comment is saved. This module is the only place that
- * builds, reads or preserves those tags.
+ * people when the comment is saved. Only this module builds those tags or
+ * keeps them through a rewrite; `markdoc.config.ts` renders them and the
+ * note sanitizer prints them.
  *
  * A mention tag is always built by the server. The editor sends the comment
  * text with numbered placeholders (`@[0]`, `@[1]`) and a separate list of user

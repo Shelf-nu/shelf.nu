@@ -162,7 +162,7 @@ describe("createBookingComment", () => {
     );
   });
 
-  it(`mentions at most ${MAX_MENTIONS_PER_NOTE} people in one comment`, async () => {
+  it(`mentions at most ${MAX_MENTIONS_PER_NOTE} people and groups in one comment`, async () => {
     const ids = Array.from(
       { length: MAX_MENTIONS_PER_NOTE + 3 },
       (_, index) => `user-${index}`

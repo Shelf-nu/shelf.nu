@@ -189,8 +189,7 @@ const SHIELDED_CHARACTER = /\u0000(\d+);/g;
 
 /**
  * Turns stored note content into the plain text people read outside the web
- * page: the CSV export, the mention email, PDFs, and the inbox and phone
- * excerpts. Markdoc tags become their words (a mention is "@Name" or
+ * page: the CSV export, the mention email and PDFs. Markdoc tags become their words (a mention is "@Name" or
  * "@Admins", always a word of its own), `{% date %}` tags are formatted with
  * the caller's resolved date/time preferences, Markdown formatting is
  * stripped, and line breaks are kept.
