@@ -15,6 +15,7 @@ import { ALL_TOGGLES_OFF, accessFor } from "@helpers/role-access";
 import {
   canBeMentioned,
   canMention,
+  canReadBookingActivity,
   filterSubmittedMentions,
   hasMentionRule,
   listMentionableUserIds,
@@ -275,6 +276,55 @@ const CAN_MENTION: Record<"unrelated" | "custodian", Record<Role, Decider>> = {
   },
 };
 
+describe("canReadBookingActivity", () => {
+  // The read gate is the open-booking column of CAN_BE_MENTIONED: reading
+  // has no draft rule and no author rule, so a draft reads like any booking.
+  for (const relation of Object.keys(RELATIONS) as Relation[]) {
+    for (const status of ["RESERVED", "DRAFT"] as const) {
+      describe(`${status} booking, member is ${relation}`, () => {
+        const record = booking({
+          status,
+          ...RELATIONS[relation],
+        });
+
+        for (const role of ROLES) {
+          it.each(WORKSPACES.map((w) => [describeWorkspace(w), w] as const))(
+            `${role} with switches %s`,
+            (_name, workspace) => {
+              expect(
+                canReadBookingActivity({
+                  member: { userId: CANDIDATE, roles: [role] },
+                  record,
+                  workspace,
+                })
+              ).toBe(
+                expected(CAN_BE_MENTIONED.open[relation][role], workspace)
+              );
+            }
+          );
+        }
+      });
+    }
+  }
+
+  it("lets the author read the activity they cannot be mentioned in", () => {
+    const record = booking({ creatorId: CANDIDATE });
+    const member = { userId: CANDIDATE, roles: [OrganizationRoles.ADMIN] };
+
+    expect(
+      canReadBookingActivity({ member, record, workspace: ALL_TOGGLES_OFF })
+    ).toBe(true);
+    expect(
+      canBeMentioned({
+        member,
+        authorUserId: CANDIDATE,
+        record,
+        workspace: ALL_TOGGLES_OFF,
+      })
+    ).toBe(false);
+  });
+});
+
 describe("canMention on a booking", () => {
   for (const relation of ["unrelated", "custodian"] as const) {
     for (const status of ["RESERVED", "DRAFT"] as const) {
@@ -314,7 +364,7 @@ describe("canMention on a booking", () => {
 });
 
 describe("hasMentionRule", () => {
-  it("knows booking comments and nothing else yet", () => {
+  it("knows booking comments and no other kind", () => {
     expect(hasMentionRule("booking")).toBe(true);
     for (const kind of ["asset", "audit", "location", "toString", ""]) {
       expect(hasMentionRule(kind)).toBe(false);
