@@ -145,6 +145,8 @@ describe("createAssetReminder", () => {
       when: REMINDER_ARGS.alertDateTime,
       // A one-shot reminder adds no options to the scheduler's defaults.
       options: {},
+      // A new row names no job, so a queued job runs even if its id is lost.
+      withdrawOnWriteFailure: false,
     });
   });
 
@@ -189,6 +191,7 @@ describe("createAssetReminder", () => {
         "reminder-1",
         REMINDER_ARGS.alertDateTime
       ),
+      withdrawOnWriteFailure: false,
     });
   });
 

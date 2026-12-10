@@ -79,10 +79,19 @@ export async function scheduleAssetReminder({
   data,
   when,
   options = {},
+  withdrawOnWriteFailure = true,
 }: {
   data: AssetsSchedulerData;
   when: Date;
   options?: PgBoss.SendOptions;
+  /**
+   * Whether to cancel the queued job when storing its id on the row fails.
+   * Keep the default wherever the row may still name another job (an edit,
+   * the worker's advance and re-arm): the worker skips a job the row does not
+   * name, so it would never run. Pass `false` for a freshly created row, which
+   * names no job, so the worker lets the queued job run.
+   */
+  withdrawOnWriteFailure?: boolean;
 }) {
   /** The queued job's id, kept so it can be withdrawn if the row write fails. */
   let queuedReference: string | null = null;
@@ -108,10 +117,10 @@ export async function scheduleAssetReminder({
   } catch (cause) {
     /**
      * A queued job whose id the row does not hold is skipped as stale when it
-     * fires, so withdraw it: the caller's retry (pg-boss, or the user) then
-     * queues a job the row names.
+     * fires if the row names another job, so withdraw it: the caller's retry
+     * (pg-boss, or the user) then queues a job the row names.
      */
-    if (queuedReference) {
+    if (queuedReference && withdrawOnWriteFailure) {
       await scheduler.cancel(queuedReference).catch((cancelCause) =>
         Logger.error(
           new ShelfError({

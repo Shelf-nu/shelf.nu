@@ -184,7 +184,9 @@ async function scheduleSavedReminderJob({
   organizationId: AssetReminder["organizationId"];
 }) {
   try {
-    await scheduleAssetReminder(args);
+    // The new row names no job, so a queued job runs even if storing its id
+    // fails: keep it rather than leave the reminder with no job.
+    await scheduleAssetReminder({ ...args, withdrawOnWriteFailure: false });
   } catch (cause) {
     Logger.error(
       new ShelfError({

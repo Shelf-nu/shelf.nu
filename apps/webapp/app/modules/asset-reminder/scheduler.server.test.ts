@@ -142,4 +142,21 @@ describe("scheduleAssetReminder when the job id cannot be stored", () => {
     await expect(scheduleAssetReminder(buildScheduleInput())).rejects.toThrow();
     expect(scheduler.cancel).toHaveBeenCalledWith("scheduler-ref-1");
   });
+
+  it("keeps the queued job when the caller says the row names no other job", async () => {
+    // A row with no stored job id lets any job for it run, so withdrawing the
+    // job would leave the reminder with none.
+    vi.mocked(scheduler.sendAfter).mockResolvedValueOnce("scheduler-ref-1");
+    vi.mocked(db.assetReminder.update).mockRejectedValueOnce(
+      new Error("db blip")
+    );
+
+    await expect(
+      scheduleAssetReminder({
+        ...buildScheduleInput(),
+        withdrawOnWriteFailure: false,
+      })
+    ).rejects.toThrow();
+    expect(scheduler.cancel).not.toHaveBeenCalled();
+  });
 });
