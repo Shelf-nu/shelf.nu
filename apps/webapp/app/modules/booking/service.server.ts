@@ -820,6 +820,9 @@ export async function scheduleNextBookingJob({
     from?: Date;
   };
 }): Promise<boolean> {
+  // The id the queue returned, so a job whose id cannot be stored is
+  // cancelled instead of left running untracked.
+  let publishedId: string | null = null;
   try {
     // A job is never fetchable before its id is stored: the check-in and
     // overdue reminder handlers treat a job the booking does not hold as
@@ -834,6 +837,7 @@ export async function scheduleNextBookingJob({
       {},
       startAfter
     );
+    publishedId = id;
     const { count } = await db.booking.updateMany({
       // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: internal scheduler bookkeeping; data.id always comes from a booking already org-validated by the caller and SchedulerData carries no organizationId; this only writes activeSchedulerReference, not a data read
       where: {
@@ -855,6 +859,12 @@ export async function scheduleNextBookingJob({
     }
     return true;
   } catch (cause) {
+    if (publishedId) {
+      await cancelScheduler({
+        id: data.id,
+        activeSchedulerReference: publishedId,
+      });
+    }
     throw new ShelfError({
       cause,
       message: "Something went wrong while scheduling the next booking job.",
@@ -2931,15 +2941,14 @@ export async function reserveBooking({
     // worker re-checks the status and approval before it sends.
     // Best-effort: the booking is already RESERVED, so a queue failure is
     // logged and the notifications and status note still go out.
-    try {
-      const when = new Date(updatedBooking.from!.getTime() - ONE_HOUR);
-      await scheduleNextBookingJob({
+    await scheduleBookingJobAfterCommit(
+      {
         data: {
           id: bookingFound.id,
           hints,
           eventType: BOOKING_SCHEDULER_EVENTS_ENUM.checkoutReminder,
         },
-        when,
+        when: new Date(updatedBooking.from!.getTime() - ONE_HOUR),
         // Stored only while the booking still holds this reservation, not a
         // later one of the same booking with another start.
         expected: {
@@ -2948,18 +2957,9 @@ export async function reserveBooking({
           status: BookingStatus.RESERVED,
           from: updatedBooking.from,
         },
-      });
-    } catch (cause) {
-      Logger.error(
-        new ShelfError({
-          cause,
-          message:
-            "Failed to schedule the checkout reminder after reserving booking",
-          additionalData: { bookingId: bookingFound.id, organizationId },
-          label,
-        })
-      );
-    }
+      },
+      "Failed to schedule the checkout reminder after reserving booking"
+    );
 
     /**
      * If the org auto-archives expired reservations, schedule the one-shot
@@ -3141,8 +3141,8 @@ async function scheduleOverdueReminderForBooking(
   hints: ClientHint
 ) {
   if (!booking.to) return;
-  try {
-    await scheduleNextBookingJob({
+  await scheduleBookingJobAfterCommit(
+    {
       data: {
         id: booking.id,
         hints,
@@ -3154,17 +3154,44 @@ async function scheduleOverdueReminderForBooking(
         activeSchedulerReference: booking.activeSchedulerReference ?? null,
         status: BookingStatus.OVERDUE,
       },
-    });
+    },
+    "Failed to schedule the first overdue reminder after check-out"
+  );
+}
+
+/**
+ * Queues a booking job after the booking change it follows has committed.
+ *
+ * Best-effort: the change has already happened, so a queue failure is logged
+ * instead of failing the request and skipping the notifications that follow
+ * it.
+ *
+ * @param args - The job and the booking state it is stored against, as for
+ *   {@link scheduleNextBookingJob}
+ * @param failureMessage - What to log when the queue rejects the job
+ * @returns `stored`; `dropped` when the booking changed since the job was
+ *   planned, so the request that changed it owns the next job; or `failed`
+ *   when the queue rejected it
+ */
+async function scheduleBookingJobAfterCommit(
+  args: Parameters<typeof scheduleNextBookingJob>[0],
+  failureMessage: string
+): Promise<"stored" | "dropped" | "failed"> {
+  try {
+    return (await scheduleNextBookingJob(args)) ? "stored" : "dropped";
   } catch (cause) {
     Logger.error(
       new ShelfError({
         cause,
-        message:
-          "Failed to schedule the first overdue reminder after check-out",
-        additionalData: { bookingId: booking.id },
+        message: failureMessage,
+        additionalData: {
+          bookingId: args.data.id,
+          eventType: args.data.eventType,
+        },
         label,
       })
     );
+    return "failed";
   }
 }
 
@@ -3182,7 +3209,7 @@ async function scheduleOverdueReminderForBooking(
  * Behaviour:
  * - If less than 1 hour remains until `to`, an overdue handler is scheduled
  *   for `to` first, then the check-in reminder is sent at once. The reminder
- *   is skipped when that job was not stored, or when the booking is no longer
+ *   is skipped when that job was dropped, or when the booking is no longer
  *   ONGOING with this end by the time it is read for the email: the request
  *   that changed it owns the reminder.
  * - Otherwise the check-in reminder is scheduled for 1 hour before `to`.
@@ -3190,6 +3217,10 @@ async function scheduleOverdueReminderForBooking(
  * Either job is stored only while the booking is still ONGOING with this end
  * and the job reference read at check-out, so a flow that changed the booking
  * meanwhile keeps its own job.
+ *
+ * Runs after the check-out has committed, so a queue failure is logged and
+ * never fails the check-out. With under an hour left the reminder still goes
+ * out, but that booking gets no overdue flip from this call.
  *
  * @param booking - The effective (post-checkout) booking: its `id`, its
  *   non-null `to`, and the `activeSchedulerReference` read with it
@@ -3227,16 +3258,21 @@ async function scheduleCheckinReminderForBooking(
   // reminder goes out only when this call stored its job: a request that
   // changed the booking first owns the reminder.
   if (lessThanOneHourToCheckin) {
-    const stored = await scheduleNextBookingJob({
-      data: {
-        id: booking.id,
-        hints,
-        eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueHandler,
+    const overdueJob = await scheduleBookingJobAfterCommit(
+      {
+        data: {
+          id: booking.id,
+          hints,
+          eventType: BOOKING_SCHEDULER_EVENTS_ENUM.overdueHandler,
+        },
+        when: new Date(effectiveTo),
+        expected,
       },
-      when: new Date(effectiveTo),
-      expected,
-    });
-    if (!stored) {
+      "Failed to schedule the overdue job after a check-out."
+    );
+    // A dropped job means another request changed the booking and owns the
+    // reminder. A queue failure does not, so the reminder still goes out.
+    if (overdueJob === "dropped") {
       return;
     }
 
@@ -3284,15 +3320,18 @@ async function scheduleCheckinReminderForBooking(
      */
     const when = new Date(effectiveTo);
     when.setHours(when.getHours() - 1); // send the reminder 1 hour before the booking ends
-    await scheduleNextBookingJob({
-      data: {
-        id: booking.id,
-        hints,
-        eventType: BOOKING_SCHEDULER_EVENTS_ENUM.checkinReminder,
+    await scheduleBookingJobAfterCommit(
+      {
+        data: {
+          id: booking.id,
+          hints,
+          eventType: BOOKING_SCHEDULER_EVENTS_ENUM.checkinReminder,
+        },
+        when,
+        expected,
       },
-      when,
-      expected,
-    });
+      "Failed to schedule the check-in reminder after a check-out."
+    );
   }
 }
 
@@ -8304,21 +8343,24 @@ export async function checkinBooking({
       const when = new Date();
       when.setDate(when.getDate() + bookingSettings.autoArchiveDays);
 
-      await scheduleNextBookingJob({
-        data: {
-          id: updatedBooking.id,
-          hints,
-          eventType: BOOKING_SCHEDULER_EVENTS_ENUM.autoArchiveHandler,
+      await scheduleBookingJobAfterCommit(
+        {
+          data: {
+            id: updatedBooking.id,
+            hints,
+            eventType: BOOKING_SCHEDULER_EVENTS_ENUM.autoArchiveHandler,
+          },
+          when,
+          // `cancelScheduler` leaves the cancelled job's id on the row, so the
+          // reference read with the check-in is still the one stored.
+          expected: {
+            to: updatedBooking.to,
+            activeSchedulerReference: updatedBooking.activeSchedulerReference,
+            status: BookingStatus.COMPLETE,
+          },
         },
-        when,
-        // `cancelScheduler` leaves the cancelled job's id on the row, so the
-        // reference read with the check-in is still the one stored.
-        expected: {
-          to: updatedBooking.to,
-          activeSchedulerReference: updatedBooking.activeSchedulerReference,
-          status: BookingStatus.COMPLETE,
-        },
-      });
+        "Failed to schedule the auto-archive job after a check-in."
+      );
     }
 
     // Resolve notification recipients and send personalized emails
