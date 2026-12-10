@@ -279,6 +279,18 @@ describe("queueNotifications", () => {
     ]);
   });
 
+  it("retries a failed delivery with a growing delay", async () => {
+    vi.mocked(scheduler.insert).mockResolvedValue(undefined);
+
+    await queueNotifications(["n-1"]);
+
+    expect(insertedJobs()[0]).toMatchObject({
+      retryBackoff: true,
+      retryDelay: 30,
+      retryLimit: 6,
+    });
+  });
+
   it("splits a large fan-out into batches of fifty, still in one insert", async () => {
     vi.mocked(scheduler.insert).mockResolvedValue(undefined);
     const ids = Array.from({ length: 120 }, (_, index) => `n-${index}`);
@@ -307,19 +319,31 @@ describe("reconcileUnqueuedNotifications", () => {
    * it: rows from the cursor's id onwards that still match the filter, then
    * `skip`. So a cursor row that was stamped meanwhile costs the next row.
    */
-  function serveRows(rows: { id: string; pushQueuedAt: Date | null }[]) {
+  function serveRows(
+    rows: { id: string; pushQueuedAt: Date | null; createdAt?: Date }[]
+  ) {
     vi.mocked(db.notification.findMany).mockImplementation(((args: {
-      where: { pushQueuedAt: null; id?: { gt: string } };
+      where: {
+        pushQueuedAt: null;
+        id?: { gt: string };
+        createdAt?: { lt: Date };
+      };
       take: number;
       cursor?: { id: string };
       skip?: number;
     }) => {
       const after = args.where.id?.gt;
+      const before = args.where.createdAt?.lt;
       const from = args.cursor?.id;
       return Promise.resolve(
         rows
           .filter((row) => row.pushQueuedAt === null)
           .filter((row) => after === undefined || row.id > after)
+          .filter(
+            (row) =>
+              before === undefined ||
+              (row.createdAt !== undefined && row.createdAt < before)
+          )
           .filter((row) => from === undefined || row.id >= from)
           .sort((a, b) => (a.id < b.id ? -1 : 1))
           .slice(args.skip ?? 0)
@@ -376,6 +400,30 @@ describe("reconcileUnqueuedNotifications", () => {
     expect(result).toEqual({ scanned: 503, queued: 503 });
     expect(new Set(queuedIds())).toEqual(new Set(rows.map(({ id }) => id)));
     expect(rows.every((row) => row.pushQueuedAt !== null)).toBe(true);
+  });
+
+  it("queues only rows created before the cutoff when given one", async () => {
+    const cutoff = new Date("2030-01-01T12:00:00Z");
+    serveRows([
+      {
+        id: "n-old",
+        pushQueuedAt: null,
+        createdAt: new Date("2030-01-01T11:50:00Z"),
+      },
+      {
+        id: "n-new",
+        pushQueuedAt: null,
+        createdAt: new Date("2030-01-01T12:01:00Z"),
+      },
+    ]);
+    vi.mocked(scheduler.send).mockResolvedValue("job-id");
+
+    const result = await reconcileUnqueuedNotifications({
+      createdBefore: cutoff,
+    });
+
+    expect(queuedIds()).toEqual(["n-old"]);
+    expect(result).toEqual({ scanned: 1, queued: 1 });
   });
 
   it("does nothing when no row waits", async () => {
@@ -565,20 +613,25 @@ describe("checkNotificationDelivery", () => {
     });
   });
 
-  it("fails closed for a row with no mention and for a record kind with no rule", async () => {
-    expect(
-      await checkNotificationDelivery({ ...notification, mention: null })
-    ).toEqual({ deliver: false, reason: "unsupported" });
+  it("throws for a row with no mention instead of skipping it", async () => {
+    await expect(
+      checkNotificationDelivery({ ...notification, mention: null })
+    ).rejects.toThrow("A notification has no source to check before delivery.");
+  });
 
+  it("throws for a mention on a kind of record with no rule instead of skipping it", async () => {
     vi.mocked(db.userOrganization.findFirst).mockResolvedValue(
       membership([OrganizationRoles.OWNER])
     );
-    expect(
-      await checkNotificationDelivery({
+
+    await expect(
+      checkNotificationDelivery({
         ...notification,
         mention: { authorUserId: AUTHOR, bookingId: null },
       })
-    ).toEqual({ deliver: false, reason: "unsupported" });
+    ).rejects.toThrow(
+      "A mention is on a kind of record that has no mention rule."
+    );
   });
 });
 
@@ -591,6 +644,7 @@ describe("deliverNotification", () => {
     actorUserId: AUTHOR,
     createdAt: new Date("2026-12-01T10:00:00.000Z"),
     pushQueuedAt: null,
+    readAt: null,
     mention: { authorUserId: AUTHOR, bookingId: "booking-1" },
   };
   /** The recipient's membership, with the given notification switches. */
@@ -613,6 +667,31 @@ describe("deliverNotification", () => {
     custodianUserId: null,
     custodianTeamMember: null,
   };
+
+  it("stamps a row read before its job ran without checking or sending", async () => {
+    vi.mocked(db.notification.findUnique).mockResolvedValue({
+      ...unstamped,
+      readAt: new Date(),
+    } as never);
+    vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 1 });
+    vi.mocked(db.$transaction).mockImplementation(((
+      fn: (tx: typeof db) => unknown
+    ) => fn(db)) as never);
+
+    await deliverNotification({ notificationId: "n-1" });
+
+    expect(db.userOrganization.findFirst).not.toHaveBeenCalled();
+    expect(db.notification.updateMany).toHaveBeenCalledWith({
+      where: { id: "n-1", pushQueuedAt: null },
+      data: { pushQueuedAt: expect.any(Date) },
+    });
+    expect(Logger.info).toHaveBeenCalledWith("notification.deliver skipped", {
+      notificationId: "n-1",
+      reason: "alreadyRead",
+    });
+    expect(sendPush).not.toHaveBeenCalled();
+    expect(scheduler.insert).not.toHaveBeenCalled();
+  });
 
   /** A row that is delivered to an admin on an open booking. */
   function arrangeDelivered(membership = adminMembership) {
@@ -737,6 +816,11 @@ describe("deliverNotification", () => {
 
     expect(scheduler.insert).not.toHaveBeenCalled();
     expect(sendPush).toHaveBeenCalledTimes(1);
+    // No email will follow, so the step is closed and no sweep queues one.
+    expect(db.notification.updateMany).toHaveBeenCalledWith({
+      where: { id: "n-1", emailSentAt: null },
+      data: { emailSentAt: expect.any(Date) },
+    });
   });
 
   it("keeps a row past the hourly limit in the inbox, with no push and its email step closed", async () => {

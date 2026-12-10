@@ -117,8 +117,7 @@ CREATE UNIQUE INDEX "Mention_noteId_mentionedUserId_key" ON "Mention"("noteId", 
 CREATE UNIQUE INDEX "Mention_auditNoteId_mentionedUserId_key" ON "Mention"("auditNoteId", "mentionedUserId") WHERE "auditNoteId" IS NOT NULL;
 CREATE UNIQUE INDEX "Mention_locationNoteId_mentionedUserId_key" ON "Mention"("locationNoteId", "mentionedUserId") WHERE "locationNoteId" IS NOT NULL;
 
--- A notification carries the link its kind needs. A later kind adds its own
--- nullable link and its own line here.
+-- A notification carries the link its kind needs.
 ALTER TABLE "Notification"
   ADD CONSTRAINT "Notification_kind_has_source"
   CHECK ("kind" <> 'MENTION' OR "mentionId" IS NOT NULL);

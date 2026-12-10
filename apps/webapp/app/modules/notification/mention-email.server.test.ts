@@ -14,7 +14,12 @@ import { triggerEmail } from "~/emails/email.worker.server";
 import * as digest from "~/emails/mention-digest";
 import { HARDCODED_DEFAULT_PREFS } from "~/utils/date-format";
 import { buildMentionTag } from "~/utils/mention-markdoc";
-import { deliverMentionEmail } from "./mention-email.server";
+import { scheduler } from "~/utils/scheduler.server";
+import {
+  deliverMentionEmail,
+  EMAIL_CLAIM_LEASE_MS,
+  requeueOverdueMentionEmails,
+} from "./mention-email.server";
 import { checkNotificationDelivery } from "./service.server";
 
 // @vitest-environment node
@@ -44,6 +49,21 @@ vi.mock("./service.server", () => ({
   getMentionNamesForNotes: vi.fn(() =>
     Promise.resolve({ "user-recipient": "Sam" })
   ),
+  // The job's shape is tested in service.server.test.ts; here it carries
+  // its arguments so the test can read what was queued.
+  mentionEmailJob: vi.fn(
+    (
+      notificationId: string,
+      job: object,
+      _now: Date,
+      options: { startAfter?: Date }
+    ) => ({ notificationId, job, startAfter: options.startAfter })
+  ),
+}));
+
+// why: queueing writes to pg-boss; the jobs handed to it are the assertion
+vi.mock("~/utils/scheduler.server", () => ({
+  scheduler: { insert: vi.fn() },
 }));
 
 // why: the recipient's date preferences come from the user table
@@ -251,8 +271,17 @@ describe("deliverMentionEmail", () => {
     expect(sentEmail().text).toContain("You were mentioned in a comment");
     expect(sentEmail().text).toContain("second one for @Sam");
     expect(sentEmail().text).not.toContain("can you check this?");
+    // The two left out have their email step closed, so no sweep picks
+    // them up again; only the third is claimed for the email.
+    expect(vi.mocked(db.notification.updateMany).mock.calls[0][0]).toEqual({
+      where: expect.objectContaining({
+        id: { in: ["n-gone", "n-off"] },
+        emailSentAt: null,
+      }),
+      data: { emailSentAt: expect.any(Date) },
+    });
     expect(
-      vi.mocked(db.notification.updateMany).mock.calls[0][0].where
+      vi.mocked(db.notification.updateMany).mock.calls[1][0].where
     ).toEqual(expect.objectContaining({ id: { in: ["n-ok"] } }));
   });
 
@@ -267,7 +296,12 @@ describe("deliverMentionEmail", () => {
     await deliverMentionEmail(JOB, RUNS);
 
     expect(triggerEmail).not.toHaveBeenCalled();
-    expect(db.notification.updateMany).not.toHaveBeenCalled();
+    // Only the email step is closed; nothing is claimed.
+    expect(db.notification.updateMany).toHaveBeenCalledTimes(1);
+    expect(db.notification.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: { in: ["n-1"] } }),
+      data: { emailSentAt: expect.any(Date) },
+    });
   });
 
   it("sends nothing when another run already claimed the rows", async () => {
@@ -316,5 +350,67 @@ describe("deliverMentionEmail", () => {
     expect(db.notification.updateMany).not.toHaveBeenCalled();
     expect(triggerEmail).not.toHaveBeenCalled();
     html.mockRestore();
+  });
+});
+
+describe("requeueOverdueMentionEmails", () => {
+  const NOW = new Date("2026-12-10T12:00:00Z");
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("queues an email job, to run at once, for each overdue row", async () => {
+    vi.mocked(db.notification.findMany).mockResolvedValue([
+      {
+        id: "n-late",
+        organizationId: "org-1",
+        recipientUserId: "user-recipient",
+        mention: { bookingId: "booking-1" },
+      },
+    ] as never);
+
+    const queued = await requeueOverdueMentionEmails(NOW);
+
+    expect(queued).toBe(1);
+    expect(scheduler.insert).toHaveBeenCalledWith([
+      {
+        notificationId: "n-late",
+        job: {
+          organizationId: "org-1",
+          recipientUserId: "user-recipient",
+          bookingId: "booking-1",
+        },
+        startAfter: NOW,
+      },
+    ]);
+  });
+
+  it("only reads rows that are unread, unsent, delivered, late and not held by a live claim", async () => {
+    vi.mocked(db.notification.findMany).mockResolvedValue([]);
+
+    await requeueOverdueMentionEmails(NOW);
+
+    const where = vi.mocked(db.notification.findMany).mock.calls[0][0]
+      ?.where as Record<string, unknown>;
+    expect(where).toMatchObject({
+      readAt: null,
+      emailSentAt: null,
+      pushQueuedAt: { not: null },
+      OR: [
+        { emailClaimedAt: null },
+        {
+          emailClaimedAt: {
+            lt: new Date(NOW.getTime() - EMAIL_CLAIM_LEASE_MS),
+          },
+        },
+      ],
+    });
+    // Late means past the delay and the time its own job may take to retry.
+    const createdBefore = (where.createdAt as { lt: Date }).lt;
+    expect(createdBefore.getTime()).toBeLessThan(
+      NOW.getTime() - 10 * 60 * 1000
+    );
+    expect(scheduler.insert).not.toHaveBeenCalled();
   });
 });

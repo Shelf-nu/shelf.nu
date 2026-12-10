@@ -32,6 +32,7 @@
  * @see {@link file://../../emails/mention-digest.tsx} the email
  */
 import { db } from "~/database/db.server";
+import { scheduler } from "~/utils/scheduler.server";
 import { triggerEmail } from "~/emails/email.worker.server";
 import {
   mentionEmailHtml,
@@ -50,6 +51,7 @@ import {
   getMentionNames,
   getMentionNamesForNotes,
   MENTION_EMAIL_DELAY_SECONDS,
+  mentionEmailJob,
 } from "./service.server";
 import type { MentionEmailJob } from "./types";
 import { USER_NAME_SELECT } from "../user/fields";
@@ -111,9 +113,20 @@ export async function deliverMentionEmail(
   });
 
   const sendable: typeof unread = [];
+  const closed: string[] = [];
   for (const notification of unread) {
     const check = await checkNotificationDelivery(notification);
     if (check.deliver && check.email) sendable.push(notification);
+    else closed.push(notification.id);
+  }
+  // A row that will never be emailed (the switch is off, or the person may
+  // no longer read the booking) has its email step closed, so the sweep does
+  // not queue it again and again.
+  if (closed.length > 0) {
+    await db.notification.updateMany({
+      where: { id: { in: closed }, organizationId, emailSentAt: null },
+      data: { emailSentAt: now },
+    });
   }
   if (sendable.length === 0) return;
 
@@ -270,4 +283,73 @@ export async function deliverMentionEmail(
     bookingId,
     mentions: claimed.length,
   });
+}
+
+/**
+ * How late a mention email may be before the sweep queues it again: the
+ * delay, plus the time its own job may take to run and retry.
+ */
+const MENTION_EMAIL_OVERDUE_MS = MENTION_EMAIL_DELAY_MS + 20 * 60 * 1000;
+
+/** How many overdue rows one sweep queues again. */
+const OVERDUE_BATCH_SIZE = 500;
+
+/**
+ * Queues the email job again for every mention whose email is overdue: still
+ * unread and unsent, delivered, older than {@link MENTION_EMAIL_OVERDUE_MS},
+ * and not held by a live claim. Covers a job that used up its retries or was
+ * lost. Run from the notification sweep.
+ *
+ * A row whose own job is still queued or retrying is not queued twice: the
+ * job key is the notification's id. The job runs at once.
+ *
+ * @param now - The time the sweep runs; for tests
+ * @returns How many rows were queued again
+ * @throws When the database read or the queue write fails (the sweep logs it)
+ */
+export async function requeueOverdueMentionEmails(
+  now: Date = new Date()
+): Promise<number> {
+  const rows = await db.notification.findMany({
+    where: {
+      kind: "MENTION",
+      readAt: null,
+      emailSentAt: null,
+      pushQueuedAt: { not: null },
+      createdAt: { lt: new Date(now.getTime() - MENTION_EMAIL_OVERDUE_MS) },
+      OR: [
+        { emailClaimedAt: null },
+        {
+          emailClaimedAt: {
+            lt: new Date(now.getTime() - EMAIL_CLAIM_LEASE_MS),
+          },
+        },
+      ],
+      mention: { bookingId: { not: null } },
+    },
+    select: {
+      id: true,
+      organizationId: true,
+      recipientUserId: true,
+      mention: { select: { bookingId: true } },
+    },
+    orderBy: { createdAt: "asc" },
+    take: OVERDUE_BATCH_SIZE,
+  });
+
+  const jobs = rows.flatMap(
+    ({ id, organizationId, recipientUserId, mention }) =>
+      mention?.bookingId
+        ? [
+            mentionEmailJob(
+              id,
+              { organizationId, recipientUserId, bookingId: mention.bookingId },
+              now,
+              { startAfter: now }
+            ),
+          ]
+        : []
+  );
+  if (jobs.length > 0) await scheduler.insert(jobs);
+  return jobs.length;
 }

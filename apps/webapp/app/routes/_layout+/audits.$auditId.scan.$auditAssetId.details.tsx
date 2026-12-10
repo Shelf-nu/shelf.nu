@@ -53,7 +53,7 @@ import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import { getClientHint } from "~/utils/client-hints";
 import { makeShelfError, ShelfError } from "~/utils/error";
 import { error, getParams, payload } from "~/utils/http.server";
-import { sanitizeNoteContentKeepingMentions } from "~/utils/mention-markdoc";
+import { sanitizeStoredNoteContentKeepingMentions } from "~/utils/mention-markdoc";
 import {
   PermissionAction,
   PermissionEntity,
@@ -671,7 +671,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           // note's Mention rows stay as they are. The trusted images tag is
           // appended after, so it is never touched.
           const sanitizedBody =
-            sanitizeNoteContentKeepingMentions(strippedTags);
+            sanitizeStoredNoteContentKeepingMentions(strippedTags);
           const updatedContent = `${sanitizedBody}\n\n{% audit_images count=${
             allImageIds.length
           } ids="${allImageIds.join(",")}" /%}`;

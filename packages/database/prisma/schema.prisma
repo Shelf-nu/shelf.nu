@@ -2449,13 +2449,14 @@ model Notification {
   // When the recipient saw it. Null means unread.
   readAt DateTime?
 
-  // When the delivery job handled this row (re-checked the recipient and
-  // handed the push on). Null means the job still has to run; rows left null
-  // are queued again at boot.
+  // When a delivery job handled this row, delivered or not: it re-checked the
+  // recipient and sent what they still get. Null means no job has finished
+  // with it; the sweep and the boot reconcile queue those rows again.
   pushQueuedAt DateTime?
 
   // When the email step finished for this row: an email covering it went out,
-  // or the hourly mention limit closed the step with nothing sent.
+  // or the step was closed with nothing sent (the hourly mention limit, the
+  // email switch off, or the person may no longer read the record).
   emailSentAt DateTime?
 
   // When an email job claimed this row to send it. A claim older than the

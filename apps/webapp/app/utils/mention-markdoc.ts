@@ -178,10 +178,11 @@ function parsedMentionTagIds(content: string): string[] {
  *
  * The stored content and the returned ids always agree with the parsed tree,
  * which is what the renderer reads. A tag written where Markdoc reads no tags
- * (inline code, a code block, after a backslash, image alt text) would show as
- * raw tag text while its person was notified. So a placeholder becomes a tag
- * only where a tag parses there; anywhere else it stays plain text and
- * mentions nobody. Should the finished content still parse to other mentions
+ * (inline code, after a backslash, image alt text) would show as raw tag text
+ * while its person was notified. So a placeholder becomes a tag only where a
+ * tag parses there; anywhere else it stays plain text and mentions nobody.
+ * Markdoc does read tags in a fenced code block and in a link label, so a
+ * placeholder there is a mention like anywhere else. Should the finished content still parse to other mentions
  * than the ones written, nothing is swapped at all.
  *
  * @param args.content - The comment text as submitted
@@ -347,7 +348,7 @@ export function mentionedThroughGroup({
  * @returns The content with every delimiter removed except its mention tags',
  *   trimmed
  */
-export function sanitizeNoteContentKeepingMentions(
+export function sanitizeStoredNoteContentKeepingMentions(
   stored: string | null | undefined
 ): string {
   // With two capture groups, the pieces repeat in threes: text, then the
