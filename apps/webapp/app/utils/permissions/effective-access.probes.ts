@@ -622,7 +622,8 @@ export function buildEffectiveAccessSnapshot(): Record<string, unknown> {
             outcome(() =>
               assertCanDeleteBooking({
                 access: accessFor([role]),
-                booking,
+                // The loop's status, so `|DRAFT` keys exercise the draft rule.
+                booking: { ...booking, status },
                 userId: "caller",
               })
             ),
@@ -798,7 +799,8 @@ export function buildEffectiveAccessSnapshot(): Record<string, unknown> {
               () =>
                 throws(() =>
                   validateBookingOwnership({
-                    booking: RELATIONSHIPS[rel],
+                    // The loop's status, so `|DRAFT` keys exercise the draft rule.
+                    booking: { ...RELATIONSHIPS[rel], status },
                     userId: "caller",
                     access,
                     action: "delete",
