@@ -132,11 +132,18 @@ const sanitizeMarkdocTags = (
     }
   );
 
-/**
- * The marks around a printed mention while the text is cleaned. NUL starts
- * each, so no stored text can hold them (Postgres text cannot hold NUL), and
- * neither `<` nor `>` is touched by the Markdown cleaner here.
+/*
+ * While the text is cleaned, two kinds of mark sit in it, each starting with
+ * NUL, which no stored text can hold (Postgres text cannot hold NUL):
+ * - a printed mention is wrapped in `NUL<` and `NUL>` (spaced from its
+ *   neighbours by `spaceMentionWords`, then dropped);
+ * - a character typed literally is set aside as `NUL<code>;`. It ends in `;`,
+ *   not in NUL, so a set-aside character followed by a typed `<` or `>` can
+ *   never read as a mention mark.
+ * The Markdown cleaner touches none of NUL, `<`, `>`, digits or `;`.
  */
+
+/** The marks around a printed mention. */
 const MENTION_START = "\u0000<";
 const MENTION_END = "\u0000>";
 
@@ -145,7 +152,7 @@ function markMention(text: string): string {
   return `${MENTION_START}${text}${MENTION_END}`;
 }
 
-/* eslint-disable no-control-regex -- why: NUL marks a mention on purpose; stored text cannot contain one */
+/* eslint-disable no-control-regex -- why: NUL starts every mark on purpose (see above) */
 /** A letter or digit right before a mention. */
 const GLUED_BEFORE_MENTION = /([\p{L}\p{N}])\u0000</gu;
 /** A mention right before a letter, a digit or another mention. */
@@ -177,8 +184,8 @@ const CODE = /(```)[\s\S]*?```|`[^`\n]+`/g;
 const ESCAPED_CHARACTER = /\\([!-/:-@[-`{-~])/g;
 
 /** A character {@link sanitizeNoteContent} set aside, by its code. */
-// eslint-disable-next-line no-control-regex -- why: NUL marks a set-aside character on purpose; stored text cannot contain one
-const SHIELDED_CHARACTER = /\u0000(\d+)\u0000/g;
+// eslint-disable-next-line no-control-regex -- why: NUL starts every mark on purpose (see above)
+const SHIELDED_CHARACTER = /\u0000(\d+);/g;
 
 /**
  * Turns stored note content into the plain text people read outside the web
@@ -206,9 +213,8 @@ export const sanitizeNoteContent = (
   // Text the author typed literally keeps its characters: a backslash
   // escape (`@\[0\]`, `\*`) and the inside of code (`@[0]` in a code block)
   // are set aside before the formatting is stripped and put back as
-  // themselves. NUL is free to mark them: Postgres text cannot hold one.
-  const shield = (character: string) =>
-    `\u0000${character.charCodeAt(0)}\u0000`;
+  // themselves.
+  const shield = (character: string) => `\u0000${character.charCodeAt(0)};`;
   const shielded = decodedEntities
     .replace(CODE, (code, fence?: string) => {
       const marker = fence ?? "`";
