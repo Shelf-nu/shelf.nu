@@ -29178,9 +29178,12 @@ describe("booking emails name who acted", () => {
 });
 
 describe("resolveExpiredCheckoutState", () => {
-  const dayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
-  const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
-  const inADay = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  // One clock reading for every fixture: the dates are exact multiples of a
+  // day apart, which the planned-length assertion relies on.
+  const now = Date.now();
+  const dayAgo = new Date(now - 24 * 60 * 60 * 1000);
+  const twoDaysAgo = new Date(now - 48 * 60 * 60 * 1000);
+  const inADay = new Date(now + 24 * 60 * 60 * 1000);
   const notExpired = { isExpired: false, rescheduledWindow: null };
 
   it("does nothing while the end date is still ahead", () => {
