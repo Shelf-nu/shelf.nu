@@ -544,6 +544,81 @@ export function computeDispatchedUnitsTotalByAsset(args: {
 }
 
 /**
+ * Units each slice of ONE asset has sent out on its booking, as
+ * {@link computeUnitsStillOutBySlice} counts them: the larger of one trip's
+ * worth (its session claims, capped at the booked quantity; with no claim, the
+ * whole slice when its `checkedOutAt` is set) and its cumulative
+ * `checkedOutQuantity`.
+ *
+ * Pure derivation, no DB calls.
+ *
+ * @param args.slices - The asset's slices on the booking.
+ * @param args.checkoutClaims - This asset's session claims on the booking.
+ * @returns Map keyed by every slice id to the units it sent.
+ */
+export function computeDepartedUnitsBySlice(args: {
+  slices: Array<{
+    id: string;
+    quantity: number;
+    assetKitId: string | null;
+    checkedOutAt: Date | string | null;
+    checkedOutQuantity: number | null;
+  }>;
+  checkoutClaims: CheckoutAttributionLog[];
+}): Map<string, number> {
+  const { slices, checkoutClaims } = args;
+  const claimedBySlice = attributeDispositionsByBookingAsset({
+    bookingAssetRows: slices,
+    consumptionLogs: checkoutClaims,
+  });
+  const departedBySlice = new Map<string, number>();
+  for (const slice of slices) {
+    const claimed = claimedBySlice.get(slice.id) ?? 0;
+    const recorded =
+      claimed > 0
+        ? Math.min(slice.quantity, claimed)
+        : slice.checkedOutAt
+        ? slice.quantity
+        : 0;
+    departedBySlice.set(
+      slice.id,
+      Math.max(recorded, slice.checkedOutQuantity ?? 0)
+    );
+  }
+  return departedBySlice;
+}
+
+/**
+ * Units of one asset's dispositions credited to each slice, every category
+ * together, by the rule {@link computeUnitsStillOutBySlice} reads: a tagged log
+ * lands on its slice, and untagged ones fill the slices standalone first, each
+ * up to the units it sent.
+ *
+ * Pure derivation, no DB calls.
+ *
+ * @param args.slices - The asset's slices on the booking.
+ * @param args.departedBySlice - From {@link computeDepartedUnitsBySlice}.
+ * @param args.dispositions - This asset's RETURN / CONSUME / LOSS / DAMAGE logs.
+ * @returns Map keyed by every slice id to the units credited to it.
+ */
+export function attributeDispositionsOverDepartedUnits(args: {
+  slices: Array<{ id: string; assetKitId: string | null }>;
+  departedBySlice: ReadonlyMap<string, number>;
+  dispositions: CheckoutAttributionLog[];
+}): Map<string, number> {
+  // Each slice's capacity for untagged returns is what it has out, so the
+  // attributor is handed the departed count in place of the booked quantity.
+  return attributeDispositionsByBookingAsset({
+    bookingAssetRows: args.slices.map((slice) => ({
+      id: slice.id,
+      assetKitId: slice.assetKitId,
+      quantity: args.departedBySlice.get(slice.id) ?? 0,
+    })),
+    consumptionLogs: args.dispositions,
+  });
+}
+
+/**
  * Units of one asset's slices on ONE active booking that are still off the
  * shelf: what left, minus what came back or was used up.
  *
@@ -588,35 +663,14 @@ export function computeUnitsStillOutBySlice(args: {
 }): Map<string, number> {
   const { slices, checkoutClaims, dispositions } = args;
 
-  const claimedBySlice = attributeDispositionsByBookingAsset({
-    bookingAssetRows: slices,
-    consumptionLogs: checkoutClaims,
+  const departedBySlice = computeDepartedUnitsBySlice({
+    slices,
+    checkoutClaims,
   });
-
-  const departedBySlice = new Map<string, number>();
-  for (const slice of slices) {
-    const claimed = claimedBySlice.get(slice.id) ?? 0;
-    const recorded =
-      claimed > 0
-        ? Math.min(slice.quantity, claimed)
-        : slice.checkedOutAt
-        ? slice.quantity
-        : 0;
-    departedBySlice.set(
-      slice.id,
-      Math.max(recorded, slice.checkedOutQuantity ?? 0)
-    );
-  }
-
-  // Each slice's capacity for untagged returns is what it has out, so the
-  // attributor is handed the departed count in place of the booked quantity.
-  const disposedBySlice = attributeDispositionsByBookingAsset({
-    bookingAssetRows: slices.map((slice) => ({
-      id: slice.id,
-      assetKitId: slice.assetKitId,
-      quantity: departedBySlice.get(slice.id) ?? 0,
-    })),
-    consumptionLogs: dispositions,
+  const disposedBySlice = attributeDispositionsOverDepartedUnits({
+    slices,
+    departedBySlice,
+    dispositions,
   });
 
   const stillOut = new Map<string, number>();

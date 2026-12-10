@@ -19,6 +19,8 @@ import { resolveSentUnits } from "./checkin-receipt";
 import {
   attributeCategorizedDispositionsByBookingAsset,
   attributeDispositionsByBookingAsset,
+  attributeDispositionsOverDepartedUnits,
+  computeDepartedUnitsBySlice,
   BOOKING_DISPOSITION_CATEGORIES,
   CATEGORY_FIELD,
   checkoutSessionsToLogsByAsset,
@@ -524,56 +526,101 @@ export function planSliceNaming({
       }
     }
 
-    // Dispositions: each slice's credit per category beyond the logs naming it.
+    // Dispositions: each slice's credit beyond the logs naming it, every
+    // category together, by the rule the still-out reader uses (each slice
+    // takes up to the units it sent, cumulative over its trips). Availability
+    // and units out per source read that rule, so naming never moves a unit
+    // between "out" and "back" for them.
     const assetLogs = dispositionLogs.filter(
+      (log) =>
+        log.assetId === assetId && isBookingDispositionCategory(log.category)
+    );
+    const disposed = attributeDispositionsOverDepartedUnits({
+      slices: rows,
+      departedBySlice: computeDepartedUnitsBySlice({
+        slices: rows,
+        checkoutClaims: claims,
+      }),
+      dispositions: assetLogs.map((log) => ({
+        bookingAssetId: log.bookingAssetId ?? null,
+        quantity: log.quantity,
+      })),
+    });
+    const shares = ordered.map((row) => ({
+      sliceId: row.id,
+      units: Math.max(
+        0,
+        (disposed.get(row.id) ?? 0) -
+          assetLogs
+            .filter((log) => log.bookingAssetId === row.id)
+            .reduce((sum, log) => sum + log.quantity, 0)
+      ),
+    }));
+    // Logs in the order they were read (oldest first), each split over the
+    // slices with room left.
+    const partsByLog = new Map<
+      string,
+      Array<{ bookingAssetId: string | null; quantity: number }>
+    >();
+    for (const log of assetLogs) {
+      if (log.bookingAssetId) continue;
+      partsByLog.set(log.id, takeFromShares(log.quantity, shares));
+    }
+
+    // Units beyond what any slice sent (more came back than went out) have no
+    // room under that rule and change no slice's units out. The booking's
+    // slice counts still place them, so they are named the way those counts
+    // do, or a removal would move them between the slices that stay.
+    const named = assetLogs.flatMap((log) =>
       (
-        log
-      ): log is StoredDispositionLog & {
-        category: BookingDispositionCategory;
-      } => log.assetId === assetId && isBookingDispositionCategory(log.category)
+        partsByLog.get(log.id) ?? [
+          { bookingAssetId: log.bookingAssetId, quantity: log.quantity },
+        ]
+      ).map((part) => ({
+        bookingAssetId: part.bookingAssetId ?? null,
+        category: log.category as BookingDispositionCategory,
+        quantity: part.quantity,
+      }))
     );
     const placed = placeDispositionsOverEveryTrip(
       rows,
-      assetLogs.map((log) => ({
-        bookingAssetId: log.bookingAssetId ?? null,
-        category: log.category,
-        quantity: log.quantity,
-      })),
+      named,
       sentUnitsByRow(rows, checkedOut)
     );
     for (const category of BOOKING_DISPOSITION_CATEGORIES) {
-      const shares = ordered.map((row) => ({
+      const overflowShares = ordered.map((row) => ({
         sliceId: row.id,
         units: Math.max(
           0,
           (placed.get(row.id)?.[CATEGORY_FIELD[category]] ?? 0) -
-            assetLogs
+            named
               .filter(
-                (log) =>
-                  log.bookingAssetId === row.id && log.category === category
+                (part) =>
+                  part.bookingAssetId === row.id && part.category === category
               )
-              .reduce((sum, log) => sum + log.quantity, 0)
+              .reduce((sum, part) => sum + part.quantity, 0)
         ),
       }));
       for (const log of assetLogs) {
-        if (log.bookingAssetId || log.category !== category) continue;
-        let units = log.quantity;
-        const parts: Array<{
-          bookingAssetId: string | null;
-          quantity: number;
-        }> = [];
-        for (const share of shares) {
-          if (units === 0) break;
-          const take = Math.min(units, share.units);
-          if (take === 0) continue;
-          parts.push({ bookingAssetId: share.sliceId, quantity: take });
-          share.units -= take;
-          units -= take;
-        }
-        if (parts.length === 0) continue;
-        if (units > 0) parts.push({ bookingAssetId: null, quantity: units });
-        logParts.set(log.id, withStockChange(parts, log));
+        if (log.category !== category) continue;
+        const parts = partsByLog.get(log.id);
+        const leftover = parts?.find((part) => part.bookingAssetId === null);
+        if (!parts || !leftover) continue;
+        const more = takeFromShares(leftover.quantity, overflowShares);
+        partsByLog.set(log.id, [
+          ...parts.filter((part) => part !== leftover),
+          ...more,
+        ]);
       }
+    }
+
+    for (const log of assetLogs) {
+      const parts = partsByLog.get(log.id);
+      // A log no slice has room for stays as it is.
+      if (!parts || parts.every((part) => part.bookingAssetId === null)) {
+        continue;
+      }
+      logParts.set(log.id, withStockChange(mergeParts(parts), log));
     }
   }
 
@@ -581,6 +628,49 @@ export function planSliceNaming({
     sessions: [...changedSessions.values()],
     logs: [...logParts].map(([id, parts]) => ({ id, parts })),
   };
+}
+
+/**
+ * Takes `units` from the shares in order, each up to what it has left, and
+ * returns the parts taken; units no share has room for come back as one
+ * untagged part.
+ */
+function takeFromShares(
+  units: number,
+  shares: Array<{ sliceId: string; units: number }>
+): Array<{ bookingAssetId: string | null; quantity: number }> {
+  const parts: Array<{ bookingAssetId: string | null; quantity: number }> = [];
+  let left = units;
+  for (const share of shares) {
+    if (left === 0) break;
+    const take = Math.min(left, share.units);
+    if (take === 0) continue;
+    parts.push({ bookingAssetId: share.sliceId, quantity: take });
+    share.units -= take;
+    left -= take;
+  }
+  if (left > 0) parts.push({ bookingAssetId: null, quantity: left });
+  return parts;
+}
+
+/** Joins parts naming the same slice, keeping the untagged one last. */
+function mergeParts(
+  parts: Array<{ bookingAssetId: string | null; quantity: number }>
+): Array<{ bookingAssetId: string | null; quantity: number }> {
+  const bySlice = new Map<string | null, number>();
+  for (const part of parts) {
+    bySlice.set(
+      part.bookingAssetId,
+      (bySlice.get(part.bookingAssetId) ?? 0) + part.quantity
+    );
+  }
+  const merged = [...bySlice]
+    .filter(([sliceId]) => sliceId !== null)
+    .map(([bookingAssetId, quantity]) => ({ bookingAssetId, quantity }));
+  const untagged = bySlice.get(null);
+  return untagged
+    ? [...merged, { bookingAssetId: null, quantity: untagged }]
+    : merged;
 }
 
 /**

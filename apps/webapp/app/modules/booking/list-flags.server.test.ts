@@ -815,6 +815,37 @@ describe("getBookingIdsWithCheckinReceipt", () => {
     expect([...ids]).toEqual(["part-returned-quantity"]);
   });
 
+  it("offers the receipt when the only slice that went out was removed", async () => {
+    answerFrom([
+      {
+        id: "only-removed-went-out",
+        status: "ONGOING",
+        slices: [
+          {
+            assetId: "q",
+            type: "QUANTITY_TRACKED",
+            checkedOutAt: null,
+            checkedInAt: null,
+          },
+        ],
+      },
+    ]);
+    logFindManyMock.mockResolvedValue([
+      {
+        bookingId: "only-removed-went-out",
+        assetId: "gone",
+        removedFromBookingAt: new Date("2026-09-03T09:00:00Z"),
+      },
+    ]);
+
+    const ids = await getBookingIdsWithCheckinReceipt({
+      bookingIds: ["only-removed-went-out"],
+      organizationId: ORG_ID,
+    });
+
+    expect([...ids]).toEqual(["only-removed-went-out"]);
+  });
+
   it("does not count a log on an asset the booking holds as an individual item", async () => {
     answerFrom([
       {

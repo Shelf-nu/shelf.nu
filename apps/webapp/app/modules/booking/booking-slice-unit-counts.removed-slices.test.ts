@@ -4,8 +4,9 @@
  *
  * Two promises, checked on hand-built cases and on generated bookings:
  *
- * - naming changes nothing the booking's slice counts show, nor what each
- *   slice still has to check out;
+ * - naming changes no slice's units out, still out or still to send, which
+ *   availability and units out per source read; untagged dispositions are
+ *   named by the rule those readers use;
  * - once named, removing a slice changes nothing any reader shows for the
  *   slices that stay, because nothing is left to be credited to them.
  *
@@ -105,16 +106,16 @@ function read(booking: Booking, sliceIds: string[]) {
   );
 }
 
-/** The figures the booking's slice counts show, for every slice. */
-function readCounts(booking: Booking) {
+/** What each slice has out, still out and still to send, for every slice. */
+function readUnits(booking: Booking) {
   const all = read(
     booking,
     booking.rows.map((row) => row.id)
   );
   return Object.fromEntries(
-    Object.entries(all).map(([id, { stillOut: _stillOut, ...figures }]) => [
+    Object.entries(all).map(([id, { breakdown: _breakdown, ...units }]) => [
       id,
-      figures,
+      units,
     ])
   );
 }
@@ -307,7 +308,32 @@ describe("planSliceNaming", () => {
     });
   });
 
-  it("names records without changing the counts, and removal moves nothing, on generated bookings", () => {
+  it("names a slice's returns across its trips the way availability reads them", () => {
+    // The loose slice went out twice (8 units) and all 8 came back, naming no
+    // slice; kit A's 4 are still out; kit B never left and is removed.
+    const booking: Booking = {
+      rows: [
+        slice("a-loose", 4, false, 8),
+        slice("b-kitA", 4, true, 4),
+        slice("c-kitB", 4, true, 0),
+      ],
+      sessions: [],
+      logs: [log("r1", 8)],
+    };
+
+    const { plan, afterRead } = removeSlices(booking, ["c-kitB"]);
+
+    expect(plan.logs).toEqual([
+      {
+        id: "r1",
+        parts: [{ bookingAssetId: "a-loose", quantity: 8, stockChange: null }],
+      },
+    ]);
+    expect(afterRead["a-loose"].stillOut).toBe(0);
+    expect(afterRead["b-kitA"].stillOut).toBe(4);
+  });
+
+  it("names records without changing what is out, and removal moves nothing, on generated bookings", () => {
     // A small seeded generator, so a failure names a reproducible run.
     let seed = 7;
     const random = (n: number) => {
@@ -357,9 +383,9 @@ describe("planSliceNaming", () => {
         removed
       );
 
-      expect({ run, counts: readCounts(named) }).toEqual({
+      expect({ run, units: readUnits(named) }).toEqual({
         run,
-        counts: readCounts(booking),
+        units: readUnits(booking),
       });
       expect({ run, read: afterRead }).toEqual({ run, read: namedRead });
       // A split moves units between slices, never units or stock in total.

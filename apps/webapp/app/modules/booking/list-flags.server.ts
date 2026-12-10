@@ -407,15 +407,18 @@ export async function getBookingIdsWithCheckinReceipt({
       loggedAssetsByBooking.set(log.bookingId, assets);
     }
 
-    return new Set(
-      checkedOutBookings
+    // A removed slice's log is enough on its own (see
+    // `hasRemovedSliceDispositions` in the rule), including on a booking with
+    // no checked-out slice left, which the first query never returns.
+    return new Set([
+      ...bookingsWithRemovedSliceLogs,
+      ...checkedOutBookings
         .filter((booking) => {
           const logged = loggedAssetsByBooking.get(booking.id);
           // The selected slices are the quantity-tracked ones only.
           const hasDispositionedUnits =
-            bookingsWithRemovedSliceLogs.has(booking.id) ||
-            (!!logged &&
-              booking.bookingAssets.some((slice) => logged.has(slice.assetId)));
+            !!logged &&
+            booking.bookingAssets.some((slice) => logged.has(slice.assetId));
           return isCheckinReceiptAvailable({
             status: booking.status,
             // One synthetic slice carries what the queries found: the
@@ -432,8 +435,8 @@ export async function getBookingIdsWithCheckinReceipt({
             hasDispositionedUnits,
           });
         })
-        .map((booking) => booking.id)
-    );
+        .map((booking) => booking.id),
+    ]);
   } catch (cause) {
     throw new ShelfError({
       cause,

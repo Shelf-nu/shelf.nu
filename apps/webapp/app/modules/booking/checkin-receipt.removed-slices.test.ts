@@ -5,7 +5,9 @@
  * @see {@link file://./checkin-receipt.ts}
  */
 
+import { BookingStatus } from "@prisma/client";
 import { summariseRemovedSliceDispositions } from "./checkin-receipt";
+import { isCheckinReceiptAvailable } from "./checkin-receipt-availability";
 
 /** One disposition log of a removed slice. */
 function log(
@@ -82,5 +84,30 @@ describe("summariseRemovedSliceDispositions", () => {
 
     expect(line.returnedByIds).toEqual([]);
     expect(line.lastReturnedAt).toBeNull();
+  });
+});
+
+describe("isCheckinReceiptAvailable with removed slices", () => {
+  it("offers the receipt when the only slice that went out was returned and removed", () => {
+    expect(
+      isCheckinReceiptAvailable({
+        status: BookingStatus.ONGOING,
+        // The slice left on the booking never went out.
+        bookingAssets: [{ checkedOutAt: null, checkedInAt: null }],
+        hasDispositionedUnits: false,
+        hasRemovedSliceDispositions: true,
+      })
+    ).toBe(true);
+  });
+
+  it("still refuses a booking where nothing ever went out", () => {
+    expect(
+      isCheckinReceiptAvailable({
+        status: BookingStatus.ONGOING,
+        bookingAssets: [{ checkedOutAt: null, checkedInAt: null }],
+        hasDispositionedUnits: false,
+        hasRemovedSliceDispositions: false,
+      })
+    ).toBe(false);
   });
 });
