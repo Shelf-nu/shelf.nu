@@ -1,28 +1,122 @@
 import type { AssetStatus } from "@prisma/client";
-import {
-  assetStatusColorMap,
-  userFriendlyAssetStatus,
-} from "~/components/assets/asset-status-badge";
+import { Prisma } from "@prisma/client";
+import { ASSET_DISPLAY_STATE_LABELS } from "@shelf/labels";
+import { assetStatusColorMap } from "~/components/assets/asset-status-badge";
 import { db } from "~/database/db.server";
+import type { BookableListScope } from "~/modules/asset/list-scope.server";
+import { bookableListScopeSql } from "~/modules/asset/list-scope.server";
+import {
+  ASSET_STATUS_FILTER_VALUES,
+  OUT_OF_SERVICE_STATUS_FILTER,
+  partitionAssetStatusCounts,
+  type AssetStatusFilterValue,
+} from "~/modules/asset/status-filter";
 import { defaultUserCategories } from "~/modules/user/service.server";
+import { BADGE_COLORS } from "./badge-colors";
 import { ShelfError } from "./error";
 import type { ImportEligibilityArgs } from "./subscription.server";
 import { resolveCanImportAssetsOrFalse } from "./subscription.server";
 import type { UserNameFields } from "./user";
 
 // ---------------------------------------------------------------------------
+// countActiveAssetsByDisplayStatus: one query for the status partition
+// ---------------------------------------------------------------------------
+
+/** One row of the status count: a status, a side of `outOfServiceAt`, a count. */
+type AssetStatusCountRow = {
+  status: AssetStatus;
+  outOfService: boolean;
+  count: number;
+};
+
+/**
+ * Active assets per status filter value under the display rule
+ * (`partitionAssetStatusCounts`), in one query grouped by status and by
+ * whether the asset is out of service. The web home and the phone's Home
+ * read their "Assets by status" from it.
+ *
+ * @param args.organizationId - The caller's workspace
+ * @param args.bookableScope - For a role whose `assets.listScope` is
+ *   "bookable", the scope its Assets tab lists (`resolveBookableListScope`);
+ *   null to count every active asset
+ * @returns A count for every status filter value, zero when none
+ */
+export async function countActiveAssetsByDisplayStatus({
+  organizationId,
+  bookableScope,
+}: {
+  organizationId: string;
+  bookableScope: BookableListScope | null;
+}): Promise<Record<AssetStatusFilterValue, number>> {
+  const scopeCondition = bookableScope
+    ? bookableListScopeSql(bookableScope)
+    : Prisma.sql`TRUE`;
+  const rows = await db.$queryRaw<AssetStatusCountRow[]>`
+    SELECT a.status,
+           (a."outOfServiceAt" IS NOT NULL) AS "outOfService",
+           COUNT(*)::int AS count
+    FROM "Asset" a
+    WHERE a."organizationId" = ${organizationId}
+      AND a."archivedAt" IS NULL
+      AND ${scopeCondition}
+    GROUP BY a.status, (a."outOfServiceAt" IS NOT NULL)
+  `;
+  const side = (outOfService: boolean) =>
+    rows
+      .filter((row) => row.outOfService === outOfService)
+      .map(({ status, count }) => ({ status, count }));
+  return partitionAssetStatusCounts({
+    inService: side(false),
+    outOfService: side(true),
+  });
+}
+
+// ---------------------------------------------------------------------------
 // buildAssetsByStatusChart — converts Prisma groupBy result to chart shape
 // ---------------------------------------------------------------------------
 
+/** Tremor colour names the "Assets by status" donut draws its segments in. */
+type AssetsByStatusChartColor = "green" | "blue" | "purple" | "red";
+
+/**
+ * Each segment's donut colour, matching its legend badge. Tremor assigns
+ * `colors` by position, so the chart passes one colour per row and a segment
+ * keeps its colour whatever order the counts arrive in.
+ */
+const ASSETS_BY_STATUS_CHART_COLORS: Record<
+  AssetStatusFilterValue,
+  AssetsByStatusChartColor
+> = {
+  AVAILABLE: "green",
+  IN_CUSTODY: "blue",
+  CHECKED_OUT: "purple",
+  OUT_OF_SERVICE: "red",
+};
+
+/**
+ * Builds the home "Assets by status" donut from a display-rule partition
+ * (`partitionAssetStatusCounts`): one row per status that has assets, the
+ * "Out of service" segment holding the AVAILABLE assets that are out of
+ * service, so the segments sum to the active asset total.
+ *
+ * @param counts - Assets per status filter value
+ * @returns The chart rows, in status order, without empty segments
+ */
 export function buildAssetsByStatusChart(
-  statusGroups: { status: string; _count: { _all: number } }[]
+  counts: Record<AssetStatusFilterValue, number>
 ) {
-  const chartData = statusGroups.map((g) => ({
-    /** The `AssetStatus` value, for the asset index `status` filter */
-    id: g.status as AssetStatus,
-    status: userFriendlyAssetStatus(g.status as AssetStatus),
-    assets: g._count._all,
-    color: assetStatusColorMap(g.status as AssetStatus).text,
+  const chartData = ASSET_STATUS_FILTER_VALUES.filter(
+    (value) => counts[value] > 0
+  ).map((value) => ({
+    /** The status filter value, for the asset index `status` filter */
+    id: value,
+    status: ASSET_DISPLAY_STATE_LABELS[value],
+    assets: counts[value],
+    color:
+      value === OUT_OF_SERVICE_STATUS_FILTER
+        ? BADGE_COLORS.red.text
+        : assetStatusColorMap(value).text,
+    chartColor: ASSETS_BY_STATUS_CHART_COLORS[value],
   }));
   return { chartData };
 }

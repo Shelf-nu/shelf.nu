@@ -1277,6 +1277,25 @@ export function buildEffectiveAccessSnapshot(): Record<string, unknown> {
     can(roles, E.assetReminders, A.create)
   );
 
+  // asset:out-of-service: taking an asset out of service and putting it back,
+  // the `asset:out-of-service` matrix grant. The "Managers can edit assets"
+  // switch must never change the answer, so it is recorded with the switch
+  // off and on.
+  snapshot["asset:out-of-service"] = perRoleSet((roles) => ({
+    switchOff: userHasPermission({
+      roles,
+      workspace: { managersCanEditAssets: false },
+      entity: E.asset,
+      action: A.outOfService,
+    }),
+    switchOn: userHasPermission({
+      roles,
+      workspace: { managersCanEditAssets: true },
+      entity: E.asset,
+      action: A.outOfService,
+    }),
+  }));
+
   // Issues (problem reports): the list and the asset overview card need
   // `problemReport:read` (routes/_layout+/issues._index.tsx loader,
   // assets.$assetId.overview.tsx loader); "Mark resolved" and "Reopen" need

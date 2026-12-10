@@ -170,3 +170,130 @@ describe("getKitAvailabilityStatus — kit-driven conflict signal (QT-only kit)"
     expect(result.someAssetHasUnavailableBooking).toBe(false);
   });
 });
+
+describe("getKitAvailabilityStatus: out-of-service members", () => {
+  const CURRENT_BOOKING_ID = "current-booking";
+  const OUT = new Date("2026-11-20T09:00:00.000Z");
+
+  /** An INDIVIDUAL member, in service and free unless overridden. */
+  function member(
+    id: string,
+    {
+      archivedAt = null,
+      outOfServiceAt = null,
+      bookingAssets = [],
+    }: {
+      archivedAt?: Date | null;
+      outOfServiceAt?: Date | null;
+      bookingAssets?: FixtureBookingAsset[];
+    } = {}
+  ) {
+    return {
+      id: `ak-${id}`,
+      asset: {
+        id,
+        title: `Member ${id}`,
+        type: AssetType.INDIVIDUAL,
+        status: AssetStatus.AVAILABLE,
+        availableToBook: true,
+        archivedAt,
+        outOfServiceAt,
+        custody: [],
+        bookingAssets,
+      },
+    };
+  }
+
+  /** A kit of the given members. */
+  function kitOf(members: ReturnType<typeof member>[]): KitForBooking {
+    return {
+      id: "kit-1",
+      status: KitStatus.AVAILABLE,
+      assetKits: members,
+    } as unknown as KitForBooking;
+  }
+
+  it("makes the kit unavailable and names the member", () => {
+    const result = getKitAvailabilityStatus(
+      kitOf([member("m1"), member("m2", { outOfServiceAt: OUT })]),
+      CURRENT_BOOKING_ID
+    );
+
+    expect(result.outOfServiceMembers).toEqual([
+      { id: "m2", title: "Member m2" },
+    ]);
+    expect(result.isKitUnavailable).toBe(true);
+  });
+
+  it("keeps a kit the booking already holds pickable over an out-of-service member, so it can be taken off", () => {
+    const kit = kitOf([member("m1"), member("m2", { outOfServiceAt: OUT })]);
+
+    const held = getKitAvailabilityStatus(kit, CURRENT_BOOKING_ID, {
+      alreadyOnBooking: true,
+    });
+
+    // The member is still named for the label; it only stops locking the row.
+    expect(held.outOfServiceMembers).toEqual([
+      { id: "m2", title: "Member m2" },
+    ]);
+    expect(held.isKitUnavailable).toBe(false);
+  });
+
+  it("keeps a held kit unavailable for the reasons that were there before", () => {
+    const emptyKit = kitOf([]);
+
+    expect(
+      getKitAvailabilityStatus(emptyKit, CURRENT_BOOKING_ID, {
+        alreadyOnBooking: true,
+      }).isKitUnavailable
+    ).toBe(true);
+  });
+
+  it("leaves a kit with every member in service available", () => {
+    const result = getKitAvailabilityStatus(
+      kitOf([member("m1"), member("m2")]),
+      CURRENT_BOOKING_ID
+    );
+
+    expect(result.outOfServiceMembers).toEqual([]);
+    expect(result.isKitUnavailable).toBe(false);
+  });
+
+  it("ignores an archived member, which kit bookings leave out", () => {
+    const result = getKitAvailabilityStatus(
+      kitOf([
+        member("m1"),
+        member("m2", { archivedAt: OUT, outOfServiceAt: OUT }),
+      ]),
+      CURRENT_BOOKING_ID
+    );
+
+    expect(result.isKitUnavailable).toBe(false);
+  });
+
+  it("ignores a member this booking already sent out: it may come back", () => {
+    const result = getKitAvailabilityStatus(
+      kitOf([
+        member("m1"),
+        member("m2", {
+          outOfServiceAt: OUT,
+          bookingAssets: [
+            {
+              assetKitId: "ak-m2",
+              checkedOutAt: OUT,
+              checkedInAt: null,
+              booking: {
+                id: CURRENT_BOOKING_ID,
+                status: BookingStatus.ONGOING,
+              },
+            },
+          ],
+        }),
+      ]),
+      CURRENT_BOOKING_ID
+    );
+
+    expect(result.outOfServiceMembers).toEqual([]);
+    expect(result.isKitUnavailable).toBe(false);
+  });
+});

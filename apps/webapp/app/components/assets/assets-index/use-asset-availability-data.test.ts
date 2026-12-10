@@ -21,6 +21,7 @@ import type { AdvancedAssetBooking } from "~/modules/asset/types";
 import { toIsoDateTimeToUserTimezone } from "~/utils/date-fns";
 import { userHasCustodyViewPermission } from "~/utils/permissions/custody-and-bookings-permissions.validator.client";
 import {
+  availabilityBadgeStateOf,
   isSliceReturned,
   resolveReturnedAt,
   returnedBarEnd,
@@ -139,6 +140,86 @@ describe("useAssetAvailabilityData", () => {
       title: "Simple Booking",
       resourceId: "asset-sim",
     });
+  });
+
+  it("carries the archived and out-of-service columns the row's status badge reads", () => {
+    const items = [
+      {
+        id: "asset-oos",
+        title: "Broken Tripod",
+        status: "AVAILABLE",
+        availableToBook: true,
+        archivedAt: null,
+        outOfServiceAt: "2026-12-01T09:30:00.000Z",
+        outOfServiceReason: "Leg snapped",
+        outOfServiceUntil: "2026-12-10",
+      },
+    ] as unknown as Items;
+
+    const { result } = renderHook(() => useAssetAvailabilityData(items));
+
+    expect(result.current.resources[0].extendedProps).toMatchObject({
+      archivedAt: null,
+      outOfServiceAt: "2026-12-01T09:30:00.000Z",
+      outOfServiceReason: "Leg snapped",
+      outOfServiceUntil: "2026-12-10",
+    });
+    expect(
+      availabilityBadgeStateOf(result.current.resources[0].extendedProps)
+    ).toEqual({
+      isArchived: false,
+      outOfService: {
+        at: "2026-12-01T09:30:00.000Z",
+        reason: "Leg snapped",
+        until: "2026-12-10",
+      },
+    });
+  });
+
+  it("hands the badge an archived row as archived, and an in-service row's columns as null", () => {
+    const items = [
+      {
+        id: "asset-archived",
+        title: "Old Tripod",
+        status: "AVAILABLE",
+        availableToBook: false,
+        archivedAt: "2026-11-20T08:00:00.000Z",
+        outOfServiceAt: "2026-11-01T09:30:00.000Z",
+        outOfServiceReason: "Leg snapped",
+        outOfServiceUntil: null,
+      },
+      {
+        id: "asset-ok",
+        title: "Tripod",
+        status: "AVAILABLE",
+        availableToBook: true,
+        archivedAt: null,
+        outOfServiceAt: null,
+        outOfServiceReason: null,
+        outOfServiceUntil: null,
+      },
+    ] as unknown as Items;
+
+    const { result } = renderHook(() => useAssetAvailabilityData(items));
+
+    expect(
+      result.current.resources.map((resource) =>
+        availabilityBadgeStateOf(resource.extendedProps)
+      )
+    ).toEqual([
+      {
+        isArchived: true,
+        outOfService: {
+          at: "2026-11-01T09:30:00.000Z",
+          reason: "Leg snapped",
+          until: null,
+        },
+      },
+      {
+        isArchived: false,
+        outOfService: { at: null, reason: null, until: null },
+      },
+    ]);
   });
 
   it("emits no events for assets carrying neither booking shape", () => {

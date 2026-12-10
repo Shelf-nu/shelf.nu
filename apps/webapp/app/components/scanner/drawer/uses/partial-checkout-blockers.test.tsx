@@ -34,6 +34,8 @@ const EXPECTED_IDS = [
   "redundant-kit-assets",
   "kits-not-in-booking",
   "assets-archived",
+  "assets-out-of-service",
+  "kits-with-out-of-service-assets",
   "invalid-codes",
 ];
 
@@ -51,7 +53,13 @@ function assetItem(asset: Partial<AssetFromQr> & { id: string }) {
 }
 
 /** A kit member as the scanned kit payload carries it. */
-type Member = { id: string; status?: string; type?: string };
+type Member = {
+  id: string;
+  status?: string;
+  type?: string;
+  archivedAt?: string | null;
+  outOfServiceAt?: string | null;
+};
 
 /** A scanned kit row. `custody` stands in for the kit's `KitCustody` row. */
 function kitItem(
@@ -73,13 +81,21 @@ function kitItem(
       status,
       custody,
       assetKits: members.map((m) => ({
-        asset: { status: "AVAILABLE", type: "INDIVIDUAL", ...m },
+        asset: {
+          status: "AVAILABLE",
+          type: "INDIVIDUAL",
+          title: `Member ${m.id}`,
+          ...m,
+        },
       })),
     } as never,
   };
 }
 
 const HELD = { custodian: { name: "Sam" } };
+
+/** When an asset was taken out of service. */
+const OUT = "2026-11-20T09:00:00.000Z";
 
 /** Builds with spies so resolve wiring can be asserted too. */
 function build(
@@ -88,12 +104,14 @@ function build(
     bookingAssetIds = ["a1", "a2", "m1", "m2"],
     remainingByAssetId = {},
     alreadyCheckedOut = [],
+    alreadyReturned = [],
     kitsBookedElsewhere = [],
     assetsInKitsBookedElsewhere = [],
   }: {
     bookingAssetIds?: string[];
     remainingByAssetId?: Record<string, number>;
     alreadyCheckedOut?: string[];
+    alreadyReturned?: string[];
     kitsBookedElsewhere?: string[];
     assetsInKitsBookedElsewhere?: string[];
   } = {}
@@ -110,6 +128,7 @@ function build(
       bookingAssetIds: new Set(bookingAssetIds),
       remainingByAssetId,
       alreadyCheckedOut: new Set(alreadyCheckedOut),
+      alreadyReturned: new Set(alreadyReturned),
       kitsBookedElsewhere: new Set(kitsBookedElsewhere),
       assetsInKitsBookedElsewhere: new Set(assetsInKitsBookedElsewhere),
       removeAssetsFromList,
@@ -323,6 +342,87 @@ describe("buildPartialCheckoutBlockers", () => {
   it("assets-archived: an active asset does not block", () => {
     const built = build({ qr1: assetItem({ id: "a1", archivedAt: null }) });
     expect(activeIds(built)).not.toContain("assets-archived");
+  });
+
+  it("assets-archived: says archived, never out of service", () => {
+    const built = build({
+      qr1: assetItem({ id: "a1", archivedAt: new Date() }),
+    });
+    expect(
+      built.blockerConfigs.find((b) => b.id === "assets-archived")?.description
+    ).toBe(
+      "Archived assets cannot be checked out. Remove them from the list to continue."
+    );
+  });
+
+  it("assets-out-of-service: a booked asset still to go out, resolved by dropping it", () => {
+    const built = build({
+      qr1: assetItem({ id: "a1", outOfServiceAt: OUT } as never),
+      qr2: assetItem({ id: "a2" }),
+    });
+    expect(activeIds(built)).toEqual(["assets-out-of-service"]);
+    built.blockerConfigs
+      .find((b) => b.id === "assets-out-of-service")
+      ?.onResolve?.();
+    expect(removedBy(built.removeAssetsFromList)).toEqual(["a1"]);
+  });
+
+  it("assets-out-of-service: one this booking already sent out may end, so it does not block", () => {
+    const built = build(
+      { qr1: assetItem({ id: "a1", outOfServiceAt: OUT } as never) },
+      { alreadyCheckedOut: ["a1"] }
+    );
+    expect(activeIds(built)).not.toContain("assets-out-of-service");
+  });
+
+  it("kits-with-out-of-service-assets: a member still to go out refuses the whole kit", () => {
+    // The drawer expands a scanned kit into its eligible members; without
+    // this the healthy members would go out and the broken one stay behind.
+    const built = build({
+      qr1: kitItem("k1", {
+        members: [{ id: "m1" }, { id: "m2", outOfServiceAt: OUT }],
+      }),
+    });
+    expect(activeIds(built)).toEqual(["kits-with-out-of-service-assets"]);
+    built.blockerConfigs
+      .find((b) => b.id === "kits-with-out-of-service-assets")
+      ?.onResolve?.();
+    expect(removedBy(built.removeItemsFromList)).toEqual(["qr1"]);
+  });
+
+  it("kits-with-out-of-service-assets: a member this booking already sent out or took back does not hold the kit", () => {
+    const sentOut = build(
+      {
+        qr1: kitItem("k1", {
+          members: [{ id: "m1" }, { id: "m2", outOfServiceAt: OUT }],
+        }),
+      },
+      { alreadyCheckedOut: ["m2"] }
+    );
+    expect(activeIds(sentOut)).not.toContain("kits-with-out-of-service-assets");
+
+    const returned = build(
+      {
+        qr1: kitItem("k1", {
+          members: [{ id: "m1" }, { id: "m2", outOfServiceAt: OUT }],
+        }),
+      },
+      { alreadyReturned: ["m2"] }
+    );
+    expect(activeIds(returned)).not.toContain(
+      "kits-with-out-of-service-assets"
+    );
+  });
+
+  it("kits-with-out-of-service-assets: a member the kit gained without a slice on the booking still refuses the kit", () => {
+    // The server judges a kit by its current members, so m3 counts although
+    // the booking holds no row for it.
+    const built = build({
+      qr1: kitItem("k1", {
+        members: [{ id: "m1" }, { id: "m3", outOfServiceAt: OUT }],
+      }),
+    });
+    expect(activeIds(built)).toEqual(["kits-with-out-of-service-assets"]);
   });
 
   it("invalid-codes: a code that resolved to nothing", () => {

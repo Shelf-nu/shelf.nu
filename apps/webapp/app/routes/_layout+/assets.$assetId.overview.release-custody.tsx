@@ -5,9 +5,12 @@ import { z } from "zod";
 import { Form } from "~/components/custom-form";
 import { UserXIcon } from "~/components/icons/library";
 import { Button } from "~/components/shared/button";
+import { db } from "~/database/db.server";
 import { useRoleAccess } from "~/hooks/use-role-access";
 import { getAsset } from "~/modules/asset/service.server";
 import { isQuantityTracked } from "~/modules/asset/utils";
+import { assetReleasedMessage } from "~/modules/custody/release-messages";
+import { lookUpReleaseWording } from "~/modules/custody/release-wording-lookup.server";
 import { releaseCustody } from "~/modules/custody/service.server";
 import { getPrimaryCustody, hasCustody } from "~/modules/custody/utils";
 import { createNote } from "~/modules/note/service.server";
@@ -229,9 +232,26 @@ export const action = async ({
         organizationId,
       });
 
+      // Read only now that the release has committed, and only for the
+      // wording: whether the asset is out of service never decides whether
+      // its custody is released.
+      const outOfService = await lookUpReleaseWording(
+        async () =>
+          Boolean(
+            (
+              await db.asset.findFirst({
+                // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: words the toast for the asset this request released, whatever its archive state
+                where: { id: assetId, organizationId },
+                select: { outOfServiceAt: true },
+              })
+            )?.outOfServiceAt
+          ),
+        { userId, assetId }
+      );
+
       sendNotification({
         title: `'${asset.title}' is no longer in custody of '${custodianDisplayName}'`,
-        message: "This asset is available again.",
+        message: assetReleasedMessage(outOfService),
         icon: { name: "success", variant: "success" },
         senderId: userId,
       });

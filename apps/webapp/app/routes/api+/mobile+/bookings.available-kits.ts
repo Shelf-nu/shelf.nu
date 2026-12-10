@@ -6,6 +6,7 @@ import {
   assertMobileCanUseBookings,
   getMobileUserContext,
 } from "~/modules/api/mobile-auth.server";
+import { getOutOfServiceMembersByKitId } from "~/modules/kit/out-of-service-members.server";
 import { getPaginatedAndFilterableKits } from "~/modules/kit/service.server";
 import { canSeeBooking } from "~/utils/booking-authorization.server";
 import { makeShelfError } from "~/utils/error";
@@ -33,6 +34,10 @@ import { makeShelfError } from "~/utils/error";
  * `currentBookingId` keeps that booking's own kits selectable, which reveals
  * what it holds, so it must name a booking in this workspace that the caller
  * may see; any other id answers 404.
+ *
+ * Each kit carries `outOfServiceAssets`: its members that are out of service
+ * (empty for most kits). A kit holding one cannot be added to a booking, so
+ * the app shows it disabled and names the member; the kit stays in the list.
  *
  * @see {@link file://./bookings.available-assets.ts} the asset twin
  */
@@ -94,11 +99,20 @@ export async function loader({ request }: LoaderFunctionArgs) {
         userId: user.id,
       });
 
+    // The out-of-service members of this page's kits, in one narrow read that
+    // does not depend on the shared service's include.
+    const outOfServiceAssetsByKitId = await getOutOfServiceMembersByKitId({
+      kitIds: kits.map((kit) => kit.id),
+      organizationId,
+    });
+
     return data({
       kits: kits.map((kit) => ({
         id: kit.id,
         name: kit.name,
         status: kit.status,
+        // Additive: older app builds ignore it and get the server's refusal.
+        outOfServiceAssets: outOfServiceAssetsByKitId.get(kit.id) ?? [],
       })),
       page,
       perPage,

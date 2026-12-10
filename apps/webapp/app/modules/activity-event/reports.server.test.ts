@@ -80,6 +80,28 @@ describe("activity event reports", () => {
     });
   });
 
+  describe("assetChangeHistory lifecycle actions", () => {
+    it("includes taking the asset out of service and putting it back", async () => {
+      findManyMock.mockResolvedValueOnce([]);
+
+      await assetChangeHistory({
+        organizationId: org,
+        assetId: "asset-1",
+        from,
+        to,
+      });
+
+      expect(findManyMock.mock.calls[0][0]?.where?.action).toEqual({
+        in: expect.arrayContaining([
+          "ASSET_ARCHIVED",
+          "ASSET_UNARCHIVED",
+          "ASSET_OUT_OF_SERVICE",
+          "ASSET_BACK_IN_SERVICE",
+        ]),
+      });
+    });
+  });
+
   describe("bookingStatusTransitionCounts", () => {
     it("runs a raw groupBy over the JSON toValue and coerces bigint counts", async () => {
       queryRawMock.mockResolvedValueOnce([

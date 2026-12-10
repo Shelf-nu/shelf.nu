@@ -1,4 +1,4 @@
-import { Prisma } from "@prisma/client";
+import { AssetStatus, Prisma } from "@prisma/client";
 import type { CustomFieldType } from "@prisma/client";
 
 import type { BarcodeType } from "@prisma/client";
@@ -23,6 +23,7 @@ import { buildAssetSearchUnion } from "./search-union.server";
 import type { CustodySearchScope } from "./search-union.server";
 import { splitAssetSearchTerms } from "./search.server";
 import { splitSortParam } from "./sort-param";
+import type { OUT_OF_SERVICE_STATUS_FILTER } from "./status-filter";
 import type { ArchivedFilter, CustomFieldSorting } from "./types";
 import type { Column } from "../asset-index-settings/helpers";
 
@@ -613,6 +614,37 @@ function assertEnumFilterValues(name: EnumFilterName, values: string[]): void {
   });
 }
 
+/** The status filter values whose predicate the display rule changes. */
+type DisplayRuleStatus =
+  | typeof AssetStatus.AVAILABLE
+  | typeof OUT_OF_SERVICE_STATUS_FILTER;
+
+/**
+ * Status filter predicates under the display rule (`status-filter.ts`):
+ * AVAILABLE leaves out out-of-service assets, and `OUT_OF_SERVICE` matches
+ * every out-of-service asset whatever its status. `OUT_OF_SERVICE` is not an
+ * `AssetStatus`, so it must never reach the `::"AssetStatus"` cast, which
+ * Postgres would answer with an error. The column carries no `@map`.
+ */
+const DISPLAY_RULE_STATUS_SQL: Record<
+  DisplayRuleStatus,
+  { is: Prisma.Sql; isNot: Prisma.Sql }
+> = {
+  AVAILABLE: {
+    is: Prisma.sql`(a.status = ${AssetStatus.AVAILABLE}::public."AssetStatus" AND a."outOfServiceAt" IS NULL)`,
+    isNot: Prisma.sql`(a.status != ${AssetStatus.AVAILABLE}::public."AssetStatus" OR a."outOfServiceAt" IS NOT NULL)`,
+  },
+  OUT_OF_SERVICE: {
+    is: Prisma.sql`a."outOfServiceAt" IS NOT NULL`,
+    isNot: Prisma.sql`a."outOfServiceAt" IS NULL`,
+  },
+};
+
+/** Whether a status filter value takes its predicate from {@link DISPLAY_RULE_STATUS_SQL}. */
+function isDisplayRuleStatus(value: string): value is DisplayRuleStatus {
+  return Object.hasOwn(DISPLAY_RULE_STATUS_SQL, value);
+}
+
 function addEnumFilter(whereClause: Prisma.Sql, filter: Filter): Prisma.Sql {
   // Derived verdict, not a stored enum, compared as text against the same
   // expression the column renders. This is the whole reason Stock status is one
@@ -653,11 +685,17 @@ function addEnumFilter(whereClause: Prisma.Sql, filter: Filter): Prisma.Sql {
       case "is": {
         const trimmedValue = String(filter.value).trim();
         assertEnumFilterValues("status", [trimmedValue]);
+        if (isDisplayRuleStatus(trimmedValue)) {
+          return Prisma.sql`${whereClause} AND ${DISPLAY_RULE_STATUS_SQL[trimmedValue].is}`;
+        }
         return Prisma.sql`${whereClause} AND a.status = ${trimmedValue}::public."AssetStatus"`;
       }
       case "isNot": {
         const trimmedValue = String(filter.value).trim();
         assertEnumFilterValues("status", [trimmedValue]);
+        if (isDisplayRuleStatus(trimmedValue)) {
+          return Prisma.sql`${whereClause} AND ${DISPLAY_RULE_STATUS_SQL[trimmedValue].isNot}`;
+        }
         return Prisma.sql`${whereClause} AND a.status != ${trimmedValue}::public."AssetStatus"`;
       }
       case "containsAny": {
@@ -667,11 +705,25 @@ function addEnumFilter(whereClause: Prisma.Sql, filter: Filter): Prisma.Sql {
           .filter(Boolean);
         if (values.length === 0) return whereClause;
         assertEnumFilterValues("status", values);
-        const valuesArray = Prisma.join(
-          values.map((v) => Prisma.sql`${v}`),
-          ", "
-        );
-        return Prisma.sql`${whereClause} AND a.status = ANY(ARRAY[${valuesArray}]::public."AssetStatus"[])`;
+        // Held statuses compare as the enum; the two display-rule values each
+        // bring their own predicate, never the cast (see DISPLAY_RULE_STATUS_SQL).
+        const heldStatuses = values.filter((v) => !isDisplayRuleStatus(v));
+        const predicates = [
+          ...(heldStatuses.length > 0
+            ? [
+                Prisma.sql`a.status = ANY(ARRAY[${Prisma.join(
+                  heldStatuses.map((v) => Prisma.sql`${v}`),
+                  ", "
+                )}]::public."AssetStatus"[])`,
+              ]
+            : []),
+          ...[...new Set(values.filter(isDisplayRuleStatus))].map(
+            (v) => DISPLAY_RULE_STATUS_SQL[v].is
+          ),
+        ];
+        return predicates.length === 1
+          ? Prisma.sql`${whereClause} AND ${predicates[0]}`
+          : Prisma.sql`${whereClause} AND (${Prisma.join(predicates, " OR ")})`;
       }
       default:
         return whereClause;
@@ -2447,6 +2499,13 @@ export const assetQueryFragment = (options: AssetQueryOptions = {}) => {
       ${POOL_STOCK_STATUS_EXPR} AS "assetStockStatus",
       a."availableToBook" AS "assetAvailableToBook",
       a."archivedAt" AS "assetArchivedAt",
+      -- Out-of-service state. None of the three columns carries an @map, and
+      -- the query groups by a.id, so the primary key's functional dependency
+      -- admits them without GROUP BY additions. outOfServiceAt is timestamptz
+      -- (its JSON keeps the offset); outOfServiceUntil is a date ("YYYY-MM-DD").
+      a."outOfServiceAt" AS "assetOutOfServiceAt",
+      a."outOfServiceReason" AS "assetOutOfServiceReason",
+      a."outOfServiceUntil" AS "assetOutOfServiceUntil",
       k.id AS "assetKitId",
       a."categoryId" AS "assetCategoryId",
       a."assetModelId" AS "assetModelId",
@@ -3134,6 +3193,9 @@ export const assetReturnFragment = (options: AssetReturnOptions = {}) => {
           END,
           'organizationId', aq."assetOrganizationId",
           'status', aq."assetStatus",
+          'outOfServiceAt', aq."assetOutOfServiceAt",
+          'outOfServiceReason', aq."assetOutOfServiceReason",
+          'outOfServiceUntil', aq."assetOutOfServiceUntil",
           'type', aq."assetType",
           'valuation', aq."assetValue",
           'quantity', aq."assetQuantity",

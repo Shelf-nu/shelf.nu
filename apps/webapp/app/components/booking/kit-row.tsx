@@ -32,6 +32,7 @@ import type {
   PartialCheckinDetailsType,
   PartialCheckoutDetailsType,
 } from "~/modules/booking/service.server";
+import { outOfServiceKitMembers } from "~/modules/kit/out-of-service-members";
 import type { AssetWithBooking } from "~/routes/_layout+/bookings.$bookingId.overview.manage-assets";
 import { getBookingContextKitStatus } from "~/utils/booking-assets";
 import { mayRemoveBookingItems } from "~/utils/bookings";
@@ -128,6 +129,10 @@ export default function KitRow({
         entityKind: "kit",
       })
     : null;
+
+  // The kit's members on this booking that are out of service. The rows come
+  // from the booking page's include, which selects the out-of-service columns.
+  const outOfServiceMembers = outOfServiceKitMembers(assets);
 
   // Create booking asset IDs set for context-aware status calculation
   const bookingAssetIds = new Set(assets.map((asset) => asset.id));
@@ -234,13 +239,14 @@ export default function KitRow({
                   <>
                     {/*
                       `availableToBook` is held true on purpose: it only
-                      controls this badge's icon-only marker, and this row
+                      draws this badge's "Not bookable" chip, and this row
                       spells the same fact out in words beside it. Showing
                       both would say it twice on one line.
                     */}
                     <KitStatusBadge
                       status={contextAwareKitStatus}
                       availableToBook
+                      outOfServiceMembers={outOfServiceMembers}
                     />
                     <When truthy={!isBookable}>
                       <AvailabilityBadge

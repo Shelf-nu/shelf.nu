@@ -11,15 +11,37 @@
  * @see {@link file://./book-selected-assets-dropdown.tsx} the menu
  * @see {@link file://../../../../../docs/select-all-pattern.md}
  */
+import { isOutOfService, outOfServiceAssetsRefusal } from "@shelf/labels";
 import { isDirectBookingBlockedByKit } from "~/modules/asset/utils";
 import { isSelectingAllItems } from "~/utils/list";
 
 /** The fields of a selected asset the checks read. */
 export type BookSelectedAsset = {
   id: string;
+  title?: string;
   archivedAt?: Date | string | null;
+  outOfServiceAt?: Date | string | null;
   availableToBook?: boolean;
 } & NonNullable<Parameters<typeof isDirectBookingBlockedByKit>[0]>;
+
+/**
+ * Titles of the selected rows that are out of service and not archived (the
+ * archived check speaks for those). Both index queries, simple and advanced,
+ * select `title`, `archivedAt` and `outOfServiceAt`.
+ *
+ * @param rows - The selected index rows, without the select-all marker
+ * @returns Their titles, in selection order
+ */
+export function outOfServiceTitlesOf(
+  rows: readonly Pick<
+    BookSelectedAsset,
+    "id" | "title" | "archivedAt" | "outOfServiceAt"
+  >[]
+): string[] {
+  return rows
+    .filter((row) => !row.archivedAt && isOutOfService(row))
+    .map((row) => String(row.title));
+}
 
 /** Shown on the menu under "select all". */
 export const BOOK_UNDER_SELECT_ALL_REASON =
@@ -30,12 +52,16 @@ export const BOOK_UNDER_SELECT_ALL_REASON =
  *
  * @param args.selectedAssets - The selection, possibly holding the
  *   `ALL_SELECTED_KEY` marker
+ * @param args.canPutBack - Whether the reader holds the asset
+ *   `out-of-service` permission, which changes the out-of-service refusal
  * @returns `{ reason }` to show on the disabled button, or `false`
  */
 export function resolveBookSelectedDisabledReason({
   selectedAssets,
+  canPutBack,
 }: {
   selectedAssets: readonly BookSelectedAsset[];
+  canPutBack: boolean;
 }): { reason: string } | false {
   if (!selectedAssets.length) {
     return { reason: "You must select at least 1 asset to book." };
@@ -65,6 +91,22 @@ export function resolveBookSelectedDisabledReason({
   if (selectedAssets.some((asset) => !!asset.archivedAt)) {
     return {
       reason: "Some of the assets are archived. Reinstate them to book.",
+    };
+  }
+
+  /**
+   * Out-of-service assets in the selection, named in the sentence the server
+   * refuses with.
+   */
+  const outOfServiceTitles = outOfServiceTitlesOf(selectedAssets);
+  if (outOfServiceTitles.length > 0) {
+    return {
+      reason: outOfServiceAssetsRefusal({
+        titles: outOfServiceTitles,
+        action: "booking",
+        fix: "remove-from-list",
+        canPutBack,
+      }),
     };
   }
 

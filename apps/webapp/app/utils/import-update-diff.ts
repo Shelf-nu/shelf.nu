@@ -9,6 +9,7 @@
  */
 import type { CustomField } from "@prisma/client";
 import { parseLinkInput } from "@shelf/links";
+import { CUSTOM_FIELD_YIELDING_EXPORT_COLUMNS } from "~/modules/asset-index-settings/helpers";
 import {
   ASSET_DESCRIPTION_MAX_LENGTH_LABEL,
   isAssetDescriptionTooLong,
@@ -249,13 +250,16 @@ export function analyzeUpdateHeaders(
     // Check if it's a known fixed-field header via the reverse map
     // (case-insensitive — see map construction above).
     const internalField = fieldByLowerHeader.get(lowerHeader);
-    // A workspace custom field outranks the export-only `qrUrl` column with
-    // the same header. The asset export leaves `qrUrl` out in that case, so
-    // the header can only be the custom field.
-    const isCustomFieldNamedQrUrl =
-      internalField === "qrUrl" && cfByName.has(lowerHeader);
+    // A workspace custom field outranks an export-only column with the same
+    // header (`qrUrl`, the out-of-service columns). The asset export leaves
+    // such a column out in that case, so the header can only be the custom
+    // field.
+    const isCustomFieldNamedLikeExportColumn =
+      internalField !== undefined &&
+      CUSTOM_FIELD_YIELDING_EXPORT_COLUMNS.has(internalField) &&
+      cfByName.has(lowerHeader);
 
-    if (internalField && !isCustomFieldNamedQrUrl) {
+    if (internalField && !isCustomFieldNamedLikeExportColumn) {
       if (UPDATABLE_FIELDS.has(internalField)) {
         updatableColumns.push({
           csvHeader: header,

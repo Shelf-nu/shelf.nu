@@ -280,6 +280,42 @@ describe("CheckoutDropdown", () => {
     );
   });
 
+  it("disables Check out remaining with its own reason and leaves Scan to check out open", () => {
+    menuOpen = true;
+    const reason =
+      '"Drill" is out of service and cannot be checked out. Remove it from the booking or put it back in service.';
+    renderDropdown({
+      canFullCheckOut: false,
+      canCheckOutRemaining: true,
+      canScanCheckOut: true,
+      checkOutRemainingDisabled: { reason },
+    });
+
+    const [remainingRow, scanRow] = screen.getAllByRole("menuitem");
+    expect(remainingRow).toHaveTextContent(/check out remaining/i);
+    expect(remainingRow).toHaveAttribute("aria-disabled", "true");
+    expect(remainingRow.textContent?.split(reason).length).toBe(2);
+    expect(scanRow).not.toHaveAttribute("aria-disabled");
+
+    remainingRow.focus();
+    fireEvent.keyDown(remainingRow, { key: "Enter" });
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
+  it("does not let the remaining reason touch a reserved booking's full Check out", () => {
+    menuOpen = true;
+    renderDropdown({
+      canFullCheckOut: true,
+      canCheckOutRemaining: false,
+      canScanCheckOut: true,
+      checkOutRemainingDisabled: { reason: "Not this one." },
+    });
+
+    expect(screen.getAllByRole("menuitem")[0]).not.toHaveAttribute(
+      "aria-disabled"
+    );
+  });
+
   it("marks the Scan to check out row disabled with the control", () => {
     menuOpen = true;
     renderDropdown({

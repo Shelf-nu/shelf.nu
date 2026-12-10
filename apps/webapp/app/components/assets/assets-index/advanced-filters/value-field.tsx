@@ -7,7 +7,7 @@ import {
   PopoverPortal,
   PopoverTrigger,
 } from "@radix-ui/react-popover";
-import { STOCK_STATUS_LABELS } from "@shelf/labels";
+import { ASSET_DISPLAY_STATE_LABELS, STOCK_STATUS_LABELS } from "@shelf/labels";
 import { STOCK_STATUSES } from "@shelf/quantity-control";
 import { parseISO } from "date-fns";
 import { Search } from "lucide-react";
@@ -39,6 +39,7 @@ import {
   TooltipTrigger,
 } from "~/components/shared/tooltip";
 import { useFormatPrefs } from "~/hooks/use-format-prefs";
+import { ASSET_STATUS_FILTER_VALUES } from "~/modules/asset/status-filter";
 import type { AssetIndexLoaderData } from "~/routes/_layout+/assets._index";
 import {
   adjustDateToUserTimezone,
@@ -51,7 +52,6 @@ import { tw } from "~/utils/tw";
 import { resolveTeamMemberName } from "~/utils/user";
 import { extractQrIdFromValue } from "./helpers";
 import type { Filter } from "./schema";
-import { userFriendlyAssetStatus } from "../../asset-status-badge";
 
 /**
  * Presentational helper used by several case branches below. Hoisted to
@@ -954,6 +954,15 @@ function EnumField({
 }
 
 /**
+ * The status options: the three asset statuses plus "Out of service", which
+ * matches every out-of-service asset whatever its status, while "Available"
+ * leaves them out. Labels come from the shared display-state wording.
+ */
+const STATUS_ENUM_OPTIONS: EnumOption[] = ASSET_STATUS_FILTER_VALUES.map(
+  (status) => ({ id: status, label: ASSET_DISPLAY_STATE_LABELS[status] })
+);
+
+/**
  * Status-specific enum field that handles asset statuses
  */
 function StatusEnumField({
@@ -963,10 +972,7 @@ function StatusEnumField({
   name,
   disabled = false,
 }: Omit<EnumFieldProps, "options">) {
-  const options: EnumOption[] = Object.values(AssetStatus).map((status) => ({
-    id: status,
-    label: userFriendlyAssetStatus(status),
-  }));
+  const options = STATUS_ENUM_OPTIONS;
 
   return (
     <EnumField
