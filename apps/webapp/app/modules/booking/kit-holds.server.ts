@@ -26,7 +26,10 @@ import {
 import type { ExtendedPrismaClient } from "~/database/db.server";
 import { ShelfError } from "~/utils/error";
 import { userCanPutAssetsBackInService } from "~/utils/org-validation.server";
-import { resolveSliceKitIds } from "./slice-kit-attribution";
+import {
+  resolveSliceKitIds,
+  sliceHoldsKitsWhere,
+} from "./slice-kit-attribution";
 
 const label = "Booking";
 
@@ -88,21 +91,14 @@ export async function getKitIdsHeldByOtherLiveBookings(
       checkedOutAt: { not: null },
       checkedInAt: null,
       // The three shapes a slice can hold a kit through: the same three
-      // `getKitIdsToAcquire` stamps one from. Drop the last leg and a kit whose
-      // INDIVIDUAL member is out on a standalone slice reads as unheld, because
-      // that slice carries no provenance by design.
-      OR: [
-        { sourceKitId: { in: kitIds } },
-        { assetKitId: { in: [...kitIdByAssetKitId.keys()] } },
-        {
-          sourceKitId: null,
-          assetKitId: null,
-          asset: {
-            type: AssetType.INDIVIDUAL,
-            assetKits: { some: { kitId: { in: kitIds }, organizationId } },
-          },
-        },
-      ],
+      // `getKitIdsToAcquire` stamps one from. A kit whose INDIVIDUAL member is
+      // out on a standalone slice is held through the last one, because that
+      // slice carries no provenance by design.
+      ...sliceHoldsKitsWhere({
+        kitIds,
+        kitMembershipIds: [...kitIdByAssetKitId.keys()],
+        memberOrganizationId: organizationId,
+      }),
     },
     select: {
       id: true,

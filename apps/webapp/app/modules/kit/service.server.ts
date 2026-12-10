@@ -52,7 +52,10 @@ import {
   lockForKitSliceRemoval,
   lockOrderedTransaction,
 } from "~/modules/booking/out-of-service-guard.server";
-import { resolveSliceKitIds } from "~/modules/booking/slice-kit-attribution";
+import {
+  resolveSliceKitIds,
+  sliceHoldsKitsWhere,
+} from "~/modules/booking/slice-kit-attribution";
 import { lockAssetsForKitMembership } from "~/modules/custody/service.server";
 import { assetQtyMeta, formatUnitCount } from "~/utils/asset-quantity";
 import { getClientHint } from "~/utils/client-hints";
@@ -4159,18 +4162,10 @@ async function getBookingCustodiansHoldingKits(
         status: { in: [BookingStatus.ONGOING, BookingStatus.OVERDUE] },
         organizationId: { in: organizationIds },
       },
-      OR: [
-        { sourceKitId: { in: kitIds } },
-        { assetKitId: { in: [...kitIdByAssetKitId.keys()] } },
-        {
-          sourceKitId: null,
-          assetKitId: null,
-          asset: {
-            type: AssetType.INDIVIDUAL,
-            assetKits: { some: { kitId: { in: kitIds } } },
-          },
-        },
-      ],
+      ...sliceHoldsKitsWhere({
+        kitIds,
+        kitMembershipIds: [...kitIdByAssetKitId.keys()],
+      }),
     },
     // Several live bookings can list one kit at once, and the first slice per
     // kit names the custodian. Newest departure first makes that the booking

@@ -19,8 +19,9 @@
  *
  * Refusals reach the app as `{ error: { message } }`: 400 for an invalid
  * reason or date, a quantity-tracked asset or an archived asset; 409 for one
- * already out of service; 403 without the grant; 404 for an asset outside the
- * workspace (both methods).
+ * already out of service, or when the asset kept moving to another model while
+ * the request ran (try again); 403 without the grant; 404 for an asset outside
+ * the workspace (both methods).
  *
  * @see {@link file://./../../_layout+/assets.$assetId.tsx} the web intent
  * @see {@link file://./../../../modules/asset/out-of-service.server.ts}
@@ -133,7 +134,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
  * @returns The asset's new state and the model reservations it leaves short
  * @throws Never: failures are answered as `{ error: { message } }` with their
  *   status (400 for an invalid body or a refused asset, 403, 404, 409 when it
- *   is already out of service)
+ *   is already out of service or kept moving to another model)
  */
 export async function action({ request }: ActionFunctionArgs) {
   let userId: string | undefined;

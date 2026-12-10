@@ -148,8 +148,8 @@ vi.mock("~/database/db.server", () => {
     asset: { ...assetReads, updateMany: rootWrites.assetUpdateMany },
     note: { createMany: rootWrites.noteCreateMany },
     booking: { count: vi.fn(() => Promise.resolve(2)) },
-    // The asset's kit memberships, then those kits' memberships: none unless
-    // a case stages them.
+    // why: kit memberships are rows in the database. The asset's memberships,
+    // then those kits' memberships: none unless a case stages them.
     assetKit: { findMany: vi.fn(() => Promise.resolve([])) },
     $transaction: vi.fn(async (work: (tx: unknown) => Promise<unknown>) => {
       transaction.undo = [];

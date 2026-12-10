@@ -32,7 +32,11 @@ import {
 import type { ExtendedPrismaClient } from "~/database/db.server";
 import { db } from "~/database/db.server";
 import { recordEvents } from "~/modules/activity-event/service.server";
-import { SLICE_STILL_TO_GO_OUT } from "~/modules/booking/out-of-service-guard.server";
+import {
+  changedAtTheSameTimeError,
+  SLICE_STILL_TO_GO_OUT,
+} from "~/modules/booking/out-of-service-guard.server";
+import { sliceHoldsKitsWhere } from "~/modules/booking/slice-kit-attribution";
 import {
   findModelReservationsShortAfterArchive,
   lockAssetModelsForReservation,
@@ -741,7 +745,7 @@ function refusal(
  * names the kit (`sourceKitId`, or `assetKitId` for one of the kit's
  * memberships), or when it is a loose INDIVIDUAL asset that is itself a
  * member, the same attribution the departure guard reads
- * (`getKitIdsToAcquireBySlice`). Such a booking is not counted when the asset
+ * ({@link sliceHoldsKitsWhere}). Such a booking is not counted when the asset
  * already went out on it: the guard does not refuse a kit over a member that
  * booking sent out.
  *
@@ -787,18 +791,7 @@ export async function countActiveBookingsHoldingAsset({
       bookingAssets: {
         some: {
           ...SLICE_STILL_TO_GO_OUT,
-          OR: [
-            { sourceKitId: { in: kitIds } },
-            { assetKitId: { in: kitMembershipIds } },
-            {
-              assetKitId: null,
-              sourceKitId: null,
-              asset: {
-                type: AssetType.INDIVIDUAL,
-                assetKits: { some: { kitId: { in: kitIds } } },
-              },
-            },
-          ],
+          ...sliceHoldsKitsWhere({ kitIds, kitMembershipIds }),
         },
       },
       NOT: {
@@ -1071,13 +1064,10 @@ async function inLockedChange<T>(
       if (attempt >= LOCKED_CHANGE_ATTEMPTS) {
         // Another request kept moving the asset between models: a conflict
         // to retry, not a fault to report.
-        throw new ShelfError({
+        throw changedAtTheSameTimeError({
           cause,
-          title: "Changed at the same time",
           message: LOCKED_CHANGE_KEPT_MOVING,
           label,
-          status: 409,
-          shouldBeCaptured: false,
         });
       }
       current = cause.rows;

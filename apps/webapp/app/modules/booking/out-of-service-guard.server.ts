@@ -51,6 +51,7 @@ import type { OutOfServiceFix, OutOfServiceRefusedAction } from "@shelf/labels";
 import type { ExtendedPrismaClient } from "~/database/db.server";
 import { db } from "~/database/db.server";
 import { lockAssetsForArchiveGuard } from "~/modules/asset/archive-lock.server";
+import type { ErrorLabel } from "~/utils/error";
 import { ShelfError } from "~/utils/error";
 import type { OrgValidationTxClient } from "~/utils/org-validation.server";
 import { assertAssetsAreInService } from "~/utils/org-validation.server";
@@ -326,6 +327,35 @@ const LOCK_SET_ATTEMPTS = 3;
 export const LOCK_SET_KEPT_CHANGING =
   "This was changed by someone else at the same time. Nothing was saved. Please try again.";
 
+/**
+ * The error a retry loop throws when another request kept changing what it
+ * locks on every attempt: a 409 the caller can retry, not a fault, so it is
+ * not reported.
+ *
+ * @param args.cause - The last attempt's error
+ * @param args.message - What the caller hears
+ * @param args.label - The error label of the module that retried
+ * @returns The error to throw
+ */
+export function changedAtTheSameTimeError({
+  cause,
+  message,
+  label,
+}: {
+  cause: unknown;
+  message: string;
+  label: ErrorLabel;
+}): ShelfError {
+  return new ShelfError({
+    cause,
+    title: "Changed at the same time",
+    message,
+    label,
+    status: 409,
+    shouldBeCaptured: false,
+  });
+}
+
 /** The client an interactive transaction hands its callback. */
 type TransactionClient = Parameters<Parameters<typeof db.$transaction>[0]>[0];
 
@@ -352,13 +382,10 @@ export async function lockOrderedTransaction<T>(
     } catch (cause) {
       if (!(cause instanceof LockSetChangedError)) throw cause;
       if (attempt >= LOCK_SET_ATTEMPTS) {
-        throw new ShelfError({
+        throw changedAtTheSameTimeError({
           cause,
-          title: "Changed at the same time",
           message: LOCK_SET_KEPT_CHANGING,
           label: "Booking",
-          status: 409,
-          shouldBeCaptured: false,
         });
       }
     }

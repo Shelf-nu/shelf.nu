@@ -10,8 +10,9 @@
  * Response: { asset: { id, outOfServiceAt: null } }
  *
  * Refusals reach the app as `{ error: { message } }`: 400 for an archived
- * asset; 409 for one already in service; 403 without the grant; 404 for an asset
- * outside the workspace.
+ * asset; 409 for one already in service, or when the asset kept moving to
+ * another model while the request ran (try again); 403 without the grant; 404
+ * for an asset outside the workspace.
  *
  * @see {@link file://./../../_layout+/assets.$assetId.tsx} the web intent
  * @see {@link file://./asset.out-of-service.ts} taking it out
@@ -41,7 +42,7 @@ import { requiredError } from "~/utils/zod";
  * @returns The asset's new state
  * @throws Never: failures are answered as `{ error: { message } }` with their
  *   status (400 for an invalid body or a refused asset, 403, 404, 409 when it
- *   is already in service)
+ *   is already in service or kept moving to another model)
  */
 export async function action({ request }: ActionFunctionArgs) {
   let userId: string | undefined;

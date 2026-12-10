@@ -7813,8 +7813,12 @@ describe("checkoutBooking", () => {
  * ground the individual helpers already cover in their own describes.
  */
 describe("fulfilModelRequestsAndCheckout", () => {
+  /** The arguments of the first slice read, when a test made one. */
+  let firstSliceRead: unknown;
+
   beforeEach(() => {
     vitest.clearAllMocks();
+    firstSliceRead = undefined;
     // why: the out-of-service guard reads the booking's slices still to go
     // out inside the transaction, before every other `bookingAsset.findMany`
     // the tests below queue in call order. Answer it with no departures
@@ -7824,7 +7828,26 @@ describe("fulfilModelRequestsAndCheckout", () => {
     (db.bookingAsset.findMany as ReturnType<typeof vitest.fn>)
       .mockReset()
       .mockResolvedValue([])
-      .mockResolvedValueOnce([]);
+      .mockImplementationOnce((args: unknown) => {
+        firstSliceRead = args;
+        return Promise.resolve([]);
+      });
+  });
+
+  afterEach(() => {
+    // The chains below are queued in call order, so they hold only while the
+    // guard's read comes first. Say so plainly when it does not.
+    if (firstSliceRead === undefined) return;
+    expect(
+      firstSliceRead,
+      "the first slice read must be the out-of-service guard's"
+    ).toMatchObject({
+      where: {
+        bookingId: "booking-1",
+        booking: { organizationId: "org-1" },
+        checkedOutAt: null,
+      },
+    });
   });
 
   const mockFulfilParams = {
