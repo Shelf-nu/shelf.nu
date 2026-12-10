@@ -24,6 +24,7 @@ import {
 } from "~/modules/editor-v2/markdoc-utils";
 import {
   clearMentionCandidateCache,
+  forgetMentionCandidates,
   loadMentionCandidates,
   mentionOptionId,
   useMentionMenu,
@@ -145,6 +146,45 @@ describe("useMentionMenu", () => {
 
     await loadMentionCandidates(CONFIG.api, 61_000);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not keep a refused or failed answer, so the next editor asks again", async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { message: "Not allowed" } }), {
+        status: 403,
+      })
+    );
+
+    expect(await loadMentionCandidates(CONFIG.api, 0)).toEqual([]);
+    expect(await loadMentionCandidates(CONFIG.api, 1)).toEqual([
+      SAM,
+      ZOE,
+      ADMINS,
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("loads the list again in an open editor when it is forgotten", async () => {
+    const { hook } = await setup("hi");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    fetchMock.mockImplementation(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({ error: null, users: [SAM], groups: [] }),
+          { status: 200 }
+        )
+      )
+    );
+
+    act(() => {
+      forgetMentionCandidates(CONFIG.api);
+    });
+    // Let the reloaded list arrive.
+    await act(() => Promise.resolve());
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(hook.result.current.canKeepMention(ZOE.id)).toBe(false);
+    expect(hook.result.current.canKeepMention(SAM.id)).toBe(true);
   });
 
   it("asks again next time when the request failed", async () => {

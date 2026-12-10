@@ -4,16 +4,29 @@ import {
   createMentionNotifications,
   getBookingAdminsGroupUserIds,
   getBookingMentionPickerUserIds,
+  getMentionNames,
   queueNotifications,
 } from "~/modules/notification/service.server";
 import { ShelfError } from "~/utils/error";
 import {
   buildNoteContentWithMentions,
   isMentionUserId,
+  MENTION_GROUPS,
   mentionGroupFromPick,
 } from "~/utils/mention-markdoc";
 
 const label = "Booking";
+
+/**
+ * Names in a sentence: "Sam", "Sam and Zoe", "Sam, Zoe and Admins".
+ *
+ * @param names - The names, in order
+ * @returns The names joined for a sentence
+ */
+function joinNames(names: readonly string[]): string {
+  if (names.length <= 1) return names[0] ?? "";
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
 
 /**
  * Minimal Prisma surface the booking-note CREATE helpers need when run inside a
@@ -200,8 +213,10 @@ const MAX_SUBMITTED_MENTION_IDS = 50;
  * The editor sends the text with numbered placeholders (`@[0]`, `@[1]`) and
  * the user id each number stands for. Every id is checked against what this
  * author's picker offers on this booking, so an id sent by hand mentions
- * someone only if the picker would have offered them; any other placeholder
- * stays plain text and notifies nobody.
+ * someone only if the picker would have offered them. A chip for someone the
+ * picker no longer offers is refused with a 400 that names them, and nothing
+ * is written, so the author can fix the comment instead of it being stored
+ * with a placeholder in it.
  *
  * A placeholder may also stand for the `@Admins` group (`group:admins`). It is
  * accepted whenever the author may comment, and stored as a group tag. The
@@ -221,6 +236,8 @@ const MAX_SUBMITTED_MENTION_IDS = 50;
  * @param args.bookingId - The booking the comment is on
  * @param args.organizationId - The author's (validated) workspace
  * @returns The created note
+ * @throws {ShelfError} 400 naming who can no longer be mentioned, when a
+ *   submitted chip is for someone the picker no longer offers
  * @throws {ShelfError} 404 if the booking is not in `organizationId`
  */
 export async function createBookingComment({
@@ -268,6 +285,34 @@ export async function createBookingComment({
         })
       : Promise.resolve(null),
   ]);
+
+  // A chip for someone the picker no longer offers (the list was loaded a
+  // while ago, a role changed, a member left) is refused with a message,
+  // rather than stored as its `@[0]` placeholder text. Nothing is written.
+  const refusedUserIds = candidateUserIds.filter(
+    (id) => !allowedUserIds.includes(id)
+  );
+  const refusesAdmins = wantsAdmins && adminsUserIds === null;
+  if (refusedUserIds.length > 0 || refusesAdmins) {
+    const names = await getMentionNames({
+      organizationId,
+      userIds: refusedUserIds,
+    });
+    const who = [
+      ...refusedUserIds.map((id) => names[id]),
+      ...(refusesAdmins ? [MENTION_GROUPS.admins.name] : []),
+    ];
+    throw new ShelfError({
+      cause: null,
+      message: `${joinNames(
+        who
+      )} can no longer be mentioned here. Reload to update the list.`,
+      additionalData: { userId, bookingId, organizationId, refusedUserIds },
+      label,
+      status: 400,
+      shouldBeCaptured: false,
+    });
+  }
 
   const built = buildNoteContentWithMentions({
     content,
