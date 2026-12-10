@@ -317,7 +317,7 @@ function bookingWriteGate({
   roles: string[];
   booking: {
     status: BookingStatus;
-    creatorId: string | null;
+    creatorId: string;
     custodianUserId: string | null;
   };
   checkCustodianOnly: boolean;

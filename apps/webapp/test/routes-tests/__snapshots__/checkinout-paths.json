@@ -6084,7 +6084,7 @@
       "toggles-off|explicit-off": {
         "OWNER": {
           "custodianNotCreator": {
-            "DRAFT": "allowed",
+            "DRAFT": "denied",
             "RESERVED": "allowed",
             "ONGOING": "allowed",
             "OVERDUE": "allowed",
@@ -6102,7 +6102,7 @@
             "CANCELLED": "denied"
           },
           "neither": {
-            "DRAFT": "allowed",
+            "DRAFT": "denied",
             "RESERVED": "allowed",
             "ONGOING": "allowed",
             "OVERDUE": "allowed",
@@ -6113,7 +6113,7 @@
         },
         "ADMIN": {
           "custodianNotCreator": {
-            "DRAFT": "allowed",
+            "DRAFT": "denied",
             "RESERVED": "allowed",
             "ONGOING": "allowed",
             "OVERDUE": "allowed",
@@ -6131,7 +6131,7 @@
             "CANCELLED": "denied"
           },
           "neither": {
-            "DRAFT": "allowed",
+            "DRAFT": "denied",
             "RESERVED": "allowed",
             "ONGOING": "allowed",
             "OVERDUE": "allowed",
@@ -6142,7 +6142,7 @@
         },
         "MANAGER": {
           "custodianNotCreator": {
-            "DRAFT": "allowed",
+            "DRAFT": "denied",
             "RESERVED": "allowed",
             "ONGOING": "allowed",
             "OVERDUE": "allowed",
@@ -6160,7 +6160,7 @@
             "CANCELLED": "denied"
           },
           "neither": {
-            "DRAFT": "allowed",
+            "DRAFT": "denied",
             "RESERVED": "allowed",
             "ONGOING": "allowed",
             "OVERDUE": "allowed",
@@ -6171,7 +6171,7 @@
         },
         "SELF_SERVICE": {
           "custodianNotCreator": {
-            "DRAFT": "allowed",
+            "DRAFT": "denied",
             "RESERVED": "denied",
             "ONGOING": "allowed",
             "OVERDUE": "allowed",
@@ -6189,7 +6189,7 @@
             "CANCELLED": "denied"
           },
           "neither": {
-            "DRAFT": "allowed",
+            "DRAFT": "denied",
             "RESERVED": "denied",
             "ONGOING": "denied",
             "OVERDUE": "denied",
@@ -6229,7 +6229,7 @@
         },
         "SELF_SERVICE+ADMIN": {
           "custodianNotCreator": {
-            "DRAFT": "allowed",
+            "DRAFT": "denied",
             "RESERVED": "allowed",
             "ONGOING": "allowed",
             "OVERDUE": "allowed",
@@ -6247,7 +6247,7 @@
             "CANCELLED": "denied"
           },
           "neither": {
-            "DRAFT": "allowed",
+            "DRAFT": "denied",
             "RESERVED": "allowed",
             "ONGOING": "allowed",
             "OVERDUE": "allowed",
@@ -6258,7 +6258,7 @@
         },
         "ADMIN+SELF_SERVICE": {
           "custodianNotCreator": {
-            "DRAFT": "allowed",
+            "DRAFT": "denied",
             "RESERVED": "allowed",
             "ONGOING": "allowed",
             "OVERDUE": "allowed",
@@ -6276,7 +6276,7 @@
             "CANCELLED": "denied"
           },
           "neither": {
-            "DRAFT": "allowed",
+            "DRAFT": "denied",
             "RESERVED": "allowed",
             "ONGOING": "allowed",
             "OVERDUE": "allowed",
@@ -6287,7 +6287,7 @@
         },
         "SELF_SERVICE+MANAGER": {
           "custodianNotCreator": {
-            "DRAFT": "allowed",
+            "DRAFT": "denied",
             "RESERVED": "allowed",
             "ONGOING": "allowed",
             "OVERDUE": "allowed",
@@ -6305,7 +6305,7 @@
             "CANCELLED": "denied"
           },
           "neither": {
-            "DRAFT": "allowed",
+            "DRAFT": "denied",
             "RESERVED": "allowed",
             "ONGOING": "allowed",
             "OVERDUE": "allowed",
@@ -6316,7 +6316,7 @@
         },
         "MANAGER+SELF_SERVICE": {
           "custodianNotCreator": {
-            "DRAFT": "allowed",
+            "DRAFT": "denied",
             "RESERVED": "allowed",
             "ONGOING": "allowed",
             "OVERDUE": "allowed",
@@ -6334,7 +6334,7 @@
             "CANCELLED": "denied"
           },
           "neither": {
-            "DRAFT": "allowed",
+            "DRAFT": "denied",
             "RESERVED": "allowed",
             "ONGOING": "allowed",
             "OVERDUE": "allowed",
@@ -6347,7 +6347,7 @@
       "toggles-on|explicit-off": {
         "OWNER": {
           "neither": {
-            "DRAFT": "allowed",
+            "DRAFT": "denied",
             "RESERVED": "allowed",
             "ONGOING": "allowed",
             "OVERDUE": "allowed",
@@ -6358,7 +6358,7 @@
         },
         "ADMIN": {
           "neither": {
-            "DRAFT": "allowed",
+            "DRAFT": "denied",
             "RESERVED": "allowed",
             "ONGOING": "allowed",
             "OVERDUE": "allowed",
@@ -6369,7 +6369,7 @@
         },
         "MANAGER": {
           "neither": {
-            "DRAFT": "allowed",
+            "DRAFT": "denied",
             "RESERVED": "allowed",
             "ONGOING": "allowed",
             "OVERDUE": "allowed",
@@ -6380,7 +6380,7 @@
         },
         "SELF_SERVICE": {
           "neither": {
-            "DRAFT": "allowed",
+            "DRAFT": "denied",
             "RESERVED": "denied",
             "ONGOING": "denied",
             "OVERDUE": "denied",
@@ -6402,7 +6402,7 @@
         },
         "SELF_SERVICE+ADMIN": {
           "neither": {
-            "DRAFT": "allowed",
+            "DRAFT": "denied",
             "RESERVED": "allowed",
             "ONGOING": "allowed",
             "OVERDUE": "allowed",
@@ -6413,7 +6413,7 @@
         },
         "ADMIN+SELF_SERVICE": {
           "neither": {
-            "DRAFT": "allowed",
+            "DRAFT": "denied",
             "RESERVED": "allowed",
             "ONGOING": "allowed",
             "OVERDUE": "allowed",
@@ -6424,7 +6424,7 @@
         },
         "SELF_SERVICE+MANAGER": {
           "neither": {
-            "DRAFT": "allowed",
+            "DRAFT": "denied",
             "RESERVED": "allowed",
             "ONGOING": "allowed",
             "OVERDUE": "allowed",
@@ -6435,7 +6435,7 @@
         },
         "MANAGER+SELF_SERVICE": {
           "neither": {
-            "DRAFT": "allowed",
+            "DRAFT": "denied",
             "RESERVED": "allowed",
             "ONGOING": "allowed",
             "OVERDUE": "allowed",

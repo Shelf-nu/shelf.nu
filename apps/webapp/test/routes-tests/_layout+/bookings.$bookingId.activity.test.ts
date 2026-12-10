@@ -321,6 +321,47 @@ describe("bookings.$bookingId.activity action — organization scoping", () => {
     expect(bookingNoteService.createBookingNote).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["its custodian", "BASE", "user-attacker"],
+    ["an ADMIN", "ADMIN", "user-victim"],
+  ] as const)(
+    "rejects a POST from %s on a draft someone else created",
+    async (_label, role, custodianUserId) => {
+      vi.mocked(rolesServer.requirePermission).mockResolvedValue({
+        organizationId: "org-attacker",
+        organizations: [],
+        currentOrganization: {} as any,
+        role: {} as any,
+        userOrganizations: [],
+        canUseBarcodes: false,
+        canUseAudits: false,
+        access: accessFor([role]),
+      });
+      vi.mocked(db.booking.findFirst).mockResolvedValue({
+        id: "someone-elses-draft",
+        status: "DRAFT",
+        creatorId: "user-victim",
+        custodianUserId,
+        custodianTeamMember: null,
+      } as any);
+      vi.mocked(httpServer.getParams).mockReturnValue({
+        bookingId: "someone-elses-draft",
+      });
+      vi.mocked(httpServer.parseData).mockReturnValue({ content: "hi" });
+
+      const response = await action(
+        createActionArgs({
+          request: makeRequest("POST"),
+          params: { bookingId: "someone-elses-draft" },
+          context: mockContext,
+        })
+      );
+
+      expect((response as any).init?.status).toBe(403);
+      expect(bookingNoteService.createBookingNote).not.toHaveBeenCalled();
+    }
+  );
+
   /**
    * A booking assigned to the requester's team member before a user was
    * attached to it keeps `custodianUserId = NULL` forever — the index lists it

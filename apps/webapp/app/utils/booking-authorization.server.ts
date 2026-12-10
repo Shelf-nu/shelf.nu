@@ -171,7 +171,10 @@ interface ValidateBookingOwnershipParams {
     custodianUserId: string | null;
   };
   userId: string;
-  /** The caller's access; `bookings.writeAll` skips the ownership check. */
+  /**
+   * The caller's access. `bookings.writeAll` skips the creator-or-custodian
+   * check; someone else's draft is refused to every role.
+   */
   access: RoleAccess;
   /** Verb phrase for the refusal message ("check out", "cancel", ...). */
   action: string;

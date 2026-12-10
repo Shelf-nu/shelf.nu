@@ -40,7 +40,7 @@ const SOMEONE_ELSE = "user-victim";
 /** A booking past DRAFT, so the draft rule plays no part in a case. */
 const NOT_A_DRAFT = {
   status: BookingStatus.RESERVED,
-  creatorId: null,
+  creatorId: "user-creator",
 } as const;
 
 describe("canSeeBooking", () => {
@@ -187,7 +187,8 @@ describe("canSeeBooking", () => {
 /**
  * A booking reduced to the two columns both the clause and the gate read.
  */
-type BookingRow = { creatorId: string | null; custodianUserId: string | null };
+/** `creatorId` is required in the schema, so a row always has one. */
+type BookingRow = { creatorId: string; custodianUserId: string | null };
 
 /**
  * Evaluates the clause against a row, the way Postgres would.
@@ -275,8 +276,8 @@ describe("bookingWriteScopeClause", () => {
       row: { creatorId: SOMEONE_ELSE, custodianUserId: SOMEONE_ELSE },
     },
     {
-      label: "unassigned with no creator",
-      row: { creatorId: null, custodianUserId: null },
+      label: "created by someone else, unassigned",
+      row: { creatorId: SOMEONE_ELSE, custodianUserId: null },
     },
   ];
 

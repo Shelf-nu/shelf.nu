@@ -157,8 +157,9 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
 
     // Cross-user IDOR guard: `booking:create` is granted org-wide to
     // SELF_SERVICE/BASE, so without this a non-owner could add kits to another
-    // user's booking. No-op when `access.bookings.writeAll`. Mirrors the asset
-    // flow's guard in processBooking and the sibling adjust-asset-quantity
+    // user's booking. `writeAll` skips only the creator-or-custodian check;
+    // someone else's draft is refused to every role. Mirrors the asset flow's
+    // guard in processBooking and the sibling adjust-asset-quantity
     // route.
     validateBookingOwnership({
       booking: {

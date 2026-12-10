@@ -119,7 +119,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
      * `Role2PermissionMap`. Without this guard those roles can hit any
      * `bookingId` in the org and inflate or shrink the booked quantity
      * of another user's reservation (cross-user IDOR within the org).
-     * No-op when `access.bookings.writeAll`.
+     * `access.bookings.writeAll` skips only the creator-or-custodian check, not the draft rule.
      */
     validateBookingOwnership({
       booking: {

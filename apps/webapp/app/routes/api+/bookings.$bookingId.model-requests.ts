@@ -85,40 +85,33 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
     });
 
     /**
-     * `booking:update` is granted to SELF_SERVICE / BASE roles in
-     * `Role2PermissionMap`, so the permission check alone lets any user
-     * in the org reach this endpoint for any bookingId. Without an
-     * additional ownership check those roles could manipulate other
-     * users' model reservations (cross-user IDOR within the org).
-     *
-     * Mirrors the guard pattern used on the page-level booking routes
-     * (see `bookings.$bookingId.overview.tsx` and the calendar export). The
-     * lookup stays conditional so callers who write every booking skip it.
+     * `booking:update` alone lets any member reach this endpoint for any
+     * bookingId, so the ownership guard always runs: it holds every role to
+     * the draft rule (someone else's draft is never reached) and callers who
+     * do not write every booking also to their own bookings.
      */
-    if (!access.bookings.writeAll) {
-      const booking = await db.booking.findFirst({
-        where: { id: bookingId, organizationId },
-        select: { status: true, creatorId: true, custodianUserId: true },
-      });
+    const booking = await db.booking.findFirst({
+      where: { id: bookingId, organizationId },
+      select: { status: true, creatorId: true, custodianUserId: true },
+    });
 
-      if (!booking) {
-        throw new ShelfError({
-          cause: null,
-          title: "Not found",
-          message: "Booking not found.",
-          label: "Booking",
-          status: 404,
-          shouldBeCaptured: false,
-        });
-      }
-
-      validateBookingOwnership({
-        booking,
-        userId,
-        access,
-        action: "manage model reservations on",
+    if (!booking) {
+      throw new ShelfError({
+        cause: null,
+        title: "Not found",
+        message: "Booking not found.",
+        label: "Booking",
+        status: 404,
+        shouldBeCaptured: false,
       });
     }
+
+    validateBookingOwnership({
+      booking,
+      userId,
+      access,
+      action: "manage model reservations on",
+    });
 
     const formData = await request.formData();
 

@@ -33,8 +33,8 @@ import { enforceUserRateLimit } from "~/utils/rate-limit.server";
  * require the same — BASE has `booking:update` but NOT `booking:cancel`, so the
  * looser `update` gate would let a BASE user cancel via the API even though the
  * UI/permission map deny it). We also add the shared `validateBookingOwnership`
- * guard (no-op when the caller's access writes every booking; creator-or-
- * custodian otherwise) since the web relies on the page loader's read-filter
+ * guard (someone else's draft is refused to every role; otherwise a caller
+ * whose access does not write every booking must be creator or custodian) since the web relies on the page loader's read-filter
  * that a direct POST bypasses.
  * Mobile must never be more permissive than web.
  *
