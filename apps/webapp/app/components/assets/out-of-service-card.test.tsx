@@ -1,14 +1,15 @@
 /**
- * OutOfServiceCard, the asset page's block for an out-of-service asset: it
- * prints the state in words for every role (a touch screen cannot open the
- * badge's hover card) and offers "Put back in service" only to members
- * holding `asset: out-of-service`.
+ * OutOfServiceCard, the Overview sidebar card for an out-of-service asset: it
+ * says who took the asset out, when and why for every role (a touch screen
+ * cannot open the badge's hover card), folds a long reason behind "Show
+ * more", and offers "Put back in service" only to members holding
+ * `asset: out-of-service`.
  *
  * @see {@link file://./out-of-service-card.tsx}
  */
 import { OrganizationRoles } from "@prisma/client";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { withWorkspaceGrants } from "~/utils/permissions/member-roles";
 import { OutOfServiceCard } from "./out-of-service-card";
 
@@ -17,12 +18,6 @@ const caller = vi.hoisted(() => ({ roles: [] as string[] }));
 // why: the real hook reads the `_layout` route loader, which is not mounted
 vi.mock("~/hooks/use-organization-roles", () => ({
   useOrganizationRoles: () => caller.roles,
-}));
-
-// why: the details read the viewer's time zone from the root loader, which is
-// not mounted; pinned to UTC so "today" follows the pinned clock
-vi.mock("~/hooks/use-format-prefs", () => ({
-  useFormatPrefs: () => ({ timeZone: "UTC" }),
 }));
 
 // why: `DateS` reads the user's format preferences from the root loader;
@@ -43,7 +38,7 @@ vi.mock("./put-back-in-service-dialog", () => ({
 /** The card's focus target after a put-back, unused by these cases. */
 const noTarget = () => null;
 
-/** An asset taken out on 1 December, due back on 4 December. */
+/** An asset taken out on 1 December, expected back on 4 December. */
 const OUT_OF_SERVICE_ASSET = {
   id: "asset-1",
   title: "ZZ Camera",
@@ -54,18 +49,22 @@ const OUT_OF_SERVICE_ASSET = {
   outOfServiceBy: { displayName: "Sam Rivers", firstName: "Samuel" },
 };
 
-beforeEach(() => {
-  // why: "Overdue" compares the expected-back date with today
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(new Date("2026-12-05T12:00:00Z"));
-});
+/**
+ * Lays the reason out as taller than its three folded lines, which jsdom
+ * cannot measure: every element reports a scroll height above its box.
+ */
+function reasonRunsPastThreeLines() {
+  // why: jsdom lays nothing out, so both heights read 0 without this
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(120);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(60);
+}
 
 afterEach(() => {
-  vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe("OutOfServiceCard", () => {
-  it("prints the reason, since, by whom and the overdue expected-back date to a Base member, with no button", () => {
+  it("prints by whom, since when and the reason to a Base member, with no button", () => {
     caller.roles = [OrganizationRoles.BASE];
 
     render(
@@ -77,7 +76,7 @@ describe("OutOfServiceCard", () => {
 
     const card = screen.getByRole("region", { name: "Out of service" });
     expect(card).toHaveTextContent(
-      "ReasonLens crackedSince2026-12-01T09:30:00.000ZBySam RiversExpected back2026-12-04Overdue"
+      "By Sam Rivers on 2026-12-01T09:30:00.000Z. It can't be booked until it is back in service.Lens cracked"
     );
     expect(
       screen.queryByRole("button", { name: "Put back in service" })
@@ -148,7 +147,7 @@ describe("OutOfServiceCard", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("lets a long unbroken reason wrap inside its column", () => {
+  it("lets a long unbroken reason wrap inside the card", () => {
     caller.roles = [OrganizationRoles.BASE];
     const reason =
       "Sent for repair https://support.example.com/tickets/RMA20261203000123456789/details";
@@ -160,17 +159,51 @@ describe("OutOfServiceCard", () => {
       />
     );
 
-    // why: jsdom lays nothing out, so this pins the two classes that let the
-    // reason's column shrink below its longest word and break that word; the
-    // wrapping itself shows only in a browser
-    const reasonCell = screen.getByText(reason);
-    expect(reasonCell).toHaveClass("break-words");
-    expect(reasonCell.parentElement).toHaveClass(
-      "grid-cols-[auto_minmax(0,1fr)]"
-    );
+    // why: jsdom lays nothing out, so this pins the class that breaks the
+    // reason's longest word; the wrapping itself shows only in a browser
+    expect(screen.getByText(reason)).toHaveClass("break-words");
   });
 
-  it("leaves out who did it once that member is gone", () => {
+  it("offers no Show more for a reason that fits in three lines", () => {
+    caller.roles = [OrganizationRoles.BASE];
+
+    render(
+      <OutOfServiceCard
+        asset={OUT_OF_SERVICE_ASSET}
+        focusAfterPutBack={noTarget}
+      />
+    );
+
+    expect(screen.getByText("Lens cracked")).toHaveClass("line-clamp-3");
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
+
+  it("folds a reason longer than three lines and unfolds it on Show more", () => {
+    caller.roles = [OrganizationRoles.BASE];
+    reasonRunsPastThreeLines();
+
+    render(
+      <OutOfServiceCard
+        asset={OUT_OF_SERVICE_ASSET}
+        focusAfterPutBack={noTarget}
+      />
+    );
+    const reason = screen.getByText("Lens cracked");
+    const showMore = screen.getByRole("button", { name: "Show more" });
+    expect(showMore).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(showMore);
+
+    expect(reason).not.toHaveClass("line-clamp-3");
+    const showLess = screen.getByRole("button", { name: "Show less" });
+    expect(showLess).toHaveAttribute("aria-expanded", "true");
+
+    fireEvent.click(showLess);
+
+    expect(reason).toHaveClass("line-clamp-3");
+  });
+
+  it("says since when instead of by whom once that member is gone", () => {
     caller.roles = [OrganizationRoles.ADMIN];
 
     render(
@@ -180,9 +213,9 @@ describe("OutOfServiceCard", () => {
       />
     );
 
-    expect(
-      screen.getByRole("region", { name: "Out of service" })
-    ).not.toHaveTextContent("By");
+    const card = screen.getByRole("region", { name: "Out of service" });
+    expect(card).toHaveTextContent("Since 2026-12-01T09:30:00.000Z.");
+    expect(card).not.toHaveTextContent("By");
   });
 
   it("draws nothing for an asset in service or an archived one", () => {

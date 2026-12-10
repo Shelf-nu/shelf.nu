@@ -4,8 +4,8 @@
  * The facts of an asset's out-of-service state as a short list: why, since
  * when, by whom (where the caller fetched the person) and when it is expected
  * back, marked "Overdue" once that date has passed. Shared by the status
- * badge's hover card and the asset page's out-of-service card, so both read
- * the same way.
+ * badge's hover card. The asset page's header line reads the same expected-back
+ * date and "Overdue" mark through {@link useExpectedBack}.
  *
  * "Overdue" compares the expected-back calendar date with today in the
  * viewer's time zone, the zone the root loader resolves for every request, so
@@ -13,6 +13,7 @@
  *
  * @see {@link file://./asset-status-badge/asset-status-badge.tsx}
  * @see {@link file://./out-of-service-card.tsx}
+ * @see {@link file://./out-of-service-since.tsx}
  */
 import { outOfServiceIsOverdue, toOutOfServiceDateString } from "@shelf/labels";
 import { useFormatPrefs } from "~/hooks/use-format-prefs";
@@ -38,6 +39,46 @@ type OutOfServiceDetailsProps = {
   className?: string;
 };
 
+/** The expected-back date as the page prints it, and whether it has passed. */
+export type ExpectedBack = {
+  /** A bare `YYYY-MM-DD`, or null when no date was given. */
+  until: string | null;
+  /** Whether that date is before today in the viewer's time zone. */
+  overdue: boolean;
+};
+
+/**
+ * Reads the expected-back date and whether it is overdue, in the viewer's
+ * time zone.
+ *
+ * @param untilValue - The stored `outOfServiceUntil`, or null
+ * @returns See {@link ExpectedBack}
+ */
+export function useExpectedBack(
+  untilValue: Date | string | null
+): ExpectedBack {
+  const { timeZone } = useFormatPrefs();
+  // A bare `YYYY-MM-DD`: formatted field by field, never shifted by a zone.
+  const until = toOutOfServiceDateString(untilValue);
+  const overdue =
+    until !== null &&
+    outOfServiceIsOverdue({ until, today: getTodayInUserTimezone(timeZone) });
+  return { until, overdue };
+}
+
+/** The amber "Overdue" mark beside a passed expected-back date. */
+export function OverdueBadge() {
+  return (
+    <Badge
+      color={BADGE_COLORS.amber.bg}
+      textColor={BADGE_COLORS.amber.text}
+      withDot={false}
+    >
+      Overdue
+    </Badge>
+  );
+}
+
 /**
  * Lists the reason, since, by whom and expected-back date.
  *
@@ -48,12 +89,7 @@ export function OutOfServiceDetails({
   by,
   className,
 }: OutOfServiceDetailsProps) {
-  const { timeZone } = useFormatPrefs();
-  // A bare `YYYY-MM-DD`: formatted field by field, never shifted by a zone.
-  const until = toOutOfServiceDateString(fields.until);
-  const overdue =
-    until !== null &&
-    outOfServiceIsOverdue({ until, today: getTodayInUserTimezone(timeZone) });
+  const { until, overdue } = useExpectedBack(fields.until);
   const byName = by ? resolveUserDisplayName(by) : "";
 
   return (
@@ -89,15 +125,7 @@ export function OutOfServiceDetails({
           <dt className="text-gray-500">Expected back</dt>
           <dd className="flex flex-wrap items-center gap-2 text-gray-900">
             <DateS date={until} />
-            {overdue ? (
-              <Badge
-                color={BADGE_COLORS.amber.bg}
-                textColor={BADGE_COLORS.amber.text}
-                withDot={false}
-              >
-                Overdue
-              </Badge>
-            ) : null}
+            {overdue ? <OverdueBadge /> : null}
           </dd>
         </>
       ) : null}

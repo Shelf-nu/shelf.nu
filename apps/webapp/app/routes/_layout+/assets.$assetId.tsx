@@ -18,7 +18,8 @@ import {
   outOfServiceFieldsOf,
 } from "~/components/assets/asset-status-badge";
 import BookingActionsDropdown from "~/components/assets/booking-actions-dropdown";
-import { OutOfServiceCard } from "~/components/assets/out-of-service-card";
+import type { OutOfServiceOutletContext } from "~/components/assets/out-of-service-card";
+import { OutOfServiceSince } from "~/components/assets/out-of-service-since";
 
 import Header from "~/components/layout/header";
 import { RecordNavigation } from "~/components/layout/header/record-navigation";
@@ -701,7 +702,10 @@ export const links: LinksFunction = () => [
 
 export default function AssetDetailsPage() {
   const { asset } = useLoaderData<typeof loader>();
-  /** Where focus goes once a put-back from the out-of-service card removes it. */
+  /**
+   * Where focus goes once a put-back from the Overview tab's out-of-service
+   * card removes it: the page title, which every tab keeps.
+   */
   const titleRef = useRef<HTMLHeadingElement>(null);
 
   const roles = useOrganizationRoles();
@@ -727,6 +731,12 @@ export default function AssetDetailsPage() {
       ? [{ to: "reminders", content: "Reminders" }]
       : []),
   ];
+
+  /** The Overview tab draws the out-of-service card from this asset. */
+  const outletContext: OutOfServiceOutletContext = {
+    asset,
+    focusAfterPutBack: () => titleRef.current,
+  };
 
   const recordNavigation = useRecordNavigation({
     entity: "asset",
@@ -772,6 +782,7 @@ export default function AssetDetailsPage() {
                 Archived on <DateS date={asset.archivedAt} />
               </span>
             ) : null}
+            <OutOfServiceSince asset={asset} />
           </div>
         }
       >
@@ -781,13 +792,9 @@ export default function AssetDetailsPage() {
         <BookingActionsDropdown />
         <RecordNavigation navigation={recordNavigation} />
       </Header>
-      <OutOfServiceCard
-        asset={asset}
-        focusAfterPutBack={() => titleRef.current}
-      />
       <HorizontalTabs items={items} />
       <div>
-        <Outlet />
+        <Outlet context={outletContext} />
       </div>
     </div>
   );
