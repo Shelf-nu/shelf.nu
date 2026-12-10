@@ -380,24 +380,34 @@ export async function getNotificationInbox({
 }
 
 /**
- * Marks every unread notification the person has in a workspace as read.
- * When any row changes, their open tabs are told to fetch their count.
+ * Marks read every unread notification the person has in a workspace that
+ * existed when they last read their list: a row created after `listedAt` was
+ * never shown to them, so it stays unread (and keeps its email). When any
+ * row changes, their open tabs are told to fetch their count.
  *
  * @param args.userId - The signed-in person; only their own rows change
  * @param args.organizationId - Their current workspace
+ * @param args.listedAt - When the list they acted on was read (server time)
  * @returns How many rows became read
  * @throws {ShelfError} If the database write fails
  */
 export async function markAllNotificationsRead({
   userId,
   organizationId,
+  listedAt,
 }: {
   userId: string;
   organizationId: string;
+  listedAt: Date;
 }): Promise<number> {
   try {
     const { count } = await db.notification.updateMany({
-      where: { recipientUserId: userId, organizationId, readAt: null },
+      where: {
+        recipientUserId: userId,
+        organizationId,
+        readAt: null,
+        createdAt: { lte: listedAt },
+      },
       data: { readAt: new Date() },
     });
     if (count > 0) {

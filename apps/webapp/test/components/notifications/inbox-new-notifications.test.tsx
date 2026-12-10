@@ -219,6 +219,22 @@ describe("new notifications while the inbox is open", () => {
   });
 });
 
+describe("Mark all as read", () => {
+  it("sends the time the list on screen was read, so only those rows are marked", async () => {
+    renderInbox();
+    await screen.findByText("Comment n-1");
+
+    const forms = document.querySelectorAll<HTMLFormElement>(
+      'form[action="/notifications"]'
+    );
+    expect(forms.length).toBeGreaterThan(0);
+    for (const form of forms) {
+      expect(new FormData(form).get("intent")).toBe("markAll");
+      expect(new FormData(form).get("listedAt")).toBe("1000");
+    }
+  });
+});
+
 describe("the inbox page layout", () => {
   it("is a list of notifications, without a table header or a count line", async () => {
     renderInbox();

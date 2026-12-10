@@ -349,17 +349,24 @@ describe("toNotificationExcerpt", () => {
 });
 
 describe("markAllNotificationsRead", () => {
-  it("marks only the caller's unread rows in the workspace and tells their tabs", async () => {
+  it("marks only the caller's unread rows in the workspace that existed when the list was read, and tells their tabs", async () => {
     vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 3 });
+    const listedAt = new Date("2026-12-01T10:00:00.000Z");
 
     const marked = await markAllNotificationsRead({
       userId: READER,
       organizationId: ORG,
+      listedAt,
     });
 
     expect(marked).toBe(3);
     expect(db.notification.updateMany).toHaveBeenCalledWith({
-      where: { recipientUserId: READER, organizationId: ORG, readAt: null },
+      where: {
+        recipientUserId: READER,
+        organizationId: ORG,
+        readAt: null,
+        createdAt: { lte: listedAt },
+      },
       data: { readAt: expect.any(Date) },
     });
     expect(publishNotificationsChanged).toHaveBeenCalledWith({
@@ -372,7 +379,11 @@ describe("markAllNotificationsRead", () => {
   it("tells no tab when nothing changed", async () => {
     vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 0 });
 
-    await markAllNotificationsRead({ userId: READER, organizationId: ORG });
+    await markAllNotificationsRead({
+      userId: READER,
+      organizationId: ORG,
+      listedAt: new Date(),
+    });
 
     expect(publishNotificationsChanged).not.toHaveBeenCalled();
   });

@@ -76,6 +76,7 @@ import {
 import { getParamsValues } from "~/utils/list";
 import { timeAgo } from "~/utils/time-ago";
 import { tw } from "~/utils/tw";
+import { requiredNumberFromString } from "~/utils/zod-numeric";
 
 /** The path the row and "Mark all" calls post to. */
 const NOTIFICATIONS_ACTION_PATH = "/notifications";
@@ -91,7 +92,14 @@ export const NotificationsActionSchema = z.discriminatedUnion("intent", [
     intent: z.literal("markRead"),
     notificationId: z.string().min(1).max(64),
   }),
-  z.object({ intent: z.literal("markAll") }),
+  // `listedAt`: when the list the reader acted on was read; only rows that
+  // existed then are marked.
+  z.object({
+    intent: z.literal("markAll"),
+    listedAt: requiredNumberFromString({ fieldName: "List time" }).pipe(
+      z.number().int().nonnegative()
+    ),
+  }),
 ]);
 
 export const meta: MetaFunction = () => [
@@ -191,7 +199,11 @@ export async function action({ context, request }: ActionFunctionArgs) {
 
     const marked =
       parsed.intent === "markAll"
-        ? await markAllNotificationsRead({ userId, organizationId })
+        ? await markAllNotificationsRead({
+            userId,
+            organizationId,
+            listedAt: new Date(parsed.listedAt),
+          })
         : await markNotificationsRead({
             userId,
             organizationId,
@@ -316,10 +328,12 @@ function MarkAllReadButton() {
   const fetcher = useFetcher({ key: "mark-all-notifications-read" });
   const disabled = useDisabled(fetcher);
   const unread = useUnreadNotificationCount();
+  const { listedAt } = useLoaderData<typeof loader>();
 
   return (
     <fetcher.Form method="post" action={NOTIFICATIONS_ACTION_PATH}>
       <input type="hidden" name="intent" value="markAll" />
+      <input type="hidden" name="listedAt" value={listedAt} />
       <Button
         type="submit"
         variant="secondary"
