@@ -4,7 +4,15 @@ import {
   Prisma,
   type AssetIndexSettings,
 } from "@prisma/client";
-import { describe, expect, it, vi, vitest, beforeEach } from "vitest";
+import {
+  describe,
+  expect,
+  it,
+  vi,
+  vitest,
+  beforeEach,
+  onTestFinished,
+} from "vitest";
 import { createCustomField } from "@factories";
 import { URL_SHAPED_VALUE, expectValueOnlyInTag } from "@helpers/note-tags";
 import { extractStoragePath } from "~/components/assets/asset-image/utils";
@@ -32,6 +40,7 @@ import {
 } from "~/modules/consumption-log/low-stock.server";
 import { lockAssetForQuantityUpdate } from "~/modules/consumption-log/quantity-lock.server";
 import { createConsumptionLog } from "~/modules/consumption-log/service.server";
+import type { StockState } from "~/modules/consumption-log/stock-ledger";
 import {
   readStockState,
   recordStockChanges,
@@ -47,7 +56,7 @@ import { getQr } from "~/modules/qr/service.server";
 import { CUSTODY_FILTER_REFUSED } from "~/utils/custody-filter";
 import { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
-import { createSignedUrl } from "~/utils/storage.server";
+import { createSignedUrl, parseFileFormData } from "~/utils/storage.server";
 import { resolveAssetIdsForBulkOperation } from "./bulk-operations-helper.server";
 import { bookableListScopeWhere } from "./list-scope.server";
 import {
@@ -63,6 +72,10 @@ import {
   unarchiveAsset,
   updateAssetBookingAvailability,
   updateAssetMainImage,
+  discardUnsavedAssetMainImage,
+  commitAssetMainImage,
+  deleteOtherImages,
+  uploadAssetMainImage,
   bulkAssignAssetTags,
   bulkCheckInAssets,
   bulkCheckOutAssets,
@@ -91,6 +104,7 @@ import {
   uploadDuplicateAssetMainImage,
   bulkUpdateAssetMinQuantity,
 } from "./service.server";
+import type { UpdateAssetPayload } from "./types";
 import { buildLowStockWhere } from "./utils.server";
 
 // why: isolating asset service logic from actual database operations
@@ -160,6 +174,12 @@ vitest.mock("~/database/db.server", () => ({
     tag: {
       findMany: vitest.fn().mockResolvedValue([]),
     },
+    // why: `createAsset` proves a kit id belongs to the org before attaching
+    // the asset to it. [] = no such kit; a test that creates into a kit
+    // overrides it.
+    kit: {
+      findMany: vitest.fn().mockResolvedValue([]),
+    },
     // why: the bulk paths write their per-asset system notes inside the same
     // transaction as the mutation, so the delegate has to exist for the tx
     // body to run at all.
@@ -175,6 +195,12 @@ vitest.mock("~/database/db.server", () => ({
     barcode: {
       updateMany: vitest.fn().mockResolvedValue({ count: 0 }),
       deleteMany: vitest.fn().mockResolvedValue({ count: 0 }),
+      // why: updateAsset checks submitted barcode values against the ones the
+      // workspace already holds before it writes anything.
+      findMany: vitest.fn().mockResolvedValue([]),
+      // why: updateAsset writes new barcodes inside its transaction; the
+      // tests assert when that write runs, not what the row holds.
+      create: vitest.fn().mockResolvedValue({}),
     },
     // why: checkOutQuantity finds/creates/increments the operator-allocated
     // custody row; releaseQuantity finds it then deletes or decrements by
@@ -459,6 +485,9 @@ vitest.mock("~/utils/storage.server", async () => {
   return {
     ...actual,
     createSignedUrl: vitest.fn(),
+    // why: reads the multipart upload and writes it to storage; the image
+    // tests hand back the stored paths directly. Real behaviour by default.
+    parseFileFormData: vitest.fn(actual.parseFileFormData as never),
   };
 });
 
@@ -1134,7 +1163,8 @@ describe("uploadDuplicateAssetMainImage", () => {
     const result = await uploadDuplicateAssetMainImage(
       "https://example.supabase.co/storage/v1/object/sign/assets/user-1/asset-1/main-image-123?token=abc",
       "asset-1",
-      "user-1"
+      "user-1",
+      "org-1"
     );
 
     expect(result).toBe("signed-url");
@@ -1188,7 +1218,8 @@ describe("uploadDuplicateAssetMainImage", () => {
       uploadDuplicateAssetMainImage(
         "https://example.supabase.co/storage/v1/object/sign/assets/user-1/asset-1/main-image-123?token=abc",
         "asset-1",
-        "user-1"
+        "user-1",
+        "org-1"
       )
     ).rejects.toBeInstanceOf(ShelfError);
 
@@ -2909,6 +2940,146 @@ describe("updateAsset cross-org guards", () => {
   });
 });
 
+describe("createAsset custody for a custodian", () => {
+  beforeEach(() => {
+    vitest.clearAllMocks();
+    // why: createAsset proves the custodian belongs to the org before
+    // connecting it; a hit is how the org-scoped lookup says it does.
+    vi.mocked(db.teamMember.findFirst).mockResolvedValue({
+      id: "tm-sam",
+    } as never);
+  });
+
+  /** The custody `createAsset` asked Prisma to create with the asset. */
+  function createdCustody() {
+    const [{ data }] = vi.mocked(db.asset.create).mock.calls[0] as unknown as [
+      { data: { custody?: { create: Record<string, unknown> } } },
+    ];
+    return data.custody?.create;
+  }
+
+  it("gives the custodian every unit of a quantity-tracked asset", async () => {
+    await createAsset({
+      title: "Chairs",
+      description: "",
+      userId: "user-1",
+      categoryId: null,
+      valuation: null,
+      organizationId: "org-1",
+      custodian: "tm-sam",
+      type: "QUANTITY_TRACKED",
+      consumptionType: "TWO_WAY",
+      quantity: 40,
+    });
+
+    // Without a quantity the column default of 1 would apply, leaving 39 of
+    // the 40 units free.
+    expect(createdCustody()).toEqual({
+      custodian: { connect: { id: "tm-sam" } },
+      quantity: 40,
+    });
+  });
+
+  it("takes the units from the location the asset is created at", async () => {
+    // why: the location is org-checked before the asset is created; a hit is
+    // how the lookup says it belongs to the workspace.
+    vi.mocked(db.location.findFirst).mockResolvedValue({
+      id: "loc-store",
+    } as never);
+    onTestFinished(() => {
+      vi.mocked(db.location.findFirst).mockResolvedValue(null);
+    });
+
+    await createAsset({
+      title: "Chairs",
+      description: "",
+      userId: "user-1",
+      categoryId: null,
+      valuation: null,
+      organizationId: "org-1",
+      custodian: "tm-sam",
+      type: "QUANTITY_TRACKED",
+      consumptionType: "TWO_WAY",
+      quantity: 40,
+      locationId: "loc-store",
+    });
+
+    expect(createdCustody()).toEqual({
+      custodian: { connect: { id: "tm-sam" } },
+      quantity: 40,
+      location: { connect: { id: "loc-store" } },
+    });
+  });
+
+  it("gives no direct custody to an asset created into a kit", async () => {
+    // why: the kit is org-checked before the asset is attached to it; a hit
+    // is how the lookup says it belongs to the workspace.
+    vi.mocked(db.kit.findMany).mockResolvedValue([{ id: "kit-1" }] as never);
+    onTestFinished(() => {
+      vi.mocked(db.kit.findMany).mockResolvedValue([]);
+    });
+
+    await createAsset({
+      title: "Chairs",
+      description: "",
+      userId: "user-1",
+      categoryId: null,
+      valuation: null,
+      organizationId: "org-1",
+      custodian: "tm-sam",
+      kitId: "kit-1",
+      type: "QUANTITY_TRACKED",
+      consumptionType: "TWO_WAY",
+      quantity: 40,
+    });
+
+    // The kit slice holds all 40 units; a second hold on them would leave
+    // the pool 40 units short.
+    expect(createdCustody()).toBeUndefined();
+  });
+
+  it("refuses a custodian from outside the workspace", async () => {
+    // why: a miss is how the org-scoped lookup says the team member is not
+    // in this workspace.
+    vi.mocked(db.teamMember.findFirst).mockResolvedValue(null);
+
+    await expect(
+      createAsset({
+        title: "Chairs",
+        description: "",
+        userId: "user-1",
+        categoryId: null,
+        valuation: null,
+        organizationId: "org-1",
+        custodian: "tm-other-org",
+        type: "QUANTITY_TRACKED",
+        consumptionType: "TWO_WAY",
+        quantity: 40,
+      })
+    ).rejects.toMatchObject({
+      message: "The selected team member could not be found in your workspace.",
+    });
+    expect(db.asset.create).not.toHaveBeenCalled();
+  });
+
+  it("leaves an individual asset's custody at its one unit", async () => {
+    await createAsset({
+      title: "Sofa",
+      description: "",
+      userId: "user-1",
+      categoryId: null,
+      valuation: null,
+      organizationId: "org-1",
+      custodian: "tm-sam",
+      type: "INDIVIDUAL",
+    });
+
+    expect(createdCustody()).toEqual({
+      custodian: { connect: { id: "tm-sam" } },
+    });
+  });
+});
+
 describe("createAsset cross-org guards", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
@@ -3962,6 +4133,358 @@ describe("updateAsset location activity", () => {
       ],
       ["loc-old", `${john} removed 6 pcs of ${penLink} from ${oldLoc}.`],
     ]);
+  });
+});
+
+describe("updateAsset barcode check before the write", () => {
+  beforeEach(() => {
+    vitest.clearAllMocks();
+  });
+
+  /** An edit-form save that submits one barcode. */
+  function barcodePayload(
+    value: string,
+    barcodeId?: string
+  ): UpdateAssetPayload {
+    return {
+      id: "asset-1",
+      userId: "user-1",
+      organizationId: "org-A",
+      barcodes: [{ id: barcodeId, type: "Code128", value }],
+      mainImage: "https://storage.test/signed/main-image-200.jpg",
+      request: new Request("http://localhost/assets/asset-1/edit"),
+    };
+  }
+
+  it("refuses a value another asset holds before anything is written", async () => {
+    // @ts-expect-error mock setup
+    db.barcode.findMany.mockResolvedValueOnce([
+      {
+        value: "ABC123",
+        assetId: "asset-other",
+        kitId: null,
+        asset: { title: "Other asset" },
+        kit: null,
+      },
+    ]);
+
+    await expect(updateAsset(barcodePayload("ABC123"))).rejects.toMatchObject({
+      status: 400,
+    });
+
+    expect(db.$transaction).not.toHaveBeenCalled();
+    expect(db.asset.update).not.toHaveBeenCalled();
+  });
+
+  it("refuses a barcode id this asset does not hold before anything is written", async () => {
+    // The ownership read finds no barcode with that id on this asset.
+    // @ts-expect-error mock setup
+    db.barcode.findMany.mockResolvedValueOnce([]);
+
+    await expect(
+      updateAsset(barcodePayload("NEW123", "barcode-of-another-asset"))
+    ).rejects.toMatchObject({ status: 400, title: "Barcode not found" });
+
+    expect(db.barcode.findMany).toHaveBeenCalledWith({
+      where: {
+        id: { in: ["barcode-of-another-asset"] },
+        organizationId: "org-A",
+        assetId: "asset-1",
+      },
+      select: { id: true },
+    });
+    expect(db.$transaction).not.toHaveBeenCalled();
+    expect(db.asset.update).not.toHaveBeenCalled();
+  });
+
+  it("writes the barcodes inside the asset's transaction", async () => {
+    let insideTransaction = false;
+    const createdInside: boolean[] = [];
+    vi.mocked(db.$transaction).mockImplementationOnce(((
+      callback: (tx: unknown) => unknown
+    ) => {
+      insideTransaction = true;
+      return Promise.resolve(callback(db)).finally(() => {
+        insideTransaction = false;
+      });
+    }) as never);
+    // why: records whether the barcode row is written while the asset's
+    // transaction callback is still running.
+    vi.mocked(db.barcode.create).mockImplementationOnce((() => {
+      createdInside.push(insideTransaction);
+      return Promise.resolve({});
+    }) as never);
+    (db.asset.update as ReturnType<typeof vitest.fn>).mockResolvedValueOnce({
+      id: "asset-1",
+      title: "Camera",
+      type: "INDIVIDUAL",
+      assetLocations: [],
+    });
+
+    await updateAsset(barcodePayload("NEW123"));
+
+    expect(createdInside).toEqual([true]);
+  });
+
+  it("names the item holding a value another save took inside the transaction", async () => {
+    const clash = Object.assign(new Error("Unique constraint failed"), {
+      code: "P2002",
+      meta: { target: ["value"] },
+    });
+    vi.mocked(db.barcode.create).mockRejectedValueOnce(clash as never);
+    (db.asset.update as ReturnType<typeof vitest.fn>).mockResolvedValueOnce({
+      id: "asset-1",
+      title: "Camera",
+      type: "INDIVIDUAL",
+      assetLocations: [],
+    });
+    // The pre-check finds the value free; by the write another asset holds it.
+    vi.mocked(db.barcode.findMany)
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          value: "NEW123",
+          assetId: "asset-other",
+          kitId: null,
+          asset: { title: "Other asset" },
+          kit: null,
+        },
+      ] as never);
+
+    await expect(updateAsset(barcodePayload("NEW123"))).rejects.toMatchObject({
+      message:
+        "Some barcode values are already in use. Please use unique values.",
+    });
+  });
+
+  it("refuses a value that does not fit its type before anything is written", async () => {
+    await expect(updateAsset(barcodePayload("A"))).rejects.toMatchObject({
+      status: 400,
+    });
+
+    expect(db.$transaction).not.toHaveBeenCalled();
+    expect(db.asset.update).not.toHaveBeenCalled();
+  });
+});
+
+describe("updateAsset multi-placement location guard", () => {
+  beforeEach(() => {
+    vitest.clearAllMocks();
+    // `clearAllMocks` only resets call history, not queued `*Once`
+    // values. Reset the findUnique mock so any leftover queue from a
+    // prior test can't bleed into the kit-guard fetch here.
+    vi.mocked(db.asset.findUnique).mockReset();
+    vi.mocked(db.asset.findUnique).mockResolvedValue(null);
+    (db.asset.update as ReturnType<typeof vitest.fn>).mockResolvedValue({
+      id: "pool-1",
+      type: "QUANTITY_TRACKED",
+      quantity: 14,
+      assetLocations: [],
+    });
+    // The post-transaction re-read feeds the location-change notes, which
+    // render the asset's title: a bare `{}` would crash the markdoc
+    // wrappers instead of exercising the placement path.
+    (
+      db.asset.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+    ).mockResolvedValue({
+      id: "pool-1",
+      title: "Pool",
+      type: "QUANTITY_TRACKED",
+      quantity: 14,
+      unitOfMeasure: "units",
+      assetLocations: [],
+    });
+    (
+      db.assetLocation.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValue([]);
+  });
+
+  /**
+   * Typed payload factory for the guard tests: the location fields an
+   * edit-form style submission carries, plus the fields
+   * `UpdateAssetPayload` requires. Building payloads through the type
+   * keeps the fixtures honest when the contract changes, instead of
+   * opting out of it with an untyped assertion.
+   */
+  function poolLocationPayload(
+    overrides: Partial<UpdateAssetPayload> = {}
+  ): UpdateAssetPayload {
+    return {
+      id: "pool-1",
+      userId: "user-1",
+      organizationId: "org-A",
+      newLocationId: "loc-d",
+      currentLocationId: "loc-a",
+      request: new Request("http://localhost/assets/pool-1/edit"),
+      ...overrides,
+    };
+  }
+
+  /** Typed stock state for the 14-unit pool, placed as given. */
+  function poolStockState(placed: [string, number][]): StockState {
+    return {
+      total: 14,
+      placed: new Map(placed),
+      ledgerStartedAt: new Date("2026-10-01T00:00:00.000Z"),
+    };
+  }
+
+  /** Kit-guard fetch result for a 14-unit pool placed 5 / 5 / 4. */
+  function mockMultiPlacedPool() {
+    (db.asset.findUnique as ReturnType<typeof vitest.fn>).mockResolvedValueOnce(
+      {
+        type: "QUANTITY_TRACKED",
+        quantity: 14,
+        assetKits: [],
+        assetLocations: [
+          { id: "placement-a" },
+          { id: "placement-b" },
+          { id: "placement-c" },
+        ],
+      }
+    );
+  }
+
+  it("refuses a quantity-less location change for a pool placed at multiple locations", async () => {
+    // The asset edit form (and the companion edit screen) submit only
+    // `newLocationId` / `currentLocationId`, with no per-location quantity
+    // and no warning. The placement rewrite would delete every manual
+    // placement and put all 14 units at the new location.
+    mockMultiPlacedPool();
+
+    await expect(updateAsset(poolLocationPayload())).rejects.toMatchObject({
+      status: 400,
+      title: "Asset is placed at multiple locations",
+    });
+
+    // Only manual placements count toward the guard: the guard fetch
+    // scopes `assetLocations` to `assetKitId: null`, so kit-driven rows
+    // are never counted.
+    expect(db.asset.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({
+          assetLocations: {
+            where: { assetKitId: null },
+            select: { id: true },
+          },
+        }),
+      })
+    );
+
+    // The refusal fires before the transaction, so nothing is written.
+    expect(db.asset.update).not.toHaveBeenCalled();
+    expect(db.assetLocation.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it("still allows the update-location dialog path, which warns and submits an explicit quantity", async () => {
+    mockMultiPlacedPool();
+    (db.location.findFirst as ReturnType<typeof vitest.fn>).mockResolvedValue({
+      id: "loc-d",
+      name: "Storage D",
+    });
+    (
+      lockAssetForQuantityUpdate as ReturnType<typeof vitest.fn>
+    ).mockResolvedValue({
+      id: "pool-1",
+      organizationId: "org-A",
+      type: "QUANTITY_TRACKED",
+      quantity: 14,
+      title: "Pool",
+      unitOfMeasure: "units",
+    });
+    vi.mocked(readStockState).mockResolvedValueOnce(
+      poolStockState([
+        ["loc-a", 5],
+        ["loc-b", 5],
+        ["loc-c", 4],
+      ])
+    );
+
+    await updateAsset(poolLocationPayload({ newLocationQuantity: 14 }));
+
+    expect(db.asset.update).toHaveBeenCalled();
+    expect(db.assetLocation.deleteMany).toHaveBeenCalled();
+  });
+
+  it("still allows a quantity-less location change for a pool placed at a single location", async () => {
+    (db.asset.findUnique as ReturnType<typeof vitest.fn>).mockResolvedValueOnce(
+      {
+        type: "QUANTITY_TRACKED",
+        quantity: 14,
+        assetKits: [],
+        assetLocations: [{ id: "placement-a" }],
+      }
+    );
+    (db.location.findFirst as ReturnType<typeof vitest.fn>).mockResolvedValue({
+      id: "loc-d",
+      name: "Storage D",
+    });
+    (
+      lockAssetForQuantityUpdate as ReturnType<typeof vitest.fn>
+    ).mockResolvedValue({
+      id: "pool-1",
+      organizationId: "org-A",
+      type: "QUANTITY_TRACKED",
+      quantity: 14,
+      title: "Pool",
+      unitOfMeasure: "units",
+    });
+    vi.mocked(readStockState).mockResolvedValueOnce(
+      poolStockState([["loc-a", 14]])
+    );
+
+    await updateAsset(poolLocationPayload());
+
+    expect(db.asset.update).toHaveBeenCalled();
+    // The guard fetch counts manual placements only, same as in the
+    // refusal case above.
+    expect(db.asset.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({
+          assetLocations: {
+            where: { assetKitId: null },
+            select: { id: true },
+          },
+        }),
+      })
+    );
+  });
+
+  it("allows a quantity-less location change for an individual asset placed at several locations", async () => {
+    // The guard counts placements only for QUANTITY_TRACKED pools. An
+    // INDIVIDUAL asset has a single location by definition, so several
+    // placement rows in its fetch result must not refuse the change.
+    (db.asset.findUnique as ReturnType<typeof vitest.fn>).mockResolvedValueOnce(
+      {
+        type: "INDIVIDUAL",
+        quantity: null,
+        assetKits: [],
+        assetLocations: [
+          { id: "placement-a" },
+          { id: "placement-b" },
+          { id: "placement-c" },
+        ],
+      }
+    );
+    (db.location.findFirst as ReturnType<typeof vitest.fn>).mockResolvedValue({
+      id: "loc-d",
+      name: "Storage D",
+    });
+    (
+      lockAssetForQuantityUpdate as ReturnType<typeof vitest.fn>
+    ).mockResolvedValue({
+      id: "pool-1",
+      organizationId: "org-A",
+      type: "INDIVIDUAL",
+      quantity: null,
+      title: "Pool",
+      unitOfMeasure: null,
+    });
+
+    await updateAsset(poolLocationPayload());
+
+    expect(db.asset.update).toHaveBeenCalled();
   });
 });
 
@@ -7281,6 +7804,42 @@ describe("placeUnplacedUnits", () => {
   });
 });
 
+describe("getAssets sort", () => {
+  const findManyMock = vi.mocked(db.asset.findMany);
+
+  beforeEach(() => {
+    findManyMock.mockReset().mockResolvedValue([]);
+  });
+
+  /** Runs getAssets with the given sort and returns the orderBy it used. */
+  async function orderByFor(orderBy: string, orderDirection: string) {
+    await getAssets({
+      organizationId: "org_1",
+      custodySearchScope: "all",
+      page: 1,
+      perPage: 20,
+      // The URL can carry any string; these casts stand in for that input.
+      orderBy: orderBy as never,
+      orderDirection: orderDirection as never,
+    });
+    return findManyMock.mock.calls[0][0]!.orderBy;
+  }
+
+  it("sorts by a listed column, then id", async () => {
+    expect(await orderByFor("title", "asc")).toEqual([
+      { title: "asc" },
+      { id: "asc" },
+    ]);
+  });
+
+  it("falls back to the creation date for an unlisted column or direction", async () => {
+    expect(await orderByFor("passwordHash", "sideways")).toEqual([
+      { createdAt: "desc" },
+      { id: "asc" },
+    ]);
+  });
+});
+
 describe("getAssets low-stock filter", () => {
   const findManyMock = vi.mocked(db.asset.findMany);
 
@@ -9524,5 +10083,368 @@ describe("getAdvancedPaginatedAndFilterableAssets - unknown filter value", () =>
       message: expect.stringContaining('Unknown status "ARCHIVED"'),
     });
     expect(db.$queryRaw).not.toHaveBeenCalled();
+  });
+});
+
+/** An image stored by `uploadAssetMainImage` and not yet saved on the asset. */
+const UPLOADED_MAIN_IMAGE = {
+  mainImage: "https://storage.test/signed/user-1/asset-1/main-image-200.jpg",
+  thumbnailImage: null,
+  mainImageExpiration: new Date("2026-12-07T00:00:00Z"),
+  path: "user-1/asset-1/main-image-200.jpg",
+  thumbnailPath: "user-1/asset-1/main-image-200-thumbnail.jpg",
+};
+
+/**
+ * Stubs the `assets` bucket. `list` returns the uploader's folder: the new
+ * upload plus one older image it replaces.
+ */
+function stubAssetsBucket({
+  removeError = null,
+}: { removeError?: Error | null } = {}) {
+  const remove = vitest
+    .fn()
+    .mockResolvedValue({ data: null, error: removeError });
+  const list = vitest.fn().mockResolvedValue({
+    data: [
+      { name: "main-image-200.jpg" },
+      { name: "main-image-200-thumbnail.jpg" },
+      { name: "main-image-100.jpg" },
+    ],
+    error: null,
+  });
+  // @ts-expect-error mock setup
+  getSupabaseAdmin.mockReturnValue({
+    storage: { from: () => ({ remove, list }) },
+  });
+  return { remove, list };
+}
+
+/** The asset row `discardUnsavedAssetMainImage` reads. */
+function assetShows(mainImage: string | null) {
+  // @ts-expect-error mock setup
+  db.asset.findFirst.mockResolvedValueOnce({ mainImage });
+}
+
+describe("uploadAssetMainImage", () => {
+  beforeEach(() => {
+    vitest.clearAllMocks();
+    // @ts-expect-error mock setup
+    createSignedUrl.mockImplementation(({ filename }: { filename: string }) =>
+      Promise.resolve(`signed:${filename}`)
+    );
+  });
+
+  const request = () =>
+    new Request("http://localhost/assets/asset-1/edit", { method: "POST" });
+
+  it("returns the stored image and its thumbnail without writing the asset", async () => {
+    const form = new FormData();
+    form.set(
+      "mainImage",
+      JSON.stringify({
+        originalPath: "user-1/asset-1/main-image-200.jpg",
+        thumbnailPath: "user-1/asset-1/main-image-200-thumbnail.jpg",
+      })
+    );
+    vitest.mocked(parseFileFormData).mockResolvedValueOnce(form);
+
+    const upload = await uploadAssetMainImage({
+      request: request(),
+      assetId: "asset-1",
+      userId: "user-1",
+      organizationId: "org-1",
+    });
+
+    expect(upload).toMatchObject({
+      mainImage: "signed:user-1/asset-1/main-image-200.jpg",
+      thumbnailImage: "signed:user-1/asset-1/main-image-200-thumbnail.jpg",
+      path: "user-1/asset-1/main-image-200.jpg",
+      thumbnailPath: "user-1/asset-1/main-image-200-thumbnail.jpg",
+    });
+    expect(db.asset.update).not.toHaveBeenCalled();
+  });
+
+  it("reads an upload stored as a bare path, with no thumbnail", async () => {
+    const form = new FormData();
+    form.set("mainImage", "user-1/asset-1/main-image-200.jpg");
+    vitest.mocked(parseFileFormData).mockResolvedValueOnce(form);
+
+    const upload = await uploadAssetMainImage({
+      request: request(),
+      assetId: "asset-1",
+      userId: "user-1",
+      organizationId: "org-1",
+    });
+
+    expect(upload).toMatchObject({
+      path: "user-1/asset-1/main-image-200.jpg",
+      thumbnailPath: null,
+      thumbnailImage: null,
+    });
+  });
+
+  it("returns null when the request carries no image", async () => {
+    vitest.mocked(parseFileFormData).mockResolvedValueOnce(new FormData());
+
+    await expect(
+      uploadAssetMainImage({
+        request: request(),
+        assetId: "asset-1",
+        userId: "user-1",
+        organizationId: "org-1",
+      })
+    ).resolves.toBeNull();
+  });
+
+  it("makes updateAssetMainImage report no image when the request carries none", async () => {
+    vitest.mocked(parseFileFormData).mockResolvedValueOnce(new FormData());
+
+    await expect(
+      updateAssetMainImage({
+        request: request(),
+        assetId: "asset-1",
+        userId: "user-1",
+        organizationId: "org-1",
+      })
+    ).resolves.toBe(false);
+    expect(db.asset.update).not.toHaveBeenCalled();
+  });
+});
+
+describe("commitAssetMainImage", () => {
+  const args = {
+    upload: UPLOADED_MAIN_IMAGE,
+    assetId: "asset-1",
+    userId: "user-1",
+    organizationId: "org-1",
+  };
+
+  beforeEach(() => {
+    vitest.clearAllMocks();
+  });
+
+  it("removes the replaced images once the save succeeds", async () => {
+    const { remove } = stubAssetsBucket();
+    const save = vitest.fn().mockResolvedValue("saved");
+
+    await expect(commitAssetMainImage({ ...args, save })).resolves.toBe(
+      "saved"
+    );
+
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(remove).toHaveBeenCalledWith(["user-1/asset-1/main-image-100.jpg"]);
+  });
+
+  it("keeps other images for a new asset", async () => {
+    const { list, remove } = stubAssetsBucket();
+
+    await commitAssetMainImage({
+      ...args,
+      keepOtherImages: true,
+      save: vitest.fn().mockResolvedValue(undefined),
+    });
+
+    expect(list).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it("removes the upload and keeps the old images when the save is refused", async () => {
+    const { list, remove } = stubAssetsBucket();
+    assetShows("https://storage.test/signed/user-1/asset-1/main-image-100.jpg");
+    const refusal = new Error("Asset is placed at multiple locations");
+
+    await expect(
+      commitAssetMainImage({
+        ...args,
+        save: vitest.fn().mockRejectedValue(refusal),
+      })
+    ).rejects.toBe(refusal);
+
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(remove).toHaveBeenCalledWith([
+      UPLOADED_MAIN_IMAGE.path,
+      UPLOADED_MAIN_IMAGE.thumbnailPath,
+    ]);
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it("keeps the upload and removes the replaced images when the save failed after committing", async () => {
+    const { remove } = stubAssetsBucket();
+    assetShows(UPLOADED_MAIN_IMAGE.mainImage);
+    const lateFailure = new Error("note write failed");
+
+    await expect(
+      commitAssetMainImage({
+        ...args,
+        save: vitest.fn().mockRejectedValue(lateFailure),
+      })
+    ).rejects.toBe(lateFailure);
+
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(remove).toHaveBeenCalledWith(["user-1/asset-1/main-image-100.jpg"]);
+  });
+
+  it("only runs the save when there is no upload", async () => {
+    const { list, remove } = stubAssetsBucket();
+    const save = vitest.fn().mockResolvedValue("saved");
+
+    await commitAssetMainImage({ ...args, upload: null, save });
+
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(list).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+  });
+});
+
+describe("discardUnsavedAssetMainImage", () => {
+  const upload = {
+    mainImage: "https://storage.test/signed/user-1/asset-1/main-image-200.jpg",
+    thumbnailImage: null,
+    mainImageExpiration: new Date("2026-12-07T00:00:00Z"),
+    path: "user-1/asset-1/main-image-200.jpg",
+    thumbnailPath: "user-1/asset-1/main-image-200-thumbnail.jpg",
+  };
+
+  /** Stubs the `assets` bucket and returns its `remove` spy. */
+  function stubStorage() {
+    const remove = vitest.fn().mockResolvedValue({ data: null, error: null });
+    // @ts-expect-error mock setup
+    getSupabaseAdmin.mockReturnValue({
+      storage: { from: () => ({ remove }) },
+    });
+    return remove;
+  }
+
+  beforeEach(() => {
+    vitest.clearAllMocks();
+  });
+
+  it("removes the image and its thumbnail when the asset does not show them", async () => {
+    const remove = stubStorage();
+    // @ts-expect-error mock setup
+    db.asset.findFirst.mockResolvedValueOnce({
+      mainImage:
+        "https://storage.test/signed/user-1/asset-1/main-image-100.jpg",
+    });
+
+    await discardUnsavedAssetMainImage({
+      assetId: "asset-1",
+      organizationId: "org-1",
+      upload,
+    });
+
+    expect(remove).toHaveBeenCalledWith([upload.path, upload.thumbnailPath]);
+  });
+
+  it("keeps the files when the asset already shows the image", async () => {
+    const remove = stubStorage();
+    // @ts-expect-error mock setup
+    db.asset.findFirst.mockResolvedValueOnce({ mainImage: upload.mainImage });
+
+    await discardUnsavedAssetMainImage({
+      assetId: "asset-1",
+      organizationId: "org-1",
+      upload,
+    });
+
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it("does not throw when the storage removal fails", async () => {
+    stubAssetsBucket({ removeError: new Error("storage unavailable") });
+    assetShows(null);
+
+    await expect(
+      discardUnsavedAssetMainImage({
+        assetId: "asset-1",
+        organizationId: "org-1",
+        upload: UPLOADED_MAIN_IMAGE,
+      })
+    ).resolves.toBe(false);
+  });
+
+  it("does not throw when the asset cannot be read", async () => {
+    const { remove } = stubAssetsBucket();
+    // @ts-expect-error mock setup
+    db.asset.findFirst.mockRejectedValueOnce(new Error("connection reset"));
+
+    await expect(
+      discardUnsavedAssetMainImage({
+        assetId: "asset-1",
+        organizationId: "org-1",
+        upload: UPLOADED_MAIN_IMAGE,
+      })
+    ).resolves.toBe(false);
+    expect(remove).not.toHaveBeenCalled();
+  });
+});
+
+describe("deleteOtherImages", () => {
+  const list = vitest.fn();
+  const remove = vitest.fn();
+  const stored = (name: string) =>
+    `https://example.supabase.co/storage/v1/object/sign/assets/user-1/asset-1/${name}?token=t`;
+
+  beforeEach(() => {
+    vitest.clearAllMocks();
+    list.mockResolvedValue({
+      data: [
+        { name: "main-image-100.jpg" },
+        { name: "main-image-100-thumbnail.jpg" },
+        { name: "main-image-200.jpg" },
+        { name: "main-image-200-thumbnail.jpg" },
+        { name: "main-image-300.jpg" },
+      ],
+      error: null,
+    });
+    remove.mockResolvedValue({ data: null, error: null });
+    // @ts-expect-error mock setup
+    getSupabaseAdmin.mockReturnValue({
+      storage: { from: () => ({ list, remove }) },
+    });
+  });
+
+  /** The paths the cleanup removed, one removal call per file. */
+  const removedPaths = () => remove.mock.calls.map(([paths]) => paths[0]);
+
+  it("removes every file but the given photo and its thumbnail", async () => {
+    vi.mocked(db.asset.findFirst).mockResolvedValueOnce({
+      mainImage: stored("main-image-300.jpg"),
+      thumbnailImage: null,
+    } as never);
+
+    await deleteOtherImages({
+      userId: "user-1",
+      assetId: "asset-1",
+      organizationId: "org-1",
+      data: { path: "user-1/asset-1/main-image-300.jpg" },
+    });
+
+    expect(removedPaths().sort()).toEqual([
+      "user-1/asset-1/main-image-100-thumbnail.jpg",
+      "user-1/asset-1/main-image-100.jpg",
+      "user-1/asset-1/main-image-200-thumbnail.jpg",
+      "user-1/asset-1/main-image-200.jpg",
+    ]);
+  });
+
+  it("keeps the photo another edit saved while the cleanup ran", async () => {
+    vi.mocked(db.asset.findFirst).mockResolvedValueOnce({
+      mainImage: stored("main-image-200.jpg"),
+      thumbnailImage: stored("main-image-200-thumbnail.jpg"),
+    } as never);
+
+    await deleteOtherImages({
+      userId: "user-1",
+      assetId: "asset-1",
+      organizationId: "org-1",
+      data: { path: "user-1/asset-1/main-image-300.jpg" },
+    });
+
+    expect(removedPaths().sort()).toEqual([
+      "user-1/asset-1/main-image-100-thumbnail.jpg",
+      "user-1/asset-1/main-image-100.jpg",
+    ]);
   });
 });

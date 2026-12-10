@@ -276,6 +276,10 @@ export const BOOKINGS_LIST_ASSETS_INCLUDE = {
       id: true,
       quantity: true,
       assetKitId: true,
+      // The slice's own record of going out: the drawer counts a slice sent
+      // out with the Check out button from these, as it writes no session.
+      checkedOutAt: true,
+      checkedOutQuantity: true,
       asset: {
         select: {
           title: true,
@@ -503,6 +507,8 @@ export enum BOOKING_SCHEDULER_EVENTS_ENUM {
   checkoutReminder = `booking-checkout-reminder`,
   checkinReminder = `booking-checkin-reminder`,
   overdueHandler = `booking-overdue-handler`,
+  /** The daily reminder while a booking stays OVERDUE; each one queues the next. */
+  overdueReminder = `booking-overdue-reminder`,
   autoArchiveHandler = `booking-auto-archive-handler`,
   autoArchiveExpiredHandler = `booking-auto-archive-expired-handler`,
 }
@@ -530,3 +536,20 @@ export type BookingAssetSortingOption =
  * Actions menu disables both items with the same reason.
  */
 export const MAX_BULK_CHECK_IN_OUT_BOOKINGS = 50;
+
+/** The columns the bookings list sort control offers, with their labels. */
+export const BOOKING_SORTING_OPTIONS = {
+  from: "From Date",
+  to: "To Date",
+  name: "Name",
+} as const;
+
+/**
+ * The columns `getBookings` sorts by: the sort control's options, plus
+ * `createdAt`, the default `getParamsValues` gives the booking lists that have
+ * no sort control (an asset's, a kit's or a member's bookings).
+ */
+export const BOOKING_LIST_SORT_FIELDS = {
+  ...BOOKING_SORTING_OPTIONS,
+  createdAt: "Date created",
+} as const;

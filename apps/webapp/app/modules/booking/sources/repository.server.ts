@@ -244,6 +244,7 @@ export async function loadGroupStates(
         bookingAssetId: true,
         quantity: true,
         createdAt: true,
+        removedFromBookingAt: true,
       },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     }),
@@ -305,6 +306,7 @@ export async function loadGroupStates(
       bookingAssetId: l.bookingAssetId,
       quantity: l.quantity,
       createdAt: l.createdAt,
+      removedFromBooking: l.removedFromBookingAt != null,
     });
   }
   return result;

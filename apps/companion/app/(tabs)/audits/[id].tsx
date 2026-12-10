@@ -977,17 +977,15 @@ function AuditDetailContent({ id }: { id: string }) {
 
   return (
     <View style={styles.container}>
-      {audit ? (
-        <CompleteAuditSheet
-          key={audit.id}
-          visible={showCompleteSheet}
-          auditName={audit.name}
-          pendingCount={audit.expectedAssetCount - audit.foundAssetCount}
-          isSubmitting={isActioning}
-          onClose={() => setShowCompleteSheet(false)}
-          onConfirm={(note) => void performCompleteAudit(note)}
-        />
-      ) : null}
+      <CompleteAuditSheet
+        key={audit.id}
+        visible={showCompleteSheet}
+        auditName={audit.name}
+        pendingCount={audit.expectedAssetCount - audit.foundAssetCount}
+        isSubmitting={isActioning}
+        onClose={() => setShowCompleteSheet(false)}
+        onConfirm={(note) => void performCompleteAudit(note)}
+      />
 
       {isActioning && (
         <View style={styles.overlay}>

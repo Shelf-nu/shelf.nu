@@ -5,6 +5,7 @@ import { useParams } from "react-router";
 import colors from "tailwindcss/colors";
 import type { ASSET_REMINDER_INCLUDE_FIELDS } from "~/modules/asset-reminder/fields";
 import { describeRecurrence } from "~/modules/asset-reminder/recurrence";
+import { REMINDERS_SORTING_OPTIONS } from "~/modules/asset-reminder/sort-options";
 import { ArchivedBadge } from "../assets/archived-badge";
 import { List } from "../list";
 import ActionsDropdown from "./actions-dropdown";
@@ -24,13 +25,6 @@ import When from "../when/when";
 type RemindersTableProps = {
   isAssetReminderPage?: boolean;
 };
-
-export const REMINDERS_SORTING_OPTIONS = {
-  name: "Name",
-  alertDateTime: "Alert Time",
-  createdAt: "Date Created",
-  updatedAt: "Date Updated",
-} as const;
 
 /**
  * Dot colour per status. Paused and Not sent are grey: the archived asset's

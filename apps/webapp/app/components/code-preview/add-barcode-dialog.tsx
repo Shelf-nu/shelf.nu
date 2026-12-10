@@ -86,6 +86,7 @@ export function AddBarcodeDialog({
                   action={`/${item.type === "asset" ? "assets" : "kits"}/${
                     item.id
                   }`}
+                  itemType={item.type}
                   onCancel={handleCancel}
                   onSuccess={handleSuccess}
                   onRefetchData={onRefetchData}

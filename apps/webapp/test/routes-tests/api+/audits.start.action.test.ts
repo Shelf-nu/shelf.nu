@@ -21,6 +21,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { action } from "~/routes/api+/audits.start";
+import { requirePermission } from "~/utils/roles.server";
+import { resolveRoleAccess } from "~/utils/permissions/role-access";
 
 // why: assert on the UTC instant handed to the persistence layer; also lets us
 // short-circuit the reminder-scheduling / email branches with a null dueDate on
@@ -30,11 +32,15 @@ const {
   resolveAssetIdsForAudit,
   resolveAssetIdsForLocationSelection,
   resolveUserFormatPrefsById,
+  sendAuditAssignedEmails,
+  resolveAssetIdsForBulkOperation,
 } = vi.hoisted(() => ({
+  resolveAssetIdsForBulkOperation: vi.fn(),
   createAuditSession: vi.fn(),
   resolveAssetIdsForAudit: vi.fn(),
   resolveAssetIdsForLocationSelection: vi.fn(),
   resolveUserFormatPrefsById: vi.fn(),
+  sendAuditAssignedEmails: vi.fn(),
 }));
 
 // why: the action gates on permission; mock to grant it without hitting auth/DB.
@@ -76,20 +82,23 @@ vi.mock("~/modules/audit/service.server", () => ({
   scheduleNextAuditJob: vi.fn(),
 }));
 
-// why: bulk-selection helpers aren't exercised by this direct-assetIds flow.
+// why: a select-all resolves through the bulk helper, which reads the asset
+// index from the database; the select-all case asserts how it is called.
 vi.mock("~/modules/asset/bulk-operations-helper.server", () => ({
-  resolveAssetIdsForBulkOperation: vi.fn(),
+  resolveAssetIdsForBulkOperation,
 }));
 vi.mock("~/modules/asset-index-settings/service.server", () => ({
   getAssetIndexSettings: vi.fn(),
 }));
 
-// why: no assignee → email branch never runs, but the module is imported at load.
-vi.mock("~/modules/audit/email-helpers", () => ({
-  sendAuditAssignedEmail: vi.fn(),
+// why: the assignment email fan-out loads the audit from the DB; stub it so
+// the tests can assert WHO gets emailed without a database.
+vi.mock("~/modules/audit/assignment-emails.server", () => ({
+  sendAuditAssignedEmails,
 }));
 
-// why: the action imports the global Prisma client at module load.
+// why: modules on the route's import graph touch the global Prisma client at
+// module load; nothing in these tests reaches the DB.
 vi.mock("~/database/db.server", () => ({
   db: { auditSession: { findFirst: vi.fn() } },
 }));
@@ -97,11 +106,14 @@ vi.mock("~/database/db.server", () => ({
 /**
  * Build a POST request + fake context carrying the acting user id.
  */
-function buildArgs(dueDate: string) {
+function buildArgs(dueDate?: string, extra: Record<string, string> = {}) {
   const formData = new FormData();
   formData.set("name", "Quarterly warehouse audit");
   formData.set("assetIds[0]", "asset-1");
-  formData.set("dueDate", dueDate);
+  if (dueDate) formData.set("dueDate", dueDate);
+  for (const [key, value] of Object.entries(extra)) {
+    formData.set(key, value);
+  }
 
   const request = new Request("https://app.shelf.nu/api/audits/start", {
     method: "POST",
@@ -148,6 +160,83 @@ describe("start-audit action — dueDate timezone round-trip", () => {
       "user-1",
       expect.objectContaining({ timeZone: "Europe/Moscow" })
     );
+  });
+});
+
+const blob = (userId: string) =>
+  JSON.stringify({ id: `tm-${userId}`, name: userId, userId });
+
+/**
+ * Who gets assigned and who gets told. The creator is "user-1" (see buildArgs).
+ */
+describe("start-audit action: assignees", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resolveAssetIdsForAudit.mockResolvedValue({
+      assetIds: ["asset-1"],
+      unitScope: null,
+    });
+    createAuditSession.mockResolvedValue({
+      session: { id: "session-1", dueDate: null },
+    });
+    resolveUserFormatPrefsById.mockResolvedValue({ timeZone: "Europe/London" });
+  });
+
+  it("forwards every selected assignee, deduplicated, and emails all but the creator", async () => {
+    const response = await action(
+      buildArgs(undefined, {
+        "assignees[0]": blob("user-2"),
+        "assignees[1]": blob("user-3"),
+        "assignees[2]": blob("user-2"),
+        "assignees[3]": blob("user-1"),
+      })
+    );
+
+    expect(createAuditSession).toHaveBeenCalledWith(
+      expect.objectContaining({ assigneeIds: ["user-2", "user-3", "user-1"] })
+    );
+    expect(sendAuditAssignedEmails).toHaveBeenCalledWith(
+      expect.objectContaining({
+        auditId: "session-1",
+        organizationId: "org-1",
+        recipientUserIds: ["user-2", "user-3"],
+      })
+    );
+    // The creator is among the assignees, so they land on the scanner.
+    expect((response as any).data.redirectTo).toBe("/audits/session-1/scan");
+  });
+
+  it("sends the creator to the overview when the audit is assigned only to others", async () => {
+    const response = await action(
+      buildArgs(undefined, { "assignees[0]": blob("user-2") })
+    );
+
+    expect((response as any).data.redirectTo).toBe(
+      "/audits/session-1/overview"
+    );
+  });
+
+  it("still accepts the singular field from older clients", async () => {
+    await action(buildArgs(undefined, { assignee: blob("user-5") }));
+
+    expect(createAuditSession).toHaveBeenCalledWith(
+      expect.objectContaining({ assigneeIds: ["user-5"] })
+    );
+    expect(sendAuditAssignedEmails).toHaveBeenCalledWith(
+      expect.objectContaining({ recipientUserIds: ["user-5"] })
+    );
+  });
+
+  it("emails nobody and opens the scanner when no one is assigned", async () => {
+    const response = await action(buildArgs());
+
+    expect(createAuditSession).toHaveBeenCalledWith(
+      expect.objectContaining({ assigneeIds: [] })
+    );
+    expect(sendAuditAssignedEmails).toHaveBeenCalledWith(
+      expect.objectContaining({ recipientUserIds: [] })
+    );
+    expect((response as any).data.redirectTo).toBe("/audits/session-1/scan");
   });
 });
 
@@ -232,6 +321,47 @@ describe("start-audit action, location scope", () => {
 
     expect(createAuditSession).toHaveBeenCalledWith(
       expect.objectContaining({ scopeMeta: null })
+    );
+  });
+});
+
+describe("start-audit action, select all", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resolveAssetIdsForBulkOperation.mockResolvedValue(["asset-1", "asset-2"]);
+    createAuditSession.mockResolvedValue({
+      session: { id: "session-1", dueDate: null },
+    });
+    resolveUserFormatPrefsById.mockResolvedValue({ timeZone: "Europe/London" });
+  });
+
+  it("resolves every matching asset, past the select-all limit", async () => {
+    // The select-all branch reads the admin's real reach.
+    const workspace = {
+      id: "org-1",
+      auditsEnabled: true,
+      managersCanEditAssets: false,
+      selfServiceCanSeeBookings: false,
+      baseUserCanSeeBookings: false,
+      selfServiceCanSeeCustody: false,
+      baseUserCanSeeCustody: false,
+    };
+    vi.mocked(requirePermission).mockResolvedValueOnce({
+      organizationId: "org-1",
+      canUseBarcodes: false,
+      role: "ADMIN",
+      currentOrganization: workspace,
+      access: resolveRoleAccess({ roles: ["ADMIN"], workspace }),
+    } as unknown as Awaited<ReturnType<typeof requirePermission>>);
+
+    await action(buildArgs(undefined, { "assetIds[0]": "all-selected" }));
+
+    // An audit is expected to cover a whole workspace.
+    expect(resolveAssetIdsForBulkOperation).toHaveBeenCalledWith(
+      expect.objectContaining({ unbounded: true })
+    );
+    expect(createAuditSession).toHaveBeenCalledWith(
+      expect.objectContaining({ assetIds: ["asset-1", "asset-2"] })
     );
   });
 });

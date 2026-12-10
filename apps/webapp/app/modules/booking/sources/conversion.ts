@@ -55,6 +55,10 @@ function capacityOf(slice: ConversionSlice): number {
  * what it already has; one log may split across several slices, and what
  * fits nowhere becomes an OVERFLOW share. Logs with quantity 0 get no share.
  *
+ * A log of a slice removed from the booking is one OVERFLOW share of its full
+ * quantity, ahead of both passes: the booking's counts skip it, so no slice
+ * may take its units.
+ *
  * In-group shares carry `origin: "SEEDED"` and `sourceKey: null`; the row
  * they land on is decided by {@link planGroupConversion}.
  *
@@ -72,8 +76,21 @@ export function computeCandidateShares(args: {
   const ordered = [...logs].sort(compareLogsChronologically);
   const shares: PlannedShare[] = [];
 
-  // Pass 1: every tagged log, whatever its date.
+  // Logs of removed slices count against nobody.
   for (const log of ordered) {
+    if (!log.removedFromBooking || log.quantity <= 0) continue;
+    shares.push({
+      consumptionLogId: log.id,
+      bookingAssetId: null,
+      sourceKey: null,
+      quantity: log.quantity,
+      origin: "OVERFLOW",
+    });
+  }
+  const counted = ordered.filter((log) => !log.removedFromBooking);
+
+  // Pass 1: every tagged log, whatever its date.
+  for (const log of counted) {
     if (log.bookingAssetId === null || log.quantity <= 0) continue;
     if (sliceIds.has(log.bookingAssetId)) {
       shares.push({
@@ -101,7 +118,7 @@ export function computeCandidateShares(args: {
 
   // Pass 2: untagged logs, poured in greedy-fill order.
   const fillOrder = [...slices].sort(compareSlicesForGreedyFill);
-  for (const log of ordered) {
+  for (const log of counted) {
     if (log.bookingAssetId !== null || log.quantity <= 0) continue;
     let left = log.quantity;
     for (const slice of fillOrder) {

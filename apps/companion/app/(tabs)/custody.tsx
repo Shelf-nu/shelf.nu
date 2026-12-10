@@ -14,6 +14,8 @@ import { pushIntoTab } from "@/lib/navigation";
 import { useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { api, type AssetListItem } from "@/lib/api";
+import { useAuth } from "@/lib/auth-context";
+import { custodyRowLabel, heldUnitsText } from "@/lib/custody-held-units";
 import { useOrg } from "@/lib/org-context";
 import {
   formatStatus,
@@ -43,6 +45,9 @@ export default function MyCustodyScreen() {
 
 function MyCustodyContent() {
   const { currentOrg, isLoading: orgLoading, error: orgError } = useOrg();
+  // The signed-in user: the tab lists their custody, so a quantity-tracked
+  // row shows the units THEY hold, matched on the server's custodian.userId.
+  const { user } = useAuth();
   const { colors, statusBadge } = useTheme();
   const styles = useStyles();
   const [assets, setAssets] = useState<AssetListItem[]>([]);
@@ -197,6 +202,10 @@ function MyCustodyContent() {
         bg: colors.backgroundTertiary,
         text: colors.muted,
       };
+      // Units this person holds of a quantity-tracked asset, out of the
+      // pool: "3 of 14 pcs". Null for an individual asset, and on a server
+      // that sends no custody list.
+      const heldText = heldUnitsText(item, user?.id);
 
       return (
         <TouchableOpacity
@@ -205,9 +214,13 @@ function MyCustodyContent() {
             pushIntoTab("/(tabs)/assets", `/(tabs)/assets/${item.id}`)
           }
           activeOpacity={0.6}
-          accessibilityLabel={`${item.title}, ${formatStatus(item.status)}${
-            item.category ? `, ${item.category.name}` : ""
-          }${item.location ? `, ${item.location.name}` : ""}`}
+          accessibilityLabel={custodyRowLabel({
+            title: item.title,
+            statusText: formatStatus(item.status),
+            heldText,
+            categoryName: item.category?.name,
+            locationName: item.location?.name,
+          })}
           accessibilityRole="button"
         >
           {item.thumbnailImage || item.mainImage ? (
@@ -227,6 +240,11 @@ function MyCustodyContent() {
               {item.title}
             </Text>
             <View style={styles.assetMeta}>
+              {heldText && (
+                <Text style={styles.assetHeldUnits} numberOfLines={1}>
+                  {heldText}
+                </Text>
+              )}
               {item.category && (
                 <Text style={styles.assetCategory} numberOfLines={1}>
                   {item.category.name}
@@ -256,7 +274,7 @@ function MyCustodyContent() {
         </TouchableOpacity>
       );
     },
-    [colors, statusBadge, styles]
+    [colors, statusBadge, styles, user?.id]
   );
 
   if (orgLoading) {
@@ -468,6 +486,11 @@ const useStyles = createStyles((colors, shadows) => ({
   },
   assetMeta: {
     gap: 2,
+  },
+  assetHeldUnits: {
+    fontSize: fontSize.sm,
+    fontWeight: "600",
+    color: colors.foreground,
   },
   assetCategory: {
     fontSize: fontSize.sm,

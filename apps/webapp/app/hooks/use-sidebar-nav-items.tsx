@@ -11,6 +11,7 @@ import {
   HomeIcon,
   MapPinIcon,
   MessageCircleIcon,
+  MessageSquareWarningIcon,
   Package,
   PackageOpenIcon,
   QrCodeIcon,
@@ -234,6 +235,15 @@ export function useSidebarNavItems() {
       Icon: AlarmClockIcon,
       hidden: !can("reminders"),
       to: "/reminders",
+    },
+    {
+      type: "child",
+      title: "Issues",
+      Icon: MessageSquareWarningIcon,
+      // A Personal workspace has one person and Report an issue is refused
+      // there, so its list could only ever be empty.
+      hidden: !can("problemReports") || isPersonalOrganization,
+      to: "/issues",
     },
     {
       type: "child",

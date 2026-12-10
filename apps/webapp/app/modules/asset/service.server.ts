@@ -90,6 +90,10 @@ import {
   getAssetModelsDefaults,
 } from "~/modules/asset-model/defaults.server";
 import {
+  assertBarcodeCountWithinLimit,
+  assertBarcodeIdsBelongToItem,
+  assertBarcodeValuesValid,
+  explainBarcodeValueConflict,
   updateBarcodes,
   validateBarcodeUniqueness,
   parseBarcodesFromImportData,
@@ -163,7 +167,7 @@ import { id } from "~/utils/id/id.server";
 import { detectImageFormat } from "~/utils/image-format.server";
 import * as importImageCacheServer from "~/utils/import.image-cache.server";
 import type { CachedImage } from "~/utils/import.image-cache.server";
-import { getParamsValues } from "~/utils/list";
+import { getParamsValues, resolveListSort } from "~/utils/list";
 import { Logger } from "~/utils/logger";
 import {
   wrapUserLinkForNote,
@@ -218,6 +222,7 @@ import type {
   PlaceUnplacedUnitsArgs,
   PlaceUnplacedUnitsResult,
 } from "./move-units.types";
+import { assertLocationChangeKeepsPlacements } from "./placement-guard.server";
 import { validateQtyTrackedFields } from "./qty-validation.server";
 import {
   buildAdvancedAssetsQuery,
@@ -228,6 +233,7 @@ import {
 import { custodySearchScopeFor } from "./search-union.server";
 import type { CustodySearchScope } from "./search-union.server";
 import { getNextSequentialId } from "./sequential-id.server";
+import { ASSET_SORTING_OPTIONS } from "./sort-options";
 import type {
   AdvancedIndexAsset,
   AdvancedIndexQueryResult,
@@ -701,6 +707,14 @@ export async function getAssets(
     extraInclude,
   } = params;
 
+  // The sort column and direction come from the URL (see resolveListSort).
+  const sort = resolveListSort({
+    orderBy,
+    orderDirection,
+    allowed: ASSET_SORTING_OPTIONS,
+    fallback: "createdAt",
+  });
+
   try {
     const skip = page > 1 ? (page - 1) * perPage : 0;
     const take = perPage >= 1 && perPage <= 100 ? perPage : 20;
@@ -731,12 +745,8 @@ export async function getAssets(
           // Stable `id` tiebreaker for deterministic skip/take paging when
           // rows tie on the sort key (bulk-imported assets share createdAt
           // down to the millisecond). Mirrors the tiebreaker the advanced
-          // index uses (parseSortingOptions in query.server.ts). Skipped when
-          // the caller already sorts by id.
-          orderBy: [
-            { [orderBy]: orderDirection },
-            ...(orderBy !== "id" ? [{ id: "asc" as const }] : []),
-          ],
+          // index uses (parseSortingOptions in query.server.ts).
+          orderBy: [{ [sort.orderBy]: sort.orderDirection }, { id: "asc" }],
         }),
         db.asset.count({ where: assetWhere }),
       ]);
@@ -1103,6 +1113,8 @@ export async function createAsset({
    */
   writeLocationNote?: boolean;
 }) {
+  assertBarcodeCountWithinLimit({ barcodes: barcodes ?? [], item: "new" });
+
   // Server-side validation for quantity-tracked assets
   if (isQuantityTracked(type)) {
     if (!quantity || quantity <= 0) {
@@ -1280,12 +1292,22 @@ export async function createAsset({
       /** If a custodian is passed, create a Custody relation with that asset
        * `custodian` represents the id of a {@link TeamMember}.
        *
+       * A quantity-tracked asset goes to its custodian whole: every unit it
+       * is created with, as a custodian on an individual asset holds that
+       * asset. Without this the `Custody.quantity` default of 1 would leave
+       * the rest of the pool free. The import writer applies the same rule
+       * (`toCustodyCreateManyInput` in `asset-import/chunk-writer.server.ts`).
+       *
        * A quantity-tracked asset created at a location is placed there in
        * full (see the placement below), so that location is where the
        * custody's units come from, the same source `checkOutQuantity` fills
        * in for a pool at one location. `locationId` is org-verified in the
-       * create transaction below, before this nested create runs. */
-      if (custodian) {
+       * create transaction below, before this nested create runs.
+       *
+       * An asset created into a kit gets no direct custody: the kit slice
+       * already holds its units, and a kit member's custody comes from the
+       * kit. Giving the custodian the same units would count them twice. */
+      if (custodian && !hasKit) {
         Object.assign(data, {
           custody: {
             create: {
@@ -1294,6 +1316,9 @@ export async function createAsset({
                   id: custodian,
                 },
               },
+              ...(type === AssetType.QUANTITY_TRACKED && quantity
+                ? { quantity }
+                : {}),
               ...(type === AssetType.QUANTITY_TRACKED && locationId
                 ? { location: { connect: { id: locationId } } }
                 : {}),
@@ -1433,6 +1458,16 @@ export async function createAsset({
         // this org before either write.
         if (locationId) {
           await assertLocationBelongsToOrg({ locationId, organizationId }, tx);
+        }
+
+        // SECURITY (cross-org IDOR): the custodian id is connected by the
+        // nested custody create above with no org scoping of its own. Prove
+        // the team member belongs to this org before the write.
+        if (custodian && !hasKit) {
+          await assertTeamMemberBelongsToOrg(
+            { teamMemberId: custodian, organizationId },
+            tx
+          );
         }
 
         // SECURITY (cross-org IDOR): the tag ids come from form/CSV input and
@@ -2021,6 +2056,12 @@ export async function updateAsset({
           assetKits: {
             select: { kit: { select: { id: true, name: true } } },
           },
+          // Manual placements only (`assetKitId IS NULL`): the
+          // multi-placement guard below counts these rows.
+          assetLocations: {
+            where: { assetKitId: null },
+            select: { id: true },
+          },
         },
       });
 
@@ -2044,6 +2085,31 @@ export async function updateAsset({
       assetForValidation = assetWithKit
         ? { type: assetWithKit.type, quantity: assetWithKit.quantity }
         : null;
+
+      /**
+       * Multi-placement guard. A QUANTITY_TRACKED pool can be placed at
+       * several locations at once (5 at A, 5 at B, 4 at C), but the
+       * placement rewrite below deletes every manual row and creates at
+       * most one, so a plain location change would silently move the
+       * whole pool to the new location. The surfaces that submit a
+       * location change WITHOUT a per-location quantity (the asset edit
+       * form, the companion edit screen, the CSV import update) show no
+       * warning before saving, so this guard refuses the change here, at
+       * the single write chokepoint every surface goes through, and
+       * points at the flows built for this: the manage-placements dialog
+       * moves units between locations, and the asset-overview "Update
+       * location" dialog, which warns that saving replaces all
+       * placements and submits an explicit `newLocationQuantity`, stays
+       * available for a deliberate collapse, so it is exempt.
+       */
+      if (assetWithKit && !isSettingNewQuantity) {
+        assertLocationChangeKeepsPlacements({
+          assetId: id,
+          type: assetWithKit.type,
+          manualPlacementCount: assetWithKit.assetLocations?.length ?? 0,
+          clearsLocation: !newLocationId,
+        });
+      }
     }
 
     /**
@@ -2457,6 +2523,24 @@ export async function updateAsset({
       }
     }
 
+    /**
+     * Refuse an invalid barcode value, one another asset or kit holds, or a
+     * barcode id this asset does not hold, before the transaction opens and
+     * takes its locks. `updateBarcodes` writes inside the transaction and
+     * repeats these checks, so a value another item takes in between still
+     * rolls the whole edit back.
+     */
+    if (barcodes !== undefined && barcodes.length > 0) {
+      assertBarcodeCountWithinLimit({ barcodes, item: "existing" });
+      assertBarcodeValuesValid(barcodes, organizationId);
+      await assertBarcodeIdsBelongToItem({
+        barcodes,
+        organizationId,
+        assetId: id,
+      });
+      await validateBarcodeUniqueness(barcodes, organizationId, id, "asset");
+    }
+
     // The per-row `AssetLocation.quantity` affected by this placement edit,
     // used to label the qty-tracked location note/event ("placed 50 units").
     // For a placement it's the qty written to the new pivot row; for a
@@ -2547,6 +2631,27 @@ export async function updateAsset({
           custodyBefore = await loadCustodySources(tx, {
             assetId: id,
             total: locked.quantity ?? 0,
+          });
+        }
+
+        // Re-check the multi-placement guard under the lock. The
+        // pre-transaction count can go stale: a placement added between
+        // that read and this lock would otherwise be collapsed by the
+        // placement rewrite below.
+        if (
+          shouldUpdatePlacement &&
+          !isSettingNewQuantity &&
+          locked.type === AssetType.QUANTITY_TRACKED
+        ) {
+          const manualPlacementsInTx = await tx.assetLocation.findMany({
+            where: { assetId: id, assetKitId: null },
+            select: { id: true },
+          });
+          assertLocationChangeKeepsPlacements({
+            assetId: id,
+            type: locked.type,
+            manualPlacementCount: manualPlacementsInTx.length,
+            clearsLocation: !newLocationId,
           });
         }
 
@@ -2776,6 +2881,19 @@ export async function updateAsset({
         ],
       });
 
+      // Barcodes are written in this transaction, so a value refused here
+      // (another item took it since the check above) rolls the whole edit
+      // back, the main image included.
+      if (barcodes !== undefined) {
+        await updateBarcodes({
+          barcodes,
+          assetId: id,
+          organizationId,
+          userId,
+          tx,
+        });
+      }
+
       // Re-read so the returned `assetLocations` reflects the pivot ops.
       return shouldUpdatePlacement
         ? tx.asset.findUniqueOrThrow({
@@ -2791,16 +2909,6 @@ export async function updateAsset({
           })
         : updated;
     });
-
-    /** If barcodes are passed, update existing barcodes efficiently */
-    if (barcodes !== undefined) {
-      await updateBarcodes({
-        barcodes,
-        assetId: id,
-        organizationId,
-        userId,
-      });
-    }
 
     /**
      * Per-asset preferred-barcode override.
@@ -3397,6 +3505,16 @@ export async function updateAsset({
       label: "Assets",
       additionalData: { userId, id, organizationId },
     });
+
+    // A barcode value another item took after the pre-check: name it on the
+    // form, now that the transaction has rolled back.
+    if (barcodes !== undefined) {
+      await explainBarcodeValueConflict(cause, {
+        barcodes,
+        organizationId,
+        assetId: id,
+      });
+    }
 
     // If it's already a ShelfError (kit guard, qty validator, org-scope
     // guard, etc.), re-throw as-is so the upstream status / title /
@@ -5090,7 +5208,38 @@ export async function replaceAssetPlacements({
   }
 }
 
-export async function updateAssetMainImage({
+/**
+ * A main image stored in the `assets` bucket but not yet saved on the asset.
+ * The URL fields are ready to pass to `updateAsset`; the paths name the stored
+ * files.
+ */
+export type UploadedAssetMainImage = {
+  mainImage: string;
+  thumbnailImage: string | null;
+  mainImageExpiration: Date;
+  /** Storage path of the image, inside the `assets` bucket. */
+  path: string;
+  /** Storage path of its thumbnail, when one was generated. */
+  thumbnailPath: string | null;
+};
+
+/**
+ * Stores the `mainImage` file of a multipart request in the `assets` bucket
+ * (resized, with a thumbnail) and signs its URLs. Writes nothing to the asset:
+ * the caller saves the returned fields with `updateAsset`, and only then calls
+ * `deleteOtherImages`. A caller whose save is refused discards the files with
+ * `discardUnsavedAssetMainImage`.
+ *
+ * @param params.request - The multipart request holding the `mainImage` file
+ * @param params.assetId - The asset the image is for
+ * @param params.userId - The uploader, whose folder the file is stored in
+ * @param params.organizationId - The asset's workspace
+ * @param params.isNewAsset - True when the asset was just created, which skips
+ *   the archive check (a new asset cannot be archived)
+ * @returns The stored image, or `null` when the request carries no file
+ * @throws {ShelfError} When the asset is archived or the upload fails
+ */
+export async function uploadAssetMainImage({
   request,
   assetId,
   userId,
@@ -5102,12 +5251,10 @@ export async function updateAssetMainImage({
   userId: User["id"];
   organizationId: Organization["id"];
   isNewAsset?: boolean;
-}): Promise<boolean> {
+}): Promise<UploadedAssetMainImage | null> {
   try {
-    // Archived assets are frozen (issue #382). Refused before the upload, not
-    // after: the file would otherwise land in storage, and the old images be
-    // deleted, before `updateAsset` turned the change down. A new asset cannot
-    // be archived yet, so it skips the read.
+    // Archived assets are frozen (issue #382). Refused before the upload, so
+    // no file lands in storage for an asset that cannot take it.
     if (!isNewAsset) {
       await assertAssetsAreNotArchived({
         assetIds: [assetId],
@@ -5126,72 +5273,44 @@ export async function updateAssetMainImage({
         width: 1200,
         withoutEnlargement: true,
       },
-      generateThumbnail: true, // Enable thumbnail generation
+      generateThumbnail: true,
       thumbnailSize: 108, // Size matches what we use in AssetImage component
       maxFileSize: ASSET_MAX_IMAGE_UPLOAD_SIZE,
     });
 
     const image = fileData.get("mainImage") as string | null;
-
-    /**
-     * No file in the multipart body. Returning `false` (rather than bare
-     * `undefined`) lets the caller distinguish "user uploaded nothing" from
-     * "user uploaded a new image" — the edit action needs that to decide
-     * whether a pending clear should still apply.
-     */
     if (!image) {
-      return false;
+      return null;
     }
 
-    // Handle both the old string response and new stringified object response
-    let mainImagePath: string;
+    // The upload returns either a bare path or a JSON object naming the image
+    // and its thumbnail.
+    let path: string;
     let thumbnailPath: string | null = null;
-
-    // Try parsing as JSON first (for new thumbnail format)
     try {
       const parsedImage = JSON.parse(image);
       if (parsedImage.originalPath) {
-        mainImagePath = parsedImage.originalPath;
+        path = parsedImage.originalPath;
         thumbnailPath = parsedImage.thumbnailPath;
       } else {
-        // Fallback to string if parsing succeeds but no originalPath
-        mainImagePath = image;
+        path = image;
       }
     } catch {
-      // If parsing fails, it's just a regular path string
-      mainImagePath = image;
+      path = image;
     }
 
-    const signedUrl = await createSignedUrl({ filename: mainImagePath });
-    let thumbnailSignedUrl: string | null = null;
+    const mainImage = await createSignedUrl({ filename: path });
+    const thumbnailImage = thumbnailPath
+      ? await createSignedUrl({ filename: thumbnailPath })
+      : null;
 
-    if (thumbnailPath) {
-      thumbnailSignedUrl = await createSignedUrl({ filename: thumbnailPath });
-    }
-
-    await updateAsset({
-      id: assetId,
-      mainImage: signedUrl,
-      thumbnailImage: thumbnailSignedUrl,
+    return {
+      mainImage,
+      thumbnailImage,
       mainImageExpiration: threeDaysFromNow(),
-      userId,
-      organizationId,
-      request,
-    });
-
-    /**
-     * If updateAssetMainImage is called from new asset route, then we don't have to delete other images
-     * because no others images for this assets exists yet.
-     */
-    if (!isNewAsset) {
-      await deleteOtherImages({
-        userId,
-        assetId,
-        data: { path: mainImagePath },
-      });
-    }
-
-    return true;
+      path,
+      thumbnailPath,
+    };
   } catch (cause) {
     const isShelfError = isLikeShelfError(cause);
     throw new ShelfError({
@@ -5203,6 +5322,202 @@ export async function updateAssetMainImage({
       label,
     });
   }
+}
+
+/**
+ * Removes the files of an uploaded main image whose save failed, so they do
+ * not sit in storage unreferenced. Leaves them alone when the asset already
+ * shows that image: a save can fail after its transaction committed (a later
+ * note write, say), and removing the files then would break the saved photo.
+ * Best effort, never rejects.
+ *
+ * @param params.assetId - The asset the image was uploaded for
+ * @param params.organizationId - The asset's workspace
+ * @param params.upload - The image `uploadAssetMainImage` returned
+ * @returns `true` when the asset shows the image (its files were kept),
+ *   `false` otherwise, including when the read or the removal failed
+ */
+export async function discardUnsavedAssetMainImage({
+  assetId,
+  organizationId,
+  upload,
+}: {
+  assetId: string;
+  organizationId: Organization["id"];
+  upload: UploadedAssetMainImage;
+}): Promise<boolean> {
+  try {
+    const asset = await db.asset.findFirst({
+      // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: reads which image the asset shows, whatever its archive state
+      where: { id: assetId, organizationId },
+      select: { mainImage: true },
+    });
+    const fileName = extractMainImageName(upload.path);
+    if (fileName && asset?.mainImage?.includes(fileName)) {
+      return true;
+    }
+
+    const paths = [upload.path, upload.thumbnailPath].filter(
+      (path): path is string => Boolean(path)
+    );
+    const { error } = await getSupabaseAdmin()
+      .storage.from("assets")
+      .remove(paths);
+    if (error) {
+      throw error;
+    }
+  } catch (cause) {
+    Logger.error(
+      new ShelfError({
+        cause,
+        message: "Could not remove an asset image whose save failed",
+        additionalData: { assetId, path: upload.path },
+        label,
+        shouldBeCaptured: false,
+      })
+    );
+  }
+  return false;
+}
+
+/**
+ * Runs the write that saves an uploaded main image on the asset, and keeps
+ * storage in step with its outcome:
+ *
+ * - the write succeeds: the images the upload replaces are removed;
+ * - the write fails: the upload is removed and the error is rethrown, so a
+ *   refused edit keeps the old image and its files. When the asset shows the
+ *   new image anyway (the write failed after its transaction committed), the
+ *   upload is kept and the replaced images are removed instead.
+ *
+ * `save` must write the upload's `mainImage`, `thumbnailImage` and
+ * `mainImageExpiration` together with any other change, in one write.
+ *
+ * @param params.upload - The image `uploadAssetMainImage` returned, or `null`
+ *   when the request carried none (`save` then runs on its own)
+ * @param params.assetId - The asset being saved
+ * @param params.userId - The uploader, whose folder holds the replaced images
+ * @param params.organizationId - The asset's workspace
+ * @param params.keepOtherImages - True for a new asset, which has no other
+ *   images to remove
+ * @param params.save - The write
+ * @returns What `save` returned
+ * @throws Whatever `save` threw
+ */
+export async function commitAssetMainImage<T>({
+  upload,
+  assetId,
+  userId,
+  organizationId,
+  keepOtherImages = false,
+  save,
+}: {
+  upload: UploadedAssetMainImage | null;
+  assetId: string;
+  userId: User["id"];
+  organizationId: Organization["id"];
+  keepOtherImages?: boolean;
+  save: () => Promise<T>;
+}): Promise<T> {
+  if (!upload) {
+    return save();
+  }
+
+  const removeReplacedImages = async () => {
+    if (!keepOtherImages) {
+      await deleteOtherImages({
+        userId,
+        assetId,
+        organizationId,
+        data: { path: upload.path },
+      });
+    }
+  };
+
+  let result: T;
+  try {
+    result = await save();
+  } catch (cause) {
+    const savedAnyway = await discardUnsavedAssetMainImage({
+      assetId,
+      organizationId,
+      upload,
+    });
+    if (savedAnyway) {
+      await removeReplacedImages();
+    }
+    throw cause;
+  }
+
+  await removeReplacedImages();
+  return result;
+}
+
+/**
+ * Stores a new main image from a multipart request and saves it on the asset
+ * at once, then removes the images it replaces. For flows where the image is
+ * the only change. A form that saves other fields too uploads with
+ * `uploadAssetMainImage` and saves the image in the same `updateAsset` call
+ * through `commitAssetMainImage`, so a refused save keeps the old image.
+ *
+ * @returns `true` when the request carried an image, `false` when it did not
+ * @throws {ShelfError} When the asset is archived, or the upload or save fails
+ */
+export async function updateAssetMainImage({
+  request,
+  assetId,
+  userId,
+  organizationId,
+  isNewAsset = false,
+}: {
+  request: Request;
+  assetId: string;
+  userId: User["id"];
+  organizationId: Organization["id"];
+  isNewAsset?: boolean;
+}): Promise<boolean> {
+  const upload = await uploadAssetMainImage({
+    request,
+    assetId,
+    userId,
+    organizationId,
+    isNewAsset,
+  });
+  if (!upload) {
+    return false;
+  }
+
+  try {
+    await commitAssetMainImage({
+      upload,
+      assetId,
+      userId,
+      organizationId,
+      keepOtherImages: isNewAsset,
+      save: () =>
+        updateAsset({
+          id: assetId,
+          mainImage: upload.mainImage,
+          thumbnailImage: upload.thumbnailImage,
+          mainImageExpiration: upload.mainImageExpiration,
+          userId,
+          organizationId,
+          request,
+        }),
+    });
+  } catch (cause) {
+    const isShelfError = isLikeShelfError(cause);
+    throw new ShelfError({
+      cause,
+      message: isShelfError
+        ? cause.message
+        : "Something went wrong while updating asset main image",
+      additionalData: { assetId, userId, field: "mainImage" },
+      label,
+    });
+  }
+
+  return true;
 }
 
 function extractMainImageName(path: string): string | null {
@@ -5219,7 +5534,9 @@ function extractMainImageName(path: string): string | null {
 /**
  * Removes the images an asset's new photo replaces: every file in the
  * uploader's folder `<userId>/<assetId>/` except the current photo and its
- * thumbnail. Best effort, never rejects.
+ * thumbnail. A file the asset shows when the cleanup runs is kept too, so a
+ * photo another edit saved in the meantime is never removed. Best effort,
+ * never rejects.
  *
  * Only for a replaced photo. A deleted asset's files go through
  * {@link removeImageFilesOfDeletedAssets}, which covers every uploader's
@@ -5228,15 +5545,18 @@ function extractMainImageName(path: string): string | null {
  * @param params.userId - The user who uploaded the current photo, which names
  *   the folder that is cleaned
  * @param params.assetId - The asset whose photo was replaced
+ * @param params.organizationId - The asset's workspace
  * @param params.data.path - Storage path of the current photo
  */
 export async function deleteOtherImages({
   userId,
   assetId,
+  organizationId,
   data,
 }: {
   userId: string;
   assetId: string;
+  organizationId: Organization["id"];
   data: { path: string };
 }): Promise<void> {
   try {
@@ -5270,13 +5590,26 @@ export async function deleteOtherImages({
       });
     }
 
-    // Extract the image names and filter out the ones to keep
+    // Read what the asset shows right before removing, so an image saved
+    // by an edit that finished after this one is kept.
+    const stored = await db.asset.findFirst({
+      // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: reads which image the asset shows, whatever its archive state
+      where: { id: assetId, organizationId },
+      select: { mainImage: true, thumbnailImage: true },
+    });
+    const isShownByAsset = (image: string) =>
+      [stored?.mainImage, stored?.thumbnailImage].some(
+        (url) => url?.includes(`${userId}/${assetId}/${image}`)
+      );
+
+    // Keep the given photo, its thumbnail and whatever the asset shows now
     const imagesToDelete = (
       deletedImagesData?.map((image) => image.name) || []
     ).filter(
       (image) =>
-        // Keep the current main image and its thumbnail
-        image !== currentImage && image !== currentThumbnail
+        image !== currentImage &&
+        image !== currentThumbnail &&
+        !isShownByAsset(image)
     );
 
     // Delete the images
@@ -5307,7 +5640,8 @@ export async function deleteOtherImages({
 export async function uploadDuplicateAssetMainImage(
   mainImageUrl: string,
   assetId: string,
-  userId: string
+  userId: string,
+  organizationId: Organization["id"]
 ) {
   try {
     const originalPath = extractStoragePath(mainImageUrl, "assets");
@@ -5360,7 +5694,7 @@ export async function uploadDuplicateAssetMainImage(
     if (error) {
       throw error;
     }
-    await deleteOtherImages({ userId, assetId, data });
+    await deleteOtherImages({ userId, assetId, organizationId, data });
     /** Getting the signed url from supabase to we can view image  */
     return await createSignedUrl({ filename: data.path });
   } catch (cause) {
@@ -5602,7 +5936,8 @@ export async function duplicateAsset({
           const imagePath = await uploadDuplicateAssetMainImage(
             asset.mainImage,
             duplicatedAsset.id,
-            userId
+            userId,
+            organizationId
           );
 
           if (typeof imagePath === "string") {

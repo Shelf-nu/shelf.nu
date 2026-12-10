@@ -338,6 +338,18 @@ describe("loadGroupStates", () => {
           category: "RETURN",
           quantity: 2,
           createdAt: created,
+          removedFromBookingAt: null,
+        },
+        {
+          id: "l3",
+          organizationId: ORG,
+          bookingId: "b1",
+          assetId: "a1",
+          bookingAssetId: null,
+          category: "RETURN",
+          quantity: 1,
+          createdAt: created,
+          removedFromBookingAt: created,
         },
         {
           id: "l2",
@@ -373,7 +385,20 @@ describe("loadGroupStates", () => {
       },
     ]);
     expect(state?.logs).toEqual([
-      { id: "l1", bookingAssetId: null, quantity: 2, createdAt: created },
+      {
+        id: "l1",
+        bookingAssetId: null,
+        quantity: 2,
+        createdAt: created,
+        removedFromBooking: false,
+      },
+      {
+        id: "l3",
+        bookingAssetId: null,
+        quantity: 1,
+        createdAt: created,
+        removedFromBooking: true,
+      },
     ]);
   });
 

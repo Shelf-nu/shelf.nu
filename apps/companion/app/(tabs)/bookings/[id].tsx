@@ -3043,21 +3043,16 @@ function BookingDetailScreen({ id }: { id: string }) {
         />
       )}
 
-      {/* "Where do the units come from?": asked once, at check-out, for pools
-          kept at two or more locations. Stays open until the server accepts.
-          Closing it during a partial check-out reopens the quantity picker. */}
-      {booking && (
-        <ConfirmDeleteSheet
-          visible={showDeleteSheet}
-          title="Delete booking"
-          message={DELETE_CONSEQUENCE_LABELS.BOOKING}
-          expected={booking.name}
-          isDeleting={isActioning}
-          onConfirm={(confirmation) => void performDelete(confirmation)}
-          onClose={() => setShowDeleteSheet(false)}
-        />
-      )}
-      {booking && bookingEnd && (
+      <ConfirmDeleteSheet
+        visible={showDeleteSheet}
+        title="Delete booking"
+        message={DELETE_CONSEQUENCE_LABELS.BOOKING}
+        expected={booking.name}
+        isDeleting={isActioning}
+        onConfirm={(confirmation) => void performDelete(confirmation)}
+        onClose={() => setShowDeleteSheet(false)}
+      />
+      {bookingEnd && (
         <ExtendBookingSheet
           visible={showExtendSheet}
           bookingName={booking.name}
@@ -3068,6 +3063,9 @@ function BookingDetailScreen({ id }: { id: string }) {
           onExtend={performExtend}
         />
       )}
+      {/* "Where do the units come from?": asked once, at check-out, for pools
+          kept at two or more locations. Stays open until the server accepts.
+          Closing it during a partial check-out reopens the quantity picker. */}
       <CheckoutSourceSheet
         visible={sourcePrompt != null}
         questions={sourcePrompt?.questions ?? []}

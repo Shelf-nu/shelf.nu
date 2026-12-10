@@ -12,6 +12,7 @@
  *
  * @see {@link file://./org-validation.server.ts}
  */
+import { db } from "~/database/db.server";
 import { ShelfError } from "./error";
 import {
   assertAssetsAreNotArchived,
@@ -31,13 +32,17 @@ import {
   assertTeamMemberBelongsToOrg,
   assertTeamMembersBelongToOrg,
   assertUserBelongsToOrg,
+  assertUsersBelongToOrg,
+  filterUsersInOrg,
 } from "./org-validation.server";
 import { hasPermission } from "./permissions/permission.validator.server";
 
 // why: importing the module pulls in ~/database/db.server (Prisma client
-// init). The guards never touch it here because every call passes an explicit
-// tx, so a hollow mock is enough and keeps the suite DB-free.
-vitest.mock("~/database/db.server", () => ({ db: {} }));
+// init). Every call passes an explicit tx, so the global client must stay
+// untouched: its one spy exists so a test can assert exactly that.
+vitest.mock("~/database/db.server", () => ({
+  db: { userOrganization: { findMany: vitest.fn() } },
+}));
 
 // why: the archived refusal looks up whether the actor may reinstate, only to
 // word the message; the permission matrix has its own suite.
@@ -64,6 +69,7 @@ function txWith(overrides: Record<string, any>) {
     assetModel: { findFirst: vitest.fn().mockResolvedValue(null) },
     auditAsset: { findFirst: vitest.fn().mockResolvedValue(null) },
     auditSession: { findFirst: vitest.fn().mockResolvedValue(null) },
+    $queryRaw: vitest.fn().mockResolvedValue([]),
     ...overrides,
   } as any;
 }
@@ -743,6 +749,139 @@ describe("assertUserBelongsToOrg", () => {
     await expect(
       assertUserBelongsToOrg({ userId: "u-1", organizationId: ORG }, tx)
     ).resolves.toBeUndefined();
+  });
+});
+
+describe("assertUsersBelongToOrg", () => {
+  /** A tx whose membership table answers with `memberIds`. */
+  function membersTx(memberIds: string[]) {
+    return txWith({
+      // The locking statement is the read inside a transaction.
+      $queryRaw: vitest
+        .fn()
+        .mockResolvedValue(memberIds.map((userId) => ({ userId }))),
+    });
+  }
+
+  it("passes an empty list without a query", async () => {
+    const tx = membersTx([]);
+
+    await expect(
+      assertUsersBelongToOrg({ userIds: [], organizationId: ORG }, tx)
+    ).resolves.toBeUndefined();
+    expect(tx.$queryRaw).not.toHaveBeenCalled();
+  });
+
+  it("queries duplicate ids once, scoped to the org, and passes", async () => {
+    const tx = membersTx(["u-1", "u-2"]);
+
+    await expect(
+      assertUsersBelongToOrg(
+        { userIds: ["u-1", "u-2", "u-1"], organizationId: ORG },
+        tx
+      )
+    ).resolves.toBeUndefined();
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    const [, organizationId, ids] = tx.$queryRaw.mock.calls[0];
+    expect(organizationId).toBe(ORG);
+    expect(ids.values).toEqual(["u-1", "u-2"]);
+  });
+
+  it("throws 400 naming the unknown ids when only some are members", async () => {
+    const tx = membersTx(["u-1"]);
+
+    const err = await assertUsersBelongToOrg(
+      { userIds: ["u-1", "u-foreign", "u-gone"], organizationId: ORG },
+      tx
+    ).catch((e) => e);
+
+    expect(err).toBeInstanceOf(ShelfError);
+    expect(err.status).toBe(400);
+    expect(err.additionalData).toEqual({
+      organizationId: ORG,
+      unknownUserIds: ["u-foreign", "u-gone"],
+    });
+  });
+
+  it("reads through the passed tx client, never the global db", async () => {
+    const tx = membersTx(["u-1"]);
+
+    await assertUsersBelongToOrg({ userIds: ["u-1"], organizationId: ORG }, tx);
+
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(db.userOrganization.findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe("filterUsersInOrg", () => {
+  /** A tx whose membership table answers with `memberIds`. */
+  function membersTx(memberIds: string[]) {
+    return txWith({
+      // The locking statement is the read inside a transaction.
+      $queryRaw: vitest
+        .fn()
+        .mockResolvedValue(memberIds.map((userId) => ({ userId }))),
+    });
+  }
+
+  it("returns [] for an empty list without a query", async () => {
+    const tx = membersTx([]);
+
+    await expect(
+      filterUsersInOrg({ userIds: [], organizationId: ORG }, tx)
+    ).resolves.toEqual([]);
+    expect(tx.$queryRaw).not.toHaveBeenCalled();
+  });
+
+  it("reads the members from the share-locking statement itself", async () => {
+    const tx = membersTx(["u-1", "u-2"]);
+
+    await filterUsersInOrg(
+      { userIds: ["u-2", "u-1"], organizationId: ORG },
+      tx
+    );
+
+    // A removal locks the same row FOR UPDATE, so the two queue: an
+    // assignment either waits for the removal and reads the member as gone,
+    // or commits first and its rows are seen by the removal's cleanup.
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    const [strings, ...values] = tx.$queryRaw.mock.calls[0];
+    const sql = strings.join("?");
+    expect(sql).toContain('SELECT "userId" FROM "UserOrganization"');
+    expect(sql).toContain('"organizationId" = ?');
+    expect(sql).toContain('"userId" IN (?)');
+    expect(sql).toContain("FOR SHARE");
+    expect(values[0]).toBe(ORG);
+    expect(values[1].values).toEqual(["u-1", "u-2"]);
+    // No second read: another statement would take a new snapshot and could
+    // see a membership these locks do not hold.
+    expect(db.userOrganization.findMany).not.toHaveBeenCalled();
+  });
+
+  it("takes no lock outside a transaction", async () => {
+    vitest
+      .mocked(db.userOrganization.findMany)
+      .mockResolvedValueOnce([{ userId: "u-1" }] as never);
+
+    await expect(
+      filterUsersInOrg({ userIds: ["u-1"], organizationId: ORG })
+    ).resolves.toEqual(["u-1"]);
+  });
+
+  it("keeps the members in input order, once each, and drops the rest", async () => {
+    const tx = membersTx(["u-3", "u-1"]);
+
+    await expect(
+      filterUsersInOrg(
+        { userIds: ["u-1", "u-gone", "u-3", "u-1"], organizationId: ORG },
+        tx
+      )
+    ).resolves.toEqual(["u-1", "u-3"]);
+    expect(tx.$queryRaw.mock.calls[0][2].values).toEqual([
+      "u-1",
+      "u-3",
+      "u-gone",
+    ]);
   });
 });
 

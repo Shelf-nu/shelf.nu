@@ -75,6 +75,7 @@ import type { SourceAllocationMode } from "~/modules/booking/sources/types";
 import { calculateBookingLifecycleProgress } from "~/modules/booking/utils.server";
 import { findModelRequestShortfallsForBooking } from "~/modules/booking-model-request/service.server";
 import { getBookingSettingsForOrganization } from "~/modules/booking-settings/service.server";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import { refreshExpiredKitImages } from "~/modules/kit/service.server";
 import {
   canSeeBooking,
@@ -227,6 +228,10 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
             id: true,
             quantity: true,
             assetKitId: true,
+            // The slice's own record of going out: its units are counted from
+            // these when the Check out button sent it, as that writes no session.
+            checkedOutAt: true,
+            checkedOutQuantity: true,
             // why: kit provenance that survives a member leaving the kit
             // mid-booking; such residue has no manual source to show.
             sourceKitId: true,
@@ -573,6 +578,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         id: ba.id,
         quantity: ba.quantity,
         assetKitId: ba.assetKitId,
+        checkedOutAt: ba.checkedOutAt,
+        checkedOutQuantity: ba.checkedOutQuantity,
       });
       qtyBookingAssetRowsByAsset.set(ba.asset.id, rows);
     }
@@ -605,6 +612,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         qtyBookingAssetRowsByAsset.size > 0
           ? db.consumptionLog.findMany({
               where: {
+                ...COUNTS_ON_BOOKING,
                 bookingId: booking.id,
                 assetId: { in: [...qtyBookingAssetRowsByAsset.keys()] },
                 category: { in: [...BOOKING_DISPOSITION_CATEGORIES] },
@@ -756,11 +764,11 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
      * `partialCheckinBooking` would accept.
      *
      * Bounded by `remainingToCheckIn` because that is the cap the endpoint
-     * applies to every claim. The two agree on every single-trip booking; they
-     * part on a row that went out, came back and went out again inside one
-     * booking, where the departure count keeps climbing while the endpoint's
-     * cap — booked minus everything dispositioned — has already reached zero.
-     * The app applies the same bound, so the flag and the rows agree.
+     * applies to every claim. The departure count adds up every trip a row
+     * makes, while `remainingToCheckIn` counts only its current trip, so the
+     * bound keeps a row that went out again from reading more units out than
+     * the endpoint accepts. The app applies the same bound, so the flag and
+     * the rows agree.
      */
     const unitsStillOut = (assetId: string): number =>
       Math.min(

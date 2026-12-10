@@ -13,13 +13,10 @@ import {
 } from "~/components/shared/dropdown";
 import { MobileDropdownStyles } from "~/components/shared/mobile-dropdown-styles";
 import When from "~/components/when/when";
-import { useSearchParams } from "~/hooks/search-params";
-import { useCanViewArchivedAssets } from "~/hooks/use-can-view-archived-assets";
 import { useControlledDropdownMenu } from "~/hooks/use-controlled-dropdown-menu";
 import { useCurrentOrganization } from "~/hooks/use-current-organization";
 import { useOrganizationRoles } from "~/hooks/use-organization-roles";
-import { isDirectBookingBlockedByKit } from "~/modules/asset/utils";
-import { ALL_SELECTED_KEY, isSelectingAllItems } from "~/utils/list";
+import { isSelectingAllItems } from "~/utils/list";
 import { isPersonalOrg } from "~/utils/organization";
 import {
   PermissionAction,
@@ -28,6 +25,7 @@ import {
 import { userHasPermission } from "~/utils/permissions/permission.validator.client";
 import { tw } from "~/utils/tw";
 import AddAssetsToExistingBookingDialog from "./add-assets-to-existing-booking-dialog";
+import { resolveBookSelectedDisabledReason } from "./book-selected-disabled-reason";
 import CreateBookingForSelectedAssetsDialog from "./create-booking-for-selected-assets-dialog";
 
 export default function BookSelectedAssetsDropdown() {
@@ -56,16 +54,6 @@ function ConditionalActionsDropdown() {
   } = useControlledDropdownMenu();
   const organization = useCurrentOrganization();
   const selectedAssets = useAtomValue(selectedBulkItemsAtom);
-  const [searchParams] = useSearchParams();
-  /**
-   * Active / Archived / All view dimension (issue #382). Honoured only for
-   * members who may see archived assets, as the list itself is; anyone else is looking at
-   * the Active view whatever the URL says.
-   */
-  const canViewArchivedAssets = useCanViewArchivedAssets();
-  const archivedFilter = canViewArchivedAssets
-    ? searchParams.get("archived") ?? "active"
-    : "active";
   const roles = useOrganizationRoles();
 
   const allSelected = isSelectingAllItems(selectedAssets);
@@ -77,59 +65,12 @@ function ConditionalActionsDropdown() {
       : `(${selectedAssets.length})`
   }`;
 
-  const disabledReason = useMemo(() => {
-    // Filter out the ALL_SELECTED_KEY marker which is not a real asset
-    const realAssets = selectedAssets.filter(
-      (asset) => asset.id !== ALL_SELECTED_KEY
-    );
-
-    /**
-     * If any asset can't be booked outside of its kit.
-     *
-     * Only INDIVIDUAL assets qualify — a QUANTITY_TRACKED asset allocates a
-     * slice of its pool per kit and keeps the remainder free for direct
-     * bookings. See `isDirectBookingBlockedByKit`.
-     */
-    const someAssetsPartOfKit = realAssets.some(isDirectBookingBlockedByKit);
-    if (someAssetsPartOfKit) {
-      return {
-        reason:
-          "Cannot book assets directly because some of the assets are part of a kit.",
-      };
-    }
-
-    /**
-     * If any selected asset is archived (frozen — can't be booked).
-     *
-     * "Select all" puts only the ALL_SELECTED_KEY marker in the selection, so
-     * `realAssets` is empty and per-asset inspection sees nothing. Fall back to
-     * the view filter in that case: any view other than Active can contain
-     * archived assets, and the server would refuse the booking anyway.
-     */
-    const someAssetsArchived = allSelected
-      ? archivedFilter !== "active"
-      : realAssets.some((asset) => !!asset.archivedAt);
-    if (someAssetsArchived) {
-      return {
-        reason: "Some of the assets are archived. Reinstate them to book.",
-      };
-    }
-
-    /** If any asset is marked as unavailable. */
-    const someAssetsMarkedUnavailable = realAssets.some(
-      (asset) => !asset.availableToBook
-    );
-    if (someAssetsMarkedUnavailable) {
-      return { reason: "Some of the assets are marked as unavailable." };
-    }
-
-    /** If user has not selected any asset. */
-    if (!selectedAssets.length) {
-      return { reason: "You must select at least 1 asset to book." };
-    }
-
-    return false;
-  }, [selectedAssets, allSelected, archivedFilter]);
+  // Disabled under "select all" too: neither action expands it, see
+  // `resolveBookSelectedDisabledReason`.
+  const disabledReason = useMemo(
+    () => resolveBookSelectedDisabledReason({ selectedAssets }),
+    [selectedAssets]
+  );
 
   function closeMenu() {
     setOpen(false);

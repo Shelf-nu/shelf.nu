@@ -377,10 +377,10 @@ assert_json_eq "0" "$CHECKS" '.pending' "no pending checks on the #2770 fixture"
 # nothing about the counting logic. This fixture is the one that does.
 export GH_FIXTURE_DIR="$ROOT/scripts/__tests__/fixtures/checks-mixed"
 MIXED="$(collect_checks deadbeef)"
-assert_json_eq "2" "$MIXED" '.red' \
-  "red counts failure + action_required (not neutral/skipped/success)"
-assert_json_eq "1" "$MIXED" '.pending' \
-  "pending counts any run whose status is not completed"
+assert_json_eq "3" "$MIXED" '.red' \
+  "red counts failure + action_required runs and an error status (not neutral/skipped/success)"
+assert_json_eq "2" "$MIXED" '.pending' \
+  "pending counts any run not completed and any pending commit status"
 export GH_FIXTURE_DIR="$ROOT/scripts/__tests__/fixtures/pr2770"
 
 describe "pr-review-watch: dedup and events"
@@ -911,6 +911,31 @@ assert_eq "1" "$(printf '%s\n' "$DEGRADED_ISSUES" | grep -c '"event":"ERROR"')" 
   "a failed collect_issue_comments reports an ERROR event"
 assert_eq "0" "$(printf '%s\n' "$DEGRADED_ISSUES" | grep -c '"event":"DOCTOR"')" \
   "the preserved (unchanged) doctor payload is not spuriously re-announced"
+
+describe "pr-review-watch: review decisions"
+
+# An approval with no inline or conversation comment reaches no other event,
+# so the ready signal would never be re-checked without REVIEW_DECISION.
+export GH_FIXTURE_DIR="$ROOT/scripts/__tests__/fixtures/pr2770"
+state_init 5030 "test-branch"
+DECISION_REVIEWS='[{"id":91,"state":"APPROVED","user":{"login":"a-maintainer"},"body":"","submitted_at":"2026-01-01T00:00:00Z"},
+  {"id":92,"state":"APPROVED","user":{"login":"some-bot[bot]"},"body":"","submitted_at":"2026-01-01T00:00:00Z"}]'
+FIRST_DECISION="$(
+  collect_reviews() { printf '%s' "$DECISION_REVIEWS"; }
+  collect_checks() { printf '{"red":0,"pending":0}'; }
+  poll_once 5030
+)"
+assert_eq "1" "$(printf '%s\n' "$FIRST_DECISION" | grep -c '"event":"REVIEW_DECISION"')" \
+  "a human approval emits REVIEW_DECISION"
+assert_contains "$FIRST_DECISION" '"count":1' \
+  "a bot approval is not counted as a review decision"
+SECOND_DECISION="$(
+  collect_reviews() { printf '%s' "$DECISION_REVIEWS"; }
+  collect_checks() { printf '{"red":0,"pending":0}'; }
+  poll_once 5030
+)"
+assert_eq "0" "$(printf '%s\n' "$SECOND_DECISION" | grep -c '"event":"REVIEW_DECISION"')" \
+  "the same review is announced once"
 
 state_init 5018 "test-branch"
 poll_once 5018 >/dev/null   # good poll (real functions): populates .outOfDiff

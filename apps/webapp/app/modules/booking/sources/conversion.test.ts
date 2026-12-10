@@ -121,6 +121,36 @@ function generateGroup(rand: () => number) {
 }
 
 describe("computeCandidateShares", () => {
+  it("credits a log of a removed slice to no slice", () => {
+    const slices = [slice("s1", 5, 5)];
+    const removed: ConversionLog = {
+      ...log("removed", 3, 1),
+      removedFromBooking: true,
+    };
+
+    const shares = computeCandidateShares({
+      slices,
+      logs: [removed, log("ret", 2, 2)],
+    });
+
+    expect(shares).toEqual([
+      {
+        consumptionLogId: "removed",
+        bookingAssetId: null,
+        sourceKey: null,
+        quantity: 3,
+        origin: "OVERFLOW",
+      },
+      {
+        consumptionLogId: "ret",
+        bookingAssetId: "s1",
+        sourceKey: null,
+        quantity: 2,
+        origin: "SEEDED",
+      },
+    ]);
+  });
+
   it("two-pass: tagged logs first", () => {
     const slices = [slice("s1", 5, 5), slice("s2", 5, 5)];
     const logs = [log("untagged", 5, 1), log("tagged", 5, 2, "s1")];

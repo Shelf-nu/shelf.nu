@@ -2003,7 +2003,9 @@ type NewLogRow = {
  * one statement, a `NOT EXISTS` on the share's `consumptionLogId` index. A
  * converted group's earlier logs are each fully shared (the commit check),
  * so in a converted group these are the logs this check-in wrote plus, in a
- * group converting now, the logs its conversion seeds in memory.
+ * group converting now, the logs its conversion seeds in memory. A removed
+ * slice's logs are never among them: a check-in writes none, and conversion
+ * shares them itself.
  *
  * @param tx - The check-in transaction
  * @param args.organizationId - The trusted workspace id
@@ -2021,6 +2023,7 @@ async function loadUnsharedDispositionLogs(
     JOIN "Booking" b ON b.id = cl."bookingId"
     WHERE cl."bookingId" = ${args.bookingId}
       AND b."organizationId" = ${args.organizationId}
+      AND cl."removedFromBookingAt" IS NULL
       AND cl."assetId" IN (${Prisma.join(args.assetIds)})
       AND cl.category::text IN (${Prisma.join([
         ...BOOKING_DISPOSITION_CATEGORIES,

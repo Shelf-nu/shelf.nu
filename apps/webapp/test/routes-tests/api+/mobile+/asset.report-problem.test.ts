@@ -1,5 +1,5 @@
 /**
- * "Report a problem": the web action and the mobile route side by side.
+ * "Report an issue": the web action and the mobile route side by side.
  *
  * The phone must never accept what the web refuses. Each case below runs the
  * same request through both routes and asserts the same answer: the grant
@@ -34,7 +34,7 @@ vi.mock("~/utils/roles.server", () => ({ requirePermission: vi.fn() }));
 vi.mock("~/modules/problem-report/service.server", () => ({
   reportAssetProblem: vi.fn(),
   PERSONAL_WORKSPACE_REFUSAL:
-    "Report a problem is for team workspaces. A Personal workspace has no one else to report to.",
+    "Report an issue is for team workspaces. A Personal workspace has no one else to report to.",
 }));
 
 // why: the per-member write limit keeps its counters in process memory; each
@@ -140,7 +140,7 @@ const denied = new ShelfError({
   status: 403,
 });
 
-describe("Report a problem: web and mobile refuse the same requests", () => {
+describe("Report an issue: web and mobile refuse the same requests", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(requireMobileAuth).mockResolvedValue({
@@ -257,9 +257,9 @@ describe("Report a problem: web and mobile refuse the same requests", () => {
       "a member over the hourly limit",
       new ShelfError({
         cause: null,
-        title: "Too many reports",
+        title: "Too many issues",
         message:
-          "You have sent 10 problem reports in the last hour. Try again later.",
+          "You have reported 10 issues in the last hour. Try again later.",
         label: "Assets",
         status: 429,
       }),
@@ -268,9 +268,9 @@ describe("Report a problem: web and mobile refuse the same requests", () => {
       "a report while another from the member is still being saved",
       new ShelfError({
         cause: null,
-        title: "Too many reports",
+        title: "Too many issues",
         message:
-          "Another report from you is still being sent. Try again in a moment.",
+          "Another issue from you is still being sent. Try again in a moment.",
         label: "Assets",
         status: 429,
       }),
@@ -364,7 +364,7 @@ describe("Report a problem: web and mobile refuse the same requests", () => {
   );
 });
 
-describe("Report a problem: the web route has no page of its own", () => {
+describe("Report an issue: the web route has no page of its own", () => {
   it("sends a direct visit back to the asset page", () => {
     const response = webLoader({
       params: { assetId: "asset-1" },

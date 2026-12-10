@@ -1,6 +1,5 @@
 import { data, type ActionFunctionArgs } from "react-router";
 import { z } from "zod";
-import { db } from "~/database/db.server";
 import {
   requireMobileAuth,
   requireMobilePermission,

@@ -106,6 +106,7 @@ import {
   readOwnNamedUnits,
 } from "~/modules/booking-model-request/service.server";
 import { createSystemBookingNote } from "~/modules/booking-note/service.server";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import {
   hasTickedLocationWithChildren,
   resolveLocationFilterIds,
@@ -148,7 +149,12 @@ import {
 } from "~/utils/permissions/permission.data";
 import { canManageBookingItems } from "~/utils/permissions/role-access";
 import { requirePermission } from "~/utils/roles.server";
+import {
+  assertWithinSelectAllLimit,
+  SELECT_ALL_TAKE,
+} from "~/utils/select-all-limit";
 import { tw } from "~/utils/tw";
+import { MAX_LIST_ITEMS } from "~/utils/zod";
 
 export type AssetWithBooking = Asset & {
   /** Cover image of the asset's model, rendered when the asset has no image
@@ -717,8 +723,16 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
     } = parseData(
       await request.formData(),
       z.object({
-        assetIds: z.array(z.string()).optional().default([]),
-        removedAssetIds: z.array(z.string()).optional().default([]),
+        assetIds: z
+          .array(z.string())
+          .max(MAX_LIST_ITEMS)
+          .optional()
+          .default([]),
+        removedAssetIds: z
+          .array(z.string())
+          .max(MAX_LIST_ITEMS)
+          .optional()
+          .default([]),
         redirectTo: z.string().optional().nullable(),
         /** JSON-encoded map of assetId → quantity for QUANTITY_TRACKED assets */
         quantities: z.string().optional().nullable(),
@@ -818,6 +832,12 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       const allAssets = await db.asset.findMany({
         where: assetsWhere,
         select: { id: true },
+        // One past the select-all limit, so an oversized selection is refused.
+        take: SELECT_ALL_TAKE,
+      });
+      assertWithinSelectAllLimit(allAssets.length, {
+        organizationId,
+        bookingId,
       });
       const bookingAssetRows = await db.bookingAsset.findMany({
         where: {
@@ -1162,6 +1182,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       const loggedSums = await db.consumptionLog.groupBy({
         by: ["assetId"],
         where: {
+          ...COUNTS_ON_BOOKING,
           bookingId,
           assetId: { in: changedAssetIds },
           category: { in: ["RETURN", "CONSUME", "LOSS", "DAMAGE"] },

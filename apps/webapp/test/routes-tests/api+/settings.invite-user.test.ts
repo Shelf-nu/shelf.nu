@@ -12,7 +12,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { permissionContext } from "@helpers/role-access";
 import { createActionArgs } from "@mocks/remix";
 
-import { db } from "~/database/db.server";
 import { createInvite } from "~/modules/invite/service.server";
 import { action } from "~/routes/api+/settings.invite-user";
 import { requirePermission } from "~/utils/roles.server";

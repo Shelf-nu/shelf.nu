@@ -14,14 +14,14 @@ on every surface looks ergonomic but silently substitutes the WRONG
 multiplier — every booking, kit, custody, and value-at-risk total in
 the codebase had this bug at v1.0 of the QT-aware-display work.
 
-| Surface           | Right multiplier               | Field on row            |
-| ----------------- | ------------------------------ | ----------------------- |
-| Inventory / dash  | workspace stock                | `Asset.quantity`        |
-| Booking total/PDF | booked units                   | `BookingAsset.quantity` |
-| Kit overview      | units in this kit              | `AssetKit.quantity`     |
-| Custody snapshot  | units held by this custodian   | `Custody.quantity`      |
-| Overdue at-risk   | booked units (still out)       | `BookingAsset.quantity` |
-| Idle assets       | workspace stock (sitting idle) | `Asset.quantity`        |
+| Surface           | Right multiplier               | Field on row                |
+| ----------------- | ------------------------------ | --------------------------- |
+| Inventory / dash  | workspace stock                | `Asset.quantity`            |
+| Booking total/PDF | booked units                   | `BookingAsset.quantity`     |
+| Kit overview      | units in this kit              | `AssetKit.quantity`         |
+| Custody snapshot  | units held by this custodian   | `Custody.quantity`          |
+| Overdue at-risk   | units still out (sent − back)  | `computeOverdueValueAtRisk` |
+| Idle assets       | workspace stock (sitting idle) | `Asset.quantity`            |
 
 Before reaching for `getAssetTotalValue`, **state in a comment what the
 row represents and which quantity it should multiply by**. If it's

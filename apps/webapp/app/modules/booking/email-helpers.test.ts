@@ -14,6 +14,8 @@ import { BOOKING_INCLUDE_FOR_EMAIL } from "./constants";
 import {
   cancelledBookingEmailContent,
   completedBookingEmailContent,
+  overdueReminderEmailContent,
+  overdueReminderHeading,
   resolveBookingEmailActor,
   sendBookingUpdatedEmail,
   sendCheckinReminder,
@@ -121,6 +123,31 @@ describe("plain-text actor line", () => {
       'Howdy,\n\nYour booking has been completed: "Field kit".\n\nField kit | 2 assets'
     );
     expect(text).not.toContain(" by: ");
+  });
+});
+
+describe("overdue reminder copy", () => {
+  it("says how many days ago the booking was due back", () => {
+    const text = overdueReminderEmailContent({ ...baseArgs, daysOverdue: 3 });
+
+    expect(text).toContain(
+      'Your booking "Field kit" is still overdue. It was due back 3 days ago. Please check it in as soon as possible.'
+    );
+  });
+
+  it("uses the singular for one day", () => {
+    const text = overdueReminderEmailContent({ ...baseArgs, daysOverdue: 1 });
+
+    expect(text).toContain("It was due back 1 day ago.");
+  });
+
+  it("heads the email with the days overdue", () => {
+    expect(overdueReminderHeading("Field kit", 2)).toBe(
+      'Your booking "Field kit" is 2 days overdue.'
+    );
+    expect(overdueReminderHeading("Field kit", 1)).toBe(
+      'Your booking "Field kit" is 1 day overdue.'
+    );
   });
 });
 

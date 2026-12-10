@@ -1,0 +1,60 @@
+name: 📚 Build Docs
+
+# Builds the docs on PRs that change how they are installed or built without
+# touching the docs themselves: the root package.json (overrides, patched
+# dependencies), the lockfile, the pnpm and Turborepo config, and the patches.
+# Those decide which VitePress and vite versions the docs resolve to.
+#
+# PRs that change the docs are built, and previewed, by docs-deploy.yml.
+#
+# SECURITY INVARIANT: this workflow is build-only and must stay free of
+# secrets. It runs PR-authored install scripts, on fork and Dependabot PRs
+# too. Anything that needs a secret (a deploy, a preview) belongs in
+# docs-deploy.yml, never here.
+
+on:
+  pull_request:
+    paths:
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - .npmrc
+      - turbo.json
+      - patches/**
+      - .github/workflows/docs-build.yml
+
+# Least privilege, pinned explicitly so a change to the org default cannot
+# widen it. `contents: read` is what actions/checkout needs to fetch.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: 🔨 Build docs
+    runs-on: ubuntu-latest
+    steps:
+      - name: ⬇️ Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The steps below run PR-authored code, and checkout persists
+          # GITHUB_TOKEN into .git/config by default. Nothing here needs git
+          # auth after checkout, so it is not left on disk.
+          persist-credentials: false
+
+      - name: 📦 Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: ⎔ Setup node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: 📥 Install deps
+        run: pnpm install --frozen-lockfile
+
+      - name: 🔨 Build docs
+        run: pnpm docs:build

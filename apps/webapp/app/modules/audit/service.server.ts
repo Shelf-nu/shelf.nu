@@ -10,11 +10,13 @@ import type {
 import type { UserOrganization } from "@prisma/client";
 import type { ITXClientDenyList } from "@prisma/client/runtime/library";
 import { deleteConfirmationMatches } from "@shelf/labels";
+import chunk from "lodash/chunk";
 import { z } from "zod";
 
 import type { SortingDirection } from "~/components/list/filters/sort-by";
 import type { ExtendedPrismaClient } from "~/database/db.server";
 import { db } from "~/database/db.server";
+import { LONG_TRANSACTION_OPTIONS } from "~/database/transaction-options.server";
 import { ASSET_MODEL_IMAGE_SELECT } from "~/modules/asset/image-select";
 import {
   ASSET_IMAGE_RESIGN_LIMITS,
@@ -34,14 +36,19 @@ import type { ClientHint } from "~/utils/client-hints";
 import type { RawFormatPrefs } from "~/utils/date-format";
 import { assertBulkDeleteConfirmed } from "~/utils/delete-confirmation.server";
 import type { ErrorLabel } from "~/utils/error";
-import { isLikeShelfError, ShelfError } from "~/utils/error";
+import {
+  isHandledClientError,
+  isLikeShelfError,
+  ShelfError,
+} from "~/utils/error";
 import { getRedirectUrlFromRequest } from "~/utils/http";
-import { ALL_SELECTED_KEY } from "~/utils/list";
+import { ALL_SELECTED_KEY, resolveListSort } from "~/utils/list";
 import { Logger } from "~/utils/logger";
 import { wrapUserLinkForNote } from "~/utils/markdoc-wrappers";
 import {
   assertAssetsBelongToOrg,
-  assertUserBelongsToOrg,
+  assertUsersBelongToOrg,
+  filterUsersInOrg,
 } from "~/utils/org-validation.server";
 import { QueueNames, scheduler } from "~/utils/scheduler.server";
 import { removePublicFile } from "~/utils/storage.server";
@@ -49,6 +56,7 @@ import type { UserNameFields } from "~/utils/user";
 import { resolveUserDisplayName } from "~/utils/user";
 
 import type { AuditFilterType } from "./audit-filter-utils";
+import { AUDIT_SORTING_OPTIONS } from "./constants";
 import {
   sendAuditCancelledEmails,
   sendAuditCompletedEmail,
@@ -61,8 +69,7 @@ import {
   createAuditCompletedNote,
   createAuditUpdateNote,
   createDueDateChangedNote,
-  createAssigneeAddedNote,
-  createAssigneeRemovedNote,
+  createAssigneesChangedNote,
   createAssetsAddedToAuditNote,
   createAssetRemovedFromAuditNote,
   createAssetsRemovedFromAuditNote,
@@ -259,7 +266,15 @@ export type CreateAuditSessionInput = {
   assetIds: string[];
   organizationId: string;
   createdById: string;
-  assignee?: string;
+  /** User ids to assign. Every id must belong to a workspace member. */
+  assigneeIds?: string[];
+  /**
+   * What happens to an assignee who is not a workspace member. `"reject"`
+   * (the default) fails the create with a 400, for ids a person just picked.
+   * `"drop"` leaves them out, for a team carried over from an older audit
+   * whose members may have left since.
+   */
+  nonMemberAssignees?: "reject" | "drop";
   scopeMeta?: AuditScopeMeta | null;
   dueDate?: Date;
 };
@@ -513,7 +528,8 @@ export async function createAuditSession(
     assetIds,
     organizationId,
     createdById,
-    assignee,
+    assigneeIds,
+    nonMemberAssignees = "reject",
     scopeMeta,
     dueDate,
   } = input;
@@ -564,139 +580,174 @@ export async function createAuditSession(
 
   // Only add assignees who are explicitly selected
   // Creator is NOT automatically added as an assignee
-  const uniqueAssigneeIds = assignee ? [assignee] : [];
+  const requestedAssigneeIds = Array.from(new Set(assigneeIds ?? []));
 
-  const result = await db.$transaction(async (tx) => {
-    // The assignee arrives from the form: prove they are a workspace member
-    // before the assignment gives them access to the audit.
-    for (const assigneeId of uniqueAssigneeIds) {
-      await assertUserBelongsToOrg({ userId: assigneeId, organizationId }, tx);
-    }
+  const result = await db.$transaction(
+    async (tx) => {
+      // Only workspace members may be assigned: the assignment gives them
+      // access to the audit. Read inside the transaction, so a member removed
+      // a moment earlier is either refused or dropped, never assigned.
+      let uniqueAssigneeIds = requestedAssigneeIds;
+      if (nonMemberAssignees === "drop") {
+        uniqueAssigneeIds = await filterUsersInOrg(
+          { userIds: requestedAssigneeIds, organizationId },
+          tx
+        );
+      } else {
+        await assertUsersBelongToOrg(
+          { userIds: requestedAssigneeIds, organizationId },
+          tx
+        );
+      }
 
-    const session = await tx.auditSession.create({
-      data: {
-        name,
-        description,
-        organizationId,
+      const session = await tx.auditSession.create({
+        data: {
+          name,
+          description,
+          organizationId,
+          createdById,
+          expectedAssetCount: assets.length,
+          missingAssetCount: assets.length,
+          scopeMeta: scopeMeta ?? undefined,
+          dueDate,
+        },
+      });
+
+      if (assets.length > 0) {
+        await tx.auditAsset.createMany({
+          data: assets.map((asset) => ({
+            auditSessionId: session.id,
+            assetId: asset.id,
+            expected: true,
+            expectedQuantity: expectedQuantities.get(asset.id) ?? null,
+          })),
+        });
+      }
+
+      if (uniqueAssigneeIds.length > 0) {
+        await tx.auditAssignment.createMany({
+          data: uniqueAssigneeIds.map((userId) => ({
+            auditSessionId: session.id,
+            userId,
+            // LEAD/PARTICIPANT roles are reserved; every assignee is a peer today
+            role: undefined,
+          })),
+          skipDuplicates: true,
+        });
+
+        // One event per assignee, the same shape updateAuditSession records, so
+        // a count of assignments reads one action whether the person was picked
+        // at creation or added by an edit.
+        await recordEvents(
+          uniqueAssigneeIds.map((targetUserId) => ({
+            organizationId,
+            actorUserId: createdById,
+            action: "AUDIT_ASSIGNEE_ADDED" as const,
+            entityType: "AUDIT" as const,
+            entityId: session.id,
+            auditSessionId: session.id,
+            targetUserId,
+          })),
+          tx
+        );
+      }
+
+      const sessionWithAssignments = await tx.auditSession.findFirst({
+        where: { id: session.id, organizationId },
+        include: {
+          assignments: true,
+        },
+      });
+
+      if (!sessionWithAssignments) {
+        throw new ShelfError({
+          cause: null,
+          message: "Unable to load the newly created audit session.",
+          label,
+          additionalData: { sessionId: session.id },
+        });
+      }
+
+      // Create automatic note for audit creation
+      await createAuditCreationNote({
+        auditSessionId: session.id,
         createdById,
         expectedAssetCount: assets.length,
-        missingAssetCount: assets.length,
-        scopeMeta: scopeMeta ?? undefined,
-        dueDate,
-      },
-    });
+        tx,
+      });
 
-    if (assets.length > 0) {
-      await tx.auditAsset.createMany({
-        data: assets.map((asset) => ({
+      // Activity event: AUDIT_CREATED.
+      await recordEvent(
+        {
+          organizationId,
+          actorUserId: createdById,
+          action: "AUDIT_CREATED",
+          entityType: "AUDIT",
+          entityId: session.id,
           auditSessionId: session.id,
-          assetId: asset.id,
+          meta: { expectedAssetCount: assets.length },
+        },
+        tx
+      );
+
+      // Fetch the created audit assets to get their IDs
+      const createdAuditAssets = await tx.auditAsset.findMany({
+        where: {
+          auditSessionId: session.id,
           expected: true,
+        },
+        select: {
+          id: true,
+          assetId: true,
+        },
+      });
+
+      // Create a map for quick lookup
+      const auditAssetMap = new Map(
+        createdAuditAssets.map((aa) => [aa.assetId, aa.id])
+      );
+
+      // One note on each asset's own timeline, in this transaction so a
+      // failure rolls the audit back instead of leaving it half recorded.
+      await createAssetNotesForAuditAddition(
+        {
+          assetIds: assets.map((asset) => asset.id),
+          userId: createdById,
+          organizationId,
+          audit: { id: session.id, name: session.name },
+        },
+        tx
+      );
+
+      return {
+        session: sessionWithAssignments,
+        expectedAssets: assets.map((asset) => ({
+          id: asset.id,
+          name: asset.title,
+          auditAssetId: auditAssetMap.get(asset.id) ?? "",
           expectedQuantity: expectedQuantities.get(asset.id) ?? null,
+          foundQuantity: null,
+          unitOfMeasure: asset.unitOfMeasure,
+          status: AuditAssetStatus.PENDING,
         })),
-      });
-    }
-
-    if (uniqueAssigneeIds.length > 0) {
-      await tx.auditAssignment.createMany({
-        data: uniqueAssigneeIds.map((userId) => ({
-          auditSessionId: session.id,
-          userId,
-          // LEAD role is reserved for future use (e.g., when we support multiple assignees)
-          role: undefined,
-        })),
-      });
-    }
-
-    const sessionWithAssignments = await tx.auditSession.findFirst({
-      where: { id: session.id, organizationId },
-      include: {
-        assignments: true,
-      },
-    });
-
-    if (!sessionWithAssignments) {
-      throw new ShelfError({
-        cause: null,
-        message: "Unable to load the newly created audit session.",
-        label,
-        additionalData: { sessionId: session.id },
-      });
-    }
-
-    // Create automatic note for audit creation
-    await createAuditCreationNote({
-      auditSessionId: session.id,
-      createdById,
-      expectedAssetCount: assets.length,
-      tx,
-    });
-
-    // Activity event — AUDIT_CREATED.
-    await recordEvent(
-      {
-        organizationId,
-        actorUserId: createdById,
-        action: "AUDIT_CREATED",
-        entityType: "AUDIT",
-        entityId: session.id,
-        auditSessionId: session.id,
-        meta: { expectedAssetCount: assets.length },
-      },
-      tx
-    );
-
-    // Fetch the created audit assets to get their IDs
-    const createdAuditAssets = await tx.auditAsset.findMany({
-      where: {
-        auditSessionId: session.id,
-        expected: true,
-      },
-      select: {
-        id: true,
-        assetId: true,
-      },
-    });
-
-    // Create a map for quick lookup
-    const auditAssetMap = new Map(
-      createdAuditAssets.map((aa) => [aa.assetId, aa.id])
-    );
-
-    return {
-      session: sessionWithAssignments,
-      expectedAssets: assets.map((asset) => ({
-        id: asset.id,
-        name: asset.title,
-        auditAssetId: auditAssetMap.get(asset.id) ?? "",
-        expectedQuantity: expectedQuantities.get(asset.id) ?? null,
-        foundQuantity: null,
-        unitOfMeasure: asset.unitOfMeasure,
-        status: AuditAssetStatus.PENDING,
-      })),
-    } satisfies CreateAuditSessionResult;
-  });
-
-  // Create asset notes outside the transaction
-  if (assets.length > 0) {
-    await createAssetNotesForAuditAddition({
-      assetIds: assets.map((a) => a.id),
-      userId: createdById,
-      organizationId,
-      audit: {
-        id: result.session.id,
-        name: result.session.name,
-      },
-    });
-  }
+      } satisfies CreateAuditSessionResult;
+    },
+    // The asset rows, the membership check, the assignee events and the
+    // notes all share this transaction; a large audit outgrows the 5s default.
+    { timeout: 15_000 }
+  );
 
   return result;
 }
 
 /**
- * Updates an audit session's details (name, description, due date, and/or assignee).
+ * Updates an audit session's details (name, description, due date, and/or assignees).
  * Creates automatic notes for tracked changes.
  * Optimized to perform minimal database queries.
+ *
+ * `assigneeUserIds` is the FULL desired set: undefined leaves assignments
+ * untouched, an empty array removes everyone. Returns who was added and
+ * removed so the caller can notify the newcomers.
  */
 export async function updateAuditSession({
   id,
@@ -711,193 +762,242 @@ export async function updateAuditSession({
     name?: string;
     description?: string | null;
     dueDate?: Date | null;
-    assigneeUserId?: string | null;
+    assigneeUserIds?: string[];
   };
 }) {
   // Use transaction to ensure atomicity
-  return db.$transaction(async (tx) => {
-    // Fetch the current audit to track changes
-    const currentAudit = await tx.auditSession.findUnique({
-      where: { id, organizationId },
-      select: {
-        name: true,
-        description: true,
-        status: true,
-        dueDate: true,
-        assignments: {
-          select: {
-            userId: true,
+  return db.$transaction(
+    async (tx) => {
+      // Serialise concurrent edits of the same audit: a second editor waits
+      // here and then reads the list the first one committed, so a person
+      // both admins added is inserted, noted and emailed exactly once instead
+      // of the second insert failing on the unique assignment. Scoped to the
+      // workspace so an audit id from another one locks nothing before its 404.
+      // NO KEY UPDATE, not UPDATE: it still serialises edits, but lets a member
+      // removal write a note on this audit while this edit waits on that
+      // member's membership lock, instead of the two deadlocking.
+      await tx.$queryRaw`
+        SELECT id FROM "AuditSession"
+        WHERE id = ${id} AND "organizationId" = ${organizationId}
+        FOR NO KEY UPDATE
+      `;
+
+      // Fetch the current audit to track changes
+      const currentAudit = await tx.auditSession.findUnique({
+        where: { id, organizationId },
+        select: {
+          name: true,
+          description: true,
+          status: true,
+          dueDate: true,
+          assignments: {
+            select: {
+              userId: true,
+            },
           },
         },
-      },
-    });
-
-    if (!currentAudit) {
-      throw new ShelfError({
-        cause: null,
-        message: "Audit not found",
-        additionalData: { id, organizationId },
-        label: "Audit",
-        status: 404,
       });
-    }
 
-    assertAuditNotArchived(currentAudit.status, {
-      auditSessionId: id,
-      organizationId,
-    });
+      if (!currentAudit) {
+        throw new ShelfError({
+          cause: null,
+          message: "Audit not found",
+          additionalData: { id, organizationId },
+          label: "Audit",
+          status: 404,
+        });
+      }
 
-    if (currentAudit.status === AuditStatus.CANCELLED) {
-      throw new ShelfError({
-        cause: null,
-        message: "Cancelled audits cannot be edited.",
-        additionalData: { id, organizationId },
-        label: "Audit",
-        status: 400,
+      assertAuditNotArchived(currentAudit.status, {
+        auditSessionId: id,
+        organizationId,
       });
-    }
 
-    if (currentAudit.status === AuditStatus.COMPLETED) {
-      throw new ShelfError({
-        cause: null,
-        message: "Completed audits cannot be edited.",
-        additionalData: { id, organizationId },
-        label: "Audit",
-        status: 400,
+      if (currentAudit.status === AuditStatus.CANCELLED) {
+        throw new ShelfError({
+          cause: null,
+          message: "Cancelled audits cannot be edited.",
+          additionalData: { id, organizationId },
+          label: "Audit",
+          status: 400,
+        });
+      }
+
+      if (currentAudit.status === AuditStatus.COMPLETED) {
+        throw new ShelfError({
+          cause: null,
+          message: "Completed audits cannot be edited.",
+          additionalData: { id, organizationId },
+          label: "Audit",
+          status: 400,
+        });
+      }
+
+      // Track what changed for activity logging
+      const changes: Array<{ field: string; from: string; to: string }> = [];
+
+      // Assignees are diffed as sets: whoever is in the new list but not the
+      // old is added, whoever is in the old list but not the new is removed.
+      const currentAssigneeIds = currentAudit.assignments.map(
+        (assignment) => assignment.userId
+      );
+      const nextAssigneeIds =
+        data.assigneeUserIds === undefined
+          ? undefined
+          : Array.from(new Set(data.assigneeUserIds));
+      const addedAssigneeIds = nextAssigneeIds
+        ? nextAssigneeIds.filter((id) => !currentAssigneeIds.includes(id))
+        : [];
+      const removedAssigneeIds = nextAssigneeIds
+        ? currentAssigneeIds.filter((id) => !nextAssigneeIds.includes(id))
+        : [];
+
+      // Added assignees arrive from the form: prove they are workspace
+      // members before the assignments give them access to the audit.
+      await assertUsersBelongToOrg(
+        { userIds: addedAssigneeIds, organizationId },
+        tx
+      );
+
+      // Track basic field changes
+      if (data.name !== undefined && data.name !== currentAudit.name) {
+        changes.push({
+          field: "name",
+          from: currentAudit.name,
+          to: data.name,
+        });
+      }
+
+      if (
+        data.description !== undefined &&
+        data.description !== currentAudit.description
+      ) {
+        changes.push({
+          field: "description",
+          from: currentAudit.description || "(empty)",
+          to: data.description || "(empty)",
+        });
+      }
+
+      // Check if due date changed
+      const dueDateChanged =
+        data.dueDate !== undefined &&
+        ((currentAudit.dueDate === null && data.dueDate !== null) ||
+          (currentAudit.dueDate !== null && data.dueDate === null) ||
+          (currentAudit.dueDate !== null &&
+            data.dueDate !== null &&
+            currentAudit.dueDate.getTime() !== data.dueDate.getTime()));
+
+      const assigneesChanged =
+        addedAssigneeIds.length > 0 || removedAssigneeIds.length > 0;
+
+      // Single update for all audit session fields
+      const updatedAudit = await tx.auditSession.update({
+        where: { id, organizationId },
+        data: {
+          name: data.name,
+          description: data.description,
+          dueDate: data.dueDate,
+        },
       });
-    }
 
-    // Track what changed for activity logging
-    const changes: Array<{ field: string; from: string; to: string }> = [];
-    const currentAssignee = currentAudit.assignments[0]?.userId || null;
-    const newAssignee =
-      data.assigneeUserId === undefined
-        ? undefined
-        : data.assigneeUserId || null;
-
-    // Track basic field changes
-    if (data.name !== undefined && data.name !== currentAudit.name) {
-      changes.push({
-        field: "name",
-        from: currentAudit.name,
-        to: data.name,
-      });
-    }
-
-    if (
-      data.description !== undefined &&
-      data.description !== currentAudit.description
-    ) {
-      changes.push({
-        field: "description",
-        from: currentAudit.description || "(empty)",
-        to: data.description || "(empty)",
-      });
-    }
-
-    // Check if due date changed
-    const dueDateChanged =
-      data.dueDate !== undefined &&
-      ((currentAudit.dueDate === null && data.dueDate !== null) ||
-        (currentAudit.dueDate !== null && data.dueDate === null) ||
-        (currentAudit.dueDate !== null &&
-          data.dueDate !== null &&
-          currentAudit.dueDate.getTime() !== data.dueDate.getTime()));
-
-    // Check if assignee changed
-    const assigneeChanged =
-      newAssignee !== undefined && newAssignee !== currentAssignee;
-
-    // Single update for all audit session fields
-    const updatedAudit = await tx.auditSession.update({
-      where: { id, organizationId },
-      data: {
-        name: data.name,
-        description: data.description,
-        dueDate: data.dueDate,
-      },
-    });
-
-    // Single batch operation for assignee changes
-    if (assigneeChanged) {
-      // Remove old assignee if exists
-      if (currentAssignee) {
+      // Two batch operations cover any size of assignee change
+      if (removedAssigneeIds.length > 0) {
         await tx.auditAssignment.deleteMany({
-          where: { auditSessionId: id, userId: currentAssignee },
+          where: { auditSessionId: id, userId: { in: removedAssigneeIds } },
         });
       }
-      // Add new assignee if provided. It arrives from the form, so prove
-      // they are a workspace member before the assignment grants access.
-      if (newAssignee) {
-        await assertUserBelongsToOrg(
-          { userId: newAssignee, organizationId },
-          tx
-        );
-        await tx.auditAssignment.create({
-          data: { auditSessionId: id, userId: newAssignee },
-        });
-      }
-    }
-
-    // Create all activity notes in batch (minimize DB round trips)
-    const notePromises: Promise<any>[] = [];
-
-    // Basic field changes note
-    if (changes.length > 0) {
-      notePromises.push(
-        createAuditUpdateNote({
-          auditSessionId: id,
-          userId,
-          changes,
-          tx,
-        })
-      );
-    }
-
-    // Due date change note
-    if (dueDateChanged) {
-      notePromises.push(
-        createDueDateChangedNote({
-          auditSessionId: id,
-          userId,
-          oldDate: currentAudit.dueDate,
-          newDate: data.dueDate!,
-          tx,
-        })
-      );
-    }
-
-    // Assignee change notes
-    if (assigneeChanged) {
-      if (currentAssignee) {
-        notePromises.push(
-          createAssigneeRemovedNote({
+      if (addedAssigneeIds.length > 0) {
+        await tx.auditAssignment.createMany({
+          data: addedAssigneeIds.map((userId) => ({
             auditSessionId: id,
             userId,
-            assigneeUserId: currentAssignee,
+          })),
+          skipDuplicates: true,
+        });
+      }
+
+      // Create all activity notes in batch (minimize DB round trips)
+      const notePromises: Promise<any>[] = [];
+
+      // Basic field changes note
+      if (changes.length > 0) {
+        notePromises.push(
+          createAuditUpdateNote({
+            auditSessionId: id,
+            userId,
+            changes,
             tx,
           })
         );
       }
-      if (newAssignee) {
+
+      // Due date change note
+      if (dueDateChanged) {
         notePromises.push(
-          createAssigneeAddedNote({
+          createDueDateChangedNote({
             auditSessionId: id,
             userId,
-            assigneeUserId: newAssignee,
+            oldDate: currentAudit.dueDate,
+            newDate: data.dueDate!,
             tx,
           })
         );
       }
-    }
 
-    // Execute all note creations in parallel
-    if (notePromises.length > 0) {
-      await Promise.all(notePromises);
-    }
+      // One note for the whole assignee change, plus one event per person so
+      // reports can count assignments without parsing note text.
+      if (assigneesChanged) {
+        notePromises.push(
+          createAssigneesChangedNote({
+            auditSessionId: id,
+            userId,
+            addedUserIds: addedAssigneeIds,
+            removedUserIds: removedAssigneeIds,
+            tx,
+          })
+        );
+        // One batched write: recordEvents resolves the actor once and
+        // inserts every row together, so a large team change costs the
+        // transaction two statements, not two per person.
+        const assigneeEvent = (
+          action: "AUDIT_ASSIGNEE_ADDED" | "AUDIT_ASSIGNEE_REMOVED",
+          targetUserId: string
+        ) => ({
+          organizationId,
+          actorUserId: userId,
+          action,
+          entityType: "AUDIT" as const,
+          entityId: id,
+          auditSessionId: id,
+          targetUserId,
+        });
+        notePromises.push(
+          recordEvents(
+            [
+              ...addedAssigneeIds.map((targetUserId) =>
+                assigneeEvent("AUDIT_ASSIGNEE_ADDED", targetUserId)
+              ),
+              ...removedAssigneeIds.map((targetUserId) =>
+                assigneeEvent("AUDIT_ASSIGNEE_REMOVED", targetUserId)
+              ),
+            ],
+            tx
+          )
+        );
+      }
 
-    return updatedAudit;
-  });
+      // Execute all note creations in parallel
+      if (notePromises.length > 0) {
+        await Promise.all(notePromises);
+      }
+
+      return { audit: updatedAudit, addedAssigneeIds, removedAssigneeIds };
+    },
+    // A ten-person change is two lookups and a few inserts; the Prisma default
+    // 5s is tight when the pool is busy, so match recordAuditScan's budget.
+    { timeout: 15_000 }
+  );
 }
 
 export async function getAuditSessionDetails({
@@ -3193,7 +3293,7 @@ export async function getAuditsForOrganization(params: {
    * the database, so `page`/`perPage` and the total count stay exact.
    */
   status?: AuditStatus | AuditStatus[] | null;
-  /** Field to sort by */
+  /** Sort field. Must be a key of AUDIT_SORTING_OPTIONS; falls back to "createdAt". */
   orderBy?: string;
   /** Sort direction */
   orderDirection?: SortingDirection;
@@ -3296,11 +3396,22 @@ export async function getAuditsForOrganization(params: {
       where.status = { notIn: [AuditStatus.ARCHIVED] };
     }
 
+    // The sort column and direction come from the URL (see resolveListSort).
+    const { orderBy: sortField, orderDirection: sortDirection } =
+      resolveListSort({
+        orderBy,
+        orderDirection,
+        allowed: AUDIT_SORTING_OPTIONS,
+        fallback: "createdAt",
+      });
+
     // why: the companion's `prioritizeDeadlines` order surfaces work the user
     // has to act on next: overdue first (asc dueDate puts the earliest dates
     // first), then upcoming dues, then audits without a deadline (`nulls:
-    // "last"`). `createdAt desc` breaks ties between same-day dues, and `id`
-    // makes the order total, so consecutive pages never repeat or skip a row.
+    // "last"`). `createdAt desc` breaks ties between same-day dues.
+    // Every order ends on `id`, which makes it total: audits sharing a sort
+    // value (a status, a due date) keep one order across requests, so
+    // consecutive offset pages never repeat or skip a row.
     const resolvedOrderBy: Prisma.AuditSessionOrderByWithRelationInput[] =
       prioritizeDeadlines
         ? [
@@ -3308,7 +3419,7 @@ export async function getAuditsForOrganization(params: {
             { createdAt: "desc" },
             { id: "asc" },
           ]
-        : [{ [orderBy]: orderDirection }];
+        : [{ [sortField]: sortDirection }, { id: "asc" }];
 
     const [audits, totalAudits] = await Promise.all([
       db.auditSession.findMany({
@@ -3793,9 +3904,184 @@ export async function getPendingAuditsForOrganization({
 }
 
 /**
- * Adds assets to an existing pending audit.
- * Skips assets that are already in the audit.
- * Creates automatic activity note with counts.
+ * Audit asset rows written per transaction when assets are added to an
+ * existing audit. A selection may cover a whole workspace, so its rows (and
+ * the event and note per asset) are written in transactions of this size:
+ * each one holds a pooled connection and the audit row's lock for a bounded
+ * time, however many assets are added.
+ */
+export const AUDIT_ASSET_WRITE_CHUNK_SIZE = 1_000;
+
+/**
+ * Writes expected rows for `assetIds` into a pending audit, inside `tx`.
+ *
+ * Skips assets already in the audit, proves the rest belong to the workspace,
+ * inserts their rows with an expected-quantity snapshot, raises the audit's
+ * counts by the rows it inserted (refusing unless the audit is still
+ * pending), and records one event and one timeline note per asset. A row another
+ * writer inserted between the duplicate read and the insert is skipped and
+ * left to that writer's count.
+ *
+ * @param tx - The transaction the rows commit or roll back with
+ * @param args.auditSessionId - The audit receiving the assets
+ * @param args.assetIds - Assets to add, without repeats
+ * @param args.organizationId - The caller's workspace
+ * @param args.userId - Who adds them (event actor and note author)
+ * @param args.audit - The audit's id, name and stored scope (for notes and
+ *   the expected-quantity snapshot)
+ * @returns The ids of the assets this call inserted
+ * @throws {ShelfError} When an asset is outside the workspace or the audit is
+ *   no longer pending
+ */
+async function writeExpectedAuditAssets(
+  tx: Omit<ExtendedPrismaClient, ITXClientDenyList>,
+  {
+    auditSessionId,
+    assetIds,
+    organizationId,
+    userId,
+    audit,
+  }: {
+    auditSessionId: string;
+    assetIds: string[];
+    organizationId: string;
+    userId: string;
+    audit: { id: string; name: string; scopeMeta: unknown };
+  }
+): Promise<string[]> {
+  const existing = await tx.auditAsset.findMany({
+    where: { auditSessionId, assetId: { in: assetIds } },
+    select: { assetId: true },
+  });
+  const existingIds = new Set(existing.map((row) => row.assetId));
+  const newIds = assetIds.filter((id) => !existingIds.has(id));
+  if (newIds.length === 0) return newIds;
+
+  // why: assetIds come from request input. Prove every one belongs to the
+  // caller's org before connecting them to the audit, so no request can
+  // attach another workspace's assets to its audit.
+  await assertAssetsBelongToOrg({ assetIds: newIds, organizationId }, tx);
+
+  const newAssets = await tx.asset.findMany({
+    // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: reads the unit snapshot of assets already proven to be in the org; an archived asset added to an audit is counted like any other
+    where: { id: { in: newIds }, organizationId },
+    select: { id: true, type: true, quantity: true },
+  });
+  const expectedQuantityById = await snapshotExpectedQuantities(
+    newAssets,
+    auditUnitScope(audit.scopeMeta),
+    tx
+  );
+
+  // A concurrent add can insert some of these rows between the read above and
+  // this write. Skip those conflicts and keep only the rows inserted here, so
+  // counts, events and notes cover each asset once.
+  const inserted = await tx.auditAsset.createManyAndReturn({
+    data: newIds.map((assetId) => ({
+      auditSessionId,
+      assetId,
+      expected: true,
+      status: AuditAssetStatus.PENDING,
+      expectedQuantity: expectedQuantityById.get(assetId) ?? null,
+    })),
+    skipDuplicates: true,
+    select: { assetId: true },
+  });
+  const insertedIds = inserted.map((row) => row.assetId);
+  if (insertedIds.length === 0) return insertedIds;
+
+  // Raise the counts only while the audit is still pending; a refusal rolls
+  // back these rows with it.
+  await updateAuditSessionWhileInStatus(tx, {
+    auditSessionId,
+    organizationId,
+    allowedStatuses: [AuditStatus.PENDING],
+    data: {
+      expectedAssetCount: { increment: insertedIds.length },
+      missingAssetCount: { increment: insertedIds.length },
+    },
+  });
+
+  await recordEvents(
+    insertedIds.map((assetId) => ({
+      organizationId,
+      actorUserId: userId,
+      action: "AUDIT_ASSETS_ADDED" as const,
+      entityType: "AUDIT" as const,
+      entityId: auditSessionId,
+      auditSessionId,
+      assetId,
+    })),
+    tx
+  );
+
+  await createAssetNotesForAuditAddition(
+    {
+      assetIds: insertedIds,
+      userId,
+      organizationId,
+      audit: { id: audit.id, name: audit.name },
+    },
+    tx
+  );
+
+  return insertedIds;
+}
+
+/**
+ * Adds assets to a pending audit in transactions of
+ * {@link AUDIT_ASSET_WRITE_CHUNK_SIZE} assets, each written by
+ * {@link writeExpectedAuditAssets}. A failure rolls back only its own chunk:
+ * earlier chunks stay, counts included, and running the add again skips them.
+ *
+ * @param args.assetIds - Assets to add; repeats and assets already in the
+ *   audit are skipped
+ * @param args.onChunkWritten - Called after each chunk commits, with the ids
+ *   it added and how many input ids it covered (added plus already present)
+ * @returns The ids of the assets added, in input order
+ * @throws {ShelfError} When a chunk fails; earlier chunks stay committed
+ */
+async function addExpectedAuditAssetsInChunks({
+  onChunkWritten,
+  assetIds,
+  ...args
+}: Parameters<typeof writeExpectedAuditAssets>[1] & {
+  onChunkWritten: (addedIds: string[], processedCount: number) => void;
+}): Promise<string[]> {
+  const added: string[] = [];
+  // One row per asset: a repeated id must not count, note or event twice.
+  const uniqueAssetIds = Array.from(new Set(assetIds));
+
+  for (const chunkIds of chunk(uniqueAssetIds, AUDIT_ASSET_WRITE_CHUNK_SIZE)) {
+    const chunkAdded = await db.$transaction(
+      (tx) => writeExpectedAuditAssets(tx, { ...args, assetIds: chunkIds }),
+      // A chunk writes up to its size in rows, events and notes; the 5s
+      // default is too short when the pool is busy.
+      LONG_TRANSACTION_OPTIONS
+    );
+
+    added.push(...chunkAdded);
+    onChunkWritten(chunkAdded, chunkIds.length);
+  }
+
+  return added;
+}
+
+/**
+ * Adds assets to an existing pending audit, skipping assets already in it.
+ *
+ * The rows are written in bounded transactions (see
+ * {@link addExpectedAuditAssetsInChunks}), so adding a whole workspace never
+ * holds one connection for long. One activity note on the audit sums up what
+ * was added. If a chunk fails, the assets added before it stay, the note
+ * records them, and the error says how many were added. A server failure
+ * suggests adding again, which skips them and adds the rest; a refusal (an
+ * asset outside the workspace, the audit no longer pending) keeps its own
+ * status and message, since a retry would be refused the same way.
+ *
+ * @returns How many assets were added and how many were already in the audit
+ * @throws {ShelfError} 404 when the audit is not in the workspace, 400 when it
+ *   is not pending, or when a chunk fails (with the count added before it)
  */
 export async function addAssetsToAudit({
   auditId,
@@ -3811,142 +4097,140 @@ export async function addAssetsToAudit({
   addedCount: number;
   skippedCount: number;
 }> {
-  return db
-    .$transaction(async (tx) => {
-      // Verify audit exists and is PENDING
-      const audit = await tx.auditSession.findUnique({
-        where: { id: auditId, organizationId },
-        select: { id: true, name: true, status: true, scopeMeta: true },
-      });
+  const audit = await db.auditSession.findUnique({
+    where: { id: auditId, organizationId },
+    select: { id: true, name: true, status: true, scopeMeta: true },
+  });
 
-      if (!audit) {
-        throw new ShelfError({
-          cause: null,
-          message: "Audit not found",
-          additionalData: { auditId, organizationId },
-          label,
-          status: 404,
-        });
-      }
-
-      if (audit.status !== AuditStatus.PENDING) {
-        throw new ShelfError({
-          cause: null,
-          message: "Can only add assets to pending audits",
-          additionalData: { auditId, status: audit.status },
-          label,
-          status: 400,
-        });
-      }
-
-      // Fetch existing audit assets to filter out duplicates
-      const existingAuditAssets = await tx.auditAsset.findMany({
-        where: {
-          auditSessionId: auditId,
-          assetId: { in: assetIds },
-        },
-        select: { assetId: true },
-      });
-
-      const existingAssetIds = new Set(
-        existingAuditAssets.map((aa) => aa.assetId)
-      );
-
-      // Filter out assets already in audit
-      const newAssetIds = assetIds.filter((id) => !existingAssetIds.has(id));
-
-      // Create new audit asset entries
-      if (newAssetIds.length > 0) {
-        // why: assetIds come from request input. Prove every one belongs to the
-        // caller's org before connecting them to the audit — otherwise an
-        // attacker could attach another tenant's assets to their own audit
-        // (cross-org IDOR on the create path; the singular createAuditSession
-        // already org-validates its assets, this is bulk parity).
-        await assertAssetsBelongToOrg(
-          { assetIds: newAssetIds, organizationId },
-          tx
-        );
-
-        const newAssets = await tx.asset.findMany({
-          // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: reads the unit snapshot of assets already proven to be in the org; an archived asset added to an audit is counted like any other
-          where: { id: { in: newAssetIds }, organizationId },
-          select: { id: true, type: true, quantity: true },
-        });
-        const expectedQuantityById = await snapshotExpectedQuantities(
-          newAssets,
-          auditUnitScope(audit.scopeMeta),
-          tx
-        );
-
-        await tx.auditAsset.createMany({
-          data: newAssetIds.map((assetId) => ({
-            auditSessionId: auditId,
-            assetId,
-            expected: true,
-            status: AuditAssetStatus.PENDING,
-            expectedQuantity: expectedQuantityById.get(assetId) ?? null,
-          })),
-        });
-
-        // Update audit session counts — only while it is still pending.
-        await updateAuditSessionWhileInStatus(tx, {
-          auditSessionId: auditId,
-          organizationId,
-          allowedStatuses: [AuditStatus.PENDING],
-          data: {
-            expectedAssetCount: { increment: newAssetIds.length },
-            missingAssetCount: { increment: newAssetIds.length },
-          },
-        });
-      }
-
-      const addedCount = newAssetIds.length;
-      const skippedCount = assetIds.length - addedCount;
-
-      // Create activity note with asset details
-      if (addedCount > 0) {
-        await createAssetsAddedToAuditNote({
-          auditSessionId: auditId,
-          userId,
-          addedAssetIds: newAssetIds,
-          organizationId,
-          skippedCount,
-          tx,
-        });
-
-        // Activity events — one AUDIT_ASSETS_ADDED per asset, inside the tx.
-        await recordEvents(
-          newAssetIds.map((assetId) => ({
-            organizationId,
-            actorUserId: userId,
-            action: "AUDIT_ASSETS_ADDED",
-            entityType: "AUDIT",
-            entityId: auditId,
-            auditSessionId: auditId,
-            assetId,
-          })),
-          tx
-        );
-      }
-
-      return { addedCount, skippedCount, newAssetIds, audit };
-    })
-    .then(async (result) => {
-      // Create asset notes outside the transaction
-      if (result.addedCount > 0) {
-        await createAssetNotesForAuditAddition({
-          assetIds: result.newAssetIds,
-          userId,
-          organizationId,
-          audit: result.audit,
-        });
-      }
-
-      return {
-        addedCount: result.addedCount,
-        skippedCount: result.skippedCount,
-      };
+  if (!audit) {
+    throw new ShelfError({
+      cause: null,
+      message: "Audit not found",
+      additionalData: { auditId, organizationId },
+      label,
+      status: 404,
     });
+  }
+
+  if (audit.status !== AuditStatus.PENDING) {
+    throw new ShelfError({
+      cause: null,
+      message: "Can only add assets to pending audits",
+      additionalData: { auditId, status: audit.status },
+      label,
+      status: 400,
+    });
+  }
+
+  const addedIds: string[] = [];
+  /** Distinct input ids covered by committed chunks, added or already in. */
+  let processedCount = 0;
+  /** A repeated id is one asset: it is neither added twice nor "skipped". */
+  const requestedCount = new Set(assetIds).size;
+
+  /**
+   * One note on the audit for every asset added, however many chunks. Its
+   * skipped count is only the assets found already in the audit: after a
+   * failure, the ids no chunk reached are neither added nor skipped.
+   *
+   * The rows, their events and their asset notes are already committed, so a
+   * failure here is logged rather than thrown: the caller still learns what
+   * was added.
+   */
+  const writeSummaryNote = async () => {
+    if (addedIds.length === 0) return;
+    try {
+      await createAssetsAddedToAuditNote({
+        auditSessionId: auditId,
+        userId,
+        addedAssetIds: addedIds,
+        organizationId,
+        skippedCount: processedCount - addedIds.length,
+        tx: db,
+      });
+    } catch (cause) {
+      Logger.error(
+        new ShelfError({
+          cause,
+          message: "Failed to write the audit note for added assets",
+          additionalData: {
+            auditId,
+            organizationId,
+            addedCount: addedIds.length,
+          },
+          label,
+        })
+      );
+    }
+  };
+
+  try {
+    await addExpectedAuditAssetsInChunks({
+      auditSessionId: auditId,
+      assetIds,
+      organizationId,
+      userId,
+      audit,
+      onChunkWritten: (ids, processed) => {
+        addedIds.push(...ids);
+        processedCount += processed;
+      },
+    });
+  } catch (cause) {
+    if (addedIds.length === 0) throw cause;
+    await writeSummaryNote();
+
+    const added = `${addedIds.length} of ${requestedCount} assets were added`;
+    const additionalData = {
+      auditId,
+      organizationId,
+      addedCount: addedIds.length,
+    };
+    // A 409 means the audit left PENDING (started or cancelled), and any
+    // other client error refuses the same assets on every retry: report it
+    // with its own status and no retry advice.
+    if (isHandledClientError(cause) && isLikeShelfError(cause)) {
+      throw new ShelfError({
+        cause: null,
+        title: "Some assets were not added",
+        message:
+          cause.status === 409
+            ? `${added}. The audit is no longer pending, so the rest could not be added.`
+            : `${added}. The rest were refused: ${cause.message}`,
+        additionalData,
+        label,
+        status: cause.status,
+        shouldBeCaptured: false,
+      });
+    }
+
+    // The chunk's own failure is logged here and kept off the thrown error:
+    // `makeShelfError` replaces any error with a database cause by a generic
+    // connectivity message, and the user needs the count of what committed.
+    Logger.error(
+      new ShelfError({
+        cause,
+        message: "An audit asset chunk failed after earlier chunks committed",
+        additionalData,
+        label,
+      })
+    );
+    throw new ShelfError({
+      cause: null,
+      title: "Some assets were not added",
+      message: `${added} before an error. Add the assets again to add the rest; the ones already in the audit are skipped.`,
+      additionalData,
+      label,
+      shouldBeCaptured: false,
+    });
+  }
+
+  await writeSummaryNote();
+
+  return {
+    addedCount: addedIds.length,
+    skippedCount: requestedCount - addedIds.length,
+  };
 }
 
 /**
@@ -3966,139 +4250,132 @@ export async function removeAssetFromAudit({
   organizationId: string;
   userId: string;
 }): Promise<void> {
-  return db
-    .$transaction(async (tx) => {
-      // Verify audit exists and is PENDING
-      const audit = await tx.auditSession.findUnique({
-        where: { id: auditId, organizationId },
-        select: { id: true, name: true, status: true },
-      });
-
-      if (!audit) {
-        throw new ShelfError({
-          cause: null,
-          message: "Audit not found",
-          additionalData: { auditId, organizationId },
-          label,
-          status: 404,
-        });
-      }
-
-      if (audit.status !== AuditStatus.PENDING) {
-        throw new ShelfError({
-          cause: null,
-          message: "Can only remove assets from pending audits",
-          additionalData: { auditId, status: audit.status },
-          label,
-          status: 400,
-        });
-      }
-
-      // SECURITY (cross-tenant IDOR): scope the lookup to THIS audit.
-      //
-      // `auditAssetId` arrives from the request body. `AuditAsset` carries no
-      // `organizationId` of its own — it inherits the tenant purely through
-      // `auditSession` — so `auditSessionId` is the only thing that can scope
-      // it, and an id-only `findUnique` matched any row in the table. Proving
-      // the AUDIT is org-owned above does not help: nothing tied the audit
-      // asset to that audit. A caller could delete another organization's
-      // audit rows (cascading to their scans), and the count decrement below
-      // would then corrupt their OWN audit's totals as well.
-      const auditAsset = await tx.auditAsset.findFirst({
-        where: { id: auditAssetId, auditSessionId: auditId },
-        select: { assetId: true, expected: true },
-      });
-
-      if (!auditAsset) {
-        throw new ShelfError({
-          cause: null,
-          // Deliberately does not distinguish "no such row" from "belongs to
-          // another audit" — the id is caller-supplied and the difference is
-          // an existence oracle.
-          message: "Audit asset not found in this audit",
-          additionalData: { auditAssetId, auditId },
-          label,
-          status: 404,
-          shouldBeCaptured: false,
-        });
-      }
-
-      // Delete the audit asset. `AuditScan.auditAsset` is SetNull, so any scan
-      // of this asset SURVIVES with its `auditAssetId` emptied — the row stays
-      // in the audit's scan history while ceasing to be part of the audit.
-      // `getAuditScans` relies on that distinction. Scoped
-      // again rather than by id alone: defence in depth, so the write cannot
-      // outlive a future refactor of the check above.
-      const removed = await tx.auditAsset.deleteMany({
-        where: { id: auditAssetId, auditSessionId: auditId },
-      });
-
-      // `deleteMany` reports zero rows where `delete` would have thrown
-      // P2025, so the count has to be checked explicitly or the scoping change
-      // above would have quietly cost us a concurrency guard: two simultaneous
-      // removals of the same asset would both pass the read, the second would
-      // delete nothing, and it would still decrement the counters and write a
-      // second note. Throwing here rolls the whole transaction back.
-      if (removed.count !== 1) {
-        throw new ShelfError({
-          cause: null,
-          message: "Audit asset not found in this audit",
-          additionalData: { auditAssetId, auditId },
-          label,
-          status: 404,
-          shouldBeCaptured: false,
-        });
-      }
-
-      // Update audit session counts, which move only for an expected asset.
-      // Written unconditionally — a zero delta for an unexpected one — so the
-      // removal is refused whenever the audit is no longer pending.
-      const expectedDelta = auditAsset.expected ? 1 : 0;
-      await updateAuditSessionWhileInStatus(tx, {
-        auditSessionId: auditId,
-        organizationId,
-        allowedStatuses: [AuditStatus.PENDING],
-        data: {
-          expectedAssetCount: { decrement: expectedDelta },
-          missingAssetCount: { decrement: expectedDelta },
-        },
-      });
-
-      // Create activity note
-      await createAssetRemovedFromAuditNote({
-        auditSessionId: auditId,
-        assetId: auditAsset.assetId,
-        organizationId,
-        userId,
-        tx,
-      });
-
-      // Activity event — AUDIT_ASSETS_REMOVED (single asset).
-      await recordEvent(
-        {
-          organizationId,
-          actorUserId: userId,
-          action: "AUDIT_ASSETS_REMOVED",
-          entityType: "AUDIT",
-          entityId: auditId,
-          auditSessionId: auditId,
-          auditAssetId,
-          assetId: auditAsset.assetId,
-        },
-        tx
-      );
-
-      return { assetId: auditAsset.assetId, audit };
-    })
-    .then(async (result) => {
-      // Create asset note outside the transaction
-      await createAssetNotesForAuditRemoval({
-        assetIds: [result.assetId],
-        userId,
-        organizationId,
-        audit: result.audit,
-      });
+  return db.$transaction(async (tx) => {
+    // Verify audit exists and is PENDING
+    const audit = await tx.auditSession.findUnique({
+      where: { id: auditId, organizationId },
+      select: { id: true, name: true, status: true },
     });
+
+    if (!audit) {
+      throw new ShelfError({
+        cause: null,
+        message: "Audit not found",
+        additionalData: { auditId, organizationId },
+        label,
+        status: 404,
+      });
+    }
+
+    if (audit.status !== AuditStatus.PENDING) {
+      throw new ShelfError({
+        cause: null,
+        message: "Can only remove assets from pending audits",
+        additionalData: { auditId, status: audit.status },
+        label,
+        status: 400,
+      });
+    }
+
+    // SECURITY (cross-tenant IDOR): scope the lookup to THIS audit.
+    //
+    // `auditAssetId` arrives from the request body. `AuditAsset` carries no
+    // `organizationId` of its own: it inherits the tenant purely through
+    // `auditSession`, so `auditSessionId` is the only thing that can scope
+    // it, and an id-only `findUnique` matched any row in the table. Proving
+    // the AUDIT is org-owned above does not help: nothing tied the audit
+    // asset to that audit. A caller could delete another organization's
+    // audit rows (cascading to their scans), and the count decrement below
+    // would then corrupt their OWN audit's totals as well.
+    const auditAsset = await tx.auditAsset.findFirst({
+      where: { id: auditAssetId, auditSessionId: auditId },
+      select: { assetId: true, expected: true },
+    });
+
+    if (!auditAsset) {
+      throw new ShelfError({
+        cause: null,
+        // Deliberately does not distinguish "no such row" from "belongs to
+        // another audit": the id is caller-supplied and the difference is
+        // an existence oracle.
+        message: "Audit asset not found in this audit",
+        additionalData: { auditAssetId, auditId },
+        label,
+        status: 404,
+        shouldBeCaptured: false,
+      });
+    }
+
+    // Delete the audit asset. `AuditScan.auditAsset` is SetNull, so any scan
+    // of this asset SURVIVES with its `auditAssetId` emptied: the row stays
+    // in the audit's scan history while ceasing to be part of the audit.
+    // `getAuditScans` relies on that distinction. Scoped
+    // again rather than by id alone: defence in depth, so the write cannot
+    // outlive a future refactor of the check above.
+    const removed = await tx.auditAsset.deleteMany({
+      where: { id: auditAssetId, auditSessionId: auditId },
+    });
+
+    // `deleteMany` reports zero rows where `delete` would have thrown
+    // P2025, so the count has to be checked explicitly or the scoping change
+    // above would have quietly cost us a concurrency guard: two simultaneous
+    // removals of the same asset would both pass the read, the second would
+    // delete nothing, and it would still decrement the counters and write a
+    // second note. Throwing here rolls the whole transaction back.
+    if (removed.count !== 1) {
+      throw new ShelfError({
+        cause: null,
+        message: "Audit asset not found in this audit",
+        additionalData: { auditAssetId, auditId },
+        label,
+        status: 404,
+        shouldBeCaptured: false,
+      });
+    }
+
+    // Update audit session counts, which move only for an expected asset.
+    // Written unconditionally (a zero delta for an unexpected one) so the
+    // removal is refused whenever the audit is no longer pending.
+    const expectedDelta = auditAsset.expected ? 1 : 0;
+    await updateAuditSessionWhileInStatus(tx, {
+      auditSessionId: auditId,
+      organizationId,
+      allowedStatuses: [AuditStatus.PENDING],
+      data: {
+        expectedAssetCount: { decrement: expectedDelta },
+        missingAssetCount: { decrement: expectedDelta },
+      },
+    });
+
+    // Create activity note
+    await createAssetRemovedFromAuditNote({
+      auditSessionId: auditId,
+      assetId: auditAsset.assetId,
+      organizationId,
+      userId,
+      tx,
+    });
+
+    // Activity event: AUDIT_ASSETS_REMOVED (single asset).
+    await recordEvent(
+      {
+        organizationId,
+        actorUserId: userId,
+        action: "AUDIT_ASSETS_REMOVED",
+        entityType: "AUDIT",
+        entityId: auditId,
+        auditSessionId: auditId,
+        auditAssetId,
+        assetId: auditAsset.assetId,
+      },
+      tx
+    );
+
+    await createAssetNotesForAuditRemoval(
+      { assetIds: [auditAsset.assetId], userId, organizationId, audit },
+      tx
+    );
+  });
 }
 
 /**
@@ -4118,8 +4395,8 @@ export async function removeAssetsFromAudit({
   organizationId: string;
   userId: string;
 }): Promise<{ removedCount: number }> {
-  return db
-    .$transaction(async (tx) => {
+  return db.$transaction(
+    async (tx) => {
       // Verify audit exists and is PENDING
       const audit = await tx.auditSession.findUnique({
         where: { id: auditId, organizationId },
@@ -4147,7 +4424,7 @@ export async function removeAssetsFromAudit({
       }
 
       // SECURITY (cross-tenant IDOR): same unscoped lookup as the singular
-      // path — see the comment there. The current web caller happens to
+      // path; see the comment there. The current web caller happens to
       // resolve these ids itself from `auditSessionId`, so it is safe by
       // construction, but that is the CALLER's property and not this
       // function's. Scoping here is what makes it true for every caller.
@@ -4157,14 +4434,14 @@ export async function removeAssetsFromAudit({
       });
 
       if (auditAssets.length === 0) {
-        return { removedCount: 0, assetIds: [], audit };
+        return { removedCount: 0 };
       }
 
       const assetIds = auditAssets.map((aa) => aa.assetId);
       const expectedCount = auditAssets.filter((aa) => aa.expected).length;
 
       // Delete only the rows just PROVEN to belong to this audit, rather than
-      // the caller's original id list — a foreign id in the input must not
+      // the caller's original id list: a foreign id in the input must not
       // reach the delete even though it was filtered out of the counts above.
       const provenAuditAssetIds = auditAssets.map((aa) => aa.id);
       const removed = await tx.auditAsset.deleteMany({
@@ -4173,7 +4450,7 @@ export async function removeAssetsFromAudit({
 
       // Same reasoning as the singular path. `expectedCount` was derived from
       // the READ, so if a concurrent removal took some of these rows first,
-      // decrementing by it would overshoot — and the `expected` flag needed to
+      // decrementing by it would overshoot, and the `expected` flag needed to
       // pick the right counter cannot be recovered from a row that is already
       // gone. Aborting and letting the caller retry keeps the counters honest;
       // silently proceeding would corrupt audit totals, which is the thing
@@ -4182,7 +4459,7 @@ export async function removeAssetsFromAudit({
         throw new ShelfError({
           cause: null,
           message:
-            "Some of those assets were removed by someone else while this request was running. Nothing was changed — please reload the audit and try again.",
+            "Some of those assets were removed by someone else while this request was running. Nothing was changed. Please reload the audit and try again.",
           additionalData: {
             auditId,
             expected: provenAuditAssetIds.length,
@@ -4194,8 +4471,8 @@ export async function removeAssetsFromAudit({
         });
       }
 
-      // Update audit session counts. Written unconditionally — a zero delta
-      // when only unexpected assets were removed — so the removal is refused
+      // Update audit session counts. Written unconditionally (a zero delta
+      // when only unexpected assets were removed) so the removal is refused
       // whenever the audit is no longer pending.
       await updateAuditSessionWhileInStatus(tx, {
         auditSessionId: auditId,
@@ -4216,7 +4493,7 @@ export async function removeAssetsFromAudit({
         tx,
       });
 
-      // Activity events — one AUDIT_ASSETS_REMOVED per asset, inside the tx.
+      // Activity events: one AUDIT_ASSETS_REMOVED per asset, inside the tx.
       await recordEvents(
         auditAssets.map((aa) => ({
           organizationId,
@@ -4231,21 +4508,18 @@ export async function removeAssetsFromAudit({
         tx
       );
 
-      return { removedCount: auditAssets.length, assetIds, audit };
-    })
-    .then(async (result) => {
-      // Create asset notes outside the transaction
-      if (result.removedCount > 0) {
-        await createAssetNotesForAuditRemoval({
-          assetIds: result.assetIds,
-          userId,
-          organizationId,
-          audit: result.audit,
-        });
-      }
+      await createAssetNotesForAuditRemoval(
+        { assetIds, userId, organizationId, audit },
 
-      return { removedCount: result.removedCount };
-    });
+        tx
+      );
+
+      return { removedCount: auditAssets.length };
+    },
+    // The body grows with the asset list: audit rows, one event and one note
+    // per asset. Large selections outgrow the 5s default.
+    LONG_TRANSACTION_OPTIONS
+  );
 }
 
 /**
@@ -5005,6 +5279,8 @@ export type DuplicateAuditResult = {
   droppedAssetCount: number;
   /** Total number of assets in the original audit. */
   originalAssetCount: number;
+  /** Assignees carried over from the original (still workspace members). */
+  carriedOverAssigneeIds: string[];
 };
 
 /**
@@ -5022,8 +5298,9 @@ export type DuplicateAuditResult = {
  * gate is client-side, so the service owns the contract for any caller
  * (route action, background jobs, future internal callers).
  *
- * Assignments, notes, scans, images, and the due date are NOT copied — the
- * new audit starts clean. Creator is set to `userId`.
+ * Assignees carry over (those still in the workspace); notes, scans, images,
+ * and the due date are NOT copied: the new audit starts clean. Creator is set
+ * to `userId`.
  *
  * @param auditSessionId - ID of the audit to duplicate
  * @param organizationId - Workspace scoping
@@ -5049,6 +5326,9 @@ export async function duplicateAuditSession({
         // also include unexpected scans (`expected: false`) — those must
         // not be promoted to expected in the duplicate.
         assets: { where: { expected: true }, select: { assetId: true } },
+        // The team carries over: with several assignees, a copy without them
+        // locks every base member out until an admin re-picks each one.
+        assignments: { select: { userId: true } },
       },
     });
 
@@ -5108,6 +5388,12 @@ export async function duplicateAuditSession({
       assetIds: resolvedAssetIds,
       organizationId,
       createdById: userId,
+      // The original team: anyone who has left the workspace since is dropped
+      // inside the create transaction rather than failing the duplicate.
+      assigneeIds: originalAudit.assignments.map(
+        (assignment) => assignment.userId
+      ),
+      nonMemberAssignees: "drop",
       // PRD: scopeMeta copied as-is. The DB column is Json?, the typed surface
       // is AuditScopeMeta — cast through and let createAuditSession persist it.
       scopeMeta: (originalAudit.scopeMeta ?? null) as AuditScopeMeta | null,
@@ -5117,6 +5403,10 @@ export async function duplicateAuditSession({
       newSession,
       droppedAssetCount,
       originalAssetCount,
+      // Read from the rows written, so it names exactly who was assigned.
+      carriedOverAssigneeIds: newSession.assignments.map(
+        (assignment) => assignment.userId
+      ),
     };
   } catch (cause) {
     if (isLikeShelfError(cause)) throw cause;

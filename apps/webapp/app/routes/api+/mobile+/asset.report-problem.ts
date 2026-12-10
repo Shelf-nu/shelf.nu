@@ -1,7 +1,7 @@
 /**
  * POST /api/mobile/asset/report-problem
  *
- * The mobile twin of the web "Report a problem" action. Same grant
+ * The mobile twin of the web "Report an issue" action. Same grant
  * (`problemReport: create`), same text rule and same service, so the phone
  * accepts and refuses exactly what the web does.
  *

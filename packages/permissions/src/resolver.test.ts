@@ -391,7 +391,7 @@ describe("MANAGER matrix row", () => {
 });
 
 describe("roleHasPermission: problem reports", () => {
-  test("every role may report a problem, without the general note grant", () => {
+  test("every role may report an issue, without the general note grant", () => {
     const roles: OrganizationRole[] = [
       "OWNER",
       "ADMIN",
@@ -420,6 +420,33 @@ describe("roleHasPermission: problem reports", () => {
         false,
         role
       );
+    }
+  });
+
+  test("only the roles that are emailed a report may read and resolve reports", () => {
+    for (const action of [PermissionAction.read, PermissionAction.update]) {
+      for (const role of ["OWNER", "ADMIN", "MANAGER"] as const) {
+        assert.equal(
+          roleHasPermission({
+            roles: [role],
+            entity: PermissionEntity.problemReport,
+            action,
+          }),
+          true,
+          `${role} ${action}`
+        );
+      }
+      for (const role of ["SELF_SERVICE", "BASE"] as const) {
+        assert.equal(
+          roleHasPermission({
+            roles: [role],
+            entity: PermissionEntity.problemReport,
+            action,
+          }),
+          false,
+          `${role} ${action}`
+        );
+      }
     }
   });
 });

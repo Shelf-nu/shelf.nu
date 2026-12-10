@@ -177,6 +177,11 @@ export type LinkEffects = {
   readonly showWebOnly: (url: string, reason: WebOnlyReason) => void;
   /** Opens the page in the in-app browser. */
   readonly openBrowser: (url: string) => Promise<unknown>;
+  /**
+   * Opens a QR code's web page in the in-app browser and records it for the
+   * bounce check (`openQrWebPage` in `./deep-links.ts`).
+   */
+  readonly openQrPage: (url: string, qrId: string) => void;
 };
 
 /** Runs the leave handler; false when it chose to stay. */
@@ -213,7 +218,7 @@ export async function dispatchLinkOpening(
           effects.showWebOnly(outcome.url, outcome.reason);
           return;
         case "browser":
-          await effects.openBrowser(outcome.url);
+          effects.openQrPage(outcome.url, opening.qrId);
           return;
       }
       return;

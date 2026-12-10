@@ -72,6 +72,12 @@ export type ConversionLog = {
   quantity: number;
   /** When the log was written; orders the untagged pool and re-marking. */
   createdAt: Date;
+  /**
+   * The log's slice was removed from the booking (`removedFromBookingAt`
+   * set): its units are no longer the booking's to count, so no slice takes
+   * them.
+   */
+  removedFromBooking?: boolean;
 };
 
 /** A time window, half-open: `[from, to)`. */

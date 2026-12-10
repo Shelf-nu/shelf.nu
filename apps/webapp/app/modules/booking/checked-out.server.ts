@@ -21,6 +21,7 @@ import {
 import { RESERVATION_REDUCING_CATEGORIES } from "@shelf/quantity-control";
 
 import { isConvertedSlice } from "~/modules/asset/availability-primitives.server";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import {
   checkoutSessionsToLogsByAsset,
   computeUnitsStillOutBySlice,
@@ -233,6 +234,7 @@ export async function computeCheckedOutByBookingForAsset(
     >,
     tx.consumptionLog.findMany({
       where: {
+        ...COUNTS_ON_BOOKING,
         assetId,
         bookingId: { in: bookingIds },
         category: { in: [...RESERVATION_REDUCING_CATEGORIES] },

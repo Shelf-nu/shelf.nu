@@ -166,10 +166,15 @@ const DIRECT_LOG_WRITE = /\.consumptionLog\s*\.\s*create(?:Many)?\s*\(/;
 
 /**
  * The only files that write `ConsumptionLog` rows through the client: the two
- * writers themselves. Every other path goes through them, so the inventory
- * above sees it.
+ * writers themselves, and the booking service's slice naming before a slice
+ * is removed (`nameUntaggedRecordsBeforeRemoval`). That one writes no new
+ * movement: it splits an existing log into parts that keep its time, author
+ * and totals. It runs under the removal's booking lock and only for LEGACY
+ * groups, whose logs carry no shares to split with them. Every other path
+ * goes through the two writers, so the inventory above sees it.
  */
 const DIRECT_LOG_WRITERS = [
+  "modules/booking/service.server.ts",
   "modules/consumption-log/service.server.ts",
   "modules/consumption-log/stock-ledger.server.ts",
 ];
@@ -230,7 +235,7 @@ describe("disposition log writers", () => {
     expect([...callers.keys()].sort()).toEqual(Object.keys(CALLERS).sort());
   });
 
-  it("writes ConsumptionLog rows through the client only in the two writers", () => {
+  it("writes ConsumptionLog rows through the client only in the listed files", () => {
     const direct = scannedSources()
       .filter(([, source]) => DIRECT_LOG_WRITE.test(source))
       .map(([path]) => path)
