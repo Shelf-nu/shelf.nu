@@ -31,6 +31,7 @@ vi.mock("~/database/db.server", () => ({
 vi.mock("~/utils/scheduler.server", () => ({
   scheduler: {
     sendAfter: vi.fn().mockResolvedValue("scheduler-ref-1"),
+    cancel: vi.fn().mockResolvedValue(undefined),
   },
   QueueNames: {
     assetsQueue: "assets-queue",
@@ -122,5 +123,23 @@ describe("findUndeliveredReminderJobIds", () => {
       new Set()
     );
     expect(db.$queryRaw).not.toHaveBeenCalled();
+  });
+});
+
+describe("scheduleAssetReminder when the job id cannot be stored", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("cancels the queued job and rethrows, so no job runs that the row does not name", async () => {
+    // A queued job whose id the row does not hold is skipped as stale by the
+    // worker, so it must not be left in the queue.
+    vi.mocked(scheduler.sendAfter).mockResolvedValueOnce("scheduler-ref-1");
+    vi.mocked(db.assetReminder.update).mockRejectedValueOnce(
+      new Error("db blip")
+    );
+
+    await expect(scheduleAssetReminder(buildScheduleInput())).rejects.toThrow();
+    expect(scheduler.cancel).toHaveBeenCalledWith("scheduler-ref-1");
   });
 });

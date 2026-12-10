@@ -14,6 +14,8 @@ import {
 import { recordAuditScanNonFatal } from "~/modules/scan/service.server";
 import { makeShelfError, ShelfError } from "~/utils/error";
 import { ALL_SELECTED_KEY } from "~/utils/list";
+import { Logger } from "~/utils/logger";
+import { scheduler } from "~/utils/scheduler.server";
 import { createSignedUrl } from "~/utils/storage.server";
 import { sendAuditCancelledEmails } from "./email-helpers";
 import {
@@ -27,6 +29,7 @@ import {
 import { MAX_AUDIT_FOUND_QUANTITY } from "./quantity";
 import {
   createAuditSession,
+  scheduleNextAuditJob,
   updateAuditSession,
   addAssetsToAudit,
   removeAssetFromAudit,
@@ -108,7 +111,10 @@ vi.mock("./email-helpers", () => ({
 // Keys mirror the real enum at apps/webapp/app/utils/scheduler.server.ts so tests touching
 // scheduleNextAuditJob (which references QueueNames.auditQueue) don't diverge from production shape.
 vi.mock("~/utils/scheduler.server", () => ({
-  scheduler: { cancel: vi.fn().mockResolvedValue(undefined) },
+  scheduler: {
+    cancel: vi.fn().mockResolvedValue(undefined),
+    sendAfter: vi.fn(),
+  },
   QueueNames: {
     emailQueue: "email-queue",
     bookingQueue: "booking-queue",
@@ -5640,5 +5646,32 @@ describe("getAuditUnitTotals", () => {
     mockDb.auditAsset.groupBy.mockResolvedValue([]);
 
     expect(await getAuditUnitTotals("audit-1")).toBeNull();
+  });
+});
+
+describe("scheduleNextAuditJob", () => {
+  it("logs a queue failure before rethrowing it, for callers that catch it", async () => {
+    vi.mocked(scheduler.sendAfter).mockRejectedValueOnce(
+      new Error("queue down")
+    );
+    // why: Logger.error also reports to Sentry; the test only reads the call
+    const logged = vi.spyOn(Logger, "error").mockImplementation(() => {});
+    try {
+      await expect(
+        scheduleNextAuditJob({
+          data: {
+            id: "audit-1",
+            hints: {} as never,
+            eventType: "audit-reminder-24h" as never,
+          },
+          when: new Date("2099-01-01T00:00:00Z"),
+        })
+      ).rejects.toThrow("queue down");
+      expect(logged).toHaveBeenCalledWith(
+        expect.objectContaining({ message: "Failed to schedule audit job" })
+      );
+    } finally {
+      logged.mockRestore();
+    }
   });
 });

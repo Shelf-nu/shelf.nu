@@ -561,6 +561,7 @@ describe("reminder saves survive a job queue failure", () => {
           message: "Failed to queue the job for a saved asset reminder",
           additionalData: expect.objectContaining({
             reminderId: "reminder-1",
+            organizationId: "org-1",
           }),
         })
       );
@@ -569,26 +570,15 @@ describe("reminder saves survive a job queue failure", () => {
     }
   });
 
-  it("returns the edited reminder and logs the scheduling failure", async () => {
-    // why: Logger.error also reports to Sentry; the test only reads the call
-    const logged = vi.spyOn(Logger, "error").mockImplementation(() => {});
-    try {
-      const reminder = await editAssetReminder({
-        ...EDIT_ARGS,
-        recurrence: null,
-      });
+  it("fails the edit when its job cannot be queued, so the user retries", async () => {
+    // An edit has already cancelled the old job, so reporting success here
+    // would leave a reminder that never fires. Retrying an edit is safe.
+    const error = await editAssetReminder({
+      ...EDIT_ARGS,
+      recurrence: null,
+    }).catch((e) => e);
 
-      expect(reminder).toEqual(expect.objectContaining({ id: "reminder-1" }));
-      expect(logged).toHaveBeenCalledWith(
-        expect.objectContaining({
-          message: "Failed to queue the job for a saved asset reminder",
-          additionalData: expect.objectContaining({
-            reminderId: "reminder-1",
-          }),
-        })
-      );
-    } finally {
-      logged.mockRestore();
-    }
+    expect(error).toBeInstanceOf(ShelfError);
+    expect(db.assetReminder.update).toHaveBeenCalledTimes(1);
   });
 });

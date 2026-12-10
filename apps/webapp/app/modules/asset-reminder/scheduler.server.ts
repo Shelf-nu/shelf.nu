@@ -84,6 +84,8 @@ export async function scheduleAssetReminder({
   when: Date;
   options?: PgBoss.SendOptions;
 }) {
+  /** The queued job's id, kept so it can be withdrawn if the row write fails. */
+  let queuedReference: string | null = null;
   try {
     // why: bounded retry recovers transient failures (e.g. a momentary DB
     // blip); a small limit + the reminder handler's non-idempotent
@@ -96,6 +98,7 @@ export async function scheduleAssetReminder({
       { ...DEFAULT_REMINDER_JOB_OPTIONS, ...options },
       when
     );
+    queuedReference = reference;
 
     await db.assetReminder.update({
       // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: internal scheduler-bookkeeping write (only sets activeSchedulerReference); all callers (createAssetReminder, editAssetReminder, worker advance, reconciliation) pass an org-proven or system-generated reminderId
@@ -103,6 +106,24 @@ export async function scheduleAssetReminder({
       data: { activeSchedulerReference: reference ?? null },
     });
   } catch (cause) {
+    /**
+     * A queued job whose id the row does not hold is skipped as stale when it
+     * fires, so withdraw it: the caller's retry (pg-boss, or the user) then
+     * queues a job the row names.
+     */
+    if (queuedReference) {
+      await scheduler.cancel(queuedReference).catch((cancelCause) =>
+        Logger.error(
+          new ShelfError({
+            cause: cancelCause,
+            message:
+              "Failed to cancel an asset reminder job whose id was not stored",
+            label: "Asset Scheduler",
+            additionalData: { ...data, jobId: queuedReference },
+          })
+        )
+      );
+    }
     throw new ShelfError({
       cause,
       message: "Something went wrong while schedulng asset alert",
