@@ -411,8 +411,7 @@ export type SliceNamingPlan = {
 
 /**
  * Names the slice of every check-out entry and disposition log of the given
- * assets that names none, crediting each the way the booking's counts already
- * credit it.
+ * assets that names none.
  *
  * Readers credit untagged records to slices when they read them, and not all
  * by the same rule. Once a slice is removed, its credit would move to the
@@ -421,12 +420,26 @@ export type SliceNamingPlan = {
  * every reader then reads the same slices. A removal runs this, then takes the
  * removed slices' named records off the booking.
  *
- * Credit follows the booking's slice counts ({@link computeBookingSliceUnitCounts}):
- * check-out entries up to each slice's booked units, dispositions with the
- * trip-aware passes of {@link placeDispositionsOverEveryTrip}. Entries and
- * logs are named oldest first, slices in the order an untagged claim fills
- * them, and a record that spans slices is split. A split log keeps its stock
- * change summing to what it was. Units no slice has room for stay untagged.
+ * Check-out entries are named up to each slice's booked units, the way every
+ * reader credits them, so no slice's units out change.
+ *
+ * Dispositions follow the rule availability reads
+ * ({@link computeUnitsStillOutBySlice}): every category together, each slice
+ * up to the units it sent across all its trips. So no slice's units still out
+ * change, which is what availability and units out per source show. Units
+ * beyond what any slice sent change nothing that is out; they are named the
+ * way the booking's slice counts place them
+ * ({@link placeDispositionsOverEveryTrip}), so a removal cannot move them.
+ *
+ * Naming keeps what is out, not every displayed breakdown: where the booking's
+ * slice counts and availability credit an untagged return to different slices
+ * (one returned over several trips), the per-slice returned and consumed
+ * figures on the booking page take the availability reading from then on.
+ *
+ * Entries and logs are named oldest first, slices in the order an untagged
+ * claim fills them, and a record that spans slices is split. A split log keeps
+ * its stock change summing to what it was. Units no slice has room for under
+ * either rule stay untagged.
  *
  * @param args.bookingAssetRowsByAsset - Every slice of each asset to name,
  *   keyed by asset id

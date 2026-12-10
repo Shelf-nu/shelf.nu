@@ -486,6 +486,7 @@ export async function fetchCheckinReceiptData(
       slices: printedSlices,
       breakdownByBookingAsset,
       isBookingFinished: isFinished,
+      hasRemovedItemsCheckedIn: removedFromBookingLines.length > 0,
     });
 
     // The header's departure, return and receivers, read from the reconciled

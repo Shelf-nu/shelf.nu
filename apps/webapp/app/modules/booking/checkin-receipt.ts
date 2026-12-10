@@ -427,6 +427,13 @@ export type BuildCheckinReceiptArgs = {
    * with no entry has had nothing attributed to it and counts as all zeros.
    */
   breakdownByBookingAsset: Map<string, CheckinReceiptDispositionBreakdown>;
+  /**
+   * Whether slices since removed from the booking logged a return or
+   * write-off. Those units sit in their own section, outside the rows and
+   * totals; when none of the booked rows went out, the stamp names them
+   * instead of saying nothing was checked out.
+   */
+  hasRemovedItemsCheckedIn?: boolean;
 };
 
 const NO_DISPOSITIONS: CheckinReceiptDispositionBreakdown = {
@@ -655,7 +662,12 @@ function buildRow(
 export function buildCheckinReceipt(
   args: BuildCheckinReceiptArgs
 ): CheckinReceipt {
-  const { slices, breakdownByBookingAsset, isBookingFinished } = args;
+  const {
+    slices,
+    breakdownByBookingAsset,
+    isBookingFinished,
+    hasRemovedItemsCheckedIn = false,
+  } = args;
 
   const rows = slices.map((slice) =>
     buildRow(slice, breakdownByBookingAsset, isBookingFinished)
@@ -703,7 +715,9 @@ export function buildCheckinReceipt(
   const anyReturned = totals.returned > 0;
   const stamp =
     totals.unitsSentOut === 0
-      ? "Nothing was checked out"
+      ? hasRemovedItemsCheckedIn
+        ? "Only items since removed were checked out"
+        : "Nothing was checked out"
       : totals.stillOut > 0
       ? anyReturned
         ? `Partial return · ${totals.stillOut} still out`
