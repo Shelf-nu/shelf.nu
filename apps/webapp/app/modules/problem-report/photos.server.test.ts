@@ -81,9 +81,12 @@ function upload(parts: [name: string, value: string | File][]) {
 /** Runs an upload and returns what the report writer would receive. */
 function receive(request: Request) {
   return withProblemReportUpload(
-    { request, organizationId: "org-1" },
-    ({ fields, photos }) =>
-      Promise.resolve({ content: fields.get("content"), photos })
+    {
+      request,
+      organizationId: "org-1",
+      read: (fields) => fields.get("content"),
+    },
+    ({ input: content, photos }) => Promise.resolve({ content, photos })
   );
 }
 
@@ -172,7 +175,7 @@ describe("withProblemReportUpload", () => {
     expect(mocks.upload).not.toHaveBeenCalled();
   });
 
-  it("refuses a fourth file and removes the three already stored", async () => {
+  it("refuses a fourth file before any of them is stored", async () => {
     const small = await jpeg(40, 40);
 
     await expect(
@@ -190,13 +193,7 @@ describe("withProblemReportUpload", () => {
       shouldBeCaptured: false,
     });
 
-    expect(mocks.remove).toHaveBeenCalledTimes(1);
-    const [bucket, removed] = mocks.remove.mock.calls[0];
-    expect(bucket).toBe("assets");
-    expect(removed).toHaveLength(6);
-    expect([...removed].sort()).toEqual(
-      mocks.upload.mock.calls.map(([, path]) => path).sort()
-    );
+    expect(mocks.upload).not.toHaveBeenCalled();
   });
 
   it("refuses a file over the size limit", async () => {
@@ -235,6 +232,32 @@ describe("withProblemReportUpload", () => {
     expect(mocks.upload).not.toHaveBeenCalled();
   });
 
+  it("stores nothing when the text is refused, however many photos came with it", async () => {
+    const refusal = new Error("empty");
+    const save = vi.fn();
+
+    await expect(
+      withProblemReportUpload(
+        {
+          request: upload([
+            ["photo", file(await jpeg(40, 40))],
+            ["content", ""],
+            ["photo", file(await jpeg(40, 40))],
+          ]),
+          organizationId: "org-1",
+          read: () => {
+            throw refusal;
+          },
+        },
+        save
+      )
+    ).rejects.toBe(refusal);
+
+    expect(mocks.upload).not.toHaveBeenCalled();
+    expect(mocks.remove).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+  });
+
   it("removes the stored photos when the report is refused after the upload, and passes the refusal on", async () => {
     const refusal = new Error("refused");
 
@@ -243,6 +266,7 @@ describe("withProblemReportUpload", () => {
         {
           request: upload([["photo", file(await jpeg(40, 40))]]),
           organizationId: "org-1",
+          read: () => null,
         },
         () => Promise.reject(refusal)
       )

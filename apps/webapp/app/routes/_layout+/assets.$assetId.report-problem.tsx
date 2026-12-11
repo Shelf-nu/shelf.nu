@@ -80,14 +80,17 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
     });
 
     const { emailed } = await withProblemReportUpload(
-      { request, organizationId },
-      ({ fields, photos }) => {
-        const { content } = parseData(fields, ProblemReportFormSchema, {
-          additionalData: { userId, assetId },
-          shouldBeCaptured: false,
-        });
-        return saveProblemReport({ admission, content, photos });
-      }
+      {
+        request,
+        organizationId,
+        read: (fields) =>
+          parseData(fields, ProblemReportFormSchema, {
+            additionalData: { userId, assetId },
+            shouldBeCaptured: false,
+          }),
+      },
+      ({ input, photos }) =>
+        saveProblemReport({ admission, content: input.content, photos })
     );
 
     return payload({ emailed });

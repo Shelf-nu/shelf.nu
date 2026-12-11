@@ -77,16 +77,17 @@ export async function action({ request }: ActionFunctionArgs) {
         userId: user.id,
       });
       const { emailed } = await withProblemReportUpload(
-        { request, organizationId },
-        ({ fields, photos }) =>
-          saveProblemReport({
-            admission,
-            content: readField(
+        {
+          request,
+          organizationId,
+          read: (fields) =>
+            readField(
               problemReportContentSchema,
               fields.get("content") ?? undefined
             ),
-            photos,
-          })
+        },
+        ({ input: content, photos }) =>
+          saveProblemReport({ admission, content, photos })
       );
 
       return data({ emailed });

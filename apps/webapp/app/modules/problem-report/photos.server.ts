@@ -82,37 +82,52 @@ export function problemReportPhotoFolder(organizationId: string) {
 }
 
 /**
- * Reads a "Report an issue" form, stores its photos, and hands both to `use`.
- * When reading fails or `use` throws, every file stored for this request is
- * removed again, so a refused report leaves nothing in storage.
+ * Reads a "Report an issue" form, checks its text, stores its photos, and
+ * hands both to `use`. When anything after the first stored file throws, every
+ * file stored for this request is removed again, so a refused report leaves
+ * nothing in storage.
+ *
+ * The order is the point: `read` runs on the text fields before any photo is
+ * decoded or stored, so a report that would be refused for its text costs no
+ * image work. Until then the photos are held in memory, which the count and
+ * size limits bound.
  *
  * Call it only for a member already admitted to send a report
- * (`admitProblemReport`): storing is the costly step, and it runs before the
- * text is known to be valid.
+ * (`admitProblemReport`).
  *
  * A request that is not multipart (the form sent without photos by a client
  * that does not use multipart) is read as a plain form with no photos.
  *
  * @param args.request - The request carrying the form
  * @param args.organizationId - The reporter's workspace; names the folder
- * @param use - Saves the report. Receives the text fields and the stored
+ * @param args.read - Validates the text fields and returns what `use` needs
+ *   from them. Throws to refuse the report before anything is stored
+ * @param use - Saves the report. Receives what `read` returned and the stored
  *   photos in the order they were attached
  * @returns What `use` returned
  * @throws {ShelfError} 400 for more than `PROBLEM_REPORT_MAX_PHOTOS` files, a
  *   file over the size limit, or a file that is not a readable image; or
- *   whatever `use` throws
+ *   whatever `read` or `use` throws
  */
-export async function withProblemReportUpload<T>(
-  { request, organizationId }: { request: Request; organizationId: string },
+export async function withProblemReportUpload<TInput, TResult>(
+  {
+    request,
+    organizationId,
+    read,
+  }: {
+    request: Request;
+    organizationId: string;
+    read: (fields: FormData) => TInput;
+  },
   use: (form: {
-    fields: FormData;
+    input: TInput;
     photos: StoredProblemReportPhoto[];
-  }) => Promise<T>
-): Promise<T> {
-  /** Every path this request may have written, registered before the write. */
-  const photos: StoredProblemReportPhoto[] = [];
+  }) => Promise<TResult>
+): Promise<TResult> {
+  /** The attached photos, in order, held until the text is accepted. */
+  const attached: Buffer[] = [];
 
-  const store = async (upload: FileUpload) => {
+  const hold = async (upload: FileUpload) => {
     // Files under any other field are never stored or returned.
     if (upload.fieldName !== PROBLEM_REPORT_PHOTO_FIELD) return undefined;
     // An empty file input still sends one nameless, empty file part.
@@ -127,33 +142,38 @@ export async function withProblemReportUpload<T>(
         shouldBeCaptured: false,
       });
     }
-
-    // The name is ours alone: nothing the client sent reaches the path.
-    const imagePath = `${problemReportPhotoFolder(organizationId)}${id(
-      24
-    )}.webp`;
-    // Registered first, so a failure halfway through the two uploads still
-    // removes whichever file was written.
-    photos.push({
-      imagePath,
-      thumbnailPath: getThumbnailStoragePath(imagePath),
-    });
-
-    await uploadFile(Readable.from([Buffer.from(await upload.arrayBuffer())]), {
-      filename: imagePath,
-      // `uploadFile` always re-encodes to WebP, whatever was sent.
-      contentType: "image/webp",
-      bucketName: PHOTOS_BUCKET,
-      resizeOptions: { width: 1200, withoutEnlargement: true },
-      generateThumbnail: true,
-      thumbnailSize: THUMBNAIL_SIZE,
-    });
-    return imagePath;
+    attached.push(Buffer.from(await upload.arrayBuffer()));
+    return undefined;
   };
 
+  const input = read(await readForm(request, hold));
+
+  /** Every path this request may have written, registered before the write. */
+  const photos: StoredProblemReportPhoto[] = [];
   try {
-    const fields = await readForm(request, store);
-    return await use({ fields, photos });
+    for (const bytes of attached) {
+      // The name is ours alone: nothing the client sent reaches the path.
+      const imagePath = `${problemReportPhotoFolder(organizationId)}${id(
+        24
+      )}.webp`;
+      // Registered first, so a failure halfway through the two uploads still
+      // removes whichever file was written.
+      photos.push({
+        imagePath,
+        thumbnailPath: getThumbnailStoragePath(imagePath),
+      });
+
+      await uploadFile(Readable.from([bytes]), {
+        filename: imagePath,
+        // `uploadFile` always re-encodes to WebP, whatever was sent.
+        contentType: "image/webp",
+        bucketName: PHOTOS_BUCKET,
+        resizeOptions: { width: 1200, withoutEnlargement: true },
+        generateThumbnail: true,
+        thumbnailSize: THUMBNAIL_SIZE,
+      });
+    }
+    return await use({ input, photos });
   } catch (cause) {
     await removeProblemReportPhotoFiles(photos);
     throw cause;

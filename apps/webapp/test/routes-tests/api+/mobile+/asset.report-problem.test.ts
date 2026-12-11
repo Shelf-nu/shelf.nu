@@ -509,7 +509,7 @@ describe("Report an issue: web and mobile refuse the same requests", () => {
     );
 
     it.each(routes)(
-      "%s refuses a fourth photo and removes the ones already stored",
+      "%s refuses a fourth photo and stores nothing",
       async (_route, call) => {
         const answer = await call({
           assetId: "asset-1",
@@ -520,17 +520,7 @@ describe("Report an issue: web and mobile refuse the same requests", () => {
         expect(answer.status).toBe(400);
         expect(answer.body.error?.message).toBe("Attach at most 3 photos.");
         expect(reportAssetProblem).not.toHaveBeenCalled();
-        const stored = storage.uploadFile.mock.calls.map(
-          ([, options]) => options.filename as string
-        );
-        expect(stored).toHaveLength(3);
-        expect(storage.remove).toHaveBeenCalledTimes(1);
-        expect(storage.remove.mock.calls[0][0]).toEqual(
-          stored.flatMap((path) => [
-            path,
-            path.replace(".webp", "-thumbnail.webp"),
-          ])
-        );
+        expect(storage.uploadFile).not.toHaveBeenCalled();
       }
     );
 
@@ -551,9 +541,8 @@ describe("Report an issue: web and mobile refuse the same requests", () => {
     );
 
     it.each(routes)(
-      "%s removes the stored photos when the report is then refused",
+      "%s stores no photo for text that is refused, and removes the stored ones when the write is refused",
       async (_route, call) => {
-        // Text that fails the rule, then a refusal from the write itself.
         const short = await call({
           assetId: "asset-1",
           content: "ab",
@@ -561,7 +550,7 @@ describe("Report an issue: web and mobile refuse the same requests", () => {
         });
         expect(short.status).toBe(400);
         expect(reportAssetProblem).not.toHaveBeenCalled();
-        expect(storage.remove).toHaveBeenCalledTimes(1);
+        expect(storage.uploadFile).not.toHaveBeenCalled();
 
         vi.mocked(reportAssetProblem).mockRejectedValueOnce(
           new ShelfError({
@@ -578,8 +567,8 @@ describe("Report an issue: web and mobile refuse the same requests", () => {
           photos: [photoFile("a.jpg")],
         });
         expect(refused.status).toBe(429);
-        expect(storage.remove).toHaveBeenCalledTimes(2);
-        expect(storage.remove.mock.calls[1][0]).toHaveLength(2);
+        expect(storage.remove).toHaveBeenCalledTimes(1);
+        expect(storage.remove.mock.calls[0][0]).toHaveLength(2);
       }
     );
 
