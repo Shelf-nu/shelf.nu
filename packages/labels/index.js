@@ -960,6 +960,18 @@ export const PROBLEM_REPORT_MIN_LENGTH = 3;
 export const PROBLEM_REPORT_MAX_LENGTH = 1000;
 
 /**
+ * Most photos one problem report may carry. The server refuses a report with
+ * more; both apps stop offering "add" once it is reached.
+ */
+export const PROBLEM_REPORT_MAX_PHOTOS = 3;
+
+/**
+ * Largest photo file a problem report accepts, in megabytes, as uploaded. The
+ * server enforces it and stores a smaller, resized copy.
+ */
+export const PROBLEM_REPORT_MAX_PHOTO_MEGABYTES = 4;
+
+/**
  * The words of the "Report an issue" form, as the website's dialog and the
  * phone's sheet show them.
  */
@@ -974,10 +986,16 @@ export const PROBLEM_REPORT_LABELS = Object.freeze({
   SEND: "Send",
   /** The send button while the report is on its way. */
   SENDING: "Sending...",
+  /** The label of the optional photos field. */
+  PHOTOS: "Photos (optional)",
+  /** The line under the photos field that says what it accepts. */
+  PHOTOS_HINT: `Up to ${PROBLEM_REPORT_MAX_PHOTOS} photos, ${PROBLEM_REPORT_MAX_PHOTO_MEGABYTES} MB each.`,
+  /** The phone's button that attaches a photo. */
+  ADD_PHOTO: "Add photo",
 });
 
 /**
- * Why a problem report is refused. The first three are the server's own
+ * Why a problem report is refused. All but `FAILED` are the server's own
  * validation messages, so a refusal reads the same whichever side caught it.
  * `FAILED` is shown when a refusal carries no message of its own.
  */
@@ -988,6 +1006,9 @@ export const PROBLEM_REPORT_MESSAGES = Object.freeze({
     "en-US"
   )} characters or fewer.`,
   FAILED: "The issue could not be reported. Try again.",
+  TOO_MANY_PHOTOS: `Attach at most ${PROBLEM_REPORT_MAX_PHOTOS} photos.`,
+  PHOTO_TOO_LARGE: `Each photo must be ${PROBLEM_REPORT_MAX_PHOTO_MEGABYTES} MB or smaller.`,
+  PHOTO_NOT_IMAGE: "Photos must be image files.",
 });
 
 /**

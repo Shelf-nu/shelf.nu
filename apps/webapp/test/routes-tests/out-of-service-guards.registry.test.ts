@@ -141,7 +141,10 @@ const CLASSIFIED: Record<string, Classification> = {
   "modules/kit/service.server.ts#bulkAssignKitCustody": "blocks",
   "modules/kit/service.server.ts#updateKitAssets": "blocks",
   "modules/location/service.server.ts#updateLocationAssets": { allowed: MOVE },
-  "modules/problem-report/service.server.ts#reportAssetProblem": {
+  "modules/problem-report/service.server.ts#admitProblemReport": {
+    allowed: "reporting a problem stays allowed",
+  },
+  "modules/problem-report/service.server.ts#saveProblemReport": {
     allowed: "reporting a problem stays allowed",
   },
   "routes/_layout+/assets.$assetId.overview.assign-custody.tsx#action":

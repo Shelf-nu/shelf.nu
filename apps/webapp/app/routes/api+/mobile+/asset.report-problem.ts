@@ -5,11 +5,19 @@
  * (`problemReport: create`), same text rule and same service, so the phone
  * accepts and refuses exactly what the web does.
  *
- * Body: `{ assetId: string, content: string }`
- * Returns: `{ emailed: boolean }`, whether the email went to anyone, or
- * `{ error: { message } }` with the
- * refusal's status.
+ * Two request shapes, one answer:
  *
+ * - JSON, a report without photos: body `{ assetId: string, content: string }`.
+ * - `multipart/form-data`, a report with photos: `assetId` in the query
+ *   string, the text in a `content` field and each photo in a `photo` file
+ *   field. The asset is in the query so the member is admitted (grant, asset,
+ *   hourly limit) before any of the body is read; photos are stored only
+ *   after that, and removed again when the report is then refused.
+ *
+ * Returns: `{ emailed: boolean }`, whether the email went to anyone, or
+ * `{ error: { message } }` with the refusal's status.
+ *
+ * @see {@link file://../../../modules/problem-report/photos.server.ts}
  * @see {@link file://../../../modules/problem-report/service.server.ts}
  * @see {@link file://../../_layout+/assets.$assetId.report-problem.tsx}
  */
@@ -21,9 +29,14 @@ import {
   requireOrganizationAccess,
 } from "~/modules/api/mobile-auth.server";
 import { parseMobileBody } from "~/modules/api/mobile-body.server";
+import { withProblemReportUpload } from "~/modules/problem-report/photos.server";
 import { problemReportContentSchema } from "~/modules/problem-report/schema";
-import { reportAssetProblem } from "~/modules/problem-report/service.server";
-import { makeShelfError } from "~/utils/error";
+import {
+  admitProblemReport,
+  reportAssetProblem,
+  saveProblemReport,
+} from "~/modules/problem-report/service.server";
+import { makeShelfError, ShelfError } from "~/utils/error";
 import {
   PermissionAction,
   PermissionEntity,
@@ -50,6 +63,35 @@ export async function action({ request }: ActionFunctionArgs) {
       action: PermissionAction.create,
     });
 
+    // Only whether anyone was emailed is answered: how many would tell a
+    // member without access to the team list how many people run the
+    // workspace.
+    if (isMultipart(request)) {
+      const assetId = readField(
+        z.string().min(1, "Missing assetId query parameter"),
+        new URL(request.url).searchParams.get("assetId") ?? ""
+      );
+      const admission = await admitProblemReport({
+        assetId,
+        organizationId,
+        userId: user.id,
+      });
+      const { emailed } = await withProblemReportUpload(
+        { request, organizationId },
+        ({ fields, photos }) =>
+          saveProblemReport({
+            admission,
+            content: readField(
+              problemReportContentSchema,
+              fields.get("content") ?? undefined
+            ),
+            photos,
+          })
+      );
+
+      return data({ emailed });
+    }
+
     const { assetId, content } = await parseMobileBody(
       z.object({
         assetId: z.string().min(1),
@@ -59,8 +101,6 @@ export async function action({ request }: ActionFunctionArgs) {
       "Assets"
     );
 
-    // Only whether anyone was emailed: how many would tell a member without
-    // access to the team list how many people run the workspace.
     const { emailed } = await reportAssetProblem({
       assetId,
       organizationId,
@@ -76,4 +116,35 @@ export async function action({ request }: ActionFunctionArgs) {
       { status: reason.status }
     );
   }
+}
+
+/** Whether the request carries a multipart form (a report with photos). */
+function isMultipart(request: Request) {
+  return (request.headers.get("content-type") ?? "")
+    .toLowerCase()
+    .startsWith("multipart/form-data");
+}
+
+/**
+ * Validates one value of the multipart request, answering a violation the way
+ * `parseMobileBody` answers one in a JSON body.
+ *
+ * @param schema - The rule for the value
+ * @param value - The value as sent
+ * @returns The validated value
+ * @throws {ShelfError} 400 (not captured) with the rule's first message
+ */
+function readField<Schema extends z.ZodTypeAny>(
+  schema: Schema,
+  value: unknown
+): z.infer<Schema> {
+  const parsed = schema.safeParse(value);
+  if (parsed.success) return parsed.data;
+  throw new ShelfError({
+    cause: parsed.error,
+    message: parsed.error.issues[0]?.message ?? "Invalid request body.",
+    label: "Assets",
+    status: 400,
+    shouldBeCaptured: false,
+  });
 }

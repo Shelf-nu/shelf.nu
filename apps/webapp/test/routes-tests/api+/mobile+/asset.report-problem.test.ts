@@ -31,11 +31,54 @@ vi.mock("~/utils/roles.server", () => ({ requirePermission: vi.fn() }));
 // why: the service writes a note and sends email through the database and the
 // mailer; it has its own real-database suite, and here the question is only
 // whether both routes hand it the same request and pass on the same answer
-vi.mock("~/modules/problem-report/service.server", () => ({
-  reportAssetProblem: vi.fn(),
-  PERSONAL_WORKSPACE_REFUSAL:
-    "Report an issue is for team workspaces. A Personal workspace has no one else to report to.",
+// The two halves are wired the way the real `reportAssetProblem` composes
+// them (admit, then save), so every case can ask one question of both routes:
+// what did the service receive? `admitProblemReport` is still a mock of its
+// own, for the cases that ask what happens before the body is read.
+vi.mock("~/modules/problem-report/service.server", () => {
+  const reportAssetProblem = vi.fn();
+  return {
+    reportAssetProblem,
+    admitProblemReport: vi.fn((who: Record<string, unknown>) =>
+      Promise.resolve({ who })
+    ),
+    saveProblemReport: vi.fn(
+      ({
+        admission,
+        ...report
+      }: {
+        admission: { who: Record<string, unknown> };
+      }) => reportAssetProblem({ ...admission.who, ...report })
+    ),
+    PERSONAL_WORKSPACE_REFUSAL:
+      "Report an issue is for team workspaces. A Personal workspace has no one else to report to.",
+  };
+});
+
+const storage = vi.hoisted(() => ({
+  uploadFile: vi.fn(),
+  remove: vi.fn(),
 }));
+
+// why: storing a photo decodes it and writes two objects to Supabase Storage;
+// the calls show what would be stored. The limits and the decoding run for
+// real in `app/modules/problem-report/photos.server.test.ts`
+vi.mock("~/utils/storage.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof StorageModule>()),
+  uploadFile: storage.uploadFile,
+}));
+
+// why: removing a refused report's photos is a Supabase Storage request; the
+// calls show which objects would be removed
+vi.mock("~/integrations/supabase/client", () => ({
+  getSupabaseAdmin: () => ({
+    storage: { from: () => ({ remove: storage.remove }) },
+  }),
+}));
+
+// why: the photo module imports the Prisma client for its reads; nothing in
+// these cases reads through it
+vi.mock("~/database/db.server", () => ({ db: {} }));
 
 // why: the per-member write limit keeps its counters in process memory; each
 // case decides whether it lets the request through
@@ -56,6 +99,7 @@ import {
 } from "~/modules/api/mobile-auth.server";
 import {
   PERSONAL_WORKSPACE_REFUSAL,
+  admitProblemReport,
   reportAssetProblem,
 } from "~/modules/problem-report/service.server";
 import { action as mobileAction } from "~/routes/api+/mobile+/asset.report-problem";
@@ -70,6 +114,7 @@ import {
 } from "~/utils/permissions/permission.data";
 import { enforceUserRateLimit } from "~/utils/rate-limit.server";
 import { requirePermission } from "~/utils/roles.server";
+import type * as StorageModule from "~/utils/storage.server";
 import { mobileProblemReportContract } from "@helpers/mobile-problem-report-contract";
 
 /** Shape of the `data()` result both actions return. */
@@ -116,6 +161,61 @@ async function callWeb({
 }) {
   const form = new FormData();
   if (content !== undefined) form.set("content", content);
+  const request = new Request(
+    `http://localhost/assets/${assetId}/report-problem`,
+    { method: "POST", body: form }
+  );
+  return unwrap(
+    await webAction({
+      request,
+      params: { assetId },
+      context: { getSession: () => ({ userId: "user-1" }) },
+    } as never)
+  );
+}
+
+/** A small file part; storing is replaced, so the bytes are never decoded. */
+function photoFile(name: string, type = "image/jpeg") {
+  return new File([new Uint8Array([1, 2, 3])], name, { type });
+}
+
+/** The phone's request for a report with photos. */
+async function callMobileWithPhotos({
+  assetId,
+  content,
+  photos,
+}: {
+  assetId?: string;
+  content?: string;
+  photos: File[];
+}) {
+  const form = new FormData();
+  if (content !== undefined) form.set("content", content);
+  for (const photo of photos) form.append("photo", photo);
+  const query = new URLSearchParams({ orgId: "org-1" });
+  if (assetId !== undefined) query.set("assetId", assetId);
+  const request = new Request(
+    `http://localhost/api/mobile/asset/report-problem?${query}`,
+    { method: "POST", body: form }
+  );
+  return unwrap(
+    await mobileAction({ request, params: {}, context: {} } as never)
+  );
+}
+
+/** The web dialog's request for a report with photos. */
+async function callWebWithPhotos({
+  assetId,
+  content,
+  photos,
+}: {
+  assetId: string;
+  content?: string;
+  photos: File[];
+}) {
+  const form = new FormData();
+  if (content !== undefined) form.set("content", content);
+  for (const photo of photos) form.append("photo", photo);
   const request = new Request(
     `http://localhost/assets/${assetId}/report-problem`,
     { method: "POST", body: form }
@@ -336,6 +436,168 @@ describe("Report an issue: web and mobile refuse the same requests", () => {
     expect(mobileCall[0]).not.toHaveProperty("request");
   });
 
+  describe("with photos", () => {
+    const routes = [
+      ["the web action", callWebWithPhotos],
+      ["the mobile route", callMobileWithPhotos],
+    ] as const;
+
+    beforeEach(() => {
+      storage.uploadFile.mockResolvedValue({});
+      storage.remove.mockResolvedValue({ error: null });
+    });
+
+    it.each(routes)(
+      "%s stores each photo in the workspace's own folder and hands the paths to the service",
+      async (_route, call) => {
+        const answer = await call({
+          assetId: "asset-1",
+          content: "Lens is cracked",
+          photos: [photoFile("../../other-org/a.jpg"), photoFile("b.png")],
+        });
+
+        expect(answer.status).toBe(200);
+        const [[args]] = vi.mocked(reportAssetProblem).mock.calls;
+        expect(args).toEqual(
+          expect.objectContaining({
+            assetId: "asset-1",
+            organizationId: "org-1",
+            userId: "user-1",
+            content: "Lens is cracked",
+          })
+        );
+        expect(args.photos).toHaveLength(2);
+        for (const photo of args.photos ?? []) {
+          // Nothing of the client's filename reaches the path.
+          expect(photo.imagePath).toMatch(
+            /^org-1\/problem-reports\/[a-z0-9]{24}\.webp$/
+          );
+          expect(photo.thumbnailPath).toMatch(
+            /^org-1\/problem-reports\/[a-z0-9]{24}-thumbnail\.webp$/
+          );
+        }
+        expect(
+          storage.uploadFile.mock.calls.map(([, options]) => options.filename)
+        ).toEqual(args.photos?.map((photo) => photo.imagePath));
+        expect(storage.remove).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each(routes)(
+      "%s stores nothing for a member the service does not admit",
+      async (_route, call) => {
+        vi.mocked(admitProblemReport).mockRejectedValueOnce(
+          new ShelfError({
+            cause: null,
+            message:
+              "You have reported 10 issues in the last hour. Try again later.",
+            label: "Assets",
+            status: 429,
+          })
+        );
+
+        const answer = await call({
+          assetId: "asset-1",
+          content: "Lens is cracked",
+          photos: [photoFile("a.jpg")],
+        });
+
+        expect(answer.status).toBe(429);
+        expect(storage.uploadFile).not.toHaveBeenCalled();
+        expect(reportAssetProblem).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each(routes)(
+      "%s refuses a fourth photo and removes the ones already stored",
+      async (_route, call) => {
+        const answer = await call({
+          assetId: "asset-1",
+          content: "Lens is cracked",
+          photos: ["a", "b", "c", "d"].map((name) => photoFile(`${name}.jpg`)),
+        });
+
+        expect(answer.status).toBe(400);
+        expect(answer.body.error?.message).toBe("Attach at most 3 photos.");
+        expect(reportAssetProblem).not.toHaveBeenCalled();
+        const stored = storage.uploadFile.mock.calls.map(
+          ([, options]) => options.filename as string
+        );
+        expect(stored).toHaveLength(3);
+        expect(storage.remove).toHaveBeenCalledTimes(1);
+        expect(storage.remove.mock.calls[0][0]).toEqual(
+          stored.flatMap((path) => [
+            path,
+            path.replace(".webp", "-thumbnail.webp"),
+          ])
+        );
+      }
+    );
+
+    it.each(routes)(
+      "%s refuses a file that is not an image and stores nothing",
+      async (_route, call) => {
+        const answer = await call({
+          assetId: "asset-1",
+          content: "Lens is cracked",
+          photos: [photoFile("notes.pdf", "application/pdf")],
+        });
+
+        expect(answer.status).toBe(400);
+        expect(answer.body.error?.message).toBe("Photos must be image files.");
+        expect(storage.uploadFile).not.toHaveBeenCalled();
+        expect(reportAssetProblem).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each(routes)(
+      "%s removes the stored photos when the report is then refused",
+      async (_route, call) => {
+        // Text that fails the rule, then a refusal from the write itself.
+        const short = await call({
+          assetId: "asset-1",
+          content: "ab",
+          photos: [photoFile("a.jpg")],
+        });
+        expect(short.status).toBe(400);
+        expect(reportAssetProblem).not.toHaveBeenCalled();
+        expect(storage.remove).toHaveBeenCalledTimes(1);
+
+        vi.mocked(reportAssetProblem).mockRejectedValueOnce(
+          new ShelfError({
+            cause: null,
+            message:
+              "Another issue from you is still being sent. Try again in a moment.",
+            label: "Assets",
+            status: 429,
+          })
+        );
+        const refused = await call({
+          assetId: "asset-1",
+          content: "Lens is cracked",
+          photos: [photoFile("a.jpg")],
+        });
+        expect(refused.status).toBe(429);
+        expect(storage.remove).toHaveBeenCalledTimes(2);
+        expect(storage.remove.mock.calls[1][0]).toHaveLength(2);
+      }
+    );
+
+    it("the mobile route needs the asset in the query, so it can admit before it reads", async () => {
+      const answer = await callMobileWithPhotos({
+        content: "Lens is cracked",
+        photos: [photoFile("a.jpg")],
+      });
+
+      expect(answer.status).toBe(400);
+      expect(answer.body.error?.message).toBe(
+        "Missing assetId query parameter"
+      );
+      expect(admitProblemReport).not.toHaveBeenCalled();
+      expect(storage.uploadFile).not.toHaveBeenCalled();
+    });
+  });
+
   it.each([
     ["the web action", callWeb],
     ["the mobile route", callMobile],
@@ -398,6 +660,42 @@ describe("Report an issue: the mobile route keeps the phone's contract", () => {
         },
       ],
     ]);
+  });
+
+  it("reads the phone's request for a report with photos", async () => {
+    storage.uploadFile.mockResolvedValue({});
+    vi.mocked(reportAssetProblem).mockResolvedValue({
+      note: { id: "note-1" },
+      emailed: true,
+    } as never);
+    const { query, fields, photoField, photoCount } = contract.photoRequest;
+
+    const form = new FormData();
+    for (const [name, value] of Object.entries(fields)) form.set(name, value);
+    for (let i = 0; i < photoCount; i += 1) {
+      form.append(photoField, photoFile(`photo-${i}.jpg`));
+    }
+    const request = new Request(
+      `http://localhost/api/mobile/asset/report-problem?${new URLSearchParams({
+        orgId: "org-1",
+        ...query,
+      })}`,
+      { method: "POST", body: form }
+    );
+    const answer = unwrap(
+      await mobileAction({ request, params: {}, context: {} } as never)
+    );
+
+    expect(answer).toEqual({ status: 200, body: contract.accepted });
+    const [[args]] = vi.mocked(reportAssetProblem).mock.calls;
+    expect(args).toEqual({
+      assetId: "asset-1",
+      organizationId: "org-1",
+      userId: "user-1",
+      content: "The battery does not charge.",
+      photos: expect.any(Array),
+    });
+    expect(args.photos).toHaveLength(photoCount);
   });
 
   it.each([

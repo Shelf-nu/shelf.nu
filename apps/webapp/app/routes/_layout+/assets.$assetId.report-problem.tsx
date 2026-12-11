@@ -6,7 +6,13 @@
  * can open it, it is not archived) and the email live in the shared service,
  * which the mobile route calls too.
  *
+ * The form is multipart and may carry photos under `photo`. The member is
+ * admitted first (grant, asset, hourly limit); only then is the body read and
+ * are the photos stored, and they are removed again when the report is
+ * refused after that.
+ *
  * @see {@link file://../../modules/problem-report/service.server.ts}
+ * @see {@link file://../../modules/problem-report/photos.server.ts}
  * @see {@link file://../../components/assets/report-problem-dialog.tsx}
  * @see {@link file://../api+/mobile+/asset.report-problem.ts}
  * @see {@link file://../../../test/routes-tests/api+/mobile+/asset.report-problem.test.ts}
@@ -15,8 +21,12 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { data, redirect } from "react-router";
 import { z } from "zod";
+import { withProblemReportUpload } from "~/modules/problem-report/photos.server";
 import { ProblemReportFormSchema } from "~/modules/problem-report/schema";
-import { reportAssetProblem } from "~/modules/problem-report/service.server";
+import {
+  admitProblemReport,
+  saveProblemReport,
+} from "~/modules/problem-report/service.server";
 import { makeShelfError } from "~/utils/error";
 import { error, getParams, parseData, payload } from "~/utils/http.server";
 import {
@@ -60,20 +70,25 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       action: PermissionAction.create,
     });
 
-    const { content } = parseData(
-      await request.formData(),
-      ProblemReportFormSchema,
-      { additionalData: { userId, assetId }, shouldBeCaptured: false }
-    );
-
-    const { emailed } = await reportAssetProblem({
+    // Before the body is read: nothing is stored for a member who is refused.
+    const admission = await admitProblemReport({
       assetId,
       organizationId,
       userId,
-      content,
       userOrganizations,
       request,
     });
+
+    const { emailed } = await withProblemReportUpload(
+      { request, organizationId },
+      ({ fields, photos }) => {
+        const { content } = parseData(fields, ProblemReportFormSchema, {
+          additionalData: { userId, assetId },
+          shouldBeCaptured: false,
+        });
+        return saveProblemReport({ admission, content, photos });
+      }
+    );
 
     return payload({ emailed });
   } catch (cause) {
