@@ -85,7 +85,7 @@ export async function deliverMentionEmail(
       readAt: null,
       emailSentAt: null,
       // Handled by the delivery job, which decides the hourly limit.
-      pushQueuedAt: { not: null },
+      deliveryCheckedAt: { not: null },
       // Old enough; a younger mention waits for its own job.
       createdAt: { lte: new Date(now.getTime() - MENTION_EMAIL_DELAY_MS) },
       mention: { bookingId },
@@ -315,7 +315,7 @@ export async function requeueOverdueMentionEmails(
       kind: "MENTION",
       readAt: null,
       emailSentAt: null,
-      pushQueuedAt: { not: null },
+      deliveryCheckedAt: { not: null },
       createdAt: { lt: new Date(now.getTime() - MENTION_EMAIL_OVERDUE_MS) },
       OR: [
         { emailClaimedAt: null },

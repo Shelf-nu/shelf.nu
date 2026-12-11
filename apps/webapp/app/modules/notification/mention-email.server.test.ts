@@ -162,7 +162,7 @@ describe("deliverMentionEmail", () => {
           recipientUserId: "user-recipient",
           readAt: null,
           emailSentAt: null,
-          pushQueuedAt: { not: null },
+          deliveryCheckedAt: { not: null },
           // Ten minutes before the job runs at 10:10.
           createdAt: { lte: new Date("2026-12-01T10:00:00.000Z") },
           mention: { bookingId: "booking-1" },
@@ -396,7 +396,7 @@ describe("requeueOverdueMentionEmails", () => {
     expect(where).toMatchObject({
       readAt: null,
       emailSentAt: null,
-      pushQueuedAt: { not: null },
+      deliveryCheckedAt: { not: null },
       OR: [
         { emailClaimedAt: null },
         {

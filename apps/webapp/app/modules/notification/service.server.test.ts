@@ -209,7 +209,7 @@ describe("createMentionNotifications", () => {
     expect(tx.notification.findMany).toHaveBeenCalledWith({
       where: {
         dedupeKey: { in: ["mention:mention-user-a", "mention:mention-user-b"] },
-        pushQueuedAt: null,
+        deliveryCheckedAt: null,
       },
       select: { id: true },
     });
@@ -344,11 +344,11 @@ describe("reconcileUnqueuedNotifications", () => {
    * `skip`. So a cursor row that was stamped meanwhile costs the next row.
    */
   function serveRows(
-    rows: { id: string; pushQueuedAt: Date | null; createdAt?: Date }[]
+    rows: { id: string; deliveryCheckedAt: Date | null; createdAt?: Date }[]
   ) {
     vi.mocked(db.notification.findMany).mockImplementation(((args: {
       where: {
-        pushQueuedAt: null;
+        deliveryCheckedAt: null;
         id?: { gt: string };
         createdAt?: { lt: Date };
       };
@@ -361,7 +361,7 @@ describe("reconcileUnqueuedNotifications", () => {
       const from = args.cursor?.id;
       return Promise.resolve(
         rows
-          .filter((row) => row.pushQueuedAt === null)
+          .filter((row) => row.deliveryCheckedAt === null)
           .filter((row) => after === undefined || row.id > after)
           .filter(
             (row) =>
@@ -388,9 +388,9 @@ describe("reconcileUnqueuedNotifications", () => {
 
   it("queues every row whose delivery job never ran", async () => {
     serveRows([
-      { id: "n-1", pushQueuedAt: null },
-      { id: "n-2", pushQueuedAt: new Date() },
-      { id: "n-3", pushQueuedAt: null },
+      { id: "n-1", deliveryCheckedAt: null },
+      { id: "n-2", deliveryCheckedAt: new Date() },
+      { id: "n-3", deliveryCheckedAt: null },
     ]);
     vi.mocked(scheduler.insert).mockResolvedValue(undefined);
 
@@ -405,7 +405,7 @@ describe("reconcileUnqueuedNotifications", () => {
     // bound, and the worker delivers it while the reconcile is still running.
     const rows = Array.from({ length: 503 }, (_, index) => ({
       id: `n-${String(index).padStart(4, "0")}`,
-      pushQueuedAt: null as Date | null,
+      deliveryCheckedAt: null as Date | null,
     }));
     serveRows(rows);
     vi.mocked(scheduler.insert).mockImplementation(((
@@ -414,7 +414,7 @@ describe("reconcileUnqueuedNotifications", () => {
       // The worker handles each job at once: its rows are stamped right away.
       for (const id of jobs.flatMap(({ data }) => data.notificationIds)) {
         const row = rows.find((candidate) => candidate.id === id);
-        if (row) row.pushQueuedAt = new Date();
+        if (row) row.deliveryCheckedAt = new Date();
       }
       return Promise.resolve();
     }) as never);
@@ -423,7 +423,7 @@ describe("reconcileUnqueuedNotifications", () => {
 
     expect(result).toEqual({ scanned: 503, queued: 503 });
     expect(new Set(queuedIds())).toEqual(new Set(rows.map(({ id }) => id)));
-    expect(rows.every((row) => row.pushQueuedAt !== null)).toBe(true);
+    expect(rows.every((row) => row.deliveryCheckedAt !== null)).toBe(true);
   });
 
   it("queues only rows created before the cutoff when given one", async () => {
@@ -431,12 +431,12 @@ describe("reconcileUnqueuedNotifications", () => {
     serveRows([
       {
         id: "n-old",
-        pushQueuedAt: null,
+        deliveryCheckedAt: null,
         createdAt: new Date("2030-01-01T11:50:00Z"),
       },
       {
         id: "n-new",
-        pushQueuedAt: null,
+        deliveryCheckedAt: null,
         createdAt: new Date("2030-01-01T12:01:00Z"),
       },
     ]);
@@ -675,7 +675,7 @@ describe("deliverNotification", () => {
     recipientUserId: RECIPIENT,
     actorUserId: AUTHOR,
     createdAt: new Date("2026-12-01T10:00:00.000Z"),
-    pushQueuedAt: null,
+    deliveryCheckedAt: null,
     readAt: null,
     mention: { authorUserId: AUTHOR, bookingId: "booking-1" },
   };
@@ -714,8 +714,8 @@ describe("deliverNotification", () => {
 
     expect(db.userOrganization.findFirst).not.toHaveBeenCalled();
     expect(db.notification.updateMany).toHaveBeenCalledWith({
-      where: { id: "n-1", pushQueuedAt: null },
-      data: { pushQueuedAt: expect.any(Date) },
+      where: { id: "n-1", deliveryCheckedAt: null },
+      data: { deliveryCheckedAt: expect.any(Date) },
     });
     expect(Logger.info).toHaveBeenCalledWith("notification.deliver skipped", {
       notificationId: "n-1",
@@ -753,8 +753,8 @@ describe("deliverNotification", () => {
     await deliverNotification({ notificationId: "n-1" });
 
     expect(db.notification.updateMany).toHaveBeenCalledWith({
-      where: { id: "n-1", pushQueuedAt: null, readAt: null },
-      data: { pushQueuedAt: expect.any(Date) },
+      where: { id: "n-1", deliveryCheckedAt: null, readAt: null },
+      data: { deliveryCheckedAt: expect.any(Date) },
     });
     expect(Logger.info).not.toHaveBeenCalled();
   });
@@ -773,12 +773,12 @@ describe("deliverNotification", () => {
       vi.mocked(db.notification.updateMany).mock.calls.map(([args]) => args)
     ).toEqual([
       {
-        where: { id: "n-1", pushQueuedAt: null, readAt: null },
-        data: { pushQueuedAt: expect.any(Date) },
+        where: { id: "n-1", deliveryCheckedAt: null, readAt: null },
+        data: { deliveryCheckedAt: expect.any(Date) },
       },
       {
-        where: { id: "n-1", pushQueuedAt: null },
-        data: { pushQueuedAt: expect.any(Date) },
+        where: { id: "n-1", deliveryCheckedAt: null },
+        data: { deliveryCheckedAt: expect.any(Date) },
       },
     ]);
     expect(db.$queryRaw).not.toHaveBeenCalled();
@@ -803,8 +803,8 @@ describe("deliverNotification", () => {
       expect(values).toContain("2026-12-01T11:00:01.000Z");
       expect(values).not.toContain("2026-12-01T10:59:59.000Z");
       expect(db.notification.updateMany).toHaveBeenCalledWith({
-        where: { id: "n-1", pushQueuedAt: null, readAt: null },
-        data: { pushQueuedAt: new Date("2026-12-01T11:00:01.000Z") },
+        where: { id: "n-1", deliveryCheckedAt: null, readAt: null },
+        data: { deliveryCheckedAt: new Date("2026-12-01T11:00:01.000Z") },
       });
     } finally {
       vi.useRealTimers();
@@ -919,8 +919,8 @@ describe("deliverNotification", () => {
     expect(sendPush).not.toHaveBeenCalled();
     // Stamped and still unread: it stays an inbox row.
     expect(db.notification.updateMany).toHaveBeenCalledWith({
-      where: { id: "n-1", pushQueuedAt: null, readAt: null },
-      data: { pushQueuedAt: expect.any(Date) },
+      where: { id: "n-1", deliveryCheckedAt: null, readAt: null },
+      data: { deliveryCheckedAt: expect.any(Date) },
     });
     // The email job finds this row already handled and sends nothing for it.
     expect(db.notification.updateMany).toHaveBeenCalledWith({
@@ -1050,7 +1050,7 @@ describe("deliverNotification", () => {
     // The second run reads the row as the first one left it.
     vi.mocked(db.notification.findUnique).mockResolvedValue({
       ...unstamped,
-      pushQueuedAt: new Date(),
+      deliveryCheckedAt: new Date(),
     } as never);
     await deliverNotification({ notificationId: "n-1" });
 
@@ -1120,11 +1120,11 @@ describe("deliverNotification", () => {
           .mock.calls.map(([args]) => args.data)
       );
       expect(data).toEqual({
-        pushQueuedAt: expect.any(Date),
+        deliveryCheckedAt: expect.any(Date),
         readAt: expect.any(Date),
       });
       expect((data as { readAt: Date }).readAt).toBe(
-        (data as { pushQueuedAt: Date }).pushQueuedAt
+        (data as { deliveryCheckedAt: Date }).deliveryCheckedAt
       );
       expect(Logger.info).toHaveBeenCalledWith("notification.deliver skipped", {
         notificationId: "n-1",
@@ -1139,7 +1139,7 @@ describe("deliverNotification", () => {
     vi.mocked(db.notification.findUnique).mockResolvedValueOnce({
       organizationId: ORG,
       recipientUserId: "user-recipient",
-      pushQueuedAt: new Date(),
+      deliveryCheckedAt: new Date(),
       mention: null,
     } as never);
     await deliverNotification({ notificationId: "n-1" });

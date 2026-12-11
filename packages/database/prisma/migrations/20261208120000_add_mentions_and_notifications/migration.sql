@@ -36,7 +36,7 @@ CREATE TABLE "Notification" (
     "mentionId" TEXT,
     "dedupeKey" TEXT NOT NULL,
     "readAt" TIMESTAMP(3),
-    "pushQueuedAt" TIMESTAMP(3),
+    "deliveryCheckedAt" TIMESTAMP(3),
     "emailSentAt" TIMESTAMP(3),
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
@@ -125,9 +125,9 @@ ALTER TABLE "Notification"
 -- The unread count: unread rows per recipient and workspace.
 CREATE INDEX "Notification_unread_idx" ON "Notification"("recipientUserId", "organizationId") WHERE "readAt" IS NULL;
 
--- Rows whose delivery job has not run, which the boot reconcile queues again.
--- On "id" because the reconcile pages through them in id order.
-CREATE INDEX "Notification_never_queued_idx" ON "Notification"("id") WHERE "pushQueuedAt" IS NULL;
+-- Rows no delivery job has finished with, which the sweep and the boot
+-- reconcile queue again. On "id" because they page through them in id order.
+CREATE INDEX "Notification_delivery_unchecked_idx" ON "Notification"("id") WHERE "deliveryCheckedAt" IS NULL;
 
 -- Enable RLS like every public table; the app connects as a role that bypasses it.
 ALTER TABLE "Mention" ENABLE ROW LEVEL SECURITY;

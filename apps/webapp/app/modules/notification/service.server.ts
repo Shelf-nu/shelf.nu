@@ -15,7 +15,7 @@
  *    single queue write.
  * 3. The worker runs {@link deliverNotifications}: for each row it checks the
  *    recipient again ({@link checkNotificationDelivery}), queues that row's
- *    delayed email job ({@link mentionEmailJob}), and stamps `pushQueuedAt`,
+ *    delayed email job ({@link mentionEmailJob}), and stamps `deliveryCheckedAt`,
  *    which means "a delivery job handled this row, delivered or not". Pushes
  *    go out after the stamps, one per distinct message with every recipient
  *    in it, and only for rows this run stamped, so a repeated job never
@@ -176,7 +176,7 @@ export type NotificationTxClient = OrgValidationTxClient & {
       skipDuplicates: true;
     }) => Promise<{ count: number }>;
     findMany: (args: {
-      where: { dedupeKey: { in: string[] }; pushQueuedAt: null };
+      where: { dedupeKey: { in: string[] }; deliveryCheckedAt: null };
       select: { id: true };
     }) => Promise<{ id: string }[]>;
   };
@@ -297,7 +297,7 @@ export async function createMentionNotifications(
     const pending = await tx.notification.findMany({
       where: {
         dedupeKey: { in: mentions.map(({ id }) => mentionDedupeKey(id)) },
-        pushQueuedAt: null,
+        deliveryCheckedAt: null,
       },
       select: { id: true },
     });
@@ -415,7 +415,7 @@ export async function reconcileUnqueuedNotifications({
       // not depend on that row still matching, which a Prisma `cursor` would.
       const rows = await db.notification.findMany({
         where: {
-          pushQueuedAt: null,
+          deliveryCheckedAt: null,
           ...(createdBefore && { createdAt: { lt: createdBefore } }),
           ...(cursor && { id: { gt: cursor } }),
         },
@@ -718,7 +718,7 @@ type PreparedDelivery = {
 /**
  * Delivers notifications: the body of a delivery job.
  *
- * For each row: checks the recipient again and stamps `pushQueuedAt`,
+ * For each row: checks the recipient again and stamps `deliveryCheckedAt`,
  * whatever the answer; a row the recipient already read is stamped without
  * being checked or sent. The stamp means "the job handled this row", so a
  * recipient who is no longer told is not looked at again at every boot. A
@@ -770,14 +770,14 @@ export async function deliverNotifications(
         recipientUserId: true,
         actorUserId: true,
         createdAt: true,
-        pushQueuedAt: true,
+        deliveryCheckedAt: true,
         readAt: true,
         mention: {
           select: { authorUserId: true, bookingId: true, bookingNoteId: true },
         },
       },
     });
-    if (!notification || notification.pushQueuedAt) continue;
+    if (!notification || notification.deliveryCheckedAt) continue;
 
     // Read before its job ran: the person has seen it, so nothing is sent.
     const alreadyRead = notification.readAt !== null;
@@ -907,18 +907,18 @@ async function stampDelivery(
       where: {
         // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: the id comes from a job this module queued
         id: notificationId,
-        pushQueuedAt: null,
+        deliveryCheckedAt: null,
         ...(row.sends && { readAt: null }),
       },
-      data: { pushQueuedAt: now },
+      data: { deliveryCheckedAt: now },
     });
     if (count !== 1 && row.sends) {
       // Stamped by another run, or read since it was prepared. The second is
       // stamped here so the sweep leaves it; the first matches nothing.
       await tx.notification.updateMany({
         // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: the id comes from a job this module queued
-        where: { id: notificationId, pushQueuedAt: null },
-        data: { pushQueuedAt: now },
+        where: { id: notificationId, deliveryCheckedAt: null },
+        data: { deliveryCheckedAt: now },
       });
       return { claimed: false, withinLimit: true };
     }
