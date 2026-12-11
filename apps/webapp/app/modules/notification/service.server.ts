@@ -1574,7 +1574,7 @@ export type MentionPickerGroup = {
 export type BookingMentionPicker = {
   /** The people, sorted by name. */
   users: MentionPickerUser[];
-  /** The groups, offered whenever the author may mention anyone here. */
+  /** The groups that reach at least one person on this record. */
   groups: MentionPickerGroup[];
 };
 
@@ -1583,6 +1583,11 @@ export type BookingMentionPicker = {
  * names to show and sorted by name, and the groups. Only the id and the
  * display name of a person leave the server: no role, email or picture. A
  * group carries its name and a description, never who is in it.
+ *
+ * A group is offered only when it reaches at least one person on this
+ * booking. On someone else's draft, or where the author is the only member of
+ * the group, it reaches nobody, and a chip that notifies no one must not be
+ * on offer.
  *
  * @param args.organizationId - The author's (validated) workspace
  * @param args.bookingId - The booking the comment is on
@@ -1603,10 +1608,11 @@ export async function getBookingMentionPicker(args: {
   if (!context) return { users: [], groups: [] };
 
   const userIds = listMentionableUserIds(context);
-  // The group is offered whenever the author may mention anyone, even when
-  // it reaches nobody: who is in it is never shown.
+  // `null` (the author may not mention here) and an empty list (the group
+  // reaches nobody on this booking) both mean the group is not offered.
+  const adminsReached = listAdminsGroupUserIds(context) ?? [];
   const groups: MentionPickerGroup[] =
-    listAdminsGroupUserIds(context) === null
+    adminsReached.length === 0
       ? []
       : (Object.keys(MENTION_GROUPS) as MentionGroup[]).map((group) => ({
           id: `${MENTION_GROUP_PICK_PREFIX}${group}`,

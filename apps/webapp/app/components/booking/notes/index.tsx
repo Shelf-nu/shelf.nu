@@ -18,6 +18,7 @@ import {
   mentionGroupFromPick,
   isMentionUserId,
 } from "~/utils/mention-markdoc";
+import { resolveUserDisplayName } from "~/utils/user";
 import { BookingActionsDropdown } from "./actions-dropdown";
 import { NewBookingNote } from "./new";
 
@@ -52,6 +53,16 @@ function optimisticNoteContent(formData: FormData): string {
     }),
   }).content;
 }
+
+/**
+ * The name a note's actions menu says it acts on: the author's display name,
+ * or "Unknown" for a note whose author is gone, as the note itself shows.
+ *
+ * @param note - The note the menu belongs to
+ * @returns The author's name
+ */
+const noteAuthorName = (note: NoteWithUser) =>
+  note.user ? resolveUserDisplayName(note.user) : "Unknown";
 
 export const BookingNotes = () => {
   const { booking, linkTitles, mentionNames, mentionMemberIds } =
@@ -132,7 +143,10 @@ export const BookingNotes = () => {
                   key={optimisticNote.id}
                   note={optimisticNote}
                   actionsDropdown={
-                    <BookingActionsDropdown noteId={optimisticNote.id} />
+                    <BookingActionsDropdown
+                      noteId={optimisticNote.id}
+                      authorName={noteAuthorName(optimisticNote)}
+                    />
                   }
                 />
               )}
@@ -141,7 +155,12 @@ export const BookingNotes = () => {
                 <Note
                   key={note.id}
                   note={note}
-                  actionsDropdown={<BookingActionsDropdown noteId={note.id} />}
+                  actionsDropdown={
+                    <BookingActionsDropdown
+                      noteId={note.id}
+                      authorName={noteAuthorName(note)}
+                    />
+                  }
                   anchorId={
                     note.type === "COMMENT"
                       ? bookingCommentAnchorId(note.id)

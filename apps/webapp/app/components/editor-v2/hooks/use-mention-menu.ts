@@ -2,7 +2,8 @@
  * The editor's "@" mention picker.
  *
  * Typing "@" opens a menu of the people and groups the author may mention
- * here, read from the API route the editor was given. Typing narrows it, the
+ * here, read from the API route the editor was given. Typing narrows it,
+ * across spaces for as long as the typed text still names someone, the
  * arrow keys move through it, Enter or Tab inserts the highlighted entry as a
  * chip, and Escape closes it. The chip is one inline node holding a user id
  * or `group:admins`; the form submits those next to the text (see
@@ -186,6 +187,9 @@ export function useMentionMenu(
   );
   const candidateIdsRef = useRef<ReadonlySet<string>>(new Set());
   candidateIdsRef.current = new Set(candidates.map(({ id }) => id));
+  // Read by `updateMention`, which runs outside React's render.
+  const candidatesRef = useRef<readonly MentionCandidate[]>([]);
+  candidatesRef.current = candidates;
   /** Whether a pasted chip for this person may stay a chip here. */
   const canKeepMention = useCallback(
     (userId: string) => candidateIdsRef.current.has(userId),
@@ -223,13 +227,22 @@ export function useMentionMenu(
         return;
       }
 
+      const mentioned = collectMentionUserIds(state.doc);
+      // A query that holds a space keeps the menu open only while the menu
+      // would still list someone for it: the same filter the list uses.
       const query = readMentionQuery(
         $from.parent.textBetween(
           0,
           $from.parentOffset,
           undefined,
           LEAF_PLACEHOLDER
-        )
+        ),
+        (typed) =>
+          filterMentionCandidates({
+            candidates: candidatesRef.current,
+            query: typed,
+            mentionedUserIds: mentioned,
+          }).length > 0
       );
       if (query === null) {
         dismissedFromRef.current = null;
@@ -264,7 +277,7 @@ export function useMentionMenu(
       }
       mentionStateRef.current = next;
       setMentionState(next);
-      setMentionedUserIds(collectMentionUserIds(state.doc));
+      setMentionedUserIds(mentioned);
     },
     [clearMention, enabled]
   );

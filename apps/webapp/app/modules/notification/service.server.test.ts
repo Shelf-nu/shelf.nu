@@ -1641,6 +1641,50 @@ describe("getBookingMentionPicker", () => {
     expect(picker.groups.map(({ id }) => id)).toEqual(["group:admins"]);
   });
 
+  it("offers no group on the author's own draft, which nobody else can read", async () => {
+    arrangeBaseAuthor();
+    vi.mocked(db.booking.findFirst).mockResolvedValue({
+      status: "DRAFT",
+      creatorId: AUTHOR,
+      custodianUserId: AUTHOR,
+      custodianTeamMember: null,
+    } as never);
+    vi.mocked(db.userOrganization.findMany)
+      .mockReset()
+      .mockResolvedValueOnce([
+        { userId: AUTHOR, roles: [OrganizationRoles.ADMIN] },
+        { userId: "user-owner", roles: [OrganizationRoles.OWNER] },
+      ] as never)
+      .mockResolvedValueOnce([] as never);
+
+    const picker = await getBookingMentionPicker({
+      organizationId: ORG,
+      bookingId: "booking-1",
+      authorUserId: AUTHOR,
+    });
+
+    expect(picker).toEqual({ users: [], groups: [] });
+  });
+
+  it("offers no group to an author who is the only member of it", async () => {
+    arrangeBaseAuthor();
+    vi.mocked(db.userOrganization.findMany)
+      .mockReset()
+      .mockResolvedValueOnce([
+        { userId: AUTHOR, roles: [OrganizationRoles.OWNER] },
+        { userId: "user-base", roles: [OrganizationRoles.BASE] },
+      ] as never)
+      .mockResolvedValueOnce([] as never);
+
+    const picker = await getBookingMentionPicker({
+      organizationId: ORG,
+      bookingId: "booking-1",
+      authorUserId: AUTHOR,
+    });
+
+    expect(picker.groups).toEqual([]);
+  });
+
   it("offers no group to an author who may not comment on the booking", async () => {
     arrangeBaseAuthor();
     // Someone else's booking, which a Base member cannot see.

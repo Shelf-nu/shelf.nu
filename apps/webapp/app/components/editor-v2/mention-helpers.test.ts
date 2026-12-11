@@ -50,6 +50,33 @@ describe("readMentionQuery", () => {
   });
 });
 
+describe("readMentionQuery across spaces", () => {
+  /** Whether the query still names one of {@link PEOPLE}. */
+  const matches = (query: string) =>
+    filterMentionCandidates({
+      candidates: PEOPLE,
+      query,
+      mentionedUserIds: [],
+    }).length > 0;
+
+  it.each([
+    ["@alex ", "alex "],
+    ["@Alex St", "Alex St"],
+    ["hello @sam alexander", "sam alexander"],
+  ])("keeps the picker open for %j while a name matches", (text, query) => {
+    expect(readMentionQuery(text, matches)).toBe(query);
+  });
+
+  it.each([
+    ["the rest of a sentence after a first name", "@alex is late"],
+    ["a word nobody is named, then a space", "@nobody "],
+    ["a space straight after the at sign", "@ alex"],
+    ["a complete name, then a space", "@alex stone "],
+  ])("closes the picker for %s", (_case, text) => {
+    expect(readMentionQuery(text, matches)).toBeNull();
+  });
+});
+
 describe("filterMentionCandidates", () => {
   const filter = (query: string, mentionedUserIds: string[] = []) =>
     filterMentionCandidates({ candidates: PEOPLE, query, mentionedUserIds });
@@ -68,6 +95,14 @@ describe("filterMentionCandidates", () => {
       "Alex Stone",
       "Sam Alexander",
     ]);
+  });
+
+  it("matches a full name typed with its space, whatever the case", () => {
+    expect(filter("sam ALEX").map(({ name }) => name)).toEqual([
+      "Sam Alexander",
+    ]);
+    expect(filter("alex ").map(({ name }) => name)).toEqual(["Alex Stone"]);
+    expect(filter("alex stone ")).toEqual([]);
   });
 
   it("lists nobody when nothing matches", () => {
