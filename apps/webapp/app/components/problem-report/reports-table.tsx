@@ -13,6 +13,7 @@
  * @see {@link file://./status-button.tsx}
  */
 import { useCallback, useId, useMemo, useRef } from "react";
+import { ImageIcon } from "lucide-react";
 import { useLoaderData, useLocation } from "react-router";
 import { ArchivedBadge } from "~/components/assets/archived-badge";
 import { List } from "~/components/list";
@@ -129,9 +130,9 @@ export function ProblemReportsTable() {
 }
 
 /**
- * One report: its text (truncated, opens the full report), the asset, the
- * reporter, the date, the status and the status button. Where each piece
- * sits depends on the width; see the classes above.
+ * One report: its text (truncated, opens the full report), how many photos it
+ * has, the asset, the reporter, the date, the status and the status button.
+ * Where each piece sits depends on the width; see the classes above.
  */
 function ReportRow({
   item,
@@ -159,6 +160,7 @@ function ReportRow({
     ),
   });
   const resolved = item.resolvedAt !== null;
+  const photoCount = item.photos.length;
 
   const assetLink = (
     <span className="flex min-w-0 items-center gap-2">
@@ -195,6 +197,13 @@ function ReportRow({
         <span id={hintId} className="sr-only">
           Opens the full issue on {item.asset.title}
         </span>
+        {/* Only the count: the photos themselves are in the full issue. */}
+        {photoCount > 0 ? (
+          <p className="mt-1 flex items-center gap-1 text-sm text-gray-600">
+            <ImageIcon className="size-4 shrink-0" aria-hidden="true" />
+            {photoCount} {photoCount === 1 ? "photo" : "photos"}
+          </p>
+        ) : null}
         <div
           className={tw(
             "mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-gray-600",
