@@ -81,9 +81,16 @@ const HIGHLIGHT_FADE_MS = 600;
 const SCROLL_RETRY_MS = 120;
 
 export default function BookingActivityScreen() {
+  const { id } = useLocalSearchParams<{ id?: string }>();
+  const { currentOrg } = useOrg();
+  // One mount per workspace and booking: the navigator keeps this screen
+  // while the workspace is switched in Settings, and the activity, the "@"
+  // picker's people and a half-written comment belong to the workspace they
+  // were read in. A new key starts the screen empty for the new one.
+  const subject = `${currentOrg?.id ?? ""}:${String(id ?? "")}`;
   return (
     <ErrorBoundary screenName="Booking activity">
-      <BookingActivityContent />
+      <BookingActivityContent key={subject} />
     </ErrorBoundary>
   );
 }

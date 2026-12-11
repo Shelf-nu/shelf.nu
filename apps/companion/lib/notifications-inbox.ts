@@ -12,9 +12,18 @@
  *   rows read for one workspace never show under another;
  * - an older page is appended only while the list still ends where that
  *   page starts (the server's cursor is exclusive, so a page for a list that
- *   has since been re-read would skip or repeat rows);
- * - a row shown as read before the server confirmed it goes back to unread
- *   when the server refuses.
+ *   has since been re-read would skip or repeat rows), and it adds rows
+ *   only: the unread count is the newest page's, moved by the marks the
+ *   server confirmed, never an older page's earlier snapshot.
+ *
+ * Marking read is shown ahead of the server, and kept apart from what the
+ * server answered: `list` holds the rows as the server last gave or
+ * confirmed them, `pending` the marks still on their way. The screen shows
+ * the two together ({@link inboxFor}). A mark the server refuses is only
+ * taken out of `pending`, so the row shows whatever the server last said,
+ * and a refusal that arrives after another mark or a re-read made the row
+ * read changes nothing. The refused mark is kept with the error, to send it
+ * again.
  *
  * Pure on purpose (no React Native, Expo or `@/` imports) so `node:test` can
  * load it.
@@ -35,23 +44,46 @@ export type InboxList = {
   listedAt: number;
 };
 
+/** What to send again after a failure. */
+export type InboxRetry =
+  /** Read a page: the newest (`cursor` null) or the older one at `cursor`. */
+  | { kind: "page"; cursor: string | null }
+  /** Mark one row read. */
+  | { kind: "markRead"; id: string }
+  /** Mark every row read. */
+  | { kind: "markAll" };
+
 /** A request that failed, kept so the screen can show it and send it again. */
-export type InboxError = {
-  message: string;
-  /** The page to read again: null for the newest, else the older page's cursor. */
-  cursor: string | null;
+export type InboxError = { message: string; retry: InboxRetry };
+
+/** The marks shown ahead of the server's answer. */
+export type InboxPending = {
+  /** The rows being marked read one by one. */
+  readIds: readonly string[];
+  /** Whether a mark all is on its way. */
+  all: boolean;
 };
 
 /** The inbox screen's state. */
 export type InboxState = {
-  /** The workspace `list` and `error` belong to; null before the first read. */
+  /** The workspace everything here belongs to; null before the first read. */
   orgId: string | null;
+  /** The rows as the server last gave or confirmed them. */
   list: InboxList | null;
+  pending: InboxPending;
   error: InboxError | null;
 };
 
+/** No marks on their way. */
+const NOTHING_PENDING: InboxPending = { readIds: [], all: false };
+
 /** The inbox before anything was read. */
-export const EMPTY_INBOX: InboxState = { orgId: null, list: null, error: null };
+export const EMPTY_INBOX: InboxState = {
+  orgId: null,
+  list: null,
+  pending: NOTHING_PENDING,
+  error: null,
+};
 
 /**
  * A change to the inbox. Every action names the workspace it is about; one
@@ -69,12 +101,18 @@ export type InboxAction =
     }
   /** Reading the page at `cursor` failed. */
   | { type: "failed"; orgId: string; cursor: string | null; message: string }
-  /** Show one row as read, ahead of the server. */
+  /** One row is being marked read: show it read ahead of the server. */
   | { type: "read"; orgId: string; id: string }
-  /** The server did not mark the row read: show it unread again. */
-  | { type: "unread"; orgId: string; id: string; message: string }
-  /** Show every row as read, ahead of the server. */
-  | { type: "allRead"; orgId: string };
+  /** The server marked the row read. */
+  | { type: "readDone"; orgId: string; id: string }
+  /** The server did not mark the row read. */
+  | { type: "readFailed"; orgId: string; id: string; message: string }
+  /** Every row is being marked read: show them read ahead of the server. */
+  | { type: "allRead"; orgId: string }
+  /** The server marked every listed row read. */
+  | { type: "allReadDone"; orgId: string }
+  /** The server did not mark the rows read. */
+  | { type: "allReadFailed"; orgId: string; message: string };
 
 /**
  * Applies one change to the inbox.
@@ -90,10 +128,11 @@ export function inboxReducer(
   if (action.type === "opened") {
     return state.orgId === action.orgId
       ? state
-      : { orgId: action.orgId, list: null, error: null };
+      : { ...EMPTY_INBOX, orgId: action.orgId };
   }
   // An answer or a tap from a workspace the screen has left.
   if (action.orgId !== state.orgId) return state;
+  const { pending } = state;
 
   switch (action.type) {
     case "page": {
@@ -110,7 +149,8 @@ export function inboxReducer(
           ...state.list,
           items: [...state.list.items, ...page.items],
           nextCursor: page.nextCursor,
-          unreadCount: page.unreadCount,
+          // The count stays: this page counted before any mark made since
+          // it was asked for.
         },
       };
     }
@@ -121,29 +161,61 @@ export function inboxReducer(
       }
       return {
         ...state,
-        error: { message: action.message, cursor: action.cursor },
+        error: {
+          message: action.message,
+          retry: { kind: "page", cursor: action.cursor },
+        },
       };
     case "read":
-      return withRow(state, action.id, false);
-    case "unread":
+      if (pending.readIds.includes(action.id)) return state;
       return {
-        ...withRow(state, action.id, true),
-        error: { message: action.message, cursor: null },
+        ...state,
+        pending: { ...pending, readIds: [...pending.readIds, action.id] },
+        // Sending the same mark again takes its error down.
+        error: isRetryOf(state.error, { kind: "markRead", id: action.id })
+          ? null
+          : state.error,
+      };
+    case "readDone":
+      return {
+        ...withRowRead(state, action.id),
+        pending: withoutRead(pending, action.id),
+      };
+    case "readFailed":
+      return {
+        ...state,
+        pending: withoutRead(pending, action.id),
+        // A row that another mark or a re-read made read has nothing left
+        // to send again.
+        error: isUnread(state.list, action.id)
+          ? {
+              message: action.message,
+              retry: { kind: "markRead", id: action.id },
+            }
+          : state.error,
       };
     case "allRead":
-      return state.list
-        ? {
-            ...state,
-            list: {
-              ...state.list,
-              items: state.list.items.map((item) => ({
-                ...item,
-                unread: false,
-              })),
-              unreadCount: 0,
-            },
-          }
-        : state;
+      return {
+        ...state,
+        pending: { ...pending, all: true },
+        error: isRetryOf(state.error, { kind: "markAll" }) ? null : state.error,
+      };
+    case "allReadDone":
+      return {
+        ...state,
+        pending: { ...pending, all: false },
+        list: state.list && {
+          ...state.list,
+          items: state.list.items.map(asRead),
+          unreadCount: 0,
+        },
+      };
+    case "allReadFailed":
+      return {
+        ...state,
+        pending: { ...pending, all: false },
+        error: { message: action.message, retry: { kind: "markAll" } },
+      };
   }
 }
 
@@ -157,43 +229,88 @@ function toList(page: NotificationsResponse): InboxList {
   };
 }
 
+/** A row, read. The same object when it already is. */
+function asRead(item: NotificationItem): NotificationItem {
+  return item.unread ? { ...item, unread: false } : item;
+}
+
+/** Whether the server's rows hold this one as unread. */
+function isUnread(list: InboxList | null, id: string): boolean {
+  return list?.items.some((item) => item.id === id && item.unread) ?? false;
+}
+
+/** The pending marks without one row's. */
+function withoutRead(pending: InboxPending, id: string): InboxPending {
+  return pending.readIds.includes(id)
+    ? { ...pending, readIds: pending.readIds.filter((held) => held !== id) }
+    : pending;
+}
+
+/** Whether an error is about the request `retry` sends. */
+function isRetryOf(error: InboxError | null, retry: InboxRetry): boolean {
+  if (!error || error.retry.kind !== retry.kind) return false;
+  return (
+    error.retry.kind !== "markRead" ||
+    (retry.kind === "markRead" && error.retry.id === retry.id)
+  );
+}
+
 /**
- * Sets one row read or unread and moves the count with it. A row that is
- * already that way, or not in the list, changes nothing, so the count never
- * moves twice for one row.
+ * Sets one of the server's rows read and moves the count with it. A row
+ * that is read already, or not in the list, changes nothing, so the count
+ * never moves twice for one row.
  */
-function withRow(state: InboxState, id: string, unread: boolean): InboxState {
+function withRowRead(state: InboxState, id: string): InboxState {
   const { list } = state;
-  if (!list?.items.some((item) => item.id === id && item.unread !== unread)) {
-    return state;
-  }
+  if (!list || !isUnread(list, id)) return state;
   return {
     ...state,
     list: {
       ...list,
-      items: list.items.map((item) =>
-        item.id === id ? { ...item, unread } : item
-      ),
-      unreadCount: Math.max(0, list.unreadCount + (unread ? 1 : -1)),
+      items: list.items.map((item) => (item.id === id ? asRead(item) : item)),
+      unreadCount: Math.max(0, list.unreadCount - 1),
     },
   };
 }
 
 /**
- * What the inbox screen shows for the open workspace: nothing of another
- * workspace's, also in the moment between the switch and the next read.
+ * What the inbox screen shows for the open workspace: the server's rows with
+ * the marks still on their way applied, and nothing of another workspace's,
+ * also in the moment between the switch and the next read.
  *
  * @param state - The inbox state
  * @param orgId - The open workspace
- * @returns The list and error read for that workspace, else neither
+ * @returns The list to show and the error for that workspace, else neither
  */
 export function inboxFor(
   state: InboxState,
   orgId: string | null
 ): Pick<InboxState, "list" | "error"> {
-  return orgId !== null && state.orgId === orgId
-    ? { list: state.list, error: state.error }
-    : { list: null, error: null };
+  if (orgId === null || state.orgId !== orgId) {
+    return { list: null, error: null };
+  }
+  const { list, pending, error } = state;
+  if (!list) return { list, error };
+  if (pending.all) {
+    return {
+      list: { ...list, items: list.items.map(asRead), unreadCount: 0 },
+      error,
+    };
+  }
+  const marked = list.items.filter(
+    (item) => item.unread && pending.readIds.includes(item.id)
+  ).length;
+  if (marked === 0) return { list, error };
+  return {
+    list: {
+      ...list,
+      items: list.items.map((item) =>
+        pending.readIds.includes(item.id) ? asRead(item) : item
+      ),
+      unreadCount: Math.max(0, list.unreadCount - marked),
+    },
+    error,
+  };
 }
 
 /** The bell's unread count and the workspace it was read for. */

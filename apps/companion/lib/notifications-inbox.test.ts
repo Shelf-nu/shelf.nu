@@ -71,7 +71,7 @@ test("an older page is appended where the list ends", () => {
 
 test("switching workspace empties the list, and the old workspace's answers are dropped", () => {
   const switched = inboxReducer(LOADED_A, { type: "opened", orgId: "org-b" });
-  assert.deepEqual(switched, { orgId: "org-b", list: null, error: null });
+  assert.deepEqual(switched, { ...EMPTY_INBOX, orgId: "org-b" });
 
   // A's refresh and A's failure land after the switch.
   const lateAnswers: InboxAction[] = [
@@ -92,7 +92,10 @@ test("switching workspace empties the list, and the old workspace's answers are 
     message: "offline",
   });
   assert.equal(failed.list, null);
-  assert.deepEqual(failed.error, { message: "offline", cursor: null });
+  assert.deepEqual(failed.error, {
+    message: "offline",
+    retry: { kind: "page", cursor: null },
+  });
 });
 
 test("only the open workspace's rows are shown, also before the next read starts", () => {
@@ -139,7 +142,10 @@ test("a failed request keeps the rows and names the page to read again", () => {
     message: "offline",
   });
   assert.deepEqual(ids(failedMore), ["n1", "n2"]);
-  assert.deepEqual(failedMore.error, { message: "offline", cursor: "n2" });
+  assert.deepEqual(failedMore.error, {
+    message: "offline",
+    retry: { kind: "page", cursor: "n2" },
+  });
 
   // The retried page clears the error.
   const retried = inboxReducer(failedMore, {
@@ -158,50 +164,180 @@ test("a failed request keeps the rows and names the page to read again", () => {
     message: "offline",
   });
   assert.deepEqual(ids(failedRefresh), ["n1", "n2"]);
-  assert.deepEqual(failedRefresh.error, { message: "offline", cursor: null });
+  assert.deepEqual(failedRefresh.error, {
+    message: "offline",
+    retry: { kind: "page", cursor: null },
+  });
 });
 
-test("a row the server did not mark read shows unread again", () => {
+/** What the screen shows of workspace A. */
+const shown = (state: InboxState) => inboxFor(state, "org-a").list;
+
+/** The unread flags on screen, in order. */
+const unreadFlags = (state: InboxState) =>
+  shown(state)?.items.map(({ unread }) => unread);
+
+const READ_FAILED = "Could not mark the notification as read.";
+const ALL_FAILED = "Could not mark your notifications as read.";
+
+test("a row shows read ahead of the server, and unread again when it refuses", () => {
   const read = inboxReducer(LOADED_A, {
     type: "read",
     orgId: "org-a",
     id: "n1",
   });
-  assert.equal(read.list?.items[0].unread, false);
-  assert.equal(read.list?.unreadCount, 4);
-  // Reading it twice moves the count once.
+  assert.deepEqual(unreadFlags(read), [false, true]);
+  assert.equal(shown(read)?.unreadCount, 4);
+  // Tapping it twice moves the count once.
   assert.equal(
     inboxReducer(read, { type: "read", orgId: "org-a", id: "n1" }),
     read
   );
 
-  const restored = inboxReducer(read, {
-    type: "unread",
+  const refused = inboxReducer(read, {
+    type: "readFailed",
     orgId: "org-a",
     id: "n1",
-    message: "Could not mark the notification as read.",
+    message: READ_FAILED,
   });
-  assert.equal(restored.list?.items[0].unread, true);
-  assert.equal(restored.list?.unreadCount, 5);
-  assert.deepEqual(restored.error, {
-    message: "Could not mark the notification as read.",
-    cursor: null,
+  assert.deepEqual(unreadFlags(refused), [true, true]);
+  assert.equal(shown(refused)?.unreadCount, 5);
+  // The error names the mark to send again, not a page to read.
+  assert.deepEqual(refused.error, {
+    message: READ_FAILED,
+    retry: { kind: "markRead", id: "n1" },
   });
 
-  // A refresh that already showed it unread is not counted a second time.
-  const again = inboxReducer(restored, {
-    type: "unread",
+  // Sending it again takes the error down; the server's yes keeps it read.
+  const retried = inboxReducer(refused, {
+    type: "read",
     orgId: "org-a",
     id: "n1",
-    message: "Could not mark the notification as read.",
   });
-  assert.equal(again.list?.unreadCount, 5);
+  assert.equal(retried.error, null);
+  const done = inboxReducer(retried, {
+    type: "readDone",
+    orgId: "org-a",
+    id: "n1",
+  });
+  assert.deepEqual(unreadFlags(done), [false, true]);
+  assert.equal(shown(done)?.unreadCount, 4);
+  assert.deepEqual(done.pending.readIds, []);
 });
 
-test("mark all shows every row read", () => {
-  const all = inboxReducer(LOADED_A, { type: "allRead", orgId: "org-a" });
-  assert.deepEqual(all.list?.items.map(({ unread }) => unread), [false, false]);
-  assert.equal(all.list?.unreadCount, 0);
+test("a refused mark all shows the rows unread again without a re-read", () => {
+  const marking = inboxReducer(LOADED_A, { type: "allRead", orgId: "org-a" });
+  assert.deepEqual(unreadFlags(marking), [false, false]);
+  assert.equal(shown(marking)?.unreadCount, 0);
+
+  // The mark fails, and so does every read of the list after it.
+  const refused = [
+    { type: "allReadFailed", orgId: "org-a", message: ALL_FAILED } as const,
+    {
+      type: "failed",
+      orgId: "org-a",
+      cursor: null,
+      message: "offline",
+    } as const,
+  ].reduce<InboxState>(inboxReducer, marking);
+  assert.deepEqual(unreadFlags(refused), [true, true]);
+  assert.equal(shown(refused)?.unreadCount, 5);
+
+  // The mark's own error names the mark to send again.
+  const markError = inboxReducer(marking, {
+    type: "allReadFailed",
+    orgId: "org-a",
+    message: ALL_FAILED,
+  }).error;
+  assert.deepEqual(markError, {
+    message: ALL_FAILED,
+    retry: { kind: "markAll" },
+  });
+});
+
+test("a confirmed mark all keeps the rows read, also when the re-read fails", () => {
+  const done = run(
+    { type: "opened", orgId: "org-a" },
+    { type: "page", orgId: "org-a", cursor: null, page: page(["n1", "n2"]) },
+    { type: "allRead", orgId: "org-a" },
+    { type: "allReadDone", orgId: "org-a" },
+    { type: "failed", orgId: "org-a", cursor: null, message: "offline" }
+  );
+  assert.deepEqual(unreadFlags(done), [false, false]);
+  assert.equal(shown(done)?.unreadCount, 0);
+  assert.equal(done.pending.all, false);
+});
+
+test("an older page adds rows and leaves the count to the marks made since", () => {
+  // The page after n2 is asked for while the count is 5, then n1 is marked
+  // read and confirmed before the page lands with its earlier count.
+  const marked = [
+    { type: "read", orgId: "org-a", id: "n1" } as const,
+    { type: "readDone", orgId: "org-a", id: "n1" } as const,
+  ].reduce<InboxState>(inboxReducer, LOADED_A);
+  assert.equal(shown(marked)?.unreadCount, 4);
+
+  const late = inboxReducer(marked, {
+    type: "page",
+    orgId: "org-a",
+    cursor: "n2",
+    page: { ...page(["n3"], false), unreadCount: 5 },
+  });
+  assert.deepEqual(ids(late), ["n1", "n2", "n3"]);
+  assert.equal(shown(late)?.unreadCount, 4);
+  assert.deepEqual(unreadFlags(late), [false, true, true]);
+
+  // With no mark in between the page appends just the same.
+  const plain = inboxReducer(LOADED_A, {
+    type: "page",
+    orgId: "org-a",
+    cursor: "n2",
+    page: page(["n3"], false),
+  });
+  assert.deepEqual(ids(plain), ["n1", "n2", "n3"]);
+  assert.equal(shown(plain)?.unreadCount, 5);
+});
+
+test("a refusal that lands after the row was read another way changes nothing", () => {
+  // n1's own mark is still on its way when mark all succeeds and the list
+  // is read again, with both rows read on the server.
+  const allRead: NotificationsResponse = {
+    ...page(["n1", "n2"]),
+    items: [row("n1", false), row("n2", false)],
+    unreadCount: 0,
+  };
+  const superseded = [
+    { type: "read", orgId: "org-a", id: "n1" } as const,
+    { type: "allRead", orgId: "org-a" } as const,
+    { type: "allReadDone", orgId: "org-a" } as const,
+    { type: "page", orgId: "org-a", cursor: null, page: allRead } as const,
+  ].reduce<InboxState>(inboxReducer, LOADED_A);
+
+  const late = inboxReducer(superseded, {
+    type: "readFailed",
+    orgId: "org-a",
+    id: "n1",
+    message: READ_FAILED,
+  });
+  assert.deepEqual(unreadFlags(late), [false, false]);
+  assert.equal(shown(late)?.unreadCount, 0);
+  // Nothing is left to send again.
+  assert.equal(late.error, null);
+  assert.deepEqual(late.pending.readIds, []);
+});
+
+test("a re-read that lands while a mark is on its way keeps the row read", () => {
+  const reread = [
+    { type: "read", orgId: "org-a", id: "n1" } as const,
+    {
+      type: "page",
+      orgId: "org-a",
+      cursor: null,
+      page: page(["n1", "n2"]),
+    } as const,
+  ].reduce<InboxState>(inboxReducer, LOADED_A);
+  assert.deepEqual(unreadFlags(reread), [false, true]);
+  assert.equal(shown(reread)?.unreadCount, 4);
 });
 
 test("the bell's count stays with the workspace it was read for", () => {

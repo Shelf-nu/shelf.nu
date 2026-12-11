@@ -15,14 +15,15 @@
  * (`lib/notifications-inbox.ts`): switching workspace empties the list until
  * the new one's rows arrive, and an answer that no longer fits the list is
  * dropped. A request that fails once the list shows keeps the rows and says
- * so above them, with a way to send it again; a row the server did not mark
- * read shows unread again.
+ * so above them, with a way to send that same request again (the page, or
+ * the mark the server refused); rows the server did not mark read show
+ * unread again.
  *
  * @see {@link file://../../../webapp/app/routes/api+/mobile+/notifications.ts}
  * @see {@link file://../../lib/booking-activity-view.ts} the row text
  * @see {@link file://../../lib/notifications-inbox.ts} the list's state
  */
-import { memo, useCallback, useReducer, useState } from "react";
+import { memo, useCallback, useMemo, useReducer, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
@@ -64,7 +65,10 @@ function NotificationsContent() {
   const { colors } = useTheme();
   const [state, dispatch] = useReducer(inboxReducer, EMPTY_INBOX);
   // Only what was read for the open workspace is ever shown.
-  const { list: inbox, error } = inboxFor(state, orgId);
+  const { list: inbox, error } = useMemo(
+    () => inboxFor(state, orgId),
+    [state, orgId]
+  );
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
 
@@ -114,43 +118,60 @@ function NotificationsContent() {
     setIsLoadingMore(false);
   }, [inbox, isLoadingMore, loadPage]);
 
+  /**
+   * Marks one row read: shown read at once, confirmed or taken back by the
+   * server's answer.
+   *
+   * @returns What the server answered for the row, null when it refused
+   */
+  const markRead = useCallback(
+    async <T,>(id: string, send: () => Promise<{ data: T | null }>) => {
+      if (!orgId) return null;
+      dispatch({ type: "read", orgId, id });
+      const { data } = await send();
+      dispatch(
+        data
+          ? { type: "readDone", orgId, id }
+          : {
+              type: "readFailed",
+              orgId,
+              id,
+              message: "Could not mark the notification as read.",
+            }
+      );
+      return data;
+    },
+    [orgId]
+  );
+
   const open = useCallback(
     async (item: NotificationItem) => {
       if (!orgId) return;
-      /** The server did not mark the row read: it shows unread again. */
-      const showUnread = () =>
-        dispatch({
-          type: "unread",
-          orgId,
-          id: item.id,
-          message: "Could not mark the notification as read.",
-        });
       if (!item.booking) {
         // A booking the reader can no longer open: the tap only marks the
         // row read, as the web row's own button does.
         if (item.unread) {
-          // Shown read at once; the server call follows.
-          dispatch({ type: "read", orgId, id: item.id });
-          const { data } = await api.markNotificationRead(orgId, item.id);
-          if (!data) showUnread();
+          await markRead(item.id, () =>
+            api.markNotificationRead(orgId, item.id)
+          );
         }
         return;
       }
       let bookingId: string | null = item.booking.id;
       let noteId: string | null = item.booking.noteId;
       if (item.unread) {
-        dispatch({ type: "read", orgId, id: item.id });
-        // The booking and comment to open come from the stored row.
-        const { data } = await api.openNotification(orgId, item.id);
-        if (data) ({ bookingId, noteId } = data);
-        // The booking still opens from the row as listed.
-        else showUnread();
+        // The booking and comment to open come from the stored row. When
+        // the server refuses, the booking still opens from the row as listed.
+        const opened = await markRead(item.id, () =>
+          api.openNotification(orgId, item.id)
+        );
+        if (opened) ({ bookingId, noteId } = opened);
       }
       if (!bookingId) return;
       // Opens the activity at the comment, as the web row's link does.
       pushIntoTab("/(tabs)/bookings", bookingActivityHref(bookingId, noteId));
     },
-    [orgId]
+    [orgId, markRead]
   );
 
   const markAll = useCallback(async () => {
@@ -158,17 +179,37 @@ function NotificationsContent() {
     const { listedAt } = inbox;
     dispatch({ type: "allRead", orgId });
     const { data } = await api.markAllNotificationsRead(orgId, listedAt);
-    // The re-read list shows what the server holds, also after a refusal.
-    await loadPage(null);
     if (!data) {
+      // The rows show what the server last said again, whether or not a
+      // re-read gets through.
       dispatch({
-        type: "failed",
+        type: "allReadFailed",
         orgId,
-        cursor: null,
         message: "Could not mark your notifications as read.",
       });
+      return;
     }
+    dispatch({ type: "allReadDone", orgId });
+    await loadPage(null);
   }, [orgId, inbox, loadPage]);
+
+  /** Sends the failed request again: the page, or the mark that was refused. */
+  const retry = useCallback(() => {
+    if (!error || !orgId) return;
+    const { retry: failed } = error;
+    switch (failed.kind) {
+      case "page":
+        void loadPage(failed.cursor);
+        return;
+      case "markRead":
+        void markRead(failed.id, () =>
+          api.markNotificationRead(orgId, failed.id)
+        );
+        return;
+      case "markAll":
+        void markAll();
+    }
+  }, [error, orgId, loadPage, markRead, markAll]);
 
   if (!inbox) {
     return (
@@ -191,7 +232,6 @@ function NotificationsContent() {
     );
   }
 
-  const failedCursor = error?.cursor ?? null;
   return (
     <View style={styles.screen}>
       {error ? (
@@ -202,7 +242,7 @@ function NotificationsContent() {
         >
           <Text style={styles.bannerText}>{error.message}</Text>
           <TouchableOpacity
-            onPress={() => void loadPage(failedCursor)}
+            onPress={retry}
             accessibilityRole="button"
             style={styles.bannerButton}
           >
