@@ -132,7 +132,10 @@ const MENTION_RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
  */
 export const MENTION_EMAIL_DELAY_SECONDS = 10 * 60;
 
-/** How many never-queued rows the boot reconcile reads per round. */
+/**
+ * How many never-stamped rows the reconcile reads per round, at boot and from
+ * the sweep.
+ */
 const RECONCILE_BATCH_SIZE = 500;
 
 /** The workspace switches the mention rules read. */
@@ -452,15 +455,15 @@ type NotificationToCheck = {
   } | null;
 };
 
+/** The client an interactive transaction on the extended `db` hands out. */
+type MentionTxClient = Parameters<Parameters<typeof db.$transaction>[0]>[0];
+
 /**
  * Loads the record a mention is on, in the shape its rule reads.
  *
  * @returns The record, or `null` when it is gone
  * @throws {ShelfError} When the mention's kind of record has no mention rule
  */
-/** The client an interactive transaction on the extended `db` hands out. */
-type MentionTxClient = Parameters<Parameters<typeof db.$transaction>[0]>[0];
-
 async function loadMentionRecord({
   client,
   organizationId,
@@ -721,11 +724,11 @@ type PreparedDelivery = {
  * For each row: checks the recipient again and stamps `deliveryCheckedAt`,
  * whatever the answer; a row the recipient already read is stamped without
  * being checked or sent. The stamp means "the job handled this row", so a
- * recipient who is no longer told is not looked at again at every boot. A
- * row that is not delivered is marked read in the same write: its recipient
- * will never be shown it, so it must not sit in their unread count with no
- * way to clear it. A row already stamped, or gone (its comment was deleted),
- * is left alone.
+ * recipient who is no longer told is not looked at again by every reconcile
+ * (at boot and from each sweep). A row that is not delivered is marked read
+ * in the same write: its recipient will never be shown it, so it must not sit
+ * in their unread count with no way to clear it. A row already stamped, or
+ * gone (its comment was deleted), is left alone.
  *
  * Order:
  * 1. Every row is read and checked, and its push built, before anything is
