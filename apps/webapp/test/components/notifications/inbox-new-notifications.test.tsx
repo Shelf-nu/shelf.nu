@@ -15,10 +15,14 @@ import { createStore, Provider } from "jotai";
 import { createRoutesStub, Outlet } from "react-router";
 import { ALL_TOGGLES_OFF } from "@helpers/role-access";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { NotificationCountListener } from "~/hooks/use-live-notification-count";
+import {
+  liveUnreadNotificationCountAtom,
+  NotificationCountListener,
+} from "~/hooks/use-live-notification-count";
 import {
   NOTIFICATIONS_CHANGED_EVENT,
   NOTIFICATIONS_CHANGED_TYPE,
+  NOTIFICATIONS_SYNC_EVENT,
 } from "~/modules/notification/live-update";
 import NotificationsPage from "~/routes/_layout+/notifications";
 import { resolveRoleAccess } from "~/utils/permissions/role-access";
@@ -87,16 +91,28 @@ const inboxRow = (id: string) => ({
   excerpt: `Comment ${id}`,
 });
 
-/** Renders the real page inside a layout with the listener mounted. */
-function renderInbox() {
+/**
+ * Renders the real page inside a layout with the listener mounted.
+ *
+ * @param options.layoutCount - The unread count the layout loader sends, with
+ *   the server time it was read; a failed read sends 0 with time 0
+ * @param options.store - The Jotai store to render in, when the test reads it
+ */
+function renderInbox({
+  layoutCount = { count: 1, countedAt: 1 },
+  store = createStore(),
+}: {
+  layoutCount?: { count: number; countedAt: number };
+  store?: ReturnType<typeof createStore>;
+} = {}) {
   const inboxLoads = vi.fn();
   const Stub = createRoutesStub([
     {
       id: "routes/_layout+/_layout",
       path: "/",
       loader: () => ({
-        unreadNotificationCount: 1,
-        unreadNotificationCountAt: 1,
+        unreadNotificationCount: layoutCount.count,
+        unreadNotificationCountAt: layoutCount.countedAt,
         currentOrganizationId: ORG,
         // The list reads the member's roles from the layout.
         currentOrganizationUserRoles: [OrganizationRoles.ADMIN],
@@ -138,7 +154,7 @@ function renderInbox() {
     },
   ]);
   render(
-    <Provider store={createStore()}>
+    <Provider store={store}>
       <Stub initialEntries={["/notifications"]} />
     </Provider>
   );
@@ -205,6 +221,48 @@ describe("new notifications while the inbox is open", () => {
       screen.queryByRole("link", { name: "New notifications" })
     ).toBeNull();
     expect(inboxLoads).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the count fetched when the stream connects", () => {
+  /** Makes the count request answer 3 unread, read after the list (1000). */
+  const answerThreeUnread = () =>
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve(
+          Response.json({ count: 3, organizationId: ORG, countedAt: 5_000 })
+        )
+      )
+    );
+
+  it("offers the button when the count rose above the one the layout read", async () => {
+    answerThreeUnread();
+    renderInbox();
+    await screen.findByText("Comment n-1");
+
+    act(() => stream.send(NOTIFICATIONS_SYNC_EVENT, "1"));
+
+    expect(
+      await screen.findByRole("link", { name: "New notifications" })
+    ).toBeInTheDocument();
+  });
+
+  it("offers no button when the layout's count read failed, and still shows the count", async () => {
+    answerThreeUnread();
+    const store = createStore();
+    renderInbox({ layoutCount: { count: 0, countedAt: 0 }, store });
+    await screen.findByText("Comment n-1");
+
+    act(() => stream.send(NOTIFICATIONS_SYNC_EVENT, "1"));
+
+    // The fetched count is stored, so the sidebar recovers.
+    await waitFor(() =>
+      expect(store.get(liveUnreadNotificationCountAtom)?.count).toBe(3)
+    );
+    expect(
+      screen.queryByRole("link", { name: "New notifications" })
+    ).toBeNull();
   });
 });
 

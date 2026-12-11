@@ -40,6 +40,7 @@
  * @see {@link file://./worker.server.ts} the queue worker
  * @see {@link file://./../../utils/mention-markdoc.ts} the mention tag
  */
+import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import type PgBoss from "pg-boss";
 import { db } from "~/database/db.server";
@@ -324,6 +325,13 @@ export async function createMentionNotifications(
  * the action that caused it. Delivering a row twice is harmless: a stamped
  * row is skipped.
  *
+ * Each job carries a `singletonKey` made from every id in its batch, and the
+ * queue silently drops a job whose key a live job already holds. The key must
+ * name the whole batch, never one of its ids: a dropped job is then always a
+ * repeat of a live job for exactly the same rows, so every row counted here
+ * has a job, and a batch that shares only some rows with a live job still
+ * gets its own.
+ *
  * The recipients' open tabs are told at once, so their unread count shows a
  * new row without waiting for the job; the job tells them again once it has
  * decided whether the row is delivered.
@@ -332,7 +340,8 @@ export async function createMentionNotifications(
  * @param options.announce - `created` for rows just written by their action
  *   (the inbox may show them as new); `updated` for rows that were already in
  *   the inbox and are only being queued again by reconciliation
- * @returns How many rows were handed to the queue
+ * @returns How many rows have a delivery job: queued now, or already live for
+ *   the same batch
  */
 export async function queueNotifications(
   notificationIds: readonly string[],
@@ -351,8 +360,7 @@ export async function queueNotifications(
       retryDelay: DELIVERY_JOB_OPTIONS.retryDelay,
       retryBackoff: DELIVERY_JOB_OPTIONS.retryBackoff,
       expireInSeconds: DELIVERY_JOB_OPTIONS.expireInMinutes * 60,
-      // One live job per batch; the first id is unique to it.
-      singletonKey: `notifications:${batch[0]}`,
+      singletonKey: deliveryBatchKey(batch),
     });
   }
   // The rows are committed whether or not the queue write works, so their
@@ -417,6 +425,20 @@ async function announceNotifications(
 }
 
 /**
+ * The `singletonKey` of the delivery job for one batch: a digest of all its
+ * ids, in any order, so only a job for the same rows has the same key.
+ *
+ * @param batch - The notification ids of one delivery job
+ * @returns The key
+ */
+function deliveryBatchKey(batch: readonly string[]): string {
+  const digest = createHash("sha256")
+    .update([...batch].sort().join(","))
+    .digest("hex");
+  return `notifications:${digest}`;
+}
+
+/**
  * Queues every notification whose delivery job never stamped it. Runs at boot
  * after the workers are registered, for every waiting row, and from the sweep
  * job with `createdBefore`, for rows old enough that their own job should
@@ -427,7 +449,8 @@ async function announceNotifications(
  * stamps a row pushes for it.
  *
  * @param options.createdBefore - Only rows created before this moment
- * @returns How many rows were found and how many jobs were queued for them
+ * @returns How many rows were found and how many of them have a delivery job
+ *   after this run
  * @throws {ShelfError} If reading the rows fails
  */
 export async function reconcileUnqueuedNotifications({
@@ -772,11 +795,15 @@ type PreparedDelivery = {
  *    rejects with nothing stamped, so the retry starts over; a queued email
  *    job sends nothing for a row that turns out to be over the limit.
  * 3. Each row's stamp and hourly count ({@link recordDeliveredMention})
- *    commit together, so a mention is counted once. A row past the limit
- *    keeps its inbox entry and has its email step closed (`emailSentAt`).
+ *    commit together, so a mention is counted once. The time of both is read
+ *    when the row is stamped, never when the job started: preparing a large
+ *    batch takes a while, and the hourly window must be judged at the moment
+ *    the mention counts. A row past the limit keeps its inbox entry and has
+ *    its email step closed (`emailSentAt`). A row its recipient read while
+ *    the batch was prepared is stamped without being counted or pushed.
  * 4. Pushes go out, one per distinct message with all its recipients, only
- *    for rows this run stamped, so a repeated or concurrent job never pushes
- *    twice. `sendPush` never rejects and applies the plan gate, the
+ *    for rows this run claimed for sending, so a repeated or concurrent job
+ *    never pushes twice. `sendPush` never rejects and applies the plan gate, the
  *    membership check and each recipient's push switches when it sends.
  *
  * A row whose stamp fails does not stop the others: their pushes still go,
@@ -899,8 +926,8 @@ export async function deliverNotifications(
   >();
   for (const row of prepared) {
     try {
-      const { stamped, withinLimit } = await stampDelivery(row, now);
-      if (stamped) {
+      const { claimed, withinLimit } = await stampDelivery(row);
+      if (claimed) {
         stampedFor.set(`${row.recipientUserId}:${row.organizationId}`, {
           userId: row.recipientUserId,
           organizationId: row.organizationId,
@@ -911,7 +938,7 @@ export async function deliverNotifications(
           notificationId: row.notificationId,
         });
       }
-      if (row.push && stamped && withinLimit) {
+      if (row.push && claimed && withinLimit) {
         const { userIds, ...message } = row.push;
         const key = JSON.stringify(message);
         const existing = pushes.get(key);
@@ -934,23 +961,44 @@ export async function deliverNotifications(
 
 /**
  * Stamps one row and, for a row that sends, counts it toward the hourly
- * limit, in one transaction.
+ * limit, in one transaction. The time written and counted is the time of the
+ * stamp.
  *
- * @returns Whether this run stamped the row, and whether it is within the
- *   limit
+ * A row that sends is claimed only while it is still unread. One its recipient
+ * read after it was prepared is stamped as handled, like a row read before the
+ * job ran: nothing is counted or pushed for it, and its queued email job sends
+ * nothing for a read row.
+ *
+ * @param row - The prepared row
+ * @returns `claimed`: whether this run stamped the row and may send for it.
+ *   `withinLimit`: whether the mention is within the hourly limit
  */
 async function stampDelivery(
-  row: PreparedDelivery,
-  now: Date
-): Promise<{ stamped: boolean; withinLimit: boolean }> {
+  row: PreparedDelivery
+): Promise<{ claimed: boolean; withinLimit: boolean }> {
   const { notificationId } = row;
   return db.$transaction(async (tx) => {
+    const now = new Date();
     // Scoped to unstamped rows so two runs of the same job cannot both stamp.
     const { count } = await tx.notification.updateMany({
-      // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: the id comes from a job this module queued
-      where: { id: notificationId, pushQueuedAt: null },
+      where: {
+        // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: the id comes from a job this module queued
+        id: notificationId,
+        pushQueuedAt: null,
+        ...(row.sends && { readAt: null }),
+      },
       data: { pushQueuedAt: now },
     });
+    if (count !== 1 && row.sends) {
+      // Stamped by another run, or read since it was prepared. The second is
+      // stamped here so the sweep leaves it; the first matches nothing.
+      await tx.notification.updateMany({
+        // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: the id comes from a job this module queued
+        where: { id: notificationId, pushQueuedAt: null },
+        data: { pushQueuedAt: now },
+      });
+      return { claimed: false, withinLimit: true };
+    }
     if (count === 1 && !row.deliver && !row.alreadyRead) {
       // Its recipient will never be shown it, so it must not sit in their
       // unread count. Scoped to unread rows: a read that happened during the
@@ -970,7 +1018,7 @@ async function stampDelivery(
       });
     }
     if (count !== 1 || !row.sends || !row.authorUserId) {
-      return { stamped: count === 1, withinLimit: true };
+      return { claimed: count === 1, withinLimit: true };
     }
     const within = await recordDeliveredMention(tx, {
       actorUserId: row.authorUserId,
@@ -984,7 +1032,7 @@ async function stampDelivery(
         data: { emailSentAt: now },
       });
     }
-    return { stamped: true, withinLimit: within };
+    return { claimed: true, withinLimit: within };
   });
 }
 
@@ -1085,6 +1133,62 @@ export async function markRecordNotificationsRead({
       cause,
       message: "Something went wrong while marking notifications as read.",
       additionalData: { userId, organizationId, record },
+      label,
+    });
+  }
+}
+
+/**
+ * The most notifications one call of
+ * {@link getUnreadNotificationIdsForNotes} returns, and so the most a page
+ * acknowledges in one mark-read call. The rest follow when the page loads
+ * again after that call.
+ */
+export const MAX_ACKNOWLEDGED_NOTIFICATIONS = 200;
+
+/**
+ * Lists the caller's unread notifications about the given comments, oldest
+ * first: the ones a page showing exactly those comments may mark read.
+ *
+ * A page acknowledges by notification id, never by record. A mention can
+ * commit after the page read its comments, and marking everything about the
+ * record read would clear a notification whose comment the reader was never
+ * shown.
+ *
+ * @param args.userId - The signed-in person
+ * @param args.organizationId - Their current workspace
+ * @param args.bookingNoteIds - The booking comments the page shows
+ * @returns Up to {@link MAX_ACKNOWLEDGED_NOTIFICATIONS} notification ids
+ * @throws {ShelfError} If the database read fails
+ */
+export async function getUnreadNotificationIdsForNotes({
+  userId,
+  organizationId,
+  bookingNoteIds,
+}: {
+  userId: string;
+  organizationId: string;
+  bookingNoteIds: readonly string[];
+}): Promise<string[]> {
+  if (bookingNoteIds.length === 0) return [];
+  try {
+    const rows = await db.notification.findMany({
+      where: {
+        recipientUserId: userId,
+        organizationId,
+        readAt: null,
+        mention: { bookingNoteId: { in: [...bookingNoteIds] } },
+      },
+      select: { id: true },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      take: MAX_ACKNOWLEDGED_NOTIFICATIONS,
+    });
+    return rows.map(({ id }) => id);
+  } catch (cause) {
+    throw new ShelfError({
+      cause,
+      message: "Something went wrong while reading unread notifications.",
+      additionalData: { userId, organizationId },
       label,
     });
   }
@@ -1470,7 +1574,7 @@ export type MentionPickerGroup = {
 export type BookingMentionPicker = {
   /** The people, sorted by name. */
   users: MentionPickerUser[];
-  /** The groups, offered whenever the author may mention anyone here. */
+  /** The groups that reach at least one person on this record. */
   groups: MentionPickerGroup[];
 };
 
@@ -1479,6 +1583,11 @@ export type BookingMentionPicker = {
  * names to show and sorted by name, and the groups. Only the id and the
  * display name of a person leave the server: no role, email or picture. A
  * group carries its name and a description, never who is in it.
+ *
+ * A group is offered only when it reaches at least one person on this
+ * booking. On someone else's draft, or where the author is the only member of
+ * the group, it reaches nobody, and a chip that notifies no one must not be
+ * on offer.
  *
  * @param args.organizationId - The author's (validated) workspace
  * @param args.bookingId - The booking the comment is on
@@ -1499,10 +1608,11 @@ export async function getBookingMentionPicker(args: {
   if (!context) return { users: [], groups: [] };
 
   const userIds = listMentionableUserIds(context);
-  // The group is offered whenever the author may mention anyone, even when
-  // it reaches nobody: who is in it is never shown.
+  // `null` (the author may not mention here) and an empty list (the group
+  // reaches nobody on this booking) both mean the group is not offered.
+  const adminsReached = listAdminsGroupUserIds(context) ?? [];
   const groups: MentionPickerGroup[] =
-    listAdminsGroupUserIds(context) === null
+    adminsReached.length === 0
       ? []
       : (Object.keys(MENTION_GROUPS) as MentionGroup[]).map((group) => ({
           id: `${MENTION_GROUP_PICK_PREFIX}${group}`,

@@ -6,8 +6,15 @@
  */
 import { render, screen } from "@testing-library/react";
 import { atom } from "jotai";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { MarkdownNoteForm } from "~/components/notes/markdown-note-form";
+
+// why: the form reads the page navigation through `useDisabled`, and no data
+// router is mounted here
+vi.mock("react-router", async () => ({
+  ...(await vi.importActual<typeof import("react-router")>("react-router")),
+  useNavigation: () => ({ state: "idle" }),
+}));
 
 /** A fetcher that is idle and has never answered. */
 const fetcher = {

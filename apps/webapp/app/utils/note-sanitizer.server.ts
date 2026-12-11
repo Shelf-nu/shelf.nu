@@ -126,7 +126,12 @@ const sanitizeMarkdocTags = (
             mentionNames && Object.hasOwn(mentionNames, id)
               ? mentionNames[id]
               : "";
-          return markMention(`@${name || MENTION_UNRESOLVED_NAME}`);
+          // A name is printed as it is saved: its punctuation is set aside so
+          // neither the entity decoding nor the Markdown cleanup reads `A_B`
+          // or `R&amp;D` as anything but the name.
+          return markMention(
+            `@${shieldPunctuation(name) || MENTION_UNRESOLVED_NAME}`
+          );
         }
         default: {
           const textAttr = attrs.text ?? "";
@@ -222,11 +227,60 @@ function toNoteTextRuns(text: string): NoteTextRun[] {
  * What the author typed literally, read left to right in one pass: a Markdown
  * backslash escape (a backslash before ASCII punctuation, captured as
  * `escaped`), a fenced code block (its fence captured as `fence`) or an inline
- * code span. One pass is what keeps them apart: an escaped backtick is taken
- * as an escape before it can open or close a code span, and a backslash inside
- * a code span is never read as an escape.
+ * code span (its delimiter captured as `ticks`, its inside as `code`). One
+ * pass is what keeps them apart: an escaped backtick is taken as an escape
+ * before it can open or close a code span, and a backslash inside a code span
+ * is never read as an escape.
+ *
+ * An inline code span opens with a run of backticks and closes with a run of
+ * the same length, so code that holds a backtick is written between longer
+ * runs: the editor stores `` a`b `` for the code "a`b".
  */
-const LITERAL_TEXT = /\\([!-/:-@[-`{-~])|(```)[\s\S]*?```|`[^`\n]+`/g;
+const LITERAL_TEXT =
+  /\\(?<escaped>[!-/:-@[-`{-~])|(?<fence>```)[\s\S]*?```|(?<!`)(?<ticks>`+)(?!`)(?<code>[^\n]*?[^`\n])\k<ticks>(?!`)/g;
+
+/** The named groups of one {@link LITERAL_TEXT} match. */
+type LiteralTextGroups = {
+  escaped?: string;
+  fence?: string;
+  ticks?: string;
+  code?: string;
+};
+
+/**
+ * ASCII punctuation, or a mark already in the text (see the note on marks
+ * above). A mark is matched whole so that it is never set aside a second time.
+ */
+// eslint-disable-next-line no-control-regex -- why: NUL starts every mark on purpose (see above)
+const PUNCTUATION_OR_MARK = /\u0000(?:[<>]|\d+;)|[!-/:-@[-`{-~]/g;
+
+/** Sets one character aside as `NUL<code>;`, out of reach of the cleanup. */
+const shield = (character: string) => `\u0000${character.charCodeAt(0)};`;
+
+/**
+ * Sets aside every ASCII punctuation character of a text, so the text comes
+ * out of the cleanup exactly as it went in. Marks already in it are kept.
+ *
+ * @param text - Text to print literally
+ * @returns The text with its punctuation set aside
+ */
+function shieldPunctuation(text: string): string {
+  return text.replace(PUNCTUATION_OR_MARK, (match) =>
+    match.length > 1 ? match : shield(match)
+  );
+}
+
+/**
+ * The inside of an inline code span as it is read: one space of padding on
+ * each side is not part of the code, unless the code is nothing but spaces.
+ *
+ * @param code - The text between the delimiters
+ * @returns The code the span holds
+ */
+function unpadInlineCode(code: string): string {
+  const padded = code.length > 2 && code.startsWith(" ") && code.endsWith(" ");
+  return padded && code.trim() !== "" ? code.slice(1, -1) : code;
+}
 
 /** A character {@link sanitizeNoteRuns} set aside, by its code. */
 // eslint-disable-next-line no-control-regex -- why: NUL starts every mark on purpose (see above)
@@ -277,15 +331,19 @@ export const sanitizeNoteRuns = (
   // Text the author typed literally keeps its characters: a backslash
   // escape (`@\[0\]`, `\*`) and the inside of code (`@[0]` in a code block)
   // are set aside before the formatting is stripped and put back as
-  // themselves.
-  const shield = (character: string) => `\u0000${character.charCodeAt(0)};`;
+  // themselves. An inline code span is written without its delimiters, so
+  // none of its backticks is left for the cleanup to pair up.
   const shielded = decodedEntities.replace(
     LITERAL_TEXT,
-    (match, escaped?: string, fence?: string) => {
-      if (escaped !== undefined) return shield(escaped);
-      const marker = fence ?? "`";
-      const inner = match.slice(marker.length, match.length - marker.length);
-      return `${marker}${inner.replace(/[!-/:-@[-`{-~]/g, shield)}${marker}`;
+    (match: string, ...rest: unknown[]) => {
+      const groups = rest[rest.length - 1] as LiteralTextGroups;
+      if (groups.escaped !== undefined) return shield(groups.escaped);
+      if (groups.code !== undefined) {
+        return shieldPunctuation(unpadInlineCode(groups.code));
+      }
+      const fence = groups.fence ?? "";
+      const inner = match.slice(fence.length, match.length - fence.length);
+      return `${fence}${shieldPunctuation(inner)}${fence}`;
     }
   );
   return toNoteTextRuns(

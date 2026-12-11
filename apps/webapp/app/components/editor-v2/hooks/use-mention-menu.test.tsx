@@ -205,6 +205,31 @@ describe("useMentionMenu", () => {
     expect(hook.result.current.mentionOptions).toEqual([ZOE]);
   });
 
+  it("stays open across the space of a full name, keeps narrowing, and picks on Enter", async () => {
+    const { editor, hook, press } = await setup("hi @zoe ex");
+    const { menuId } = hook.result.current;
+
+    expect(hook.result.current.mentionState?.query).toBe("zoe ex");
+    expect(hook.result.current.mentionOptions).toEqual([ZOE]);
+    expect(editor.dom.getAttribute("aria-activedescendant")).toBe(
+      mentionOptionId(menuId, ZOE.id)
+    );
+    expect(hook.result.current.mentionAnnouncement).toBe(
+      "1 suggestion. Zoe Example, 1 of 1."
+    );
+
+    expect(press("Enter")).toBe(true);
+    expect(submitted(editor.state.doc)).toBe("hi @[0]");
+  });
+
+  it("closes at the space when the text after @ is the rest of a sentence", async () => {
+    const { editor, hook, press } = await setup("hi @zoe is");
+
+    expect(hook.result.current.mentionState).toBeNull();
+    expect(editor.dom.hasAttribute("aria-activedescendant")).toBe(false);
+    expect(press("Enter")).toBe(false);
+  });
+
   it("stays closed without an @ and inside an email address", async () => {
     expect((await setup("hello")).hook.result.current.mentionState).toBeNull();
     view?.destroy();

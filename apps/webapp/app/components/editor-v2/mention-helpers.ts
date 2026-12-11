@@ -27,13 +27,25 @@ export const LEAF_PLACEHOLDER = "￼";
  *
  * An "@" opens the picker only at the start of the text or after a space, a
  * chip or an opening bracket, so an email address typed by hand does not. The
- * query runs from the "@" to the caret and holds no space: a space ends it.
+ * query runs from the "@" to the caret.
+ *
+ * A query of one word always opens the picker. A query that holds a space
+ * opens it only while `matchesSomeone` says the typed text still names
+ * someone, so a full name ("@sam example") keeps narrowing the list while an
+ * "@word" followed by the rest of a sentence closes it at the first space
+ * that stops matching.
  *
  * @param textBefore - The text of the caret's block up to the caret, with
  *   {@link LEAF_PLACEHOLDER} for each leaf node
+ * @param matchesSomeone - Whether a query that holds a space still matches
+ *   at least one entry the picker would list. Left out, a space ends the
+ *   query
  * @returns The query (possibly empty), or null when no picker should be open
  */
-export function readMentionQuery(textBefore: string): string | null {
+export function readMentionQuery(
+  textBefore: string,
+  matchesSomeone: (query: string) => boolean = () => false
+): string | null {
   const at = textBefore.lastIndexOf("@");
   if (at === -1) return null;
 
@@ -44,21 +56,55 @@ export function readMentionQuery(textBefore: string): string | null {
 
   const query = textBefore.slice(at + 1);
   if (query.length > MAX_QUERY_LENGTH) return null;
-  if (/\s/.test(query) || query.includes(LEAF_PLACEHOLDER)) return null;
+  if (query.includes(LEAF_PLACEHOLDER)) return null;
+  if (/\s/.test(query) && (/^\s/.test(query) || !matchesSomeone(query))) {
+    return null;
+  }
   return query;
 }
 
 /**
+ * How well a name matches a query, both lowercased with single spaces.
+ *
+ * A one-word query matches a name with a word that starts with it, or
+ * failing that a name that holds it anywhere. A query that holds a space is
+ * a phrase: the name must hold all of it, in order. Its trailing space
+ * counts, so "sam " matches "Sam Example" and not a person named only "Sam":
+ * the text typed after a complete name is the rest of the sentence.
+ *
+ * @param name - The entry's display name
+ * @param needle - The typed query
+ * @returns `wordStart` or `anywhere`, or null when the name does not match
+ */
+function matchMentionName(
+  name: string,
+  needle: string
+): "wordStart" | "anywhere" | null {
+  if (!needle) return "wordStart";
+  if (needle.includes(" ")) {
+    if (name.startsWith(needle) || name.includes(` ${needle}`)) {
+      return "wordStart";
+    }
+  } else if (name.split(" ").some((word) => word.startsWith(needle))) {
+    return "wordStart";
+  }
+  return name.includes(needle) ? "anywhere" : null;
+}
+
+/** Lowercases and collapses every run of whitespace to one space. */
+const normalizeForMatch = (text: string) =>
+  text.toLocaleLowerCase().replace(/\s+/g, " ");
+
+/**
  * The people and groups the menu lists for a query.
  *
- * A name matches when any of its words starts with the query, or failing
- * that when it holds the query anywhere; word-start matches come first. Case
- * is ignored. Once a comment mentions {@link MAX_MENTIONS_PER_NOTE} different
- * people and groups (a group counts as one), only those are offered, because
- * the server leaves any further one as plain text.
+ * Names are matched by {@link matchMentionName}, ignoring case; word-start
+ * matches come first. Once a comment mentions {@link MAX_MENTIONS_PER_NOTE}
+ * different people and groups (a group counts as one), only those are
+ * offered, because the server leaves any further one as plain text.
  *
  * @param args.candidates - Everyone and every group the author may mention
- * @param args.query - The text typed after "@"
+ * @param args.query - The text typed after "@", spaces included
  * @param args.mentionedUserIds - Who the comment already mentions (user ids
  *   and `group:admins`)
  * @returns At most {@link MENTION_MENU_SIZE} entries, best match first
@@ -74,18 +120,18 @@ export function filterMentionCandidates({
 }): MentionCandidate[] {
   const mentioned = new Set(mentionedUserIds);
   const atLimit = mentioned.size >= MAX_MENTIONS_PER_NOTE;
-  const needle = query.trim().toLocaleLowerCase();
+  const needle = normalizeForMatch(query).trimStart();
 
   const wordStart: MentionCandidate[] = [];
   const anywhere: MentionCandidate[] = [];
   for (const candidate of candidates) {
     if (atLimit && !mentioned.has(candidate.id)) continue;
-    const name = candidate.name.toLocaleLowerCase();
-    if (!needle || name.split(/\s+/).some((word) => word.startsWith(needle))) {
-      wordStart.push(candidate);
-    } else if (name.includes(needle)) {
-      anywhere.push(candidate);
-    }
+    const match = matchMentionName(
+      normalizeForMatch(candidate.name).trim(),
+      needle
+    );
+    if (match === "wordStart") wordStart.push(candidate);
+    else if (match === "anywhere") anywhere.push(candidate);
   }
   return [...wordStart, ...anywhere].slice(0, MENTION_MENU_SIZE);
 }

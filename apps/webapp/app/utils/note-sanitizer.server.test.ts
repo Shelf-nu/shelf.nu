@@ -58,6 +58,28 @@ describe("sanitizeNoteContent", () => {
     );
   });
 
+  it("keeps code that holds a backtick, written between longer delimiters", () => {
+    // The editor stores the code "a`*b*" padded, between two-backtick runs.
+    expect(sanitize("run `` a`*b* `` now")).toBe("run a`*b* now");
+    expect(sanitize("run ``a_b`` and `c_d`")).toBe("run a_b and c_d");
+  });
+
+  it("reads a single backtick inside longer delimiters as code, not as a delimiter", () => {
+    expect(sanitize("``a`` *b* `c`")).toBe("a b c");
+  });
+
+  it("prints a mentioned name as saved, whatever punctuation it holds", () => {
+    const names = { "u-1": "A_B", "u-2": "R&amp;D *team* [x]", "u-3": "`tick" };
+    const print = (content: string) =>
+      sanitizeNoteContent(content, prefs, { mentionNames: names });
+
+    expect(print('hi {% mention id="u-1" /%}!')).toBe("hi @A_B!");
+    expect(print('{% mention id="u-2" /%}')).toBe("@R&amp;D *team* [x]");
+    expect(print('{% mention id="u-3" /%} and `code`')).toBe("@`tick and code");
+    // Inside code a mention keeps its name and leaves no mark behind.
+    expect(print('`{% mention id="u-1" /%}`')).toBe("@A_B");
+  });
+
   describe("a mention prints as a word of its own", () => {
     const sam = '{% mention id="user-1" /%}';
     const zoe = '{% mention id="user-2" /%}';
