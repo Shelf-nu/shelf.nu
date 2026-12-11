@@ -27,6 +27,7 @@ import {
   getMentionNamesForNotes,
   getMentionedPeople,
   getUnreadNotificationCount,
+  getUnreadNotificationIdsForNotes,
   getUnreadRecordNotificationCount,
   markNotificationsRead,
   markRecordNotificationsRead,
@@ -281,9 +282,25 @@ describe("queueNotifications", () => {
       expect.objectContaining({
         name: QueueNames.notificationQueue,
         data: { kind: "notificationBatch", notificationIds: ["n-1", "n-2"] },
-        singletonKey: "notifications:n-1",
+        singletonKey: expect.stringMatching(/^notifications:[0-9a-f]{64}$/),
       }),
     ]);
+  });
+
+  it("keys a job by its whole batch, so a batch is only ever dropped as a repeat of the same rows", async () => {
+    vi.mocked(scheduler.insert).mockResolvedValue(undefined);
+    const keyOf = async (ids: string[]) => {
+      vi.mocked(scheduler.insert).mockClear();
+      await queueNotifications(ids);
+      return insertedJobs()[0].singletonKey;
+    };
+
+    const alone = await keyOf(["n-1"]);
+    // A live job for n-1 must not keep out a batch that also carries n-2.
+    expect(await keyOf(["n-1", "n-2"])).not.toBe(alone);
+    // The same rows are the same job, in whatever order they were read.
+    expect(await keyOf(["n-2", "n-1"])).toBe(await keyOf(["n-1", "n-2"]));
+    expect(await keyOf(["n-1"])).toBe(alone);
   });
 
   it("retries a failed delivery with a growing delay", async () => {
@@ -736,10 +753,62 @@ describe("deliverNotification", () => {
     await deliverNotification({ notificationId: "n-1" });
 
     expect(db.notification.updateMany).toHaveBeenCalledWith({
-      where: { id: "n-1", pushQueuedAt: null },
+      where: { id: "n-1", pushQueuedAt: null, readAt: null },
       data: { pushQueuedAt: expect.any(Date) },
     });
     expect(Logger.info).not.toHaveBeenCalled();
+  });
+
+  it("stamps a row its recipient read while it was prepared, without counting or pushing it", async () => {
+    arrangeDelivered();
+    vi.mocked(db.notification.updateMany)
+      // The claim for sending finds the row read.
+      .mockResolvedValueOnce({ count: 0 })
+      // The plain stamp marks it handled.
+      .mockResolvedValueOnce({ count: 1 });
+
+    await deliverNotification({ notificationId: "n-1" });
+
+    expect(
+      vi.mocked(db.notification.updateMany).mock.calls.map(([args]) => args)
+    ).toEqual([
+      {
+        where: { id: "n-1", pushQueuedAt: null, readAt: null },
+        data: { pushQueuedAt: expect.any(Date) },
+      },
+      {
+        where: { id: "n-1", pushQueuedAt: null },
+        data: { pushQueuedAt: expect.any(Date) },
+      },
+    ]);
+    expect(db.$queryRaw).not.toHaveBeenCalled();
+    expect(sendPush).not.toHaveBeenCalled();
+  });
+
+  it("judges the hourly window at the time of the stamp, not at the start of the job", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-01T10:59:59.000Z"));
+      arrangeDelivered();
+      // Preparing the batch takes the job across the hour.
+      vi.mocked(db.booking.findFirst).mockImplementation((() => {
+        vi.setSystemTime(new Date("2026-12-01T11:00:01.000Z"));
+        return Promise.resolve(openBooking);
+      }) as never);
+
+      await deliverNotification({ notificationId: "n-1" });
+
+      const [, ...values] = vi.mocked(db.$queryRaw).mock
+        .calls[0] as unknown as [unknown, ...unknown[]];
+      expect(values).toContain("2026-12-01T11:00:01.000Z");
+      expect(values).not.toContain("2026-12-01T10:59:59.000Z");
+      expect(db.notification.updateMany).toHaveBeenCalledWith({
+        where: { id: "n-1", pushQueuedAt: null, readAt: null },
+        data: { pushQueuedAt: new Date("2026-12-01T11:00:01.000Z") },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("pushes at once with text that names the booking and the author, and a link that carries the workspace", async () => {
@@ -803,7 +872,8 @@ describe("deliverNotification", () => {
         retryBackoff: true,
       })
     );
-    // A slot shared between notifications is what dropped emails.
+    // Each notification's job has its own key and no shared time slot: a
+    // pending job for one notification must never keep out another's.
     expect(job).not.toHaveProperty("singletonSeconds");
     expect(job.startAfter.getTime()).toBeGreaterThanOrEqual(
       before + MENTION_EMAIL_DELAY_SECONDS * 1000
@@ -849,7 +919,7 @@ describe("deliverNotification", () => {
     expect(sendPush).not.toHaveBeenCalled();
     // Stamped and still unread: it stays an inbox row.
     expect(db.notification.updateMany).toHaveBeenCalledWith({
-      where: { id: "n-1", pushQueuedAt: null },
+      where: { id: "n-1", pushQueuedAt: null, readAt: null },
       data: { pushQueuedAt: expect.any(Date) },
     });
     // The email job finds this row already handled and sends nothing for it.
@@ -1180,6 +1250,43 @@ describe("read state", () => {
       },
       data: { readAt: expect.any(Date) },
     });
+  });
+
+  it("lists the caller's unread rows about the given comments only, oldest first", async () => {
+    vi.mocked(db.notification.findMany).mockResolvedValue([
+      { id: "n-1" },
+      { id: "n-2" },
+    ] as never);
+
+    expect(
+      await getUnreadNotificationIdsForNotes({
+        userId: "user-1",
+        organizationId: ORG,
+        bookingNoteIds: ["note-1", "note-2"],
+      })
+    ).toEqual(["n-1", "n-2"]);
+    expect(db.notification.findMany).toHaveBeenCalledWith({
+      where: {
+        recipientUserId: "user-1",
+        organizationId: ORG,
+        readAt: null,
+        mention: { bookingNoteId: { in: ["note-1", "note-2"] } },
+      },
+      select: { id: true },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      take: 200,
+    });
+  });
+
+  it("lists nothing, without a query, for a page that shows no comments", async () => {
+    expect(
+      await getUnreadNotificationIdsForNotes({
+        userId: "user-1",
+        organizationId: ORG,
+        bookingNoteIds: [],
+      })
+    ).toEqual([]);
+    expect(db.notification.findMany).not.toHaveBeenCalled();
   });
 
   it("counts the caller's unread rows about one record", async () => {

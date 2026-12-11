@@ -261,7 +261,7 @@ describe("handleNotificationJob", () => {
     await handleNotificationJob(job(0));
 
     expect(db.notification.updateMany).toHaveBeenCalledWith({
-      where: { id: "n-1", pushQueuedAt: null },
+      where: { id: "n-1", pushQueuedAt: null, readAt: null },
       data: { pushQueuedAt: expect.any(Date) },
     });
     expect(Logger.error).not.toHaveBeenCalled();

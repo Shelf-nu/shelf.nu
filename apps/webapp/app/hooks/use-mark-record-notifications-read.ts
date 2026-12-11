@@ -2,15 +2,20 @@
  * Marks the reader's notifications about a record as read once its activity
  * is on screen.
  *
- * The loader only counts the unread rows; this hook posts to
- * `/api/notifications/mark-record-read` when that count is above zero. The
+ * The loader lists the unread notifications about the comments it returned;
+ * this hook posts those ids to `/api/notifications/mark-record-read`. The
  * write is an action call so that loading or prefetching the page never
- * writes. After the call the page's loaders run again and the count is zero.
+ * writes. After the call the page's loaders run again and the list is empty.
  *
- * One call per attempt: a (booking, unread count) pair is posted at most once,
- * so a count that stays above zero after the call does not post again. An
- * error answer skips revalidation and leaves the count where it was, so after
- * one the hook posts nothing more while the page stays open.
+ * The ids are what is acknowledged, never the record or a count: only a
+ * notification whose comment the page received is cleared, and a notification
+ * that arrives later is a different set of ids, so it is posted even when as
+ * many are unread as before.
+ *
+ * One call per attempt: a set of ids is posted at most once, so a list that
+ * stays the same after the call does not post again. An error answer skips
+ * revalidation and leaves the list as it was, so after one the hook posts
+ * nothing more for that record while its page stays open.
  *
  * @see {@link file://./../routes/api+/notifications.mark-record-read.ts}
  */
@@ -21,46 +26,63 @@ import { useFetcher } from "react-router";
 export const MARK_RECORD_NOTIFICATIONS_READ_FETCHER_KEY =
   "mark-record-notifications-read";
 
+/** The form field the ids are posted under, as `notificationIds[n]`. */
+export const MARK_READ_NOTIFICATION_IDS_FIELD = "notificationIds";
+
 /**
- * Posts the mark-read call while the record has unread notifications.
+ * Posts the mark-read call while the record's page shows comments with unread
+ * notifications.
  *
  * @param args.bookingId - The booking whose activity is shown
- * @param args.unread - How many unread notifications the loader counted
+ * @param args.notificationIds - The reader's unread notifications about the
+ *   comments shown, from the loader
  */
 export function useMarkRecordNotificationsRead({
   bookingId,
-  unread,
+  notificationIds,
 }: {
   bookingId: string;
-  unread: number;
+  notificationIds: readonly string[];
 }) {
   const fetcher = useFetcher<{ error?: unknown }>({
     key: MARK_RECORD_NOTIFICATIONS_READ_FETCHER_KEY,
   });
   const { state, data, submit } = fetcher;
-  // The (booking, count) pair last posted, and whether a call was refused.
-  const attemptRef = useRef<string | null>(null);
-  const failedRef = useRef(false);
+  // The record and ids last posted, and the record whose call was refused.
+  const attemptRef = useRef<{ bookingId: string; ids: string } | null>(null);
+  const failedBookingRef = useRef<string | null>(null);
+
+  // A string, so the effect below runs when the ids change, not on every
+  // loader answer that carries the same ids in a new array.
+  const ids = [...notificationIds].sort().join(",");
 
   useEffect(() => {
     // `payload()` stamps `error: null` onto a success, so test the value.
     if (state === "idle" && attemptRef.current && data?.error != null) {
-      failedRef.current = true;
+      // A refusal blocks only the record it was sent for.
+      failedBookingRef.current = attemptRef.current.bookingId;
     }
   }, [state, data]);
 
   useEffect(() => {
-    if (unread <= 0) {
+    if (ids === "") {
       attemptRef.current = null;
       return;
     }
-    const attempt = `${bookingId}:${unread}`;
-    if (state !== "idle" || failedRef.current) return;
-    if (attemptRef.current === attempt) return;
-    attemptRef.current = attempt;
+    if (state !== "idle" || failedBookingRef.current === bookingId) return;
+    const last = attemptRef.current;
+    if (last?.bookingId === bookingId && last.ids === ids) return;
+    attemptRef.current = { bookingId, ids };
     void submit(
-      { bookingId },
+      Object.fromEntries(
+        ids
+          .split(",")
+          .map((id, index) => [
+            `${MARK_READ_NOTIFICATION_IDS_FIELD}[${index}]`,
+            id,
+          ])
+      ),
       { method: "post", action: "/api/notifications/mark-record-read" }
     );
-  }, [bookingId, unread, state, submit]);
+  }, [bookingId, ids, state, submit]);
 }

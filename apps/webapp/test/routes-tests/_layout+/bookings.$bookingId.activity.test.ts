@@ -70,7 +70,7 @@ vi.mock("~/modules/notification/service.server", () => ({
   getMentionedPeopleForNotes: vi
     .fn()
     .mockResolvedValue({ names: {}, memberIds: [] }),
-  getUnreadRecordNotificationCount: vi.fn().mockResolvedValue(0),
+  getUnreadNotificationIdsForNotes: vi.fn().mockResolvedValue([]),
 }));
 
 // why: the loader's gate reads the booking `getBooking` returns; stub the
@@ -104,6 +104,20 @@ const mockContext = {
   errorMessage: null,
 } as any;
 
+/**
+ * What `requirePermission` resolves to in these tests: the fields the route
+ * reads, built by `permissionContext` from the real policy table. The cast
+ * only leaves out the fields the route never touches: a field the builder
+ * types differently from the real result does not compile.
+ */
+function permissionFixture(
+  args: Parameters<typeof permissionContext>[0]
+): Awaited<ReturnType<typeof rolesServer.requirePermission>> {
+  return permissionContext(args) as Awaited<
+    ReturnType<typeof rolesServer.requirePermission>
+  >;
+}
+
 function makeRequest(method: "POST" | "DELETE") {
   // The route calls `await request.formData()` before our mocked `parseData`.
   // Content doesn't matter because parseData is mocked to return a fixed
@@ -120,12 +134,9 @@ describe("bookings.$bookingId.activity action — organization scoping", () => {
     vi.clearAllMocks();
 
     // The attacker's session org (Org A)
-    vi.mocked(rolesServer.requirePermission).mockResolvedValue({
-      ...permissionContext({ roles: ["BASE"], organizationId: "org-attacker" }),
-      organizations: [],
-      canUseBarcodes: false,
-      canUseAudits: false,
-    } as any);
+    vi.mocked(rolesServer.requirePermission).mockResolvedValue(
+      permissionFixture({ roles: ["BASE"], organizationId: "org-attacker" })
+    );
 
     vi.mocked(httpServer.getParams).mockReturnValue({
       bookingId: "victim-booking",
@@ -340,10 +351,10 @@ describe("bookings.$bookingId.activity action — organization scoping", () => {
     "rejects a POST from %s on a draft someone else created",
     async (_label, role, custodianUserId) => {
       vi.mocked(rolesServer.requirePermission).mockResolvedValue(
-        permissionContext({
+        permissionFixture({
           roles: [OrganizationRoles[role]],
           organizationId: "org-attacker",
-        }) as Awaited<ReturnType<typeof rolesServer.requirePermission>>
+        })
       );
       /** The row the action's ownership lookup selects. */
       const draft: Pick<
@@ -428,15 +439,12 @@ describe("bookings.$bookingId.activity action — organization scoping", () => {
   });
 
   it("allows a POST on another user's booking when the requester can see all bookings", async () => {
-    vi.mocked(rolesServer.requirePermission).mockResolvedValue({
-      ...permissionContext({
+    vi.mocked(rolesServer.requirePermission).mockResolvedValue(
+      permissionFixture({
         roles: ["ADMIN"],
         organizationId: "org-attacker",
-      }),
-      organizations: [],
-      canUseBarcodes: false,
-      canUseAudits: false,
-    } as any);
+      })
+    );
     vi.mocked(db.booking.findFirst).mockResolvedValue({
       id: "someone-elses-booking",
       custodianUserId: "user-victim",
@@ -468,9 +476,9 @@ describe("bookings.$bookingId.activity loader — custody scoping", () => {
   beforeEach(() => {
     vi.clearAllMocks();
 
-    vi.mocked(rolesServer.requirePermission).mockResolvedValue({
-      ...permissionContext({ roles: ["BASE"], organizationId: "org-attacker" }),
-    } as any);
+    vi.mocked(rolesServer.requirePermission).mockResolvedValue(
+      permissionFixture({ roles: ["BASE"], organizationId: "org-attacker" })
+    );
 
     vi.mocked(httpServer.getParams).mockReturnValue({
       bookingId: "victim-booking",
@@ -557,12 +565,12 @@ describe("bookings.$bookingId.activity loader — custody scoping", () => {
   });
 
   it("reads another user's booking when the caller can see all bookings", async () => {
-    vi.mocked(rolesServer.requirePermission).mockResolvedValue({
-      ...permissionContext({
+    vi.mocked(rolesServer.requirePermission).mockResolvedValue(
+      permissionFixture({
         roles: ["ADMIN"],
         organizationId: "org-attacker",
-      }),
-    } as any);
+      })
+    );
     vi.mocked(bookingService.getBooking).mockResolvedValue({
       id: "victim-booking",
       name: "Victim booking",
@@ -583,12 +591,12 @@ describe("bookings.$bookingId.activity loader — custody scoping", () => {
 
   it("reads the titles of the links in the booking's notes once, for the session's workspace", async () => {
     // The workspace comes from the permission check, never from the URL.
-    vi.mocked(rolesServer.requirePermission).mockResolvedValue({
-      ...permissionContext({
+    vi.mocked(rolesServer.requirePermission).mockResolvedValue(
+      permissionFixture({
         roles: ["ADMIN"],
         organizationId: "org-from-session",
-      }),
-    } as any);
+      })
+    );
     vi.mocked(bookingService.getBooking).mockResolvedValue({
       id: "victim-booking",
       name: "Shoot day",
@@ -631,13 +639,13 @@ describe("bookings.$bookingId.activity loader — custody scoping", () => {
     expect(response.linkTitles).toEqual(linkTitles);
   });
 
-  it("returns the current names of the people the notes mention, and the reader's unread count for this booking", async () => {
-    vi.mocked(rolesServer.requirePermission).mockResolvedValue({
-      ...permissionContext({
+  it("returns the current names of the people the notes mention, and the reader's unread notifications about the comments it returns", async () => {
+    vi.mocked(rolesServer.requirePermission).mockResolvedValue(
+      permissionFixture({
         roles: ["ADMIN"],
         organizationId: "org-from-session",
-      }),
-    } as any);
+      })
+    );
     vi.mocked(bookingService.getBooking).mockResolvedValue({
       id: "victim-booking",
       name: "Shoot day",
@@ -655,8 +663,8 @@ describe("bookings.$bookingId.activity loader — custody scoping", () => {
       { names: mentionNames, memberIds: ["u-1"] }
     );
     vi.mocked(
-      notificationService.getUnreadRecordNotificationCount
-    ).mockResolvedValue(2);
+      notificationService.getUnreadNotificationIdsForNotes
+    ).mockResolvedValue(["n-1", "n-2"]);
 
     const response = (await loader(
       createLoaderArgs({
@@ -675,13 +683,15 @@ describe("bookings.$bookingId.activity loader — custody scoping", () => {
     expect(response.mentionNames).toEqual(mentionNames);
     // Only a current member's chip may link.
     expect(response.mentionMemberIds).toEqual(["u-1"]);
+    // Asked for the comments the loader read, never for the whole booking: a
+    // mention that commits after that read is not acknowledged by this page.
     expect(
-      notificationService.getUnreadRecordNotificationCount
+      notificationService.getUnreadNotificationIdsForNotes
     ).toHaveBeenCalledWith({
       userId: "user-attacker",
       organizationId: "org-from-session",
-      record: { bookingId: "victim-booking" },
+      bookingNoteIds: ["note-1"],
     });
-    expect(response.unreadMentions).toBe(2);
+    expect(response.unreadMentionIds).toEqual(["n-1", "n-2"]);
   });
 });

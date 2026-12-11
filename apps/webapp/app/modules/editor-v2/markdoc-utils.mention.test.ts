@@ -65,17 +65,33 @@ const mentionIdsIn = (content: string) =>
     .map((node) => node.attributes.id as string);
 
 describe("mention chips in the editor", () => {
-  it("writes each chip as a numbered placeholder, in document order", () => {
+  it("writes each chip as a numbered placeholder, one number per person, in document order", () => {
     const document = doc(
       [text("hi "), chip(ALICE, "Alice"), text(" and "), chip(BOB, "Bob")],
       [chip(ALICE, "Alice"), text(" again")]
     );
 
     expect(serializeEditorDocument(document, schema)).toEqual({
-      text: "hi @[0] and @[1]\n\n@[2] again\n",
-      mentionUserIds: [ALICE, BOB, ALICE],
+      text: "hi @[0] and @[1]\n\n@[0] again\n",
+      mentionUserIds: [ALICE, BOB],
     });
     expect(collectMentionUserIds(document)).toEqual([ALICE, BOB, ALICE]);
+  });
+
+  it("submits one entry for a person mentioned many times, and stores every chip as a tag", () => {
+    // 150 chips is past the 100 entries the server accepts in the id list.
+    const chips = Array.from({ length: 150 }, () => [
+      chip(ALICE, "Alice"),
+      text(" "),
+    ]).flat();
+    const document = doc(chips);
+
+    expect(serializeEditorDocument(document, schema).mentionUserIds).toEqual([
+      ALICE,
+    ]);
+    const result = stored(document);
+    expect(result.mentionedUserIds).toEqual([ALICE]);
+    expect(result.content.match(/{% mention /g)).toHaveLength(150);
   });
 
   it("numbers from zero again on every serialize", () => {

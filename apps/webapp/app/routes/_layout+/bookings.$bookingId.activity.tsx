@@ -24,7 +24,7 @@ import {
 import { getLinkTitles } from "~/modules/link-preview/service.server";
 import {
   getMentionedPeopleForNotes,
-  getUnreadRecordNotificationCount,
+  getUnreadNotificationIdsForNotes,
 } from "~/modules/notification/service.server";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import { canSeeBooking } from "~/utils/booking-authorization.server";
@@ -108,7 +108,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       title: `${booking.name}'s activity`,
     };
 
-    const [linkTitles, mentionedPeople, unreadMentions] = await Promise.all([
+    const [linkTitles, mentionedPeople, unreadMentionIds] = await Promise.all([
       /** Titles for the web links in the notes, for their chips. */
       getLinkTitles({ organizationId, notes: bookingNotes }),
       /**
@@ -117,13 +117,15 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
        */
       getMentionedPeopleForNotes({ organizationId, notes: bookingNotes }),
       /**
-       * How many of the reader's notifications this page clears. Only read
-       * here: the page marks them read with an action call once it shows.
+       * The reader's unread notifications about the comments read above,
+       * which are the ones this page shows and so the only ones it clears.
+       * Only read here: the page marks them read with an action call once
+       * it shows.
        */
-      getUnreadRecordNotificationCount({
+      getUnreadNotificationIdsForNotes({
         userId,
         organizationId,
-        record: { bookingId: id },
+        bookingNoteIds: bookingNotes.map((note) => note.id),
       }),
     ]);
 
@@ -133,7 +135,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       linkTitles,
       mentionNames: mentionedPeople.names,
       mentionMemberIds: mentionedPeople.memberIds,
-      unreadMentions,
+      unreadMentionIds,
     });
   } catch (cause) {
     const reason = makeShelfError(cause);
@@ -290,12 +292,12 @@ export const meta: MetaFunction<typeof loader> = ({ data }) => [
 ];
 
 export default function BookingActivity() {
-  const { booking, unreadMentions } = useLoaderData<typeof loader>();
+  const { booking, unreadMentionIds } = useLoaderData<typeof loader>();
   // Seeing the activity is reading its comments: clear the reader's
-  // notifications about this booking.
+  // notifications about the comments shown.
   useMarkRecordNotificationsRead({
     bookingId: booking.id,
-    unread: unreadMentions,
+    notificationIds: unreadMentionIds,
   });
   const roles = useOrganizationRoles();
   const canReadBookingNotes = userHasPermission({
