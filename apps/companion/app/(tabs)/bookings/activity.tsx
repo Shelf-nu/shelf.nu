@@ -126,7 +126,21 @@ function BookingActivityContent() {
   // link opened onto the mounted screen waits for its own read.
   const [rowsReadFor, setRowsReadFor] = useState<string | null>(null);
   const scrollAttemptsRef = useRef(0);
-  const [highlighted, setHighlighted] = useState<string | null>(null);
+  // The comment being scrolled to, and the wait before the next try. A try
+  // looks the comment up by id, so rows that arrive in between cannot send
+  // it to another note.
+  const scrollTargetRef = useRef<string | null>(null);
+  const scrollRetryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The tinted comment and the opening that tinted it. Each opening is a
+  // new value, so opening the same comment again restarts its tint and its
+  // screen-reader focus, and a refresh (the same value) restarts neither.
+  const [highlighted, setHighlighted] = useState<{
+    noteId: string;
+    opening: string | null;
+  } | null>(null);
+  // Whether the screen is in front. Only a reader looking at the activity
+  // has read its mentions.
+  const focusedRef = useRef(false);
   const reduceMotion = useReducedMotion();
   // Read through a ref when scrolling, so `scrollToRow` keeps its identity:
   // the preference arriving must not re-run (and cancel) the linked
@@ -142,6 +156,16 @@ function BookingActivityContent() {
   const rows = useMemo(
     () => (state.kind === "loaded" ? toActivityRows(state.activity) : null),
     [state]
+  );
+  const rowsRef = useRef(rows);
+  useEffect(() => {
+    rowsRef.current = rows;
+  }, [rows]);
+  useEffect(
+    () => () => {
+      if (scrollRetryRef.current) clearTimeout(scrollRetryRef.current);
+    },
+    []
   );
 
   /** Scrolls the row at `index` to the middle of the list. */
@@ -164,11 +188,20 @@ function BookingActivityContent() {
     });
     if (step.kind === "none") return;
     openedRef.current = linkKey;
-    if (step.kind === "missing") return;
+    if (scrollRetryRef.current) clearTimeout(scrollRetryRef.current);
+    if (step.kind === "missing") {
+      // No such comment: the reader starts at the top, with no tint left
+      // from an earlier opening.
+      scrollTargetRef.current = null;
+      listRef.current?.scrollToOffset({ offset: 0, animated: false });
+      setHighlighted(null);
+      return;
+    }
     scrollAttemptsRef.current = 0;
+    scrollTargetRef.current = step.noteId;
     // After this frame's layout, so the list has its first rows measured.
     const frame = requestAnimationFrame(() => scrollToRow(step.index));
-    setHighlighted(step.noteId);
+    setHighlighted({ noteId: step.noteId, opening: linkKey });
     return () => cancelAnimationFrame(frame);
   }, [rows, linkedId, linkKey, rowsReadFor, scrollToRow]);
 
@@ -202,7 +235,14 @@ function BookingActivityContent() {
         offset: averageItemLength * index,
         animated: false,
       });
-      setTimeout(() => scrollToRow(index), SCROLL_RETRY_MS);
+      if (scrollRetryRef.current) clearTimeout(scrollRetryRef.current);
+      scrollRetryRef.current = setTimeout(() => {
+        // Where the comment is now: a refresh may have moved it.
+        const target = scrollTargetRef.current;
+        const current =
+          rowsRef.current?.findIndex((row) => row.id === target) ?? -1;
+        if (current !== -1) scrollToRow(current);
+      }, SCROLL_RETRY_MS);
     },
     [scrollToRow]
   );
@@ -239,7 +279,10 @@ function BookingActivityContent() {
     }
     setRowsReadFor(linkKey);
     dispatch({ type: "loaded", activity: data });
-    if (data.unreadMentions > 0) {
+    // Read only while the reader is looking: an answer that lands after
+    // they left (a comment posted on the way out) leaves the mentions
+    // unread until the screen shows again.
+    if (data.unreadMentions > 0 && focusedRef.current) {
       // A failure only leaves the notifications unread; nothing to show.
       void api.markBookingNotificationsRead(orgId, id);
     }
@@ -250,10 +293,25 @@ function BookingActivityContent() {
     }
   }, [id, orgId, linkKey, latestLoad]);
 
+  // The newest `load`, for a call that outlives the render it was made in:
+  // a comment still posting when another comment link opens the screen must
+  // refresh for that link, not for the one it started under.
+  const loadRef = useRef(load);
+  useEffect(() => {
+    loadRef.current = load;
+  }, [load]);
+
   useFocusEffect(
     useCallback(() => {
+      focusedRef.current = true;
       void load();
-    }, [load])
+      return () => {
+        focusedRef.current = false;
+        // A read still on its way is for a reader who has left: it is read
+        // again when the screen comes back.
+        latestLoad.cancel();
+      };
+    }, [load, latestLoad])
   );
 
   const refresh = useCallback(async () => {
@@ -271,10 +329,10 @@ function BookingActivityContent() {
         return false;
       }
       markBookingDirty(id);
-      await load();
+      await loadRef.current();
       return true;
     },
-    [id, orgId, load]
+    [id, orgId]
   );
 
   if (!id) {
@@ -363,7 +421,7 @@ function BookingActivityContent() {
           renderItem={({ item }) => (
             <ActivityNote
               row={item}
-              highlighted={item.id === highlighted}
+              highlight={item.id === highlighted?.noteId ? highlighted : null}
               reduceMotion={reduceMotion}
             />
           )}
@@ -376,19 +434,22 @@ function BookingActivityContent() {
 /**
  * One note of the activity.
  *
- * @param props.highlighted - The note is the comment a link opened: tinted
- *   now, the tint fading once this turns false
+ * @param props.highlight - Set while the note is the comment a link opened:
+ *   tinted now, the tint fading once this turns null. A new value (another
+ *   opening of the same comment) tints it and moves screen-reader focus to
+ *   it again
  * @param props.reduceMotion - Drop the tint at once instead of fading it
  */
 const ActivityNote = memo(function ActivityNote({
   row,
-  highlighted,
+  highlight,
   reduceMotion,
 }: {
   row: ActivityRow;
-  highlighted: boolean;
+  highlight: object | null;
   reduceMotion: boolean;
 }) {
+  const highlighted = highlight !== null;
   const styles = useStyles();
   const { colors } = useTheme();
   const { formatDateTime, formatDate } = useDateFormatter();
@@ -398,7 +459,7 @@ const ActivityNote = memo(function ActivityNote({
   const wasHighlightedRef = useRef(false);
 
   useEffect(() => {
-    if (highlighted) {
+    if (highlight) {
       wasHighlightedRef.current = true;
       tint.setValue(1);
       // Screen readers start at the comment the link opened.
@@ -421,7 +482,7 @@ const ActivityNote = memo(function ActivityNote({
     });
     fade.start();
     return () => fade.stop();
-  }, [highlighted, reduceMotion, tint]);
+  }, [highlight, reduceMotion, tint]);
   const baseUrl = getActiveServer().baseUrl;
   // A comment shows the text and mention runs the server sanitized; a
   // system note is read from its Markdoc, whose link tags open screens and

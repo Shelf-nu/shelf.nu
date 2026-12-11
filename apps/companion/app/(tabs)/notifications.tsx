@@ -190,11 +190,12 @@ function NotificationsContent() {
       dispatch({
         type: "allReadFailed",
         orgId,
+        listedAt,
         message: "Could not mark your notifications as read.",
       });
       return;
     }
-    dispatch({ type: "allReadDone", orgId });
+    dispatch({ type: "allReadDone", orgId, listedAt });
     await loadPage(null);
   }, [orgId, inbox, loadPage]);
 

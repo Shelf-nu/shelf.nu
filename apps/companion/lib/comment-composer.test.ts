@@ -110,6 +110,23 @@ test("text typed in front of or inside the sent text stays on its own", () => {
   );
 });
 
+test("a draft written over the sent text stays whole", () => {
+  // While "Can you check camera?" sends, the box is cleared and a new
+  // question typed that shares its first words.
+  const sent = type(EMPTY_COMPOSER, "Can you check camera?");
+  const cleared = composerReducer(sent, { type: "change", text: "" });
+  const rewritten = type(cleared, "Can you check tripod?");
+  const after = composerReducer(rewritten, {
+    type: "sent",
+    text: "Can you check camera?",
+  });
+  assert.equal(after.text, "Can you check tripod?");
+  assert.deepEqual(composerSubmission(after), {
+    content: "Can you check tripod?",
+    mentions: [],
+  });
+});
+
 test("deleting one of two identical names keeps the other one's person", () => {
   const SAM_2 = { id: "u-sam-2", name: SAM.name };
   let state = type(EMPTY_COMPOSER, "@sa");

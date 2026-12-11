@@ -114,13 +114,18 @@ export function composerReducer(
  * its own comment. The sent text never stays, or sending again would post
  * it, and tell everyone it mentions, a second time.
  *
- * What was typed since is the stretch of the box's text that differs from
- * the sent text (between their common start and common end). Picks inside
- * that stretch move with it; the sent comment's picks go with their text.
+ * The box's text is compared with the sent text:
+ * - the sent text is all still there, with text added in it, before it or
+ *   after it: only the added stretch stays, with the picks inside it (the
+ *   sent comment's picks go with their text);
+ * - part of the sent text was deleted and nothing typed: nothing stays;
+ * - the sent text was written over (cleared and typed again, or a word
+ *   swapped): the box holds a draft of its own, and all of it stays. Words
+ *   it shares with the sent comment are part of the new draft, not leftovers.
  *
  * @param state - The box now
  * @param sentText - The box's text when the comment was sent
- * @returns The box holding only what was typed since
+ * @returns The box holding what is left to send
  */
 function typedSinceSend(state: ComposerState, sentText: string): ComposerState {
   const { text } = state;
@@ -138,6 +143,9 @@ function typedSinceSend(state: ComposerState, sentText: string): ComposerState {
   const end = text.length - suffix;
   const typed = text.slice(prefix, end);
   if (typed === "") return EMPTY_COMPOSER;
+  // Some of the sent text is gone and other text stands in its place: a
+  // draft of its own.
+  if (prefix + suffix < sentText.length) return state;
   const cursor = { start: typed.length, end: typed.length };
   return {
     text: typed,

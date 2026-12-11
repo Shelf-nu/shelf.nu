@@ -18,7 +18,8 @@
  *
  * Marking read is shown ahead of the server, and kept apart from what the
  * server answered: `list` holds the rows as the server last gave or
- * confirmed them, `pending` the marks still on their way. The screen shows
+ * confirmed them, `pending` the marks made here (a mark all on its way, and
+ * every row marked read that the server has not refused). The screen shows
  * the two together ({@link inboxFor}). A mark the server refuses is only
  * taken out of `pending`, so the row shows whatever the server last said,
  * and a refusal that arrives after another mark or a re-read made the row
@@ -56,9 +57,14 @@ export type InboxRetry =
 /** A request that failed, kept so the screen can show it and send it again. */
 export type InboxError = { message: string; retry: InboxRetry };
 
-/** The marks shown ahead of the server's answer. */
+/** The marks made on this screen, shown over the server's rows. */
 export type InboxPending = {
-  /** The rows being marked read one by one. */
+  /**
+   * The rows marked read one by one: on their way, or confirmed. A
+   * confirmed row stays here, so a list the server read before the mark and
+   * that arrives after it cannot show the row unread again. Only a refusal
+   * takes a row out.
+   */
   readIds: readonly string[];
   /**
    * The cutoff of the mark all on its way (the `listedAt` it was sent
@@ -116,10 +122,15 @@ export type InboxAction =
    * ahead of the server.
    */
   | { type: "allRead"; orgId: string; listedAt: number }
-  /** The server marked the rows up to the pending cutoff read. */
-  | { type: "allReadDone"; orgId: string }
-  /** The server did not mark the rows read. */
-  | { type: "allReadFailed"; orgId: string; message: string };
+  /** The server marked the rows up to this request's `listedAt` read. */
+  | { type: "allReadDone"; orgId: string; listedAt: number }
+  /** The server refused the mark all sent with this `listedAt`. */
+  | {
+      type: "allReadFailed";
+      orgId: string;
+      listedAt: number;
+      message: string;
+    };
 
 /**
  * Applies one change to the inbox.
@@ -184,10 +195,8 @@ export function inboxReducer(
           : state.error,
       };
     case "readDone":
-      return {
-        ...withRowRead(state, action.id),
-        pending: withoutRead(pending, action.id),
-      };
+      // The mark stays in `pending.readIds`: see {@link InboxPending}.
+      return withRowRead(state, action.id);
     case "readFailed":
       return {
         ...state,
@@ -210,16 +219,15 @@ export function inboxReducer(
     case "allReadDone":
       return {
         ...state,
-        pending: { ...pending, allUpTo: null },
-        list:
-          state.list && pending.allUpTo !== null
-            ? readUpTo(state.list, pending.allUpTo)
-            : state.list,
+        // The request's own cutoff is confirmed, whatever a later mark all
+        // still on its way was sent with.
+        pending: withoutAllUpTo(pending, action.listedAt),
+        list: state.list && readUpTo(state.list, action.listedAt),
       };
     case "allReadFailed":
       return {
         ...state,
-        pending: { ...pending, allUpTo: null },
+        pending: withoutAllUpTo(pending, action.listedAt),
         error: { message: action.message, retry: { kind: "markAll" } },
       };
   }
@@ -265,6 +273,14 @@ function readUpTo(list: InboxList, cutoff: number): InboxList {
 /** Whether the server's rows hold this one as unread. */
 function isUnread(list: InboxList | null, id: string): boolean {
   return list?.items.some((item) => item.id === id && item.unread) ?? false;
+}
+
+/**
+ * The pending marks once the mark all sent with `listedAt` has answered. A
+ * later mark all still on its way keeps its own cutoff.
+ */
+function withoutAllUpTo(pending: InboxPending, listedAt: number): InboxPending {
+  return pending.allUpTo === listedAt ? { ...pending, allUpTo: null } : pending;
 }
 
 /** The pending marks without one row's. */
