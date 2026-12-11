@@ -83,6 +83,40 @@ describe("OutOfServiceCard", () => {
     ).toBeNull();
   });
 
+  it("says an asset whose bookings switch is off comes back not bookable", () => {
+    caller.roles = [OrganizationRoles.BASE];
+
+    render(
+      <OutOfServiceCard
+        asset={OUT_OF_SERVICE_ASSET}
+        focusAfterPutBack={noTarget}
+        availableToBook={false}
+      />
+    );
+
+    expect(
+      screen.getByText(
+        'Comes back not bookable: "Available for bookings" is off.'
+      )
+    ).toBeInTheDocument();
+  });
+
+  it("says an asset whose bookings switch is on comes back bookable", () => {
+    caller.roles = [OrganizationRoles.BASE];
+
+    render(
+      <OutOfServiceCard
+        asset={OUT_OF_SERVICE_ASSET}
+        focusAfterPutBack={noTarget}
+        availableToBook
+      />
+    );
+
+    expect(
+      screen.getByText("Comes back available for bookings.")
+    ).toBeInTheDocument();
+  });
+
   it('offers a Manager "Put back in service" with "Managers can edit assets" off', () => {
     caller.roles = withWorkspaceGrants([OrganizationRoles.MANAGER], {
       managersCanEditAssets: false,

@@ -45,6 +45,15 @@ export type OutOfServiceCardAsset = OutOfServiceColumns & {
   outOfServiceBy: UserNameFields | null;
 };
 
+/**
+ * The card's read-only line for the stored "Available for bookings" switch,
+ * by its value. The "off" line warns that the asset returns not bookable.
+ */
+export const OUT_OF_SERVICE_CARD_BOOKABLE_LINE = {
+  on: "Comes back available for bookings.",
+  off: 'Comes back not bookable: "Available for bookings" is off.',
+} as const;
+
 /** Props for {@link OutOfServiceCard}. */
 type OutOfServiceCardProps = {
   asset: OutOfServiceCardAsset;
@@ -53,6 +62,12 @@ type OutOfServiceCardProps = {
    * card, its button included, so the page names an element that stays.
    */
   focusAfterPutBack: () => HTMLElement | null;
+  /**
+   * The asset's stored "Available for bookings" switch, shown read-only: the
+   * switch is hidden while the asset is out of service, and putting it back
+   * leaves the switch as it is. Omitted, the card leaves the line out.
+   */
+  availableToBook?: boolean;
 };
 
 /**
@@ -60,7 +75,10 @@ type OutOfServiceCardProps = {
  * the Overview tab draws the card from the layout's asset without loading it
  * again.
  */
-export type OutOfServiceOutletContext = OutOfServiceCardProps;
+export type OutOfServiceOutletContext = Omit<
+  OutOfServiceCardProps,
+  "availableToBook"
+>;
 
 /**
  * Reads {@link OutOfServiceOutletContext} inside a tab of the asset page.
@@ -92,12 +110,14 @@ export function showsOutOfServiceCard(asset: {
 export function OutOfServiceCard({
   asset,
   focusAfterPutBack,
+  availableToBook,
 }: OutOfServiceCardProps) {
   if (!showsOutOfServiceCard(asset)) return null;
   return (
     <OutOfServiceCardShown
       asset={asset}
       focusAfterPutBack={focusAfterPutBack}
+      availableToBook={availableToBook}
     />
   );
 }
@@ -113,12 +133,17 @@ export function OutOfServiceCard({
 function OutOfServiceCardShown({
   asset,
   focusAfterPutBack,
+  availableToBook,
 }: OutOfServiceCardProps) {
   const canPutBack = useCanTakeAssetsOutOfService();
   const [isPutBackOpen, setIsPutBackOpen] = useState(false);
   const putBackButtonRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const byName = resolveUserDisplayName(asset.outOfServiceBy);
+  const bookableLine =
+    availableToBook === undefined
+      ? null
+      : OUT_OF_SERVICE_CARD_BOOKABLE_LINE[availableToBook ? "on" : "off"];
   const since = asset.outOfServiceAt ? (
     <DateS date={asset.outOfServiceAt} />
   ) : null;
@@ -148,6 +173,9 @@ function OutOfServiceCardShown({
               <>Since {since}</>
             )}
           </p>
+          {bookableLine ? (
+            <p className="text-xs text-gray-500">{bookableLine}</p>
+          ) : null}
           {canPutBack ? (
             <Button
               ref={putBackButtonRef}

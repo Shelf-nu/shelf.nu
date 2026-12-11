@@ -1,3 +1,18 @@
+/**
+ * Availability Select
+ *
+ * The booking pickers' "All assets / Hide unavailable" filter, kept in the
+ * `hideUnavailable` search param.
+ *
+ * "Hide unavailable" leaves out what another booking or custody holds and what
+ * is not bookable, but keeps out-of-service assets (and kits holding one)
+ * listed, marked and not selectable, so the reader sees why it cannot be
+ * added. The option says so under its name.
+ *
+ * @see {@link file://./../../modules/asset/list-where.server.ts} the asset filter
+ * @see {@link file://./../../routes/api+/mobile+/bookings.available-assets.ts}
+ *   the phone picker, which keeps them the same way
+ */
 import { useMemo } from "react";
 import { useSearchParams } from "~/hooks/search-params";
 
@@ -9,6 +24,22 @@ import {
   SelectValue,
 } from "../forms/select";
 
+/**
+ * The sentence under "Hide unavailable" naming what stays listed.
+ *
+ * @param label - What the picker lists: "assets" or "kits"
+ */
+export function hideUnavailableNote(label: string) {
+  return label === "kits"
+    ? "Kits with an out-of-service asset stay listed, so you can see why they can't be added."
+    : "Out-of-service assets stay listed, so you can see why they can't be added.";
+}
+
+/**
+ * The filter control.
+ *
+ * @param label - What the picker lists, as "All {label}" names it
+ */
 export function AvailabilitySelect({ label = "assets" }: { label?: string }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const hideUnavailable = searchParams.get("hideUnavailable");
@@ -62,11 +93,12 @@ export function AvailabilitySelect({ label = "assets" }: { label?: string }) {
           <SelectItem
             value={"hide"}
             key={"hide"}
+            description={
+              <span className="mr-4 block">{hideUnavailableNote(label)}</span>
+            }
             className="rounded-none border-b border-gray-200 px-6 py-4 pr-[5px]"
           >
-            <span className="mr-4 block lowercase text-gray-700 first-letter:uppercase">
-              Hide unavailable
-            </span>
+            <span className="mr-4 block text-gray-700">Hide unavailable</span>
           </SelectItem>
         </div>
       </SelectContent>
