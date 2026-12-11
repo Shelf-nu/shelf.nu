@@ -389,8 +389,31 @@ test("a send with no readable answer never claims the report failed", () => {
   assert.equal(
     reportFailureMessage({
       error: "Request timed out. Check your connection.",
+      canReadActivity: true,
     }),
     "Shelf did not confirm the report. Check your connection, then look at the asset's activity before sending again."
+  );
+});
+
+test("a member who cannot read activity is sent to an administrator", () => {
+  assert.equal(
+    reportFailureMessage({ error: null, canReadActivity: false }),
+    "Shelf did not confirm the report. Check your connection, then ask a workspace administrator whether it arrived before sending again."
+  );
+});
+
+test("a server or gateway error reads as unconfirmed, not refused", () => {
+  assert.equal(
+    reportFailureMessage({
+      error: "Server error (504)",
+      status: 504,
+      canReadActivity: true,
+    }),
+    "Shelf did not confirm the report. Check your connection, then look at the asset's activity before sending again."
+  );
+  assert.equal(
+    reportFailureMessage({ error: "  ", status: 500, canReadActivity: false }),
+    "Shelf did not confirm the report. Check your connection, then ask a workspace administrator whether it arrived before sending again."
   );
 });
 
@@ -399,15 +422,12 @@ test("a refusal shows the server's message, or the fallback when it is blank", (
     reportFailureMessage({
       error: "You have reported 10 issues in the last hour. Try again later.",
       status: 429,
+      canReadActivity: false,
     }),
     "You have reported 10 issues in the last hour. Try again later."
   );
   assert.equal(
-    reportFailureMessage({ error: "  ", status: 500 }),
-    "The issue could not be reported. Try again."
-  );
-  assert.equal(
-    reportFailureMessage({ error: null, status: 400 }),
+    reportFailureMessage({ error: null, status: 400, canReadActivity: true }),
     "The issue could not be reported. Try again."
   );
 });

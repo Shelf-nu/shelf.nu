@@ -139,6 +139,11 @@ type Props = {
     content: string,
     photos: readonly ReportPhoto[]
   ) => Promise<ReportProblemResult>;
+  /**
+   * Whether the member may read the asset's activity (`note: read`). Picks
+   * where an unconfirmed send tells them to check before sending again.
+   */
+  canReadActivity: boolean;
   /** Called once when a report is saved, so the screen can reload the asset. */
   onSent: () => void;
   /** Hides the sheet. Never called while a report is sending. */
@@ -165,6 +170,7 @@ export function ReportProblemSheet({
   visible,
   assetTitle,
   onSend,
+  canReadActivity,
   onSent,
   onClose,
 }: Props) {
@@ -268,7 +274,7 @@ export function ReportProblemSheet({
       onSent();
       return;
     }
-    const message = reportFailureMessage(result);
+    const message = reportFailureMessage({ ...result, canReadActivity });
     dispatch({ type: "refused", message });
     announceOnIos(message);
   };

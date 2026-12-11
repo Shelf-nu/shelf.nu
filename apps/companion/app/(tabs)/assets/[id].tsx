@@ -138,6 +138,12 @@ export default function AssetDetailScreen() {
     entity: "problemReport",
     action: "create",
   });
+  const canReadActivity = userHasPermission({
+    roles,
+    workspace: currentOrg,
+    entity: "note",
+    action: "read",
+  });
   // Members whose custody scope is self may only take custody for themselves
   // and release their OWN quantity-custody rows; the server enforces both.
   // The client check only controls affordance visibility. Mirrors scanner.tsx.
@@ -1302,6 +1308,7 @@ export default function AssetDetailScreen() {
             }
             // Quiet: a failed reload keeps the asset and the confirmation on
             // screen instead of swapping both for the error state.
+            canReadActivity={canReadActivity}
             onSent={() => void refetchQuietly()}
             onClose={() => setShowReportSheet(false)}
           />
