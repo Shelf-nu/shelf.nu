@@ -495,15 +495,21 @@ type NotificationToCheck = {
  * @returns The record, or `null` when it is gone
  * @throws {ShelfError} When the mention's kind of record has no mention rule
  */
+/** The client an interactive transaction on the extended `db` hands out. */
+type MentionTxClient = Parameters<Parameters<typeof db.$transaction>[0]>[0];
+
 async function loadMentionRecord({
+  client,
   organizationId,
   mention,
 }: {
+  /** The transaction the caller reads inside, so the read shares its snapshot. */
+  client: Pick<MentionTxClient, "booking">;
   organizationId: string;
   mention: NonNullable<NotificationToCheck["mention"]>;
 }): Promise<MentionRecord | null> {
   if (mention.bookingId) {
-    const booking = await db.booking.findFirst({
+    const booking = await client.booking.findFirst({
       where: { id: mention.bookingId, organizationId },
       select: BOOKING_MENTION_SELECT,
     });
@@ -546,23 +552,42 @@ export async function checkNotificationDelivery(
     });
   }
 
-  const membership = await db.userOrganization.findFirst({
-    where: { userId: recipientUserId, organizationId },
-    select: {
-      roles: true,
-      organization: { select: MENTION_WORKSPACE_SELECT },
-      user: {
+  // One snapshot for the membership and the record, so the roles and the
+  // record checked below were read at the same moment.
+  const snapshot = await db.$transaction(
+    async (tx) => {
+      const membership = await tx.userOrganization.findFirst({
+        where: { userId: recipientUserId, organizationId },
         select: {
-          notificationPreference: {
-            select: { pushEnabled: true, mentions: true, mentionEmails: true },
+          roles: true,
+          organization: { select: MENTION_WORKSPACE_SELECT },
+          user: {
+            select: {
+              notificationPreference: {
+                select: {
+                  pushEnabled: true,
+                  mentions: true,
+                  mentionEmails: true,
+                },
+              },
+            },
           },
         },
-      },
-    },
-  });
-  if (!membership) return { deliver: false, reason: "notAMember" };
+      });
+      if (!membership) return null;
 
-  const record = await loadMentionRecord({ organizationId, mention });
+      const record = await loadMentionRecord({
+        client: tx,
+        organizationId,
+        mention,
+      });
+      return { membership, record };
+    },
+    { isolationLevel: "RepeatableRead" }
+  );
+  if (!snapshot) return { deliver: false, reason: "notAMember" };
+
+  const { membership, record } = snapshot;
   if (record === null) return { deliver: false, reason: "recordGone" };
 
   const eligible = canBeMentioned({
@@ -924,11 +949,18 @@ async function stampDelivery(
     const { count } = await tx.notification.updateMany({
       // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: the id comes from a job this module queued
       where: { id: notificationId, pushQueuedAt: null },
-      data: {
-        pushQueuedAt: now,
-        ...(!row.deliver && !row.alreadyRead && { readAt: now }),
-      },
+      data: { pushQueuedAt: now },
     });
+    if (count === 1 && !row.deliver && !row.alreadyRead) {
+      // Its recipient will never be shown it, so it must not sit in their
+      // unread count. Scoped to unread rows: a read that happened during the
+      // check keeps its own time.
+      await tx.notification.updateMany({
+        // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: the id comes from a job this module queued
+        where: { id: notificationId, readAt: null },
+        data: { readAt: now },
+      });
+    }
     if (count === 1 && row.closeEmail) {
       // No email will follow: close the step so the sweep leaves the row.
       await tx.notification.updateMany({

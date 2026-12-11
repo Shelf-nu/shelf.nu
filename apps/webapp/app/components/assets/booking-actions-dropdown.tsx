@@ -1,6 +1,11 @@
-import { archivedAssetBlockedReason } from "@shelf/labels";
+import {
+  archivedAssetBlockedReason,
+  isOutOfService,
+  outOfServiceAssetsRefusal,
+} from "@shelf/labels";
 import { useLoaderData } from "react-router";
 import { useCanArchiveAssets } from "~/hooks/use-can-archive-assets";
+import { useCanTakeAssetsOutOfService } from "~/hooks/use-can-take-assets-out-of-service";
 import { useCurrentOrganization } from "~/hooks/use-current-organization";
 import {
   getPrimaryKit,
@@ -16,6 +21,7 @@ export default function BookingActionsDropdown() {
   const { asset } = useLoaderData<typeof loader>();
   const organization = useCurrentOrganization();
   const canReinstate = useCanArchiveAssets();
+  const canPutBack = useCanTakeAssetsOutOfService();
   const { availableToBook } = asset;
 
   if (isPersonalOrg(organization)) return null;
@@ -54,6 +60,17 @@ export default function BookingActionsDropdown() {
         // Members without the archive grant (Manager, self service, base)
         // cannot reinstate, so they are told who can.
         reason: archivedAssetBlockedReason({ canReinstate, action: "book" }),
+      }
+    : isOutOfService(asset)
+    ? {
+        // The sentence the server refuses with, worded for whether this
+        // member can put the asset back.
+        reason: outOfServiceAssetsRefusal({
+          titles: [asset.title],
+          action: "booking",
+          fix: "put-back",
+          canPutBack,
+        }),
       }
     : availableToBook
     ? false

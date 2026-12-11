@@ -573,6 +573,71 @@ describe("the Advanced assets cookie never keeps an enum value the query rejects
   });
 });
 
+describe("filter cookies keep the Out of service status filter", () => {
+  it("the simple assets cookie remembers status=OUT_OF_SERVICE and restores it", async () => {
+    const cookie = SIMPLE_LISTS[0];
+    const { serializedCookie } = await getFiltersFromRequest(
+      listRequest("http://localhost/assets?status=OUT_OF_SERVICE"),
+      "org-1",
+      cookie
+    );
+    const filterCookie = createFilterCookie({ orgId: "org-1", ...cookie });
+    expect(
+      await filterCookie.parse(storedValue(serializedCookie as string))
+    ).toBe("status=OUT_OF_SERVICE");
+
+    const { filters, redirectNeeded } = await getFiltersFromRequest(
+      listRequest("http://localhost/assets", [
+        storedValue(serializedCookie as string),
+      ]),
+      "org-1",
+      cookie
+    );
+    expect(redirectNeeded).toBe(true);
+    expect(filters).toBe("status=OUT_OF_SERVICE");
+  });
+
+  it("the Advanced assets cookie saves a simple-grammar link to Out of service as `is`", async () => {
+    const { filters, serializedCookie } = await getAdvancedFiltersFromRequest(
+      listRequest("http://localhost/assets?status=OUT_OF_SERVICE"),
+      "org-1",
+      { columns: [{ name: "status" }] } as never
+    );
+
+    expect(new URLSearchParams(filters)).toEqual(
+      new URLSearchParams("status=is:OUT_OF_SERVICE")
+    );
+    const saved = await createAdvancedAssetFilterCookie("org-1").parse(
+      storedValue(serializedCookie as string)
+    );
+    expect(new URLSearchParams(saved)).toEqual(
+      new URLSearchParams("status=is:OUT_OF_SERVICE")
+    );
+  });
+
+  it("the Advanced assets cookie restores a list holding Out of service unchanged", async () => {
+    const remembered = storedValue(
+      await createAdvancedAssetFilterCookie("org-1").serialize(
+        "status=containsAny:AVAILABLE,OUT_OF_SERVICE"
+      )
+    );
+
+    const { filters, redirectNeeded, serializedCookie } =
+      await getAdvancedFiltersFromRequest(
+        listRequest("http://localhost/assets", [remembered]),
+        "org-1",
+        { columns: [{ name: "status" }] } as never
+      );
+
+    expect(redirectNeeded).toBe(true);
+    expect(new URLSearchParams(filters)).toEqual(
+      new URLSearchParams("status=containsAny:AVAILABLE,OUT_OF_SERVICE")
+    );
+    // Nothing needed cleaning, so the cookie is not rewritten.
+    expect(serializedCookie).toBeUndefined();
+  });
+});
+
 describe("expireListPreferenceCookies", () => {
   beforeEach(() => {
     envMock.COOKIE_DOMAIN = undefined;

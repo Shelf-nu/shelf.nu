@@ -186,6 +186,8 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       select: {
         id: true,
         custodianUserId: true,
+        status: true,
+        creatorId: true,
         // Custody can be recorded on the team-member link alone; the gate
         // below matches on either link, so both must be selected.
         custodianTeamMember: { select: { userId: true } },

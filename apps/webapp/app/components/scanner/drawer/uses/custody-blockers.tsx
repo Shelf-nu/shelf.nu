@@ -34,8 +34,12 @@ import {
   errorQrIdsOf,
   invalidCodesBlocker,
   kitIdsWithOnlyArchivedAssetsOf,
+  kitIdsWithOutOfServiceAssetsOf,
   kitsOf,
   kitsOnlyArchivedBlocker,
+  kitsWithOutOfServiceAssetsBlocker,
+  outOfServiceAssetIdsOf,
+  outOfServiceAssetsBlocker,
   qrIdsForKitIds,
 } from "./scan-blocker-helpers";
 import type { ScanBlockerRemovers, ScanBlockers } from "./scan-blocker-helpers";
@@ -276,6 +280,19 @@ export function buildAssignCustodyBlockers({
       qrIdsOfKitsOnlyArchived,
       removeItemsFromList,
       "There is nothing in them to put into custody."
+    ),
+    // Nothing new starts on an out-of-service asset, and a kit goes into
+    // custody whole. The release list never raises either: anything already
+    // running on such an asset may end.
+    outOfServiceAssetsBlocker(
+      outOfServiceAssetIdsOf(assets),
+      removeAssetsFromList,
+      "Out-of-service assets can't be put into custody."
+    ),
+    kitsWithOutOfServiceAssetsBlocker(
+      qrIdsForKitIds(items, kitIdsWithOutOfServiceAssetsOf(kits)),
+      removeItemsFromList,
+      "A kit goes into custody whole, so it can't while an asset in it is out of service."
     ),
     invalidCodesBlocker(errorQrIds, removeItemsFromList),
   ];

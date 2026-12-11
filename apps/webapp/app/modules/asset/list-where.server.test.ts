@@ -139,6 +139,54 @@ describe("getAssetListWhereForSelectAll", () => {
     expect(andGroups(where)).toContainEqual({ id: CUSTODY_FILTER_REFUSED });
   });
 
+  it("selects every out-of-service asset for OUT_OF_SERVICE, beside the other filters", async () => {
+    const where = await getAssetListWhereForSelectAll({
+      custodySearchScope: "all",
+      organizationId: ORG,
+      currentSearchParams: "status=OUT_OF_SERVICE&category=cat-1",
+      ...pickerOptions,
+    });
+
+    // Not a status: it must never reach `where.status`, which Prisma rejects.
+    expect(where.status).toBeUndefined();
+    expect(andGroups(where)).toContainEqual({ outOfServiceAt: { not: null } });
+    expect(where.categoryId).toEqual({ in: ["cat-1"] });
+  });
+
+  it("leaves out-of-service assets out of an Available select-all, list scope kept", async () => {
+    const scope = { holderUserId: "user-1" };
+    const where = await getAssetListWhereForSelectAll({
+      custodySearchScope: "all",
+      organizationId: ORG,
+      currentSearchParams: "status=AVAILABLE",
+      ...pickerOptions,
+      bookableScope: scope,
+    });
+
+    const groups = andGroups(where);
+    expect(groups).toHaveLength(2);
+    expect(groups).toContainEqual({
+      outOfServiceAt: null,
+      OR: [
+        { type: "INDIVIDUAL", status: "AVAILABLE" },
+        { type: "QUANTITY_TRACKED" },
+      ],
+    });
+    expect(groups).toContainEqual(bookableListScopeWhere(scope));
+  });
+
+  it("keeps out-of-service assets in an In custody select-all", async () => {
+    const where = await getAssetListWhereForSelectAll({
+      custodySearchScope: "all",
+      organizationId: ORG,
+      currentSearchParams: "status=IN_CUSTODY",
+      ...pickerOptions,
+    });
+
+    expect(where.status).toBe("IN_CUSTODY");
+    expect(JSON.stringify(where)).not.toContain("outOfServiceAt");
+  });
+
   it("ignores a status that is not a real asset status", async () => {
     const where = await getAssetListWhereForSelectAll({
       custodySearchScope: "all",

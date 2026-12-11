@@ -141,6 +141,8 @@ describe("manage-kits route validation", () => {
   // The default mock booking holds two standalone slices.
   const mockBooking = {
     id: "booking123",
+    // The caller created it, so the draft rule never refuses it.
+    creatorId: "user123",
     status: BookingStatus.ONGOING,
     bookingAssets: [
       {
@@ -1101,7 +1103,8 @@ describe("manage-kits route validation", () => {
       expect((response as Response).status).toBe(302);
     });
 
-    it("allows the custodian to manage the booking's kits", async () => {
+    it("refuses the custodian of a draft someone else created", async () => {
+      // A draft is visible only to its creator, so custody does not open it.
       mockRole(OrganizationRoles.BASE);
       vi.mocked(db.booking.findUniqueOrThrow).mockResolvedValue(
         ownedBooking({
@@ -1118,8 +1121,9 @@ describe("manage-kits route validation", () => {
         })
       );
 
-      expect(response).toBeInstanceOf(Response);
-      expect((response as Response).status).toBe(302);
+      assertIsDataWithResponseInit(response);
+      expect(response.init?.status).toBe(403);
+      expect(bookingService.updateBookingAssets).not.toHaveBeenCalled();
     });
 
     it.each([OrganizationRoles.ADMIN, OrganizationRoles.OWNER])(
@@ -1797,26 +1801,40 @@ describe("manage-kits loader: ownership gate", () => {
     ).resolves.toBeTruthy();
   });
 
-  it("allows the custodian to open the picker", async () => {
+  it("refuses the custodian of a draft someone else created", async () => {
+    // A draft is visible only to its creator, so custody does not open it.
     mockRole(OrganizationRoles.BASE);
     vi.mocked(bookingService.getBooking).mockResolvedValue(
       bookingWith({ creatorId: "someone-else", custodianUserId: "user123" })
     );
 
-    await expect(
-      loader(createLoaderArgs({ context: mockContext, params: mockParams }))
-    ).resolves.toBeTruthy();
+    const refusal = await runLoaderExpectingRefusal();
+    expect(refusal.init?.status).toBe(403);
   });
 
   it.each([OrganizationRoles.ADMIN, OrganizationRoles.OWNER])(
     "leaves %s able to open a booking they neither created nor hold custody of",
     async (role) => {
       mockRole(role);
-      vi.mocked(bookingService.getBooking).mockResolvedValue(bookingWith());
+      // Past DRAFT: someone else's draft is refused to every role.
+      vi.mocked(bookingService.getBooking).mockResolvedValue(
+        bookingWith({ status: BookingStatus.RESERVED })
+      );
 
       await expect(
         loader(createLoaderArgs({ context: mockContext, params: mockParams }))
       ).resolves.toBeTruthy();
+    }
+  );
+
+  it.each([OrganizationRoles.ADMIN, OrganizationRoles.OWNER])(
+    "refuses %s a draft someone else created",
+    async (role) => {
+      mockRole(role);
+      vi.mocked(bookingService.getBooking).mockResolvedValue(bookingWith());
+
+      const refusal = await runLoaderExpectingRefusal();
+      expect(refusal.init?.status).toBe(403);
     }
   );
 });

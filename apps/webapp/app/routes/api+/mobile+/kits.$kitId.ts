@@ -9,6 +9,7 @@
  *
  * @see {@link file://./assets.$assetId.ts} the asset twin of this route
  */
+import { toOutOfServiceDateString } from "@shelf/labels";
 import { data, type LoaderFunctionArgs } from "react-router";
 import { z } from "zod";
 import { db } from "~/database/db.server";
@@ -147,10 +148,16 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
                 id: true,
                 title: true,
                 status: true,
-                // An archived member is out of service: it stays listed with
-                // an "Archived" badge, and it counts toward nothing (not the
-                // total value below, not the app's asset count).
+                // An archived member stays listed with an "Archived" badge,
+                // and it counts toward nothing (not the total value below, not
+                // the app's asset count).
                 archivedAt: true,
+                // An out-of-service member keeps its row and value; the badge
+                // says so, and the kit refuses custody and bookings over it.
+                // The expected-back date leaves as a bare `YYYY-MM-DD`.
+                outOfServiceAt: true,
+                outOfServiceReason: true,
+                outOfServiceUntil: true,
                 valuation: true,
                 // Workspace stock — kept for parity with other mobile asset
                 // payloads, but NOT used for this kit's totalValue math
@@ -230,12 +237,15 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       const {
         assetLocations,
         mainImageExpiration: _mainImageExpiration,
+        outOfServiceUntil,
         ...rest
       } = refreshedMembers[index];
       return {
         // Resolves the model-image cascade and drops the nested `assetModel`,
         // so the companion keeps one source of truth for the image.
         ...serializeAssetImage(rest),
+        // A calendar date: sent bare so no time zone shifts it.
+        outOfServiceUntil: toOutOfServiceDateString(outOfServiceUntil),
         location: assetLocations[0]?.location ?? null,
         // Per-membership units of this asset in this kit (AssetKit.quantity).
         kitQuantity: ak.quantity,
@@ -246,7 +256,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     // slice quantity (AssetKit.quantity), NOT the asset's workspace stock —
     // see .claude/rules/quantity-semantics-per-surface.md. INDIVIDUAL members
     // have AssetKit.quantity = 1 so the math is unchanged for them. Archived
-    // members are out of service, so they add nothing to the kit's value.
+    // members add nothing to the kit's value.
     const totalValue = assets.reduce(
       (sum, asset) =>
         asset.archivedAt

@@ -1,6 +1,9 @@
 import { lazy, useState } from "react";
 import type { ReactNode } from "react";
-import { KIT_MEMBERS_CUSTODY_BLOCKED_REASON } from "@shelf/labels";
+import {
+  KIT_MEMBERS_CUSTODY_BLOCKED_REASON,
+  OUT_OF_SERVICE_ACTION_LABELS,
+} from "@shelf/labels";
 import { useAtomValue } from "jotai";
 import { DownloadIcon } from "lucide-react";
 import { useNavigation } from "react-router";
@@ -8,6 +11,7 @@ import { useHydrated } from "remix-utils/use-hydrated";
 import { selectedBulkItemsAtom } from "~/atoms/list";
 import { useSearchParams } from "~/hooks/search-params";
 import { useCanArchiveAssets } from "~/hooks/use-can-archive-assets";
+import { useCanTakeAssetsOutOfService } from "~/hooks/use-can-take-assets-out-of-service";
 import { useCanViewArchivedAssets } from "~/hooks/use-can-view-archived-assets";
 import { useControlledDropdownMenu } from "~/hooks/use-controlled-dropdown-menu";
 import { useOrganizationRoles } from "~/hooks/use-organization-roles";
@@ -39,6 +43,7 @@ import BulkCustomFieldUpdateDialog from "./bulk-custom-field-update-dialog";
 import BulkDeleteDialog from "./bulk-delete-dialog";
 import BulkLocationUpdateDialog from "./bulk-location-update-dialog";
 import BulkMarkAvailabilityDialog from "./bulk-mark-availability-dialog";
+import BulkOutOfServiceDialog from "./bulk-out-of-service-dialog";
 import BulkReleaseCustodyDialog from "./bulk-release-custody-dialog";
 import BulkRemoveFromKits from "./bulk-remove-from-kits";
 import BulkRemoveTagsDialog from "./bulk-remove-tags-dialog";
@@ -140,6 +145,12 @@ function ConditionalDropdown() {
   const [searchParams] = useSearchParams();
   /** Archive and Reinstate share one grant, `asset: archive` (issue #382). */
   const canArchiveAssets = useCanArchiveAssets();
+  /**
+   * Take out of service and Put back share `asset: out-of-service`, which
+   * Managers hold whatever "Managers can edit assets" says. So the two items
+   * have their own block, never one under `canBulkEdit`.
+   */
+  const canTakeOutOfService = useCanTakeAssetsOutOfService();
   const canViewArchivedAssets = useCanViewArchivedAssets();
   /**
    * The view the list actually shows. The server honours `?archived=` only
@@ -283,6 +294,10 @@ function ConditionalDropdown() {
       <When truthy={canArchiveAssets}>
         <BulkArchiveDialog type="archive" />
         <BulkArchiveDialog type="reinstate" />
+      </When>
+      <When truthy={canTakeOutOfService}>
+        <BulkOutOfServiceDialog type="take-out-of-service" />
+        <BulkOutOfServiceDialog type="put-back-in-service" />
       </When>
 
       {/* Audit dialogs follow the audit grants alone: a Manager runs audits
@@ -497,6 +512,25 @@ function ConditionalDropdown() {
                         }
                       : isLoading)
                   }
+                />
+              </DropdownMenuItem>
+            </When>
+
+            <When truthy={canTakeOutOfService}>
+              <DropdownMenuItem className="py-1 lg:p-0">
+                <BulkUpdateDialogTrigger
+                  type="take-out-of-service"
+                  label={OUT_OF_SERVICE_ACTION_LABELS.TAKE_OUT}
+                  onClick={closeMenu}
+                  disabled={archivedBulkDisabled || isLoading}
+                />
+              </DropdownMenuItem>
+              <DropdownMenuItem className="border-b py-1 lg:p-0">
+                <BulkUpdateDialogTrigger
+                  type="put-back-in-service"
+                  label={OUT_OF_SERVICE_ACTION_LABELS.PUT_BACK}
+                  onClick={closeMenu}
+                  disabled={archivedBulkDisabled || isLoading}
                 />
               </DropdownMenuItem>
             </When>

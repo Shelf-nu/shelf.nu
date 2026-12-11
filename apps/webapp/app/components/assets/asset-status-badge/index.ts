@@ -9,4 +9,13 @@
  */
 
 export { AssetStatusBadge } from "./asset-status-badge";
-export { assetStatusColorMap, userFriendlyAssetStatus } from "./status-labels";
+export {
+  ASSET_STATUS_FILTER_LABELS,
+  assetStatusColorMap,
+  userFriendlyAssetStatus,
+} from "./status-labels";
+export {
+  outOfServiceFieldsOf,
+  type OutOfServiceColumns,
+  type OutOfServiceFields,
+} from "./out-of-service-fields";

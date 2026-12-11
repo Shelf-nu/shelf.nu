@@ -68,6 +68,7 @@ import type { CSSProperties, ReactNode } from "react";
 import { AssetType } from "@prisma/client";
 import { useAtomValue, useSetAtom } from "jotai";
 import { Package as PackageIcon } from "lucide-react";
+import { useLoaderData } from "react-router";
 import { z } from "zod";
 import {
   clearScannedItemsAtom,
@@ -97,6 +98,7 @@ import type {
   ScannedKitRow,
 } from "~/modules/booking-model-request/scan-matching";
 import { matchScansToModelRequests } from "~/modules/booking-model-request/scan-matching";
+import type { loader } from "~/routes/_layout+/bookings.$bookingId.overview.fulfil-and-checkout";
 import type {
   AssetFromQr,
   KitFromQr,
@@ -114,6 +116,10 @@ import {
   ScanSubmitFailureAlert,
 } from "../scan-submit-failure-alert";
 import { ScannedAssetIdentifiers } from "../scanned-asset-identifiers";
+import {
+  buildFulfilReservationsBlockers,
+  sentOutAssetKitIdsOf,
+} from "./fulfil-reservations-blockers";
 
 /**
  * Zod schema for the fulfil-and-checkout form payload.
@@ -360,6 +366,17 @@ export default function FulfilReservationsDrawer({
     [progressByModel]
   );
 
+  /**
+   * Kit memberships this booking has sent out as kit slices, returned or not,
+   * read from the route's booking. A member sent out with its kit does not
+   * hold that kit back; one sent out only on its own does.
+   */
+  const bookingSlices = useLoaderData<typeof loader>().booking.bookingAssets;
+  const sentOutAssetKitIds = useMemo(
+    () => sentOutAssetKitIdsOf(bookingSlices),
+    [bookingSlices]
+  );
+
   // Declared above the early return below: every hook in this component
   // must run on every render, and the blocker's inputs are all resolved by
   // this point.
@@ -397,42 +414,18 @@ export default function FulfilReservationsDrawer({
       .map((row) => row.asset!.id);
   }, [scannedBuckets.rows, items, alreadyIncludedIds]);
 
-  // Codes that resolved to nothing. The matcher parks them with the
-  // unmatched rows so their row still mounts; here they block.
-  const invalidCodeQrIds = Object.entries(items)
-    .filter(([, item]) => !!item?.error)
-    .map(([qrId]) => qrId);
-
-  const [hasBlockers, Blockers] = createBlockers({
-    blockerConfigs: [
-      {
-        id: "kit-members",
-        condition: kitMemberScanIds.length > 0,
-        count: kitMemberScanIds.length,
-        message: (count: number) => (
-          <>
-            <strong>{`${count} asset${count > 1 ? "s" : ""} `}</strong>
-            {count > 1 ? "belong" : "belongs"} to a kit.
-          </>
-        ),
-        description:
-          "Scan the kit to take all of it, or scan another unit of the same model. Sending one member out on its own would split the kit.",
-        onResolve: () => removeAssetsFromList(kitMemberScanIds),
-      },
-      {
-        id: "invalid-codes",
-        condition: invalidCodeQrIds.length > 0,
-        count: invalidCodeQrIds.length,
-        message: (count: number) => (
-          <>
-            <strong>{`${count} QR code${count > 1 ? "s" : ""}`}</strong>{" "}
-            {count > 1 ? "are" : "is"} invalid.
-          </>
-        ),
-        onResolve: () => removeItemsFromList(invalidCodeQrIds),
-      },
-    ],
+  // The list is derived in a pure builder so its ids can be pinned by a
+  // test; see `fulfil-reservations-blockers.test.tsx`. Codes that resolved to
+  // nothing are parked with the unmatched rows so their row still mounts, and
+  // block there.
+  const { blockerConfigs } = buildFulfilReservationsBlockers({
+    items,
+    kitMemberScanIds,
+    sentOutAssetKitIds,
+    removeAssetsFromList,
+    removeItemsFromList,
   });
+  const [hasBlockers, Blockers] = createBlockers({ blockerConfigs });
 
   // Early return AFTER all hooks so the hook order stays stable
   // across renders (React rules of hooks). The session only turns

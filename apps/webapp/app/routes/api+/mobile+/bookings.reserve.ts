@@ -13,7 +13,13 @@ import {
   assertMobileCanUseBookings,
 } from "~/modules/api/mobile-auth.server";
 import { parseMobileBody } from "~/modules/api/mobile-body.server";
+import { isOthersDraft } from "~/modules/booking/draft-visibility";
 import {
+  MOBILE_OUT_OF_SERVICE_STATUS,
+  mobileOutOfServiceRefusalFrom,
+} from "~/modules/api/mobile-out-of-service.server";
+import {
+  assertBookingDeparturesAreInService,
   getBookingFlags,
   reserveBooking,
 } from "~/modules/booking/service.server";
@@ -98,6 +104,7 @@ export async function action({ request }: ActionFunctionArgs) {
       select: {
         id: true,
         status: true,
+        creatorId: true,
         name: true,
         description: true,
         from: true,
@@ -119,9 +126,13 @@ export async function action({ request }: ActionFunctionArgs) {
       );
     }
 
-    // A caller who does not write every booking may only reserve bookings
-    // they are the custodian of.
-    if (!access.bookings.writeAll && booking.custodianUserId !== user.id) {
+    // Someone else's draft is out of reach for every role. Otherwise a caller
+    // who does not write every booking may only reserve bookings they are the
+    // custodian of.
+    if (
+      isOthersDraft({ booking, userId: user.id }) ||
+      (!access.bookings.writeAll && booking.custodianUserId !== user.id)
+    ) {
       throw new ShelfError({
         cause: null,
         message: "You can only reserve your own bookings.",
@@ -211,6 +222,19 @@ export async function action({ request }: ActionFunctionArgs) {
         label: "Booking",
         status: 400,
         shouldBeCaptured: false,
+      });
+    }
+
+    // An out-of-service asset, or a kit holding one, is refused before the
+    // generic answer below, with the guard's own sentence: it names the asset
+    // and the way out, which "unavailable" would not for an asset that is
+    // both. `reserveBooking` asks again inside its transaction.
+    if (flags.hasOutOfServiceAssets) {
+      await assertBookingDeparturesAreInService({
+        bookingId: booking.id,
+        organizationId,
+        action: "reserve",
+        actorUserId: userId,
       });
     }
 
@@ -314,6 +338,15 @@ export async function action({ request }: ActionFunctionArgs) {
       isPendingApproval: reserved.approvedAt === null,
     });
   } catch (cause) {
+    // An out-of-service refusal keeps the guard's own sentence and its
+    // machine-readable `reason`, whatever the service wrapped it in.
+    const outOfServiceRefusal = mobileOutOfServiceRefusalFrom(cause);
+    if (outOfServiceRefusal) {
+      return data(
+        { error: outOfServiceRefusal },
+        { status: MOBILE_OUT_OF_SERVICE_STATUS }
+      );
+    }
     const reason = makeShelfError(cause, { userId });
     // why: message-only by contract. The companion's shared API client
     // flattens every response to `json.error.message` (lib/api/client.ts) and

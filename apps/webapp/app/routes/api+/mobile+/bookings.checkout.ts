@@ -11,6 +11,10 @@ import {
 } from "~/modules/api/mobile-auth.server";
 import { parseMobileBody } from "~/modules/api/mobile-body.server";
 import {
+  MOBILE_OUT_OF_SERVICE_STATUS,
+  mobileOutOfServiceRefusalFrom,
+} from "~/modules/api/mobile-out-of-service.server";
+import {
   mobileSourceLocationsSchema,
   sourceSubmissionFromRecord,
 } from "~/modules/booking/checkout-source-location";
@@ -85,6 +89,7 @@ export async function action({ request }: ActionFunctionArgs) {
         to: true,
         creatorId: true,
         custodianUserId: true,
+        status: true,
       },
     });
 
@@ -98,9 +103,9 @@ export async function action({ request }: ActionFunctionArgs) {
     // Cross-user IDOR guard: SELF_SERVICE holds `booking:checkout` in the
     // permission map, so the role gate above passes for ANY booking id in the
     // organization. They may only check out bookings they created or are
-    // custodian of. No-op when `access.bookings.writeAll`. `checkoutBooking`
-    // does not check ownership itself, so without this the route is more
-    // permissive than web. Mirrors the guard on bookings.fulfil-and-checkout.ts.
+    // custodian of; `writeAll` skips only that check, and someone else's draft
+    // is refused to every role. `checkoutBooking` does not check ownership
+    // itself, so without this the route is more permissive than web. Mirrors the guard on bookings.fulfil-and-checkout.ts.
     const { access } = await getMobileUserContext(user.id, organizationId);
     validateBookingOwnership({
       booking: existingBooking,
@@ -173,6 +178,15 @@ export async function action({ request }: ActionFunctionArgs) {
       },
     });
   } catch (cause) {
+    // An out-of-service refusal keeps the guard's own sentence and its
+    // machine-readable `reason`, whatever the service wrapped it in.
+    const outOfServiceRefusal = mobileOutOfServiceRefusalFrom(cause);
+    if (outOfServiceRefusal) {
+      return data(
+        { error: outOfServiceRefusal },
+        { status: MOBILE_OUT_OF_SERVICE_STATUS }
+      );
+    }
     const reason = makeShelfError(cause);
     return data(
       { error: { message: reason.message } },

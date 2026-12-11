@@ -37,10 +37,15 @@ const EXPECTED_ASSIGN_IDS = [
   "kits-checked-out",
   "assets-archived",
   "kits-only-archived",
+  "assets-out-of-service",
+  "kits-with-out-of-service-assets",
   "invalid-codes",
 ];
 
-/** Every blocker the release drawer declares, in order. */
+/**
+ * Every blocker the release drawer declares, in order. Never an out-of-service
+ * one: anything already running on such an asset may end.
+ */
 const EXPECTED_RELEASE_IDS = [
   "qty-held-via-kit",
   "qty-nothing-held",
@@ -142,11 +147,14 @@ function kitItem(
     status = "AVAILABLE",
     memberStatuses = [],
     memberArchivedAt = [],
+    memberOutOfServiceAt = [],
   }: {
     status?: string;
     memberStatuses?: string[];
     /** Per member, in `memberStatuses` order; missing means active. */
     memberArchivedAt?: (string | null)[];
+    /** Per member, in `memberStatuses` order; missing means in service. */
+    memberOutOfServiceAt?: (string | null)[];
   } = {}
 ) {
   return {
@@ -155,7 +163,13 @@ function kitItem(
       id,
       status,
       assetKits: memberStatuses.map((s, i) => ({
-        asset: { status: s, archivedAt: memberArchivedAt[i] ?? null },
+        asset: {
+          id: `${id}-m${i}`,
+          title: `${id} member ${i}`,
+          status: s,
+          archivedAt: memberArchivedAt[i] ?? null,
+          outOfServiceAt: memberOutOfServiceAt[i] ?? null,
+        },
       })),
     } as never,
   };
@@ -371,10 +385,79 @@ describe("buildAssignCustodyBlockers", () => {
   });
 });
 
+describe("buildAssignCustodyBlockers: out of service", () => {
+  const OUT = "2026-11-20T09:00:00.000Z";
+
+  it("assets-out-of-service: an out-of-service asset, which still reads AVAILABLE", () => {
+    const built = build("assign", {
+      qr1: assetItem({ id: "a1", outOfServiceAt: new Date(OUT) }),
+      qr2: assetItem({ id: "a2" }),
+    });
+    expect(activeIds(built)).toEqual(["assets-out-of-service"]);
+    built.blockerConfigs
+      .find((b) => b.id === "assets-out-of-service")
+      ?.onResolve();
+    expect(removedBy(built.removeAssetsFromList)).toEqual(["a1"]);
+  });
+
+  it("assets-out-of-service: an asset that is also archived raises only the archived blocker", () => {
+    const built = build("assign", {
+      qr1: assetItem({
+        id: "a1",
+        archivedAt: new Date(OUT),
+        outOfServiceAt: new Date(OUT),
+      }),
+    });
+    expect(activeIds(built)).toEqual(["assets-archived"]);
+  });
+
+  it("kits-with-out-of-service-assets: one member out of service refuses the whole kit", () => {
+    const built = build("assign", {
+      qr1: kitItem("k1", {
+        memberStatuses: ["AVAILABLE", "AVAILABLE"],
+        memberOutOfServiceAt: [null, OUT],
+      }),
+      qr2: kitItem("k2", { memberStatuses: ["AVAILABLE"] }),
+    });
+    expect(activeIds(built)).toEqual(["kits-with-out-of-service-assets"]);
+    built.blockerConfigs
+      .find((b) => b.id === "kits-with-out-of-service-assets")
+      ?.onResolve();
+    expect(removedBy(built.removeItemsFromList)).toEqual(["qr1"]);
+  });
+
+  it("kits-with-out-of-service-assets: an archived out-of-service member is left out, like any archived member", () => {
+    const built = build("assign", {
+      qr1: kitItem("k1", {
+        memberStatuses: ["AVAILABLE", "AVAILABLE"],
+        memberArchivedAt: [OUT, null],
+        memberOutOfServiceAt: [OUT, null],
+      }),
+    });
+    expect(activeIds(built)).toEqual([]);
+  });
+});
+
 describe("buildReleaseCustodyBlockers", () => {
   it("declares exactly the blockers this suite covers", () => {
     const built = build("release", {});
     expect(built.blockerConfigs.map((b) => b.id)).toEqual(EXPECTED_RELEASE_IDS);
+  });
+
+  it("raises nothing for an out-of-service asset or kit member being released", () => {
+    const built = build("release", {
+      qr1: assetItem({
+        id: "a1",
+        status: "IN_CUSTODY",
+        outOfServiceAt: new Date("2026-11-20T09:00:00.000Z"),
+      }),
+      qr2: kitItem("k1", {
+        status: "IN_CUSTODY",
+        memberStatuses: ["IN_CUSTODY"],
+        memberOutOfServiceAt: ["2026-11-20T09:00:00.000Z"],
+      }),
+    });
+    expect(activeIds(built)).toEqual([]);
   });
 
   it("raises nothing for a healthy scan", () => {

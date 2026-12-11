@@ -13,6 +13,10 @@ import {
 } from "~/modules/api/mobile-auth.server";
 import { parseMobileBody } from "~/modules/api/mobile-body.server";
 import {
+  MOBILE_OUT_OF_SERVICE_STATUS,
+  mobileOutOfServiceRefusalFrom,
+} from "~/modules/api/mobile-out-of-service.server";
+import {
   mobileSourceLocationsSchema,
   sourceSubmissionFromRecord,
 } from "~/modules/booking/checkout-source-location";
@@ -115,6 +119,7 @@ export async function action({ request }: ActionFunctionArgs) {
         to: true,
         creatorId: true,
         custodianUserId: true,
+        status: true,
       },
     });
 
@@ -128,8 +133,8 @@ export async function action({ request }: ActionFunctionArgs) {
     // Cross-user IDOR guard: SELF_SERVICE/BASE hold `booking:checkout` in the
     // permission map, so the role gate above passes for ANY booking id they
     // send. They may only fulfil + check out bookings they created or are
-    // custodian of. No-op when `access.bookings.writeAll`. Web enforces the
-    // equivalent via `validateBookingOwnership` in the fulfil-and-checkout
+    // custodian of; `writeAll` skips only that check, and someone else's draft
+    // is refused to every role. Web enforces the equivalent via `validateBookingOwnership` in the fulfil-and-checkout
     // loader and action, and `fulfilAndCheckOut` does NOT check ownership
     // itself (unlike the scan-add path, whose guard lives in `processBooking`),
     // so without this the mobile route would be more permissive than web.
@@ -199,6 +204,15 @@ export async function action({ request }: ActionFunctionArgs) {
       remainingCount: result.remainingAssetCount,
     });
   } catch (cause) {
+    // An out-of-service refusal keeps the guard's own sentence and its
+    // machine-readable `reason`, whatever the service wrapped it in.
+    const outOfServiceRefusal = mobileOutOfServiceRefusalFrom(cause);
+    if (outOfServiceRefusal) {
+      return data(
+        { error: outOfServiceRefusal },
+        { status: MOBILE_OUT_OF_SERVICE_STATUS }
+      );
+    }
     const reason = makeShelfError(cause);
     return data(
       { error: { message: reason.message } },

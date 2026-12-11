@@ -30,6 +30,8 @@ vi.mock("~/database/db.server", () => ({
     asset: {
       findMany: vi.fn(),
       count: vi.fn(),
+      // why: the inventory KPIs count assets per status with groupBy.
+      groupBy: vi.fn(),
     },
     category: {
       findMany: vi.fn(),
@@ -60,6 +62,7 @@ import { db } from "~/database/db.server";
 import { buildReportAssetFilter } from "./asset-filter";
 import {
   assetDistributionReport,
+  assetInventoryReport,
   bookingComplianceReport,
   overdueItemsReport,
 } from "./helpers.server";
@@ -798,6 +801,7 @@ describe("assetDistributionReport — quantity-aware bucket values", () => {
         categoryId: null,
         assetModelId: null,
         status: "AVAILABLE",
+        outOfServiceAt: null,
         valuation: 1.5,
         quantity: 100,
         assetLocations: [
@@ -925,6 +929,150 @@ describe("assetDistributionReport — quantity-aware bucket values", () => {
     // Category/location counts come from the filtered rows, not org totals.
     expect(vi.mocked(db.category.count)).not.toHaveBeenCalled();
     expect(vi.mocked(db.location.count)).not.toHaveBeenCalled();
+  });
+});
+
+describe("assetDistributionReport: status buckets under the display rule", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    // why: the headline KPIs are not the subject; fixed results keep them
+    // stable while the status buckets read asset.findMany.
+    vi.mocked(db.$queryRaw).mockResolvedValue([{ total: 0 }] as never);
+    vi.mocked(db.asset.count).mockResolvedValue(4 as never);
+    vi.mocked(db.category.count).mockResolvedValue(0 as never);
+    vi.mocked(db.location.count).mockResolvedValue(0 as never);
+    vi.mocked(db.category.findMany).mockResolvedValue([] as never);
+    vi.mocked(db.assetModel.findMany).mockResolvedValue([] as never);
+  });
+
+  it("counts an unheld out-of-service asset as Out of service and a held one in its status", async () => {
+    const asset = (
+      id: string,
+      status: string,
+      outOfServiceAt: Date | null,
+      valuation: number
+    ) => ({
+      id,
+      categoryId: null,
+      assetModelId: null,
+      status,
+      outOfServiceAt,
+      valuation,
+      quantity: null,
+      assetLocations: [],
+    });
+    const since = new Date("2026-11-20T09:00:00.000Z");
+    vi.mocked(db.asset.findMany).mockResolvedValue([
+      asset("a1", "AVAILABLE", null, 10),
+      asset("a2", "AVAILABLE", since, 20),
+      asset("a3", "IN_CUSTODY", since, 30),
+      asset("a4", "IN_CUSTODY", null, 40),
+    ] as never);
+
+    const result = await assetDistributionReport({
+      organizationId: "org-1",
+      currency: "USD",
+    });
+
+    const byStatus = result.distributionBreakdown!.byStatus;
+    expect(
+      byStatus.map(({ id, groupName, assetCount, totalValue }) => ({
+        id,
+        groupName,
+        assetCount,
+        totalValue,
+      }))
+    ).toEqual([
+      {
+        id: "IN_CUSTODY",
+        groupName: "In Custody",
+        assetCount: 2,
+        totalValue: 70,
+      },
+      {
+        id: "AVAILABLE",
+        groupName: "Available",
+        assetCount: 1,
+        totalValue: 10,
+      },
+      {
+        id: "OUT_OF_SERVICE",
+        groupName: "Out of service",
+        assetCount: 1,
+        totalValue: 20,
+      },
+    ]);
+    // A partition: the buckets add up to every asset in the report.
+    expect(byStatus.reduce((sum, b) => sum + b.assetCount, 0)).toBe(4);
+    // The "Out of service" link opens every out-of-service asset, the held
+    // one too, so only that bucket's link says the list can be longer.
+    expect(byStatus.map(({ id, linkTitle }) => ({ id, linkTitle }))).toEqual([
+      { id: "IN_CUSTODY", linkTitle: undefined },
+      { id: "AVAILABLE", linkTitle: undefined },
+      {
+        id: "OUT_OF_SERVICE",
+        linkTitle:
+          "View every out-of-service asset, including those in custody or checked out",
+      },
+    ]);
+  });
+});
+
+describe("assetInventoryReport: status KPIs under the display rule", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(db.$queryRaw).mockResolvedValue([{ total: 0 }] as never);
+    vi.mocked(db.asset.count).mockResolvedValue(10 as never);
+    vi.mocked(db.asset.findMany).mockResolvedValue([] as never);
+    // why: the groupBy result is the database's answer; the partition of the
+    // two answers into KPIs is the subject. The in-service query is the one
+    // whose `outOfServiceAt` is null.
+    vi.mocked(db.asset.groupBy).mockImplementation(((args: {
+      where: { AND: { outOfServiceAt?: unknown }[] };
+    }) => {
+      const inService = args.where.AND[1]?.outOfServiceAt === null;
+      return Promise.resolve(
+        inService
+          ? [
+              { status: "AVAILABLE", _count: { id: 4 } },
+              { status: "IN_CUSTODY", _count: { id: 2 } },
+            ]
+          : [
+              { status: "AVAILABLE", _count: { id: 3 } },
+              { status: "IN_CUSTODY", _count: { id: 1 } },
+            ]
+      );
+    }) as never);
+  });
+
+  it("adds an Out of service count taken out of Available; In custody keeps its out-of-service member", async () => {
+    const result = await assetInventoryReport({
+      organizationId: "org-1",
+      currency: "USD",
+    });
+
+    const kpi = (id: string) => result.kpis.find((k) => k.id === id)?.rawValue;
+    expect(kpi("available_count")).toBe(4);
+    expect(kpi("in_custody_count")).toBe(3);
+    expect(kpi("out_of_service_count")).toBe(3);
+    expect(
+      result.kpis.find((k) => k.id === "out_of_service_count")?.label
+    ).toBe("Out of service");
+
+    // Both status counts read active assets only, one per side of the state.
+    const wheres = vi
+      .mocked(db.asset.groupBy)
+      .mock.calls.map((call) => (call[0] as { where: unknown }).where);
+    expect(wheres).toEqual([
+      {
+        AND: [expect.anything(), { outOfServiceAt: null }],
+        archivedAt: null,
+      },
+      {
+        AND: [expect.anything(), { outOfServiceAt: { not: null } }],
+        archivedAt: null,
+      },
+    ]);
   });
 });
 

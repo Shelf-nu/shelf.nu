@@ -23,6 +23,9 @@ const dbMocks = vi.hoisted(() => {
       update: vi.fn(),
       // why: action counts archived assets to block custody on them (issue #382).
       count: vi.fn().mockResolvedValue(0),
+      // why: the action reads which assets are out of service, before and
+      // inside its transaction, to refuse custody on them; none here.
+      findMany: vi.fn().mockResolvedValue([]),
       // why: the status guard now rides on the UPDATE itself
       // (`status: { not: CHECKED_OUT }`), so the action claims the asset with
       // `updateMany` and branches on the returned count. Default to a hit.
@@ -72,6 +75,7 @@ vi.mock("~/database/db.server", () => ({
       update: dbMocks.asset.update,
       count: dbMocks.asset.count,
       findFirst: dbMocks.asset.findFirst,
+      findMany: dbMocks.asset.findMany,
       updateMany: dbMocks.asset.updateMany,
     },
     teamMember: {
@@ -100,6 +104,7 @@ vi.mock("~/database/db.server", () => ({
           // why: `findFirst` runs only on the rejection path, to name the
           // asset in the conflict message.
           findFirst: dbMocks.asset.findFirst,
+          findMany: dbMocks.asset.findMany,
           updateMany: dbMocks.asset.updateMany,
         },
       })

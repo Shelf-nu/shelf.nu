@@ -85,6 +85,7 @@ import { enforceUserRateLimit } from "~/utils/rate-limit.server";
 const DRAFT_BOOKING = {
   id: "booking-1",
   status: "DRAFT",
+  creatorId: "user-1",
   name: "Camera kit",
   description: null,
   from: new Date("2030-06-03T09:00:00.000Z"),
@@ -180,6 +181,22 @@ describe("POST /api/mobile/bookings/reserve forwards the caller's approval setti
       );
     }
   );
+
+  it.each([
+    ["an ADMIN", OrganizationRoles.ADMIN],
+    ["its custodian", OrganizationRoles.BASE],
+  ])("refuses %s a draft someone else created", async (_label, role) => {
+    vi.mocked(getMobileUserContext).mockResolvedValue(
+      mobileUserContext({ roles: [role] }) as never
+    );
+    vi.mocked(db.booking.findFirst).mockResolvedValue({
+      ...DRAFT_BOOKING,
+      creatorId: "someone-else",
+    } as never);
+
+    expect((await reserve()).status).toBe(403);
+    expect(reserveBooking).not.toHaveBeenCalled();
+  });
 
   it("reports what the reservation became, from the write", async () => {
     vi.mocked(getMobileUserContext).mockResolvedValue(
