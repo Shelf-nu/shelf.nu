@@ -154,7 +154,17 @@ export function useNotificationCountListener() {
           live: current,
           organizationId: orgId ?? "",
         });
-        if (answer.organizationId === orgId && answer.count > shown) {
+        // A rise is only measured from a count the server really read. A
+        // failed layout read sends 0 with time 0; with no live count for
+        // this workspace either, the answer is the first real count, not a
+        // rise. It is still stored below, so the sidebar shows it.
+        const hasBaseline =
+          loader.countedAt > 0 || current?.organizationId === orgId;
+        if (
+          hasBaseline &&
+          answer.organizationId === orgId &&
+          answer.count > shown
+        ) {
           setLatestCreatedAt((newest) => Math.max(newest, answer.countedAt));
         }
       }
