@@ -79,6 +79,10 @@ import {
   outOfServiceQuantityTrackedRefusal,
   reinstatedOutOfServiceSentence,
   toOutOfServiceDateString,
+  PROBLEM_REPORT_LABELS,
+  PROBLEM_REPORT_MESSAGES,
+  problemReportPrompt,
+  problemReportSentMessage,
 } from "./index.js";
 
 /** The tones both apps know how to resolve. Adding one means touching both. */
@@ -1292,5 +1296,55 @@ test("out-of-service wording carries no dashes", () => {
   assert.equal(sentences.length, 45);
   for (const text of sentences) {
     assert.doesNotMatch(text, /[\u2013\u2014]/);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Report an issue
+// ---------------------------------------------------------------------------
+
+test("the problem report length messages name the bounds the way people write numbers", () => {
+  assert.equal(
+    PROBLEM_REPORT_MESSAGES.TOO_SHORT,
+    "Describe the issue in at least 3 characters."
+  );
+  assert.equal(
+    PROBLEM_REPORT_MESSAGES.TOO_LONG,
+    "Keep the description to 1,000 characters or fewer."
+  );
+});
+
+test("the problem report prompt names who is told, up to the asset's name", () => {
+  assert.equal(
+    problemReportPrompt("owners, administrators and managers"),
+    "Tell the owners, administrators and managers of this workspace what is wrong with"
+  );
+});
+
+test("the problem report confirmation says who is emailed, or that nobody is", () => {
+  assert.equal(
+    problemReportSentMessage({
+      emailed: true,
+      audience: "owners, administrators and managers",
+    }),
+    "The issue is saved in the asset's history and is being emailed to the owners, administrators and managers of this workspace."
+  );
+  assert.equal(
+    problemReportSentMessage({ emailed: false, audience: "owners" }),
+    "The issue is saved in the asset's history. No email was sent."
+  );
+});
+
+test("problem report wording carries no dashes", () => {
+  const sentences = [
+    ...Object.values(PROBLEM_REPORT_LABELS),
+    ...Object.values(PROBLEM_REPORT_MESSAGES),
+    problemReportPrompt("owners"),
+    problemReportSentMessage({ emailed: true, audience: "owners" }),
+    problemReportSentMessage({ emailed: false, audience: "owners" }),
+  ];
+  assert.equal(sentences.length, 13);
+  for (const text of sentences) {
+    assert.doesNotMatch(text, /[–—]/);
   }
 });
