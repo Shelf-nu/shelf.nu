@@ -27,7 +27,7 @@
  */
 
 import { type ReactNode } from "react";
-import { auditCountLabel } from "@shelf/labels";
+import { auditCountLabel, isOutOfService } from "@shelf/labels";
 import {
   type AuditAssetMeta,
   type AuditScannedItem,
@@ -49,6 +49,7 @@ import {
   Tr,
 } from "~/components/scanner/drawer/generic-item-row";
 import { Button } from "~/components/shared/button";
+import type { AssetFromQr } from "~/routes/api+/get-scanned-item.$qrId";
 import { resolveScannedExpectedness } from "~/utils/audit-scan-expectedness";
 import { tw } from "~/utils/tw";
 import { AUDIT_KIT_REJECTED_MESSAGE } from "./audit-blockers";
@@ -62,6 +63,28 @@ const assetTypeBadgeClass = tw(
   "rounded-md border border-gray-200",
   "text-xs text-gray-700"
 );
+
+/** The scanned asset's columns the row's archived and out-of-service badges read. */
+type ScannedAssetServiceState = Pick<
+  AssetFromQr,
+  "archivedAt" | "outOfServiceAt"
+>;
+
+/**
+ * Which of the archived and out-of-service badges a scanned asset row shows.
+ * An archived asset still counts in an audit (it is physically somewhere),
+ * and so does an out-of-service one; archived wins, as on every badge.
+ *
+ * @param asset - The scanned asset, as the scanned-item lookup answers
+ * @returns Whether each badge shows
+ */
+export function scannedAssetServiceBadges(asset: ScannedAssetServiceState): {
+  archived: boolean;
+  outOfService: boolean;
+} {
+  const archived = Boolean(asset.archivedAt);
+  return { archived, outOfService: !archived && isOutOfService(asset) };
+}
 
 /** Props for {@link AuditItemRow}. */
 type AuditItemRowProps = {
@@ -167,12 +190,13 @@ export function AuditItemRow({
             ? data.auditImagesCount
             : 0);
 
+        const serviceBadges = isAsset
+          ? scannedAssetServiceBadges(data)
+          : { archived: false, outOfService: false };
+
         const availabilityConfigs = [
-          // An archived asset still counts in an audit (it is physically
-          // somewhere); the badge says it is out of service.
-          assetLabelPresets.archivedInAudit(
-            isAsset && "archivedAt" in data && !!data.archivedAt
-          ),
+          assetLabelPresets.archivedInAudit(serviceBadges.archived),
+          assetLabelPresets.outOfService(serviceBadges.outOfService, "audit"),
           {
             condition: isExpected,
             badgeText: "Expected",

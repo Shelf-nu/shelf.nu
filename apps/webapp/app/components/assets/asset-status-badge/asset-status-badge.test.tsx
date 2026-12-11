@@ -31,17 +31,23 @@
  *  - A checked-out INDIVIDUAL asset links the booking that `ongoing-booking`
  *    names when it opens for the viewer, names it without a link when it
  *    does not, and shows no booking when that route answers `booking: null`.
+ *  - Out of service: replaces Available, sits as a chip beside a held or
+ *    booking-context status, loses to Archived, hides "Not bookable", and the
+ *    hover card lists reason, since and the bare expected-back date (marked
+ *    Overdue once passed). Fields a query never fetched throw.
  *
  * @see {@link file://./asset-status-badge.tsx}
  */
 
 import type { ReactNode } from "react";
 import { act, render, screen, fireEvent } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 import type { OngoingBookingPayload } from "~/routes/api+/assets.$assetId.ongoing-booking";
 import { AssetStatusBadge } from "./asset-status-badge";
+import type { OutOfServiceFields } from "./out-of-service-fields";
 import type { QuantityAwareAsset, QuantityBreakdown } from "./quantity-data";
 
 /**
@@ -89,16 +95,30 @@ vi.mock("~/hooks/use-api-query", () => ({
 // why: `DateS` reads the user's format preferences from the root loader data,
 // which this component test does not mount. The dates are not under test.
 vi.mock("~/components/shared/date", () => ({
+  // Prints what it was handed, so a test can tell a bare calendar date from an
+  // instant
   DateS: ({ date }: { date: Date | string }) => (
-    <span>{new Date(date).toISOString()}</span>
+    <span>{date instanceof Date ? date.toISOString() : date}</span>
   ),
 }));
 
 vi.mock("../../shared/hover-card", () => ({
   HoverCard: ({ children }: { children: ReactNode }) => <>{children}</>,
   HoverCardTrigger: ({ children }: { children: ReactNode }) => <>{children}</>,
-  HoverCardContent: ({ children }: { children: ReactNode }) => <>{children}</>,
+  HoverCardContent: ({ children }: { children: ReactNode }) => (
+    <div data-testid="hover-card">{children}</div>
+  ),
 }));
+
+// why: the out-of-service details read the viewer's time zone from the root
+// loader, which this component test does not mount. Pinned to UTC so "today"
+// follows the pinned clock below.
+vi.mock("~/hooks/use-format-prefs", () => ({
+  useFormatPrefs: () => ({ timeZone: "UTC" }),
+}));
+
+/** An asset in service, as every query that feeds the badge returns it. */
+const IN_SERVICE = { at: null, reason: null, until: null };
 
 beforeEach(() => {
   apiQueryCalls.length = 0;
@@ -163,6 +183,8 @@ describe("AssetStatusBadge", () => {
           id="asset-qt-1"
           status="AVAILABLE"
           availableToBook
+          isArchived={false}
+          outOfService={IN_SERVICE}
           suppressQtyAware
           asset={makeQtAssetWithCustodyElsewhere()}
         />
@@ -187,6 +209,8 @@ describe("AssetStatusBadge", () => {
           id="asset-qt-2"
           status="PARTIALLY_CHECKED_OUT_QTY"
           availableToBook
+          isArchived={false}
+          outOfService={IN_SERVICE}
           suppressQtyAware
           asset={makeQtAssetWithCustodyElsewhere()}
         />
@@ -206,6 +230,8 @@ describe("AssetStatusBadge", () => {
           id="asset-qt-3"
           status="AVAILABLE"
           availableToBook
+          isArchived={false}
+          outOfService={IN_SERVICE}
           asset={makeQtAssetWithCustodyElsewhere()}
         />
       );
@@ -225,6 +251,8 @@ describe("AssetStatusBadge", () => {
           id="asset-qt-4"
           status="AVAILABLE"
           availableToBook
+          isArchived={false}
+          outOfService={IN_SERVICE}
           suppressQtyAware
           asset={{
             type: "QUANTITY_TRACKED",
@@ -266,6 +294,8 @@ describe("AssetStatusBadge", () => {
           id="asset-ind-1"
           status="AVAILABLE"
           availableToBook
+          isArchived={false}
+          outOfService={IN_SERVICE}
           asset={individualAsset}
         />
       );
@@ -277,6 +307,8 @@ describe("AssetStatusBadge", () => {
           id="asset-ind-1"
           status="AVAILABLE"
           availableToBook
+          isArchived={false}
+          outOfService={IN_SERVICE}
           suppressQtyAware
           asset={individualAsset}
         />
@@ -293,6 +325,8 @@ describe("AssetStatusBadge", () => {
             id="asset-idx-1"
             status="AVAILABLE"
             availableToBook
+            isArchived={false}
+            outOfService={IN_SERVICE}
             asset={{ type: "QUANTITY_TRACKED", quantity: 10 }}
             quantityBreakdown={makeIndexFigures()}
             quantityListsDeferred
@@ -335,6 +369,8 @@ describe("AssetStatusBadge", () => {
             id="asset-idx-2"
             status="AVAILABLE"
             availableToBook
+            isArchived={false}
+            outOfService={IN_SERVICE}
             asset={{ type: "QUANTITY_TRACKED", quantity: 10 }}
             quantityBreakdown={makeIndexFigures()}
             quantityListsDeferred
@@ -358,6 +394,8 @@ describe("AssetStatusBadge", () => {
             id="asset-detail-1"
             status="AVAILABLE"
             availableToBook
+            isArchived={false}
+            outOfService={IN_SERVICE}
             asset={{
               type: "QUANTITY_TRACKED",
               quantity: 10,
@@ -391,6 +429,8 @@ describe("AssetStatusBadge", () => {
             id="asset-idx-3"
             status="AVAILABLE"
             availableToBook
+            isArchived={false}
+            outOfService={IN_SERVICE}
             asset={{ type: "QUANTITY_TRACKED", quantity: 10 }}
             quantityBreakdown={makeIndexFigures()}
           />
@@ -423,6 +463,8 @@ describe("AssetStatusBadge", () => {
             id="asset-expiring-1"
             status="AVAILABLE"
             availableToBook
+            isArchived={false}
+            outOfService={IN_SERVICE}
             asset={{
               type: "QUANTITY_TRACKED",
               quantity: 10,
@@ -456,6 +498,179 @@ describe("AssetStatusBadge", () => {
     });
   });
 
+  describe("out of service", () => {
+    /** Taken out on 1 December, due back on 10 December. */
+    const OUT = {
+      at: "2026-12-01T09:30:00.000Z",
+      reason: "Lens cracked, sent for repair",
+      until: "2026-12-10T00:00:00.000Z",
+    };
+    const INDIVIDUAL = {
+      type: "INDIVIDUAL" as const,
+      quantity: 1,
+      custody: null,
+      bookingAssets: [],
+      assetKits: [],
+    };
+
+    beforeEach(() => {
+      // why: "Overdue" compares the expected-back date with today
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2026-12-05T12:00:00Z"));
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** Renders an individual asset with the given status and state. */
+    function renderBadge(props: {
+      status:
+        | "AVAILABLE"
+        | "IN_CUSTODY"
+        | "CHECKED_OUT"
+        | "PARTIALLY_CHECKED_IN";
+      outOfService?: OutOfServiceFields;
+      isArchived?: boolean;
+      availableToBook?: boolean;
+    }) {
+      return render(
+        <MemoryRouter>
+          <AssetStatusBadge
+            id="asset-oos-1"
+            status={props.status}
+            availableToBook={props.availableToBook ?? true}
+            isArchived={props.isArchived ?? false}
+            outOfService={props.outOfService ?? OUT}
+            asset={INDIVIDUAL}
+          />
+        </MemoryRouter>
+      );
+    }
+
+    it("says Out of service in place of Available, with no chip", () => {
+      renderBadge({ status: "AVAILABLE" });
+
+      expect(screen.queryByText("Available")).not.toBeInTheDocument();
+      // Once in the status slot and once as the hover card's heading
+      expect(screen.getAllByText("Out of service")).toHaveLength(2);
+      expect(screen.getByText("Lens cracked, sent for repair")).toBeVisible();
+    });
+
+    it("keeps In custody and adds the chip for an asset someone holds", () => {
+      renderBadge({ status: "IN_CUSTODY" });
+
+      expect(screen.getByText("In custody")).toBeInTheDocument();
+      // The chip and the hover card's heading
+      expect(screen.getAllByText("Out of service")).toHaveLength(2);
+    });
+
+    it("keeps Checked out and adds the chip", () => {
+      renderBadge({ status: "CHECKED_OUT" });
+
+      expect(screen.getByText("Checked out")).toBeInTheDocument();
+      expect(screen.getAllByText("Out of service")).toHaveLength(2);
+    });
+
+    it("keeps a booking-context status and adds the chip", () => {
+      renderBadge({ status: "PARTIALLY_CHECKED_IN" });
+
+      expect(screen.getByText("Already checked in")).toBeInTheDocument();
+      expect(screen.getAllByText("Out of service")).toHaveLength(2);
+    });
+
+    it("shows Archived alone for an archived asset that is out of service", () => {
+      renderBadge({ status: "AVAILABLE", isArchived: true });
+
+      expect(screen.getByText("Archived")).toBeInTheDocument();
+      expect(screen.queryByText("Out of service")).not.toBeInTheDocument();
+    });
+
+    it("leaves Not bookable out for an out-of-service asset, and shows it otherwise", () => {
+      const { unmount } = renderBadge({
+        status: "AVAILABLE",
+        availableToBook: false,
+      });
+      expect(screen.queryByText("Not bookable")).not.toBeInTheDocument();
+      unmount();
+
+      renderBadge({
+        status: "AVAILABLE",
+        availableToBook: false,
+        outOfService: IN_SERVICE,
+      });
+      expect(screen.getByText("Available")).toBeInTheDocument();
+      expect(screen.getByText("Not bookable")).toBeInTheDocument();
+    });
+
+    it("takes keyboard focus when its hover card has details, and not when it has none", async () => {
+      const user = userEvent.setup();
+      const { unmount } = renderBadge({ status: "IN_CUSTODY" });
+
+      // Focus is what opens the hover card for a keyboard user.
+      await user.tab();
+      expect(document.activeElement).toHaveTextContent(
+        /^In custodyOut of service$/
+      );
+      unmount();
+
+      renderBadge({ status: "AVAILABLE", outOfService: IN_SERVICE });
+      await user.tab();
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it("lists the reason, since and the bare expected-back date", () => {
+      renderBadge({ status: "AVAILABLE" });
+
+      const card = screen.getByTestId("hover-card");
+      expect(card).toHaveTextContent("ReasonLens cracked, sent for repair");
+      expect(card).toHaveTextContent("Since2026-12-01T09:30:00.000Z");
+      // `DateS` is mocked to print its input: the calendar date reaches it as
+      // a bare day, so no time zone can move it
+      expect(card).toHaveTextContent(/Expected back2026-12-10$/);
+    });
+
+    it("marks the expected-back date Overdue once it has passed", () => {
+      renderBadge({
+        status: "AVAILABLE",
+        outOfService: { ...OUT, until: "2026-12-04" },
+      });
+
+      expect(screen.getByTestId("hover-card")).toHaveTextContent(
+        "Expected back2026-12-04Overdue"
+      );
+    });
+
+    it("leaves the expected-back line out when no date was given", () => {
+      renderBadge({
+        status: "AVAILABLE",
+        outOfService: { ...OUT, until: null },
+      });
+
+      expect(screen.getByTestId("hover-card")).not.toHaveTextContent(
+        "Expected back"
+      );
+    });
+
+    it("throws when a caller's query did not fetch the fields", () => {
+      // why: React logs the error a render throws; the throw is the assertion
+      vi.spyOn(console, "error").mockImplementation(() => {});
+
+      expect(() =>
+        renderBadge({
+          status: "AVAILABLE",
+          outOfService: {
+            at: undefined,
+            reason: undefined,
+            until: undefined,
+          } as unknown as OutOfServiceFields,
+        })
+      ).toThrow(
+        "AssetStatusBadge for asset asset-oos-1 got no out-of-service at, reason, until"
+      );
+    });
+  });
+
   describe("ongoing booking hover card", () => {
     /** A checked-out INDIVIDUAL asset, as the asset index renders it. */
     function renderCheckedOut() {
@@ -465,6 +680,8 @@ describe("AssetStatusBadge", () => {
             id="asset-out-1"
             status="CHECKED_OUT"
             availableToBook
+            isArchived={false}
+            outOfService={IN_SERVICE}
             asset={{
               type: "INDIVIDUAL",
               quantity: 1,

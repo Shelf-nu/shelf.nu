@@ -7,6 +7,10 @@ import {
   getMobileUserContext,
 } from "~/modules/api/mobile-auth.server";
 import { mobileIdSchema } from "~/modules/api/mobile-bulk-ids.server";
+import {
+  MOBILE_OUT_OF_SERVICE_STATUS,
+  mobileOutOfServiceRefusalFrom,
+} from "~/modules/api/mobile-out-of-service.server";
 import { resolveLastAuditDateAccess } from "~/modules/asset/last-audit-date-access";
 import { resolveBookableListScope } from "~/modules/asset/list-scope.server";
 import { custodySearchScopeFor } from "~/modules/asset/search-union.server";
@@ -27,6 +31,9 @@ import {
  * consistent behavior (status updates, notes, validation).
  *
  * Body: { assetId: string, custodianId: string }
+ *
+ * An out-of-service asset answers 400 with
+ * `{ error: { message, reason: "out-of-service", outOfServiceAssetIds } }`.
  */
 export async function action({ request }: ActionFunctionArgs) {
   let userId: string | undefined;
@@ -130,6 +137,15 @@ export async function action({ request }: ActionFunctionArgs) {
 
     return data({ success: true });
   } catch (cause) {
+    // An out-of-service asset is refused with its sentence and the
+    // machine-readable reason, before anything is written.
+    const outOfService = mobileOutOfServiceRefusalFrom(cause);
+    if (outOfService) {
+      return data(
+        { error: outOfService },
+        { status: MOBILE_OUT_OF_SERVICE_STATUS }
+      );
+    }
     const reason = makeShelfError(cause, { userId });
     return data(
       { error: { message: reason.message } },

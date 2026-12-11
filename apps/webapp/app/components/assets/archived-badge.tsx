@@ -1,15 +1,18 @@
 /**
  * Archived Badge
  *
- * A small "Archived" chip shown next to an asset that has been archived
- * (soft-removed from default views, reinstatable). It is rendered ALONGSIDE
- * the normal {@link AssetStatusBadge} rather than replacing the status, because
- * archiving is orthogonal to an asset's live AVAILABLE/IN_CUSTODY/CHECKED_OUT
- * status (see issue #382 and `Asset.archivedAt`).
+ * A small "Archived" chip for an asset that has been archived (soft-removed
+ * from default views, reinstatable; issue #382 and `Asset.archivedAt`).
+ *
+ * {@link AssetStatusBadge} draws it IN PLACE of the status, with no other chip:
+ * an archived asset is frozen, so its live status or out-of-service state
+ * beside it would only ask the reader to reconcile two signals. Rows that show
+ * no status (a returned booking row, audits, reminders) draw it beside the
+ * title, where it likewise wins over the out-of-service chip.
  *
  * Used on surfaces where an archived asset still legitimately appears, e.g. the
  * "Archived" index view and historical/completed bookings, so it reads clearly
- * as out-of-circulation rather than 404-ing or silently vanishing.
+ * as frozen rather than 404-ing or silently vanishing.
  *
  * @see {@link file://./asset-status-badge/asset-status-badge.tsx}
  */

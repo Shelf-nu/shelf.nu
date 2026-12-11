@@ -40,10 +40,14 @@ import { RemovedFromKitBadge } from "./removed-from-kit-badge";
 import { ArchivedBadge } from "../assets/archived-badge";
 import { AssetCodeBadge } from "../assets/asset-code-badge";
 import { AssetImage } from "../assets/asset-image";
-import { AssetStatusBadge } from "../assets/asset-status-badge";
+import {
+  AssetStatusBadge,
+  outOfServiceFieldsOf,
+} from "../assets/asset-status-badge";
 import { ListItemTagsColumn } from "../assets/assets-index/list-item-tags-column";
 import { CategoryBadge } from "../assets/category-badge";
 import { ConsumptionTypeBadge } from "../assets/consumption-type-badge";
+import { OutOfServiceChip } from "../assets/out-of-service-chip";
 import BulkListItemCheckbox from "../list/bulk-actions/bulk-list-item-checkbox";
 import { Button } from "../shared/button";
 import { DateS } from "../shared/date";
@@ -358,9 +362,14 @@ export default function ListAssetContent({
                 {isFinished && wasCheckedOut ? (
                   <>
                     <ReturnedBadge />
-                    {/* The asset may have been archived after it came back;
-                        the row still says so (issue #382). */}
-                    {item.archivedAt ? <ArchivedBadge /> : null}
+                    {/* The asset may have been archived or taken out of
+                        service after it came back; the row still says so,
+                        archived first as everywhere (issue #382). */}
+                    {item.archivedAt ? (
+                      <ArchivedBadge />
+                    ) : item.outOfServiceAt ? (
+                      <OutOfServiceChip />
+                    ) : null}
                   </>
                 ) : (
                   <AssetStatusBadge
@@ -369,6 +378,7 @@ export default function ListAssetContent({
                     availableToBook={item.availableToBook}
                     asset={item}
                     isArchived={!!item.archivedAt}
+                    outOfService={outOfServiceFieldsOf(item)}
                     // For QT rows the resolved `contextStatus` already encodes
                     // the booking-context truth (AVAILABLE via
                     // `getBookingContextAssetStatus` for DRAFT/RESERVED, or

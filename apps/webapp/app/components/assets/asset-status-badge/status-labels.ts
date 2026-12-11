@@ -11,9 +11,11 @@
 
 import { AssetStatus } from "@prisma/client";
 import {
+  ASSET_DISPLAY_STATE_LABELS,
   ASSET_STATUS_LABELS,
   ASSET_BOOKING_PSEUDO_STATUS_LABELS,
 } from "@shelf/labels";
+import type { AssetStatusFilterValue } from "~/modules/asset/status-filter";
 import { BADGE_COLORS, type BadgeColorScheme } from "~/utils/badge-colors";
 import type { ExtendedAssetStatus } from "~/utils/booking-assets";
 
@@ -56,6 +58,20 @@ export const userFriendlyAssetStatus = (status: ExtendedAssetStatus) => {
     default:
       return ASSET_STATUS_LABELS.AVAILABLE;
   }
+};
+
+/**
+ * The words the asset status filters show for each value, the three statuses
+ * and "Out of service", as the status badge says them.
+ */
+export const ASSET_STATUS_FILTER_LABELS: Record<
+  AssetStatusFilterValue,
+  string
+> = {
+  AVAILABLE: ASSET_STATUS_LABELS.AVAILABLE,
+  IN_CUSTODY: ASSET_STATUS_LABELS.IN_CUSTODY,
+  CHECKED_OUT: ASSET_STATUS_LABELS.CHECKED_OUT,
+  OUT_OF_SERVICE: ASSET_DISPLAY_STATE_LABELS.OUT_OF_SERVICE,
 };
 
 /**

@@ -78,6 +78,7 @@ import {
   getBookingFlags,
   getDetailedPartialCheckinData,
   getDetailedPartialCheckoutData,
+  getOutOfServiceKitMembersStillToGoOut,
   removeAssets,
   reserveBooking,
   approveBooking,
@@ -88,6 +89,7 @@ import {
 import { shapeBookingAssets } from "~/modules/booking/shape-booking-assets";
 import {
   buildArchivedAssets,
+  buildOutOfServiceAssets,
   buildUnavailableAssets,
 } from "~/modules/booking/unavailable-assets";
 import {
@@ -102,6 +104,7 @@ import {
   assertQuickCheckoutAllowed,
 } from "~/modules/booking-settings/explicit-checkout";
 import { getBookingSettingsForOrganization } from "~/modules/booking-settings/service.server";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import { createNotes } from "~/modules/note/service.server";
 import { setSelectedOrganizationIdCookie } from "~/modules/organization/context.server";
 import { TAG_WITH_COLOR_SELECT } from "~/modules/tag/constants";
@@ -361,6 +364,9 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         ...ba.asset,
         bookingAssetId: ba.id,
         bookedQuantity: ba.quantity,
+        // The slice's own check-out marker: `buildOutOfServiceAssets` names
+        // an out-of-service asset only while its slice is still to go out.
+        checkedOutAt: ba.checkedOutAt,
         // Null when standalone — UI groups these as individual items
         // outside of any kit. Non-null surfaces the kit's name in the
         // detail list and groups other slices of the same kit together.
@@ -463,6 +469,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       rawKits,
       modelShortfalls,
       nextReservations,
+      outOfServiceKitMembers,
     ] = await Promise.all([
       /**
        * We need to fetch the team members for the custodian filter in sidebar.
@@ -678,6 +685,17 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
             viewer: { userId, seesAllBookings: access.bookings.seeAll },
           })
         : NO_NEXT_RESERVATIONS,
+
+      /**
+       * The out-of-service members of the kits still to go out, slice or
+       * not: `bookingFlags.hasOutOfServiceAssets` counts them, so
+       * `outOfServiceAssets` names them.
+       */
+      getOutOfServiceKitMembersStillToGoOut({
+        bookingId: booking.id,
+        organizationId,
+        slices: booking.bookingAssets,
+      }),
     ]);
 
     // Index the enriched assets for lookup during per-slice projection below.
@@ -874,6 +892,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       qtyAssetIdsInBooking.length > 0
         ? await db.consumptionLog.findMany({
             where: {
+              ...COUNTS_ON_BOOKING,
               bookingId: booking.id,
               assetId: { in: qtyAssetIdsInBooking },
               category: { in: [...BOOKING_DISPOSITION_CATEGORIES] },
@@ -886,6 +905,19 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
             },
           })
         : [];
+
+    // The check-in receipt prints a removed slice's returns in their own
+    // section, so they make the receipt available as well, even when no slice
+    // still on the booking went out.
+    const hasRemovedSliceDispositions =
+      (await db.consumptionLog.findFirst({
+        where: {
+          bookingId: booking.id,
+          removedFromBookingAt: { not: null },
+          category: { in: [...BOOKING_DISPOSITION_CATEGORIES] },
+        },
+        select: { id: true },
+      })) !== null;
 
     type DispositionBreakdown = {
       returned: number;
@@ -1309,6 +1341,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
          * case, and reads this alongside the slice markers.
          */
         hasDispositionedUnits: dispositionLogs.length > 0,
+        hasRemovedSliceDispositions,
         nextReservations,
         // Shaped view for first paint (same field names the component reads),
         // post-enriched with per-row qty disposition data (Polish-6 multi-row).
@@ -1341,6 +1374,12 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         // Names what `bookingFlags.hasArchivedAssets` refuses over, from the
         // same rows, so it adds no query either.
         archivedAssets: buildArchivedAssets(bookingAssets),
+        // Names what `bookingFlags.hasOutOfServiceAssets` refuses over: the
+        // out-of-service assets still to go out, kit members with their kit.
+        outOfServiceAssets: buildOutOfServiceAssets(
+          bookingAssets,
+          outOfServiceKitMembers
+        ),
         totalKits: view.totalKits,
         totalValue: calculateTotalValueOfAssets({
           // Each `bookingAssets` row is built from a `BookingAsset` pivot
@@ -1647,11 +1686,15 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
      * so we must not call findUniqueOrThrow before this.
      */
     if (intent === "delete") {
-      // A caller who writes every booking needs no lookup. Everyone else is
-      // held to their own bookings.
-      if (!access.bookings.writeAll) {
-        const b = await getBooking({ id, organizationId, request });
-        assertCanDeleteBooking({ access, booking: b, userId });
+      // Every role is held to the draft rule, and callers who do not write
+      // every booking also to their own bookings. A booking already gone is
+      // left to `deleteBooking` to report, so a missing row is not refused here.
+      const toDelete = await db.booking.findFirst({
+        where: { id, organizationId },
+        select: { status: true, creatorId: true, custodianUserId: true },
+      });
+      if (toDelete) {
+        assertCanDeleteBooking({ access, booking: toDelete, userId });
       }
 
       // The dialog asks for the booking's name; refuse a request that skipped
@@ -1778,7 +1821,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
      * own check, because it must not fetch the booking first. The compiler
      * confirms it: `intent` has already narrowed to exclude it.
      *
-     * No-op when `access.bookings.writeAll`.
+     * `access.bookings.writeAll` skips only the creator-or-custodian check, not the draft rule.
      */
     validateBookingOwnership({
       booking: basicBookingInfo,

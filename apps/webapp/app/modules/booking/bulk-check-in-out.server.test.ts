@@ -53,6 +53,10 @@ vi.mock("./service.server", () => ({
   checkinBooking: vi.fn(),
   getBulkBookingsWhereInput: vi.fn().mockResolvedValue({}),
   assertSelectAllWithinOwnership: vi.fn(),
+  // The batch asks this for each booking before its first write. It reads a
+  // booking's slices and their assets; no booking here holds an
+  // out-of-service asset unless a test says so.
+  assertBookingDeparturesAreInService: vi.fn().mockResolvedValue(undefined),
 }));
 
 // why: the explicit scan switches are a settings row; drive them per test.

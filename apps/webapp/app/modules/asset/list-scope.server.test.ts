@@ -90,3 +90,18 @@ describe("bookableListScopeSql", () => {
     expect(sql.sql).toContain(`scope_btm."userId" = ?`);
   });
 });
+
+describe("list scope and the out-of-service state", () => {
+  // Out of service leaves `availableToBook` alone, so a bookable asset that is
+  // out of service stays in a Base or Self service member's list, where its
+  // badge tells them it is out of service.
+  it("admits a bookable asset whatever its out-of-service state", () => {
+    const where = bookableListScopeWhere({ holderUserId: "u-1" });
+    expect(where.OR?.[0]).toEqual({ availableToBook: true });
+    expect(JSON.stringify(where)).not.toContain("outOfService");
+
+    const sql = bookableListScopeSql({ holderUserId: "u-1" });
+    expect(sql.sql).toMatch(/^\(a\."availableToBook" = true OR EXISTS/);
+    expect(sql.sql).not.toContain("outOfService");
+  });
+});

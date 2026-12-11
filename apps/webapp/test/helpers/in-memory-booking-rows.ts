@@ -10,7 +10,8 @@ export interface FakeBookingRow {
   id: string;
   status: "RESERVED" | "DRAFT";
   organizationId: string;
-  creatorId: string | null;
+  /** Never null: `Booking.creatorId` is required in the schema. */
+  creatorId: string;
   custodianUserId: string | null;
   custodianTeamMemberId: string | null;
 }

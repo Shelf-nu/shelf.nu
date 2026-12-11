@@ -44,6 +44,14 @@ vi.mock("~/database/db.server", () => ({
   },
 }));
 
+// why: the out-of-service guard has its own suites
+// (out-of-service-guard.server.test.ts and the booking start and end tables in
+// test/routes-tests). It reads kits and assets, which the model-shaped stubs
+// above are not staged for; here no scanned unit is out of service.
+vi.mock("~/modules/booking/out-of-service-guard.server", () => ({
+  assertBookingStartIsInService: vi.fn(),
+}));
+
 // why: the claim's transaction opens on the booking row, so lock order is the
 // same on every path that reaches it and the two cannot deadlock. The lock is
 // a raw `SELECT … FOR UPDATE`, which the model-shaped stubs above cannot

@@ -130,6 +130,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         to: true,
         creatorId: true,
         custodianUserId: true,
+        status: true,
       },
     });
 

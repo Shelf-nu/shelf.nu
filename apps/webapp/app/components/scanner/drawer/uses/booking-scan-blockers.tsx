@@ -26,8 +26,12 @@ import {
   invalidCodesBlocker,
   kitHasUnavailableActiveMember,
   kitIdsWithOnlyArchivedAssetsOf,
+  kitIdsWithOutOfServiceAssetsOf,
   kitsOf,
   kitsOnlyArchivedBlocker,
+  kitsWithOutOfServiceAssetsBlocker,
+  outOfServiceAssetIdsOf,
+  outOfServiceAssetsBlocker,
   qrIdsForKitIds,
 } from "./scan-blocker-helpers";
 import type { ScanBlockerRemovers, ScanBlockers } from "./scan-blocker-helpers";
@@ -264,6 +268,18 @@ export function buildAddToBookingBlockers({
       qrIdsOfKitsOnlyArchived,
       removeItemsFromList,
       "There is nothing in them to book."
+    ),
+    // Nothing new starts on an out-of-service asset, and a kit is booked
+    // whole, so one out-of-service member refuses the kit.
+    outOfServiceAssetsBlocker(
+      outOfServiceAssetIdsOf(assets),
+      removeAssetsFromList,
+      "Out-of-service assets can't be added to a booking."
+    ),
+    kitsWithOutOfServiceAssetsBlocker(
+      qrIdsForKitIds(items, kitIdsWithOutOfServiceAssetsOf(kits)),
+      removeItemsFromList,
+      "A kit is booked whole, so it can't be added while an asset in it is out of service."
     ),
     invalidCodesBlocker(errorQrIds, removeItemsFromList),
   ];

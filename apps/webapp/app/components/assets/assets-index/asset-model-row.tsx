@@ -14,6 +14,7 @@
 import { memo, useMemo } from "react";
 import type { ReactNode } from "react";
 import type { Currency } from "@prisma/client";
+import { ASSET_DISPLAY_STATE_LABELS } from "@shelf/labels";
 import type { AssetModelBucket } from "~/modules/asset-model/bucket";
 import type { AssetModelRollupRow } from "~/modules/asset-model/rollup.server";
 import { BADGE_COLORS } from "~/utils/badge-colors";
@@ -36,9 +37,12 @@ const NO_MODEL_LABEL = "No model";
 /**
  * Where this model's matching assets currently are.
  *
- * A count of asset STATUS, not of what a booking could take. The three values
- * partition the row (`in + out + in custody === assets`), so all three render
- * even at zero: a reader can add them up and get the row's own total.
+ * A count of asset STATUS, not of what a booking could take. The values
+ * partition the row (`in + out of service + out + in custody === assets`).
+ * "In", "out" and "in custody" render even at zero, so a reader can add them
+ * up and get the row's own total; "out of service" counts the out-of-service
+ * assets nobody holds (taken out of "in") and renders only when there are
+ * some, so a workspace that never uses the state sees no new line.
  *
  * One count per line, unconditionally. The cell sits in a `table-auto` column
  * whose width is decided by the content of every row at once, so a count that
@@ -54,13 +58,19 @@ const NO_MODEL_LABEL = "No model";
  * dates that define it, and `getAssetModelAvailability` is what produces it.
  *
  * `notBookable` is not part of the partition. `availableToBook` is an
- * independent flag that overlaps all three, so it renders as its own badge and
- * is never added into a total.
+ * independent flag that overlaps all of them, so it renders as its own badge
+ * and is never added into a total.
  */
 function StatusSplit({ item }: { item: AssetModelRollupRow }) {
   return (
     <div className="flex flex-col items-start gap-1 text-sm">
       <span className="font-medium text-gray-900">{item.available} in</span>
+      {item.outOfService > 0 ? (
+        <span className="text-error-700">
+          {item.outOfService}{" "}
+          {ASSET_DISPLAY_STATE_LABELS.OUT_OF_SERVICE.toLowerCase()}
+        </span>
+      ) : null}
       <span className="text-gray-500">{item.checkedOut} out</span>
       <span className="text-gray-500">{item.inCustody} in custody</span>
       {item.notBookable > 0 ? (
