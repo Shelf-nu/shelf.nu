@@ -137,7 +137,8 @@ export async function createAssetReminder({
       return reminder;
     });
 
-    await scheduleAssetReminder({
+    await scheduleSavedReminderJob({
+      organizationId,
       data: {
         reminderId: assetReminder.id,
         eventType: ASSETS_EVENT_TYPE_MAP.REMINDER,
@@ -161,6 +162,40 @@ export async function createAssetReminder({
       additionalData: { assetId, organizationId, createdById },
       shouldBeCaptured: isLikeShelfError(cause) ? cause.shouldBeCaptured : true,
     });
+  }
+}
+
+/**
+ * Queues the job for a reminder that was just created.
+ *
+ * The reminder row is committed before this runs, so a queue failure must not
+ * fail the request: the user would see an error for a reminder that exists,
+ * and a retry would create a duplicate. The failure is logged (and reported to
+ * Sentry) and the request carries on. Edits, workers and the recurrence chain
+ * call {@link scheduleAssetReminder} directly, which throws.
+ *
+ * @param args - The arguments {@link scheduleAssetReminder} takes, plus the
+ * reminder's workspace for the log
+ */
+async function scheduleSavedReminderJob({
+  organizationId,
+  ...args
+}: Parameters<typeof scheduleAssetReminder>[0] & {
+  organizationId: AssetReminder["organizationId"];
+}) {
+  try {
+    // The new row names no job, so a queued job runs even if storing its id
+    // fails: keep it rather than leave the reminder with no job.
+    await scheduleAssetReminder({ ...args, withdrawOnWriteFailure: false });
+  } catch (cause) {
+    Logger.error(
+      new ShelfError({
+        cause,
+        message: "Failed to queue the job for a saved asset reminder",
+        additionalData: { ...args.data, when: args.when, organizationId },
+        label,
+      })
+    );
   }
 }
 
@@ -476,6 +511,11 @@ export async function editAssetReminder({
     /** Reschedule Reminder */
     await cancelAssetReminderScheduler(reminder);
     const when = new Date(alertDateTime);
+    /**
+     * The old job is already cancelled, so a queue failure here must fail the
+     * request: reporting success would leave a reminder that never fires.
+     * Retrying an edit is safe, it rewrites the same row and queues again.
+     */
     await scheduleAssetReminder({
       data: {
         reminderId: reminder.id,

@@ -277,55 +277,22 @@ export async function action({ request, context }: ActionFunctionArgs) {
       hints,
     });
 
-    // Schedule reminders if due date is set
-    if (session.dueDate && session.dueDate > new Date()) {
-      // Calculate when to send the first reminder (24h before due date)
-      const when24h = new Date(session.dueDate.getTime() - 24 * 60 * 60 * 1000);
-
-      // Only schedule if 24h reminder is in the future
-      if (when24h > new Date()) {
+    // Queue the first reminder the due date still leaves room for. The audit
+    // is already saved, so a queue failure must not fail the request: the user
+    // would see an error for an audit that exists, and starting it again would
+    // duplicate the audit and its assignment emails. scheduleNextAuditJob logs
+    // the failure (and reports it to Sentry) before it rethrows.
+    const firstReminder = session.dueDate
+      ? firstAuditReminder(session.dueDate)
+      : null;
+    if (firstReminder) {
+      try {
         await scheduleNextAuditJob({
-          data: {
-            id: session.id,
-            hints,
-            eventType: AUDIT_SCHEDULER_EVENTS_ENUM.reminder24h,
-          },
-          when: when24h,
+          data: { id: session.id, hints, eventType: firstReminder.eventType },
+          when: firstReminder.when,
         });
-      } else {
-        // If less than 24h until due date, start with appropriate reminder
-        const when4h = new Date(session.dueDate.getTime() - 4 * 60 * 60 * 1000);
-        const when1h = new Date(session.dueDate.getTime() - 1 * 60 * 60 * 1000);
-
-        if (when4h > new Date()) {
-          await scheduleNextAuditJob({
-            data: {
-              id: session.id,
-              hints,
-              eventType: AUDIT_SCHEDULER_EVENTS_ENUM.reminder4h,
-            },
-            when: when4h,
-          });
-        } else if (when1h > new Date()) {
-          await scheduleNextAuditJob({
-            data: {
-              id: session.id,
-              hints,
-              eventType: AUDIT_SCHEDULER_EVENTS_ENUM.reminder1h,
-            },
-            when: when1h,
-          });
-        } else {
-          // Already past all reminders, schedule overdue notice
-          await scheduleNextAuditJob({
-            data: {
-              id: session.id,
-              hints,
-              eventType: AUDIT_SCHEDULER_EVENTS_ENUM.overdueNotice,
-            },
-            when: session.dueDate,
-          });
-        }
+      } catch {
+        // Already logged by scheduleNextAuditJob.
       }
     }
 
@@ -345,4 +312,34 @@ export async function action({ request, context }: ActionFunctionArgs) {
     const reason = makeShelfError(cause, { userId });
     return data(error(reason), { status: reason.status });
   }
+}
+
+/**
+ * Picks the first audit reminder still in the future for a due date: 24h, 4h
+ * or 1h before it, else the overdue notice at the due date itself.
+ *
+ * @param dueDate - When the audit is due
+ * @returns The reminder to queue and when, or null when the due date has passed
+ */
+function firstAuditReminder(dueDate: Date): {
+  eventType: AUDIT_SCHEDULER_EVENTS_ENUM;
+  when: Date;
+} | null {
+  const now = Date.now();
+  if (dueDate.getTime() <= now) return null;
+
+  const HOUR = 60 * 60 * 1000;
+  const reminders = [
+    { eventType: AUDIT_SCHEDULER_EVENTS_ENUM.reminder24h, hoursBefore: 24 },
+    { eventType: AUDIT_SCHEDULER_EVENTS_ENUM.reminder4h, hoursBefore: 4 },
+    { eventType: AUDIT_SCHEDULER_EVENTS_ENUM.reminder1h, hoursBefore: 1 },
+  ];
+  for (const { eventType, hoursBefore } of reminders) {
+    const when = new Date(dueDate.getTime() - hoursBefore * HOUR);
+    if (when.getTime() > now) return { eventType, when };
+  }
+  return {
+    eventType: AUDIT_SCHEDULER_EVENTS_ENUM.overdueNotice,
+    when: dueDate,
+  };
 }
