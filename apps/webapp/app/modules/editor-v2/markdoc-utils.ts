@@ -392,9 +392,11 @@ export type SerializedEditorDocument = {
  * Serializes an editor document for a form that submits mentions.
  *
  * A mention chip becomes a numbered placeholder, `@[0]`, `@[1]`, in document
- * order, and its user id goes in `mentionUserIds` at that number. The server
- * swaps a placeholder for a mention tag only for an id the author may
- * mention.
+ * order, and its user id goes in `mentionUserIds` at that number. Chips for
+ * the same id share one number, so the list grows with the people mentioned,
+ * not with how often each is mentioned, and stays within the entry limit the
+ * server puts on it. The server swaps a placeholder for a mention tag only
+ * for an id the author may mention.
  *
  * Text the person typed can never stand for a chip. Typed text in a
  * paragraph is escaped (`@\[0\]`), but code is written as typed, so a code
@@ -435,13 +437,20 @@ export function serializeEditorDocument(
       }
     }
 
-    // Each chip, in order, takes the lowest number nobody typed.
+    // Each id, in order of its first chip, takes the lowest number nobody
+    // typed; a later chip for the same id reuses that number.
     const numbers: number[] = [];
+    const numberOfId = new Map<string, number>();
     let next = 0;
-    for (let index = 0; index < ids.length; index += 1) {
-      while (typed.has(next)) next += 1;
-      numbers.push(next);
-      next += 1;
+    for (const id of ids) {
+      let number = numberOfId.get(id);
+      if (number === undefined) {
+        while (typed.has(next)) next += 1;
+        number = next;
+        next += 1;
+        numberOfId.set(id, number);
+      }
+      numbers.push(number);
     }
     const mentionUserIds: string[] = Array.from(
       { length: numbers.length ? Math.max(...numbers) + 1 : 0 },
