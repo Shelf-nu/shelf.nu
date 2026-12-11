@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   bookingActivityHref,
+  linkedCommentKey,
   linkedCommentStep,
   readLinkedCommentId,
   readLinkedCommentParam,
@@ -51,7 +52,8 @@ test("a linked comment is opened at its row once, and a missing one leaves the t
     linkedCommentStep({
       rows,
       linkedId: "note_1",
-      openedId: null,
+      linkKey: "note_1",
+      openedKey: null,
       rowsReadFor: "note_1",
     }),
     { kind: "open", noteId: "note_1", index: 2 }
@@ -61,7 +63,8 @@ test("a linked comment is opened at its row once, and a missing one leaves the t
     linkedCommentStep({
       rows,
       linkedId: "note_1",
-      openedId: "note_1",
+      linkKey: "note_1",
+      openedKey: "note_1",
       rowsReadFor: "note_1",
     }),
     { kind: "none" }
@@ -70,7 +73,8 @@ test("a linked comment is opened at its row once, and a missing one leaves the t
     linkedCommentStep({
       rows,
       linkedId: "note_gone",
-      openedId: null,
+      linkKey: "note_gone",
+      openedKey: null,
       rowsReadFor: "note_gone",
     }),
     { kind: "missing", noteId: "note_gone" }
@@ -79,7 +83,8 @@ test("a linked comment is opened at its row once, and a missing one leaves the t
     linkedCommentStep({
       rows,
       linkedId: null,
-      openedId: null,
+      linkKey: null,
+      openedKey: null,
       rowsReadFor: null,
     }),
     {
@@ -95,7 +100,8 @@ test("a link opened onto a mounted screen waits for the rows read for it", () =>
   const waiting = linkedCommentStep({
     rows: stale,
     linkedId: "note_9",
-    openedId: "note_1",
+    linkKey: "note_9",
+    openedKey: "note_1",
     rowsReadFor: "note_1",
   });
   // Not "missing": that would close the link before its rows arrive.
@@ -106,7 +112,8 @@ test("a link opened onto a mounted screen waits for the rows read for it", () =>
     linkedCommentStep({
       rows: [{ id: "note_9" }, ...stale],
       linkedId: "note_9",
-      openedId: "note_1",
+      linkKey: "note_9",
+      openedKey: "note_1",
       rowsReadFor: "note_9",
     }),
     { kind: "open", noteId: "note_9", index: 0 }
@@ -117,8 +124,63 @@ test("a link opened onto a mounted screen waits for the rows read for it", () =>
     linkedCommentStep({
       rows: stale,
       linkedId: "note_9",
-      openedId: null,
+      linkKey: "note_9",
+      openedKey: null,
       rowsReadFor: null,
+    }),
+    { kind: "none" }
+  );
+});
+
+test("an inbox tap is its own opening, so the same comment opens again", () => {
+  assert.equal(
+    bookingActivityHref("bk_1", "note_1", 1700000000000),
+    "/(tabs)/bookings/activity?id=bk_1&comment=note_1&opening=1700000000000"
+  );
+  // No comment, nothing to open again.
+  assert.equal(
+    bookingActivityHref("bk_1", null, 1700000000000),
+    "/(tabs)/bookings/activity?id=bk_1"
+  );
+
+  const rows = [{ id: "note_2" }, { id: "note_1" }];
+  const first = linkedCommentKey("note_1", "100");
+  const second = linkedCommentKey("note_1", "200");
+  assert.notEqual(first, second);
+  assert.equal(linkedCommentKey(null, "100"), null);
+  // A link without the parameter (a push, a tapped URL) keys on the comment.
+  assert.equal(linkedCommentKey("note_1", undefined), "note_1");
+
+  // The first tap's opening was handled; the second waits for its own read,
+  // then opens the comment again.
+  assert.deepEqual(
+    linkedCommentStep({
+      rows,
+      linkedId: "note_1",
+      linkKey: second,
+      openedKey: first,
+      rowsReadFor: first,
+    }),
+    { kind: "none" }
+  );
+  assert.deepEqual(
+    linkedCommentStep({
+      rows,
+      linkedId: "note_1",
+      linkKey: second,
+      openedKey: first,
+      rowsReadFor: second,
+    }),
+    { kind: "open", noteId: "note_1", index: 1 }
+  );
+  // A refresh after that leaves the reader where they are.
+  assert.deepEqual(
+    linkedCommentStep({
+      rows,
+      linkedId: "note_1",
+      linkKey: second,
+      openedKey: second,
+      rowsReadFor: second,
     }),
     { kind: "none" }
   );

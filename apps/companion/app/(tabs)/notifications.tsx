@@ -169,7 +169,12 @@ function NotificationsContent() {
       }
       if (!bookingId) return;
       // Opens the activity at the comment, as the web row's link does.
-      pushIntoTab("/(tabs)/bookings", bookingActivityHref(bookingId, noteId));
+      // The tap's time makes this its own opening: a screen that already
+      // opened this comment scrolls to it again.
+      pushIntoTab(
+        "/(tabs)/bookings",
+        bookingActivityHref(bookingId, noteId, Date.now())
+      );
     },
     [orgId, markRead]
   );
@@ -177,7 +182,7 @@ function NotificationsContent() {
   const markAll = useCallback(async () => {
     if (!orgId || !inbox) return;
     const { listedAt } = inbox;
-    dispatch({ type: "allRead", orgId });
+    dispatch({ type: "allRead", orgId, listedAt });
     const { data } = await api.markAllNotificationsRead(orgId, listedAt);
     if (!data) {
       // The rows show what the server last said again, whether or not a

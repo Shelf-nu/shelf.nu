@@ -29,6 +29,13 @@ import { isPlainRecordId } from "./resource-path";
 /** The query parameter naming the comment to open. */
 export const BOOKING_COMMENT_PARAM = "comment";
 
+/**
+ * The route parameter that tells one opening of a comment from the next. An
+ * inbox row sets it on every tap, so tapping the row of a comment the
+ * mounted screen already opened is a new opening and scrolls there again.
+ */
+export const COMMENT_OPENING_PARAM = "opening";
+
 /** How long the linked comment stays tinted before the tint fades. */
 export const LINKED_COMMENT_HIGHLIGHT_MS = 3000;
 
@@ -70,22 +77,50 @@ export function readLinkedCommentParam(value: unknown): string | null {
  *
  * @param bookingId - The booking
  * @param noteId - The comment to open, or null for the top of the activity
+ * @param opening - Anything that differs per opening (a tap's time). Given,
+ *   the screen opens the comment again even when it already opened it; left
+ *   out, a comment is opened once per screen
  * @returns The route, e.g. `/(tabs)/bookings/activity?id=b1&comment=n1`
  */
 export function bookingActivityHref(
   bookingId: string,
-  noteId?: string | null
+  noteId?: string | null,
+  opening?: string | number
 ): `/(tabs)/bookings/activity?id=${string}` {
   const query = new URLSearchParams({ id: bookingId });
-  if (noteId) query.set(BOOKING_COMMENT_PARAM, noteId);
+  if (noteId) {
+    query.set(BOOKING_COMMENT_PARAM, noteId);
+    if (opening !== undefined) {
+      query.set(COMMENT_OPENING_PARAM, String(opening));
+    }
+  }
   return `/(tabs)/bookings/activity?id=${query.toString().slice("id=".length)}`;
+}
+
+/**
+ * The identity of one opening of a comment: the comment, and which opening
+ * of it this is. The activity screen opens (scrolls to and tints) a comment
+ * once per key.
+ *
+ * @param linkedId - The note id the screen was opened with, or null
+ * @param opening - The screen's `opening` route parameter, as the router
+ *   hands it
+ * @returns The key, or null when no comment is linked
+ */
+export function linkedCommentKey(
+  linkedId: string | null,
+  opening: unknown
+): string | null {
+  if (!linkedId) return null;
+  const first = Array.isArray(opening) ? opening[0] : opening;
+  return typeof first === "string" && first ? `${linkedId}@${first}` : linkedId;
 }
 
 /** What the activity screen does with the comment a link names. */
 export type LinkedCommentStep =
   /**
-   * No link, this comment was already opened, or the rows are from before
-   * the link: leave the list alone.
+   * No link, this opening was already handled, or the rows are from before
+   * it: leave the list alone.
    */
   | { kind: "none" }
   /** Scroll the row at `index` into view and tint it. */
@@ -99,37 +134,41 @@ export type LinkedCommentStep =
 /**
  * Decides what to do with a linked comment once the activity has loaded.
  *
- * Runs once per comment id: a refresh of the activity (after posting, or the
- * pull to refresh) never scrolls the reader back to it.
+ * Runs once per opening of a comment ({@link linkedCommentKey}): a refresh
+ * of the activity (after posting, or the pull to refresh) never scrolls the
+ * reader back to it, and opening the same comment again does.
  *
  * The screen can already be showing the booking when a link to another
  * comment opens it (an inbox row, with the activity still in the Bookings
  * tab). The rows on screen were then read before that comment was linked,
  * and a new comment is not among them. Such rows decide nothing: the step
- * waits for the rows read for this link (`rowsReadFor`), so the comment is
- * never written off as missing by a list that could not hold it.
+ * waits for the rows read for this opening (`rowsReadFor`), so the comment
+ * is never written off as missing by a list that could not hold it.
  *
  * @param args.rows - The rows the list shows, in order
  * @param args.linkedId - The note id the screen was opened with, or null
- * @param args.openedId - The note id already opened (or found missing)
- * @param args.rowsReadFor - The `linkedId` the screen had when it asked the
- *   server for `rows`
+ * @param args.linkKey - This opening's key ({@link linkedCommentKey})
+ * @param args.openedKey - The key already opened (or found missing)
+ * @param args.rowsReadFor - The key the screen had when it asked the server
+ *   for `rows`
  * @returns The step to take
  */
 export function linkedCommentStep({
   rows,
   linkedId,
-  openedId,
+  linkKey,
+  openedKey,
   rowsReadFor,
 }: {
   rows: readonly { id: string }[];
   linkedId: string | null;
-  openedId: string | null;
+  linkKey: string | null;
+  openedKey: string | null;
   rowsReadFor: string | null;
 }): LinkedCommentStep {
-  if (!linkedId || linkedId === openedId) return { kind: "none" };
-  // Rows from before this link: the read for it is on its way.
-  if (rowsReadFor !== linkedId) return { kind: "none" };
+  if (!linkedId || linkKey === openedKey) return { kind: "none" };
+  // Rows from before this opening: the read for it is on its way.
+  if (rowsReadFor !== linkKey) return { kind: "none" };
   const index = rows.findIndex((row) => row.id === linkedId);
   return index === -1
     ? { kind: "missing", noteId: linkedId }

@@ -60,8 +60,12 @@ export type InboxError = { message: string; retry: InboxRetry };
 export type InboxPending = {
   /** The rows being marked read one by one. */
   readIds: readonly string[];
-  /** Whether a mark all is on its way. */
-  all: boolean;
+  /**
+   * The cutoff of the mark all on its way (the `listedAt` it was sent
+   * with), or null when none is. The server marks only rows created up to
+   * it, so only those show read.
+   */
+  allUpTo: number | null;
 };
 
 /** The inbox screen's state. */
@@ -75,7 +79,7 @@ export type InboxState = {
 };
 
 /** No marks on their way. */
-const NOTHING_PENDING: InboxPending = { readIds: [], all: false };
+const NOTHING_PENDING: InboxPending = { readIds: [], allUpTo: null };
 
 /** The inbox before anything was read. */
 export const EMPTY_INBOX: InboxState = {
@@ -107,9 +111,12 @@ export type InboxAction =
   | { type: "readDone"; orgId: string; id: string }
   /** The server did not mark the row read. */
   | { type: "readFailed"; orgId: string; id: string; message: string }
-  /** Every row is being marked read: show them read ahead of the server. */
-  | { type: "allRead"; orgId: string }
-  /** The server marked every listed row read. */
+  /**
+   * Every row listed up to `listedAt` is being marked read: show those read
+   * ahead of the server.
+   */
+  | { type: "allRead"; orgId: string; listedAt: number }
+  /** The server marked the rows up to the pending cutoff read. */
   | { type: "allReadDone"; orgId: string }
   /** The server did not mark the rows read. */
   | { type: "allReadFailed"; orgId: string; message: string };
@@ -197,23 +204,22 @@ export function inboxReducer(
     case "allRead":
       return {
         ...state,
-        pending: { ...pending, all: true },
+        pending: { ...pending, allUpTo: action.listedAt },
         error: isRetryOf(state.error, { kind: "markAll" }) ? null : state.error,
       };
     case "allReadDone":
       return {
         ...state,
-        pending: { ...pending, all: false },
-        list: state.list && {
-          ...state.list,
-          items: state.list.items.map(asRead),
-          unreadCount: 0,
-        },
+        pending: { ...pending, allUpTo: null },
+        list:
+          state.list && pending.allUpTo !== null
+            ? readUpTo(state.list, pending.allUpTo)
+            : state.list,
       };
     case "allReadFailed":
       return {
         ...state,
-        pending: { ...pending, all: false },
+        pending: { ...pending, allUpTo: null },
         error: { message: action.message, retry: { kind: "markAll" } },
       };
   }
@@ -232,6 +238,28 @@ function toList(page: NotificationsResponse): InboxList {
 /** A row, read. The same object when it already is. */
 function asRead(item: NotificationItem): NotificationItem {
   return item.unread ? { ...item, unread: false } : item;
+}
+
+/**
+ * The list after a mark all with this cutoff: every row created up to it is
+ * read, as the server marks them. A row that arrived after the cutoff (a
+ * refresh brought it in while the mark was on its way) stays unread, and
+ * such rows are all that is left to count: the mark covers every older row,
+ * loaded or not.
+ *
+ * @param list - The rows
+ * @param cutoff - The mark all's `listedAt` (epoch ms, server clock)
+ * @returns The list with the rows up to the cutoff read
+ */
+function readUpTo(list: InboxList, cutoff: number): InboxList {
+  const items = list.items.map((item) =>
+    Date.parse(item.createdAt) <= cutoff ? asRead(item) : item
+  );
+  return {
+    ...list,
+    items,
+    unreadCount: items.filter((item) => item.unread).length,
+  };
 }
 
 /** Whether the server's rows hold this one as unread. */
@@ -289,14 +317,12 @@ export function inboxFor(
   if (orgId === null || state.orgId !== orgId) {
     return { list: null, error: null };
   }
-  const { list, pending, error } = state;
-  if (!list) return { list, error };
-  if (pending.all) {
-    return {
-      list: { ...list, items: list.items.map(asRead), unreadCount: 0 },
-      error,
-    };
-  }
+  const { pending, error } = state;
+  if (!state.list) return { list: null, error };
+  const list =
+    pending.allUpTo === null
+      ? state.list
+      : readUpTo(state.list, pending.allUpTo);
   const marked = list.items.filter(
     (item) => item.unread && pending.readIds.includes(item.id)
   ).length;

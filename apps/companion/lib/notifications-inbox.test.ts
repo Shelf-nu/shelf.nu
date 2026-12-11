@@ -17,12 +17,17 @@ import {
   type InboxState,
 } from "./notifications-inbox";
 
+/** When every row of {@link row} was created. */
+const CREATED_AT = "2026-12-09T10:00:00.000Z";
+/** A mark-all cutoff after all of them. */
+const NOW = Date.parse(CREATED_AT) + 60_000;
+
 /** One unread row. */
 function row(id: string, unread = true): NotificationItem {
   return {
     id,
     unread,
-    createdAt: "2026-12-09T10:00:00.000Z",
+    createdAt: CREATED_AT,
     actorName: "ZZ Author",
     groupName: null,
     booking: { id: "booking-1", name: "ZZ Camera kit", noteId: null },
@@ -226,7 +231,11 @@ test("a row shows read ahead of the server, and unread again when it refuses", (
 });
 
 test("a refused mark all shows the rows unread again without a re-read", () => {
-  const marking = inboxReducer(LOADED_A, { type: "allRead", orgId: "org-a" });
+  const marking = inboxReducer(LOADED_A, {
+    type: "allRead",
+    orgId: "org-a",
+    listedAt: NOW,
+  });
   assert.deepEqual(unreadFlags(marking), [false, false]);
   assert.equal(shown(marking)?.unreadCount, 0);
 
@@ -259,13 +268,40 @@ test("a confirmed mark all keeps the rows read, also when the re-read fails", ()
   const done = run(
     { type: "opened", orgId: "org-a" },
     { type: "page", orgId: "org-a", cursor: null, page: page(["n1", "n2"]) },
-    { type: "allRead", orgId: "org-a" },
+    { type: "allRead", orgId: "org-a", listedAt: NOW },
     { type: "allReadDone", orgId: "org-a" },
     { type: "failed", orgId: "org-a", cursor: null, message: "offline" }
   );
   assert.deepEqual(unreadFlags(done), [false, false]);
   assert.equal(shown(done)?.unreadCount, 0);
-  assert.equal(done.pending.all, false);
+  assert.equal(done.pending.allUpTo, null);
+});
+
+test("mark all leaves a row that arrived after its cutoff unread", () => {
+  // Mark all is sent with the list's cutoff; a refresh then brings in a row
+  // created after it, which the server will not mark.
+  const newer: NotificationItem = {
+    ...row("n0"),
+    createdAt: new Date(NOW + 1000).toISOString(),
+  };
+  const refreshed: NotificationsResponse = {
+    ...page(["n1", "n2"]),
+    items: [newer, row("n1"), row("n2")],
+    unreadCount: 3,
+  };
+  const marking = [
+    { type: "allRead", orgId: "org-a", listedAt: NOW } as const,
+    { type: "page", orgId: "org-a", cursor: null, page: refreshed } as const,
+  ].reduce<InboxState>(inboxReducer, LOADED_A);
+  // Ahead of the server, only the rows up to the cutoff show read.
+  assert.deepEqual(unreadFlags(marking), [true, false, false]);
+  assert.equal(shown(marking)?.unreadCount, 1);
+
+  // The server's yes changes the same rows, also when no re-read follows.
+  const done = inboxReducer(marking, { type: "allReadDone", orgId: "org-a" });
+  assert.deepEqual(unreadFlags(done), [true, false, false]);
+  assert.equal(shown(done)?.unreadCount, 1);
+  assert.equal(done.list?.items[0].unread, true);
 });
 
 test("an older page adds rows and leaves the count to the marks made since", () => {
@@ -308,7 +344,7 @@ test("a refusal that lands after the row was read another way changes nothing", 
   };
   const superseded = [
     { type: "read", orgId: "org-a", id: "n1" } as const,
-    { type: "allRead", orgId: "org-a" } as const,
+    { type: "allRead", orgId: "org-a", listedAt: NOW } as const,
     { type: "allReadDone", orgId: "org-a" } as const,
     { type: "page", orgId: "org-a", cursor: null, page: allRead } as const,
   ].reduce<InboxState>(inboxReducer, LOADED_A);

@@ -60,6 +60,7 @@ import { markBookingDirty } from "@/lib/booking-refresh";
 import {
   LINKED_COMMENT_HIGHLIGHT_MS,
   MAX_COMMENT_SCROLL_ATTEMPTS,
+  linkedCommentKey,
   linkedCommentStep,
   readLinkedCommentParam,
 } from "@/lib/comment-link";
@@ -96,11 +97,15 @@ export default function BookingActivityScreen() {
 }
 
 function BookingActivityContent() {
-  const { id, comment } = useLocalSearchParams<{
+  const { id, comment, opening } = useLocalSearchParams<{
     id?: string;
     comment?: string;
+    opening?: string;
   }>();
   const linkedId = readLinkedCommentParam(comment);
+  // One key per opening: an inbox row for the comment already opened here
+  // is a new opening, and scrolls to it again.
+  const linkKey = linkedCommentKey(linkedId, opening);
   const { currentOrg } = useOrg();
   const orgId = currentOrg?.id ?? null;
   const styles = useStyles();
@@ -114,8 +119,8 @@ function BookingActivityContent() {
   const keyboardViewRef = useRef<ComponentRef<typeof View>>(null);
   const [keyboardOffset, setKeyboardOffset] = useState(0);
   const listRef = useRef<FlatList<ActivityRow>>(null);
-  // The linked comment already opened (or found missing), so a refresh of
-  // the activity never scrolls the reader back to it.
+  // The opening of the linked comment already handled (or found missing),
+  // so a refresh of the activity never scrolls the reader back to it.
   const openedRef = useRef<string | null>(null);
   // The comment link the screen had when it asked for the rows it shows. A
   // link opened onto the mounted screen waits for its own read.
@@ -153,18 +158,19 @@ function BookingActivityContent() {
     const step = linkedCommentStep({
       rows,
       linkedId,
-      openedId: openedRef.current,
+      linkKey,
+      openedKey: openedRef.current,
       rowsReadFor,
     });
     if (step.kind === "none") return;
-    openedRef.current = step.noteId;
+    openedRef.current = linkKey;
     if (step.kind === "missing") return;
     scrollAttemptsRef.current = 0;
     // After this frame's layout, so the list has its first rows measured.
     const frame = requestAnimationFrame(() => scrollToRow(step.index));
     setHighlighted(step.noteId);
     return () => cancelAnimationFrame(frame);
-  }, [rows, linkedId, rowsReadFor, scrollToRow]);
+  }, [rows, linkedId, linkKey, rowsReadFor, scrollToRow]);
 
   // The tint's own timer, apart from the effect above: a refresh of the
   // activity must not cancel the fade.
@@ -231,7 +237,7 @@ function BookingActivityContent() {
       });
       return;
     }
-    setRowsReadFor(linkedId);
+    setRowsReadFor(linkKey);
     dispatch({ type: "loaded", activity: data });
     if (data.unreadMentions > 0) {
       // A failure only leaves the notifications unread; nothing to show.
@@ -242,7 +248,7 @@ function BookingActivityContent() {
       if (signal.aborted) return;
       setCandidates(picker.data);
     }
-  }, [id, orgId, linkedId, latestLoad]);
+  }, [id, orgId, linkKey, latestLoad]);
 
   useFocusEffect(
     useCallback(() => {
