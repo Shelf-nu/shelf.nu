@@ -21,8 +21,9 @@ newest migration and prints what it kept.
   comment table, that keep a person to one mention per comment
 - `Notification_unread_idx`: partial index over unread notifications, for the
   unread count per recipient and workspace
-- `Notification_never_queued_idx`: partial index on `id` over notifications
-  whose delivery job has not run, which the boot reconcile pages through
+- `Notification_delivery_unchecked_idx`: partial index on `id` over notifications
+  no delivery job has finished with (`deliveryCheckedAt` is null), which the
+  sweep and the boot reconcile page through
 
 ## Protected foreign keys
 

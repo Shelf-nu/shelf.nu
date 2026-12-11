@@ -2,7 +2,8 @@
  * Tests for the notification queue workers: registration options, what a
  * delivery job does end to end through the real delivery service (the check
  * before delivery and the stamp), how a failure is logged and retried, and
- * the sweep that queues dropped rows again and schedules itself.
+ * the sweep that queues dropped rows again and schedules itself, and the
+ * heartbeat that queues a sweep when the chain has stopped.
  *
  * Only the boundaries are mocked: the database client and pg-boss.
  *
@@ -22,6 +23,7 @@ import {
   handleNotificationJob,
   handleNotificationSweepJob,
   registerNotificationWorkers,
+  startNotificationSweepHeartbeat,
 } from "./worker.server";
 
 // @vitest-environment node
@@ -73,7 +75,7 @@ const job = (retrycount: number) =>
 const WAITING = {
   organizationId: "org-1",
   recipientUserId: "user-recipient",
-  pushQueuedAt: null,
+  deliveryCheckedAt: null,
   readAt: null,
   mention: { authorUserId: "user-author", bookingId: "booking-1" },
 };
@@ -116,6 +118,10 @@ const SWEEP_OPTIONS = {
 };
 
 describe("registerNotificationWorkers", () => {
+  afterEach(() => {
+    clearInterval(globalThis.notificationSweepHeartbeat);
+  });
+
   it("polls the notification queue every five seconds", async () => {
     await registerNotificationWorkers();
 
@@ -145,6 +151,87 @@ describe("registerNotificationWorkers", () => {
   });
 });
 
+describe("the sweep heartbeat", () => {
+  const INTERVAL_MS = SWEEP_INTERVAL_SECONDS * 1000;
+
+  /** How many times a sweep was asked to be queued. */
+  const sweepSends = () =>
+    vi
+      .mocked(scheduler.send)
+      .mock.calls.filter(
+        ([queue]) => queue === QueueNames.notificationSweepQueue
+      ).length;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.mocked(db.notification.findMany).mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  });
+
+  it("queues a sweep again, with no restart, after every attempt to queue the next one failed", async () => {
+    vi.mocked(scheduler.send).mockResolvedValue("job-id");
+    await registerNotificationWorkers();
+
+    // The running sweep cannot queue its successor: the chain stops here.
+    vi.mocked(scheduler.send).mockRejectedValue(new Error("queue down"));
+    const run = handleNotificationSweepJob();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await run;
+    expect(Logger.error).toHaveBeenCalledTimes(1);
+
+    // The queue is back. Nothing registers the workers again.
+    vi.mocked(scheduler.send).mockClear();
+    vi.mocked(scheduler.send).mockResolvedValue("job-id");
+    await vi.advanceTimersByTimeAsync(INTERVAL_MS);
+
+    expect(vi.mocked(scheduler.send).mock.calls).toEqual([
+      [
+        QueueNames.notificationSweepQueue,
+        {},
+        expect.objectContaining(SWEEP_OPTIONS),
+      ],
+    ]);
+  });
+
+  it("keeps asking on every tick while the queue stays down", async () => {
+    vi.mocked(scheduler.send).mockRejectedValue(new Error("queue down"));
+    startNotificationSweepHeartbeat();
+
+    await vi.advanceTimersByTimeAsync(INTERVAL_MS * 2 + 10_000);
+    // Two ticks, three attempts each.
+    expect(sweepSends()).toBe(6);
+
+    vi.mocked(scheduler.send).mockClear();
+    vi.mocked(scheduler.send).mockResolvedValue("job-id");
+    await vi.advanceTimersByTimeAsync(INTERVAL_MS);
+
+    expect(sweepSends()).toBe(1);
+  });
+
+  it("is running even when the first sweep could not be queued at registration", async () => {
+    vi.mocked(scheduler.send).mockRejectedValueOnce(new Error("queue down"));
+    vi.mocked(scheduler.send).mockResolvedValue("job-id");
+
+    await expect(registerNotificationWorkers()).rejects.toThrow("queue down");
+    await vi.advanceTimersByTimeAsync(INTERVAL_MS);
+
+    expect(sweepSends()).toBe(2);
+  });
+
+  it("keeps one timer per server when the workers are registered again", async () => {
+    vi.mocked(scheduler.send).mockResolvedValue("job-id");
+
+    await registerNotificationWorkers();
+    await registerNotificationWorkers();
+
+    expect(vi.getTimerCount()).toBe(1);
+  });
+});
+
 describe("handleNotificationSweepJob", () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -162,8 +249,8 @@ describe("handleNotificationSweepJob", () => {
     await handleNotificationSweepJob();
 
     const where = vi.mocked(db.notification.findMany).mock.calls[0][0]
-      ?.where as { pushQueuedAt: null; createdAt: { lt: Date } };
-    expect(where.pushQueuedAt).toBeNull();
+      ?.where as { deliveryCheckedAt: null; createdAt: { lt: Date } };
+    expect(where.deliveryCheckedAt).toBeNull();
     expect(where.createdAt.lt.toISOString()).toBe("2026-12-10T11:55:00.000Z");
     expect(scheduler.send).toHaveBeenCalledWith(
       QueueNames.notificationQueue,
@@ -228,8 +315,8 @@ describe("handleNotificationJob", () => {
     await handleNotificationJob(job(0));
 
     expect(db.notification.updateMany).toHaveBeenCalledWith({
-      where: { id: "n-1", pushQueuedAt: null },
-      data: { pushQueuedAt: expect.any(Date) },
+      where: { id: "n-1", deliveryCheckedAt: null },
+      data: { deliveryCheckedAt: expect.any(Date) },
     });
     expect(Logger.error).not.toHaveBeenCalled();
   });
@@ -254,7 +341,7 @@ describe("handleNotificationJob", () => {
       await handleNotificationJob(job(0));
 
       expect(stampData()).toEqual({
-        pushQueuedAt: expect.any(Date),
+        deliveryCheckedAt: expect.any(Date),
         readAt: expect.any(Date),
       });
       expect(Logger.error).not.toHaveBeenCalled();
@@ -264,7 +351,7 @@ describe("handleNotificationJob", () => {
   it("leaves a row another run already stamped alone", async () => {
     vi.mocked(db.notification.findUnique).mockResolvedValue({
       ...WAITING,
-      pushQueuedAt: new Date(),
+      deliveryCheckedAt: new Date(),
     } as never);
 
     await handleNotificationJob(job(0));
@@ -298,7 +385,7 @@ describe("handleNotificationJob", () => {
     await handleNotificationJob(job(0));
 
     expect(db.userOrganization.findFirst).not.toHaveBeenCalled();
-    expect(stampData()).toEqual({ pushQueuedAt: expect.any(Date) });
+    expect(stampData()).toEqual({ deliveryCheckedAt: expect.any(Date) });
   });
 
   it("rethrows a database failure without logging while retries remain", async () => {

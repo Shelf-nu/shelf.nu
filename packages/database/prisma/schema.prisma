@@ -2479,7 +2479,7 @@ model Notification {
   // When a delivery job handled this row, delivered or not: it re-checked the
   // recipient and sent what they still get. Null means no job has finished
   // with it; the sweep and the boot reconcile queue those rows again.
-  pushQueuedAt DateTime?
+  deliveryCheckedAt DateTime?
 
   // When an email covering this row went out.
   emailSentAt DateTime?

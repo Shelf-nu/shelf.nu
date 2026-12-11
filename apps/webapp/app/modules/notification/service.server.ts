@@ -14,7 +14,7 @@
  *    {@link queueNotifications}, which queues one delivery job per row with a
  *    `singletonKey`, so a row never has two live jobs.
  * 3. The worker runs {@link deliverNotification}: it checks the recipient
- *    again ({@link checkNotificationDelivery}) and stamps `pushQueuedAt`,
+ *    again ({@link checkNotificationDelivery}) and stamps `deliveryCheckedAt`,
  *    which means "a delivery job handled this row, delivered or not". The
  *    inbox row is the only channel this module sends; a push or email sender
  *    is called from there, before the stamp.
@@ -122,7 +122,7 @@ export type NotificationTxClient = OrgValidationTxClient & {
       skipDuplicates: true;
     }) => Promise<{ count: number }>;
     findMany: (args: {
-      where: { dedupeKey: { in: string[] }; pushQueuedAt: null };
+      where: { dedupeKey: { in: string[] }; deliveryCheckedAt: null };
       select: { id: true };
     }) => Promise<{ id: string }[]>;
   };
@@ -243,7 +243,7 @@ export async function createMentionNotifications(
     const pending = await tx.notification.findMany({
       where: {
         dedupeKey: { in: mentions.map(({ id }) => mentionDedupeKey(id)) },
-        pushQueuedAt: null,
+        deliveryCheckedAt: null,
       },
       select: { id: true },
     });
@@ -325,7 +325,7 @@ export async function reconcileUnqueuedNotifications({
       // not depend on that row still matching, which a Prisma `cursor` would.
       const rows = await db.notification.findMany({
         where: {
-          pushQueuedAt: null,
+          deliveryCheckedAt: null,
           ...(createdBefore && { createdAt: { lt: createdBefore } }),
           ...(cursor && { id: { gt: cursor } }),
         },
@@ -475,15 +475,14 @@ export async function checkNotificationDelivery(
 /**
  * Delivers one notification: the body of a delivery job.
  *
- * Checks the recipient again and stamps `pushQueuedAt`, whatever the answer:
- * the stamp means "the job handled this row", so a recipient who is no longer
- * told is not looked at again at every boot. A row that is not delivered is
- * marked read in the same write: its recipient will never be shown it, so it
- * must not sit in their unread count with no way to clear it (both writes run
- * in one transaction). A row the
- * recipient already read is stamped without being checked or sent. A row
- * already stamped, or gone (its comment was deleted), is left alone, which
- * makes a repeated job harmless.
+ * Checks the recipient again and stamps `deliveryCheckedAt`, whatever the
+ * answer: the stamp means "the job handled this row", so a recipient who is
+ * no longer told is not looked at again at every boot. A row that is not
+ * delivered is marked read in the same write: its recipient will never be
+ * shown it, so it must not sit in their unread count with no way to clear it
+ * (both writes run in one transaction). A row the recipient already read is
+ * stamped without being checked or sent. A row already stamped, or gone (its
+ * comment was deleted), is left alone, which makes a repeated job harmless.
  *
  * @param job - The delivery job
  * @throws When a database call fails, so pg-boss retries; and when the row's
@@ -498,12 +497,12 @@ export async function deliverNotification({
     select: {
       organizationId: true,
       recipientUserId: true,
-      pushQueuedAt: true,
+      deliveryCheckedAt: true,
       readAt: true,
       mention: { select: { authorUserId: true, bookingId: true } },
     },
   });
-  if (!notification || notification.pushQueuedAt) return;
+  if (!notification || notification.deliveryCheckedAt) return;
 
   // Read before its job ran: the person has seen it, so nothing is sent.
   const check: NotificationDeliveryCheck = notification.readAt
@@ -520,8 +519,8 @@ export async function deliverNotification({
   // Scoped to unstamped rows so two runs of the same job cannot both stamp.
   const stamp = db.notification.updateMany({
     // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: same job-supplied id as the read above
-    where: { id: notificationId, pushQueuedAt: null },
-    data: { pushQueuedAt: now },
+    where: { id: notificationId, deliveryCheckedAt: null },
+    data: { deliveryCheckedAt: now },
   });
   // Scoped to unread rows: a read that happened during the check keeps its own
   // time. Both writes commit together, so a row is never stamped without its

@@ -156,12 +156,12 @@ describe.skipIf(!DATABASE_URL)("notification service (real database)", () => {
   it("pages the reconcile over an index on id", async () => {
     const indexes = await db.$queryRaw<{ indexdef: string }[]>`
       SELECT indexdef FROM pg_indexes
-      WHERE indexname = 'Notification_never_queued_idx'
+      WHERE indexname = 'Notification_delivery_unchecked_idx'
     `;
 
     expect(indexes).toHaveLength(1);
     expect(indexes[0].indexdef).toMatch(
-      /\(id\) WHERE \("pushQueuedAt" IS NULL\)/
+      /\(id\) WHERE \("deliveryCheckedAt" IS NULL\)/
     );
   });
 
@@ -218,7 +218,7 @@ describe.skipIf(!DATABASE_URL)("notification service (real database)", () => {
     expect(again).toEqual([]);
     const [, notifications] = await rowsFor(note.bookingNoteId);
     expect(notifications).toHaveLength(1);
-    expect(notifications[0].pushQueuedAt).not.toBeNull();
+    expect(notifications[0].deliveryCheckedAt).not.toBeNull();
     // Delivered to a member who may read the booking: it stays unread.
     expect(notifications[0].readAt).toBeNull();
   });
@@ -233,7 +233,7 @@ describe.skipIf(!DATABASE_URL)("notification service (real database)", () => {
       await service.deliverNotification({ notificationId });
 
       const [, notifications] = await rowsFor(note.bookingNoteId);
-      expect(notifications[0].pushQueuedAt).not.toBeNull();
+      expect(notifications[0].deliveryCheckedAt).not.toBeNull();
       expect(notifications[0].readAt).not.toBeNull();
     } finally {
       await db.userOrganization.create({
@@ -283,7 +283,7 @@ describe.skipIf(!DATABASE_URL)("notification service (real database)", () => {
 
     expect(queued).toEqual(expect.arrayContaining(waiting));
     const left = await db.notification.count({
-      where: { id: { in: waiting }, organizationId, pushQueuedAt: null },
+      where: { id: { in: waiting }, organizationId, deliveryCheckedAt: null },
     });
     expect(left).toBe(0);
   });
