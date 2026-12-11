@@ -12,8 +12,10 @@
  *    `MAX_BULK_CHECK_IN_OUT_BOOKINGS` bookings, or, naming the bookings, when
  *    any booking has the wrong status, still has reserved model units with no
  *    asset assigned (check-out only), is an expired reservation whose
- *    passed dates need a choice (check-out only), or needs a "From location"
- *    choice the list cannot ask (check-out only). Nothing is changed.
+ *    passed dates need a choice (check-out only), needs a "From location"
+ *    choice the list cannot ask (check-out only), or would send out an
+ *    out-of-service asset or a kit holding one (check-out only). Nothing is
+ *    changed.
  * 3. Each booking then runs through the same `checkoutBooking` /
  *    `checkinBooking` the booking page's one-click buttons use, one at a time.
  *    Each call takes its own locked transaction, re-runs its own guards and
@@ -57,6 +59,7 @@ import { getCheckoutSourceQuestions } from "./checkout-source-location.server";
 import { MAX_BULK_CHECK_IN_OUT_BOOKINGS } from "./constants";
 import { isReservationExpired } from "./helpers";
 import {
+  assertBookingDeparturesAreInService,
   assertSelectAllWithinOwnership,
   checkinBooking,
   checkoutBooking,
@@ -362,9 +365,11 @@ async function processOneByOne({
  * `MAX_BULK_CHECK_IN_OUT_BOOKINGS`, or when any selected booking is not
  * RESERVED, still has unassigned reserved model units, is an expired
  * reservation (its end has passed: as overdue or a new end date is the
- * operator's choice), or needs a "From location" choice (a pool at two or
- * more placements). The booking page asks both questions; the list cannot. Then each booking goes through {@link checkoutBooking} in
- * turn, which writes the same asset notes it writes for the booking page.
+ * operator's choice), needs a "From location" choice (a pool at two or
+ * more placements), or would send out an out-of-service asset or a kit
+ * holding one. The booking page asks both questions; the list cannot. Then
+ * each booking goes through {@link checkoutBooking} in turn, which writes the
+ * same asset notes it writes for the booking page.
  *
  * @param args - See {@link BulkCheckInOutArgs}
  * @throws {ShelfError} 403 when the explicit flow is required or the selection reaches foreign bookings
@@ -468,6 +473,33 @@ export async function bulkCheckoutBookings(
         } a from-location choice, which only the booking page can ask`,
         organizationId,
       });
+    }
+
+    // The service refuses a booking that would send out an out-of-service
+    // asset, or a kit holding one, but one by one: a batch would be half
+    // checked out before the refusal. Ask for each booking here, before any
+    // write, and refuse with the guard's own sentence under the booking's
+    // name. One at a time, for the reason given above.
+    for (const booking of bookings) {
+      try {
+        await assertBookingDeparturesAreInService({
+          bookingId: booking.id,
+          organizationId,
+          action: "checkout",
+          actorUserId: userId,
+        });
+      } catch (cause) {
+        if (!isLikeShelfError(cause)) throw cause;
+        throw new ShelfError({
+          cause,
+          title: "Nothing was changed",
+          message: `"${booking.name}": ${cause.message} Nothing was changed.`,
+          additionalData: { organizationId, bookingIds: [booking.id] },
+          label,
+          status: cause.status,
+          shouldBeCaptured: cause.shouldBeCaptured,
+        });
+      }
     }
 
     await processOneByOne({

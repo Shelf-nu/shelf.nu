@@ -85,6 +85,7 @@ import {
   getKitLocationUpdateNoteContent,
 } from "../asset/utils.server";
 import type { ArchivedFilter } from "../asset/utils.server";
+import { KIT_MEMBER_OUT_OF_SERVICE_SELECT } from "../kit/out-of-service-members";
 import { getKitsWhereInput } from "../kit/utils.server";
 import {
   createAssetLocationMoveNotes,
@@ -1755,6 +1756,14 @@ export async function getLocationKits(
                 },
               },
             },
+          },
+          // Only the members that are out of service, for the kit badge's
+          // chip that names them. Archived members never mark a kit.
+          assetKits: {
+            where: {
+              asset: { archivedAt: null, outOfServiceAt: { not: null } },
+            },
+            select: { asset: { select: KIT_MEMBER_OUT_OF_SERVICE_SELECT } },
           },
         },
         skip,

@@ -24,12 +24,14 @@ import {
   computeBookingSliceUnitCounts,
   type QtyBookingAssetRow,
 } from "~/modules/booking/booking-slice-unit-counts.server";
+import { isOthersDraft } from "~/modules/booking/draft-visibility";
 import {
   checkinAssets,
   getBooking,
   getDetailedPartialCheckinData,
 } from "~/modules/booking/service.server";
 import { calculatePartialCheckinProgress } from "~/modules/booking/utils.server";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import scannerCss from "~/styles/scanner.css?url";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 
@@ -88,15 +90,18 @@ async function assertUserCanCheckinBooking({
     request,
   });
 
-  const canCheckin = canPartialCheckInOut({
-    access,
-    booking: {
-      status: booking.status,
-      custodianUserId: booking.custodianUserId,
-    },
-    userId,
-    direction: "checkin",
-  });
+  // Someone else's draft is out of reach for every role, as in the lists.
+  const canCheckin =
+    !isOthersDraft({ booking, userId }) &&
+    canPartialCheckInOut({
+      access,
+      booking: {
+        status: booking.status,
+        custodianUserId: booking.custodianUserId,
+      },
+      userId,
+      direction: "checkin",
+    });
 
   if (!canCheckin) {
     throw new ShelfError({
@@ -177,6 +182,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       qtyAssetIds.length > 0
         ? await db.consumptionLog.findMany({
             where: {
+              ...COUNTS_ON_BOOKING,
               bookingId: booking.id,
               assetId: { in: qtyAssetIds },
               category: { in: ["RETURN", "CONSUME", "LOSS", "DAMAGE"] },

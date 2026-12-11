@@ -101,6 +101,7 @@ describe("asset detail action: archive and reinstate", () => {
     vi.mocked(unarchiveAsset).mockResolvedValue({
       id: "a1",
       availableToBook: true,
+      outOfServiceAt: null,
     });
     vi.mocked(requirePermission).mockResolvedValue({
       organizationId: "org-1",

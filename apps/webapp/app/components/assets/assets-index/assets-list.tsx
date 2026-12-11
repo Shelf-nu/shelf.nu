@@ -54,7 +54,7 @@ import { userHasPermission } from "~/utils/permissions/permission.validator.clie
 import { tw } from "~/utils/tw";
 import { AssetCodeBadge } from "../asset-code-badge";
 import { AssetImage } from "../asset-image";
-import { AssetStatusBadge } from "../asset-status-badge";
+import { AssetStatusBadge, outOfServiceFieldsOf } from "../asset-status-badge";
 import BulkActionsDropdown from "../bulk-actions-dropdown";
 import { AdvancedAssetRow } from "./advanced-asset-row";
 import { AdvancedTableHeader } from "./advanced-table-header";
@@ -67,7 +67,11 @@ import { ListItemTagsColumn } from "./list-item-tags-column";
 import BookSelectedModelsDropdown from "./model-booking/book-selected-models-dropdown";
 import { getUnselectableModelRows } from "./model-booking/unselectable-model-rows";
 import { resolveQuantityCellText } from "./quantity-cell-text";
-import { useAssetAvailabilityData } from "./use-asset-availability-data";
+import type { AvailabilityResourceProps } from "./use-asset-availability-data";
+import {
+  availabilityBadgeStateOf,
+  useAssetAvailabilityData,
+} from "./use-asset-availability-data";
 import { LazyAvailabilityCalendar } from "../../availability-calendar/availability-calendar.lazy";
 import { ResourceTitleLink } from "../../availability-calendar/resource-title-link";
 import { CategoryBadge } from "../category-badge";
@@ -508,6 +512,9 @@ export const AssetsList = ({
                         entityKind: "asset",
                       })
                     : null;
+                  const badgeState = availabilityBadgeStateOf(
+                    resource.extendedProps as AvailabilityResourceProps
+                  );
                   return (
                     <div className="flex items-center gap-2 px-2">
                       <AssetImage
@@ -538,6 +545,8 @@ export const AssetsList = ({
                               resource.extendedProps?.availableToBook
                             }
                             asset={resource.extendedProps}
+                            isArchived={badgeState.isArchived}
+                            outOfService={badgeState.outOfService}
                           />
                           <CategoryBadge
                             category={resource.extendedProps?.category}
@@ -680,6 +689,7 @@ export const ListAssetContent = ({
                   availableToBook={item.availableToBook}
                   asset={item}
                   isArchived={!!item.archivedAt}
+                  outOfService={outOfServiceFieldsOf(item)}
                 />
                 {displayCode ? <AssetCodeBadge {...displayCode} /> : null}
               </div>

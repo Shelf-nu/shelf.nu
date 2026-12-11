@@ -35,6 +35,11 @@ import { resolveAssetSearchIds } from "./search-ids.server";
 import type { CustodySearchScope } from "./search-union.server";
 import { buildAssetStatusWhere, splitAssetSearchTerms } from "./search.server";
 import {
+  OUT_OF_SERVICE_STATUS_FILTER,
+  parseAssetStatusFilterValue,
+  type AssetStatusFilterValue,
+} from "./status-filter";
+import {
   andAssetWhere,
   applyArchivedFilter,
   applyCustodianAllowList,
@@ -62,7 +67,8 @@ export type AssetListFilters = {
   categoriesIds?: Category["id"][] | null;
   locationIds?: Location["id"][] | null;
   tagsIds?: Tag["id"][] | null;
-  status?: Asset["status"] | null;
+  /** A status filter value: an `AssetStatus` or `OUT_OF_SERVICE` (see `status-filter.ts`). */
+  status?: AssetStatusFilterValue | null;
   hideUnavailable?: Asset["availableToBook"];
   bookingFrom?: Booking["from"];
   bookingTo?: Booking["to"];
@@ -168,10 +174,15 @@ export async function buildAssetListWhere(
     // as inclusive of all qty-tracked rows; row.status keeps the existing
     // strict semantic for IN_CUSTODY / CHECKED_OUT (which are already
     // truthful for qty-tracked: the row enters those states whenever ANY
-    // unit does).
-    if (status === AssetStatus.AVAILABLE) {
-      // QT-aware fragment shared with getAssetsWhereInput and the mobile
-      // assets endpoint. See buildAssetStatusWhere for the rationale.
+    // unit does). AVAILABLE also leaves out out-of-service assets, and
+    // OUT_OF_SERVICE is not a status at all, so neither may reach
+    // `where.status`.
+    if (
+      status === AssetStatus.AVAILABLE ||
+      status === OUT_OF_SERVICE_STATUS_FILTER
+    ) {
+      // Fragment shared with getAssetsWhereInput and the mobile assets
+      // endpoint. See buildAssetStatusWhere for the rationale.
       andAssetWhere(where, buildAssetStatusWhere(status));
     } else {
       where.status = status;
@@ -440,16 +451,11 @@ export function resolveAssetListFilters({
   } = getParamsValues(searchParams);
 
   /**
-   * Only a real `AssetStatus` narrows the list. Anything else (`ALL`, or
+   * Only a status filter value narrows the list. Anything else (`ALL`, or
    * advanced-mode syntax such as `is:AVAILABLE` carried in a stale URL) is
    * ignored: Prisma rejects an unknown enum value and the request would fail.
    */
-  const statusParam = searchParams.get("status");
-  const status = (Object.values(AssetStatus) as string[]).includes(
-    statusParam ?? ""
-  )
-    ? (statusParam as AssetStatus)
-    : null;
+  const status = parseAssetStatusFilterValue(searchParams.get("status"));
 
   return {
     organizationId,

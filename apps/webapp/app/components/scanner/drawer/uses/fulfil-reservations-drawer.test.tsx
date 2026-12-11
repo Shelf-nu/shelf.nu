@@ -23,7 +23,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Provider } from "jotai";
 import { createStore } from "jotai/vanilla";
-import { useRouteLoaderData } from "react-router";
+import { useLoaderData, useRouteLoaderData } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -199,6 +199,10 @@ function makeKit({
         status: "AVAILABLE",
         availableToBook: true,
         archivedAt: null,
+        title: "Kit member",
+        outOfServiceAt: null,
+        outOfServiceReason: null,
+        outOfServiceUntil: null,
         // `KIT_INCLUDE` selects custody as a relation list, so an unheld
         // member is an empty array rather than null.
         custody: [],
@@ -252,6 +256,12 @@ function renderDrawer(
         { type: "kit" as const, data: kit as KitFromQr },
       ])
     ),
+  });
+
+  // The route's booking, from which the drawer reads which assets the
+  // booking has sent out: none here.
+  vi.mocked(useLoaderData).mockReturnValue({
+    booking: { bookingAssets: [] },
   });
 
   return render(

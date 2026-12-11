@@ -60,10 +60,14 @@ const sanitizeMarkdocTags = (
             return value;
           }
 
+          // The value goes to the formatter as written: a bare `YYYY-MM-DD`
+          // is a calendar date, which `formatDate` renders as given in every
+          // time zone. Parsed first, it would be UTC midnight and show the
+          // day before west of UTC.
           try {
             return includeTime
-              ? formatDate(parsedDate, prefs, { includeTime: true })
-              : formatDate(parsedDate, prefs);
+              ? formatDate(value, prefs, { includeTime: true })
+              : formatDate(value, prefs);
           } catch {
             return value;
           }

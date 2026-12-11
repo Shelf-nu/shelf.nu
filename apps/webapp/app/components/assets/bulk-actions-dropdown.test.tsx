@@ -10,6 +10,9 @@
  * - It offers a Manager only the bulk edits the server lets them run. With
  *   "Managers can edit assets" on, that is bulk location alone; every other
  *   bulk edit and Delete stay with Administrators, as their routes do.
+ * - "Take out of service" and "Put back in service" follow
+ *   `asset: out-of-service` alone, so a Manager has them whatever the switch
+ *   says, and Base and Self service never do.
  *
  * @see {@link file://./bulk-actions-dropdown.tsx}
  * @see {@link file://./../../modules/asset/utils.ts} isIndividualKitMember
@@ -124,6 +127,7 @@ vi.mock("./bulk-category-update-dialog", () => ({ default: () => null }));
 vi.mock("./bulk-delete-dialog", () => ({ default: () => null }));
 vi.mock("./bulk-location-update-dialog", () => ({ default: () => null }));
 vi.mock("./bulk-mark-availability-dialog", () => ({ default: () => null }));
+vi.mock("./bulk-out-of-service-dialog", () => ({ default: () => null }));
 vi.mock("./bulk-release-custody-dialog", () => ({ default: () => null }));
 vi.mock("./bulk-remove-from-kits", () => ({ default: () => null }));
 vi.mock("./bulk-remove-tags-dialog", () => ({ default: () => null }));
@@ -352,6 +356,53 @@ describe("assets index bulk menu: what a Manager may edit in bulk", () => {
       "Mark as unavailable",
       "Delete",
     ]);
+  });
+});
+
+describe("assets index bulk menu: out of service", () => {
+  /** The two items, as the current render shows them. */
+  function shownOutOfServiceItems() {
+    return ["Take out of service", "Put back in service"].filter(
+      (name) => screen.queryByRole("button", { name }) !== null
+    );
+  }
+
+  it.each([
+    ["an Owner", [OrganizationRoles.OWNER], false],
+    ["an Administrator", [OrganizationRoles.ADMIN], false],
+    ["a Manager with the switch off", [OrganizationRoles.MANAGER], false],
+    ["a Manager with the switch on", [OrganizationRoles.MANAGER], true],
+  ])("offers %s both items", (_who, roles, managersCanEditAssets) => {
+    caller.roles = withWorkspaceGrants(roles, { managersCanEditAssets });
+
+    renderWithSelection([row({ id: "drill" })]);
+
+    expect(shownOutOfServiceItems()).toEqual([
+      "Take out of service",
+      "Put back in service",
+    ]);
+  });
+
+  it.each([
+    ["a Base user", [OrganizationRoles.BASE]],
+    ["a Self service user", [OrganizationRoles.SELF_SERVICE]],
+  ])("offers %s neither item", (_who, roles) => {
+    caller.roles = withWorkspaceGrants(roles, { managersCanEditAssets: true });
+
+    renderWithSelection([row({ id: "drill" })]);
+
+    expect(shownOutOfServiceItems()).toEqual([]);
+  });
+
+  it("disables both for an archived selection, with the reason", () => {
+    renderWithSelection([row({ id: "drill", archivedAt: new Date() })]);
+
+    expect(capturedDisabled["take-out-of-service"]).toEqual({
+      reason: "Archived assets are read-only. Reinstate them to make changes.",
+    });
+    expect(capturedDisabled["put-back-in-service"]).toEqual({
+      reason: "Archived assets are read-only. Reinstate them to make changes.",
+    });
   });
 });
 

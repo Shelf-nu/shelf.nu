@@ -14,7 +14,7 @@
  *
  * @see {@link file://./booking-authorization.server.ts}
  */
-import { OrganizationRoles } from "@prisma/client";
+import { BookingStatus, OrganizationRoles } from "@prisma/client";
 import { describe, expect, it } from "vitest";
 
 import { accessFor } from "@helpers/role-access";
@@ -37,13 +37,23 @@ import type { RoleAccess } from "./permissions/role-access";
 const ME = "user-me";
 const SOMEONE_ELSE = "user-victim";
 
+/** A booking past DRAFT, so the draft rule plays no part in a case. */
+const NOT_A_DRAFT = {
+  status: BookingStatus.RESERVED,
+  creatorId: "user-creator",
+} as const;
+
 describe("canSeeBooking", () => {
   describe("when the caller cannot see all bookings", () => {
     it("allows a booking held via the user link", () => {
       expect(
         canSeeBooking({
           access: accessFor([OrganizationRoles.BASE]),
-          booking: { custodianUserId: ME, custodianTeamMember: null },
+          booking: {
+            ...NOT_A_DRAFT,
+            custodianUserId: ME,
+            custodianTeamMember: null,
+          },
           userId: ME,
         })
       ).toBe(true);
@@ -60,6 +70,7 @@ describe("canSeeBooking", () => {
         canSeeBooking({
           access: accessFor([OrganizationRoles.BASE]),
           booking: {
+            ...NOT_A_DRAFT,
             custodianUserId: null,
             custodianTeamMember: { userId: ME },
           },
@@ -73,6 +84,7 @@ describe("canSeeBooking", () => {
         canSeeBooking({
           access: accessFor([OrganizationRoles.BASE]),
           booking: {
+            ...NOT_A_DRAFT,
             custodianUserId: SOMEONE_ELSE,
             custodianTeamMember: { userId: SOMEONE_ELSE },
           },
@@ -86,6 +98,7 @@ describe("canSeeBooking", () => {
         canSeeBooking({
           access: accessFor([OrganizationRoles.BASE]),
           booking: {
+            ...NOT_A_DRAFT,
             custodianUserId: null,
             custodianTeamMember: { userId: SOMEONE_ELSE },
           },
@@ -104,6 +117,7 @@ describe("canSeeBooking", () => {
         canSeeBooking({
           access: accessFor([OrganizationRoles.BASE]),
           booking: {
+            ...NOT_A_DRAFT,
             custodianUserId: null,
             custodianTeamMember: { userId: null },
           },
@@ -116,7 +130,11 @@ describe("canSeeBooking", () => {
       expect(
         canSeeBooking({
           access: accessFor([OrganizationRoles.BASE]),
-          booking: { custodianUserId: null, custodianTeamMember: null },
+          booking: {
+            ...NOT_A_DRAFT,
+            custodianUserId: null,
+            custodianTeamMember: null,
+          },
           userId: ME,
         })
       ).toBe(false);
@@ -126,7 +144,7 @@ describe("canSeeBooking", () => {
       expect(
         canSeeBooking({
           access: accessFor([OrganizationRoles.BASE]),
-          booking: { custodianUserId: SOMEONE_ELSE },
+          booking: { ...NOT_A_DRAFT, custodianUserId: SOMEONE_ELSE },
           userId: ME,
         })
       ).toBe(false);
@@ -139,6 +157,7 @@ describe("canSeeBooking", () => {
         canSeeBooking({
           access: accessFor([OrganizationRoles.ADMIN]),
           booking: {
+            ...NOT_A_DRAFT,
             custodianUserId: SOMEONE_ELSE,
             custodianTeamMember: { userId: SOMEONE_ELSE },
           },
@@ -154,6 +173,7 @@ describe("canSeeBooking", () => {
             selfServiceCanSeeBookings: true,
           }),
           booking: {
+            ...NOT_A_DRAFT,
             custodianUserId: SOMEONE_ELSE,
             custodianTeamMember: { userId: SOMEONE_ELSE },
           },
@@ -167,7 +187,8 @@ describe("canSeeBooking", () => {
 /**
  * A booking reduced to the two columns both the clause and the gate read.
  */
-type BookingRow = { creatorId: string | null; custodianUserId: string | null };
+/** `creatorId` is required in the schema, so a row always has one. */
+type BookingRow = { creatorId: string; custodianUserId: string | null };
 
 /**
  * Evaluates the clause against a row, the way Postgres would.
@@ -219,7 +240,7 @@ function rowMatches(
 function gateAllows(row: BookingRow, access: RoleAccess): boolean {
   try {
     validateBookingOwnership({
-      booking: row,
+      booking: { ...NOT_A_DRAFT, ...row },
       userId: ME,
       access,
       action: "test",
@@ -255,8 +276,8 @@ describe("bookingWriteScopeClause", () => {
       row: { creatorId: SOMEONE_ELSE, custodianUserId: SOMEONE_ELSE },
     },
     {
-      label: "unassigned with no creator",
-      row: { creatorId: null, custodianUserId: null },
+      label: "created by someone else, unassigned",
+      row: { creatorId: SOMEONE_ELSE, custodianUserId: null },
     },
   ];
 
@@ -322,7 +343,11 @@ describe("bookingWriteScopeClause", () => {
 });
 
 describe("validateBookingOwnership", () => {
-  const others = { creatorId: SOMEONE_ELSE, custodianUserId: SOMEONE_ELSE };
+  const others = {
+    ...NOT_A_DRAFT,
+    creatorId: SOMEONE_ELSE,
+    custodianUserId: SOMEONE_ELSE,
+  };
 
   it("refuses SELF_SERVICE on someone else's booking even when the workspace lets them see it", () => {
     expect(() =>
@@ -358,7 +383,7 @@ describe("assertCanDeleteBooking", () => {
     expect(() =>
       assertCanDeleteBooking({
         access: accessFor([OrganizationRoles.SELF_SERVICE]),
-        booking: { creatorId: ME, custodianUserId: null },
+        booking: { ...NOT_A_DRAFT, creatorId: ME, custodianUserId: null },
         userId: ME,
       })
     ).not.toThrow();
@@ -369,6 +394,7 @@ describe("assertCanDeleteBooking", () => {
       assertCanDeleteBooking({
         access: accessFor([OrganizationRoles.BASE]),
         booking: {
+          ...NOT_A_DRAFT,
           creatorId: SOMEONE_ELSE,
           custodianUserId: SOMEONE_ELSE,
         },
@@ -382,6 +408,7 @@ describe("assertCanDeleteBooking", () => {
       assertCanDeleteBooking({
         access: accessFor([OrganizationRoles.ADMIN]),
         booking: {
+          ...NOT_A_DRAFT,
           creatorId: SOMEONE_ELSE,
           custodianUserId: null,
         },
@@ -405,7 +432,11 @@ describe("assertCanDuplicateBooking", () => {
       expect(() =>
         assertCanDuplicateBooking({
           access: accessFor([role]),
-          booking: { creatorId: SOMEONE_ELSE, custodianUserId: ME },
+          booking: {
+            ...NOT_A_DRAFT,
+            creatorId: SOMEONE_ELSE,
+            custodianUserId: ME,
+          },
           userId: ME,
         })
       ).not.toThrow();
@@ -418,7 +449,11 @@ describe("assertCanDuplicateBooking", () => {
       expect(() =>
         assertCanDuplicateBooking({
           access: accessFor([role]),
-          booking: { creatorId: ME, custodianUserId: SOMEONE_ELSE },
+          booking: {
+            ...NOT_A_DRAFT,
+            creatorId: ME,
+            custodianUserId: SOMEONE_ELSE,
+          },
           userId: ME,
         })
       ).toThrow(expect.objectContaining({ status: 403 }));
@@ -431,7 +466,11 @@ describe("assertCanDuplicateBooking", () => {
       expect(() =>
         assertCanDuplicateBooking({
           access: accessFor([role]),
-          booking: { creatorId: SOMEONE_ELSE, custodianUserId: SOMEONE_ELSE },
+          booking: {
+            ...NOT_A_DRAFT,
+            creatorId: SOMEONE_ELSE,
+            custodianUserId: SOMEONE_ELSE,
+          },
           userId: ME,
         })
       ).toThrow(expect.objectContaining({ status: 403 }));
@@ -444,7 +483,11 @@ describe("assertCanDuplicateBooking", () => {
       expect(() =>
         assertCanDuplicateBooking({
           access: accessFor([role]),
-          booking: { creatorId: SOMEONE_ELSE, custodianUserId: SOMEONE_ELSE },
+          booking: {
+            ...NOT_A_DRAFT,
+            creatorId: SOMEONE_ELSE,
+            custodianUserId: SOMEONE_ELSE,
+          },
           userId: ME,
         })
       ).not.toThrow();
@@ -631,7 +674,7 @@ describe("isBookingCustodian", () => {
 });
 
 describe("assertCanDownloadBookingDocuments", () => {
-  const notMine = { custodianUserId: "someone-else" };
+  const notMine = { ...NOT_A_DRAFT, custodianUserId: "someone-else" };
 
   it.each([OrganizationRoles.OWNER, OrganizationRoles.ADMIN])(
     "%s downloads any booking's documents",
@@ -653,7 +696,7 @@ describe("assertCanDownloadBookingDocuments", () => {
       expect(() =>
         assertCanDownloadBookingDocuments({
           access: accessFor([role]),
-          booking: { custodianUserId: "me" },
+          booking: { ...NOT_A_DRAFT, custodianUserId: "me" },
           userId: "me",
           action: "view",
         })
@@ -752,4 +795,92 @@ describe("bookingAddableStatusClause", () => {
       );
     }
   );
+});
+
+/**
+ * A draft is visible only to the person who created it, whatever their role:
+ * the lists hide it, so no single-booking gate may open it by id either. The
+ * widest roles are the ones that matter, because every other rule lets them
+ * through.
+ */
+describe("someone else's draft", () => {
+  const WIDEST = [
+    OrganizationRoles.OWNER,
+    OrganizationRoles.ADMIN,
+    OrganizationRoles.BASE,
+    OrganizationRoles.SELF_SERVICE,
+  ];
+  /** A colleague's draft that names the caller as custodian, its strongest claim. */
+  const theirDraft = {
+    status: BookingStatus.DRAFT,
+    creatorId: SOMEONE_ELSE,
+    custodianUserId: ME,
+    custodianTeamMember: null,
+  };
+  const myDraft = { ...theirDraft, creatorId: ME };
+
+  it.each(WIDEST)("is hidden from %s", (role) => {
+    expect(
+      canSeeBooking({
+        access: accessFor([role]),
+        booking: theirDraft,
+        userId: ME,
+      })
+    ).toBe(false);
+  });
+
+  it.each(WIDEST)("cannot be written by %s", (role) => {
+    expect(() =>
+      validateBookingOwnership({
+        access: accessFor([role]),
+        booking: theirDraft,
+        userId: ME,
+        action: "edit",
+      })
+    ).toThrow(expect.objectContaining({ status: 403 }));
+  });
+
+  it.each(WIDEST)("cannot be deleted or duplicated by %s", (role) => {
+    const access = accessFor([role]);
+    expect(() =>
+      assertCanDeleteBooking({ access, booking: theirDraft, userId: ME })
+    ).toThrow(expect.objectContaining({ status: 403 }));
+    expect(() =>
+      assertCanDuplicateBooking({ access, booking: theirDraft, userId: ME })
+    ).toThrow(expect.objectContaining({ status: 403 }));
+  });
+
+  it.each(WIDEST)("has no documents for %s", (role) => {
+    expect(() =>
+      assertCanDownloadBookingDocuments({
+        access: accessFor([role]),
+        booking: theirDraft,
+        userId: ME,
+        action: "view",
+      })
+    ).toThrow(expect.objectContaining({ status: 403 }));
+  });
+
+  it.each(WIDEST)("stays open to its creator, %s", (role) => {
+    const access = accessFor([role]);
+    expect(canSeeBooking({ access, booking: myDraft, userId: ME })).toBe(true);
+    expect(() =>
+      validateBookingOwnership({
+        access,
+        booking: myDraft,
+        userId: ME,
+        action: "edit",
+      })
+    ).not.toThrow();
+  });
+
+  it("does not touch a booking past DRAFT", () => {
+    expect(
+      canSeeBooking({
+        access: accessFor([OrganizationRoles.ADMIN]),
+        booking: { ...theirDraft, status: BookingStatus.RESERVED },
+        userId: ME,
+      })
+    ).toBe(true);
+  });
 });

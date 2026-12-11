@@ -453,6 +453,83 @@ describe("resolveAssetIdsForBulkOperation - list scope", () => {
   });
 });
 
+describe("resolveAssetIdsForBulkOperation - out-of-service status filter", () => {
+  const simpleSettings = {
+    mode: "SIMPLE",
+    columns: [],
+  } as unknown as AssetIndexSettings;
+
+  const capturedQueries: Prisma.Sql[] = [];
+
+  const resolve = (settings: AssetIndexSettings, currentSearchParams: string) =>
+    resolveAssetIdsForBulkOperation({
+      allowedTeamMemberIds: "all" as const,
+      custodySearchScope: "all",
+      lastAuditDateAccess: "available" as const,
+      bookableScope: null,
+      assetIds: [ALL_SELECTED_KEY],
+      organizationId: "org-1",
+      currentSearchParams,
+      settings,
+    });
+
+  /** A status filter as the advanced index parses `status=<operator>:<value>`. */
+  const statusFilter = (
+    operator: Filter["operator"],
+    value: string
+  ): Filter => ({ name: "status", type: "enum", operator, value });
+
+  beforeEach(() => {
+    capturedQueries.length = 0;
+    vi.mocked(db.asset.findMany).mockReset();
+    vi.mocked(db.asset.findMany).mockResolvedValue([
+      { id: "asset-1" },
+    ] as unknown as Awaited<ReturnType<typeof db.asset.findMany>>);
+    vi.mocked(db.$queryRaw).mockImplementation(((query: Prisma.Sql) => {
+      capturedQueries.push(query);
+      return Promise.resolve([{ id: "asset-1" }]);
+    }) as unknown as typeof db.$queryRaw);
+  });
+
+  it("selects every out-of-service asset in advanced mode, the value never cast to a status", async () => {
+    vi.mocked(parseFiltersWithHierarchy).mockResolvedValue([
+      statusFilter("is", "OUT_OF_SERVICE"),
+    ]);
+
+    const ids = await resolve(advancedSettings, "status=is:OUT_OF_SERVICE");
+
+    expect(ids).toEqual(["asset-1"]);
+    expect(capturedQueries[0]?.strings.join("?")).toContain(
+      'AND a."outOfServiceAt" IS NOT NULL'
+    );
+    expect(capturedQueries[0]?.values).not.toContain("OUT_OF_SERVICE");
+  });
+
+  it("leaves out-of-service assets out of an advanced Available select-all", async () => {
+    vi.mocked(parseFiltersWithHierarchy).mockResolvedValue([
+      statusFilter("is", "AVAILABLE"),
+    ]);
+
+    await resolve(advancedSettings, "status=is:AVAILABLE");
+
+    expect(capturedQueries[0]?.strings.join("?")).toContain(
+      'AND (a.status = ?::public."AssetStatus" AND a."outOfServiceAt" IS NULL)'
+    );
+  });
+
+  it("selects every out-of-service asset in simple mode", async () => {
+    await resolve(simpleSettings, "status=OUT_OF_SERVICE");
+
+    const where = (
+      vi.mocked(db.asset.findMany).mock.calls[0]?.[0] as {
+        where: Prisma.AssetWhereInput;
+      }
+    ).where;
+    expect(where.status).toBeUndefined();
+    expect(where.AND).toContainEqual({ outOfServiceAt: { not: null } });
+  });
+});
+
 describe("resolveAssetIdsForBulkOperation - custodian-name search scope", () => {
   const simpleSettings = {
     mode: "SIMPLE",

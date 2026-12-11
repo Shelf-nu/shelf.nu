@@ -388,6 +388,18 @@ export type CheckinReceiptView = {
    * `null` and each row prints its own.
    */
   checkedInHow: string | null;
+  /**
+   * What came back on slices since removed from the booking, one line per
+   * asset, outside the rows and totals. Empty when there is nothing to print.
+   */
+  removedFromBooking: Array<
+    Omit<RemovedFromBookingLine, "returnedByIds" | "lastReturnedAt"> & {
+      /** The latest return in the printing user's format, if any came back. */
+      lastReturnedOn: string | null;
+      /** The receivers of those returns, comma-separated. */
+      returnedByName: string;
+    }
+  >;
 };
 
 /** Arguments for {@link buildCheckinReceipt}. */
@@ -415,6 +427,18 @@ export type BuildCheckinReceiptArgs = {
    * with no entry has had nothing attributed to it and counts as all zeros.
    */
   breakdownByBookingAsset: Map<string, CheckinReceiptDispositionBreakdown>;
+  /**
+   * Whether slices since removed from the booking logged a return or
+   * write-off. Those units sit in their own section, outside the rows and
+   * totals; when none of the booked rows went out, the stamp names them
+   * instead of saying nothing was checked out.
+   */
+  hasRemovedItemsCheckedIn?: boolean;
+  /**
+   * Whether any of those removed units were consumed, lost or damaged rather
+   * than returned. The stamp then never says every item came back.
+   */
+  hasRemovedItemsWrittenOff?: boolean;
 };
 
 const NO_DISPOSITIONS: CheckinReceiptDispositionBreakdown = {
@@ -643,7 +667,13 @@ function buildRow(
 export function buildCheckinReceipt(
   args: BuildCheckinReceiptArgs
 ): CheckinReceipt {
-  const { slices, breakdownByBookingAsset, isBookingFinished } = args;
+  const {
+    slices,
+    breakdownByBookingAsset,
+    isBookingFinished,
+    hasRemovedItemsCheckedIn = false,
+    hasRemovedItemsWrittenOff = false,
+  } = args;
 
   const rows = slices.map((slice) =>
     buildRow(slice, breakdownByBookingAsset, isBookingFinished)
@@ -691,12 +721,14 @@ export function buildCheckinReceipt(
   const anyReturned = totals.returned > 0;
   const stamp =
     totals.unitsSentOut === 0
-      ? "Nothing was checked out"
+      ? hasRemovedItemsCheckedIn
+        ? "Only items since removed were checked out"
+        : "Nothing was checked out"
       : totals.stillOut > 0
       ? anyReturned
         ? `Partial return · ${totals.stillOut} still out`
         : `Nothing returned · ${totals.stillOut} still out`
-      : totals.returned === totals.unitsSentOut
+      : totals.returned === totals.unitsSentOut && !hasRemovedItemsWrittenOff
       ? "All items returned"
       : "All items accounted for";
 
@@ -804,4 +836,97 @@ export function resolveReceiptMoments({
     returnedAt,
     checkedInByIds,
   };
+}
+
+/** The four ways units of a booked slice are accounted for on check-in. */
+export type CheckinDispositionCategory =
+  | "RETURN"
+  | "CONSUME"
+  | "LOSS"
+  | "DAMAGE";
+
+/**
+ * One disposition log of a slice that was removed from the booking after
+ * units were checked in on it.
+ */
+export type RemovedSliceDispositionLog = {
+  assetId: string;
+  /** The asset's title, printed on the section's line. */
+  title: string;
+  category: CheckinDispositionCategory;
+  quantity: number;
+  createdAt: Date;
+  /** The user who logged it: the receiver, for a return. */
+  userId: string;
+};
+
+/**
+ * One line of the receipt's "Removed from booking" section: what came back,
+ * or was written off, on an asset's slices that are no longer on the booking.
+ *
+ * These units sit outside the rows and the totals, which reconcile only the
+ * slices still booked, so the section keeps the record of the hand-over
+ * without changing what the rows say is still out.
+ */
+export type RemovedFromBookingLine = {
+  assetId: string;
+  title: string;
+  returned: number;
+  consumed: number;
+  lost: number;
+  damaged: number;
+  /** The latest return, or `null` when nothing came back. */
+  lastReturnedAt: Date | null;
+  /**
+   * Who received the returns, in the order each first received something.
+   * Write-offs name no receiver: whoever logged a loss took nothing back.
+   */
+  returnedByIds: string[];
+};
+
+/** Which breakdown field each disposition category adds to. */
+const REMOVED_LINE_FIELD: Record<
+  CheckinDispositionCategory,
+  "returned" | "consumed" | "lost" | "damaged"
+> = {
+  RETURN: "returned",
+  CONSUME: "consumed",
+  LOSS: "lost",
+  DAMAGE: "damaged",
+};
+
+/**
+ * Sums the logs of removed slices into one line per asset, ordered by title.
+ *
+ * @param logs - Disposition logs marked `removedFromBookingAt`, any order.
+ * @returns The section's lines; empty when no removed slice logged anything.
+ */
+export function summariseRemovedSliceDispositions(
+  logs: readonly RemovedSliceDispositionLog[]
+): RemovedFromBookingLine[] {
+  const byAsset = new Map<string, RemovedFromBookingLine>();
+  const chronological = [...logs].sort(
+    (a, b) => a.createdAt.getTime() - b.createdAt.getTime()
+  );
+  for (const log of chronological) {
+    const line = byAsset.get(log.assetId) ?? {
+      assetId: log.assetId,
+      title: log.title,
+      returned: 0,
+      consumed: 0,
+      lost: 0,
+      damaged: 0,
+      lastReturnedAt: null,
+      returnedByIds: [],
+    };
+    line[REMOVED_LINE_FIELD[log.category]] += log.quantity;
+    if (log.category === "RETURN") {
+      line.lastReturnedAt = log.createdAt;
+      if (!line.returnedByIds.includes(log.userId)) {
+        line.returnedByIds.push(log.userId);
+      }
+    }
+    byAsset.set(log.assetId, line);
+  }
+  return [...byAsset.values()].sort((a, b) => a.title.localeCompare(b.title));
 }
