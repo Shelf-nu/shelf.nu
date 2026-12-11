@@ -353,8 +353,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
           settings,
         })
       ),
-      // The Notifications item's count, for this workspace only. A failure
-      // shows no count rather than taking every page down.
+      // The Notifications item's count, for this workspace only. A failed read
+      // is `null`, not a zero: it must not look like a fresh answer.
       getUnreadNotificationCount({
         userId: authSession.userId,
         organizationId,
@@ -366,7 +366,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
             label: "Notification",
           })
         );
-        return 0;
+        return null;
       }),
     ]);
 
@@ -390,8 +390,11 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
         canUseBookings: canUseBookings(currentOrganization),
         canUseAudits: canUseAudits(currentOrganization),
         unreadUpdatesCount,
-        unreadNotificationCount,
-        unreadNotificationCountAt,
+        // A failed read sends 0 with time 0: a live count the tab already
+        // holds is newer and wins, so the last good count is kept.
+        unreadNotificationCount: unreadNotificationCount ?? 0,
+        unreadNotificationCountAt:
+          unreadNotificationCount === null ? 0 : unreadNotificationCountAt,
         // Explicit annotation keeps the loader's inferred type small.
         activeAssetImport: activeAssetImport as
           | AssetImportStatusPayload
