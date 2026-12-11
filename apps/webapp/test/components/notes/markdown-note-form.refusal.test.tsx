@@ -1,17 +1,32 @@
 /**
- * Tests for a comment the server refuses in `MarkdownNoteForm` with mentions:
- * the editor stays open with the author's text and the server's message, and
- * the picker loads its list again. A form without mentions keeps closing at
- * once on submit.
+ * Tests for a refused comment in `MarkdownNoteForm`.
+ *
+ * Refused by the server, with mentions: the editor stays open with the
+ * author's text and the server's message, and the picker loads its list
+ * again. Refused by the form's own check, with or without mentions: the
+ * editor stays open and editable with the error, and Save and Cancel work.
  *
  * @see {@link file://../../../app/components/notes/markdown-note-form.tsx}
  */
-import { act, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { atom, createStore, Provider } from "jotai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MENTION_CANDIDATES_FIXTURE } from "@helpers/mention-candidates-fixture";
 import { clearMentionCandidateCache } from "~/components/editor-v2/hooks/use-mention-menu";
 import { MarkdownNoteForm } from "~/components/notes/markdown-note-form";
+
+// why: the form reads the page navigation through `useDisabled`, and no data
+// router is mounted here; the fetcher handed to the form drives its state
+vi.mock("react-router", async () => ({
+  ...(await vi.importActual<typeof import("react-router")>("react-router")),
+  useNavigation: () => ({ state: "idle" }),
+}));
 
 const API = "/api/bookings/b-1/mention-candidates";
 
@@ -96,6 +111,19 @@ describe("MarkdownNoteForm with mentions, when the server refuses", () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
   });
 
+  it("enables the controls again once the refusal arrives", async () => {
+    const { answer } = renderOpenForm();
+
+    answer(fetcherIn("submitting"));
+    expect(screen.getByRole("button", { name: "Create note" })).toBeDisabled();
+    await act(async () => {
+      answer(fetcherIn("idle", { error: { message: "Too long." } }));
+    });
+
+    expect(screen.getByRole("button", { name: "Create note" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
+  });
+
   it("closes once the comment is saved", async () => {
     const { answer, isOpen } = renderOpenForm();
 
@@ -106,4 +134,42 @@ describe("MarkdownNoteForm with mentions, when the server refuses", () => {
 
     await waitFor(() => expect(isOpen()).toBe(false));
   });
+});
+
+describe("MarkdownNoteForm, when its own check refuses the text", () => {
+  /** The form, opened, holding no text: too short to save. */
+  function renderOpenForm({ mentions }: { mentions: boolean }) {
+    const editing = atom(true);
+    render(
+      <Provider store={createStore()}>
+        <MarkdownNoteForm
+          fetcher={fetcherIn("idle")}
+          editingAtom={editing}
+          action="/bookings/b-1/activity"
+          formId="ShortNote"
+          mentionsApi={mentions ? API : undefined}
+        />
+      </Provider>
+    );
+  }
+
+  it.each([
+    ["with mentions", true],
+    ["without mentions", false],
+  ])(
+    "shows the error and leaves the editor open and editable, %s",
+    async (_case, mentions) => {
+      renderOpenForm({ mentions });
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Create note" }));
+      });
+
+      expect(screen.getByText("Content is required")).toBeInTheDocument();
+      const editor = screen.getByTestId("editor-v2-content");
+      expect(editor.querySelector('[contenteditable="true"]')).not.toBeNull();
+      expect(screen.getByRole("button", { name: "Create note" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
+    }
+  );
 });

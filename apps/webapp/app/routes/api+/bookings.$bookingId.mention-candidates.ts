@@ -8,8 +8,9 @@
  *
  * Only an id and a display name leave the server. A member whose role does
  * not see the member list is offered the authors of comments on the booking
- * and nobody else. Every member who may comment is also offered the `@Admins`
- * group, named and described but never listed.
+ * and nobody else. A member who may comment is also offered the `@Admins`
+ * group, named and described but never listed, as long as it reaches at
+ * least one person on the booking.
  *
  * @see {@link file://./../../components/editor-v2/hooks/use-mention-menu.ts}
  * @see {@link file://./../../modules/notification/service.server.ts}

@@ -1,4 +1,4 @@
-import type { ChangeEvent, FocusEvent } from "react";
+import type { ChangeEvent, FocusEvent, FormEvent } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAtom, type PrimitiveAtom } from "jotai";
 import type { FetcherWithComponents } from "react-router";
@@ -10,6 +10,7 @@ import Input from "~/components/forms/input";
 import { MarkdownEditor } from "~/components/markdown/markdown-editor";
 import { Button } from "~/components/shared/button";
 import { useAutoFocus } from "~/hooks/use-auto-focus";
+import { useDisabled } from "~/hooks/use-disabled";
 import { useFetcherOutcomeSinceOpen } from "~/hooks/use-fetcher-error-since-open";
 import { NOTE_MAX_CONTENT_LENGTH } from "~/utils/constants";
 import { stripMarkdocDelimiters } from "~/utils/markdoc-sanitize";
@@ -90,7 +91,9 @@ interface MarkdownNoteFormProps {
  * - Dual mode: collapsed input that expands to full markdown editor on focus
  * - Keyboard shortcut support (Cmd/Ctrl+Enter to submit)
  * - Smart blur handling (stays open when clicking editor controls)
- * - Optimistic UI with disabled state during submission
+ * - Controls disabled only while a save is in flight
+ * - A comment the form refuses on the client, or the server refuses, leaves
+ *   the editor open and editable with the error and the author's text
  *
  * The editing state is managed via a Jotai atom passed from the parent,
  * allowing the state to persist across re-renders.
@@ -120,24 +123,23 @@ export function MarkdownNoteForm({
   /** The answer to this opening's save: a refusal carries the server's words. */
   const outcome = useFetcherOutcomeSinceOpen(fetcher, isEditing);
 
-  // Tracks whether form controls should be disabled during submission
-  const [disabled, setDisabled] = useState(false);
+  // Follows the request, never the click: a submit the client-side check
+  // refuses sends no request, so nothing would ever re-enable the controls.
+  const disabled = useDisabled(fetcher);
 
   /**
-   * Handles form submission with optimistic UI updates.
+   * Runs after the client-side check (Zorm listens on the form element
+   * itself, so it has already called `preventDefault` on a refused submit).
    *
-   * Immediately:
-   * - Closes the editor (optimistic UX)
-   * - Disables form controls to prevent double submissions
-   *
-   * The editor will be re-enabled when fetcher completes (see useEffect below)
+   * A refused submit leaves the editor open with its text and the error. An
+   * accepted one closes the editor at once (optimistic UX), except with
+   * mentions, where the editor stays open until the comment is saved: the
+   * server can refuse a mention, and the author's text and chips must still
+   * be there to fix.
    */
-  const handleSubmit = () => {
-    // With mentions the editor stays open until the comment is saved: the
-    // server can refuse a mention, and the author's text and chips must
-    // still be there to fix.
-    if (!keepOpenUntilSaved) setIsEditing(false); // Close editor optimistically
-    setDisabled(true);
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    if (event.defaultPrevented) return;
+    if (!keepOpenUntilSaved) setIsEditing(false);
   };
 
   /**
@@ -182,8 +184,6 @@ export function MarkdownNoteForm({
       if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
         // Optimistically close the editor, unless it waits for the save
         if (!keepOpenUntilSaved) setIsEditing(false);
-        // Disable form to prevent double submissions
-        setDisabled(true);
         // Submit the form
         if (formElement) {
           void fetcher.submit(formElement);
@@ -221,18 +221,6 @@ export function MarkdownNoteForm({
       forgetMentionCandidates(mentionsApi);
     }
   }, [keepOpenUntilSaved, mentionsApi, outcome.status, setIsEditing]);
-
-  /**
-   * Re-enable form controls when fetcher completes.
-   *
-   * This resets the disabled state after submission finishes,
-   * allowing the user to create another note if needed.
-   */
-  useEffect(() => {
-    if (fetcher.state === "idle") {
-      setDisabled(false);
-    }
-  }, [fetcher.state]);
 
   // Combine refs for both Zorm and our form state
   const combinedFormRef = useCallback(

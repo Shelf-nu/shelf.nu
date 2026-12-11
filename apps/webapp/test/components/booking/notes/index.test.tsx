@@ -95,6 +95,31 @@ describe("BookingNotes", () => {
     expect(link).toHaveAttribute("href", "/bookings/booking-42/activity.csv");
   });
 
+  it("names each comment's actions button after the comment's author", () => {
+    useLoaderDataMock.mockReturnValue({
+      booking: {
+        id: "booking-42",
+        notes: [
+          {
+            id: "booking-note-1",
+            content: "Bring lenses",
+            type: "COMMENT",
+            createdAt: new Date(),
+            user: { firstName: "Sam", lastName: "Example", displayName: null },
+          },
+        ],
+      },
+      mentionNames: {},
+      mentionMemberIds: [],
+    });
+
+    render(<BookingNotes />);
+
+    expect(
+      screen.getByRole("button", { name: "Actions for comment by Sam Example" })
+    ).toBeInTheDocument();
+  });
+
   describe("a link to one comment", () => {
     const scrollIntoView = vi.fn();
 
