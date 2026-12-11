@@ -1,18 +1,19 @@
 /**
- * The hidden form fields that carry an editor's mentions: one input per
- * mention chip, holding that person's user id.
+ * The hidden form fields that carry an editor's mentions, one per placeholder
+ * number.
  *
- * Input n is who the text's `@[n]` placeholder stands for, so the inputs are
- * named `fieldName[0]`, `fieldName[1]` and so on, in document order. The
+ * Input n holds what the text's `@[n]` stands for: a user id or
+ * `group:admins`, or an empty string for a number the text holds as typed
+ * text. The inputs are named `fieldName[0]`, `fieldName[1]` and so on; the
  * server reads them as one array.
  *
- * @see {@link file://../../../modules/editor-v2/markdoc-utils.ts} `serializeMarkdoc`
+ * @see {@link file://../../../modules/editor-v2/markdoc-utils.ts} `serializeEditorDocument`
  * @see {@link file://../../notes/markdown-note-form.tsx} the schema that reads them
  */
 
 /**
  * @param props.fieldName - The form field the ids are submitted under
- * @param props.userIds - The user id of each chip, in document order
+ * @param props.userIds - Entry n is what `@[n]` stands for; empty for none
  * @param props.disabled - Keeps the fields out of the submission
  */
 export function MentionInputs({

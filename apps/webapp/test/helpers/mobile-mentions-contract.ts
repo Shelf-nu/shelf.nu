@@ -57,6 +57,7 @@ export type MobileMentionsContract = {
     totalItems: number;
     nextCursor: string | null;
     unreadCount: number;
+    listedAt: number;
   };
   notificationOpen: { bookingId: string | null; noteId: string | null };
   notificationsMarked: { marked: number };

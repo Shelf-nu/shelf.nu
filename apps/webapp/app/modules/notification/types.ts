@@ -25,8 +25,18 @@ export type MentionEmailJob = {
   bookingId: string;
 };
 
+/** A job that delivers several notifications, written together. */
+export type NotificationBatchJob = {
+  kind: "notificationBatch";
+  /** The `Notification` rows to deliver. */
+  notificationIds: string[];
+};
+
 /** A job on the notification queue. */
-export type NotificationJob = NotificationDeliveryJob | MentionEmailJob;
+export type NotificationJob =
+  | NotificationDeliveryJob
+  | NotificationBatchJob
+  | MentionEmailJob;
 
 /**
  * The comment a mention is in and the record that comment is on. One variant
@@ -39,9 +49,9 @@ export type MentionNoteRef =
   | { locationNoteId: string; locationId: string };
 
 /**
- * The note refs mentions can be written for today: the kinds of record that
- * have a mention rule (see `MENTION_RULES`). A new kind joins this union in
- * the change that adds its rule.
+ * The note refs mentions can be written for: the kinds of record that have a
+ * mention rule (see `MENTION_RULES`). A new kind joins this union in the
+ * change that adds its rule.
  */
 export type SupportedMentionNoteRef = Extract<
   MentionNoteRef,
@@ -57,12 +67,8 @@ export type NotificationRecordRef =
 
 /** Why a notification is not delivered to its recipient. */
 export type NotificationSkipReason =
-  /**
-   * The row has no source to check, or its kind of record has no rule. Such a
-   * row cannot be written through the service, so this is a fail-closed
-   * answer, not an expected one.
-   */
-  | "unsupported"
+  /** The recipient read it before its job ran. */
+  | "alreadyRead"
   /** The recipient is no longer a member of the workspace. */
   | "notAMember"
   /** The record the comment was on is gone. */

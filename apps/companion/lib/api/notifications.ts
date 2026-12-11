@@ -138,14 +138,22 @@ export const notificationsApi = {
       readMarked
     ),
 
-  /** Marks every row of the caller's inbox in the workspace read. */
-  markAllNotificationsRead: async (orgId: string) =>
+  /**
+   * Marks read every row of the caller's inbox in the workspace that existed
+   * when the list was read. A row that arrived later stays unread.
+   *
+   * @param listedAt - The `listedAt` of the newest inbox page the list shows
+   */
+  markAllNotificationsRead: async (orgId: string, listedAt: number) =>
     readAnswer(
       await apiFetch<unknown>(
         `/api/mobile/notifications?${new URLSearchParams({
           orgId,
         }).toString()}`,
-        { method: "POST", body: JSON.stringify({ intent: "markAll" }) }
+        {
+          method: "POST",
+          body: JSON.stringify({ intent: "markAll", listedAt }),
+        }
       ),
       readMarked
     ),

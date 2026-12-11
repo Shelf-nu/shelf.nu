@@ -2,9 +2,10 @@
  * Live unread notification count.
  *
  * The layout loader sends the count with every page. Between page loads, the
- * server says on the SSE stream that a person's notifications changed (a
- * mention arrived, rows were read in another tab or on the phone, a comment
- * was deleted), and sends a sync event each time the stream (re)connects.
+ * SSE stream says when the person's notifications changed: a mention
+ * arrived, rows were read somewhere else (another tab, the phone), or a
+ * comment or booking with notifications was deleted. The stream also sends
+ * a sync event each time it (re)connects.
  * On either, this tab fetches the count with a plain `fetch`. Nothing polls,
  * no page loader re-runs, and a failed fetch is ignored: the last good count
  * stays, and no error can reach an error boundary.
@@ -143,7 +144,8 @@ export function useNotificationCountListener() {
     );
   }, [setLive]);
 
-  // The effects below run on new events only; these are read at that time.
+  // Read by the effects below, which run once per event, not whenever one of
+  // these values changes.
   const latest = useRef({ organizationId, tabId, refresh });
   latest.current = { organizationId, tabId, refresh };
 

@@ -88,7 +88,6 @@ function NavItemRenderer({
     }
 
     case "button": {
-      // The Notifications link, with its live unread count
       if (navItem.title === "Notifications") {
         return <NotificationsNavItem closeIfMobile={closeIfMobile} />;
       }

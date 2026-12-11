@@ -46,8 +46,8 @@ interface EditorV2Props
   onChange?: (value: string) => void;
   /**
    * Turns on the "@" mention picker. The editor then submits, next to its
-   * text, one hidden `fieldName[n]` input per mention chip holding the user
-   * id the text's `@[n]` placeholder stands for.
+   * text, one hidden `fieldName[n]` input per placeholder number, holding
+   * what the text's `@[n]` stands for (see `MentionInputs`).
    */
   mentions?: EditorMentionsConfig;
 }

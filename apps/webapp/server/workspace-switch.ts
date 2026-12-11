@@ -1,48 +1,19 @@
 /**
  * Workspace switch from a link
  *
- * A link into the app can name the workspace its record lives in with an
- * `orgId` query parameter, as links in emails and push notifications do. A
- * member of several workspaces who opens such a link while another workspace
- * is selected would get a 404 for a record they can read. This middleware
- * selects the named workspace first and sends the browser to the same page
- * without the parameter, so every loader of that page runs in the right
- * workspace.
- *
- * Only a person opening a page switches the workspace. The selected-workspace
- * cookie is written for a top-level document navigation and for nothing else:
- * not for a single-fetch data request (a hover prefetch is one), not for an
- * image, a script or a `fetch()` that happens to name the URL. A data request
- * that would need a switch is answered with a document reload of the same
- * URL instead, so the browser makes the navigation that does switch. A
- * prefetch only stores that answer; nothing follows it.
- *
- * It only acts for a signed-in member of the named workspace. Anyone else
- * passes through untouched, so a link cannot push a person out of the
- * workspace they are in.
- *
- * The parameter never stays in the address bar. A person who already has the
- * named workspace selected is still sent to the clean URL: a tab left on
- * `?orgId=A` would otherwise switch them back to A at a later navigation,
- * after they chose another workspace elsewhere.
- *
- * A navigation from another site is accepted by design. The purpose is a link
- * opened from an email, and a link clicked in webmail is exactly that: a
- * top-level navigation from another site. Refusing those would break the
- * feature. What keeps it safe is that only a member is switched, only to a
- * workspace of their own, and that the switch is announced: the next app page
- * they see shows a "Workspace switched" notice naming the workspace.
- *
- * `orgId` is for links that arrive from outside the app: emails and push
- * notifications. A link inside the app has no use for it, since the reader is
- * already in the workspace.
- *
- * The decision is {@link workspaceSwitchTarget}, a pure function of the
- * request URL and path; the middleware adds the session, the membership
- * check, the navigation check and the cookie.
+ * A link from an email or a push notification can name its record's workspace
+ * with `?orgId=`. For a signed-in member of that workspace, on a top-level page
+ * navigation only (never a data request, prefetch, image or fetch), this
+ * middleware selects the workspace, leaves a "Workspace switched" notice for
+ * the next app page and redirects to the same URL without the parameter;
+ * anyone else passes through untouched. A navigation from another site is
+ * accepted on purpose, since a link clicked in webmail is one: what keeps it
+ * safe is the membership check and the notice. In-app links never carry
+ * `orgId`. The decision is the pure {@link workspaceSwitchTarget}.
  *
  * @see {@link file://./index.ts} where it is mounted, after `protect`
  * @see {@link file://../app/modules/organization/context.server.ts} the selected-workspace cookie
+ * @see {@link file://../app/utils/flash-notice.ts} the notice
  */
 import { createMiddleware } from "hono/factory";
 import { getSession } from "remix-hono/session";

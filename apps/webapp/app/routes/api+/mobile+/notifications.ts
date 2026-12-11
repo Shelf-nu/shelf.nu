@@ -68,6 +68,12 @@ export type MobileNotificationsPayload = {
   nextCursor: string | null;
   /** The caller's unread notifications in the workspace. */
   unreadCount: number;
+  /**
+   * When this page was read (epoch ms, server clock). The phone keeps the
+   * newest page's value and sends it with `markAll`, so a row that arrives
+   * after the list was read stays unread.
+   */
+  listedAt: number;
 };
 
 /**
@@ -91,7 +97,12 @@ const NotificationsActionSchema = z.discriminatedUnion("intent", [
     intent: z.literal("markRead"),
     notificationId: z.string().min(1).max(64),
   }),
-  z.object({ intent: z.literal("markAll") }),
+  // `listedAt`: when the list the reader acted on was read; only rows that
+  // existed then are marked.
+  z.object({
+    intent: z.literal("markAll"),
+    listedAt: z.number().int().nonnegative(),
+  }),
 ]);
 
 /**
@@ -130,6 +141,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
       perPage: searchParams.get("perPage") ?? undefined,
     });
 
+    const listedAt = Date.now();
     const [inbox, unreadCount] = await Promise.all([
       getNotificationInbox({
         userId: user.id,
@@ -158,6 +170,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
       totalItems: inbox.totalItems,
       nextCursor: inbox.nextCursor,
       unreadCount,
+      listedAt,
     };
     return data(payload);
   } catch (cause) {
@@ -169,7 +182,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
  * POST /api/mobile/notifications?orgId=
  *
  * Body: `{ intent: "open" | "markRead", notificationId }` or
- * `{ intent: "markAll" }`.
+ * `{ intent: "markAll", listedAt }`, with the `listedAt` of the newest page.
  *
  * @returns {@link MobileNotificationsActionPayload}
  */
@@ -202,6 +215,7 @@ export async function action({ request }: ActionFunctionArgs) {
         marked: await markAllNotificationsRead({
           userId: user.id,
           organizationId,
+          listedAt: new Date(parsed.listedAt),
         }),
       };
     } else {

@@ -62,7 +62,8 @@
     "perPage": 20,
     "totalItems": 1,
     "nextCursor": null,
-    "unreadCount": 1
+    "unreadCount": 1,
+    "listedAt": 1796810400000
   },
   "notificationOpen": { "bookingId": "booking-1", "noteId": "note-1" },
   "notificationsMarked": { "marked": 1 },

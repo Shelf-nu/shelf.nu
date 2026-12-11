@@ -6,10 +6,14 @@
  * loaded. The picker, the check on submitted ids and the re-check before a
  * notification is delivered all call these, so they cannot disagree.
  *
- * Three questions, kept apart:
+ * Four questions, kept apart:
+ * - {@link canReadBookingActivity}: may this member read a booking's activity
+ *   log? The gate the log's own loader applies, and the one every place that
+ *   shows a booking comment or a notice about one must use.
  * - {@link canBeMentioned}: may this member be told about a comment on this
- *   record? They must be able to read that record's activity log, by the same
- *   gate the log's own loader applies. A mention never grants access.
+ *   record? They must be able to read its activity, must not be the author,
+ *   and must pass the record's own mention rule. A mention never grants
+ *   access.
  * - {@link canMention}: may this author write a comment on the record at all?
  *   An author who may not is offered nobody.
  * - {@link mentionPickerScope}: may this author see the member list? The
@@ -19,9 +23,10 @@
  * Every role question is asked of `@shelf/permissions` (the matrix and the
  * role policies). Nothing here names a role.
  *
- * Each kind of record has one entry in {@link MENTION_RULES}. Booking comments
- * are the only kind so far; a new kind adds a variant to
- * {@link MentionRecord} and the compiler then asks for its rule.
+ * Each kind of record has one entry in {@link MENTION_RULES}, with its read
+ * gate, its mention rule and its comment gate. Booking comments are the only
+ * kind with an entry; a new kind adds a variant to {@link MentionRecord} and
+ * the compiler then asks for its rules.
  *
  * @see {@link file://./service.server.ts} loads the data and applies these
  * @see {@link file://./../../utils/booking-authorization.server.ts} `canSeeBooking`
@@ -76,39 +81,44 @@ type MentionRuleArgs<Record extends MentionRecord> = {
   workspace: MentionWorkspace;
 };
 
-/** One kind of record's two answers. */
+/** One kind of record's answers. */
 type MentionRule<Record extends MentionRecord> = {
-  /** May this member be mentioned in a comment on the record? */
+  /** May this member read the record's activity log? */
+  mayRead: (args: MentionRuleArgs<Record>) => boolean;
+  /**
+   * What mentioning adds on top of {@link MentionRule.mayRead}: a member who
+   * may read the activity is still not offered when this says no.
+   */
   mayBeMentioned: (args: MentionRuleArgs<Record>) => boolean;
   /** May this member write a comment on the record, and so mention at all? */
   mayComment: (args: MentionRuleArgs<Record>) => boolean;
 };
 
 /**
- * Booking comments.
- *
- * The member must pass the activity log's own gate: `bookingNote: read` and
- * `canSeeBooking`. On a draft, only its creator and its custodian are
- * offered, on top of that gate: booking lists hide other people's drafts, so
- * nobody else would expect to hear about one.
+ * Reading a booking's activity log: the gate the log's own loader applies,
+ * `bookingNote: read` and `canSeeBooking`.
+ */
+const bookingMayRead: MentionRule<BookingMentionRecord>["mayRead"] = ({
+  member,
+  access,
+  record,
+  workspace,
+}) =>
+  roleHasPermission({
+    roles: member.roles,
+    entity: PermissionEntity.bookingNote,
+    action: PermissionAction.read,
+    workspace,
+  }) && canSeeBooking({ access, booking: record, userId: member.userId });
+
+/**
+ * Being mentioned on a booking, on top of reading its activity: on a draft
+ * only its creator and its custodian are offered. Booking lists hide other
+ * people's drafts, so nobody else would expect to hear about one.
  */
 const bookingMayBeMentioned: MentionRule<BookingMentionRecord>["mayBeMentioned"] =
-  ({ member, access, record, workspace }) => {
-    const mayReadNotes = roleHasPermission({
-      roles: member.roles,
-      entity: PermissionEntity.bookingNote,
-      action: PermissionAction.read,
-      workspace,
-    });
-    if (
-      !mayReadNotes ||
-      !canSeeBooking({ access, booking: record, userId: member.userId })
-    ) {
-      return false;
-    }
-
-    return isDraftParticipant({ booking: record, userId: member.userId });
-  };
+  ({ member, record }) =>
+    isDraftParticipant({ booking: record, userId: member.userId });
 
 /**
  * Writing a booking comment: the gate the comment action itself applies,
@@ -127,13 +137,14 @@ const bookingMayComment: MentionRule<BookingMentionRecord>["mayComment"] = ({
     workspace,
   }) && canSeeBooking({ access, booking: record, userId: member.userId });
 
-/** The rule for each kind of record. */
+/** The rules for each kind of record. */
 const MENTION_RULES: {
   [Kind in MentionRecord["kind"]]: MentionRule<
     Extract<MentionRecord, { kind: Kind }>
   >;
 } = {
   booking: {
+    mayRead: bookingMayRead,
     mayBeMentioned: bookingMayBeMentioned,
     mayComment: bookingMayComment,
   },
@@ -155,10 +166,34 @@ export function hasMentionRule(kind: string): kind is MentionRecordKind {
 }
 
 /**
- * Whether a member can be mentioned in a comment on a record.
+ * Whether a member may read a booking's activity log: `bookingNote: read` and
+ * `canSeeBooking`, the gate the log's own loader applies. Everything that
+ * shows a booking comment or a notice about one (the web log, the phone app,
+ * the inbox) asks this, so they agree on who may read it.
  *
- * True only when the member is not the comment's author and passes the
- * record's rule (see {@link MENTION_RULES}).
+ * @param args.member - A current member with an account
+ * @param args.record - The booking
+ * @param args.workspace - The workspace's switches
+ * @returns Whether the member may read the booking's activity
+ */
+export function canReadBookingActivity({
+  member,
+  record,
+  workspace,
+}: {
+  member: MentionMember;
+  record: BookingMentionRecord;
+  workspace: MentionWorkspace;
+}): boolean {
+  const access = resolveRoleAccess({ roles: member.roles, workspace });
+  return MENTION_RULES.booking.mayRead({ member, access, record, workspace });
+}
+
+/**
+ * Whether a member can be mentioned in a comment on a record: they may read
+ * its activity (for a booking, {@link canReadBookingActivity}), they are not
+ * the comment's author, and the record's own mention rule allows it (for a
+ * booking, the draft rule).
  *
  * @param args.member - A current member with an account
  * @param args.authorUserId - Who writes, or wrote, the comment
@@ -180,12 +215,9 @@ export function canBeMentioned({
   if (member.userId === authorUserId) return false;
 
   const access = resolveRoleAccess({ roles: member.roles, workspace });
-  return MENTION_RULES[record.kind].mayBeMentioned({
-    member,
-    access,
-    record,
-    workspace,
-  });
+  const rules = MENTION_RULES[record.kind];
+  const args = { member, access, record, workspace };
+  return rules.mayRead(args) && rules.mayBeMentioned(args);
 }
 
 /**

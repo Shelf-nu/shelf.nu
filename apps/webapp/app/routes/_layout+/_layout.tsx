@@ -199,9 +199,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       if (!decision.allowed) {
         await revokeAllSessions(authSession.accessToken);
         context.destroySession();
-        // A waiting switch notice is left in place: the selected workspace
-        // survives this sign-out, so the person must still be told after they
-        // sign back in. The notice is scoped to them and to that workspace.
+        // The switch notice stays: the selected workspace outlives this
+        // sign-out.
         return redirect("/login?sso_required=true");
       }
     }
@@ -320,8 +319,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     const bookingSettingsPromise = getBookingSettingsForOrganization(
       currentOrganization.id
     );
-    // When the count below is read; the client keeps whichever count was
-    // read last (see `use-live-notification-count.ts`).
+    // Server time just before the unread count below is read. Of this count
+    // and one a tab fetches later, the tab shows the one read last.
     const unreadNotificationCountAt = Date.now();
     const [
       bookingSettings,

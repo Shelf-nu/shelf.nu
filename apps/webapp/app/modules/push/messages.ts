@@ -73,7 +73,7 @@ type BookingMentionPushContext = BookingPushContext & {
   /** The comment author's display name. */
   authorName: string;
   /**
-   * The group the recipient was reached through (e.g. "Admins"), when the
+   * The group the recipient was reached through ("Admins"), when the
    * comment mentions the group and not them by name.
    */
   groupName?: string;

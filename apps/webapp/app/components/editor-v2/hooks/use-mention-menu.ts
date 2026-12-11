@@ -1,17 +1,18 @@
 /**
  * The editor's "@" mention picker.
  *
- * Typing "@" opens a menu of the people the author may mention here, read
- * from the API route the editor was given. Typing narrows it, the arrow keys
- * move through it, Enter or Tab inserts the highlighted person as a chip, and
- * Escape closes it. The chip is one inline node holding the person's user id;
- * the form submits the ids next to the text (see `serializeMarkdoc`).
+ * Typing "@" opens a menu of the people and groups the author may mention
+ * here, read from the API route the editor was given. Typing narrows it, the
+ * arrow keys move through it, Enter or Tab inserts the highlighted entry as a
+ * chip, and Escape closes it. The chip is one inline node holding a user id
+ * or `group:admins`; the form submits those next to the text (see
+ * `serializeEditorDocument`).
  *
  * Modelled on `use-slash-commands.ts`: the ProseMirror keydown handler reads
  * refs, because it runs outside React's render and must see the menu as it is
  * at that keystroke.
  *
- * The people are loaded when the editor opens, once per editor life, and
+ * The list is loaded when the editor opens, once per editor life, and
  * kept for a minute across editors on the same page, so the list is there by
  * the first "@" and reopening the editor for the next comment loads nothing.
  *
@@ -66,14 +67,18 @@ const candidateCache = new Map<
   { loadedAt: number; request: Promise<MentionCandidate[]> }
 >();
 
+/** Editors showing a list, told to load it again when it is forgotten. */
+const candidateListeners = new Map<string, Set<() => void>>();
+
 /**
- * The people a picker route offers, loaded once and reused for
- * {@link CANDIDATES_FRESH_MS}. A failed request is not kept, so the next
- * editor asks again.
+ * The people and groups a picker route offers, loaded once and reused for
+ * {@link CANDIDATES_FRESH_MS}. A refused or failed request (an error status,
+ * or no answer) is not kept, so the next editor asks again instead of showing
+ * an empty list for a minute.
  *
  * @param api - The picker route
  * @param now - The current time; for tests
- * @returns The people, or none when the route refused or failed
+ * @returns The people and groups, or none when the route refused or failed
  */
 export function loadMentionCandidates(
   api: string,
@@ -83,15 +88,37 @@ export function loadMentionCandidates(
   if (cached && now - cached.loadedAt < CANDIDATES_FRESH_MS) {
     return cached.request;
   }
-  const request = fetch(api, { headers: { Accept: "application/json" } })
-    .then((response) => (response.ok ? response.json() : null))
-    .then(readMentionCandidates)
-    .catch(() => {
+  const forget = () => {
+    if (candidateCache.get(api)?.request === request) {
       candidateCache.delete(api);
+    }
+  };
+  const request: Promise<MentionCandidate[]> = fetch(api, {
+    headers: { Accept: "application/json" },
+  })
+    .then(async (response) => {
+      if (response.ok) return readMentionCandidates(await response.json());
+      forget();
+      return [];
+    })
+    .catch(() => {
+      forget();
       return [];
     });
   candidateCache.set(api, { loadedAt: now, request });
   return request;
+}
+
+/**
+ * Drops a picker route's loaded list and has every open editor using it load
+ * it again: after the server refused a mention because the list was out of
+ * date.
+ *
+ * @param api - The picker route
+ */
+export function forgetMentionCandidates(api: string) {
+  candidateCache.delete(api);
+  for (const reload of candidateListeners.get(api) ?? []) reload();
 }
 
 /** Forgets every loaded list; for tests. */
@@ -130,6 +157,18 @@ export function useMentionMenu(
     api: string;
     candidates: MentionCandidate[];
   } | null>(null);
+  // Bumped when the list is forgotten, to load it again.
+  const [reloads, setReloads] = useState(0);
+  useEffect(() => {
+    if (!api) return;
+    const listeners = candidateListeners.get(api) ?? new Set();
+    const reload = () => setReloads((count) => count + 1);
+    listeners.add(reload);
+    candidateListeners.set(api, listeners);
+    return () => {
+      listeners.delete(reload);
+    };
+  }, [api]);
   useEffect(() => {
     if (!api) return;
     let current = true;
@@ -139,7 +178,7 @@ export function useMentionMenu(
     return () => {
       current = false;
     };
-  }, [api]);
+  }, [api, reloads]);
   const isLoading = Boolean(api) && loaded?.api !== api;
   const candidates = useMemo(
     () => (loaded && loaded.api === api ? loaded.candidates : []),

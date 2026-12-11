@@ -30,6 +30,14 @@ describe("sanitizeNoteContent", () => {
     );
   });
 
+  it("keeps an escaped character followed by a typed < or > as typed", () => {
+    expect(sanitize("2 \\*<3 and a \\_> b")).toBe("2 *<3 and a _> b");
+  });
+
+  it("keeps code ending in an escaped-looking character followed by <", () => {
+    expect(sanitize("see `a*`<b>")).toBe("see a*<b>");
+  });
+
   it("keeps the characters inside code as typed", () => {
     expect(sanitize("see `a_[0]_b` and\n\n```\n@[0] stays *text*\n```")).toBe(
       "see a_[0]_b and\n\n@[0] stays *text*"

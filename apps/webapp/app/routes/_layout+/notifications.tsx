@@ -11,11 +11,12 @@
  *
  * Opening an unread row is one POST to the action, which marks it read and
  * redirects to the comment on the booking's activity; a read row is a plain
- * link to the same place. "Mark all
- * as read" marks every row. The loader never writes, so
- * loading or prefetching the page changes nothing. Every write is scoped to
- * the caller's own rows in the workspace, so an id from someone else's inbox
- * changes nothing.
+ * link to the same place. "Mark all as read" marks every row the reader's
+ * list held when it was read, not one that arrived after.
+ *
+ * The loader never writes, so loading or prefetching the page changes
+ * nothing. Every write matches only the caller's own rows in the workspace,
+ * so an id from someone else's inbox changes nothing.
  *
  * Every member has an inbox, so no matrix grant is asked: the page only ever
  * reads and writes the caller's own rows.
@@ -50,6 +51,7 @@ import { useDateFormatter } from "~/hooks/use-date-formatter";
 import { useDisabled } from "~/hooks/use-disabled";
 import {
   latestNotificationCreatedAtAtom,
+  NOTIFICATIONS_PAGE_PATH,
   useUnreadNotificationCount,
 } from "~/hooks/use-live-notification-count";
 import {
@@ -76,9 +78,7 @@ import {
 import { getParamsValues } from "~/utils/list";
 import { timeAgo } from "~/utils/time-ago";
 import { tw } from "~/utils/tw";
-
-/** The path the row and "Mark all" calls post to. */
-const NOTIFICATIONS_ACTION_PATH = "/notifications";
+import { requiredNumberFromString } from "~/utils/zod-numeric";
 
 /** The writes the page makes. */
 export const NotificationsActionSchema = z.discriminatedUnion("intent", [
@@ -91,7 +91,14 @@ export const NotificationsActionSchema = z.discriminatedUnion("intent", [
     intent: z.literal("markRead"),
     notificationId: z.string().min(1).max(64),
   }),
-  z.object({ intent: z.literal("markAll") }),
+  // `listedAt`: when the list the reader acted on was read; only rows that
+  // existed then are marked.
+  z.object({
+    intent: z.literal("markAll"),
+    listedAt: requiredNumberFromString({ fieldName: "List time" }).pipe(
+      z.number().int().nonnegative()
+    ),
+  }),
 ]);
 
 export const meta: MetaFunction = () => [
@@ -149,7 +156,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 }
 
 /**
- * Marks one of the caller's notifications read, or all of them.
+ * Opens one of the caller's notifications, marks one read, or marks read
+ * every row their list held.
  *
  * @param args.context - Carries the auth session
  * @param args.request - A POST with `intent`: `open` or `markRead` with
@@ -177,8 +185,9 @@ export async function action({ context, request }: ActionFunctionArgs) {
       { additionalData: { userId } }
     );
 
-    // Every write matches only the caller's own rows in this workspace, so the
-    // id from the form needs no ownership check of its own.
+    // Every intent reads and writes only the caller's own rows in this
+    // workspace (each query names both), so the id from the form needs no
+    // ownership check of its own.
     if (parsed.intent === "open") {
       // The destination comes from the stored row, never from the request.
       const { path } = await openNotification({
@@ -186,12 +195,16 @@ export async function action({ context, request }: ActionFunctionArgs) {
         organizationId,
         notificationId: parsed.notificationId,
       });
-      return redirect(path ?? NOTIFICATIONS_ACTION_PATH);
+      return redirect(path ?? NOTIFICATIONS_PAGE_PATH);
     }
 
     const marked =
       parsed.intent === "markAll"
-        ? await markAllNotificationsRead({ userId, organizationId })
+        ? await markAllNotificationsRead({
+            userId,
+            organizationId,
+            listedAt: new Date(parsed.listedAt),
+          })
         : await markNotificationsRead({
             userId,
             organizationId,
@@ -246,8 +259,8 @@ export default function NotificationsPage() {
 }
 
 /**
- * Shown while a notification arrived after the list loaded. Opens the newest
- * page, which reloads the list.
+ * Shown when a notification has arrived since the list was read. It links to
+ * the newest page, which reads the list again.
  */
 export function NewNotificationsButton() {
   const { listedAt } = useLoaderData<typeof loader>();
@@ -257,7 +270,7 @@ export function NewNotificationsButton() {
   if (latestCreatedAt <= listedAt) return null;
   return (
     <div className="mb-2 flex justify-center">
-      <Button to={NOTIFICATIONS_ACTION_PATH} variant="secondary" size="sm">
+      <Button to={NOTIFICATIONS_PAGE_PATH} variant="secondary" size="sm">
         New notifications
       </Button>
     </div>
@@ -284,7 +297,7 @@ function InboxPagination() {
       <div className="flex items-center gap-2">
         {!isFirstPage ? (
           <Button
-            to={`${NOTIFICATIONS_ACTION_PATH}${
+            to={`${NOTIFICATIONS_PAGE_PATH}${
               newestSearch ? `?${newestSearch}` : ""
             }`}
             variant="secondary"
@@ -295,7 +308,7 @@ function InboxPagination() {
         ) : null}
         {nextCursor ? (
           <Button
-            to={`${NOTIFICATIONS_ACTION_PATH}?${olderParams.toString()}`}
+            to={`${NOTIFICATIONS_PAGE_PATH}?${olderParams.toString()}`}
             variant="secondary"
             size="sm"
           >
@@ -316,10 +329,12 @@ function MarkAllReadButton() {
   const fetcher = useFetcher({ key: "mark-all-notifications-read" });
   const disabled = useDisabled(fetcher);
   const unread = useUnreadNotificationCount();
+  const { listedAt } = useLoaderData<typeof loader>();
 
   return (
-    <fetcher.Form method="post" action={NOTIFICATIONS_ACTION_PATH}>
+    <fetcher.Form method="post" action={NOTIFICATIONS_PAGE_PATH}>
       <input type="hidden" name="intent" value="markAll" />
+      <input type="hidden" name="listedAt" value={listedAt} />
       <Button
         type="submit"
         variant="secondary"
@@ -362,14 +377,17 @@ function isPlainLeftClick(event: MouseEvent) {
 }
 
 /**
- * One notification. With its booking, the whole row is a link to the
- * comment on the booking's activity. A plain click on an unread row is one
- * POST to the page action, which marks it read and redirects there: marking
- * and moving are one request, so neither can cancel the other. A read row, or a click
- * that opens a new tab, follows the link (the activity page marks the
- * booking's rows read itself). When the reader may not open the booking
- * now, the row names neither the booking nor the comment, has no link, and
- * can be marked read in place.
+ * One notification.
+ *
+ * While the reader may open its booking, the whole row links to the comment
+ * on the booking's activity. A plain click on an unread row is one POST to
+ * the page action, which marks it read and redirects there, so marking and
+ * moving cannot cancel each other. A read row, or a click that opens a new
+ * tab, just follows the link; the activity page marks that booking's rows
+ * read itself.
+ *
+ * Otherwise the row names neither the booking nor the comment, has no link,
+ * and can be marked read in place.
  *
  * @param props.item - The row
  */
@@ -392,7 +410,7 @@ export function NotificationRow({ item }: { item: NotificationRowItem }) {
     event.preventDefault();
     void submit(
       { intent: "open", notificationId: item.id },
-      { method: "post", action: NOTIFICATIONS_ACTION_PATH }
+      { method: "post", action: NOTIFICATIONS_PAGE_PATH }
     );
   };
 
@@ -400,7 +418,7 @@ export function NotificationRow({ item }: { item: NotificationRowItem }) {
     if (!unread) return;
     void fetcher.submit(
       { intent: "markRead", notificationId: item.id },
-      { method: "post", action: NOTIFICATIONS_ACTION_PATH }
+      { method: "post", action: NOTIFICATIONS_PAGE_PATH }
     );
   };
 
@@ -455,8 +473,6 @@ export function NotificationRow({ item }: { item: NotificationRowItem }) {
     </>
   );
 
-  // Unread rows carry a light brand tint on top of the dot and the bold
-  // first line, so they stand out at a glance; read rows stay plain.
   const rowTone = unread
     ? "bg-primary-25 hover:bg-primary-50 focus-visible:bg-primary-50"
     : "bg-white hover:bg-gray-50 focus-visible:bg-gray-50";

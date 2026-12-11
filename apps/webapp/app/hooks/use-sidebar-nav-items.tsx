@@ -333,9 +333,7 @@ export function useSidebarNavItems() {
       type: "button",
       title: "Notifications",
       Icon: InboxIcon,
-      onClick: () => {
-        // A link, handled by NotificationsNavItem in sidebar-nav.tsx
-      },
+      onClick: () => {},
     },
     {
       type: "button",

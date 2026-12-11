@@ -234,7 +234,7 @@ export const markdocConfig: Config = {
         group: {
           type: String,
           description:
-            "A mentioned group instead of a person, e.g. `admins`. Shown by name only, never linked or listed.",
+            "A mentioned group instead of a person, for example `admins`. Shown by name only, never linked or listed.",
         },
       },
       selfClosing: true,
@@ -258,7 +258,7 @@ export const markdocConfig: Config = {
         const shown =
           typeof name === "string" && name ? name : MENTION_UNRESOLVED_NAME;
         // Only a current member's chip may link, which needs their id; every
-        // other chip is the plain span, and the id never reaches the page.
+        // other chip is the plain span, with no id in its markup.
         if (
           typeof id === "string" &&
           Array.isArray(memberIds) &&

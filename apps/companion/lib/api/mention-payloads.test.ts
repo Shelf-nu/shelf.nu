@@ -102,6 +102,7 @@ test("renaming any field the app reads makes the answer unreadable", () => {
     ["notifications", ["totalItems"]],
     ["notifications", ["nextCursor"]],
     ["notifications", ["unreadCount"]],
+    ["notifications", ["listedAt"]],
     ["notificationOpen", ["bookingId"]],
     ["notificationsMarked", ["marked"]],
     ["unreadCount", ["unreadCount"]],

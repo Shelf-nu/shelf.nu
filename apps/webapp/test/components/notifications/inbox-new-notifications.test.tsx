@@ -50,17 +50,6 @@ vi.mock("remix-utils/sse/react", () => ({
 // read-only; only the tab id it returns matters here
 vi.mock("~/hooks/use-tab-id", () => ({ useTabId: () => "tab-1" }));
 
-// why: the sticky list header measures table rows, which the test DOM does
-// not lay out; the header is not under test here
-vi.mock("~/components/assets/assets-index/use-advanced-sticky-header", () => ({
-  useStickyHeaderPortal: () => ({
-    originalHeaderRef: { current: null },
-    stickyHeaderRef: { current: null },
-    isSticky: false,
-    coords: { top: 0, left: 0, width: 0, columnCoords: [] },
-  }),
-}));
-
 // why: the real date formatter reads the root loader's locale hints, which
 // a stubbed router has none of; the exact text is not under test here
 vi.mock("~/hooks/use-date-formatter", () => ({
@@ -216,6 +205,22 @@ describe("new notifications while the inbox is open", () => {
       screen.queryByRole("link", { name: "New notifications" })
     ).toBeNull();
     expect(inboxLoads).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Mark all as read", () => {
+  it("sends the time the list on screen was read, so only those rows are marked", async () => {
+    renderInbox();
+    await screen.findByText("Comment n-1");
+
+    const forms = document.querySelectorAll<HTMLFormElement>(
+      'form[action="/notifications"]'
+    );
+    expect(forms.length).toBeGreaterThan(0);
+    for (const form of forms) {
+      expect(new FormData(form).get("intent")).toBe("markAll");
+      expect(new FormData(form).get("listedAt")).toBe("1000");
+    }
   });
 });
 

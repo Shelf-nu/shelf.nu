@@ -161,15 +161,21 @@ describe("notifications page action", () => {
     expect(response.data).toEqual({ error: null, marked: 1 });
   });
 
-  it("marks all the caller's rows in their current workspace", async () => {
+  it("marks all the caller's rows in their current workspace that existed when their list was read", async () => {
     vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 4 });
+    const listedAt = Date.parse("2026-12-01T10:00:00.000Z");
 
     const response = (await submit("POST", {
       intent: "markAll",
+      listedAt: String(listedAt),
     })) as unknown as RouteAnswer;
 
     expect(db.notification.updateMany).toHaveBeenCalledWith({
-      where: { ...own, readAt: null },
+      where: {
+        ...own,
+        readAt: null,
+        createdAt: { lte: new Date(listedAt) },
+      },
       data: { readAt: expect.any(Date) },
     });
     expect(response.data).toEqual({ error: null, marked: 4 });
@@ -223,8 +229,15 @@ describe("notifications page action", () => {
     expect(response.headers.get("Location")).toBe("/notifications");
   });
 
-  it("answers 400 for a row without an id or an unknown intent", async () => {
-    for (const fields of [{ intent: "markRead" }, { intent: "deleteAll" }]) {
+  it("answers 400 for a row without an id, an unknown intent, or a mark all without its list time", async () => {
+    const invalid: Record<string, string>[] = [
+      { intent: "markRead" },
+      { intent: "deleteAll" },
+      // Mark all must say which list it acts on.
+      { intent: "markAll" },
+      { intent: "markAll", listedAt: "yesterday" },
+    ];
+    for (const fields of invalid) {
       const response = (await submit("POST", fields)) as unknown as RouteAnswer;
       expect(response.init?.status).toBe(400);
     }

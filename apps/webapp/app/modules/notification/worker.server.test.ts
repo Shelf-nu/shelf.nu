@@ -1,7 +1,8 @@
 /**
- * Tests for the notification queue worker: registration options, and what a
- * job does end to end through the real delivery service (the check before
- * delivery and the stamp), including how a failure is logged and retried.
+ * Tests for the notification queue workers: registration options, what a
+ * delivery job does end to end through the real delivery service (the check
+ * before delivery and the stamp), how a failure is logged and retried, and
+ * the sweep that queues dropped rows again and schedules itself.
  *
  * Only the boundaries are mocked: the database client, pg-boss, the push
  * sender and the mention email sender (each tested on its own).
@@ -16,10 +17,15 @@ import { ALL_TOGGLES_OFF } from "@helpers/role-access";
 import { db } from "~/database/db.server";
 import { Logger } from "~/utils/logger";
 import { QueueNames, scheduler } from "~/utils/scheduler.server";
-import { deliverMentionEmail } from "./mention-email.server";
+import {
+  deliverMentionEmail,
+  requeueOverdueMentionEmails,
+} from "./mention-email.server";
 import type { NotificationJob } from "./types";
 import {
+  SWEEP_INTERVAL_SECONDS,
   handleNotificationJob,
+  handleNotificationSweepJob,
   registerNotificationWorkers,
 } from "./worker.server";
 
@@ -30,7 +36,11 @@ vi.mock("~/database/db.server", () => {
   const db = {
     $transaction: vi.fn(),
     $queryRaw: vi.fn(),
-    notification: { findUnique: vi.fn(), updateMany: vi.fn() },
+    notification: {
+      findUnique: vi.fn(),
+      findMany: vi.fn(),
+      updateMany: vi.fn(),
+    },
     userOrganization: { findFirst: vi.fn(), findMany: vi.fn() },
     booking: { findFirst: vi.fn() },
     bookingNote: { findFirst: vi.fn() },
@@ -45,7 +55,7 @@ vi.mock("~/database/db.server", () => {
 // why: pg-boss needs a live Postgres connection
 vi.mock("~/utils/scheduler.server", () => ({
   QueueNames: { notificationQueue: "notification-queue" },
-  scheduler: { work: vi.fn(), send: vi.fn() },
+  scheduler: { work: vi.fn(), send: vi.fn(), insert: vi.fn() },
 }));
 
 // why: sending a push queues its own job and re-checks the recipient; it is
@@ -54,7 +64,10 @@ vi.mock("../push/service.server", () => ({ sendPush: vi.fn() }));
 
 // why: the email job body is tested in mention-email.server.test.ts; here
 // only the routing of an email job to it matters
-vi.mock("./mention-email.server", () => ({ deliverMentionEmail: vi.fn() }));
+vi.mock("./mention-email.server", () => ({
+  deliverMentionEmail: vi.fn(),
+  requeueOverdueMentionEmails: vi.fn(),
+}));
 
 // why: assert on what is logged without printing it
 vi.mock("~/utils/logger", () => ({
@@ -74,6 +87,7 @@ const WAITING = {
   organizationId: "org-1",
   recipientUserId: "user-recipient",
   pushQueuedAt: null,
+  readAt: null,
   mention: { authorUserId: "user-author", bookingId: "booking-1" },
 };
 
@@ -105,6 +119,13 @@ beforeEach(() => {
   vi.mocked(db.$queryRaw).mockResolvedValue([{ count: 1 }] as never);
 });
 
+/** The options the sweep job is queued with, every time. */
+const SWEEP_OPTIONS = {
+  singletonKey: "notification-sweep",
+  useSingletonQueue: true,
+  startAfter: SWEEP_INTERVAL_SECONDS,
+};
+
 describe("registerNotificationWorkers", () => {
   it("polls the notification queue every five seconds", async () => {
     await registerNotificationWorkers();
@@ -117,6 +138,82 @@ describe("registerNotificationWorkers", () => {
       }),
       handleNotificationJob
     );
+  });
+
+  it("registers the sweep and queues the first one", async () => {
+    await registerNotificationWorkers();
+
+    expect(scheduler.work).toHaveBeenCalledWith(
+      QueueNames.notificationSweepQueue,
+      expect.any(Object),
+      handleNotificationSweepJob
+    );
+    expect(scheduler.send).toHaveBeenCalledWith(
+      QueueNames.notificationSweepQueue,
+      {},
+      expect.objectContaining(SWEEP_OPTIONS)
+    );
+  });
+});
+
+describe("handleNotificationSweepJob", () => {
+  it("queues rows that waited longer than a sweep, then queues the next sweep", async () => {
+    vi.mocked(db.notification.findMany).mockResolvedValue([
+      { id: "n-lost" },
+    ] as never);
+    vi.mocked(scheduler.send).mockResolvedValue("job-id");
+    vi.mocked(scheduler.insert).mockResolvedValue(undefined);
+    const before = Date.now();
+
+    await handleNotificationSweepJob();
+
+    const where = vi.mocked(db.notification.findMany).mock.calls[0][0]
+      ?.where as { pushQueuedAt: null; createdAt: { lt: Date } };
+    expect(where.pushQueuedAt).toBeNull();
+    expect(where.createdAt.lt.getTime()).toBeLessThanOrEqual(
+      before - 5 * 60 * 1000
+    );
+    expect(scheduler.insert).toHaveBeenCalledWith([
+      expect.objectContaining({
+        name: QueueNames.notificationQueue,
+        data: { kind: "notificationBatch", notificationIds: ["n-lost"] },
+      }),
+    ]);
+    expect(requeueOverdueMentionEmails).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(scheduler.send).mock.calls.at(-1)).toEqual([
+      QueueNames.notificationSweepQueue,
+      {},
+      expect.objectContaining(SWEEP_OPTIONS),
+    ]);
+  });
+
+  it("still queues the next sweep when a sweep fails, and logs the failure", async () => {
+    vi.mocked(db.notification.findMany).mockRejectedValue(new Error("db down"));
+
+    await expect(handleNotificationSweepJob()).resolves.toBeUndefined();
+
+    expect(Logger.error).toHaveBeenCalledTimes(1);
+    expect(scheduler.send).toHaveBeenCalledWith(
+      QueueNames.notificationSweepQueue,
+      {},
+      expect.objectContaining(SWEEP_OPTIONS)
+    );
+  });
+
+  it("still re-queues overdue mention emails when the first sweep fails", async () => {
+    vi.mocked(db.notification.findMany).mockRejectedValue(new Error("db down"));
+
+    await handleNotificationSweepJob();
+
+    expect(requeueOverdueMentionEmails).toHaveBeenCalledTimes(1);
+  });
+
+  it("logs, and does not throw, when the next sweep cannot be queued", async () => {
+    vi.mocked(db.notification.findMany).mockResolvedValue([]);
+    vi.mocked(scheduler.send).mockRejectedValue(new Error("queue down"));
+
+    await expect(handleNotificationSweepJob()).resolves.toBeUndefined();
+    expect(Logger.error).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -133,6 +230,22 @@ describe("handleNotificationJob", () => {
       data: { pushQueuedAt: expect.any(Date) },
     });
     expect(Logger.error).not.toHaveBeenCalled();
+  });
+
+  it("delivers every row of a batch job, the shape a comment's notifications are queued in", async () => {
+    vi.mocked(db.userOrganization.findFirst).mockResolvedValue(
+      membership(OrganizationRoles.ADMIN) as never
+    );
+
+    await handleNotificationJob({
+      ...job(0),
+      data: { kind: "notificationBatch", notificationIds: ["n-1", "n-2"] },
+    } as never);
+
+    const stamped = vi
+      .mocked(db.notification.updateMany)
+      .mock.calls.map(([args]) => (args.where as { id: string }).id);
+    expect(stamped).toEqual(["n-1", "n-2"]);
   });
 
   it("hands a delayed mention email job to the email sender", async () => {
@@ -187,6 +300,34 @@ describe("handleNotificationJob", () => {
 
     expect(db.userOrganization.findFirst).not.toHaveBeenCalled();
     expect(db.notification.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("fails a row it cannot check instead of marking it read", async () => {
+    vi.mocked(db.userOrganization.findFirst).mockResolvedValue(
+      membership(OrganizationRoles.ADMIN) as never
+    );
+    vi.mocked(db.notification.findUnique).mockResolvedValue({
+      ...WAITING,
+      mention: { authorUserId: "user-author", bookingId: null },
+    } as never);
+
+    await expect(handleNotificationJob(job(3))).rejects.toThrow(
+      "no mention rule"
+    );
+    expect(db.notification.updateMany).not.toHaveBeenCalled();
+    expect(Logger.error).toHaveBeenCalledTimes(1);
+  });
+
+  it("stamps a row the recipient already read without sending", async () => {
+    vi.mocked(db.notification.findUnique).mockResolvedValue({
+      ...WAITING,
+      readAt: new Date(),
+    } as never);
+
+    await handleNotificationJob(job(0));
+
+    expect(db.userOrganization.findFirst).not.toHaveBeenCalled();
+    expect(stampData()).toEqual({ pushQueuedAt: expect.any(Date) });
   });
 
   it("rethrows a database failure without logging while retries remain", async () => {

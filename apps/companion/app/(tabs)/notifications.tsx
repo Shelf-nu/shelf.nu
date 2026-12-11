@@ -54,6 +54,8 @@ type Inbox = {
   /** Where the next, older page starts; null once the last page is in. */
   nextCursor: string | null;
   unreadCount: number;
+  /** When the newest page was read; mark all only marks rows from before it. */
+  listedAt: number;
 };
 
 function NotificationsContent() {
@@ -89,6 +91,9 @@ function NotificationsContent() {
             : [...current.items, ...data.items],
         nextCursor: data.nextCursor,
         unreadCount: data.unreadCount,
+        // Older pages keep the newest page's time: the list began there.
+        listedAt:
+          cursor === null || !current ? data.listedAt : current.listedAt,
       }));
     },
     [orgId]
@@ -156,7 +161,8 @@ function NotificationsContent() {
   );
 
   const markAll = useCallback(async () => {
-    if (!orgId) return;
+    if (!orgId || !inbox) return;
+    const { listedAt } = inbox;
     setInbox((current) =>
       current
         ? {
@@ -166,9 +172,9 @@ function NotificationsContent() {
           }
         : current
     );
-    await api.markAllNotificationsRead(orgId);
+    await api.markAllNotificationsRead(orgId, listedAt);
     await loadPage(null);
-  }, [orgId, loadPage]);
+  }, [orgId, inbox, loadPage]);
 
   if (!inbox) {
     return (

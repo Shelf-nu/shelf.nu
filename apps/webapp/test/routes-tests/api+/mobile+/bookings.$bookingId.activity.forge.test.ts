@@ -84,6 +84,7 @@ vi.mock("~/modules/api/mobile-auth.server", async () => {
 // person, `user-2`; writing notifications and queueing jobs are recorded,
 // not performed.
 vi.mock("~/modules/notification/service.server", () => ({
+  getMentionNames: vi.fn().mockResolvedValue({ "user-7": "ZZ Former" }),
   getBookingMentionPickerUserIds: vi.fn(),
   getBookingAdminsGroupUserIds: vi.fn().mockResolvedValue([]),
   createMentionNotifications: vi.fn().mockResolvedValue([]),
@@ -159,11 +160,19 @@ describe("POST /api/mobile/bookings/:bookingId/activity, forged mentions", () =>
     expect(createMentionNotifications).not.toHaveBeenCalled();
   });
 
-  it("leaves a placeholder with no id, or an id the picker does not offer, as text", async () => {
-    await post({ content: "Hi @[0] and @[1]", mentions: ["user-7"] });
+  it("leaves a placeholder with no picked id as text", async () => {
+    await post({ content: "Hi @[0] and @[1]", mentions: ["user-2"] });
 
-    expect(mentionTags(written.content)).toEqual([]);
-    expect(written.content).toContain("@[0]");
+    expect(mentionTags(written.content)).toEqual([
+      { id: "user-2", group: undefined },
+    ]);
+    expect(written.content).toContain("@[1]");
+  });
+
+  it("refuses an id the picker does not offer and writes nothing", async () => {
+    expect(await post({ content: "Hi @[0]", mentions: ["user-7"] })).toBe(400);
+
+    expect(written.content).toBeUndefined();
     expect(createMentionNotifications).not.toHaveBeenCalled();
   });
 

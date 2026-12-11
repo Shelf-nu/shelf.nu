@@ -207,6 +207,21 @@ describe("getNotificationInbox", () => {
     ]);
   });
 
+  it("shows a draft's row to a reader the activity log lets in, though they are neither its creator nor its custodian", async () => {
+    // An admin may read any booking's activity, drafts included. Who may be
+    // told about a comment on a draft is narrower, and is not asked here.
+    given({ bookings: [{ ...RESERVED_BOOKING, status: "DRAFT" }] });
+
+    const { items } = await inbox();
+
+    expect(items[0]).toEqual(
+      expect.objectContaining({
+        booking: expect.objectContaining({ id: "booking-1" }),
+        excerpt: "Can you check this, @Rey R.?",
+      })
+    );
+  });
+
   it("names neither the booking nor the comment once the caller may no longer read its activity", async () => {
     // A Base member with the bookings switch off sees only bookings that are
     // theirs; this one was created by the author and has no custodian.
@@ -335,17 +350,24 @@ describe("toNotificationExcerpt", () => {
 });
 
 describe("markAllNotificationsRead", () => {
-  it("marks only the caller's unread rows in the workspace and tells their tabs", async () => {
+  it("marks only the caller's unread rows in the workspace that existed when the list was read, and tells their tabs", async () => {
     vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 3 });
+    const listedAt = new Date("2026-12-01T10:00:00.000Z");
 
     const marked = await markAllNotificationsRead({
       userId: READER,
       organizationId: ORG,
+      listedAt,
     });
 
     expect(marked).toBe(3);
     expect(db.notification.updateMany).toHaveBeenCalledWith({
-      where: { recipientUserId: READER, organizationId: ORG, readAt: null },
+      where: {
+        recipientUserId: READER,
+        organizationId: ORG,
+        readAt: null,
+        createdAt: { lte: listedAt },
+      },
       data: { readAt: expect.any(Date) },
     });
     expect(publishNotificationsChanged).toHaveBeenCalledWith({
@@ -358,7 +380,11 @@ describe("markAllNotificationsRead", () => {
   it("tells no tab when nothing changed", async () => {
     vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 0 });
 
-    await markAllNotificationsRead({ userId: READER, organizationId: ORG });
+    await markAllNotificationsRead({
+      userId: READER,
+      organizationId: ORG,
+      listedAt: new Date(),
+    });
 
     expect(publishNotificationsChanged).not.toHaveBeenCalled();
   });
@@ -421,6 +447,16 @@ describe("openNotification", () => {
         readAt: null,
       },
       data: { readAt: expect.any(Date) },
+    });
+  });
+
+  it("opens a draft's comment for a reader the activity log lets in", async () => {
+    arrange({ booking: { ...RESERVED_BOOKING, status: "DRAFT" } });
+
+    expect(await open()).toEqual({
+      path: "/bookings/booking-1/activity?comment=note-1",
+      bookingId: "booking-1",
+      noteId: "note-1",
     });
   });
 

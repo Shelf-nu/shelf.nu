@@ -250,16 +250,18 @@ export function readNotifications(body: unknown): NotificationsResponse | null {
   const totalItems = num(page.totalItems);
   const nextCursor = strOrNull(page.nextCursor);
   const unreadCount = num(page.unreadCount);
+  const listedAt = num(page.listedAt);
   if (
     !items ||
     perPage === undefined ||
     totalItems === undefined ||
     nextCursor === undefined ||
-    unreadCount === undefined
+    unreadCount === undefined ||
+    listedAt === undefined
   ) {
     return null;
   }
-  return { items, perPage, totalItems, nextCursor, unreadCount };
+  return { items, perPage, totalItems, nextCursor, unreadCount, listedAt };
 }
 
 /**

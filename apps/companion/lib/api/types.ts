@@ -2338,6 +2338,11 @@ export type NotificationsResponse = {
   /** Pass as `cursor` for the next, older page; null on the last page. */
   nextCursor: string | null;
   unreadCount: number;
+  /**
+   * When the server read this page (epoch ms, server clock). Send the newest
+   * page's value with mark all, so a row that arrived later stays unread.
+   */
+  listedAt: number;
 };
 
 /**

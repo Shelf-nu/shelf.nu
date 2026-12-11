@@ -71,9 +71,9 @@ export type NotificationRecordsToDelete =
 /**
  * Reads who has unread notifications about records that are about to be
  * deleted, and returns a function that tells them once the delete has
- * committed. The notifications leave with their comment through the
- * database cascades, which publish nothing, so open tabs would keep a count
- * that is too high.
+ * committed. Deleting a comment or a booking deletes its notifications too
+ * (database cascades), and a cascade publishes nothing, so without this the
+ * readers' open tabs would keep a count that is too high.
  *
  * Never throws: a failed read returns a function that tells nobody, so a
  * delete is never blocked by it.

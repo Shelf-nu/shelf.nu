@@ -33,6 +33,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       userId,
       request,
     });
+    // Server time just before the count is read. Of this count and the
+    // layout loader's, the tab shows the one read last.
     const countedAt = Date.now();
     const count = await getUnreadNotificationCount({ userId, organizationId });
     const answer: UnreadNotificationCount = {

@@ -35,7 +35,11 @@ export type NotificationsChangedPayload = {
   senderId: string;
   /** The workspace the change is in. */
   organizationId: string;
-  /** Makes two changes in a row two distinct events. */
+  /**
+   * Server time, in ms, when the change was published. Two changes in a row
+   * are two distinct events because of it, and the inbox compares it with
+   * the time its list was read to tell whether a notification is new.
+   */
   time: number;
   /**
    * What happened: a new notification arrived (`created`), rows were read

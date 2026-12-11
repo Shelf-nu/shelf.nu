@@ -27,7 +27,7 @@ const DELIMITER = /\{%|%\}/g;
  * Removes Markdoc tag delimiters (`{%` and `%}`) from text, leaving its
  * whitespace alone. The building block of {@link stripMarkdocDelimiters}, for
  * callers that sanitize a piece of a longer string and must keep the spaces at
- * its edges (see `sanitizeNoteContentKeepingMentions`).
+ * its edges (see `sanitizeStoredNoteContentKeepingMentions`).
  *
  * Repeats until the string stops changing. A single pass is NOT enough: it
  * can *create* a delimiter out of the characters left behind:

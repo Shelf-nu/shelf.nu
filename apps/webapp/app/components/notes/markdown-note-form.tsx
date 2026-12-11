@@ -5,10 +5,12 @@ import type { FetcherWithComponents } from "react-router";
 import { useZorm } from "react-zorm";
 import { z } from "zod";
 
+import { forgetMentionCandidates } from "~/components/editor-v2/hooks/use-mention-menu";
 import Input from "~/components/forms/input";
 import { MarkdownEditor } from "~/components/markdown/markdown-editor";
 import { Button } from "~/components/shared/button";
 import { useAutoFocus } from "~/hooks/use-auto-focus";
+import { useFetcherOutcomeSinceOpen } from "~/hooks/use-fetcher-error-since-open";
 import { NOTE_MAX_CONTENT_LENGTH } from "~/utils/constants";
 import { stripMarkdocDelimiters } from "~/utils/markdoc-sanitize";
 
@@ -44,8 +46,21 @@ export const NOTE_MENTIONS_FIELD = "mentions";
  * number stands for. The ids are only shaped here; the server decides which
  * of them the author may mention.
  */
+/**
+ * The most entries the mention field may carry. One entry per placeholder
+ * number, and a number the text holds as typed text keeps an empty entry, so
+ * this is above the ten mentions a comment counts; it only bounds the input.
+ */
+const MAX_MENTION_ENTRIES = 100;
+
+/** The longest entry: a user id (64) or `group:<name>`. */
+const MAX_MENTION_ENTRY_LENGTH = 64;
+
 export const MarkdownNoteWithMentionsSchema = MarkdownNoteSchema.extend({
-  [NOTE_MENTIONS_FIELD]: z.array(z.string().max(64)).max(100).optional(),
+  [NOTE_MENTIONS_FIELD]: z
+    .array(z.string().max(MAX_MENTION_ENTRY_LENGTH))
+    .max(MAX_MENTION_ENTRIES)
+    .optional(),
 });
 
 interface MarkdownNoteFormProps {
@@ -101,6 +116,9 @@ export function MarkdownNoteForm({
   const editorRef = useAutoFocus<HTMLTextAreaElement>({ when: isEditing });
   const [formElement, setFormElement] = useState<HTMLFormElement | null>(null);
   const isDone = fetcher.state === "idle" && fetcher.data != null;
+  const keepOpenUntilSaved = Boolean(mentionsApi);
+  /** The answer to this opening's save: a refusal carries the server's words. */
+  const outcome = useFetcherOutcomeSinceOpen(fetcher, isEditing);
 
   // Tracks whether form controls should be disabled during submission
   const [disabled, setDisabled] = useState(false);
@@ -115,7 +133,10 @@ export function MarkdownNoteForm({
    * The editor will be re-enabled when fetcher completes (see useEffect below)
    */
   const handleSubmit = () => {
-    setIsEditing(false); // Close editor optimistically
+    // With mentions the editor stays open until the comment is saved: the
+    // server can refuse a mention, and the author's text and chips must
+    // still be there to fix.
+    if (!keepOpenUntilSaved) setIsEditing(false); // Close editor optimistically
     setDisabled(true);
   };
 
@@ -159,8 +180,8 @@ export function MarkdownNoteForm({
     (event: KeyboardEvent): boolean => {
       // Check for Cmd+Enter or Ctrl+Enter
       if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-        // Optimistically close the editor
-        setIsEditing(false);
+        // Optimistically close the editor, unless it waits for the save
+        if (!keepOpenUntilSaved) setIsEditing(false);
         // Disable form to prevent double submissions
         setDisabled(true);
         // Submit the form
@@ -171,7 +192,7 @@ export function MarkdownNoteForm({
       }
       return false; // Event not handled
     },
-    [fetcher, formElement, setIsEditing]
+    [fetcher, formElement, keepOpenUntilSaved, setIsEditing]
   );
 
   /**
@@ -185,10 +206,21 @@ export function MarkdownNoteForm({
   const prevIsDone = useRef(isDone);
   if (isDone && !prevIsDone.current) {
     prevIsDone.current = true;
-    setIsEditing(false);
+    if (!keepOpenUntilSaved) setIsEditing(false);
   } else if (!isDone && prevIsDone.current) {
     prevIsDone.current = false;
   }
+
+  // With mentions: close once the comment is saved. A refusal keeps the
+  // editor open with its message, and the picker loads its list again, since
+  // a refused mention means the list it offered was out of date.
+  useEffect(() => {
+    if (!keepOpenUntilSaved) return;
+    if (outcome.status === "accepted") setIsEditing(false);
+    if (outcome.status === "rejected" && mentionsApi) {
+      forgetMentionCandidates(mentionsApi);
+    }
+  }, [keepOpenUntilSaved, mentionsApi, outcome.status, setIsEditing]);
 
   /**
    * Re-enable form controls when fetcher completes.
@@ -272,6 +304,11 @@ export function MarkdownNoteForm({
 
         {hasError ? (
           <div className="text-sm text-error-500">{hasError}</div>
+        ) : null}
+        {keepOpenUntilSaved && isEditing && outcome.message ? (
+          <div role="alert" className="mt-2 text-sm text-error-500">
+            {outcome.message}
+          </div>
         ) : null}
       </fetcher.Form>
     </div>

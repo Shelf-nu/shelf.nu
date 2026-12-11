@@ -64,7 +64,7 @@ export interface SlashCommandItem {
 export interface MentionCandidate {
   id: string;
   name: string;
-  /** A group's secondary line, e.g. "Owners, admins and managers". */
+  /** A group's secondary line, such as "Owners, admins and managers". */
   description?: string;
 }
 

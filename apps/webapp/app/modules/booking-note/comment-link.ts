@@ -30,7 +30,7 @@ export const BOOKING_COMMENT_PARAM = "comment";
  * The element id of a comment in the booking activity list.
  *
  * @param noteId - The comment's note id
- * @returns The id, e.g. `comment-cmx123`
+ * @returns The id, for example `comment-cmx123`
  */
 export function bookingCommentAnchorId(noteId: string): string {
   return `comment-${noteId}`;
@@ -43,7 +43,7 @@ export function bookingCommentAnchorId(noteId: string): string {
  * @param args.noteId - The comment's note id
  * @param args.organizationId - Only for a link from outside the app: the
  *   workspace the booking is in, so the link opens there
- * @returns The path, e.g. `/bookings/b1/activity?comment=n1&orgId=o1`
+ * @returns The path, for example `/bookings/b1/activity?comment=n1&orgId=o1`
  */
 export function bookingCommentPath({
   bookingId,

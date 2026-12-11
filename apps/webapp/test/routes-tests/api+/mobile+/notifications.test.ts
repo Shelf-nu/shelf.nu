@@ -10,7 +10,7 @@
  * @see {@link file://./../../../../app/routes/api+/mobile+/notifications.unread-count.ts}
  * @see {@link file://./../../../../app/routes/api+/mobile+/notifications.mark-record-read.ts}
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createActionArgs, createLoaderArgs } from "@mocks/remix";
 import { assertIsDataWithResponseInit } from "@helpers/assertions";
 import { mobileMentionsContract } from "@helpers/mobile-mentions-contract";
@@ -91,7 +91,15 @@ beforeEach(() => {
   } as Awaited<ReturnType<typeof requireMobileAuth>>);
   vi.mocked(requireOrganizationAccess).mockResolvedValue(ORG);
   vi.mocked(requireMobilePermission).mockResolvedValue(undefined);
-  const { unreadCount, items, ...paging } = contract.notifications;
+  // why: the route stamps the page with the clock; the sample pins its value.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(contract.notifications.listedAt);
+  const {
+    unreadCount,
+    items,
+    listedAt: _listedAt,
+    ...paging
+  } = contract.notifications;
   vi.mocked(getNotificationInbox).mockResolvedValue({
     ...paging,
     isFirstPage: true,
@@ -106,6 +114,10 @@ beforeEach(() => {
     })),
   });
   vi.mocked(getUnreadNotificationCount).mockResolvedValue(unreadCount);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe("GET /api/mobile/notifications", () => {
@@ -241,18 +253,31 @@ describe("POST /api/mobile/notifications", () => {
     });
   });
 
-  it("marks every row read, scoped to the caller and workspace", async () => {
+  it("marks every row the reader listed read, scoped to the caller and workspace", async () => {
     vi.mocked(markAllNotificationsRead).mockResolvedValue(1);
+    const listedAt = Date.UTC(2026, 11, 9, 9, 0);
 
     const { body } = answerOf(
-      await action(postTo(`${BASE_URL}?orgId=${ORG}`, { intent: "markAll" }))
+      await action(
+        postTo(`${BASE_URL}?orgId=${ORG}`, { intent: "markAll", listedAt })
+      )
     );
 
     expect(body).toEqual(contract.notificationsMarked);
     expect(markAllNotificationsRead).toHaveBeenCalledWith({
       userId: CALLER,
       organizationId: ORG,
+      listedAt: new Date(listedAt),
     });
+  });
+
+  it("refuses mark all without the time the list was read and writes nothing", async () => {
+    const { status } = answerOf(
+      await action(postTo(`${BASE_URL}?orgId=${ORG}`, { intent: "markAll" }))
+    );
+
+    expect(status).toBe(400);
+    expect(markAllNotificationsRead).not.toHaveBeenCalled();
   });
 
   it("refuses an unknown intent and writes nothing", async () => {
