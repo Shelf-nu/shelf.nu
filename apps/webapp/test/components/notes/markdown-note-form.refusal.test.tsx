@@ -1,10 +1,11 @@
 /**
  * Tests for a refused comment in `MarkdownNoteForm`.
  *
- * Refused by the server, with mentions: the editor stays open with the
- * author's text and the server's message, and the picker loads its list
- * again. Refused by the form's own check, with or without mentions: the
- * editor stays open and editable with the error, and Save and Cancel work.
+ * Refused by the server, with or without mentions: the editor stays open
+ * with the author's text and the server's message, and closes only once the
+ * note is saved. With mentions the picker also loads its list again. Refused
+ * by the form's own check: the editor stays open and editable with the error,
+ * and Save and Cancel work.
  *
  * @see {@link file://../../../app/components/notes/markdown-note-form.tsx}
  */
@@ -130,6 +131,68 @@ describe("MarkdownNoteForm with mentions, when the server refuses", () => {
     answer(fetcherIn("submitting"));
     await act(async () => {
       answer(fetcherIn("idle", { error: null, success: true }));
+    });
+
+    await waitFor(() => expect(isOpen()).toBe(false));
+  });
+});
+
+describe("MarkdownNoteForm without mentions, when the server answers", () => {
+  /** The form, opened, with no picker, and a way to change its fetcher. */
+  function renderOpenForm() {
+    const editing = atom(true);
+    const store = createStore();
+    const view = (fetcher: never) => (
+      <Provider store={store}>
+        <MarkdownNoteForm
+          fetcher={fetcher}
+          editingAtom={editing}
+          action="/assets/a-1/note"
+          formId="PlainNote"
+        />
+      </Provider>
+    );
+    const utils = render(view(fetcherIn("idle")));
+    return {
+      answer: (fetcher: never) => utils.rerender(view(fetcher)),
+      isOpen: () => screen.queryByTestId("editor-v2-content") !== null,
+    };
+  }
+
+  /** Types into the editor's submitted field and sends the form. */
+  const submit = (text: string) => {
+    const field = document.querySelector<HTMLTextAreaElement>(
+      'textarea[name="content"]'
+    );
+    if (!field) throw new Error("The note field is not rendered");
+    fireEvent.change(field, { target: { value: text } });
+    fireEvent.submit(field.form as HTMLFormElement);
+  };
+
+  it("keeps the editor open through the save, and on a refusal shows the server's message with the controls enabled", async () => {
+    const { answer, isOpen } = renderOpenForm();
+
+    await act(async () => submit("A note worth keeping"));
+    expect(isOpen()).toBe(true);
+
+    answer(fetcherIn("submitting"));
+    expect(isOpen()).toBe(true);
+    await act(async () => {
+      answer(fetcherIn("idle", { error: { message: "Too long." } }));
+    });
+
+    expect(isOpen()).toBe(true);
+    expect(screen.getByRole("alert")).toHaveTextContent("Too long.");
+    expect(screen.getByRole("button", { name: "Create note" })).toBeEnabled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("closes once the note is saved", async () => {
+    const { answer, isOpen } = renderOpenForm();
+
+    answer(fetcherIn("submitting"));
+    await act(async () => {
+      answer(fetcherIn("idle", { error: null, note: { id: "n-1" } }));
     });
 
     await waitFor(() => expect(isOpen()).toBe(false));
