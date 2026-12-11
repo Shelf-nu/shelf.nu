@@ -3,25 +3,27 @@
  *
  * The one rule for what a member may send with "Report an issue", shared by
  * the web dialog, the web action and the mobile route so all three accept and
- * refuse the same text.
+ * refuse the same text. The bounds and messages come from `@shelf/labels`,
+ * which the companion app's pre-send check reads too.
  *
  * @see {@link file://./service.server.ts}
+ * @see {@link file://../../../../../packages/labels/index.js}
  */
+import {
+  PROBLEM_REPORT_MAX_LENGTH,
+  PROBLEM_REPORT_MESSAGES,
+  PROBLEM_REPORT_MIN_LENGTH,
+} from "@shelf/labels";
 import { z } from "zod";
 import { stripMarkdocDelimiters } from "~/utils/markdoc-sanitize";
 import { requiredError } from "~/utils/zod";
 
-/** The fewest characters a report may have, after trimming. */
-export const PROBLEM_REPORT_MIN_LENGTH = 3;
 /**
- * The most characters a report may have, as sent. The stored note is longer:
- * it adds the reporter link and escapes the text inside a Markdoc tag.
+ * The fewest characters a report may have, after trimming, and the most it
+ * may have as sent. The stored note is longer than the maximum: it adds the
+ * reporter link and escapes the text inside a Markdoc tag.
  */
-export const PROBLEM_REPORT_MAX_LENGTH = 1000;
-
-const TOO_LONG = `Keep the description to ${PROBLEM_REPORT_MAX_LENGTH.toLocaleString(
-  "en-US"
-)} characters or fewer.`;
+export { PROBLEM_REPORT_MAX_LENGTH, PROBLEM_REPORT_MIN_LENGTH };
 
 /**
  * The report text, checked in this order:
@@ -36,16 +38,11 @@ const TOO_LONG = `Keep the description to ${PROBLEM_REPORT_MAX_LENGTH.toLocaleSt
  *    longer than step 1 allowed: stripping and trimming only shorten it.
  */
 export const problemReportContentSchema = z
-  .string(requiredError("Describe the issue."))
-  .max(PROBLEM_REPORT_MAX_LENGTH, TOO_LONG)
+  .string(requiredError(PROBLEM_REPORT_MESSAGES.REQUIRED))
+  .max(PROBLEM_REPORT_MAX_LENGTH, PROBLEM_REPORT_MESSAGES.TOO_LONG)
   .transform((value) => stripMarkdocDelimiters(value).trim())
   .pipe(
-    z
-      .string()
-      .min(
-        PROBLEM_REPORT_MIN_LENGTH,
-        `Describe the issue in at least ${PROBLEM_REPORT_MIN_LENGTH} characters.`
-      )
+    z.string().min(PROBLEM_REPORT_MIN_LENGTH, PROBLEM_REPORT_MESSAGES.TOO_SHORT)
   );
 
 /** The web form: the text only, the asset comes from the URL. */

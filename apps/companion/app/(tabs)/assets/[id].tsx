@@ -69,6 +69,9 @@ import { AssetDetailSkeleton } from "@/components/skeleton-loader";
 import { AssetHeader } from "@/components/asset-detail/asset-header";
 import { LinkedParagraph } from "@/components/links/linked-paragraph";
 import { QuickActions } from "@/components/asset-detail/quick-actions";
+import { ReportProblemButton } from "@/components/asset-detail/report-problem-button";
+import { ReportProblemSheet } from "@/components/asset-detail/report-problem-sheet";
+import { reportProblemEntry } from "@/lib/problem-report";
 import { NotesSection } from "@/components/asset-detail/notes-section";
 import { CodeSection } from "@/components/shared/code-section";
 import { CustomFieldsSection } from "@/components/asset-detail/custom-fields-section";
@@ -129,6 +132,12 @@ export default function AssetDetailScreen() {
     entity: "asset",
     action: "archive",
   });
+  const canReportProblem = userHasPermission({
+    roles,
+    workspace: currentOrg,
+    entity: "problemReport",
+    action: "create",
+  });
   // Members whose custody scope is self may only take custody for themselves
   // and release their OWN quantity-custody rows; the server enforces both.
   // The client check only controls affordance visibility. Mirrors scanner.tsx.
@@ -152,6 +161,7 @@ export default function AssetDetailScreen() {
     setError,
     setIsLoading,
     fetchAsset,
+    refetchQuietly,
     onRefresh,
   } = useAssetData(id, currentOrg?.id);
 
@@ -247,6 +257,7 @@ export default function AssetDetailScreen() {
   const [showAdjustSheet, setShowAdjustSheet] = useState(false);
   const [showImageZoom, setShowImageZoom] = useState(false);
   const [isReinstating, setIsReinstating] = useState(false);
+  const [showReportSheet, setShowReportSheet] = useState(false);
 
   // Quantity-custody steps (QUANTITY_TRACKED assets only). Non-null values
   // double as the "sheet visible" flag AND carry the pending target, so the
@@ -890,6 +901,15 @@ export default function AssetDetailScreen() {
             archivedReason={archivedReason}
           />
 
+          <ReportProblemButton
+            entry={reportProblemEntry({
+              workspaceType: currentOrg?.type,
+              canReport: canReportProblem,
+              archivedReason,
+            })}
+            onPress={() => setShowReportSheet(true)}
+          />
+
           {/* ── Details Card ───────────────────────────── */}
           <View style={styles.infoSection}>
             {asset.category && (
@@ -1273,6 +1293,17 @@ export default function AssetDetailScreen() {
             isDeleting={isActionLoading}
             onConfirm={(confirmation) => void performDeleteAsset(confirmation)}
             onClose={() => setShowDeleteSheet(false)}
+          />
+          <ReportProblemSheet
+            visible={showReportSheet}
+            assetTitle={asset.title}
+            onSend={(content) =>
+              api.reportProblem(currentOrg.id, asset.id, content)
+            }
+            // Quiet: a failed reload keeps the asset and the confirmation on
+            // screen instead of swapping both for the error state.
+            onSent={() => void refetchQuietly()}
+            onClose={() => setShowReportSheet(false)}
           />
           {/* Quantity steps — mounted only for QUANTITY_TRACKED assets so
               INDIVIDUAL rendering stays byte-identical. */}

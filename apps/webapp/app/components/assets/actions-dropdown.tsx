@@ -12,6 +12,7 @@ import {
   kitMemberCustodyBlockedReason,
   OUT_OF_SERVICE_ACTION_LABELS,
   outOfServiceAssetsRefusal,
+  PROBLEM_REPORT_LABELS,
 } from "@shelf/labels";
 import {
   AlarmClockIcon,
@@ -665,7 +666,7 @@ const ConditionalActionsDropdown = () => {
                   >
                     <span className="flex items-center gap-2">
                       <MessageSquareWarningIcon className="size-5" />
-                      Report an issue
+                      {PROBLEM_REPORT_LABELS.ACTION}
                     </span>
                   </Button>
                 </div>

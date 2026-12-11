@@ -10,6 +10,7 @@ import {
   canManageBookingItems,
   canPartialCheckInOut,
   canRemoveBookingItems,
+  describeRoleAudience,
   isExplicitScanRequired,
   isWorkspaceOwner,
   labelToRole,
@@ -200,6 +201,36 @@ describe("rolesWhere", () => {
     assert.deepEqual(
       rolesWhere((p) => p.notifications.orgBookingBroadcasts),
       ["OWNER", "ADMIN", "MANAGER"]
+    );
+  });
+});
+
+describe("describeRoleAudience", () => {
+  test("names everyone who receives problem reports, most privileged first", () => {
+    assert.equal(
+      describeRoleAudience((p) => p.notifications.problemReports),
+      "owners, administrators and managers"
+    );
+  });
+
+  test("names a single role without a list", () => {
+    assert.equal(
+      describeRoleAudience((p) => p.membership.ownsWorkspace),
+      "owners"
+    );
+  });
+
+  test("names every role in its own plural", () => {
+    assert.equal(
+      describeRoleAudience(() => true),
+      "owners, administrators, managers, self service users and base users"
+    );
+  });
+
+  test("returns an empty string when no role matches", () => {
+    assert.equal(
+      describeRoleAudience(() => false),
+      ""
     );
   });
 });

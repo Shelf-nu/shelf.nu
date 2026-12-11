@@ -13,6 +13,11 @@
 import { apiFetch, apiUpload } from "./client";
 import { mobilePaths } from "./paths";
 import { cachedApiFetch, invalidateResponseCache } from "./cache";
+import {
+  reportProblemBody,
+  reportProblemResult,
+  type ReportProblemResult,
+} from "./problem-report-payload";
 import type {
   CategoriesResponse,
   TagsResponse,
@@ -172,6 +177,38 @@ export const assetMutationsApi = {
         body: JSON.stringify({ assetId }),
         retry: false,
       }
+    ),
+
+  /**
+   * Report a problem with an asset ("Report an issue"): the server saves it in
+   * the asset's history and emails the workspace's problem-report audience.
+   * Any member holding `problemReport: create`; the server refuses a Personal
+   * workspace, an archived asset and a member over the hourly cap.
+   *
+   * An answer the app cannot read comes back as an error, never as a saved
+   * report (see `reportProblemResult`).
+   *
+   * @param orgId - The active organization
+   * @param assetId - The asset the report is about
+   * @param content - The text as typed; the server trims and validates it
+   */
+  reportProblem: async (
+    orgId: string,
+    assetId: string,
+    content: string
+  ): Promise<ReportProblemResult> =>
+    reportProblemResult(
+      await apiFetch<unknown>(
+        `/api/mobile/asset/report-problem?orgId=${orgId}`,
+        {
+          method: "POST",
+          body: JSON.stringify(reportProblemBody(assetId, content)),
+          // why: not retried. Each call saves a report and emails people, so a
+          // request that timed out after the server had already written it
+          // would leave two.
+          retry: false,
+        }
+      )
     ),
 
   /**

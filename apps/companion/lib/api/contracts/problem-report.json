@@ -1,0 +1,14 @@
+{
+  "$comment": "Samples of POST /api/mobile/asset/report-problem. Both sides read this file: the webapp route test posts `request` and checks the route emits `accepted`, `acceptedWithoutEmail` and `refused` exactly, and the companion tests build `request` and read the answers with the code the app uses. Change the route's body or answer and this file together.",
+  "request": {
+    "assetId": "asset-1",
+    "content": "The battery does not charge."
+  },
+  "accepted": { "emailed": true },
+  "acceptedWithoutEmail": { "emailed": false },
+  "refused": {
+    "error": {
+      "message": "You have reported 10 issues in the last hour. Try again later."
+    }
+  }
+}

@@ -2084,6 +2084,15 @@ export type ReinstateAssetResponse = {
   asset: { id: string; archivedAt: null };
 };
 
+/**
+ * Response of `POST /api/mobile/asset/report-problem`: the report is saved.
+ * `emailed` says whether anyone is being emailed about it; the server never
+ * says how many.
+ */
+export type ReportProblemResponse = {
+  emailed: boolean;
+};
+
 export type DashboardKPIs = {
   totalAssets: number;
   categories: number;
