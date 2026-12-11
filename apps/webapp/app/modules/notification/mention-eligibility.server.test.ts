@@ -95,77 +95,68 @@ const RELATIONS = {
 type Relation = keyof typeof RELATIONS;
 
 /**
- * Whether the candidate can be mentioned, per booking state, relation and
- * role. Roles that see every booking need no switch; restricted roles need
- * their own bookings switch unless they hold the booking.
+ * Whether the candidate can read an open booking, and so be mentioned on it,
+ * per relation and role. Roles that see every booking need no switch;
+ * restricted roles need their own bookings switch unless they hold the booking.
  */
+const OPEN: Record<Relation, Record<Role, Decider>> = {
+  unrelated: {
+    OWNER: true,
+    ADMIN: true,
+    MANAGER: true,
+    SELF_SERVICE: "selfServiceCanSeeBookings",
+    BASE: "baseUserCanSeeBookings",
+  },
+  // Creating a booking does not let a restricted role open it.
+  creator: {
+    OWNER: true,
+    ADMIN: true,
+    MANAGER: true,
+    SELF_SERVICE: "selfServiceCanSeeBookings",
+    BASE: "baseUserCanSeeBookings",
+  },
+  "custodian (user link)": {
+    OWNER: true,
+    ADMIN: true,
+    MANAGER: true,
+    SELF_SERVICE: true,
+    BASE: true,
+  },
+  "custodian (team-member link only)": {
+    OWNER: true,
+    ADMIN: true,
+    MANAGER: true,
+    SELF_SERVICE: true,
+    BASE: true,
+  },
+};
+
+/** Nobody, whatever their role or switches. */
+const NOBODY: Record<Role, Decider> = {
+  OWNER: false,
+  ADMIN: false,
+  MANAGER: false,
+  SELF_SERVICE: false,
+  BASE: false,
+};
+
+/**
+ * On a draft only its creator can read it, whatever the role or the switches
+ * (`isOthersDraft`, which `canSeeBooking` applies). So the creator keeps the
+ * open answers, and everyone else, the custodian included, gets nobody.
+ */
+const DRAFT: Record<Relation, Record<Role, Decider>> = {
+  unrelated: NOBODY,
+  creator: OPEN.creator,
+  "custodian (user link)": NOBODY,
+  "custodian (team-member link only)": NOBODY,
+};
+
+/** Whether the candidate can be mentioned, per booking state. */
 const CAN_BE_MENTIONED: Record<
   "open" | "draft",
   Record<Relation, Record<Role, Decider>>
-> = {
-  open: {
-    unrelated: {
-      OWNER: true,
-      ADMIN: true,
-      MANAGER: true,
-      SELF_SERVICE: "selfServiceCanSeeBookings",
-      BASE: "baseUserCanSeeBookings",
-    },
-    // Creating a booking does not let a restricted role open it.
-    creator: {
-      OWNER: true,
-      ADMIN: true,
-      MANAGER: true,
-      SELF_SERVICE: "selfServiceCanSeeBookings",
-      BASE: "baseUserCanSeeBookings",
-    },
-    "custodian (user link)": {
-      OWNER: true,
-      ADMIN: true,
-      MANAGER: true,
-      SELF_SERVICE: true,
-      BASE: true,
-    },
-    "custodian (team-member link only)": {
-      OWNER: true,
-      ADMIN: true,
-      MANAGER: true,
-      SELF_SERVICE: true,
-      BASE: true,
-    },
-  },
-  draft: {
-    // Nobody but the creator and the custodian is offered on a draft.
-    unrelated: {
-      OWNER: false,
-      ADMIN: false,
-      MANAGER: false,
-      SELF_SERVICE: false,
-      BASE: false,
-    },
-    creator: {
-      OWNER: true,
-      ADMIN: true,
-      MANAGER: true,
-      SELF_SERVICE: "selfServiceCanSeeBookings",
-      BASE: "baseUserCanSeeBookings",
-    },
-    "custodian (user link)": {
-      OWNER: true,
-      ADMIN: true,
-      MANAGER: true,
-      SELF_SERVICE: true,
-      BASE: true,
-    },
-    "custodian (team-member link only)": {
-      OWNER: true,
-      ADMIN: true,
-      MANAGER: true,
-      SELF_SERVICE: true,
-      BASE: true,
-    },
-  },
-};
+> = { open: OPEN, draft: DRAFT };
 
 describe("canBeMentioned on a booking comment", () => {
   for (const state of ["open", "draft"] as const) {
@@ -257,7 +248,8 @@ describe("canBeMentioned on a booking comment", () => {
 
 /**
  * Whether an author may write a booking comment, and so mention at all: the
- * comment action's gate. A draft makes no difference to the author.
+ * comment action's gate. The authors here are never the creator, so on a draft
+ * they may write nothing (see the loop below).
  */
 const CAN_MENTION: Record<"unrelated" | "custodian", Record<Role, Decider>> = {
   unrelated: {
@@ -277,8 +269,8 @@ const CAN_MENTION: Record<"unrelated" | "custodian", Record<Role, Decider>> = {
 };
 
 describe("canReadBookingActivity", () => {
-  // The read gate is the open-booking column of CAN_BE_MENTIONED: reading
-  // has no draft rule and no author rule, so a draft reads like any booking.
+  // Reading follows the same state matrix as mentioning, minus the author
+  // rule: a draft is read by its creator only.
   for (const relation of Object.keys(RELATIONS) as Relation[]) {
     for (const status of ["RESERVED", "DRAFT"] as const) {
       describe(`${status} booking, member is ${relation}`, () => {
@@ -298,7 +290,12 @@ describe("canReadBookingActivity", () => {
                   workspace,
                 })
               ).toBe(
-                expected(CAN_BE_MENTIONED.open[relation][role], workspace)
+                expected(
+                  CAN_BE_MENTIONED[status === "DRAFT" ? "draft" : "open"][
+                    relation
+                  ][role],
+                  workspace
+                )
               );
             }
           );
@@ -344,7 +341,14 @@ describe("canMention on a booking", () => {
                   record,
                   workspace,
                 })
-              ).toBe(expected(CAN_MENTION[relation][role], workspace));
+              ).toBe(
+                expected(
+                  status === "DRAFT"
+                    ? NOBODY[role]
+                    : CAN_MENTION[relation][role],
+                  workspace
+                )
+              );
             }
           );
         }
@@ -466,10 +470,10 @@ describe("listMentionableUserIds", () => {
     ).toEqual(["admin"]);
   });
 
-  it("offers only the creator and the custodian on a draft", () => {
+  it("offers nobody on a draft, not even its custodian, since only its creator can read it", () => {
     expect(
       listMentionableUserIds({
-        author: members[0],
+        author: members[2],
         members,
         record: booking({
           status: "DRAFT",
@@ -481,9 +485,9 @@ describe("listMentionableUserIds", () => {
           selfServiceCanSeeBookings: true,
           baseUserCanSeeBookings: true,
         },
-        commentAuthorIds: [],
+        commentAuthorIds: ["base-custodian"],
       })
-    ).toEqual(["manager", "base-custodian"]);
+    ).toEqual([]);
   });
 });
 

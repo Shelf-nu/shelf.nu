@@ -532,7 +532,7 @@ describe("checkNotificationDelivery", () => {
     ).toEqual({ deliver: false, reason: "notEligible" });
   });
 
-  it("skips a booking that went back to draft for anyone but its creator and custodian", async () => {
+  it("skips a draft's custodian, and delivers to its creator, once it is back in draft", async () => {
     vi.mocked(db.userOrganization.findFirst).mockResolvedValue(
       membership([OrganizationRoles.ADMIN])
     );
@@ -543,10 +543,18 @@ describe("checkNotificationDelivery", () => {
       custodianTeamMember: null,
     } as never);
 
-    expect(await checkNotificationDelivery(notification)).toEqual({
-      deliver: false,
-      reason: "notEligible",
-    });
+    expect(
+      await checkNotificationDelivery({
+        ...notification,
+        recipientUserId: "user-custodian",
+      })
+    ).toEqual({ deliver: false, reason: "notEligible" });
+    expect(
+      await checkNotificationDelivery({
+        ...notification,
+        recipientUserId: "user-creator",
+      })
+    ).toEqual({ deliver: true, push: true });
   });
 
   it("throws for a row with no mention instead of skipping it", async () => {

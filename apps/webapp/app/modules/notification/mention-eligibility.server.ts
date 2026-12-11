@@ -31,10 +31,8 @@
  * @see {@link file://./service.server.ts} loads the data and applies these
  * @see {@link file://./../../utils/booking-authorization.server.ts} `canSeeBooking`
  */
-import {
-  canSeeBooking,
-  isBookingCustodian,
-} from "~/utils/booking-authorization.server";
+import { isOthersDraft } from "~/modules/booking/draft-visibility";
+import { canSeeBooking } from "~/utils/booking-authorization.server";
 import type { BookingCustodyLinks } from "~/utils/booking-authorization.server";
 import {
   PermissionAction,
@@ -112,15 +110,14 @@ const bookingMayRead: MentionRule<BookingMentionRecord>["mayRead"] = ({
   }) && canSeeBooking({ access, booking: record, userId: member.userId });
 
 /**
- * Being mentioned on a booking, on top of reading its activity: on a draft
- * only its creator and its custodian are offered. Booking lists hide other
- * people's drafts, so nobody else would expect to hear about one.
+ * Being mentioned on a booking, on top of reading its activity: a draft is
+ * mentionable only by its creator, the same single-row rule `canSeeBooking`
+ * applies through {@link isOthersDraft}. A mention never reaches further than
+ * read access, so no separate draft rule can drift from it.
  */
 const bookingMayBeMentioned: MentionRule<BookingMentionRecord>["mayBeMentioned"] =
   ({ member, record }) =>
-    record.status !== "DRAFT" ||
-    record.creatorId === member.userId ||
-    isBookingCustodian({ booking: record, userId: member.userId });
+    !isOthersDraft({ booking: record, userId: member.userId });
 
 /**
  * Writing a booking comment: the gate the comment action itself applies,
