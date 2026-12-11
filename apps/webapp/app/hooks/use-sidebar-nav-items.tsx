@@ -9,6 +9,7 @@ import {
   ClipboardCheckIcon,
   FileBarChartIcon,
   HomeIcon,
+  InboxIcon,
   MapPinIcon,
   MessageCircleIcon,
   MessageSquareWarningIcon,
@@ -326,6 +327,13 @@ export function useSidebarNavItems() {
       title: "QR Scanner",
       to: "/scanner",
       Icon: ScanBarcodeIcon,
+    },
+    {
+      // Rendered by NotificationsNavItem, which reads the live unread count.
+      type: "button",
+      title: "Notifications",
+      Icon: InboxIcon,
+      onClick: () => {},
     },
     {
       type: "button",

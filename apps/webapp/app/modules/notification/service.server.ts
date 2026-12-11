@@ -59,6 +59,8 @@ import type { OrgValidationTxClient } from "~/utils/org-validation.server";
 import { rolesWhere } from "~/utils/permissions/role-access";
 import { QueueNames, scheduler } from "~/utils/scheduler.server";
 import { resolveUserDisplayName } from "~/utils/user";
+import type { NotificationsChangeReason } from "./live-update";
+import { publishNotificationsChanged } from "./live-update.server";
 import {
   canBeMentioned,
   hasMentionRule,
@@ -139,7 +141,7 @@ export const MENTION_EMAIL_DELAY_SECONDS = 10 * 60;
 const RECONCILE_BATCH_SIZE = 500;
 
 /** The workspace switches the mention rules read. */
-const MENTION_WORKSPACE_SELECT = {
+export const MENTION_WORKSPACE_SELECT = {
   selfServiceCanSeeBookings: true,
   baseUserCanSeeBookings: true,
   selfServiceCanSeeCustody: true,
@@ -148,7 +150,7 @@ const MENTION_WORKSPACE_SELECT = {
 } satisfies Prisma.OrganizationSelect;
 
 /** The booking fields the mention rules read. */
-const BOOKING_MENTION_SELECT = {
+export const BOOKING_MENTION_SELECT = {
   status: true,
   creatorId: true,
   custodianUserId: true,
@@ -333,12 +335,20 @@ export async function createMentionNotifications(
  * has a job, and a batch that shares only some rows with a live job still
  * gets its own.
  *
+ * The recipients' open tabs are told at once, so their unread count shows a
+ * new row without waiting for the job; the job tells them again once it has
+ * decided whether the row is delivered.
+ *
  * @param notificationIds - Ids returned by the function that wrote the rows
+ * @param options.announce - `created` for rows just written by their action
+ *   (the inbox may show them as new); `updated` for rows that were already in
+ *   the inbox and are only being queued again by reconciliation
  * @returns How many rows have a delivery job: queued now, or already live for
  *   the same batch
  */
 export async function queueNotifications(
-  notificationIds: readonly string[]
+  notificationIds: readonly string[],
+  { announce = "created" }: { announce?: NotificationsChangeReason } = {}
 ): Promise<number> {
   const ids = [...new Set(notificationIds)];
   if (ids.length === 0) return 0;
@@ -356,6 +366,9 @@ export async function queueNotifications(
       singletonKey: deliveryBatchKey(batch),
     });
   }
+  // The rows are committed whether or not the queue write works, so their
+  // recipients' counts change now either way.
+  await announceNotifications(ids, announce);
   try {
     await scheduler.insert(jobs);
     return ids.length;
@@ -369,6 +382,48 @@ export async function queueNotifications(
       })
     );
     return 0;
+  }
+}
+
+/**
+ * Tells each recipient of the given notifications that their count changed,
+ * once per person and workspace. Never rejects: a missed update only leaves a
+ * tab's count stale until its next page load.
+ *
+ * @param notificationIds - Rows that were just written
+ * @param reason - `created` for a new arrival; `updated` for a reconciled row
+ */
+async function announceNotifications(
+  notificationIds: readonly string[],
+  reason: NotificationsChangeReason
+): Promise<void> {
+  if (notificationIds.length === 0) return;
+  try {
+    const rows = await db.notification.findMany({
+      // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: ids returned by the write in this module, never request input
+      where: { id: { in: [...new Set(notificationIds)] } },
+      select: { recipientUserId: true, organizationId: true },
+    });
+    const told = new Set<string>();
+    for (const { recipientUserId, organizationId } of rows) {
+      const key = `${recipientUserId}:${organizationId}`;
+      if (told.has(key)) continue;
+      told.add(key);
+      publishNotificationsChanged({
+        userId: recipientUserId,
+        organizationId,
+        reason,
+      });
+    }
+  } catch (cause) {
+    Logger.warn(
+      new ShelfError({
+        cause,
+        message: "Could not tell recipients about new notifications.",
+        additionalData: { notificationIds },
+        label,
+      })
+    );
   }
 }
 
@@ -429,7 +484,12 @@ export async function reconcileUnqueuedNotifications({
       if (rows.length === 0) break;
 
       scanned += rows.length;
-      queued += await queueNotifications(rows.map(({ id }) => id));
+      // The rows were written earlier and may already be in the inbox, so
+      // their recipients are told of an update, not of a new arrival.
+      queued += await queueNotifications(
+        rows.map(({ id }) => id),
+        { announce: "updated" }
+      );
       cursor = rows[rows.length - 1].id;
       if (rows.length < RECONCILE_BATCH_SIZE) break;
     }
@@ -707,6 +767,7 @@ async function loadMentionPushSource({
 type PreparedDelivery = {
   notificationId: string;
   recipientUserId: string;
+  organizationId: string;
   deliver: boolean;
   /** Read before the job ran: stamped, never marked read again. */
   alreadyRead: boolean;
@@ -847,6 +908,7 @@ export async function deliverNotifications(
     prepared.push({
       notificationId,
       recipientUserId,
+      organizationId,
       deliver: check.deliver,
       alreadyRead,
       closeEmail: check.deliver && !check.email,
@@ -861,9 +923,19 @@ export async function deliverNotifications(
   // Pushes with the same text and link go out as one, with every recipient.
   const pushes = new Map<string, PushMessage>();
   let failure: unknown = null;
+  const stampedFor = new Map<
+    string,
+    { userId: string; organizationId: string }
+  >();
   for (const row of prepared) {
     try {
       const { claimed, withinLimit } = await stampDelivery(row);
+      if (claimed) {
+        stampedFor.set(`${row.recipientUserId}:${row.organizationId}`, {
+          userId: row.recipientUserId,
+          organizationId: row.organizationId,
+        });
+      }
       if (!withinLimit) {
         Logger.info("notification.deliver over the hourly limit: inbox only", {
           notificationId: row.notificationId,
@@ -881,6 +953,11 @@ export async function deliverNotifications(
     }
   }
 
+  // Each stamped row is now final for its recipient's count (delivered and
+  // unread, or read when it is not delivered): their open tabs refetch it.
+  for (const told of stampedFor.values()) {
+    publishNotificationsChanged({ ...told, reason: "updated" });
+  }
   for (const push of pushes.values()) await sendPush(push);
   if (failure) throw failure;
 }
@@ -978,6 +1055,7 @@ export function deliverNotification({
 /**
  * Marks notifications read, by id. Only the caller's own rows in the given
  * workspace match, so an id from someone else's inbox changes nothing.
+ * When a row changes, the caller's open tabs are told to fetch their count.
  *
  * @param args.userId - The signed-in person
  * @param args.organizationId - Their current workspace
@@ -1005,6 +1083,9 @@ export async function markNotificationsRead({
       },
       data: { readAt: new Date() },
     });
+    if (count > 0) {
+      publishNotificationsChanged({ userId, organizationId, reason: "read" });
+    }
     return count;
   } catch (cause) {
     throw new ShelfError({
@@ -1019,6 +1100,7 @@ export async function markNotificationsRead({
 /**
  * Marks read every notification the caller has about one record, for when
  * they open that record's activity.
+ * When a row changes, the caller's open tabs are told to fetch their count.
  *
  * @param args.userId - The signed-in person
  * @param args.organizationId - Their current workspace
@@ -1045,6 +1127,9 @@ export async function markRecordNotificationsRead({
       },
       data: { readAt: new Date() },
     });
+    if (count > 0) {
+      publishNotificationsChanged({ userId, organizationId, reason: "read" });
+    }
     return count;
   } catch (cause) {
     throw new ShelfError({

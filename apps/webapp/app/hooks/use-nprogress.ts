@@ -36,6 +36,7 @@ const EXCLUDED_FETCHER_KEY_PREFIXES = [
   "audit-asset-note-",
   "quick-image-upload-",
   "mark-update-read-",
+  "mark-notification-read-",
   "scan-history-",
   "notification-preference-",
   RECORD_NAVIGATION_FETCHER_PREFIX,

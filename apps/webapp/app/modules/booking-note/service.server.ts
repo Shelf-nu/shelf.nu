@@ -1,5 +1,6 @@
 import type { Booking, BookingNote, Prisma, User } from "@prisma/client";
 import { db } from "~/database/db.server";
+import { prepareNotificationsRemovedAnnouncement } from "~/modules/notification/live-update.server";
 import {
   createMentionNotifications,
   getBookingAdminsGroupUserIds,
@@ -583,6 +584,12 @@ export async function deleteBookingNote({
   organizationId: string;
 }) {
   try {
+    // Deleting the comment deletes its notifications too: read who had
+    // unread ones now, and tell them once the delete has committed.
+    const announceRemoved = await prepareNotificationsRemovedAnnouncement({
+      organizationId,
+      records: { bookingNoteId: id },
+    });
     const result = await db.bookingNote.deleteMany({
       where: {
         id,
@@ -610,6 +617,7 @@ export async function deleteBookingNote({
       });
     }
 
+    announceRemoved();
     return result;
   } catch (cause) {
     // The refusal above is a deliberate 4xx; re-wrapping it would replace a
