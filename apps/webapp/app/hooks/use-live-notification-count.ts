@@ -27,7 +27,7 @@
  * @see {@link file://./../routes/api+/notifications.unread-count.ts}
  */
 import { useCallback, useEffect, useRef } from "react";
-import { atom, useAtomValue, useSetAtom } from "jotai";
+import { atom, useAtomValue, useSetAtom, useStore } from "jotai";
 import { useRouteLoaderData } from "react-router";
 import { useEventSource } from "remix-utils/sse/react";
 import {
@@ -126,6 +126,7 @@ export function useNotificationCountListener() {
   const organizationId = layoutData?.currentOrganizationId;
   const setLive = useSetAtom(liveUnreadNotificationCountAtom);
   const setLatestCreatedAt = useSetAtom(latestNotificationCreatedAtAtom);
+  const store = useStore();
 
   // Same URL as the toast stream, so the tab keeps one connection.
   const tabId = useTabId();
@@ -135,19 +136,53 @@ export function useNotificationCountListener() {
   });
   const synced = useEventSource(streamUrl, { event: NOTIFICATIONS_SYNC_EVENT });
 
-  const refresh = useCallback(async () => {
-    const answer = await fetchUnreadNotificationCount();
-    if (!answer) return;
-    // The newest answer wins: a slow, older one never replaces a newer one.
-    setLive((current) =>
-      current && current.countedAt >= answer.countedAt ? current : answer
-    );
-  }, [setLive]);
+  // Read through `latest`, so the callback keeps one identity.
+  const refresh = useCallback(
+    async ({ onSync = false }: { onSync?: boolean } = {}) => {
+      const answer = await fetchUnreadNotificationCount();
+      if (!answer) return;
+      const current = store.get(liveUnreadNotificationCountAtom);
+      // The newest answer wins: a slow, older one never replaces a newer one.
+      if (current && current.countedAt >= answer.countedAt) return;
+      if (onSync) {
+        // Arrivals while the stream was down sent no change event, so the
+        // count is the only sign of them. A rise offers the same "New
+        // notifications" button a live `created` event would.
+        const { organizationId: orgId, loader } = latest.current;
+        const shown = pickUnreadNotificationCount({
+          loader,
+          live: current,
+          organizationId: orgId ?? "",
+        });
+        if (answer.organizationId === orgId && answer.count > shown) {
+          setLatestCreatedAt((newest) => Math.max(newest, answer.countedAt));
+        }
+      }
+      setLive(answer);
+    },
+    [setLive, setLatestCreatedAt, store]
+  );
 
   // Read by the effects below, which run once per event, not whenever one of
   // these values changes.
-  const latest = useRef({ organizationId, tabId, refresh });
-  latest.current = { organizationId, tabId, refresh };
+  const latest = useRef({
+    organizationId,
+    tabId,
+    refresh,
+    loader: {
+      count: layoutData?.unreadNotificationCount ?? 0,
+      countedAt: layoutData?.unreadNotificationCountAt ?? 0,
+    },
+  });
+  latest.current = {
+    organizationId,
+    tabId,
+    refresh,
+    loader: {
+      count: layoutData?.unreadNotificationCount ?? 0,
+      countedAt: layoutData?.unreadNotificationCountAt ?? 0,
+    },
+  };
 
   useEffect(() => {
     if (!changed) return;
@@ -169,7 +204,7 @@ export function useNotificationCountListener() {
   }, [changed, setLatestCreatedAt]);
 
   useEffect(() => {
-    if (synced) void latest.current.refresh();
+    if (synced) void latest.current.refresh({ onSync: true });
   }, [synced]);
 }
 
