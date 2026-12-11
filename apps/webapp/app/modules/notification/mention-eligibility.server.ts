@@ -169,9 +169,9 @@ export function hasMentionRule(kind: string): kind is MentionRecordKind {
 
 /**
  * Whether a member may read a booking's activity log: `bookingNote: read` and
- * `canSeeBooking`, the gate the log's own loader applies. Everything that
- * shows a booking comment or a notice about one (the web log, the phone app,
- * the inbox) asks this, so they agree on who may read it.
+ * `canSeeBooking`, the gate the log's own loader applies. Anything that shows
+ * a booking comment or a notice about one asks this rather than repeating the
+ * two checks, so every surface agrees on who may read it.
  *
  * @param args.member - A current member with an account
  * @param args.record - The booking

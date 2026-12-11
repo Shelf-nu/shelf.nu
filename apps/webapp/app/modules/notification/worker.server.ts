@@ -143,11 +143,45 @@ export function scheduleNotificationSweep() {
   );
 }
 
+/** How many times the next sweep is queued before the chain waits for a boot. */
+const NEXT_SWEEP_ATTEMPTS = 3;
+
+/** Base wait between attempts to queue the next sweep, in milliseconds. */
+const NEXT_SWEEP_RETRY_DELAY_MS = 1000;
+
+/**
+ * Queues the next sweep, retrying a failed attempt with a growing wait. Never
+ * throws: when every attempt fails the failure is logged, and the chain waits
+ * for the next boot to start again.
+ */
+async function queueNextSweep() {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await scheduleNotificationSweep();
+      return;
+    } catch (cause) {
+      if (attempt >= NEXT_SWEEP_ATTEMPTS) {
+        Logger.error(
+          new ShelfError({
+            cause,
+            message: "Could not queue the next notification sweep.",
+            additionalData: { attempts: attempt },
+            label: "Notification",
+          })
+        );
+        return;
+      }
+      await new Promise((resolve) =>
+        setTimeout(resolve, NEXT_SWEEP_RETRY_DELAY_MS * attempt)
+      );
+    }
+  }
+}
+
 /**
  * Runs one sweep, then queues the next. Never throws: a failing sweep is
  * logged and the next one is still queued, so the chain never stops while
- * the server runs. If queueing the next one fails, the next boot starts the
- * chain again.
+ * the server runs.
  */
 export async function handleNotificationSweepJob() {
   for (const sweep of NOTIFICATION_SWEEPS) {
@@ -165,17 +199,7 @@ export async function handleNotificationSweepJob() {
     }
   }
 
-  try {
-    await scheduleNotificationSweep();
-  } catch (cause) {
-    Logger.error(
-      new ShelfError({
-        cause,
-        message: "Could not queue the next notification sweep.",
-        label: "Notification",
-      })
-    );
-  }
+  await queueNextSweep();
 }
 
 /**
