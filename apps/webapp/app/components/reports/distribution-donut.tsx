@@ -21,6 +21,11 @@ export interface DistributionItem {
   groupName: string;
   assetCount: number;
   percentage: number;
+  /**
+   * The legend link's title, when the list it opens is not exactly the item
+   * (the "Out of service" status bucket opens every out-of-service asset).
+   */
+  linkTitle?: string;
 }
 
 export interface DistributionDonutProps {
@@ -163,6 +168,7 @@ export function DistributionDonut({
               type="button"
               onClick={() => onItemClick?.(item)}
               disabled={!isClickable}
+              title={isClickable ? item.linkTitle : undefined}
               className={tw(
                 "-mx-2 flex w-full items-center justify-between rounded-md px-2 py-1.5",
                 isClickable &&

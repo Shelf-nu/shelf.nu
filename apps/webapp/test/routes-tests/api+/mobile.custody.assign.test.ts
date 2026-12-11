@@ -52,6 +52,9 @@ vitest.mock("~/modules/asset-index-settings/service.server", () => ({
 
 // why: we need to control error formatting without running real error logic
 vitest.mock("~/utils/error", () => ({
+  // why: the route first asks whether the error is an out-of-service refusal,
+  // which reads its cause chain; none of these errors is one.
+  isLikeShelfError: vitest.fn(() => false),
   makeShelfError: vitest.fn((cause: any) => ({
     message: cause?.message || "Unknown error",
     status: cause?.status || 500,

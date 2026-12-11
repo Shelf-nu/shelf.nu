@@ -85,6 +85,7 @@ function modelRow(overrides: Partial<ModelViewRow> = {}): ModelViewRow {
     defaultCategoryColor: null,
     matchingAssets: 3,
     available: 3,
+    outOfService: 0,
     checkedOut: 0,
     inCustody: 0,
     notBookable: 0,
@@ -174,5 +175,55 @@ describe("model view selection", () => {
 
   it("marks the no-model bucket, and only it, unselectable", () => {
     expect(getUnselectableModelRows([macbook, noModel])).toEqual([noModel]);
+  });
+});
+
+describe("model row status split", () => {
+  it("shows the out-of-service count beside the other statuses when there is one", () => {
+    render(
+      <Provider>
+        <table>
+          <tbody>
+            <tr>
+              <AssetModelRow
+                item={modelRow({
+                  assetModelId: "am1",
+                  name: "MacBook",
+                  matchingAssets: 5,
+                  available: 1,
+                  outOfService: 2,
+                  checkedOut: 1,
+                  inCustody: 1,
+                })}
+              />
+            </tr>
+          </tbody>
+        </table>
+      </Provider>
+    );
+
+    expect(screen.getByText("1 in")).toBeInTheDocument();
+    expect(screen.getByText("2 out of service")).toBeInTheDocument();
+    expect(screen.getByText("1 out")).toBeInTheDocument();
+    expect(screen.getByText("1 in custody")).toBeInTheDocument();
+  });
+
+  it("adds no line for a model with nothing out of service", () => {
+    render(
+      <Provider>
+        <table>
+          <tbody>
+            <tr>
+              <AssetModelRow
+                item={modelRow({ assetModelId: "am1", name: "MacBook" })}
+              />
+            </tr>
+          </tbody>
+        </table>
+      </Provider>
+    );
+
+    expect(screen.getByText("3 in")).toBeInTheDocument();
+    expect(screen.queryByText(/out of service/)).not.toBeInTheDocument();
   });
 });

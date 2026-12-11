@@ -124,7 +124,16 @@ describe("GET /api/mobile/bookings/:bookingId/mention-candidates", () => {
     });
   });
 
-  it("offers the picker to a draft's custodian and names nobody on someone else's draft", async () => {
+  it("offers the picker to a draft's creator and names nobody on someone else's draft, even to its custodian", async () => {
+    vi.mocked(db.booking.findFirst).mockResolvedValue({
+      id: BOOKING,
+      status: "DRAFT",
+      creatorId: CALLER,
+      custodianUserId: "user-9",
+      custodianTeamMember: null,
+    } as never);
+    expect(answerOf(await get()).status).toBe(200);
+
     vi.mocked(getMobileUserContext).mockResolvedValue(
       mobileUserContext({ roles: [OrganizationRoles.BASE] })
     );
@@ -133,16 +142,6 @@ describe("GET /api/mobile/bookings/:bookingId/mention-candidates", () => {
       status: "DRAFT",
       creatorId: "user-9",
       custodianUserId: CALLER,
-      custodianTeamMember: null,
-    } as never);
-    expect(answerOf(await get()).status).toBe(200);
-
-    vi.mocked(getMobileUserContext).mockResolvedValue(mobileUserContext());
-    vi.mocked(db.booking.findFirst).mockResolvedValue({
-      id: BOOKING,
-      status: "DRAFT",
-      creatorId: "user-9",
-      custodianUserId: "user-9",
       custodianTeamMember: null,
     } as never);
     expect(answerOf(await get()).status).toBe(403);

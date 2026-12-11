@@ -311,21 +311,37 @@ describe("scan-assets loader ownership gate", () => {
     );
   });
 
-  it("allows a BASE user who is the CUSTODIAN of the booking", async () => {
+  it("refuses a BASE custodian of a draft someone else created", async () => {
+    // A draft is visible only to its creator, so custody does not open it.
     mockRole("BASE");
     vi.mocked(getBooking).mockResolvedValue(
       bookingWith({
-        // BASE adds items only while its booking is a draft.
         status: "DRAFT",
         creatorId: "someone-else",
         custodianUserId: "user-1",
       }) as unknown as Awaited<ReturnType<typeof getBooking>>
     );
 
-    await expect(runLoader()).resolves.toEqual(
-      expect.objectContaining({ assignSession: null })
-    );
+    const refusal = await runLoaderExpectingRefusal();
+    expect(refusal.init?.status).toBe(403);
   });
+
+  it.each(["ADMIN", "OWNER"])(
+    "refuses %s a draft someone else created",
+    async (role) => {
+      mockRole(role);
+      vi.mocked(getBooking).mockResolvedValue(
+        bookingWith({
+          status: "DRAFT",
+          creatorId: "someone-else",
+          custodianUserId: "someone-else-too",
+        }) as unknown as Awaited<ReturnType<typeof getBooking>>
+      );
+
+      const refusal = await runLoaderExpectingRefusal();
+      expect(refusal.init?.status).toBe(403);
+    }
+  );
 
   it.each(["ADMIN", "OWNER"])(
     "leaves %s able to open a booking they neither created nor hold custody of",

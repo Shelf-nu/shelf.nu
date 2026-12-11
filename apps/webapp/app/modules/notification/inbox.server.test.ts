@@ -207,10 +207,26 @@ describe("getNotificationInbox", () => {
     ]);
   });
 
-  it("shows a draft's row to a reader the activity log lets in, though they are neither its creator nor its custodian", async () => {
-    // An admin may read any booking's activity, drafts included. Who may be
-    // told about a comment on a draft is narrower, and is not asked here.
+  it("names neither the booking nor the comment for someone else's draft, even to an admin", async () => {
+    // A draft is visible only to its creator, whatever the reader's role.
     given({ bookings: [{ ...RESERVED_BOOKING, status: "DRAFT" }] });
+
+    const { items } = await inbox();
+
+    expect(items[0]).toEqual(
+      expect.objectContaining({
+        id: "n-1",
+        booking: null,
+        groupName: null,
+        excerpt: null,
+      })
+    );
+  });
+
+  it("shows the reader's own draft", async () => {
+    given({
+      bookings: [{ ...RESERVED_BOOKING, status: "DRAFT", creatorId: READER }],
+    });
 
     const { items } = await inbox();
 
@@ -450,8 +466,22 @@ describe("openNotification", () => {
     });
   });
 
-  it("opens a draft's comment for a reader the activity log lets in", async () => {
+  it("answers no booking for someone else's draft, even to an admin, but still marks the row read", async () => {
+    // A draft is visible only to its creator, whatever the reader's role.
     arrange({ booking: { ...RESERVED_BOOKING, status: "DRAFT" } });
+
+    expect(await open()).toEqual({
+      path: null,
+      bookingId: null,
+      noteId: null,
+    });
+    expect(db.notification.updateMany).toHaveBeenCalled();
+  });
+
+  it("opens the comment on the reader's own draft", async () => {
+    arrange({
+      booking: { ...RESERVED_BOOKING, status: "DRAFT", creatorId: READER },
+    });
 
     expect(await open()).toEqual({
       path: "/bookings/booking-1/activity?comment=note-1",

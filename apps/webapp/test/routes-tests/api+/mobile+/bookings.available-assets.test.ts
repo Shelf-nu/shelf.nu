@@ -365,3 +365,42 @@ describe("GET /api/mobile/bookings/available-assets: custodian-name search", () 
     expect(getMobileUserContext).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("GET /api/mobile/bookings/available-assets: out-of-service state", () => {
+  it("keeps an out-of-service asset in the picker and ships its state, the date as a bare date", async () => {
+    // why: the page's assets are database rows; the individual one is out of
+    // service, expected back on a calendar date Prisma hands over as UTC
+    // midnight.
+    vi.mocked(db.asset.findMany).mockResolvedValue([
+      {
+        ...details("ind", "INDIVIDUAL"),
+        outOfServiceAt: new Date("2026-11-30T09:00:00.000Z"),
+        outOfServiceReason: "Cracked housing",
+        outOfServiceUntil: new Date("2026-12-20T00:00:00.000Z"),
+      },
+      details("qt-free", "QUANTITY_TRACKED", 20),
+      details("qt-full", "QUANTITY_TRACKED", 5),
+    ] as never);
+
+    const { assets } = await rows();
+    const byId = Object.fromEntries(assets.map((a) => [a.id, a]));
+
+    expect(byId.ind).toMatchObject({
+      outOfServiceAt: new Date("2026-11-30T09:00:00.000Z"),
+      outOfServiceReason: "Cracked housing",
+      outOfServiceUntil: "2026-12-20",
+    });
+    // An asset in service carries the three fields as nulls.
+    expect(byId["qt-free"]).toMatchObject({
+      outOfServiceAt: null,
+      outOfServiceReason: null,
+      outOfServiceUntil: null,
+    });
+    // The route's own read leaves archived assets out and nothing else.
+    expect(vi.mocked(db.asset.findMany).mock.calls[0][0]?.where).toEqual({
+      id: { in: ["ind", "qt-free", "qt-full"] },
+      organizationId: "org-1",
+      archivedAt: null,
+    });
+  });
+});

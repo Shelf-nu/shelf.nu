@@ -112,6 +112,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
         from: true,
         to: true,
         custodianUserId: true,
+        status: true,
+        creatorId: true,
         custodianTeamMember: { select: { userId: true } },
       },
     });

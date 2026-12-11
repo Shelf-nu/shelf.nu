@@ -47,6 +47,10 @@ import { getLocationsForCreateAndEdit } from "~/modules/asset/service.server";
 import type { EntityForCodeResolution } from "~/modules/barcode/display";
 import { resolveDisplayCode } from "~/modules/barcode/display";
 import {
+  KIT_MEMBER_OUT_OF_SERVICE_SELECT,
+  outOfServiceKitMembers,
+} from "~/modules/kit/out-of-service-members";
+import {
   getPaginatedAndFilterableKits,
   updateKitsWithBookingCustodians,
 } from "~/modules/kit/service.server";
@@ -148,7 +152,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
               id: true,
               asset: {
                 select: {
-                  id: true,
+                  // `id` is in the member select too, for the out-of-service
+                  // chip that names the members.
+                  ...KIT_MEMBER_OUT_OF_SERVICE_SELECT,
                   availableToBook: true,
                   status: true,
                   // Post-Phase-3a: bookings reach assets through the
@@ -442,6 +448,11 @@ export default function KitsIndexPage() {
                         availableToBook={
                           resource.extendedProps?.availableToBook
                         }
+                        // `extendedProps` is untyped: the projection in
+                        // `useKitAvailabilityData` must carry the list.
+                        outOfServiceMembers={
+                          resource.extendedProps?.outOfServiceMembers
+                        }
                       />
                       <KitCalendarCodeBadge
                         qrCodes={resource.extendedProps?.qrCodes}
@@ -551,7 +562,14 @@ function ListContent({
         assetKits: {
           select: {
             asset: {
-              select: { id: true; availableToBook: true; status: true };
+              select: {
+                id: true;
+                title: true;
+                archivedAt: true;
+                outOfServiceAt: true;
+                availableToBook: true;
+                status: true;
+              };
             };
           };
         };
@@ -623,6 +641,9 @@ function ListContent({
                       ? false
                       : !item.assetKits.some((ak) => !ak.asset.availableToBook)
                   }
+                  outOfServiceMembers={outOfServiceKitMembers(
+                    (item.assetKits ?? []).map((ak) => ak.asset)
+                  )}
                 />
                 {displayCode ? <AssetCodeBadge {...displayCode} /> : null}
               </div>

@@ -8,6 +8,7 @@ import {
 } from "~/modules/api/mobile-auth.server";
 import { viewerCanSeeLegacyCustody } from "~/modules/api/mobile-custody-visibility.server";
 import { KIT_ACTIVE_MEMBER_COUNT } from "~/modules/kit/fields";
+import { getOutOfServiceMembersByKitId } from "~/modules/kit/out-of-service-members.server";
 import { refreshExpiredKitImages } from "~/modules/kit/service.server";
 import { makeShelfError } from "~/utils/error";
 import {
@@ -80,8 +81,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
           imageExpiration: true,
           // Kits link to assets via the `AssetKit` pivot model. Count that
           // relation, then re-key it below to `_count.assets`, the key the
-          // companion reads. Archived members are out of service and not
-          // counted, matching the kit screen's own count.
+          // companion reads. Archived members are not counted, matching the
+          // kit screen's own count.
           _count: KIT_ACTIVE_MEMBER_COUNT,
           category: { select: { id: true, name: true } },
           location: { select: { id: true, name: true } },
@@ -108,12 +109,21 @@ export async function loader({ request }: LoaderFunctionArgs) {
       ({ organizationId: _organizationId, ...kit }) => kit
     );
 
+    // Each row's out-of-service members, for its "Has out-of-service asset"
+    // chip. Same read and item shape as the booking kit picker.
+    const outOfServiceAssetsByKitId = await getOutOfServiceMembersByKitId({
+      kitIds: kits.map((kit) => kit.id),
+      organizationId,
+    });
+
     // Re-shape `_count.assetKits` → `_count.assets` so the response matches
     // the contract the companion app already consumes (see
     // `apps/companion/lib/api/types.ts` Kit shape).
     const kitsForResponse = kits.map(({ _count, ...rest }) => ({
       ...rest,
       _count: { assets: _count.assetKits },
+      // Additive: an older app build ignores it.
+      outOfServiceAssets: outOfServiceAssetsByKitId.get(rest.id) ?? [],
       /**
        * `kit: read` is held by BASE and SELF_SERVICE, so a restricted viewer
        * reaches this list. Null the object for holders the viewer may not

@@ -3,9 +3,9 @@
  *
  * Loads a booking the caller is about to read, comment on or mention people
  * on, by the rules of the web activity page: in the caller's workspace and
- * `canSeeBooking`. A draft is read only by the people it is about, its
- * creator and its custodian (`isDraftParticipant`), the rule the mention
- * eligibility applies, so whoever a mention on a draft reaches can open it.
+ * `canSeeBooking`, which keeps someone else's draft out of reach for every
+ * role (only its creator reads a draft), the rule the mention eligibility
+ * applies too, so whoever a mention on a draft reaches can open it.
  * A refusal answers 403, so "you may not see this" is not reported as a
  * missing row; a booking outside the workspace answers 404.
  *
@@ -14,10 +14,7 @@
  * @see {@link file://../../routes/api+/mobile+/bookings.$bookingId.mention-candidates.ts}
  */
 import { db } from "~/database/db.server";
-import {
-  canSeeBooking,
-  isDraftParticipant,
-} from "~/utils/booking-authorization.server";
+import { canSeeBooking } from "~/utils/booking-authorization.server";
 import { ShelfError } from "~/utils/error";
 import type { RoleAccess } from "~/utils/permissions/role-access";
 
@@ -30,8 +27,7 @@ import type { RoleAccess } from "~/utils/permissions/role-access";
  * @param args.access - The caller's reach (`getMobileUserContext`)
  * @returns The booking's id and custody links
  * @throws {ShelfError} 404 when the booking is not in the workspace; 403
- *   when `canSeeBooking` refuses it or it is a draft the caller neither
- *   created nor holds
+ *   when `canSeeBooking` refuses it, someone else's draft included
  */
 export async function requireMobileVisibleBooking({
   bookingId,
@@ -70,10 +66,7 @@ export async function requireMobileVisibleBooking({
     });
   }
 
-  if (
-    !canSeeBooking({ access, booking, userId }) ||
-    !isDraftParticipant({ booking, userId })
-  ) {
+  if (!canSeeBooking({ access, booking, userId })) {
     throw new ShelfError({
       cause: null,
       message: "You are not authorized to view this booking",

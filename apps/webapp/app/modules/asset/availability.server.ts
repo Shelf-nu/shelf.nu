@@ -79,6 +79,7 @@ import {
   computeUnitsStillOutBySlice,
 } from "~/modules/booking/checkout-attribution";
 import { isReservationExpired } from "~/modules/booking/helpers";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import {
   computeAvailableQuantity,
   type AvailableQuantityClient,
@@ -435,6 +436,7 @@ export async function getAssetAvailability({
       const loggedGroups = await client.consumptionLog.groupBy({
         by: ["bookingAssetId", "bookingId"],
         where: {
+          ...COUNTS_ON_BOOKING,
           assetId,
           bookingId: { in: bookingIds },
           category: { in: [...RESERVATION_REDUCING_CATEGORIES] },
@@ -836,6 +838,7 @@ export async function getAssetAvailabilityBatch(
       const loggedGroups = await client.consumptionLog.groupBy({
         by: ["bookingAssetId", "bookingId", "assetId"],
         where: {
+          ...COUNTS_ON_BOOKING,
           assetId: { in: uniqueAssetIds },
           bookingId: { in: reservedBookingIds },
           category: { in: [...RESERVATION_REDUCING_CATEGORIES] },
@@ -1143,6 +1146,7 @@ export async function computeCheckedOutByBookingBatch(
     }),
     client.consumptionLog.findMany({
       where: {
+        ...COUNTS_ON_BOOKING,
         assetId: { in: assetIds },
         bookingId: { in: activeBookingIds },
         category: { in: [...RESERVATION_REDUCING_CATEGORIES] },

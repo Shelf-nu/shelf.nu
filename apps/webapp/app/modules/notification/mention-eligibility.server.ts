@@ -31,10 +31,8 @@
  * @see {@link file://./service.server.ts} loads the data and applies these
  * @see {@link file://./../../utils/booking-authorization.server.ts} `canSeeBooking`
  */
-import {
-  canSeeBooking,
-  isDraftParticipant,
-} from "~/utils/booking-authorization.server";
+import { isOthersDraft } from "~/modules/booking/draft-visibility";
+import { canSeeBooking } from "~/utils/booking-authorization.server";
 import type { BookingCustodyLinks } from "~/utils/booking-authorization.server";
 import {
   PermissionAction,
@@ -112,13 +110,14 @@ const bookingMayRead: MentionRule<BookingMentionRecord>["mayRead"] = ({
   }) && canSeeBooking({ access, booking: record, userId: member.userId });
 
 /**
- * Being mentioned on a booking, on top of reading its activity: on a draft
- * only its creator and its custodian are offered. Booking lists hide other
- * people's drafts, so nobody else would expect to hear about one.
+ * Being mentioned on a booking, on top of reading its activity: a draft is
+ * mentionable only by its creator, the same single-row rule `canSeeBooking`
+ * applies through {@link isOthersDraft}. A mention never reaches further than
+ * read access, so no separate draft rule can drift from it.
  */
 const bookingMayBeMentioned: MentionRule<BookingMentionRecord>["mayBeMentioned"] =
   ({ member, record }) =>
-    isDraftParticipant({ booking: record, userId: member.userId });
+    !isOthersDraft({ booking: record, userId: member.userId });
 
 /**
  * Writing a booking comment: the gate the comment action itself applies,
@@ -167,9 +166,9 @@ export function hasMentionRule(kind: string): kind is MentionRecordKind {
 
 /**
  * Whether a member may read a booking's activity log: `bookingNote: read` and
- * `canSeeBooking`, the gate the log's own loader applies. Everything that
- * shows a booking comment or a notice about one (the web log, the phone app,
- * the inbox) asks this, so they agree on who may read it.
+ * `canSeeBooking`, the gate the log's own loader applies. Anything that shows
+ * a booking comment or a notice about one asks this rather than repeating the
+ * two checks, so every surface agrees on who may read it.
  *
  * @param args.member - A current member with an account
  * @param args.record - The booking

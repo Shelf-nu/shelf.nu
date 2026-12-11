@@ -187,6 +187,30 @@ describe("POST/DELETE /api/mobile/bookings/:bookingId/model-requests", () => {
     expect(upsertMock).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["an ADMIN", OrganizationRoles.ADMIN, OTHER_ID],
+    ["its custodian", OrganizationRoles.SELF_SERVICE, CALLER_ID],
+  ])(
+    "403s %s on a draft someone else created",
+    async (_label, role, custodianUserId) => {
+      withRole(role);
+      findFirstMock.mockResolvedValue({
+        id: BOOKING_ID,
+        status: "DRAFT",
+        creatorId: OTHER_ID,
+        custodianUserId,
+      } as never);
+
+      const response = await action(
+        makeArgs("POST", { assetModelId: MODEL_ID, quantity: 1 })
+      );
+
+      assertIsDataWithResponseInit(response);
+      expect(response.init?.status).toBe(403);
+      expect(upsertMock).not.toHaveBeenCalled();
+    }
+  );
+
   it("routes DELETE to removeBookingModelRequest", async () => {
     withRole(OrganizationRoles.OWNER);
     findFirstMock.mockResolvedValue({

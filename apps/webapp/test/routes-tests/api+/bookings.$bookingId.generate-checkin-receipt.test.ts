@@ -127,6 +127,18 @@ beforeEach(() => {
     returnedAt: null,
     latenessNote: null,
     checkedInByNames: [],
+    removedFromBooking: [
+      {
+        assetId: "asset-3",
+        title: "Boards",
+        returned: 4,
+        consumed: 0,
+        lost: 0,
+        damaged: 0,
+        lastReturnedAt: new Date("2026-09-02T16:10:00.000Z"),
+        returnedByName: "Grace Hopper",
+      },
+    ],
   } as never);
 });
 
@@ -163,5 +175,25 @@ describe("check-in receipt loader", () => {
 
     expect(signAssetPhotosForPrint).not.toHaveBeenCalled();
     expect(refreshExpiredAssetImages).not.toHaveBeenCalled();
+  });
+
+  it("sends the removed slices' section with its return moment in the user's format", async () => {
+    const response = (await loader(buildArgs())) as unknown as Response;
+    const body = (await response.json()) as {
+      pdfMeta: { removedFromBooking: unknown[] };
+    };
+
+    expect(body.pdfMeta.removedFromBooking).toEqual([
+      {
+        assetId: "asset-3",
+        title: "Boards",
+        returned: 4,
+        consumed: 0,
+        lost: 0,
+        damaged: 0,
+        lastReturnedOn: expect.stringMatching(/^02\/09\/2026/),
+        returnedByName: "Grace Hopper",
+      },
+    ]);
   });
 });

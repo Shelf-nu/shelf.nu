@@ -190,6 +190,19 @@ export type AdvancedIndexAsset = Pick<
 > & {
   qrId: string; // QR code will always be available
   /**
+   * When the asset was taken out of service, null while it is in service.
+   * The raw query nests it in jsonb, so it arrives as an ISO string with an
+   * offset; read it through `isOutOfService` / `assetDisplayState`.
+   */
+  outOfServiceAt: string | Date | null;
+  /** Why the asset is out of service, null while it is in service. */
+  outOfServiceReason: string | null;
+  /**
+   * Expected-back calendar date, a bare `YYYY-MM-DD` from the raw query. Read
+   * it through `toOutOfServiceDateString`.
+   */
+  outOfServiceUntil: string | Date | null;
+  /**
    * Units free to hand over right now: `quantity` minus custody, kit
    * allocations and checked-out units. Computed in the index SQL, not stored.
    *

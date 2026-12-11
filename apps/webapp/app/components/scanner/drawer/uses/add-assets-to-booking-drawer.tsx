@@ -51,7 +51,11 @@ import {
   buildAddToBookingBlockers,
   resolveScannedUnitsAvailable,
 } from "./booking-scan-blockers";
-import { kitHasUnavailableActiveMember } from "./scan-blocker-helpers";
+import {
+  isOutOfServiceNotArchived,
+  kitHasUnavailableActiveMember,
+  outOfServiceMemberTitlesOf,
+} from "./scan-blocker-helpers";
 import { bookingSavedCheck } from "../scan-submit-failure-alert";
 
 // Export the schema so it can be reused
@@ -568,6 +572,7 @@ export function AssetRow({
    */
   const refusedOnSubmit =
     !!asset.archivedAt ||
+    isOutOfServiceNotArchived(asset) ||
     !asset.availableToBook ||
     (asset.type === AssetType.INDIVIDUAL && asset.assetKits.length > 0) ||
     (bookingIsCheckedOut && isCheckedOut) ||
@@ -577,6 +582,7 @@ export function AssetRow({
   // Use a combination of standard presets and custom configurations
   const availabilityConfigs = [
     assetLabelPresets.archived(!!asset.archivedAt),
+    assetLabelPresets.outOfService(isOutOfServiceNotArchived(asset)),
     assetLabelPresets.unavailable(!asset.availableToBook),
     assetLabelPresets.partOfKit(
       asset.assetKits.length > 0,
@@ -729,6 +735,7 @@ export function KitRow({ kit }: { kit: KitFromQr }) {
     kitLabelPresets.containsUnavailableAssets(
       kitHasUnavailableActiveMember(kit)
     ),
+    kitLabelPresets.containsOutOfServiceAssets(outOfServiceMemberTitlesOf(kit)),
     // Custom preset for "already checked out" - only show when booking is checked out
     {
       condition: bookingIsCheckedOut && isCheckedOut,

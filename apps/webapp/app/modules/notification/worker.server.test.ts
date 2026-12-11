@@ -12,7 +12,7 @@
  */
 import { OrganizationRoles } from "@prisma/client";
 import type PgBoss from "pg-boss";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ALL_TOGGLES_OFF } from "@helpers/role-access";
 import { db } from "~/database/db.server";
 import { Logger } from "~/utils/logger";
@@ -34,7 +34,6 @@ import {
 // why: no database in unit tests; each case sets what the queries return
 vi.mock("~/database/db.server", () => {
   const db = {
-    $transaction: vi.fn(),
     $queryRaw: vi.fn(),
     notification: {
       findUnique: vi.fn(),
@@ -44,17 +43,24 @@ vi.mock("~/database/db.server", () => {
     userOrganization: { findFirst: vi.fn(), findMany: vi.fn() },
     booking: { findFirst: vi.fn() },
     bookingNote: { findFirst: vi.fn() },
+    $transaction: vi.fn(),
   };
-  // The stamp and the hourly count share one transaction on this client.
-  db.$transaction.mockImplementation((run: (client: typeof db) => unknown) =>
-    run(db)
+  // why: runs a transaction callback against the same mocks, and a batch of
+  // writes as one Promise.all, so the stamp, its read mark and the hourly
+  // count stay assertable
+  db.$transaction.mockImplementation(
+    (arg: ((tx: typeof db) => unknown) | Promise<unknown>[]) =>
+      typeof arg === "function" ? arg(db) : Promise.all(arg)
   );
   return { db };
 });
 
 // why: pg-boss needs a live Postgres connection
 vi.mock("~/utils/scheduler.server", () => ({
-  QueueNames: { notificationQueue: "notification-queue" },
+  QueueNames: {
+    notificationQueue: "notification-queue",
+    notificationSweepQueue: "notification-sweep-queue",
+  },
   scheduler: { work: vi.fn(), send: vi.fn(), insert: vi.fn() },
 }));
 
@@ -105,9 +111,14 @@ const membership = (role: OrganizationRoles) => ({
   user: { notificationPreference: null },
 });
 
-/** The data the job's stamp wrote. */
+/** Every field the job wrote, across its one or two writes. */
 const stampData = () =>
-  vi.mocked(db.notification.updateMany).mock.calls[0]?.[0].data;
+  Object.assign(
+    {},
+    ...vi
+      .mocked(db.notification.updateMany)
+      .mock.calls.map(([args]) => args.data)
+  );
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -157,22 +168,26 @@ describe("registerNotificationWorkers", () => {
 });
 
 describe("handleNotificationSweepJob", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("queues rows that waited longer than a sweep, then queues the next sweep", async () => {
     vi.mocked(db.notification.findMany).mockResolvedValue([
       { id: "n-lost" },
     ] as never);
     vi.mocked(scheduler.send).mockResolvedValue("job-id");
     vi.mocked(scheduler.insert).mockResolvedValue(undefined);
-    const before = Date.now();
+    // Frozen clock, so the cutoff is exact rather than a bound.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-10T12:00:00Z"));
 
     await handleNotificationSweepJob();
 
     const where = vi.mocked(db.notification.findMany).mock.calls[0][0]
       ?.where as { pushQueuedAt: null; createdAt: { lt: Date } };
     expect(where.pushQueuedAt).toBeNull();
-    expect(where.createdAt.lt.getTime()).toBeLessThanOrEqual(
-      before - 5 * 60 * 1000
-    );
+    expect(where.createdAt.lt.toISOString()).toBe("2026-12-10T11:55:00.000Z");
     expect(scheduler.insert).toHaveBeenCalledWith([
       expect.objectContaining({
         name: QueueNames.notificationQueue,
@@ -208,11 +223,31 @@ describe("handleNotificationSweepJob", () => {
     expect(requeueOverdueMentionEmails).toHaveBeenCalledTimes(1);
   });
 
-  it("logs, and does not throw, when the next sweep cannot be queued", async () => {
+  it("retries a failed queue of the next sweep, and queues it once it succeeds", async () => {
+    vi.mocked(db.notification.findMany).mockResolvedValue([]);
+    vi.mocked(scheduler.send)
+      .mockRejectedValueOnce(new Error("queue blip"))
+      .mockResolvedValue("job-id");
+    vi.useFakeTimers();
+
+    const run = handleNotificationSweepJob();
+    await vi.runAllTimersAsync();
+
+    await expect(run).resolves.toBeUndefined();
+    expect(scheduler.send).toHaveBeenCalledTimes(2);
+    expect(Logger.error).not.toHaveBeenCalled();
+  });
+
+  it("logs, and does not throw, when the next sweep cannot be queued after retries", async () => {
     vi.mocked(db.notification.findMany).mockResolvedValue([]);
     vi.mocked(scheduler.send).mockRejectedValue(new Error("queue down"));
+    vi.useFakeTimers();
 
-    await expect(handleNotificationSweepJob()).resolves.toBeUndefined();
+    const run = handleNotificationSweepJob();
+    await vi.runAllTimersAsync();
+
+    await expect(run).resolves.toBeUndefined();
+    expect(scheduler.send).toHaveBeenCalledTimes(3);
     expect(Logger.error).toHaveBeenCalledTimes(1);
   });
 });

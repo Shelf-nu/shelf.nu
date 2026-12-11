@@ -180,6 +180,7 @@ import { isValidImageUrl } from "~/utils/misc";
 import { threeDaysFromNow } from "~/utils/one-week-from-now";
 import {
   assertAssetModelBelongsToOrg,
+  assertAssetsAreInService,
   assertAssetsAreNotArchived,
   assertAssetsBelongToOrg,
   assertCategoryBelongsToOrg,
@@ -4136,13 +4137,16 @@ const NOT_IN_AN_IN_USE_KIT = {
  * Reinstates (un-archives) a single asset, clearing `archivedAt`.
  *
  * Because archiving is only allowed from the AVAILABLE state, the asset's
- * `status` is never changed, so reinstating simply makes it visible,
- * bookable and custody-able again with no status restoration needed.
+ * `status` is never changed, so reinstating simply makes it visible again
+ * with no status restoration needed. It is bookable and custody-able again
+ * unless it is out of service, which reinstating leaves as it was.
  *
  * @param args.id - The asset to reinstate.
  * @param args.organizationId - The caller's workspace (org-scopes the write).
  * @param args.actorUserId - Optional user the ASSET_UNARCHIVED event and note are attributed to.
- * @returns The reinstated asset id and whether it is marked available to book.
+ * @returns The reinstated asset id, whether it is marked available to book,
+ *   and `outOfServiceAt` as the reinstate left it: reinstating leaves an
+ *   out-of-service asset out of service, and the caller's message says so.
  * @throws {ShelfError} If the asset is missing, not archived, or on a DB error.
  */
 export async function unarchiveAsset({
@@ -4204,10 +4208,12 @@ export async function unarchiveAsset({
 
     const actorLink = await resolveArchiveActorLink(actorUserId);
 
-    await db.$transaction(async (tx) => {
+    const reinstated = await db.$transaction(async (tx) => {
       // The kit check above is a read; the WHERE re-asserts it, so a kit that
-      // goes into use in between still blocks the reinstate.
-      const { count } = await tx.asset.updateMany({
+      // goes into use in between still blocks the reinstate. The row comes
+      // back as written, so the message reads the out-of-service state the
+      // reinstate left, not the one read before it.
+      const [row] = await tx.asset.updateManyAndReturn({
         where: {
           id,
           organizationId,
@@ -4215,9 +4221,10 @@ export async function unarchiveAsset({
           ...NOT_IN_AN_IN_USE_KIT,
         },
         data: { archivedAt: null },
+        select: { outOfServiceAt: true },
       });
 
-      if (count === 0) {
+      if (!row) {
         throw new ShelfError({
           cause: null,
           title: "Not reinstated",
@@ -4247,9 +4254,15 @@ export async function unarchiveAsset({
         actorLink,
         verb: "reinstated",
       });
+
+      return row;
     });
 
-    return { id, availableToBook: asset.availableToBook };
+    return {
+      id,
+      availableToBook: asset.availableToBook,
+      outOfServiceAt: reinstated.outOfServiceAt,
+    };
   } catch (cause) {
     if (isLikeShelfError(cause)) {
       throw cause;
@@ -4485,7 +4498,9 @@ export async function bulkArchiveAssets({
  * ({@link NOT_IN_AN_IN_USE_KIT}).
  * Emits one ASSET_UNARCHIVED event per asset actually reinstated.
  *
- * @returns Counts of assets reinstated and skipped, for the success message.
+ * @returns Counts of assets reinstated and skipped, and how many of the
+ *   reinstated ones are still out of service (reinstating leaves that state
+ *   as it was), for the success message.
  * @throws {ShelfError} On a database error.
  */
 export async function bulkUnarchiveAssets({
@@ -4522,7 +4537,11 @@ export async function bulkUnarchiveAssets({
    * off-by-one for non-UTC users). Defaults to "UTC".
    */
   timeZone?: string;
-}): Promise<{ unarchivedCount: number; skippedCount: number }> {
+}): Promise<{
+  unarchivedCount: number;
+  skippedCount: number;
+  stillOutOfServiceCount: number;
+}> {
   try {
     const resolvedIds = await resolveAssetIdsForBulkOperation({
       assetIds,
@@ -4553,7 +4572,11 @@ export async function bulkUnarchiveAssets({
     const eligibleIds = eligible.map((a) => a.id);
 
     if (eligibleIds.length === 0) {
-      return { unarchivedCount: 0, skippedCount: resolvedIds.length };
+      return {
+        unarchivedCount: 0,
+        skippedCount: resolvedIds.length,
+        stillOutOfServiceCount: 0,
+      };
     }
 
     /**
@@ -4566,6 +4589,7 @@ export async function bulkUnarchiveAssets({
      * one that starts later waits on the lock.
      */
     let unarchivedIds: string[] = [];
+    let stillOutOfServiceCount = 0;
     const actorLink = await resolveArchiveActorLink(actorUserId);
 
     await db.$transaction(async (tx) => {
@@ -4580,9 +4604,12 @@ export async function bulkUnarchiveAssets({
           archivedAt: { not: null },
           ...NOT_IN_AN_IN_USE_KIT,
         },
-        select: { id: true },
+        select: { id: true, outOfServiceAt: true },
       });
       unarchivedIds = stillArchived.map((a) => a.id);
+      stillOutOfServiceCount = stillArchived.filter(
+        (a) => a.outOfServiceAt
+      ).length;
 
       if (unarchivedIds.length === 0) return;
 
@@ -4619,6 +4646,7 @@ export async function bulkUnarchiveAssets({
     return {
       unarchivedCount: unarchivedIds.length,
       skippedCount: resolvedIds.length - unarchivedIds.length,
+      stillOutOfServiceCount,
     };
   } catch (cause) {
     // Keep an upstream error's own message (e.g. an invalid advanced filter);
@@ -7713,7 +7741,8 @@ export async function bulkDeleteAssets({
  * @param params.organizationId - The caller's validated organization ID
  * @throws {ShelfError} If the custodian does not belong to `organizationId`,
  *   if any selected asset is not AVAILABLE, or 400 if any selected
- *   individually tracked asset belongs to a kit
+ *   individually tracked asset belongs to a kit, is archived or is out of
+ *   service (`additionalData.reason` "out-of-service", naming the assets)
  */
 export async function bulkCheckOutAssets({
   userId,
@@ -7853,6 +7882,14 @@ export async function bulkCheckOutAssets({
       organizationId,
       actorUserId: userId,
     });
+    // Nothing new starts on an out-of-service asset. One in the selection
+    // refuses the whole of it, naming each one so it can be deselected.
+    await assertAssetsAreInService({
+      assetIds: resolvedIds,
+      organizationId,
+      action: "custody",
+      actorUserId: userId,
+    });
 
     /**
      * Filter out QUANTITY_TRACKED assets — they require per-asset
@@ -7908,6 +7945,17 @@ export async function bulkCheckOutAssets({
       await lockAssetsForArchiveGuard(tx, resolvedIds, organizationId);
       await assertAssetsAreNotArchived(
         { assetIds: resolvedIds, organizationId, actorUserId: userId },
+        tx
+      );
+      // Re-read under the same lock: taking an asset out of service updates
+      // its row, so it cannot commit between this check and the custody write.
+      await assertAssetsAreInService(
+        {
+          assetIds: resolvedIds,
+          organizationId,
+          action: "custody",
+          actorUserId: userId,
+        },
         tx
       );
       // why: hard cross-org guard inside the tx. Mirrors the org-scoped
@@ -8055,6 +8103,9 @@ export async function bulkCheckOutAssets({
  *
  * Supports both explicit asset IDs and the ALL_SELECTED filter pattern
  * (via `currentSearchParams` + `settings`).
+ *
+ * @returns How many quantity-tracked assets were skipped, and the ids of the
+ *   assets whose custody was released
  */
 export async function bulkCheckInAssets({
   userId,
@@ -8313,7 +8364,11 @@ export async function bulkCheckInAssets({
       );
     });
 
-    return { success: true, skippedQuantityTracked };
+    return {
+      success: true,
+      skippedQuantityTracked,
+      releasedAssetIds: assets.map((asset) => asset.id),
+    };
   } catch (cause) {
     const message =
       cause instanceof ShelfError

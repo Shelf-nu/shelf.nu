@@ -244,7 +244,7 @@ describe("GET /api/mobile/bookings/:bookingId/activity", () => {
     expect(lastWhere()).toEqual({ id: BOOKING, organizationId: ORG });
   });
 
-  it("opens a draft's activity for its custodian, who did not create it", async () => {
+  it("refuses someone else's draft to its custodian, and reads no notes", async () => {
     vi.mocked(getMobileUserContext).mockResolvedValue(
       mobileUserContext({ roles: [OrganizationRoles.BASE] })
     );
@@ -254,7 +254,8 @@ describe("GET /api/mobile/bookings/:bookingId/activity", () => {
 
     const { status } = answerOf(await get());
 
-    expect(status).toBe(200);
+    expect(status).toBe(403);
+    expect(getBookingNotes).not.toHaveBeenCalled();
   });
 
   it("opens a draft's activity for its creator", async () => {
@@ -267,7 +268,7 @@ describe("GET /api/mobile/bookings/:bookingId/activity", () => {
     expect(status).toBe(200);
   });
 
-  it("refuses a draft to an admin who neither created nor holds it, and reads no notes", async () => {
+  it("refuses someone else's draft to an admin, and reads no notes", async () => {
     findFirstMock.mockResolvedValue(
       bookingRow(SOMEONE_ELSE, { status: "DRAFT", creatorId: "user-8" })
     );
@@ -375,18 +376,17 @@ describe("POST /api/mobile/bookings/:bookingId/activity", () => {
     expect(createBookingComment).not.toHaveBeenCalled();
   });
 
-  it("lets a draft's custodian comment, and refuses a draft to anyone else", async () => {
+  it("lets a draft's creator comment, and refuses someone else's draft even to its custodian", async () => {
+    findFirstMock.mockResolvedValue(
+      bookingRow(SOMEONE_ELSE, { status: "DRAFT", creatorId: CALLER })
+    );
+    expect(answerOf(await post({ content: "Hello there" })).status).toBe(200);
+
     vi.mocked(getMobileUserContext).mockResolvedValue(
       mobileUserContext({ roles: [OrganizationRoles.BASE] })
     );
     findFirstMock.mockResolvedValue(
       bookingRow(CALLER, { status: "DRAFT", creatorId: SOMEONE_ELSE })
-    );
-    expect(answerOf(await post({ content: "Hello there" })).status).toBe(200);
-
-    vi.mocked(getMobileUserContext).mockResolvedValue(mobileUserContext());
-    findFirstMock.mockResolvedValue(
-      bookingRow(SOMEONE_ELSE, { status: "DRAFT", creatorId: "user-8" })
     );
     expect(answerOf(await post({ content: "Hello there" })).status).toBe(403);
     expect(createBookingComment).toHaveBeenCalledTimes(1);
