@@ -3,9 +3,10 @@
  * workspace the mobile auth validated (`?orgId=`).
  *
  * Mobile twin of `api+/notifications.unread-count.ts`, from the same service.
- * The app reads it for the count on the Home screen. Read only. Every member
- * has an inbox, so no matrix grant is asked: the count only covers the
- * caller's own rows, and a workspace they left counts zero.
+ * The app reads it for the count on the Home screen. Read only. Workspace
+ * membership is required (`requireOrganizationAccess` answers 403 to someone
+ * who is not, or is no longer, a member). Every member has an inbox, so no
+ * matrix grant is asked: the count only covers the caller's own rows.
  *
  * @see {@link file://../notifications.unread-count.ts} web twin
  */

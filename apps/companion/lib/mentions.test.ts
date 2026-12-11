@@ -166,6 +166,47 @@ test("typing before a pick moves it, and editing inside it drops it", () => {
   });
 });
 
+test("an edit the texts cannot place never keeps the wrong pick", () => {
+  const picks: MentionPick[] = [
+    { id: "u-sam-1", label: "Sam Lee", start: 0 },
+    { id: "u-sam-2", label: "Sam Lee", start: 9 },
+  ];
+  const both = "@Sam Lee @Sam Lee ";
+  const one = "@Sam Lee ";
+  // The selection that was deleted says which name went.
+  assert.deepEqual(applyTextEdit(picks, both, one, { start: 0, end: 9 }), [
+    { id: "u-sam-2", label: "Sam Lee", start: 0 },
+  ]);
+  assert.deepEqual(applyTextEdit(picks, both, one, { start: 9, end: 18 }), [
+    { id: "u-sam-1", label: "Sam Lee", start: 0 },
+  ]);
+  // So does the cursor a platform reports after the edit, when only one
+  // place fits it.
+  assert.deepEqual(applyTextEdit(picks, both, one, { start: 0, end: 0 }), [
+    { id: "u-sam-2", label: "Sam Lee", start: 0 },
+  ]);
+  // With nothing to go by, neither pick is kept: plain text mentions nobody.
+  assert.deepEqual(applyTextEdit(picks, both, one), []);
+  assert.deepEqual(applyTextEdit(picks, both, one, { start: 9, end: 9 }), []);
+  // A pick outside every possible place is untouched by the doubt.
+  const lead: MentionPick = { id: "u-ana", label: "Ana", start: 0 };
+  const moved = picks.map((pick) => ({ ...pick, start: pick.start + 5 }));
+  assert.deepEqual(
+    applyTextEdit([lead, ...moved], `@Ana ${both}`, `@Ana ${one}`),
+    [lead]
+  );
+});
+
+test("typing a space after a name's own space keeps the pick", () => {
+  const state = pick({ text: "", picks: [] }, "sam", {
+    id: "u-sam",
+    name: "Sam Lee",
+  });
+  // The new space can sit before or after the old one; the name is clear
+  // of both places.
+  assert.deepEqual(typeOn(state, " ").picks, state.picks);
+});
+
 test("a typed placeholder is escaped, so it can never mention anyone", () => {
   const state = pick({ text: "see @[0] and ", picks: [] }, "sam", {
     id: "u-sammy",

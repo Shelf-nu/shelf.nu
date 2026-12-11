@@ -10,7 +10,30 @@ import {
   mentionsSupportFromAnswer,
   pushCategoriesOnServer,
   rememberMentionsSupport,
+  subscribeMentionsSupport,
 } from "./mentions-support";
+
+test("a kept answer reaches every listening screen, and a failed ask none", () => {
+  const server = "https://listen.example.com";
+  let heard = 0;
+  const stop = subscribeMentionsSupport(() => {
+    heard += 1;
+  });
+  // A request that failed says nothing: nobody is told, nothing is kept.
+  rememberMentionsSupport(server, "unknown");
+  assert.equal(heard, 0);
+  rememberMentionsSupport(server, "supported");
+  assert.equal(heard, 1);
+  assert.equal(knownMentionsSupport(server), "supported");
+  // The same answer again is no change, and a later failure does not undo it.
+  rememberMentionsSupport(server, "supported");
+  rememberMentionsSupport(server, "unknown");
+  assert.equal(heard, 1);
+  assert.equal(knownMentionsSupport(server), "supported");
+  stop();
+  rememberMentionsSupport(server, "unsupported");
+  assert.equal(heard, 1);
+});
 
 test("an older server's 404 means no mentions; a count means mentions", () => {
   assert.equal(

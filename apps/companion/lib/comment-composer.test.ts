@@ -54,9 +54,48 @@ test("the body is built before trimming, so leading spaces never shift a pick", 
 test("a box with only spaces sends nothing, and sending empties it", () => {
   assert.equal(composerSubmission(type(EMPTY_COMPOSER, "   ")), null);
   assert.deepEqual(
-    composerReducer(type(EMPTY_COMPOSER, "hi"), { type: "sent" }),
+    composerReducer(type(EMPTY_COMPOSER, "hi"), { type: "sent", text: "hi" }),
     EMPTY_COMPOSER
   );
+});
+
+test("text typed while the comment was sending stays in the box", () => {
+  // "hi" was sent; " there" was typed before the server answered.
+  const typedOn = type(type(EMPTY_COMPOSER, "hi"), " there");
+  const after = composerReducer(typedOn, { type: "sent", text: "hi" });
+  assert.equal(after.text, "hi there");
+  assert.equal(after, typedOn);
+});
+
+test("deleting one of two identical names keeps the other one's person", () => {
+  const SAM_2 = { id: "u-sam-2", name: SAM.name };
+  let state = type(EMPTY_COMPOSER, "@sa");
+  state = composerReducer(state, { type: "pick", option: SAM });
+  state = type(state, "@sa");
+  state = composerReducer(state, { type: "pick", option: SAM_2 });
+  const both = state.text;
+  const one = `@${SAM.name} `;
+  assert.equal(both, one + one);
+
+  // Select the first name and delete it: the second person stays.
+  const firstGone = composerReducer(
+    composerReducer(state, {
+      type: "select",
+      selection: { start: 0, end: one.length },
+    }),
+    { type: "change", text: one }
+  );
+  assert.deepEqual(composerSubmission(firstGone)?.mentions, ["u-sam-2"]);
+
+  // Select the last name and delete it: the same text, the first person.
+  const lastGone = composerReducer(
+    composerReducer(state, {
+      type: "select",
+      selection: { start: one.length, end: both.length },
+    }),
+    { type: "change", text: one }
+  );
+  assert.deepEqual(composerSubmission(lastGone)?.mentions, [SAM.id]);
 });
 
 test("a pick with no @ being typed changes nothing", () => {

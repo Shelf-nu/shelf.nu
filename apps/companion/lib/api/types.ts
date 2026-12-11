@@ -2262,7 +2262,10 @@ export type BookingActivityNote = {
   runs: ActivityTextRun[] | null;
   type: "COMMENT" | "UPDATE";
   createdAt: string;
-  /** The author of a comment; null for a system note. */
+  /**
+   * The note's author; null for a system note, and for a comment whose
+   * author's account no longer exists.
+   */
   user: {
     id: string;
     displayName: string | null;

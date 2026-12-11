@@ -4,14 +4,15 @@
  * item.
  *
  * Hidden on a server without the notification routes
- * (`useMentionsSupport`). The count is read when Home comes into view, when the workspace changes,
- * when the app returns to the foreground, and when a push arrives while the
- * app is open. It is never polled.
+ * (`useMentionsSupport`). The count is read when Home comes into view, when
+ * the workspace changes, when the app returns to the foreground, and when a
+ * push arrives while the app is open. It is never polled. A count is only
+ * shown in the workspace, and kept from the server, it was read for.
  *
  * @see {@link file://../app/(tabs)/notifications.tsx} the inbox
  * @see {@link file://../../webapp/app/routes/api+/mobile+/notifications.unread-count.ts}
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Text, TouchableOpacity, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import * as Notifications from "expo-notifications";
@@ -22,6 +23,11 @@ import {
   mentionsSupportFromAnswer,
   rememberMentionsSupport,
 } from "@/lib/mentions-support";
+import {
+  unreadAfterAnswer,
+  unreadShown,
+  type WorkspaceUnread,
+} from "@/lib/notifications-inbox";
 import { getActiveServer } from "@/lib/server/active-server";
 import { unreadBadgeText } from "@/lib/booking-activity-view";
 import { fontSize, hitSlop, spacing } from "@/lib/constants";
@@ -36,21 +42,32 @@ export function NotificationsBell() {
   const orgId = currentOrg?.id ?? null;
   const { colors } = useTheme();
   const styles = useStyles();
-  const [count, setCount] = useState(0);
+  const [unread, setUnread] = useState<WorkspaceUnread>(null);
   const support = useMentionsSupport();
+  // The workspace open when an answer lands, which can be another than the
+  // one it was asked for.
+  const openOrgRef = useRef(orgId);
+  useEffect(() => {
+    openOrgRef.current = orgId;
+  }, [orgId]);
 
   const refresh = useCallback(async () => {
-    if (!orgId) {
-      setCount(0);
-      return;
-    }
+    if (!orgId) return;
+    // Read before the request: the answer is about this server, also when
+    // another one is active by the time it lands.
+    const { baseUrl } = getActiveServer();
     const answer = await api.unreadNotificationCount(orgId);
-    rememberMentionsSupport(
-      getActiveServer().baseUrl,
-      mentionsSupportFromAnswer(answer)
+    rememberMentionsSupport(baseUrl, mentionsSupportFromAnswer(answer));
+    if (getActiveServer().baseUrl !== baseUrl) return;
+    // A failed read keeps the workspace's last count rather than showing
+    // zero; an earlier workspace's answer is dropped.
+    setUnread((held) =>
+      unreadAfterAnswer(
+        held,
+        { orgId, count: answer.data ? answer.data.unreadCount : null },
+        openOrgRef.current
+      )
     );
-    // A failed read keeps the last count rather than showing zero.
-    if (answer.data) setCount(answer.data.unreadCount);
   }, [orgId]);
 
   useFocusEffect(
@@ -75,7 +92,7 @@ export function NotificationsBell() {
   // A server without the notification routes has no inbox to open.
   if (support === "unsupported") return null;
 
-  const badge = unreadBadgeText(count);
+  const badge = unreadBadgeText(unreadShown(unread, orgId));
   return (
     <TouchableOpacity
       style={styles.button}

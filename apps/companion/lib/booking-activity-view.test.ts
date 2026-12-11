@@ -23,6 +23,7 @@ import {
   commentSegments,
   notificationRowText,
   toActivityRows,
+  UNKNOWN_AUTHOR_TEXT,
   unreadBadgeText,
 } from "./booking-activity-view";
 import { filterMentionOptions } from "./mentions";
@@ -65,6 +66,17 @@ test("the activity answer reads as rows with each author's display name", () => 
       { id: "note-1", isUpdate: true, authorName: "System" },
     ]
   );
+});
+
+test("a comment whose author is gone is not signed by the system", () => {
+  const [comment] = contract.bookingActivity.notes;
+  assert.equal(comment.type, "COMMENT");
+  const rows = toActivityRows({
+    ...contract.bookingActivity,
+    notes: [{ ...comment, user: null }],
+  });
+  assert.equal(rows[0].authorName, UNKNOWN_AUTHOR_TEXT);
+  assert.notEqual(rows[0].authorName, "System");
 });
 
 test("the picker answer feeds the picker, the group first", () => {

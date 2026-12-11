@@ -34,7 +34,10 @@ export type ActivityRow = {
   id: string;
   /** A system note (a change the app or the web recorded). */
   isUpdate: boolean;
-  /** The comment's author, or "System" for a system note. */
+  /**
+   * Who wrote the note. Without a user, a system note reads "System" and a
+   * comment {@link UNKNOWN_AUTHOR_TEXT} (its author's account is gone).
+   */
   authorName: string;
   createdAt: string;
   /** The stored Markdoc; a system note is read from it by `markdocToSegments`. */
@@ -42,6 +45,9 @@ export type ActivityRow = {
   /** A comment's text and mention runs from the server; null for a system note. */
   runs: ActivityTextRun[] | null;
 };
+
+/** The author shown for a comment whose author's account no longer exists. */
+export const UNKNOWN_AUTHOR_TEXT = "Unknown user";
 
 /**
  * The rows of a booking's activity, newest first as the server sends them.
@@ -55,11 +61,20 @@ export function toActivityRows(
   return activity.notes.map((note: BookingActivityNote) => ({
     id: note.id,
     isUpdate: note.type === "UPDATE",
-    authorName: note.user ? formatPersonName(note.user) ?? "User" : "System",
+    authorName: noteAuthorName(note),
     createdAt: note.createdAt,
     content: note.content,
     runs: note.runs,
   }));
+}
+
+/**
+ * The name a note is signed with. Only a system note is the system's: a
+ * comment always had a person behind it, also once their account is gone.
+ */
+function noteAuthorName(note: BookingActivityNote): string {
+  if (note.user) return formatPersonName(note.user) ?? "User";
+  return note.type === "UPDATE" ? "System" : UNKNOWN_AUTHOR_TEXT;
 }
 
 /**

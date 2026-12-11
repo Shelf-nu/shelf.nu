@@ -8,9 +8,9 @@
  *
  * Gates: bearer auth, workspace membership, the TEAM-tier booking gate and
  * `bookingNote:create`, like the web route, then the booking gate of the
- * activity route (workspace, `canSeeBooking`, drafts for their creator and
- * custodian). The service also
- * answers an empty list unless the caller may comment on the booking.
+ * activity route (workspace, `canSeeBooking`, a draft for its creator only).
+ * The service also answers an empty list unless the caller may comment on
+ * the booking.
  *
  * @see {@link file://../bookings.$bookingId.mention-candidates.ts} web twin
  * @see {@link file://../../../modules/notification/service.server.ts}

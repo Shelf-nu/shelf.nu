@@ -96,8 +96,9 @@ export const BookingCommentComposer = memo(function BookingCommentComposer({
     setIsSending(true);
     const saved = await onSend(submission);
     setIsSending(false);
-    // A comment that did not save stays in the box, to send again.
-    if (saved) dispatch({ type: "sent" });
+    // A comment that did not save stays in the box, to send again. So does
+    // anything typed while it was on its way: only the sent text is cleared.
+    if (saved) dispatch({ type: "sent", text: state.text });
   }, [state, isSending, onSend]);
 
   const sendDisabled = !state.text.trim() || isSending;

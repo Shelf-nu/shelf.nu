@@ -66,6 +66,7 @@ import {
 import { useReducedMotion } from "@/lib/a11y";
 import { borderRadius, fontSize, formatStatus, spacing } from "@/lib/constants";
 import { createStyles } from "@/lib/create-styles";
+import { createLatestRequest } from "@/lib/latest-request";
 import type { CommentSubmission } from "@/lib/mentions";
 import { markdocToSegments } from "@/lib/note-plain-text";
 import { useOrg } from "@/lib/org-context";
@@ -112,6 +113,16 @@ function BookingActivityContent() {
   const scrollAttemptsRef = useRef(0);
   const [highlighted, setHighlighted] = useState<string | null>(null);
   const reduceMotion = useReducedMotion();
+  // Read through a ref when scrolling, so `scrollToRow` keeps its identity:
+  // the preference arriving must not re-run (and cancel) the linked
+  // comment's one scroll.
+  const reduceMotionRef = useRef(reduceMotion);
+  useEffect(() => {
+    reduceMotionRef.current = reduceMotion;
+  }, [reduceMotion]);
+  // Only the newest read of the activity answers: an older one landing late
+  // would take a just-posted comment off the screen again.
+  const latestLoad = useRef(createLatestRequest()).current;
 
   const rows = useMemo(
     () => (state.kind === "loaded" ? toActivityRows(state.activity) : null),
@@ -119,16 +130,13 @@ function BookingActivityContent() {
   );
 
   /** Scrolls the row at `index` to the middle of the list. */
-  const scrollToRow = useCallback(
-    (index: number) => {
-      listRef.current?.scrollToIndex({
-        index,
-        viewPosition: 0.5,
-        animated: !reduceMotion,
-      });
-    },
-    [reduceMotion]
-  );
+  const scrollToRow = useCallback((index: number) => {
+    listRef.current?.scrollToIndex({
+      index,
+      viewPosition: 0.5,
+      animated: !reduceMotionRef.current,
+    });
+  }, []);
 
   useEffect(() => {
     if (!rows) return;
@@ -195,7 +203,10 @@ function BookingActivityContent() {
   /** Reads the activity, then clears the reader's unread mentions on it. */
   const load = useCallback(async () => {
     if (!id || !orgId) return;
+    const signal = latestLoad.begin();
     const { data, error } = await api.bookingActivity(id, orgId);
+    // A newer read has started since: its answer is the one to show.
+    if (signal.aborted) return;
     if (!data) {
       // Once loaded, a failed refresh keeps the activity and the comment box
       // on screen and shows the error over them.
@@ -212,9 +223,10 @@ function BookingActivityContent() {
     }
     if (data.canComment) {
       const picker = await api.bookingMentionCandidates(id, orgId);
+      if (signal.aborted) return;
       setCandidates(picker.data);
     }
-  }, [id, orgId]);
+  }, [id, orgId, latestLoad]);
 
   useFocusEffect(
     useCallback(() => {

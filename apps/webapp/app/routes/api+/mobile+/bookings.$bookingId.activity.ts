@@ -11,9 +11,10 @@
  * Gates, in order: bearer auth, workspace membership, the TEAM-tier booking
  * gate, the `bookingNote` permission for the verb (`read` or `create`), then
  * the booking gate of the web activity page (`requireMobileVisibleBooking`):
- * in the caller's workspace, `canSeeBooking`, and a draft only for its
- * creator and custodian, the people a mention on it can reach. A refusal
- * answers 403, a booking outside the workspace 404.
+ * in the caller's workspace and `canSeeBooking`, which opens a draft to its
+ * creator only (a custodian who did not create it is refused), the one
+ * person a mention on it can reach. A refusal answers 403, a booking outside
+ * the workspace 404.
  *
  * A comment answers its display text as runs (`runs`): the plain text
  * `sanitizeNoteContent` gives the inbox, the email and the CSV, split so

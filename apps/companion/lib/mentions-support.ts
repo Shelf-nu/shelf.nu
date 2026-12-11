@@ -11,7 +11,8 @@
  * opening screens that answer "not found".
  *
  * The answer is kept per server for the app's run, so every screen asks the
- * same question once.
+ * same question once, and every mounted screen hears it
+ * ({@link subscribeMentionsSupport}) whichever of them asked.
  *
  * Pure on purpose (no React Native, Expo or `@/` imports) so `node:test` can
  * load it.
@@ -43,6 +44,23 @@ export function mentionsSupportFromAnswer(answer: {
 /** The answers known so far, by server base URL. */
 const known = new Map<string, MentionsSupport>();
 
+/** The screens to tell when an answer changes. */
+const listeners = new Set<() => void>();
+
+/**
+ * Hears every change of a kept answer, whichever screen asked the server.
+ * The shape `useSyncExternalStore` takes.
+ *
+ * @param listener - Called after an answer changes
+ * @returns Stops listening
+ */
+export function subscribeMentionsSupport(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
 /**
  * The answer known for a server.
  *
@@ -54,8 +72,10 @@ export function knownMentionsSupport(baseUrl: string): MentionsSupport {
 }
 
 /**
- * Remembers what a server answered. An "unknown" answer is not kept, so the
- * next screen asks again.
+ * Remembers what a server answered and tells the subscribed screens when it
+ * changed. An "unknown" answer is not kept, so the next screen asks again,
+ * and it never replaces a kept answer: a request that failed says nothing
+ * about the routes.
  *
  * @param baseUrl - The server's base URL
  * @param support - What it answered
@@ -64,7 +84,9 @@ export function rememberMentionsSupport(
   baseUrl: string,
   support: MentionsSupport
 ): void {
-  if (support !== "unknown") known.set(baseUrl, support);
+  if (support === "unknown" || known.get(baseUrl) === support) return;
+  known.set(baseUrl, support);
+  for (const listener of [...listeners]) listener();
 }
 
 /**

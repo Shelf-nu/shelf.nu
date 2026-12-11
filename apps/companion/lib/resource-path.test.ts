@@ -161,6 +161,16 @@ test("a delivered link maps to its native screen, keeping the query", () => {
       "https://app.shelf.nu/bookings/bk_1/activity?comment=note_1&orgId=org_b",
       "/bookings/activity?id=bk_1&comment=note_1&orgId=org_b",
     ],
+    // The path names the booking: an `id` in the link's own query is dropped,
+    // so the screen is never handed two.
+    [
+      "https://app.shelf.nu/bookings/bk_1/activity?id=bk_2",
+      "/bookings/activity?id=bk_1",
+    ],
+    [
+      "https://app.shelf.nu/bookings/bk_1/activity?id=bk_2&comment=note_1",
+      "/bookings/activity?id=bk_1&comment=note_1",
+    ],
     // A comment that is not a plain record id refuses the whole link.
     ["https://app.shelf.nu/bookings/bk_1/activity?comment=a%2Fb", "/"],
     ["https://app.shelf.nu/audits/au_1/overview", "/audits/au_1"],

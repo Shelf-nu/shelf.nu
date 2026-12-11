@@ -258,9 +258,14 @@ export function nativeRouteForLink(url: string): string {
       return withQuery(id ? `/assets/kits/${id}` : "/assets/kits");
     case "bookings":
       if (id && section === "activity") {
-        // The activity screen reads the booking from `id`; the link's own
-        // query follows it.
-        return `/bookings/activity?id=${id}${query ? `&${query}` : ""}`;
+        // The activity screen reads the booking from `id`, so the path's
+        // booking is the only `id`: one in the link's own query is dropped
+        // (a repeated key reaches the screen as a list, naming no booking).
+        // The rest of the link's query follows.
+        const rest = new URLSearchParams(query);
+        rest.delete("id");
+        const tail = rest.toString();
+        return `/bookings/activity?id=${id}${tail ? `&${tail}` : ""}`;
       }
       return withQuery(id ? `/bookings/${id}` : "/bookings");
     case "audits":

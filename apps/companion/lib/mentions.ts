@@ -125,42 +125,158 @@ function fold(value: string): string {
   return value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 }
 
+/** Where the cursor or selection sits in the text, as the input reports it. */
+export type TextCursor = { start: number; end: number };
+
 /**
  * Moves the picks for an edit of the text. The edit is read as one changed
  * stretch (what differs between the common start and the common end); a pick
  * wholly before it stays, a pick wholly after it moves by the change in
  * length, and a pick the stretch touches is dropped: its name was edited.
  *
+ * The two texts alone do not always say where the stretch was. Deleting
+ * either of two identical names leaves the same text, and so does typing a
+ * letter before or after the same letter. When the possible places treat the
+ * picks differently, the input's cursor decides. When it cannot, only the
+ * picks that every possible place leaves alone are kept, so a pick is never
+ * handed to the wrong name: a lost pick is plain text, a wrong one tells the
+ * wrong person.
+ *
  * @param picks - The picks in the text before the edit
  * @param before - The text before the edit
  * @param after - The text after it
+ * @param cursor - The input's last reported cursor or selection. It may be
+ *   from before the edit or from after it (the platforms report the two in
+ *   different orders), so it only ever chooses between places the texts
+ *   allow.
  * @returns The picks still in the text, at their new places
  */
 export function applyTextEdit(
   picks: readonly MentionPick[],
   before: string,
-  after: string
+  after: string,
+  cursor?: TextCursor | null
 ): MentionPick[] {
   if (before === after) return [...picks];
-  let prefix = 0;
   const shortest = Math.min(before.length, after.length);
+  let prefix = 0;
   while (prefix < shortest && before[prefix] === after[prefix]) prefix += 1;
   let suffix = 0;
   while (
-    suffix < shortest - prefix &&
+    suffix < shortest &&
     before[before.length - 1 - suffix] === after[after.length - 1 - suffix]
   ) {
     suffix += 1;
   }
-  const changedEnd = before.length - suffix;
   const delta = after.length - before.length;
+
+  // The common start and end do not meet: the stretch between them is the
+  // edit, and there is one place for it.
+  if (prefix + suffix <= shortest) {
+    return picksAfterEdit(
+      picks,
+      prefix,
+      before.length - suffix - prefix,
+      delta
+    );
+  }
+
+  // They overlap, so the edit only removed text or only added it, and it can
+  // have started anywhere from `first` to `last`.
+  const removed = Math.max(0, -delta);
+  const first = shortest - suffix;
+  const last = prefix;
+  const at = (start: number) => picksAfterEdit(picks, start, removed, delta);
+  const everywhere = at(first);
+  let samePicksEverywhere = true;
+  for (
+    let start = first + 1;
+    start <= last && samePicksEverywhere;
+    start += 1
+  ) {
+    samePicksEverywhere = samePicks(at(start), everywhere);
+  }
+  if (samePicksEverywhere) return everywhere;
+
+  const hinted = cursorEditStarts(cursor, removed, Math.max(0, delta))
+    .filter((start) => start >= first && start <= last)
+    .map(at);
+  if (
+    hinted.length > 0 &&
+    hinted.every((result) => samePicks(result, hinted[0]))
+  ) {
+    return hinted[0];
+  }
+
+  // Nothing settles it: keep what no possible place touches.
   return picks.flatMap((pick) => {
-    const end = pick.start + 1 + pick.label.length;
-    if (end <= prefix) return [pick];
-    if (pick.start >= changedEnd)
+    if (pickEnd(pick) <= first) return [pick];
+    if (pick.start >= last + removed) {
       return [{ ...pick, start: pick.start + delta }];
+    }
     return [];
   });
+}
+
+/** Where a pick's inserted `@Label` ends in the text. */
+function pickEnd(pick: MentionPick): number {
+  return pick.start + 1 + pick.label.length;
+}
+
+/**
+ * The picks after an edit that replaced `removed` characters from `start`.
+ *
+ * @param picks - The picks before the edit
+ * @param start - Where the replaced stretch starts in the old text
+ * @param removed - How many characters of the old text it covers
+ * @param delta - The change in the text's length
+ * @returns The picks the stretch does not touch, at their new places
+ */
+function picksAfterEdit(
+  picks: readonly MentionPick[],
+  start: number,
+  removed: number,
+  delta: number
+): MentionPick[] {
+  return picks.flatMap((pick) => {
+    if (pickEnd(pick) <= start) return [pick];
+    if (pick.start >= start + removed) {
+      return [{ ...pick, start: pick.start + delta }];
+    }
+    return [];
+  });
+}
+
+/** Whether two results hold the same picks at the same places. */
+function samePicks(a: readonly MentionPick[], b: readonly MentionPick[]) {
+  return (
+    a.length === b.length &&
+    a.every((pick, i) => pick.id === b[i].id && pick.start === b[i].start)
+  );
+}
+
+/**
+ * Where an edit that only removed or only added text can have started, going
+ * by the input's cursor.
+ *
+ * A selection (start before end) is from before the edit, and the edit
+ * starts where it does. A bare cursor is read every way it can be: the place
+ * text was typed or deleted forward from, the place a backspace ended, or
+ * the place the cursor landed after typing.
+ *
+ * @param cursor - The input's last reported cursor or selection
+ * @param removed - How many characters the edit removed
+ * @param added - How many it added
+ * @returns The possible starts, in the old text
+ */
+function cursorEditStarts(
+  cursor: TextCursor | null | undefined,
+  removed: number,
+  added: number
+): number[] {
+  if (!cursor) return [];
+  if (cursor.start < cursor.end) return [cursor.start];
+  return [...new Set([cursor.end, cursor.end - removed, cursor.end - added])];
 }
 
 /**

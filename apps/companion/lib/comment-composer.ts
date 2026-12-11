@@ -22,10 +22,11 @@ import {
   type MentionOption,
   type MentionPick,
   type MentionQuery,
+  type TextCursor,
 } from "./mentions";
 
 /** A cursor or selection in the text. */
-export type Selection = { start: number; end: number };
+export type Selection = TextCursor;
 
 /** The comment box's state. */
 export type ComposerState = {
@@ -53,7 +54,8 @@ export type ComposerAction =
   | { type: "change"; text: string }
   | { type: "select"; selection: Selection }
   | { type: "pick"; option: MentionOption }
-  | { type: "sent" };
+  /** The comment with this text was saved. */
+  | { type: "sent"; text: string };
 
 /**
  * Applies one change to the comment box.
@@ -71,7 +73,13 @@ export function composerReducer(
       return {
         ...state,
         text: action.text,
-        picks: applyTextEdit(state.picks, state.text, action.text),
+        // The cursor settles which of two identical names an edit removed.
+        picks: applyTextEdit(
+          state.picks,
+          state.text,
+          action.text,
+          state.selection
+        ),
       };
     case "select":
       return { ...state, selection: action.selection, forcedSelection: null };
@@ -93,7 +101,9 @@ export function composerReducer(
       };
     }
     case "sent":
-      return EMPTY_COMPOSER;
+      // Only the text that was sent is cleared: anything typed while the
+      // comment was on its way is not in it, and stays to be sent.
+      return state.text === action.text ? EMPTY_COMPOSER : state;
   }
 }
 
