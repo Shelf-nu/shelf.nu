@@ -1,9 +1,9 @@
 /**
  * Problem Report Details Dialog
  *
- * The whole report: the full text with its line breaks, the asset, who
- * reported it and when, its status, and the same status button the row has.
- * Opened from the truncated text in the Issues list.
+ * The whole report: the full text with its line breaks, its photos, the
+ * asset, who reported it and when, its status, and the same status button the
+ * row has. Opened from the truncated text in the Issues list.
  *
  * It is a modal: focus stays inside it and the page behind is inert. It can
  * always be closed, also while a status change is on its way: the row that
@@ -28,6 +28,7 @@ import {
 import type { ProblemReportListItem } from "~/modules/problem-report/list.server";
 import { resolveUserDisplayName } from "~/utils/user";
 import { ProblemReportReporter, ProblemReportStatusBadge } from "./report-meta";
+import { ProblemReportPhotos } from "./report-photos";
 import { ProblemReportStatusButton } from "./status-button";
 import type { ProblemReportStatusRequest } from "./status-request";
 
@@ -134,6 +135,17 @@ export function ProblemReportDetailsDialog({
               {report.content}
             </p>
           </div>
+
+          {report.photos.length > 0 ? (
+            <div>
+              <h4 className="mb-1 text-sm font-medium text-gray-700">Photos</h4>
+              <ProblemReportPhotos
+                reportId={report.id}
+                photos={report.photos}
+                assetTitle={report.asset.title}
+              />
+            </div>
+          ) : null}
         </div>
 
         <AlertDialogFooter className="shrink-0 items-start">

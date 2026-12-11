@@ -24,9 +24,15 @@ type Row = {
   asset: { id: string; title: string; archivedAt: null };
   reporter: null;
   resolvedBy: null;
+  photos: { id: string }[];
 };
 
-function row(id: string, content: string, assetTitle: string): Row {
+function row(
+  id: string,
+  content: string,
+  assetTitle: string,
+  photoCount = 0
+): Row {
   return {
     id,
     content,
@@ -35,6 +41,9 @@ function row(id: string, content: string, assetTitle: string): Row {
     asset: { id: `asset-${id}`, title: assetTitle, archivedAt: null },
     reporter: null,
     resolvedBy: null,
+    photos: Array.from({ length: photoCount }, (_, index) => ({
+      id: `photo-${id}-${index}`,
+    })),
   };
 }
 
@@ -201,6 +210,24 @@ describe("ProblemReportsTable", () => {
     expect(open).toHaveAccessibleDescription(
       "Opens the full issue on ZZ Camera"
     );
+  });
+
+  it("says how many photos a report has, and nothing for one without", () => {
+    loaderData.items = [
+      row("a", "The lens is cracked", "ZZ Camera", 2),
+      row("b", "Battery door is loose", "ZZ Tripod", 1),
+      row("c", "Strap is frayed", "ZZ Bag"),
+    ];
+
+    render(<ProblemReportsTable />);
+
+    expect(
+      within(screen.getByTestId("row-a")).getByText("2 photos")
+    ).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("row-b")).getByText("1 photo")
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("row-c")).not.toHaveTextContent(/photo/);
   });
 
   it("renders one status control per report, at every width", () => {

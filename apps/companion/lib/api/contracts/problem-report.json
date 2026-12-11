@@ -1,8 +1,14 @@
 {
-  "$comment": "Samples of POST /api/mobile/asset/report-problem. Both sides read this file: the webapp route test posts `request` and checks the route emits `accepted`, `acceptedWithoutEmail` and `refused` exactly, and the companion tests build `request` and read the answers with the code the app uses. Change the route's body or answer and this file together.",
+  "$comment": "Samples of POST /api/mobile/asset/report-problem. Both sides read this file: the webapp route test posts `request` (JSON) and `photoRequest` (multipart/form-data) and checks the route emits `accepted`, `acceptedWithoutEmail` and `refused` exactly, and the companion tests build both requests and read the answers with the code the app uses. `photoRequest` holds the query values besides `orgId`, the text fields in the order they are sent, and the field name and number of the image files sent after them. Change the route's requests or answer and this file together.",
   "request": {
     "assetId": "asset-1",
     "content": "The battery does not charge."
+  },
+  "photoRequest": {
+    "query": { "assetId": "asset-1" },
+    "fields": { "content": "The battery does not charge." },
+    "photoField": "photo",
+    "photoCount": 2
   },
   "accepted": { "emailed": true },
   "acceptedWithoutEmail": { "emailed": false },

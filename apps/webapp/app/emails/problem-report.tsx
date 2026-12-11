@@ -4,7 +4,10 @@
  * Sent to each member of the workspace's problem-report audience
  * (`notifications.problemReports` in the role policy table) when a member uses
  * "Report an issue" on an asset. It names the workspace, the asset and the
- * reporter, quotes what they wrote and links to the asset.
+ * reporter, quotes what they wrote and links to the asset. Photos are never
+ * in the email, as an attachment, an image or a link to a file: it says how
+ * many there are, and they are seen in Shelf by a signed-in member who may
+ * read reports.
  *
  * Every value in it is plain text: React escapes it in the HTML version, and
  * the plain-text version is not rendered as markup.
@@ -39,6 +42,8 @@ export type ProblemReportEmailProps = {
   reporterName: string;
   /** What the reporter wrote, already validated by the problem report schema. */
   content: string;
+  /** How many photos the report carries; 0 leaves the photo line out. */
+  photoCount?: number;
   customEmailFooter?: string | null;
 };
 
@@ -50,6 +55,20 @@ export type ProblemReportEmailProps = {
  */
 export function problemReportSubject(assetTitle: string) {
   return `Issue reported: ${assetTitle}`;
+}
+
+/**
+ * The line that says the report has photos and where to see them, or null
+ * for a report without any.
+ *
+ * @param photoCount - How many photos the report carries
+ * @returns e.g. `2 photos are attached. Open the asset in Shelf to see them.`
+ */
+export function problemReportPhotoLine(photoCount = 0) {
+  if (photoCount <= 0) return null;
+  return photoCount === 1
+    ? "1 photo is attached. Open the asset in Shelf to see it."
+    : `${photoCount} photos are attached. Open the asset in Shelf to see them.`;
 }
 
 /** The asset page the button and the plain-text link open. */
@@ -92,6 +111,12 @@ function ProblemReportEmailTemplate(props: ProblemReportEmailProps) {
           >
             {props.content}
           </Text>
+
+          {problemReportPhotoLine(props.photoCount) ? (
+            <Text style={{ ...styles.p }}>
+              {problemReportPhotoLine(props.photoCount)}
+            </Text>
+          ) : null}
 
           <Text style={{ ...styles.p }}>
             The issue is saved in the asset's activity. Reply to this email to
@@ -155,7 +180,11 @@ ${props.reporterName} reported an issue with ${props.assetTitle} in ${
 }.
 
 ${props.content}
-
+${
+  problemReportPhotoLine(props.photoCount)
+    ? `\n${problemReportPhotoLine(props.photoCount)}\n`
+    : ""
+}
 The issue is saved in the asset's activity. Reply to this email to answer ${
   props.reporterName
 } directly.

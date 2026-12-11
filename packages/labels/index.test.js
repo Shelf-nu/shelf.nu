@@ -1314,6 +1314,18 @@ test("the problem report length messages name the bounds the way people write nu
   );
 });
 
+test("the problem report photo wording names the limits it enforces", () => {
+  assert.equal(PROBLEM_REPORT_LABELS.PHOTOS_HINT, "Up to 3 photos, 4 MB each.");
+  assert.equal(
+    PROBLEM_REPORT_MESSAGES.TOO_MANY_PHOTOS,
+    "Attach at most 3 photos."
+  );
+  assert.equal(
+    PROBLEM_REPORT_MESSAGES.PHOTO_TOO_LARGE,
+    "Each photo must be 4 MB or smaller."
+  );
+});
+
 test("the problem report prompt names who is told, up to the asset's name", () => {
   assert.equal(
     problemReportPrompt("owners, administrators and managers"),
@@ -1343,7 +1355,7 @@ test("problem report wording carries no dashes", () => {
     problemReportSentMessage({ emailed: true, audience: "owners" }),
     problemReportSentMessage({ emailed: false, audience: "owners" }),
   ];
-  assert.equal(sentences.length, 13);
+  assert.equal(sentences.length, 19);
   for (const text of sentences) {
     assert.doesNotMatch(text, /[–—]/);
   }

@@ -26,6 +26,10 @@ import type {
 } from "~/modules/note/load-user-for-notes.server";
 export type { BasicUserName } from "~/modules/note/load-user-for-notes.server";
 import { NOTE_TYPE_FILTER_MAP } from "~/modules/note/note-filters";
+import {
+  getProblemReportPhotosDeletedWith,
+  removeProblemReportPhotoFiles,
+} from "~/modules/problem-report/photos.server";
 import { USER_NAME_SELECT } from "~/modules/user/fields";
 import {
   formatUnitCount,
@@ -256,6 +260,13 @@ export async function deleteNote({
   organizationId: Organization["id"];
 }) {
   try {
+    // A problem report dies with its history note, and its photo rows with
+    // it. Read before the delete: only the rows know where the files are.
+    const reportPhotos = await getProblemReportPhotosDeletedWith({
+      organizationId,
+      noteId: id,
+    });
+
     // Scoped through the parent asset, which is where organizationId lives.
     // Still one query -- a relation filter, not an extra round trip.
     const result = await db.note.deleteMany({
@@ -271,6 +282,10 @@ export async function deleteNote({
         status: 403,
       });
     }
+
+    // Only once the note is really gone: a refused delete keeps the report.
+    // Not awaited: best effort, never rejects.
+    void removeProblemReportPhotoFiles(reportPhotos);
 
     return result;
   } catch (cause) {

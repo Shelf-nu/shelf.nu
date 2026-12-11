@@ -1,18 +1,26 @@
 /**
  * Report Problem Dialog
  *
- * "Report an issue" on the asset page: one text area, Cancel and Send. Opened
- * from the header's Actions menu, rendered beside the menu and controlled by
- * it. On success the dialog stays open and says where the report went, because
- * a member without the Activity tab has no other sign that it arrived.
+ * "Report an issue" on the asset page: a text area, optional photos, Cancel
+ * and Send. Opened from the header's Actions menu, rendered beside the menu and
+ * controlled by it. On success the dialog stays open and says where the report
+ * went, because a member without the Activity tab has no other sign that it
+ * arrived.
+ *
+ * The form is sent as multipart, photos under {@link PHOTO_FIELD}. The photo
+ * limits the server enforces are checked here first, so a report the server
+ * would refuse for its photos is never uploaded.
  *
  * @see {@link file://../../routes/_layout+/assets.$assetId.report-problem.tsx}
+ * @see {@link file://../../modules/problem-report/photos.server.ts}
  * @see {@link file://./actions-dropdown.tsx}
  */
-import type { FormEvent } from "react";
-import { useReducer } from "react";
+import type { ChangeEvent, FormEvent } from "react";
+import { useId, useReducer } from "react";
 import {
   PROBLEM_REPORT_LABELS,
+  PROBLEM_REPORT_MAX_PHOTO_MEGABYTES,
+  PROBLEM_REPORT_MAX_PHOTOS,
   PROBLEM_REPORT_MESSAGES,
   problemReportPrompt,
   problemReportSentMessage,
@@ -57,41 +65,116 @@ type ReportProblemResponse = {
   error?: { message?: string } | null;
 };
 
-/** What the text field shows besides the text: errors for this opening only. */
+/**
+ * The multipart field the action reads photos from. Must equal
+ * `PROBLEM_REPORT_PHOTO_FIELD` in `photos.server.ts`, which a browser module
+ * cannot import.
+ */
+const PHOTO_FIELD = "photo";
+
+/** The image types the server can read. HEIC is not one of them. */
+const PHOTO_ACCEPT = "image/jpeg,image/png,image/webp,image/gif,image/bmp";
+
+/** Largest photo file, counted as the server counts it (1 MB = 1024 KB). */
+const MAX_PHOTO_BYTES = PROBLEM_REPORT_MAX_PHOTO_MEGABYTES * 1024 * 1024;
+
+/**
+ * What the server would refuse about these photos, in its own words, or null
+ * when it would take them.
+ *
+ * @param photos - The picked files
+ * @returns The refusal message, or null
+ */
+function checkPhotos(photos: File[]): string | null {
+  if (photos.length > PROBLEM_REPORT_MAX_PHOTOS) {
+    return PROBLEM_REPORT_MESSAGES.TOO_MANY_PHOTOS;
+  }
+  if (photos.some((photo) => !photo.type.startsWith("image/"))) {
+    return PROBLEM_REPORT_MESSAGES.PHOTO_NOT_IMAGE;
+  }
+  if (photos.some((photo) => photo.size > MAX_PHOTO_BYTES)) {
+    return PROBLEM_REPORT_MESSAGES.PHOTO_TOO_LARGE;
+  }
+  return null;
+}
+
+/**
+ * The photos a form will send. An empty file input still adds one nameless,
+ * empty file, which the server skips, so it is skipped here too.
+ *
+ * @param form - The form's data
+ * @returns The files under {@link PHOTO_FIELD} that carry bytes
+ */
+function photosIn(form: FormData): File[] {
+  return form
+    .getAll(PHOTO_FIELD)
+    .filter((value): value is File => value instanceof File && value.size > 0);
+}
+
+/** What the fields show besides their values: errors for this opening only. */
 type FieldState = {
   /** The `open` this state belongs to, to notice the next opening. */
   open: boolean;
   /** The schema's complaint about the text, before anything is sent. */
-  clientError: string | null;
+  contentError: string | null;
+  /** What the server would refuse about the picked photos. */
+  photosError: string | null;
   /**
    * The server refusal the member has started editing away from. It stays
-   * hidden until the next submit, which may answer with the same message.
+   * hidden until the next report is sent, which may answer with the same
+   * message.
    */
   dismissedRefusal: string | null;
 };
 
 type FieldAction =
   | { type: "openChanged"; open: boolean }
-  | { type: "submitted"; clientError: string | null }
-  | { type: "edited"; refusal: string | null };
+  | {
+      type: "submitted";
+      contentError: string | null;
+      photosError: string | null;
+    }
+  | { type: "edited"; refusal: string | null }
+  | {
+      type: "photosPicked";
+      photosError: string | null;
+      refusal: string | null;
+    };
 
 function fieldReducer(state: FieldState, action: FieldAction): FieldState {
   switch (action.type) {
     case "openChanged":
-      return { open: action.open, clientError: null, dismissedRefusal: null };
-    case "submitted":
       return {
-        ...state,
-        clientError: action.clientError,
+        open: action.open,
+        contentError: null,
+        photosError: null,
         dismissedRefusal: null,
       };
+    case "submitted": {
+      const stopped =
+        action.contentError !== null || action.photosError !== null;
+      return {
+        ...state,
+        contentError: action.contentError,
+        photosError: action.photosError,
+        // A report stopped here is not sent, so the dismissed refusal is
+        // still the server's last word and stays hidden.
+        dismissedRefusal: stopped ? state.dismissedRefusal : null,
+      };
+    }
     case "edited":
       // Typing changes nothing here most of the time: keep the same state so
       // a keystroke does not re-render the dialog.
-      return state.clientError === null &&
+      return state.contentError === null &&
         state.dismissedRefusal === action.refusal
         ? state
-        : { ...state, clientError: null, dismissedRefusal: action.refusal };
+        : { ...state, contentError: null, dismissedRefusal: action.refusal };
+    case "photosPicked":
+      return {
+        ...state,
+        photosError: action.photosError,
+        dismissedRefusal: action.refusal,
+      };
   }
 }
 
@@ -115,7 +198,8 @@ export function ReportProblemDialog({
   const outcome = useFetcherOutcomeSinceOpen(fetcher, open);
   const [field, dispatch] = useReducer(fieldReducer, {
     open,
-    clientError: null,
+    contentError: null,
+    photosError: null,
     dismissedRefusal: null,
   });
   // Each opening starts clean. Updated while rendering, so a stale error
@@ -134,18 +218,30 @@ export function ReportProblemDialog({
       : null;
   const serverError =
     refusal && refusal !== field.dismissedRefusal ? refusal : null;
+  const photosId = useId();
+  const photosHintId = `${photosId}-hint`;
+  const photosErrorId = `${photosId}-error`;
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    const content = new FormData(event.currentTarget).get("content");
+    const form = new FormData(event.currentTarget);
+    const content = form.get("content");
     const parsed = problemReportContentSchema.safeParse(
       typeof content === "string" ? content : ""
     );
-    if (!parsed.success) event.preventDefault();
+    const contentError = parsed.success
+      ? null
+      : parsed.error.issues[0]?.message ?? PROBLEM_REPORT_MESSAGES.REQUIRED;
+    const photosError = checkPhotos(photosIn(form));
+    if (contentError || photosError) event.preventDefault();
+    dispatch({ type: "submitted", contentError, photosError });
+  }
+
+  /** Checks a new pick at once, so the member learns before pressing Send. */
+  function handlePhotosChange(event: ChangeEvent<HTMLInputElement>) {
     dispatch({
-      type: "submitted",
-      clientError: parsed.success
-        ? null
-        : parsed.error.issues[0]?.message ?? PROBLEM_REPORT_MESSAGES.REQUIRED,
+      type: "photosPicked",
+      photosError: checkPhotos(Array.from(event.currentTarget.files ?? [])),
+      refusal,
     });
   }
 
@@ -206,6 +302,7 @@ export function ReportProblemDialog({
           <fetcher.Form
             method="POST"
             action={`/assets/${assetId}/report-problem`}
+            encType="multipart/form-data"
             onSubmit={handleSubmit}
           >
             <Input
@@ -218,9 +315,45 @@ export function ReportProblemDialog({
               required
               characterLimit={PROBLEM_REPORT_MAX_LENGTH}
               disabled={disabled}
-              error={field.clientError || serverError || undefined}
+              error={field.contentError || serverError || undefined}
               onChange={() => dispatch({ type: "edited", refusal })}
             />
+            <div className="mt-4">
+              {/* `Input` points its label at the field's name, so the id
+                  matches it: clicking the label then opens the picker. The
+                  error is drawn below with its own id and live role, so it
+                  is announced when it appears and read with the field. */}
+              <Input
+                type="file"
+                id={PHOTO_FIELD}
+                name={PHOTO_FIELD}
+                multiple
+                accept={PHOTO_ACCEPT}
+                label={PROBLEM_REPORT_LABELS.PHOTOS}
+                disabled={disabled}
+                error={field.photosError ?? undefined}
+                hideErrorText
+                aria-describedby={
+                  field.photosError
+                    ? `${photosHintId} ${photosErrorId}`
+                    : photosHintId
+                }
+                onChange={handlePhotosChange}
+                inputClassName="border-0 shadow-none p-0 rounded-none"
+              />
+              <p id={photosHintId} className="mt-1 text-sm text-gray-600">
+                {PROBLEM_REPORT_LABELS.PHOTOS_HINT}
+              </p>
+              {field.photosError ? (
+                <p
+                  id={photosErrorId}
+                  role="alert"
+                  className="mt-1 text-sm text-error-600"
+                >
+                  {field.photosError}
+                </p>
+              ) : null}
+            </div>
             <AlertDialogFooter className="mt-4">
               <Button
                 type="button"

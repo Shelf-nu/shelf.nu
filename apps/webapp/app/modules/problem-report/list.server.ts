@@ -45,7 +45,8 @@ export const ASSET_OVERVIEW_OPEN_REPORTS_LIMIT = 5;
 
 /**
  * What a report row carries to the browser. The reporter and resolver are
- * named through `USER_NAME_SELECT`; no email leaves the server.
+ * named through `USER_NAME_SELECT`; no email leaves the server. Photos are
+ * listed by id, in the order the member attached them.
  */
 export const PROBLEM_REPORT_LIST_SELECT = {
   id: true,
@@ -57,6 +58,12 @@ export const PROBLEM_REPORT_LIST_SELECT = {
     select: { id: true, profilePicture: true, ...USER_NAME_SELECT },
   },
   resolvedBy: { select: { id: true, ...USER_NAME_SELECT } },
+  // Ids only: a photo is fetched through the route that checks the grant
+  // again, and its storage path never leaves the server.
+  photos: {
+    select: { id: true },
+    orderBy: [{ position: "asc" }, { id: "asc" }],
+  },
 } as const satisfies Prisma.ProblemReportSelect;
 
 /** One report as the list and the asset overview render it. */

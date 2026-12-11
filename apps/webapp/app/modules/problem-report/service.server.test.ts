@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   findUser: vi.fn(),
   findOrganization: vi.fn(),
   countSent: vi.fn(),
+  admissionCount: vi.fn(),
   createReport: vi.fn(),
   createEvent: vi.fn(),
   lock: vi.fn(),
@@ -89,6 +90,8 @@ vi.mock("~/database/db.server", () => {
   };
   return {
     db: {
+      // Admission's own count, outside the transaction, as an early refusal
+      $queryRaw: mocks.admissionCount,
       user: { findUniqueOrThrow: mocks.findUser },
       organization: { findUniqueOrThrow: mocks.findOrganization },
       $transaction: (run: (client: typeof tx) => unknown) => run(tx),
@@ -103,6 +106,7 @@ import {
   LEGACY_PROBLEM_REPORT_PHRASE,
   PROBLEM_REPORT_PHRASE,
   PROBLEM_REPORT_WINDOW_MS,
+  admitProblemReport,
   buildProblemReportNote,
   reportAssetProblem,
 } from "./service.server";
@@ -183,6 +187,7 @@ describe("reportAssetProblem", () => {
       archivedAt: null,
     });
     mocks.countSent.mockResolvedValue([{ sent: 0 }]);
+    mocks.admissionCount.mockResolvedValue([{ sent: 0 }]);
     mocks.lock.mockResolvedValue([{ locked: true }]);
     mocks.assertAssetsAreNotArchived.mockResolvedValue(undefined);
     mocks.findUser.mockResolvedValue(reporter);
@@ -335,7 +340,8 @@ describe("reportAssetProblem", () => {
   });
 
   it("refuses an asset archived after the lookup, inside the transaction that writes", async () => {
-    // The lookup still saw an active asset; the check in the transaction does not.
+    // Admission still saw an active asset; the check in the transaction does not.
+    mocks.assertAssetsAreNotArchived.mockResolvedValueOnce(undefined);
     mocks.assertAssetsAreNotArchived.mockRejectedValue(
       new ShelfError({
         cause: null,
@@ -356,7 +362,7 @@ describe("reportAssetProblem", () => {
       expect.objectContaining({ $queryRaw: expect.any(Function) })
     );
     expect(mocks.lock.mock.invocationCallOrder[0]).toBeLessThan(
-      mocks.assertAssetsAreNotArchived.mock.invocationCallOrder[0]
+      mocks.assertAssetsAreNotArchived.mock.invocationCallOrder[1]
     );
     expect(mocks.createNote).not.toHaveBeenCalled();
     expect(mocks.sendEmail).not.toHaveBeenCalled();
@@ -399,12 +405,140 @@ describe("reportAssetProblem", () => {
         organizationId: "org-1",
         reporterId: reporter.id,
         noteId: "note-1",
+        photos: { create: [] },
       },
     });
     expect(result.report).toEqual({ id: "report-1" });
     expect(mocks.createNote.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.createReport.mock.invocationCallOrder[0]
     );
+  });
+
+  it("saves each photo with the report, in the order attached, in the reporter's workspace", async () => {
+    const photos = [
+      {
+        imagePath: "org-1/problem-reports/a.webp",
+        thumbnailPath: "org-1/problem-reports/a-thumbnail.webp",
+      },
+      {
+        imagePath: "org-1/problem-reports/b.webp",
+        thumbnailPath: "org-1/problem-reports/b-thumbnail.webp",
+      },
+    ];
+
+    const result = await reportAssetProblem({
+      assetId: "asset-1",
+      organizationId: "org-1",
+      userId: reporter.id,
+      content: "The lens is cracked",
+      photos,
+    });
+    emailWork.push(result.emailsDone);
+
+    expect(mocks.createReport.mock.calls[0][0].data.photos).toEqual({
+      create: [
+        { ...photos[0], position: 0, organizationId: "org-1" },
+        { ...photos[1], position: 1, organizationId: "org-1" },
+      ],
+    });
+  });
+
+  it("refuses more photos than a report may carry and writes nothing", async () => {
+    const photo = {
+      imagePath: "org-1/problem-reports/a.webp",
+      thumbnailPath: "org-1/problem-reports/a-thumbnail.webp",
+    };
+
+    await expect(
+      reportAssetProblem({
+        assetId: "asset-1",
+        organizationId: "org-1",
+        userId: reporter.id,
+        content: "The lens is cracked",
+        photos: [photo, photo, photo, photo],
+      })
+    ).rejects.toMatchObject({
+      status: 400,
+      message: "Attach at most 3 photos.",
+    });
+    expect(mocks.lock).not.toHaveBeenCalled();
+    expect(mocks.createReport).not.toHaveBeenCalled();
+  });
+
+  it("tells the email how many photos there are and never where they are", async () => {
+    const result = await reportAssetProblem({
+      assetId: "asset-1",
+      organizationId: "org-1",
+      userId: reporter.id,
+      content: "The lens is cracked",
+      photos: [
+        {
+          imagePath: "org-1/problem-reports/a.webp",
+          thumbnailPath: "org-1/problem-reports/a-thumbnail.webp",
+        },
+      ],
+    });
+    await result.emailsDone;
+
+    const [mail] = mocks.sendEmail.mock.calls[0];
+    for (const body of [mail.text, mail.html]) {
+      expect(body).toContain(
+        "1 photo is attached. Open the asset in Shelf to see it."
+      );
+      expect(body).not.toContain("problem-reports");
+      expect(body).not.toContain(".webp");
+    }
+  });
+
+  describe("admitProblemReport", () => {
+    const who = {
+      assetId: "asset-1",
+      organizationId: "org-1",
+      userId: reporter.id,
+    };
+
+    it("refuses a member already at the hourly limit before anything is locked or written", async () => {
+      mocks.admissionCount.mockResolvedValue([{ sent: PROBLEM_REPORT_LIMIT }]);
+
+      await expect(admitProblemReport(who)).rejects.toMatchObject({
+        status: 429,
+      });
+      expect(mocks.lock).not.toHaveBeenCalled();
+      expect(mocks.createNote).not.toHaveBeenCalled();
+    });
+
+    it("refuses an archived asset and a Personal workspace", async () => {
+      mocks.assertAssetsAreNotArchived.mockRejectedValueOnce(
+        new ShelfError({
+          cause: null,
+          message: "ZZ Camera is archived.",
+          label: "Assets",
+          status: 400,
+        })
+      );
+      await expect(admitProblemReport(who)).rejects.toMatchObject({
+        message: "ZZ Camera is archived.",
+      });
+
+      mocks.findOrganization.mockResolvedValue({
+        name: "ZZ Personal",
+        customEmailFooter: null,
+        type: "PERSONAL",
+      });
+      await expect(admitProblemReport(who)).rejects.toMatchObject({
+        status: 400,
+        message: PERSONAL_WORKSPACE_REFUSAL,
+      });
+    });
+
+    it("writes nothing itself", async () => {
+      await admitProblemReport(who);
+
+      expect(mocks.createNote).not.toHaveBeenCalled();
+      expect(mocks.createReport).not.toHaveBeenCalled();
+      expect(mocks.createEvent).not.toHaveBeenCalled();
+      expect(mocks.sendEmail).not.toHaveBeenCalled();
+    });
   });
 
   it("records one activity event that names the report and holds neither its text nor the reporter's email", async () => {

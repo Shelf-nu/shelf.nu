@@ -35,6 +35,7 @@ import {
 // Types only: the modules are imported inside `beforeAll`, once the database
 // URL points at the real database.
 import type * as DbModule from "~/database/db.server";
+import type * as PhotosModule from "./photos.server";
 import type * as Service from "./service.server";
 
 const DATABASE_URL = process.env.PROBLEM_REPORT_TEST_DATABASE_URL;
@@ -43,6 +44,22 @@ const DATABASE_URL = process.env.PROBLEM_REPORT_TEST_DATABASE_URL;
 // who would receive it without a mail server
 const sendEmail = vi.hoisted(() => vi.fn());
 vi.mock("~/emails/mail.server", () => ({ sendEmail }));
+
+// why: no storage server here; report photos are stored paths in these
+// tests, and the calls show which objects would be read and removed
+const storage = vi.hoisted(() => ({
+  remove: vi.fn((_paths: string[]) => Promise.resolve({ error: null })),
+  download: vi.fn((_path: string) =>
+    Promise.resolve({ data: new Blob(["x"]), error: null })
+  ),
+}));
+vi.mock("~/integrations/supabase/client", () => ({
+  getSupabaseAdmin: () => ({
+    storage: {
+      from: () => ({ remove: storage.remove, download: storage.download }),
+    },
+  }),
+}));
 
 describe.skipIf(!DATABASE_URL)("reportAssetProblem (real database)", () => {
   let db: typeof DbModule.db;
@@ -861,6 +878,182 @@ describe.skipIf(!DATABASE_URL)("reportAssetProblem (real database)", () => {
         actorSnapshot: null,
       });
       expect(await recordEventsOf(assetId)).toBe(0);
+    });
+  });
+  describe("photos", () => {
+    let photos: typeof PhotosModule;
+    let reportId = "";
+    const stored = (name: string, orgId = organizationId) => ({
+      imagePath: `${orgId}/problem-reports/${name}.webp`,
+      thumbnailPath: `${orgId}/problem-reports/${name}-thumbnail.webp`,
+    });
+
+    beforeAll(async () => {
+      photos = await import("./photos.server");
+      // Their own reporter, so the hourly limit of the cases above is not
+      // theirs.
+      const snapper = await createUser("SNAPPER", "ZZ Snapper");
+      await db.userOrganization.create({
+        data: { userId: snapper, organizationId, roles: ["BASE"] },
+      });
+    });
+
+    beforeEach(() => {
+      storage.remove.mockClear();
+      storage.download.mockClear();
+    });
+
+    async function reportWithPhotos(names: string[], assetId: string) {
+      const result = await service.reportAssetProblem({
+        assetId,
+        organizationId,
+        userId: userIds.SNAPPER,
+        content: "The lens is cracked",
+        photos: names.map((name) => stored(name)),
+      });
+      emailWork.push(result.emailsDone);
+      return result;
+    }
+
+    it("saves a Base member's photos with the report, in the order attached", async () => {
+      const { report } = await reportWithPhotos(
+        ["first", "second", "third"],
+        assets.bookable
+      );
+      reportId = report.id;
+
+      const rows = await db.problemReportPhoto.findMany({
+        where: { problemReportId: report.id },
+        orderBy: { position: "asc" },
+      });
+      expect(rows.map((row) => [row.position, row.imagePath])).toEqual([
+        [0, stored("first").imagePath],
+        [1, stored("second").imagePath],
+        [2, stored("third").imagePath],
+      ]);
+      expect(rows.every((row) => row.organizationId === organizationId)).toBe(
+        true
+      );
+    });
+
+    it("lists a report's photos by id only, in that order", async () => {
+      const { getOpenProblemReportsForAsset } = await import("./list.server");
+
+      const { reports } = await getOpenProblemReportsForAsset({
+        assetId: assets.bookable,
+        organizationId,
+      });
+
+      const listed = reports.find((report) => report.id === reportId);
+      const rows = await db.problemReportPhoto.findMany({
+        where: { problemReportId: reportId },
+        orderBy: { position: "asc" },
+      });
+      expect(listed?.photos).toEqual(rows.map((row) => ({ id: row.id })));
+    });
+
+    it("reads a photo for its own workspace and answers 404 to another", async () => {
+      const photo = await db.problemReportPhoto.findFirstOrThrow({
+        where: { problemReportId: reportId, position: 0 },
+      });
+      const ids = { photoId: photo.id, reportId, size: "full" as const };
+
+      await photos.readProblemReportPhoto({ ...ids, organizationId });
+      expect(storage.download.mock.calls).toEqual([[photo.imagePath]]);
+
+      storage.download.mockClear();
+      await expect(
+        photos.readProblemReportPhoto({
+          ...ids,
+          organizationId: soloOrganizationId,
+        })
+      ).rejects.toMatchObject({ status: 404 });
+      // The right photo named under another report is refused as well.
+      await expect(
+        photos.readProblemReportPhoto({
+          ...ids,
+          reportId: "another-report",
+          organizationId,
+        })
+      ).rejects.toMatchObject({ status: 404 });
+      expect(storage.download).not.toHaveBeenCalled();
+    });
+
+    it("writes no photo row when the report is refused", async () => {
+      const before = await db.problemReportPhoto.count({
+        where: { organizationId },
+      });
+
+      await expect(
+        reportWithPhotos(["refused"], assets.archived)
+      ).rejects.toMatchObject({ status: 400 });
+
+      expect(
+        await db.problemReportPhoto.count({ where: { organizationId } })
+      ).toBe(before);
+    });
+
+    it("removes the files of a report whose history line is deleted, and only once the line is gone", async () => {
+      const { deleteNote } = await import("~/modules/note/service.server");
+      const { report, note } = await reportWithPhotos(
+        ["line-a", "line-b"],
+        assets.notBookable
+      );
+
+      // Someone else's delete is refused and removes nothing.
+      await expect(
+        deleteNote({ id: note.id, userId: userIds.ADMIN, organizationId })
+      ).rejects.toMatchObject({ status: 403 });
+      expect(storage.remove).not.toHaveBeenCalled();
+      expect(
+        await db.problemReportPhoto.count({
+          where: { problemReportId: report.id },
+        })
+      ).toBe(2);
+
+      await deleteNote({
+        id: note.id,
+        userId: userIds.SNAPPER,
+        organizationId,
+      });
+
+      expect(
+        await db.problemReportPhoto.count({
+          where: { problemReportId: report.id },
+        })
+      ).toBe(0);
+      await vi.waitFor(() => expect(storage.remove).toHaveBeenCalledTimes(1));
+      expect([...storage.remove.mock.calls[0][0]].sort()).toEqual(
+        [stored("line-a"), stored("line-b")]
+          .flatMap((photo) => [photo.imagePath, photo.thumbnailPath])
+          .sort()
+      );
+    });
+
+    it("removes the files of every report on a deleted asset", async () => {
+      const { deleteAsset } = await import("~/modules/asset/service.server");
+      const assetId = await createAsset(organizationId, "ZZ Photo asset");
+      await reportWithPhotos(["gone-a"], assetId);
+      await reportWithPhotos(["gone-b"], assetId);
+
+      await deleteAsset({
+        id: assetId,
+        organizationId,
+        actorUserId: userIds.OWNER,
+      });
+
+      expect(
+        await db.problemReportPhoto.count({
+          where: { imagePath: { contains: "gone-" } },
+        })
+      ).toBe(0);
+      await vi.waitFor(() =>
+        expect(storage.remove.mock.calls.flat(2).sort()).toEqual(
+          [stored("gone-a"), stored("gone-b")]
+            .flatMap((photo) => [photo.imagePath, photo.thumbnailPath])
+            .sort()
+        )
+      );
     });
   });
 });
