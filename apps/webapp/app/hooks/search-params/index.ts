@@ -12,11 +12,18 @@ import type { AssetIndexLoaderData } from "~/routes/_layout+/assets._index";
 import { useAssetIndexViewState } from "../use-asset-index-view-state";
 import { useCurrentOrganization } from "../use-current-organization";
 
+/**
+ * Params a list never remembers. `orgId` names the workspace a link from an
+ * email belongs to and switches to it (`server/workspace-switch.ts`); stored in
+ * a list's filters it would switch the person back every time the list
+ * restores them.
+ */
 export const SEARCH_PARAMS_KEYS_TO_EXCLUDE = [
   "page",
   "scanId",
   "redirectTo",
   "getAll",
+  "orgId",
 ] as const;
 type ExcludedKeys = (typeof SEARCH_PARAMS_KEYS_TO_EXCLUDE)[number];
 

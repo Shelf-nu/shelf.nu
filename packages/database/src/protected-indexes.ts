@@ -26,6 +26,8 @@ import { fileURLToPath } from "url";
  *
  * _AssetToTag_asset_idx: Optimizes tag filtering operations
  * PdfTemplate_*: partial and expression unique indexes Prisma cannot model
+ * Mention_*: one partial unique per note link, one row per person and comment
+ * Notification_*: partial indexes for the unread count and the boot reconcile
  */
 export const PROTECTED_INDEXES = [
   "_AssetToTag_asset_idx", // Critical for tag filtering performance
@@ -33,6 +35,15 @@ export const PROTECTED_INDEXES = [
   "PdfTemplate_one_default_per_organization_kind",
   // Template names unique per workspace and kind, ignoring case (lower(name)).
   "PdfTemplate_organizationId_kind_lower_name_key",
+  // One mention per person and comment, per note table (partial uniques).
+  "Mention_bookingNoteId_mentionedUserId_key",
+  "Mention_noteId_mentionedUserId_key",
+  "Mention_auditNoteId_mentionedUserId_key",
+  "Mention_locationNoteId_mentionedUserId_key",
+  // Unread notifications per recipient and workspace (partial).
+  "Notification_unread_idx",
+  // Notifications no delivery job has finished with, by id (partial).
+  "Notification_delivery_unchecked_idx",
 ] as const;
 
 /**
@@ -53,6 +64,14 @@ export const PROTECTED_FOREIGN_KEYS = [
   "BookingAsset_sourceLocationId_fkey",
   // Which booking slice a consumption log row is attributed to (SET NULL).
   "ConsumptionLog_bookingAssetId_fkey",
+  // A mention leaves with its comment and with the mentioned account, and a
+  // notification with its recipient's account (all CASCADE).
+  "Mention_mentionedUserId_fkey",
+  "Mention_bookingNoteId_fkey",
+  "Mention_noteId_fkey",
+  "Mention_auditNoteId_fkey",
+  "Mention_locationNoteId_fkey",
+  "Notification_recipientUserId_fkey",
 ] as const;
 
 /** Escapes a database object name for use inside a regular expression. */

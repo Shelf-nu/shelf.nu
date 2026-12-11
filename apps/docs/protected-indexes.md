@@ -14,6 +14,16 @@ newest migration and prints what it kept.
 ## Protected indexes
 
 - `_AssetToTag_asset_idx`: optimizes asset filtering by tags
+- `Mention_bookingNoteId_mentionedUserId_key`,
+  `Mention_noteId_mentionedUserId_key`,
+  `Mention_auditNoteId_mentionedUserId_key`,
+  `Mention_locationNoteId_mentionedUserId_key`: partial unique indexes, one per
+  comment table, that keep a person to one mention per comment
+- `Notification_unread_idx`: partial index over unread notifications, for the
+  unread count per recipient and workspace
+- `Notification_delivery_unchecked_idx`: partial index on `id` over notifications
+  no delivery job has finished with (`deliveryCheckedAt` is null), which the
+  sweep and the boot reconcile page through
 
 ## Protected foreign keys
 
@@ -30,6 +40,12 @@ keeps the `ON DELETE` behaviour while Prisma does not know the key exists.
 | `BookingAsset_sourceKitId_fkey`                   | `SET NULL`                                  |
 | `BookingAsset_sourceLocationId_fkey`              | `SET NULL`                                  |
 | `ConsumptionLog_bookingAssetId_fkey`              | `SET NULL`                                  |
+| `Mention_auditNoteId_fkey`                        | `CASCADE`: a mention goes with its comment  |
+| `Mention_bookingNoteId_fkey`                      | `CASCADE`: a mention goes with its comment  |
+| `Mention_locationNoteId_fkey`                     | `CASCADE`: a mention goes with its comment  |
+| `Mention_mentionedUserId_fkey`                    | `CASCADE`                                   |
+| `Mention_noteId_fkey`                             | `CASCADE`: a mention goes with its comment  |
+| `Notification_recipientUserId_fkey`               | `CASCADE`                                   |
 
 ## Adding a new one
 

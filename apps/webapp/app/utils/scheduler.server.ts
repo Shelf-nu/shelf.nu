@@ -16,6 +16,8 @@ export enum QueueNames {
   assetImportQueue = "asset-import-queue",
   pushQueue = "push-queue",
   linkPreviewQueue = "link-preview-queue",
+  notificationQueue = "notification-queue",
+  notificationSweepQueue = "notification-sweep-queue",
 }
 
 let pgBossInstance!: PgBoss;

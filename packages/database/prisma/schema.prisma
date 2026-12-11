@@ -1255,7 +1255,6 @@ model Organization {
   activityEvents      ActivityEvent[]
   problemReports      ProblemReport[]
 
-
   // Migration flag to track if sequential IDs have been generated for this organization's existing assets
   hasSequentialIdsMigrated Boolean @default(false)
 
@@ -2384,6 +2383,111 @@ model NotificationPreference {
   stockAndReminders Boolean @default(true)
 
   updatedAt DateTime @updatedAt
+}
+
+/// One person mentioned in one comment. Written in the same transaction as the
+/// comment, so a stored mention tag always has its row.
+///
+/// The comment lives in one of four note tables, so exactly one of the four
+/// note links is set and the record column beside it names what the comment is
+/// on. A CHECK constraint enforces both, and one partial unique index per link
+/// keeps a person to one row per comment. All of that is raw SQL in migration
+/// 20261208120000_add_mentions_and_notifications, because Prisma can express
+/// neither.
+model Mention {
+  id String @id @default(cuid())
+
+  // Plain column, no relation: rows leave with the comment they belong to.
+  organizationId String
+
+  // Plain column: a relation on `User` pushes the extended client's generics
+  // past TypeScript's instantiation limit. The foreign key (ON DELETE CASCADE)
+  // is created by hand in the migration.
+  mentionedUserId String
+
+  // Who wrote the comment. Plain column, no relation: kept for the sender
+  // checks and reports after the account is gone.
+  authorUserId String
+
+  // The comment. Exactly one is set. Plain columns, for the same reason as
+  // `mentionedUserId`; each has a hand-written foreign key (ON DELETE CASCADE),
+  // so a mention leaves with its comment.
+  bookingNoteId  String?
+  noteId         String?
+  auditNoteId    String?
+  locationNoteId String?
+
+  // The record the comment is on, for queries. Set together with its link:
+  // bookingId with bookingNoteId, assetId with noteId, auditSessionId with
+  // auditNoteId, locationId with locationNoteId.
+  bookingId      String?
+  assetId        String?
+  auditSessionId String?
+  locationId     String?
+
+  createdAt DateTime @default(now())
+
+  notifications Notification[]
+
+  @@index([mentionedUserId])
+  @@index([organizationId])
+  @@index([bookingId])
+  @@index([assetId])
+  @@index([auditSessionId])
+  @@index([locationId])
+}
+
+/// What a notification tells its recipient about.
+enum NotificationKind {
+  MENTION
+}
+
+/// One thing one person is told: their inbox row, its read state and its send
+/// log in one. Written in the same transaction as what it reports, so it
+/// exists even if the server stops right after.
+///
+/// Each kind points at its own source row through a nullable link
+/// (`mentionId` for MENTION); a CHECK constraint in migration
+/// 20261208120000_add_mentions_and_notifications requires the link its kind
+/// needs. The same migration creates two partial indexes Prisma cannot
+/// express: unread rows per recipient and workspace, and rows whose delivery
+/// job has not run.
+model Notification {
+  id   String           @id @default(cuid())
+  kind NotificationKind
+
+  // Plain column, no relation: the inbox reads it joined to the recipient's
+  // current membership.
+  organizationId String
+
+  // Plain column, for the same reason as `Mention.mentionedUserId`. The
+  // foreign key (ON DELETE CASCADE) is created by hand in the migration.
+  recipientUserId String
+
+  // Who caused it. Plain column, no relation, null for system notifications.
+  actorUserId String?
+
+  mention   Mention? @relation(fields: [mentionId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  mentionId String?
+
+  // Makes writing the same notification twice a no-op, e.g. `mention:<id>`.
+  dedupeKey String @unique
+
+  // When the recipient saw it. Null means unread.
+  readAt DateTime?
+
+  // When a delivery job handled this row, delivered or not: it re-checked the
+  // recipient and sent what they still get. Null means no job has finished
+  // with it; the sweep and the boot reconcile queue those rows again.
+  deliveryCheckedAt DateTime?
+
+  // When an email covering this row went out.
+  emailSentAt DateTime?
+
+  createdAt DateTime @default(now())
+
+  @@index([mentionId])
+  @@index([recipientUserId, organizationId, createdAt])
 }
 
 model Kit {

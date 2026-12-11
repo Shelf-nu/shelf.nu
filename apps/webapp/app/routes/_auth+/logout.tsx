@@ -2,7 +2,8 @@
  * Logout route.
  *
  * The action ends the Supabase session that owns the cookie's refresh token,
- * clears the session cookie and the list preference cookies, then redirects
+ * clears the session cookie, the list preference cookies and any waiting
+ * notice (`~/utils/flash-notice`), then redirects
  * to a same-origin path from the form (the login page by default). Ending the
  * server-side session is best-effort: signing out always succeeds for the
  * person in front of the browser.
@@ -15,6 +16,7 @@ import { z } from "zod";
 
 import { endSessionByRefreshToken } from "~/modules/auth/service.server";
 import { expireListPreferenceCookies } from "~/utils/cookies.server";
+import { expireFlashNoticeCookie } from "~/utils/flash-notice";
 import { assertIsPost, parseData, safeRedirect } from "~/utils/http.server";
 
 /**
@@ -39,10 +41,14 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
 
   context.destroySession();
-  // The next person on this browser starts with clean lists. The target comes
-  // from the form, so only same-origin paths are followed.
+  // The next person on this browser starts with clean lists and no notice
+  // meant for the person leaving. The target comes from the form, so only
+  // same-origin paths are followed.
   return redirect(safeRedirect(redirectTo, "/login"), {
-    headers: await expireListPreferenceCookies(request, { event: "sign-out" }),
+    headers: [
+      ...(await expireListPreferenceCookies(request, { event: "sign-out" })),
+      ["Set-Cookie", expireFlashNoticeCookie()],
+    ],
   });
 }
 
