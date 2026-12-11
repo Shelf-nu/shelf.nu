@@ -222,6 +222,70 @@ describe("useMentionMenu", () => {
     expect(submitted(editor.state.doc)).toBe("hi @[0]");
   });
 
+  describe("when the people arrive after the text was typed", () => {
+    /** An editor holding `text`, focused, whose people have not arrived. */
+    async function setupBeforeArrival(text: string) {
+      let arrive: () => void = () => {};
+      fetchMock.mockImplementation(
+        () =>
+          new Promise<Response>((resolve) => {
+            arrive = () => void answer().then(resolve);
+          })
+      );
+      const utils = await setup(text);
+      utils.editor.focus();
+      return {
+        ...utils,
+        /** Delivers the route's answer, with no editor update after it. */
+        arrive: () =>
+          act(async () => {
+            arrive();
+            await Promise.resolve();
+          }),
+      };
+    }
+
+    it("opens for a full name typed ahead of the list, and picks on Enter", async () => {
+      const { editor, hook, press, arrive } =
+        await setupBeforeArrival("hi @zoe ex");
+      expect(hook.result.current.mentionState).toBeNull();
+
+      await arrive();
+
+      expect(hook.result.current.mentionState?.query).toBe("zoe ex");
+      expect(hook.result.current.mentionOptions).toEqual([ZOE]);
+      expect(press("Enter")).toBe(true);
+      expect(submitted(editor.state.doc)).toBe("hi @[0]");
+    });
+
+    it("stays closed for the rest of a sentence", async () => {
+      const { hook, press, arrive } = await setupBeforeArrival("hi @zoe is");
+
+      await arrive();
+
+      expect(hook.result.current.mentionState).toBeNull();
+      expect(press("Enter")).toBe(false);
+    });
+
+    it("stays closed for an @ the person closed with Escape", async () => {
+      const { hook, press, arrive } = await setupBeforeArrival("hi @zoe");
+      expect(press("Escape")).toBe(true);
+
+      await arrive();
+
+      expect(hook.result.current.mentionState).toBeNull();
+    });
+
+    it("stays closed in an editor that does not have focus", async () => {
+      const { editor, hook, arrive } = await setupBeforeArrival("hi @zoe ex");
+      editor.dom.blur();
+
+      await arrive();
+
+      expect(hook.result.current.mentionState).toBeNull();
+    });
+  });
+
   it("closes at the space when the text after @ is the rest of a sentence", async () => {
     const { editor, hook, press } = await setup("hi @zoe is");
 
