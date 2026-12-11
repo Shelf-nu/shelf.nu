@@ -219,7 +219,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
 }
 
 export default function NotificationsPage() {
-  const { items } = useLoaderData<typeof loader>();
+  const { items, isFirstPage } = useLoaderData<typeof loader>();
 
   return (
     <>
@@ -229,7 +229,10 @@ export default function NotificationsPage() {
       <ListContentWrapper className="mb-4">
         <NewNotificationsButton />
         <div className="-mx-4 overflow-hidden border border-gray-200 bg-white md:mx-0 md:rounded">
-          {items.length === 0 ? (
+          {/* The true empty state is the newest page only. An older page can
+              come back empty when its rows were deleted, and then the pager
+              must still offer the way back to the newest page. */}
+          {items.length === 0 && isFirstPage ? (
             <EmptyState
               customContent={{
                 title: "No notifications yet",
@@ -238,17 +241,23 @@ export default function NotificationsPage() {
             />
           ) : (
             <>
-              {/* A plain list, so screen readers announce "list, N items". */}
-              <ul
-                aria-label="Notifications"
-                className="divide-y divide-gray-200"
-              >
-                {items.map((item) => (
-                  <li key={item.id}>
-                    <NotificationRow item={item} />
-                  </li>
-                ))}
-              </ul>
+              {items.length > 0 ? (
+                /* A plain list, so screen readers announce "list, N items". */
+                <ul
+                  aria-label="Notifications"
+                  className="divide-y divide-gray-200"
+                >
+                  {items.map((item) => (
+                    <li key={item.id}>
+                      <NotificationRow item={item} />
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="px-4 py-6 text-sm text-gray-600">
+                  No notifications on this page.
+                </p>
+              )}
               <InboxPagination />
             </>
           )}
@@ -282,9 +291,8 @@ export function NewNotificationsButton() {
  * The page size is the same choice as on the other lists.
  */
 function InboxPagination() {
-  const { nextCursor, isFirstPage, items } = useLoaderData<typeof loader>();
+  const { nextCursor, isFirstPage } = useLoaderData<typeof loader>();
   const [searchParams] = useSearchParams();
-  if (items.length === 0) return null;
 
   const olderParams = new URLSearchParams(searchParams);
   if (nextCursor) olderParams.set("cursor", nextCursor);
