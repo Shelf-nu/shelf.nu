@@ -58,6 +58,7 @@ import type { OrgValidationTxClient } from "~/utils/org-validation.server";
 import { rolesWhere } from "~/utils/permissions/role-access";
 import { QueueNames, scheduler } from "~/utils/scheduler.server";
 import { resolveUserDisplayName } from "~/utils/user";
+import type { NotificationsChangeReason } from "./live-update";
 import { publishNotificationsChanged } from "./live-update.server";
 import {
   canBeMentioned,
@@ -328,10 +329,14 @@ export async function createMentionNotifications(
  * decided whether the row is delivered.
  *
  * @param notificationIds - Ids returned by the function that wrote the rows
+ * @param options.announce - `created` for rows just written by their action
+ *   (the inbox may show them as new); `updated` for rows that were already in
+ *   the inbox and are only being queued again by reconciliation
  * @returns How many rows were handed to the queue
  */
 export async function queueNotifications(
-  notificationIds: readonly string[]
+  notificationIds: readonly string[],
+  { announce = "created" }: { announce?: NotificationsChangeReason } = {}
 ): Promise<number> {
   const ids = [...new Set(notificationIds)];
   if (ids.length === 0) return 0;
@@ -352,7 +357,7 @@ export async function queueNotifications(
   }
   // The rows are committed whether or not the queue write works, so their
   // recipients' counts change now either way.
-  await announceNotifications(ids);
+  await announceNotifications(ids, announce);
   try {
     await scheduler.insert(jobs);
     return ids.length;
@@ -375,9 +380,11 @@ export async function queueNotifications(
  * tab's count stale until its next page load.
  *
  * @param notificationIds - Rows that were just written
+ * @param reason - `created` for a new arrival; `updated` for a reconciled row
  */
 async function announceNotifications(
-  notificationIds: readonly string[]
+  notificationIds: readonly string[],
+  reason: NotificationsChangeReason
 ): Promise<void> {
   if (notificationIds.length === 0) return;
   try {
@@ -394,7 +401,7 @@ async function announceNotifications(
       publishNotificationsChanged({
         userId: recipientUserId,
         organizationId,
-        reason: "created",
+        reason,
       });
     }
   } catch (cause) {
@@ -451,7 +458,12 @@ export async function reconcileUnqueuedNotifications({
       if (rows.length === 0) break;
 
       scanned += rows.length;
-      queued += await queueNotifications(rows.map(({ id }) => id));
+      // The rows were written earlier and may already be in the inbox, so
+      // their recipients are told of an update, not of a new arrival.
+      queued += await queueNotifications(
+        rows.map(({ id }) => id),
+        { announce: "updated" }
+      );
       cursor = rows[rows.length - 1].id;
       if (rows.length < RECONCILE_BATCH_SIZE) break;
     }
