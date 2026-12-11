@@ -21,10 +21,11 @@
  * @see {@link file://./text-with-links.tsx}
  * @see {@link file://../../lib/link-actions.ts} `openLink`, `showLinkMenu`
  */
+import type { NoteRun } from "@/lib/note-runs";
 import { memo, useMemo } from "react";
 import { Platform, Text } from "react-native";
 import type { StyleProp, TextStyle } from "react-native";
-import { segmentText, type TextSegment } from "@shelf/links";
+import { segmentText } from "@shelf/links";
 import { LINK_HINT, useLinkHandlers } from "@/lib/link-actions";
 import { findTextLinks } from "@/lib/text-links";
 import { createStyles } from "@/lib/create-styles";
@@ -59,7 +60,7 @@ export const LinkedText = memo(function LinkedText({
   testID,
 }: {
   text?: string;
-  segments?: readonly TextSegment[];
+  segments?: readonly NoteRun[];
   style?: StyleProp<TextStyle>;
   numberOfLines?: number;
   selectable?: boolean;
@@ -106,6 +107,12 @@ export const LinkedText = memo(function LinkedText({
           >
             {segment.text}
           </Text>
+        ) : segment.type === "mention" ? (
+          // A mention stands apart like the web's chip; it is not a link.
+          // why: runs come from one string and never reorder
+          <Text key={index} style={styles.mention}>
+            {segment.text}
+          </Text>
         ) : (
           segment.text
         )
@@ -118,4 +125,11 @@ const useStyles = createStyles((colors) => ({
   // why: underlined as well as orange, so a link is not told apart by
   // colour alone (WCAG 1.4.1); an underline leaves the line metrics alone.
   link: { color: colors.primaryText, textDecorationLine: "underline" },
+  // The theme's blue info pair, as the web's mention chip is blue; the
+  // weight sets it apart without relying on colour alone (WCAG 1.4.1).
+  mention: {
+    color: colors.inCustody,
+    backgroundColor: colors.inCustodyBg,
+    fontWeight: "600",
+  },
 }));

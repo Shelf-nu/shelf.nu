@@ -182,6 +182,14 @@ function bookingUrl({ bookingId, organizationId }: BookingPushContext) {
   return `/bookings/${bookingId}?orgId=${organizationId}`;
 }
 
+/**
+ * The booking's activity, where a mention's comment is read. A companion
+ * build that knows no activity screen opens the booking itself for it.
+ */
+function bookingActivityUrl({ bookingId, organizationId }: BookingPushContext) {
+  return `/bookings/${bookingId}/activity?orgId=${organizationId}`;
+}
+
 /** The bookings list, for a booking whose page the reader cannot open. */
 function bookingsListUrl({ organizationId }: BookingPushContext) {
   return `/bookings?orgId=${organizationId}`;
@@ -295,13 +303,13 @@ export const PUSH_MESSAGES: {
       ? `💬 ${c.groupName} were mentioned (${c.bookingName})`
       : `💬 You were mentioned (${c.bookingName})`,
     body: `${c.authorName} mentioned ${c.groupName ?? "you"} in a comment.`,
-    // The comment itself when it is known, else the booking.
+    // The comment itself when it is known, else the booking's activity.
     url: c.noteId
       ? bookingCommentPath({
           bookingId: c.bookingId,
           noteId: c.noteId,
           organizationId: c.organizationId,
         })
-      : bookingUrl(c),
+      : bookingActivityUrl(c),
   }),
 };

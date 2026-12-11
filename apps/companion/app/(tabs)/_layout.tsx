@@ -7,6 +7,7 @@ import InactiveWorkspaceScreen from "@/components/inactive-workspace-screen";
 import { contentColumnLayout } from "@/components/content-column";
 import { useAuth } from "@/lib/auth-context";
 import { TAB_WITHOUT_BUTTON } from "@/lib/tab-without-button";
+import { NotificationsBell } from "@/components/notifications-bell";
 import { useTheme } from "@/lib/theme-context";
 import { useOrg } from "@/lib/org-context";
 import { fontSize } from "@/lib/constants";
@@ -20,11 +21,15 @@ import { tabShowsInactiveScreen } from "@/lib/workspace-access";
  * too), and the scanner's camera uses the whole window.
  */
 const COLUMN_LAYOUT = contentColumnLayout({
-  only: ["home", "custody"],
+  only: ["home", "custody", "notifications"],
 });
 
 /** Tabs that draw a header of their own above the screen. */
-const TABS_WITH_HEADER: ReadonlySet<string> = new Set(["home", "custody"]);
+const TABS_WITH_HEADER: ReadonlySet<string> = new Set([
+  "home",
+  "custody",
+  "notifications",
+]);
 
 /**
  * Shows the inactive-workspace screen in place of a tab while the open
@@ -135,6 +140,8 @@ export default function TabLayout() {
         options={{
           title: "Home",
           tabBarAccessibilityLabel: "Home",
+          // Opens the Notifications inbox, with the unread count.
+          headerRight: () => <NotificationsBell />,
           tabBarIcon: ({ color, size }) => (
             <Ionicons name="home-outline" size={size} color={color as string} />
           ),
@@ -193,6 +200,13 @@ export default function TabLayout() {
         options={{
           ...TAB_WITHOUT_BUTTON,
           title: "Custody",
+        }}
+      />
+      <Tabs.Screen
+        name="notifications"
+        options={{
+          ...TAB_WITHOUT_BUTTON,
+          title: "Notifications",
         }}
       />
       <Tabs.Screen

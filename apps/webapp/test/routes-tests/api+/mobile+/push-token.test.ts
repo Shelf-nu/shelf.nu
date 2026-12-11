@@ -101,6 +101,26 @@ describe("POST /api/mobile/push-token", () => {
     ]);
   });
 
+  it("keeps the channels the server sends on and drops names it does not know", async () => {
+    const result = await call(
+      "POST",
+      {
+        token: TOKEN,
+        platform: "ANDROID",
+        channels: ["bookings", "mentions", "default", "somethingNew"],
+      },
+      "user-a"
+    );
+
+    expect(result).toEqual({ status: 200, body: { ok: true } });
+    expect(pushStore.pushTokens).toEqual([
+      expect.objectContaining({
+        token: TOKEN,
+        channels: ["bookings", "mentions"],
+      }),
+    ]);
+  });
+
   it("moves a token registered by user A to user B", async () => {
     await call("POST", { token: TOKEN, platform: "IOS" }, "user-a");
 

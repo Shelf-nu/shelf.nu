@@ -313,7 +313,7 @@ describe("mention push link", () => {
     );
   });
 
-  it("opens the booking when the comment is not known", () => {
+  it("opens the booking's activity when the comment is not known", () => {
     const message = PUSH_MESSAGES.BOOKING_MENTION({
       ...BOOKING,
       authorName: "ZZ Author",
@@ -321,7 +321,7 @@ describe("mention push link", () => {
     });
 
     expect(message.url).toBe(
-      `/bookings/${BOOKING.bookingId}?orgId=${BOOKING.organizationId}`
+      `/bookings/${BOOKING.bookingId}/activity?orgId=${BOOKING.organizationId}`
     );
   });
 });

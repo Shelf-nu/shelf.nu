@@ -35,9 +35,15 @@ export type ResourceName =
 
 /**
  * A matched resource path. `id` is the second segment (the third for
- * `/assets/kits/:id`), or null for the resource's list.
+ * `/assets/kits/:id`), or null for the resource's list. `section` is set
+ * only for a part of a record the app has its own screen for: a booking's
+ * activity (`/bookings/:id/activity`).
  */
-export type ResourcePath = { resource: ResourceName; id: string | null };
+export type ResourcePath = {
+  resource: ResourceName;
+  id: string | null;
+  section?: "activity";
+};
 
 /**
  * The shape every record id in a link must have: letters, digits, `_` and
@@ -70,6 +76,7 @@ export const LINK_ID_PARAMS: readonly string[] = [
   "auditId",
   "bookingId",
   "orgId",
+  "comment",
 ];
 
 /**
@@ -137,7 +144,8 @@ export function splitLinkUrl(url: string): {
  *   open the create screen)
  * - `kits/:id` and `assets/kits/:id` name a kit, which lives in the assets
  *   stack
- * - `bookings/:id` and `audits/:id` and deeper name a booking or an audit
+ * - `bookings/:id` and `audits/:id` and deeper name a booking or an audit;
+ *   `bookings/:id/activity` names the booking's activity (`section`)
  * - `qr/:id` names a scanned code, which only an API call can resolve
  * - `scanner` and `scan` name the scanner
  * - a resource without an id names its list
@@ -188,8 +196,14 @@ function matchSegments(segments: readonly string[]): ResourcePath | null {
     case "assets":
       if (id === "kits") return { resource: "kits", id: nestedId };
       return { resource: "assets", id };
-    case "kits":
     case "bookings":
+      // A booking's activity has its own screen; any other deeper path
+      // names the booking itself.
+      if (id !== null && nestedId === "activity") {
+        return { resource, id, section: "activity" };
+      }
+      return { resource, id };
+    case "kits":
     case "audits":
     case "qr":
       return { resource, id };
@@ -211,7 +225,8 @@ function matchSegments(segments: readonly string[]): ResourcePath | null {
  *
  * - `assets/:id` and deeper open the asset (`assets/new` the create screen)
  * - `kits/:id` and `assets/kits/:id` open the kit, `kits` the kits list
- * - `bookings` and `audits` open the detail or the list
+ * - `bookings` and `audits` open the detail or the list;
+ *   `bookings/:id/activity` opens the booking's activity
  * - `qr/:id` maps to `/`: only an API call can tell an asset from a kit, so
  *   `useDeepLinkHandler` (`lib/deep-links.ts`) resolves it from the URL
  * - `scanner` and `scan` open the scanner
@@ -233,7 +248,7 @@ export function nativeRouteForLink(url: string): string {
   // screen from it, and that screen would read the query.
   if (!queryIdsArePlain(query)) return "/";
   if (!match) return url;
-  const { resource, id } = match;
+  const { resource, id, section } = match;
   const withQuery = (route: string) => (query ? `${route}?${query}` : route);
 
   switch (resource) {
@@ -242,6 +257,16 @@ export function nativeRouteForLink(url: string): string {
     case "kits":
       return withQuery(id ? `/assets/kits/${id}` : "/assets/kits");
     case "bookings":
+      if (id && section === "activity") {
+        // The activity screen reads the booking from `id`, so the path's
+        // booking is the only `id`: one in the link's own query is dropped
+        // (a repeated key reaches the screen as a list, naming no booking).
+        // The rest of the link's query follows.
+        const rest = new URLSearchParams(query);
+        rest.delete("id");
+        const tail = rest.toString();
+        return `/bookings/activity?id=${id}${tail ? `&${tail}` : ""}`;
+      }
       return withQuery(id ? `/bookings/${id}` : "/bookings");
     case "audits":
       return withQuery(id ? `/audits/${id}` : "/audits");

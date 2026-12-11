@@ -19,12 +19,12 @@
  * copy only names the Android channels and the settings rows. Extraction
  * target: a pure `packages/*` push module (none yet).
  *
- * The server has one category this copy leaves out on purpose: `mentions`
- * (a mention in a comment). It has no settings row here and no channel of its
- * own; the server sends it on the `bookings` channel
- * (`PUSH_ANDROID_CHANNELS`), and the preferences endpoint returns its switch
- * as an extra `mentions` key that this app does not read. A tap routes like
- * any other push, because `category` does not affect where a tap goes.
+ * Every category is also an Android channel this app creates
+ * (`registration.ts`) and reports at registration. The server sends a
+ * category on its own channel only to a phone that reported it, and on the
+ * category's fallback channel (`PUSH_ANDROID_CHANNELS`, `mentions` falls back
+ * to `bookings`) to any other, so a build without a channel never misses a
+ * push sent on it.
  *
  * Pure on purpose (no React Native, Expo or `@/` imports) so `node:test` can
  * load it.
@@ -33,6 +33,7 @@
  * @see {@link file://./handlers.ts} where a tap is routed
  * @see {@link file://../resource-path.ts} the shared path allowlist
  */
+import { bookingActivityHref, readLinkedCommentId } from "../comment-link";
 import {
   matchResourcePath,
   splitLinkUrl,
@@ -44,6 +45,7 @@ export const PUSH_CATEGORIES = [
   "bookings",
   "audits",
   "stockAndReminders",
+  "mentions",
 ] as const;
 
 /** A kind of push a person can switch off on its own. */
@@ -101,7 +103,7 @@ export const NOT_A_DETAIL: Record<
 > = {
   assets: ["new", "edit", "link-qr"],
   kits: [],
-  bookings: ["new", "edit", "add-assets", "scan"],
+  bookings: ["new", "edit", "add-assets", "scan", "activity"],
   audits: ["scan", "asset", "kit"],
 };
 
@@ -110,15 +112,23 @@ export const NOT_A_DETAIL: Record<
  * (or a tapped Shelf link, see `../open-link.ts`) must not open it.
  *
  * @param path - The resource and id `matchResourcePath` read.
+ * @param query - The link's query string, without its `?`. Only a booking's
+ *   activity reads it: its `comment` opens the activity at that comment.
  * @returns The tab and nested route to open, or null.
  */
-export function toDestination({
-  resource,
-  id,
-}: ResourcePath): PushDestination | null {
+export function toDestination(
+  { resource, id, section }: ResourcePath,
+  query = ""
+): PushDestination | null {
   switch (resource) {
     case "bookings":
       if (id && NOT_A_DETAIL.bookings.includes(id)) return null;
+      if (id && section === "activity") {
+        return {
+          tabRoot: "/(tabs)/bookings",
+          href: bookingActivityHref(id, readLinkedCommentId(query)),
+        };
+      }
       return {
         tabRoot: "/(tabs)/bookings",
         href: id ? `/(tabs)/bookings/${id}` : null,
@@ -155,6 +165,9 @@ export function toDestination({
  * `organizationId` are read; `category` does not affect where a tap goes.
  *
  * - `/bookings/:id` opens the booking
+ * - `/bookings/:id/activity` opens the booking's activity (a mention push),
+ *   which marks the reader's notifications about it read once it shows; with
+ *   `?comment=<noteId>` it opens at that comment
  * - `/audits/:id`, `/audits/:id/overview` and deeper open the audit
  * - `/assets/:id` and deeper open the asset
  * - `/assets/kits/:id` and `/kits/:id` open the kit
@@ -175,7 +188,7 @@ export function resolvePushRoute(data: unknown): PushRoute | null {
 
   const { segments, query } = splitLinkUrl(url);
   const match = matchResourcePath(segments);
-  const destination = match && toDestination(match);
+  const destination = match && toDestination(match, query);
   if (!destination) return null;
 
   const organizationId =

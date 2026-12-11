@@ -27,8 +27,51 @@ import type {
   BookingTagsResponse,
   CalendarBookingsResponse,
 } from "./types";
+import {
+  readAnswer,
+  readBookingActivity,
+  readBookingComment,
+  readMentionCandidates,
+} from "./mention-payloads";
 
 export const bookingsApi = {
+  /** A booking's comments and system notes, newest first. */
+  bookingActivity: async (bookingId: string, orgId: string) =>
+    readAnswer(
+      await apiFetch<unknown>(mobilePaths.bookingActivity(bookingId, orgId)),
+      readBookingActivity
+    ),
+
+  /**
+   * Writes a comment on a booking. `content` holds a placeholder (`@[0]`)
+   * for each mention and `mentions[n]` the id it stands for, as built by
+   * `buildCommentSubmission` (`lib/mentions.ts`).
+   */
+  addBookingComment: async (
+    bookingId: string,
+    orgId: string,
+    comment: { content: string; mentions: string[] }
+  ) =>
+    readAnswer(
+      await apiFetch<unknown>(mobilePaths.bookingActivity(bookingId, orgId), {
+        method: "POST",
+        body: JSON.stringify(comment),
+        // why: not retried. Each call writes a comment and notifies the
+        // people it mentions, so a retried request could do both twice.
+        retry: false,
+      }),
+      readBookingComment
+    ),
+
+  /** Who the caller may mention in a comment on the booking. */
+  bookingMentionCandidates: async (bookingId: string, orgId: string) =>
+    readAnswer(
+      await apiFetch<unknown>(
+        mobilePaths.bookingMentionCandidates(bookingId, orgId)
+      ),
+      readMentionCandidates
+    ),
+
   /**
    * Bookings overlapping a date window, for the calendar view. Ranges are
    * inclusive on both ends; the server caps the window it will answer.

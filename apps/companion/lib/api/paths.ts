@@ -177,6 +177,26 @@ export const mobilePaths = {
     })}`,
 
   /**
+   * @param bookingId - The booking whose activity to read or comment on
+   * @param orgId - The active workspace
+   * @returns The booking activity path
+   */
+  bookingActivity: (bookingId: string, orgId: string) =>
+    `/api/mobile/bookings/${pathSegment(bookingId)}/activity${query({
+      orgId,
+    })}`,
+
+  /**
+   * @param bookingId - The booking the comment is on
+   * @param orgId - The active workspace
+   * @returns The path listing who the caller may mention there
+   */
+  bookingMentionCandidates: (bookingId: string, orgId: string) =>
+    `/api/mobile/bookings/${pathSegment(bookingId)}/mention-candidates${query({
+      orgId,
+    })}`,
+
+  /**
    * @param kitId - The kit to read
    * @param orgId - The active workspace
    * @returns The kit detail path

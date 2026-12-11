@@ -15,7 +15,7 @@
  * @see {@link file://./paragraph-links.test.ts}
  */
 
-import type { TextSegment } from "@shelf/links";
+import type { NoteRun } from "./note-runs";
 import { linkChip, type LinkChipModel } from "./custom-field-links";
 import { isExternalLink } from "./open-link";
 
@@ -42,7 +42,7 @@ function showsItsUrl(run: { text: string; url: string }): boolean {
  * @returns The chips and whether the chip stands in for the whole text.
  */
 export function paragraphLinks(
-  runs: readonly TextSegment[],
+  runs: readonly NoteRun[],
   serverUrl: string
 ): ParagraphLinks {
   const seen = new Set<string>();

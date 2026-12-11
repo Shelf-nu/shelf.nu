@@ -2206,6 +2206,12 @@ export type RegisterPushTokenPayload = {
   deviceName: string | null;
   /** This build's version, at most 20 characters; null when unknown. */
   appVersion: string | null;
+  /**
+   * The Android notification channels this app created, by id. The server
+   * sends a category on its own channel only when it is listed here. Empty
+   * on iOS.
+   */
+  channels: string[];
 };
 
 /** Answer of both `POST` and `DELETE /api/mobile/push-token`. */
@@ -2229,3 +2235,132 @@ export type NotificationPreferencesResponse = {
 export type UpdateNotificationPreferencesResponse = {
   preferences: NotificationPreferences;
 };
+
+// ── Mentions and the notifications inbox ───────────────
+//
+// Sample answers of every route below live in `./contracts/mentions.json`,
+// which the webapp's route tests also read: change a route's payload and the
+// sample together.
+
+/** One run of a comment's text: words, or one mention ("@Name", "@Admins"). */
+export type ActivityTextRun = { type: "text" | "mention"; text: string };
+
+/**
+ * One note of a booking's activity.
+ *
+ * @see {@link file://../../../webapp/app/routes/api+/mobile+/bookings.$bookingId.activity.ts}
+ */
+export type BookingActivityNote = {
+  id: string;
+  /** Stored Markdoc; read for a system note, whose link tags open screens. */
+  content: string;
+  /**
+   * A comment's display text as text and mention runs: the plain text the
+   * server's `sanitizeNoteContent` gives the inbox and email, split at each
+   * mention. Null for a system note.
+   */
+  runs: ActivityTextRun[] | null;
+  type: "COMMENT" | "UPDATE";
+  createdAt: string;
+  /**
+   * The note's author; null for a system note, and for a comment whose
+   * author's account no longer exists.
+   */
+  user: {
+    id: string;
+    displayName: string | null;
+    firstName: string | null;
+    lastName: string | null;
+  } | null;
+};
+
+/** Answer of `GET /api/mobile/bookings/:bookingId/activity`. */
+export type BookingActivityResponse = {
+  /** Newest first. */
+  notes: BookingActivityNote[];
+  /** The caller's unread notifications about this booking. */
+  unreadMentions: number;
+  /** Whether the caller may write a comment here. */
+  canComment: boolean;
+};
+
+/** Answer of `POST /api/mobile/bookings/:bookingId/activity`. */
+export type BookingCommentResponse = { note: { id: string } };
+
+/** A person the "@" picker offers. */
+export type MentionCandidateUser = { id: string; name: string };
+
+/** A group the "@" picker offers; `id` is what is submitted (`group:admins`). */
+export type MentionCandidateGroup = {
+  id: string;
+  name: string;
+  description: string;
+};
+
+/**
+ * Answer of `GET /api/mobile/bookings/:bookingId/mention-candidates`.
+ *
+ * @see {@link file://../../../webapp/app/routes/api+/mobile+/bookings.$bookingId.mention-candidates.ts}
+ */
+export type MentionCandidatesResponse = {
+  users: MentionCandidateUser[];
+  /** Empty when no group would reach anyone on this booking. */
+  groups: MentionCandidateGroup[];
+};
+
+/** One row of the Notifications inbox. */
+export type NotificationItem = {
+  id: string;
+  unread: boolean;
+  createdAt: string;
+  /** Who mentioned the reader. */
+  actorName: string;
+  /**
+   * The group the comment reached them through ("Admins"), else null. Only
+   * set while `booking` is.
+   */
+  groupName: string | null;
+  /**
+   * The booking the comment is on and the comment's note id (null when the
+   * row names no comment), while the reader may read its activity; null
+   * when they may not or it is gone.
+   */
+  booking: { id: string; name: string; noteId: string | null } | null;
+  /** Short plain text; only set while `booking` is. */
+  excerpt: string | null;
+};
+
+/**
+ * Answer of `GET /api/mobile/notifications`.
+ *
+ * @see {@link file://../../../webapp/app/routes/api+/mobile+/notifications.ts}
+ */
+export type NotificationsResponse = {
+  items: NotificationItem[];
+  perPage: number;
+  totalItems: number;
+  /** Pass as `cursor` for the next, older page; null on the last page. */
+  nextCursor: string | null;
+  unreadCount: number;
+  /**
+   * When the server read this page (epoch ms, server clock). Send the newest
+   * page's value with mark all, so a row that arrived later stays unread.
+   */
+  listedAt: number;
+};
+
+/**
+ * Answer of `POST /api/mobile/notifications` with `intent: "open"`: the
+ * booking whose activity to open and the comment to show there, both null
+ * when the row leads nowhere.
+ */
+export type OpenNotificationResponse = {
+  bookingId: string | null;
+  noteId: string | null;
+};
+
+/** Answer of the inbox calls that mark rows read. */
+export type MarkedNotificationsResponse = { marked: number };
+
+/** Answer of `GET /api/mobile/notifications/unread-count`. */
+export type UnreadNotificationCountResponse = { unreadCount: number };

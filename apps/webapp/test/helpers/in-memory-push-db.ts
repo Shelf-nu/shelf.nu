@@ -29,6 +29,8 @@ export interface FakePushTokenRow {
   platform: DevicePlatform;
   deviceName: string | null;
   appVersion: string | null;
+  /** The Android channels the app reported creating. */
+  channels: string[];
   lastSeenAt: Date;
   disabledAt: Date | null;
 }
@@ -124,6 +126,7 @@ export function seedPushToken(
     platform: "IOS",
     deviceName: null,
     appVersion: null,
+    channels: [],
     lastSeenAt: new Date("2026-01-01T00:00:00Z"),
     disabledAt: null,
     ...row,
@@ -368,6 +371,7 @@ export const pushDb = {
         disabledAt: null,
         deviceName: null,
         appVersion: null,
+        channels: [],
         ...defined(create),
       } as FakePushTokenRow;
       pushStore.pushTokens.push(row);

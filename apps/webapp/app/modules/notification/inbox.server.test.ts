@@ -198,6 +198,7 @@ describe("getNotificationInbox", () => {
           id: "booking-1",
           name: "ZZ Camera kit",
           // The exact comment, inside the app, so no workspace in the link.
+          noteId: "note-n-2",
           path: "/bookings/booking-1/activity?comment=note-n-2",
         },
         excerpt: "Can you check this, @Rey R.?",
@@ -441,6 +442,8 @@ describe("openNotification", () => {
 
     expect(await open()).toEqual({
       path: "/bookings/booking-1/activity?comment=note-1",
+      bookingId: "booking-1",
+      noteId: "note-1",
     });
     expect(db.notification.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -467,7 +470,11 @@ describe("openNotification", () => {
     // A draft is visible only to its creator, whatever the reader's role.
     arrange({ booking: { ...RESERVED_BOOKING, status: "DRAFT" } });
 
-    expect(await open()).toEqual({ path: null });
+    expect(await open()).toEqual({
+      path: null,
+      bookingId: null,
+      noteId: null,
+    });
     expect(db.notification.updateMany).toHaveBeenCalled();
   });
 
@@ -478,13 +485,19 @@ describe("openNotification", () => {
 
     expect(await open()).toEqual({
       path: "/bookings/booking-1/activity?comment=note-1",
+      bookingId: "booking-1",
+      noteId: "note-1",
     });
   });
 
   it("answers no booking, but still marks the row read, once the caller may not read its activity", async () => {
     arrange({ roles: [OrganizationRoles.BASE] });
 
-    expect(await open()).toEqual({ path: null });
+    expect(await open()).toEqual({
+      path: null,
+      bookingId: null,
+      noteId: null,
+    });
     expect(db.notification.updateMany).toHaveBeenCalled();
   });
 
@@ -492,7 +505,11 @@ describe("openNotification", () => {
     vi.mocked(db.notification.findFirst).mockResolvedValue(null);
     vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 0 });
 
-    expect(await open()).toEqual({ path: null });
+    expect(await open()).toEqual({
+      path: null,
+      bookingId: null,
+      noteId: null,
+    });
     expect(db.booking.findFirst).not.toHaveBeenCalled();
   });
 });

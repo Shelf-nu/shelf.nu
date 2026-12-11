@@ -29,6 +29,7 @@ import {
   bookingApprovalView,
 } from "@/lib/booking-approval-view";
 import { pushIntoTab } from "@/lib/navigation";
+import { useMentionsSupport } from "@/hooks/use-mentions-support";
 import { formatPersonName } from "@/lib/person-name";
 import { TagChip } from "@/components/tag-chip";
 import {
@@ -162,6 +163,7 @@ export default function BookingDetailRoute() {
 function BookingDetailScreen({ id }: { id: string }) {
   const router = useRouter();
   const { currentOrg } = useOrg();
+  const mentionsSupport = useMentionsSupport();
   // Current auth user — the booking's creator/custodian ids are compared
   // against it to mirror the server's ownership gate for restricted roles.
   const { user } = useAuth();
@@ -2089,6 +2091,46 @@ function BookingDetailScreen({ id }: { id: string }) {
                 ) : null}
               </View>
 
+              {/* The booking's comments and system notes, on their own
+                  screen. Hidden without bookingNote:read (the activity route
+                  refuses it on the server either way) and on a server
+                  without the activity route. */}
+              {mentionsSupport === "supported" &&
+              userHasPermission({
+                roles: currentOrg?.roles,
+                workspace: currentOrg,
+                entity: "bookingNote",
+                action: "read",
+              }) ? (
+                <TouchableOpacity
+                  style={styles.activityRow}
+                  onPress={() =>
+                    router.push(
+                      `/(tabs)/bookings/activity?id=${encodeURIComponent(
+                        booking.id
+                      )}`
+                    )
+                  }
+                  accessibilityRole="button"
+                  accessibilityLabel="Activity and comments"
+                  testID="booking-activity-link"
+                >
+                  <Ionicons
+                    name="chatbubbles-outline"
+                    size={16}
+                    color={colors.primaryText}
+                  />
+                  <Text style={styles.activityRowText}>
+                    Activity and comments
+                  </Text>
+                  <Ionicons
+                    name="chevron-forward"
+                    size={16}
+                    color={colors.muted}
+                  />
+                </TouchableOpacity>
+              ) : null}
+
               {/* Each chip carries its tag's colour as well as its name, so
                   the phone tells two tags apart the way web does. */}
               {booking.tags?.length ? (
@@ -3221,6 +3263,25 @@ const useStyles = createStyles((colors, shadows) => ({
     fontSize: fontSize.sm,
     color: colors.foreground,
     fontWeight: "500",
+  },
+  activityRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+    marginTop: spacing.md,
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.md,
+    borderRadius: borderRadius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.white,
+    minHeight: 44,
+  },
+  activityRowText: {
+    flex: 1,
+    fontSize: fontSize.base,
+    fontWeight: "500",
+    color: colors.foreground,
   },
 
   // Status badges

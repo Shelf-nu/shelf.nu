@@ -38,6 +38,43 @@ test("a booking push opens the booking in the Bookings tab", () => {
   });
 });
 
+test("a mention push opens the booking's activity in the mention's workspace", () => {
+  assert.deepEqual(
+    resolvePushRoute(
+      payload({
+        url: "/bookings/bk_1/activity?orgId=org_b",
+        category: "mentions",
+        organizationId: "org_b",
+      })
+    ),
+    {
+      tabRoot: "/(tabs)/bookings",
+      href: "/(tabs)/bookings/activity?id=bk_1",
+      organizationId: "org_b",
+    }
+  );
+});
+
+test("a mention push from a server that links the booking itself opens the booking", () => {
+  assert.deepEqual(
+    resolvePushRoute(
+      payload({ url: "/bookings/bk_1?orgId=org_a", category: "mentions" })
+    ),
+    {
+      tabRoot: "/(tabs)/bookings",
+      href: "/(tabs)/bookings/bk_1",
+      organizationId: "org_a",
+    }
+  );
+});
+
+test("the activity screen's own name is never read as a booking id", () => {
+  assert.equal(
+    resolvePushRoute(payload({ url: "/bookings/activity?orgId=org_a" })),
+    null
+  );
+});
+
 test("an audit push opens the audit, from its overview path or its bare path", () => {
   const expected = {
     tabRoot: "/(tabs)/audits",
@@ -97,16 +134,29 @@ test("the workspace comes from ?orgId= when the payload has no organizationId", 
   );
 });
 
-test("a mention push that names its comment still opens the booking", () => {
+test("a mention push that names its comment opens the activity at that comment", () => {
   // The web builds `/bookings/:id/activity?comment=<noteId>&orgId=`
-  // (`bookingCommentPath`); the phone opens the booking.
+  // (`bookingCommentPath`).
   assert.deepEqual(
     resolvePushRoute({
       url: "/bookings/bk_1/activity?comment=note_1&orgId=org_b",
     }),
     {
       tabRoot: "/(tabs)/bookings",
-      href: "/(tabs)/bookings/bk_1",
+      href: "/(tabs)/bookings/activity?id=bk_1&comment=note_1",
+      organizationId: "org_b",
+    }
+  );
+});
+
+test("a comment link whose comment is not a plain id opens the activity top", () => {
+  assert.deepEqual(
+    resolvePushRoute({
+      url: "/bookings/bk_1/activity?comment=..%2Fsettings&orgId=org_b",
+    }),
+    {
+      tabRoot: "/(tabs)/bookings",
+      href: "/(tabs)/bookings/activity?id=bk_1",
       organizationId: "org_b",
     }
   );

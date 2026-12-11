@@ -1,0 +1,76 @@
+{
+  "$comment": "Sample answers of the mobile mention and notification routes. Both sides read this file: the webapp route tests check each route emits this shape, and the companion tests feed it to the code that reads it. Change a route's payload and this file together.",
+  "bookingActivity": {
+    "notes": [
+      {
+        "id": "note-2",
+        "content": "Can you check **this**, {% mention id=\"user-2\" /%}? Typed: @\\[0\\]. Also {% mention group=\"admins\" /%}",
+        "runs": [
+          { "type": "text", "text": "Can you check this, " },
+          { "type": "mention", "text": "@ZZ Reader" },
+          { "type": "text", "text": "? Typed: @[0]. Also " },
+          { "type": "mention", "text": "@Admins" }
+        ],
+        "type": "COMMENT",
+        "createdAt": "2026-12-09T10:00:00.000Z",
+        "user": {
+          "id": "user-1",
+          "displayName": "ZZ Author",
+          "firstName": "Zed",
+          "lastName": "Author"
+        }
+      },
+      {
+        "id": "note-1",
+        "content": "Booking was reserved",
+        "runs": null,
+        "type": "UPDATE",
+        "createdAt": "2026-12-08T10:00:00.000Z",
+        "user": null
+      }
+    ],
+    "unreadMentions": 1,
+    "canComment": true
+  },
+  "bookingComment": { "note": { "id": "note-3" } },
+  "mentionCandidates": {
+    "users": [{ "id": "user-2", "name": "ZZ Reader" }],
+    "groups": [
+      {
+        "id": "group:admins",
+        "name": "Admins",
+        "description": "Owners, admins and managers"
+      }
+    ]
+  },
+  "mentionCandidatesNoGroups": {
+    "users": [{ "id": "user-2", "name": "ZZ Reader" }],
+    "groups": []
+  },
+  "notifications": {
+    "items": [
+      {
+        "id": "notification-1",
+        "unread": true,
+        "createdAt": "2026-12-09T10:00:00.000Z",
+        "actorName": "ZZ Author",
+        "groupName": null,
+        "booking": {
+          "id": "booking-1",
+          "name": "ZZ Camera kit",
+          "noteId": "note-1"
+        },
+        "excerpt": "Can you check this, @ZZ Reader?"
+      }
+    ],
+    "perPage": 20,
+    "totalItems": 1,
+    "nextCursor": null,
+    "unreadCount": 1,
+    "listedAt": 1796810400000
+  },
+  "notificationOpen": { "bookingId": "booking-1", "noteId": "note-1" },
+  "notificationsMarked": { "marked": 1 },
+  "unreadCount": { "unreadCount": 1 },
+  "markRecordRead": { "marked": 1 }
+}

@@ -822,7 +822,7 @@ describe("deliverNotification", () => {
       category: "mentions",
       title: "💬 You were mentioned (ZZ Shoot day)",
       body: "Robin Example mentioned you in a comment.",
-      url: `/bookings/booking-1?orgId=${ORG}`,
+      url: `/bookings/booking-1/activity?orgId=${ORG}`,
       userIds: [RECIPIENT],
     });
   });

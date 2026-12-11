@@ -65,7 +65,15 @@ const CATEGORY_CHANNEL_NAMES: Record<PushCategory, string> = {
   bookings: "Bookings",
   audits: "Audits",
   stockAndReminders: "Stock and reminders",
+  mentions: "Mentions",
 };
+
+/**
+ * The category channels this app run created, reported to the server at
+ * registration so it sends each category on its own channel only to a phone
+ * that has it. Empty until the channels exist, and always on iOS.
+ */
+let createdCategoryChannels: string[] = [];
 
 /**
  * Channel for a push that names none. Its id matches `defaultChannel` of the
@@ -101,6 +109,7 @@ async function ensureAndroidChannels(): Promise<void> {
         })
       ),
     ]);
+    createdCategoryChannels = [...PUSH_CATEGORIES];
   } catch (cause) {
     if (__DEV__) console.warn("[Push] channel setup failed:", cause);
   }
@@ -307,6 +316,7 @@ const registrar = createPushRegistrar<Notifications.DevicePushToken>({
           platform: Platform.OS === "ios" ? "IOS" : "ANDROID",
           deviceName: Device.modelName?.slice(0, 120) ?? null,
           appVersion: getAppVersion().slice(0, 20) || null,
+          channels: createdCategoryChannels,
         },
         signal
       )

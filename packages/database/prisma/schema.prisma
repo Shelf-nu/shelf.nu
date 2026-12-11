@@ -2355,6 +2355,12 @@ model PushToken {
   deviceName String?
   appVersion String?
 
+  // The Android notification channels the app reported creating, as push
+  // category names. A category is sent on its own channel only when listed
+  // here; otherwise on its fallback channel (`pushAndroidChannel`). Replaced
+  // on every registration; empty for iOS and for builds that report none.
+  channels String[] @default([])
+
   // Refreshed on every registration, so stale devices are visible.
   lastSeenAt DateTime
 

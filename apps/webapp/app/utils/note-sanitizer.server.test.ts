@@ -14,7 +14,7 @@
 import { describe, expect, it } from "vitest";
 
 import { formatDate, HARDCODED_DEFAULT_PREFS } from "./date-format";
-import { sanitizeNoteContent } from "./note-sanitizer.server";
+import { sanitizeNoteContent, sanitizeNoteRuns } from "./note-sanitizer.server";
 
 // why: HARDCODED_DEFAULT_PREFS is the concrete fallback prefs the formatter
 // consumes; using it keeps these assertions independent of any user row.
@@ -220,5 +220,63 @@ describe("sanitizeNoteContent", () => {
 - two
 
 Bold text with link and code const x = 1.`);
+  });
+});
+
+describe("sanitizeNoteRuns", () => {
+  const names = { "user-1": "Sam Lee" };
+  const runs = (content: string) =>
+    sanitizeNoteRuns(content, prefs, { mentionNames: names });
+
+  it("splits the sanitized text into text and mention runs that join back to it", () => {
+    const content =
+      'Hi {% mention id="user-1" /%}can you check **this**? {% mention group="admins" /%}';
+
+    expect(runs(content)).toEqual([
+      { type: "text", text: "Hi " },
+      { type: "mention", text: "@Sam Lee" },
+      { type: "text", text: " can you check this? " },
+      { type: "mention", text: "@Admins" },
+    ]);
+    expect(
+      runs(content)
+        .map((run) => run.text)
+        .join("")
+    ).toBe(sanitizeNoteContent(content, prefs, { mentionNames: names }));
+  });
+
+  it("reads a typed placeholder and a code block as the author typed them", () => {
+    expect(
+      runs(
+        'ZZ planner retest: {% mention id="user-1" /%}\u00a0please check. ' +
+          "Typed by hand: @\\[0\\] and \\`@\\[1\\]\\`"
+      )
+    ).toEqual([
+      { type: "text", text: "ZZ planner retest: " },
+      { type: "mention", text: "@Sam Lee" },
+      {
+        type: "text",
+        text: "\u00a0please check. Typed by hand: @[0] and `@[1]`",
+      },
+    ]);
+    expect(
+      runs(
+        'ZZ live check {% mention id="user-1" /%} please confirm. Typed in code below:\n```\n@[0] stays text\n```'
+      )
+    ).toEqual([
+      { type: "text", text: "ZZ live check " },
+      { type: "mention", text: "@Sam Lee" },
+      {
+        type: "text",
+        text: " please confirm. Typed in code below:\n\n@[0] stays text",
+      },
+    ]);
+  });
+
+  it("never reads a < typed right after an escaped character as a mention", () => {
+    expect(runs('2 \\* 3 <b> {% mention id="user-1" /%}')).toEqual([
+      { type: "text", text: "2 * 3 <b> " },
+      { type: "mention", text: "@Sam Lee" },
+    ]);
   });
 });

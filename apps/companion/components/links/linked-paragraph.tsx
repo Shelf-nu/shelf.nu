@@ -18,10 +18,10 @@
  * @see {@link file://./link-chip.tsx}
  * @see {@link file://../shared/expandable-text.tsx}
  */
+import type { NoteRun } from "@/lib/note-runs";
 import { memo, useMemo } from "react";
 import { View } from "react-native";
 import type { StyleProp, TextStyle, ViewStyle } from "react-native";
-import type { TextSegment } from "@shelf/links";
 import { paragraphLinks } from "@/lib/paragraph-links";
 import { getActiveServer } from "@/lib/server/active-server";
 import { findTextLinks } from "@/lib/text-links";
@@ -63,7 +63,7 @@ export const LinkedParagraph = memo(function LinkedParagraph({
   testID,
 }: {
   text: string;
-  segments?: readonly TextSegment[];
+  segments?: readonly NoteRun[];
   style?: StyleProp<TextStyle>;
   containerStyle?: StyleProp<ViewStyle>;
   expandable?: { label: string; numberOfLines: number };

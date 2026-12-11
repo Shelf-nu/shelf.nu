@@ -31,7 +31,7 @@ import { filterOrganizationsWithPush } from "~/utils/subscription.server";
 import { getPushReceipts, sendPushMessages } from "./expo.server";
 import type { DeviceMessage, FailedPushChunk } from "./expo.server";
 import { filterRecipientsByPreference } from "./preferences.server";
-import { isSafePushUrl, PUSH_ANDROID_CHANNELS } from "./types";
+import { isSafePushUrl, pushAndroidChannel } from "./types";
 import type {
   PushFollowUp,
   PushJob,
@@ -288,7 +288,7 @@ export async function deliverPush({
       disabledAt: null,
       ...(followUp && { token: { in: followUp.tokens } }),
     },
-    select: { token: true },
+    select: { token: true, channels: true },
   });
   if (devices.length === 0) {
     Logger.info(
@@ -298,13 +298,26 @@ export async function deliverPush({
     return;
   }
 
+  // The Android channel each device is sent on: the category's own channel
+  // when the device reported creating it, else the shared fallback.
+  const channelByToken = new Map(
+    devices.map(({ token, channels }) => [
+      token,
+      pushAndroidChannel(message.category, channels),
+    ])
+  );
+  const channelOf = (token: string) =>
+    channelByToken.get(token) ?? pushAndroidChannel(message.category, []);
+
   const sentAt = new Date();
   const outcome = await resendWithoutForeignProjects(
     await sendToDevices(
       devices.map(({ token }) => token),
-      message
+      message,
+      channelOf
     ),
     message,
+    channelOf,
     sentAt,
     logContext
   );
@@ -465,6 +478,8 @@ export type PushTokenRegistration = {
   platform: DevicePlatform;
   deviceName?: string | null;
   appVersion?: string | null;
+  /** The Android channels the app reported creating; none when absent. */
+  channels?: readonly string[];
 };
 
 /**
@@ -484,12 +499,16 @@ export async function registerPushToken({
   platform,
   deviceName,
   appVersion,
+  channels,
 }: PushTokenRegistration): Promise<void> {
   const device = {
     userId,
     platform,
     deviceName: deviceName ?? null,
     appVersion: appVersion ?? null,
+    // Replaced, never merged: a build that reports fewer channels (or none)
+    // must not keep being sent on one it no longer creates.
+    channels: [...new Set(channels ?? [])],
     lastSeenAt: new Date(),
     disabledAt: null,
   };
@@ -588,10 +607,11 @@ export async function disablePushTokens(
  */
 async function sendToDevices(
   tokens: string[],
-  message: PushMessage
+  message: PushMessage,
+  channelOf: (token: string) => string
 ): Promise<DeviceSendOutcome> {
   const { tickets, failedChunks } = await sendPushMessages(
-    tokens.map((token) => toExpoMessage(token, message))
+    tokens.map((token) => toExpoMessage(token, message, channelOf(token)))
   );
   return {
     tickets: tickets.map(({ index, ticket }) => ({
@@ -659,6 +679,7 @@ async function queueFollowUp(
 async function resendWithoutForeignProjects(
   first: DeviceSendOutcome,
   message: PushMessage,
+  channelOf: (token: string) => string,
   sentAt: Date,
   logContext: SendLogContext
 ): Promise<DeviceSendOutcome> {
@@ -683,7 +704,8 @@ async function resendWithoutForeignProjects(
 
   const retry = await sendToDevices(
     mixes.flatMap(({ shelfTokens }) => shelfTokens),
-    message
+    message,
+    channelOf
   );
   return {
     tickets: [...first.tickets, ...retry.tickets],
@@ -715,8 +737,17 @@ function truncate(text: string, max: number): string {
   return `${kept}…`;
 }
 
-/** The Expo message for one device. */
-function toExpoMessage(token: string, message: PushMessage): DeviceMessage {
+/**
+ * The Expo message for one device.
+ *
+ * @param channelId - The Android channel this device is sent on
+ *   ({@link pushAndroidChannel})
+ */
+function toExpoMessage(
+  token: string,
+  message: PushMessage,
+  channelId: string
+): DeviceMessage {
   return {
     to: token,
     title: truncate(message.title, MAX_TITLE_LENGTH),
@@ -726,7 +757,7 @@ function toExpoMessage(token: string, message: PushMessage): DeviceMessage {
       category: message.category,
       organizationId: message.organizationId,
     },
-    channelId: PUSH_ANDROID_CHANNELS[message.category],
+    channelId,
     sound: "default",
     priority: "high",
     ttl: MESSAGE_TTL_SECONDS,

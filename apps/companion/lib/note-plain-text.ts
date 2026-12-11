@@ -23,6 +23,7 @@
  */
 
 import { segmentText, type TextSegment } from "@shelf/links";
+import type { NoteRun } from "./note-runs";
 import { opensInApp, parseWebUrl } from "./open-link";
 import { findTextLinks } from "./text-links";
 
@@ -32,6 +33,11 @@ export interface NoteTextFormatters {
   date: (iso: string) => string;
   /** A `booking_status` tag's status, as the app labels it. */
   status: (status: string) => string;
+  /**
+   * A `mention` tag's words (`@Name`, `@Admins`), from its `id` or `group`;
+   * null keeps the tag's fallback. Notes without mentions need none.
+   */
+  mention?: (attributes: { id?: string; group?: string }) => string | null;
 }
 
 /** The words an unknown tag carries, in the order they are looked for. */
@@ -133,6 +139,14 @@ export function markdocToPlainText(
           return `${count} ${noun} ${action}`;
         }
       )
+      // {% mention id="..." /%} -> @Name, {% mention group="admins" /%} -> @Admins
+      .replace(
+        tagPattern("mention"),
+        (tag: string, attributes: string, offset: number, whole: string) => {
+          const words = format.mention?.(mentionAttributes(attributes));
+          return words ? words + chipGap(whole, offset + tag.length) : tag;
+        }
+      )
       // {% description newText="..." /%} -> (description updated)
       .replace(tagPattern("description"), "(description updated)")
       // Any other tag shows the words it carries, or nothing if it has none
@@ -158,6 +172,33 @@ const BADGE_TAG = tagPattern("category_badge|tag");
 
 /** A Markdoc `name` tag, with its attributes in group 1. */
 const NAME_TAG = tagPattern("name");
+
+/** A Markdoc `mention` tag, with its attributes in group 1. */
+const MENTION_TAG = tagPattern("mention");
+
+/**
+ * The space a mention needs after it when a word follows straight on. The web
+ * shows a mention as a chip, which stands apart from the next word on its
+ * own; as plain text it needs the space.
+ *
+ * @param text - The note around the tag
+ * @param end - Where the tag ends
+ * @returns A space when a letter or digit follows the tag, else nothing
+ */
+function chipGap(text: string, end: number): string {
+  return /[\p{L}\p{N}]/u.test(text.charAt(end)) ? " " : "";
+}
+
+/** The `id` and `group` of a `mention` tag. */
+function mentionAttributes(attributes: string): {
+  id?: string;
+  group?: string;
+} {
+  return {
+    id: tagAttribute(attributes, "id"),
+    group: tagAttribute(attributes, "group"),
+  };
+}
 
 /**
  * A Markdown link to an http(s) URL: label in group 1, URL in group 2. The
@@ -242,9 +283,9 @@ export function markdocToSegments(
   format: NoteTextFormatters,
   shelfBaseUrl: string,
   options: NoteLinkOptions
-): readonly TextSegment[] {
-  const held: (readonly TextSegment[])[] = [];
-  const hold = (...runs: readonly TextSegment[]) =>
+): readonly NoteRun[] {
+  const held: (readonly NoteRun[])[] = [];
+  const hold = (...runs: readonly NoteRun[]) =>
     `\uE000${held.push(runs) - 1}\uE001`;
 
   let source = content
@@ -279,7 +320,22 @@ export function markdocToSegments(
       return /\bchips=true\b/.test(flags)
         ? hold(...segmentText(cleanRunText(text)))
         : hold({ type: "text", text: cleanRunText(text) });
-    });
+    })
+    // A mention reads as "@Name", plain text: a name never links.
+    .replace(
+      MENTION_TAG,
+      (tag: string, attributes: string, offset: number, whole: string) => {
+        const words = format.mention?.(mentionAttributes(attributes));
+        return words
+          ? hold(
+              { type: "mention", text: cleanRunText(words) },
+              ...(chipGap(whole, offset + tag.length)
+                ? [{ type: "text" as const, text: " " }]
+                : [])
+            )
+          : tag;
+      }
+    );
   if (options.allowExternalLinks) {
     source = source.replace(
       MARKDOWN_LINK,
@@ -291,7 +347,7 @@ export function markdocToSegments(
   }
 
   const plain = markdocToPlainText(source, format);
-  const segments: TextSegment[] = [];
+  const segments: NoteRun[] = [];
   let cursor = 0;
   for (const match of plain.matchAll(HELD_RUN)) {
     const runs = held[Number(match[1])];
@@ -333,8 +389,8 @@ function linkPlainText(text: string): TextSegment[] {
  * and never two in a row across a run boundary. A run's own text is left
  * alone otherwise, so "Sam" next to " Lee" still reads "Sam Lee".
  */
-function collapseBoundaries(segments: readonly TextSegment[]): TextSegment[] {
-  const out: TextSegment[] = [];
+function collapseBoundaries(segments: readonly NoteRun[]): NoteRun[] {
+  const out: NoteRun[] = [];
   let endsWithSpace = true;
   for (const segment of segments) {
     let text = segment.text;
