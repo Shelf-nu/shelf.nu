@@ -161,30 +161,47 @@ export function reportProblemEntry({
 }
 
 /**
- * Said when a report got no readable answer: the request may still have
- * saved it, so the sentence never claims it failed, and it asks the member
- * to look before sending a second one.
+ * Said when a report got no answer that settles it: the request may still
+ * have saved it, so the sentence never claims it failed, and it asks the
+ * member to check before sending a second one. Members who can read the
+ * asset's activity check it there; the others ask an administrator.
  */
-const REPORT_UNCONFIRMED_MESSAGE =
-  "Shelf did not confirm the report. Check your connection, then look at the asset's activity before sending again.";
+const REPORT_UNCONFIRMED_MESSAGES = {
+  withActivity:
+    "Shelf did not confirm the report. Check your connection, then look at the asset's activity before sending again.",
+  withoutActivity:
+    "Shelf did not confirm the report. Check your connection, then ask a workspace administrator whether it arrived before sending again.",
+} as const;
 
 /**
  * The sentence for a report that was not saved, or may not have been.
  *
+ * A 5xx answer, a gateway timeout included, does not say the server refused
+ * the report, so it reads like no answer at all. A 4xx is a refusal (the
+ * hourly cap, a Personal workspace) and shows the server's message.
+ *
  * @param result.error - The call's error
- * @param result.status - The HTTP status of a refusal. Undefined when no
+ * @param result.status - The HTTP status of the answer. Undefined when no
  *   readable answer arrived: offline, a timeout, or a success body the app
  *   could not read
- * @returns {@link REPORT_UNCONFIRMED_MESSAGE} without a status; otherwise the
- *   server's message, or `FAILED` when it is blank
+ * @param result.canReadActivity - Whether the member may read the asset's
+ *   activity (`note: read`), where a saved report shows up
+ * @returns An unconfirmed sentence without a status or with a 5xx; otherwise
+ *   the server's message, or `FAILED` when it is blank
  */
 export function reportFailureMessage({
   error,
   status,
+  canReadActivity,
 }: {
   error: string | null;
   status?: number;
+  canReadActivity: boolean;
 }): string {
-  if (status === undefined) return REPORT_UNCONFIRMED_MESSAGE;
+  if (status === undefined || status >= 500) {
+    return canReadActivity
+      ? REPORT_UNCONFIRMED_MESSAGES.withActivity
+      : REPORT_UNCONFIRMED_MESSAGES.withoutActivity;
+  }
   return error?.trim() ? error : PROBLEM_REPORT_MESSAGES.FAILED;
 }
