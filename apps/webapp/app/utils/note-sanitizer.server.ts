@@ -177,11 +177,15 @@ function spaceMentionWords(text: string): string {
     .replace(MENTION_MARK, "");
 }
 
-/** A fenced code block or an inline code span, with its fence captured. */
-const CODE = /(```)[\s\S]*?```|`[^`\n]+`/g;
-
-/** A Markdown backslash escape: a backslash before ASCII punctuation. */
-const ESCAPED_CHARACTER = /\\([!-/:-@[-`{-~])/g;
+/**
+ * What the author typed literally, read left to right in one pass: a Markdown
+ * backslash escape (a backslash before ASCII punctuation, captured as
+ * `escaped`), a fenced code block (its fence captured as `fence`) or an inline
+ * code span. One pass is what keeps them apart: an escaped backtick is taken
+ * as an escape before it can open or close a code span, and a backslash inside
+ * a code span is never read as an escape.
+ */
+const LITERAL_TEXT = /\\([!-/:-@[-`{-~])|(```)[\s\S]*?```|`[^`\n]+`/g;
 
 /** A character {@link sanitizeNoteContent} set aside, by its code. */
 // eslint-disable-next-line no-control-regex -- why: NUL starts every mark on purpose (see above)
@@ -214,15 +218,15 @@ export const sanitizeNoteContent = (
   // are set aside before the formatting is stripped and put back as
   // themselves.
   const shield = (character: string) => `\u0000${character.charCodeAt(0)};`;
-  const shielded = decodedEntities
-    .replace(CODE, (code, fence?: string) => {
+  const shielded = decodedEntities.replace(
+    LITERAL_TEXT,
+    (match, escaped?: string, fence?: string) => {
+      if (escaped !== undefined) return shield(escaped);
       const marker = fence ?? "`";
-      const inner = code.slice(marker.length, code.length - marker.length);
+      const inner = match.slice(marker.length, match.length - marker.length);
       return `${marker}${inner.replace(/[!-/:-@[-`{-~]/g, shield)}${marker}`;
-    })
-    .replace(ESCAPED_CHARACTER, (_escape, character: string) =>
-      shield(character)
-    );
+    }
+  );
   return spaceMentionWords(
     cleanMarkdownFormatting(shielded, { preserveLineBreaks: true })
   ).replace(SHIELDED_CHARACTER, (_shield, code: string) =>

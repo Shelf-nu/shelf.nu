@@ -38,6 +38,20 @@ describe("sanitizeNoteContent", () => {
     expect(sanitize("see `a*`<b>")).toBe("see a*<b>");
   });
 
+  it("prints escaped backticks as backticks, not as code", () => {
+    // Typed `a_b` as text: the editor stores each backtick and `_` escaped.
+    expect(sanitize("see \\`a\\_b\\` here")).toBe("see `a_b` here");
+  });
+
+  it("prints a typed backslash before a backtick as typed", () => {
+    // Typed \`a_b\`: each backslash, backtick and `_` is stored escaped.
+    expect(sanitize("\\\\\\`a\\_b\\\\\\`")).toBe("\\`a_b\\`");
+  });
+
+  it("keeps a backslash inside code literal, even before the closing backtick", () => {
+    expect(sanitize("run `a\\b` and `c\\`")).toBe("run a\\b and c\\");
+  });
+
   it("keeps the characters inside code as typed", () => {
     expect(sanitize("see `a_[0]_b` and\n\n```\n@[0] stays *text*\n```")).toBe(
       "see a_[0]_b and\n\n@[0] stays *text*"
