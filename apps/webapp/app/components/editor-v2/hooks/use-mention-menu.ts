@@ -16,6 +16,8 @@
  * The list is loaded when the editor opens, once per editor life, and
  * kept for a minute across editors on the same page, so the list is there by
  * the first "@" and reopening the editor for the next comment loads nothing.
+ * When it arrives after the author has typed, the picker reads the text before
+ * the caret again, so a full name typed ahead of the list still opens it.
  *
  * For screen readers: the editable area is the editor's one textbox, labelled
  * and marked as suggesting from a list from its first render (see
@@ -281,6 +283,15 @@ export function useMentionMenu(
     },
     [clearMention, enabled]
   );
+
+  // The list can arrive, or be loaded again, after the text it is asked
+  // about was typed. No editor update follows that, so the text before the
+  // caret is read again here: a query that holds a space opens the menu once
+  // it names someone. Only in the focused editor, since blur closes the menu.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (view?.hasFocus()) updateMention(view.state, view);
+  }, [candidates, updateMention, viewRef]);
 
   const options = useMemo(
     () =>

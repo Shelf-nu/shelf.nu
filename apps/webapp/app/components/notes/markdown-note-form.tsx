@@ -1,5 +1,5 @@
-import type { ChangeEvent, FocusEvent, FormEvent } from "react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import type { ChangeEvent, FocusEvent } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useAtom, type PrimitiveAtom } from "jotai";
 import type { FetcherWithComponents } from "react-router";
 import { useZorm } from "react-zorm";
@@ -92,8 +92,10 @@ interface MarkdownNoteFormProps {
  * - Keyboard shortcut support (Cmd/Ctrl+Enter to submit)
  * - Smart blur handling (stays open when clicking editor controls)
  * - Controls disabled only while a save is in flight
- * - A comment the form refuses on the client, or the server refuses, leaves
- *   the editor open and editable with the error and the author's text
+ * - The editor stays open until the server has saved the note, then closes
+ * - A note the form refuses on the client, or the server refuses, leaves the
+ *   editor open and editable with the error and the author's text, with or
+ *   without mentions
  *
  * The editing state is managed via a Jotai atom passed from the parent,
  * allowing the state to persist across re-renders.
@@ -118,29 +120,12 @@ export function MarkdownNoteForm({
    */
   const editorRef = useAutoFocus<HTMLTextAreaElement>({ when: isEditing });
   const [formElement, setFormElement] = useState<HTMLFormElement | null>(null);
-  const isDone = fetcher.state === "idle" && fetcher.data != null;
-  const keepOpenUntilSaved = Boolean(mentionsApi);
   /** The answer to this opening's save: a refusal carries the server's words. */
   const outcome = useFetcherOutcomeSinceOpen(fetcher, isEditing);
 
   // Follows the request, never the click: a submit the client-side check
   // refuses sends no request, so nothing would ever re-enable the controls.
   const disabled = useDisabled(fetcher);
-
-  /**
-   * Runs after the client-side check (Zorm listens on the form element
-   * itself, so it has already called `preventDefault` on a refused submit).
-   *
-   * A refused submit leaves the editor open with its text and the error. An
-   * accepted one closes the editor at once (optimistic UX), except with
-   * mentions, where the editor stays open until the comment is saved: the
-   * server can refuse a mention, and the author's text and chips must still
-   * be there to fix.
-   */
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
-    if (event.defaultPrevented) return;
-    if (!keepOpenUntilSaved) setIsEditing(false);
-  };
 
   /**
    * Smart blur handler that only collapses the editor when appropriate.
@@ -182,9 +167,7 @@ export function MarkdownNoteForm({
     (event: KeyboardEvent): boolean => {
       // Check for Cmd+Enter or Ctrl+Enter
       if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-        // Optimistically close the editor, unless it waits for the save
-        if (!keepOpenUntilSaved) setIsEditing(false);
-        // Submit the form
+        // Submit the form; the editor closes once the save is accepted
         if (formElement) {
           void fetcher.submit(formElement);
         }
@@ -192,35 +175,20 @@ export function MarkdownNoteForm({
       }
       return false; // Event not handled
     },
-    [fetcher, formElement, keepOpenUntilSaved, setIsEditing]
+    [fetcher, formElement]
   );
 
-  /**
-   * Ensure editor is closed when form submission completes successfully.
-   *
-   * Acts as a backup to the optimistic close in handleSubmit: we watch the
-   * fetcher's idle+data transition and collapse the editor then. Implemented
-   * with a ref-tracked previous value (instead of a useEffect) so the close
-   * is applied during render without an extra commit phase.
-   */
-  const prevIsDone = useRef(isDone);
-  if (isDone && !prevIsDone.current) {
-    prevIsDone.current = true;
-    if (!keepOpenUntilSaved) setIsEditing(false);
-  } else if (!isDone && prevIsDone.current) {
-    prevIsDone.current = false;
-  }
-
-  // With mentions: close once the comment is saved. A refusal keeps the
-  // editor open with its message, and the picker loads its list again, since
-  // a refused mention means the list it offered was out of date.
+  // The editor never closes on submit, only on the answer: the server can
+  // refuse a note, and the author's text (and chips) must still be there to
+  // fix. A refusal keeps it open with the server's message. With mentions the
+  // picker also loads its list again, since a refused mention means the list
+  // it offered was out of date.
   useEffect(() => {
-    if (!keepOpenUntilSaved) return;
     if (outcome.status === "accepted") setIsEditing(false);
     if (outcome.status === "rejected" && mentionsApi) {
       forgetMentionCandidates(mentionsApi);
     }
-  }, [keepOpenUntilSaved, mentionsApi, outcome.status, setIsEditing]);
+  }, [mentionsApi, outcome.status, setIsEditing]);
 
   // Combine refs for both Zorm and our form state
   const combinedFormRef = useCallback(
@@ -233,12 +201,7 @@ export function MarkdownNoteForm({
 
   return (
     <div>
-      <fetcher.Form
-        action={action}
-        method="post"
-        ref={combinedFormRef}
-        onSubmit={handleSubmit}
-      >
+      <fetcher.Form action={action} method="post" ref={combinedFormRef}>
         {isEditing ? (
           <div className="relative flex flex-col pb-12 xl:pb-0">
             <MarkdownEditor
@@ -293,7 +256,7 @@ export function MarkdownNoteForm({
         {hasError ? (
           <div className="text-sm text-error-500">{hasError}</div>
         ) : null}
-        {keepOpenUntilSaved && isEditing && outcome.message ? (
+        {isEditing && outcome.message ? (
           <div role="alert" className="mt-2 text-sm text-error-500">
             {outcome.message}
           </div>
