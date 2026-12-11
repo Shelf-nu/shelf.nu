@@ -3,7 +3,9 @@
  *
  * Refused by the server, with or without mentions: the editor stays open
  * with the author's text and the server's message, and closes only once the
- * note is saved. With mentions the picker also loads its list again. Refused
+ * note is saved. "The author's text" is checked in the editor itself: the
+ * text is typed into the ProseMirror document, and the same editor must
+ * still hold it after the refusal. With mentions the picker also loads its list again. Refused
  * by the form's own check: the editor stays open and editable with the error,
  * and Save and Cancel work.
  *
@@ -17,6 +19,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { atom, createStore, Provider } from "jotai";
+import type { EditorView } from "prosemirror-view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MENTION_CANDIDATES_FIXTURE } from "@helpers/mention-candidates-fixture";
 import { clearMentionCandidateCache } from "~/components/editor-v2/hooks/use-mention-menu";
@@ -31,16 +34,58 @@ vi.mock("react-router", async () => ({
 
 const API = "/api/bookings/b-1/mention-candidates";
 
+/**
+ * The fetcher's form. One component for every fetcher state, as a real
+ * fetcher's is: a new component per state would remount the editor on each
+ * answer and hand the test an empty one.
+ */
+const FetcherForm = ({ children, ...props }: { children: React.ReactNode }) => (
+  <form {...props}>{children}</form>
+);
+
 /** A fetcher in a given state, holding a given answer. */
 const fetcherIn = (state: "idle" | "submitting", data?: unknown) =>
   ({
-    Form: ({ children, ...props }: { children: React.ReactNode }) => (
-      <form {...props}>{children}</form>
-    ),
+    Form: FetcherForm,
     state,
     data,
     submit: vi.fn(),
   }) as never;
+
+/** The mounted editor's ProseMirror view, which the editor hangs on its box. */
+async function editorView(): Promise<EditorView> {
+  const box: HTMLElement & { __editorView?: EditorView } =
+    await screen.findByTestId("editor-v2-content");
+  await waitFor(() => expect(box.__editorView).toBeTruthy());
+  if (!box.__editorView) throw new Error("The editor has no view");
+  return box.__editorView;
+}
+
+/** What the form would submit: the hidden field the editor keeps in step. */
+const submittedText = () =>
+  screen.getByTestId<HTMLTextAreaElement>("editor-v2-input").value;
+
+/**
+ * Types into the editor's document, as the author does, and waits for the
+ * form's submitted field to follow.
+ *
+ * @returns The editor the text went into
+ */
+async function typeInEditor(text: string): Promise<EditorView> {
+  const view = await editorView();
+  act(() => {
+    view.dispatch(view.state.tr.insertText(text));
+  });
+  await waitFor(() => expect(submittedText()).toContain(text));
+  return view;
+}
+
+/** Expects the same editor to be mounted still, holding the author's text. */
+async function expectDraftKept(view: EditorView, text: string) {
+  expect(await editorView()).toBe(view);
+  expect(view.state.doc.textContent).toBe(text);
+  expect(submittedText()).toContain(text);
+}
 
 const fetchMock = vi.fn();
 
@@ -91,9 +136,11 @@ describe("MarkdownNoteForm with mentions, when the server refuses", () => {
   it("keeps the editor open with the server's message and loads the list again", async () => {
     const { answer, isOpen } = renderOpenForm();
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const view = await typeInEditor("Ask Sam about the lens");
 
     answer(fetcherIn("submitting"));
     expect(isOpen()).toBe(true);
+    await expectDraftKept(view, "Ask Sam about the lens");
     await act(async () => {
       answer(
         fetcherIn("idle", {
@@ -106,6 +153,7 @@ describe("MarkdownNoteForm with mentions, when the server refuses", () => {
     });
 
     expect(isOpen()).toBe(true);
+    await expectDraftKept(view, "Ask Sam about the lens");
     expect(screen.getByRole("alert")).toHaveTextContent(
       "Sam Example can no longer be mentioned here."
     );
@@ -159,29 +207,29 @@ describe("MarkdownNoteForm without mentions, when the server answers", () => {
     };
   }
 
-  /** Types into the editor's submitted field and sends the form. */
-  const submit = (text: string) => {
-    const field = document.querySelector<HTMLTextAreaElement>(
-      'textarea[name="content"]'
-    );
-    if (!field) throw new Error("The note field is not rendered");
-    fireEvent.change(field, { target: { value: text } });
-    fireEvent.submit(field.form as HTMLFormElement);
+  /** Sends the form with what the editor holds. */
+  const submit = () => {
+    const { form } = screen.getByTestId<HTMLTextAreaElement>("editor-v2-input");
+    if (!form) throw new Error("The note field is not in a form");
+    fireEvent.submit(form);
   };
 
   it("keeps the editor open through the save, and on a refusal shows the server's message with the controls enabled", async () => {
     const { answer, isOpen } = renderOpenForm();
 
-    await act(async () => submit("A note worth keeping"));
+    const view = await typeInEditor("A note worth keeping");
+    await act(async () => submit());
     expect(isOpen()).toBe(true);
 
     answer(fetcherIn("submitting"));
     expect(isOpen()).toBe(true);
+    await expectDraftKept(view, "A note worth keeping");
     await act(async () => {
       answer(fetcherIn("idle", { error: { message: "Too long." } }));
     });
 
     expect(isOpen()).toBe(true);
+    await expectDraftKept(view, "A note worth keeping");
     expect(screen.getByRole("alert")).toHaveTextContent("Too long.");
     expect(screen.getByRole("button", { name: "Create note" })).toBeEnabled();
     expect(fetchMock).not.toHaveBeenCalled();
