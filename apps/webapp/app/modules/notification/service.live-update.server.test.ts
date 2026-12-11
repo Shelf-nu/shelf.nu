@@ -10,6 +10,7 @@ import { OrganizationRoles } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ALL_TOGGLES_OFF } from "@helpers/role-access";
 import { db } from "~/database/db.server";
+import { scheduler } from "~/utils/scheduler.server";
 import { publishNotificationsChanged } from "./live-update.server";
 import {
   deliverNotification,
@@ -39,7 +40,7 @@ vi.mock("~/database/db.server", () => ({
 // why: pg-boss needs a live Postgres connection
 vi.mock("~/utils/scheduler.server", () => ({
   QueueNames: { notificationQueue: "notification-queue" },
-  scheduler: { send: vi.fn() },
+  scheduler: { send: vi.fn(), insert: vi.fn() },
 }));
 
 // why: sending a push queues a pg-boss job, which is not under test here
@@ -205,5 +206,19 @@ describe("new rows tell their recipients' tabs at once", () => {
 
     expect(db.notification.findMany).not.toHaveBeenCalled();
     expect(publishNotificationsChanged).not.toHaveBeenCalled();
+  });
+
+  it("reports every row handed to the queue", async () => {
+    vi.mocked(db.notification.findMany).mockResolvedValue([] as never);
+    vi.mocked(scheduler.insert).mockResolvedValue(undefined as never);
+
+    await expect(queueNotifications(["n-1", "n-2", "n-3"])).resolves.toBe(3);
+  });
+
+  it("reports nothing queued when the queue write fails", async () => {
+    vi.mocked(db.notification.findMany).mockResolvedValue([] as never);
+    vi.mocked(scheduler.insert).mockRejectedValue(new Error("queue down"));
+
+    await expect(queueNotifications(["n-1"])).resolves.toBe(0);
   });
 });
