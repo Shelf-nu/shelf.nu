@@ -40,6 +40,8 @@ export interface FakePreferenceRow {
   bookings: boolean;
   audits: boolean;
   stockAndReminders: boolean;
+  mentions: boolean;
+  mentionEmails: boolean;
 }
 
 /** An `Organization` row, reduced to its owner. */
@@ -137,6 +139,8 @@ export function seedPreferences(
     bookings: true,
     audits: true,
     stockAndReminders: true,
+    mentions: true,
+    mentionEmails: true,
     ...row,
   });
 }
@@ -428,6 +432,8 @@ export const pushDb = {
         bookings: true,
         audits: true,
         stockAndReminders: true,
+        mentions: true,
+        mentionEmails: true,
         ...defined(create),
       } as FakePreferenceRow;
       pushStore.preferences.push(row);

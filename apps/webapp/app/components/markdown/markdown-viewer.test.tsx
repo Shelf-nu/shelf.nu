@@ -1,9 +1,12 @@
+import { OrganizationRoles } from "@prisma/client";
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 
 import { DateS } from "~/components/shared/date";
+import { useOrganizationRoles } from "~/hooks/use-organization-roles";
 import type * as DateFormatModule from "~/utils/date-format";
 import { MarkdownViewer } from "./markdown-viewer";
+import { MentionNamesProvider } from "./mention-names-context";
 
 // why: the hook reads the user's prefs from the root route loader, which a
 // MemoryRouter does not have. Keep the real pure formatter rather than a stub:
@@ -27,6 +30,12 @@ vi.mock("~/hooks/use-date-formatter", async () => {
     }),
   };
 });
+
+// why: the reader's roles come from the root route loader, which a
+// MemoryRouter does not have; each mention case sets the reader's role
+vi.mock("~/hooks/use-organization-roles", () => ({
+  useOrganizationRoles: vi.fn(() => undefined),
+}));
 
 // why: internal links render through `Button`, which is a react-router `Link`.
 const renderNote = (content: string, allowExternalLinks = false) =>
@@ -237,6 +246,91 @@ describe("MarkdownViewer", () => {
       );
 
       expect(container.querySelector("a")).toBeNull();
+    });
+  });
+
+  describe("mention tags", () => {
+    const content =
+      'Ask {% mention id="user-sam" /%} or {% mention id="user-left" /%}';
+
+    it("shows each mention as a chip with the name the page's loader gave", () => {
+      const { container } = render(
+        <MemoryRouter>
+          <MentionNamesProvider
+            value={{
+              names: { "user-sam": "Sam", "user-left": "Former member" },
+              memberIds: ["user-sam"],
+            }}
+          >
+            <MarkdownViewer content={content} allowExternalLinks />
+          </MentionNamesProvider>
+        </MemoryRouter>
+      );
+
+      const chips = [...container.querySelectorAll(".mention-chip")];
+      expect(chips.map((chip) => chip.textContent)).toEqual([
+        "@Sam",
+        "@Former member",
+      ]);
+      // The stored id never reaches the page.
+      expect(container.innerHTML).not.toContain("user-sam");
+    });
+
+    /** The note as a reader with `roles` sees it. */
+    const renderAs = (roles: OrganizationRoles[]) => {
+      vi.mocked(useOrganizationRoles).mockReturnValue(roles as never);
+      return render(
+        <MemoryRouter>
+          <MentionNamesProvider
+            value={{
+              names: { "user-sam": "Sam", "user-left": "Former member" },
+              memberIds: ["user-sam"],
+            }}
+          >
+            <MarkdownViewer content={content} allowExternalLinks />
+          </MentionNamesProvider>
+        </MemoryRouter>
+      );
+    };
+
+    it("links a member's chip to their team member page for a reader who may open it", () => {
+      const { container } = renderAs([OrganizationRoles.MANAGER]);
+
+      const link = screen.getByRole("link", { name: /@Sam/ });
+      expect(link.getAttribute("href")).toBe("/settings/team/users/user-sam");
+      expect(link.getAttribute("target")).toBe("_blank");
+      // The chip itself is the link: its look, the person's name as title,
+      // an underline on hover, and no new-tab icon after it.
+      expect(link.className).toContain("mention-chip");
+      expect(link.className).toContain("hover:underline");
+      expect(link.getAttribute("title")).toBe("Sam");
+      expect(link.textContent).toBe("@Sam");
+      expect(link.querySelector("svg")).toBeNull();
+      expect(container.querySelectorAll("a")).toHaveLength(1);
+    });
+
+    it("shows the chip as plain text to a reader who may not open team member pages", () => {
+      const { container } = renderAs([OrganizationRoles.BASE]);
+
+      expect(container.querySelector("a")).toBeNull();
+      expect(
+        [...container.querySelectorAll(".mention-chip")].map(
+          (chip) => chip.textContent
+        )
+      ).toEqual(["@Sam", "@Former member"]);
+    });
+
+    it("never links a former member", () => {
+      renderAs([OrganizationRoles.ADMIN]);
+
+      expect(screen.queryByRole("link", { name: /Former member/ })).toBeNull();
+      expect(screen.getByText("@Former member").closest("a")).toBeNull();
+    });
+
+    it("shows a neutral word on a page that gives no names", () => {
+      const { container } = renderNote(content, true);
+
+      expect(container.textContent).toBe("Ask @member or @member");
     });
   });
 });

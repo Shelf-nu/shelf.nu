@@ -19,6 +19,13 @@
  * copy only names the Android channels and the settings rows. Extraction
  * target: a pure `packages/*` push module (none yet).
  *
+ * The server has one category this copy leaves out on purpose: `mentions`
+ * (a mention in a comment). It has no settings row here and no channel of its
+ * own; the server sends it on the `bookings` channel
+ * (`PUSH_ANDROID_CHANNELS`), and the preferences endpoint returns its switch
+ * as an extra `mentions` key that this app does not read. A tap routes like
+ * any other push, because `category` does not affect where a tap goes.
+ *
  * Pure on purpose (no React Native, Expo or `@/` imports) so `node:test` can
  * load it.
  *

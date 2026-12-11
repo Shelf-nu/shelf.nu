@@ -29,6 +29,7 @@
 import { AUDIT_REMINDER_TIMEFRAMES } from "~/modules/audit/constants";
 import type { AuditReminder } from "~/modules/audit/constants";
 import type { BookingEventType } from "~/modules/booking/notification-recipients.server";
+import { bookingCommentPath } from "~/modules/booking-note/comment-link";
 import type { PushMessage } from "./types";
 
 /** Identifies a booking in its push. */
@@ -67,6 +68,19 @@ type AssetReminderPushContext = {
   assetTitle: string;
 };
 
+/** Identifies the booking a comment mentions someone on, and its author. */
+type BookingMentionPushContext = BookingPushContext & {
+  /** The comment author's display name. */
+  authorName: string;
+  /**
+   * The group the recipient was reached through ("Admins"), when the
+   * comment mentions the group and not them by name.
+   */
+  groupName?: string;
+  /** The comment's note id, so the push opens that comment. */
+  noteId: string | null;
+};
+
 /**
  * The audit events that notify: the assignment, each reminder before the due
  * date, and the overdue notice.
@@ -90,7 +104,8 @@ type PushContexts = Record<
   > &
   Record<`AUDIT_${Exclude<AuditNotice, "ASSIGNED">}`, AuditPushContext> &
   Record<"AUDIT_ASSIGNED", AuditAssignedPushContext> &
-  Record<"ASSET_REMINDER", AssetReminderPushContext>;
+  Record<"ASSET_REMINDER", AssetReminderPushContext> &
+  Record<"BOOKING_MENTION", BookingMentionPushContext>;
 
 /**
  * Every event that sends a push. Booking and audit events carry their domain
@@ -269,5 +284,24 @@ export const PUSH_MESSAGES: {
     title: "⏰ Asset Reminder Notice",
     body: `${c.reminderName} (${c.assetTitle})`,
     url: `/assets/${c.assetId}?orgId=${c.organizationId}`,
+  }),
+
+  // Names who and where, never what was written: a push shows on a locked
+  // screen, and the comment is read in the booking's activity.
+  BOOKING_MENTION: (c) => ({
+    organizationId: c.organizationId,
+    category: "mentions",
+    title: c.groupName
+      ? `💬 ${c.groupName} were mentioned (${c.bookingName})`
+      : `💬 You were mentioned (${c.bookingName})`,
+    body: `${c.authorName} mentioned ${c.groupName ?? "you"} in a comment.`,
+    // The comment itself when it is known, else the booking.
+    url: c.noteId
+      ? bookingCommentPath({
+          bookingId: c.bookingId,
+          noteId: c.noteId,
+          organizationId: c.organizationId,
+        })
+      : bookingUrl(c),
   }),
 };

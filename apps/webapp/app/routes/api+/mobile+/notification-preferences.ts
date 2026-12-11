@@ -7,12 +7,12 @@
  * checked.
  *
  * - `GET` answers `{ preferences, pushAvailable, organizationsWithPush }`.
- *   `preferences` holds the four switches, all on for someone who never
+ *   `preferences` holds the five switches, all on for someone who never
  *   changed them. `organizationsWithPush` lists the caller's workspaces whose
  *   tier includes push, and `pushAvailable` says whether there is any.
  * - `PUT` takes any of `pushEnabled`, `bookings`, `audits`,
- *   `stockAndReminders` as booleans, saves them, leaves the others as they
- *   were, and answers `{ preferences }` with all four.
+ *   `stockAndReminders`, `mentions` as booleans, saves them, leaves the others
+ *   as they were, and answers `{ preferences }` with all five.
  *
  * @see {@link file://../../../modules/push/preferences.server.ts}
  */
@@ -41,6 +41,7 @@ const UpdatePreferencesSchema = z
     bookings: z.boolean(),
     audits: z.boolean(),
     stockAndReminders: z.boolean(),
+    mentions: z.boolean(),
   } satisfies Record<keyof NotificationPreferences, z.ZodBoolean>)
   .partial()
   .refine((changes) => Object.keys(changes).length > 0, {

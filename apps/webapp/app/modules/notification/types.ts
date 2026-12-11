@@ -7,11 +7,36 @@
  * @see {@link file://./worker.server.ts} the queue worker
  */
 
-/** A job on the notification queue: deliver one notification. */
-export type NotificationJob = {
+/** A job that delivers one notification. */
+export type NotificationDeliveryJob = {
   /** The `Notification` row to deliver. */
   notificationId: string;
 };
+
+/**
+ * A job that emails one person the mentions they have not read yet on one
+ * booking. It carries no notification ids: what it sends is decided when it
+ * runs, from the rows still unread then.
+ */
+export type MentionEmailJob = {
+  kind: "mentionEmail";
+  organizationId: string;
+  recipientUserId: string;
+  bookingId: string;
+};
+
+/** A job that delivers several notifications, written together. */
+export type NotificationBatchJob = {
+  kind: "notificationBatch";
+  /** The `Notification` rows to deliver. */
+  notificationIds: string[];
+};
+
+/** A job on the notification queue. */
+export type NotificationJob =
+  | NotificationDeliveryJob
+  | NotificationBatchJob
+  | MentionEmailJob;
 
 /**
  * The comment a mention is in and the record that comment is on. One variant
@@ -59,6 +84,11 @@ export type NotificationDeliveryCheck =
   | { deliver: false; reason: NotificationSkipReason }
   | {
       deliver: true;
-      /** Whether the recipient's push master switch is on. */
+      /**
+       * Whether the recipient wants a push for a mention: their push master
+       * switch and their `mentions` switch are both on.
+       */
       push: boolean;
+      /** Whether the recipient's mention email switch is on. */
+      email: boolean;
     };

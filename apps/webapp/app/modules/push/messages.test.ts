@@ -78,6 +78,11 @@ const MESSAGES = {
   AUDIT_REMINDER_1H: PUSH_MESSAGES.AUDIT_REMINDER_1H(AUDIT),
   AUDIT_OVERDUE: PUSH_MESSAGES.AUDIT_OVERDUE(AUDIT),
   ASSET_REMINDER: PUSH_MESSAGES.ASSET_REMINDER(ASSET_REMINDER),
+  BOOKING_MENTION: PUSH_MESSAGES.BOOKING_MENTION({
+    ...BOOKING,
+    authorName: "ZZ Author",
+    noteId: "note-1",
+  }),
 } satisfies Record<PushEvent, unknown>;
 
 /** The messages whose title names the booking or the audit. */
@@ -105,6 +110,7 @@ describe("PUSH_MESSAGES", () => {
         "BOOKING_CUSTODIAN_REMOVED",
         "BOOKING_DELETE",
         "BOOKING_EXTEND",
+        "BOOKING_MENTION",
         "BOOKING_OVERDUE",
         "BOOKING_OVERDUE_REMINDER",
         "BOOKING_REQUEST_RECEIVED",
@@ -120,7 +126,11 @@ describe("PUSH_MESSAGES", () => {
     "%s opens a page in the event's workspace",
     (_event, message) => {
       expect(message.organizationId).toBe("org-1");
-      expect(message.url).toMatch(/^\/[a-z]+(\/[\w-]+)*\?orgId=org-1$/);
+      // A page path, any plain parameters (the mention push names its
+      // comment), and the workspace last.
+      expect(message.url).toMatch(
+        /^\/[a-z]+(\/[\w-]+)*\?([a-z]+=[\w-]+&)*orgId=org-1$/
+      );
     }
   );
 
@@ -157,7 +167,9 @@ describe("PUSH_MESSAGES", () => {
     ).toEqual(
       Object.keys(MESSAGES).map((event) => [
         event,
-        event.startsWith("BOOKING_")
+        event === "BOOKING_MENTION"
+          ? "mentions"
+          : event.startsWith("BOOKING_")
           ? "bookings"
           : event.startsWith("AUDIT_")
           ? "audits"
@@ -269,6 +281,48 @@ describe("PUSH_MESSAGES", () => {
       body: "Oil change (Forklift 3)",
       url: "/assets/asset-1?orgId=org-1",
     });
+  });
+});
+
+describe("mention push through a group", () => {
+  it("names the group instead of the reader, and stays generic", () => {
+    const message = PUSH_MESSAGES.BOOKING_MENTION({
+      ...BOOKING,
+      authorName: "ZZ Author",
+      groupName: "Admins",
+      noteId: "note-1",
+    });
+
+    expect(message.title).toBe(
+      `💬 Admins were mentioned (${BOOKING.bookingName})`
+    );
+    expect(message.body).toBe("ZZ Author mentioned Admins in a comment.");
+  });
+});
+
+describe("mention push link", () => {
+  it("opens the comment, in its workspace", () => {
+    const message = PUSH_MESSAGES.BOOKING_MENTION({
+      ...BOOKING,
+      authorName: "ZZ Author",
+      noteId: "note-1",
+    });
+
+    expect(message.url).toBe(
+      `/bookings/${BOOKING.bookingId}/activity?comment=note-1&orgId=${BOOKING.organizationId}`
+    );
+  });
+
+  it("opens the booking when the comment is not known", () => {
+    const message = PUSH_MESSAGES.BOOKING_MENTION({
+      ...BOOKING,
+      authorName: "ZZ Author",
+      noteId: null,
+    });
+
+    expect(message.url).toBe(
+      `/bookings/${BOOKING.bookingId}?orgId=${BOOKING.organizationId}`
+    );
   });
 });
 

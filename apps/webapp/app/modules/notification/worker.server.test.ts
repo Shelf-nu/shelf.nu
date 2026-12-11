@@ -5,7 +5,8 @@
  * the sweep that queues dropped rows again and schedules itself, and the
  * heartbeat that queues a sweep when the chain has stopped.
  *
- * Only the boundaries are mocked: the database client and pg-boss.
+ * Only the boundaries are mocked: the database client, pg-boss, the push
+ * sender and the mention email sender (each tested on its own).
  *
  * @see {@link file://./worker.server.ts}
  * @see {@link file://./service.server.ts} `deliverNotification`, run for real
@@ -17,6 +18,10 @@ import { ALL_TOGGLES_OFF } from "@helpers/role-access";
 import { db } from "~/database/db.server";
 import { Logger } from "~/utils/logger";
 import { QueueNames, scheduler } from "~/utils/scheduler.server";
+import {
+  deliverMentionEmail,
+  requeueOverdueMentionEmails,
+} from "./mention-email.server";
 import type { NotificationJob } from "./types";
 import {
   SWEEP_INTERVAL_SECONDS,
@@ -31,17 +36,20 @@ import {
 // why: no database in unit tests; each case sets what the queries return
 vi.mock("~/database/db.server", () => {
   const db = {
+    $queryRaw: vi.fn(),
     notification: {
       findUnique: vi.fn(),
       findMany: vi.fn(),
       updateMany: vi.fn(),
     },
-    userOrganization: { findFirst: vi.fn() },
+    userOrganization: { findFirst: vi.fn(), findMany: vi.fn() },
     booking: { findFirst: vi.fn() },
+    bookingNote: { findFirst: vi.fn() },
     $transaction: vi.fn(),
   };
   // why: runs a transaction callback against the same mocks, and a batch of
-  // writes as one Promise.all, so the delivery writes stay assertable
+  // writes as one Promise.all, so the stamp, its read mark and the hourly
+  // count stay assertable
   db.$transaction.mockImplementation(
     (arg: ((tx: typeof db) => unknown) | Promise<unknown>[]) =>
       typeof arg === "function" ? arg(db) : Promise.all(arg)
@@ -55,7 +63,18 @@ vi.mock("~/utils/scheduler.server", () => ({
     notificationQueue: "notification-queue",
     notificationSweepQueue: "notification-sweep-queue",
   },
-  scheduler: { work: vi.fn(), send: vi.fn() },
+  scheduler: { work: vi.fn(), send: vi.fn(), insert: vi.fn() },
+}));
+
+// why: sending a push queues its own job and re-checks the recipient; it is
+// tested in push/service.server.test.ts
+vi.mock("../push/service.server", () => ({ sendPush: vi.fn() }));
+
+// why: the email job body is tested in mention-email.server.test.ts; here
+// only the routing of an email job to it matters
+vi.mock("./mention-email.server", () => ({
+  deliverMentionEmail: vi.fn(),
+  requeueOverdueMentionEmails: vi.fn(),
 }));
 
 // why: assert on what is logged without printing it
@@ -111,6 +130,9 @@ beforeEach(() => {
   vi.mocked(db.notification.findUnique).mockResolvedValue(WAITING as never);
   vi.mocked(db.booking.findFirst).mockResolvedValue(OPEN_BOOKING as never);
   vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 1 });
+  vi.mocked(db.userOrganization.findMany).mockResolvedValue([]);
+  // First mention from this author to this recipient within the hour.
+  vi.mocked(db.$queryRaw).mockResolvedValue([{ count: 1 }] as never);
 });
 
 /** The options the sweep job is queued with, every time. */
@@ -245,6 +267,7 @@ describe("handleNotificationSweepJob", () => {
       { id: "n-lost" },
     ] as never);
     vi.mocked(scheduler.send).mockResolvedValue("job-id");
+    vi.mocked(scheduler.insert).mockResolvedValue(undefined);
     // Frozen clock, so the cutoff is exact rather than a bound.
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-12-10T12:00:00Z"));
@@ -255,11 +278,13 @@ describe("handleNotificationSweepJob", () => {
       ?.where as { deliveryCheckedAt: null; createdAt: { lt: Date } };
     expect(where.deliveryCheckedAt).toBeNull();
     expect(where.createdAt.lt.toISOString()).toBe("2026-12-10T11:55:00.000Z");
-    expect(scheduler.send).toHaveBeenCalledWith(
-      QueueNames.notificationQueue,
-      { notificationId: "n-lost" },
-      expect.objectContaining({ singletonKey: "notification:n-lost" })
-    );
+    expect(scheduler.insert).toHaveBeenCalledWith([
+      expect.objectContaining({
+        name: QueueNames.notificationQueue,
+        data: { kind: "notificationBatch", notificationIds: ["n-lost"] },
+      }),
+    ]);
+    expect(requeueOverdueMentionEmails).toHaveBeenCalledTimes(1);
     expect(vi.mocked(scheduler.send).mock.calls.at(-1)).toEqual([
       QueueNames.notificationSweepQueue,
       {},
@@ -278,6 +303,14 @@ describe("handleNotificationSweepJob", () => {
       {},
       expect.objectContaining(SWEEP_OPTIONS)
     );
+  });
+
+  it("still re-queues overdue mention emails when the first sweep fails", async () => {
+    vi.mocked(db.notification.findMany).mockRejectedValue(new Error("db down"));
+
+    await handleNotificationSweepJob();
+
+    expect(requeueOverdueMentionEmails).toHaveBeenCalledTimes(1);
   });
 
   it("retries a failed queue of the next sweep, and queues it once it succeeds", async () => {
@@ -318,10 +351,41 @@ describe("handleNotificationJob", () => {
     await handleNotificationJob(job(0));
 
     expect(db.notification.updateMany).toHaveBeenCalledWith({
-      where: { id: "n-1", deliveryCheckedAt: null },
+      where: { id: "n-1", deliveryCheckedAt: null, readAt: null },
       data: { deliveryCheckedAt: expect.any(Date) },
     });
     expect(Logger.error).not.toHaveBeenCalled();
+  });
+
+  it("delivers every row of a batch job, the shape a comment's notifications are queued in", async () => {
+    vi.mocked(db.userOrganization.findFirst).mockResolvedValue(
+      membership(OrganizationRoles.ADMIN) as never
+    );
+
+    await handleNotificationJob({
+      ...job(0),
+      data: { kind: "notificationBatch", notificationIds: ["n-1", "n-2"] },
+    } as never);
+
+    const stamped = vi
+      .mocked(db.notification.updateMany)
+      .mock.calls.map(([args]) => (args.where as { id: string }).id);
+    expect(stamped).toEqual(["n-1", "n-2"]);
+  });
+
+  it("hands a delayed mention email job to the email sender", async () => {
+    const data = {
+      kind: "mentionEmail" as const,
+      organizationId: "org-1",
+      recipientUserId: "user-1",
+      bookingId: "booking-1",
+    };
+
+    await handleNotificationJob({ ...job(0), data });
+
+    expect(deliverMentionEmail).toHaveBeenCalledWith(data);
+    // Not treated as a delivery job: no notification row is read.
+    expect(db.notification.findUnique).not.toHaveBeenCalled();
   });
 
   it.each([

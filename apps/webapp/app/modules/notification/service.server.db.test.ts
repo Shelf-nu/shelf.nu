@@ -5,9 +5,9 @@
  * Covers the guarantees the service leaves to the database and the unit tests
  * cannot show with a mocked client: a repeated mention is a no-op, a row
  * already handled is not handed out again, a deleted comment takes its
- * mentions and notifications with it, and the reconcile (run at boot and
- * from the sweep) reads every waiting row while a worker stamps rows behind
- * it.
+ * mentions and notifications with it, the hourly mention limit survives a
+ * deleted comment, and the reconcile (run at boot and from the sweep) reads
+ * every waiting row while a worker stamps rows behind it.
  *
  * Needs a database with every migration applied, so it is skipped unless
  * `NOTIFICATION_TEST_DATABASE_URL` is set. It creates its own users,
@@ -28,7 +28,7 @@ import type * as Service from "./service.server";
 // why: pg-boss is not started in tests; the queue write is observed instead
 vi.mock("~/utils/scheduler.server", () => ({
   QueueNames: { notificationQueue: "notification-queue" },
-  scheduler: { send: vi.fn() },
+  scheduler: { send: vi.fn(), insert: vi.fn() },
 }));
 
 // why: keep the expected "skipped" lines out of the test output
@@ -259,6 +259,40 @@ describe.skipIf(!DATABASE_URL)("notification service (real database)", () => {
     expect(notifications).toEqual([]);
   });
 
+  it("keeps counting toward the hourly limit after the mentioning comments are deleted", async () => {
+    const pair = { actorUserId: users.author, recipientUserId: users.manager };
+    await db.mentionRateLimit.deleteMany({ where: pair });
+
+    // The limit's worth of mentions, each in its own comment, all delivered.
+    for (
+      let index = 0;
+      index < service.MENTION_RATE_LIMIT_PER_HOUR;
+      index += 1
+    ) {
+      const note = await createComment();
+      const [notificationId] = await mention(note, [users.manager]);
+      await service.deliverNotification({ notificationId });
+      // Deleting the comment takes its mention and notification with it.
+      await db.bookingNote.delete({ where: { id: note.bookingNoteId } });
+    }
+
+    const note = await createComment();
+    const [notificationId] = await mention(note, [users.manager]);
+    await service.deliverNotification({ notificationId });
+
+    const row = await db.notification.findFirstOrThrow({
+      where: { id: notificationId, organizationId },
+    });
+    // Past the limit: still an unread inbox row, its email step closed.
+    expect(row.deliveryCheckedAt).not.toBeNull();
+    expect(row.readAt).toBeNull();
+    expect(row.emailSentAt).not.toBeNull();
+    const counter = await db.mentionRateLimit.findUniqueOrThrow({
+      where: { actorUserId_recipientUserId: pair },
+    });
+    expect(counter.count).toBe(service.MENTION_RATE_LIMIT_PER_HOUR + 1);
+  }, 120_000);
+
   it("queues every waiting row in one reconcile while a worker stamps rows behind it", async () => {
     const waiting: string[] = [];
     for (let index = 0; index < 3; index += 1) {
@@ -267,17 +301,19 @@ describe.skipIf(!DATABASE_URL)("notification service (real database)", () => {
     }
     expect(waiting).toHaveLength(6);
 
-    // The worker handles each job at once: its row is stamped right away.
+    // The worker handles each delivery job at once: its rows are stamped
+    // right away. Email jobs the delivery queues are not run here.
     const queued: string[] = [];
-    vi.mocked(scheduler.send).mockImplementation((async (
-      _queue: string,
-      job: { notificationId: string }
+    vi.mocked(scheduler.insert).mockImplementation((async (
+      jobs: { data: { kind: string; notificationIds?: string[] } }[]
     ) => {
-      queued.push(job.notificationId);
-      if (waiting.includes(job.notificationId)) {
-        await service.deliverNotification(job);
+      for (const { data } of jobs) {
+        if (data.kind !== "notificationBatch" || !data.notificationIds)
+          continue;
+        queued.push(...data.notificationIds);
+        const ours = data.notificationIds.filter((id) => waiting.includes(id));
+        if (ours.length > 0) await service.deliverNotifications(ours);
       }
-      return "job-id";
     }) as never);
 
     await service.reconcileUnqueuedNotifications();

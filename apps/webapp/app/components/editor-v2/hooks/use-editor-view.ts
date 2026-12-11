@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import type { FocusEvent, MutableRefObject, RefObject } from "react";
 import type { Schema } from "prosemirror-model";
+import { Slice } from "prosemirror-model";
 import { EditorState } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 
 import {
   countRawBlocks,
+  flattenMentionChips,
   parseMarkdoc,
+  serializeEditorDocument,
   serializeMarkdoc,
 } from "~/modules/editor-v2/markdoc-utils";
 import { Logger } from "~/utils/logger";
@@ -33,6 +36,46 @@ interface UseEditorViewOptions {
   onKeyDown?: (event: KeyboardEvent) => boolean;
   openLinkDialog: () => void;
   openRawBlockEditor: (pos: number, raw: string) => void;
+  /** The field's label: the editable area's accessible name. */
+  label: string;
+  /**
+   * Turns on mentions: chips serialize to placeholders with an id list, and
+   * the editable area announces its suggestion list. Off, a chip is text.
+   */
+  mentions?: boolean;
+  /** Whether a pasted chip for this user may stay a chip. */
+  canKeepMention?: (userId: string) => boolean;
+}
+
+/**
+ * The attributes of the editable area, set from its first render: it is the
+ * one textbox of the editor, named by the field's label. With mentions it
+ * also says it suggests from a list; the list's id and its highlighted
+ * option are added while the list is open (see `use-mention-menu.ts`).
+ */
+export function editorDomAttributes({
+  disabled,
+  label,
+  mentions,
+}: {
+  disabled?: boolean;
+  label: string;
+  mentions?: boolean;
+}): Record<string, string> {
+  return {
+    class: tw(
+      EDITOR_BASE_CLASS,
+      disabled ? EDITOR_DISABLED_CLASS : "",
+      "cursor-text"
+    ),
+    role: "textbox",
+    "aria-multiline": "true",
+    "aria-label": label,
+    ...(mentions && {
+      "aria-autocomplete": "list",
+      "aria-haspopup": "listbox",
+    }),
+  };
 }
 
 export function useEditorView(
@@ -54,11 +97,22 @@ export function useEditorView(
     onKeyDown,
     openLinkDialog,
     openRawBlockEditor,
+    label,
+    mentions,
+    canKeepMention,
   } = options;
+
+  /** The text to submit and the id list beside it, for one document. */
+  const serialize = (doc: EditorState["doc"]) =>
+    mentions
+      ? serializeEditorDocument(doc, schema)
+      : { text: serializeMarkdoc(doc, schema), mentionUserIds: [] };
 
   const disabledRef = useRef(disabled);
   const [markdocValue, setMarkdocValue] = useState(defaultValue);
   const markdocValueRef = useRef(defaultValue);
+  // Who each `@[n]` placeholder in `markdocValue` stands for; "" is unused.
+  const [mentionUserIds, setMentionUserIds] = useState<string[]>([]);
   const rawBlockTelemetryRef = useRef<number>(0);
 
   // Store callbacks in refs to avoid re-initializing the editor
@@ -69,6 +123,8 @@ export function useEditorView(
   const onBlurRef = useRef(onBlur);
   const onFocusRef = useRef(onFocus);
   const onChangeRef = useRef(onChange);
+  const canKeepMentionRef = useRef(canKeepMention);
+  const serializeRef = useRef(serialize);
 
   disabledRef.current = disabled;
   onStateUpdateRef.current = onStateUpdate;
@@ -78,6 +134,8 @@ export function useEditorView(
   onBlurRef.current = onBlur;
   onFocusRef.current = onFocus;
   onChangeRef.current = onChange;
+  canKeepMentionRef.current = canKeepMention;
+  serializeRef.current = serialize;
 
   // Initialize editor view
   useEffect(() => {
@@ -97,20 +155,21 @@ export function useEditorView(
           placeholderPluginKey,
         ],
       }) as EditorState & { placeholder?: string },
-      attributes: {
-        class: tw(
-          EDITOR_BASE_CLASS,
-          isDisabled ? EDITOR_DISABLED_CLASS : "",
-          "cursor-text"
-        ),
-      },
+      attributes: editorDomAttributes({
+        disabled: isDisabled,
+        label,
+        mentions,
+      }),
       editable: () => !disabledRef.current,
       dispatchTransaction: (tr) => {
         const currentView = (viewRef.current ?? view) as EditorView;
         const nextState = currentView.state.apply(tr);
         let nextMarkdoc = markdocValueRef.current;
+        let nextMentionUserIds: string[] = [];
         if (tr.docChanged) {
-          nextMarkdoc = serializeMarkdoc(nextState.doc, schema);
+          const serialized = serializeRef.current(nextState.doc);
+          nextMarkdoc = serialized.text;
+          nextMentionUserIds = serialized.mentionUserIds;
           if (maxLength && nextMarkdoc.length > maxLength) {
             return;
           }
@@ -118,6 +177,7 @@ export function useEditorView(
         currentView.updateState(nextState);
         if (tr.docChanged) {
           setMarkdocValue(nextMarkdoc);
+          setMentionUserIds(nextMentionUserIds);
           markdocValueRef.current = nextMarkdoc;
           onChangeRef.current?.(nextMarkdoc);
           const rawCount = countRawBlocks(nextState.doc);
@@ -166,6 +226,15 @@ export function useEditorView(
           };
         },
       },
+      // A chip pasted or dropped in stays a chip only where it can be
+      // submitted as one; anywhere else it becomes the "@Name" it shows.
+      transformPasted: (slice) => {
+        const keep = canKeepMentionRef.current ?? (() => false);
+        const content = flattenMentionChips(slice.content, schema, keep);
+        return content === slice.content
+          ? slice
+          : new Slice(content, slice.openStart, slice.openEnd);
+      },
       handlePaste: (view, event) => {
         const text = event.clipboardData?.getData("text/plain");
         if (!text) return false;
@@ -213,9 +282,10 @@ export function useEditorView(
     viewRef.current = view;
     (container as any).__editorView = view;
 
-    const initialValue = serializeMarkdoc(view.state.doc, schema);
-    setMarkdocValue(initialValue);
-    markdocValueRef.current = initialValue;
+    const initial = serializeRef.current(view.state.doc);
+    setMarkdocValue(initial.text);
+    setMentionUserIds(initial.mentionUserIds);
+    markdocValueRef.current = initial.text;
     onStateUpdateRef.current?.(view.state, view);
 
     // Only autofocus on desktop (mobile browsers often block programmatic focus)
@@ -236,30 +306,26 @@ export function useEditorView(
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [defaultValue, maxLength, placeholder, schema, shouldAutoFocus]);
+  // `label` and `mentions` are read at creation and kept current below.
 
-  // Update disabled state
+  // Keep the editable area's attributes current (disabled state, label)
   useEffect(() => {
     const view = viewRef.current;
     if (!view) {
       return;
     }
-    const nextClass = tw(
-      EDITOR_BASE_CLASS,
-      disabled ? EDITOR_DISABLED_CLASS : "",
-      "cursor-text"
-    );
-    view.setProps({
-      editable: () => !disabled,
-      attributes: { class: nextClass },
-    });
+    const attributes = editorDomAttributes({ disabled, label, mentions });
+    // `setProps` applies the class next to ProseMirror's own `ProseMirror`
+    // class, whose `white-space: pre-wrap` keeps a typed or inserted space
+    // at the end of a line. Never set `className` by hand here.
+    view.setProps({ editable: () => !disabled, attributes });
     const dom = view.dom as HTMLElement;
-    dom.className = nextClass;
     if (disabled) {
       dom.setAttribute("aria-disabled", "true");
     } else {
       dom.removeAttribute("aria-disabled");
     }
-  }, [disabled, viewRef]);
+  }, [disabled, label, mentions, viewRef]);
 
   // Update content when defaultValue changes
   useEffect(() => {
@@ -276,5 +342,6 @@ export function useEditorView(
 
   return {
     markdocValue,
+    mentionUserIds,
   };
 }

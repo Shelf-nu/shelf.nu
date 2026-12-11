@@ -1,5 +1,20 @@
 import { formatDate, type ResolvedFormatPrefs } from "./date-format";
+import { MENTION_UNRESOLVED_NAME } from "./markdoc.config";
 import { cleanMarkdownFormatting } from "./markdown-cleaner";
+import {
+  isMentionGroup,
+  MENTION_GROUPS,
+  MENTION_TAG_NAME,
+} from "./mention-markdoc";
+
+/** What {@link sanitizeNoteContent} needs besides the content. */
+export type SanitizeNoteContentOptions = {
+  /**
+   * Display name per mentioned user id, from `getMentionNamesForNotes`. A
+   * mention whose id is missing prints the same fallback the web viewer shows.
+   */
+  mentionNames?: Record<string, string>;
+};
 
 const decodeHtmlEntities = (text: string): string =>
   text
@@ -36,7 +51,8 @@ const parseMarkdocAttributes = (rawAttributes: string) => {
 
 const sanitizeMarkdocTags = (
   text: string,
-  prefs: ResolvedFormatPrefs
+  prefs: ResolvedFormatPrefs,
+  { mentionNames }: SanitizeNoteContentOptions
 ): string =>
   text.replace(
     MARKDOC_TAG_REGEX,
@@ -100,6 +116,23 @@ const sanitizeMarkdocTags = (
           }
           return newText || oldText;
         }
+        case MENTION_TAG_NAME: {
+          // Marked as a word of its own; see `spaceMentionWords`.
+          if (isMentionGroup(attrs.group)) {
+            return markMention(`@${MENTION_GROUPS[attrs.group].name}`);
+          }
+          const id = attrs.id ?? "";
+          const name =
+            mentionNames && Object.hasOwn(mentionNames, id)
+              ? mentionNames[id]
+              : "";
+          // A name is printed as it is saved: its punctuation is set aside so
+          // neither the entity decoding nor the Markdown cleanup reads `A_B`
+          // or `R&amp;D` as anything but the name.
+          return markMention(
+            `@${shieldPunctuation(name) || MENTION_UNRESOLVED_NAME}`
+          );
+        }
         default: {
           const textAttr = attrs.text ?? "";
           return textAttr ? decodeHtmlEntities(textAttr) : "";
@@ -108,24 +141,157 @@ const sanitizeMarkdocTags = (
     }
   );
 
+/*
+ * While the text is cleaned, two kinds of mark sit in it, each starting with
+ * NUL, which no stored text can hold (Postgres text cannot hold NUL):
+ * - a printed mention is wrapped in `NUL<` and `NUL>` (spaced from its
+ *   neighbours by `spaceMentionWords`, then dropped);
+ * - a character typed literally is set aside as `NUL<code>;`. It ends in `;`,
+ *   not in NUL, so a set-aside character followed by a typed `<` or `>` can
+ *   never read as a mention mark.
+ * The Markdown cleaner touches none of NUL, `<`, `>`, digits or `;`.
+ */
+
+/** The marks around a printed mention. */
+const MENTION_START = "\u0000<";
+const MENTION_END = "\u0000>";
+
+/** A printed mention, marked so it can be spaced from its neighbours. */
+function markMention(text: string): string {
+  return `${MENTION_START}${text}${MENTION_END}`;
+}
+
+/* eslint-disable no-control-regex -- why: NUL starts every mark on purpose (see above) */
+/** A letter or digit right before a mention. */
+const GLUED_BEFORE_MENTION = /([\p{L}\p{N}])\u0000</gu;
+/** A mention right before a letter, a digit or another mention. */
+const GLUED_AFTER_MENTION = /\u0000>(?=[\p{L}\p{N}]|\u0000<)/gu;
+/** Any mention mark. */
+const MENTION_MARK = /\u0000[<>]/g;
+/* eslint-enable no-control-regex */
+
 /**
- * Strips Markdoc tags from a note and formats any `{% date %}` tags with the
- * caller's resolved date/time preferences.
+ * Makes each printed mention a word of its own: a mention that touches a
+ * letter, a digit or another mention gets one space on that side, so a
+ * stored `{% mention ... /%}can` prints as "@Sam can", not "@Samcan".
+ * Punctuation stays attached: "@Sam," and "(@Sam)". Then drops the marks.
+ *
+ * @param text - Cleaned text with marked mentions
+ * @returns The text with the marks gone
+ */
+function spaceMentionWords(text: string): string {
+  return text
+    .replace(GLUED_BEFORE_MENTION, `$1 ${MENTION_START}`)
+    .replace(GLUED_AFTER_MENTION, `${MENTION_END} `)
+    .replace(MENTION_MARK, "");
+}
+
+/**
+ * What the author typed literally, read left to right in one pass: a Markdown
+ * backslash escape (a backslash before ASCII punctuation, captured as
+ * `escaped`), a fenced code block (its fence captured as `fence`) or an inline
+ * code span (its delimiter captured as `ticks`, its inside as `code`). One
+ * pass is what keeps them apart: an escaped backtick is taken as an escape
+ * before it can open or close a code span, and a backslash inside a code span
+ * is never read as an escape.
+ *
+ * An inline code span opens with a run of backticks and closes with a run of
+ * the same length, so code that holds a backtick is written between longer
+ * runs: the editor stores `` a`b `` for the code "a`b".
+ */
+const LITERAL_TEXT =
+  /\\(?<escaped>[!-/:-@[-`{-~])|(?<fence>```)[\s\S]*?```|(?<!`)(?<ticks>`+)(?!`)(?<code>[^\n]*?[^`\n])\k<ticks>(?!`)/g;
+
+/** The named groups of one {@link LITERAL_TEXT} match. */
+type LiteralTextGroups = {
+  escaped?: string;
+  fence?: string;
+  ticks?: string;
+  code?: string;
+};
+
+/**
+ * ASCII punctuation, or a mark already in the text (see the note on marks
+ * above). A mark is matched whole so that it is never set aside a second time.
+ */
+// eslint-disable-next-line no-control-regex -- why: NUL starts every mark on purpose (see above)
+const PUNCTUATION_OR_MARK = /\u0000(?:[<>]|\d+;)|[!-/:-@[-`{-~]/g;
+
+/** Sets one character aside as `NUL<code>;`, out of reach of the cleanup. */
+const shield = (character: string) => `\u0000${character.charCodeAt(0)};`;
+
+/**
+ * Sets aside every ASCII punctuation character of a text, so the text comes
+ * out of the cleanup exactly as it went in. Marks already in it are kept.
+ *
+ * @param text - Text to print literally
+ * @returns The text with its punctuation set aside
+ */
+function shieldPunctuation(text: string): string {
+  return text.replace(PUNCTUATION_OR_MARK, (match) =>
+    match.length > 1 ? match : shield(match)
+  );
+}
+
+/**
+ * The inside of an inline code span as it is read: one space of padding on
+ * each side is not part of the code, unless the code is nothing but spaces.
+ *
+ * @param code - The text between the delimiters
+ * @returns The code the span holds
+ */
+function unpadInlineCode(code: string): string {
+  const padded = code.length > 2 && code.startsWith(" ") && code.endsWith(" ");
+  return padded && code.trim() !== "" ? code.slice(1, -1) : code;
+}
+
+/** A character {@link sanitizeNoteContent} set aside, by its code. */
+// eslint-disable-next-line no-control-regex -- why: NUL starts every mark on purpose (see above)
+const SHIELDED_CHARACTER = /\u0000(\d+);/g;
+
+/**
+ * Turns stored note content into the plain text people read outside the web
+ * page: the CSV export, the mention email and PDFs. Markdoc tags become their words (a mention is "@Name" or
+ * "@Admins", always a word of its own), `{% date %}` tags are formatted with
+ * the caller's resolved date/time preferences, Markdown formatting is
+ * stripped, and line breaks are kept.
  *
  * @param content - Raw note content (may contain Markdoc tags + markdown)
  * @param prefs - Fully-resolved format prefs (acting user for exports/PDFs)
- * @returns Plain, human-readable text safe for CSV/PDF rendering
+ * @param options - The names to print for mention tags
+ * @returns Plain, human-readable text
  */
 export const sanitizeNoteContent = (
   content: string,
-  prefs: ResolvedFormatPrefs
+  prefs: ResolvedFormatPrefs,
+  options: SanitizeNoteContentOptions = {}
 ): string => {
   if (!content) return "";
 
-  const withoutMarkdoc = sanitizeMarkdocTags(content, prefs);
+  const withoutMarkdoc = sanitizeMarkdocTags(content, prefs, options);
   const decodedEntities = decodeHtmlEntities(withoutMarkdoc);
 
-  return cleanMarkdownFormatting(decodedEntities, {
-    preserveLineBreaks: true,
-  });
+  // Text the author typed literally keeps its characters: a backslash
+  // escape (`@\[0\]`, `\*`) and the inside of code (`@[0]` in a code block)
+  // are set aside before the formatting is stripped and put back as
+  // themselves. An inline code span is written without its delimiters, so
+  // none of its backticks is left for the cleanup to pair up.
+  const shielded = decodedEntities.replace(
+    LITERAL_TEXT,
+    (match: string, ...rest: unknown[]) => {
+      const groups = rest[rest.length - 1] as LiteralTextGroups;
+      if (groups.escaped !== undefined) return shield(groups.escaped);
+      if (groups.code !== undefined) {
+        return shieldPunctuation(unpadInlineCode(groups.code));
+      }
+      const fence = groups.fence ?? "";
+      const inner = match.slice(fence.length, match.length - fence.length);
+      return `${fence}${shieldPunctuation(inner)}${fence}`;
+    }
+  );
+  return spaceMentionWords(
+    cleanMarkdownFormatting(shielded, { preserveLineBreaks: true })
+  ).replace(SHIELDED_CHARACTER, (_shield, code: string) =>
+    String.fromCharCode(Number(code))
+  );
 };

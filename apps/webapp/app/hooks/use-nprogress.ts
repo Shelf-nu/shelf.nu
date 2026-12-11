@@ -25,6 +25,7 @@ const excludeFetchers = [
   "sidebar-toggler",
   "team-upgrade-banner",
   "managersCanEditAssets",
+  "mark-record-notifications-read",
 ];
 
 /** Prefixes of per-item fetcher keys that never move the progress bar. */

@@ -55,3 +55,43 @@ export interface SlashCommandItem {
   aliases: string[];
   command: PMCommand;
 }
+
+/**
+ * One person or group the "@" picker offers: what the editor submits for it
+ * (a user id, or `group:admins`) and the name to show. A group also carries a
+ * short line saying who it is, never who is in it.
+ */
+export interface MentionCandidate {
+  id: string;
+  name: string;
+  /** A group's secondary line, such as "Owners, admins and managers". */
+  description?: string;
+}
+
+/** The open "@" picker: the query typed so far and where the menu sits. */
+export interface MentionState {
+  active: boolean;
+  /** The text typed after "@". */
+  query: string;
+  /** Document position of the "@". */
+  from: number;
+  /** Document position of the caret, the end of the query. */
+  to: number;
+  /** Viewport coordinates of the menu's top-left corner. */
+  left: number;
+  top: number;
+}
+
+/**
+ * Turns mentions on for an editor: where the picker reads who can be
+ * mentioned, and the form field the picked user ids are submitted in.
+ */
+export interface EditorMentionsConfig {
+  /** An API route answering `{ users: MentionCandidate[] }`. */
+  api: string;
+  /**
+   * Submitted as `fieldName[0]`, `fieldName[1]`: entry n is who the text's
+   * `@[n]` stands for, empty for a number the text holds as typed text.
+   */
+  fieldName: string;
+}

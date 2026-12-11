@@ -14,6 +14,7 @@ import {
   ROLES_BY_RANK,
   SSO_ASSIGNABLE_ROLES,
 } from "./policies";
+import { rolesWhere } from "./access";
 import { resolveRole } from "./resolve-role";
 import { roleHasPermission } from "./resolver";
 import { ORGANIZATION_ROLES, ROLE_DESCRIPTIONS, ROLE_LABELS } from "./roles";
@@ -129,6 +130,8 @@ describe("ROLE_POLICIES", () => {
       inventoryAlerts: false,
       selectableAsRecipient: true,
       problemReports: true,
+      // Managers are in the @Admins group mention.
+      inAdminsMention: true,
     });
     assert.deepEqual(manager.ui, {
       landing: "/bookings",
@@ -210,4 +213,11 @@ describe("resolveRole", () => {
     assert.equal(resolveRole(["NOT_A_ROLE"]), "BASE");
     assert.equal(resolveRole(["NOT_A_ROLE", "SELF_SERVICE"]), "SELF_SERVICE");
   });
+});
+
+test("the @Admins group mention reaches owners, admins and managers, never Base or Self Service", () => {
+  assert.deepEqual(
+    rolesWhere((policy) => policy.notifications.inAdminsMention),
+    ["OWNER", "ADMIN", "MANAGER"]
+  );
 });

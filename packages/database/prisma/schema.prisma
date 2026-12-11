@@ -2370,9 +2370,9 @@ model PushToken {
   @@index([userId])
 }
 
-/// A person's push notification switches. A missing row means every switch
-/// is on, so no backfill is needed. The three category columns are named
-/// after `PushCategory` in apps/webapp/app/modules/push/types.ts.
+/// A person's notification switches. A missing row means every switch is on,
+/// so no backfill is needed. The four push category columns are named after
+/// `PushCategory` in apps/webapp/app/modules/push/types.ts.
 model NotificationPreference {
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
   userId String @id
@@ -2381,6 +2381,10 @@ model NotificationPreference {
   bookings          Boolean @default(true)
   audits            Boolean @default(true)
   stockAndReminders Boolean @default(true)
+  mentions          Boolean @default(true)
+
+  // Email, not push: whether mentions in comments are also emailed.
+  mentionEmails Boolean @default(true)
 
   updatedAt DateTime @updatedAt
 }
@@ -2481,13 +2485,41 @@ model Notification {
   // with it; the sweep and the boot reconcile queue those rows again.
   deliveryCheckedAt DateTime?
 
-  // When an email covering this row went out.
+  // When the email step finished for this row: an email covering it went out,
+  // or the step was closed with nothing sent (the hourly mention limit, the
+  // email switch off, or the person may no longer read the record).
   emailSentAt DateTime?
+
+  // When an email job claimed this row to send it. A claim older than the
+  // job's lease is treated as abandoned (a crashed worker) and can be taken
+  // again. Cleared when the send fails; `emailSentAt` is set when it works.
+  emailClaimedAt DateTime?
 
   createdAt DateTime @default(now())
 
   @@index([mentionId])
   @@index([recipientUserId, organizationId, createdAt])
+}
+
+// The hourly limit on mention pushes and emails from one author to one
+// recipient: one row per pair. Why it is its own table:
+// `recordDeliveredMention` in apps/webapp/app/modules/notification.
+model MentionRateLimit {
+  // Who wrote the mentions. Plain column, for the same reason as
+  // `Mention.mentionedUserId`; the foreign key (ON DELETE CASCADE) is created
+  // by hand in the migration.
+  actorUserId String
+
+  // Who was mentioned. Plain column, foreign key by hand, as above.
+  recipientUserId String
+
+  // When the current one-hour window started.
+  windowStart DateTime
+
+  // Mentions delivered from actor to recipient since `windowStart`.
+  count Int
+
+  @@id([actorUserId, recipientUserId])
 }
 
 model Kit {

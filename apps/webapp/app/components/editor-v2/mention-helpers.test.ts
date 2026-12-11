@@ -1,0 +1,209 @@
+/**
+ * Tests for the pure helpers of the editor's "@" mention picker.
+ *
+ * `readMentionCandidates` is fed the same fixture the route test proves the
+ * picker route emits, so the two sides of that payload cannot drift apart
+ * unnoticed.
+ *
+ * @see {@link file://./mention-helpers.ts}
+ * @see {@link file://../../../test/routes-tests/api+/bookings.$bookingId.mention-candidates.test.ts}
+ */
+import { describe, expect, it } from "vitest";
+import { MENTION_CANDIDATES_FIXTURE } from "@helpers/mention-candidates-fixture";
+import { MAX_MENTIONS_PER_NOTE } from "~/utils/mention-markdoc";
+import {
+  LEAF_PLACEHOLDER,
+  MENTION_MENU_SIZE,
+  describeMentionMenu,
+  filterMentionCandidates,
+  readMentionCandidates,
+  readMentionQuery,
+} from "./mention-helpers";
+
+const PEOPLE = [
+  { id: "u-1", name: "Alex Stone" },
+  { id: "u-2", name: "Robin Example" },
+  { id: "u-3", name: "Sam Alexander" },
+  { id: "u-4", name: "Maxine Lee" },
+];
+
+describe("readMentionQuery", () => {
+  it.each([
+    ["@", ""],
+    ["@sa", "sa"],
+    ["hello @ro", "ro"],
+    ["(@ro", "ro"],
+    [`${LEAF_PLACEHOLDER}@ro`, "ro"],
+    ["line one\n@x", "x"],
+  ])("opens the picker for %j with the query %j", (text, query) => {
+    expect(readMentionQuery(text)).toBe(query);
+  });
+
+  it.each([
+    ["no at sign", "hello"],
+    ["an email address typed by hand", "sam@example"],
+    ["a space after the query", "@sam "],
+    ["a chip after the at sign", `@${LEAF_PLACEHOLDER}`],
+    ["a run of text too long to be a name", `@${"a".repeat(41)}`],
+  ])("stays closed for %s", (_case, text) => {
+    expect(readMentionQuery(text)).toBeNull();
+  });
+});
+
+describe("readMentionQuery across spaces", () => {
+  /** Whether the query still names one of {@link PEOPLE}. */
+  const matches = (query: string) =>
+    filterMentionCandidates({
+      candidates: PEOPLE,
+      query,
+      mentionedUserIds: [],
+    }).length > 0;
+
+  it.each([
+    ["@alex ", "alex "],
+    ["@Alex St", "Alex St"],
+    ["hello @sam alexander", "sam alexander"],
+  ])("keeps the picker open for %j while a name matches", (text, query) => {
+    expect(readMentionQuery(text, matches)).toBe(query);
+  });
+
+  it.each([
+    ["the rest of a sentence after a first name", "@alex is late"],
+    ["a word nobody is named, then a space", "@nobody "],
+    ["a space straight after the at sign", "@ alex"],
+    ["a complete name, then a space", "@alex stone "],
+  ])("closes the picker for %s", (_case, text) => {
+    expect(readMentionQuery(text, matches)).toBeNull();
+  });
+});
+
+describe("filterMentionCandidates", () => {
+  const filter = (query: string, mentionedUserIds: string[] = []) =>
+    filterMentionCandidates({ candidates: PEOPLE, query, mentionedUserIds });
+
+  it("lists everyone for an empty query", () => {
+    expect(filter("")).toEqual(PEOPLE);
+  });
+
+  it("puts names with a word that starts with the query before names that only contain it", () => {
+    expect(filter("AL").map(({ name }) => name)).toEqual([
+      "Alex Stone",
+      "Sam Alexander",
+    ]);
+    expect(filter("ex").map(({ name }) => name)).toEqual([
+      "Robin Example",
+      "Alex Stone",
+      "Sam Alexander",
+    ]);
+  });
+
+  it("matches a full name typed with its space, whatever the case", () => {
+    expect(filter("sam ALEX").map(({ name }) => name)).toEqual([
+      "Sam Alexander",
+    ]);
+    expect(filter("alex ").map(({ name }) => name)).toEqual(["Alex Stone"]);
+    expect(filter("alex stone ")).toEqual([]);
+  });
+
+  it("lists nobody when nothing matches", () => {
+    expect(filter("zz")).toEqual([]);
+  });
+
+  it(`lists at most ${MENTION_MENU_SIZE} people`, () => {
+    const many = Array.from({ length: 30 }, (_, i) => ({
+      id: `u-${i}`,
+      name: `Person ${i}`,
+    }));
+
+    expect(
+      filterMentionCandidates({
+        candidates: many,
+        query: "",
+        mentionedUserIds: [],
+      })
+    ).toHaveLength(MENTION_MENU_SIZE);
+  });
+
+  it("offers only the people already mentioned once a comment mentions the most it can", () => {
+    const mentioned = Array.from(
+      { length: MAX_MENTIONS_PER_NOTE },
+      (_, i) => `other-${i}`
+    );
+
+    expect(filter("", mentioned)).toEqual([]);
+    expect(filter("", [...mentioned.slice(1), "u-2"])).toEqual([PEOPLE[1]]);
+    // One below the limit: everyone is still offered.
+    expect(filter("", mentioned.slice(1))).toEqual(PEOPLE);
+  });
+});
+
+describe("readMentionCandidates", () => {
+  it("reads the people, then the groups, out of the picker route's payload", () => {
+    expect(
+      readMentionCandidates({ error: null, ...MENTION_CANDIDATES_FIXTURE })
+    ).toEqual([
+      ...MENTION_CANDIDATES_FIXTURE.users,
+      {
+        id: "group:admins",
+        name: "Admins",
+        description: "Owners, admins and managers",
+      },
+    ]);
+  });
+
+  it("drops a group without its describing line", () => {
+    expect(
+      readMentionCandidates({
+        groups: [{ id: "group:admins", name: "Admins" }],
+      })
+    ).toEqual([]);
+  });
+
+  it.each([
+    ["nothing", undefined],
+    ["an error answer", { error: { message: "Not allowed" } }],
+    ["a body whose users is not a list", { users: "nope" }],
+  ])("reads nobody out of %s", (_case, body) => {
+    expect(readMentionCandidates(body)).toEqual([]);
+  });
+
+  it("drops entries without a text id and name", () => {
+    expect(
+      readMentionCandidates({
+        users: [
+          { id: "u-1", name: "Sam" },
+          { id: 7, name: "Number id" },
+          { id: "u-3" },
+          { id: "", name: "Empty id" },
+          null,
+        ],
+      })
+    ).toEqual([{ id: "u-1", name: "Sam" }]);
+  });
+});
+
+describe("describeMentionMenu", () => {
+  const base = { open: true, loading: false, options: PEOPLE, index: 1 };
+
+  it("says nothing while the menu is closed", () => {
+    expect(describeMentionMenu({ ...base, open: false })).toBe("");
+  });
+
+  it("names the highlighted person and their place in the list", () => {
+    expect(describeMentionMenu(base)).toBe(
+      "4 suggestions. Robin Example, 2 of 4."
+    );
+    expect(
+      describeMentionMenu({ ...base, options: [PEOPLE[0]], index: 0 })
+    ).toBe("1 suggestion. Alex Stone, 1 of 1.");
+  });
+
+  it("says when the list is loading or empty", () => {
+    expect(describeMentionMenu({ ...base, loading: true })).toBe(
+      "Loading people."
+    );
+    expect(describeMentionMenu({ ...base, options: [] })).toBe(
+      "No one to mention matches."
+    );
+  });
+});

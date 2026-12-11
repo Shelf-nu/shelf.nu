@@ -2,14 +2,15 @@
  * Notification queue workers
  *
  * Two workers:
- * - `QueueNames.notificationQueue` hands each job to `deliverNotification`. A
- *   failing job is logged on its last attempt only and always rethrown, so
- *   pg-boss retries it within the `retryLimit` set when it was queued.
+ * - `QueueNames.notificationQueue` runs delivery jobs (one row, or a batch of
+ *   rows written together) and delayed mention email jobs. A failing job is
+ *   logged on its last attempt only and always rethrown, so pg-boss retries
+ *   it within the `retryLimit` set when it was queued.
  * - `QueueNames.notificationSweepQueue` runs the sweep: every
  *   {@link SWEEP_INTERVAL_SECONDS} it runs each function in
  *   {@link NOTIFICATION_SWEEPS}, then queues the next sweep. So a row that
- *   lost its job while the server kept running is delivered within minutes,
- *   not at the next boot.
+ *   lost its job while the server kept running is delivered, and an overdue
+ *   mention email sent, within minutes, not at the next boot.
  *
  * The scheduler runs with `noScheduling` (no pg-boss cron), so the sweep is
  * kept going from two places. Each run queues the next with `startAfter`, and
@@ -20,7 +21,8 @@
  * healthy, and it starts the chain again within one interval when a run
  * could not queue its successor. No restart is needed.
  *
- * @see {@link file://./service.server.ts} what a job does
+ * @see {@link file://./service.server.ts} what a delivery job does
+ * @see {@link file://./mention-email.server.ts} what a mention email job does
  * @see {@link file://../../entry.server.tsx} where the worker is registered
  */
 import type PgBoss from "pg-boss";
@@ -29,7 +31,12 @@ import { isLastAttempt } from "~/utils/job-retry";
 import { Logger } from "~/utils/logger";
 import { QueueNames, scheduler } from "~/utils/scheduler.server";
 import {
+  deliverMentionEmail,
+  requeueOverdueMentionEmails,
+} from "./mention-email.server";
+import {
   deliverNotification,
+  deliverNotifications,
   reconcileUnqueuedNotifications,
 } from "./service.server";
 import type { NotificationJob } from "./types";
@@ -58,7 +65,14 @@ export async function handleNotificationJob(
   job: PgBoss.JobWithMetadata<NotificationJob>
 ) {
   try {
-    await deliverNotification(job.data);
+    const { data } = job;
+    if (!("kind" in data)) {
+      await deliverNotification(data);
+    } else if (data.kind === "notificationBatch") {
+      await deliverNotifications(data.notificationIds);
+    } else {
+      await deliverMentionEmail(data);
+    }
   } catch (cause) {
     if (isLastAttempt(job)) {
       Logger.error(
@@ -66,7 +80,7 @@ export async function handleNotificationJob(
           cause,
           message: "Notification job failed after exhausting all retries",
           additionalData: {
-            notificationId: job.data.notificationId,
+            job: job.data,
             retryCount: job.retrycount,
             retryLimit: job.retrylimit,
           },
@@ -107,6 +121,10 @@ export const NOTIFICATION_SWEEPS: ReadonlyArray<{
       reconcileUnqueuedNotifications({
         createdBefore: new Date(Date.now() - SWEEP_MIN_AGE_MS),
       }),
+  },
+  {
+    name: "overdue mention emails",
+    run: () => requeueOverdueMentionEmails(),
   },
 ];
 

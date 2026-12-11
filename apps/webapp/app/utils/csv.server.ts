@@ -52,6 +52,7 @@ import type { BookingWithCustodians } from "~/modules/booking/types";
 import { calculatePartialCheckinProgress } from "~/modules/booking/utils.server";
 import { getPrimaryCustody } from "~/modules/custody/utils";
 import { getActiveCustomFields } from "~/modules/custom-field/service.server";
+import { getMentionNamesForNotes } from "~/modules/notification/service.server";
 import { getQrUrl } from "~/modules/qr/qr-url.server";
 import { getNrmSelectionWhere } from "~/modules/team-member/nrm-scope";
 import type { RoleAccess } from "~/utils/permissions/role-access";
@@ -1238,7 +1239,11 @@ type ActivityNote = Pick<Note, "content" | "createdAt" | "type"> & {
 const sanitizeCsvValue = (value: string | null | undefined) =>
   formatValueForCsv((value ?? "").replace(/\r?\n/g, " "));
 
-const notesToCsv = (notes: ActivityNote[], prefs: ResolvedFormatPrefs) => {
+const notesToCsv = (
+  notes: ActivityNote[],
+  prefs: ResolvedFormatPrefs,
+  mentionNames: Record<string, string> = {}
+) => {
   const rows = notes.map((note) => {
     // Resolved, not joined: `displayName` replaces the legal name for the
     // users who set one, and a hand-rolled join here is invisible to the
@@ -1251,7 +1256,9 @@ const notesToCsv = (notes: ActivityNote[], prefs: ResolvedFormatPrefs) => {
       ),
       sanitizeCsvValue(author),
       sanitizeCsvValue(note.type),
-      sanitizeCsvValue(sanitizeNoteContent(note.content ?? "", prefs)),
+      sanitizeCsvValue(
+        sanitizeNoteContent(note.content ?? "", prefs, { mentionNames })
+      ),
     ].join(",");
   });
 
@@ -1286,6 +1293,12 @@ type ExportNotesToCsvArgs<Where> = {
   userId: string;
   where: Where;
   findMany: NoteFetcher<Where>;
+  /**
+   * The workspace the notes belong to, for notes that can hold mentions:
+   * their tags are printed as "@Name" with the workspace's current names.
+   * Without it a mention prints the unresolved fallback.
+   */
+  mentionsOrganizationId?: string;
 };
 
 async function exportNotesToCsv<Where>({
@@ -1293,6 +1306,7 @@ async function exportNotesToCsv<Where>({
   userId,
   where,
   findMany,
+  mentionsOrganizationId,
 }: ExportNotesToCsvArgs<Where>) {
   // Acting user's prefs: this export was triggered by userId, so their
   // date/time preferences drive the note timestamps and any `{% date %}`
@@ -1325,7 +1339,14 @@ async function exportNotesToCsv<Where>({
     user: note.user,
   }));
 
-  return notesToCsv(activityNotes, prefs);
+  const mentionNames = mentionsOrganizationId
+    ? await getMentionNamesForNotes({
+        organizationId: mentionsOrganizationId,
+        notes: activityNotes,
+      })
+    : {};
+
+  return notesToCsv(activityNotes, prefs, mentionNames);
 }
 
 export async function exportAssetNotesToCsv({
@@ -1370,6 +1391,7 @@ export async function exportBookingNotesToCsv({
     },
     findMany: (args) =>
       db.bookingNote.findMany(args) as Promise<ActivityNoteRecord[]>,
+    mentionsOrganizationId: organizationId,
   });
 }
 

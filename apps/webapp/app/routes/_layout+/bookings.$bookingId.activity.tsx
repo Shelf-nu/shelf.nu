@@ -3,23 +3,29 @@ import type {
   ActionFunctionArgs,
   MetaFunction,
 } from "react-router";
-import { data } from "react-router";
+import { data, useLoaderData } from "react-router";
 import { z } from "zod";
 import { BookingNotes } from "~/components/booking/notes";
 import { ErrorContent } from "~/components/errors";
 import { NoPermissionsIcon } from "~/components/icons/library";
 import type { HeaderData } from "~/components/layout/header/types";
-import { MarkdownNoteSchema } from "~/components/notes/markdown-note-form";
+import { MarkdownNoteWithMentionsSchema } from "~/components/notes/markdown-note-form";
 import TextualDivider from "~/components/shared/textual-divider";
 import { db } from "~/database/db.server";
+import { useMarkRecordNotificationsRead } from "~/hooks/use-mark-record-notifications-read";
 import { useOrganizationRoles } from "~/hooks/use-organization-roles";
 import { getBooking } from "~/modules/booking/service.server";
+import { mayReadBookingActivity } from "~/modules/booking-note/activity-access.server";
 import {
   getBookingNotes,
-  createBookingNote,
+  createBookingComment,
   deleteBookingNote,
 } from "~/modules/booking-note/service.server";
 import { getLinkTitles } from "~/modules/link-preview/service.server";
+import {
+  getMentionedPeopleForNotes,
+  getUnreadNotificationIdsForNotes,
+} from "~/modules/notification/service.server";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import { canSeeBooking } from "~/utils/booking-authorization.server";
 import { sendNotification } from "~/utils/emitter/send-notification.server";
@@ -53,28 +59,37 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
   try {
     // Parent route already enforces booking.read permission
     // Only check bookingNote.read permission here
-    const { organizationId, access } = await requirePermission({
-      userId,
-      request,
-      entity: PermissionEntity.bookingNote,
-      action: PermissionAction.read,
-    });
+    const { organizationId, userOrganizations, currentOrganization } =
+      await requirePermission({
+        userId,
+        request,
+        entity: PermissionEntity.bookingNote,
+        action: PermissionAction.read,
+      });
 
     const booking = await getBooking({ id, organizationId, request });
 
     /**
-     * For self service & base users, we only allow them to read their own
-     * bookings. Neither the `bookingNote.read` permission above nor the parent
-     * route's `booking.read` gate provides this: both are granted to BASE and
-     * SELF_SERVICE, and `getBooking` is org-scoped only. Without this check any
-     * booking's activity feed is readable by id. Mirrors the gate the overview
-     * route applies.
+     * Who may read this booking's activity: the one rule the mention code
+     * uses too (`canReadBookingActivity`). The permission checks above pass
+     * for BASE and SELF_SERVICE, and `getBooking` is org-scoped only, so
+     * without this any booking's activity feed would be readable by id.
      *
-     * Gate BEFORE fetching notes so an unauthorized request never reads another
-     * user's activity rows — the custody check is a precondition, not a filter
-     * applied after the data is already in memory.
+     * Gate BEFORE fetching notes so an unauthorized request never reads
+     * another user's activity rows: a precondition, not a filter applied
+     * after the data is in memory.
      */
-    if (!canSeeBooking({ access, booking, userId })) {
+    const roles = userOrganizations.find(
+      (membership) => membership.organization.id === organizationId
+    )?.roles;
+    if (
+      !mayReadBookingActivity({
+        userId,
+        roles,
+        workspace: currentOrganization,
+        booking,
+      })
+    ) {
       throw new ShelfError({
         cause: null,
         message: "You are not authorized to view this booking",
@@ -93,16 +108,34 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       title: `${booking.name}'s activity`,
     };
 
-    /** Titles for the web links in the notes, for their chips. */
-    const linkTitles = await getLinkTitles({
-      organizationId,
-      notes: bookingNotes,
-    });
+    const [linkTitles, mentionedPeople, unreadMentionIds] = await Promise.all([
+      /** Titles for the web links in the notes, for their chips. */
+      getLinkTitles({ organizationId, notes: bookingNotes }),
+      /**
+       * Current names of the people the notes mention, for their tags, and
+       * which of them are still members, whose chips may link.
+       */
+      getMentionedPeopleForNotes({ organizationId, notes: bookingNotes }),
+      /**
+       * The reader's unread notifications about the comments read above,
+       * which are the ones this page shows and so the only ones it clears.
+       * Only read here: the page marks them read with an action call once
+       * it shows.
+       */
+      getUnreadNotificationIdsForNotes({
+        userId,
+        organizationId,
+        bookingNoteIds: bookingNotes.map((note) => note.id),
+      }),
+    ]);
 
     return payload({
       booking: { ...booking, notes: bookingNotes },
       header,
       linkTitles,
+      mentionNames: mentionedPeople.names,
+      mentionMemberIds: mentionedPeople.memberIds,
+      unreadMentionIds,
     });
   } catch (cause) {
     const reason = makeShelfError(cause);
@@ -194,16 +227,17 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
 
     switch (method) {
       case "POST": {
-        const { content } = parseData(
+        const { content, mentions } = parseData(
           await request.formData(),
-          MarkdownNoteSchema,
+          MarkdownNoteWithMentionsSchema,
           {
             additionalData: { userId, bookingId },
           }
         );
 
-        await createBookingNote({
+        await createBookingComment({
           content,
+          mentionUserIds: mentions,
           userId,
           bookingId,
           organizationId,
@@ -258,6 +292,13 @@ export const meta: MetaFunction<typeof loader> = ({ data }) => [
 ];
 
 export default function BookingActivity() {
+  const { booking, unreadMentionIds } = useLoaderData<typeof loader>();
+  // Seeing the activity is reading its comments: clear the reader's
+  // notifications about the comments shown.
+  useMarkRecordNotificationsRead({
+    bookingId: booking.id,
+    notificationIds: unreadMentionIds,
+  });
   const roles = useOrganizationRoles();
   const canReadBookingNotes = userHasPermission({
     roles,
