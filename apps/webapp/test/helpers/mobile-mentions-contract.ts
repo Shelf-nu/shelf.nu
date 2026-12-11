@@ -43,6 +43,11 @@ export type MobileMentionsContract = {
     users: { id: string; name: string }[];
     groups: { id: string; name: string; description: string }[];
   };
+  /** The picker on a booking where the Admins group reaches nobody. */
+  mentionCandidatesNoGroups: {
+    users: { id: string; name: string }[];
+    groups: { id: string; name: string; description: string }[];
+  };
   notifications: {
     items: {
       id: string;

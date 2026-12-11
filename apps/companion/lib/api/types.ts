@@ -2304,6 +2304,7 @@ export type MentionCandidateGroup = {
  */
 export type MentionCandidatesResponse = {
   users: MentionCandidateUser[];
+  /** Empty when no group would reach anyone on this booking. */
   groups: MentionCandidateGroup[];
 };
 

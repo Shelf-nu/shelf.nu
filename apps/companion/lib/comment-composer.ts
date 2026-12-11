@@ -54,7 +54,10 @@ export type ComposerAction =
   | { type: "change"; text: string }
   | { type: "select"; selection: Selection }
   | { type: "pick"; option: MentionOption }
-  /** The comment with this text was saved. */
+  /**
+   * The comment was saved; `text` is the box's text when it was sent. The
+   * box keeps only what was typed since.
+   */
   | { type: "sent"; text: string };
 
 /**
@@ -101,10 +104,52 @@ export function composerReducer(
       };
     }
     case "sent":
-      // Only the text that was sent is cleared: anything typed while the
-      // comment was on its way is not in it, and stays to be sent.
-      return state.text === action.text ? EMPTY_COMPOSER : state;
+      return typedSinceSend(state, action.text);
   }
+}
+
+/**
+ * The box after a comment was saved: the sent text goes, and only what was
+ * typed (or picked) while the comment was on its way stays, to be sent as
+ * its own comment. The sent text never stays, or sending again would post
+ * it, and tell everyone it mentions, a second time.
+ *
+ * What was typed since is the stretch of the box's text that differs from
+ * the sent text (between their common start and common end). Picks inside
+ * that stretch move with it; the sent comment's picks go with their text.
+ *
+ * @param state - The box now
+ * @param sentText - The box's text when the comment was sent
+ * @returns The box holding only what was typed since
+ */
+function typedSinceSend(state: ComposerState, sentText: string): ComposerState {
+  const { text } = state;
+  if (text === sentText) return EMPTY_COMPOSER;
+  const shortest = Math.min(text.length, sentText.length);
+  let prefix = 0;
+  while (prefix < shortest && text[prefix] === sentText[prefix]) prefix += 1;
+  let suffix = 0;
+  while (
+    suffix < shortest - prefix &&
+    text[text.length - 1 - suffix] === sentText[sentText.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+  const end = text.length - suffix;
+  const typed = text.slice(prefix, end);
+  if (typed === "") return EMPTY_COMPOSER;
+  const cursor = { start: typed.length, end: typed.length };
+  return {
+    text: typed,
+    picks: state.picks
+      .filter(
+        (pick) =>
+          pick.start >= prefix && pick.start + 1 + pick.label.length <= end
+      )
+      .map((pick) => ({ ...pick, start: pick.start - prefix })),
+    selection: cursor,
+    forcedSelection: cursor,
+  };
 }
 
 /**

@@ -48,6 +48,7 @@ const READERS = {
   bookingActivity: readBookingActivity,
   bookingComment: readBookingComment,
   mentionCandidates: readMentionCandidates,
+  mentionCandidatesNoGroups: readMentionCandidates,
   notifications: readNotifications,
   notificationOpen: readOpenNotification,
   notificationsMarked: readMarked,

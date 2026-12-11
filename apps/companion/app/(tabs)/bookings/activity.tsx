@@ -117,6 +117,9 @@ function BookingActivityContent() {
   // The linked comment already opened (or found missing), so a refresh of
   // the activity never scrolls the reader back to it.
   const openedRef = useRef<string | null>(null);
+  // The comment link the screen had when it asked for the rows it shows. A
+  // link opened onto the mounted screen waits for its own read.
+  const [rowsReadFor, setRowsReadFor] = useState<string | null>(null);
   const scrollAttemptsRef = useRef(0);
   const [highlighted, setHighlighted] = useState<string | null>(null);
   const reduceMotion = useReducedMotion();
@@ -151,6 +154,7 @@ function BookingActivityContent() {
       rows,
       linkedId,
       openedId: openedRef.current,
+      rowsReadFor,
     });
     if (step.kind === "none") return;
     openedRef.current = step.noteId;
@@ -160,7 +164,7 @@ function BookingActivityContent() {
     const frame = requestAnimationFrame(() => scrollToRow(step.index));
     setHighlighted(step.noteId);
     return () => cancelAnimationFrame(frame);
-  }, [rows, linkedId, scrollToRow]);
+  }, [rows, linkedId, rowsReadFor, scrollToRow]);
 
   // The tint's own timer, apart from the effect above: a refresh of the
   // activity must not cancel the fade.
@@ -207,7 +211,11 @@ function BookingActivityContent() {
     );
   }, []);
 
-  /** Reads the activity, then clears the reader's unread mentions on it. */
+  /**
+   * Reads the activity, then clears the reader's unread mentions on it.
+   * A new comment link makes this a new function, so the focus effect reads
+   * again for it, and the rows that arrive are the ones the link waits for.
+   */
   const load = useCallback(async () => {
     if (!id || !orgId) return;
     const signal = latestLoad.begin();
@@ -223,6 +231,7 @@ function BookingActivityContent() {
       });
       return;
     }
+    setRowsReadFor(linkedId);
     dispatch({ type: "loaded", activity: data });
     if (data.unreadMentions > 0) {
       // A failure only leaves the notifications unread; nothing to show.
@@ -233,7 +242,7 @@ function BookingActivityContent() {
       if (signal.aborted) return;
       setCandidates(picker.data);
     }
-  }, [id, orgId, latestLoad]);
+  }, [id, orgId, linkedId, latestLoad]);
 
   useFocusEffect(
     useCallback(() => {

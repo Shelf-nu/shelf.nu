@@ -49,6 +49,10 @@ const contract = {
   bookingActivity: sample("bookingActivity", readBookingActivity),
   bookingComment: sample("bookingComment", readBookingComment),
   mentionCandidates: sample("mentionCandidates", readMentionCandidates),
+  mentionCandidatesNoGroups: sample(
+    "mentionCandidatesNoGroups",
+    readMentionCandidates
+  ),
   notifications: sample("notifications", readNotifications),
   notificationOpen: sample("notificationOpen", readOpenNotification),
   notificationsMarked: sample("notificationsMarked", readMarked),
@@ -77,6 +81,16 @@ test("a comment whose author is gone is not signed by the system", () => {
   });
   assert.equal(rows[0].authorName, UNKNOWN_AUTHOR_TEXT);
   assert.notEqual(rows[0].authorName, "System");
+});
+
+test("a picker answer with no group to offer lists its people", () => {
+  assert.deepEqual(contract.mentionCandidatesNoGroups.groups, []);
+  assert.deepEqual(
+    filterMentionOptions(contract.mentionCandidatesNoGroups, "").map(
+      ({ id }) => id
+    ),
+    ["user-2"]
+  );
 });
 
 test("the picker answer feeds the picker, the group first", () => {

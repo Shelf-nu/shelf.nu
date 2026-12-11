@@ -48,22 +48,78 @@ test("a linked comment is opened at its row once, and a missing one leaves the t
   const rows = [{ id: "note_3" }, { id: "note_2" }, { id: "note_1" }];
 
   assert.deepEqual(
-    linkedCommentStep({ rows, linkedId: "note_1", openedId: null }),
+    linkedCommentStep({
+      rows,
+      linkedId: "note_1",
+      openedId: null,
+      rowsReadFor: "note_1",
+    }),
     { kind: "open", noteId: "note_1", index: 2 }
   );
   // A refresh of the activity never scrolls the reader back.
   assert.deepEqual(
-    linkedCommentStep({ rows, linkedId: "note_1", openedId: "note_1" }),
+    linkedCommentStep({
+      rows,
+      linkedId: "note_1",
+      openedId: "note_1",
+      rowsReadFor: "note_1",
+    }),
     { kind: "none" }
   );
   assert.deepEqual(
-    linkedCommentStep({ rows, linkedId: "note_gone", openedId: null }),
+    linkedCommentStep({
+      rows,
+      linkedId: "note_gone",
+      openedId: null,
+      rowsReadFor: "note_gone",
+    }),
     { kind: "missing", noteId: "note_gone" }
   );
   assert.deepEqual(
-    linkedCommentStep({ rows, linkedId: null, openedId: null }),
+    linkedCommentStep({
+      rows,
+      linkedId: null,
+      openedId: null,
+      rowsReadFor: null,
+    }),
     {
       kind: "none",
     }
+  );
+});
+
+test("a link opened onto a mounted screen waits for the rows read for it", () => {
+  // The screen shows the booking as read for note_1 when an inbox row opens
+  // it at note_9, a comment written since.
+  const stale = [{ id: "note_2" }, { id: "note_1" }];
+  const waiting = linkedCommentStep({
+    rows: stale,
+    linkedId: "note_9",
+    openedId: "note_1",
+    rowsReadFor: "note_1",
+  });
+  // Not "missing": that would close the link before its rows arrive.
+  assert.deepEqual(waiting, { kind: "none" });
+
+  // The read for the link lands: the comment is opened.
+  assert.deepEqual(
+    linkedCommentStep({
+      rows: [{ id: "note_9" }, ...stale],
+      linkedId: "note_9",
+      openedId: "note_1",
+      rowsReadFor: "note_9",
+    }),
+    { kind: "open", noteId: "note_9", index: 0 }
+  );
+
+  // The same holds for a screen first opened without a link.
+  assert.deepEqual(
+    linkedCommentStep({
+      rows: stale,
+      linkedId: "note_9",
+      openedId: null,
+      rowsReadFor: null,
+    }),
+    { kind: "none" }
   );
 });

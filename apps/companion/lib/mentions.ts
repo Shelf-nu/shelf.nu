@@ -19,8 +19,9 @@
  *   mention-markdoc.ts` (`MENTION_GROUPS`, `PLACEHOLDER`).
  * - `MAX_MENTIONS_PER_NOTE`: the same constant there; the server leaves any
  *   further person as plain text.
- * - The picker's cap rule in {@link filterMentionOptions}: `filterMentionCandidates`
- *   in `apps/webapp/app/components/editor-v2/mention-helpers.ts`.
+ * - The picker's match, order and cap rules in {@link filterMentionOptions}:
+ *   `filterMentionCandidates` and `matchMentionName` in
+ *   `apps/webapp/app/components/editor-v2/mention-helpers.ts`.
  * Extraction target: a pure `packages/*` mentions module (none yet).
  *
  * Pure on purpose (no React Native, Expo or `@/` imports) so `node:test` can
@@ -92,14 +93,20 @@ export function findMentionQuery(
 }
 
 /**
- * The picker rows for a query: groups and people whose name contains it,
- * case and accents ignored, groups first, at most
- * {@link MENTION_PICKER_LIMIT}. Once the comment mentions
- * {@link MAX_MENTIONS_PER_NOTE} different people and groups, only those are
- * offered, as in the web editor.
+ * The picker rows for a query: the groups and people whose name matches it
+ * ({@link matchMentionName}), case and accents ignored, at most
+ * {@link MENTION_PICKER_LIMIT}. Names with a word that starts with the query
+ * come first, then names that hold it anywhere; groups lead each of the two.
+ *
+ * The query keeps its spaces, so a full name ("@sam lee") goes on narrowing
+ * the list, and the list empties, which closes the picker, at the first
+ * space after which the text names nobody ("@sam can you").
+ *
+ * Once the comment mentions {@link MAX_MENTIONS_PER_NOTE} different people
+ * and groups, only those are offered, as in the web editor.
  *
  * @param options - Everyone the server lets the author mention
- * @param query - The text typed after "@"
+ * @param query - The text typed after "@", spaces included
  * @param pickedIds - The ids the comment already mentions
  * @returns The rows to show
  */
@@ -110,19 +117,60 @@ export function filterMentionOptions(
 ): MentionOption[] {
   const picked = new Set(pickedIds);
   const atLimit = picked.size >= MAX_MENTIONS_PER_NOTE;
-  const needle = fold(query.trim());
-  const matches = (option: MentionOption) =>
-    (!atLimit || picked.has(option.id)) &&
-    (needle === "" || fold(option.name).includes(needle));
-  return [
-    ...options.groups.filter(matches),
-    ...options.users.filter(matches),
-  ].slice(0, MENTION_PICKER_LIMIT);
+  // The trailing space stays: it is what tells a name from a sentence.
+  const needle = fold(query).trimStart();
+  const wordStart: MentionOption[] = [];
+  const anywhere: MentionOption[] = [];
+  for (const option of [...options.groups, ...options.users]) {
+    if (atLimit && !picked.has(option.id)) continue;
+    const match = matchMentionName(fold(option.name).trim(), needle);
+    if (match === "wordStart") wordStart.push(option);
+    else if (match === "anywhere") anywhere.push(option);
+  }
+  return [...wordStart, ...anywhere].slice(0, MENTION_PICKER_LIMIT);
 }
 
-/** Lower case without accents, for matching names. */
+/**
+ * How well a name matches a query, both folded ({@link fold}).
+ *
+ * A one-word query matches a name with a word that starts with it, or
+ * failing that a name that holds it anywhere. A query that holds a space is
+ * a phrase: the name must hold all of it, in order. Its trailing space
+ * counts, so "sam " matches "Sam Lee" and not a person named only "Sam":
+ * the text typed after a complete name is the rest of the sentence.
+ *
+ * MIRROR of `matchMentionName` in
+ * `apps/webapp/app/components/editor-v2/mention-helpers.ts`.
+ *
+ * @param name - The option's name
+ * @param needle - The typed query
+ * @returns `wordStart` or `anywhere`, or null when the name does not match
+ */
+function matchMentionName(
+  name: string,
+  needle: string
+): "wordStart" | "anywhere" | null {
+  if (!needle) return "wordStart";
+  if (needle.includes(" ")) {
+    if (name.startsWith(needle) || name.includes(` ${needle}`)) {
+      return "wordStart";
+    }
+  } else if (name.split(" ").some((word) => word.startsWith(needle))) {
+    return "wordStart";
+  }
+  return name.includes(needle) ? "anywhere" : null;
+}
+
+/**
+ * Lower case without accents and with every run of whitespace as one space,
+ * for matching names.
+ */
 function fold(value: string): string {
-  return value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+  return value
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ");
 }
 
 /** Where the cursor or selection sits in the text, as the input reports it. */

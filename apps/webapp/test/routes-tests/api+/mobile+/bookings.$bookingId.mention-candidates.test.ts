@@ -113,6 +113,18 @@ describe("GET /api/mobile/bookings/:bookingId/mention-candidates", () => {
     });
   });
 
+  it("answers an empty groups list when the service offers no group", async () => {
+    vi.mocked(getBookingMentionPicker).mockResolvedValue(
+      contract.mentionCandidatesNoGroups
+    );
+
+    const { status, body } = answerOf(await get());
+
+    expect(status).toBe(200);
+    expect(body).toEqual(contract.mentionCandidatesNoGroups);
+    expect(body).toMatchObject({ groups: [] });
+  });
+
   it("asks for bookingNote:create, as the web route does", async () => {
     await get();
 

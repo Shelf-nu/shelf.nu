@@ -43,6 +43,10 @@
       }
     ]
   },
+  "mentionCandidatesNoGroups": {
+    "users": [{ "id": "user-2", "name": "ZZ Reader" }],
+    "groups": []
+  },
   "notifications": {
     "items": [
       {

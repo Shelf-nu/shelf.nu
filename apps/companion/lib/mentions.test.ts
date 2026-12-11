@@ -77,6 +77,50 @@ test("the picker matches names ignoring case and accents, groups first", () => {
   assert.equal(filterMentionOptions(many, "").length, MENTION_PICKER_LIMIT);
 });
 
+test("a full name keeps narrowing the picker across its space", () => {
+  const ids = (query: string) =>
+    filterMentionOptions(OPTIONS, query).map(({ id }) => id);
+  assert.deepEqual(ids("sam"), ["u-sam", "u-sammy"]);
+  // The space is part of the name being typed: only "Sam Lee" has it.
+  assert.deepEqual(ids("sam "), ["u-sam"]);
+  assert.deepEqual(ids("Sam  le"), ["u-sam"]);
+  assert.deepEqual(ids("josé r"), ["u-jose"]);
+  // A phrase can start at any word of the name, not in the middle of one.
+  assert.deepEqual(ids("lee"), ["u-sam"]);
+});
+
+test("the picker closes at the first space after which nobody is named", () => {
+  assert.deepEqual(filterMentionOptions(OPTIONS, "sam can you"), []);
+  assert.deepEqual(filterMentionOptions(OPTIONS, "admins please"), []);
+  // The whole box state agrees: the "@" is still read, the list is empty.
+  const found = findMentionQuery("@sam can", 8);
+  assert.ok(found);
+  assert.deepEqual(filterMentionOptions(OPTIONS, found.query), []);
+});
+
+test("names with a word starting with the query come before the rest", () => {
+  const options = {
+    users: [
+      { id: "u-inside", name: "Rosamund Pike" },
+      { id: "u-start", name: "Sam Lee" },
+    ],
+    groups: [],
+  };
+  assert.deepEqual(
+    filterMentionOptions(options, "sam").map(({ id }) => id),
+    ["u-start", "u-inside"]
+  );
+});
+
+test("a picker answer without groups lists people only", () => {
+  const people = { users: OPTIONS.users, groups: [] };
+  assert.deepEqual(
+    filterMentionOptions(people, "").map(({ id }) => id),
+    ["u-sam", "u-sammy", "u-jose"]
+  );
+  assert.deepEqual(filterMentionOptions(people, "admins"), []);
+});
+
 /** Types `typed` at the end of `text`, moving the picks like the box does. */
 function typeOn(
   state: { text: string; picks: MentionPick[] },

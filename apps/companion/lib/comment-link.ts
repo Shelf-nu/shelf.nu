@@ -83,7 +83,10 @@ export function bookingActivityHref(
 
 /** What the activity screen does with the comment a link names. */
 export type LinkedCommentStep =
-  /** No link, or this comment was already opened: leave the list alone. */
+  /**
+   * No link, this comment was already opened, or the rows are from before
+   * the link: leave the list alone.
+   */
   | { kind: "none" }
   /** Scroll the row at `index` into view and tint it. */
   | { kind: "open"; noteId: string; index: number }
@@ -99,21 +102,34 @@ export type LinkedCommentStep =
  * Runs once per comment id: a refresh of the activity (after posting, or the
  * pull to refresh) never scrolls the reader back to it.
  *
+ * The screen can already be showing the booking when a link to another
+ * comment opens it (an inbox row, with the activity still in the Bookings
+ * tab). The rows on screen were then read before that comment was linked,
+ * and a new comment is not among them. Such rows decide nothing: the step
+ * waits for the rows read for this link (`rowsReadFor`), so the comment is
+ * never written off as missing by a list that could not hold it.
+ *
  * @param args.rows - The rows the list shows, in order
  * @param args.linkedId - The note id the screen was opened with, or null
  * @param args.openedId - The note id already opened (or found missing)
+ * @param args.rowsReadFor - The `linkedId` the screen had when it asked the
+ *   server for `rows`
  * @returns The step to take
  */
 export function linkedCommentStep({
   rows,
   linkedId,
   openedId,
+  rowsReadFor,
 }: {
   rows: readonly { id: string }[];
   linkedId: string | null;
   openedId: string | null;
+  rowsReadFor: string | null;
 }): LinkedCommentStep {
   if (!linkedId || linkedId === openedId) return { kind: "none" };
+  // Rows from before this link: the read for it is on its way.
+  if (rowsReadFor !== linkedId) return { kind: "none" };
   const index = rows.findIndex((row) => row.id === linkedId);
   return index === -1
     ? { kind: "missing", noteId: linkedId }

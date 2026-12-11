@@ -59,12 +59,55 @@ test("a box with only spaces sends nothing, and sending empties it", () => {
   );
 });
 
-test("text typed while the comment was sending stays in the box", () => {
+test("after a send the box holds only what was typed since, never the sent text", () => {
   // "hi" was sent; " there" was typed before the server answered.
   const typedOn = type(type(EMPTY_COMPOSER, "hi"), " there");
   const after = composerReducer(typedOn, { type: "sent", text: "hi" });
-  assert.equal(after.text, "hi there");
-  assert.equal(after, typedOn);
+  assert.equal(after.text, " there");
+  // Sending again posts the new words alone.
+  assert.deepEqual(composerSubmission(after), {
+    content: "there",
+    mentions: [],
+  });
+  // The cursor follows the text that stayed.
+  assert.deepEqual(after.forcedSelection, { start: 6, end: 6 });
+});
+
+test("the sent comment's mentions go with it, and one picked since stays", () => {
+  let state = type(EMPTY_COMPOSER, "Hi @sa");
+  state = composerReducer(state, { type: "pick", option: SAM });
+  const sentText = state.text;
+  // While it sends: more words and a second mention.
+  state = type(state, "and @sa");
+  state = composerReducer(state, {
+    type: "pick",
+    option: { id: "u-sam-2", name: SAM.name },
+  });
+  const after = composerReducer(state, { type: "sent", text: sentText });
+  assert.equal(after.text, `and @${SAM.name} `);
+  // Only the mention picked since is sent, so nobody is told twice.
+  assert.deepEqual(composerSubmission(after), {
+    content: "and @[0]",
+    mentions: ["u-sam-2"],
+  });
+});
+
+test("text typed in front of or inside the sent text stays on its own", () => {
+  const sent = type(EMPTY_COMPOSER, "hello world");
+  const inFront = composerReducer(sent, {
+    type: "change",
+    text: "PS hello world",
+  });
+  assert.equal(
+    composerReducer(inFront, { type: "sent", text: "hello world" }).text,
+    "PS "
+  );
+  // Deleting part of the sent text adds nothing to send.
+  const shorter = composerReducer(sent, { type: "change", text: "hello" });
+  assert.deepEqual(
+    composerReducer(shorter, { type: "sent", text: "hello world" }),
+    EMPTY_COMPOSER
+  );
 });
 
 test("deleting one of two identical names keeps the other one's person", () => {
