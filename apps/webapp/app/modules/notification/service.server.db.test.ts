@@ -5,8 +5,9 @@
  * Covers the guarantees the service leaves to the database and the unit tests
  * cannot show with a mocked client: a repeated mention is a no-op, a row
  * already handled is not handed out again, a deleted comment takes its
- * mentions and notifications with it, and the boot reconcile reads every
- * waiting row while a worker stamps rows behind it.
+ * mentions and notifications with it, and the reconcile (run at boot and
+ * from the sweep) reads every waiting row while a worker stamps rows behind
+ * it.
  *
  * Needs a database with every migration applied, so it is skipped unless
  * `NOTIFICATION_TEST_DATABASE_URL` is set. It creates its own users,
@@ -258,7 +259,7 @@ describe.skipIf(!DATABASE_URL)("notification service (real database)", () => {
     expect(notifications).toEqual([]);
   });
 
-  it("queues every waiting row at boot while a worker stamps rows behind it", async () => {
+  it("queues every waiting row in one reconcile while a worker stamps rows behind it", async () => {
     const waiting: string[] = [];
     for (let index = 0; index < 3; index += 1) {
       const note = await createComment();

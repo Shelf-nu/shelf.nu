@@ -78,7 +78,10 @@ const DELIVERY_JOB_OPTIONS = {
   expireInMinutes: 5,
 };
 
-/** How many never-queued rows the boot reconcile reads per round. */
+/**
+ * How many never-stamped rows the reconcile reads per round, at boot and from
+ * the sweep.
+ */
 const RECONCILE_BATCH_SIZE = 500;
 
 /** The workspace switches the mention rules read. */
@@ -362,15 +365,15 @@ type NotificationToCheck = {
   } | null;
 };
 
+/** The client an interactive transaction on the extended `db` hands out. */
+type MentionTxClient = Parameters<Parameters<typeof db.$transaction>[0]>[0];
+
 /**
  * Loads the record a mention is on, in the shape its rule reads.
  *
  * @returns The record, or `null` when it is gone
  * @throws {ShelfError} When the mention's kind of record has no mention rule
  */
-/** The client an interactive transaction on the extended `db` hands out. */
-type MentionTxClient = Parameters<Parameters<typeof db.$transaction>[0]>[0];
-
 async function loadMentionRecord({
   client,
   organizationId,
@@ -477,7 +480,8 @@ export async function checkNotificationDelivery(
  *
  * Checks the recipient again and stamps `deliveryCheckedAt`, whatever the
  * answer: the stamp means "the job handled this row", so a recipient who is
- * no longer told is not looked at again at every boot. A row that is not
+ * no longer told is not looked at again by every reconcile (at boot and from
+ * each sweep). A row that is not
  * delivered is marked read in the same write: its recipient will never be
  * shown it, so it must not sit in their unread count with no way to clear it
  * (both writes run in one transaction). A row the recipient already read is
