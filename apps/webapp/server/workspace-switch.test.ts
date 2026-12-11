@@ -1,6 +1,7 @@
 /**
  * Tests for the workspace switch a link can ask for with `?orgId=`: which
- * requests ask for one, where the browser is sent, and who is switched.
+ * requests ask for one, where the browser is sent, who is switched, and which
+ * speculative loads are refused.
  *
  * @see {@link file://./workspace-switch.ts}
  */
@@ -15,6 +16,7 @@ import {
 import { FLASH_NOTICE_COOKIE, readFlashNotice } from "~/utils/flash-notice";
 import { authSessionKey } from "./session";
 import {
+  isSpeculativeLoad,
   isTopLevelNavigation,
   switchWorkspaceFromLink,
   workspaceSwitchTarget,
@@ -160,6 +162,28 @@ describe("workspaceSwitchTarget", () => {
     expect(new URL(location, "https://app.test").origin).toBe(
       "https://app.test"
     );
+  });
+});
+
+describe("isSpeculativeLoad", () => {
+  it.each([
+    ["a prefetch", { "Sec-Purpose": "prefetch" }],
+    ["a prerender", { "Sec-Purpose": "prefetch;prerender" }],
+    ["a prefetch from a browser without Sec-Purpose", { Purpose: "prefetch" }],
+    ["a Firefox prefetch", { "X-Moz": "prefetch" }],
+  ])("recognises %s", (_what, init) => {
+    expect(isSpeculativeLoad(new Headers(init))).toBe(true);
+  });
+
+  it("is false for a request that names no purpose", () => {
+    expect(
+      isSpeculativeLoad(
+        new Headers({
+          "Sec-Fetch-Mode": "navigate",
+          "Sec-Fetch-Dest": "document",
+        })
+      )
+    ).toBe(false);
   });
 });
 
@@ -442,24 +466,29 @@ describe("switchWorkspaceFromLink", () => {
     expect(db.userOrganization.findFirst).not.toHaveBeenCalled();
   });
 
-  it.each([
+  /** Headers a browser marks a prefetch or a prerender with. */
+  const SPECULATIVE: [string, Record<string, string>][] = [
     ["Sec-Purpose: prefetch", { "Sec-Purpose": "prefetch" }],
     [
       "Sec-Purpose: prefetch;prerender",
       { "Sec-Purpose": "prefetch;prerender" },
     ],
     ["Purpose: prefetch", { Purpose: "prefetch" }],
-  ])(
-    "does not switch for a speculative load of the page (%s)",
+  ];
+
+  it.each(SPECULATIVE)(
+    "refuses a speculative load of a link to another workspace (%s)",
     async (_what, purpose) => {
       const response = await app.request("/bookings/b-1?orgId=org-2", {
         headers: { ...NAVIGATION, ...purpose },
       });
 
-      // The page is served as it is: no redirect, no workspace cookie and no
-      // notice, since nobody has opened it yet.
-      expect(response.status).toBe(200);
-      expect(await response.text()).toBe("page");
+      // Not the page, which the browser would show in place of the navigation
+      // that switches, and not a switch either: nobody has opened it yet.
+      expect(response.status).toBe(503);
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      expect(await response.text()).toBe("");
+      expect(response.headers.get("Location")).toBeNull();
       expect(response.headers.get("Set-Cookie")).toBeNull();
       expect(noticeCookieIn(response)).toBeUndefined();
       expect(setSelectedOrganizationIdCookie).not.toHaveBeenCalled();
@@ -470,10 +499,52 @@ describe("switchWorkspaceFromLink", () => {
         headers: NAVIGATION,
       });
       expect(opened.status).toBe(302);
+      expect(opened.headers.get("Location")).toBe("/bookings/b-1");
       expect(opened.headers.getSetCookie()).toContain(SET_COOKIE);
       expect(noticeCookieIn(opened)).toBeDefined();
     }
   );
+
+  it.each(SPECULATIVE)(
+    "serves a speculative load of a page without orgId (%s)",
+    async (_what, purpose) => {
+      const response = await app.request("/bookings/b-1?tab=notes", {
+        headers: { ...NAVIGATION, ...purpose },
+      });
+
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe("page");
+      expect(response.headers.get("Set-Cookie")).toBeNull();
+      expect(getSelectedOrganizationIdCookie).not.toHaveBeenCalled();
+      expect(db.userOrganization.findFirst).not.toHaveBeenCalled();
+    }
+  );
+
+  it("sends a speculative load to the clean URL when the workspace is already selected", async () => {
+    vi.mocked(getSelectedOrganizationIdCookie).mockResolvedValue("org-2");
+
+    const response = await app.request("/bookings/b-1?orgId=org-2&tab=notes", {
+      headers: { ...NAVIGATION, "Sec-Purpose": "prefetch;prerender" },
+    });
+
+    // Nothing to switch, so the page may be loaded ahead of time: the
+    // redirect writes nothing and leads to a page without `orgId`.
+    expect(response.status).toBe(302);
+    expect(response.headers.get("Location")).toBe("/bookings/b-1?tab=notes");
+    expect(response.headers.get("Set-Cookie")).toBeNull();
+    expect(db.userOrganization.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("serves a speculative load of a link to a signed-out visitor", async () => {
+    session.get.mockReturnValue(undefined);
+
+    const response = await app.request("/qr/abc?orgId=org-2", {
+      headers: { ...NAVIGATION, "Sec-Purpose": "prefetch" },
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("page");
+  });
 
   it("leaves a percent-encoded API path alone", async () => {
     const response = await app.request("/%61pi/mobile/bookings?orgId=org-2", {

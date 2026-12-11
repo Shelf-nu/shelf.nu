@@ -11,6 +11,12 @@
  * safe is the membership check and the notice. In-app links never carry
  * `orgId`. The decision is the pure {@link workspaceSwitchTarget}.
  *
+ * A speculative load (prefetch or prerender) of such a link never switches
+ * and is never served the page either: while another workspace is selected it
+ * is refused, so the browser has nothing to show in place of the navigation
+ * that makes the switch (see {@link refuseSpeculativeLoad}). A speculative
+ * load without `orgId` is not this middleware's business and passes through.
+ *
  * @see {@link file://./index.ts} where it is mounted, after `protect`
  * @see {@link file://../app/modules/organization/context.server.ts} the selected-workspace cookie
  * @see {@link file://../app/utils/flash-notice.ts} the notice
@@ -127,6 +133,20 @@ const SPECULATIVE_LOAD_HEADERS = ["Sec-Purpose", "Purpose", "X-Moz"];
 const PREFETCH_TOKEN = /\bprefetch\b/i;
 
 /**
+ * Whether the browser marks a request as a speculative load: a prefetch or a
+ * prerender it makes before the person chose to open the page, and possibly
+ * without them ever doing so.
+ *
+ * @param headers - The request headers
+ * @returns `true` when one of {@link SPECULATIVE_LOAD_HEADERS} says `prefetch`
+ */
+export function isSpeculativeLoad(headers: Headers): boolean {
+  return SPECULATIVE_LOAD_HEADERS.some((name) =>
+    PREFETCH_TOKEN.test(headers.get(name) ?? "")
+  );
+}
+
+/**
  * Whether a request is a person opening a page: a top-level document
  * navigation, by the fetch metadata headers the browser sets and a page's
  * script cannot. A browser that sends no such headers (an old one, or any
@@ -137,21 +157,47 @@ const PREFETCH_TOKEN = /\bprefetch\b/i;
  * prerender from the address bar, a speculation rule or a link prefetch
  * arrives as `navigate`/`document` with the person's cookies, before they
  * chose to open the page and possibly without them ever doing so. The browser
- * names it with `prefetch` in one of {@link SPECULATIVE_LOAD_HEADERS}.
+ * names it with `prefetch` in one of {@link SPECULATIVE_LOAD_HEADERS}, see
+ * {@link isSpeculativeLoad}.
  *
  * @param headers - The request headers
  * @returns `false` when the browser says the request is something else, or
  *   that it is a speculative load
  */
 export function isTopLevelNavigation(headers: Headers): boolean {
-  const isSpeculative = SPECULATIVE_LOAD_HEADERS.some((name) =>
-    PREFETCH_TOKEN.test(headers.get(name) ?? "")
-  );
-  if (isSpeculative) return false;
+  if (isSpeculativeLoad(headers)) return false;
 
   const mode = headers.get("Sec-Fetch-Mode");
   if (mode === null) return true;
   return mode === "navigate" && headers.get("Sec-Fetch-Dest") === "document";
+}
+
+/**
+ * The answer to a speculative load of a link whose workspace still has to be
+ * switched: 503 with `Cache-Control: no-store` and no body.
+ *
+ * Serving the page would be wrong. A browser shows a prerendered or
+ * prefetched page when the person opens the link, without asking the server
+ * again, so the page would appear in the workspace selected before, with
+ * `orgId` still in the address and no notice. Switching here would be wrong
+ * too: nobody has opened the link yet.
+ *
+ * A browser keeps a speculative response only when its status is in the
+ * 200-299 range once redirects are followed (and a prerender drops 204 and
+ * 205 as well), so any other status makes it request the page again when the
+ * person opens the link, and that request is the navigation that switches.
+ * 503 is the status Chrome's prerender guide names for a server opting out.
+ * It is not a redirect, so nothing is followed into the page, and unlike 204
+ * it is refused by a prefetch as much as by a prerender. `no-store` keeps the
+ * HTTP cache, and any cache in between, from handing it to that navigation.
+ *
+ * @returns The response that refuses the speculative load
+ */
+function refuseSpeculativeLoad(): Response {
+  return new Response(null, {
+    status: 503,
+    headers: { "Cache-Control": "no-store" },
+  });
 }
 
 /**
@@ -220,9 +266,17 @@ export function workspaceSwitchedNotice({
  * - The same member, but a single-fetch data request: no cookie. The answer
  *   is a document reload of the same URL, `orgId` included, which arrives
  *   here again as a navigation.
- * - Anything else (not a member, or a request that is neither a navigation
- *   nor a data request, such as an image or a speculative load): passes
- *   through with the parameter in place.
+ * - Another workspace selected, and a speculative load of the page (see
+ *   {@link isSpeculativeLoad}): refused with {@link refuseSpeculativeLoad},
+ *   whether or not the person is a member. Nothing is written and nothing is
+ *   looked up. The browser discards the answer and asks again, as a
+ *   navigation, when the person opens the link.
+ * - Anything else (not a member, or a request that is neither a navigation,
+ *   a speculative load nor a data request, such as an image): passes through
+ *   with the parameter in place.
+ *
+ * A request without `orgId` never gets past the first check, so ordinary
+ * prefetching and prerendering of pages is untouched.
  *
  * A document request is redirected with a 302, a single-fetch request with
  * the redirect React Router reads (204 + `X-Remix-Redirect`). Neither can
@@ -244,18 +298,27 @@ export function switchWorkspaceFromLink() {
     if (!auth) return next();
 
     const { organizationId, isDataRequest } = target;
+    const isSpeculative =
+      !isDataRequest && isSpeculativeLoad(c.req.raw.headers);
     const isNavigation =
       !isDataRequest && isTopLevelNavigation(c.req.raw.headers);
-    if (!isDataRequest && !isNavigation) return next();
+    if (!isDataRequest && !isNavigation && !isSpeculative) return next();
 
-    /** What to answer: nothing, the clean URL, or a switch to make first. */
-    let answer: "pass" | "clean" | "switch" = "pass";
+    /**
+     * What to answer: nothing, the clean URL, a refusal, or a switch to make
+     * first.
+     */
+    let answer: "pass" | "clean" | "refuse" | "switch" = "pass";
     let setCookie: string | null = null;
     let noticeCookie: string | null = null;
     try {
       const selected = await getSelectedOrganizationIdCookie(c.req.raw);
       if (selected === organizationId) {
         answer = "clean";
+      } else if (isSpeculative) {
+        // Decided without the membership lookup: a speculative load costs no
+        // query, and the navigation that follows makes the check.
+        answer = "refuse";
       } else {
         const membership = await db.userOrganization.findFirst({
           where: { userId: auth.userId, organizationId },
@@ -292,6 +355,7 @@ export function switchWorkspaceFromLink() {
       return next();
     }
     if (answer === "pass") return next();
+    if (answer === "refuse") return refuseSpeculativeLoad();
 
     if (isDataRequest) {
       return c.body(null, 204, {
