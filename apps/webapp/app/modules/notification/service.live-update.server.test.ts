@@ -124,7 +124,7 @@ describe("delivery tells the recipient's tabs", () => {
       recipientUserId: READER,
       actorUserId: AUTHOR,
       createdAt: new Date(),
-      pushQueuedAt: null,
+      deliveryCheckedAt: null,
       mention: {
         authorUserId: AUTHOR,
         bookingId: "booking-1",
