@@ -13,9 +13,12 @@
 import { apiFetch, apiUpload } from "./client";
 import { mobilePaths } from "./paths";
 import { cachedApiFetch, invalidateResponseCache } from "./cache";
+import type { ReportPhoto } from "../problem-report";
 import {
+  appendReportProblemUpload,
   reportProblemBody,
   reportProblemResult,
+  reportProblemUploadPath,
   type ReportProblemResult,
 } from "./problem-report-payload";
 import type {
@@ -183,33 +186,50 @@ export const assetMutationsApi = {
    * Report a problem with an asset ("Report an issue"): the server saves it in
    * the asset's history and emails the workspace's problem-report audience.
    * Any member holding `problemReport: create`; the server refuses a Personal
-   * workspace, an archived asset and a member over the hourly cap.
+   * workspace, an archived asset, a member over the hourly cap and photos
+   * over its limits.
    *
-   * An answer the app cannot read comes back as an error, never as a saved
-   * report (see `reportProblemResult`).
+   * Without photos the report is sent as JSON; with photos as one multipart
+   * upload. Neither is retried: each call saves a report and emails people,
+   * so a request that timed out after the server had already written it would
+   * leave two. An answer the app cannot read comes back as an error, never as
+   * a saved report (see `reportProblemResult`).
    *
    * @param orgId - The active organization
    * @param assetId - The asset the report is about
    * @param content - The text as typed; the server trims and validates it
+   * @param photos - The photos to attach, in order; at most
+   *   `PROBLEM_REPORT_MAX_PHOTOS`
    */
   reportProblem: async (
     orgId: string,
     assetId: string,
-    content: string
-  ): Promise<ReportProblemResult> =>
-    reportProblemResult(
-      await apiFetch<unknown>(
-        `/api/mobile/asset/report-problem?orgId=${orgId}`,
-        {
-          method: "POST",
-          body: JSON.stringify(reportProblemBody(assetId, content)),
-          // why: not retried. Each call saves a report and emails people, so a
-          // request that timed out after the server had already written it
-          // would leave two.
-          retry: false,
-        }
+    content: string,
+    photos: readonly ReportPhoto[] = []
+  ): Promise<ReportProblemResult> => {
+    if (photos.length === 0) {
+      return reportProblemResult(
+        await apiFetch<unknown>(
+          `/api/mobile/asset/report-problem?orgId=${orgId}`,
+          {
+            method: "POST",
+            body: JSON.stringify(reportProblemBody(assetId, content)),
+            // why: never retried, for the reason above.
+            retry: false,
+          }
+        )
+      );
+    }
+    const formData = new FormData();
+    appendReportProblemUpload(formData, content, photos);
+    // `apiUpload` never retries.
+    return reportProblemResult(
+      await apiUpload<unknown>(
+        reportProblemUploadPath(orgId, assetId),
+        formData
       )
-    ),
+    );
+  },
 
   /**
    * Adjust total stock of a QUANTITY_TRACKED asset (restock / remove /

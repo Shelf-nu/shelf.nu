@@ -1297,8 +1297,8 @@ export default function AssetDetailScreen() {
           <ReportProblemSheet
             visible={showReportSheet}
             assetTitle={asset.title}
-            onSend={(content) =>
-              api.reportProblem(currentOrg.id, asset.id, content)
+            onSend={(content, photos) =>
+              api.reportProblem(currentOrg.id, asset.id, content, photos)
             }
             // Quiet: a failed reload keeps the asset and the confirmation on
             // screen instead of swapping both for the error state.

@@ -1,24 +1,36 @@
 /**
  * ReportProblemSheet: "Report an issue" on the asset screen.
  *
- * One text field, Send and Cancel. The report goes to the workspace's
- * problem-report audience by email and into the asset's activity. On success
- * the sheet stays open and says where the report went, because a member who
- * cannot see the activity has no other sign that it arrived. The words and
- * the audience are the website dialog's, from `@shelf/labels` and
- * `@shelf/permissions`; the form's phases are `reportFormReducer`.
+ * A text field, optional photos, Send and Cancel. The report goes to the
+ * workspace's problem-report audience by email and into the asset's activity.
+ * On success the sheet stays open and says where the report went, because a
+ * member who cannot see the activity has no other sign that it arrived. The
+ * words, limits and audience are the website dialog's, from `@shelf/labels`
+ * and `@shelf/permissions`; the form's phases are `reportFormReducer`.
  *
- * Built from core React Native only, so it ships in an over-the-air update.
- * Follows the house sheet contract (ConfirmDeleteSheet): `<Modal
- * animationType="slide" presentationStyle="pageSheet">` + SafeAreaView +
- * header with a close button.
+ * A photo is taken or chosen through the app's shared picker flow
+ * (`askPhotoSource`, `pickPhoto`), then re-encoded as a JPEG at most
+ * `REPORT_PHOTO_MAX_EDGE` pixels on its longest edge. That turns an iPhone's
+ * HEIC, which the server cannot read, into a JPEG, keeps the file far under
+ * the size limit, and leaves the photo's metadata (its location included) on
+ * the phone.
+ *
+ * Built from core React Native plus two modules already in the app's native
+ * build, `expo-image-picker` and `expo-image-manipulator`, each required
+ * lazily as the app's other photo flows do, so it ships in an over-the-air
+ * update. A build without the picker shows no photos field; a build without
+ * the manipulator sends a photo as picked. Follows the house sheet contract
+ * (ConfirmDeleteSheet): `<Modal animationType="slide"
+ * presentationStyle="pageSheet">` + SafeAreaView + header with a close button.
  *
  * @see {@link file://../../lib/problem-report.ts} the form's state machine and rules
+ * @see {@link file://./report-problem-photos.tsx} the photos field
  * @see {@link file://../confirm-delete-sheet.tsx} the sheet it is modelled on
  * @see {@link file://../../../webapp/app/components/assets/report-problem-dialog.tsx} the website's dialog
  */
 import { useReducer, useRef, useState } from "react";
 import {
+  Alert,
   Modal,
   Platform,
   ScrollView,
@@ -31,28 +43,87 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
+import type { ImagePickerAsset } from "expo-image-picker";
 import {
   PROBLEM_REPORT_LABELS,
   PROBLEM_REPORT_MAX_LENGTH,
   problemReportPrompt,
   problemReportSentMessage,
 } from "@shelf/labels";
+import { ReportProblemPhotos } from "@/components/asset-detail/report-problem-photos";
 import { CharacterCount } from "@/components/shared/character-count";
 import { announce } from "@/lib/a11y";
 import type { ReportProblemResult } from "@/lib/api/problem-report-payload";
 import { borderRadius, fontSize, spacing } from "@/lib/constants";
 import { createStyles } from "@/lib/create-styles";
+import { askPhotoSource, pickPhoto } from "@/lib/photo-picker";
 import {
+  canAddReportPhoto,
   EMPTY_REPORT_FORM,
   PROBLEM_REPORT_AUDIENCE,
+  readReportPhoto,
   reportFailureMessage,
   reportFormReducer,
+  reportPhotoResize,
+  type ReportPhoto,
 } from "@/lib/problem-report";
 import { useTheme } from "@/lib/theme-context";
 import { useSheetColumnStyle } from "@/lib/use-content-gutter";
 
+// Native image modules, required lazily below all imports so a build without
+// one still opens the sheet.
+let ImagePicker: typeof import("expo-image-picker") | null = null;
+try {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  ImagePicker = require("expo-image-picker");
+} catch {
+  // expo-image-picker not available: the sheet offers no photos
+}
+
+let ImageManipulator: typeof import("expo-image-manipulator") | null = null;
+try {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  ImageManipulator = require("expo-image-manipulator");
+} catch {
+  // expo-image-manipulator not available: photos go as picked
+}
+
 /** Ties the visible field label to the input for TalkBack. */
 const FIELD_LABEL_ID = "report-problem-label";
+
+/** JPEG quality of the picker's copy and of the re-encoded one. */
+const REPORT_PHOTO_QUALITY = 0.8;
+
+/**
+ * The file a picked photo is uploaded as: a JPEG copy, shrunk to
+ * `REPORT_PHOTO_MAX_EDGE` on its longest edge when larger. The copy's size is
+ * not known; at that edge and quality a JPEG stays far under the limit.
+ *
+ * @param asset - The photo the picker returned
+ * @returns The copy, or the picked file itself when the manipulator is
+ *   missing or fails (the size check and the server then decide)
+ */
+async function reportPhotoFile(asset: ImagePickerAsset): Promise<{
+  uri: string;
+  mimeType?: string | null;
+  fileSize?: number | null;
+}> {
+  if (!ImageManipulator) return asset;
+  const resize = reportPhotoResize(asset);
+  try {
+    const copy = await ImageManipulator.manipulateAsync(
+      asset.uri,
+      resize ? [{ resize }] : [],
+      {
+        compress: REPORT_PHOTO_QUALITY,
+        format: ImageManipulator.SaveFormat.JPEG,
+      }
+    );
+    return { uri: copy.uri, mimeType: "image/jpeg" };
+  } catch {
+    return asset;
+  }
+}
 
 type Props = {
   /** Whether the sheet is shown. Each opening starts with an empty form. */
@@ -60,10 +131,14 @@ type Props = {
   /** The asset's title, named in bold in the prompt. */
   assetTitle: string;
   /**
-   * Sends the report with the text as typed. Resolves with the call's result;
-   * `status` is absent when no readable answer arrived.
+   * Sends the report with the text as typed and the attached photos (none
+   * for a text-only report). Resolves with the call's result; `status` is
+   * absent when no readable answer arrived.
    */
-  onSend: (content: string) => Promise<ReportProblemResult>;
+  onSend: (
+    content: string,
+    photos: readonly ReportPhoto[]
+  ) => Promise<ReportProblemResult>;
   /** Called once when a report is saved, so the screen can reload the asset. */
   onSent: () => void;
   /** Hides the sheet. Never called while a report is sending. */
@@ -111,12 +186,54 @@ export function ReportProblemSheet({
     if (visible) dispatch({ type: "opened" });
   }
 
+  // A picked photo is being re-encoded. Send waits for it, so a photo the
+  // member just picked is never left out of the report.
+  const [addingPhoto, setAddingPhoto] = useState(false);
+
   const isSending = form.phase === "sending";
 
   /** Closes the sheet, except while a report is on its way. */
   const requestClose = () => {
     if (isSending) return;
     onClose();
+  };
+
+  const addPhoto = async () => {
+    if (!ImagePicker) return;
+    const source = await askPhotoSource({
+      title: PROBLEM_REPORT_LABELS.ADD_PHOTO,
+      message: "Choose a source",
+    });
+    if (!source) return;
+    // Asks for access and opens the picker; when it cannot, the person has
+    // already been told why.
+    const picked = await pickPhoto(ImagePicker, source, {
+      mediaTypes: ["images"],
+      quality: REPORT_PHOTO_QUALITY,
+      allowsEditing: false,
+    });
+    const asset = picked && !picked.canceled ? picked.assets[0] : undefined;
+    if (!asset) return;
+
+    setAddingPhoto(true);
+    let read: ReturnType<typeof readReportPhoto>;
+    try {
+      read = readReportPhoto(await reportPhotoFile(asset));
+    } finally {
+      setAddingPhoto(false);
+    }
+    if ("refusal" in read) {
+      Alert.alert("Photo not added", read.refusal);
+      return;
+    }
+    dispatch({ type: "photoAdded", photo: read.photo });
+    announce("Photo added.");
+  };
+
+  const removePhoto = (uri: string) => {
+    dispatch({ type: "photoRemoved", uri });
+    // The button that had focus is gone with its photo.
+    announce("Photo removed.");
   };
 
   const send = async () => {
@@ -132,7 +249,7 @@ export function ReportProblemSheet({
     sendLock.current = true;
     let result: ReportProblemResult;
     try {
-      result = await onSend(next.text);
+      result = await onSend(next.text, next.photos);
     } catch {
       // Nothing says whether the report was saved, so it reads like a send
       // that got no answer.
@@ -265,14 +382,25 @@ export function ReportProblemSheet({
                 </Text>
               ) : null}
 
+              {ImagePicker ? (
+                <ReportProblemPhotos
+                  photos={form.photos}
+                  canAdd={canAddReportPhoto(form)}
+                  adding={addingPhoto}
+                  disabled={isSending}
+                  onAdd={() => void addPhoto()}
+                  onRemove={removePhoto}
+                />
+              ) : null}
+
               <TouchableOpacity
                 testID="report-problem-send"
                 style={[
                   styles.primaryButton,
-                  isSending && styles.buttonDisabled,
+                  (isSending || addingPhoto) && styles.buttonDisabled,
                 ]}
                 onPress={() => void send()}
-                disabled={isSending}
+                disabled={isSending || addingPhoto}
                 activeOpacity={0.8}
                 accessibilityLabel={
                   isSending
@@ -280,7 +408,10 @@ export function ReportProblemSheet({
                     : PROBLEM_REPORT_LABELS.SEND
                 }
                 accessibilityRole="button"
-                accessibilityState={{ disabled: isSending, busy: isSending }}
+                accessibilityState={{
+                  disabled: isSending || addingPhoto,
+                  busy: isSending,
+                }}
               >
                 <Text style={styles.primaryButtonText}>
                   {isSending
