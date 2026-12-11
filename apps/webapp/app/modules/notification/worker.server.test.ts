@@ -124,6 +124,9 @@ const stampData = () =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // clearAllMocks keeps implementations, so the queue gets a known answer
+  // here: every send succeeds unless a test says otherwise.
+  vi.mocked(scheduler.send).mockReset().mockResolvedValue("job-id");
   vi.mocked(db.notification.findUnique).mockResolvedValue(WAITING as never);
   vi.mocked(db.booking.findFirst).mockResolvedValue(OPEN_BOOKING as never);
   vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 1 });

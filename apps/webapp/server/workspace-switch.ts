@@ -3,7 +3,7 @@
  *
  * A link from an email or a push notification can name its record's workspace
  * with `?orgId=`. For a signed-in member of that workspace, on a top-level page
- * navigation only (never a data request, prefetch, image or fetch), this
+ * navigation only (never a data request, prefetch, prerender, image or fetch), this
  * middleware selects the workspace, leaves a "Workspace switched" notice for
  * the next app page and redirects to the same URL without the parameter;
  * anyone else passes through untouched. A navigation from another site is
@@ -117,16 +117,38 @@ export function workspaceSwitchTarget(
 }
 
 /**
+ * Headers a browser marks a speculative load with: `Sec-Purpose` (a list such
+ * as `prefetch` or `prefetch;prerender`), `Purpose` in browsers that predate
+ * it, and `X-Moz` in Firefox.
+ */
+const SPECULATIVE_LOAD_HEADERS = ["Sec-Purpose", "Purpose", "X-Moz"];
+
+/** The word every speculative load carries in one of those headers. */
+const PREFETCH_TOKEN = /\bprefetch\b/i;
+
+/**
  * Whether a request is a person opening a page: a top-level document
  * navigation, by the fetch metadata headers the browser sets and a page's
  * script cannot. A browser that sends no such headers (an old one, or any
  * browser on a plain-HTTP origin other than localhost) cannot be told apart,
  * so its request counts as a navigation.
  *
+ * A speculative load is never one, whatever its fetch metadata says. A
+ * prerender from the address bar, a speculation rule or a link prefetch
+ * arrives as `navigate`/`document` with the person's cookies, before they
+ * chose to open the page and possibly without them ever doing so. The browser
+ * names it with `prefetch` in one of {@link SPECULATIVE_LOAD_HEADERS}.
+ *
  * @param headers - The request headers
- * @returns `false` only when the browser says the request is something else
+ * @returns `false` when the browser says the request is something else, or
+ *   that it is a speculative load
  */
 export function isTopLevelNavigation(headers: Headers): boolean {
+  const isSpeculative = SPECULATIVE_LOAD_HEADERS.some((name) =>
+    PREFETCH_TOKEN.test(headers.get(name) ?? "")
+  );
+  if (isSpeculative) return false;
+
   const mode = headers.get("Sec-Fetch-Mode");
   if (mode === null) return true;
   return mode === "navigate" && headers.get("Sec-Fetch-Dest") === "document";
@@ -199,7 +221,8 @@ export function workspaceSwitchedNotice({
  *   is a document reload of the same URL, `orgId` included, which arrives
  *   here again as a navigation.
  * - Anything else (not a member, or a request that is neither a navigation
- *   nor a data request): passes through with the parameter in place.
+ *   nor a data request, such as an image or a speculative load): passes
+ *   through with the parameter in place.
  *
  * A document request is redirected with a 302, a single-fetch request with
  * the redirect React Router reads (204 + `X-Remix-Redirect`). Neither can

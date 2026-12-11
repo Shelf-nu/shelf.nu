@@ -99,7 +99,7 @@ describe("audit asset details service", () => {
     });
 
     it("stores typed Markdoc tags as plain text, so none can render", async () => {
-      vi.mocked(db.auditNote.create).mockResolvedValue({} as any);
+      vi.mocked(db.auditNote.create).mockResolvedValue({} as never);
 
       await createAuditAssetNote({
         content: `hi {% mention id="user-2" /%} {{% link to="javascript:alert(1)" /%}}`,
