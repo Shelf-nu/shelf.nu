@@ -5,6 +5,7 @@ import type {
   OrganizationRoles,
   Prisma,
 } from "@prisma/client";
+import { toOutOfServiceDateString } from "@shelf/labels";
 import { db } from "~/database/db.server";
 import { getSupabaseAdmin } from "~/integrations/supabase/client";
 import {
@@ -824,6 +825,11 @@ export const MOBILE_ASSET_SELECT = {
   // Archived assets are read-only and out of service. The companion shows one
   // "Archived" badge instead of the live status and turns their actions off.
   archivedAt: true,
+  // An out-of-service asset takes no new custody, booking or check-out. The
+  // companion's scanner raises a blocker for it and shows why and until when.
+  outOfServiceAt: true,
+  outOfServiceReason: true,
+  outOfServiceUntil: true,
   // why: the fulfil-and-check-out scanner matches each scan against the
   // booking's outstanding BookingModelRequests. Without the model id the
   // client cannot tell a matching unit from an off-model one, and can only
@@ -909,11 +915,27 @@ export const MOBILE_KIT_SELECT = {
           status: true,
           availableToBook: true,
           archivedAt: true,
+          // An out-of-service member refuses the whole kit; the shaper lists
+          // such members, with what the phone needs to name them and say why.
+          title: true,
+          outOfServiceAt: true,
+          outOfServiceReason: true,
+          outOfServiceUntil: true,
         },
       },
     },
   },
 } as const;
+
+/** A kit member that is out of service, as the phone's kit blocker reads it. */
+export type MobileKitOutOfServiceAsset = {
+  id: string;
+  title: string;
+  outOfServiceAt: Date;
+  outOfServiceReason: string | null;
+  /** Expected back, a bare `YYYY-MM-DD` calendar date, or null. */
+  outOfServiceUntil: string | null;
+};
 
 /**
  * Shape returned to mobile clients for a scanned kit. Preserves the legacy
@@ -937,6 +959,11 @@ export type MobileKitResponse = {
     status: string;
     availableToBook: boolean;
   }>;
+  /**
+   * Active members that are out of service. Any one refuses the whole kit for
+   * custody, bookings and check-out; archived members are never listed.
+   */
+  outOfServiceAssets: MobileKitOutOfServiceAsset[];
 };
 
 /**
@@ -947,9 +974,12 @@ export type MobileKitResponse = {
  *
  * `assetKits` holds every member, one row per asset (`AssetKit` is unique per
  * asset and kit). The active ones become `assets` and `_count.assets`; the
- * archived ones are only counted, as `archivedAssetCount`.
+ * archived ones are only counted, as `archivedAssetCount`. Active members that
+ * are out of service are also listed in `outOfServiceAssets`.
  *
- * @param kit Kit row selected via `MOBILE_KIT_SELECT`, or `null`
+ * @param kit Kit row selected via `MOBILE_KIT_SELECT`, or `null`. The member
+ *   title and out-of-service fields are optional for rows built by hand; a
+ *   member without `outOfServiceAt` reads as in service.
  * @returns The legacy mobile response shape, or `null`
  */
 export function shapeMobileKitResponse(
@@ -964,18 +994,38 @@ export function shapeMobileKitResponse(
         status: string;
         availableToBook: boolean;
         archivedAt: Date | null;
+        title?: string;
+        outOfServiceAt?: Date | null;
+        outOfServiceReason?: string | null;
+        outOfServiceUntil?: Date | null;
       };
     }>;
   } | null
 ): MobileKitResponse | null {
   if (!kit) return null;
-  const assets = kit.assetKits
-    .filter((ak) => ak.asset.archivedAt === null)
-    .map(({ asset: { id, status, availableToBook } }) => ({
-      id,
-      status,
-      availableToBook,
-    }));
+  const activeMembers = kit.assetKits
+    .map((ak) => ak.asset)
+    .filter((asset) => asset.archivedAt === null);
+  const assets = activeMembers.map(({ id, status, availableToBook }) => ({
+    id,
+    status,
+    availableToBook,
+  }));
+  const outOfServiceAssets = activeMembers.flatMap((asset) =>
+    asset.outOfServiceAt
+      ? [
+          {
+            id: asset.id,
+            title: asset.title ?? "",
+            outOfServiceAt: asset.outOfServiceAt,
+            outOfServiceReason: asset.outOfServiceReason ?? null,
+            outOfServiceUntil: toOutOfServiceDateString(
+              asset.outOfServiceUntil
+            ),
+          },
+        ]
+      : []
+  );
   return {
     id: kit.id,
     name: kit.name,
@@ -984,6 +1034,7 @@ export function shapeMobileKitResponse(
     _count: { assets: assets.length },
     archivedAssetCount: kit.assetKits.length - assets.length,
     assets,
+    outOfServiceAssets,
   };
 }
 
@@ -1023,6 +1074,16 @@ export type MobileAssetResponse = {
    * the server would refuse.
    */
   archivedAt: Date | null;
+  /**
+   * When the asset was taken out of service, `null` while it is in service.
+   * Nothing new may start on it (custody, bookings, check-out). Absent when
+   * the caller's row did not select it.
+   */
+  outOfServiceAt?: Date | null;
+  /** Why it is out of service, `null` while it is in service. */
+  outOfServiceReason?: string | null;
+  /** Expected back, a bare `YYYY-MM-DD` calendar date, or `null`. */
+  outOfServiceUntil?: string | null;
   category: { name: string } | null;
   kitId: string | null;
   kit: { id: string; name: string } | null;
@@ -1091,6 +1152,13 @@ export function shapeMobileAssetResponse(asset: {
   assetModel: { image: string | null; thumbnailImage: string | null } | null;
   availableToBook: boolean;
   archivedAt: Date | null;
+  /**
+   * Optional because some callers build this argument by hand;
+   * `MOBILE_ASSET_SELECT` selects all three.
+   */
+  outOfServiceAt?: Date | null;
+  outOfServiceReason?: string | null;
+  outOfServiceUntil?: Date | null;
   category: { name: string } | null;
   type: AssetType;
   quantity: number | null;
@@ -1110,6 +1178,7 @@ export function shapeMobileAssetResponse(asset: {
     assetLocations,
     custody,
     mainImageExpiration: _mainImageExpiration,
+    outOfServiceUntil,
     ...rest
   } = asset;
   const kit = assetKits[0]?.kit ?? null;
@@ -1148,6 +1217,11 @@ export function shapeMobileAssetResponse(asset: {
     // `...image` carries `...rest` through verbatim (including the new scalar
     // quantity fields) with the image cascade already resolved.
     ...image,
+    // A calendar date with no time travels as `YYYY-MM-DD`, so no time zone
+    // shifts it. Left out when the caller's row did not select it.
+    ...(outOfServiceUntil !== undefined && {
+      outOfServiceUntil: toOutOfServiceDateString(outOfServiceUntil),
+    }),
     kitId: kit?.id ?? null,
     kit,
     location: assetLocations[0]?.location ?? null,

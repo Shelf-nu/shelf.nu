@@ -34,7 +34,15 @@ import {
   validateBarcodeValue,
   normalizeBarcodeValue,
 } from "~/modules/barcode/validation";
+import {
+  LockSetChangedError,
+  lockOrderedTransaction,
+} from "~/modules/booking/out-of-service-guard.server";
 import { getCustodyCardHolderUserId } from "~/modules/custody/utils";
+import {
+  KIT_MEMBER_OUT_OF_SERVICE_SELECT,
+  outOfServiceKitMembers,
+} from "~/modules/kit/out-of-service-members";
 import {
   assertKitDeleteConfirmed,
   deleteKit,
@@ -60,7 +68,7 @@ import { checkExhaustiveSwitch } from "~/utils/check-exhaustive-switch";
 import { redactCustodianForViewer } from "~/utils/custody-visibility.server";
 import { DeleteConfirmationSchema } from "~/utils/delete-confirmation";
 import { sendNotification } from "~/utils/emitter/send-notification.server";
-import { makeShelfError } from "~/utils/error";
+import { makeShelfError, ShelfError } from "~/utils/error";
 import { payload, error, getParams, parseData } from "~/utils/http.server";
 import { wrapLinkForNote, wrapUserLinkForNote } from "~/utils/markdoc-wrappers";
 import { userCanViewSpecificCustody } from "~/utils/permissions/custody-and-bookings-permissions.validator.client";
@@ -129,7 +137,9 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
               id: true,
               asset: {
                 select: {
-                  id: true,
+                  // `id`, plus what names the members behind the header's
+                  // out-of-service chip.
+                  ...KIT_MEMBER_OUT_OF_SERVICE_SELECT,
                   status: true,
                   // `type` powers the qty-aware unavailability guard in
                   // ActionsDropdown — QUANTITY_TRACKED assets don't block
@@ -382,7 +392,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
          * `BookingAsset_manual_unique`. Detachment notes get the kit /
          * asset names from a snapshot taken before the merge.
          */
-        const { kit, detachmentImpact, slice } = await db.$transaction(
+        const { kit, detachmentImpact, slice } = await lockOrderedTransaction(
           async (tx) => {
             const assetKitRows = await tx.assetKit.findMany({
               where: { kitId, assetId },
@@ -401,14 +411,50 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
               },
             });
             const assetKitIds = assetKitRows.map((ak: { id: string }) => ak.id);
+            // Nothing to remove: the asset left the kit since the page
+            // loaded. Refused before any write, so the delete, the custody
+            // cleanup and the note below only ever run for a membership that
+            // went through the cleanup under the kit lock.
+            if (assetKitIds.length === 0) {
+              throw new ShelfError({
+                cause: null,
+                message:
+                  "This asset is no longer in this kit. Please refresh the page.",
+                additionalData: { kitId, assetId, userId },
+                label: "Kit",
+                status: 400,
+                shouldBeCaptured: false,
+              });
+            }
             // Runs FIRST: a booking that hasn't started tracks the kit's
             // contents, so its slice is deleted rather than demoted to
             // standalone. Neither the impact snapshot nor the collision merge
             // should see a row that is about to disappear.
+            //
+            // Its first lock in this transaction: it locks the planning
+            // bookings that lose the slice, then the kit and the asset, in
+            // the lock order (`out-of-service-guard.server.ts`).
             await removeKitSlicesFromPlanningBookings(tx, assetKitIds, {
               actorUserId: userId,
               organizationId,
             });
+            // The delete below matches by asset, so it must remove exactly
+            // the memberships that went through the cleanup above. Read again
+            // after that call's locks, the kit row among them: a membership
+            // that changed in between runs the whole transaction again.
+            const membershipsUnderLock = await tx.assetKit.findMany({
+              where: { kitId, assetId },
+              select: { id: true },
+            });
+            const cleanedIds = new Set(assetKitIds);
+            if (
+              membershipsUnderLock.length !== assetKitIds.length ||
+              membershipsUnderLock.some(
+                (ak: { id: string }) => !cleanedIds.has(ak.id)
+              )
+            ) {
+              throw new LockSetChangedError();
+            }
             const impact = await fetchAssetKitDetachmentImpact(tx, assetKitIds);
             await mergeStandaloneCollisionsForKitDetachment(tx, assetKitIds);
             // `AssetLocation.assetKit` is `onDelete: Cascade`, so the
@@ -655,6 +701,9 @@ export default function KitDetails() {
           <KitStatusBadge
             status={kit.status}
             availableToBook={!kitHasUnavailableAssets}
+            outOfServiceMembers={outOfServiceKitMembers(
+              kit.assetKits.map((ak) => ak.asset)
+            )}
           />
         }
         slots={{

@@ -13,7 +13,10 @@ import {
 } from "~/components/assets/archived-view-menu";
 import { AssetCodeBadge } from "~/components/assets/asset-code-badge";
 import { AssetImage } from "~/components/assets/asset-image";
-import { AssetStatusBadge } from "~/components/assets/asset-status-badge";
+import {
+  AssetStatusBadge,
+  outOfServiceFieldsOf,
+} from "~/components/assets/asset-status-badge";
 import { ListItemTagsColumn } from "~/components/assets/assets-index/list-item-tags-column";
 import { CategoryBadge } from "~/components/assets/category-badge";
 import AssetRowActionsDropdown from "~/components/kits/asset-row-actions-dropdown";
@@ -391,6 +394,7 @@ function ListContent({ item }: { item: ListItemForKitPage }) {
                   availableToBook={item.availableToBook}
                   asset={item}
                   isArchived={!!item.archivedAt}
+                  outOfService={outOfServiceFieldsOf(item)}
                 />
                 {displayCode ? <AssetCodeBadge {...displayCode} /> : null}
               </div>

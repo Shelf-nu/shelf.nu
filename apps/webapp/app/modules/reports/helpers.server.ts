@@ -13,7 +13,11 @@
  */
 
 import type { ActivityAction, BookingStatus, Currency } from "@prisma/client";
-import { Prisma } from "@prisma/client";
+import { AssetStatus, Prisma } from "@prisma/client";
+import {
+  ASSET_DISPLAY_STATE_LABELS,
+  toOutOfServiceDateString,
+} from "@shelf/labels";
 import { DateTime } from "luxon";
 
 import { db } from "~/database/db.server";
@@ -25,6 +29,7 @@ import {
   resolvePlannedEnd,
   resolvePlannedStart,
 } from "~/modules/booking/lateness";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import {
   MOVE_CATEGORY,
   OPENING_BALANCE_CATEGORY,
@@ -78,6 +83,12 @@ import { CURRENT_BOOKING_SLICE_FILTER } from "../asset/fields";
 import type { ResolvableAssetModelImage } from "../asset/image-resolution";
 import { ASSET_MODEL_IMAGE_SELECT } from "../asset/image-select";
 import { refreshExpiredAssetImages } from "../asset/service.server";
+import {
+  OUT_OF_SERVICE_DRILL_DOWN_TITLE,
+  OUT_OF_SERVICE_STATUS_FILTER,
+  partitionAssetStatusCounts,
+  type AssetStatusFilterValue,
+} from "../asset/status-filter";
 import { getPrimaryLocation } from "../asset/utils";
 import { ASSET_CODE_RESOLUTION_SELECT } from "../barcode/display";
 import { BOOKING_DISPOSITION_CATEGORIES } from "../booking/checkout-attribution";
@@ -1373,6 +1384,7 @@ async function loadOverdueDispositionLogs(
   const rows = await db.consumptionLog.groupBy({
     by: ["bookingId", "assetId", "bookingAssetId"],
     where: {
+      ...COUNTS_ON_BOOKING,
       bookingId: { in: bookingIds },
       category: { in: [...BOOKING_DISPOSITION_CATEGORIES] },
     },
@@ -3321,7 +3333,9 @@ export type DistributionAsset = {
   id: string;
   categoryId: string | null;
   assetModelId: string | null;
-  status: string;
+  status: AssetStatus;
+  /** Set while the asset is out of service; decides its status bucket. */
+  outOfServiceAt: Date | null;
   valuation: number | null;
   quantity: number | null;
   assetLocations: {
@@ -3349,6 +3363,7 @@ async function fetchDistributionAssets(
       categoryId: true,
       assetModelId: true,
       status: true,
+      outOfServiceAt: true,
       valuation: true,
       quantity: true,
       assetLocations: {
@@ -3495,23 +3510,37 @@ function computeDistributionByLocation(
     .sort((a, b) => b.assetCount - a.assetCount);
 }
 
+/**
+ * Assets and value per status, under the display rule: an AVAILABLE asset
+ * that is out of service counts in the "Out of service" bucket, one in
+ * custody or checked out keeps its status, so the buckets sum to the total.
+ * Each bucket id is a status filter value, which the legend links to. The
+ * "Out of service" filter lists every out-of-service asset, held ones
+ * included, so that bucket's link says so in its title, as the home
+ * dashboard's does.
+ */
 function computeDistributionByStatus(
   assets: DistributionAsset[]
 ): AssetDistributionRow[] {
   const totalAssets = assets.length;
 
-  const statusLabels: Record<string, string> = {
+  const statusLabels: Record<AssetStatusFilterValue, string> = {
     AVAILABLE: "Available",
     IN_CUSTODY: "In Custody",
     CHECKED_OUT: "Checked Out",
+    OUT_OF_SERVICE: ASSET_DISPLAY_STATE_LABELS.OUT_OF_SERVICE,
   };
 
   const buckets = new Map<
-    string,
+    AssetStatusFilterValue,
     { assetCount: number; totalValue: number | null }
   >();
   for (const a of assets) {
-    const bucket = buckets.get(a.status) ?? {
+    const key: AssetStatusFilterValue =
+      a.status === AssetStatus.AVAILABLE && a.outOfServiceAt
+        ? OUT_OF_SERVICE_STATUS_FILTER
+        : a.status;
+    const bucket = buckets.get(key) ?? {
       assetCount: 0,
       totalValue: null,
     };
@@ -3521,7 +3550,7 @@ function computeDistributionByStatus(
       bucket.totalValue =
         (bucket.totalValue ?? 0) + a.valuation * (a.quantity ?? 1);
     }
-    buckets.set(a.status, bucket);
+    buckets.set(key, bucket);
   }
 
   return Array.from(buckets.entries())
@@ -3532,6 +3561,9 @@ function computeDistributionByStatus(
       percentage:
         totalAssets > 0 ? Math.round((b.assetCount / totalAssets) * 100) : 0,
       totalValue: b.totalValue,
+      ...(status === OUT_OF_SERVICE_STATUS_FILTER && {
+        linkTitle: OUT_OF_SERVICE_DRILL_DOWN_TITLE,
+      }),
     }))
     .sort((a, b) => b.assetCount - a.assetCount);
 }
@@ -3814,6 +3846,9 @@ async function fetchInventoryRows(
       // Model cover image for assets with no image of their own
       ...ASSET_MODEL_IMAGE_SELECT,
       status: true,
+      outOfServiceAt: true,
+      outOfServiceReason: true,
+      outOfServiceUntil: true,
       valuation: true,
       type: true,
       quantity: true,
@@ -3850,9 +3885,12 @@ async function fetchInventoryRows(
     category: a.category?.name || null,
     location: getPrimaryLocation(a)?.name || null,
     status: a.status,
-    // Phase 2 turned `Asset.custody` into a `Custody[]` array, so we
-    // pick the first row (assets with no custody resolve to `null`
-    // through the optional chain).
+    outOfServiceAt: a.outOfServiceAt,
+    outOfServiceReason: a.outOfServiceReason,
+    outOfServiceUntil: toOutOfServiceDateString(a.outOfServiceUntil),
+    // `Asset.custody` is a `Custody[]` array (a quantity-tracked asset can
+    // have several holders), so the first row names the custodian; assets
+    // with no custody resolve to `null` through the optional chain.
     custodian: a.custody[0]?.custodian?.name
       ? stripNameSuffix(a.custody[0].custodian.name)
       : null,
@@ -3902,28 +3940,43 @@ async function computeInventoryKpis(
     " AND "
   );
 
-  const [totalAssets, totalValueRows, statusCounts] = await Promise.all([
-    db.asset.count({ where: scopedWhere }),
-    // Column is `value` (Asset.valuation is `@map("value")`). COALESCE
-    // mirrors `getAssetTotalValue`. No `::bigint` cast — truncated floats.
-    db.$queryRaw<{ total: number | null }[]>(
-      Prisma.sql`
-        SELECT COALESCE(SUM(COALESCE(value, 0) * COALESCE(quantity, 1)), 0) AS total
-        FROM "Asset"
-        WHERE ${whereSql}
-      `
-    ),
-    db.asset.groupBy({
-      by: ["status"],
-      where: scopedWhere,
-      _count: { id: true },
-    }),
-  ]);
+  // Status counts under the display rule. groupBy cannot split on a nullable
+  // timestamp, so one runs per side of `outOfServiceAt`. `archivedAt: null`
+  // restates what `scopedWhere` already carries (active inventory).
+  const countByStatus = (
+    outOfServiceAt: Prisma.AssetWhereInput["outOfServiceAt"]
+  ) =>
+    db.asset
+      .groupBy({
+        by: ["status"],
+        where: { AND: [scopedWhere, { outOfServiceAt }], archivedAt: null },
+        _count: { id: true },
+      })
+      .then((groups) =>
+        groups.map((g) => ({ status: g.status, count: g._count.id }))
+      );
 
-  const availableCount =
-    statusCounts.find((s) => s.status === "AVAILABLE")?._count.id || 0;
-  const inCustodyCount =
-    statusCounts.find((s) => s.status === "IN_CUSTODY")?._count.id || 0;
+  const [totalAssets, totalValueRows, inService, outOfService] =
+    await Promise.all([
+      db.asset.count({ where: scopedWhere }),
+      // Column is `value` (Asset.valuation is `@map("value")`). COALESCE
+      // mirrors `getAssetTotalValue`. No `::bigint` cast, which would
+      // truncate fractional totals.
+      db.$queryRaw<{ total: number | null }[]>(
+        Prisma.sql`
+          SELECT COALESCE(SUM(COALESCE(value, 0) * COALESCE(quantity, 1)), 0) AS total
+          FROM "Asset"
+          WHERE ${whereSql}
+        `
+      ),
+      countByStatus(null),
+      countByStatus({ not: null }),
+    ]);
+
+  const statusCounts = partitionAssetStatusCounts({ inService, outOfService });
+  const availableCount = statusCounts.AVAILABLE;
+  const inCustodyCount = statusCounts.IN_CUSTODY;
+  const outOfServiceCount = statusCounts.OUT_OF_SERVICE;
   const totalAssetValue = Number(totalValueRows[0]?.total ?? 0);
 
   return [
@@ -3962,6 +4015,17 @@ async function computeInventoryKpis(
       label: "In Custody",
       value: inCustodyCount.toLocaleString(),
       rawValue: inCustodyCount,
+      format: "number",
+      delta: null,
+      deltaType: "neutral",
+    },
+    {
+      // Out-of-service assets nobody holds, taken out of Available, so the
+      // status counts still sum to the total.
+      id: "out_of_service_count",
+      label: ASSET_DISPLAY_STATE_LABELS.OUT_OF_SERVICE,
+      value: outOfServiceCount.toLocaleString(),
+      rawValue: outOfServiceCount,
       format: "number",
       delta: null,
       deltaType: "neutral",
@@ -4895,6 +4959,8 @@ export async function assetActivityReport(
       "BOOKING_CHECKED_IN",
       "ASSET_ARCHIVED",
       "ASSET_UNARCHIVED",
+      "ASSET_OUT_OF_SERVICE",
+      "ASSET_BACK_IN_SERVICE",
     ];
 
     // An export ends when it starts: a range ending later today would
@@ -5434,6 +5500,10 @@ function mapActionToActivityType(action: ActivityAction): AssetActivityType {
       return "ARCHIVED";
     case "ASSET_UNARCHIVED":
       return "REINSTATED";
+    case "ASSET_OUT_OF_SERVICE":
+      return "OUT_OF_SERVICE";
+    case "ASSET_BACK_IN_SERVICE":
+      return "BACK_IN_SERVICE";
     default:
       return "UPDATED";
   }
@@ -5468,6 +5538,8 @@ function buildActivityDescription(
     BOOKING_CHECKED_IN: "Checked in",
     ASSET_ARCHIVED: "Archived",
     ASSET_UNARCHIVED: "Reinstated",
+    ASSET_OUT_OF_SERVICE: "Out of service",
+    ASSET_BACK_IN_SERVICE: "Back in service",
   };
 
   const label =

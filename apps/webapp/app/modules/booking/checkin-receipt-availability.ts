@@ -30,12 +30,18 @@ import { BookingStatus } from "@prisma/client";
  *   rather than treated as dates.
  * @param args.hasDispositionedUnits - Whether any booked unit has been
  *   accounted for (any disposition log exists)
+ * @param args.hasRemovedSliceDispositions - Whether a slice since removed from
+ *   the booking logged a return or write-off. That log is the record that its
+ *   units left and were accounted for, and the receipt prints it in its own
+ *   section, so it is enough on its own even when no slice still on the
+ *   booking ever went out.
  * @returns `true` when the receipt can be generated
  */
 export function isCheckinReceiptAvailable({
   status,
   bookingAssets,
   hasDispositionedUnits,
+  hasRemovedSliceDispositions = false,
 }: {
   status: BookingStatus;
   bookingAssets: Array<{
@@ -43,7 +49,9 @@ export function isCheckinReceiptAvailable({
     checkedInAt: string | Date | null;
   }>;
   hasDispositionedUnits: boolean;
+  hasRemovedSliceDispositions?: boolean;
 }): boolean {
+  if (hasRemovedSliceDispositions) return true;
   const hasCheckedInSlice = bookingAssets.some((ba) => ba.checkedInAt != null);
   const hasCheckedOutSlice = bookingAssets.some(
     (ba) => ba.checkedOutAt != null

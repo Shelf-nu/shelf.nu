@@ -9,9 +9,8 @@
  *
  * The grant is `asset: archive`, the same one the server enforces on the detail
  * action and on `POST /api/assets/bulk-archive`. ADMIN and OWNER hold it through
- * the allow-all short-circuit; MANAGER, SELF_SERVICE and BASE do not. Taking
- * an asset out of service is a catalogue decision, which those roles do not
- * make.
+ * the allow-all short-circuit; MANAGER, SELF_SERVICE and BASE do not.
+ * Archiving an asset is a catalogue decision, which those roles do not make.
  *
  * @returns `true` when the member holds `asset: archive`, `false` otherwise
  *   (including while the layout data is still loading).

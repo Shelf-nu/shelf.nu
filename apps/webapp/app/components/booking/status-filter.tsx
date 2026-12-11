@@ -12,6 +12,11 @@ import {
 // Base props that are always available
 type BaseStatusFilterProps = {
   statusItems: Record<string, string>;
+  /**
+   * The words to show per value, from `@shelf/labels`. A value without one is
+   * shown as its enum name in sentence case.
+   */
+  labels?: Partial<Record<string, string>>;
   name?: string;
 };
 
@@ -33,7 +38,13 @@ type StatusFilterProps =
   | StatusFilterWithDefaultBehavior;
 
 export function StatusFilter(props: StatusFilterProps) {
-  const { statusItems, name = "status", defaultValue, onValueChange } = props;
+  const {
+    statusItems,
+    labels,
+    name = "status",
+    defaultValue,
+    onValueChange,
+  } = props;
   const navigation = useNavigation();
   const disabled = isFormProcessing(navigation.state);
   const [searchParams, setSearchParams] = useSearchParams();
@@ -89,9 +100,15 @@ export function StatusFilter(props: StatusFilterProps) {
                 key={value}
                 className="rounded-none border-b border-gray-200 px-6 py-4 pr-[5px]"
               >
-                <span className="mr-4 block text-[14px] lowercase text-gray-700 first-letter:uppercase">
-                  {value.split("_").join(" ")}
-                </span>
+                {labels?.[value] ? (
+                  <span className="mr-4 block text-[14px] text-gray-700">
+                    {labels[value]}
+                  </span>
+                ) : (
+                  <span className="mr-4 block text-[14px] lowercase text-gray-700 first-letter:uppercase">
+                    {value.split("_").join(" ")}
+                  </span>
+                )}
               </SelectItem>
             ))}
           </div>

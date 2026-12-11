@@ -19,6 +19,8 @@ const DEFAULT_STATE: Record<BulkDialogType, boolean> = {
   deactivate: false,
   archive: false,
   reinstate: false,
+  "take-out-of-service": false,
+  "put-back-in-service": false,
   cancel: false,
   checkout: false,
   checkin: false,

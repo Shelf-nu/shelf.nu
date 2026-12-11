@@ -14,6 +14,7 @@
  * @see {@link file://./../../../modules/booking/shape-booking-assets.ts} sortCollapsedBookingAssets
  */
 import { AssetStatus, AssetType, BookingStatus } from "@prisma/client";
+import { toOutOfServiceDateString } from "@shelf/labels";
 import { data, type LoaderFunctionArgs } from "react-router";
 import { z } from "zod";
 import { db } from "~/database/db.server";
@@ -47,6 +48,7 @@ import {
   loadSliceSourceLocations,
 } from "~/modules/booking/checkout-source-location.server";
 import type { SliceSourceLocation } from "~/modules/booking/checkout-source-location.server";
+import { ASSET_OUT_OF_SERVICE_SELECT } from "~/modules/booking/constants";
 import {
   hasItemsStillOutToExtend,
   isExtendableStatus,
@@ -59,11 +61,13 @@ import {
   computeBookingCheckinRemaining,
   getBookingFlags,
   getDetailedPartialCheckinData,
+  getOutOfServiceKitMembersStillToGoOut,
 } from "~/modules/booking/service.server";
 import { sortCollapsedBookingAssets } from "~/modules/booking/shape-booking-assets";
 import { calculateBookingLifecycleProgress } from "~/modules/booking/utils.server";
 import { findModelRequestShortfallsForBooking } from "~/modules/booking-model-request/service.server";
 import { getBookingSettingsForOrganization } from "~/modules/booking-settings/service.server";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import { refreshExpiredKitImages } from "~/modules/kit/service.server";
 import {
   canSeeBooking,
@@ -242,6 +246,12 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
                 // Reserve, which the server refuses for it. Reaches the client
                 // through the same `serializeAssetImage(rest)` spread.
                 archivedAt: true,
+                // The out-of-service state: the app badges the row and holds
+                // Reserve and check-out for a row that is still to go out,
+                // which the server refuses. `outOfServiceAt` and the reason
+                // reach the client through the same spread; the expected-back
+                // date is rewritten to a bare date in the row mapper below.
+                ...ASSET_OUT_OF_SERVICE_SELECT,
                 // Quantity-tracked metadata so the app can render the
                 // check-in / check-out quantity + disposition pickers: `type`
                 // gates the picker to QT assets, `consumptionType` decides
@@ -324,7 +334,13 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
      * and this same status, so a booking that opens on one platform opens on
      * the other.
      */
-    if (!canSeeBooking({ access, booking, userId: user.id })) {
+    if (
+      !canSeeBooking({
+        access,
+        booking: { ...booking, creatorId: booking.creator?.id ?? null },
+        userId: user.id,
+      })
+    ) {
       return data(
         { error: { message: "You are not authorized to view this booking" } },
         { status: 403 }
@@ -477,6 +493,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         // Resolves the model-image cascade and drops the nested `assetModel`,
         // so the companion keeps one source of truth for the image.
         ...serializeAssetImage(rest),
+        // A calendar date, sent as `YYYY-MM-DD` so no time zone moves it.
+        outOfServiceUntil: toOutOfServiceDateString(rest.outOfServiceUntil),
         // The asset's primary location, for the location line web's booking
         // page shows on every asset row, kit members included. `null` when
         // the asset is unplaced. Additive: older clients ignore it.
@@ -539,6 +557,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         qtyBookingAssetRowsByAsset.size > 0
           ? db.consumptionLog.findMany({
               where: {
+                ...COUNTS_ON_BOOKING,
                 bookingId: booking.id,
                 assetId: { in: [...qtyBookingAssetRowsByAsset.keys()] },
                 category: { in: [...BOOKING_DISPOSITION_CATEGORIES] },
@@ -717,6 +736,23 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     // play no part in this flag; the app confirms them with the operator
     // before submitting.
     const canCheckoutByState = booking.status === "RESERVED" && totalAssets > 0;
+    /**
+     * The out-of-service kit members the check-out guard would refuse the
+     * booking over: a kit goes out whole, so one holding an out-of-service
+     * member still to go stops the check-out. Read with the helper the web
+     * booking page uses, which resolves the kits from the slices still to go
+     * out the way the guard does, so a kit the booking holds through a
+     * standalone slice of one of its members counts too. A member with no
+     * slice on this booking is not among `assets`, so the app cannot see it;
+     * the out-of-service rows it does hold, the app badges and holds back
+     * itself.
+     */
+    const outOfServiceKitMembers = canCheckoutByState
+      ? await getOutOfServiceKitMembersStillToGoOut({
+          bookingId: booking.id,
+          organizationId,
+        })
+      : [];
     // Checkinable while ONGOING/OVERDUE AND something is still to check in.
     // INDIVIDUAL: global status CHECKED_OUT. QUANTITY_TRACKED: units that went
     // out on this booking and are not back yet. Status cannot answer this for a
@@ -847,6 +883,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     // this caller may only read offers no actions.
     const writesBooking = canWriteBooking({
       booking: {
+        status: booking.status,
         creatorId: booking.creator?.id ?? null,
         custodianUserId: booking.custodianUserId,
       },
@@ -856,6 +893,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     const canCheckout =
       writesBooking &&
       canCheckoutByState &&
+      outOfServiceKitMembers.length === 0 &&
       canCheckoutPerm &&
       !isPendingApproval;
     // Who may decide the request: the same `booking:approve` answer the web
@@ -974,18 +1012,30 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     // their values: app bundles already in the field read them, and a bundle
     // that does not know the two counters beside them falls back to the older
     // rule rather than losing the picker entirely.
+    //
+    // Every row also says whether this booking has sent it out, from the slice
+    // markers, never `status`: an asset checked out on another booking has
+    // not gone out on this one. The app's out-of-service rule reads it, as the
+    // server's does (`isOutOfServiceAndStillToGoOut`).
+    const checkedOutOnBookingIds = new Set(
+      sliceRows.filter((s) => s.checkedOutAt).map((s) => s.assetId)
+    );
     const assetsForResponse = assets.map((a) => {
       const rem = remainingByAsset.get(a.id);
+      const row = {
+        ...a,
+        checkedOutOnBooking: checkedOutOnBookingIds.has(a.id),
+      };
       return rem
         ? {
-            ...a,
+            ...row,
             remainingToCheckIn: rem.remainingToCheckIn,
             remainingToCheckOut: rem.remainingToCheckOut,
             dispatchedUnitsTotal: dispatchedUnitsTotalByAsset.get(a.id) ?? 0,
             dispositionedUnitsTotal:
               dispositionedUnitsTotalByAsset.get(a.id) ?? 0,
           }
-        : a;
+        : row;
     });
 
     // A kit's `image` is a signed storage URL that stops working once
@@ -1022,9 +1072,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       }
       sliceMarkersByAssetId.set(s.assetId, m);
     }
-    const checkedOutAssetIds = [
-      ...new Set(sliceRows.filter((s) => s.checkedOutAt).map((s) => s.assetId)),
-    ];
+    const checkedOutAssetIds = [...checkedOutOnBookingIds];
     // With no stamped slice anywhere, pass `undefined` markers (not `false`)
     // so the calculation's legacy collapse for record-less bookings stays
     // reachable — `false` means "this row was verifiably never dispatched".

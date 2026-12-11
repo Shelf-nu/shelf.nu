@@ -58,7 +58,7 @@ export default function BulkArchiveDialog({
       description={
         isArchive
           ? "Archive all selected assets. They will be hidden from your lists and can't be booked or assigned custody. Assets that are checked out, in custody, in a reserved or checked-out booking, quantity-tracked, or already archived are skipped. You can reinstate them at any time."
-          : "Reinstate all selected assets. They will be active and bookable again. Assets that aren't archived are skipped."
+          : "Reinstate all selected assets. They return to your lists as they were before archiving: an asset that was not bookable or out of service stays that way. Assets that aren't archived are skipped."
       }
       actionUrl="/api/assets/bulk-archive"
       arrayFieldId="assetIds"

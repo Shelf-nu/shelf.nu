@@ -42,8 +42,22 @@ import { findKitsHeldByOtherBookings } from "~/modules/booking/kit-conflicts.ser
 import {
   assertKitsCustodyAssignable,
   assertKitsHaveActiveAssets,
+  assertKitsHaveNoOutOfServiceAssets,
+  findKitMemberAssetIds,
+  lockKitsForHolderCheck,
 } from "~/modules/booking/kit-holds.server";
-import { resolveSliceKitIds } from "~/modules/booking/slice-kit-attribution";
+import {
+  LockSetChangedError,
+  assertBookingsLockedFirst,
+  lockBookingsForUpdate,
+  lockForKitSliceRemoval,
+  lockOrderedTransaction,
+} from "~/modules/booking/out-of-service-guard.server";
+import {
+  resolveSliceKitIds,
+  sliceHoldsKitsWhere,
+} from "~/modules/booking/slice-kit-attribution";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import { lockAssetsForKitMembership } from "~/modules/custody/service.server";
 import { assetQtyMeta, formatUnitCount } from "~/utils/asset-quantity";
 import { getClientHint } from "~/utils/client-hints";
@@ -84,12 +98,14 @@ import {
 } from "~/utils/markdoc-wrappers";
 import { oneDayFromNow, threeDaysFromNow } from "~/utils/one-week-from-now";
 import {
+  assertAssetsAreInService,
   assertAssetsAreNotArchived,
   assertAssetsBelongToOrg,
   assertCategoryBelongsToOrg,
   assertLocationBelongsToOrg,
   assertTeamMemberBelongsToOrg,
 } from "~/utils/org-validation.server";
+import type { OrgValidationTxClient } from "~/utils/org-validation.server";
 import type { RoleAccess } from "~/utils/permissions/role-access";
 import {
   SELECT_ALL_TAKE,
@@ -137,8 +153,10 @@ import type {
   ArchivedFilter,
 } from "../asset/utils.server";
 import { recordCheckoutSourceLocations } from "../booking/checkout-source-location.server";
-import { PLANNING_BOOKING_STATUSES } from "../booking/constants";
-import { lockBookingForStatusCheck } from "../booking/utils.server";
+import {
+  ADDABLE_BOOKING_STATUSES,
+  PLANNING_BOOKING_STATUSES,
+} from "../booking/constants";
 import {
   createSystemBookingNote,
   createSystemBookingNotes,
@@ -209,7 +227,12 @@ type KitLocationTxClient = Omit<ExtendedPrismaClient, ITXClientDenyList>;
 type KitCustodyInheritTxClient = {
   asset: {
     findMany: (args: {
-      where: { id: { in: string[] }; archivedAt: null };
+      where: {
+        id: { in: string[] };
+        archivedAt: null;
+        outOfServiceAt: null;
+        assetKits: { some: { kitId: string } };
+      };
       select: {
         id: true;
         type: true;
@@ -397,10 +420,26 @@ export type RemovedPlanningBookingSlice = {
  * {@link getBookingImpactForAssetKits} (see
  * `.claude/rules/org-scope-user-supplied-ids.md`).
  *
+ * Every booking it writes to is locked before the kit: the note it writes
+ * locks the booking row, and the lock order puts bookings before kits. A
+ * caller that took its locks already, because it locks kits or assets before
+ * this runs, passes the bookings it locked (`lockedBookingIds`, from
+ * {@link lockForKitSliceRemoval}). Without them this takes those locks itself,
+ * the planning bookings of these memberships, then their kits and assets, so
+ * it must then be the first lock of the transaction. Run the transaction with
+ * `lockOrderedTransaction` either way.
+ *
  * @param tx Active transaction — must be the one deleting the `AssetKit` rows
  * @param assetKitIds `AssetKit` rows about to be deleted
  * @param options.actorUserId Acting user, for the event actor + note attribution
  * @param options.organizationId Acting org — rows outside it are never touched
+ * @param options.lockedBookingIds The bookings the transaction locked first;
+ *   leave out to have this lock them
+ * @param options.alsoLockKitIds Kits to lock with the memberships' kits when
+ *   this takes the locks itself: kits the transaction writes later that may
+ *   hold none of these memberships
+ * @throws {LockSetChangedError} When a planning booking it would write to
+ *   is not among the locked ones: it took the kit after they were read
  * @param options.reason What removed the membership — picks the note wording.
  *   `"kit-deleted"` for the kit-deletion cascade (the asset never left the kit,
  *   the kit ceased to exist); `"units-not-returned"` when a check-in on another
@@ -415,14 +454,35 @@ export async function removeKitSlicesFromPlanningBookings(
   {
     actorUserId,
     organizationId,
+    lockedBookingIds,
+    alsoLockKitIds = [],
     reason = "membership-removed",
   }: {
     actorUserId: string;
     organizationId: string;
+    lockedBookingIds?: ReadonlySet<string>;
+    alsoLockKitIds?: string[];
     reason?: "membership-removed" | "kit-deleted" | "units-not-returned";
   }
 ): Promise<RemovedPlanningBookingSlice[]> {
   if (assetKitIds.length === 0) return [];
+
+  const lockedBookings =
+    lockedBookingIds ??
+    (await (async () => {
+      const memberships: Array<{ kitId: string; assetId: string }> =
+        await tx.assetKit.findMany({
+          where: { id: { in: assetKitIds }, organizationId },
+          select: { kitId: true, assetId: true },
+        });
+      const locks = await lockForKitSliceRemoval(tx, {
+        assetKitIds,
+        kitIds: [...memberships.map((ak) => ak.kitId), ...alsoLockKitIds],
+        assetIds: memberships.map((ak) => ak.assetId),
+        organizationId,
+      });
+      return locks.bookingIds;
+    })());
 
   // `BookingAsset.assetKitId` is a plain FK column with no back-relation (see
   // the schema comment), so the kit's name comes from a second query + an
@@ -468,6 +528,10 @@ export async function removeKitSlicesFromPlanningBookings(
     }),
   ]);
   if (rows.length === 0) return [];
+  assertBookingsLockedFirst(
+    rows.map((row: { bookingId: string }) => row.bookingId),
+    lockedBookings
+  );
 
   const akById = new Map<
     string,
@@ -1625,6 +1689,10 @@ export type DestroyedKitUnitsResult = {
  * @param args.organizationId Acting org; memberships outside it are ignored
  * @param args.actorUserId User checking the booking in
  * @param args.bookingId Booking being checked in, cross-referenced on the events
+ * @param args.lockedBookingIds The bookings the check-in locked first: its own,
+ *   and the planning bookings holding slices of these memberships (see
+ *   {@link lockForKitSliceRemoval}). A planning booking it would cap or empty
+ *   that is not among them throws {@link LockSetChangedError}.
  * @returns What changed, for the post-transaction notes
  */
 export async function removeDestroyedUnitsFromKits(
@@ -1635,11 +1703,13 @@ export async function removeDestroyedUnitsFromKits(
     organizationId,
     actorUserId,
     bookingId,
+    lockedBookingIds,
   }: {
     destroyedUnitsByAssetKitId: Map<string, number>;
     organizationId: string;
     actorUserId: string;
     bookingId: string;
+    lockedBookingIds: ReadonlySet<string>;
   }
 ): Promise<DestroyedKitUnitsResult> {
   const result: DestroyedKitUnitsResult = {
@@ -1887,6 +1957,10 @@ export async function removeDestroyedUnitsFromKits(
       },
       select: { id: true, bookingId: true, assetKitId: true, quantity: true },
     });
+    assertBookingsLockedFirst(
+      planningSlices.map((slice) => slice.bookingId),
+      lockedBookingIds
+    );
     // Grouped by the quantity each slice is capped to, one write per group.
     const sliceIdsByRemaining = new Map<number, string[]>();
     for (const slice of planningSlices) {
@@ -1956,6 +2030,7 @@ export async function removeDestroyedUnitsFromKits(
   await removeKitSlicesFromPlanningBookings(tx, emptiedIds, {
     actorUserId,
     organizationId,
+    lockedBookingIds,
     reason: "units-not-returned",
   });
   result.detachmentImpact = await fetchAssetKitDetachmentImpact(tx, emptiedIds);
@@ -2009,11 +2084,22 @@ export async function buildKitCustodyInheritData({
   if (assetIds.length === 0) return [];
 
   const assets = await tx.asset.findMany({
-    // Archived members never inherit kit custody (issue #382). Callers take
-    // the archive row lock on `assetIds` first, so this read also catches an
-    // archive that committed after the caller's own read.
+    // Archived members never inherit kit custody (issue #382), and an
+    // out-of-service member starts none: the kit custody paths refuse a kit
+    // holding one before this runs, so it only leaves out a member that joins
+    // a kit already in custody. Callers take the archive row lock on
+    // `assetIds` first, so this read also catches an archive or a take-out
+    // that committed after the caller's own read.
+    // Only a current member of `kitId` inherits: an asset that left the kit
+    // since the caller read its members holds none of its custody. Callers
+    // hold the kit row lock, which a membership change takes too.
     // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: `assetIds` are resolved org-scoped by the caller (updateKitAssets fetches them via the org-scoped `where: { id: { in }, organizationId }` asset query) before this helper runs
-    where: { id: { in: assetIds }, archivedAt: null },
+    where: {
+      id: { in: assetIds },
+      archivedAt: null,
+      outOfServiceAt: null,
+      assetKits: { some: { kitId } },
+    },
     select: {
       id: true,
       type: true,
@@ -3386,7 +3472,8 @@ async function performKitDeletion({
   const releasedQtyKey = (kitCustodyId: string, assetId: string) =>
     `${kitCustodyId}:${assetId}`;
 
-  await db.$transaction(async (tx) => {
+  await lockOrderedTransaction(async (tx) => {
+    releasedQty.clear();
     const kitCustodyIds = inCustodyKits
       .map((k) => k.custody?.id)
       .filter((id): id is string => Boolean(id));
@@ -3493,12 +3580,55 @@ async function performKitDeletion({
     // A booking that hasn't started tracks the kit's contents, so deleting the
     // kit takes its slices with it rather than leaving loose assets behind.
     // Runs before the merge so that only surviving rows are merged.
+    // Its first lock in this transaction: it locks the planning bookings
+    // that lose these slices, then the kits and their members, in the lock
+    // order (`out-of-service-guard.server.ts`). When any kit being deleted
+    // has a member, every one of them is locked there, a kit with no member
+    // too, so the delete below takes no kit row after an asset row; when none
+    // has, no asset row is locked before the delete takes the kits.
     await removeKitSlicesFromPlanningBookings(tx, aksToDeleteIds, {
       actorUserId: userId,
       organizationId,
+      alsoLockKitIds: kitIdsToDelete,
       // The asset never left the kit here — the kit stopped existing.
       reason: "kit-deleted",
     });
+    // The events and notes above, the notes and custody release below and
+    // the planning-slice cleanup all come from `kits`, read before this
+    // transaction: a member that joined or left since would be cascaded
+    // away, or reported, without them. A retry would reuse the same stale
+    // read, so the delete is refused instead. When a kit being deleted has a
+    // member, every kit is locked by now and this read holds until the
+    // delete; kits that hold no member take no lock above, and this read
+    // still catches a member that joined before it.
+    const lockedMemberships = await tx.assetKit.findMany({
+      where: { kitId: { in: kitIdsToDelete }, organizationId },
+      select: { kitId: true, assetId: true },
+    });
+    const membershipKey = (kitId: string, assetId: string) =>
+      `${kitId}:${assetId}`;
+    const readMemberships = new Set(
+      kits.flatMap((k) => k.assets.map((a) => membershipKey(k.id, a.id)))
+    );
+    const lockedMembershipKeys = new Set(
+      lockedMemberships.map((ak: { kitId: string; assetId: string }) =>
+        membershipKey(ak.kitId, ak.assetId)
+      )
+    );
+    if (
+      lockedMembershipKeys.size !== readMemberships.size ||
+      [...lockedMembershipKeys].some((key) => !readMemberships.has(key))
+    ) {
+      throw new ShelfError({
+        cause: null,
+        label,
+        message:
+          "This kit changed while it was being deleted. Please refresh the page and try again.",
+        status: 400,
+        shouldBeCaptured: false,
+        additionalData: { kitIds: kitIdsToDelete, organizationId },
+      });
+    }
     // The merge was missing here: an asset held BOTH standalone and via the kit
     // on the same booking made the `SET NULL` cascade trip
     // `BookingAsset_manual_unique`, rolling back the whole kit deletion with a
@@ -3694,6 +3824,10 @@ export async function deleteKit({
 
     return kit;
   } catch (cause) {
+    // A refusal, such as a kit that changed while it was being deleted,
+    // keeps its own sentence and status.
+    rethrowIfClientError(cause);
+
     throw new ShelfError({
       cause,
       message: "Something went wrong while deleting kit",
@@ -4034,18 +4168,10 @@ async function getBookingCustodiansHoldingKits(
         status: { in: [BookingStatus.ONGOING, BookingStatus.OVERDUE] },
         organizationId: { in: organizationIds },
       },
-      OR: [
-        { sourceKitId: { in: kitIds } },
-        { assetKitId: { in: [...kitIdByAssetKitId.keys()] } },
-        {
-          sourceKitId: null,
-          assetKitId: null,
-          asset: {
-            type: AssetType.INDIVIDUAL,
-            assetKits: { some: { kitId: { in: kitIds } } },
-          },
-        },
-      ],
+      ...sliceHoldsKitsWhere({
+        kitIds,
+        kitMembershipIds: [...kitIdByAssetKitId.keys()],
+      }),
     },
     // Several live bookings can list one kit at once, and the first slice per
     // kit names the custodian. Newest departure first makes that the booking
@@ -4443,6 +4569,17 @@ export async function bulkDeleteKits({
   }
 }
 
+/**
+ * Puts kits into a custodian's custody, with every active member inheriting a
+ * kit-driven `Custody` row, its status, a note and a `CUSTODY_ASSIGNED` event.
+ *
+ * Archived members are left out. A kit that is not available, is out on a
+ * booking, holds a member already in custody, has no active member or holds an
+ * out-of-service member is refused whole, before anything is written.
+ *
+ * @throws {ShelfError} 400 for each refusal above; an out-of-service member
+ *   carries `additionalData.reason` "out-of-service" on the cause
+ */
 export async function bulkAssignKitCustody({
   kitIds,
   organizationId,
@@ -4622,11 +4759,20 @@ export async function bulkAssignKitCustody({
       // The archive row lock on every member, taken once and in sorted order,
       // after the kit rows (above) and before any write, so an archive cannot
       // commit between the members read above and the custody written below
-      // and leave an archived asset in custody (issue #382). The checks and
-      // the re-read below then see the truth.
+      // and leave an archived asset in custody (issue #382). The kits'
+      // current members are read again under the kit lock and locked too: a
+      // member that joined after the read above is one the out-of-service
+      // guard below reads. The checks and the re-read below then see the
+      // truth.
       await lockAssetsForArchiveGuard(
         tx,
-        allAssetsOfAllKits.map((asset) => asset.id),
+        [
+          ...allAssetsOfAllKits.map((asset) => asset.id),
+          ...(await findKitMemberAssetIds(tx, {
+            kitIds: kits.map((kit) => kit.id),
+            organizationId,
+          })),
+        ],
         organizationId
       );
 
@@ -4637,6 +4783,17 @@ export async function bulkAssignKitCustody({
         kitIds: kits.map((kit) => kit.id),
         organizationId,
         action: "custody",
+      });
+
+      // A kit is one unit: an out-of-service member refuses the whole kit,
+      // naming the member, rather than being left out of the custody the way
+      // an archived one is. Read under the member lock above, so a take-out
+      // cannot commit between this check and the custody written below.
+      await assertKitsHaveNoOutOfServiceAssets(tx, {
+        kitIds: kits.map((kit) => kit.id),
+        organizationId,
+        action: "custody",
+        actorUserId: userId,
       });
 
       /** Creating custodies over kits */
@@ -4689,27 +4846,6 @@ export async function bulkAssignKitCustody({
         await tx.custody.createMany({ data: inheritData });
       }
 
-      /**
-       * The members read before this transaction may have been archived since.
-       * Their archive lock is held (above), so this re-read is authoritative:
-       * only active members take the status, note and event.
-       */
-      const activeMemberIds = new Set(
-        (
-          await tx.asset.findMany({
-            where: {
-              id: { in: allAssetsOfAllKits.map((asset) => asset.id) },
-              organizationId,
-              archivedAt: null,
-            },
-            select: { id: true },
-          })
-        ).map((asset) => asset.id)
-      );
-      const custodyMembers = allAssetsOfAllKits.filter((asset) =>
-        activeMemberIds.has(asset.id)
-      );
-
       // Per-(kit-custody, asset) inherited quantity — the units this kit
       // actually moved into custody (kit slice capped by free pool), NOT the
       // asset's total. Drives the qty-tracked unit count in the note + event.
@@ -4727,6 +4863,17 @@ export async function bulkAssignKitCustody({
           ? inheritedQtyByKey.get(`${kitCustodyId}:${asset.id}`)
           : undefined;
       };
+
+      /**
+       * Only an asset that received a Custody row takes the status, the note
+       * and the event. The row builder reads under the locks above and leaves
+       * out an archived or out-of-service asset, one that left its kit since
+       * the read before this transaction, and a quantity-tracked asset with
+       * no free units left.
+       */
+      const custodyMembers = allAssetsOfAllKits.filter(
+        (asset) => inheritedQtyFor(asset) !== undefined
+      );
 
       // Guarded, and org-scoped by the helper.
       // @see {@link file://./../asset/custody-status.server.ts}
@@ -4807,6 +4954,15 @@ export async function bulkAssignKitCustody({
   }
 }
 
+/**
+ * Releases custody of several kits, and the custody their members inherited,
+ * in one transaction. Refuses the lot when a kit is not in custody, or, for a
+ * `self` caller, held by someone else.
+ *
+ * @returns The ids of the kits whose custody was released
+ * @throws {ShelfError} When nothing matches, a kit is not in custody, or the
+ *   caller may not release it
+ */
 export async function bulkReleaseKitCustody({
   kitIds,
   organizationId,
@@ -4973,7 +5129,7 @@ export async function bulkReleaseKitCustody({
 
     const allAssetsOfAllKits = kits.flatMap((kit) => kit.assets);
 
-    return await db.$transaction(async (tx) => {
+    await db.$transaction(async (tx) => {
       /**
        * Capture the kit-allocated Custody rows BEFORE the cascade fires so we
        * can emit one `CUSTODY_RELEASED` event per row. Filtering by the
@@ -5118,6 +5274,8 @@ export async function bulkReleaseKitCustody({
         }),
       });
     });
+
+    return { releasedKitIds: kits.map((kit) => kit.id) };
   } catch (cause) {
     const message =
       cause instanceof ShelfError
@@ -6929,6 +7087,67 @@ export async function updateKitAssets({
       ).values(),
     ];
 
+    /**
+     * The bookings holding this kit that are not finished. A newly added
+     * member joins each of them (see the propagation after the membership
+     * transaction). This read only decides the preflight check below; the
+     * membership transaction replaces it with the bookings it reads under the
+     * kit row lock.
+     */
+    const bookingsReadBeforeLock = kitBookings.filter((b) =>
+      ADDABLE_BOOKING_STATUSES.includes(b.status)
+    );
+    let bookingsToUpdate = bookingsReadBeforeLock;
+    /**
+     * Bookings whose every slice of this kit, under the kit row lock, belongs
+     * to a member this same edit removes. After the membership commit they
+     * hold no slice of the kit, yet they still hold the kit: a full swap of
+     * its members. The propagation keeps them when it confirms who still
+     * holds the kit.
+     */
+    let bookingIdsSwappingEveryMember = new Set<string>();
+
+    /**
+     * Nothing new starts on an out-of-service asset. A new member inherits the
+     * kit's custody and joins every unfinished booking that holds the kit, so
+     * it is refused when the kit is in custody or on such a booking, before
+     * anything is written. Adding one to a kit that is neither stays allowed,
+     * and removing a member is never checked.
+     *
+     * @param kitInCustody - Whether the kit has a custodian, read under the
+     *   kit row lock when `tx` is given
+     * @param tx - The membership transaction, after the members' row lock
+     */
+    const newlyAddedAssetIds = newlyAddedAssets.map((asset) => asset.id);
+    const assertNewMembersAreInService = async (
+      kitInCustody: boolean,
+      tx?: OrgValidationTxClient
+    ) => {
+      if (kitInCustody) {
+        await assertAssetsAreInService(
+          {
+            assetIds: newlyAddedAssetIds,
+            organizationId,
+            action: "custody",
+            actorUserId: userId,
+          },
+          tx
+        );
+      }
+      if (bookingsToUpdate.length > 0) {
+        await assertAssetsAreInService(
+          {
+            assetIds: newlyAddedAssetIds,
+            organizationId,
+            action: "booking",
+            actorUserId: userId,
+          },
+          tx
+        );
+      }
+    };
+    await assertNewMembersAreInService(Boolean(kit.custody));
+
     // The old kit.update({ data: { assets: { connect, disconnect } } })
     // block becomes direct pivot writes inside a single $transaction so
     // remove + add + qty-edit are atomic.
@@ -6946,15 +7165,109 @@ export async function updateKitAssets({
     // inside the tx, consumed by the post-tx note loop.
     let locationCascadedAssetIds = new Set<string>();
 
-    await db.$transaction(async (tx) => {
+    /**
+     * INDIVIDUAL newcomers that sit in another kit. An INDIVIDUAL asset
+     * belongs to one kit at a time, so the membership transaction drops that
+     * pivot row first (the `enforce_individual_asset_single_kit` trigger would
+     * otherwise reject the insert). QUANTITY_TRACKED assets can sit in several
+     * kits, and their rows in other kits stay.
+     */
+    const movedFromOtherKitIds = newlyAddedAssets
+      .filter(
+        (asset) =>
+          asset.type === AssetType.INDIVIDUAL &&
+          (asset.assetKits?.length ?? 0) > 0
+      )
+      .map((asset) => asset.id);
+    const removedAssetIds = addOnly ? [] : removedAssets.map(({ id }) => id);
+
+    await lockOrderedTransaction(async (tx) => {
+      detachmentImpact = [];
+      /**
+       * The memberships this transaction deletes: this kit's removed members,
+       * and the other kits' rows of the newcomers moving here. Read before
+       * the locks, so their planning bookings, which lose slices and gain a
+       * note, are locked first; read again under the locks below.
+       */
+      const detaching =
+        removedAssetIds.length + movedFromOtherKitIds.length > 0
+          ? await tx.assetKit.findMany({
+              where: {
+                organizationId,
+                OR: [
+                  { kitId: kit.id, assetId: { in: removedAssetIds } },
+                  { assetId: { in: movedFromOtherKitIds } },
+                ],
+              },
+              select: { id: true, kitId: true },
+            })
+          : [];
+      // The lock order (`out-of-service-guard.server.ts`): those planning
+      // bookings, then this kit and the kits newcomers leave, then the asset
+      // rows. The kit's custody is read under the kit lock, so a custody
+      // assign and this membership change serialize on the kit.
+      const lockedKitIds = new Set([
+        kit.id,
+        ...detaching.map((ak: { kitId: string }) => ak.kitId),
+      ]);
+      const { bookingIds: lockedBookingIds } = await lockForKitSliceRemoval(
+        tx,
+        {
+          assetKitIds: detaching.map((ak: { id: string }) => ak.id),
+          kitIds: [...lockedKitIds],
+          assetIds: archiveGuardAssetIds,
+          organizationId,
+        }
+      );
+      const lockedKitCustody = await tx.kitCustody.findUnique({
+        where: { kitId: kit.id },
+        select: { id: true },
+      });
+      // The kit's bookings, read again under the kit lock: a booking that took
+      // the kit since the read above did it by inserting slices that name the
+      // kit, and those inserts wait on this lock, so the list is complete
+      // until this transaction ends. Both the in-service check below and the
+      // propagation after it use it, and only it: a booking that dropped the
+      // kit since the read above is not in it.
+      const lockedKitSlices = await tx.bookingAsset.findMany({
+        where: {
+          sourceKitId: kit.id,
+          assetKitId: { not: null },
+          booking: {
+            organizationId,
+            status: { in: ADDABLE_BOOKING_STATUSES },
+          },
+        },
+        select: {
+          assetId: true,
+          booking: { select: { id: true, status: true } },
+        },
+      });
+      bookingsToUpdate = [
+        ...new Map(
+          lockedKitSlices.map((slice) => [slice.booking.id, slice.booking])
+        ).values(),
+      ];
+      const removedMemberIds = new Set(removedAssetIds);
+      bookingIdsSwappingEveryMember = new Set(
+        bookingsToUpdate
+          .filter((booking) =>
+            lockedKitSlices
+              .filter((slice) => slice.booking.id === booking.id)
+              .every((slice) => removedMemberIds.has(slice.assetId))
+          )
+          .map((booking) => booking.id)
+      );
       // The archived check above is a read; an archive committing before this
       // write would still join the kit. Re-checked under the row lock the
-      // archive paths take, so the two serialize (issue #382).
-      await lockAssetsForArchiveGuard(tx, archiveGuardAssetIds, organizationId);
+      // archive paths take (taken above), so the two serialize (issue #382).
       await assertAssetsAreNotArchived(
         { assetIds: archiveGuardAssetIds, organizationId, actorUserId: userId },
         tx
       );
+      // Under the same lock: a take-out updates the asset row, so it cannot
+      // commit between this check and the membership written below.
+      await assertNewMembersAreInService(Boolean(lockedKitCustody), tx);
 
       // Disconnect: drop the pivot rows for removed assets (only when not
       // in addOnly mode).
@@ -6973,6 +7286,7 @@ export async function updateKitAssets({
         await removeKitSlicesFromPlanningBookings(tx, aksToDeleteIds, {
           actorUserId: userId,
           organizationId,
+          lockedBookingIds,
         });
         detachmentImpact = detachmentImpact.concat(
           await fetchAssetKitDetachmentImpact(tx, aksToDeleteIds)
@@ -6987,23 +7301,9 @@ export async function updateKitAssets({
         });
       }
 
-      // Cross-kit move (INDIVIDUAL only): an INDIVIDUAL asset can only
-      // belong to one kit at a time. If the user selects an INDIVIDUAL
-      // asset that already lives in another kit, drop that pivot row
-      // first so the createMany below succeeds (the
-      // `enforce_individual_asset_single_kit` trigger would otherwise
-      // reject the insert with check_violation).
-      //
-      // QUANTITY_TRACKED assets can co-exist in multiple kits — their
-      // pivot rows in OTHER kits stay intact, and the picker will have
-      // set this kit's quantity in `assetQuantities[id]`.
-      const movedFromOtherKitIds = newlyAddedAssets
-        .filter(
-          (asset) =>
-            asset.type === AssetType.INDIVIDUAL &&
-            (asset.assetKits?.length ?? 0) > 0
-        )
-        .map((asset) => asset.id);
+      // Cross-kit move (INDIVIDUAL only): drop the pivot row in the kit the
+      // newcomer leaves first, so the createMany below succeeds (see
+      // `movedFromOtherKitIds`).
       if (movedFromOtherKitIds.length > 0) {
         // Same pre-fetch as above so cross-kit-move INDIVIDUALS get the
         // detachment notes for any active booking that held the asset
@@ -7014,13 +7314,19 @@ export async function updateKitAssets({
         // beside it could remove a row the audit trail never mentions.
         const aksToDelete = await tx.assetKit.findMany({
           where: { assetId: { in: movedFromOtherKitIds }, organizationId },
-          select: { id: true },
+          select: { id: true, kitId: true },
         });
+        // A newcomer that moved to yet another kit since the read before the
+        // locks leaves a kit this transaction has not locked.
+        if (aksToDelete.some((ak) => !lockedKitIds.has(ak.kitId))) {
+          throw new LockSetChangedError();
+        }
         const aksToDeleteIds = aksToDelete.map((ak: { id: string }) => ak.id);
         // Same ordering rationale as the disconnect branch above.
         await removeKitSlicesFromPlanningBookings(tx, aksToDeleteIds, {
           actorUserId: userId,
           organizationId,
+          lockedBookingIds,
         });
         detachmentImpact = detachmentImpact.concat(
           await fetchAssetKitDetachmentImpact(tx, aksToDeleteIds)
@@ -7208,6 +7514,7 @@ export async function updateKitAssets({
             const logSums = await tx.consumptionLog.groupBy({
               by: ["bookingAssetId"],
               where: {
+                ...COUNTS_ON_BOOKING,
                 bookingAssetId: {
                   in: drivenRows.map((r: { id: string }) => r.id),
                 },
@@ -7439,12 +7746,30 @@ export async function updateKitAssets({
       // Returns the inherited Custody rows ({ assetId, quantity }) so the
       // post-tx note can name the per-asset unit count without re-reading.
       const inheritedRows = await db.$transaction(async (tx) => {
+        /**
+         * The membership transaction above has committed, so the kit's
+         * custody and its new members are read again here, under the locks
+         * the kit custody paths take (the kit row, then the asset rows; the
+         * lock order in `out-of-service-guard.server.ts`). A kit released
+         * since passes on nothing. A member archived or taken out of service
+         * since inherits nothing (`buildKitCustodyInheritData` reads under
+         * these locks), and keeps its membership.
+         */
+        const inheritingIds = assetsToInheritStatus.map((a) => a.id);
+        await lockKitsForHolderCheck(tx, { kitIds: [kit.id], organizationId });
+        const custodyNow = await tx.kitCustody.findUnique({
+          where: { kitId: kit.id },
+          select: { id: true },
+        });
+        if (custodyNow?.id !== kitCustodyId) return [];
+        await lockAssetsForArchiveGuard(tx, inheritingIds, organizationId);
+
         const inheritData = await buildKitCustodyInheritData({
           tx,
           kitId: kit.id,
           kitCustodyId,
           teamMemberId,
-          assetIds: assetsToInheritStatus.map((a) => a.id),
+          assetIds: inheritingIds,
         });
 
         if (inheritData.length === 0) return [];
@@ -7696,19 +8021,23 @@ export async function updateKitAssets({
       // kit-custody row (and all INDIVIDUAL assets) keep the prior wording.
       // why: assetIds derived from this kit's org-scoped assets — same-tenant
       // by construction.
-      const releaseNoteData = removedCustodyMembers.map((asset) => {
-        const count = formatUnitCount(
-          asset,
-          releasedQtyByAssetId.get(asset.id)
-        );
-        const custodyPhrase = count ? `custody of ${count}` : "custody";
-        return {
-          content: `${actor} released ${custodianDisplay}'s ${custodyPhrase}.`,
-          type: NoteType.UPDATE,
-          userId,
-          assetId: asset.id,
-        };
-      });
+      // Only a member whose kit custody row was removed above gets the
+      // release note: one that never inherited the kit's custody released none.
+      const releaseNoteData = removedCustodyMembers
+        .filter((asset) => releasedQtyByAssetId.has(asset.id))
+        .map((asset) => {
+          const count = formatUnitCount(
+            asset,
+            releasedQtyByAssetId.get(asset.id)
+          );
+          const custodyPhrase = count ? `custody of ${count}` : "custody";
+          return {
+            content: `${actor} released ${custodianDisplay}'s ${custodyPhrase}.`,
+            type: NoteType.UPDATE,
+            userId,
+            assetId: asset.id,
+          };
+        });
       if (releaseNoteData.length > 0) {
         await db.note.createMany({ data: releaseNoteData });
       }
@@ -7718,14 +8047,6 @@ export async function updateKitAssets({
      * If user is adding/removing an asset to a kit which is a part of DRAFT, RESERVED, ONGOING or OVERDUE booking,
      * then we have to add or remove these assets to booking also
      */
-    const bookingsToUpdate = kitBookings.filter(
-      (b) =>
-        b.status === "DRAFT" ||
-        b.status === "RESERVED" ||
-        b.status === "ONGOING" ||
-        b.status === "OVERDUE"
-    );
-
     if (bookingsToUpdate?.length) {
       // When the kit picks up a new asset and the kit is already part of
       // a draft/active booking, the booking carries the kit as a unit —
@@ -7735,15 +8056,7 @@ export async function updateKitAssets({
       // booking UI) and `quantity` (inherits the kit's slice qty rather
       // than defaulting to 1, which would silently mis-count
       // QUANTITY_TRACKED assets in the booking).
-      const newAssetIds = newlyAddedAssets.map((a) => a.id);
-      const newAssetKits =
-        newAssetIds.length > 0
-          ? await db.assetKit.findMany({
-              where: { kitId: kit.id, assetId: { in: newAssetIds } },
-              select: { id: true, assetId: true, quantity: true },
-            })
-          : [];
-      const akByAssetId = new Map(newAssetKits.map((ak) => [ak.assetId, ak]));
+      type NewMembership = { id: string; assetId: string; quantity: number };
 
       /**
        * Reporting events for the rows just propagated above.
@@ -7769,13 +8082,12 @@ export async function updateKitAssets({
        * Scoped to assets with a resolved `AssetKit`: those rows are keyed on a
        * brand-new `assetKitId`, so the `(bookingId, assetKitId)` partial unique
        * cannot collide and `skipDuplicates` cannot have silently dropped them.
-       * The `ak`-less fallback writes a standalone row that MAY be skipped
-       * against an existing one, and claiming an add that did not happen would
-       * make the trail lie.
+       * A newcomer with no membership gets no row, so it gets no event.
        */
       const buildPropagatedEvents = (
         bookings: typeof bookingsToUpdate,
-        assets: typeof newlyAddedAssets
+        assets: typeof newlyAddedAssets,
+        akByAssetId: Map<string, NewMembership>
       ) =>
         bookings.flatMap((booking) =>
           assets.flatMap((asset) => {
@@ -7827,32 +8139,23 @@ export async function updateKitAssets({
       if (newlyAddedAssets.length > 0) {
         await db.$transaction(async (tx) => {
           /**
-           * Which of those bookings is live, under a row lock, BEFORE anything
-           * in this transaction writes to them.
+           * Every booking this call may write to, locked BEFORE the kit, the
+           * asset rows and anything this transaction writes: the lock order
+           * (`out-of-service-guard.server.ts`) puts bookings first.
            *
-           * `bookingsToUpdate` carries the status read at the top of this
-           * function — outside any transaction, and potentially seconds ago —
-           * so a check-in that has since completed still reads as ONGOING
-           * here. A plain re-read inside the transaction narrows that window;
-           * only the lock closes it. See `lockBookingForStatusCheck`.
+           * Inserting a `BookingAsset` row locks its parent `Booking` row
+           * (FOR KEY SHARE, to check the foreign key). A reservation or an
+           * items edit of a planning booking holds that row FOR UPDATE and
+           * then waits for this kit, so reaching the booking only at the
+           * insert, after the kit lock, would deadlock against it. The
+           * membership has committed by then, and a run that lost would leave
+           * its new members off the kit's bookings for good. Taking the
+           * strongest lock first also means nothing is ever upgraded.
            *
-           * The lock has to come first, and the whole transaction has to be
-           * ordered around that. Inserting a `BookingAsset` row makes Postgres
-           * take FOR KEY SHARE on the parent `Booking` row to validate the
-           * foreign key, and FOR KEY SHARE is a SHARED mode: two callers can
-           * hold it on the same row at once. If either then asks for FOR
-           * UPDATE, which conflicts with it, each waits on the other's share
-           * and Postgres aborts one with a deadlock. Sorting cannot help — the
-           * two sides are contending for a single row, in identical order.
-           * Taking the strongest lock first means nothing is ever upgraded.
-           * `updateBookingAssets` and the scan-add path order themselves the
-           * same way.
-           *
-           * Sorted so concurrent callers take the locks in the same order and
-           * cannot deadlock across two different bookings.
-           *
-           * Sequential, not `Promise.all`: an interactive transaction runs on a
-           * single connection. The set is the bookings holding this kit, small.
+           * Each booking is then judged by the status its lock read, not the
+           * one `bookingsToUpdate` carries from outside any transaction: a
+           * check-in or cancellation that has committed since leaves a
+           * booking that takes nothing, and one checked out since is live.
            *
            * This does not make the stamp race-free by itself, and is not meant
            * to. `checkinBooking` computes which assets to release BEFORE
@@ -7860,87 +8163,118 @@ export async function updateKitAssets({
            * sees a member added after that read. Closing the remaining half
            * belongs in the check-in path, not here.
            */
-          const candidateBookingIds = bookingsToUpdate
-            .filter((b) => b.status === "ONGOING" || b.status === "OVERDUE")
-            .map((b) => b.id)
-            .sort();
-
-          const liveBookingIds: string[] = [];
-          for (const bookingId of candidateBookingIds) {
-            const currentStatus = await lockBookingForStatusCheck(
-              tx,
-              bookingId,
-              organizationId
-            );
-            if (
-              currentStatus === BookingStatus.ONGOING ||
-              currentStatus === BookingStatus.OVERDUE
-            ) {
-              liveBookingIds.push(bookingId);
-            }
-          }
+          const lockedStatusByBookingId = await lockBookingsForUpdate(tx, {
+            bookingIds: bookingsToUpdate.map((b) => b.id),
+            organizationId,
+          });
+          await lockKitsForHolderCheck(tx, {
+            kitIds: [kit.id],
+            organizationId,
+          });
+          /**
+           * Who holds the kit now, read under the booking and kit locks: the
+           * membership transaction has committed, and a booking can have
+           * dropped the kit since. One that held a slice of a member that
+           * stays in the kit, and holds no slice of the kit now, takes
+           * nothing. A booking whose every slice was of a member this edit
+           * removed holds none either, and still takes the newcomers: it
+           * swapped the kit's members, it did not drop the kit.
+           */
+          const bookingIdsHoldingKitNow = new Set(
+            (
+              await tx.bookingAsset.findMany({
+                where: {
+                  bookingId: { in: bookingsToUpdate.map((b) => b.id) },
+                  sourceKitId: kit.id,
+                  assetKitId: { not: null },
+                  booking: { organizationId },
+                },
+                select: { bookingId: true },
+              })
+            ).map((slice) => slice.bookingId)
+          );
+          const isLive = (status: BookingStatus | undefined) =>
+            status === BookingStatus.ONGOING ||
+            status === BookingStatus.OVERDUE;
+          /**
+           * The bookings this call writes to: those still unfinished that
+           * still hold the kit.
+           */
+          const bookingsReceivingRows = bookingsToUpdate.flatMap((b) => {
+            const status = lockedStatusByBookingId.get(b.id);
+            const holdsKit =
+              bookingIdsHoldingKitNow.has(b.id) ||
+              bookingIdsSwappingEveryMember.has(b.id);
+            if (!holdsKit || !status) return [];
+            return ADDABLE_BOOKING_STATUSES.includes(status)
+              ? [{ ...b, status }]
+              : [];
+          });
+          const liveBookingIds = bookingsReceivingRows
+            .filter((b) => isLive(b.status))
+            .map((b) => b.id);
 
           /**
            * The new members that may still go onto bookings. The membership
            * transaction above locked and checked them, but it has committed,
-           * and an archive could have landed since (issue #382). Locked here
-           * after the booking locks — booking then assets, the order
-           * `updateBookingAssets` takes — and archived members SKIPPED rather
-           * than refused: the membership change has already happened, and an
-           * archived kit member stays out of bookings the same way it stays out
-           * of kit custody.
+           * and an archive (issue #382) or a take-out could have landed since.
+           * Locked here after the bookings and the kit row (the rows below
+           * name the kit, and their foreign-key check waits on a kit lock),
+           * and read again under that lock. An archived or out-of-service
+           * member is SKIPPED rather than refused: the membership change has
+           * already happened. An archived member stays out of the kit's
+           * bookings the way it stays out of kit custody; an out-of-service
+           * one starts nothing, so it gets no slice here and no departure
+           * stamp below, and the kit guard refuses the kit when one of its
+           * bookings is reserved or checked out next.
            */
           const newAssetIds = newlyAddedAssets.map((a) => a.id);
           await lockAssetsForArchiveGuard(tx, newAssetIds, organizationId);
-          const archivedSinceIds = new Set(
+          const stillEligibleIds = new Set(
             (
               await tx.asset.findMany({
                 where: {
                   id: { in: newAssetIds },
                   organizationId,
-                  archivedAt: { not: null },
+                  archivedAt: null,
+                  outOfServiceAt: null,
                 },
                 select: { id: true },
               })
             ).map((a) => a.id)
           );
-          const assetsToPropagate = newlyAddedAssets.filter(
-            (a) => !archivedSinceIds.has(a.id)
-          );
-
           /**
-           * The bookings this call actually writes to.
-           *
-           * A booking that is still in planning takes the member unconditionally
-           * — nothing has left the building, so there is nothing to be late for.
-           * A live one has to prove it is still live under the lock: the status
-           * on `bookingsToUpdate` was read outside any transaction, and a
-           * check-in that has since committed would otherwise gain an asset it
-           * never held, on a booking already reported as finished.
+           * The newcomers' memberships, read under the kit lock: the
+           * membership transaction has committed, and a newcomer can have
+           * left the kit again since. One with no membership now gets no
+           * slice and no event. A slice written here always names its
+           * membership, so this never writes a standalone row.
            */
-          const liveBookingIdSet = new Set(liveBookingIds);
-          const bookingsReceivingRows = bookingsToUpdate.filter(
-            (b) =>
-              b.status === BookingStatus.DRAFT ||
-              b.status === BookingStatus.RESERVED ||
-              liveBookingIdSet.has(b.id)
+          const newMemberships: NewMembership[] = await tx.assetKit.findMany({
+            where: { kitId: kit.id, assetId: { in: newAssetIds } },
+            select: { id: true, assetId: true, quantity: true },
+          });
+          const akByAssetId = new Map(
+            newMemberships.map((ak) => [ak.assetId, ak])
+          );
+          const assetsToPropagate = newlyAddedAssets.filter(
+            (a) => stillEligibleIds.has(a.id) && akByAssetId.has(a.id)
           );
 
           for (const booking of bookingsReceivingRows) {
             await tx.bookingAsset.createMany({
-              data: assetsToPropagate.map((a) => {
+              data: assetsToPropagate.flatMap((a) => {
                 const ak = akByAssetId.get(a.id);
-                return {
-                  bookingId: booking.id,
-                  assetId: a.id,
-                  quantity: ak?.quantity ?? 1,
-                  assetKitId: ak?.id ?? null,
-                  // Mirror the assetKitId branch exactly: a row that falls
-                  // back to standalone has no kit provenance either. Writing
-                  // one without the other breaks the
-                  // "assetKitId non-null ⇔ sourceKitId non-null" invariant.
-                  sourceKitId: ak ? kit.id : null,
-                };
+                if (!ak) return [];
+                return [
+                  {
+                    bookingId: booking.id,
+                    assetId: a.id,
+                    quantity: ak.quantity,
+                    assetKitId: ak.id,
+                    sourceKitId: kit.id,
+                  },
+                ];
               }),
               skipDuplicates: true,
             });
@@ -7950,7 +8284,8 @@ export async function updateKitAssets({
           // reports exactly what persisted.
           const propagatedEvents = buildPropagatedEvents(
             bookingsReceivingRows,
-            assetsToPropagate
+            assetsToPropagate,
+            akByAssetId
           );
           if (propagatedEvents.length > 0) {
             await recordEvents(propagatedEvents, tx);
@@ -8038,12 +8373,9 @@ export async function updateKitAssets({
               /**
                * The members whose kit-driven slice this call actually wrote.
                *
-               * An asset with no resolved `AssetKit` fell back to a standalone
-               * row above, which `skipDuplicates` may have dropped against one
-               * that already existed — so there is no slice this call can
-               * prove it created. Stamping its status anyway would mint the
-               * status-without-a-marker state the pair below exists to avoid.
-               * Same scoping as `propagatedEvents`, for the same reason.
+               * `assetsToPropagate` holds only newcomers with a membership
+               * read under the kit lock, the same set the rows and
+               * `propagatedEvents` were built from.
                */
               const stampable = assetsToPropagate.flatMap((a) => {
                 const ak = akByAssetId.get(a.id);
@@ -8357,7 +8689,27 @@ export async function bulkRemoveAssetsFromKits({
       ReturnType<typeof fetchAssetKitDetachmentImpact>
     > = [];
 
-    const removedFromKitCount = await db.$transaction(async (tx) => {
+    const allRemovedAssetIds = assetRows.map((a) => a.id);
+
+    const removedFromKitCount = await lockOrderedTransaction(async (tx) => {
+      bulkDetachmentImpact = [];
+      // The lock order (`out-of-service-guard.server.ts`) before the first
+      // write: the planning bookings that lose these memberships' slices, the
+      // kits the assets leave, then the assets.
+      const membershipsToLock = await tx.assetKit.findMany({
+        where: { assetId: { in: allRemovedAssetIds }, organizationId },
+        select: { id: true, kitId: true },
+      });
+      const { bookingIds: lockedBookingIds } = await lockForKitSliceRemoval(
+        tx,
+        {
+          assetKitIds: membershipsToLock.map((ak: { id: string }) => ak.id),
+          kitIds: membershipsToLock.map((ak: { kitId: string }) => ak.kitId),
+          assetIds: allRemovedAssetIds,
+          organizationId,
+        }
+      );
+
       /**
        * If there are assets whose kits were in custody, then we have to remove
        * the custody FIRST to avoid orphaned custody records when status is set
@@ -8426,7 +8778,6 @@ export async function bulkRemoveAssetsFromKits({
        * status to AVAILABLE when no remaining custody exists for the asset
        * (operator-assigned per-unit custody keeps it IN_CUSTODY).
        */
-      const allRemovedAssetIds = assetRows.map((a) => a.id);
       const stillCustodied = await tx.custody.findMany({
         where: { assetId: { in: allRemovedAssetIds } },
         select: { assetId: true },
@@ -8446,9 +8797,45 @@ export async function bulkRemoveAssetsFromKits({
           assetId: { in: allRemovedAssetIds },
           organizationId,
         },
-        select: { id: true },
+        select: { id: true, kitId: true, assetId: true },
       });
       const aksToDeleteIds = aksToDelete.map((ak: { id: string }) => ak.id);
+      // A membership that joined since the read before the locks is in a kit
+      // this transaction has not locked.
+      const lockedMembershipIds = new Set(
+        membershipsToLock.map((ak: { id: string }) => ak.id)
+      );
+      if (aksToDeleteIds.some((id: string) => !lockedMembershipIds.has(id))) {
+        throw new LockSetChangedError();
+      }
+      // The custody release, the notes, the events and the count all come
+      // from `memberships`, read before this transaction. A membership that
+      // changed since would be removed without them, or reported though it
+      // is not removed. A retry would reuse that read, so this refuses.
+      const membershipKey = (kitId: string, assetId: string) =>
+        `${kitId}:${assetId}`;
+      const readMembershipKeys = new Set(
+        memberships.map(({ asset, kit }) => membershipKey(kit.id, asset.id))
+      );
+      const lockedMembershipKeys = new Set(
+        aksToDelete.map((ak: { kitId: string; assetId: string }) =>
+          membershipKey(ak.kitId, ak.assetId)
+        )
+      );
+      if (
+        lockedMembershipKeys.size !== readMembershipKeys.size ||
+        [...lockedMembershipKeys].some((key) => !readMembershipKeys.has(key))
+      ) {
+        throw new ShelfError({
+          cause: null,
+          label,
+          message:
+            "A kit changed while this was being saved. Please refresh the page and try again.",
+          status: 400,
+          shouldBeCaptured: false,
+          additionalData: { assetIds: allRemovedAssetIds, organizationId },
+        });
+      }
 
       // Runs FIRST: slices on bookings that haven't started are deleted rather
       // than demoted, so neither the impact snapshot nor the collision merge
@@ -8456,6 +8843,7 @@ export async function bulkRemoveAssetsFromKits({
       await removeKitSlicesFromPlanningBookings(tx, aksToDeleteIds, {
         actorUserId: userId,
         organizationId,
+        lockedBookingIds,
       });
       bulkDetachmentImpact = bulkDetachmentImpact.concat(
         await fetchAssetKitDetachmentImpact(tx, aksToDeleteIds)
@@ -8685,8 +9073,14 @@ export async function moveAssetKitUnits(
         });
       }
 
-      // 2. Lock the asset row for the duration of the tx — serializes
-      //    concurrent moves on the same asset (Phase 2 pattern).
+      // 2. Lock both kits, then the asset row, for the duration of the tx.
+      //    The lock order (`out-of-service-guard.server.ts`) puts kits before
+      //    assets, and the asset lock serializes concurrent moves on the same
+      //    asset.
+      await lockKitsForHolderCheck(tx, {
+        kitIds: [fromKit.id, toKit.id],
+        organizationId,
+      });
       const asset = await lockAssetForQuantityUpdate(
         tx,
         assetId,

@@ -1519,8 +1519,9 @@ export async function getAssetsForAuditSession({
         title: true,
         unitOfMeasure: true,
         // Surfaced so the audit row can flag an archived asset with the
-        // "Archived" badge (issue #382).
+        // "Archived" badge (issue #382), and an out-of-service one with its chip.
         archivedAt: true,
+        outOfServiceAt: true,
         mainImage: true,
         thumbnailImage: true,
         // Model cover image for assets with no image of their own
