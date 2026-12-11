@@ -187,6 +187,27 @@ describe("isTopLevelNavigation", () => {
   it("counts a request without fetch metadata as a navigation", () => {
     expect(isTopLevelNavigation(headers({}))).toBe(true);
   });
+
+  it.each([
+    ["a prefetch", { "Sec-Purpose": "prefetch" }],
+    ["a prerender", { "Sec-Purpose": "prefetch;prerender" }],
+    ["a prefetch from a browser without Sec-Purpose", { Purpose: "prefetch" }],
+    ["a Firefox prefetch", { "X-Moz": "prefetch" }],
+  ])("refuses %s that looks like a document navigation", (_what, init) => {
+    expect(
+      isTopLevelNavigation(
+        headers({
+          "Sec-Fetch-Mode": "navigate",
+          "Sec-Fetch-Dest": "document",
+          ...init,
+        })
+      )
+    ).toBe(false);
+  });
+
+  it("refuses a speculative load from a browser that sends no fetch metadata", () => {
+    expect(isTopLevelNavigation(headers({ Purpose: "prefetch" }))).toBe(false);
+  });
 });
 
 /** Headers a browser sends when a person opens a page. */
@@ -420,6 +441,39 @@ describe("switchWorkspaceFromLink", () => {
     expect(setSelectedOrganizationIdCookie).not.toHaveBeenCalled();
     expect(db.userOrganization.findFirst).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["Sec-Purpose: prefetch", { "Sec-Purpose": "prefetch" }],
+    [
+      "Sec-Purpose: prefetch;prerender",
+      { "Sec-Purpose": "prefetch;prerender" },
+    ],
+    ["Purpose: prefetch", { Purpose: "prefetch" }],
+  ])(
+    "does not switch for a speculative load of the page (%s)",
+    async (_what, purpose) => {
+      const response = await app.request("/bookings/b-1?orgId=org-2", {
+        headers: { ...NAVIGATION, ...purpose },
+      });
+
+      // The page is served as it is: no redirect, no workspace cookie and no
+      // notice, since nobody has opened it yet.
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe("page");
+      expect(response.headers.get("Set-Cookie")).toBeNull();
+      expect(noticeCookieIn(response)).toBeUndefined();
+      expect(setSelectedOrganizationIdCookie).not.toHaveBeenCalled();
+      expect(db.userOrganization.findFirst).not.toHaveBeenCalled();
+
+      // The same link, opened by the person, still switches.
+      const opened = await app.request("/bookings/b-1?orgId=org-2", {
+        headers: NAVIGATION,
+      });
+      expect(opened.status).toBe(302);
+      expect(opened.headers.getSetCookie()).toContain(SET_COOKIE);
+      expect(noticeCookieIn(opened)).toBeDefined();
+    }
+  );
 
   it("leaves a percent-encoded API path alone", async () => {
     const response = await app.request("/%61pi/mobile/bookings?orgId=org-2", {

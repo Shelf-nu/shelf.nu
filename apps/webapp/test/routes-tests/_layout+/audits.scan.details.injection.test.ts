@@ -542,10 +542,10 @@ describe("audits.$auditId.scan.$auditAssetId.details action: add-images-to-note 
     vi.mocked(requirePermission).mockResolvedValue({
       organizationId: "org-1",
       access: accessFor([OrganizationRoles.ADMIN]),
-    } as any);
+    } as never);
     dbNoteOps.findFirst.mockResolvedValue({ id: "note-1" });
     txNoteOps.updateMany.mockResolvedValue({ count: 1 });
-    (uploadAuditImage as any).mockResolvedValue({ id: "img-new" });
+    vi.mocked(uploadAuditImage).mockResolvedValue({ id: "img-new" } as never);
     dbAuditSession.findFirst.mockResolvedValue({ status: "ACTIVE" });
     txQueryRaw.mockResolvedValue([{ status: "ACTIVE" }]);
   });
