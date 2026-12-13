@@ -896,6 +896,12 @@ describe.skipIf(!DATABASE_URL)("reportAssetProblem (real database)", () => {
       await db.userOrganization.create({
         data: { userId: snapper, organizationId, roles: ["BASE"] },
       });
+      // The report the cases below read, made here so each runs on its own.
+      const { report } = await reportWithPhotos(
+        ["first", "second", "third"],
+        assets.bookable
+      );
+      reportId = report.id;
     });
 
     beforeEach(() => {
@@ -916,14 +922,8 @@ describe.skipIf(!DATABASE_URL)("reportAssetProblem (real database)", () => {
     }
 
     it("saves a Base member's photos with the report, in the order attached", async () => {
-      const { report } = await reportWithPhotos(
-        ["first", "second", "third"],
-        assets.bookable
-      );
-      reportId = report.id;
-
       const rows = await db.problemReportPhoto.findMany({
-        where: { problemReportId: report.id },
+        where: { problemReportId: reportId },
         orderBy: { position: "asc" },
       });
       expect(rows.map((row) => [row.position, row.imagePath])).toEqual([

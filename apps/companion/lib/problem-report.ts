@@ -153,6 +153,35 @@ const PROBLEM_REPORT_MAX_PHOTO_BYTES =
   PROBLEM_REPORT_MAX_PHOTO_MEGABYTES * 1024 * 1024;
 
 /**
+ * Said when a picked photo could not be re-encoded and its own format is one
+ * the server cannot read.
+ */
+export const REPORT_PHOTO_NOT_PREPARED_MESSAGE =
+  "This photo could not be prepared. Try another photo, or take a new one.";
+
+/** The image types the server decodes. HEIC, an iPhone's own, is not one. */
+const SERVER_READABLE_PHOTO_TYPES = [
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+];
+
+/**
+ * Whether a picked photo may be uploaded as it is when re-encoding it to
+ * JPEG failed. Only a type the server is known to decode qualifies: an
+ * unreadable photo refuses the whole report, so it is better not attached.
+ *
+ * @param mimeType - The type the picker reported, if any
+ * @returns False for HEIC, any other type, and a missing type
+ */
+export function canSendReportPhotoUnconverted(
+  mimeType: string | null | undefined
+): boolean {
+  return SERVER_READABLE_PHOTO_TYPES.includes((mimeType ?? "").toLowerCase());
+}
+
+/**
  * Turns a picked file into a report photo, or says why it cannot be attached.
  *
  * @param file.uri - The file on the phone

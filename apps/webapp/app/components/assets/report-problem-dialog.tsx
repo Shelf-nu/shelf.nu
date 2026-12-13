@@ -73,7 +73,7 @@ type ReportProblemResponse = {
 const PHOTO_FIELD = "photo";
 
 /** The image types the server can read. HEIC is not one of them. */
-const PHOTO_ACCEPT = "image/jpeg,image/png,image/webp,image/gif,image/bmp";
+const PHOTO_ACCEPT = "image/jpeg,image/png,image/webp,image/gif";
 
 /** Largest photo file, counted as the server counts it (1 MB = 1024 KB). */
 const MAX_PHOTO_BYTES = PROBLEM_REPORT_MAX_PHOTO_MEGABYTES * 1024 * 1024;

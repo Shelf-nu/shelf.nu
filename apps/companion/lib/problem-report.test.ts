@@ -11,6 +11,7 @@ import {
   EMPTY_REPORT_FORM,
   PROBLEM_REPORT_AUDIENCE,
   problemReportTextError,
+  canSendReportPhotoUnconverted,
   readReportPhoto,
   reportFailureMessage,
   reportFormReducer,
@@ -430,4 +431,12 @@ test("a refusal shows the server's message, or the fallback when it is blank", (
     reportFailureMessage({ error: null, status: 400, canReadActivity: true }),
     "The issue could not be reported. Try again."
   );
+});
+
+test("only a photo type the server reads may be sent without re-encoding", () => {
+  assert.equal(canSendReportPhotoUnconverted("image/jpeg"), true);
+  assert.equal(canSendReportPhotoUnconverted("IMAGE/PNG"), true);
+  assert.equal(canSendReportPhotoUnconverted("image/heic"), false);
+  assert.equal(canSendReportPhotoUnconverted(null), false);
+  assert.equal(canSendReportPhotoUnconverted(undefined), false);
 });

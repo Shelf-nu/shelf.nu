@@ -22,6 +22,7 @@
  */
 import { Readable } from "node:stream";
 import {
+  FormDataParseError,
   MaxFilesExceededError,
   parseFormData,
   type FileUpload,
@@ -57,6 +58,14 @@ export const PROBLEM_REPORT_MAX_PHOTO_BYTES =
 
 /** Edge of the square preview, in pixels: twice the size it is drawn at. */
 const THUMBNAIL_SIZE = 240;
+
+/**
+ * The most bytes one report request may carry: every photo at its limit, plus
+ * room for the text and the multipart framing. The parser's own limits are
+ * per part, so without this a body of many parts would be read whole.
+ */
+const MAX_FORM_BYTES =
+  PROBLEM_REPORT_MAX_PHOTOS * PROBLEM_REPORT_MAX_PHOTO_BYTES + 1024 * 1024;
 
 /** The most object paths the storage API removes in one request. */
 const MAX_FILES_PER_REMOVE = 1000;
@@ -181,6 +190,53 @@ export async function withProblemReportUpload<TInput, TResult>(
 }
 
 /**
+ * The request with its body cut off at {@link MAX_FORM_BYTES}, counted as it
+ * is read (a `Content-Length` header is the sender's claim, not a limit), and
+ * with the multipart media type in the spelling the parser recognises: media
+ * types are case-insensitive, and the parser treats any other spelling as a
+ * plain form whose files it never hands to the upload handler.
+ *
+ * @param request - The request carrying the form
+ * @returns The request to parse, and whether reading it hit the limit
+ */
+function boundedFormRequest(request: Request) {
+  let received = 0;
+  let exceeded = false;
+  if (!request.body) return { bounded: request, wasCutOff: () => exceeded };
+
+  const body = request.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        received += chunk.byteLength;
+        if (received > MAX_FORM_BYTES) {
+          exceeded = true;
+          controller.error(new Error("Report form over the size limit"));
+          return;
+        }
+        controller.enqueue(chunk);
+      },
+    })
+  );
+  const headers = new Headers(request.headers);
+  const contentType = headers.get("content-type");
+  if (contentType) {
+    headers.set(
+      "content-type",
+      // Only the media type: the boundary parameter is case-sensitive.
+      contentType.replace(/^\s*multipart\/form-data/i, "multipart/form-data")
+    );
+  }
+  const bounded = new Request(request.url, {
+    method: request.method,
+    headers,
+    body,
+    // Required by Node for a streamed request body.
+    duplex: "half",
+  } as RequestInit);
+  return { bounded, wasCutOff: () => exceeded };
+}
+
+/**
  * Parses the form with the photo limits, and turns the parser's own failures
  * into refusals the member can act on.
  */
@@ -188,9 +244,10 @@ async function readForm(
   request: Request,
   store: (upload: FileUpload) => Promise<string | undefined>
 ) {
+  const { bounded, wasCutOff } = boundedFormRequest(request);
   try {
     return await parseFormData(
-      request,
+      bounded,
       {
         maxFileSize: PROBLEM_REPORT_MAX_PHOTO_BYTES,
         maxFiles: PROBLEM_REPORT_MAX_PHOTOS,
@@ -208,6 +265,12 @@ async function readForm(
         shouldBeCaptured: false,
       });
 
+    if (wasCutOff()) {
+      throw refusal(
+        "Report too large",
+        PROBLEM_REPORT_MESSAGES.PHOTO_TOO_LARGE
+      );
+    }
     if (cause instanceof MaxFilesExceededError) {
       throw refusal("Too many photos", PROBLEM_REPORT_MESSAGES.TOO_MANY_PHOTOS);
     }
@@ -215,9 +278,14 @@ async function readForm(
       throw refusal("Photo too large", PROBLEM_REPORT_MESSAGES.PHOTO_TOO_LARGE);
     }
     // The parser wraps what the upload threw; the wrapped refusal (not an
-    // image, an unreadable image) is the answer.
+    // image) is the answer.
     const nested = findShelfErrorInCause(cause);
     if (nested) throw nested;
+    // What is left of the parser's own errors is a body it could not read (no
+    // boundary, a part cut short): the sender's mistake, not the server's.
+    if (cause instanceof FormDataParseError) {
+      throw refusal("Unreadable form", PROBLEM_REPORT_MESSAGES.FAILED);
+    }
 
     throw new ShelfError({
       cause,
@@ -274,10 +342,11 @@ export async function removeProblemReportPhotoFiles(
  * @param args.organizationId - The workspace the rows are deleted from
  * @param args.assetIds - Assets about to be deleted
  * @param args.noteId - A history note about to be deleted
- * @returns The photos to remove afterwards; empty when the read fails, so a
- *   delete is never blocked by it
+ * @returns The photos to remove afterwards
+ * @throws When the read fails. The caller must not delete then:
+ *   once the rows are gone nothing knows where their files are
  */
-export async function getProblemReportPhotosDeletedWith({
+export function getProblemReportPhotosDeletedWith({
   organizationId,
   assetIds,
   noteId,
@@ -287,25 +356,14 @@ export async function getProblemReportPhotosDeletedWith({
   | { assetIds: string[]; noteId?: undefined }
   | { noteId: string; assetIds?: undefined }
 )): Promise<StoredProblemReportPhoto[]> {
-  try {
-    return await db.problemReportPhoto.findMany({
-      where: {
-        organizationId,
-        problemReport: assetIds ? { assetId: { in: assetIds } } : { noteId },
-      },
-      select: { imagePath: true, thumbnailPath: true },
-    });
-  } catch (cause) {
-    Logger.error(
-      new ShelfError({
-        cause,
-        message: "Failed to look up the photos of problem reports to delete",
-        additionalData: { organizationId, assetIds, noteId },
-        label,
-      })
-    );
-    return [];
-  }
+  // Not caught: the caller's own handling of a failed delete covers it.
+  return db.problemReportPhoto.findMany({
+    where: {
+      organizationId,
+      problemReport: assetIds ? { assetId: { in: assetIds } } : { noteId },
+    },
+    select: { imagePath: true, thumbnailPath: true },
+  });
 }
 
 /**

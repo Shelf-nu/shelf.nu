@@ -21,6 +21,11 @@ vi.mock("~/database/db.server", () => ({
     asset: {
       findMany: vi.fn(),
     },
+    // why: deleteNote first reads the photos of the issue report the note
+    // carries; none of these notes has one.
+    problemReportPhoto: {
+      findMany: vi.fn(() => Promise.resolve([])),
+    },
   },
 }));
 

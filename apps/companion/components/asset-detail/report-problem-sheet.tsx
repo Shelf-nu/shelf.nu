@@ -28,7 +28,7 @@
  * @see {@link file://../confirm-delete-sheet.tsx} the sheet it is modelled on
  * @see {@link file://../../../webapp/app/components/assets/report-problem-dialog.tsx} the website's dialog
  */
-import { useReducer, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import {
   Alert,
   Modal,
@@ -59,8 +59,10 @@ import { createStyles } from "@/lib/create-styles";
 import { askPhotoSource, pickPhoto } from "@/lib/photo-picker";
 import {
   canAddReportPhoto,
+  canSendReportPhotoUnconverted,
   EMPTY_REPORT_FORM,
   PROBLEM_REPORT_AUDIENCE,
+  REPORT_PHOTO_NOT_PREPARED_MESSAGE,
   readReportPhoto,
   reportFailureMessage,
   reportFormReducer,
@@ -100,15 +102,19 @@ const REPORT_PHOTO_QUALITY = 0.8;
  * not known; at that edge and quality a JPEG stays far under the limit.
  *
  * @param asset - The photo the picker returned
- * @returns The copy, or the picked file itself when the manipulator is
- *   missing or fails (the size check and the server then decide)
+ * @returns The copy. When the manipulator is missing or fails: the picked
+ *   file itself if the server can read its format, otherwise null, because
+ *   a file the server cannot read (HEIC) would refuse the whole report
  */
 async function reportPhotoFile(asset: ImagePickerAsset): Promise<{
   uri: string;
   mimeType?: string | null;
   fileSize?: number | null;
-}> {
-  if (!ImageManipulator) return asset;
+} | null> {
+  const unconverted = canSendReportPhotoUnconverted(asset.mimeType)
+    ? asset
+    : null;
+  if (!ImageManipulator) return unconverted;
   const resize = reportPhotoResize(asset);
   try {
     const copy = await ImageManipulator.manipulateAsync(
@@ -121,7 +127,7 @@ async function reportPhotoFile(asset: ImagePickerAsset): Promise<{
     );
     return { uri: copy.uri, mimeType: "image/jpeg" };
   } catch {
-    return asset;
+    return unconverted;
   }
 }
 
@@ -187,14 +193,23 @@ export function ReportProblemSheet({
   // opening is empty in its first frame and never shows the last opening's
   // text or confirmation while it slides in.
   const [renderedVisible, setRenderedVisible] = useState(false);
-  if (renderedVisible !== visible) {
-    setRenderedVisible(visible);
-    if (visible) dispatch({ type: "opened" });
-  }
-
   // A picked photo is being re-encoded. Send waits for it, so a photo the
   // member just picked is never left out of the report.
   const [addingPhoto, setAddingPhoto] = useState(false);
+  if (renderedVisible !== visible) {
+    setRenderedVisible(visible);
+    if (visible) {
+      dispatch({ type: "opened" });
+      setAddingPhoto(false);
+    }
+  }
+  // Counts openings and closings. A photo still being picked or re-encoded
+  // when the sheet closes belongs to that opening: it must never land in the
+  // next one's report.
+  const openingRef = useRef(0);
+  useEffect(() => {
+    openingRef.current += 1;
+  }, [visible]);
 
   const isSending = form.phase === "sending";
 
@@ -206,6 +221,8 @@ export function ReportProblemSheet({
 
   const addPhoto = async () => {
     if (!ImagePicker) return;
+    const opening = openingRef.current;
+    const isStale = () => opening !== openingRef.current;
     const source = await askPhotoSource({
       title: PROBLEM_REPORT_LABELS.ADD_PHOTO,
       message: "Choose a source",
@@ -219,15 +236,20 @@ export function ReportProblemSheet({
       allowsEditing: false,
     });
     const asset = picked && !picked.canceled ? picked.assets[0] : undefined;
-    if (!asset) return;
+    if (!asset || isStale()) return;
 
     setAddingPhoto(true);
-    let read: ReturnType<typeof readReportPhoto>;
+    let file: Awaited<ReturnType<typeof reportPhotoFile>>;
     try {
-      read = readReportPhoto(await reportPhotoFile(asset));
+      file = await reportPhotoFile(asset);
     } finally {
-      setAddingPhoto(false);
+      // A new opening has already cleared the flag, and may have set its own.
+      if (!isStale()) setAddingPhoto(false);
     }
+    if (isStale()) return;
+    const read = file
+      ? readReportPhoto(file)
+      : { refusal: REPORT_PHOTO_NOT_PREPARED_MESSAGE };
     if ("refusal" in read) {
       Alert.alert("Photo not added", read.refusal);
       return;

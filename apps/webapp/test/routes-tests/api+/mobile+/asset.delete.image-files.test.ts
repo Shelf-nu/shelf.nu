@@ -18,6 +18,8 @@ import {
 // same stubs, and the raw file lookups go to the storage fake
 const dbMocks = vi.hoisted(() => ({
   asset: { delete: vi.fn() },
+  // The deleted asset has no issue report photos here.
+  problemReportPhoto: { findMany: vi.fn(() => Promise.resolve([])) },
   $transaction: vi.fn(),
   $queryRaw: vi.fn(),
 }));

@@ -135,17 +135,73 @@ describe("withProblemReportUpload", () => {
       upload([
         ["photo", file(await jpeg(40, 40), "a.jpg")],
         ["content", "Lens is cracked"],
-        ["photo", file(await jpeg(40, 40), "b.jpg")],
+        ["photo", file(await jpeg(80, 40), "b.jpg")],
       ])
     );
 
     expect(photos).toHaveLength(2);
-    expect(
-      mocks.upload.mock.calls.filter(([, path]) => !path.includes("thumbnail"))
-    ).toEqual([
-      expect.arrayContaining([photos[0].imagePath]),
-      expect.arrayContaining([photos[1].imagePath]),
+    // Told apart by width: neither is wide enough to be resized.
+    const widthStoredAt = async (imagePath: string) => {
+      const call = mocks.upload.mock.calls.find(
+        ([, path]) => path === imagePath
+      );
+      return (await sharp(call?.[2] as Buffer).metadata()).width;
+    };
+    expect(await widthStoredAt(photos[0].imagePath)).toBe(40);
+    expect(await widthStoredAt(photos[1].imagePath)).toBe(80);
+  });
+
+  it("reads a multipart form whose media type is spelled in another case", async () => {
+    const sent = upload([
+      ["content", "Lens is cracked"],
+      ["photo", file(await jpeg(40, 40))],
     ]);
+    const body = Buffer.from(await sent.arrayBuffer());
+    const contentType = (sent.headers.get("content-type") ?? "").replace(
+      "multipart/form-data",
+      "Multipart/Form-Data"
+    );
+
+    const { content, photos } = await receive(
+      new Request("http://localhost/report", {
+        method: "POST",
+        headers: { "content-type": contentType },
+        body,
+      })
+    );
+
+    expect(content).toBe("Lens is cracked");
+    expect(photos).toHaveLength(1);
+  });
+
+  it("refuses a body over the total limit while reading it, before anything is stored", async () => {
+    // Many text parts, each under the per-part limit.
+    const megabyte = "x".repeat(1024 * 1024);
+    const parts: [string, string][] = Array.from({ length: 14 }, (_, i) => [
+      `note${i}`,
+      megabyte,
+    ]);
+
+    await expect(
+      receive(upload([["content", "Lens is cracked"], ...parts]))
+    ).rejects.toMatchObject({
+      status: 400,
+      title: "Report too large",
+      shouldBeCaptured: false,
+    });
+    expect(mocks.upload).not.toHaveBeenCalled();
+  });
+
+  it("answers 400 to a multipart body it cannot read", async () => {
+    await expect(
+      receive(
+        new Request("http://localhost/report", {
+          method: "POST",
+          headers: { "content-type": "multipart/form-data" },
+          body: "not a form",
+        })
+      )
+    ).rejects.toMatchObject({ status: 400, shouldBeCaptured: false });
   });
 
   it("reads a form without photos, multipart or not, and stores nothing", async () => {
@@ -352,7 +408,7 @@ describe("getProblemReportPhotosDeletedWith", () => {
     });
   });
 
-  it("answers with no photos when the read fails, so the delete goes ahead", async () => {
+  it("throws when the read fails, so nothing is deleted while the files cannot be found", async () => {
     mocks.findMany.mockRejectedValue(new Error("database is down"));
 
     await expect(
@@ -360,8 +416,7 @@ describe("getProblemReportPhotosDeletedWith", () => {
         organizationId: "org-1",
         noteId: "note-1",
       })
-    ).resolves.toEqual([]);
-    expect(mocks.loggerError).toHaveBeenCalledTimes(1);
+    ).rejects.toThrow("database is down");
   });
 });
 
