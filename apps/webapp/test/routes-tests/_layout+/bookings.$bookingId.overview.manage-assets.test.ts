@@ -837,6 +837,7 @@ describe("manage-assets route validation", () => {
         lastName: "Doe",
         displayName: null,
         userId: "user123",
+        access: expect.objectContaining({ bookings: expect.any(Object) }),
         organizationId: "org123",
       });
     });

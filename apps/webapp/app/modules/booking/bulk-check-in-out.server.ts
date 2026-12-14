@@ -517,6 +517,7 @@ export async function bulkCheckoutBookings(
           from: selected.from,
           to: selected.to,
           userId,
+          access,
           // A refusal names other members' conflicting bookings only to a
           // caller who may see them, the same as on the booking page.
           seesAllBookings: access.bookings.seeAll,

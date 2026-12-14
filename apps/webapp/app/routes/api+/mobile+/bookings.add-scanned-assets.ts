@@ -439,6 +439,7 @@ export async function action({ request }: ActionFunctionArgs) {
           bookingId,
           organizationId,
           actorUserId: user.id,
+          actorAccess: access,
           window,
           changes: resizes,
         });

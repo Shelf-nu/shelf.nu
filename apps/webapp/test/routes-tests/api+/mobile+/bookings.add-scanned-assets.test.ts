@@ -770,6 +770,8 @@ describe("POST /api/mobile/bookings/add-scanned-assets: quantities", () => {
       organizationId: "org-1",
       // Who makes the change, for the approval rule on a raised amount.
       actorUserId: "user-1",
+      // Their access, for the write rule asked under the booking lock.
+      actorAccess: expect.objectContaining({ bookings: expect.any(Object) }),
       window: {
         from: new Date("2026-01-01T00:00:00.000Z"),
         to: new Date("2026-01-02T00:00:00.000Z"),

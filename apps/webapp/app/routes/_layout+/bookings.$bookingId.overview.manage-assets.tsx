@@ -1325,6 +1325,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         lastName: user?.lastName || "",
         displayName: user?.displayName ?? null,
         userId: authSession.userId,
+        access,
         organizationId,
         assets: removedAssets,
       });

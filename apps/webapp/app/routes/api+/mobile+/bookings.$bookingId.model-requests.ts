@@ -176,6 +176,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
         quantity,
         organizationId,
         userId: user.id,
+        access,
       });
 
       // Return only `{ success: true }` (like DELETE). The client refetches the
@@ -193,6 +194,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
         assetModelId,
         organizationId,
         userId: user.id,
+        access,
       });
 
       return data({ success: true });

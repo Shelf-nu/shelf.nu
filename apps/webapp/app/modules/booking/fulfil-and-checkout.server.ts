@@ -56,7 +56,7 @@ import type {
   KitSliceSpec,
 } from "~/modules/booking/service.server";
 import {
-  assertNotOthersDraftUnderLock,
+  assertCanWriteBookingUnderLock,
   lockBookingForStatusCheck,
 } from "~/modules/booking/utils.server";
 import { claimUnstampedBookingRows } from "~/modules/booking-model-request/service.server";
@@ -400,6 +400,8 @@ async function checkOutScannedUnits(
       // The route authorized this flow under the check-out rule, which lets a
       // caller fulfil a RESERVED booking; the add-items rule would refuse it.
       access: null,
+      // The write rule still runs under the lock, for the member checking out.
+      actorAccess: args.access,
       // A scanned extra that asks for more than was approved is refused here,
       // with the add rolled back, rather than left as a pending request.
       atCheckout: true,
@@ -435,11 +437,12 @@ async function checkOutScannedUnits(
   if (assetIdsAlreadyOnBooking.length > 0) {
     await db.$transaction(async (tx) => {
       await lockBookingForStatusCheck(tx, bookingId, organizationId);
-      // Someone else's draft, decided under the same lock.
-      await assertNotOthersDraftUnderLock(tx, {
+      // The write rule, decided under the same lock.
+      await assertCanWriteBookingUnderLock(tx, {
         bookingId,
         organizationId,
         userId,
+        access: args.access,
       });
       // The preflight ran before this transaction: a request that is pending
       // again since (a requester's change cleared its approval) is refused
@@ -549,6 +552,7 @@ async function checkOutScannedUnits(
     assetIds: assetIdsToCheckOut,
     checkouts: kitSliceCheckouts.length > 0 ? kitSliceCheckouts : undefined,
     userId,
+    access: args.access,
     hints: args.hints,
     intentChoice: args.checkoutIntentChoice,
     provenance: args.provenance,

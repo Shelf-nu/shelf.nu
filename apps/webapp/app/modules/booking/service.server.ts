@@ -354,7 +354,7 @@ import {
   assertBookingIsOpen,
   assertBulkSelectionWithinOwnership,
   createBookingConflictConditions,
-  assertNotOthersDraftUnderLock,
+  assertCanWriteBookingUnderLock,
   lockBookingForStatusCheck,
   touchBookingVersion,
   getBookingOwnershipScope,
@@ -1842,6 +1842,7 @@ export async function updateBasicBooking({
   organizationId,
   tags,
   userId,
+  access,
   hints,
 }: Partial<
   Pick<
@@ -1862,6 +1863,11 @@ export async function updateBasicBooking({
      * booking lock.
      */
     userId: User["id"];
+    /**
+     * The member's access: under the booking lock, a member without
+     * `bookings.writeAll` must still have created or hold the booking.
+     */
+    access: RoleAccess;
     hints?: ClientHint;
   }) {
   try {
@@ -2028,13 +2034,14 @@ export async function updateBasicBooking({
     }
 
     const updatedBooking = await db.$transaction(async (tx) => {
-      // Someone else's draft, decided under the booking row lock this takes:
-      // the read above ran before the booking may have become a draft, and
-      // every field this writes is out of reach on someone else's draft.
-      await assertNotOthersDraftUnderLock(tx, {
+      // The write rule, decided under the booking row lock this takes: the
+      // read above ran before the booking's status or custodian may have
+      // changed, and every field this writes needs the caller to own it.
+      await assertCanWriteBookingUnderLock(tx, {
         bookingId: booking.id,
         organizationId,
         userId,
+        access,
       });
       // Dates and custodian are written only on a draft, decided from the read
       // above. Decided again on the locked row: a booking reserved (and maybe
@@ -2471,6 +2478,7 @@ export async function reserveBooking({
   actorApprovalSetting,
   tags,
   userId,
+  access,
   seesAllBookings = false,
 }: Partial<
   Pick<
@@ -2504,6 +2512,11 @@ export async function reserveBooking({
      * lock.
      */
     userId: User["id"];
+    /**
+     * The member's access: under the booking lock, a member without
+     * `bookings.writeAll` must still have created or hold the booking.
+     */
+    access: RoleAccess;
     /**
      * The caller's `access.bookings.seeAll`. A model-pool refusal names other
      * members' bookings only when it is true; absent means they stay unnamed.
@@ -2840,11 +2853,13 @@ export async function reserveBooking({
           additionalData: { bookingId: id, status: lockedStatus },
         });
       }
-      // Only the creator reserves a draft, decided under the same lock.
-      await assertNotOthersDraftUnderLock(tx, {
+      // Only the creator reserves a draft, and the write rule holds, decided
+      // under the same lock.
+      await assertCanWriteBookingUnderLock(tx, {
         bookingId: id,
         organizationId,
         userId,
+        access,
       });
 
       /**
@@ -4748,6 +4763,7 @@ export async function checkoutBooking({
   from,
   to,
   userId,
+  access,
   provenance,
   sourceLocations,
   seesAllBookings = false,
@@ -4771,6 +4787,11 @@ export async function checkoutBooking({
    * booking lock.
    */
   userId: string;
+  /**
+   * The member's access: under the booking lock, a member without
+   * `bookings.writeAll` must still have created or hold the booking.
+   */
+  access: RoleAccess;
   /**
    * How and from where the check-out was made. Recorded on every
    * `BOOKING_CHECKED_OUT` event and said on the booking's activity line. The
@@ -5142,11 +5163,12 @@ export async function checkoutBooking({
           operation: "check out",
           bookingId: id,
         });
-        // Someone else's draft, decided under the same lock.
-        await assertNotOthersDraftUnderLock(tx, {
+        // The write rule, decided under the same lock.
+        await assertCanWriteBookingUnderLock(tx, {
           bookingId: id,
           organizationId,
           userId,
+          access,
         });
 
         // An expired reservation re-dated to a new end later than the approved
@@ -5428,6 +5450,7 @@ export async function fulfilModelRequestsAndCheckout({
   bookingId,
   organizationId,
   userId,
+  access,
   assetIds,
   kitIds = [],
   kitSlices = [],
@@ -5442,6 +5465,11 @@ export async function fulfilModelRequestsAndCheckout({
   bookingId: Booking["id"];
   organizationId: Booking["organizationId"];
   userId: string;
+  /**
+   * The member's access: under the booking lock, a member without
+   * `bookings.writeAll` must still have created or hold the booking.
+   */
+  access: RoleAccess;
   /**
    * The caller's `access.bookings.seeAll`. A model-pool refusal names other
    * members' bookings only when it is true; absent means they stay unnamed.
@@ -5688,11 +5716,12 @@ export async function fulfilModelRequestsAndCheckout({
           bookingId,
           organizationId
         );
-        // Someone else's draft, decided under the same lock.
-        await assertNotOthersDraftUnderLock(tx, {
+        // The write rule, decided under the same lock.
+        await assertCanWriteBookingUnderLock(tx, {
           bookingId,
           organizationId,
           userId,
+          access,
         });
         // A pending request is refused under the lock, before the scan below
         // adds anything.
@@ -5763,6 +5792,7 @@ export async function fulfilModelRequestsAndCheckout({
           bookingId,
           organizationId,
           userId,
+          actorAccess: access,
           hints,
           revealOtherBookings: seesAllBookings,
         });
@@ -10936,6 +10966,7 @@ export async function partialCheckoutBooking({
   assetIds: rawAssetIds,
   checkouts,
   userId,
+  access,
   hints,
   intentChoice,
   provenance,
@@ -10949,6 +10980,11 @@ export async function partialCheckoutBooking({
    *  QUANTITY_TRACKED rows arrive here with explicit `quantity`. */
   checkouts?: CheckoutDispositionInput[];
   userId: User["id"];
+  /**
+   * The member's access: under the booking lock, a member without
+   * `bookings.writeAll` must still have created or hold the booking.
+   */
+  access: RoleAccess;
   hints: ClientHint;
   intentChoice?: CheckoutIntentEnum;
   /**
@@ -11359,6 +11395,7 @@ export async function partialCheckoutBooking({
         from: bookingFound.from,
         to: bookingFound.to,
         userId,
+        access,
         // The batch takes the whole booking out through the full check-out,
         // which writes the events; the rows were still scanned or selected
         // here, so what the route said about them travels with the delegate.
@@ -11711,6 +11748,15 @@ export async function partialCheckoutBooking({
             additionalData: { bookingId: id },
           });
         }
+        // The write rule, decided under the same lock: a reserved booking can
+        // pass through a draft and change hands between the route's check and
+        // this transaction.
+        await assertCanWriteBookingUnderLock(tx, {
+          bookingId: id,
+          organizationId,
+          userId,
+          access,
+        });
         // The first scan moves a RESERVED booking out, so the approval gate
         // runs here, before any unit is locked or claimed: a pending request
         // is refused with nothing written. This is the phone scanner's way
@@ -13330,13 +13376,14 @@ export async function updateBookingAssets({
         bookingId: id,
       });
       assertCanAddBookingItems({ access, bookingStatus: lockedStatus });
-      // Someone else's draft, decided under the same lock: the caller's own
-      // check ran before this transaction, when the booking may not yet have
-      // been a draft.
-      await assertNotOthersDraftUnderLock(tx, {
+      // The write rule, decided under the same lock: the caller's own check
+      // ran before this transaction, and the booking's status or custodian
+      // may have changed since.
+      await assertCanWriteBookingUnderLock(tx, {
         bookingId: id,
         organizationId,
         userId,
+        access,
       });
 
       const slices = kitSlices ?? [];
@@ -14322,11 +14369,17 @@ export async function cancelBooking({
   organizationId,
   hints,
   userId,
+  access,
   cancellationReason,
 }: Pick<Booking, "id" | "organizationId"> & {
   hints: ClientHint;
-  /** The member cancelling; the draft rule is re-checked for them under the lock. */
+  /** The member cancelling; the write rule is re-checked for them under the lock. */
   userId: User["id"];
+  /**
+   * The member's access: under the booking lock, a member without
+   * `bookings.writeAll` must still have created or hold the booking.
+   */
+  access: RoleAccess;
   cancellationReason?: string;
 }) {
   try {
@@ -14411,12 +14464,14 @@ export async function cancelBooking({
         }),
         [bookingFound]
       );
-      // The check above lets RESERVED to DRAFT through, so the draft rule is
-      // asked again here, under the same lock.
-      await assertNotOthersDraftUnderLock(tx, {
+      // The check above looks only at whether the booking is out, so the
+      // write rule (draft and ownership) is asked again here, under the same
+      // lock.
+      await assertCanWriteBookingUnderLock(tx, {
         bookingId: bookingFound.id,
         organizationId,
         userId,
+        access,
       });
       // What this cancel hands back was decided from the slices read before
       // the transaction; refuse when one joined since.
@@ -16825,6 +16880,7 @@ export async function removeAssets({
   lastName,
   displayName,
   userId,
+  access,
   kitIds = [],
   kits = [],
   assets = [],
@@ -16843,6 +16899,11 @@ export async function removeAssets({
    */
   displayName: string | null;
   userId: string;
+  /**
+   * The member's access: under the booking lock, a member without
+   * `bookings.writeAll` must still have created or hold the booking.
+   */
+  access: RoleAccess;
   kitIds?: Kit["id"][];
   kits?: Array<{ id: string; name: string }>;
   assets?: Array<{ id: string; title: string }>;
@@ -16916,11 +16977,12 @@ export async function removeAssets({
       // the transaction, so the booking row is locked before any slice, the
       // same order a check-out takes them in.
       await touchBookingVersion(tx, { bookingId: id, organizationId });
-      // Someone else's draft, decided under that lock.
-      await assertNotOthersDraftUnderLock(tx, {
+      // The write rule, decided under that lock.
+      await assertCanWriteBookingUnderLock(tx, {
         bookingId: id,
         organizationId,
         userId,
+        access,
       });
 
       // Read the source booking's status under the SAME tx snapshot used by
@@ -17570,8 +17632,10 @@ export async function assertBookingDeleteConfirmed({
  *
  * @param booking - Org-scoped booking identifier
  * @param hints - Client hints used to format email subject lines and times
- * @param userId - The member deleting: the draft rule is re-checked for them
+ * @param userId - The member deleting: the write rule is re-checked for them
  *          under the booking lock, and they are not notified of their own act
+ * @param access - The member's access: without `bookings.writeAll` they must
+ *          still have created or hold the booking, decided under the lock
  * @returns The deleted booking row (with the includes needed for email
  *          rendering and the post-tx caller).
  * @throws {ShelfError} 404 if the booking does not exist; 403 when it is a
@@ -17581,7 +17645,8 @@ export async function assertBookingDeleteConfirmed({
 export async function deleteBooking(
   booking: Pick<Booking, "id" | "organizationId">,
   hints: ClientHint,
-  userId: User["id"]
+  userId: User["id"],
+  access: RoleAccess
 ) {
   const { id, organizationId } = booking;
   const currentBooking = await db.booking.findUnique({
@@ -17646,11 +17711,12 @@ export async function deleteBooking(
      * atomicity rationale.
      */
     const b = await db.$transaction(async (tx) => {
-      // Locks the row, so the draft rule cannot change before the delete.
-      await assertNotOthersDraftUnderLock(tx, {
+      // Locks the row, so the write rule cannot change before the delete.
+      await assertCanWriteBookingUnderLock(tx, {
         bookingId: id,
         organizationId,
         userId,
+        access,
       });
       const deleted = await tx.booking.delete({
         where: { id, organizationId },
@@ -20448,6 +20514,7 @@ async function addScannedAssetsToBookingWithinTx(
     quantities = {},
     kitSlices = [],
     callerAccess,
+    actorAccess,
     hints,
     revealOtherBookings = false,
   }: {
@@ -20487,6 +20554,12 @@ async function addScannedAssetsToBookingWithinTx(
      * fulfil-and-checkout flow omits it: it runs the check-out rule instead.
      */
     callerAccess?: RoleAccess;
+    /**
+     * The acting user's access, for the write rule asked under the booking
+     * lock: a member without `bookings.writeAll` must have created or hold
+     * the booking. Required on every path, including fulfil and check out.
+     */
+    actorAccess: RoleAccess;
     /** Acting user's locale and time zone, for the day a pool refusal names. */
     hints?: ClientHint;
     /**
@@ -20544,11 +20617,12 @@ async function addScannedAssetsToBookingWithinTx(
     operation: "add scanned items to",
     bookingId,
   });
-  // Someone else's draft, decided under the same lock.
-  await assertNotOthersDraftUnderLock(tx, {
+  // The write rule, decided under the same lock.
+  await assertCanWriteBookingUnderLock(tx, {
     bookingId,
     organizationId,
     userId,
+    access: actorAccess,
   });
   if (callerAccess) {
     assertCanAddBookingItems({
@@ -21375,6 +21449,7 @@ export async function addScannedAssetsToBooking({
   quantities = {},
   kitSlices = [],
   access,
+  actorAccess,
   inSameTransaction,
   hints,
   seesAllBookings,
@@ -21417,6 +21492,12 @@ export async function addScannedAssetsToBooking({
    */
   access: RoleAccess | null;
   /**
+   * The acting user's access for the write rule asked under the booking
+   * lock. Defaults to `access`; a caller passing `access: null` must give it,
+   * and the add is refused when neither is given.
+   */
+  actorAccess?: RoleAccess;
+  /**
    * Per-asset quantity for standalone QUANTITY_TRACKED scans. Missing
    * entries default `BookingAsset.quantity` to 1.
    */
@@ -21428,6 +21509,20 @@ export async function addScannedAssetsToBooking({
   kitSlices?: ScannedKitSliceSpec[];
 }) {
   try {
+    // The write rule needs an access to ask; with none there is nobody to
+    // decide for, so the add is refused rather than left unchecked.
+    const writeAccess = actorAccess ?? access;
+    if (!writeAccess) {
+      throw new ShelfError({
+        cause: null,
+        label,
+        message: "Cannot tell whether you may change this booking.",
+        additionalData: { bookingId, userId },
+        status: 403,
+        shouldBeCaptured: false,
+      });
+    }
+
     // A scanned kit's members arrive as `kitSlices`, never in `assetIds`, so no
     // kit exempts a loose member here: one in `assetIds` would be booked alone.
     await assertScannedUnitsAreNotKitMembers({
@@ -21460,6 +21555,7 @@ export async function addScannedAssetsToBooking({
         quantities,
         kitSlices,
         callerAccess: access ?? undefined,
+        actorAccess: writeAccess,
         hints,
         revealOtherBookings:
           seesAllBookings ?? access?.bookings.seeAll ?? false,
@@ -22671,6 +22767,7 @@ export async function duplicateBooking({
         bookingId: newBooking.booking.id,
         organizationId,
         userId,
+        access,
         requested: openRequests,
       });
     } catch (cause) {
@@ -23096,6 +23193,7 @@ export async function checkoutAssets({
   bookingId,
   organizationId,
   userId,
+  access,
   authSession,
   provenance,
 }: {
@@ -23104,6 +23202,10 @@ export async function checkoutAssets({
   bookingId: string;
   organizationId: string;
   userId: string;
+  /**
+   * The member's access, for the write rule asked under the booking lock.
+   */
+  access: RoleAccess;
   authSession: AuthSession;
   /** How the route knows this batch was made; see {@link checkinAssets}. */
   provenance: BookingMethodProvenance;
@@ -23151,6 +23253,7 @@ export async function checkoutAssets({
     assetIds,
     checkouts,
     userId,
+    access,
     hints,
     intentChoice: checkoutIntentChoice,
     provenance: withSelectedBookingAssetIds(
@@ -23459,6 +23562,7 @@ export async function checkoutRemainingAssets({
   bookingId,
   organizationId,
   userId,
+  access,
   authSession,
   provenance,
 }: {
@@ -23467,6 +23571,10 @@ export async function checkoutRemainingAssets({
   bookingId: string;
   organizationId: string;
   userId: string;
+  /**
+   * The member's access, for the write rule asked under the booking lock.
+   */
+  access: RoleAccess;
   authSession: AuthSession;
   /** One click on the web, as the route states it. */
   provenance: BookingMethodProvenance;
@@ -23506,6 +23614,7 @@ export async function checkoutRemainingAssets({
     assetIds,
     checkouts,
     userId,
+    access,
     hints,
     intentChoice: checkoutIntentChoice,
     provenance,

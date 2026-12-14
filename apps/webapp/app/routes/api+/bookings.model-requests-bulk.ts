@@ -107,6 +107,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
       bookingId,
       organizationId,
       userId,
+      access,
       additions: models,
     });
 

@@ -323,6 +323,7 @@ export async function action({ request }: ActionFunctionArgs) {
         access.policy.notifications.reservationAlertsAdmins,
       actorApprovalSetting: access.policy.bookings.approvalSetting,
       userId: user.id,
+      access,
       seesAllBookings: access.bookings.seeAll,
     });
 

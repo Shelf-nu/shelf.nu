@@ -1705,7 +1705,8 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       const deletedBooking = await deleteBooking(
         { id, organizationId },
         getClientHint(request),
-        userId
+        userId,
+        access
       );
 
       const actor = wrapUserLinkForNote({ ...user, id: userId });
@@ -1884,6 +1885,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           custodianTeamMemberId: custodian.id,
           tags,
           userId,
+          access,
           hints: getClientHint(request),
         });
 
@@ -1953,6 +1955,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           actorApprovalSetting: access.policy.bookings.approvalSetting,
           tags,
           userId,
+          access,
           seesAllBookings: access.bookings.seeAll,
         });
 
@@ -2042,6 +2045,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           from: basicBookingInfo.from,
           to: basicBookingInfo.to,
           userId: user.id,
+          access,
           seesAllBookings: access.bookings.seeAll,
           // The booking header's one-click "Check out".
           provenance: { surface: "web", method: "quick" },
@@ -2084,6 +2088,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           bookingId: id,
           organizationId,
           userId,
+          access,
           authSession,
           provenance: { surface: "web", method: "quick" },
         });
@@ -2144,6 +2149,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           bookingId: id,
           organizationId,
           userId,
+          access,
           authSession,
           provenance: { surface: "web", method: "selected" },
         });
@@ -2176,6 +2182,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           lastName: user?.lastName || "",
           displayName: user?.displayName ?? null,
           userId,
+          access,
           organizationId,
           assets: asset ? [asset] : [],
         });
@@ -2244,6 +2251,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           organizationId,
           hints: getClientHint(request),
           userId: user.id,
+          access,
           cancellationReason,
         });
 
@@ -2302,6 +2310,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           lastName: user?.lastName || "",
           displayName: user?.displayName ?? null,
           userId,
+          access,
           kitIds: [kitId],
           kits: [{ id: kit.id, name: kit.name }],
           // Don't pass individual assets for note generation when removing a single kit
@@ -2555,6 +2564,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           lastName: user?.lastName || "",
           displayName: user?.displayName ?? null,
           userId,
+          access,
           organizationId,
         });
 

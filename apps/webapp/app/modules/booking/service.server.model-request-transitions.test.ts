@@ -21,9 +21,15 @@
  * @see {@link file://./../booking-model-request/service.server.ts} for
  *   `assertOutstandingModelRequestsFit`
  */
-import { AssetStatus, AssetType, BookingStatus } from "@prisma/client";
+import {
+  AssetStatus,
+  AssetType,
+  BookingStatus,
+  OrganizationRoles,
+} from "@prisma/client";
 import { beforeEach, describe, expect, it, vitest } from "vitest";
 
+import { accessFor } from "@helpers/role-access";
 import { db } from "~/database/db.server";
 import {
   assertModelUnitsNotReservedElsewhere,
@@ -32,6 +38,12 @@ import {
 import { ShelfError } from "~/utils/error";
 
 import { checkoutBooking, reserveBooking } from "./service.server";
+
+/**
+ * An acting member who may write every booking, so the write rule asked under
+ * the booking lock comes down to the draft rule alone.
+ */
+const ADMIN_ACCESS = accessFor([OrganizationRoles.ADMIN]);
 
 // @vitest-environment node
 // 👋 see https://vitest.dev/guide/environment.html#environments-for-specific-files
@@ -307,6 +319,7 @@ function firstCallOrder(mock: unknown) {
 }
 
 const reserveParams = {
+  access: ADMIN_ACCESS,
   id: BOOKING_ID,
   name: "Reserved Booking",
   organizationId: ORG_ID,
@@ -441,6 +454,7 @@ describe("reserveBooking", () => {
 
 describe("checkoutBooking", () => {
   const checkoutParams = {
+    access: ADMIN_ACCESS,
     id: BOOKING_ID,
     organizationId: ORG_ID,
     hints: hints as never,

@@ -250,6 +250,7 @@ const ROWS: Row[] = [
     world: () => holding("RESERVED"),
     run: () =>
       cancelBooking({
+        access: ADMIN,
         id: BOOKING_ID,
         organizationId: ORG,
         hints: HINTS,
@@ -262,6 +263,7 @@ const ROWS: Row[] = [
     world: underway,
     run: () =>
       cancelBooking({
+        access: ADMIN,
         id: BOOKING_ID,
         organizationId: ORG,
         hints: HINTS,
@@ -287,7 +289,12 @@ const ROWS: Row[] = [
     name: "deleteBooking (overview Delete, POST /api/mobile/bookings/delete)",
     world: () => holding("DRAFT"),
     run: () =>
-      deleteBooking({ id: BOOKING_ID, organizationId: ORG }, HINTS, USER),
+      deleteBooking(
+        { id: BOOKING_ID, organizationId: ORG },
+        HINTS,
+        USER,
+        ADMIN
+      ),
     wrote: (writes) =>
       writes.some(
         (call) => call.model === "booking" && call.method === "delete"
@@ -298,6 +305,7 @@ const ROWS: Row[] = [
     world: () => holding("RESERVED"),
     run: () =>
       removeAssets({
+        access: ADMIN,
         booking: { id: BOOKING_ID, assetIds: [DRILL] },
         firstName: "Ada",
         lastName: "Lovelace",
@@ -323,6 +331,7 @@ const ROWS: Row[] = [
     }),
     run: () =>
       removeAssets({
+        access: ADMIN,
         booking: { id: BOOKING_ID, assetIds: [LENS, BODY] },
         firstName: "Ada",
         lastName: "Lovelace",
