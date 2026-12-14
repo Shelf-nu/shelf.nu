@@ -14,7 +14,11 @@ before; nothing here changes them.
 
 - Docker, or [Colima](https://github.com/abiosoft/colima) on macOS
   (`colima start --cpu 4 --memory 6`).
-- The [Supabase CLI](https://supabase.com/docs/guides/local-development/cli/getting-started).
+- The [Supabase CLI](https://supabase.com/docs/guides/local-development/cli/getting-started),
+  version 3.1.0 or later. Older versions ignore `supabase/config.jsonc`, so the
+  scripts refuse to run with them.
+- `openssl`, `curl` and `python3` on your `PATH`, for the scripts in
+  `supabase/scripts/`. macOS and most Linux distributions include them.
 - `pnpm install` done in the repository.
 
 The images take about 5 GB of disk. The running stack uses about 0.6 GB of

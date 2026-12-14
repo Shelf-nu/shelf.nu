@@ -15,6 +15,16 @@
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+
+# Supabase CLI versions before 3.1.0 ignore supabase/config.jsonc and run the
+# stack with defaults: no pooler, no mail catcher port, other auth settings.
+CLI_VERSION="$(supabase --version 2>/dev/null || true)"
+case "$CLI_VERSION" in
+  "" | 0.* | 1.* | 2.* | 3.0.*)
+    echo "Supabase CLI 3.1.0 or later is required (found: ${CLI_VERSION:-none})." >&2
+    exit 1
+    ;;
+esac
 STATUS="$(cd "$ROOT" && supabase status -o env 2>/dev/null)" || {
   echo "The local Supabase stack is not running. Start it with: pnpm local:start" >&2
   exit 1
@@ -44,19 +54,33 @@ require_local DB_URL "$DB_URL"
 SECRETS_FILE="$ROOT/supabase/.temp/app-secrets"
 if [ ! -f "$SECRETS_FILE" ]; then
   mkdir -p "$ROOT/supabase/.temp"
+  SESSION_SECRET="$(openssl rand -hex 32)" || true
+  INVITE_TOKEN_SECRET="$(openssl rand -hex 32)" || true
+  FINGERPRINT="$(openssl rand -hex 32)" || true
+  # Each value is 64 hex characters; anything else means openssl failed, and
+  # nothing is written so the next run tries again.
+  for secret in "$SESSION_SECRET" "$INVITE_TOKEN_SECRET" "$FINGERPRINT"; do
+    [ "${#secret}" -eq 64 ] || {
+      echo "Could not generate app secrets: is openssl installed?" >&2
+      exit 1
+    }
+  done
   (
     umask 077
     printf 'SESSION_SECRET=%s\nINVITE_TOKEN_SECRET=%s\nFINGERPRINT=%s\n' \
-      "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" >"$SECRETS_FILE"
+      "$SESSION_SECRET" "$INVITE_TOKEN_SECRET" "$FINGERPRINT" >"$SECRETS_FILE.tmp"
   )
+  mv "$SECRETS_FILE.tmp" "$SECRETS_FILE"
 fi
 set -a
 . "$SECRETS_FILE"
 set +a
 
-# The dev server serves HTTPS when apps/webapp/.cert holds a certificate.
+# The dev server serves HTTPS when apps/webapp/.cert holds both the
+# certificate and its key (see apps/webapp/vite.config.ts).
 SCHEME=http
-if [ -f "$ROOT/apps/webapp/.cert/cert.pem" ] && [ "${DISABLE_HTTPS:-}" != "true" ]; then
+if [ -f "$ROOT/apps/webapp/.cert/cert.pem" ] && [ -f "$ROOT/apps/webapp/.cert/key.pem" ] &&
+  [ "${DISABLE_HTTPS:-}" != "true" ]; then
   SCHEME=https
 fi
 
@@ -70,6 +94,8 @@ export SUPABASE_ANON_PUBLIC="$(status_value PUBLISHABLE_KEY)"
 export SUPABASE_SECRET_KEY="$(status_value SECRET_KEY)"
 export SUPABASE_SERVICE_ROLE=""
 export SERVER_URL="$SCHEME://localhost:3000"
+# Preference cookies stay host-only, so localhost can store them.
+export COOKIE_DOMAIN=""
 export APP_NAME="Shelf" INSTANCE_NAME="Shelf Local"
 export ENABLE_PREMIUM_FEATURES="false" DISABLE_SIGNUP="false" DISABLE_SSO="false" ENABLE_SCIM="false"
 export SEND_ONBOARDING_EMAIL="false" FREE_TRIAL_DAYS="14"
@@ -83,5 +109,6 @@ export MAPTILER_TOKEN="" GEOCODING_USER_AGENT="Shelf local development"
 export MICROSOFT_CLARITY_ID="" CLOUDFLARE_WEB_ANALYTICS_TOKEN="" CRISP_WEBSITE_ID=""
 export SENTRY_ORG="" SENTRY_PROJECT="" SENTRY_DSN="" FULL_CALENDAR_LICENSE_KEY=""
 export URL_SHORTENER="" EXPO_ACCESS_TOKEN="" COMPANION_SERVERS=""
+export POSTHOG_API_KEY="" POSTHOG_HOST="" FORMBRICKS_ENV_ID=""
 
 exec "$@"
