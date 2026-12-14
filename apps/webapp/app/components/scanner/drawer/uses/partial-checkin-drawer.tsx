@@ -92,6 +92,7 @@ import {
   bookingSavedCheck,
   ScanSubmitFailureAlert,
 } from "../scan-submit-failure-alert";
+import { isFinalScannerCheckin } from "./partial-checkin-final";
 import { PendingItemsList } from "./pending-items-list";
 import { isOutOfServiceNotArchived } from "./scan-blocker-helpers";
 
@@ -613,12 +614,17 @@ export default function PartialCheckinDrawer({
     });
   }, [activatedQtyBookingAssetIds, qtyRemainingByBookingAssetId]);
 
-  // Check if this would be a final check-in (all remaining assets are being checked in)
+  // Final when it covers every asset still out and every unit of each
+  // quantity-tracked slice it touches; a partial return keeps the booking open.
   const remainingAssetCount =
     partialCheckinProgress?.uncheckedCount || booking.bookingAssets.length;
-  const isFinalCheckin =
-    assetIdsForCheckin.length === remainingAssetCount &&
-    remainingAssetCount > 0;
+  const isFinalCheckin = isFinalScannerCheckin({
+    assetIdsForCheckin,
+    remainingAssetCount,
+    qtySliceIds: activatedQtyBookingAssetIds,
+    dispositions,
+    remainingBySliceId: qtyRemainingByBookingAssetId ?? {},
+  });
 
   // Check if it's an early check-in (only relevant for final check-ins)
   const isEarlyCheckin = Boolean(
