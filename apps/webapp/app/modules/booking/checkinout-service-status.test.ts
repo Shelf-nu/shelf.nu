@@ -39,7 +39,9 @@ const h = vi.hoisted(() => {
   /** Thrown by every database access other than the booking and user reads. */
   class PastStatusCheck extends Error {}
 
-  const state = { booking: null as { status: string } | null };
+  const state = {
+    booking: null as { status: string; creatorId?: string } | null,
+  };
   const READS = new Set([
     "findUniqueOrThrow",
     "findFirstOrThrow",
