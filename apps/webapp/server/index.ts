@@ -35,6 +35,7 @@ import { securityHeaders } from "./security-headers";
 import { authSessionKey, createSessionStorage } from "./session";
 import type { FlashData, SessionData } from "./session";
 import { serverTiming } from "./timing.server";
+import { switchWorkspaceFromLink } from "./workspace-switch";
 
 type ServerEnv = {
   Variables: Record<symbol, unknown>;
@@ -314,6 +315,13 @@ export default createHonoServer<ServerEnv>({
         ],
       })
     );
+
+    /**
+     * Select the workspace a link names (`?orgId=`) before the page loads.
+     * After protect(), so only a signed-in request with a valid session gets
+     * here on a private page.
+     */
+    server.use("*", switchWorkspaceFromLink());
   },
 });
 

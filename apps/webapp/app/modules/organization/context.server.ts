@@ -38,7 +38,14 @@ type SelectedOrganization = {
 
 type SelectedOrganizationCache = Map<string, Promise<SelectedOrganization>>;
 
-async function getSelectedOrganizationIdCookie(request: Request) {
+/**
+ * Reads the selected-workspace cookie of a request.
+ *
+ * @param request - The incoming request
+ * @returns The selected organization id, or a nullish value when the cookie
+ *   is absent or its signature does not verify
+ */
+export async function getSelectedOrganizationIdCookie(request: Request) {
   return parseCookie<SelectedOrganizationId>(
     selectedOrganizationIdCookie,
     request
