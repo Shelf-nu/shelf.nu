@@ -46,9 +46,19 @@ export const FLASH_NOTICE_COOKIE = "flash-notice";
 const MAX_TITLE_LENGTH = 120;
 const MAX_MESSAGE_LENGTH = 300;
 
-/** Shortens text to `max` characters, ending in `...` when it was cut. */
+/**
+ * Shortens text to at most `max` UTF-16 units, ending in `...` when it was
+ * cut. It cuts between code points, never inside a surrogate pair, because a
+ * lone surrogate makes `encodeURIComponent` throw.
+ */
 function fitWithin(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 3).trimEnd()}...` : text;
+  if (text.length <= max) return text;
+  let kept = "";
+  for (const character of text) {
+    if (kept.length + character.length > max - 3) break;
+    kept += character;
+  }
+  return `${kept.trimEnd()}...`;
 }
 
 /** A notice to show once on the next page. */

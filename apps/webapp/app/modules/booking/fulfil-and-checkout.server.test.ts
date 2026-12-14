@@ -57,8 +57,11 @@ vi.mock("~/modules/booking/out-of-service-guard.server", () => ({
 // a raw `SELECT … FOR UPDATE`, which the model-shaped stubs above cannot
 // answer; this module only has to take it, and the ordering it guarantees is
 // asserted below.
+// The draft re-check under the same lock has its own suite
+// (`utils.server.draft-lock.test.ts`); here the booking is not a draft.
 vi.mock("~/modules/booking/utils.server", () => ({
   lockBookingForStatusCheck: vi.fn().mockResolvedValue("RESERVED"),
+  assertNotOthersDraftUnderLock: vi.fn().mockResolvedValue(undefined),
 }));
 
 // why: the full fulfil flow, scan-to-add and progressive check-out each have

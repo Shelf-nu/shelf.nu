@@ -72,6 +72,20 @@ describe("a long notice", () => {
     expect(notice?.message?.endsWith("...")).toBe(true);
   });
 
+  it("never splits an emoji where it cuts", () => {
+    // 116 single units, then emoji (two units each) across the cut at 117.
+    const title = `${"T".repeat(116)}${"\u{1F600}".repeat(10)}`;
+
+    const header = serializeFlashNoticeCookie(
+      { title },
+      { secure: false, maxAgeSeconds: 60 }
+    );
+
+    expect(readFlashNotice(sentBack(header))?.title).toBe(
+      `${"T".repeat(116)}...`
+    );
+  });
+
   it("keeps a short notice exactly as it was", () => {
     const notice = {
       title: "Workspace switched",

@@ -78,10 +78,10 @@ const othersBooking: HeaderBooking = {
   approvedAt: null,
 };
 
-function callLoader() {
+function callLoader(url = "http://localhost/bookings/booking-1") {
   return loader(
     createLoaderArgs({
-      request: new Request("http://localhost/bookings/booking-1"),
+      request: new Request(url),
       params: { bookingId: "booking-1" },
       context: mockContext,
     })
@@ -197,5 +197,27 @@ describe("bookings.$bookingId layout loader: booking visibility", () => {
 
     expect(result.header.title).toBe(othersBooking.name);
     expect(JSON.stringify(result)).not.toContain(HOLDER_ID);
+  });
+});
+
+describe("bookings.$bookingId layout loader: a link naming a workspace", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    withBooking({});
+  });
+
+  it("serves the booking in the selected workspace and writes no cookie", async () => {
+    // Switching the workspace a link names belongs to the server middleware
+    // (`server/workspace-switch.ts`), which checks membership first. The
+    // loader never acts on `orgId` itself.
+    asRole(["ADMIN"]);
+
+    const result = await callLoader(
+      "http://localhost/bookings/booking-1?orgId=org-of-others"
+    );
+
+    expect(result).not.toBeInstanceOf(Response);
+    expect(result.booking.id).toBe("booking-1");
+    expect(rolesServer.requirePermission).toHaveBeenCalledTimes(1);
   });
 });

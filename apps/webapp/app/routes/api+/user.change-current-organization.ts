@@ -2,6 +2,7 @@ import { type ActionFunctionArgs, redirect, data } from "react-router";
 import { z } from "zod";
 import { db } from "~/database/db.server";
 import { setSelectedOrganizationIdCookie } from "~/modules/organization/context.server";
+import { isSelectableWorkspace } from "~/modules/organization/selectable-workspace";
 import { setCookie } from "~/utils/cookies.server";
 import { makeShelfError, ShelfError } from "~/utils/error";
 import { error, parseData, safeRedirect } from "~/utils/http.server";
@@ -42,7 +43,12 @@ export async function action({ context, request }: ActionFunctionArgs) {
       });
     }
 
-    if (membership.user.sso && membership.organization.type === "PERSONAL") {
+    if (
+      !isSelectableWorkspace({
+        isSsoUser: membership.user.sso,
+        organizationType: membership.organization.type,
+      })
+    ) {
       throw new ShelfError({
         cause: null,
         message: "SSO users cannot access personal workspaces.",

@@ -283,7 +283,10 @@ import type {
   ReservationEmailAsset,
   ReservationEmailModelRequest,
 } from "./constants";
-import { bookingDraftVisibilityClause } from "./draft-visibility";
+import {
+  bookingDraftVisibilityClause,
+  isOthersDraft,
+} from "./draft-visibility";
 import {
   assetReservedEmailContent,
   bookingApprovedEmailContent,
@@ -351,6 +354,7 @@ import {
   assertBookingIsOpen,
   assertBulkSelectionWithinOwnership,
   createBookingConflictConditions,
+  assertNotOthersDraftUnderLock,
   lockBookingForStatusCheck,
   touchBookingVersion,
   getBookingOwnershipScope,
@@ -1853,7 +1857,11 @@ export async function updateBasicBooking({
 > &
   Pick<Booking, "id" | "organizationId"> & {
     tags: { id: string }[];
-    userId?: User["id"];
+    /**
+     * The member making the edit. Someone else's draft is refused under the
+     * booking lock.
+     */
+    userId: User["id"];
     hints?: ClientHint;
   }) {
   try {
@@ -2020,6 +2028,14 @@ export async function updateBasicBooking({
     }
 
     const updatedBooking = await db.$transaction(async (tx) => {
+      // Someone else's draft, decided under the booking row lock this takes:
+      // the read above ran before the booking may have become a draft, and
+      // every field this writes is out of reach on someone else's draft.
+      await assertNotOthersDraftUnderLock(tx, {
+        bookingId: booking.id,
+        organizationId,
+        userId,
+      });
       // Dates and custodian are written only on a draft, decided from the read
       // above. Decided again on the locked row: a booking reserved (and maybe
       // approved) since then keeps the dates and custodian it was approved for.
@@ -2483,7 +2499,11 @@ export async function reserveBooking({
      */
     actorApprovalSetting: RolePolicy["bookings"]["approvalSetting"] | null;
     tags: { id: string }[];
-    userId?: User["id"];
+    /**
+     * The member reserving. Someone else's draft is refused under the booking
+     * lock.
+     */
+    userId: User["id"];
     /**
      * The caller's `access.bookings.seeAll`. A model-pool refusal names other
      * members' bookings only when it is true; absent means they stay unnamed.
@@ -2820,6 +2840,12 @@ export async function reserveBooking({
           additionalData: { bookingId: id, status: lockedStatus },
         });
       }
+      // Only the creator reserves a draft, decided under the same lock.
+      await assertNotOthersDraftUnderLock(tx, {
+        bookingId: id,
+        organizationId,
+        userId,
+      });
 
       /**
        * Eligibility, re-read through `tx` immediately before the status write.
@@ -4740,7 +4766,11 @@ export async function checkoutBooking({
   newEndDate?: Date | null;
   from?: Date | null;
   to?: Date | null;
-  userId?: string;
+  /**
+   * The member checking out. Someone else's draft is refused under the
+   * booking lock.
+   */
+  userId: string;
   /**
    * How and from where the check-out was made. Recorded on every
    * `BOOKING_CHECKED_OUT` event and said on the booking's activity line. The
@@ -5111,6 +5141,12 @@ export async function checkoutBooking({
           status: lockedStatus,
           operation: "check out",
           bookingId: id,
+        });
+        // Someone else's draft, decided under the same lock.
+        await assertNotOthersDraftUnderLock(tx, {
+          bookingId: id,
+          organizationId,
+          userId,
         });
 
         // An expired reservation re-dated to a new end later than the approved
@@ -5652,6 +5688,12 @@ export async function fulfilModelRequestsAndCheckout({
           bookingId,
           organizationId
         );
+        // Someone else's draft, decided under the same lock.
+        await assertNotOthersDraftUnderLock(tx, {
+          bookingId,
+          organizationId,
+          userId,
+        });
         // A pending request is refused under the lock, before the scan below
         // adds anything.
         await assertRequestApprovedWithinTx(tx, {
@@ -13207,7 +13249,11 @@ export async function updateBookingAssets({
    */
   assetIds: Asset["id"][];
   kitIds?: Kit["id"][];
-  userId?: User["id"];
+  /**
+   * The member making the change. Someone else's draft is refused under the
+   * booking lock, and the activity names them.
+   */
+  userId: User["id"];
   /** Optional map of assetId → quantity for standalone QUANTITY_TRACKED assets. Defaults to 1 for any asset not in the map. */
   quantities?: Record<string, number>;
   /**
@@ -13284,6 +13330,14 @@ export async function updateBookingAssets({
         bookingId: id,
       });
       assertCanAddBookingItems({ access, bookingStatus: lockedStatus });
+      // Someone else's draft, decided under the same lock: the caller's own
+      // check ran before this transaction, when the booking may not yet have
+      // been a draft.
+      await assertNotOthersDraftUnderLock(tx, {
+        bookingId: id,
+        organizationId,
+        userId,
+      });
 
       const slices = kitSlices ?? [];
 
@@ -14102,7 +14156,8 @@ function assertBookingsUnchangedSinceRead(
  * @param args.discardDraft - Accept a DRAFT and nothing else
  * @returns The archived booking
  * @throws {ShelfError} 404 when the booking is not in the workspace, 400 when
- *   its status cannot be archived through this entry point
+ *   its status cannot be archived through this entry point, 403 when a
+ *   discard targets a draft someone else created (or names no member)
  */
 export async function archiveBooking({
   id,
@@ -14110,6 +14165,10 @@ export async function archiveBooking({
   userId,
   discardDraft = false,
 }: Pick<Booking, "id" | "organizationId"> & {
+  /**
+   * The member archiving. Required for a discard: only the creator discards
+   * a draft, and a discard without a member is refused.
+   */
   userId?: string;
   discardDraft?: boolean;
 }) {
@@ -14123,6 +14182,8 @@ export async function archiveBooking({
           approvedAt: true,
           to: true,
           activeSchedulerReference: true,
+          // Read by the discard branch: only the creator may discard a draft.
+          creatorId: true,
         },
       })
       .catch((cause) => {
@@ -14150,6 +14211,20 @@ export async function archiveBooking({
           status: 400,
           shouldBeCaptured: false,
           message: "Only draft bookings can be discarded.",
+        });
+      }
+      // Someone else's draft is out of reach for every role, and a discard
+      // with no member cannot show it is the creator's. The write below also
+      // matches on the creator, so the check and the write cannot be split by
+      // a status change in between.
+      if (!userId || isOthersDraft({ booking, userId })) {
+        throw new ShelfError({
+          cause: null,
+          label,
+          title: "Not allowed",
+          status: 403,
+          shouldBeCaptured: false,
+          message: "This booking is a draft someone else created.",
         });
       }
     } else if (
@@ -14182,7 +14257,12 @@ export async function archiveBooking({
     const updatedBooking = await db.booking
       .update({
         // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: booking id already org-checked via findUniqueOrThrow({where:{id,organizationId}}) above; this is the write on that same proven id
-        where: { id: booking.id, status: booking.status },
+        where: {
+          id: booking.id,
+          status: booking.status,
+          // A discard archives only the caller's own draft.
+          ...(discardDraft ? { creatorId: userId } : {}),
+        },
         data: {
           status: BookingStatus.ARCHIVED,
           ...(archivedWithoutCheckin ? { archivedWithoutCheckin: true } : {}),
@@ -14245,7 +14325,8 @@ export async function cancelBooking({
   cancellationReason,
 }: Pick<Booking, "id" | "organizationId"> & {
   hints: ClientHint;
-  userId?: string;
+  /** The member cancelling; the draft rule is re-checked for them under the lock. */
+  userId: User["id"];
   cancellationReason?: string;
 }) {
   try {
@@ -14330,6 +14411,13 @@ export async function cancelBooking({
         }),
         [bookingFound]
       );
+      // The check above lets RESERVED to DRAFT through, so the draft rule is
+      // asked again here, under the same lock.
+      await assertNotOthersDraftUnderLock(tx, {
+        bookingId: bookingFound.id,
+        organizationId,
+        userId,
+      });
       // What this cancel hands back was decided from the slices read before
       // the transaction; refuse when one joined since.
       await assertNoSliceAddedSinceRead(tx, {
@@ -16828,6 +16916,12 @@ export async function removeAssets({
       // the transaction, so the booking row is locked before any slice, the
       // same order a check-out takes them in.
       await touchBookingVersion(tx, { bookingId: id, organizationId });
+      // Someone else's draft, decided under that lock.
+      await assertNotOthersDraftUnderLock(tx, {
+        bookingId: id,
+        organizationId,
+        userId,
+      });
 
       // Read the source booking's status under the SAME tx snapshot used by
       // `bookingAsset.deleteMany` below. Doing it inside the tx removes the
@@ -17476,16 +17570,18 @@ export async function assertBookingDeleteConfirmed({
  *
  * @param booking - Org-scoped booking identifier
  * @param hints - Client hints used to format email subject lines and times
- * @param userId - Optional editor user id, used to skip notifying the actor
+ * @param userId - The member deleting: the draft rule is re-checked for them
+ *          under the booking lock, and they are not notified of their own act
  * @returns The deleted booking row (with the includes needed for email
  *          rendering and the post-tx caller).
- * @throws {ShelfError} 404 if the booking does not exist; otherwise wraps any
- *          underlying Prisma/email failure.
+ * @throws {ShelfError} 404 if the booking does not exist; 403 when it is a
+ *          draft someone else created; otherwise wraps any underlying
+ *          Prisma/email failure.
  */
 export async function deleteBooking(
   booking: Pick<Booking, "id" | "organizationId">,
   hints: ClientHint,
-  userId?: string
+  userId: User["id"]
 ) {
   const { id, organizationId } = booking;
   const currentBooking = await db.booking.findUnique({
@@ -17550,6 +17646,12 @@ export async function deleteBooking(
      * atomicity rationale.
      */
     const b = await db.$transaction(async (tx) => {
+      // Locks the row, so the draft rule cannot change before the delete.
+      await assertNotOthersDraftUnderLock(tx, {
+        bookingId: id,
+        organizationId,
+        userId,
+      });
       const deleted = await tx.booking.delete({
         where: { id, organizationId },
         include: {
@@ -20441,6 +20543,12 @@ async function addScannedAssetsToBookingWithinTx(
     status: scanTargetStatus,
     operation: "add scanned items to",
     bookingId,
+  });
+  // Someone else's draft, decided under the same lock.
+  await assertNotOthersDraftUnderLock(tx, {
+    bookingId,
+    organizationId,
+    userId,
   });
   if (callerAccess) {
     assertCanAddBookingItems({

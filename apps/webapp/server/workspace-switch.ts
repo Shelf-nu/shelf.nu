@@ -28,6 +28,7 @@ import {
   getSelectedOrganizationIdCookie,
   setSelectedOrganizationIdCookie,
 } from "~/modules/organization/context.server";
+import { isSelectableWorkspace } from "~/modules/organization/selectable-workspace";
 import { env } from "~/utils/env";
 import { ShelfError } from "~/utils/error";
 import { serializeFlashNoticeCookie } from "~/utils/flash-notice";
@@ -100,9 +101,11 @@ export function workspaceSwitchTarget(
   const isDataRequest = normalized.endsWith(SINGLE_FETCH_SUFFIX);
   let path = url.pathname.replace(/^\/+/, "/");
   if (isDataRequest) {
-    // The suffix is cut from the path as sent. A spelling that only decodes
-    // to `.data` is not one the client makes, so it is left alone.
-    if (!path.toLowerCase().endsWith(SINGLE_FETCH_SUFFIX)) return null;
+    // The suffix is cut from the path as sent, matched case-sensitively as
+    // React Router matches it. Any other spelling (`.DATA`, or one that only
+    // decodes to `.data`) is not a request the client makes, so it is left
+    // alone rather than answered with a redirect only single fetch reads.
+    if (!path.endsWith(SINGLE_FETCH_SUFFIX)) return null;
     path = path.slice(0, -SINGLE_FETCH_SUFFIX.length);
     // Single fetch asks for the index page's data at `/_root.data`.
     if (normalizeRequestPath(path) === "/_root") path = "/";
@@ -258,7 +261,8 @@ export function workspaceSwitchedNotice({
  * - Already has that workspace selected: redirected to the same path and
  *   query without the parameter. Nothing is written. The selected-workspace
  *   cookie is signed, so it proves the workspace is theirs without a query.
- * - A member with another workspace selected, opening the page (see
+ * - A member who may select that workspace (see `isSelectableWorkspace`),
+ *   with another workspace selected, opening the page (see
  *   {@link isTopLevelNavigation}): the selected-workspace cookie is set, a
  *   notice naming the workspace is left for the next app page (a cookie the
  *   browser reads once, see `~/utils/flash-notice`), and the browser is
@@ -271,7 +275,8 @@ export function workspaceSwitchedNotice({
  *   whether or not the person is a member. Nothing is written and nothing is
  *   looked up. The browser discards the answer and asks again, as a
  *   navigation, when the person opens the link.
- * - Anything else (not a member, or a request that is neither a navigation,
+ * - Anything else (not a member, a workspace the person may not select such
+ *   as an SSO user's personal one, or a request that is neither a navigation,
  *   a speculative load nor a data request, such as an image): passes through
  *   with the parameter in place.
  *
@@ -322,9 +327,20 @@ export function switchWorkspaceFromLink() {
       } else {
         const membership = await db.userOrganization.findFirst({
           where: { userId: auth.userId, organizationId },
-          select: { organization: { select: { name: true } } },
+          select: {
+            organization: { select: { name: true, type: true } },
+            user: { select: { sso: true } },
+          },
         });
-        if (membership) {
+        // A workspace the workspace context would not keep selected (an SSO
+        // user's personal one) is treated like one the person is not in.
+        if (
+          membership &&
+          isSelectableWorkspace({
+            isSsoUser: membership.user.sso,
+            organizationType: membership.organization.type,
+          })
+        ) {
           answer = "switch";
           // Only a navigation writes the cookie, and every write is announced.
           if (isNavigation) {

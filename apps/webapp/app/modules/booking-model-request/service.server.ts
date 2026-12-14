@@ -49,7 +49,10 @@ import type { ExtendedPrismaClient } from "~/database/db.server";
 import { db } from "~/database/db.server";
 import type { ModelReservationShortfall } from "~/modules/asset/archive-shortfall";
 import { applyRequestGrowthRule } from "~/modules/booking/request-change.server";
-import { touchBookingVersion } from "~/modules/booking/utils.server";
+import {
+  assertNotOthersDraftUnderLock,
+  touchBookingVersion,
+} from "~/modules/booking/utils.server";
 import {
   canEditModelReservations,
   getReservationCeiling,
@@ -3024,6 +3027,12 @@ export async function upsertBookingModelRequest({
 
     const result = await db.$transaction(async (tx) => {
       await touchBookingVersion(tx, { bookingId, organizationId });
+      // Someone else's draft, decided under the lock just taken.
+      await assertNotOthersDraftUnderLock(tx, {
+        bookingId,
+        organizationId,
+        userId,
+      });
       return writeBookingModelRequestInTx(tx, {
         bookingId,
         assetModelId,
@@ -3207,6 +3216,12 @@ export async function upsertBookingModelRequests({
     return await db.$transaction(
       async (tx) => {
         await touchBookingVersion(tx, { bookingId, organizationId });
+        // Someone else's draft, decided under the lock just taken.
+        await assertNotOthersDraftUnderLock(tx, {
+          bookingId,
+          organizationId,
+          userId,
+        });
         /**
          * Locks first, then the read they protect.
          *
@@ -3387,6 +3402,12 @@ export async function reserveModelsUpToAvailability({
       const batchReduced = await db.$transaction(
         async (tx) => {
           await touchBookingVersion(tx, { bookingId, organizationId });
+          // Someone else's draft, decided under the lock just taken.
+          await assertNotOthersDraftUnderLock(tx, {
+            bookingId,
+            organizationId,
+            userId,
+          });
           const booking = await tx.booking.findUnique({
             where: { id: bookingId, organizationId },
             select: { from: true, to: true },
@@ -3516,6 +3537,12 @@ export async function removeBookingModelRequest({
      */
     const cancelled = await db.$transaction(async (tx) => {
       await touchBookingVersion(tx, { bookingId, organizationId });
+      // Someone else's draft, decided under the lock just taken.
+      await assertNotOthersDraftUnderLock(tx, {
+        bookingId,
+        organizationId,
+        userId,
+      });
       const booking = await tx.booking.findUnique({
         where: { id: bookingId, organizationId },
         select: { id: true, status: true },

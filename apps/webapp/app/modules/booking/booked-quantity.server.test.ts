@@ -34,6 +34,10 @@ const tx = {
   bookingAsset: { findUnique: vi.fn(), update: vi.fn() },
   // why: a changed amount moves the booking's version (`updatedAt`) first.
   booking: { updateMany: vi.fn() },
+  // why: the draft rule is re-read under the booking lock with a raw
+  // `SELECT ... FOR UPDATE`; the row it returns is the booking's status and
+  // creator.
+  $queryRaw: vi.fn(),
 };
 
 // why: whether a raised amount clears an approval is decided by the
@@ -117,6 +121,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   tx.bookingAsset.findUnique.mockReset();
   tx.bookingAsset.update.mockReset().mockResolvedValue({});
+  // The caller's own reserved booking, unless a case says otherwise.
+  tx.$queryRaw
+    .mockReset()
+    .mockResolvedValue([{ status: "RESERVED", creatorId: "user-1" }]);
   vi.mocked(db.$transaction).mockImplementation(((
     callback: (client: typeof tx) => unknown
   ) => callback(tx)) as never);
@@ -182,6 +190,30 @@ describe("setStandaloneBookedQuantities", () => {
     ).toBeLessThan(
       vi.mocked(lockAssetForQuantityUpdate).mock.invocationCallOrder[0]
     );
+  });
+
+  it("refuses a booking that became someone else's draft before the lock", async () => {
+    slicesHold({ "slice-a": { quantity: 2 } });
+    tx.$queryRaw.mockResolvedValue([
+      { status: "DRAFT", creatorId: "someone-else" },
+    ]);
+
+    await expect(
+      setStandaloneBookedQuantities({ ...SCOPE, changes: [change("a", 5)] })
+    ).rejects.toMatchObject({ status: 403 });
+    expect(tx.bookingAsset.update).not.toHaveBeenCalled();
+  });
+
+  it("lets the creator change their own draft", async () => {
+    slicesHold({ "slice-a": { quantity: 2 } });
+    tx.$queryRaw.mockResolvedValue([{ status: "DRAFT", creatorId: "user-1" }]);
+
+    await setStandaloneBookedQuantities({
+      ...SCOPE,
+      changes: [change("a", 5)],
+    });
+
+    expect(tx.bookingAsset.update).toHaveBeenCalledTimes(1);
   });
 
   it("measures against the amount read under the lock, not a caller snapshot", async () => {

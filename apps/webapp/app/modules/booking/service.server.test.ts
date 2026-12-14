@@ -825,6 +825,27 @@ const mockCreateBookingParams = {
 };
 
 /**
+ * Answers the booking row locks for a booking in `status` created by
+ * `creatorId`: the status lock reads `{ status }`, the draft re-check reads
+ * `{ status, creatorId }`.
+ *
+ * why: both are raw `SELECT ... FOR UPDATE` reads on one `$queryRaw` stub, so
+ * the answer is routed on the statement. The answer persists for every read
+ * that follows; a case that needs a different answer queues `Once` answers,
+ * which are used first.
+ */
+function answerBookingLocks(status: BookingStatus, creatorId: string) {
+  vitest
+    .mocked(db.$queryRaw)
+    .mockImplementation(((strings: TemplateStringsArray) =>
+      Promise.resolve(
+        strings.join("").includes('"creatorId"')
+          ? [{ status, creatorId }]
+          : [{ status }]
+      )) as never);
+}
+
+/**
  * Points the custodian guard (`teamMember.findFirst`) at fixed team member
  * rows: each id maps to the user it is linked to, `null` for a non-registered
  * member. The booking services read the custodian user from this row.
@@ -2501,10 +2522,9 @@ describe("updateBasicBooking", () => {
       "team-member-1": "user-1",
       "team-member-2": "user-2",
     });
-    // The row lock reads the booking as the tests' snapshot has it: a draft.
-    vitest
-      .mocked(db.$queryRaw)
-      .mockResolvedValue([{ status: BookingStatus.DRAFT }]);
+    // The row locks read the booking as the tests' snapshot has it: a draft,
+    // created by the member editing it.
+    answerBookingLocks(BookingStatus.DRAFT, "editor-1");
   });
 
   it("refuses a draft-only edit when the booking left DRAFT before the write", async () => {
@@ -2528,6 +2548,26 @@ describe("updateBasicBooking", () => {
     expect(db.booking.update).not.toHaveBeenCalled();
   });
 
+  it("refuses an edit once the booking has become someone else's draft", async () => {
+    expect.assertions(2);
+    // Read as RESERVED, then reverted to a draft another member created
+    // before the write locked the row.
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue({
+      id: "booking-1",
+      status: BookingStatus.RESERVED,
+      custodianUserId: "user-1",
+      name: "Old Name",
+      tags: [],
+    });
+    answerBookingLocks(BookingStatus.DRAFT, "someone-else");
+
+    await expect(
+      updateBasicBooking(mockUpdateBookingParams)
+    ).rejects.toMatchObject({ status: 403 });
+    expect(db.booking.update).not.toHaveBeenCalled();
+  });
+
   const mockUpdateBookingParams = {
     id: "booking-1",
     organizationId: "org-1",
@@ -2537,6 +2577,7 @@ describe("updateBasicBooking", () => {
     to: new Date("2024-02-01T17:00:00Z"),
     custodianTeamMemberId: "team-member-2",
     tags: [{ id: "tag-1" }, { id: "tag-2" }],
+    userId: "editor-1",
   };
 
   it("cannot be used to inject a Markdoc tag via the booking name", async () => {
@@ -3172,6 +3213,31 @@ describe("updateBookingAssets", () => {
     }
   );
 
+  it("refuses an admin once the booking has become someone else's draft", async () => {
+    // The route checked the draft rule on an unlocked read; by the time the
+    // write locks the row the booking was reverted to a draft another member
+    // created. Someone else's draft is out of reach for every role, so the add
+    // refuses before any write.
+    // why: two raw reads run under the lock (status, then status and creator);
+    // answer both once with the reverted draft.
+    (db.$queryRaw as ReturnType<typeof vitest.fn>)
+      .mockResolvedValueOnce([{ status: BookingStatus.DRAFT }])
+      .mockResolvedValueOnce([
+        { status: BookingStatus.DRAFT, creatorId: "someone-else" },
+      ]);
+
+    await expect(
+      updateBookingAssets({
+        id: "booking-1",
+        organizationId: "org-1",
+        access: accessFor([OrganizationRoles.ADMIN]),
+        assetIds: ["asset-1"],
+        userId: "user-1",
+      })
+    ).rejects.toMatchObject({ status: 403 });
+    expect(db.asset.findMany).not.toHaveBeenCalled();
+  });
+
   /**
    * The booking activity feed must record one add as ONE event.
    *
@@ -3287,6 +3353,7 @@ describe("updateBookingAssets", () => {
     organizationId: "org-1",
     assetIds: ["asset-1", "asset-2"],
     access: accessFor([OrganizationRoles.ADMIN]),
+    userId: "user-1",
   };
 
   it("should update booking assets successfully for DRAFT booking", async () => {
@@ -3551,6 +3618,7 @@ describe("updateBookingAssets", () => {
       id: "booking-1",
       organizationId: "org-1",
       access: accessFor([OrganizationRoles.ADMIN]),
+      userId: "user-1",
       // No standalone assets — this mirrors a kit-add submission.
       assetIds: [] as string[],
       // `kitIds` is always passed on the kit-add path; it skips the
@@ -3658,6 +3726,7 @@ describe("updateBookingAssets", () => {
       kitSlices: [
         { assetId: "asset-1", assetKitId: "ak-1", kitId: "kit-1", quantity: 1 },
       ],
+      userId: "user-1",
     });
 
     // The kit-driven raw INSERT must NOT run for the skipped slice — no
@@ -3695,6 +3764,7 @@ describe("updateBookingAssets", () => {
       access: accessFor([OrganizationRoles.ADMIN]),
       assetIds: [QT_ASSET_ID],
       quantities: { [QT_ASSET_ID]: 7 },
+      userId: "user-1",
     };
 
     /**
@@ -4348,9 +4418,9 @@ describe("reserveBooking", () => {
     db.bookingAsset.findFirst.mockResolvedValue(null);
     //@ts-expect-error missing vitest type
     db.bookingModelRequest.count.mockResolvedValue(1);
-    // The row lock reads the booking still DRAFT: nothing reserved it since.
-    //@ts-expect-error missing vitest type
-    db.$queryRaw.mockResolvedValue([{ status: "DRAFT" }]);
+    // The row locks read the booking still DRAFT, nothing reserved it since,
+    // and created by the member reserving it.
+    answerBookingLocks(BookingStatus.DRAFT, "user-1");
     stubCustodianTeamMembers({ "team-1": "user-1" });
   });
 
@@ -4425,6 +4495,7 @@ describe("reserveBooking", () => {
     alertsOrgOnReservation: false,
     actorApprovalSetting: "none" as const,
     tags: [],
+    userId: "user-1",
   };
 
   /**
@@ -4571,6 +4642,8 @@ describe("reserveBooking", () => {
 
       it("lands a Base reservation as a pending request", async () => {
         // why: the actor's role picks the switch; Base is gated here.
+        // The draft being reserved is the actor's own.
+        answerBookingLocks(BookingStatus.DRAFT, "user-2");
         await reserveBooking({
           ...mockReserveParams,
           alertsOrgOnReservation: true,
@@ -4612,6 +4685,8 @@ describe("reserveBooking", () => {
           requireApprovalForSelfService: fresh.requireApprovalForSelfService,
         });
 
+        // The draft being reserved is the actor's own.
+        answerBookingLocks(BookingStatus.DRAFT, "user-2");
         await reserveBooking({
           ...mockReserveParams,
           alertsOrgOnReservation: true,
@@ -4632,6 +4707,8 @@ describe("reserveBooking", () => {
       });
 
       it("approves an administrator's own reservation in the same write", async () => {
+        // The draft being reserved is the actor's own.
+        answerBookingLocks(BookingStatus.DRAFT, "admin-1");
         await reserveBooking({
           ...mockReserveParams,
           alertsOrgOnReservation: false,
@@ -4667,6 +4744,8 @@ describe("reserveBooking", () => {
           requireApprovalForSelfService: false,
         });
 
+        // The draft being reserved is the actor's own.
+        answerBookingLocks(BookingStatus.DRAFT, "user-2");
         await reserveBooking({
           ...mockReserveParams,
           alertsOrgOnReservation: true,
@@ -5804,6 +5883,7 @@ describe("checkoutBooking", () => {
     hints: mockClientHints,
     from: futureFromDate,
     to: futureToDate,
+    userId: "user-1",
   };
 
   it("aborts checkout and performs no writes when an attached asset is not in the caller's org", async () => {
@@ -10418,11 +10498,57 @@ describe("archiveBooking", () => {
       discardDraft: true,
     });
 
-    // A discarded draft never went out, so return reports must skip it.
+    // A discarded draft never went out, so return reports must skip it. The
+    // write also matches the creator, so a draft that changed hands between
+    // the read and the write is not archived.
     expect(db.booking.update).toHaveBeenCalledWith({
-      where: { id: "booking-1", status: BookingStatus.DRAFT },
+      where: {
+        id: "booking-1",
+        status: BookingStatus.DRAFT,
+        creatorId: "user-1",
+      },
       data: { status: BookingStatus.ARCHIVED, archivedWithoutCheckin: true },
     });
+  });
+
+  it("refuses a discard that names no member", async () => {
+    expect.assertions(2);
+
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue({
+      ...mockBookingData,
+      status: BookingStatus.DRAFT,
+    });
+
+    await expect(
+      archiveBooking({
+        id: "booking-1",
+        organizationId: "org-1",
+        discardDraft: true,
+      })
+    ).rejects.toMatchObject({ status: 403 });
+    expect(db.booking.update).not.toHaveBeenCalled();
+  });
+
+  it("refuses to discard a draft someone else created", async () => {
+    expect.assertions(2);
+
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue({
+      ...mockBookingData,
+      status: BookingStatus.DRAFT,
+      creatorId: "someone-else",
+    });
+
+    await expect(
+      archiveBooking({
+        id: "booking-1",
+        organizationId: "org-1",
+        userId: "user-1",
+        discardDraft: true,
+      })
+    ).rejects.toMatchObject({ status: 403 });
+    expect(db.booking.update).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -10487,6 +10613,7 @@ describe("cancelBooking", () => {
       id: "booking-1",
       organizationId: "org-1",
       hints: mockClientHints,
+      userId: "user-1",
     });
 
     expect(db.booking.update).toHaveBeenCalledWith({
@@ -10519,8 +10646,40 @@ describe("cancelBooking", () => {
         id: mockBooking.id,
         organizationId: "org-1",
         hints: mockClientHints,
+        userId: "user-1",
       })
     ).rejects.toMatchObject({ status: 400 });
+    expect(db.booking.update).not.toHaveBeenCalled();
+  });
+
+  it("refuses a booking that became someone else's draft since it was read", async () => {
+    // Read as RESERVED; under the lock it is a draft another member created.
+    // Moving to DRAFT keeps the booking on the same side (not checked out),
+    // so only the draft re-check refuses it.
+    const mockBooking = {
+      ...mockBookingData,
+      status: BookingStatus.RESERVED,
+      bookingAssets: [],
+    };
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue(mockBooking);
+    vitest
+      .mocked(db.$queryRaw)
+      .mockResolvedValueOnce([
+        { id: mockBooking.id, status: BookingStatus.DRAFT },
+      ])
+      .mockResolvedValueOnce([
+        { status: BookingStatus.DRAFT, creatorId: "someone-else" },
+      ]);
+
+    await expect(
+      cancelBooking({
+        id: mockBooking.id,
+        organizationId: "org-1",
+        hints: mockClientHints,
+        userId: "user-1",
+      })
+    ).rejects.toMatchObject({ status: 403 });
     expect(db.booking.update).not.toHaveBeenCalled();
   });
 
@@ -10536,6 +10695,7 @@ describe("cancelBooking", () => {
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
+        userId: "user-1",
       })
     ).rejects.toThrow(ShelfError);
   });
@@ -10632,6 +10792,7 @@ describe("cancelBooking", () => {
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
+        userId: "user-1",
       });
 
       const queryRaw = vitest.mocked(db.$queryRaw);
@@ -10693,6 +10854,7 @@ describe("cancelBooking", () => {
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
+        userId: "user-1",
       });
 
       // Per-asset terminal write keeps CHECKED_OUT. NOT the blanket
@@ -10746,6 +10908,7 @@ describe("cancelBooking", () => {
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
+        userId: "user-1",
       });
 
       expect(db.asset.updateMany).toHaveBeenCalledWith({
@@ -10798,6 +10961,7 @@ describe("cancelBooking", () => {
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
+        userId: "user-1",
       });
 
       expect(db.asset.updateMany).toHaveBeenCalledWith({
@@ -10828,6 +10992,31 @@ describe("deleteBooking", () => {
     );
 
     expect(db.booking.findUnique).toHaveBeenCalled();
+  });
+
+  it("refuses a booking that became someone else's draft since it was read", async () => {
+    expect.assertions(2);
+
+    //@ts-expect-error missing vitest type
+    db.booking.findUnique.mockResolvedValue({
+      ...mockBookingData,
+      status: BookingStatus.RESERVED,
+    });
+    // why: the draft re-check is the one raw read before the delete.
+    vitest
+      .mocked(db.$queryRaw)
+      .mockResolvedValueOnce([
+        { status: BookingStatus.DRAFT, creatorId: "someone-else" },
+      ] as never);
+
+    await expect(
+      deleteBooking(
+        { id: "booking-1", organizationId: "org-1" },
+        mockClientHints,
+        "user-1"
+      )
+    ).rejects.toMatchObject({ status: 403 });
+    expect(db.booking.delete).not.toHaveBeenCalled();
   });
 
   // why: bug #99 — deleting an ONGOING/OVERDUE booking previously routed
@@ -15578,6 +15767,23 @@ describe("removeAssets", () => {
       userId: "user-1",
       organizationId: "org-1",
     };
+
+    it("refuses once the booking has become someone else's draft", async () => {
+      expect.assertions(2);
+      nothingRemains(BookingStatus.DRAFT);
+      // why: the draft re-check is the one raw read here; answered once with
+      // a draft another member created.
+      vitest
+        .mocked(db.$queryRaw)
+        .mockResolvedValueOnce([
+          { status: BookingStatus.DRAFT, creatorId: "someone-else" },
+        ] as never);
+
+      await expect(
+        removeAssets({ booking: emptyingBooking, ...baseArgs })
+      ).rejects.toMatchObject({ status: 403 });
+      expect(db.bookingAsset.deleteMany).not.toHaveBeenCalled();
+    });
 
     it("refuses when the booking is RESERVED", async () => {
       expect.assertions(1);
@@ -24521,6 +24727,7 @@ describe("cancelBooking — handled validation (SHELF-WEBAPP-222)", () => {
         id: "booking-1",
         organizationId: "org-1",
         hints: { timeZone: "UTC", locale: "en-US" } as never,
+        userId: "user-1",
       });
     } catch (error) {
       thrown = error;
@@ -26297,6 +26504,7 @@ describe("model reservation guard — write paths", () => {
       alertsOrgOnReservation: false,
       actorApprovalSetting: "none" as const,
       tags: [],
+      userId: "user-1",
     };
 
     /** A draft holding one standalone unit and one kit-driven unit. */

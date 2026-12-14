@@ -2,6 +2,7 @@ import { AssetStatus, AssetType, BookingStatus } from "@prisma/client";
 import type { Asset, Booking, Prisma, User } from "@prisma/client";
 import { DateTime } from "luxon";
 import { redirect } from "react-router";
+import { isOthersDraft } from "~/modules/booking/draft-visibility";
 import { isBookingPendingApproval } from "~/utils/bookings";
 import type { ErrorLabel } from "~/utils/error";
 import { ShelfError } from "~/utils/error";
@@ -1109,6 +1110,64 @@ export async function lockBookingForStatusCheck(
   }
 
   return rows[0].status;
+}
+
+/**
+ * Refuses a write to someone else's draft, decided under the booking row lock.
+ *
+ * Routes check the draft rule (`isOthersDraft`) on a read before their write
+ * transaction opens. A booking can still turn into a draft between that read
+ * and the write (`revertBookingToDraft` moves RESERVED back to DRAFT), so a
+ * service that writes to a booking a member chose by id re-reads the status
+ * and creator here, under `FOR UPDATE`, inside its own transaction. The lock
+ * is held until commit, so the answer cannot change before the write lands.
+ * A service whose locked status rule already refuses every draft (partial
+ * check-out, approve, extend) needs no second check.
+ *
+ * A missing or cross-org booking is left to the caller's own not-found
+ * handling: this only ever refuses someone else's draft.
+ *
+ * **Must be called inside a `db.$transaction()` interactive transaction**,
+ * before the writes it protects.
+ *
+ * @param tx - Prisma interactive transaction client
+ * @param args.bookingId - The booking about to be written
+ * @param args.organizationId - Caller's validated organization; scopes the lock
+ * @param args.userId - The member making the change
+ * @throws {ShelfError} 403 when the locked booking is a draft someone else created
+ */
+export async function assertNotOthersDraftUnderLock(
+  tx: RawQueryClient,
+  {
+    bookingId,
+    organizationId,
+    userId,
+  }: {
+    bookingId: Booking["id"];
+    organizationId: Booking["organizationId"];
+    userId: User["id"];
+  }
+): Promise<void> {
+  // `status` and `creatorId` carry no `@map`, so the Prisma field names ARE
+  // the column names here, checked against the schema per the raw-SQL rule.
+  const rows = await tx.$queryRaw<
+    { status: BookingStatus; creatorId: Booking["creatorId"] }[]
+  >`
+    SELECT status, "creatorId" FROM "Booking" WHERE id = ${bookingId} AND "organizationId" = ${organizationId} FOR UPDATE
+  `;
+
+  const booking = rows?.[0];
+  if (booking && isOthersDraft({ booking, userId })) {
+    throw new ShelfError({
+      cause: null,
+      title: "Not allowed",
+      message: "This booking is a draft someone else created.",
+      additionalData: { bookingId, userId },
+      label,
+      status: 403,
+      shouldBeCaptured: false,
+    });
+  }
 }
 
 /**
