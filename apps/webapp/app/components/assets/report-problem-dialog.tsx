@@ -8,8 +8,10 @@
  * arrived.
  *
  * The form is sent as multipart, photos under {@link PHOTO_FIELD}. The photo
- * limits the server enforces are checked here first, so a report the server
- * would refuse for its photos is never uploaded.
+ * count, the image type and the size per photo are checked here first, which
+ * saves the upload in the common cases. The server still has the last word: it
+ * refuses a file it cannot decode (a BMP picked past the file filter, say),
+ * and that refusal shows in the dialog like any other.
  *
  * @see {@link file://../../routes/_layout+/assets.$assetId.report-problem.tsx}
  * @see {@link file://../../modules/problem-report/photos.server.ts}
