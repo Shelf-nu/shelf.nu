@@ -71,6 +71,11 @@ import { getPrimaryLocation, isQuantityTracked } from "~/modules/asset/utils";
 import type { PickerAssetMeta } from "~/modules/kit/picker-meta.server";
 import { getKitPickerMeta } from "~/modules/kit/picker-meta.server";
 import {
+  defaultKitQuantity,
+  quantitiesToSubmit,
+  shownKitQuantity,
+} from "~/modules/kit/picker-quantities";
+import {
   getBookingImpactForAssetKits,
   updateKitAssets,
 } from "~/modules/kit/service.server";
@@ -402,6 +407,17 @@ export default function ManageAssetsInKit() {
     });
   }, []);
 
+  /** What the form submits: what each selected row shows. */
+  const submittedQuantities = useMemo(
+    () =>
+      quantitiesToSubmit({
+        selected: selectedBulkItems,
+        quantities,
+        initialKitQuantities,
+      }),
+    [selectedBulkItems, quantities, initialKitQuantities]
+  );
+
   /** Compute the set of qty-tracked assets where the user changed qty
    *  for an asset that's still in the kit. Used to surface the
    *  in-custody info-box warning describing the operator-side delta.
@@ -626,12 +642,10 @@ export default function ManageAssetsInKit() {
             if (isCurrentlySelected) {
               removeQuantity(item.id);
             } else if (item.type === AssetType.QUANTITY_TRACKED) {
-              const meta = item.pickerMeta;
-              const fallbackMax =
-                meta?.maxAllowedForThisKit ?? item.quantity ?? 1;
-              const initial =
-                initialKitQuantities[item.id] ?? Math.max(1, fallbackMax);
-              handleQuantityChange(item.id, initial);
+              handleQuantityChange(
+                item.id,
+                defaultKitQuantity(item, initialKitQuantities)
+              );
             }
 
             updateItem(item);
@@ -680,13 +694,14 @@ export default function ManageAssetsInKit() {
                 value={asset.id}
               />
             ))}
-            {/* JSON-encoded `Record<assetId, quantity>` — picker writes
-                one entry per selected QUANTITY_TRACKED asset. INDIVIDUAL
-                rows are absent and the service falls back to qty=1. */}
+            {/* JSON-encoded `Record<assetId, quantity>`: one entry per
+                selected QUANTITY_TRACKED asset, equal to what its row shows,
+                however it was ticked. INDIVIDUAL rows are absent and the
+                service uses 1. */}
             <input
               type="hidden"
               name="assetQuantities"
-              value={JSON.stringify(quantities)}
+              value={JSON.stringify(submittedQuantities)}
             />
 
             <AlertDialog>
@@ -852,8 +867,7 @@ const RowComponent = ({
    */
   const showQtyInput = isQty && isSelected && !!item.pickerMeta;
   const meta = item.pickerMeta;
-  const currentValue =
-    quantities[item.id] ?? meta?.maxAllowedForThisKit ?? item.quantity ?? 1;
+  const currentValue = shownKitQuantity(item, quantities, initialKitQuantities);
   const max = meta?.maxAllowedForThisKit ?? item.quantity ?? Infinity;
   const initialInThisKit = initialKitQuantities[item.id] ?? 0;
   const otherKits = meta?.inOtherKits ?? [];

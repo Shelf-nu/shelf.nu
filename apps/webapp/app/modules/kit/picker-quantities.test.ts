@@ -1,0 +1,60 @@
+import { describe, expect, it } from "vitest";
+
+import { quantitiesToSubmit, shownKitQuantity } from "./picker-quantities";
+
+const bulbs = {
+  id: "bulbs",
+  type: "QUANTITY_TRACKED",
+  quantity: 20,
+  pickerMeta: { maxAllowedForThisKit: 2 },
+};
+
+describe("quantitiesToSubmit", () => {
+  it("submits what the row shows for a row ticked by its checkbox", () => {
+    // The checkbox records no quantity; the row shows 2 of 20.
+    const submitted = quantitiesToSubmit({
+      selected: [bulbs],
+      quantities: {},
+      initialKitQuantities: {},
+    });
+
+    expect(submitted).toEqual({ bulbs: 2 });
+    expect(shownKitQuantity(bulbs, {}, {})).toBe(2);
+  });
+
+  it("keeps the operator's entry and the kit's current quantity", () => {
+    const pens = { id: "pens", type: "QUANTITY_TRACKED", quantity: 50 };
+
+    const submitted = quantitiesToSubmit({
+      selected: [bulbs, pens],
+      quantities: { bulbs: 1 },
+      initialKitQuantities: { pens: 7 },
+    });
+
+    expect(submitted).toEqual({ bulbs: 1, pens: 7 });
+  });
+
+  it("leaves out individual assets and rows no longer selected", () => {
+    const camera = { id: "camera", type: "INDIVIDUAL" };
+
+    const submitted = quantitiesToSubmit({
+      selected: [camera],
+      quantities: { bulbs: 2 },
+      initialKitQuantities: {},
+    });
+
+    expect(submitted).toEqual({});
+  });
+
+  it("never submits less than 1", () => {
+    const empty = { ...bulbs, pickerMeta: { maxAllowedForThisKit: 0 } };
+
+    expect(
+      quantitiesToSubmit({
+        selected: [empty],
+        quantities: {},
+        initialKitQuantities: {},
+      })
+    ).toEqual({ bulbs: 1 });
+  });
+});
