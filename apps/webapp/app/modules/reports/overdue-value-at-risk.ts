@@ -4,7 +4,7 @@
  * The Overdue Items report (R6) shows it per booking and sums it in its hero
  * KPI, so both read it from here. Its asset counts (the row's Assets column
  * and the Assets Outstanding KPI) read the same units still out: a slice is
- * back only once every unit it sent came back.
+ * settled only once every unit it sent is accounted for.
  *
  * - A quantity-tracked slice is at risk for the units it still has out, from
  *   `computeUnitsStillOutBySlice`: what left (its checkout sessions, its
@@ -64,22 +64,27 @@ export type OverdueBookingSummary = {
   /** The value of the units still out. */
   valueAtRisk: number;
   /**
-   * Slices not back: those with a unit still out, and those that never left.
-   * The booking is overdue, so a slice it never sent out is still owed.
+   * Slices not settled: those with a unit still out, and those that never
+   * left. The booking is overdue, so a slice it never sent out is still owed.
    */
   slicesOutstanding: number;
-  /** Slices that went out and have every unit back. */
+  /**
+   * Slices fully settled: every unit sent out was returned, consumed, lost or
+   * damaged, or the slice carries its checked-in marker.
+   */
   slicesBack: number;
 };
 
 /**
  * What one overdue booking still has out: the value at risk, and how many of
- * its slices are outstanding or back. The two counts add up to its slices.
+ * its slices are outstanding or settled. The two counts add up to its slices.
  *
  * Both counts read the same units still out as the value, so a pool slice
- * with some units back stays outstanding until its last unit comes back. A
- * slice that never left is outstanding but worth nothing at risk: no unit of
- * it is off the shelf.
+ * with some units back stays outstanding until its last unit is accounted
+ * for. A slice that never left is outstanding but worth nothing at risk: no
+ * unit of it is off the shelf. A slice stamped checked in is settled even
+ * when its checkout marker is empty: older bookings can carry the return
+ * marker alone.
  *
  * @param args.bookingAssets - The booking's slices
  * @param args.checkoutSessions - The booking's `PartialBookingCheckout` rows
@@ -107,7 +112,7 @@ export function summariseOverdueBooking({
     if (slice.asset.type !== "QUANTITY_TRACKED") {
       // The slice markers are this booking's record; Asset.status is global.
       const isOut = slice.checkedOutAt !== null && slice.checkedInAt === null;
-      const isBack = slice.checkedOutAt !== null && slice.checkedInAt !== null;
+      const isBack = slice.checkedInAt !== null;
       if (isOut) {
         summary.valueAtRisk += (slice.asset.valuation ?? 0) * slice.quantity;
       }
@@ -144,7 +149,9 @@ export function summariseOverdueBooking({
       const stillOut = stillOutBySlice.get(slice.id) ?? 0;
       summary.valueAtRisk += (slice.asset.valuation ?? 0) * stillOut;
       const departed = departedBySlice.get(slice.id) ?? 0;
-      if (departed > 0 && stillOut === 0) summary.slicesBack += 1;
+      const isBack =
+        stillOut === 0 && (departed > 0 || slice.checkedInAt !== null);
+      if (isBack) summary.slicesBack += 1;
       else summary.slicesOutstanding += 1;
     }
   }

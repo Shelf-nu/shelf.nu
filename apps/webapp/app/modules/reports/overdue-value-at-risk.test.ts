@@ -253,6 +253,25 @@ describe("summariseOverdueBooking", () => {
     ).toEqual({ valueAtRisk: 0, slicesOutstanding: 2, slicesBack: 0 });
   });
 
+  it("counts a slice stamped checked in with no checkout marker as back", () => {
+    // Older bookings can hold a slice whose return was stamped while its
+    // checkout marker was never filled in. It came back; it is not owed.
+    expect(
+      summariseOverdueBooking({
+        bookingAssets: [
+          drill({ checkedOutAt: null, checkedInAt: IN_AT }),
+          pencilsLoose({
+            checkedOutAt: null,
+            checkedOutQuantity: 0,
+            checkedInAt: IN_AT,
+          }),
+        ],
+        checkoutSessions: [],
+        dispositionLogs: [],
+      })
+    ).toEqual({ valueAtRisk: 0, slicesOutstanding: 0, slicesBack: 2 });
+  });
+
   it("counts an individual asset by its slice markers", () => {
     expect(
       summariseOverdueBooking({
