@@ -1,0 +1,90 @@
+{
+  "$schema": "https://supabase.com/schemas/config/v1.json",
+  // The Supabase stack that `pnpm local:start` runs on this machine for Shelf development.
+  // Nothing here points at a hosted project. See apps/docs/local-supabase.md.
+  //
+  // No "project_id": the CLI names the stack after the checkout's folder, so each checkout keeps
+  // its own database. The ports below are fixed, so one checkout's stack runs at a time.
+
+  "api": { "enabled": true, "port": 54321 },
+
+  "db": {
+    "port": 54322,
+    // Same major version as hosted Shelf.
+    "major_version": 15,
+    // Transaction pooler, so DATABASE_URL (pgbouncer=true) behaves like hosted.
+    "pooler": {
+      "enabled": true,
+      "port": 54329,
+      "pool_mode": "transaction",
+      "default_pool_size": 20,
+      "max_client_conn": 100
+    },
+    // The schema belongs to Prisma (packages/database/prisma/migrations), not to supabase/migrations.
+    "migrations": { "enabled": false },
+    "seed": { "enabled": false }
+  },
+
+  // Not used by Shelf: toasts use Postgres LISTEN/NOTIFY over DIRECT_URL, not Supabase Realtime.
+  "realtime": { "enabled": false },
+  "studio": { "enabled": false },
+  "edge_runtime": { "enabled": false },
+  "analytics": { "enabled": false },
+
+  // Mail catcher. Web UI and API on 54324, SMTP on 54325 (for the webapp's own emails).
+  "local_smtp": { "enabled": true, "port": 54324, "smtp_port": 54325 },
+
+  "storage": {
+    "enabled": true,
+    "file_size_limit": "50MiB",
+    "s3_protocol": { "enabled": false },
+    "vector": { "enabled": false },
+    // Same four buckets as apps/docs/supabase-setup.md. No write policies are needed: with RLS on
+    // and no policy, anon and authenticated are denied, which is what the documented
+    // "(bucket_id = ...) AND (false)" policies do. The server writes with the secret key.
+    "buckets": {
+      "profile-pictures": { "public": true },
+      "assets": { "public": false },
+      "kits": { "public": false },
+      "files": { "public": true }
+    }
+  },
+
+  "auth": {
+    "enabled": true,
+    "site_url": "http://localhost:3000",
+    "additional_redirect_urls": [
+      "http://localhost:3000/reset-password",
+      "https://localhost:3000/reset-password"
+    ],
+    "enable_signup": true,
+    // Local test sessions sign in over and over from one IP.
+    "rate_limit": {
+      "sign_in_sign_ups": 1000,
+      "token_verifications": 1000,
+      "token_refresh": 1000
+    },
+    "email": {
+      "enabled": true,
+      "enable_confirmations": true,
+      "max_frequency": "1s",
+      // Shelf only accepts 6-digit codes.
+      "otp_length": 6,
+      "otp_expiry": 3600,
+      "template": {
+        "confirmation": {
+          "subject": "Confirm your signup",
+          "content_path": "./supabase/templates/confirmation.html"
+        },
+        "magic_link": {
+          "subject": "Your one time password",
+          "content_path": "./supabase/templates/magic_link.html"
+        },
+        "recovery": {
+          "subject": "Reset your password",
+          "content_path": "./supabase/templates/recovery.html"
+        }
+      }
+    }
+  }
+}

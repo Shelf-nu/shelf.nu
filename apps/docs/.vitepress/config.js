@@ -70,6 +70,7 @@ export default {
         collapsed: false,
         items: [
           { text: "Supabase Setup", link: "/supabase-setup" },
+          { text: "Local Supabase Stack", link: "/local-supabase" },
           { text: "Local Development", link: "/local-development" },
           { text: "Deployment", link: "/deployment" },
           { text: "Docker Setup", link: "/docker" },

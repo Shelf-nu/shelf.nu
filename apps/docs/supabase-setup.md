@@ -2,6 +2,10 @@
 
 This guide will walk you through setting up Supabase for your Shelf.nu application. Supabase provides our database, authentication, and file storage.
 
+> 💡 **Developing Shelf itself?** You can skip the hosted project and run
+> everything on your machine instead. See
+> [Local Supabase Stack](./local-supabase.md).
+
 ## Prerequisites ✅
 
 - A [Supabase account](https://supabase.com/) (free tier available)

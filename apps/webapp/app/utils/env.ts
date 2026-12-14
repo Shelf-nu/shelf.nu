@@ -8,7 +8,7 @@ declare global {
       NODE_ENV: "development" | "production" | "test";
       SUPABASE_URL: string;
       SUPABASE_ANON_PUBLIC: string;
-      MAPTILER_TOKEN: string;
+      MAPTILER_TOKEN?: string;
       MICROSOFT_CLARITY_ID: string;
       CRISP_WEBSITE_ID: string;
       CLOUDFLARE_WEB_ANALYTICS_TOKEN: string;
@@ -44,7 +44,7 @@ declare global {
       URL_SHORTENER: string;
       SUPABASE_ANON_PUBLIC: string;
       SESSION_SECRET: string;
-      MAPTILER_TOKEN: string;
+      MAPTILER_TOKEN?: string;
       CRISP_WEBSITE_ID: string;
       MICROSOFT_CLARITY_ID: string;
       CLOUDFLARE_WEB_ANALYTICS_TOKEN: string;
@@ -521,8 +521,10 @@ export const SUPABASE_URL = getEnv("SUPABASE_URL", { isSecret: false });
 export const SUPABASE_ANON_PUBLIC = getEnv("SUPABASE_ANON_PUBLIC", {
   isSecret: false,
 });
+/** Optional. Without it, location maps are not shown. */
 export const MAPTILER_TOKEN = getEnv("MAPTILER_TOKEN", {
   isSecret: false,
+  isRequired: false,
 });
 export const CRISP_WEBSITE_ID = getEnv("CRISP_WEBSITE_ID", {
   isSecret: false,

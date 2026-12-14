@@ -53,7 +53,13 @@
     "db:deploy-migration:production": "pnpm --filter @shelf/database run db:deploy-migration:production",
     "db:reset": "pnpm --filter @shelf/database run db:reset",
     "db:reset:staging": "pnpm --filter @shelf/database run db:reset:staging",
-    "companion:seed:e2e": "cd apps/companion/.maestro && bash scripts/seed-e2e.sh"
+    "companion:seed:e2e": "cd apps/companion/.maestro && bash scripts/seed-e2e.sh",
+    "local:start": "supabase start",
+    "local:stop": "supabase stop",
+    "local:setup": "supabase/scripts/with-local-env.sh pnpm webapp:setup",
+    "local:dev": "supabase/scripts/with-local-env.sh turbo run dev --filter=@shelf/webapp --env-mode=loose",
+    "local:reset": "supabase/scripts/reset.sh",
+    "local:otp": "supabase/scripts/latest-otp.sh"
   },
   "devDependencies": {
     "@commitlint/cli": "^20.5.0",
