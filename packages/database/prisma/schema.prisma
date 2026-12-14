@@ -2035,7 +2035,7 @@ model BookingAsset {
   // when the slice is first checked out (`checkedOutQuantity` goes from 0).
   // A slice sent out again keeps it.
   //
-  // On a LEGACY slice (`sourceAllocationMode = LEGACY`) check-in reads it:
+  // On a LEGACY slice (`sourceAllocation = LEGACY`) check-in reads it:
   // units reported consumed, lost or damaged come off this location's manual
   // placement. NULL = the pool's unplaced units or a pool with no placements;
   // check-in then lets the unplaced units absorb the drop. A converted slice
@@ -2136,6 +2136,16 @@ enum DispositionShareOrigin {
  * cannot express. The foreign keys and the unique key are registered in
  * `src/protected-indexes.ts`. Prisma does not model CHECK constraints and
  * its schema diffs leave them alone, so they are not registered.
+ *
+ * Deferred constraint triggers, in raw SQL only (migration
+ * `20261112100100_booking_source_contract`), check the source contract at
+ * commit for every writer of `BookingAsset`, `BookingAssetSource`,
+ * `BookingDispositionShare` and `ConsumptionLog` (checks 1 to 10, listed at
+ * the top of that migration): for example a converted slice's rows sum to
+ * its quantity and its dispatches, and every disposition log of a converted
+ * group is fully shared. A write that breaks one fails the whole
+ * transaction. Read that migration before changing how any of those four
+ * tables is written.
  */
 model BookingAssetSource {
   id               String            @id @default(cuid())
