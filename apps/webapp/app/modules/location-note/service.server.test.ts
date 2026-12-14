@@ -463,6 +463,41 @@ describe("createAssetLocationMoveNotes", () => {
 
     expect(mockDb.db.locationNote.createMany).not.toHaveBeenCalled();
   });
+  describe("inside a transaction", () => {
+    /** A transaction client separate from the global `db`. */
+    const transaction = () => ({
+      locationNote: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
+    });
+
+    it("writes through the transaction, not the global client", async () => {
+      const tx = transaction();
+
+      await createAssetLocationMoveNotes(
+        { actor, moves: [{ asset: pallet(1), from: unitA, to: dock }] },
+        tx
+      );
+
+      expect(tx.locationNote.createMany).toHaveBeenCalledTimes(1);
+      expect(mockDb.db.locationNote.createMany).not.toHaveBeenCalled();
+    });
+
+    it("throws a failed write, so the move rolls back with it", async () => {
+      const tx = transaction();
+      tx.locationNote.createMany.mockRejectedValueOnce(
+        new Error("connection reset")
+      );
+
+      await expect(
+        createAssetLocationMoveNotes(
+          { actor, moves: [{ asset: pallet(1), from: unitA, to: dock }] },
+          tx
+        )
+      ).rejects.toMatchObject({
+        message: "Something went wrong while recording the location activity.",
+      });
+      expect(Logger.error).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe("placementChangeMoves", () => {
