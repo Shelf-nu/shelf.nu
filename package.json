@@ -59,7 +59,8 @@
     "local:setup": "supabase/scripts/with-local-env.sh pnpm webapp:setup",
     "local:dev": "supabase/scripts/with-local-env.sh turbo run dev --filter=@shelf/webapp --env-mode=loose",
     "local:reset": "supabase/scripts/reset.sh",
-    "local:otp": "supabase/scripts/latest-otp.sh"
+    "local:otp": "supabase/scripts/latest-otp.sh",
+    "local:companion": "supabase/scripts/companion.sh"
   },
   "devDependencies": {
     "@commitlint/cli": "^20.5.0",

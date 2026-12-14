@@ -34,6 +34,7 @@ Run these from the repository root.
 | `pnpm local:setup`       | Applies every Prisma migration (first time, or after pulling new ones) |
 | `pnpm local:dev`         | Starts the webapp at `http://localhost:3000` against the stack         |
 | `pnpm local:otp <email>` | Prints the newest sign-in code sent to that address                    |
+| `pnpm local:companion`   | Starts Metro for the phone app against the stack (see below)           |
 | `pnpm local:reset`       | Wipes the database and stored files, then applies every migration      |
 | `pnpm local:stop`        | Stops the stack; the data is kept for the next start                   |
 
@@ -70,6 +71,28 @@ pnpm --silent local:otp test@example.com
 The script asks the catcher's API for the newest message to that address and
 prints the first 6-digit number in it. Request the code in the app first, then
 run it.
+
+## The phone app
+
+`pnpm local:companion` starts Metro for the companion app with the stack's
+Supabase URL, its publishable key and `http://localhost:3000` as the Shelf
+server. Start the stack and `pnpm local:dev` first. The app's own `.env` files
+are ignored while it runs, so nothing there can point the bundle elsewhere.
+
+- **No native build is needed** if a dev build of the current app version is
+  already installed: the server settings are read when Metro bundles, not when
+  the app is built. Build one with `pnpm companion:build:ios` only if none is
+  installed. Open it at
+  `exp+shelf-companion://expo-development-client/?url=http%3A%2F%2Flocalhost%3A8081`.
+- **Sign in with a password.** The phone app has no one-time code sign-in, and
+  `pnpm local:otp` is for the web. Create the user on the web and finish
+  onboarding, which sets a password, then use that password on the phone.
+- **Sign out in the app before switching servers.** The app keeps its previous
+  session and workspace, and against a different server it fails quietly and
+  shows the sign-in screen. Sign out first, or erase the app's data.
+- **Simulator only.** The iOS Simulator reaches the Mac at `localhost`. A
+  physical phone on the LAN would need the Mac's LAN address for both the stack
+  and the web app, which the scripts refuse on purpose; that setup is untested.
 
 ## One checkout at a time
 
