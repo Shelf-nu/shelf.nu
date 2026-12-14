@@ -67,6 +67,7 @@ describe("computeOverdueValueAtRisk", () => {
     expect(
       computeOverdueValueAtRisk({
         bookingAssets: [pencilsLoose()],
+        checkinSessions: [],
         checkoutSessions: [],
         dispositionLogs: [],
       })
@@ -78,6 +79,7 @@ describe("computeOverdueValueAtRisk", () => {
     expect(
       computeOverdueValueAtRisk({
         bookingAssets: [pencilsLoose()],
+        checkinSessions: [],
         checkoutSessions: [],
         dispositionLogs: [
           { assetId: "asset-pencils", bookingAssetId: "ba-loose", quantity: 6 },
@@ -91,6 +93,7 @@ describe("computeOverdueValueAtRisk", () => {
     expect(
       computeOverdueValueAtRisk({
         bookingAssets: [pencilsLoose({ checkedOutQuantity: 4 })],
+        checkinSessions: [],
         checkoutSessions: [
           {
             assetIds: ["asset-pencils"],
@@ -111,6 +114,7 @@ describe("computeOverdueValueAtRisk", () => {
     expect(
       computeOverdueValueAtRisk({
         bookingAssets: [pencilsLoose({ checkedOutQuantity: 0 })],
+        checkinSessions: [],
         checkoutSessions: [],
         dispositionLogs: [],
       })
@@ -123,6 +127,7 @@ describe("computeOverdueValueAtRisk", () => {
         bookingAssets: [
           pencilsLoose({ checkedOutAt: null, checkedOutQuantity: 0 }),
         ],
+        checkinSessions: [],
         checkoutSessions: [],
         dispositionLogs: [],
       })
@@ -134,6 +139,7 @@ describe("computeOverdueValueAtRisk", () => {
     expect(
       computeOverdueValueAtRisk({
         bookingAssets: [pencilsLoose(), pencilsInKit()],
+        checkinSessions: [],
         checkoutSessions: [],
         dispositionLogs: [
           { assetId: "asset-pencils", bookingAssetId: "ba-kit", quantity: 4 },
@@ -152,6 +158,7 @@ describe("computeOverdueValueAtRisk", () => {
           pencilsInKit(),
           pencilsLoose({ checkedOutQuantity: 4 }),
         ],
+        checkinSessions: [],
         checkoutSessions: [
           {
             assetIds: ["asset-pencils"],
@@ -170,6 +177,7 @@ describe("computeOverdueValueAtRisk", () => {
     expect(
       computeOverdueValueAtRisk({
         bookingAssets: [drill()],
+        checkinSessions: [],
         checkoutSessions: [],
         dispositionLogs: [],
       })
@@ -180,6 +188,7 @@ describe("computeOverdueValueAtRisk", () => {
     expect(
       computeOverdueValueAtRisk({
         bookingAssets: [drill({ checkedInAt: IN_AT })],
+        checkinSessions: [],
         checkoutSessions: [],
         dispositionLogs: [],
       })
@@ -187,6 +196,7 @@ describe("computeOverdueValueAtRisk", () => {
     expect(
       computeOverdueValueAtRisk({
         bookingAssets: [drill({ checkedOutAt: null, checkedOutQuantity: 0 })],
+        checkinSessions: [],
         checkoutSessions: [],
         dispositionLogs: [],
       })
@@ -205,6 +215,7 @@ describe("computeOverdueValueAtRisk", () => {
             },
           }),
         ],
+        checkinSessions: [],
         checkoutSessions: [],
         dispositionLogs: [],
       })
@@ -219,6 +230,7 @@ describe("summariseOverdueBooking", () => {
     expect(
       summariseOverdueBooking({
         bookingAssets: [pencilsLoose()],
+        checkinSessions: [],
         checkoutSessions: [],
         dispositionLogs: [
           { assetId: "asset-pencils", bookingAssetId: "ba-loose", quantity: 6 },
@@ -232,6 +244,7 @@ describe("summariseOverdueBooking", () => {
     expect(
       summariseOverdueBooking({
         bookingAssets: [pencilsLoose(), pencilsInKit()],
+        checkinSessions: [],
         checkoutSessions: [],
         dispositionLogs: [
           { assetId: "asset-pencils", bookingAssetId: "ba-kit", quantity: 4 },
@@ -247,6 +260,7 @@ describe("summariseOverdueBooking", () => {
           pencilsLoose({ checkedOutAt: null, checkedOutQuantity: 0 }),
           drill({ checkedOutAt: null, checkedOutQuantity: 0 }),
         ],
+        checkinSessions: [],
         checkoutSessions: [],
         dispositionLogs: [],
       })
@@ -266,10 +280,34 @@ describe("summariseOverdueBooking", () => {
             checkedInAt: IN_AT,
           }),
         ],
+        checkinSessions: [],
         checkoutSessions: [],
         dispositionLogs: [],
       })
     ).toEqual({ valueAtRisk: 0, slicesOutstanding: 0, slicesBack: 2 });
+  });
+
+  it("keeps an individual asset out when an earlier trip's return is older than its departure", () => {
+    // Returned on the 5th, sent out again on the 6th by a scan session: the
+    // old return answers the first trip, not this one.
+    const sentAgainAt = new Date("2026-11-06T09:00:00Z");
+    expect(
+      summariseOverdueBooking({
+        bookingAssets: [drill({ checkedInAt: IN_AT })],
+        checkinSessions: [
+          { assetIds: ["asset-drill"], checkinTimestamp: IN_AT },
+        ],
+        checkoutSessions: [
+          {
+            assetIds: ["asset-drill"],
+            quantities: [1],
+            bookingAssetIds: ["ba-drill"],
+            checkoutTimestamp: sentAgainAt,
+          },
+        ],
+        dispositionLogs: [],
+      })
+    ).toEqual({ valueAtRisk: 150, slicesOutstanding: 1, slicesBack: 0 });
   });
 
   it("counts an individual asset by its slice markers", () => {
@@ -279,6 +317,7 @@ describe("summariseOverdueBooking", () => {
           drill(),
           drill({ id: "ba-drill-2", checkedInAt: IN_AT }),
         ],
+        checkinSessions: [],
         checkoutSessions: [],
         dispositionLogs: [],
       })

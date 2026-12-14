@@ -12,10 +12,12 @@
  *   `checkedOutQuantity`) minus what came back or was used up (the booking's
  *   RETURN / CONSUME / LOSS / DAMAGE logs). Units booked but never sent out
  *   are not at risk.
- * - An individual slice is at risk while it is out on this booking: its
- *   `checkedOutAt` is set and its `checkedInAt` is not. The slice markers are
- *   the record of that (see `.claude/rules/booking-checkout-is-recorded-per-slice.md`),
- *   never `Asset.status`, which is global.
+ * - An individual slice is at risk while it is out on this booking, by the
+ *   test the booking's completion gate uses (`makeIsIndividualSliceOutstanding`):
+ *   it left, and no return answers its latest departure. The slice markers and
+ *   the booking's sessions are the record of that (see
+ *   `.claude/rules/booking-checkout-is-recorded-per-slice.md`), never
+ *   `Asset.status`, which is global.
  *
  * Pure: the caller reads the slices, the checkout sessions and the logs.
  *
@@ -28,6 +30,7 @@ import {
   computeUnitsStillOutBySlice,
   type CheckoutSession,
 } from "../booking/checkout-attribution";
+import { makeIsIndividualSliceOutstanding } from "../booking/slice-return";
 
 /** One `BookingAsset` slice of the booking, with the asset it books. */
 export type OverdueBookingSlice = {
@@ -49,6 +52,17 @@ export type OverdueBookingSlice = {
     /** Value of one unit; `null` counts as 0. */
     valuation: number | null;
   };
+};
+
+/** A progressive checkout session, with when it ran. */
+export type OverdueCheckoutSession = CheckoutSession & {
+  checkoutTimestamp?: Date | null;
+};
+
+/** A progressive check-in session: which assets it reconciled, and when. */
+export type OverdueCheckinSession = {
+  assetIds: string[];
+  checkinTimestamp: Date | null;
 };
 
 /** A disposition log on the booking: units of an asset that came back or were used up. */
@@ -88,6 +102,7 @@ export type OverdueBookingSummary = {
  *
  * @param args.bookingAssets - The booking's slices
  * @param args.checkoutSessions - The booking's `PartialBookingCheckout` rows
+ * @param args.checkinSessions - The booking's `PartialBookingCheckin` rows
  * @param args.dispositionLogs - The booking's RETURN / CONSUME / LOSS / DAMAGE
  *   logs, summed per asset and slice tag
  * @returns The value still out and the slice counts
@@ -95,10 +110,12 @@ export type OverdueBookingSummary = {
 export function summariseOverdueBooking({
   bookingAssets,
   checkoutSessions,
+  checkinSessions,
   dispositionLogs,
 }: {
   bookingAssets: readonly OverdueBookingSlice[];
-  checkoutSessions: readonly CheckoutSession[];
+  checkoutSessions: readonly OverdueCheckoutSession[];
+  checkinSessions: readonly OverdueCheckinSession[];
   dispositionLogs: readonly OverdueDispositionLog[];
 }): OverdueBookingSummary {
   const summary: OverdueBookingSummary = {
@@ -107,12 +124,27 @@ export function summariseOverdueBooking({
     slicesBack: 0,
   };
 
+  const isIndividualSliceOut = makeIsIndividualSliceOutstanding({
+    checkinSessions: [...checkinSessions],
+    checkoutSessions: checkoutSessions.map((session) => ({
+      assetIds: session.assetIds,
+      checkoutTimestamp: session.checkoutTimestamp ?? null,
+    })),
+  });
+
   const poolSlicesByAsset = new Map<string, OverdueBookingSlice[]>();
   for (const slice of bookingAssets) {
     if (slice.asset.type !== "QUANTITY_TRACKED") {
       // The slice markers are this booking's record; Asset.status is global.
-      const isOut = slice.checkedOutAt !== null && slice.checkedInAt === null;
-      const isBack = slice.checkedInAt !== null;
+      const isOut = isIndividualSliceOut({
+        assetId: slice.asset.id,
+        checkedOutAt: slice.checkedOutAt,
+        checkedInAt: slice.checkedInAt,
+      });
+      // Not out, and it left or carries a return marker: settled. Neither
+      // marker means it never left, and the overdue booking still owes it.
+      const isBack =
+        !isOut && (slice.checkedOutAt !== null || slice.checkedInAt !== null);
       if (isOut) {
         summary.valueAtRisk += (slice.asset.valuation ?? 0) * slice.quantity;
       }

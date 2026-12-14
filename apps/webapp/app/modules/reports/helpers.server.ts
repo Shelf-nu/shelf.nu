@@ -1451,7 +1451,17 @@ async function fetchOverdueRows(
       },
       // Checkout sessions: how many units each slice sent out by scanning.
       partialCheckouts: {
-        select: { assetIds: true, quantities: true, bookingAssetIds: true },
+        select: {
+          assetIds: true,
+          quantities: true,
+          bookingAssetIds: true,
+          checkoutTimestamp: true,
+        },
+      },
+      // Check-in sessions date the returns of individual slices, for the
+      // still-out test the completion gate uses.
+      partialCheckins: {
+        select: { assetIds: true, checkinTimestamp: true },
       },
       _count: {
         select: {
@@ -1482,6 +1492,7 @@ async function fetchOverdueRows(
       summariseOverdueBooking({
         bookingAssets: b.bookingAssets,
         checkoutSessions: b.partialCheckouts,
+        checkinSessions: b.partialCheckins,
         dispositionLogs: logsByBooking.get(b.id) ?? [],
       });
 
@@ -1543,7 +1554,17 @@ async function computeOverdueKpis(
       },
       // Checkout sessions: how many units each slice sent out by scanning.
       partialCheckouts: {
-        select: { assetIds: true, quantities: true, bookingAssetIds: true },
+        select: {
+          assetIds: true,
+          quantities: true,
+          bookingAssetIds: true,
+          checkoutTimestamp: true,
+        },
+      },
+      // Check-in sessions date the returns of individual slices, for the
+      // still-out test the completion gate uses.
+      partialCheckins: {
+        select: { assetIds: true, checkinTimestamp: true },
       },
       _count: {
         select: {
@@ -1568,6 +1589,7 @@ async function computeOverdueKpis(
     const { valueAtRisk, slicesOutstanding } = summariseOverdueBooking({
       bookingAssets: b.bookingAssets,
       checkoutSessions: b.partialCheckouts,
+      checkinSessions: b.partialCheckins,
       dispositionLogs: logsByBooking.get(b.id) ?? [],
     });
     totalAssetsOutstanding += slicesOutstanding;

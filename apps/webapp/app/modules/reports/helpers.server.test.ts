@@ -464,6 +464,7 @@ describe("overdueItemsReport — booked-unit value math", () => {
           asset: { id: "asset-1", type: "QUANTITY_TRACKED", valuation: 100 },
         },
       ],
+      partialCheckins: [],
       partialCheckouts: [],
       _count: { bookingAssets: 1 },
     };
@@ -500,6 +501,7 @@ describe("overdueItemsReport — booked-unit value math", () => {
           asset: { id: "asset-1", type: "QUANTITY_TRACKED", valuation: 100 },
         },
       ],
+      partialCheckins: [],
       partialCheckouts: [],
       _count: { bookingAssets: 1 },
     };
@@ -560,6 +562,7 @@ describe("overdueItemsReport — booked-unit value math", () => {
           asset: { id: "asset-drill", type: "INDIVIDUAL", valuation: 150 },
         },
       ],
+      partialCheckins: [],
       partialCheckouts: [],
       _count: { bookingAssets: 2 },
     };
@@ -614,6 +617,7 @@ describe("overdueItemsReport — booked-unit value math", () => {
           drill("ba-out", new Date("2026-04-01T09:00:00Z")),
           drill("ba-never", null),
         ],
+        partialCheckins: [],
         partialCheckouts: [],
         _count: { bookingAssets: 2 },
       },
@@ -656,6 +660,7 @@ describe("overdueItemsReport — booked-unit value math", () => {
       custodianUser: null,
       custodianTeamMember: null,
       bookingAssets: [outSlice(sliceId)],
+      partialCheckins: [],
       partialCheckouts: [],
       _count: { bookingAssets: 1 },
     });
@@ -711,6 +716,7 @@ describe("overdueItemsReport — booked-unit value math", () => {
             asset: { id: "asset-drill", type: "INDIVIDUAL", valuation: 150 },
           },
         ],
+        partialCheckins: [],
         partialCheckouts: [],
         _count: { bookingAssets: 1 },
       },
@@ -744,6 +750,7 @@ describe("overdueItemsReport — booked-unit value math", () => {
           asset: { id: "asset-1", type: "QUANTITY_TRACKED", valuation: 100 },
         },
       ],
+      partialCheckins: [],
       partialCheckouts: [],
       _count: { bookingAssets: 1 },
     };
@@ -781,6 +788,7 @@ describe("overdueItemsReport — booked-unit value math", () => {
           asset: { id: "asset-1", type: "QUANTITY_TRACKED", valuation: 100 },
         },
       ],
+      partialCheckins: [],
       partialCheckouts: [],
       _count: { bookingAssets: 1 },
     };
