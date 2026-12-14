@@ -591,6 +591,51 @@ describe("overdueItemsReport — booked-unit value math", () => {
     expect(outstanding?.rawValue).toBe(1);
   });
 
+  it("counts an asset that never left as outstanding, at no value", async () => {
+    // Two drills booked; one went out, the other was never scanned out.
+    const drill = (id: string, checkedOutAt: Date | null) => ({
+      id,
+      quantity: 1,
+      assetKitId: null,
+      checkedOutAt,
+      checkedInAt: null,
+      checkedOutQuantity: checkedOutAt ? 1 : 0,
+      asset: { id: `asset-${id}`, type: "INDIVIDUAL", valuation: 150 },
+    });
+    vi.mocked(db.booking.findMany).mockResolvedValue([
+      {
+        id: "booking-half-out",
+        name: "Half out",
+        to: new Date("2026-04-10T12:00:00Z"),
+        custodianUserId: null,
+        custodianUser: null,
+        custodianTeamMember: null,
+        bookingAssets: [
+          drill("ba-out", new Date("2026-04-01T09:00:00Z")),
+          drill("ba-never", null),
+        ],
+        partialCheckouts: [],
+        _count: { bookingAssets: 2 },
+      },
+    ] as any);
+
+    const result = await overdueItemsReport({
+      organizationId: "org-1",
+      currency: "USD",
+    });
+
+    expect(result.rows[0]).toMatchObject({
+      assetCount: 2,
+      uncheckedCount: 2,
+      checkedInCount: 0,
+      valueAtRisk: 150,
+    });
+    const outstanding = result.kpis.find(
+      (k) => k.id === "total_assets_at_risk"
+    );
+    expect(outstanding?.rawValue).toBe(2);
+  });
+
   it("lowers only the value of the booking a return was logged on", async () => {
     // Two overdue bookings of the same $100 pool, 5 units each, all sent out.
     // 3 came back on booking A only.

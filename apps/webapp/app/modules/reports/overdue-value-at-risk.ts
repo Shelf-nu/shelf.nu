@@ -3,7 +3,8 @@
  *
  * The Overdue Items report (R6) shows it per booking and sums it in its hero
  * KPI, so both read it from here. Its asset counts (the row's Assets column
- * and the Assets Outstanding KPI) read the same units still out.
+ * and the Assets Outstanding KPI) read the same units still out: a slice is
+ * back only once every unit it sent came back.
  *
  * - A quantity-tracked slice is at risk for the units it still has out, from
  *   `computeUnitsStillOutBySlice`: what left (its checkout sessions, its
@@ -62,18 +63,23 @@ export type OverdueDispositionLog = {
 export type OverdueBookingSummary = {
   /** The value of the units still out. */
   valueAtRisk: number;
-  /** Slices with at least one unit still out. */
-  slicesStillOut: number;
+  /**
+   * Slices not back: those with a unit still out, and those that never left.
+   * The booking is overdue, so a slice it never sent out is still owed.
+   */
+  slicesOutstanding: number;
   /** Slices that went out and have every unit back. */
   slicesBack: number;
 };
 
 /**
  * What one overdue booking still has out: the value at risk, and how many of
- * its slices are still out or back. A slice that never left is neither.
+ * its slices are outstanding or back. The two counts add up to its slices.
  *
  * Both counts read the same units still out as the value, so a pool slice
- * with some units back stays outstanding until its last unit comes back.
+ * with some units back stays outstanding until its last unit comes back. A
+ * slice that never left is outstanding but worth nothing at risk: no unit of
+ * it is off the shelf.
  *
  * @param args.bookingAssets - The booking's slices
  * @param args.checkoutSessions - The booking's `PartialBookingCheckout` rows
@@ -92,7 +98,7 @@ export function summariseOverdueBooking({
 }): OverdueBookingSummary {
   const summary: OverdueBookingSummary = {
     valueAtRisk: 0,
-    slicesStillOut: 0,
+    slicesOutstanding: 0,
     slicesBack: 0,
   };
 
@@ -100,13 +106,13 @@ export function summariseOverdueBooking({
   for (const slice of bookingAssets) {
     if (slice.asset.type !== "QUANTITY_TRACKED") {
       // The slice markers are this booking's record; Asset.status is global.
-      if (slice.checkedOutAt === null) continue;
-      if (slice.checkedInAt === null) {
+      const isOut = slice.checkedOutAt !== null && slice.checkedInAt === null;
+      const isBack = slice.checkedOutAt !== null && slice.checkedInAt !== null;
+      if (isOut) {
         summary.valueAtRisk += (slice.asset.valuation ?? 0) * slice.quantity;
-        summary.slicesStillOut += 1;
-      } else {
-        summary.slicesBack += 1;
       }
+      if (isBack) summary.slicesBack += 1;
+      else summary.slicesOutstanding += 1;
       continue;
     }
     const slices = poolSlicesByAsset.get(slice.asset.id) ?? [];
@@ -132,13 +138,14 @@ export function summariseOverdueBooking({
       slices,
       checkoutClaims,
       dispositions: dispositionLogs.filter((log) => log.assetId === assetId),
+      departedBySlice,
     });
     for (const slice of slices) {
       const stillOut = stillOutBySlice.get(slice.id) ?? 0;
       summary.valueAtRisk += (slice.asset.valuation ?? 0) * stillOut;
-      if (stillOut > 0) summary.slicesStillOut += 1;
-      else if ((departedBySlice.get(slice.id) ?? 0) > 0)
-        summary.slicesBack += 1;
+      const departed = departedBySlice.get(slice.id) ?? 0;
+      if (departed > 0 && stillOut === 0) summary.slicesBack += 1;
+      else summary.slicesOutstanding += 1;
     }
   }
 
@@ -146,7 +153,8 @@ export function summariseOverdueBooking({
 }
 
 /**
- * The value at risk on one overdue booking.
+ * The value at risk on one overdue booking, for a caller that needs only the
+ * value. The Overdue Items report reads `summariseOverdueBooking`.
  *
  * @param args - See `summariseOverdueBooking`
  * @returns The value of the units still out

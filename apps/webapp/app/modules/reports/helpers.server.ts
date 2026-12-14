@@ -1478,13 +1478,12 @@ async function fetchOverdueRows(
 
     // What is still out, read from each slice's units: the same figures the
     // hero KPIs sum. A pool slice with some units back stays outstanding.
-    const { valueAtRisk, slicesStillOut, slicesBack } = summariseOverdueBooking(
-      {
+    const { valueAtRisk, slicesOutstanding, slicesBack } =
+      summariseOverdueBooking({
         bookingAssets: b.bookingAssets,
         checkoutSessions: b.partialCheckouts,
         dispositionLogs: logsByBooking.get(b.id) ?? [],
-      }
-    );
+      });
 
     return {
       id: b.id,
@@ -1498,7 +1497,7 @@ async function fetchOverdueRows(
       custodianId: b.custodianUserId,
       assetCount: b._count.bookingAssets,
       checkedInCount: slicesBack,
-      uncheckedCount: slicesStillOut,
+      uncheckedCount: slicesOutstanding,
       scheduledEnd,
       daysOverdue,
       valueAtRisk: valueAtRisk > 0 ? valueAtRisk : null,
@@ -1513,8 +1512,8 @@ async function computeOverdueKpis(
 ): Promise<ReportKpi[]> {
   const now = new Date();
 
-  // Fetch all overdue bookings with asset info via the BookingAsset pivot
-  // and partial check-ins.
+  // Fetch all overdue bookings with their slices and checkout sessions; their
+  // disposition logs are read below. Together: what each slice still has out.
   // `organizationId` is spread into the where alongside `baseWhere` as a
   // defense-in-depth guard — if a caller forgets to scope the base where
   // we still won't leak across orgs.
@@ -1566,12 +1565,12 @@ async function computeOverdueKpis(
   let totalAssetsOutstanding = 0;
   let totalValueAtRisk = 0;
   for (const b of overdueBookings) {
-    const { valueAtRisk, slicesStillOut } = summariseOverdueBooking({
+    const { valueAtRisk, slicesOutstanding } = summariseOverdueBooking({
       bookingAssets: b.bookingAssets,
       checkoutSessions: b.partialCheckouts,
       dispositionLogs: logsByBooking.get(b.id) ?? [],
     });
-    totalAssetsOutstanding += slicesStillOut;
+    totalAssetsOutstanding += slicesOutstanding;
     totalValueAtRisk += valueAtRisk;
   }
 

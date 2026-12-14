@@ -373,9 +373,9 @@ export interface OverdueItemRow {
   custodian: string | null;
   custodianId: string | null;
   assetCount: number;
-  /** Number of assets already checked in (partial returns) */
+  /** Slices that went out and have every unit back. */
   checkedInCount: number;
-  /** Number of assets still outstanding (not yet returned) */
+  /** Slices not back: a unit still out, or never sent out. */
   uncheckedCount: number;
   scheduledEnd: Date;
   daysOverdue: number;

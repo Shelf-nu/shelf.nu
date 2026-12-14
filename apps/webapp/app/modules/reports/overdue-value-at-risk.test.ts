@@ -224,7 +224,7 @@ describe("summariseOverdueBooking", () => {
           { assetId: "asset-pencils", bookingAssetId: "ba-loose", quantity: 6 },
         ],
       })
-    ).toEqual({ valueAtRisk: 8, slicesStillOut: 1, slicesBack: 0 });
+    ).toEqual({ valueAtRisk: 8, slicesOutstanding: 1, slicesBack: 0 });
   });
 
   it("counts a pool slice back once every unit it sent came back", () => {
@@ -237,10 +237,10 @@ describe("summariseOverdueBooking", () => {
           { assetId: "asset-pencils", bookingAssetId: "ba-kit", quantity: 4 },
         ],
       })
-    ).toEqual({ valueAtRisk: 20, slicesStillOut: 1, slicesBack: 1 });
+    ).toEqual({ valueAtRisk: 20, slicesOutstanding: 1, slicesBack: 1 });
   });
 
-  it("counts a slice that never left as neither still out nor back", () => {
+  it("counts a slice that never left as outstanding, at no value", () => {
     expect(
       summariseOverdueBooking({
         bookingAssets: [
@@ -250,7 +250,7 @@ describe("summariseOverdueBooking", () => {
         checkoutSessions: [],
         dispositionLogs: [],
       })
-    ).toEqual({ valueAtRisk: 0, slicesStillOut: 0, slicesBack: 0 });
+    ).toEqual({ valueAtRisk: 0, slicesOutstanding: 2, slicesBack: 0 });
   });
 
   it("counts an individual asset by its slice markers", () => {
@@ -263,6 +263,6 @@ describe("summariseOverdueBooking", () => {
         checkoutSessions: [],
         dispositionLogs: [],
       })
-    ).toEqual({ valueAtRisk: 150, slicesStillOut: 1, slicesBack: 1 });
+    ).toEqual({ valueAtRisk: 150, slicesOutstanding: 1, slicesBack: 1 });
   });
 });
