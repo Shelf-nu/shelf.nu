@@ -36,7 +36,7 @@ import type { FlashNotice } from "~/utils/flash-notice";
 import { Logger } from "~/utils/logger";
 import { isPathWithin, normalizeRequestPath } from "./request-path";
 import type { FlashData, SessionData } from "./session";
-import { authSessionKey } from "./session";
+import { authSessionKey, SESSION_VALIDATED_KEY } from "./session";
 
 /** The query parameter naming the workspace a link belongs to. */
 export const WORKSPACE_PARAM = "orgId";
@@ -288,9 +288,11 @@ export function workspaceSwitchedNotice({
  * loop: the clean URL carries no `orgId`, and a document reload is never
  * answered with another reload.
  *
- * Mount it after `protect`, which has already turned away signed-out requests
- * to private pages. A failed membership lookup is logged and the request
- * continues in the current workspace.
+ * Mount it after `protect`. It acts only on a request whose session `protect`
+ * has checked with the auth server (`SESSION_VALIDATED_KEY`), which is every
+ * signed-in request to a private page and none to a public page, where
+ * `protect` skips that check. A failed membership lookup is logged and the
+ * request continues in the current workspace.
  */
 export function switchWorkspaceFromLink() {
   return createMiddleware(async (c, next) => {
@@ -299,6 +301,9 @@ export function switchWorkspaceFromLink() {
     const target = workspaceSwitchTarget(new URL(c.req.url), c.req.path);
     if (!target) return next();
 
+    // Only a session `protect` has just checked with the auth server: a public
+    // page skips that check, so its session cookie may name an ended session.
+    if (c.get(SESSION_VALIDATED_KEY) !== true) return next();
     const auth = getSession<SessionData, FlashData>(c).get(authSessionKey);
     if (!auth) return next();
 
