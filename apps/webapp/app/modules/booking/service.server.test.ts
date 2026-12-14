@@ -2646,7 +2646,6 @@ describe("updateBasicBooking", () => {
     });
 
     await updateBasicBooking({
-      access: ADMIN_ACCESS,
       ...mockUpdateBookingParams,
       name: URL_SHAPED_VALUE,
     });
@@ -2735,7 +2734,6 @@ describe("updateBasicBooking", () => {
     db.booking.update.mockResolvedValue(mockBookingData);
 
     await updateBasicBooking({
-      access: ADMIN_ACCESS,
       ...mockUpdateBookingParams,
       custodianTeamMemberId: "team-member-2",
     });
@@ -2763,7 +2761,6 @@ describe("updateBasicBooking", () => {
     db.booking.update.mockResolvedValue(mockBookingData);
 
     await updateBasicBooking({
-      access: ADMIN_ACCESS,
       ...mockUpdateBookingParams,
       custodianTeamMemberId: "team-member-2",
     });
@@ -2915,7 +2912,6 @@ describe("updateBasicBooking", () => {
     });
 
     await updateBasicBooking({
-      access: ADMIN_ACCESS,
       ...mockUpdateBookingParams,
       name: "New Name",
       userId: "editor-1",
@@ -2963,7 +2959,6 @@ describe("updateBasicBooking", () => {
     db.booking.update.mockResolvedValue({ id: "booking-1" });
 
     await updateBasicBooking({
-      access: ADMIN_ACCESS,
       ...mockUpdateBookingParams,
       name: "New Name",
       userId: "editor-1",
@@ -3004,7 +2999,6 @@ describe("updateBasicBooking", () => {
     db.booking.update.mockResolvedValue({ id: "booking-1" });
 
     await updateBasicBooking({
-      access: ADMIN_ACCESS,
       ...mockUpdateBookingParams,
       userId: "editor-1",
       hints: mockClientHints,
@@ -3064,7 +3058,6 @@ describe("updateBasicBooking", () => {
     });
 
     await updateBasicBooking({
-      access: ADMIN_ACCESS,
       ...mockUpdateBookingParams,
       userId: "editor-1",
       hints: mockClientHints,
@@ -4661,7 +4654,6 @@ describe("reserveBooking", () => {
         // The draft being reserved is the actor's own.
         answerBookingLocks(BookingStatus.DRAFT, "user-2");
         await reserveBooking({
-          access: ADMIN_ACCESS,
           ...mockReserveParams,
           alertsOrgOnReservation: true,
           actorApprovalSetting: "base",
@@ -4705,7 +4697,6 @@ describe("reserveBooking", () => {
         // The draft being reserved is the actor's own.
         answerBookingLocks(BookingStatus.DRAFT, "user-2");
         await reserveBooking({
-          access: ADMIN_ACCESS,
           ...mockReserveParams,
           alertsOrgOnReservation: true,
           actorApprovalSetting: "base",
@@ -4728,7 +4719,6 @@ describe("reserveBooking", () => {
         // The draft being reserved is the actor's own.
         answerBookingLocks(BookingStatus.DRAFT, "admin-1");
         await reserveBooking({
-          access: ADMIN_ACCESS,
           ...mockReserveParams,
           alertsOrgOnReservation: false,
           actorApprovalSetting: "none" as const,
@@ -4766,7 +4756,6 @@ describe("reserveBooking", () => {
         // The draft being reserved is the actor's own.
         answerBookingLocks(BookingStatus.DRAFT, "user-2");
         await reserveBooking({
-          access: ADMIN_ACCESS,
           ...mockReserveParams,
           alertsOrgOnReservation: true,
           actorApprovalSetting: "selfService",
@@ -5483,7 +5472,6 @@ describe("reserveBooking", () => {
       let thrown: unknown;
       try {
         await reserveBooking({
-          access: ADMIN_ACCESS,
           ...mockReserveParams,
           from: undefined,
           to: undefined,
@@ -5511,7 +5499,6 @@ describe("reserveBooking", () => {
       let thrown: unknown;
       try {
         await reserveBooking({
-          access: ADMIN_ACCESS,
           ...mockReserveParams,
           from: pastFromDate,
           to: futureToDate,
@@ -5541,7 +5528,6 @@ describe("reserveBooking", () => {
       let thrown: unknown;
       try {
         await reserveBooking({
-          access: ADMIN_ACCESS,
           ...mockReserveParams,
           from: futureFromDate,
           to: beforeFromDate,
@@ -6506,7 +6492,6 @@ describe("checkoutBooking", () => {
 
       await expect(
         checkoutBooking({
-          access: ADMIN_ACCESS,
           ...mockCheckoutParams,
           from: expiredFrom,
           to: expiredTo,
@@ -6537,7 +6522,6 @@ describe("checkoutBooking", () => {
       lockReadsReserved();
 
       await checkoutBooking({
-        access: ADMIN_ACCESS,
         ...mockCheckoutParams,
         from: expiredFrom,
         to: expiredTo,
@@ -6564,7 +6548,6 @@ describe("checkoutBooking", () => {
       lockReadsReserved();
 
       await checkoutBooking({
-        access: ADMIN_ACCESS,
         ...mockCheckoutParams,
         from: expiredFrom,
         to: expiredTo,
@@ -6615,7 +6598,6 @@ describe("checkoutBooking", () => {
 
       await expect(
         checkoutBooking({
-          access: ADMIN_ACCESS,
           ...mockCheckoutParams,
           from: expiredFrom,
           to: expiredTo,
@@ -6639,7 +6621,6 @@ describe("checkoutBooking", () => {
 
       const before = Date.now();
       await checkoutBooking({
-        access: ADMIN_ACCESS,
         ...mockCheckoutParams,
         userId: "user-1",
         from: expiredFrom,
@@ -6709,7 +6690,6 @@ describe("checkoutBooking", () => {
 
         try {
           const checkout = checkoutBooking({
-            access: ADMIN_ACCESS,
             ...mockCheckoutParams,
             userId: "user-1",
             from: expiredFrom,
@@ -6747,7 +6727,6 @@ describe("checkoutBooking", () => {
       ).mockResolvedValueOnce(expiredBooking());
       await expect(
         checkoutBooking({
-          access: ADMIN_ACCESS,
           ...mockCheckoutParams,
           from: expiredFrom,
           to: expiredTo,
@@ -6769,7 +6748,6 @@ describe("checkoutBooking", () => {
 
       await expect(
         checkoutBooking({
-          access: ADMIN_ACCESS,
           ...mockCheckoutParams,
           from: expiredFrom,
           to: expiredTo,
@@ -6795,7 +6773,6 @@ describe("checkoutBooking", () => {
 
       await expect(
         checkoutBooking({
-          access: ADMIN_ACCESS,
           ...mockCheckoutParams,
           from: expiredFrom,
           to: expiredTo,
@@ -6817,7 +6794,6 @@ describe("checkoutBooking", () => {
       const newEndDate = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000);
       const before = Date.now();
       const result = await checkoutBooking({
-        access: ADMIN_ACCESS,
         ...mockCheckoutParams,
         userId: "user-1",
         from: expiredFrom,
@@ -6871,7 +6847,6 @@ describe("checkoutBooking", () => {
 
       await expect(
         checkoutBooking({
-          access: ADMIN_ACCESS,
           ...mockCheckoutParams,
           userId: "user-1",
           from: expiredFrom,
@@ -6906,7 +6881,6 @@ describe("checkoutBooking", () => {
       lockReadsReserved();
 
       await checkoutBooking({
-        access: ADMIN_ACCESS,
         ...mockCheckoutParams,
         userId: "user-1",
         from: expiredFrom,
@@ -8270,7 +8244,6 @@ describe("fulfilModelRequestsAndCheckout", () => {
     try {
       await expect(
         fulfilModelRequestsAndCheckout({
-          access: ADMIN_ACCESS,
           ...mockFulfilParams,
           assetIds: ["dell-1"],
         })
@@ -8355,7 +8328,6 @@ describe("fulfilModelRequestsAndCheckout", () => {
     try {
       await expect(
         fulfilModelRequestsAndCheckout({
-          access: ADMIN_ACCESS,
           ...mockFulfilParams,
           assetIds: ["dell-1"],
         })
@@ -8405,7 +8377,6 @@ describe("fulfilModelRequestsAndCheckout", () => {
 
     try {
       await fulfilModelRequestsAndCheckout({
-        access: ADMIN_ACCESS,
         ...mockFulfilParams,
         assetIds: ["dell-1"],
       });
@@ -8433,7 +8404,6 @@ describe("fulfilModelRequestsAndCheckout", () => {
     try {
       await expect(
         fulfilModelRequestsAndCheckout({
-          access: ADMIN_ACCESS,
           ...mockFulfilParams,
           assetIds: ["dell-1"],
         })
@@ -8535,7 +8505,6 @@ describe("fulfilModelRequestsAndCheckout", () => {
     db.booking.update.mockResolvedValue({ id: "booking-1" });
 
     const result = await fulfilModelRequestsAndCheckout({
-      access: ADMIN_ACCESS,
       ...mockFulfilParams,
       assetIds: ["dell-1", "dell-2", "dell-3"],
     });
@@ -8621,7 +8590,6 @@ describe("fulfilModelRequestsAndCheckout", () => {
     queueSingleUnitScan();
 
     await fulfilModelRequestsAndCheckout({
-      access: ADMIN_ACCESS,
       ...mockFulfilParams,
       assetIds: ["dell-1"],
     });
@@ -8641,7 +8609,6 @@ describe("fulfilModelRequestsAndCheckout", () => {
     queueSingleUnitScan();
 
     await fulfilModelRequestsAndCheckout({
-      access: ADMIN_ACCESS,
       ...mockFulfilParams,
       assetIds: ["dell-1"],
       seesAllBookings: true,
@@ -8685,7 +8652,6 @@ describe("fulfilModelRequestsAndCheckout", () => {
     });
 
     await fulfilModelRequestsAndCheckout({
-      access: ADMIN_ACCESS,
       ...mockFulfilParams,
       assetIds: ["dell-1"],
       provenance: { surface: "web", method: "scanned" },
@@ -8798,7 +8764,6 @@ describe("fulfilModelRequestsAndCheckout", () => {
     db.booking.update.mockResolvedValue({ id: "booking-1" });
 
     await fulfilModelRequestsAndCheckout({
-      access: ADMIN_ACCESS,
       ...mockFulfilParams,
       assetIds: ["dell-1", "dell-2", "dell-3"],
       // The phone's fulfil scanner: the route knows the surface and the app
@@ -8896,7 +8861,6 @@ describe("fulfilModelRequestsAndCheckout", () => {
     db.booking.update.mockResolvedValue({ id: "booking-1" });
 
     await fulfilModelRequestsAndCheckout({
-      access: ADMIN_ACCESS,
       ...mockFulfilParams,
       assetIds: ["dell-1"],
       provenance: { surface: "phone", method: "scanned" },
@@ -8978,7 +8942,6 @@ describe("fulfilModelRequestsAndCheckout", () => {
     db.booking.update.mockResolvedValue({ id: "booking-1" });
 
     await fulfilModelRequestsAndCheckout({
-      access: ADMIN_ACCESS,
       ...mockFulfilParams,
       assetIds: ["printer-2", "dell-1"],
       provenance: { surface: "web", method: "scanned" },
@@ -9059,7 +9022,6 @@ describe("fulfilModelRequestsAndCheckout", () => {
     db.booking.update.mockResolvedValue({ id: "booking-1" });
 
     await fulfilModelRequestsAndCheckout({
-      access: ADMIN_ACCESS,
       ...mockFulfilParams,
       assetIds: ["hp-1"],
     });
@@ -9136,7 +9098,6 @@ describe("fulfilModelRequestsAndCheckout", () => {
     db.booking.update.mockResolvedValue({ id: "booking-1" });
 
     await fulfilModelRequestsAndCheckout({
-      access: ADMIN_ACCESS,
       ...mockFulfilParams,
       assetIds: ["dell-1"],
     });
@@ -9217,7 +9178,6 @@ describe("fulfilModelRequestsAndCheckout", () => {
 
     try {
       await fulfilModelRequestsAndCheckout({
-        access: ADMIN_ACCESS,
         ...mockFulfilParams,
         assetIds: [],
         checkoutIntentChoice: "with-adjusted-date" as never,
@@ -9288,7 +9248,6 @@ describe("fulfilModelRequestsAndCheckout", () => {
 
     const nowBeforeCall = Date.now();
     await fulfilModelRequestsAndCheckout({
-      access: ADMIN_ACCESS,
       ...mockFulfilParams,
       assetIds: [],
       // why: explicit user choice to pull the start-date forward. The service
@@ -9357,7 +9316,6 @@ describe("fulfilModelRequestsAndCheckout", () => {
     db.booking.update.mockResolvedValue({ id: "booking-1" });
 
     await fulfilModelRequestsAndCheckout({
-      access: ADMIN_ACCESS,
       ...mockFulfilParams,
       assetIds: [],
       checkoutIntentChoice: "without-adjusted-date" as never,
@@ -9379,7 +9337,6 @@ describe("fulfilModelRequestsAndCheckout", () => {
     db.booking.findUniqueOrThrow.mockResolvedValue(buildPreTxBooking());
 
     const refused = fulfilModelRequestsAndCheckout({
-      access: ADMIN_ACCESS,
       ...mockFulfilParams,
       assetIds: [],
     });
@@ -9488,7 +9445,6 @@ describe("fulfilModelRequestsAndCheckout", () => {
       db.booking.update.mockResolvedValue({ id: "booking-1" });
 
       await fulfilModelRequestsAndCheckout({
-        access: ADMIN_ACCESS,
         ...mockFulfilParams,
         assetIds: [],
       });
@@ -26707,7 +26663,6 @@ describe("model reservation guard — write paths", () => {
         .mocked(db.$queryRaw)
         .mockResolvedValueOnce([{ status: "DRAFT" }] as never);
       await reserveBooking({
-        access: ADMIN_ACCESS,
         ...reserveParams,
         userId: "user-2",
         seesAllBookings: true,

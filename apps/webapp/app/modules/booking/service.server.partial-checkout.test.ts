@@ -650,7 +650,6 @@ describe("partialCheckoutBooking", () => {
     // The mobile endpoint's schema doesn't enforce unique ids — a duplicate must
     // not inflate the count or write a duplicate into the record.
     await partialCheckoutBooking({
-      access: ADMIN_ACCESS,
       ...baseParams,
       assetIds: ["asset-1", "asset-1"],
     });
@@ -694,7 +693,6 @@ describe("partialCheckoutBooking", () => {
 
     await expect(
       partialCheckoutBooking({
-        access: ADMIN_ACCESS,
         ...baseParams,
         assetIds: ["asset-1"],
       })
@@ -764,7 +762,6 @@ describe("partialCheckoutBooking", () => {
 
     await expect(
       partialCheckoutBooking({
-        access: ADMIN_ACCESS,
         ...baseParams,
         assetIds: ["asset-1"],
       })
@@ -789,7 +786,6 @@ describe("partialCheckoutBooking", () => {
       .mockResolvedValue(ongoingBooking);
 
     const result = await partialCheckoutBooking({
-      access: ADMIN_ACCESS,
       ...baseParams,
       assetIds: ["asset-1", "asset-2"],
     });
@@ -938,7 +934,6 @@ describe("partialCheckoutBooking", () => {
     ).mockResolvedValue(reservedBooking);
 
     await partialCheckoutBooking({
-      access: ADMIN_ACCESS,
       ...baseParams,
       assetIds: ["asset-1"],
       intentChoice: CheckoutIntentEnum["with-adjusted-date"],
@@ -994,7 +989,6 @@ describe("partialCheckoutBooking", () => {
       ).mockResolvedValue(expiredReservation);
 
       await partialCheckoutBooking({
-        access: ADMIN_ACCESS,
         ...baseParams,
         assetIds: ["asset-1"],
         intentChoice: CheckoutIntentEnum["without-adjusted-date"],
@@ -1019,7 +1013,6 @@ describe("partialCheckoutBooking", () => {
       });
 
       await partialCheckoutBooking({
-        access: ADMIN_ACCESS,
         ...baseParams,
         assetIds: ["asset-1"],
         intentChoice: CheckoutIntentEnum["without-adjusted-date"],
@@ -1065,7 +1058,6 @@ describe("partialCheckoutBooking", () => {
 
       await expect(
         partialCheckoutBooking({
-          access: ADMIN_ACCESS,
           ...baseParams,
           assetIds: ["asset-1"],
           intentChoice: CheckoutIntentEnum["with-new-end-date"],
@@ -1083,7 +1075,6 @@ describe("partialCheckoutBooking", () => {
     ).mockResolvedValue(reservedBooking);
 
     await partialCheckoutBooking({
-      access: ADMIN_ACCESS,
       ...baseParams,
       assetIds: ["asset-1", "asset-2"],
     });
@@ -1114,14 +1105,12 @@ describe("partialCheckoutBooking", () => {
 
     // A current bundle on the Select to Check Out path.
     await partialCheckoutBooking({
-      access: ADMIN_ACCESS,
       ...baseParams,
       assetIds: ["asset-1"],
       provenance: { surface: "phone", method: "selected" },
     });
     // An older bundle: the route knows the surface but was told no method.
     await partialCheckoutBooking({
-      access: ADMIN_ACCESS,
       ...baseParams,
       assetIds: ["asset-2"],
       provenance: { surface: "phone", method: null },
@@ -1155,7 +1144,6 @@ describe("partialCheckoutBooking", () => {
       .mockResolvedValue({ ...reservedBooking, status: BookingStatus.ONGOING });
 
     await partialCheckoutBooking({
-      access: ADMIN_ACCESS,
       ...baseParams,
       assetIds: ["asset-1", "asset-2", "asset-3"],
       provenance: { surface: "web", method: "scanned" },
@@ -1195,7 +1183,6 @@ describe("partialCheckoutBooking", () => {
       .mockResolvedValue({ ...withSlices, status: BookingStatus.ONGOING });
 
     await partialCheckoutBooking({
-      access: ADMIN_ACCESS,
       ...baseParams,
       assetIds: ["asset-1", "asset-2", "asset-3"],
       provenance: {
@@ -1265,7 +1252,6 @@ describe("partialCheckoutBooking", () => {
     );
 
     await partialCheckoutBooking({
-      access: ADMIN_ACCESS,
       ...baseParams,
       assetIds: ["asset-1", "asset-2", "asset-3"],
       provenance: {
@@ -1399,7 +1385,6 @@ describe("partialCheckoutBooking", () => {
     );
 
     await partialCheckoutBooking({
-      access: ADMIN_ACCESS,
       ...baseParams,
       assetIds: ["asset-k1"],
     });
@@ -1442,7 +1427,6 @@ describe("partialCheckoutBooking", () => {
     ).mockResolvedValue(singleAssetBooking);
 
     const result = await partialCheckoutBooking({
-      access: ADMIN_ACCESS,
       ...baseParams,
       assetIds: ["asset-1"],
     });
@@ -1570,7 +1554,6 @@ describe("partialCheckoutBooking", () => {
     ]);
 
     const result = await partialCheckoutBooking({
-      access: ADMIN_ACCESS,
       ...baseParams,
       assetIds: ["asset-3"],
     });
@@ -1610,7 +1593,6 @@ describe("partialCheckoutBooking", () => {
 
     await expect(
       partialCheckoutBooking({
-        access: ADMIN_ACCESS,
         ...baseParams,
         assetIds: ["asset-1", "asset-2"],
       })
@@ -1656,7 +1638,6 @@ describe("partialCheckoutBooking", () => {
 
     await expect(
       partialCheckoutBooking({
-        access: ADMIN_ACCESS,
         ...baseParams,
         assetIds: ["asset-1", "asset-2"],
       })
@@ -1833,7 +1814,6 @@ describe("partialCheckoutBooking", () => {
     // user-facing message (mirrors partial check-in error handling).
     await expect(
       partialCheckoutBooking({
-        access: ADMIN_ACCESS,
         ...baseParams,
         assetIds: ["asset-1", "asset-unrelated"],
       })
@@ -1856,7 +1836,6 @@ describe("partialCheckoutBooking", () => {
 
     await expect(
       partialCheckoutBooking({
-        access: ADMIN_ACCESS,
         ...baseParams,
         assetIds: ["asset-1"],
       })
@@ -1888,7 +1867,6 @@ describe("partialCheckoutBooking", () => {
     // the idempotency guard rejects before creating any new record.
     await expect(
       partialCheckoutBooking({
-        access: ADMIN_ACCESS,
         ...baseParams,
         assetIds: ["asset-1"],
       })
@@ -1963,7 +1941,6 @@ describe("partialCheckoutBooking", () => {
     });
 
     const attempt = partialCheckoutBooking({
-      access: ADMIN_ACCESS,
       ...baseParams,
       assetIds: ["asset-1"],
     });
@@ -2009,7 +1986,6 @@ describe("partialCheckoutBooking", () => {
     ).mockResolvedValue(largeBooking);
 
     const result = await partialCheckoutBooking({
-      access: ADMIN_ACCESS,
       ...baseParams,
       // Check out a SINGLE asset out of the 60 on the booking.
       assetIds: ["asset-0"],
@@ -2143,7 +2119,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
     ).mockResolvedValue(qtyOnlyBooking);
 
     const result = await partialCheckoutBooking({
-      access: ADMIN_ACCESS,
       ...baseParams,
       checkouts: [
         { assetId: "asset-qty-1", bookingAssetId: "ba-qty-1", quantity: 5 },
@@ -2241,7 +2216,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
     ]);
 
     await partialCheckoutBooking({
-      access: ADMIN_ACCESS,
       ...baseParams,
       checkouts: [{ assetId: "asset-qty-1", quantity: 5 }],
     });
@@ -2276,7 +2250,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
     ).mockResolvedValue({ ...qtyOnlyBooking, status: BookingStatus.ONGOING });
 
     await partialCheckoutBooking({
-      access: ADMIN_ACCESS,
       ...baseParams,
       checkouts: [
         { assetId: "asset-qty-1", bookingAssetId: "ba-qty-1", quantity: 50 },
@@ -2320,7 +2293,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
     ).mockResolvedValue(qtyOnlyBooking);
 
     await partialCheckoutBooking({
-      access: ADMIN_ACCESS,
       ...baseParams,
       assetIds: ["asset-qty-1"],
     });
@@ -2353,7 +2325,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
     ).mockResolvedValue({ ...qtyOnlyBooking, status: BookingStatus.ONGOING });
 
     await partialCheckoutBooking({
-      access: ADMIN_ACCESS,
       ...baseParams,
       checkouts: [
         { assetId: "asset-qty-1", bookingAssetId: "ba-qty-1", quantity: 1 },
@@ -2446,7 +2417,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
     });
 
     await partialCheckoutBooking({
-      access: ADMIN_ACCESS,
       ...baseParams,
       checkouts: [
         {
@@ -2550,7 +2520,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
     });
 
     await partialCheckoutBooking({
-      access: ADMIN_ACCESS,
       ...baseParams,
       checkouts: [
         {
@@ -2657,7 +2626,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
     });
 
     await partialCheckoutBooking({
-      access: ADMIN_ACCESS,
       ...baseParams,
       checkouts: [
         {
@@ -2910,7 +2878,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
       mockSliceRows(booking);
 
       await partialCheckoutBooking({
-        access: ADMIN_ACCESS,
         ...baseParams,
         assetIds: ["asset-case-a", "asset-case-b"],
       });
@@ -2935,7 +2902,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
       mockSliceRows(booking);
 
       await partialCheckoutBooking({
-        access: ADMIN_ACCESS,
         ...baseParams,
         assetIds: ["asset-case-a"],
       });
@@ -2961,7 +2927,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
       mockKittingtonProvenance();
 
       await partialCheckoutBooking({
-        access: ADMIN_ACCESS,
         ...baseParams,
         checkouts: [
           {
@@ -2988,7 +2953,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
 
       // All 100 boxes of the kit-driven slice.
       await partialCheckoutBooking({
-        access: ADMIN_ACCESS,
         ...baseParams,
         checkouts: [
           { assetId: "asset-gloves", bookingAssetId: "ba-kit", quantity: 100 },
@@ -3029,7 +2993,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
       // A partial batch: 10 of the kit slice's 100 boxes.
       await expect(
         partialCheckoutBooking({
-          access: ADMIN_ACCESS,
           ...baseParams,
           checkouts: [
             { assetId: "asset-gloves", bookingAssetId: "ba-kit", quantity: 10 },
@@ -3067,7 +3030,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
 
       // Check out 11 of the 22-box STANDALONE slice only.
       await partialCheckoutBooking({
-        access: ADMIN_ACCESS,
         ...baseParams,
         checkouts: [
           {
@@ -3115,7 +3077,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
 
       // Check out all 100 boxes of the KIT-driven slice.
       await partialCheckoutBooking({
-        access: ADMIN_ACCESS,
         ...baseParams,
         checkouts: [
           { assetId: "asset-gloves", bookingAssetId: "ba-kit", quantity: 100 },
@@ -3156,7 +3117,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
 
       // No `bookingAssetId` → legacy / greedy disposition.
       await partialCheckoutBooking({
-        access: ADMIN_ACCESS,
         ...baseParams,
         checkouts: [{ assetId: "asset-qty-1", quantity: 5 }],
       });
@@ -3179,7 +3139,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
 
       await expect(
         partialCheckoutBooking({
-          access: ADMIN_ACCESS,
           ...baseParams,
           checkouts: [
             {
@@ -3262,7 +3221,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
 
       await expect(
         partialCheckoutBooking({
-          access: ADMIN_ACCESS,
           ...baseParams,
           checkouts: [
             {
@@ -3311,7 +3269,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
 
       // Check out 50 of the 100-box KIT slice → the note labels it "in kit …".
       await partialCheckoutBooking({
-        access: ADMIN_ACCESS,
         ...baseParams,
         checkouts: [
           { assetId: "asset-gloves", bookingAssetId: "ba-kit", quantity: 50 },
@@ -3359,7 +3316,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
       );
 
       await partialCheckoutBooking({
-        access: ADMIN_ACCESS,
         ...baseParams,
         checkouts: [
           { assetId: "asset-gloves", bookingAssetId: "ba-kit", quantity: 50 },
@@ -3378,7 +3334,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
      */
     describe("kit held by another overlapping booking", () => {
       const takeKitSlice = {
-        access: ADMIN_ACCESS,
         ...baseParams,
         checkouts: [
           { assetId: "asset-gloves", bookingAssetId: "ba-kit", quantity: 100 },
@@ -3559,7 +3514,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
     ).mockResolvedValue(mixedBooking);
 
     await partialCheckoutBooking({
-      access: ADMIN_ACCESS,
       ...baseParams,
       assetIds: ["asset-ind-1"],
       checkouts: [
@@ -3652,7 +3606,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
       });
 
       const result = await partialCheckoutBooking({
-        access: ADMIN_ACCESS,
         ...baseParams,
         checkouts: [
           { assetId: "asset-qty-1", bookingAssetId: "ba-qty-1", quantity: 50 },
@@ -3696,7 +3649,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
       });
 
       const result = await partialCheckoutBooking({
-        access: ADMIN_ACCESS,
         ...baseParams,
         assetIds: ["asset-ind-1"],
       });
@@ -3730,7 +3682,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
 
     await expect(
       partialCheckoutBooking({
-        access: ADMIN_ACCESS,
         ...baseParams,
         checkouts: [
           { assetId: "asset-qty-1", bookingAssetId: "ba-qty-1", quantity: 10 },
@@ -3800,7 +3751,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
 
       await expect(
         partialCheckoutBooking({
-          access: ADMIN_ACCESS,
           ...baseParams,
           checkouts: [
             { assetId: "asset-qty-1", bookingAssetId: "ba-qty-1", quantity: 5 },
@@ -3836,7 +3786,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
       freeStock({ "asset-qty-1": { physical: 5 } });
 
       await partialCheckoutBooking({
-        access: ADMIN_ACCESS,
         ...baseParams,
         checkouts: [
           { assetId: "asset-qty-1", bookingAssetId: "ba-qty-1", quantity: 5 },
@@ -3890,7 +3839,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
       freeStock({ "asset-qty-1": { physical: 0 } });
 
       await partialCheckoutBooking({
-        access: ADMIN_ACCESS,
         ...baseParams,
         checkouts: [
           {
@@ -3916,7 +3864,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
 
       await expect(
         partialCheckoutBooking({
-          access: ADMIN_ACCESS,
           ...baseParams,
           checkouts: [
             { assetId: "asset-qty-1", bookingAssetId: "ba-qty-1", quantity: 5 },
@@ -3948,7 +3895,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
 
       await expect(
         partialCheckoutBooking({
-          access: ADMIN_ACCESS,
           ...baseParams,
           checkouts: [
             {
@@ -3973,7 +3919,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
       freeStock({ "asset-qty-1": { physical: 10, bookable: 3 } });
 
       await partialCheckoutBooking({
-        access: ADMIN_ACCESS,
         ...baseParams,
         checkouts: [
           { assetId: "asset-qty-1", bookingAssetId: "ba-qty-1", quantity: 5 },
@@ -4036,7 +3981,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
 
     const claim = () =>
       partialCheckoutBooking({
-        access: ADMIN_ACCESS,
         ...baseParams,
         checkouts: [
           { assetId: "asset-qty-1", bookingAssetId: "ba-qty-1", quantity: 30 },
@@ -4070,7 +4014,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
 
     await expect(
       partialCheckoutBooking({
-        access: ADMIN_ACCESS,
         ...baseParams,
         checkouts: [
           { assetId: "asset-qty-1", bookingAssetId: "ba-qty-1", quantity: 50 },
@@ -4104,7 +4047,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
     ]);
 
     const result = await partialCheckoutBooking({
-      access: ADMIN_ACCESS,
       ...baseParams,
       checkouts: [
         { assetId: "asset-qty-1", bookingAssetId: "ba-qty-1", quantity: 10 },
@@ -4197,7 +4139,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
     // remaining === 0 in both shapes. The two paths differ only in wording.
     await expect(
       partialCheckoutBooking({
-        access: ADMIN_ACCESS,
         ...baseParams,
         checkouts: [
           { assetId: "asset-qty-1", bookingAssetId: "ba-qty-1", quantity: 1 },
@@ -4249,7 +4190,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
 
     await expect(
       partialCheckoutBooking({
-        access: ADMIN_ACCESS,
         ...baseParams,
         assetIds: ["asset-qty-1"],
       })
@@ -4298,7 +4238,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
     ).mockResolvedValue(mixedBooking);
 
     await partialCheckoutBooking({
-      access: ADMIN_ACCESS,
       ...baseParams,
       assetIds: ["asset-ind-1"],
       checkouts: [
@@ -4429,7 +4368,6 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
 
     // Check out ONE unit of each of the 30 slices in a single call.
     const result = await partialCheckoutBooking({
-      access: ADMIN_ACCESS,
       ...baseParams,
       checkouts: slices.map((s) => ({
         assetId: s.assetId,
@@ -5036,7 +4974,6 @@ describe("getRemainingCheckoutPayload", () => {
     // Should NOT throw — the per-slice payload (45) sits inside the per-asset
     // remaining (50 − 5 = 45) cap, so the second-pass guard accepts it.
     await partialCheckoutBooking({
-      access: ADMIN_ACCESS,
       ...baseParams,
       assetIds,
       checkouts,
@@ -5660,7 +5597,6 @@ describe("assets added after an all-at-once checkout (GitHub #2815)", () => {
     // Pre-fix this threw `Only 0 units left to check out for "Tape"` — the
     // asset-level cap zeroed every asset on the zero-session ONGOING booking.
     await partialCheckoutBooking({
-      access: ADMIN_ACCESS,
       ...baseParams,
       assetIds: [],
       checkouts: [

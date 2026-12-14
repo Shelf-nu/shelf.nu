@@ -255,7 +255,6 @@ describe("fulfilAndCheckOut", () => {
     } as never);
 
     const result = await fulfilAndCheckOut({
-      access: ADMIN_ACCESS,
       ...baseArgs,
       requireExplicitCheckout: false,
     });
@@ -296,7 +295,6 @@ describe("fulfilAndCheckOut", () => {
     primeRulePath();
 
     const result = await fulfilAndCheckOut({
-      access: ADMIN_ACCESS,
       ...baseArgs,
       seesAllBookings: true,
       requireExplicitCheckout: true,
@@ -382,7 +380,6 @@ describe("fulfilAndCheckOut", () => {
     ] as never);
 
     const result = await fulfilAndCheckOut({
-      access: ADMIN_ACCESS,
       ...baseArgs,
       requireExplicitCheckout: true,
     });
@@ -399,7 +396,6 @@ describe("fulfilAndCheckOut", () => {
     primeRulePath();
 
     const refused = fulfilAndCheckOut({
-      access: ADMIN_ACCESS,
       ...baseArgs,
       assetIds: [],
       requireExplicitCheckout: true,
@@ -491,7 +487,6 @@ describe("fulfilAndCheckOut", () => {
     ] as never);
 
     await fulfilAndCheckOut({
-      access: ADMIN_ACCESS,
       ...baseArgs,
       assetIds: ["dell-1", "dell-2"],
       requireExplicitCheckout: true,
@@ -513,7 +508,6 @@ describe("fulfilAndCheckOut", () => {
     ] as never);
 
     await fulfilAndCheckOut({
-      access: ADMIN_ACCESS,
       ...baseArgs,
       assetIds: ["dell-1", "dell-2"],
       requireExplicitCheckout: true,
@@ -532,7 +526,6 @@ describe("fulfilAndCheckOut", () => {
     primeScannedKit();
 
     await fulfilAndCheckOut({
-      access: ADMIN_ACCESS,
       ...baseArgs,
       kitIds: ["kit-1"],
       requireExplicitCheckout: true,
@@ -560,7 +553,6 @@ describe("fulfilAndCheckOut", () => {
     primeScannedKit({ bookedAssetKitIds: ["ak-1"] });
 
     await fulfilAndCheckOut({
-      access: ADMIN_ACCESS,
       ...baseArgs,
       kitIds: ["kit-1"],
       requireExplicitCheckout: true,
@@ -583,7 +575,6 @@ describe("fulfilAndCheckOut", () => {
     primeScannedKit();
 
     await fulfilAndCheckOut({
-      access: ADMIN_ACCESS,
       ...baseArgs,
       // `dell-2` is a member of the scanned kit and was also scanned on its
       // own — one physical unit, named twice.
@@ -611,7 +602,6 @@ describe("fulfilAndCheckOut", () => {
     primeScannedKit();
 
     await fulfilAndCheckOut({
-      access: ADMIN_ACCESS,
       ...baseArgs,
       assetIds: [],
       kitIds: ["kit-1"],
@@ -642,7 +632,6 @@ describe("fulfilAndCheckOut", () => {
     ] as never);
 
     await fulfilAndCheckOut({
-      access: ADMIN_ACCESS,
       ...baseArgs,
       requireExplicitCheckout: true,
     });
@@ -672,7 +661,6 @@ describe("fulfilAndCheckOut", () => {
     ] as never);
 
     await fulfilAndCheckOut({
-      access: ADMIN_ACCESS,
       ...baseArgs,
       requireExplicitCheckout: true,
     });
@@ -691,7 +679,6 @@ describe("fulfilAndCheckOut", () => {
     vi.mocked(computeBookingAssetSliceRemainingToCheckOut).mockResolvedValue(4);
 
     await fulfilAndCheckOut({
-      access: ADMIN_ACCESS,
       ...baseArgs,
       assetIds: [],
       kitIds: ["kit-1"],
@@ -727,7 +714,6 @@ describe("fulfilAndCheckOut", () => {
     vi.mocked(computeBookingAssetSliceRemainingToCheckOut).mockResolvedValue(0);
 
     await fulfilAndCheckOut({
-      access: ADMIN_ACCESS,
       ...baseArgs,
       assetIds: [],
       kitIds: ["kit-1"],
@@ -750,7 +736,6 @@ describe("fulfilAndCheckOut", () => {
     vi.mocked(computeBookingAssetSliceRemainingToCheckOut).mockResolvedValue(3);
 
     await fulfilAndCheckOut({
-      access: ADMIN_ACCESS,
       ...baseArgs,
       // `dell-2` is a member of the scanned kit and was also scanned loose.
       assetIds: ["dell-1", "dell-2"],
@@ -788,7 +773,6 @@ describe("fulfilAndCheckOut", () => {
     ] as never);
 
     const refused = fulfilAndCheckOut({
-      access: ADMIN_ACCESS,
       ...baseArgs,
       requireExplicitCheckout: true,
     });
@@ -818,7 +802,6 @@ describe("fulfilAndCheckOut", () => {
     ] as never);
 
     await fulfilAndCheckOut({
-      access: ADMIN_ACCESS,
       ...baseArgs,
       kitIds: ["kit-1"],
       requireExplicitCheckout: true,
@@ -841,7 +824,6 @@ describe("fulfilAndCheckOut", () => {
     ] as never);
 
     await fulfilAndCheckOut({
-      access: ADMIN_ACCESS,
       ...baseArgs,
       requireExplicitCheckout: true,
     });
@@ -855,7 +837,6 @@ describe("fulfilAndCheckOut", () => {
     primeScannedKit({ returnedAssetIds: ["dell-2"] });
 
     await fulfilAndCheckOut({
-      access: ADMIN_ACCESS,
       ...baseArgs,
       kitIds: ["kit-1"],
       requireExplicitCheckout: true,
@@ -874,7 +855,6 @@ describe("fulfilAndCheckOut", () => {
     primeScannedKit();
 
     await fulfilAndCheckOut({
-      access: ADMIN_ACCESS,
       ...baseArgs,
       kitIds: ["kit-1"],
       requireExplicitCheckout: true,
@@ -900,7 +880,6 @@ describe("fulfilAndCheckOut", () => {
     primeScannedKit();
 
     await fulfilAndCheckOut({
-      access: ADMIN_ACCESS,
       ...baseArgs,
       kitIds: ["kit-1"],
       requireExplicitCheckout: false,
@@ -917,7 +896,6 @@ describe("fulfilAndCheckOut", () => {
     primeRulePath();
 
     await fulfilAndCheckOut({
-      access: ADMIN_ACCESS,
       ...baseArgs,
       checkoutIntentChoice: CheckoutIntentEnum["with-adjusted-date"],
       requireExplicitCheckout: true,
@@ -981,7 +959,6 @@ describe("fulfilAndCheckOut", () => {
     } as never);
 
     await fulfilAndCheckOut({
-      access: ADMIN_ACCESS,
       ...baseArgs,
       checkoutIntentChoice: CheckoutIntentEnum["with-adjusted-date"],
       requireExplicitCheckout: false,
@@ -1070,7 +1047,6 @@ describe("fulfilAndCheckOut, the flow each booking status takes", () => {
     } as never);
 
     const flow = await fulfilAndCheckOut({
-      access: ADMIN_ACCESS,
       ...baseArgs,
       requireExplicitCheckout: rule === "rule on",
     }).then(
