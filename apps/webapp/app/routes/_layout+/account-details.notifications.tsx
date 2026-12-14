@@ -3,11 +3,13 @@
  *
  * Lets a person choose which push notifications reach their phones: one
  * master switch and one switch per `PushCategory`. Each switch saves on its
- * own as soon as it flips. The switches silence push only; emails are
- * unchanged. The companion app edits the same switches through
- * `/api/mobile/notification-preferences`.
+ * own as soon as it flips. The push switches silence push only. A second card
+ * holds the one email switch a person has: whether mentions in comments are
+ * also emailed. Every other email is unchanged. The companion app edits the
+ * push switches through `/api/mobile/notification-preferences`.
  *
  * @see {@link file://./../../modules/push/preferences.server.ts}
+ * @see {@link file://./../../modules/notification/email-preference.server.ts}
  * @see {@link file://./../api+/mobile+/notification-preferences.ts}
  * @see {@link file://./account-details.tsx}
  */
@@ -22,6 +24,10 @@ import { ErrorContent } from "~/components/errors";
 import { Switch } from "~/components/forms/switch";
 import { Card } from "~/components/shared/card";
 import { useDisabled } from "~/hooks/use-disabled";
+import {
+  getMentionEmailPreference,
+  setMentionEmailPreference,
+} from "~/modules/notification/email-preference.server";
 import {
   getNotificationPreferences,
   updateNotificationPreferences,
@@ -40,34 +46,46 @@ import {
 import { requirePermission } from "~/utils/roles.server";
 import { filterOrganizationsWithPush } from "~/utils/subscription.server";
 
+/** The name of the mention email switch in a submission. */
+const MENTION_EMAILS_KEY = "mentionEmails";
+
+/** A switch on this page: a push switch or the mention email switch. */
+type SettingsSwitchKey = NotificationPreferenceKey | typeof MENTION_EMAILS_KEY;
+
 /** One switch change, as each switch submits it. */
 const UpdatePreferenceSchema = z.object({
-  preference: z.enum(NOTIFICATION_PREFERENCE_KEYS),
+  preference: z.enum([...NOTIFICATION_PREFERENCE_KEYS, MENTION_EMAILS_KEY]),
   enabled: z.enum(["on", "off"]).transform((value) => value === "on"),
 });
 
 /** The name and the one-sentence explanation shown for each switch. */
-const SWITCH_COPY: Record<
-  NotificationPreferenceKey,
-  { label: string; help: string }
-> = {
-  pushEnabled: {
-    label: "Push notifications",
-    help: "Turn this off to pause every push to your phones; your choices below are kept for when you turn it back on.",
-  },
-  bookings: {
-    label: "Bookings",
-    help: "Updates and reminders about bookings you are the custodian of, such as check-out and check-in reminders and overdue notices.",
-  },
-  audits: {
-    label: "Audits",
-    help: "Audits assigned to you, with reminders before they are due, and a notice when an audit you are assigned to or created is overdue.",
-  },
-  stockAndReminders: {
-    label: "Stock and reminders",
-    help: "Asset reminders that you are included in, when they are due.",
-  },
-};
+const SWITCH_COPY: Record<SettingsSwitchKey, { label: string; help: string }> =
+  {
+    pushEnabled: {
+      label: "Push notifications",
+      help: "Turn this off to pause every push to your phones; your choices below are kept for when you turn it back on.",
+    },
+    bookings: {
+      label: "Bookings",
+      help: "Updates and reminders about bookings you are the custodian of, such as check-out and check-in reminders and overdue notices.",
+    },
+    audits: {
+      label: "Audits",
+      help: "Audits assigned to you, with reminders before they are due, and a notice when an audit you are assigned to or created is overdue.",
+    },
+    stockAndReminders: {
+      label: "Stock and reminders",
+      help: "Asset reminders that you are included in, when they are due.",
+    },
+    mentions: {
+      label: "Mentions",
+      help: "When someone mentions you in a comment.",
+    },
+    mentionEmails: {
+      label: "Mention emails",
+      help: "When someone mentions you in a comment and you have not read it after ten minutes. One email per booking, with the comments in it.",
+    },
+  };
 
 /** Reads the switches and whether any of the person's workspaces has push. */
 export async function loader({ context, request }: LoaderFunctionArgs) {
@@ -82,14 +100,17 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       action: PermissionAction.read,
     });
 
-    const [preferences, organizationsWithPush] = await Promise.all([
-      getNotificationPreferences(userId),
-      filterOrganizationsWithPush(organizations.map(({ id }) => id)),
-    ]);
+    const [preferences, mentionEmails, organizationsWithPush] =
+      await Promise.all([
+        getNotificationPreferences(userId),
+        getMentionEmailPreference(userId),
+        filterOrganizationsWithPush(organizations.map(({ id }) => id)),
+      ]);
 
     return payload({
       title: "Notifications",
       preferences,
+      mentionEmails,
       pushAvailable: organizationsWithPush.length > 0,
     });
   } catch (cause) {
@@ -117,6 +138,11 @@ export async function action({ context, request }: ActionFunctionArgs) {
       { additionalData: { userId } }
     );
 
+    if (preference === MENTION_EMAILS_KEY) {
+      const mentionEmails = await setMentionEmailPreference(userId, enabled);
+      return payload({ mentionEmails });
+    }
+
     const preferences = await updateNotificationPreferences(userId, {
       [preference]: enabled,
     });
@@ -137,12 +163,51 @@ export const handle = {
 };
 
 /**
- * One card: what push is and where it arrives, a plan note when none of the
- * person's workspaces includes push, then one row per switch.
+ * Two cards. Push: what push is and where it arrives, a plan note when none
+ * of the person's workspaces includes push, then one row per switch. Email:
+ * the one email a person can switch off here.
  */
 export default function NotificationSettings() {
-  const { preferences, pushAvailable } = useLoaderData<typeof loader>();
+  const { preferences, mentionEmails, pushAvailable } =
+    useLoaderData<typeof loader>();
 
+  return (
+    <div className="flex flex-col gap-4">
+      <PushCard preferences={preferences} pushAvailable={pushAvailable} />
+      <Card className="my-0 p-0">
+        <div className="border-b border-gray-200 px-4 py-5 md:px-6">
+          <h3 className="text-text-lg font-semibold text-gray-900">
+            Email notifications
+          </h3>
+          <p className="mt-1 text-sm text-gray-600">
+            Emails arrive at the address of your account. Emails about your
+            bookings and audits are always sent.
+          </p>
+        </div>
+        <ul className="px-4 md:px-6">
+          <PreferenceSwitch
+            preference={MENTION_EMAILS_KEY}
+            enabled={mentionEmails}
+          />
+        </ul>
+      </Card>
+    </div>
+  );
+}
+
+/**
+ * The push card: its plan note and one row per push switch.
+ *
+ * @param props.preferences - The saved push switches
+ * @param props.pushAvailable - Whether any of the person's workspaces has push
+ */
+function PushCard({
+  preferences,
+  pushAvailable,
+}: {
+  preferences: Record<NotificationPreferenceKey, boolean>;
+  pushAvailable: boolean;
+}) {
   return (
     <Card className="my-0 p-0">
       <div className="border-b border-gray-200 px-4 py-5 md:px-6">
@@ -191,7 +256,7 @@ function PreferenceSwitch({
   preference,
   enabled,
 }: {
-  preference: NotificationPreferenceKey;
+  preference: SettingsSwitchKey;
   enabled: boolean;
 }) {
   const fetcher = useFetcher<DataOrErrorResponse>({

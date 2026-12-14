@@ -18,6 +18,7 @@ export const NewBookingNote = ({
       action={`/bookings/${params.bookingId}/activity`}
       formId="NewBookingNote"
       editingAtom={isEditingAtom}
+      mentionsApi={`/api/bookings/${params.bookingId}/mention-candidates`}
     />
   );
 };

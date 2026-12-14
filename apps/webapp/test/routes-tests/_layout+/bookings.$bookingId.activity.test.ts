@@ -17,13 +17,14 @@ import type { Booking } from "@prisma/client";
 import { BookingStatus, OrganizationRoles } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createActionArgs, createLoaderArgs } from "@mocks/remix";
-import { accessFor, permissionContext } from "@helpers/role-access";
+import { permissionContext } from "@helpers/role-access";
 
 import { action, loader } from "~/routes/_layout+/bookings.$bookingId.activity";
 import { db } from "~/database/db.server";
 import * as bookingService from "~/modules/booking/service.server";
 import * as bookingNoteService from "~/modules/booking-note/service.server";
 import * as linkPreviewService from "~/modules/link-preview/service.server";
+import * as notificationService from "~/modules/notification/service.server";
 import type * as HttpServerModule from "~/utils/http.server";
 import * as httpServer from "~/utils/http.server";
 import {
@@ -52,7 +53,7 @@ vi.mock("~/utils/roles.server", () => ({
 
 // why: keep the note service from touching the DB during the action test.
 vi.mock("~/modules/booking-note/service.server", () => ({
-  createBookingNote: vi.fn().mockResolvedValue({}),
+  createBookingComment: vi.fn().mockResolvedValue({}),
   deleteBookingNote: vi.fn().mockResolvedValue({ count: 1 }),
   getBookingNotes: vi.fn().mockResolvedValue([]),
 }));
@@ -61,6 +62,15 @@ vi.mock("~/modules/booking-note/service.server", () => ({
 // loader tests pin what the loader hands it and what it does with the answer.
 vi.mock("~/modules/link-preview/service.server", () => ({
   getLinkTitles: vi.fn().mockResolvedValue({}),
+}));
+
+// why: both read the notification and membership tables. The loader tests
+// pin what the loader hands them and what it returns from their answers.
+vi.mock("~/modules/notification/service.server", () => ({
+  getMentionedPeopleForNotes: vi
+    .fn()
+    .mockResolvedValue({ names: {}, memberIds: [] }),
+  getUnreadNotificationIdsForNotes: vi.fn().mockResolvedValue([]),
 }));
 
 // why: the loader's gate reads the booking `getBooking` returns; stub the
@@ -94,6 +104,20 @@ const mockContext = {
   errorMessage: null,
 } as any;
 
+/**
+ * What `requirePermission` resolves to in these tests: the fields the route
+ * reads, built by `permissionContext` from the real policy table. The cast
+ * only leaves out the fields the route never touches: a field the builder
+ * types differently from the real result does not compile.
+ */
+function permissionFixture(
+  args: Parameters<typeof permissionContext>[0]
+): Awaited<ReturnType<typeof rolesServer.requirePermission>> {
+  return permissionContext(args) as Awaited<
+    ReturnType<typeof rolesServer.requirePermission>
+  >;
+}
+
 function makeRequest(method: "POST" | "DELETE") {
   // The route calls `await request.formData()` before our mocked `parseData`.
   // Content doesn't matter because parseData is mocked to return a fixed
@@ -110,16 +134,9 @@ describe("bookings.$bookingId.activity action — organization scoping", () => {
     vi.clearAllMocks();
 
     // The attacker's session org (Org A)
-    vi.mocked(rolesServer.requirePermission).mockResolvedValue({
-      organizationId: "org-attacker",
-      organizations: [],
-      currentOrganization: {} as any,
-      role: {} as any,
-      userOrganizations: [],
-      canUseBarcodes: false,
-      canUseAudits: false,
-      access: accessFor(["BASE"]),
-    });
+    vi.mocked(rolesServer.requirePermission).mockResolvedValue(
+      permissionFixture({ roles: ["BASE"], organizationId: "org-attacker" })
+    );
 
     vi.mocked(httpServer.getParams).mockReturnValue({
       bookingId: "victim-booking",
@@ -144,7 +161,7 @@ describe("bookings.$bookingId.activity action — organization scoping", () => {
     expect((response as any).init?.status).toBe(404);
 
     // Cross-org bookingId must not reach the service
-    expect(bookingNoteService.createBookingNote).not.toHaveBeenCalled();
+    expect(bookingNoteService.createBookingComment).not.toHaveBeenCalled();
 
     // And the booking lookup must have been scoped to the attacker's org.
     // Both custody links are selected so the route can also gate self-service /
@@ -190,7 +207,10 @@ describe("bookings.$bookingId.activity action — organization scoping", () => {
     vi.mocked(httpServer.getParams).mockReturnValue({
       bookingId: "own-booking",
     });
-    vi.mocked(httpServer.parseData).mockReturnValue({ content: "Looks good" });
+    vi.mocked(httpServer.parseData).mockReturnValue({
+      content: "Looks good @[0]",
+      mentions: ["user-picked"],
+    });
 
     await action(
       createActionArgs({
@@ -200,8 +220,9 @@ describe("bookings.$bookingId.activity action — organization scoping", () => {
       })
     );
 
-    expect(bookingNoteService.createBookingNote).toHaveBeenCalledWith({
-      content: "Looks good",
+    expect(bookingNoteService.createBookingComment).toHaveBeenCalledWith({
+      content: "Looks good @[0]",
+      mentionUserIds: ["user-picked"],
       userId: "user-attacker",
       bookingId: "own-booking",
       organizationId: "org-attacker",
@@ -320,7 +341,7 @@ describe("bookings.$bookingId.activity action — organization scoping", () => {
     );
 
     expect((response as any).init?.status).toBe(403);
-    expect(bookingNoteService.createBookingNote).not.toHaveBeenCalled();
+    expect(bookingNoteService.createBookingComment).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -330,10 +351,10 @@ describe("bookings.$bookingId.activity action — organization scoping", () => {
     "rejects a POST from %s on a draft someone else created",
     async (_label, role, custodianUserId) => {
       vi.mocked(rolesServer.requirePermission).mockResolvedValue(
-        permissionContext({
+        permissionFixture({
           roles: [OrganizationRoles[role]],
           organizationId: "org-attacker",
-        }) as Awaited<ReturnType<typeof rolesServer.requirePermission>>
+        })
       );
       /** The row the action's ownership lookup selects. */
       const draft: Pick<
@@ -362,7 +383,7 @@ describe("bookings.$bookingId.activity action — organization scoping", () => {
       );
 
       expect(response).toMatchObject({ init: { status: 403 } });
-      expect(bookingNoteService.createBookingNote).not.toHaveBeenCalled();
+      expect(bookingNoteService.createBookingComment).not.toHaveBeenCalled();
     }
   );
 
@@ -391,7 +412,7 @@ describe("bookings.$bookingId.activity action — organization scoping", () => {
       })
     );
 
-    expect(bookingNoteService.createBookingNote).toHaveBeenCalled();
+    expect(bookingNoteService.createBookingComment).toHaveBeenCalled();
   });
 
   it("refuses a POST on a booking whose team-member link belongs to another user", async () => {
@@ -414,20 +435,16 @@ describe("bookings.$bookingId.activity action — organization scoping", () => {
     );
 
     expect((response as any).init?.status).toBe(403);
-    expect(bookingNoteService.createBookingNote).not.toHaveBeenCalled();
+    expect(bookingNoteService.createBookingComment).not.toHaveBeenCalled();
   });
 
   it("allows a POST on another user's booking when the requester can see all bookings", async () => {
-    vi.mocked(rolesServer.requirePermission).mockResolvedValue({
-      organizationId: "org-attacker",
-      organizations: [],
-      currentOrganization: {} as any,
-      role: {} as any,
-      userOrganizations: [],
-      canUseBarcodes: false,
-      canUseAudits: false,
-      access: accessFor(["ADMIN"]),
-    });
+    vi.mocked(rolesServer.requirePermission).mockResolvedValue(
+      permissionFixture({
+        roles: ["ADMIN"],
+        organizationId: "org-attacker",
+      })
+    );
     vi.mocked(db.booking.findFirst).mockResolvedValue({
       id: "someone-elses-booking",
       custodianUserId: "user-victim",
@@ -445,7 +462,7 @@ describe("bookings.$bookingId.activity action — organization scoping", () => {
       })
     );
 
-    expect(bookingNoteService.createBookingNote).toHaveBeenCalled();
+    expect(bookingNoteService.createBookingComment).toHaveBeenCalled();
   });
 });
 
@@ -459,10 +476,9 @@ describe("bookings.$bookingId.activity loader — custody scoping", () => {
   beforeEach(() => {
     vi.clearAllMocks();
 
-    vi.mocked(rolesServer.requirePermission).mockResolvedValue({
-      organizationId: "org-attacker",
-      access: accessFor(["BASE"]),
-    } as any);
+    vi.mocked(rolesServer.requirePermission).mockResolvedValue(
+      permissionFixture({ roles: ["BASE"], organizationId: "org-attacker" })
+    );
 
     vi.mocked(httpServer.getParams).mockReturnValue({
       bookingId: "victim-booking",
@@ -549,10 +565,12 @@ describe("bookings.$bookingId.activity loader — custody scoping", () => {
   });
 
   it("reads another user's booking when the caller can see all bookings", async () => {
-    vi.mocked(rolesServer.requirePermission).mockResolvedValue({
-      organizationId: "org-attacker",
-      access: accessFor(["ADMIN"]),
-    } as any);
+    vi.mocked(rolesServer.requirePermission).mockResolvedValue(
+      permissionFixture({
+        roles: ["ADMIN"],
+        organizationId: "org-attacker",
+      })
+    );
     vi.mocked(bookingService.getBooking).mockResolvedValue({
       id: "victim-booking",
       name: "Victim booking",
@@ -573,10 +591,12 @@ describe("bookings.$bookingId.activity loader — custody scoping", () => {
 
   it("reads the titles of the links in the booking's notes once, for the session's workspace", async () => {
     // The workspace comes from the permission check, never from the URL.
-    vi.mocked(rolesServer.requirePermission).mockResolvedValue({
-      organizationId: "org-from-session",
-      access: accessFor(["ADMIN"]),
-    } as any);
+    vi.mocked(rolesServer.requirePermission).mockResolvedValue(
+      permissionFixture({
+        roles: ["ADMIN"],
+        organizationId: "org-from-session",
+      })
+    );
     vi.mocked(bookingService.getBooking).mockResolvedValue({
       id: "victim-booking",
       name: "Shoot day",
@@ -617,5 +637,61 @@ describe("bookings.$bookingId.activity loader — custody scoping", () => {
       vi.mocked(linkPreviewService.getLinkTitles).mock.calls[0][0].notes
     ).toBe(response.booking.notes);
     expect(response.linkTitles).toEqual(linkTitles);
+  });
+
+  it("returns the current names of the people the notes mention, and the reader's unread notifications about the comments it returns", async () => {
+    vi.mocked(rolesServer.requirePermission).mockResolvedValue(
+      permissionFixture({
+        roles: ["ADMIN"],
+        organizationId: "org-from-session",
+      })
+    );
+    vi.mocked(bookingService.getBooking).mockResolvedValue({
+      id: "victim-booking",
+      name: "Shoot day",
+      custodianUserId: "user-victim",
+      custodianTeamMember: { userId: "user-victim" },
+    } as any);
+    const notes = [
+      { id: "note-1", type: "COMMENT", content: 'hi {% mention id="u-1" /%}' },
+    ];
+    vi.mocked(bookingNoteService.getBookingNotes).mockResolvedValue(
+      notes as any
+    );
+    const mentionNames = { "u-1": "Sam", "u-2": "Former member" };
+    vi.mocked(notificationService.getMentionedPeopleForNotes).mockResolvedValue(
+      { names: mentionNames, memberIds: ["u-1"] }
+    );
+    vi.mocked(
+      notificationService.getUnreadNotificationIdsForNotes
+    ).mockResolvedValue(["n-1", "n-2"]);
+
+    const response = (await loader(
+      createLoaderArgs({
+        request: makeLoaderRequest(),
+        params: { bookingId: "victim-booking" },
+        context: mockContext,
+      })
+    )) as any;
+
+    expect(notificationService.getMentionedPeopleForNotes).toHaveBeenCalledWith(
+      {
+        organizationId: "org-from-session",
+        notes,
+      }
+    );
+    expect(response.mentionNames).toEqual(mentionNames);
+    // Only a current member's chip may link.
+    expect(response.mentionMemberIds).toEqual(["u-1"]);
+    // Asked for the comments the loader read, never for the whole booking: a
+    // mention that commits after that read is not acknowledged by this page.
+    expect(
+      notificationService.getUnreadNotificationIdsForNotes
+    ).toHaveBeenCalledWith({
+      userId: "user-attacker",
+      organizationId: "org-from-session",
+      bookingNoteIds: ["note-1"],
+    });
+    expect(response.unreadMentionIds).toEqual(["n-1", "n-2"]);
   });
 });

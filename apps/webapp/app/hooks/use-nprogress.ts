@@ -25,6 +25,7 @@ const excludeFetchers = [
   "sidebar-toggler",
   "team-upgrade-banner",
   "managersCanEditAssets",
+  "mark-record-notifications-read",
 ];
 
 /** Prefixes of per-item fetcher keys that never move the progress bar. */
@@ -35,6 +36,7 @@ const EXCLUDED_FETCHER_KEY_PREFIXES = [
   "audit-asset-note-",
   "quick-image-upload-",
   "mark-update-read-",
+  "mark-notification-read-",
   "scan-history-",
   "notification-preference-",
   RECORD_NAVIGATION_FETCHER_PREFIX,
