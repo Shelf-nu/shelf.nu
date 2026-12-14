@@ -39,7 +39,9 @@ const h = vi.hoisted(() => {
   /** Thrown by every database access other than the booking and user reads. */
   class PastStatusCheck extends Error {}
 
-  const state = { booking: null as { status: string } | null };
+  const state = {
+    booking: null as { status: string; creatorId?: string } | null,
+  };
   const READS = new Set([
     "findUniqueOrThrow",
     "findFirstOrThrow",
@@ -82,9 +84,16 @@ const h = vi.hoisted(() => {
     {
       get(_target, prop) {
         if (typeof prop !== "string" || prop === "then") return undefined;
-        // The locked in-transaction status read (`lockBookingForStatusCheck`).
+        // The locked in-transaction reads: the status
+        // (`lockBookingForStatusCheck`) and the draft re-check's creator.
         if (prop === "$queryRaw") {
-          return () => Promise.resolve([{ status: state.booking?.status }]);
+          return () =>
+            Promise.resolve([
+              {
+                status: state.booking?.status,
+                creatorId: state.booking?.creatorId,
+              },
+            ]);
         }
         if (prop === "$transaction") {
           return (work: unknown) =>

@@ -55,7 +55,9 @@ vitest.mock("~/database/db.server", () => ({
     // status both suites are about, and the reserve path refuses anything else.
     // A string literal, not `BookingStatus.DRAFT`, because this factory is hoisted
     // above the imports.
-    $queryRaw: vitest.fn().mockResolvedValue([{ status: "DRAFT" }]),
+    $queryRaw: vitest
+      .fn()
+      .mockResolvedValue([{ status: "DRAFT", creatorId: "user-1" }]),
     booking: {
       findUniqueOrThrow: vitest.fn(),
       update: vitest.fn(),
@@ -316,6 +318,7 @@ const reserveParams = {
   alertsOrgOnReservation: false,
   actorApprovalSetting: "none" as const,
   tags: [],
+  userId: "user-1",
 };
 
 beforeEach(() => {
@@ -323,7 +326,11 @@ beforeEach(() => {
   // `clearAllMocks` clears calls, not implementations, so the defaults the
   // factory set survive. The two that a case routinely changes are restated.
   // @ts-expect-error mocked
-  db.$queryRaw.mockResolvedValue([{ status: BookingStatus.DRAFT }]);
+  // The lock answers the status, and the draft re-check the creator: the
+  // member reserving.
+  db.$queryRaw.mockResolvedValue([
+    { status: BookingStatus.DRAFT, creatorId: "user-1" },
+  ]);
   // @ts-expect-error mocked
   db.booking.findUniqueOrThrow.mockResolvedValue(
     bookingRow(BookingStatus.DRAFT)

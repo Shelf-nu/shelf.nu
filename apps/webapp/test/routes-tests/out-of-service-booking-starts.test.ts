@@ -59,6 +59,7 @@ import {
   checkoutBooking,
   checkoutRemainingAssets,
   createBooking,
+  deleteBooking,
   getBookingFlags,
   getOutOfServiceKitMembersStillToGoOut,
   partialCheckoutBooking,
@@ -644,6 +645,86 @@ const ROWS: Row[] = [
 ];
 
 /** Runs a row and returns what it threw, or `null` when it resolved. */
+/**
+ * Someone else's draft is out of reach for every role. Each service re-reads
+ * the booking's status and creator under its row lock, so a booking that
+ * became another member's draft after the caller's own check is refused
+ * before anything is written.
+ */
+describe("a booking that is someone else's draft is refused under the lock", () => {
+  const SOMEONE_ELSE = "user-someone-else";
+
+  it.each([
+    {
+      name: "reserveBooking",
+      run: () =>
+        reserveBooking({
+          id: BOOKING_ID,
+          organizationId: ORG,
+          hints: HINTS,
+          alertsOrgOnReservation: false,
+          actorApprovalSetting: null,
+          tags: [],
+          userId: USER,
+          name: "Shoot",
+          custodianTeamMemberId: "tm-1",
+          ...bookingWindow("DRAFT"),
+        }),
+    },
+    {
+      name: "checkoutBooking",
+      run: () =>
+        checkoutBooking({
+          id: BOOKING_ID,
+          organizationId: ORG,
+          hints: HINTS,
+          userId: USER,
+          ...bookingWindow("DRAFT"),
+        }),
+    },
+    {
+      name: "addScannedAssetsToBooking",
+      run: () =>
+        addScannedAssetsToBooking({
+          assetIds: [SAW],
+          kitIds: [],
+          bookingId: BOOKING_ID,
+          organizationId: ORG,
+          userId: USER,
+          access: ADMIN,
+        }),
+    },
+    {
+      name: "updateBookingAssets",
+      run: () =>
+        updateBookingAssets({
+          id: BOOKING_ID,
+          organizationId: ORG,
+          assetIds: [SAW],
+          userId: USER,
+          access: ADMIN,
+        }),
+    },
+    {
+      name: "deleteBooking",
+      run: () =>
+        deleteBooking({ id: BOOKING_ID, organizationId: ORG }, HINTS, USER),
+    },
+  ])("$name refuses with 403 and commits nothing", async ({ run }) => {
+    resetBookingWorld(fake, {
+      status: "DRAFT",
+      creatorId: SOMEONE_ELSE,
+      assets: [drill(false), saw],
+      slices: [{ assetId: DRILL }],
+    });
+
+    const error = await errorOf(run);
+
+    expect(error).toMatchObject({ status: 403 });
+    expect(committedWrites(fake)).toEqual([]);
+  });
+});
+
 async function errorOf(run: () => Promise<unknown>): Promise<unknown> {
   try {
     await run();
@@ -1133,12 +1214,16 @@ describe("the booking fake", () => {
 
 describe("lock order", () => {
   /** The tables the transaction row-locked, in the order it locked them. */
+  // A lock taken again on a row the transaction already holds (the draft
+  // re-check after the status lock on the booking) waits on nothing, so it is
+  // folded into the one before it: the order is about new locks.
   const lockedTables = () =>
     fake.log
       .filter(
         (call) => call.model === "$raw" && /FOR UPDATE/.test(rawText(call.args))
       )
-      .map((call) => /FROM "(\w+)"/.exec(rawText(call.args))?.[1]);
+      .map((call) => /FROM "(\w+)"/.exec(rawText(call.args))?.[1])
+      .filter((table, index, tables) => table !== tables[index - 1]);
 
   it("a partial check-out of a kit locks the kit row before its members' asset rows", async () => {
     // Kit row first, then asset rows: the order a kit's membership change and

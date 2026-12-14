@@ -192,6 +192,29 @@ vitest.mock("~/modules/booking-note/service.server", () => ({
 }));
 
 /**
+ * Answers the booking's draft re-check (the raw read naming `"creatorId"`)
+ * with a draft another member created, and every other raw statement as the
+ * test already staged it.
+ *
+ * why: the draft rule runs for real here; only its row read is staged, on the
+ * same raw-query stub the suite routes by statement.
+ */
+function answerBookingAsOthersDraft() {
+  const staged = vitest.mocked(db.$queryRaw).getMockImplementation();
+  vitest
+    .mocked(db.$queryRaw)
+    .mockImplementation(((
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ) =>
+      Array.isArray(strings) && strings.join("").includes('"creatorId"')
+        ? Promise.resolve([{ status: "DRAFT", creatorId: "someone-else" }])
+        : staged
+        ? (staged as (...args: unknown[]) => unknown)(strings, ...values)
+        : Promise.resolve([])) as never);
+}
+
+/**
  * Simulates the conditional claim statement:
  *
  *   UPDATE ... SET fulfilledQuantity = fulfilledQuantity + 1,
@@ -217,6 +240,12 @@ function installClaimSimulator() {
       const sql = Array.isArray(strings) ? strings.join("") : "";
       if (sql.includes('"AssetModel"')) {
         return [{ id: MODEL_ID }];
+      }
+      // why: the draft re-check under the booking lock reads the booking's
+      // status and creator. No row passes it; falling through would claim a
+      // unit for a statement that only reads.
+      if (sql.includes('"creatorId"')) {
+        return [];
       }
       // why: the reservation-row lock is a third raw statement reaching this
       // stub. It must report whether the row exists and change nothing —
@@ -1263,6 +1292,25 @@ describe("upsertBookingModelRequest", () => {
     });
   });
 
+  it("stops before writing when the booking is someone else's draft under the lock", async () => {
+    answerBookingAsOthersDraft();
+
+    await expect(
+      upsertBookingModelRequest({
+        bookingId: BOOKING_ID,
+        assetModelId: MODEL_ID,
+        quantity: 1,
+        organizationId: ORG_ID,
+        userId: USER_ID,
+      })
+    ).rejects.toMatchObject({
+      status: 403,
+      message: "This booking is a draft someone else created.",
+    });
+
+    expect(db.bookingModelRequest.upsert).not.toHaveBeenCalled();
+  });
+
   it("counts the units the booking already holds by name against the pool", async () => {
     expect.assertions(3);
     // Three units exist and nobody else has claimed any, but this booking
@@ -1426,8 +1474,11 @@ describe("upsertBookingModelRequest", () => {
 
     // A foreign-org model id must match zero rows rather than take a real
     // lock on another tenant's row — the same rule the asset lock follows.
-    const [strings, ...values] = (db.$queryRaw as ReturnType<typeof vitest.fn>)
-      .mock.calls[0];
+    const [strings, ...values] = (
+      db.$queryRaw as ReturnType<typeof vitest.fn>
+    ).mock.calls.find(([sql]) =>
+      (sql as TemplateStringsArray).join("").includes('"AssetModel"')
+    )!;
     expect((strings as TemplateStringsArray).join("?")).toContain(
       '"organizationId"'
     );
@@ -2251,6 +2302,24 @@ describe("upsertBookingModelRequests", () => {
     );
   });
 
+  it("stops before writing when the booking is someone else's draft under the lock", async () => {
+    answerBookingAsOthersDraft();
+
+    await expect(
+      upsertBookingModelRequests({
+        bookingId: BOOKING_ID,
+        organizationId: ORG_ID,
+        userId: USER_ID,
+        additions: [{ assetModelId: MODEL_ID, quantity: 3 }],
+      })
+    ).rejects.toMatchObject({
+      status: 403,
+      message: "This booking is a draft someone else created.",
+    });
+
+    expect(writtenQuantities()).toEqual([]);
+  });
+
   it("adds to an existing reservation instead of replacing it", async () => {
     expect.assertions(1);
     // The write it delegates to takes a NEW TARGET, not a delta. A booking
@@ -2631,6 +2700,29 @@ describe("reserveModelsUpToAvailability", () => {
       })) as never);
   });
 
+  it("stops before writing when the booking is someone else's draft under the lock", async () => {
+    answerBookingAsOthersDraft();
+
+    // A refused batch is reported back as unreserved rather than thrown: the
+    // caller (a duplicate) has already committed its copy.
+    const reduced = await reserveModelsUpToAvailability({
+      bookingId: BOOKING_ID,
+      organizationId: ORG_ID,
+      userId: USER_ID,
+      requested: [{ assetModelId: MODEL_ID, quantity: 3 }],
+    });
+
+    expect(reduced).toEqual([
+      expect.objectContaining({
+        assetModelId: MODEL_ID,
+        reserved: 0,
+        failed: true,
+      }),
+    ]);
+
+    expect(writtenQuantities()).toEqual([]);
+  });
+
   it("reserves in full what fits and reports nothing", async () => {
     const reduced = await reserveModelsUpToAvailability({
       bookingId: BOOKING_ID,
@@ -2806,6 +2898,24 @@ describe("removeBookingModelRequest", () => {
     // zero-row delete would answer every test after it. Re-default here.
     // @ts-expect-error mocked
     db.bookingModelRequest.deleteMany.mockResolvedValue({ count: 1 });
+  });
+
+  it("stops before writing when the booking is someone else's draft under the lock", async () => {
+    answerBookingAsOthersDraft();
+
+    await expect(
+      removeBookingModelRequest({
+        bookingId: BOOKING_ID,
+        assetModelId: MODEL_ID,
+        organizationId: ORG_ID,
+        userId: USER_ID,
+      })
+    ).rejects.toMatchObject({
+      status: 403,
+      message: "This booking is a draft someone else created.",
+    });
+
+    expect(db.bookingModelRequest.deleteMany).not.toHaveBeenCalled();
   });
 
   it("deletes the row on a DRAFT booking", async () => {
