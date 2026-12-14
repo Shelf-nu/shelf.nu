@@ -38,25 +38,28 @@ export const MarkdownNoteSchema = z.object({
 /** Added to the collapsed box's text where the editor offers mentions. */
 export const MENTION_PLACEHOLDER_HINT = ", type @ to mention someone";
 
-/** The form field that carries the user id of each mention placeholder. */
+/**
+ * The form field that carries what each mention placeholder stands for: a
+ * user id, or `role:<role>` for a role group.
+ */
 export const NOTE_MENTIONS_FIELD = "mentions";
 
 /**
- * Schema for a comment that can mention people: the text, with a numbered
- * placeholder (`@[0]`, `@[1]`) where each mention sits, and the user id each
- * number stands for. The ids are only shaped here; the server decides which
- * of them the author may mention.
- */
-/**
  * The most entries the mention field may carry. One entry per placeholder
  * number, and a number the text holds as typed text keeps an empty entry, so
- * this is above the ten mentions a comment counts; it only bounds the input.
+ * this is above the mentions a comment can hold; it only bounds the input.
  */
 const MAX_MENTION_ENTRIES = 100;
 
-/** The longest entry: a user id (64) or `group:<name>`. */
+/** The longest entry: a user id (64) or `role:<role>`. */
 const MAX_MENTION_ENTRY_LENGTH = 64;
 
+/**
+ * Schema for a comment that can mention people and role groups: the text,
+ * with a numbered placeholder (`@[0]`, `@[1]`) where each mention sits, and
+ * what each number stands for (a user id or `role:<role>`). The entries are
+ * only shaped here; the server decides which of them the author may mention.
+ */
 export const MarkdownNoteWithMentionsSchema = MarkdownNoteSchema.extend({
   [NOTE_MENTIONS_FIELD]: z
     .array(z.string().max(MAX_MENTION_ENTRY_LENGTH))

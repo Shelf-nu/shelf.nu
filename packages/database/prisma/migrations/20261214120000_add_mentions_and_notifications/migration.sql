@@ -42,7 +42,7 @@ CREATE TABLE "Notification" (
     "mentionId" TEXT,
     "dedupeKey" TEXT NOT NULL,
     "readAt" TIMESTAMP(3),
-    "emailSentAt" TIMESTAMP(3),
+    "emailQueuedAt" TIMESTAMP(3),
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "Notification_pkey" PRIMARY KEY ("id")

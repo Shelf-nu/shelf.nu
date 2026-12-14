@@ -20,6 +20,11 @@ import {
   mentionRoleFromPick,
   TOO_MANY_MENTIONS_MESSAGE,
 } from "~/utils/mention-markdoc";
+import {
+  PermissionAction,
+  PermissionEntity,
+  roleHasPermission,
+} from "~/utils/permissions/permission.data";
 
 const label = "Booking";
 
@@ -310,15 +315,24 @@ export async function createBookingComment({
     (id) => !allowedUserIds.includes(id)
   );
   if (refusedUserIds.length > 0) {
-    const names = await getMentionNames({
+    // Names go only to an author who may already read them on the team
+    // member pages; anyone else could otherwise learn a member's name from
+    // an id sent by hand.
+    const named = await authorMayReadProfiles({
       organizationId,
-      userIds: refusedUserIds,
+      bookingId,
+      userId,
     });
+    const names = named
+      ? await getMentionNames({ organizationId, userIds: refusedUserIds })
+      : null;
     throw new ShelfError({
       cause: null,
-      message: `${joinNames(
-        refusedUserIds.map((id) => names[id])
-      )} can no longer be mentioned here. Reload to update the list.`,
+      message: names
+        ? `${joinNames(
+            refusedUserIds.map((id) => names[id])
+          )} can no longer be mentioned here. Reload to update the list.`
+        : "Someone in this comment can no longer be mentioned here. Reload to update the list.",
       additionalData: { userId, bookingId, organizationId, refusedUserIds },
       label,
       status: 400,
@@ -435,6 +449,39 @@ function mentionFieldError(
     status: 400,
     shouldBeCaptured: false,
   });
+}
+
+/**
+ * Whether the author may open team member pages (`teamMemberProfile: read`),
+ * which show every member's name.
+ *
+ * @returns `false` when the booking or the author is not in the workspace
+ * @throws {ShelfError} If a database read fails
+ */
+async function authorMayReadProfiles({
+  organizationId,
+  bookingId,
+  userId,
+}: {
+  organizationId: string;
+  bookingId: string;
+  userId: string;
+}): Promise<boolean> {
+  const context = await loadBookingMentionContext({
+    organizationId,
+    bookingId,
+    authorUserId: userId,
+    candidateUserIds: [],
+    withCommentAuthors: false,
+  });
+  return context
+    ? roleHasPermission({
+        roles: context.author.roles,
+        entity: PermissionEntity.teamMemberProfile,
+        action: PermissionAction.read,
+        workspace: context.workspace,
+      })
+    : false;
 }
 
 /**

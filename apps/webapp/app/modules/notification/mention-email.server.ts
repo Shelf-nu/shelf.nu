@@ -15,7 +15,7 @@
  *
  * "Send" means: render the email and hand it to `email-queue`
  * ({@link queueEmail}), which delivers it with its own retries. This job never
- * talks to the mail server. The rows are claimed by stamping `emailSentAt`
+ * talks to the mail server. The rows are claimed by stamping `emailQueuedAt`
  * before the email is queued, in one update that only matches rows still
  * unread and not yet emailed, so two jobs running at once never list the same
  * row. If rendering or queueing fails, the claim is released and the job
@@ -42,9 +42,19 @@ import {
   checkNotificationDelivery,
   getMentionNames,
   getMentionNamesForNotes,
+  MENTION_EMAIL_DELAY_SECONDS,
+  mentionEmailJob,
+  queueMentionJobs,
 } from "./service.server";
 import type { MentionEmailJob } from "./types";
 import { USER_NAME_SELECT } from "../user/fields";
+
+/**
+ * The most people one run of an email job handles. Each takes a handful of
+ * reads and one queue insert, so a run stays well inside the job's expiry;
+ * the rest go to a follow-on job.
+ */
+export const MAX_RECIPIENTS_PER_EMAIL_JOB = 200;
 
 /** One unread, not yet emailed mention, as the job reads it. */
 type PendingMention = {
@@ -68,9 +78,10 @@ type PendingMention = {
  *   the other recipients were handled, so pg-boss retries
  */
 export async function deliverMentionEmail(
-  { organizationId, bookingNoteId }: Omit<MentionEmailJob, "kind">,
+  job: Omit<MentionEmailJob, "kind">,
   now: Date = new Date()
 ): Promise<number> {
+  const { organizationId, bookingNoteId, afterRecipientUserId } = job;
   const note = await db.bookingNote.findFirst({
     where: { id: bookingNoteId, booking: { organizationId } },
     select: { bookingId: true },
@@ -84,17 +95,36 @@ export async function deliverMentionEmail(
       organizationId,
       kind: "MENTION",
       readAt: null,
-      emailSentAt: null,
+      emailQueuedAt: null,
       mention: { bookingNoteId },
+      ...(afterRecipientUserId && {
+        recipientUserId: { gt: afterRecipientUserId },
+      }),
     },
     select: {
       recipientUserId: true,
       mention: { select: { authorUserId: true } },
     },
+    // A person has one notification per comment, so one row is one
+    // recipient. One more than a run handles, to know whether more wait.
+    orderBy: { recipientUserId: "asc" },
+    take: MAX_RECIPIENTS_PER_EMAIL_JOB + 1,
   });
+  const thisRun = waiting.slice(0, MAX_RECIPIENTS_PER_EMAIL_JOB);
   const recipients = new Map<string, string>();
-  for (const { recipientUserId, mention } of waiting) {
+  for (const { recipientUserId, mention } of thisRun) {
     if (mention) recipients.set(recipientUserId, mention.authorUserId);
+  }
+  // More recipients than one run handles: queue the next run for them now,
+  // so a role of any size is emailed in bounded steps.
+  const last = thisRun[thisRun.length - 1];
+  if (waiting.length > MAX_RECIPIENTS_PER_EMAIL_JOB && last) {
+    await queueMentionJobs([
+      mentionEmailJob(
+        { ...job, afterRecipientUserId: last.recipientUserId },
+        new Date(now.getTime() - MENTION_EMAIL_DELAY_SECONDS * 1000)
+      ),
+    ]);
   }
 
   let queued = 0;
@@ -176,7 +206,7 @@ async function emailRecipient({
       recipientUserId,
       kind: "MENTION",
       readAt: null,
-      emailSentAt: null,
+      emailQueuedAt: null,
       mention: { bookingId },
     },
     select: {
@@ -197,9 +227,9 @@ async function emailRecipient({
       id: { in: pending.map(({ id }) => id) },
       organizationId,
       readAt: null,
-      emailSentAt: null,
+      emailQueuedAt: null,
     },
-    data: { emailSentAt: now },
+    data: { emailQueuedAt: now },
     select: { id: true },
   });
   const claimedIds = new Set(claimed.map(({ id }) => id));
@@ -229,9 +259,9 @@ async function emailRecipient({
       where: {
         id: { in: rows.map(({ id }) => id) },
         organizationId,
-        emailSentAt: now,
+        emailQueuedAt: now,
       },
-      data: { emailSentAt: null },
+      data: { emailQueuedAt: null },
     });
     throw cause;
   }

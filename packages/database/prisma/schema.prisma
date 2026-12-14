@@ -2487,7 +2487,7 @@ model Notification {
   // When an email covering this row was handed to the email queue. Set by the
   // mention email job as its claim, before it queues the email, so two jobs
   // never email the same row; set back to null when queueing fails.
-  emailSentAt DateTime?
+  emailQueuedAt DateTime?
 
   createdAt DateTime @default(now())
 

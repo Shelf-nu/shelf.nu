@@ -32,13 +32,18 @@ gets one email ten minutes later if they still have not read it.
    `skipDuplicates`, and announces and pushes only the rows it inserted. Safe
    to run twice.
 5. The email job sends each unread person one email listing every unread
-   mention of theirs on that booking, and stamps `emailSentAt` as its claim
+   mention of theirs on that booking, and stamps `emailQueuedAt` as its claim
    before it queues the email on `email-queue`.
 
 A job that fails to queue is logged to Sentry with its ids. A job that uses up
-its retries is logged on its last attempt. Nothing sweeps for lost jobs: the
-inbox row and the live count never depend on a job, so a lost job costs at most
-one push or one email.
+its retries is logged on its last attempt. Nothing sweeps for lost jobs. For
+people named in a comment, a lost job costs at most one email: their inbox
+rows, count and push never depend on a job. A role mention's members are
+written only by its fan-out job, so a lost fan-out job reaches nobody until it
+is queued again by hand from the logged `roleMentionId`.
+
+An email job handles at most 200 recipients a run and queues a follow-on job
+for the rest, starting after the last recipient it handled.
 
 ## Rules
 

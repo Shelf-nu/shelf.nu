@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TextSelection } from "prosemirror-state";
+import type { EditorView } from "prosemirror-view";
 import { describe, expect, it, beforeAll, vi, afterEach } from "vitest";
 import { Fragment, Slice } from "prosemirror-model";
 import type { Mark, Node as PMNode } from "prosemirror-model";
@@ -716,10 +717,9 @@ describe("EditorV2 accessibility", () => {
       editable = container.querySelector('[contenteditable="true"]');
       expect(editable).not.toBeNull();
     });
-    const view = (container as any).__editorView as {
-      dispatch: (tr: any) => void;
-      state: any;
-      someProp: (name: string, f: (value: any) => unknown) => unknown;
+    // The editor keeps its ProseMirror view on its container for tests.
+    const { __editorView: view } = container as unknown as {
+      __editorView: EditorView;
     };
     return { editable: editable as unknown as HTMLElement, view };
   }
@@ -779,7 +779,7 @@ describe("EditorV2 accessibility", () => {
       0
     );
     const result = view.someProp("transformPasted", (transform) =>
-      transform(slice, view)
+      transform(slice, view, false)
     ) as Slice;
     const kept: string[] = [];
     result.content.descendants((node) => {

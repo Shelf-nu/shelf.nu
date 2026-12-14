@@ -80,6 +80,34 @@ describe("notification stream", () => {
     expect(await other.received()).not.toContain("notifications-changed");
   });
 
+  it("sends a change that names many people to each of them, and to nobody else", async () => {
+    const listed = await openStream("user-2", "tab-a");
+    const unlisted = await openStream("user-9", "tab-b");
+
+    // A role mention's packed payload: the stream must read the list, not
+    // only `senderId`, which names its first person.
+    emitter.emit(
+      "notification",
+      JSON.stringify({
+        type: NOTIFICATIONS_CHANGED_TYPE,
+        senderId: "user-1",
+        recipientUserIds: ["user-1", "user-2", "user-3"],
+        organizationId: "org-1",
+        time: 1,
+        reason: "created",
+      })
+    );
+
+    const sent = await listed.received();
+    expect(sent).toContain("event: notifications-changed");
+    // Addressed to this person only: the others it reached are not named.
+    expect(sent).toContain('"senderId":"user-2"');
+    expect(sent).not.toContain("user-1");
+    expect(sent).not.toContain("user-3");
+    expect(sent).not.toContain("recipientUserIds");
+    expect(await unlisted.received()).not.toContain("notifications-changed");
+  });
+
   it("sends a sync event as soon as a tab connects, so it can catch up", async () => {
     const tab = await openStream("user-1", "tab-a");
 

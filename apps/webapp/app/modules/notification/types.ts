@@ -34,6 +34,13 @@ export type MentionEmailJob = {
   bookingNoteId: string;
   /** The role mention that queued it, when the fan-out job did; for logs. */
   roleMentionId?: string;
+  /**
+   * Where an earlier run of this comment's job stopped: it handles only
+   * recipients whose user id sorts after this one. A run handles at most
+   * `MAX_RECIPIENTS_PER_EMAIL_JOB` people and queues the rest as a follow-on
+   * job with this set, so no run grows with the size of a role.
+   */
+  afterRecipientUserId?: string;
 };
 
 /** Every job on the mention queue. */

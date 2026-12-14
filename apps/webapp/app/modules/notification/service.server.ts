@@ -21,8 +21,10 @@
  *    whoever has not read their mention yet.
  *
  * A job that fails to queue is logged with the ids to fix it by hand; nothing
- * sweeps for it. A lost job costs at most one push or one email: the inbox
- * row and the live count never depend on a job.
+ * sweeps for it. For people named in a comment, a lost job costs at most one
+ * email: their inbox rows, count and push never depend on a job. A role
+ * mention's members are written only by its fan-out job, so a lost fan-out
+ * job reaches nobody until it is queued again by hand from the log.
  *
  * Read state: {@link markNotificationsRead} and
  * {@link markRecordNotificationsRead} are called from actions, never from a
@@ -47,6 +49,11 @@ import {
 import type { MentionRole } from "~/utils/mention-markdoc";
 import { filterUsersInOrg } from "~/utils/org-validation.server";
 import type { OrgValidationTxClient } from "~/utils/org-validation.server";
+import {
+  PermissionAction,
+  PermissionEntity,
+  roleHasPermission,
+} from "~/utils/permissions/permission.data";
 import { ROLE_LABELS } from "~/utils/permissions/role-access";
 import type { OrganizationRole } from "~/utils/permissions/role-access";
 import { QueueNames, scheduler } from "~/utils/scheduler.server";
@@ -397,7 +404,8 @@ export async function announceMentions({
  * The delayed email job for a comment: runs {@link MENTION_EMAIL_DELAY_SECONDS}
  * after the comment was written (at once if that has passed). Keyed by the
  * comment, or by the role mention when its fan-out job queues it, so a second
- * queue write while one is waiting is a no-op.
+ * queue write while one is waiting is a no-op. A follow-on job for the next
+ * recipients (`afterRecipientUserId`) has a key of its own.
  *
  * @param job - The comment, and the role mention if the fan-out queues it
  * @param commentedAt - When the comment was written
@@ -413,9 +421,11 @@ export function mentionEmailJob(
     startAfter: new Date(
       commentedAt.getTime() + MENTION_EMAIL_DELAY_SECONDS * 1000
     ),
-    singletonKey: job.roleMentionId
-      ? `mention-email:${job.roleMentionId}`
-      : `mention-email:${job.bookingNoteId}`,
+    singletonKey: [
+      "mention-email",
+      job.roleMentionId ?? job.bookingNoteId,
+      ...(job.afterRecipientUserId ? [job.afterRecipientUserId] : []),
+    ].join(":"),
     ...MENTION_JOB_OPTIONS,
   };
 }
@@ -1104,10 +1114,13 @@ export type MentionPickerUser = {
   /** Their display name, the only name the picker shows. */
   name: string;
   /**
-   * The words the picker matches what the author types against: the display
-   * name, first name, last name, both together, the username and the name
-   * the workspace knows them by (`TeamMember.name`). Matched only, never
-   * shown.
+   * The words the picker matches what the author types against, never shown.
+   * Always the display name and the name the workspace knows them by
+   * (`TeamMember.name`). For an author who may open team member pages
+   * (`teamMemberProfile: read`), also the first name, last name, both
+   * together and the username, which those pages already show them. Any
+   * other author only gets names they can already see, so the response never
+   * reveals a legal name behind a display name.
    */
   terms: string[];
 };
@@ -1159,6 +1172,14 @@ export async function getBookingMentionPicker(args: {
   if (!context) return { users: [], roles: [] };
 
   const userIds = listMentionableUserIds(context);
+  // Legal names and usernames go out only to an author who may already read
+  // them on the team member pages.
+  const mayReadProfiles = roleHasPermission({
+    roles: context.author.roles,
+    entity: PermissionEntity.teamMemberProfile,
+    action: PermissionAction.read,
+    workspace: context.workspace,
+  });
   const roles: MentionPickerRole[] = listOfferedRoleGroups(context).map(
     (role) => ({
       id: `role:${role}`,
@@ -1200,12 +1221,10 @@ export async function getBookingMentionPicker(args: {
           ...new Set(
             [
               name,
-              user.displayName,
-              user.firstName,
-              user.lastName,
-              fullName,
-              user.username,
               ...user.teamMembers.map((member) => member.name),
+              ...(mayReadProfiles
+                ? [user.firstName, user.lastName, fullName, user.username]
+                : []),
             ].flatMap((term) => {
               const trimmed = term?.trim();
               return trimmed ? [trimmed] : [];

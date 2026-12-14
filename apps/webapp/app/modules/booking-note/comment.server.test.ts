@@ -188,6 +188,26 @@ describe("createBookingComment", () => {
     expect(queueMentionJobs).not.toHaveBeenCalled();
   });
 
+  it("names nobody to an author who may not open team member pages", async () => {
+    vi.mocked(getBookingMentionPickerUserIds).mockResolvedValue([]);
+    vi.mocked(loadBookingMentionContext).mockResolvedValue(
+      authorContext(["BASE"]) as never
+    );
+
+    await expect(
+      createBookingComment({
+        ...BASE,
+        content: "@[0]",
+        mentionUserIds: [ALICE],
+      })
+    ).rejects.toMatchObject({
+      status: 400,
+      message:
+        "Someone in this comment can no longer be mentioned here. Reload to update the list.",
+    });
+    expect(getMentionNames).not.toHaveBeenCalled();
+  });
+
   it("names everyone it refuses, in one sentence", async () => {
     vi.mocked(getBookingMentionPickerUserIds).mockResolvedValue([]);
     vi.mocked(getMentionNames).mockResolvedValue({

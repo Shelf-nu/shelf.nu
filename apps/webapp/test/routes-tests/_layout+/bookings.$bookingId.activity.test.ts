@@ -651,12 +651,12 @@ describe("bookings.$bookingId.activity loader — custody scoping", () => {
       name: "Shoot day",
       custodianUserId: "user-victim",
       custodianTeamMember: { userId: "user-victim" },
-    } as any);
+    } as never);
     const notes = [
       { id: "note-1", type: "COMMENT", content: 'hi {% mention id="u-1" /%}' },
     ];
     vi.mocked(bookingNoteService.getBookingNotes).mockResolvedValue(
-      notes as any
+      notes as never
     );
     const mentionNames = { "u-1": "Sam", "u-2": "Former member" };
     vi.mocked(notificationService.getMentionedPeopleForNotes).mockResolvedValue(
@@ -666,13 +666,18 @@ describe("bookings.$bookingId.activity loader — custody scoping", () => {
       notificationService.getUnreadNotificationIdsForNotes
     ).mockResolvedValue(["n-1", "n-2"]);
 
+    // The fields of the loader's data this test reads.
     const response = (await loader(
       createLoaderArgs({
         request: makeLoaderRequest(),
         params: { bookingId: "victim-booking" },
         context: mockContext,
       })
-    )) as any;
+    )) as unknown as {
+      mentionNames: Record<string, string>;
+      mentionMemberIds: string[];
+      unreadMentionIds: string[];
+    };
 
     expect(notificationService.getMentionedPeopleForNotes).toHaveBeenCalledWith(
       {

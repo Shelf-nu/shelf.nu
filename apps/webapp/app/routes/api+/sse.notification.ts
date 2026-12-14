@@ -63,11 +63,19 @@ export function loader({ context, request }: LoaderFunctionArgs) {
       }
 
       try {
+        const changed = isNotificationsChangedPayload(parsed);
         send({
-          event: isNotificationsChangedPayload(parsed)
-            ? NOTIFICATIONS_CHANGED_EVENT
-            : "new-notification",
-          data: notification,
+          event: changed ? NOTIFICATIONS_CHANGED_EVENT : "new-notification",
+          // A change that reached many people lists them all on the bus; each
+          // browser gets it addressed to its own person only, so nobody
+          // learns who else a role mention reached.
+          data: changed
+            ? JSON.stringify({
+                ...parsed,
+                senderId: authSession.userId,
+                recipientUserIds: undefined,
+              })
+            : notification,
         });
       } catch (cause) {
         /**

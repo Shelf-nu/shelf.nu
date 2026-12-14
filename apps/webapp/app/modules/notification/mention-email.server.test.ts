@@ -1,6 +1,6 @@
 /**
  * Tests for the delayed mention email job: who it emails, what one email
- * lists, the claim on `emailSentAt`, and what it does when queueing fails.
+ * lists, the claim on `emailQueuedAt`, and what it does when queueing fails.
  *
  * The job reads the rows as they are when it runs, so every case arranges
  * what the database holds at that moment and asserts on the email handed to
@@ -14,8 +14,11 @@ import { db } from "~/database/db.server";
 import { queueEmail } from "~/emails/mail.server";
 import { HARDCODED_DEFAULT_PREFS } from "~/utils/date-format";
 import { buildMentionTag } from "~/utils/mention-markdoc";
-import { deliverMentionEmail } from "./mention-email.server";
-import { checkNotificationDelivery } from "./service.server";
+import {
+  deliverMentionEmail,
+  MAX_RECIPIENTS_PER_EMAIL_JOB,
+} from "./mention-email.server";
+import { checkNotificationDelivery, queueMentionJobs } from "./service.server";
 
 // @vitest-environment node
 
@@ -41,6 +44,14 @@ vi.mock("~/emails/mail.server", () => ({ queueEmail: vi.fn() }));
 // case sets its answer. The name helpers read the membership table, which
 // this file does not model.
 vi.mock("./service.server", () => ({
+  MENTION_EMAIL_DELAY_SECONDS: 600,
+  // The job's shape is tested in service.server.test.ts; here it carries its
+  // arguments so the test can read what was queued.
+  mentionEmailJob: vi.fn((job: object, commentedAt: Date) => ({
+    job,
+    commentedAt,
+  })),
+  queueMentionJobs: vi.fn(() => Promise.resolve(true)),
   checkNotificationDelivery: vi.fn(),
   getMentionNames: vi.fn(() =>
     Promise.resolve({ "user-author": "Robin Example", "user-other": "Zoe" })
@@ -159,13 +170,13 @@ describe("deliverMentionEmail", () => {
         organizationId: ORG,
         recipientUserId: "user-recipient",
         readAt: null,
-        emailSentAt: null,
+        emailQueuedAt: null,
         mention: { bookingId: "booking-1" },
       },
     });
   });
 
-  it("claims the rows on emailSentAt, only while unread and not yet emailed, before queueing", async () => {
+  it("claims the rows on emailQueuedAt, only while unread and not yet emailed, before queueing", async () => {
     arrange();
 
     await deliverMentionEmail(JOB, RUNS);
@@ -175,9 +186,9 @@ describe("deliverMentionEmail", () => {
         id: { in: ["n-1"] },
         organizationId: ORG,
         readAt: null,
-        emailSentAt: null,
+        emailQueuedAt: null,
       },
-      data: { emailSentAt: RUNS },
+      data: { emailQueuedAt: RUNS },
       select: { id: true },
     });
     expect(
@@ -270,8 +281,49 @@ describe("deliverMentionEmail", () => {
 
     expect(queueEmail).toHaveBeenCalledTimes(2);
     expect(db.notification.updateMany).toHaveBeenCalledWith({
-      where: { id: { in: ["n-1"] }, organizationId: ORG, emailSentAt: RUNS },
-      data: { emailSentAt: null },
+      where: { id: { in: ["n-1"] }, organizationId: ORG, emailQueuedAt: RUNS },
+      data: { emailQueuedAt: null },
     });
+  });
+
+  it("handles at most 200 recipients a run and queues the rest after the last one", async () => {
+    const waiting = Array.from(
+      { length: MAX_RECIPIENTS_PER_EMAIL_JOB + 1 },
+      (_, n) => ({
+        recipientUserId: `user-${String(n).padStart(3, "0")}`,
+        authorUserId: "user-author",
+      })
+    );
+    arrange({ waiting, rows: [] });
+
+    await deliverMentionEmail(JOB, RUNS);
+
+    // The read asks for one more than a run handles, in a stable order.
+    expect(vi.mocked(db.notification.findMany).mock.calls[0][0]).toMatchObject({
+      orderBy: { recipientUserId: "asc" },
+      take: MAX_RECIPIENTS_PER_EMAIL_JOB + 1,
+    });
+    expect(checkNotificationDelivery).toHaveBeenCalledTimes(
+      MAX_RECIPIENTS_PER_EMAIL_JOB
+    );
+    const [[next]] = vi.mocked(queueMentionJobs).mock.calls[0];
+    expect(next).toMatchObject({
+      job: { ...JOB, afterRecipientUserId: "user-199" },
+      commentedAt: new Date(RUNS.getTime() - 600 * 1000),
+    });
+  });
+
+  it("starts after the given recipient on a follow-on run", async () => {
+    arrange();
+
+    await deliverMentionEmail(
+      { ...JOB, afterRecipientUserId: "user-199" },
+      RUNS
+    );
+
+    expect(vi.mocked(db.notification.findMany).mock.calls[0][0]).toMatchObject({
+      where: { recipientUserId: { gt: "user-199" } },
+    });
+    expect(queueMentionJobs).not.toHaveBeenCalled();
   });
 });

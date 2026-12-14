@@ -53,7 +53,6 @@ import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import { getClientHint } from "~/utils/client-hints";
 import { makeShelfError, ShelfError } from "~/utils/error";
 import { error, getParams, payload } from "~/utils/http.server";
-import { sanitizeStoredNoteContentKeepingMentions } from "~/utils/mention-markdoc";
 import {
   PermissionAction,
   PermissionEntity,
@@ -665,13 +664,11 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
             /{%\s*audit_images[^%]*%}/g,
             ""
           );
-          // Removes `{%`/`%}` from the user text and trims it, but keeps the
-          // note's mention tags: a plain strip would break every mention in a
-          // note that gets images. The people mentioned do not change, so the
-          // note's Mention rows stay as they are. The trusted images tag is
-          // appended after, so it is never touched.
-          const sanitizedBody =
-            sanitizeStoredNoteContentKeepingMentions(strippedTags);
+          // stripMarkdocDelimiters trims and removes `{%`/`%}` from user text
+          // only, mention tags included: audit comments cannot hold mentions,
+          // so any tag here was typed and must not come back to life. The
+          // trusted images tag is appended after, so it is never touched.
+          const sanitizedBody = stripMarkdocDelimiters(strippedTags);
           const updatedContent = `${sanitizedBody}\n\n{% audit_images count=${
             allImageIds.length
           } ids="${allImageIds.join(",")}" /%}`;

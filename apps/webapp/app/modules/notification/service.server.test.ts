@@ -1111,10 +1111,10 @@ describe("getBookingMentionPicker", () => {
         name: "Zoe Example",
         terms: [
           "Zoe Example",
+          "Zo from Stores",
           "Zoe",
           "Example",
           "clx9z3k2p0001abcd1234efgh",
-          "Zo from Stores",
         ],
       },
     ]);
@@ -1132,6 +1132,37 @@ describe("getBookingMentionPicker", () => {
         },
       },
     });
+  });
+
+  it("sends an author who may not open team member pages only names they can already see", async () => {
+    arrange([
+      { userId: AUTHOR, roles: [OrganizationRoles.BASE] },
+      { userId: "user-zoe", roles: [OrganizationRoles.ADMIN] },
+      { userId: "user-sam", roles: [OrganizationRoles.OWNER] },
+    ]);
+    // A Base author on a booking they hold, with the member list open to them.
+    vi.mocked(db.booking.findFirst).mockResolvedValue({
+      status: "RESERVED",
+      creatorId: AUTHOR,
+      custodianUserId: AUTHOR,
+      custodianTeamMember: null,
+    } as never);
+
+    const picker = await getBookingMentionPicker({
+      organizationId: ORG,
+      bookingId: "booking-1",
+      authorUserId: AUTHOR,
+    });
+
+    // No legal name behind a display name, and no username.
+    expect(picker.users).toEqual([
+      { id: "user-sam", name: "Sam", terms: ["Sam"] },
+      {
+        id: "user-zoe",
+        name: "Zoe Example",
+        terms: ["Zoe Example", "Zo from Stores"],
+      },
+    ]);
   });
 
   it("offers an admin the roles that reach someone here, never the owner", async () => {

@@ -105,7 +105,7 @@ describe.skipIf(!NOTIFICATION_TEST_DATABASE_URL)(
       const row = await world.db.notification.findFirst({
         where: { mention: { bookingNoteId: note.bookingNoteId } },
       });
-      expect(row?.emailSentAt).not.toBeNull();
+      expect(row?.emailQueuedAt).not.toBeNull();
     });
 
     it("sends several comments on one booking as one email, and the later jobs send nothing", async () => {

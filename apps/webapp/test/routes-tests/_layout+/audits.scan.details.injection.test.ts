@@ -504,7 +504,7 @@ describe("audits.$auditId.scan.$auditAssetId.details action — upload-image inj
   });
 });
 
-describe("audits.$auditId.scan.$auditAssetId.details action: add-images-to-note keeps mentions", () => {
+describe("audits.$auditId.scan.$auditAssetId.details action: add-images-to-note strips mention tags", () => {
   const MENTIONED = "5f0c8a52-3d0e-4a53-9a4e-1f6c2f1f8a01";
 
   /** Tag names the parser finds in note content, in order. */
@@ -550,37 +550,30 @@ describe("audits.$auditId.scan.$auditAssetId.details action: add-images-to-note 
     txQueryRaw.mockResolvedValue([{ status: "ACTIVE" }]);
   });
 
-  it("keeps a mention tag when images are appended to the note", async () => {
+  it("strips a mention tag from an audit note when images are appended", async () => {
+    // Audit comments cannot hold mentions, so a tag here was typed into a
+    // note stored before writes were stripped, and must stay inert.
     const content = await rewrite(
       `scratched, ${buildMentionTag(MENTIONED)} please check`
     );
 
-    expect(content).toBe(
-      `scratched, ${buildMentionTag(
-        MENTIONED
-      )} please check\n\n{% audit_images count=1 ids="img-new" /%}`
-    );
-    expect(tagNamesIn(content)).toEqual(["mention", "audit_images"]);
+    expect(tagNamesIn(content)).toEqual(["audit_images"]);
   });
 
-  it("keeps the mention and the earlier images through a second rewrite", async () => {
+  it("keeps the earlier images through a second rewrite", async () => {
     const content = await rewrite(
-      `${buildMentionTag(
-        MENTIONED
-      )} see photos\n\n{% audit_images count=1 ids="img-old" /%}`
+      `see photos\n\n{% audit_images count=1 ids="img-old" /%}`
     );
 
-    expect(tagNamesIn(content)).toEqual(["mention", "audit_images"]);
+    expect(tagNamesIn(content)).toEqual(["audit_images"]);
     expect(content).toContain('ids="img-old,img-new"');
   });
 
   it("still strips any other tag from the stored body", async () => {
     const content = await rewrite(
-      `${buildMentionTag(
-        MENTIONED
-      )} {{% link to="javascript:alert(1)" text="x" /%}} {% mention id="x" extra="1" /%}`
+      `{{% link to="javascript:alert(1)" text="x" /%}} {% mention id="x" extra="1" /%}`
     );
 
-    expect(tagNamesIn(content)).toEqual(["mention", "audit_images"]);
+    expect(tagNamesIn(content)).toEqual(["audit_images"]);
   });
 });
