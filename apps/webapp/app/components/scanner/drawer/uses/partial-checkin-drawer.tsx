@@ -92,7 +92,10 @@ import {
   bookingSavedCheck,
   ScanSubmitFailureAlert,
 } from "../scan-submit-failure-alert";
-import { isFinalScannerCheckin } from "./partial-checkin-final";
+import {
+  isFinalScannerCheckin,
+  parseDispositionState,
+} from "./partial-checkin-final";
 import { PendingItemsList } from "./pending-items-list";
 import { isOutOfServiceNotArchived } from "./scan-blocker-helpers";
 
@@ -210,24 +213,6 @@ function useDispositionContext(): DispositionContextValue {
     );
   }
   return ctx;
-}
-
-/**
- * Parse a disposition state into numeric fields. Empty strings become 0.
- * Used both for blocker detection (is-zero?) and for serializing the
- * submit payload.
- */
-function parseDispositionState(state: QtyDispositionState | undefined) {
-  const primary = Number(state?.primary ?? "");
-  const returned = Number(state?.returned ?? "");
-  const lost = Number(state?.lost ?? "");
-  const damaged = Number(state?.damaged ?? "");
-  return {
-    primary: Number.isFinite(primary) ? primary : 0,
-    returned: Number.isFinite(returned) ? returned : 0,
-    lost: Number.isFinite(lost) ? lost : 0,
-    damaged: Number.isFinite(damaged) ? damaged : 0,
-  };
 }
 
 // Export the schema so it can be reused
@@ -614,16 +599,16 @@ export default function PartialCheckinDrawer({
     });
   }, [activatedQtyBookingAssetIds, qtyRemainingByBookingAssetId]);
 
-  // Final when it covers every asset still out and every unit of each
-  // quantity-tracked slice it touches; a partial return keeps the booking open.
+  // Final when it covers every asset still out and every unit still out on
+  // the booking's quantity-tracked slices; a partial return keeps it open.
   const remainingAssetCount =
     partialCheckinProgress?.uncheckedCount || booking.bookingAssets.length;
   const isFinalCheckin = isFinalScannerCheckin({
     assetIdsForCheckin,
     remainingAssetCount,
-    qtySliceIds: activatedQtyBookingAssetIds,
     dispositions,
     remainingBySliceId: qtyRemainingByBookingAssetId ?? {},
+    assetIdBySliceId: assetIdByBookingAssetId,
   });
 
   // Check if it's an early check-in (only relevant for final check-ins)
