@@ -26,6 +26,9 @@ import { fileURLToPath } from "url";
  *
  * _AssetToTag_asset_idx: Optimizes tag filtering operations
  * PdfTemplate_*: partial and expression unique indexes Prisma cannot model
+ * Mention_*: one partial unique per note link, one row per person and comment
+ * RoleMention_*: one partial unique per note link, one row per role and comment
+ * Notification_unread_idx: partial index for the unread count
  */
 export const PROTECTED_INDEXES = [
   "_AssetToTag_asset_idx", // Critical for tag filtering performance
@@ -33,6 +36,18 @@ export const PROTECTED_INDEXES = [
   "PdfTemplate_one_default_per_organization_kind",
   // Template names unique per workspace and kind, ignoring case (lower(name)).
   "PdfTemplate_organizationId_kind_lower_name_key",
+  // One mention per person and comment, per note table (partial uniques).
+  "Mention_bookingNoteId_mentionedUserId_key",
+  "Mention_noteId_mentionedUserId_key",
+  "Mention_auditNoteId_mentionedUserId_key",
+  "Mention_locationNoteId_mentionedUserId_key",
+  // Unread notifications per recipient and workspace (partial).
+  "Notification_unread_idx",
+  // One role mention per role and comment, per note table (partial uniques).
+  "RoleMention_bookingNoteId_role_key",
+  "RoleMention_noteId_role_key",
+  "RoleMention_auditNoteId_role_key",
+  "RoleMention_locationNoteId_role_key",
 ] as const;
 
 /**
@@ -53,6 +68,20 @@ export const PROTECTED_FOREIGN_KEYS = [
   "BookingAsset_sourceLocationId_fkey",
   // Which booking slice a consumption log row is attributed to (SET NULL).
   "ConsumptionLog_bookingAssetId_fkey",
+  // A mention leaves with its comment and with the mentioned account, and a
+  // notification with its recipient's account (all CASCADE).
+  "Mention_mentionedUserId_fkey",
+  "Mention_bookingNoteId_fkey",
+  "Mention_noteId_fkey",
+  "Mention_auditNoteId_fkey",
+  "Mention_locationNoteId_fkey",
+  "Notification_recipientUserId_fkey",
+  // A role mention leaves with its comment and its author's account (CASCADE).
+  "RoleMention_authorUserId_fkey",
+  "RoleMention_bookingNoteId_fkey",
+  "RoleMention_noteId_fkey",
+  "RoleMention_auditNoteId_fkey",
+  "RoleMention_locationNoteId_fkey",
 ] as const;
 
 /** Escapes a database object name for use inside a regular expression. */
