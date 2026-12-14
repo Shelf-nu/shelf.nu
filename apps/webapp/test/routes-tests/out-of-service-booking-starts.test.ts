@@ -1133,12 +1133,16 @@ describe("the booking fake", () => {
 
 describe("lock order", () => {
   /** The tables the transaction row-locked, in the order it locked them. */
+  // A lock taken again on a row the transaction already holds (the draft
+  // re-check after the status lock on the booking) waits on nothing, so it is
+  // folded into the one before it: the order is about new locks.
   const lockedTables = () =>
     fake.log
       .filter(
         (call) => call.model === "$raw" && /FOR UPDATE/.test(rawText(call.args))
       )
-      .map((call) => /FROM "(\w+)"/.exec(rawText(call.args))?.[1]);
+      .map((call) => /FROM "(\w+)"/.exec(rawText(call.args))?.[1])
+      .filter((table, index, tables) => table !== tables[index - 1]);
 
   it("a partial check-out of a kit locks the kit row before its members' asset rows", async () => {
     // Kit row first, then asset rows: the order a kit's membership change and

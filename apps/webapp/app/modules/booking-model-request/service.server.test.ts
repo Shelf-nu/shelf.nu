@@ -17,6 +17,7 @@ import type { Mock } from "vitest";
 import { URL_SHAPED_VALUE, expectValueOnlyInTag } from "@helpers/note-tags";
 import { db } from "~/database/db.server";
 import { applyRequestGrowthRule } from "~/modules/booking/request-change.server";
+import { assertNotOthersDraftUnderLock } from "~/modules/booking/utils.server";
 import { createSystemBookingNote } from "~/modules/booking-note/service.server";
 import { getUserByID } from "~/modules/user/service.server";
 import { ShelfError } from "~/utils/error";
@@ -47,6 +48,16 @@ import type { ModelPoolClaim } from "./service.server";
 // helper, which has its own suite; here only when it is asked.
 vitest.mock("~/modules/booking/request-change.server", () => ({
   applyRequestGrowthRule: vitest.fn().mockResolvedValue(false),
+}));
+
+// why: the draft re-check under the booking lock is a raw `SELECT ... FOR
+// UPDATE` with its own suite (`booking/utils.server.test.ts`). This suite's
+// raw-query stub routes several lock statements by their SQL, so here only
+// that every write runs the check, with the right booking and member, and
+// stops when it refuses.
+vitest.mock("~/modules/booking/utils.server", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  assertNotOthersDraftUnderLock: vitest.fn(),
 }));
 
 vitest.mock("~/database/db.server", () => ({
@@ -1263,6 +1274,34 @@ describe("upsertBookingModelRequest", () => {
     });
   });
 
+  it("stops before writing when the booking is someone else's draft under the lock", async () => {
+    vitest.mocked(assertNotOthersDraftUnderLock).mockRejectedValueOnce(
+      new ShelfError({
+        cause: null,
+        label: "Booking",
+        status: 403,
+        message: "draft",
+      })
+    );
+
+    await expect(
+      upsertBookingModelRequest({
+        bookingId: BOOKING_ID,
+        assetModelId: MODEL_ID,
+        quantity: 1,
+        organizationId: ORG_ID,
+        userId: USER_ID,
+      })
+    ).rejects.toMatchObject({ status: 403 });
+
+    expect(assertNotOthersDraftUnderLock).toHaveBeenCalledWith(db, {
+      bookingId: BOOKING_ID,
+      organizationId: ORG_ID,
+      userId: USER_ID,
+    });
+    expect(db.bookingModelRequest.upsert).not.toHaveBeenCalled();
+  });
+
   it("counts the units the booking already holds by name against the pool", async () => {
     expect.assertions(3);
     // Three units exist and nobody else has claimed any, but this booking
@@ -2251,6 +2290,33 @@ describe("upsertBookingModelRequests", () => {
     );
   });
 
+  it("stops before writing when the booking is someone else's draft under the lock", async () => {
+    vitest.mocked(assertNotOthersDraftUnderLock).mockRejectedValueOnce(
+      new ShelfError({
+        cause: null,
+        label: "Booking",
+        status: 403,
+        message: "draft",
+      })
+    );
+
+    await expect(
+      upsertBookingModelRequests({
+        bookingId: BOOKING_ID,
+        organizationId: ORG_ID,
+        userId: USER_ID,
+        additions: [{ assetModelId: MODEL_ID, quantity: 3 }],
+      })
+    ).rejects.toMatchObject({ status: 403 });
+
+    expect(assertNotOthersDraftUnderLock).toHaveBeenCalledWith(db, {
+      bookingId: BOOKING_ID,
+      organizationId: ORG_ID,
+      userId: USER_ID,
+    });
+    expect(writtenQuantities()).toEqual([]);
+  });
+
   it("adds to an existing reservation instead of replacing it", async () => {
     expect.assertions(1);
     // The write it delegates to takes a NEW TARGET, not a delta. A booking
@@ -2631,6 +2697,41 @@ describe("reserveModelsUpToAvailability", () => {
       })) as never);
   });
 
+  it("stops before writing when the booking is someone else's draft under the lock", async () => {
+    vitest.mocked(assertNotOthersDraftUnderLock).mockRejectedValueOnce(
+      new ShelfError({
+        cause: null,
+        label: "Booking",
+        status: 403,
+        message: "draft",
+      })
+    );
+
+    // A refused batch is reported back as unreserved rather than thrown: the
+    // caller (a duplicate) has already committed its copy.
+    const reduced = await reserveModelsUpToAvailability({
+      bookingId: BOOKING_ID,
+      organizationId: ORG_ID,
+      userId: USER_ID,
+      requested: [{ assetModelId: MODEL_ID, quantity: 3 }],
+    });
+
+    expect(reduced).toEqual([
+      expect.objectContaining({
+        assetModelId: MODEL_ID,
+        reserved: 0,
+        failed: true,
+      }),
+    ]);
+
+    expect(assertNotOthersDraftUnderLock).toHaveBeenCalledWith(db, {
+      bookingId: BOOKING_ID,
+      organizationId: ORG_ID,
+      userId: USER_ID,
+    });
+    expect(writtenQuantities()).toEqual([]);
+  });
+
   it("reserves in full what fits and reports nothing", async () => {
     const reduced = await reserveModelsUpToAvailability({
       bookingId: BOOKING_ID,
@@ -2806,6 +2907,33 @@ describe("removeBookingModelRequest", () => {
     // zero-row delete would answer every test after it. Re-default here.
     // @ts-expect-error mocked
     db.bookingModelRequest.deleteMany.mockResolvedValue({ count: 1 });
+  });
+
+  it("stops before writing when the booking is someone else's draft under the lock", async () => {
+    vitest.mocked(assertNotOthersDraftUnderLock).mockRejectedValueOnce(
+      new ShelfError({
+        cause: null,
+        label: "Booking",
+        status: 403,
+        message: "draft",
+      })
+    );
+
+    await expect(
+      removeBookingModelRequest({
+        bookingId: BOOKING_ID,
+        assetModelId: MODEL_ID,
+        organizationId: ORG_ID,
+        userId: USER_ID,
+      })
+    ).rejects.toMatchObject({ status: 403 });
+
+    expect(assertNotOthersDraftUnderLock).toHaveBeenCalledWith(db, {
+      bookingId: BOOKING_ID,
+      organizationId: ORG_ID,
+      userId: USER_ID,
+    });
+    expect(db.bookingModelRequest.deleteMany).not.toHaveBeenCalled();
   });
 
   it("deletes the row on a DRAFT booking", async () => {

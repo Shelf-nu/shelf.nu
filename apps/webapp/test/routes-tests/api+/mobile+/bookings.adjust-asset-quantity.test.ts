@@ -144,6 +144,11 @@ const tx = {
   },
   // why: a changed amount moves the booking's version (`updatedAt`) first.
   booking: { updateMany: vi.fn() },
+  // why: the draft rule is re-read under that lock with a raw query. The
+  // locked booking is not a draft here; the rule has its own suite.
+  $queryRaw: vi
+    .fn()
+    .mockResolvedValue([{ status: "RESERVED", creatorId: "creator" }]),
 };
 
 /** Build a POST request for this endpoint with a JSON body. */

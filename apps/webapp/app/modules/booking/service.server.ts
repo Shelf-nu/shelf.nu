@@ -283,7 +283,10 @@ import type {
   ReservationEmailAsset,
   ReservationEmailModelRequest,
 } from "./constants";
-import { bookingDraftVisibilityClause } from "./draft-visibility";
+import {
+  bookingDraftVisibilityClause,
+  isOthersDraft,
+} from "./draft-visibility";
 import {
   assetReservedEmailContent,
   bookingApprovedEmailContent,
@@ -351,6 +354,7 @@ import {
   assertBookingIsOpen,
   assertBulkSelectionWithinOwnership,
   createBookingConflictConditions,
+  assertNotOthersDraftUnderLock,
   lockBookingForStatusCheck,
   touchBookingVersion,
   getBookingOwnershipScope,
@@ -13207,7 +13211,11 @@ export async function updateBookingAssets({
    */
   assetIds: Asset["id"][];
   kitIds?: Kit["id"][];
-  userId?: User["id"];
+  /**
+   * The member making the change. Someone else's draft is refused under the
+   * booking lock, and the activity names them.
+   */
+  userId: User["id"];
   /** Optional map of assetId → quantity for standalone QUANTITY_TRACKED assets. Defaults to 1 for any asset not in the map. */
   quantities?: Record<string, number>;
   /**
@@ -13284,6 +13292,14 @@ export async function updateBookingAssets({
         bookingId: id,
       });
       assertCanAddBookingItems({ access, bookingStatus: lockedStatus });
+      // Someone else's draft, decided under the same lock: the caller's own
+      // check ran before this transaction, when the booking may not yet have
+      // been a draft.
+      await assertNotOthersDraftUnderLock(tx, {
+        bookingId: id,
+        organizationId,
+        userId,
+      });
 
       const slices = kitSlices ?? [];
 
@@ -14123,6 +14139,8 @@ export async function archiveBooking({
           approvedAt: true,
           to: true,
           activeSchedulerReference: true,
+          // Read by the discard branch: only the creator may discard a draft.
+          creatorId: true,
         },
       })
       .catch((cause) => {
@@ -14150,6 +14168,19 @@ export async function archiveBooking({
           status: 400,
           shouldBeCaptured: false,
           message: "Only draft bookings can be discarded.",
+        });
+      }
+      // Someone else's draft is out of reach for every role. The write below
+      // also matches on the creator, so the check and the write cannot be
+      // split by a status change in between.
+      if (userId && isOthersDraft({ booking, userId })) {
+        throw new ShelfError({
+          cause: null,
+          label,
+          title: "Not allowed",
+          status: 403,
+          shouldBeCaptured: false,
+          message: "This booking is a draft someone else created.",
         });
       }
     } else if (
@@ -14182,7 +14213,12 @@ export async function archiveBooking({
     const updatedBooking = await db.booking
       .update({
         // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: booking id already org-checked via findUniqueOrThrow({where:{id,organizationId}}) above; this is the write on that same proven id
-        where: { id: booking.id, status: booking.status },
+        where: {
+          id: booking.id,
+          status: booking.status,
+          // A discard archives only the caller's own draft.
+          ...(discardDraft && userId ? { creatorId: userId } : {}),
+        },
         data: {
           status: BookingStatus.ARCHIVED,
           ...(archivedWithoutCheckin ? { archivedWithoutCheckin: true } : {}),

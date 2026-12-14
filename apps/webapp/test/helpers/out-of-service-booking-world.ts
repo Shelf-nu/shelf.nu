@@ -585,10 +585,12 @@ export function createBookingWorldDb(state: BookingWorldState): object {
                 values,
                 ...tag,
               });
-              // The booking row lock reads the status it locked.
+              // The booking row locks read the status, and the draft re-check
+              // the creator, of the row they locked. The fake booking is
+              // created by the member every row acts as.
               return Promise.resolve(
                 rawText(query).includes('FROM "Booking"')
-                  ? [{ status: state.world.status }]
+                  ? [{ status: state.world.status, creatorId: USER }]
                   : []
               );
             };

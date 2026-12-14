@@ -3172,6 +3172,31 @@ describe("updateBookingAssets", () => {
     }
   );
 
+  it("refuses an admin once the booking has become someone else's draft", async () => {
+    // The route checked the draft rule on an unlocked read; by the time the
+    // write locks the row the booking was reverted to a draft another member
+    // created. Someone else's draft is out of reach for every role, so the add
+    // refuses before any write.
+    // why: two raw reads run under the lock (status, then status and creator);
+    // answer both once with the reverted draft.
+    (db.$queryRaw as ReturnType<typeof vitest.fn>)
+      .mockResolvedValueOnce([{ status: BookingStatus.DRAFT }])
+      .mockResolvedValueOnce([
+        { status: BookingStatus.DRAFT, creatorId: "someone-else" },
+      ]);
+
+    await expect(
+      updateBookingAssets({
+        id: "booking-1",
+        organizationId: "org-1",
+        access: accessFor([OrganizationRoles.ADMIN]),
+        assetIds: ["asset-1"],
+        userId: "user-1",
+      })
+    ).rejects.toMatchObject({ status: 403 });
+    expect(db.asset.findMany).not.toHaveBeenCalled();
+  });
+
   /**
    * The booking activity feed must record one add as ONE event.
    *
@@ -3658,6 +3683,7 @@ describe("updateBookingAssets", () => {
       kitSlices: [
         { assetId: "asset-1", assetKitId: "ak-1", kitId: "kit-1", quantity: 1 },
       ],
+      userId: "user-1",
     });
 
     // The kit-driven raw INSERT must NOT run for the skipped slice — no
@@ -10418,11 +10444,38 @@ describe("archiveBooking", () => {
       discardDraft: true,
     });
 
-    // A discarded draft never went out, so return reports must skip it.
+    // A discarded draft never went out, so return reports must skip it. The
+    // write also matches the creator, so a draft that changed hands between
+    // the read and the write is not archived.
     expect(db.booking.update).toHaveBeenCalledWith({
-      where: { id: "booking-1", status: BookingStatus.DRAFT },
+      where: {
+        id: "booking-1",
+        status: BookingStatus.DRAFT,
+        creatorId: "user-1",
+      },
       data: { status: BookingStatus.ARCHIVED, archivedWithoutCheckin: true },
     });
+  });
+
+  it("refuses to discard a draft someone else created", async () => {
+    expect.assertions(2);
+
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue({
+      ...mockBookingData,
+      status: BookingStatus.DRAFT,
+      creatorId: "someone-else",
+    });
+
+    await expect(
+      archiveBooking({
+        id: "booking-1",
+        organizationId: "org-1",
+        userId: "user-1",
+        discardDraft: true,
+      })
+    ).rejects.toMatchObject({ status: 403 });
+    expect(db.booking.update).not.toHaveBeenCalled();
   });
 
   it.each([

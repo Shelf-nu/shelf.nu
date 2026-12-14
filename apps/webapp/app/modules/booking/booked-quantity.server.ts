@@ -10,7 +10,10 @@ import { Logger } from "~/utils/logger";
 import { stripMarkdocDelimiters } from "~/utils/markdoc-sanitize";
 import { wrapLinkForNote, wrapUserLinkForNote } from "~/utils/markdoc-wrappers";
 import { applyRequestGrowthRule } from "./request-change.server";
-import { touchBookingVersion } from "./utils.server";
+import {
+  assertNotOthersDraftUnderLock,
+  touchBookingVersion,
+} from "./utils.server";
 
 /**
  * Booked Quantity Service
@@ -152,6 +155,16 @@ export async function setStandaloneBookedQuantitiesWithinTx(
   // check-out takes them in.
   if (changes.length > 0) {
     await touchBookingVersion(tx, { bookingId, organizationId });
+    // Someone else's draft, decided under that lock: the caller's own check
+    // ran before this transaction, when the booking may not yet have been a
+    // draft.
+    if (actorUserId) {
+      await assertNotOthersDraftUnderLock(tx, {
+        bookingId,
+        organizationId,
+        userId: actorUserId,
+      });
+    }
   }
   const ordered = [...changes].sort((a, b) =>
     a.assetId.localeCompare(b.assetId)
