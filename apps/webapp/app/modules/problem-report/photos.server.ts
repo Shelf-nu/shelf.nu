@@ -34,7 +34,7 @@ import {
 } from "@shelf/labels";
 import { db } from "~/database/db.server";
 import { getSupabaseAdmin } from "~/integrations/supabase/client";
-import { ShelfError } from "~/utils/error";
+import { isLikeShelfError, ShelfError } from "~/utils/error";
 import { getMaxFileSizeExceededError } from "~/utils/form-data-parse-errors.server";
 import { id } from "~/utils/id/id.server";
 import { Logger } from "~/utils/logger";
@@ -180,6 +180,8 @@ export async function withProblemReportUpload<TInput, TResult>(
         resizeOptions: { width: 1200, withoutEnlargement: true },
         generateThumbnail: true,
         thumbnailSize: THUMBNAIL_SIZE,
+      }).catch((cause: unknown) => {
+        throw withoutStorageDetail(cause);
       });
     }
     return await use({ input, photos });
@@ -187,6 +189,30 @@ export async function withProblemReportUpload<TInput, TResult>(
     await removeProblemReportPhotoFiles(photos);
     throw cause;
   }
+}
+
+/**
+ * A failed photo upload as the reporter may see it. `uploadFile` puts the
+ * object path and the bucket name in its error's `additionalData`, and an
+ * error's `additionalData` is part of the response a route sends, so the
+ * error thrown from here carries none. The original stays as the `cause`,
+ * which is logged on the server and never sent.
+ *
+ * @param cause - What `uploadFile` threw
+ * @returns The refusal (an unreadable image keeps its own 400 and message) or
+ *   a plain failure, with no storage detail on it
+ */
+function withoutStorageDetail(cause: unknown) {
+  const refusal =
+    isLikeShelfError(cause) && cause.status === 400 ? cause : null;
+  return new ShelfError({
+    cause,
+    title: refusal?.title,
+    message: refusal?.message ?? PROBLEM_REPORT_MESSAGES.FAILED,
+    label,
+    status: refusal ? 400 : 500,
+    shouldBeCaptured: refusal ? false : undefined,
+  });
 }
 
 /**

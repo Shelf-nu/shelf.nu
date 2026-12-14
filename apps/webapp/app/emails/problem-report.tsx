@@ -62,13 +62,13 @@ export function problemReportSubject(assetTitle: string) {
  * for a report without any.
  *
  * @param photoCount - How many photos the report carries
- * @returns e.g. `2 photos are attached. Open the asset in Shelf to see them.`
+ * @returns e.g. `This report has 2 photos. Open the asset in Shelf to see them.`
  */
 export function problemReportPhotoLine(photoCount = 0) {
   if (photoCount <= 0) return null;
   return photoCount === 1
-    ? "1 photo is attached. Open the asset in Shelf to see it."
-    : `${photoCount} photos are attached. Open the asset in Shelf to see them.`;
+    ? "This report has 1 photo. Open the asset in Shelf to see it."
+    : `This report has ${photoCount} photos. Open the asset in Shelf to see them.`;
 }
 
 /** The asset page the button and the plain-text link open. */

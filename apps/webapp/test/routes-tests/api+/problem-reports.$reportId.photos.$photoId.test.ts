@@ -102,12 +102,14 @@ describe("GET /api/problem-reports/:reportId/photos/:photoId", () => {
     expect(vi.mocked(readProblemReportPhoto).mock.calls[0][0].size).toBe(size);
   });
 
-  it("answers the bytes as WebP that only the reader's own browser may keep", async () => {
+  it("answers the bytes as WebP that no cache may keep, the full photo and the preview alike", async () => {
     const response = await call();
+    const preview = await call("?size=thumbnail");
 
     expect(await response.text()).toBe("webp-bytes");
     expect(response.headers.get("Content-Type")).toBe("image/webp");
-    expect(response.headers.get("Cache-Control")).toBe("private, max-age=300");
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(preview.headers.get("Cache-Control")).toBe("no-store");
     expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
   });
 

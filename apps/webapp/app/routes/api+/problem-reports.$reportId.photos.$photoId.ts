@@ -9,9 +9,9 @@
  * report). The photo is matched on the photo, its report and the reader's
  * workspace together, so an id from another workspace answers 404.
  *
- * The answer may be kept by the reader's own browser, never by a shared
- * cache: `private`, and short enough that a member who loses the grant stops
- * seeing it soon.
+ * The answer is `no-store`: no cache keeps it, the reader's own browser
+ * included, so every view is a request the permission check answers. A
+ * browser shared by two accounts never shows one of them the other's photo.
  *
  * @see {@link file://../../modules/problem-report/photos.server.ts}
  * @see {@link file://../../components/problem-report/report-photos.tsx}
@@ -68,7 +68,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         // the uploader's.
         "Content-Type": "image/webp",
         "Content-Length": String(photo.size),
-        "Cache-Control": "private, max-age=300",
+        "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
         "Content-Disposition": "inline",
       },

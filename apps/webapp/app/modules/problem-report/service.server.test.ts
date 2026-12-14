@@ -483,7 +483,7 @@ describe("reportAssetProblem", () => {
     const [mail] = mocks.sendEmail.mock.calls[0];
     for (const body of [mail.text, mail.html]) {
       expect(body).toContain(
-        "1 photo is attached. Open the asset in Shelf to see it."
+        "This report has 1 photo. Open the asset in Shelf to see it."
       );
       expect(body).not.toContain("problem-reports");
       expect(body).not.toContain(".webp");

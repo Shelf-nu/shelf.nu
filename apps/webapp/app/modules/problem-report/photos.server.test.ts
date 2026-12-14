@@ -10,6 +10,7 @@
  */
 import sharp from "sharp";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { makeShelfError } from "~/utils/error";
 
 const mocks = vi.hoisted(() => ({
   upload: vi.fn(),
@@ -287,6 +288,44 @@ describe("withProblemReportUpload", () => {
     ).rejects.toMatchObject({ status: 400, shouldBeCaptured: false });
     expect(mocks.upload).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [
+      "a file that only pretends to be an image",
+      () => new TextEncoder().encode("<script>alert(1)</script>"),
+      400,
+    ],
+    ["a photo storage could not take", () => jpeg(40, 40), 500],
+  ])(
+    "answers %s without the storage path or the bucket name",
+    async (_case, bytes, status) => {
+      mocks.upload.mockResolvedValue({
+        data: null,
+        error: new Error("storage is down"),
+      });
+
+      const refusal = await receive(
+        upload([["photo", file(await bytes(), "a.png", "image/png")]])
+      ).catch((cause: unknown) => cause);
+
+      // What a route sends of an error: its message, title, label and
+      // additionalData, the last merged with the route's own by makeShelfError.
+      const reason = makeShelfError(refusal, { userId: "user-1" });
+      const sent = JSON.stringify({
+        message: reason.message,
+        title: reason.title,
+        label: reason.label,
+        additionalData: reason.additionalData,
+      });
+
+      expect(reason.status).toBe(status);
+      expect(reason.additionalData).toEqual({ userId: "user-1" });
+      expect(sent).not.toContain("problem-reports");
+      expect(sent).not.toContain("org-1");
+      expect(sent).not.toContain("bucketName");
+      expect(sent).not.toContain('"assets"');
+    }
+  );
 
   it("stores nothing when the text is refused, however many photos came with it", async () => {
     const refusal = new Error("empty");
