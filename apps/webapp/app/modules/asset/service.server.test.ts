@@ -6250,11 +6250,6 @@ describe("bulkUpdateAssetCategory, large selections", () => {
       name: "New",
       color: "#fff",
     });
-    // why: the lock and the archived re-check run inside the transaction, so
-    // its body has to run for them to be observed.
-    (db.$transaction as ReturnType<typeof vitest.fn>).mockImplementation(
-      (callback: (tx: unknown) => unknown) => callback(db)
-    );
   });
 
   /** Runs the bulk update over {@link SELECTION}, moving it to `cat-new`. */
@@ -6290,6 +6285,10 @@ describe("bulkUpdateAssetCategory, large selections", () => {
   });
 
   it("writes one note per changed asset in a single insert", async () => {
+    const john = '{% link to="/settings/team/users/user-1" text="John Doe" /%}';
+    const oldBadge = '{% category_badge name="Old" color="#000" /%}';
+    const newBadge = '{% category_badge name="New" color="#fff" /%}';
+
     await moveSelectionToNewCategory();
 
     expect(createNotesPerAsset).toHaveBeenCalledTimes(1);
@@ -6297,11 +6296,11 @@ describe("bulkUpdateAssetCategory, large selections", () => {
       notes: [
         {
           assetId: "asset-1",
-          content: expect.stringContaining("changed the asset category from"),
+          content: `${john} changed the asset category from ${oldBadge} to ${newBadge}.`,
         },
         {
           assetId: "asset-3",
-          content: expect.stringContaining("set the asset category to"),
+          content: `${john} set the asset category to ${newBadge}.`,
         },
       ],
       type: "UPDATE",
@@ -7249,6 +7248,10 @@ describe("bulkCheckOutAssets — status guard gates the batch", () => {
     }).catch(() => undefined);
 
     expect(db.custody.createMany).toHaveBeenCalled();
+    // The write grows with the selection, so it gets more than Prisma's 5s.
+    expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      timeout: 15000,
+    });
   });
 });
 
@@ -8852,6 +8855,10 @@ describe("bulkArchiveAssets", () => {
         expect.objectContaining({ assetId: "a2", userId: "u1" }),
       ],
     });
+    // The write grows with the selection, so it gets more than Prisma's 5s.
+    expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      timeout: 15000,
+    });
   });
 
   it("counts and emits for the rows the write stamped, not the eligible ones", async () => {
@@ -8964,6 +8971,10 @@ describe("bulkUnarchiveAssets", () => {
       expect.objectContaining({ action: "ASSET_UNARCHIVED", assetId: "a1" }),
       expect.objectContaining({ action: "ASSET_UNARCHIVED", assetId: "a2" }),
     ]);
+    // The write grows with the selection, so it gets more than Prisma's 5s.
+    expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      timeout: 15000,
+    });
   });
 
   it("counts and emits only for rows still archived under the lock", async () => {
@@ -10052,10 +10063,6 @@ describe("bulkUpdateAssetLocation — location activity notes", () => {
       name: "New Location",
       organizationId: "org-1",
     });
-    // why: the lock runs inside the transaction, so its body has to run.
-    (db.$transaction as ReturnType<typeof vitest.fn>).mockImplementation(
-      (callback: (tx: unknown) => unknown) => callback(db)
-    );
 
     await bulkUpdateAssetLocation({
       lastAuditDateAccess: "hidden",
