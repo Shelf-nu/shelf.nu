@@ -1,6 +1,10 @@
 import type { Booking, Currency } from "@prisma/client";
 import { BookingStatus } from "@prisma/client";
 import type { RolePolicy } from "@shelf/permissions";
+import {
+  type BookingDraftFields,
+  isOthersDraft,
+} from "~/modules/booking/draft-visibility";
 import { BADGE_COLORS, type BadgeColorScheme } from "./badge-colors";
 import { formatCurrency } from "./currency";
 import { canRemoveBookingItems } from "./permissions/role-access";
@@ -184,12 +188,13 @@ export function bookingCustodianIsSelf(
 /**
  * Whether the caller may write to this booking: every booking for roles with
  * `bookings.writeAll`, otherwise only ones they created or hold through the
- * user custody link. The non-throwing form of `validateBookingOwnership`
+ * user custody link. Someone else's DRAFT is refused for every role
+ * (`isOthersDraft`). The non-throwing form of `validateBookingOwnership`
  * (`~/utils/booking-authorization.server`), for surfaces that decide which
  * actions to offer. Pure and client-safe, so the server guard and the UI that
  * hides what it refuses share one rule.
  *
- * @param params.booking - The booking's creator and user custody link
+ * @param params.booking - The booking's status, creator and user custody link
  * @param params.userId - The caller
  * @param params.access - The caller's access
  * @returns `true` when writes to this booking are allowed
@@ -199,10 +204,14 @@ export function canWriteBooking({
   userId,
   access,
 }: {
-  booking: { creatorId: string | null; custodianUserId: string | null };
+  booking: BookingDraftFields & { custodianUserId: string | null };
   userId: string;
   access: Pick<RoleAccess, "bookings">;
 }): boolean {
+  // Someone else's draft is out of reach for every role, as in the lists.
+  if (isOthersDraft({ booking, userId })) {
+    return false;
+  }
   return (
     access.bookings.writeAll ||
     booking.creatorId === userId ||

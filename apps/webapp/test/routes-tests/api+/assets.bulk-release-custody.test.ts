@@ -24,10 +24,13 @@ import { action } from "~/routes/api+/assets.bulk-release-custody";
 
 // @vitest-environment node
 
-// why: the only database read in the route is the custody lookup, faked below
-// so the `where` clause it builds actually decides the outcome.
+// why: the custody lookup is faked below so the `where` clause it builds
+// actually decides the outcome; the toast's out-of-service count finds none.
 vi.mock("~/database/db.server", () => ({
-  db: { custody: { findMany: vi.fn() } },
+  db: {
+    custody: { findMany: vi.fn() },
+    asset: { count: vi.fn().mockResolvedValue(0) },
+  },
 }));
 
 // why: the permission check reads the session cookie and the database; the role
@@ -133,6 +136,7 @@ describe("bulk release custody as SELF_SERVICE", () => {
     } as never);
     vi.mocked(bulkCheckInAssets).mockResolvedValue({
       skippedQuantityTracked: 1,
+      releasedAssetIds: ["asset-individual"],
     } as never);
     vi.mocked(db.custody.findMany).mockImplementation(fakeFindMany as never);
   });

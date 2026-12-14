@@ -68,6 +68,10 @@ import {
   isAssetFullyCheckedOut,
 } from "./partial-checkout-blockers";
 import { PendingItemsList } from "./pending-items-list";
+import {
+  isOutOfServiceNotArchived,
+  outOfServiceMemberTitlesOf,
+} from "./scan-blocker-helpers";
 
 /** Narrowed alias used when classifying expected qty-tracked slices below. */
 type QtyExpectedAsset = Extract<
@@ -712,6 +716,7 @@ export default function PartialCheckoutDrawer({
     bookingAssetIds,
     remainingByAssetId,
     alreadyCheckedOut,
+    alreadyReturned,
     kitsBookedElsewhere: new Set(kitsBookedElsewhere.map((kit) => kit.id)),
     assetsInKitsBookedElsewhere: new Set(
       kitsBookedElsewhere.flatMap((kit) => kit.assetIds)
@@ -972,8 +977,12 @@ export default function PartialCheckoutDrawer({
 
 // Asset row renderer
 export function AssetRow({ asset }: { asset: AssetFromQr }) {
-  const { booking, checkedOutAssetIds, remainingToCheckOutByAsset } =
-    useLoaderData<typeof loader>();
+  const {
+    booking,
+    checkedOutAssetIds,
+    checkedInAssetIds,
+    remainingToCheckOutByAsset,
+  } = useLoaderData<typeof loader>();
   const items = useAtomValue(scannedItemsAtom);
 
   const alreadyCheckedOut = new Set(checkedOutAssetIds || []);
@@ -1052,6 +1061,14 @@ export function AssetRow({ asset }: { asset: AssetFromQr }) {
   // Use custom configurations for partial check-out context
   const availabilityConfigs = [
     assetLabelPresets.archived(!!asset.archivedAt),
+    // Same scope as the `assets-out-of-service` blocker: only an asset this
+    // booking still has to send out.
+    assetLabelPresets.outOfService(
+      isOutOfServiceNotArchived(asset) &&
+        isInBooking &&
+        !isAlreadyCheckedOut &&
+        !(checkedInAssetIds ?? []).includes(asset.id)
+    ),
     // Custom preset for redundant assets (highest priority - blocking issue)
     {
       condition: isRedundant && isInBooking,
@@ -1326,8 +1343,12 @@ function QuantityCheckoutBlock({
 }
 
 export function KitRow({ kit }: { kit: KitFromQr }) {
-  const { booking, checkedOutAssetIds, remainingToCheckOutByAsset } =
-    useLoaderData<typeof loader>();
+  const {
+    booking,
+    checkedOutAssetIds,
+    checkedInAssetIds,
+    remainingToCheckOutByAsset,
+  } = useLoaderData<typeof loader>();
   const items = useAtomValue(scannedItemsAtom);
 
   // Post-pivot: kit's assets live behind `kit.assetKits[].asset`; booking-side
@@ -1394,6 +1415,17 @@ export function KitRow({ kit }: { kit: KitFromQr }) {
     kitLabelPresets.inCustody(kit.status === AssetStatus.IN_CUSTODY),
     kitLabelPresets.hasAssetsInCustody(
       kitAssetsAll.some((asset) => asset.status === AssetStatus.IN_CUSTODY)
+    ),
+    // Same scope as the `kits-with-out-of-service-assets` blocker: members
+    // this booking still has to send out, and members it holds no slice for.
+    kitLabelPresets.containsOutOfServiceAssets(
+      outOfServiceMemberTitlesOf(
+        kit,
+        (member) =>
+          !bookingAssetIds.has(member.id) ||
+          (!isAssetCheckedOut(member) &&
+            !(checkedInAssetIds ?? []).includes(member.id))
+      )
     ),
     // Custom preset for "not in booking"
     {

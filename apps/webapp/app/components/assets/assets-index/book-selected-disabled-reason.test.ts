@@ -1,6 +1,7 @@
 /**
  * Tests for why the asset index's "Book" menu is disabled: in particular that
- * it is under "select all", which neither booking action can expand.
+ * it is under "select all", which neither booking action can expand, and the
+ * names the out-of-service refusal gives.
  *
  * @see {@link file://./book-selected-disabled-reason.ts}
  */
@@ -8,9 +9,12 @@ import { describe, expect, it } from "vitest";
 import { ALL_SELECTED_KEY } from "~/utils/list";
 import {
   BOOK_UNDER_SELECT_ALL_REASON,
+  outOfServiceTitlesOf,
   resolveBookSelectedDisabledReason,
   type BookSelectedAsset,
 } from "./book-selected-disabled-reason";
+
+const BROKEN_SINCE = "2026-11-30T09:00:00.000Z";
 
 /** A bookable individual asset in no kit. */
 function asset(overrides: Partial<BookSelectedAsset> = {}): BookSelectedAsset {
@@ -29,6 +33,7 @@ describe("resolveBookSelectedDisabledReason", () => {
     expect(
       resolveBookSelectedDisabledReason({
         selectedAssets: [asset(), asset({ id: "asset-2" })],
+        canPutBack: false,
       })
     ).toBe(false);
   });
@@ -37,6 +42,7 @@ describe("resolveBookSelectedDisabledReason", () => {
     expect(
       resolveBookSelectedDisabledReason({
         selectedAssets: [{ id: ALL_SELECTED_KEY } as BookSelectedAsset],
+        canPutBack: false,
       })
     ).toEqual({ reason: BOOK_UNDER_SELECT_ALL_REASON });
   });
@@ -48,12 +54,18 @@ describe("resolveBookSelectedDisabledReason", () => {
           asset(),
           { id: ALL_SELECTED_KEY } as BookSelectedAsset,
         ],
+        canPutBack: false,
       })
     ).toEqual({ reason: BOOK_UNDER_SELECT_ALL_REASON });
   });
 
   it("asks for a selection when nothing is selected", () => {
-    expect(resolveBookSelectedDisabledReason({ selectedAssets: [] })).toEqual({
+    expect(
+      resolveBookSelectedDisabledReason({
+        selectedAssets: [],
+        canPutBack: false,
+      })
+    ).toEqual({
       reason: "You must select at least 1 asset to book.",
     });
   });
@@ -62,6 +74,7 @@ describe("resolveBookSelectedDisabledReason", () => {
     expect(
       resolveBookSelectedDisabledReason({
         selectedAssets: [asset(), asset({ id: "asset-2", assetKits: [{}] })],
+        canPutBack: false,
       })
     ).toEqual({
       reason:
@@ -73,6 +86,7 @@ describe("resolveBookSelectedDisabledReason", () => {
     expect(
       resolveBookSelectedDisabledReason({
         selectedAssets: [asset({ type: "QUANTITY_TRACKED", assetKits: [{}] })],
+        canPutBack: false,
       })
     ).toBe(false);
   });
@@ -81,9 +95,31 @@ describe("resolveBookSelectedDisabledReason", () => {
     expect(
       resolveBookSelectedDisabledReason({
         selectedAssets: [asset({ archivedAt: new Date() })],
+        canPutBack: false,
       })
     ).toEqual({
       reason: "Some of the assets are archived. Reinstate them to book.",
+    });
+  });
+
+  it("names the out-of-service assets, ahead of the unavailable check", () => {
+    expect(
+      resolveBookSelectedDisabledReason({
+        selectedAssets: [
+          asset({ title: "Drill", outOfServiceAt: BROKEN_SINCE }),
+          asset({ id: "asset-2", title: "Level" }),
+          asset({
+            id: "asset-3",
+            title: "Tripod",
+            outOfServiceAt: BROKEN_SINCE,
+            availableToBook: false,
+          }),
+        ],
+        canPutBack: true,
+      })
+    ).toEqual({
+      reason:
+        '"Drill" and "Tripod" are out of service and cannot be added to a booking. Remove them from the list and try again.',
     });
   });
 
@@ -91,7 +127,36 @@ describe("resolveBookSelectedDisabledReason", () => {
     expect(
       resolveBookSelectedDisabledReason({
         selectedAssets: [asset({ availableToBook: false })],
+        canPutBack: false,
       })
     ).toEqual({ reason: "Some of the assets are marked as unavailable." });
+  });
+});
+
+describe("outOfServiceTitlesOf", () => {
+  it("names the out-of-service rows in selection order, leaving archived and in-service rows out", () => {
+    expect(
+      outOfServiceTitlesOf([
+        {
+          id: "a1",
+          title: "Drill",
+          archivedAt: null,
+          outOfServiceAt: BROKEN_SINCE,
+        },
+        {
+          id: "a2",
+          title: "Old saw",
+          archivedAt: "2026-11-01T09:00:00.000Z",
+          outOfServiceAt: BROKEN_SINCE,
+        },
+        { id: "a3", title: "Level", archivedAt: null, outOfServiceAt: null },
+        {
+          id: "a4",
+          title: "Tripod",
+          archivedAt: null,
+          outOfServiceAt: BROKEN_SINCE,
+        },
+      ])
+    ).toEqual(["Drill", "Tripod"]);
   });
 });

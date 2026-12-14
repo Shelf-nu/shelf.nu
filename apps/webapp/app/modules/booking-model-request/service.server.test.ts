@@ -859,6 +859,39 @@ describe("getAssetModelAvailability", () => {
       bookingCall?.[0]?.select?.bookingAssets?.where?.asset?.archivedAt
     ).toBeNull();
   });
+
+  it("leaves out-of-service assets out of the pool, in all three reads", async () => {
+    stageTotal(3);
+    stageInCustody(0);
+    stageReservedConcrete(0);
+    stageReservedViaRequest(0, 0);
+
+    await getAssetModelAvailability({
+      assetModelId: MODEL_ID,
+      organizationId: ORG_ID,
+      bookingId: BOOKING_ID,
+      from,
+      to,
+    });
+
+    // An out-of-service unit can't be booked either. All three reads leave it
+    // out: counted in none, it is deducted from none.
+    type AssetFilter = { outOfServiceAt?: unknown };
+    const firstArgs = (fn: unknown) =>
+      (fn as { mock: { calls: unknown[][] } }).mock.calls[0]?.[0] as {
+        where: AssetFilter & { asset?: AssetFilter };
+        select?: { bookingAssets?: { where?: { asset?: AssetFilter } } };
+      };
+    expect(firstArgs(db.asset.groupBy).where).toMatchObject({
+      outOfServiceAt: null,
+    });
+    expect(firstArgs(db.custody.findMany).where.asset).toMatchObject({
+      outOfServiceAt: null,
+    });
+    expect(
+      firstArgs(db.booking.findMany).select?.bookingAssets?.where?.asset
+    ).toMatchObject({ outOfServiceAt: null });
+  });
 });
 
 describe("measureModelPoolPeak", () => {
@@ -3779,7 +3812,15 @@ describe("getBookingModelTabData", () => {
     const expectedWhere = {
       organizationId: ORG_ID,
       OR: [
-        { assets: { some: { type: "INDIVIDUAL", archivedAt: null } } },
+        {
+          assets: {
+            some: {
+              type: "INDIVIDUAL",
+              archivedAt: null,
+              outOfServiceAt: null,
+            },
+          },
+        },
         { id: { in: ["model-reserved"] } },
       ],
     };
@@ -5290,6 +5331,45 @@ describe("assertModelUnitsNotReservedElsewhere", () => {
     ).resolves.toBeUndefined();
   });
 
+  it("does not charge an extension for an out-of-service unit the booking has out", async () => {
+    // The model has two units. This ongoing booking has one of them out, and
+    // that unit was taken out of service, so the pool is the other unit
+    // alone, and another booking is owed it over the added days: nothing is
+    // free. The booking's own unit is not in that pool, so extending it takes
+    // nothing a reservation could draw on.
+    stagePool({ total: 1, requestedElsewhere: 1 });
+    // @ts-expect-error mocked
+    db.asset.findMany.mockResolvedValue([
+      {
+        id: NEW_UNIT.id,
+        assetModelId: MODEL_ID,
+        outOfServiceAt: new Date("2026-03-01T09:00:00.000Z"),
+        custody: [],
+      },
+    ]);
+
+    await expect(
+      guard([NEW_UNIT], {
+        status: BookingStatus.ONGOING,
+        windowChanged: true,
+      })
+    ).resolves.toBeUndefined();
+  });
+
+  it("refuses the same extension when the unit the booking has out is in service", async () => {
+    // The same pool, but the booking's unit is a unit of it: the extension
+    // keeps the one unit the other booking is owed.
+    stagePool({ total: 1, requestedElsewhere: 1 });
+    stageHeldUnits([NEW_UNIT.id]);
+
+    await expect(
+      guard([NEW_UNIT], {
+        status: BookingStatus.ONGOING,
+        windowChanged: true,
+      })
+    ).rejects.toMatchObject({ status: 400 });
+  });
+
   it("names custody and units booked by name elsewhere when they shrink the pool", async () => {
     expect.assertions(2);
     // Three units: one in custody, one booked by name on another booking,
@@ -5572,6 +5652,72 @@ describe("assertModelUnitsNotReservedElsewhere", () => {
     expect(db.asset.groupBy).toHaveBeenCalledTimes(1);
     expect(db.custody.findMany).toHaveBeenCalledTimes(1);
     expect(db.booking.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads the units the booking holds again once the model lock is held", async () => {
+    expect.assertions(2);
+    // Contested, so the claim is compared with the pool.
+    stagePool({ total: 3, requestedElsewhere: 1 });
+
+    await guard([NEW_UNIT]);
+
+    // A take-out or put-back takes the same model lock, so only a read under
+    // it sees the booking's units in the state the pool read sees them in.
+    const modelLock = rawStatements().find((statement) =>
+      statement.sql.includes('"AssetModel"')
+    )!.order;
+    const ownUnitReads = (db.asset.findMany as unknown as Mock).mock;
+    expect(Math.max(...ownUnitReads.invocationCallOrder)).toBeGreaterThan(
+      modelLock
+    );
+    expect(ownUnitReads.calls.at(-1)?.[0]).toMatchObject({
+      where: { bookingAssets: { some: { bookingId: BOOKING_ID } } },
+    });
+  });
+
+  it("refuses an extension that fits only because a held unit was put back between the guard's reads", async () => {
+    expect.assertions(1);
+    // The booking holds two units of the model, and one of them was taken out
+    // of service while it was out. Another booking is owed two units. Before
+    // the put-back, 0 of the 2 in-service units are free and the booking
+    // claims 1; after it, 1 of 3 is free and the booking claims 2. Neither
+    // state fits the extension.
+    const brokenUnit = {
+      id: "asset-broken",
+      title: "Broken Pad",
+      assetModelId: MODEL_ID,
+    };
+    const heldUnits = (brokenIsOutOfService: boolean) => [
+      {
+        id: brokenUnit.id,
+        assetModelId: MODEL_ID,
+        outOfServiceAt: brokenIsOutOfService
+          ? new Date("2026-04-20T09:00:00Z")
+          : null,
+        custody: [],
+      },
+      {
+        id: NEW_UNIT.id,
+        assetModelId: MODEL_ID,
+        outOfServiceAt: null,
+        custody: [],
+      },
+    ];
+    // The put-back commits after the guard's first read of the booking's
+    // units and before its model lock, so the pool read counts the unit.
+    stagePool({ total: 3, requestedElsewhere: 2 });
+    (db.asset.findMany as unknown as Mock)
+      .mockResolvedValueOnce(heldUnits(true))
+      .mockResolvedValue(heldUnits(false));
+
+    const error = await guard([brokenUnit, NEW_UNIT], {
+      status: BookingStatus.ONGOING,
+      windowChanged: true,
+    }).catch((cause) => cause);
+
+    expect(error?.message).toContain(
+      '"Dell Latitude 5550": this booking needs 2 units by name, but on May 1, 2026 only 1 of 3 are free: 2 units reserved by model for other bookings.'
+    );
   });
 });
 

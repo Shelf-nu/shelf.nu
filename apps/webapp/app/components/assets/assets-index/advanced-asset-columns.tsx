@@ -83,7 +83,11 @@ import { LastAuditDateCell } from "./last-audit-date-cell";
 import { ListItemTagsColumn } from "./list-item-tags-column";
 import { resolveReservedDisplay } from "./reserved-display";
 import { AssetImage } from "../asset-image/component";
-import { AssetStatusBadge } from "../asset-status-badge";
+import {
+  AssetStatusBadge,
+  outOfServiceFieldsOf,
+  type OutOfServiceFields,
+} from "../asset-status-badge";
 import { CategoryBadge } from "../category-badge";
 
 export function AdvancedIndexColumn({
@@ -246,6 +250,7 @@ export function AdvancedIndexColumn({
           availableToBook={item.availableToBook}
           asset={item}
           isArchived={!!item.archivedAt}
+          outOfService={outOfServiceFieldsOf(item)}
         />
       );
 
@@ -597,13 +602,16 @@ function StatusColumn({
   status,
   availableToBook,
   asset,
-  isArchived = false,
+  isArchived,
+  outOfService,
 }: {
   id: string;
   status: AssetStatus;
   availableToBook?: boolean;
   asset?: AdvancedIndexAsset;
-  isArchived?: boolean;
+  isArchived: boolean;
+  /** The row's out-of-service state; the index SQL projects the columns. */
+  outOfService: OutOfServiceFields;
 }) {
   /**
    * The index query already computed every claim on the pool, so hand the badge
@@ -683,6 +691,7 @@ function StatusColumn({
         quantityBreakdown={quantityBreakdown}
         quantityListsDeferred
         isArchived={isArchived}
+        outOfService={outOfService}
       />
     </Td>
   );

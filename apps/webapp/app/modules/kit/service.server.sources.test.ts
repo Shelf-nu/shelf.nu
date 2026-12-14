@@ -16,6 +16,7 @@
  * @see {@link file://../booking/sources/kit-sources.server.ts}
  */
 import { AssetType, BookingStatus } from "@prisma/client";
+import { onTestFinished } from "vitest";
 
 import { db } from "~/database/db.server";
 import type * as AssetUtilsModule from "~/modules/asset/utils.server";
@@ -50,15 +51,35 @@ vitest.mock("~/modules/asset/archive-lock.server", () => ({
   lockAssetsForArchiveGuard: vitest.fn(),
 }));
 
+/**
+ * Answers a raw query the way the row locks read it: a booking row lock
+ * (`lockBookingsForUpdate`) returns every booking it names with `status`, any
+ * other raw query one row with `status`.
+ */
+const rowLocks = vitest.hoisted(() => ({
+  answer(strings: unknown, values: unknown[], status: string) {
+    const sql = Array.isArray(strings) ? strings.join("?") : "";
+    if (!sql.includes('SELECT id, status FROM "Booking"')) {
+      return Promise.resolve([{ status }]);
+    }
+    const ids = (values[0] as { values?: unknown[] } | undefined)?.values;
+    return Promise.resolve((ids ?? []).map((id) => ({ id, status })));
+  },
+}));
+
 vitest.mock("~/database/db.server", () => ({
   db: {
     $transaction: vitest.fn().mockImplementation((callback) => callback(db)),
-    // why: `updateKitAssets` locks each live booking row via
-    // `lockBookingForStatusCheck` before trusting the status it read outside
-    // the transaction. Answers "still ONGOING" by default so the existing
-    // cases keep their arranged booking state; a test overrides it to model a
+    // why: `updateKitAssets` and the kit slice removals lock booking rows
+    // (`lockBookingsForUpdate`) before trusting a status read outside the
+    // transaction. Answers "still ONGOING" by default so the existing cases
+    // keep their arranged booking state; a test overrides it to model a
     // check-in that committed first.
-    $queryRaw: vitest.fn().mockResolvedValue([{ status: "ONGOING" }]),
+    $queryRaw: vitest
+      .fn()
+      .mockImplementation((strings: unknown, ...values: unknown[]) =>
+        rowLocks.answer(strings, values, "ONGOING")
+      ),
     kit: {
       create: vitest.fn().mockResolvedValue({}),
       update: vitest.fn().mockResolvedValue({}),
@@ -142,6 +163,9 @@ vitest.mock("~/database/db.server", () => ({
       findFirst: vitest.fn().mockResolvedValue(null),
     },
     kitCustody: {
+      // why: `updateKitAssets` re-reads the kit's custody under the kit row
+      // lock for the out-of-service guard. Defaults to none.
+      findUnique: vitest.fn().mockResolvedValue(null),
       createMany: vitest.fn().mockResolvedValue({ count: 0 }),
       deleteMany: vitest.fn().mockResolvedValue({ count: 0 }),
       findMany: vitest.fn().mockResolvedValue([]),
@@ -440,6 +464,24 @@ const convertedSlice = {
   booking: { name: "Spring Shoot" },
 };
 
+/**
+ * When the first `bookingAsset.findMany` that reads slices (not the lock
+ * pass's booking-id read, which selects `bookingId` alone) ran, as a vitest
+ * invocation order.
+ */
+function firstSliceReadOrder(): number | undefined {
+  const findMany = mocked(db.bookingAsset.findMany);
+  const index = findMany.mock.calls.findIndex(
+    ([args]: [{ select?: Record<string, unknown> } | undefined]) =>
+      !(
+        args?.select &&
+        Object.keys(args.select).length === 1 &&
+        args.select.bookingId === true
+      )
+  );
+  return index === -1 ? undefined : findMany.mock.invocationCallOrder[index];
+}
+
 beforeEach(() => {
   vitest.clearAllMocks();
 });
@@ -701,7 +743,11 @@ describe("removeKitSlicesFromPlanningBookings: converted slices", () => {
         },
       },
     ];
-    mocked(db.bookingAsset.findMany).mockResolvedValueOnce(rows);
+    // The lock pass reads the planning bookings first, then the removal
+    // reads the slices themselves.
+    mocked(db.bookingAsset.findMany)
+      .mockResolvedValueOnce(rows)
+      .mockResolvedValueOnce(rows);
     mocked(db.assetKit.findMany).mockResolvedValueOnce([
       { id: "ak-1", kitId: "kit-1", kit: { name: "Kit" } },
     ]);
@@ -716,9 +762,7 @@ describe("removeKitSlicesFromPlanningBookings: converted slices", () => {
       assetKitIds: ["ak-1"],
     });
     const lockOrder = mocked(lockKitDetachPools).mock.invocationCallOrder[0];
-    expect(lockOrder).toBeLessThan(
-      mocked(db.bookingAsset.findMany).mock.invocationCallOrder[0]
-    );
+    expect(lockOrder).toBeLessThan(firstSliceReadOrder() ?? -1);
     expect(lockOrder).toBeLessThan(
       mocked(db.bookingAsset.deleteMany).mock.invocationCallOrder[0]
     );
@@ -858,6 +902,7 @@ describe("removeDestroyedUnitsFromKits: converted planning slices", () => {
       organizationId: "org-1",
       actorUserId: "user-1",
       bookingId: "booking-1",
+      lockedBookingIds: new Set(["booking-1", "booking-next-week"]),
     });
 
     expect(resizeKitSourceRows).toHaveBeenCalledWith(db, {
@@ -987,7 +1032,7 @@ describe("kit detach paths: one asset lock, workspace-scoped", () => {
       ],
     });
     mocked(db.assetKit.findMany).mockResolvedValue([
-      { id: "ak-pens", kitId: "kit-1", kit: { name: "Kit" } },
+      { id: "ak-pens", kitId: "kit-1", assetId: "pens", kit: { name: "Kit" } },
     ]);
     const kitSlice = {
       id: "ba-kit",
@@ -1023,9 +1068,7 @@ describe("kit detach paths: one asset lock, workspace-scoped", () => {
       assetKitIds: ["ak-pens"],
     });
     const lockOrder = mocked(lockKitDetachPools).mock.invocationCallOrder[0];
-    expect(lockOrder).toBeLessThan(
-      mocked(db.bookingAsset.findMany).mock.invocationCallOrder[0]
-    );
+    expect(lockOrder).toBeLessThan(firstSliceReadOrder() ?? -1);
     expect(lockOrder).toBeLessThan(
       mocked(detachKitSliceSources).mock.invocationCallOrder[0]
     );
@@ -1151,9 +1194,16 @@ describe("updateKitAssets: a pool added to a kit on a booking", () => {
       ],
     });
     mocked(db.asset.findMany).mockImplementation(
-      (args?: { where?: { archivedAt?: { not?: null } } }) =>
+      (args?: {
+        where?: {
+          archivedAt?: { not?: null };
+          outOfServiceAt?: { not?: null };
+        };
+      }) =>
         Promise.resolve(
-          args?.where?.archivedAt?.not === null
+          // The archive and out-of-service guards find nothing.
+          args?.where?.archivedAt?.not === null ||
+            args?.where?.outOfServiceAt?.not === null
             ? []
             : [
                 {
@@ -1185,6 +1235,29 @@ describe("updateKitAssets: a pool added to a kit on a booking", () => {
     mocked(db.assetKit.findMany).mockResolvedValue([
       { id: "ak-pens-new", assetId: "pens", quantity: 4 },
     ]);
+    // The kit's bookings, read again under the kit lock: booking-1 still
+    // holds the kit through the sitting member's slice. Every other slice
+    // read finds nothing.
+    const bookingAssetFindMany = mocked(db.bookingAsset.findMany);
+    const prior = bookingAssetFindMany.getMockImplementation();
+    onTestFinished(() => {
+      if (prior) bookingAssetFindMany.mockImplementation(prior);
+      else bookingAssetFindMany.mockResolvedValue([]);
+    });
+    bookingAssetFindMany.mockImplementation(
+      (args?: { where?: { sourceKitId?: string } }) =>
+        Promise.resolve(
+          args?.where?.sourceKitId === "kit-1"
+            ? [
+                {
+                  assetId: "sitting-member",
+                  bookingId: "booking-1",
+                  booking: { id: "booking-1", status: BookingStatus.RESERVED },
+                },
+              ]
+            : []
+        )
+    );
   }
 
   it("hands the new kit slice to the sources after the slice insert, in the propagation transaction, so a converted group seeds its KIT row", async () => {

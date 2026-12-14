@@ -19,6 +19,11 @@ import { AssetReminderCards } from "~/components/assets/asset-reminder-cards";
 import { AssetsFilterLink } from "~/components/assets/assets-filter-link";
 import { CategoryBadge } from "~/components/assets/category-badge";
 import { MoveUnitsDialog } from "~/components/assets/move-units-dialog";
+import {
+  OutOfServiceCard,
+  showsOutOfServiceCard,
+  useOutOfServiceOutletContext,
+} from "~/components/assets/out-of-service-card";
 import { QuantityCustodyList } from "~/components/assets/quantity-custody-list";
 import { QuantityOverviewCard } from "~/components/assets/quantity-overview-card";
 import { BarcodeCard } from "~/components/barcode/barcode-card";
@@ -391,6 +396,8 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
             select: {
               name: true,
               custodianUserId: true,
+              status: true,
+              creatorId: true,
               custodianTeamMember: { select: { userId: true } },
             },
           })
@@ -1011,6 +1018,8 @@ export default function AssetOverview() {
   });
 
   const location = asset ? getPrimaryLocation(asset) : null;
+  /** The asset page layout's asset, for the out-of-service card. */
+  const outOfService = useOutOfServiceOutletContext();
   usePosition();
   const fetcher = useFetcher();
   const zo = useZorm(
@@ -1508,7 +1517,20 @@ export default function AssetOverview() {
         </div>
 
         <div className="w-full md:w-[360px] lg:ml-4">
-          <When truthy={canUpdateAvailability}>
+          {/* While out of service, the out-of-service card stands in for the
+              availability switch: the asset can't be booked whatever the
+              switch says, and the switch returns with its stored setting
+              once the asset is put back. */}
+          <OutOfServiceCard
+            asset={outOfService.asset}
+            focusAfterPutBack={outOfService.focusAfterPutBack}
+          />
+          <When
+            truthy={
+              canUpdateAvailability &&
+              !showsOutOfServiceCard(outOfService.asset)
+            }
+          >
             <Card className="my-3">
               <fetcher.Form
                 ref={zo.ref}

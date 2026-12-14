@@ -69,6 +69,7 @@ const othersBooking: HeaderBooking = {
   id: "booking-1",
   name: "ZZ Test Booking",
   status: BookingStatus.RESERVED,
+  creatorId: "someone-else",
   from: new Date("2026-12-10T09:00:00Z"),
   to: new Date("2026-12-11T17:00:00Z"),
   custodianUserId: HOLDER_ID,

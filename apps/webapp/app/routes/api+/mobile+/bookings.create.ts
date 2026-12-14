@@ -9,6 +9,10 @@ import {
   assertMobileCanUseBookings,
 } from "~/modules/api/mobile-auth.server";
 import { parseMobileBody } from "~/modules/api/mobile-body.server";
+import {
+  MOBILE_OUT_OF_SERVICE_STATUS,
+  mobileOutOfServiceRefusalFrom,
+} from "~/modules/api/mobile-out-of-service.server";
 import { createBooking } from "~/modules/booking/service.server";
 import { getBookingSettingsForOrganization } from "~/modules/booking-settings/service.server";
 import { getTeamMember } from "~/modules/team-member/service.server";
@@ -239,6 +243,15 @@ export async function action({ request }: ActionFunctionArgs) {
       },
     });
   } catch (cause) {
+    // An out-of-service refusal keeps the guard's own sentence and its
+    // machine-readable `reason`, whatever the service wrapped it in.
+    const outOfServiceRefusal = mobileOutOfServiceRefusalFrom(cause);
+    if (outOfServiceRefusal) {
+      return data(
+        { error: outOfServiceRefusal },
+        { status: MOBILE_OUT_OF_SERVICE_STATUS }
+      );
+    }
     const reason = makeShelfError(cause, { userId });
     return data(
       { error: { message: reason.message } },

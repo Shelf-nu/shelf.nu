@@ -15,6 +15,7 @@
  * @see {@link file://../../components/reports/report-export-actions.tsx} `REPORTS_WITH_PDF`
  */
 
+import { assetDisplayState } from "@shelf/labels";
 import { data } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { z } from "zod";
@@ -298,16 +299,20 @@ export const loader = async ({
           pageSize: 10000,
         });
 
-        // Calculate status breakdown
+        // Status breakdown under the display rule: an out-of-service asset
+        // nobody holds counts as Out of service, a held one keeps its status.
         const statusBreakdown = {
           available: 0,
           inCustody: 0,
           checkedOut: 0,
+          outOfService: 0,
         };
         for (const row of reportData.rows) {
-          if (row.status === "AVAILABLE") statusBreakdown.available++;
-          else if (row.status === "IN_CUSTODY") statusBreakdown.inCustody++;
-          else if (row.status === "CHECKED_OUT") statusBreakdown.checkedOut++;
+          const { state } = assetDisplayState(row);
+          if (state === "AVAILABLE") statusBreakdown.available++;
+          else if (state === "OUT_OF_SERVICE") statusBreakdown.outOfService++;
+          else if (state === "IN_CUSTODY") statusBreakdown.inCustody++;
+          else if (state === "CHECKED_OUT") statusBreakdown.checkedOut++;
         }
         // Per-unit valuation × workspace stock, matching the on-screen KPI.
         const totalValuation = sumQuantityAwareValue(reportData.rows);
@@ -328,6 +333,7 @@ export const loader = async ({
             assetId: row.assetId,
             assetName: row.assetName,
             status: row.status,
+            outOfServiceAt: row.outOfServiceAt?.toISOString() ?? null,
             category: row.category,
             location: row.location,
             custodian: row.custodian,

@@ -54,6 +54,9 @@ vi.mock("~/modules/booking/service.server", () => ({
 // why: we need to control error formatting in the catch block
 vi.mock("~/utils/error", () => ({
   makeShelfError: vi.fn(),
+  // The route asks whether a caught error is an out-of-service refusal
+  // (mobile-out-of-service.server). None of the errors staged here is one.
+  isLikeShelfError: vi.fn().mockReturnValue(false),
   ShelfError: class ShelfError extends Error {
     status: number;
     constructor(opts: any) {

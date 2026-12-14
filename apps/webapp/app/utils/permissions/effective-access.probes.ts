@@ -14,6 +14,7 @@
  *
  * @see {@link file://./effective-access.characterization.test.ts}
  */
+import type { BookingStatus } from "@prisma/client";
 import { OrganizationRoles } from "@prisma/client";
 import { getDefaultModeForRole } from "~/modules/asset-index-settings/service.server";
 import { getBookingOwnershipScope } from "~/modules/booking/utils.server";
@@ -102,11 +103,27 @@ export const TOGGLE_COMBOS = Array.from({ length: 16 }, (_, i) => ({
   managersCanEditAssets: false,
 }));
 
-/** Caller vs booking relationships, each isolated from the other. */
+/**
+ * Caller vs booking relationships, each isolated from the other. Every one is
+ * a RESERVED booking, so the draft rule (someone else's draft is refused for
+ * every role) stays out of these probes; it has its own tests.
+ */
 export const RELATIONSHIPS = {
-  custodianNotCreator: { creatorId: "someone-else", custodianUserId: "caller" },
-  creatorNotCustodian: { creatorId: "caller", custodianUserId: "someone-else" },
-  neither: { creatorId: "someone-else", custodianUserId: "someone-else" },
+  custodianNotCreator: {
+    status: "RESERVED",
+    creatorId: "someone-else",
+    custodianUserId: "caller",
+  },
+  creatorNotCustodian: {
+    status: "RESERVED",
+    creatorId: "caller",
+    custodianUserId: "someone-else",
+  },
+  neither: {
+    status: "RESERVED",
+    creatorId: "someone-else",
+    custodianUserId: "someone-else",
+  },
 } as const;
 
 export const BOOKING_STATUSES = [
@@ -298,7 +315,11 @@ function bookingWriteGate({
   blockBaseEntirely,
 }: {
   roles: string[];
-  booking: { creatorId: string | null; custodianUserId: string | null };
+  booking: {
+    status: BookingStatus;
+    creatorId: string;
+    custodianUserId: string | null;
+  };
   checkCustodianOnly: boolean;
   blockBaseEntirely: boolean;
 }): void {
@@ -601,7 +622,8 @@ export function buildEffectiveAccessSnapshot(): Record<string, unknown> {
             outcome(() =>
               assertCanDeleteBooking({
                 access: accessFor([role]),
-                booking,
+                // The loop's status, so `|DRAFT` keys exercise the draft rule.
+                booking: { ...booking, status },
                 userId: "caller",
               })
             ),
@@ -777,7 +799,8 @@ export function buildEffectiveAccessSnapshot(): Record<string, unknown> {
               () =>
                 throws(() =>
                   validateBookingOwnership({
-                    booking: RELATIONSHIPS[rel],
+                    // The loop's status, so `|DRAFT` keys exercise the draft rule.
+                    booking: { ...RELATIONSHIPS[rel], status },
                     userId: "caller",
                     access,
                     action: "delete",
@@ -1276,6 +1299,25 @@ export function buildEffectiveAccessSnapshot(): Record<string, unknown> {
   snapshot["B9:D-37:set-reminder"] = perRoleSet((roles) =>
     can(roles, E.assetReminders, A.create)
   );
+
+  // asset:out-of-service: taking an asset out of service and putting it back,
+  // the `asset:out-of-service` matrix grant. The "Managers can edit assets"
+  // switch must never change the answer, so it is recorded with the switch
+  // off and on.
+  snapshot["asset:out-of-service"] = perRoleSet((roles) => ({
+    switchOff: userHasPermission({
+      roles,
+      workspace: { managersCanEditAssets: false },
+      entity: E.asset,
+      action: A.outOfService,
+    }),
+    switchOn: userHasPermission({
+      roles,
+      workspace: { managersCanEditAssets: true },
+      entity: E.asset,
+      action: A.outOfService,
+    }),
+  }));
 
   // Issues (problem reports): the list and the asset overview card need
   // `problemReport:read` (routes/_layout+/issues._index.tsx loader,

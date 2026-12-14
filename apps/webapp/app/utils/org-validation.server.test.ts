@@ -12,9 +12,12 @@
  *
  * @see {@link file://./org-validation.server.ts}
  */
+import type { NullableFilter } from "@helpers/out-of-service-booking-world";
+import { matchesNullable } from "@helpers/out-of-service-booking-world";
 import { db } from "~/database/db.server";
 import { ShelfError } from "./error";
 import {
+  assertAssetsAreInService,
   assertAssetsAreNotArchived,
   assertAssetsBelongToOrg,
   assertAssetKitsBelongToOrg,
@@ -977,6 +980,215 @@ describe("assertAssetsAreNotArchived", () => {
     expect(err.message).toBe(
       '"Camera" is archived. Remove it from the booking or ask an admin to reinstate it.'
     );
+  });
+});
+
+describe("assertAssetsAreInService", () => {
+  /** One asset row as the guard's query sees it. */
+  type AssetRow = {
+    id: string;
+    title: string;
+    organizationId: string;
+    archivedAt: Date | null;
+    outOfServiceAt: Date | null;
+  };
+
+  const BROKEN_SINCE = new Date("2026-11-30T09:00:00Z");
+
+  /** An asset of ORG, in service and active unless overridden. */
+  function row(id: string, title: string, overrides: Partial<AssetRow> = {}) {
+    return {
+      id,
+      title,
+      organizationId: ORG,
+      archivedAt: null,
+      outOfServiceAt: null,
+      ...overrides,
+    };
+  }
+
+  /**
+   * A tx whose asset table holds `rows` and answers `findMany` by the filter
+   * it is given, so the guard's own predicate decides what it finds.
+   */
+  function tableTx(rows: AssetRow[]) {
+    return txWith({
+      asset: {
+        findMany: vitest.fn(
+          ({
+            where,
+          }: {
+            where: {
+              id: { in: string[] };
+              organizationId: string;
+              archivedAt?: null | { not: null };
+              outOfServiceAt?: NullableFilter;
+            };
+          }) =>
+            Promise.resolve(
+              rows
+                .filter(
+                  (r) =>
+                    where.id.in.includes(r.id) &&
+                    r.organizationId === where.organizationId &&
+                    (where.archivedAt !== null || r.archivedAt === null) &&
+                    matchesNullable(r.outOfServiceAt, where.outOfServiceAt)
+                )
+                .map(({ id, title }) => ({ id, title }))
+            )
+        ),
+      },
+    });
+  }
+
+  it("passes when none of the assets is out of service", async () => {
+    const tx = tableTx([row("a1", "Camera"), row("a2", "Tripod")]);
+
+    await expect(
+      assertAssetsAreInService(
+        { assetIds: ["a1", "a2"], organizationId: ORG, action: "custody" },
+        tx
+      )
+    ).resolves.toBeUndefined();
+  });
+
+  it("refuses with a 400 naming the out-of-service assets, in the input's order", async () => {
+    const tx = tableTx([
+      row("a1", "Camera", { outOfServiceAt: BROKEN_SINCE }),
+      row("a2", "Tripod"),
+      row("a3", "Light", { outOfServiceAt: BROKEN_SINCE }),
+    ]);
+
+    const err = await assertAssetsAreInService(
+      { assetIds: ["a3", "a2", "a1"], organizationId: ORG, action: "custody" },
+      tx
+    ).catch((e) => e);
+
+    expect(err).toBeInstanceOf(ShelfError);
+    expect(err.status).toBe(400);
+    expect(err.shouldBeCaptured).toBe(false);
+    // Several assets: the way out every role has is dropping them.
+    expect(err.message).toBe(
+      '"Light" and "Camera" are out of service and cannot be put into custody. Remove them from the list and try again.'
+    );
+    expect(err.additionalData).toEqual({
+      organizationId: ORG,
+      reason: "out-of-service",
+      outOfServiceAssetIds: ["a3", "a1"],
+      outOfServiceAssetTitles: ["Light", "Camera"],
+    });
+  });
+
+  it("leaves archived assets to the archived guard", async () => {
+    // Archived AND out of service: the archived guard owns that refusal.
+    const tx = tableTx([
+      row("a1", "Camera", {
+        archivedAt: BROKEN_SINCE,
+        outOfServiceAt: BROKEN_SINCE,
+      }),
+    ]);
+
+    await expect(
+      assertAssetsAreInService(
+        { assetIds: ["a1"], organizationId: ORG, action: "booking" },
+        tx
+      )
+    ).resolves.toBeUndefined();
+  });
+
+  it("ignores an out-of-service asset of another workspace", async () => {
+    const tx = tableTx([
+      row("a1", "Camera", {
+        organizationId: "org-2",
+        outOfServiceAt: BROKEN_SINCE,
+      }),
+    ]);
+
+    await expect(
+      assertAssetsAreInService(
+        { assetIds: ["a1"], organizationId: ORG, action: "checkout" },
+        tx
+      )
+    ).resolves.toBeUndefined();
+  });
+
+  it("names five assets, then says how many more", async () => {
+    const titles = ["A", "B", "C", "D", "E", "F", "G"];
+    const tx = tableTx(
+      titles.map((title) =>
+        row(`id-${title}`, title, { outOfServiceAt: BROKEN_SINCE })
+      )
+    );
+
+    const err = await assertAssetsAreInService(
+      {
+        assetIds: titles.map((title) => `id-${title}`),
+        organizationId: ORG,
+        action: "reserve",
+        fix: "remove-from-booking",
+        canPutBack: true,
+      },
+      tx
+    ).catch((e) => e);
+
+    expect(err.message).toBe(
+      '"A", "B", "C", "D", "E" and 2 more are out of service and cannot be reserved. Remove them from the booking or put them back in service.'
+    );
+    expect(err.additionalData.outOfServiceAssetIds).toHaveLength(7);
+  });
+
+  it("words the way out for a reader who may put the asset back", async () => {
+    vitest.mocked(hasPermission).mockResolvedValueOnce(true);
+    const err = await assertAssetsAreInService(
+      {
+        assetIds: ["a1"],
+        organizationId: ORG,
+        action: "custody",
+        actorUserId: "u-manager",
+      },
+      tableTx([row("a1", "Camera", { outOfServiceAt: BROKEN_SINCE })])
+    ).catch((e) => e);
+
+    expect(err.message).toBe(
+      '"Camera" is out of service and cannot be put into custody. Put it back in service first.'
+    );
+    expect(hasPermission).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: "u-manager",
+        organizationId: ORG,
+        entity: "asset",
+        action: "out-of-service",
+      })
+    );
+  });
+
+  it("tells a reader who may not put it back whom to ask", async () => {
+    vitest.mocked(hasPermission).mockResolvedValueOnce(false);
+    const err = await assertAssetsAreInService(
+      {
+        assetIds: ["a1"],
+        organizationId: ORG,
+        action: "booking",
+        actorUserId: "u-base",
+      },
+      tableTx([row("a1", "Camera", { outOfServiceAt: BROKEN_SINCE })])
+    ).catch((e) => e);
+
+    expect(err.message).toBe(
+      '"Camera" is out of service and cannot be added to a booking. Ask an admin or manager to put it back in service.'
+    );
+  });
+
+  it("is a no-op for an empty list", async () => {
+    const tx = tableTx([row("a1", "Camera", { outOfServiceAt: BROKEN_SINCE })]);
+
+    await expect(
+      assertAssetsAreInService(
+        { assetIds: [], organizationId: ORG, action: "custody" },
+        tx
+      )
+    ).resolves.toBeUndefined();
+    expect(tx.asset.findMany).not.toHaveBeenCalled();
   });
 });
 

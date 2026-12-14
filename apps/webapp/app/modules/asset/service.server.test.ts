@@ -141,6 +141,9 @@ vitest.mock("~/database/db.server", () => ({
       count: vitest.fn().mockResolvedValue(0),
       update: vitest.fn().mockResolvedValue({}),
       updateMany: vitest.fn().mockResolvedValue({ count: 0 }),
+      // why: unarchiveAsset writes through it and reads back the state the
+      // write left.
+      updateManyAndReturn: vitest.fn().mockResolvedValue([]),
       deleteMany: vitest.fn().mockResolvedValue({ count: 0 }),
       // why: duplicateAsset deletes the copies it already created through
       // deleteAsset when a later copy fails; deleteAsset reads the removed
@@ -823,6 +826,30 @@ describe("duplicateAsset", () => {
       ]);
     }
   );
+
+  it("creates the copy of an out-of-service asset in service", async () => {
+    // The copy is a new, working asset: the source's broken state, reason,
+    // expected-back date and who took it out stay with the source.
+    await duplicateAsset({
+      asset: makeSource({
+        outOfServiceAt: new Date("2026-11-30T09:00:00Z"),
+        outOfServiceReason: "Cracked lens",
+        outOfServiceUntil: new Date("2026-12-15T00:00:00Z"),
+        outOfServiceById: "user-2",
+      } as Partial<SourceAsset>),
+      userId: "user-1",
+      amountOfDuplicates: 1,
+      organizationId: "org-1",
+    });
+
+    const [row] = createdRows();
+    expect(row).toMatchObject({ title: "Boxes (copy)" });
+    expect(row).not.toHaveProperty("outOfServiceAt");
+    expect(row).not.toHaveProperty("outOfServiceReason");
+    expect(row).not.toHaveProperty("outOfServiceUntil");
+    expect(row).not.toHaveProperty("outOfServiceById");
+    expect(row).not.toHaveProperty("outOfServiceBy");
+  });
 
   it("leaves a quantity-tracked copy unplaced", async () => {
     // A pool split across two locations must not be collapsed into one
@@ -5405,6 +5432,16 @@ const ASSET_INDEX_SETTINGS: AssetIndexSettings = {
  * uncaptured does not set its status, which defaults to 500, so each refusal
  * has to carry its 400 explicitly.
  */
+/**
+ * A fake `asset.findMany` that answers with `rows`, except the out-of-service
+ * guard's read (`where.outOfServiceAt`), which finds nothing: the fake ignores
+ * `where`, and no fixture that uses this is out of service.
+ */
+function assetRowsInService(rows: unknown[]) {
+  return (args?: { where?: { outOfServiceAt?: unknown } }) =>
+    Promise.resolve(args?.where?.outOfServiceAt ? [] : rows);
+}
+
 describe("bulk custody — refusals of the selection answer 400", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
@@ -5489,9 +5526,10 @@ describe("bulk custody — refusals of the selection answer 400", () => {
       message: "All selected assets are quantity-tracked",
     },
   ])("refuses $label with a 400", async ({ run, asset, message }) => {
-    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([
-      { id: "asset-1", title: "Drill", ...asset },
-    ]);
+    // why: the assign path also asks which assets are out of service; none.
+    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockImplementation(
+      assetRowsInService([{ id: "asset-1", title: "Drill", ...asset }])
+    );
 
     const error = await refusal(run);
 
@@ -7040,15 +7078,23 @@ describe("bulkCheckOutAssets — status guard gates the batch", () => {
         },
       }
     );
-    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([
-      {
-        id: "asset-1",
-        title: "Drill",
-        status: "AVAILABLE",
-        type: "INDIVIDUAL",
-      },
-      { id: "asset-2", title: "Saw", status: "AVAILABLE", type: "INDIVIDUAL" },
-    ]);
+    // why: the assign path also asks which assets are out of service; none.
+    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockImplementation(
+      assetRowsInService([
+        {
+          id: "asset-1",
+          title: "Drill",
+          status: "AVAILABLE",
+          type: "INDIVIDUAL",
+        },
+        {
+          id: "asset-2",
+          title: "Saw",
+          status: "AVAILABLE",
+          type: "INDIVIDUAL",
+        },
+      ])
+    );
   });
 
   it("aborts without writing custody when an asset was checked out mid-flight", async () => {
@@ -8501,7 +8547,9 @@ describe("archiveAsset", () => {
 
 describe("unarchiveAsset", () => {
   const mockFindFirst = db.asset.findFirst as ReturnType<typeof vitest.fn>;
-  const mockUpdateMany = db.asset.updateMany as ReturnType<typeof vitest.fn>;
+  const mockUpdateManyAndReturn = db.asset.updateManyAndReturn as ReturnType<
+    typeof vitest.fn
+  >;
   const mockRecordEvent = recordEvent as ReturnType<typeof vitest.fn>;
   beforeEach(() => {
     vitest.clearAllMocks();
@@ -8513,7 +8561,7 @@ describe("unarchiveAsset", () => {
       archivedAt: new Date(),
       assetKits: [],
     });
-    mockUpdateMany.mockResolvedValue({ count: 1 });
+    mockUpdateManyAndReturn.mockResolvedValue([{ outOfServiceAt: null }]);
 
     const result = await unarchiveAsset({
       id: "a1",
@@ -8521,7 +8569,7 @@ describe("unarchiveAsset", () => {
       actorUserId: "u1",
     });
 
-    expect(mockUpdateMany).toHaveBeenCalledWith(
+    expect(mockUpdateManyAndReturn).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
           id: "a1",
@@ -8556,11 +8604,65 @@ describe("unarchiveAsset", () => {
       availableToBook: false,
       assetKits: [],
     });
-    mockUpdateMany.mockResolvedValue({ count: 1 });
+    mockUpdateManyAndReturn.mockResolvedValue([{ outOfServiceAt: null }]);
 
     const result = await unarchiveAsset({ id: "a1", organizationId: "org-1" });
 
     expect(result.availableToBook).toBe(false);
+  });
+
+  it("reports that a reinstated asset is still out of service, without changing it", async () => {
+    const outOfServiceAt = new Date("2026-11-30T09:00:00Z");
+    mockFindFirst.mockResolvedValue({
+      id: "a1",
+      archivedAt: new Date(),
+      availableToBook: true,
+      assetKits: [],
+    });
+    mockUpdateManyAndReturn.mockResolvedValue([{ outOfServiceAt }]);
+
+    const result = await unarchiveAsset({ id: "a1", organizationId: "org-1" });
+
+    expect(result).toEqual({ id: "a1", availableToBook: true, outOfServiceAt });
+    // Reinstating clears only `archivedAt`.
+    expect(mockUpdateManyAndReturn).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { archivedAt: null } })
+    );
+  });
+
+  it("reports the out-of-service state the reinstate left, not the one read before it", async () => {
+    // Read out of service; put back in service before this reinstate's write.
+    mockFindFirst.mockResolvedValue({
+      id: "a1",
+      archivedAt: new Date(),
+      availableToBook: true,
+      outOfServiceAt: new Date("2026-11-30T09:00:00Z"),
+      assetKits: [],
+    });
+    mockUpdateManyAndReturn.mockResolvedValue([{ outOfServiceAt: null }]);
+
+    const result = await unarchiveAsset({ id: "a1", organizationId: "org-1" });
+
+    expect(result).toEqual({
+      id: "a1",
+      availableToBook: true,
+      outOfServiceAt: null,
+    });
+  });
+
+  it("refuses with 409 and records nothing when the write finds nothing to reinstate", async () => {
+    // Reinstated by another request, or its kit went into use, since the read.
+    mockFindFirst.mockResolvedValue({
+      id: "a1",
+      archivedAt: new Date(),
+      assetKits: [],
+    });
+    mockUpdateManyAndReturn.mockResolvedValue([]);
+
+    await expect(
+      unarchiveAsset({ id: "a1", organizationId: "org-1" })
+    ).rejects.toMatchObject({ title: "Not reinstated", status: 409 });
+    expect(mockRecordEvent).not.toHaveBeenCalled();
   });
 
   it("throws 409 when the asset is not archived", async () => {
@@ -8572,7 +8674,7 @@ describe("unarchiveAsset", () => {
     await expect(
       unarchiveAsset({ id: "a1", organizationId: "org-1" })
     ).rejects.toMatchObject({ status: 409 });
-    expect(mockUpdateMany).not.toHaveBeenCalled();
+    expect(mockUpdateManyAndReturn).not.toHaveBeenCalled();
   });
 
   it.each(["IN_CUSTODY", "CHECKED_OUT"])(
@@ -8590,7 +8692,7 @@ describe("unarchiveAsset", () => {
       await expect(
         unarchiveAsset({ id: "a1", organizationId: "org-1" })
       ).rejects.toMatchObject({ title: "Kit in use", status: 400 });
-      expect(mockUpdateMany).not.toHaveBeenCalled();
+      expect(mockUpdateManyAndReturn).not.toHaveBeenCalled();
     }
   );
 
@@ -8600,11 +8702,11 @@ describe("unarchiveAsset", () => {
       archivedAt: new Date(),
       assetKits: [{ kit: { status: "AVAILABLE" } }],
     });
-    mockUpdateMany.mockResolvedValue({ count: 1 });
+    mockUpdateManyAndReturn.mockResolvedValue([{ outOfServiceAt: null }]);
 
     await unarchiveAsset({ id: "a1", organizationId: "org-1" });
 
-    expect(mockUpdateMany).toHaveBeenCalledWith(
+    expect(mockUpdateManyAndReturn).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
           assetKits: {
@@ -8770,7 +8872,11 @@ describe("bulkUnarchiveAssets", () => {
       settings: {} as never,
     });
 
-    expect(result).toEqual({ unarchivedCount: 2, skippedCount: 0 });
+    expect(result).toEqual({
+      unarchivedCount: 2,
+      skippedCount: 0,
+      stillOutOfServiceCount: 0,
+    });
     const events = mockRecordEvents.mock.calls[0][0];
     expect(events).toEqual([
       expect.objectContaining({ action: "ASSET_UNARCHIVED", assetId: "a1" }),
@@ -8796,7 +8902,11 @@ describe("bulkUnarchiveAssets", () => {
       settings: {} as never,
     });
 
-    expect(result).toEqual({ unarchivedCount: 1, skippedCount: 1 });
+    expect(result).toEqual({
+      unarchivedCount: 1,
+      skippedCount: 1,
+      stillOutOfServiceCount: 0,
+    });
     expect(lockAssetsForArchiveGuard).toHaveBeenCalledWith(
       expect.anything(),
       ["a1", "a2"],
@@ -8850,9 +8960,45 @@ describe("bulkUnarchiveAssets", () => {
       settings: {} as never,
     });
 
-    expect(result).toEqual({ unarchivedCount: 0, skippedCount: 1 });
+    expect(result).toEqual({
+      unarchivedCount: 0,
+      skippedCount: 1,
+      stillOutOfServiceCount: 0,
+    });
     expect(mockUpdateMany).not.toHaveBeenCalled();
     expect(mockRecordEvents).not.toHaveBeenCalled();
+  });
+
+  it("counts the reinstated assets that are still out of service", async () => {
+    // Reinstating leaves the out-of-service state as it was, so the toast
+    // says how many of the reinstated assets are still out of service.
+    // why: eligibility read, then the locked re-read with the state.
+    mockFindMany
+      .mockResolvedValueOnce([{ id: "a1" }, { id: "a2" }, { id: "a3" }])
+      .mockResolvedValueOnce([
+        { id: "a1", outOfServiceAt: new Date("2026-11-30T09:00:00Z") },
+        { id: "a2", outOfServiceAt: null },
+        { id: "a3", outOfServiceAt: new Date("2026-11-29T09:00:00Z") },
+      ]);
+    mockUpdateMany.mockResolvedValue({ count: 3 });
+
+    const result = await bulkUnarchiveAssets({
+      lastAuditDateAccess: "hidden",
+      bookableScope: null,
+      organizationId: "org-1",
+      assetIds: ["a1", "a2", "a3"],
+      settings: {} as never,
+    });
+
+    expect(result).toEqual({
+      unarchivedCount: 3,
+      skippedCount: 0,
+      stillOutOfServiceCount: 2,
+    });
+    // The write clears only `archivedAt`: the out-of-service state stays.
+    expect(mockUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { archivedAt: null } })
+    );
   });
 });
 
@@ -9580,14 +9726,17 @@ describe("bulk custody paths — kit-derived custody guard", () => {
     // IN_CUSTODY asset: this cleanup exists precisely for rows whose status and
     // custody have already drifted apart. A kit-derived row on an AVAILABLE
     // asset is exactly that case, and deleting it makes the drift permanent.
-    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([
-      {
-        id: "asset-1",
-        title: "Drill",
-        status: "AVAILABLE",
-        type: "INDIVIDUAL",
-      },
-    ]);
+    // The out-of-service guard's read finds nothing (see assetRowsInService).
+    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockImplementation(
+      assetRowsInService([
+        {
+          id: "asset-1",
+          title: "Drill",
+          status: "AVAILABLE",
+          type: "INDIVIDUAL",
+        },
+      ])
+    );
     (db.teamMember.findFirst as ReturnType<typeof vitest.fn>).mockResolvedValue(
       {
         name: "Custodian",

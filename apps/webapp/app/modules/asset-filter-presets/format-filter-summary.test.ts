@@ -28,3 +28,26 @@ describe("formatFilterSummary — date values", () => {
     expect(summary).toMatch(/0?3\D+Apr\D+2026/);
   });
 });
+
+/**
+ * A saved preset stores the filter URL, so a preset on the Out of service
+ * status reads back with the badge's wording, alone or in a list.
+ */
+describe("formatFilterSummary: status values", () => {
+  const columns = [{ name: "status", visible: true, position: 0 }];
+
+  it("names the Out of service filter as the badge does", () => {
+    expect(
+      formatFilterSummary("status=is:OUT_OF_SERVICE", columns as never)
+    ).toBe("Status is: Out of service");
+  });
+
+  it("names each value of a list that holds Out of service", () => {
+    expect(
+      formatFilterSummary(
+        "status=containsAny:AVAILABLE,OUT_OF_SERVICE",
+        columns as never
+      )
+    ).toBe("Status Contains any: Available, Out of service");
+  });
+});

@@ -23,6 +23,7 @@ import { BookingStatus, OrganizationRoles } from "@prisma/client";
 import type { LoaderFunctionArgs } from "react-router";
 import { accessFor } from "@helpers/role-access";
 import { db } from "~/database/db.server";
+import { bookingDraftVisibilityClause } from "~/modules/booking/draft-visibility";
 import { loader as assetTabLoader } from "~/routes/_layout+/assets.$assetId.bookings";
 import { loader as indexLoader } from "~/routes/_layout+/bookings._index";
 import { loader as kitTabLoader } from "~/routes/_layout+/kits.$kitId.bookings";
@@ -607,9 +608,11 @@ describe("a kit or asset id posted with select all", () => {
       })
     ).rejects.toThrow();
 
+    // The ids, plus the rule that keeps someone else's draft out of reach.
     expect(findManyMock.mock.calls[0][0].where).toEqual({
       id: { in: ["bk-1", "bk-2"] },
       organizationId: ORG,
+      AND: [bookingDraftVisibilityClause(ME)],
     });
   });
 });

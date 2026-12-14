@@ -5,6 +5,9 @@ import { BulkDeleteKitsSchema } from "~/components/kits/bulk-delete-dialog";
 import { KitBulkLocationUpdateSchema } from "~/components/kits/bulk-location-update-dialog";
 import { BulkReleaseKitCustodySchema } from "~/components/kits/bulk-release-custody-dialog";
 import { CurrentSearchParamsSchema } from "~/modules/asset/utils.server";
+import { kitsReleasedMessage } from "~/modules/custody/release-messages";
+import { lookUpReleaseWording } from "~/modules/custody/release-wording-lookup.server";
+import { getOutOfServiceMembersByKitId } from "~/modules/kit/out-of-service-members.server";
 import {
   bulkAssignKitCustody,
   bulkDeleteKits,
@@ -173,7 +176,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
         // `bulkReleaseKitCustody` enforces the caller's custody scope on the
         // RESOLVED kits: on a select-all the raw `kitIds` is `["all-selected"]`,
         // which matches no custody row.
-        await bulkReleaseKitCustody({
+        const { releasedKitIds } = await bulkReleaseKitCustody({
           userId,
           custodyAssign: access.custody.assign,
           kitIds,
@@ -182,9 +185,28 @@ export async function action({ request, context }: ActionFunctionArgs) {
           allowedTeamMemberIds,
         });
 
+        // Read only now that the release has committed, and only for the
+        // wording: an out-of-service member never decides whether a kit is
+        // released.
+        const outOfServiceMembersPerKit = await lookUpReleaseWording(
+          async () =>
+            [
+              ...(
+                await getOutOfServiceMembersByKitId({
+                  kitIds: releasedKitIds,
+                  organizationId,
+                })
+              ).values(),
+            ].map((members) => members.length),
+          { userId, releasedKitIds }
+        );
+
         sendNotification({
           title: "Kits are no longer in custody",
-          message: "These kits are available again.",
+          message: kitsReleasedMessage({
+            released: releasedKitIds.length,
+            outOfServiceMembersPerKit,
+          }),
           icon: { name: "success", variant: "success" },
           senderId: userId,
         });

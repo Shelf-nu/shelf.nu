@@ -59,14 +59,14 @@ vi.mock("~/modules/booking/service.server", () => ({
 }));
 
 // why: the action reads the target booking's status and owners before it
-// writes; an open DRAFT keeps these cases about the write itself (the caller
-// is an ADMIN, whose access writes every booking).
+// writes; the caller's own open DRAFT keeps these cases about the write itself
+// (someone else's draft is refused to every role).
 vi.mock("~/database/db.server", () => ({
   db: {
     booking: {
       findFirst: vi.fn().mockResolvedValue({
         status: "DRAFT",
-        creatorId: "someone-else",
+        creatorId: "user-123",
         custodianUserId: null,
       }),
     },

@@ -8,7 +8,10 @@ import {
   hasKitBookingConflicts,
 } from "~/modules/booking/helpers";
 import type { KitBookingSlice } from "~/modules/booking/helpers";
+import { isOutOfServiceAndStillToGoOut } from "~/modules/booking/unavailable-assets";
 import { hasCustody } from "~/modules/custody/utils";
+import { outOfServiceKitMembers } from "~/modules/kit/out-of-service-members";
+import type { KitOutOfServiceMember } from "~/modules/kit/out-of-service-members";
 import type { AssetWithBooking } from "~/routes/_layout+/bookings.$bookingId.overview.manage-assets";
 import type { KitForBooking } from "~/routes/_layout+/bookings.$bookingId.overview.manage-kits";
 import { SERVER_URL } from "~/utils/env";
@@ -22,12 +25,13 @@ import {
 } from "../shared/tooltip";
 
 /**
- * There are 5 reasons an asset can be unavailable:
- * 1. Its marked as not allowed for booking
- * 2. It is already in custody
- * 3. It is already booked for that period (within another booking)
- * 4. It is part of a kit and user is trying to add it individually
- * 5. Every free unit of its model is reserved by model on other bookings
+ * There are 6 reasons an asset can be unavailable:
+ * 1. It is out of service and this booking has not sent it out yet
+ * 2. Its marked as not allowed for booking
+ * 3. It is already in custody
+ * 4. It is already booked for that period (within another booking)
+ * 5. It is part of a kit and user is trying to add it individually
+ * 6. Every free unit of its model is reserved by model on other bookings
  *    for that period (`asset.modelReservedElsewhere`, set by the picker
  *    loader)
  * Each reason has its own tooltip and label
@@ -55,6 +59,34 @@ export function AvailabilityLabel({
         badgeText="Already added to this booking"
         tooltipTitle="Asset is part of booking"
         tooltipContent="This asset is already added to the current booking."
+      />
+    );
+  }
+
+  /**
+   * Out of service, and not yet sent out on this booking: it cannot be added,
+   * reserved or checked out. The status badge beside this label already says
+   * "Out of service", so the label says what that means here, "Unavailable",
+   * and its tooltip gives the reason. Before the not-bookable rule, so an
+   * asset that is both is explained as out of service. One this booking
+   * already sent out may come back, and an archived one is left to the
+   * archived rule.
+   */
+  if (
+    isOutOfServiceAndStillToGoOut({
+      checkedOutAt: asset.bookingAssets?.find(
+        (slice) => slice.booking.id === booking.id
+      )?.checkedOutAt,
+      archivedAt: asset.archivedAt,
+      outOfServiceAt: asset.outOfServiceAt,
+    })
+  ) {
+    return (
+      <AvailabilityBadge
+        variant="error"
+        badgeText="Unavailable"
+        tooltipTitle="Asset is out of service"
+        tooltipContent="An out-of-service asset can't be added to a booking, reserved or checked out until it is put back in service."
       />
     );
   }
@@ -401,11 +433,30 @@ export function PendingReturnBadge({
  * 3. Some of the assets are in custody
  * 4. Some of the assets are already booked for that period (for that booking)
  * 5. If kit has no assets
+ * 6. An active member is out of service and this booking has not sent it out
+ *    (`outOfServiceMembers`): the kit is booked whole, so it is refused whole.
+ *    That refuses adding the kit, so it does not make a kit the booking
+ *    already holds unavailable: the picker must still let it be taken off.
+ *
+ * @param kit - The kit as the picker reads it
+ * @param currentBookingId - The booking being edited
+ * @param options.alreadyOnBooking - The booking holds this kit already
  */
 export function getKitAvailabilityStatus(
   kit: KitForBooking,
-  currentBookingId: string
-) {
+  currentBookingId: string,
+  { alreadyOnBooking = false }: { alreadyOnBooking?: boolean } = {}
+): {
+  isCheckedOut: boolean;
+  isCheckedOutInANonConflictingBooking: boolean;
+  isInCustody: boolean;
+  isKitWithoutAssets: boolean;
+  someAssetMarkedUnavailable: boolean;
+  someAssetHasUnavailableBooking: boolean;
+  /** Active members out of service and still to go out on this booking. */
+  outOfServiceMembers: KitOutOfServiceMember[];
+  isKitUnavailable: boolean;
+} {
   // Phase 3a renamed the implicit M2M `Asset.bookings` to the explicit
   // `BookingAsset` pivot, so we walk `bookingAssets` and pluck the
   // related booking from each pivot row. Main's `asset.bookings`
@@ -432,6 +483,18 @@ export function getKitAvailabilityStatus(
   const isKitWithoutAssets = kitAssets.length === 0;
 
   const someAssetMarkedUnavailable = kitAssets.some((a) => !a.availableToBook);
+
+  // A member this booking has already sent out started before it went out of
+  // service and may come back, so it does not hold the rest of the kit back.
+  const outOfServiceMembers = outOfServiceKitMembers(
+    kitAssets.filter(
+      (asset) =>
+        !asset.bookingAssets.some(
+          (slice) =>
+            slice.booking.id === currentBookingId && !!slice.checkedOutAt
+        )
+    )
+  );
 
   // Apply same booking conflict logic as isCheckedOut
   const someAssetHasUnavailableBooking = kitAssets.some((asset) =>
@@ -462,7 +525,12 @@ export function getKitAvailabilityStatus(
     someAssetMarkedUnavailable,
     someAssetHasUnavailableBooking:
       someAssetHasUnavailableBooking || kitHasUnavailableBooking,
-    isKitUnavailable: [isInCustody, isKitWithoutAssets].some(Boolean),
+    outOfServiceMembers,
+    isKitUnavailable: [
+      isInCustody,
+      isKitWithoutAssets,
+      !alreadyOnBooking && outOfServiceMembers.length > 0,
+    ].some(Boolean),
   };
 }
 
@@ -476,6 +544,7 @@ export function KitAvailabilityLabel({ kit }: { kit: KitForBooking }) {
     isInCustody,
     isKitWithoutAssets,
     someAssetHasUnavailableBooking,
+    outOfServiceMembers,
   } = getKitAvailabilityStatus(kit, booking.id);
 
   // Check if kit is checked out in current booking - don't show availability label
@@ -490,9 +559,28 @@ export function KitAvailabilityLabel({ kit }: { kit: KitForBooking }) {
     );
 
   // Case 1: Kit is checked out in current booking - don't show availability label
-  // The KitStatusBadge with CHECKED_OUT should be shown instead in the Row component
+  // `KitPickerStatus` shows the CHECKED_OUT chip instead
   if (isCheckedOutInCurrentBooking) {
     return null;
+  }
+
+  // First of the reasons: the kit is refused whole until the member is put
+  // back in service or taken out of the kit, so the label names it.
+  if (outOfServiceMembers.length > 0) {
+    return (
+      <AvailabilityBadge
+        variant="error"
+        badgeText="Contains out-of-service assets"
+        tooltipTitle="Kit holds an out-of-service asset"
+        tooltipContent={`${outOfServiceMembers
+          .map((member) => `"${member.title}"`)
+          .join(", ")} ${
+          outOfServiceMembers.length === 1 ? "is" : "are"
+        } out of service. The kit can't be added to a booking, reserved or checked out until ${
+          outOfServiceMembers.length === 1 ? "it is" : "they are"
+        } put back in service or removed from the kit.`}
+      />
+    );
   }
 
   if (isInCustody) {

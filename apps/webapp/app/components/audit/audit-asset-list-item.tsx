@@ -21,6 +21,7 @@ import { AssetCodeBadge } from "~/components/assets/asset-code-badge";
 import { AssetImage } from "~/components/assets/asset-image";
 import { ListItemTagsColumn } from "~/components/assets/assets-index/list-item-tags-column";
 import { CategoryBadge } from "~/components/assets/category-badge";
+import { OutOfServiceChip } from "~/components/assets/out-of-service-chip";
 import { AuditAssetRowActionsDropdown } from "~/components/audit/audit-asset-row-actions-dropdown";
 import { AuditAssetStatusBadge } from "~/components/audit/audit-asset-status-badge";
 import { LocationBadge } from "~/components/location/location-badge";
@@ -172,9 +173,18 @@ export function AuditAssetListItem({ item }: { item: AuditAssetItem }) {
                 column). Keeps composition consistent across surfaces per
                 `.claude/rules/code-bearing-entity-list-consistency.md`.
               */}
-              {displayCode || hasEvidence || item.archivedAt || countLabel ? (
+              {displayCode ||
+              hasEvidence ||
+              item.archivedAt ||
+              item.outOfServiceAt ||
+              countLabel ? (
                 <div className="flex flex-wrap items-center gap-2">
-                  {item.archivedAt ? <ArchivedBadge /> : null}
+                  {/* Archived wins, as on every status badge. */}
+                  {item.archivedAt ? (
+                    <ArchivedBadge />
+                  ) : item.outOfServiceAt ? (
+                    <OutOfServiceChip />
+                  ) : null}
                   {countLabel ? (
                     <span className="text-xs font-medium text-gray-700">
                       {countLabel}

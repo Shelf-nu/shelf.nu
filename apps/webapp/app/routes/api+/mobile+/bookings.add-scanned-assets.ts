@@ -12,11 +12,16 @@ import {
 } from "~/modules/api/mobile-auth.server";
 import { parseMobileBody } from "~/modules/api/mobile-body.server";
 import {
+  MOBILE_OUT_OF_SERVICE_STATUS,
+  mobileOutOfServiceRefusalFrom,
+} from "~/modules/api/mobile-out-of-service.server";
+import {
   noteBookedQuantityChanges,
   setStandaloneBookedQuantitiesWithinTx,
   type AppliedBookedQuantityChange,
   type BookedQuantityChange,
 } from "~/modules/booking/booked-quantity.server";
+import { isOthersDraft } from "~/modules/booking/draft-visibility";
 import {
   addScannedAssetsToBooking,
   buildKitSlicesForBooking,
@@ -160,6 +165,7 @@ export async function action({ request }: ActionFunctionArgs) {
         id: true,
         name: true,
         status: true,
+        creatorId: true,
         from: true,
         to: true,
         custodianUserId: true,
@@ -200,7 +206,11 @@ export async function action({ request }: ActionFunctionArgs) {
     const { access } = await getMobileUserContext(user.id, organizationId);
 
     // A caller who does not write every booking may only modify their own.
-    if (!access.bookings.writeAll && booking.custodianUserId !== user.id) {
+    // Someone else's draft is out of reach for every role.
+    if (
+      isOthersDraft({ booking, userId: user.id }) ||
+      (!access.bookings.writeAll && booking.custodianUserId !== user.id)
+    ) {
       throw new ShelfError({
         cause: null,
         message: "You can only modify your own bookings.",
@@ -480,6 +490,15 @@ export async function action({ request }: ActionFunctionArgs) {
       archivedKitMembersLeftOut,
     });
   } catch (cause) {
+    // An out-of-service refusal keeps the guard's own sentence and its
+    // machine-readable `reason`, whatever the service wrapped it in.
+    const outOfServiceRefusal = mobileOutOfServiceRefusalFrom(cause);
+    if (outOfServiceRefusal) {
+      return data(
+        { error: outOfServiceRefusal },
+        { status: MOBILE_OUT_OF_SERVICE_STATUS }
+      );
+    }
     const reason = makeShelfError(cause, { userId });
     return data(
       { error: { message: reason.message } },

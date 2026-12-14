@@ -32,10 +32,10 @@ import { enforceUserRateLimit } from "~/utils/rate-limit.server";
  * cancel action via `userHasPermission(cancel)`, so a direct mobile POST must
  * require the same — BASE has `booking:update` but NOT `booking:cancel`, so the
  * looser `update` gate would let a BASE user cancel via the API even though the
- * UI/permission map deny it). We also add the shared `validateBookingOwnership`
- * guard (no-op when the caller's access writes every booking; creator-or-
- * custodian otherwise) since the web relies on the page loader's read-filter
- * that a direct POST bypasses.
+ * UI/permission map deny it). It also runs the shared `validateBookingOwnership`
+ * guard that the web booking page's action runs: someone else's draft is
+ * refused to every role, and a caller whose access does not write every booking
+ * must be its creator or custodian.
  * Mobile must never be more permissive than web.
  *
  * Body: { bookingId: string, cancellationReason?: string (<=500) }
@@ -79,7 +79,12 @@ export async function action({ request }: ActionFunctionArgs) {
     // Org-scoped lookup (foreign-org id 404s) + ownership fields for the guard.
     const booking = await db.booking.findFirst({
       where: { id: bookingId, organizationId },
-      select: { id: true, creatorId: true, custodianUserId: true },
+      select: {
+        id: true,
+        status: true,
+        creatorId: true,
+        custodianUserId: true,
+      },
     });
 
     if (!booking) {

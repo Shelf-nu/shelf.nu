@@ -180,6 +180,55 @@ describe("shapeMobileKitResponse", () => {
     expect(shaped?.assets).toEqual([member]);
   });
 
+  it("lists the active members that are out of service, archived ones never", () => {
+    // What the phone's "kit holds an out-of-service asset" blocker keys on.
+    const shaped = shapeMobileKitResponse({
+      ...kit,
+      assetKits: [
+        { asset: { ...member, archivedAt: null } },
+        {
+          asset: {
+            ...member,
+            id: "asset-broken",
+            title: "Broken Lens",
+            archivedAt: null,
+            outOfServiceAt: new Date("2026-11-30T09:00:00Z"),
+            outOfServiceReason: "Cracked glass",
+            outOfServiceUntil: new Date("2026-12-15T00:00:00Z"),
+          },
+        },
+        {
+          asset: {
+            ...archivedMember("asset-archived").asset,
+            title: "Archived Light",
+            outOfServiceAt: new Date("2026-11-30T09:00:00Z"),
+          },
+        },
+      ],
+    });
+
+    expect(shaped?.outOfServiceAssets).toEqual([
+      {
+        id: "asset-broken",
+        title: "Broken Lens",
+        outOfServiceAt: new Date("2026-11-30T09:00:00Z"),
+        outOfServiceReason: "Cracked glass",
+        outOfServiceUntil: "2026-12-15",
+      },
+    ]);
+    // The legacy member list keeps its shape.
+    expect(shaped?.assets).toHaveLength(2);
+  });
+
+  it("selects each member's out-of-service state in MOBILE_KIT_SELECT", () => {
+    expect(MOBILE_KIT_SELECT.assetKits.select.asset.select).toMatchObject({
+      title: true,
+      outOfServiceAt: true,
+      outOfServiceReason: true,
+      outOfServiceUntil: true,
+    });
+  });
+
   it("reads a kit holding only archived assets as no active members", () => {
     // What the phone's "kit holds only archived assets" blocker keys on.
     const shaped = shapeMobileKitResponse({
@@ -322,6 +371,29 @@ describe("shapeMobileAssetResponse", () => {
 
   it("selects archivedAt in MOBILE_ASSET_SELECT", () => {
     expect(MOBILE_ASSET_SELECT).toMatchObject({ archivedAt: true });
+  });
+
+  it("selects the out-of-service state in MOBILE_ASSET_SELECT", () => {
+    expect(MOBILE_ASSET_SELECT).toMatchObject({
+      outOfServiceAt: true,
+      outOfServiceReason: true,
+      outOfServiceUntil: true,
+    });
+  });
+
+  it("passes the out-of-service state through, expected back as a bare date", () => {
+    const outOfServiceAt = new Date("2026-11-30T09:00:00.000Z");
+    const result = shapeMobileAssetResponse({
+      ...baseAsset,
+      outOfServiceAt,
+      outOfServiceReason: "Motor burnt out",
+      // The column is a calendar date, handed over as UTC midnight.
+      outOfServiceUntil: new Date("2026-12-15T00:00:00.000Z"),
+    });
+
+    expect(result.outOfServiceAt).toEqual(outOfServiceAt);
+    expect(result.outOfServiceReason).toBe("Motor burnt out");
+    expect(result.outOfServiceUntil).toBe("2026-12-15");
   });
 
   it("preserves top-level fields (mainImage, availableToBook, category) via ...rest", () => {

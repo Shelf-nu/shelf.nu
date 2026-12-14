@@ -172,18 +172,34 @@ describe("getBulkBookingsWhereInput: explicit ids", () => {
     }
   );
 
-  it.each(UNRESTRICTED)("leaves %s unscoped", async (role) => {
+  it.each(UNRESTRICTED)(
+    "leaves %s unscoped except for others' drafts",
+    async (role) => {
+      const where = await getBulkBookingsWhereInput({
+        bookingIds: ["bk-1", "bk-2"],
+        organizationId: ORG,
+        access: accessFor([role]),
+        userId: ME,
+      });
+
+      // The list never shows someone else's draft, so a posted id cannot
+      // reach one either, whatever the role.
+      expect(where).toEqual({
+        id: { in: ["bk-1", "bk-2"] },
+        organizationId: ORG,
+        AND: [ONLY_MY_DRAFTS],
+      });
+    }
+  );
+
+  it("adds no draft rule for a system call with no acting user", async () => {
     const where = await getBulkBookingsWhereInput({
-      bookingIds: ["bk-1", "bk-2"],
+      bookingIds: ["bk-1"],
       organizationId: ORG,
-      access: accessFor([role]),
-      userId: ME,
+      access: accessFor([OrganizationRoles.ADMIN]),
     });
 
-    expect(where).toEqual({
-      id: { in: ["bk-1", "bk-2"] },
-      organizationId: ORG,
-    });
+    expect(where).toEqual({ id: { in: ["bk-1"] }, organizationId: ORG });
   });
 });
 

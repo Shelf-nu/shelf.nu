@@ -24,6 +24,7 @@ import {
   computeBookingSliceUnitCounts,
   type QtyBookingAssetRow,
 } from "~/modules/booking/booking-slice-unit-counts.server";
+import { isOthersDraft } from "~/modules/booking/draft-visibility";
 import {
   checkinAssets,
   getBooking,
@@ -89,15 +90,18 @@ async function assertUserCanCheckinBooking({
     request,
   });
 
-  const canCheckin = canPartialCheckInOut({
-    access,
-    booking: {
-      status: booking.status,
-      custodianUserId: booking.custodianUserId,
-    },
-    userId,
-    direction: "checkin",
-  });
+  // Someone else's draft is out of reach for every role, as in the lists.
+  const canCheckin =
+    !isOthersDraft({ booking, userId }) &&
+    canPartialCheckInOut({
+      access,
+      booking: {
+        status: booking.status,
+        custodianUserId: booking.custodianUserId,
+      },
+      userId,
+      direction: "checkin",
+    });
 
   if (!canCheckin) {
     throw new ShelfError({

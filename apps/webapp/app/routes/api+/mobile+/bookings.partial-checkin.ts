@@ -10,6 +10,7 @@ import {
 } from "~/modules/api/mobile-auth.server";
 import { parseMobileBody } from "~/modules/api/mobile-body.server";
 import { CLIENT_DECLARED_BOOKING_METHODS } from "~/modules/booking/checkout-method";
+import { isOthersDraft } from "~/modules/booking/draft-visibility";
 import { partialCheckinBooking } from "~/modules/booking/service.server";
 import { getClientHint, type ClientHint } from "~/utils/client-hints";
 import { makeShelfError, ShelfError } from "~/utils/error";
@@ -105,6 +106,7 @@ export async function action({ request }: ActionFunctionArgs) {
       select: {
         id: true,
         status: true,
+        creatorId: true,
         from: true,
         to: true,
         custodianUserId: true,
@@ -120,15 +122,18 @@ export async function action({ request }: ActionFunctionArgs) {
 
     const { access } = await getMobileUserContext(user.id, organizationId);
 
-    const canCheckin = canPartialCheckInOut({
-      access,
-      booking: {
-        status: booking.status,
-        custodianUserId: booking.custodianUserId,
-      },
-      userId: user.id,
-      direction: "checkin",
-    });
+    // Someone else's draft is out of reach for every role.
+    const canCheckin =
+      !isOthersDraft({ booking, userId: user.id }) &&
+      canPartialCheckInOut({
+        access,
+        booking: {
+          status: booking.status,
+          custodianUserId: booking.custodianUserId,
+        },
+        userId: user.id,
+        direction: "checkin",
+      });
 
     if (!canCheckin) {
       throw new ShelfError({

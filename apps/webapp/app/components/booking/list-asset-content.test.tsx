@@ -21,7 +21,8 @@ const {
 }));
 
 // why: isolating component from child component rendering to test returned badge logic
-vi.mock("../assets/asset-status-badge", () => ({
+vi.mock("../assets/asset-status-badge", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   AssetStatusBadge: (props: unknown) => assetStatusBadgeMock(props),
 }));
 
@@ -170,6 +171,11 @@ describe("ListAssetContent", () => {
     status: "AVAILABLE",
     bookings: [],
     availableToBook: true,
+    // The status badge requires what the booking include selects
+    archivedAt: null,
+    outOfServiceAt: null,
+    outOfServiceReason: null,
+    outOfServiceUntil: null,
     category: { id: "category-1", name: "Cameras" },
     tags: [{ id: "tag-1", name: "Fragile", color: "blue" }],
   } as unknown as AssetWithBooking;
@@ -269,6 +275,40 @@ describe("ListAssetContent", () => {
 
     expect(screen.getByText("Returned")).toBeInTheDocument();
     expect(screen.getByText("Archived")).toBeInTheDocument();
+  });
+
+  it("says Out of service beside Returned for an asset taken out after it came back", () => {
+    mockUseLoaderData.mockReturnValue({
+      booking: {
+        id: "booking-1",
+        status: "COMPLETE",
+        assets: [],
+        custodianUser: null,
+      },
+    });
+
+    render(
+      <table>
+        <tbody>
+          <tr>
+            <ListAssetContent
+              item={{
+                ...baseAsset,
+                outOfServiceAt: new Date("2026-12-01"),
+                outOfServiceReason: "Lens cracked",
+              }}
+              partialCheckinDetails={basePartialDetails}
+              shouldShowCheckinColumns={false}
+              partialCheckoutDetails={{}}
+              shouldShowCheckoutColumns={false}
+            />
+          </tr>
+        </tbody>
+      </table>
+    );
+
+    expect(screen.getByText("Returned")).toBeInTheDocument();
+    expect(screen.getByText("Out of service")).toBeInTheDocument();
   });
 
   it("does NOT show the returned badge for a never-checked-out asset on a complete booking", () => {

@@ -566,6 +566,113 @@ describe("generateWhereClause - enum filter values", () => {
   });
 });
 
+describe("generateWhereClause - status filter under the display rule", () => {
+  const columns = [
+    { name: "status" as const, visible: true, position: 0 },
+    { name: "type" as const, visible: true, position: 1 },
+  ];
+
+  /** The where clause for an advanced filter URL. */
+  function whereFor(query: string) {
+    return generateWhereClause("org-1", null, parseFilters(query, columns));
+  }
+
+  it("matches every out-of-service asset for OUT_OF_SERVICE, never casting it to AssetStatus", () => {
+    // why: once OUT_OF_SERVICE is an accepted value, reaching the
+    // `::"AssetStatus"` cast would make Postgres fail the whole query.
+    const result = whereFor("status=is:OUT_OF_SERVICE");
+    const sql = getSqlString(result);
+
+    expect(sql).toContain('AND a."outOfServiceAt" IS NOT NULL');
+    expect(sql).not.toContain("a.status");
+    expect(result.values).not.toContain("OUT_OF_SERVICE");
+  });
+
+  it("leaves out-of-service assets out of Available", () => {
+    const result = whereFor("status=is:AVAILABLE");
+
+    expect(getSqlString(result)).toContain(
+      'AND (a.status = ?::public."AssetStatus" AND a."outOfServiceAt" IS NULL)'
+    );
+    expect(result.values).toContain("AVAILABLE");
+  });
+
+  it("reads 'is not Available' as held or out of service", () => {
+    expect(getSqlString(whereFor("status=isNot:AVAILABLE"))).toContain(
+      'AND (a.status != ?::public."AssetStatus" OR a."outOfServiceAt" IS NOT NULL)'
+    );
+  });
+
+  it("reads 'is not Out of service' as in service, whatever the status", () => {
+    const sql = getSqlString(whereFor("status=isNot:OUT_OF_SERVICE"));
+
+    expect(sql).toContain('AND a."outOfServiceAt" IS NULL');
+    expect(sql).not.toContain("a.status");
+  });
+
+  it("keeps a held status an equality that includes out-of-service assets", () => {
+    const sql = getSqlString(whereFor("status=is:IN_CUSTODY"));
+
+    expect(sql).toContain('AND a.status = ?::public."AssetStatus"');
+    expect(sql).not.toContain("outOfServiceAt");
+  });
+
+  it("ORs a held status with Out of service in a list, casting only the held one", () => {
+    const result = whereFor("status=containsAny:IN_CUSTODY,OUT_OF_SERVICE");
+
+    expect(getSqlString(result)).toContain(
+      'AND (a.status = ANY(ARRAY[?]::public."AssetStatus"[]) OR a."outOfServiceAt" IS NOT NULL)'
+    );
+    expect(result.values).toContain("IN_CUSTODY");
+    expect(result.values).not.toContain("OUT_OF_SERVICE");
+  });
+
+  it("ORs Available's own predicate with the held statuses in a list", () => {
+    const result = whereFor("status=containsAny:AVAILABLE,CHECKED_OUT");
+
+    expect(getSqlString(result)).toContain(
+      'AND (a.status = ANY(ARRAY[?]::public."AssetStatus"[]) OR (a.status = ?::public."AssetStatus" AND a."outOfServiceAt" IS NULL))'
+    );
+    expect(result.values).toEqual(
+      expect.arrayContaining(["CHECKED_OUT", "AVAILABLE"])
+    );
+  });
+
+  it("keeps a list of held statuses one array comparison", () => {
+    const sql = getSqlString(
+      whereFor("status=containsAny:IN_CUSTODY,CHECKED_OUT")
+    );
+
+    expect(sql).toContain(
+      'AND a.status = ANY(ARRAY[?, ?]::public."AssetStatus"[])'
+    );
+    expect(sql).not.toContain("outOfServiceAt");
+  });
+
+  it("composes Out of service with another filter", () => {
+    const sql = getSqlString(
+      whereFor("status=is:OUT_OF_SERVICE&type=is:INDIVIDUAL")
+    );
+
+    expect(sql).toContain('AND a."outOfServiceAt" IS NOT NULL');
+    expect(sql).toContain('::public."AssetType"');
+  });
+
+  it("still answers an unknown status with a 400 naming Out of service", () => {
+    let thrown: unknown = null;
+    try {
+      whereFor("status=is:BROKEN");
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(ShelfError);
+    expect((thrown as ShelfError).status).toBe(400);
+    expect((thrown as ShelfError).message).toContain(
+      "AVAILABLE, IN_CUSTODY, CHECKED_OUT, OUT_OF_SERVICE"
+    );
+  });
+});
+
 /** The unit of measure as the advanced index shows it. */
 const VISIBLE_UNIT = `CASE WHEN a."type" = 'QUANTITY_TRACKED' THEN a."unitOfMeasure" ELSE NULL END`;
 
@@ -2295,6 +2402,29 @@ describe("assetReturnFragment argument count", () => {
     for (const count of counts) {
       expect(count).toBeLessThanOrEqual(100);
     }
+  });
+});
+
+describe("out-of-service state in the advanced index payload", () => {
+  // why: Prisma.sql is an opaque string to TS, so a wrong column name or a key
+  // missing from the JSON only surfaces as a 500 or a silently absent badge.
+  it("projects the three columns by their unmapped names", () => {
+    const sql = assetQueryFragment().strings.join("?");
+
+    expect(sql).toContain('a."outOfServiceAt" AS "assetOutOfServiceAt"');
+    expect(sql).toContain(
+      'a."outOfServiceReason" AS "assetOutOfServiceReason"'
+    );
+    expect(sql).toContain('a."outOfServiceUntil" AS "assetOutOfServiceUntil"');
+  });
+
+  it("returns them from the first jsonb_build_object, beside status", () => {
+    const sql = assetReturnFragment().strings.join("?");
+    const firstObject = sql.slice(0, sql.indexOf(") || jsonb_build_object("));
+
+    expect(firstObject).toContain(
+      "'status', aq.\"assetStatus\",\n          'outOfServiceAt', aq.\"assetOutOfServiceAt\",\n          'outOfServiceReason', aq.\"assetOutOfServiceReason\",\n          'outOfServiceUntil', aq.\"assetOutOfServiceUntil\","
+    );
   });
 });
 

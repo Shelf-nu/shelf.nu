@@ -9,6 +9,7 @@ import {
   assertMobileCanUseBookings,
 } from "~/modules/api/mobile-auth.server";
 import { parseMobileBody } from "~/modules/api/mobile-body.server";
+import { isOthersDraft } from "~/modules/booking/draft-visibility";
 import { removeAssets } from "~/modules/booking/service.server";
 import { isBookingCustodian } from "~/utils/booking-authorization.server";
 import { makeShelfError, ShelfError } from "~/utils/error";
@@ -109,6 +110,7 @@ export async function action({ request }: ActionFunctionArgs) {
       select: {
         id: true,
         status: true,
+        creatorId: true,
         from: true,
         to: true,
         // BOTH custody links are needed. A booking assigned to a team member
@@ -141,7 +143,11 @@ export async function action({ request }: ActionFunctionArgs) {
       booking,
       userId: user.id,
     });
-    if (!access.bookings.writeAll && !ownsBooking) {
+    // Someone else's draft is out of reach for every role.
+    if (
+      isOthersDraft({ booking, userId: user.id }) ||
+      (!access.bookings.writeAll && !ownsBooking)
+    ) {
       throw new ShelfError({
         cause: null,
         message: "You can only modify your own bookings.",

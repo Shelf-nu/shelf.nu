@@ -7,20 +7,26 @@ import {
 } from "@radix-ui/react-popover";
 import {
   archivedAssetBlockedReason,
+  isOutOfService,
   KIT_IN_USE_REINSTATE_REASON,
   kitMemberCustodyBlockedReason,
+  OUT_OF_SERVICE_ACTION_LABELS,
+  outOfServiceAssetsRefusal,
 } from "@shelf/labels";
 import {
   AlarmClockIcon,
   ArchiveIcon,
   ArchiveRestoreIcon,
   ArrowUpDownIcon,
+  CircleCheckIcon,
   MessageSquareWarningIcon,
+  WrenchIcon,
 } from "lucide-react";
 import { useFetcher, useLoaderData } from "react-router";
 import { useHydrated } from "remix-utils/use-hydrated";
 import { ChevronRight } from "~/components/icons/library";
 import { useCanArchiveAssets } from "~/hooks/use-can-archive-assets";
+import { useCanTakeAssetsOutOfService } from "~/hooks/use-can-take-assets-out-of-service";
 import { useControlledDropdownMenu } from "~/hooks/use-controlled-dropdown-menu";
 import { useCurrentOrganization } from "~/hooks/use-current-organization";
 import { useDisabled } from "~/hooks/use-disabled";
@@ -46,10 +52,12 @@ import { userHasPermission } from "~/utils/permissions/permission.validator.clie
 import { firstDisplayedElement } from "~/utils/sheet-viewport";
 import { tw } from "~/utils/tw";
 import { DeleteAsset } from "./delete-asset";
+import { PutBackInServiceDialog } from "./put-back-in-service-dialog";
 import { QuantityCustodyDialog } from "./quantity-custody-dialog";
 import { QuickAdjustDialog } from "./quick-adjust-dialog";
 import RelinkQrCodeDialog from "./relink-qr-code-dialog";
 import { ReportProblemDialog } from "./report-problem-dialog";
+import { TakeOutOfServiceDialog } from "./take-out-of-service-dialog";
 import { UpdateGpsCoordinatesForm } from "./update-gps-coordinates-form";
 import SetOrEditReminderDialog from "../asset-reminder/set-or-edit-reminder-dialog";
 import Icon from "../icons/icon";
@@ -72,7 +80,9 @@ type ActionsMenuDialog =
   | "quantity-custody"
   | "relink-qr"
   | "set-reminder"
-  | "report-problem";
+  | "report-problem"
+  | "take-out-of-service"
+  | "put-back-in-service";
 
 // react-doctor:no-giant-component — deferred for follow-up refactor
 const ConditionalActionsDropdown = () => {
@@ -137,6 +147,12 @@ const ConditionalActionsDropdown = () => {
     });
   /** Archive and Reinstate share one grant, `asset: archive` (issue #382). */
   const canArchiveAsset = useCanArchiveAssets();
+  /**
+   * Taking out of service and putting back share `asset: out-of-service`,
+   * which Managers hold whatever the "Managers can edit assets" switch says,
+   * so the two items sit outside the `asset: update` groups below.
+   */
+  const canTakeOutOfService = useCanTakeAssetsOutOfService();
   const assignsSelfOnly = useRoleAccess().custody.assign === "self";
   const user = useUserData();
 
@@ -151,6 +167,7 @@ const ConditionalActionsDropdown = () => {
     assetKitMembership && assetKitMembership.status !== "AVAILABLE"
   );
   const custodyActionDisabled = assetIsCheckedOut && !assetCanBeReleased;
+  const assetIsOutOfService = isOutOfService(asset);
   /**
    * An individually tracked kit member takes custody through its kit, so
    * "Assign custody" is disabled with the reason. The server refuses the same
@@ -160,6 +177,19 @@ const ConditionalActionsDropdown = () => {
     assetKitMembership && isIndividualKitMember(asset)
       ? kitMemberCustodyBlockedReason(assetKitMembership.name)
       : null;
+  /**
+   * Nothing new starts on an out-of-service asset, custody included. Said
+   * here in the server's own refusal, worded for whether this member can put
+   * the asset back. Release stays open.
+   */
+  const assignCustodyOutOfServiceReason = assetIsOutOfService
+    ? outOfServiceAssetsRefusal({
+        titles: [asset.title],
+        action: "custody",
+        fix: "put-back",
+        canPutBack: canTakeOutOfService,
+      })
+    : null;
 
   // Archive / reinstate. Fetcher-driven (posts to the asset detail action).
   const archiveFetcher = useFetcher<{ error?: { message?: string } | null }>();
@@ -222,6 +252,10 @@ const ConditionalActionsDropdown = () => {
   function handleMenuClose() {
     setOpen(false);
   }
+
+  /** The visible Actions trigger, where focus returns when a dialog closes. */
+  const visibleTrigger = () =>
+    firstDisplayedElement(desktopTriggerRef.current, mobileTriggerRef.current);
 
   const disableReleaseForSelfService =
     assignsSelfOnly &&
@@ -313,6 +347,9 @@ const ConditionalActionsDropdown = () => {
                       width="full"
                       disabled={
                         custodyActionDisabled ||
+                        (assignCustodyOutOfServiceReason
+                          ? { reason: assignCustodyOutOfServiceReason }
+                          : false) ||
                         (noneAvailable
                           ? {
                               reason:
@@ -360,6 +397,9 @@ const ConditionalActionsDropdown = () => {
                       disabled={
                         archivedActionDisabled ||
                         custodyActionDisabled ||
+                        (assignCustodyOutOfServiceReason
+                          ? { reason: assignCustodyOutOfServiceReason }
+                          : false) ||
                         (assignCustodyKitReason
                           ? { reason: assignCustodyKitReason }
                           : false)
@@ -468,6 +508,41 @@ const ConditionalActionsDropdown = () => {
                     <span className="flex items-center gap-2">
                       <AlarmClockIcon className="size-5" />
                       Set reminder
+                    </span>
+                  </Button>
+                </div>
+              </When>
+
+              {/* Individual, active assets only: a quantity-tracked pool has
+                  no out-of-service state, and an archived asset is frozen. */}
+              <When
+                truthy={canTakeOutOfService && !isQtyTracked && !isArchived}
+              >
+                <div className="border-b px-0 py-1 md:p-0">
+                  <Button
+                    type="button"
+                    role="button"
+                    variant="link"
+                    className="justify-start px-4 py-3 text-gray-700 hover:bg-slate-100 hover:text-gray-700"
+                    width="full"
+                    onClick={() => {
+                      handleMenuClose();
+                      setOpenDialog(
+                        assetIsOutOfService
+                          ? "put-back-in-service"
+                          : "take-out-of-service"
+                      );
+                    }}
+                  >
+                    <span className="flex items-center gap-2">
+                      {assetIsOutOfService ? (
+                        <CircleCheckIcon className="size-5" aria-hidden />
+                      ) : (
+                        <WrenchIcon className="size-5" aria-hidden />
+                      )}
+                      {assetIsOutOfService
+                        ? OUT_OF_SERVICE_ACTION_LABELS.PUT_BACK
+                        : OUT_OF_SERVICE_ACTION_LABELS.TAKE_OUT}
                     </span>
                   </Button>
                 </div>
@@ -704,12 +779,29 @@ const ConditionalActionsDropdown = () => {
           assetTitle={asset.title}
           open={openDialog === "report-problem"}
           onOpenChange={dialogOpenChange("report-problem")}
-          returnFocusTo={() =>
-            firstDisplayedElement(
-              desktopTriggerRef.current,
-              mobileTriggerRef.current
-            )
-          }
+          returnFocusTo={visibleTrigger}
+        />
+      </When>
+      <When
+        truthy={openDialog === "take-out-of-service" && canTakeOutOfService}
+      >
+        <TakeOutOfServiceDialog
+          assetId={asset.id}
+          assetTitle={asset.title}
+          open={openDialog === "take-out-of-service"}
+          onOpenChange={dialogOpenChange("take-out-of-service")}
+          returnFocusTo={visibleTrigger}
+        />
+      </When>
+      <When
+        truthy={openDialog === "put-back-in-service" && canTakeOutOfService}
+      >
+        <PutBackInServiceDialog
+          assetId={asset.id}
+          assetTitle={asset.title}
+          open={openDialog === "put-back-in-service"}
+          onOpenChange={dialogOpenChange("put-back-in-service")}
+          returnFocusTo={visibleTrigger}
         />
       </When>
       <When truthy={openDialog === "adjust-quantity"}>

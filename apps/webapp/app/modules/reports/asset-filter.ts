@@ -21,7 +21,11 @@
  * @see {@link file://./helpers.server.ts} the report functions that consume it
  */
 
-import { CustomFieldType, type AssetStatus, Prisma } from "@prisma/client";
+import { AssetStatus, CustomFieldType, Prisma } from "@prisma/client";
+import {
+  OUT_OF_SERVICE_STATUS_FILTER,
+  type AssetStatusFilterValue,
+} from "~/modules/asset/status-filter";
 import { WITHOUT_LOCATION_ID } from "./filter-params";
 
 /** A custom-field filter whose field definition has been looked up. */
@@ -37,7 +41,11 @@ export interface ReportAssetFilterInput {
   /** Location ids; {@link WITHOUT_LOCATION_ID} selects unplaced assets. */
   locationIds?: string[];
   assetModelIds?: string[];
-  statuses?: AssetStatus[];
+  /**
+   * Status filter values under the display rule: AVAILABLE leaves out
+   * out-of-service assets, OUT_OF_SERVICE matches every one of them.
+   */
+  statuses?: AssetStatusFilterValue[];
   customFieldValues?: ResolvedCustomFieldValue[];
 }
 
@@ -214,8 +222,9 @@ export function buildReportAssetFilter(
 
   const statuses = input.statuses ?? [];
   if (statuses.length > 0) {
-    and.push({ status: { in: statuses } });
-    sql.push(Prisma.sql`status::text IN (${Prisma.join(statuses)})`);
+    const status = statusFilterForms(statuses);
+    and.push(status.where);
+    sql.push(status.sql);
   }
 
   for (const filter of input.customFieldValues ?? []) {
@@ -237,6 +246,43 @@ export function buildReportAssetFilter(
     sql,
     isEmpty: false,
   };
+}
+
+/**
+ * The status filter in both forms, under the display rule the asset index
+ * uses (`status-filter.ts`). Held statuses compare as the enum, AVAILABLE also
+ * requires the asset to be in service, and OUT_OF_SERVICE matches every
+ * out-of-service asset whatever its status. The values are ORed.
+ *
+ * @param statuses - At least one status filter value
+ */
+function statusFilterForms(statuses: AssetStatusFilterValue[]): {
+  where: Prisma.AssetWhereInput;
+  sql: Prisma.Sql;
+} {
+  const held = statuses.filter(
+    (s): s is AssetStatus =>
+      s === AssetStatus.IN_CUSTODY || s === AssetStatus.CHECKED_OUT
+  );
+  const where: Prisma.AssetWhereInput[] = [];
+  const sql: Prisma.Sql[] = [];
+  if (held.length > 0) {
+    where.push({ status: { in: held } });
+    sql.push(Prisma.sql`status::text IN (${Prisma.join(held)})`);
+  }
+  if (statuses.includes(AssetStatus.AVAILABLE)) {
+    where.push({ status: AssetStatus.AVAILABLE, outOfServiceAt: null });
+    sql.push(
+      Prisma.sql`(status::text = ${AssetStatus.AVAILABLE} AND "outOfServiceAt" IS NULL)`
+    );
+  }
+  if (statuses.includes(OUT_OF_SERVICE_STATUS_FILTER)) {
+    where.push({ outOfServiceAt: { not: null } });
+    sql.push(Prisma.sql`"outOfServiceAt" IS NOT NULL`);
+  }
+  return where.length === 1
+    ? { where: where[0], sql: sql[0] }
+    : { where: { OR: where }, sql: Prisma.sql`(${Prisma.join(sql, " OR ")})` };
 }
 
 /**

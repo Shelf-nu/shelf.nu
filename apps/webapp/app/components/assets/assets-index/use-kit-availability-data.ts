@@ -3,6 +3,7 @@ import type { Booking, TeamMember, User } from "@prisma/client";
 import type { useLoaderData } from "react-router";
 import { useCurrentOrganization } from "~/hooks/use-current-organization";
 import { useOrganizationRoles } from "~/hooks/use-organization-roles";
+import { outOfServiceKitMembers } from "~/modules/kit/out-of-service-members";
 import type { KitIndexLoaderData } from "~/routes/_layout+/kits._index";
 import { getStatusClasses, isOneDayEvent } from "~/utils/calendar";
 import { useHints } from "~/utils/client-hints";
@@ -50,6 +51,12 @@ export function useKitAvailabilityData(items: Items) {
           item.assetKits == null
             ? false
             : !item.assetKits.some((ak) => !ak.asset.availableToBook),
+        // The kit badge's out-of-service chip names these. FullCalendar types
+        // `extendedProps` loosely, so nothing but this hook's test notices the
+        // list going missing.
+        outOfServiceMembers: outOfServiceKitMembers(
+          (item.assetKits ?? []).map((ak) => ak.asset)
+        ),
       },
     }));
 

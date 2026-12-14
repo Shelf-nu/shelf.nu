@@ -2,9 +2,9 @@
  * Who may open the asset page's Actions menu.
  *
  * Every row in the menu checks its own grant, so the menu shows for anyone
- * who holds at least one of them: an asset write (`asset: update` or
- * `asset: custody`) or `problemReport: create`, which is what reaches Base
- * and Self service members.
+ * who holds at least one of them: an asset write (`asset: update`,
+ * `asset: custody` or `asset: out-of-service`) or `problemReport: create`,
+ * which is what reaches Base and Self service members.
  *
  * @see {@link file://./actions-dropdown.tsx}
  * @see {@link file://../../routes/_layout+/assets.$assetId.tsx}
@@ -28,7 +28,11 @@ export function canOpenAssetActionsMenu(
     userHasPermission({
       roles,
       entity: PermissionEntity.asset,
-      action: [PermissionAction.update, PermissionAction.custody],
+      action: [
+        PermissionAction.update,
+        PermissionAction.custody,
+        PermissionAction.outOfService,
+      ],
     }) ||
     userHasPermission({
       roles,

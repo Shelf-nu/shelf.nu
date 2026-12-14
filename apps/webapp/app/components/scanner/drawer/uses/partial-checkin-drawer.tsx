@@ -93,6 +93,7 @@ import {
   ScanSubmitFailureAlert,
 } from "../scan-submit-failure-alert";
 import { PendingItemsList } from "./pending-items-list";
+import { isOutOfServiceNotArchived } from "./scan-blocker-helpers";
 
 /**
  * Shape of a single per-asset disposition submitted by the check-in drawer.
@@ -1885,6 +1886,11 @@ export function AssetRow({ asset }: { asset: AssetFromQr }) {
   // Use custom configurations for partial check-in context
   const availabilityConfigs = [
     assetLabelPresets.archivedReturning(!!asset.archivedAt),
+    // Check-in stays open: the label informs and blocks nothing.
+    assetLabelPresets.outOfService(
+      isOutOfServiceNotArchived(asset),
+      "returning"
+    ),
     // Custom preset for redundant assets (highest priority - blocking issue)
     {
       condition: isRedundant && isInBooking,

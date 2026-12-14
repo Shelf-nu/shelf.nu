@@ -11,6 +11,7 @@ import {
   assertMobileCanUseBookings,
 } from "~/modules/api/mobile-auth.server";
 import { parseMobileBody } from "~/modules/api/mobile-body.server";
+import { isOthersDraft } from "~/modules/booking/draft-visibility";
 import { updateBasicBooking } from "~/modules/booking/service.server";
 import { getBookingSettingsForOrganization } from "~/modules/booking-settings/service.server";
 import { getTeamMember } from "~/modules/team-member/service.server";
@@ -100,7 +101,12 @@ export async function action({ request }: ActionFunctionArgs) {
     // which fields actually apply) and the custodian for the ownership check.
     const existing = await db.booking.findFirst({
       where: { id: body.bookingId, organizationId },
-      select: { id: true, status: true, custodianUserId: true },
+      select: {
+        id: true,
+        status: true,
+        creatorId: true,
+        custodianUserId: true,
+      },
     });
 
     if (!existing) {
@@ -112,7 +118,11 @@ export async function action({ request }: ActionFunctionArgs) {
 
     // A caller who does not write every booking may only edit bookings they
     // are the custodian of.
-    if (!access.bookings.writeAll && existing.custodianUserId !== user.id) {
+    // Someone else's draft is out of reach for every role.
+    if (
+      isOthersDraft({ booking: existing, userId: user.id }) ||
+      (!access.bookings.writeAll && existing.custodianUserId !== user.id)
+    ) {
       throw new ShelfError({
         cause: null,
         message: "You can only edit your own bookings.",

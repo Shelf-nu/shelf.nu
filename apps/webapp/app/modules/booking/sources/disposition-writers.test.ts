@@ -74,8 +74,14 @@ const BOOKING_WRITER_CALLS = [
 const CALLERS: Record<string, CallerEntry> = {
   "modules/booking/service.server.ts#checkinBooking": {
     writesBookingDispositions: true,
-    lock: "booking lock, then lockEveryAssetForQuantityUpdate over the booking's quantity-tracked assets in one sorted statement, before openSettlement and every read that decides what comes back",
-    mustCall: [...BOOKING_WRITER_CALLS, "lockEveryAssetForQuantityUpdate"],
+    lock: "booking lock (lockForKitSliceRemoval, with the planning bookings its destroyed kit units can shrink), then lockEveryAssetForQuantityUpdate over the booking's quantity-tracked assets in one sorted statement, before openSettlement and every read that decides what comes back",
+    mustCall: [
+      "lockForKitSliceRemoval",
+      ...BOOKING_WRITER_CALLS.filter(
+        (call) => call !== "lockBookingForStatusCheck"
+      ),
+      "lockEveryAssetForQuantityUpdate",
+    ],
     assetLock: "lockEveryAssetForQuantityUpdate",
   },
   "modules/booking/service.server.ts#partialCheckinBooking": {

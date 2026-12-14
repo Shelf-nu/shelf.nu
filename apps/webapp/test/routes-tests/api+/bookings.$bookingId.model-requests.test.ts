@@ -4,8 +4,8 @@
  *
  * Establishes that SELF_SERVICE / BASE users (who carry `booking:update`
  * via `Role2PermissionMap`) cannot upsert or delete a model-level
- * reservation on a booking they do not own. ADMIN / OWNER bypass the
- * ownership check entirely. See hex-security report r3199039007.
+ * reservation on a booking they do not own. ADMIN / OWNER reach every
+ * booking except a draft someone else created.
  */
 
 import { OrganizationRoles } from "@prisma/client";
@@ -237,46 +237,66 @@ describe("api/bookings/:bookingId/model-requests — ownership guard", () => {
     expect(serviceMocks.upsertBookingModelRequest).not.toHaveBeenCalled();
   });
 
-  it("skips the ownership probe entirely for ADMIN users", async () => {
-    requirePermissionMock.mockResolvedValue(
-      permissionContext({ roles: [OrganizationRoles.ADMIN] }) as never
-    );
+  it.each([OrganizationRoles.ADMIN, OrganizationRoles.OWNER])(
+    "lets %s manage someone else's reserved booking",
+    async (role) => {
+      requirePermissionMock.mockResolvedValue(
+        permissionContext({ roles: [role] }) as never
+      );
+      dbMocks.bookingFindFirst.mockResolvedValue({
+        status: "RESERVED",
+        creatorId: "someone-else",
+        custodianUserId: "someone-else",
+      });
+      serviceMocks.removeBookingModelRequest.mockResolvedValue(undefined);
 
-    serviceMocks.upsertBookingModelRequest.mockResolvedValue({
-      id: "req-2",
-      bookingId: "booking-1",
-      assetModelId: "model-1",
-      quantity: 5,
+      const response = (await action(
+        buildArgs(buildRequest("DELETE", { assetModelId: "model-1" }))
+      )) as unknown as Response;
+
+      expect(response.status).toBe(200);
+      expect(serviceMocks.removeBookingModelRequest).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each([OrganizationRoles.ADMIN, OrganizationRoles.OWNER])(
+    "refuses %s a draft someone else created",
+    async (role) => {
+      requirePermissionMock.mockResolvedValue(
+        permissionContext({ roles: [role] }) as never
+      );
+      dbMocks.bookingFindFirst.mockResolvedValue({
+        status: "DRAFT",
+        creatorId: "someone-else",
+        custodianUserId: null,
+      });
+
+      const response = (await action(
+        buildArgs(
+          buildRequest("POST", { assetModelId: "model-1", quantity: "1" })
+        )
+      )) as unknown as Response;
+
+      expect(response.status).toBe(403);
+      expect(serviceMocks.upsertBookingModelRequest).not.toHaveBeenCalled();
+    }
+  );
+
+  it("refuses the custodian of a draft someone else created", async () => {
+    requirePermissionMock.mockResolvedValue(
+      permissionContext({ roles: [OrganizationRoles.SELF_SERVICE] }) as never
+    );
+    dbMocks.bookingFindFirst.mockResolvedValue({
+      status: "DRAFT",
+      creatorId: "admin-user",
+      custodianUserId: "user-current",
     });
-
-    const response = (await action(
-      buildArgs(
-        buildRequest("POST", {
-          assetModelId: "model-1",
-          quantity: "5",
-        })
-      )
-    )) as unknown as Response;
-
-    expect(response.status).toBe(200);
-    // ADMIN must not trigger the booking ownership lookup at all.
-    expect(dbMocks.bookingFindFirst).not.toHaveBeenCalled();
-    expect(serviceMocks.upsertBookingModelRequest).toHaveBeenCalledTimes(1);
-  });
-
-  it("skips the ownership probe entirely for OWNER users", async () => {
-    requirePermissionMock.mockResolvedValue(
-      permissionContext({ roles: [OrganizationRoles.OWNER] }) as never
-    );
-
-    serviceMocks.removeBookingModelRequest.mockResolvedValue(undefined);
 
     const response = (await action(
       buildArgs(buildRequest("DELETE", { assetModelId: "model-1" }))
     )) as unknown as Response;
 
-    expect(response.status).toBe(200);
-    expect(dbMocks.bookingFindFirst).not.toHaveBeenCalled();
-    expect(serviceMocks.removeBookingModelRequest).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(403);
+    expect(serviceMocks.removeBookingModelRequest).not.toHaveBeenCalled();
   });
 });

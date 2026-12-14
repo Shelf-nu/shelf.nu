@@ -13,6 +13,7 @@ import {
 } from "~/components/shared/dropdown";
 import { MobileDropdownStyles } from "~/components/shared/mobile-dropdown-styles";
 import When from "~/components/when/when";
+import { useCanTakeAssetsOutOfService } from "~/hooks/use-can-take-assets-out-of-service";
 import { useControlledDropdownMenu } from "~/hooks/use-controlled-dropdown-menu";
 import { useCurrentOrganization } from "~/hooks/use-current-organization";
 import { useOrganizationRoles } from "~/hooks/use-organization-roles";
@@ -55,6 +56,7 @@ function ConditionalActionsDropdown() {
   const organization = useCurrentOrganization();
   const selectedAssets = useAtomValue(selectedBulkItemsAtom);
   const roles = useOrganizationRoles();
+  const canPutBack = useCanTakeAssetsOutOfService();
 
   const allSelected = isSelectingAllItems(selectedAssets);
   const buttonTitle = `Book selection ${
@@ -68,8 +70,8 @@ function ConditionalActionsDropdown() {
   // Disabled under "select all" too: neither action expands it, see
   // `resolveBookSelectedDisabledReason`.
   const disabledReason = useMemo(
-    () => resolveBookSelectedDisabledReason({ selectedAssets }),
-    [selectedAssets]
+    () => resolveBookSelectedDisabledReason({ selectedAssets, canPutBack }),
+    [selectedAssets, canPutBack]
   );
 
   function closeMenu() {

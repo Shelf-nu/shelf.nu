@@ -1,8 +1,9 @@
 /**
- * Asset Activity Summary: archive and reinstate rows.
+ * Asset Activity Summary: archive, reinstate and out-of-service rows.
  *
- * An asset taken out of service, or brought back, is part of its history, so
- * the report lists those events as "Archived" and "Reinstated" rows.
+ * An asset archived or reinstated, taken out of service or put back in
+ * service, is part of its history, so the report lists those events as their
+ * own rows.
  *
  * @see {@link file://./helpers.server.ts} `assetActivityReport`
  */
@@ -73,7 +74,7 @@ beforeEach(() => {
   ] as never);
 });
 
-describe("assetActivityReport archive rows", () => {
+describe("assetActivityReport archive and out-of-service rows", () => {
   it("lists archive and reinstate events as their own rows", async () => {
     vi.mocked(db.activityEvent.findMany).mockResolvedValue([
       event("evt-2", "ASSET_UNARCHIVED"),
@@ -128,5 +129,35 @@ describe("assetActivityReport archive rows", () => {
         expect.arrayContaining(["ASSET_ARCHIVED", "ASSET_UNARCHIVED"])
       );
     }
+  });
+
+  it("lists out-of-service and back-in-service events as their own rows", async () => {
+    vi.mocked(db.activityEvent.findMany).mockResolvedValue([
+      event("evt-2", "ASSET_BACK_IN_SERVICE"),
+      event("evt-1", "ASSET_OUT_OF_SERVICE"),
+    ] as never);
+
+    const { rows } = await assetActivityReport({
+      organizationId: ORG,
+      timeframe: TIMEFRAME,
+    });
+
+    expect(
+      rows.map(({ activityType, description }) => ({
+        activityType,
+        description,
+      }))
+    ).toEqual([
+      { activityType: "BACK_IN_SERVICE", description: "Back in service" },
+      { activityType: "OUT_OF_SERVICE", description: "Out of service" },
+    ]);
+
+    const [query] = vi.mocked(db.activityEvent.findMany).mock.calls[0];
+    expect(query?.where?.action).toEqual({
+      in: expect.arrayContaining([
+        "ASSET_OUT_OF_SERVICE",
+        "ASSET_BACK_IN_SERVICE",
+      ]),
+    });
   });
 });

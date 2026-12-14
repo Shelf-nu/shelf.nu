@@ -49,6 +49,7 @@ import {
   wrapUserLinkForNote,
 } from "~/utils/markdoc-wrappers";
 import {
+  assertAssetsAreInService,
   assertAssetsAreNotArchived,
   userCanReinstateAssets,
 } from "~/utils/org-validation.server";
@@ -150,6 +151,11 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
 
     /** Archived assets can't be assigned custody (issue #382). */
     if (asset?.archivedAt) {
+      return redirect(`/assets/${assetId}`);
+    }
+
+    /** Nothing new starts on an out-of-service asset; the action refuses too. */
+    if (asset?.outOfServiceAt) {
       return redirect(`/assets/${assetId}`);
     }
 
@@ -342,6 +348,14 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       organizationId,
       actorUserId: userId,
     });
+    // Nothing new starts on an out-of-service asset, so a crafted POST is
+    // refused as the loader's redirect would have.
+    await assertAssetsAreInService({
+      assetIds: [assetId],
+      organizationId,
+      action: "custody",
+      actorUserId: userId,
+    });
 
     // Use transaction to ensure custody assignment and activity event are atomic
     const asset = await db
@@ -352,6 +366,19 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         // or it can deadlock with a concurrent "add to kit" (see
         // `assertNotKitMembers`).
         await assertNotKitMembers(tx, [assetId], organizationId);
+
+        // Re-read under the row lock `assertNotKitMembers` just took: taking
+        // the asset out of service updates that row, so it cannot commit
+        // between this check and the custody write below.
+        await assertAssetsAreInService(
+          {
+            assetIds: [assetId],
+            organizationId,
+            action: "custody",
+            actorUserId: userId,
+          },
+          tx
+        );
 
         /**
          * Refuse to take custody of an asset that is checked out on a booking.

@@ -1,10 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  AssetStatus,
-  BookingStatus,
-  KitStatus,
-  type Prisma,
-} from "@prisma/client";
+import { BookingStatus, KitStatus, type Prisma } from "@prisma/client";
 import { archivedAssetsLeftOut } from "@shelf/labels";
 import { useAtomValue, useSetAtom } from "jotai";
 import type {
@@ -30,15 +25,12 @@ import {
   seedFormSelectionAtom,
 } from "~/atoms/list";
 import { AssetCodeBadge } from "~/components/assets/asset-code-badge";
-import {
-  getKitAvailabilityStatus,
-  KitAvailabilityLabel,
-} from "~/components/booking/availability-label";
+import { getKitAvailabilityStatus } from "~/components/booking/availability-label";
 import { AvailabilitySelect } from "~/components/booking/availability-select";
+import { KitPickerStatus } from "~/components/booking/kit-picker-status";
 import { ManageModelRequests } from "~/components/booking/manage-model-requests";
 import styles from "~/components/booking/styles.css?url";
 import KitImage from "~/components/kits/kit-image";
-import { KitStatusBadge } from "~/components/kits/kit-status-badge";
 import LineBreakText from "~/components/layout/line-break-text";
 import { List } from "~/components/list";
 import { Filters } from "~/components/list/filters";
@@ -54,13 +46,13 @@ import {
 } from "~/components/shared/tabs";
 import { Td, Th } from "~/components/table";
 import UnsavedChangesAlert from "~/components/unsaved-changes-alert";
-import When from "~/components/when/when";
 import { db } from "~/database/db.server";
 import { useSearchParams } from "~/hooks/search-params";
 import { useCurrentOrganization } from "~/hooks/use-current-organization";
 import { LOCATION_WITH_HIERARCHY } from "~/modules/asset/fields";
 import { isQuantityTracked } from "~/modules/asset/utils";
 import { resolveDisplayCode } from "~/modules/barcode/display";
+import { ASSET_OUT_OF_SERVICE_SELECT } from "~/modules/booking/constants";
 import { sendBookingUpdatedEmail } from "~/modules/booking/email-helpers";
 import {
   buildKitSlicesForBooking,
@@ -138,6 +130,15 @@ export type KitForBooking = Prisma.KitGetPayload<{
             type: true;
             status: true;
             availableToBook: true;
+            // A kit holding an out-of-service member cannot be added to a
+            // booking: the row is shown disabled, naming the member. An
+            // archived member is left out of a kit booking, so it must not
+            // count; `archivedAt` lets the row tell.
+            title: true;
+            archivedAt: true;
+            outOfServiceAt: true;
+            outOfServiceReason: true;
+            outOfServiceUntil: true;
             custody: true;
             bookingAssets: {
               include: {
@@ -273,6 +274,11 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
                   type: true,
                   status: true,
                   availableToBook: true,
+                  // The member's out-of-service state, with what the row
+                  // needs to name it and to leave archived members out.
+                  title: true,
+                  archivedAt: true,
+                  ...ASSET_OUT_OF_SERVICE_SELECT,
                   custody: true,
                   bookingAssets: {
                     /**
@@ -875,7 +881,8 @@ export default function AddKitsToBooking() {
     const _disabledBulkItems = items.reduce<ListItemData[]>((acc, kit) => {
       const { isKitUnavailable } = getKitAvailabilityStatus(
         kit as unknown as KitForBooking,
-        booking.id
+        booking.id,
+        { alreadyOnBooking: bookingKitIds.includes(kit.id) }
       );
       if (isKitUnavailable) {
         acc.push(kit);
@@ -885,7 +892,7 @@ export default function AddKitsToBooking() {
     }, []);
 
     setDisabledBulkItems(_disabledBulkItems);
-  }, [booking.id, items, setDisabledBulkItems]);
+  }, [booking.id, bookingKitIds, items, setDisabledBulkItems]);
 
   return (
     <Tabs
@@ -968,7 +975,8 @@ export default function AddKitsToBooking() {
           navigate={(_kitId, kit) => {
             const { isKitUnavailable } = getKitAvailabilityStatus(
               kit as KitForBooking,
-              booking.id
+              booking.id,
+              { alreadyOnBooking: bookingKitIds.includes(kit.id) }
             );
             if (isKitUnavailable) {
               return;
@@ -1138,30 +1146,10 @@ function Row({ item: kit }: { item: KitForBooking }) {
                 {kit.name}
               </span>
               <div className="flex flex-col items-start gap-2 lg:flex-row lg:items-center">
-                {/* Case 1: Show KitStatusBadge if checked out in current booking */}
-                <When truthy={isCheckedOutInCurrentBooking}>
-                  <KitStatusBadge
-                    status={KitStatus.CHECKED_OUT}
-                    availableToBook={
-                      !kit.assetKits.some((ak) => !ak.asset.availableToBook)
-                    }
-                  />
-                </When>
-                {/* Show regular status badge for other available kits */}
-                <When
-                  truthy={
-                    kit.status === AssetStatus.AVAILABLE &&
-                    !isCheckedOutInCurrentBooking
-                  }
-                >
-                  <KitStatusBadge
-                    status={kit.status}
-                    availableToBook={
-                      !kit.assetKits.some((ak) => !ak.asset.availableToBook)
-                    }
-                  />
-                </When>
-                <KitAvailabilityLabel kit={kit} />
+                <KitPickerStatus
+                  kit={kit}
+                  isCheckedOutInCurrentBooking={isCheckedOutInCurrentBooking}
+                />
                 {/* Kit's display code chip — same identifier surface as assets. */}
                 {displayCode ? <AssetCodeBadge {...displayCode} /> : null}
               </div>

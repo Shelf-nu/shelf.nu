@@ -436,8 +436,10 @@ describe("GET /api/mobile/assets — status filter", () => {
     await loader(args);
 
     const where = findManyMock.mock.calls[0]![0]!.where!;
+    // One object with a top-level OR; out-of-service assets are left out.
     expect(where.AND).toEqual([
       {
+        outOfServiceAt: null,
         OR: [
           { type: "INDIVIDUAL", status: "AVAILABLE" },
           { type: "QUANTITY_TRACKED" },
@@ -445,6 +447,39 @@ describe("GET /api/mobile/assets — status filter", () => {
       },
     ]);
     expect(where).not.toHaveProperty("status");
+  });
+
+  it("accepts OUT_OF_SERVICE and lists every out-of-service asset, never as a status", async () => {
+    const args = createLoaderArgs({
+      request: new Request(
+        "http://localhost:3000/api/mobile/assets?status=OUT_OF_SERVICE"
+      ),
+    });
+
+    const response = await loader(args);
+
+    assertIsDataWithResponseInit(response);
+    expect(response.init?.status ?? 200).toBe(200);
+    const where = findManyMock.mock.calls[0]![0]!.where!;
+    expect(where).toMatchObject({ outOfServiceAt: { not: null } });
+    expect(where).not.toHaveProperty("status");
+    expect(where).not.toHaveProperty("AND");
+  });
+
+  it("still answers a misspelt out-of-service value with a 400", async () => {
+    const response = await loader(
+      createLoaderArgs({
+        request: new Request(
+          "http://localhost:3000/api/mobile/assets?status=out_of_service"
+        ),
+      })
+    );
+
+    assertIsDataWithResponseInit(response);
+    expect(response.init?.status).toBe(400);
+    expect(
+      (response.data as { error: { message: string } }).error.message
+    ).toBe("Invalid status filter: out_of_service");
   });
 
   it("keeps raw equality for non-AVAILABLE statuses", async () => {
@@ -873,6 +908,34 @@ describe("GET /api/mobile/assets — list scope", () => {
   });
 
   it.each(["SELF_SERVICE", "BASE"] as const)(
+    "keeps %s's scope beside the Available filter, which leaves out out-of-service assets",
+    async (role) => {
+      const where = await whereFor(role, "?status=AVAILABLE");
+      expect(where.AND).toEqual([
+        {
+          outOfServiceAt: null,
+          OR: [
+            { type: "INDIVIDUAL", status: "AVAILABLE" },
+            { type: "QUANTITY_TRACKED" },
+          ],
+        },
+        BOOKABLE_OR_HELD,
+      ]);
+      expect(where).not.toHaveProperty("status");
+      expect(where).not.toHaveProperty("outOfServiceAt");
+    }
+  );
+
+  it.each(["SELF_SERVICE", "BASE"] as const)(
+    "keeps %s's scope beside the Out of service filter",
+    async (role) => {
+      const where = await whereFor(role, "?status=OUT_OF_SERVICE");
+      expect(where.AND).toEqual([BOOKABLE_OR_HELD]);
+      expect(where.outOfServiceAt).toEqual({ not: null });
+    }
+  );
+
+  it.each(["SELF_SERVICE", "BASE"] as const)(
     "lists every asset %s holds on the custody tab, bookable or not",
     async (role) => {
       const where = await whereFor(role, "?myCustody=true");
@@ -887,5 +950,79 @@ describe("GET /api/mobile/assets — list scope", () => {
     const where = await whereFor("ADMIN");
     expect(where).not.toHaveProperty("AND");
     expect(where).not.toHaveProperty("availableToBook");
+  });
+});
+
+/**
+ * The out-of-service contract the phone's asset list and custody tab read
+ * (`AssetOutOfServiceFields` in `apps/companion/lib/api/types.ts`): every row
+ * carries the three keys, and the expected-back date arrives as a bare
+ * `YYYY-MM-DD`. The app shows its "Out of service" chip only once rows carry
+ * the keys at all.
+ */
+describe("GET /api/mobile/assets: out-of-service fields", () => {
+  it("selects the three columns and sends them on every row, the date bare", async () => {
+    findManyMock.mockResolvedValueOnce([
+      {
+        id: "asset-1",
+        title: "Drill",
+        status: "AVAILABLE",
+        mainImage: null,
+        mainImageExpiration: null,
+        thumbnailImage: null,
+        availableToBook: true,
+        archivedAt: null,
+        outOfServiceAt: new Date("2026-11-30T09:00:00.000Z"),
+        outOfServiceReason: "Cracked housing",
+        // why: Prisma hands a `@db.Date` over as UTC midnight
+        outOfServiceUntil: new Date("2026-12-20T00:00:00.000Z"),
+        category: null,
+        assetKits: [],
+        assetLocations: [],
+        custody: [],
+      },
+      {
+        id: "asset-2",
+        title: "Hammer",
+        status: "AVAILABLE",
+        mainImage: null,
+        mainImageExpiration: null,
+        thumbnailImage: null,
+        availableToBook: true,
+        archivedAt: null,
+        outOfServiceAt: null,
+        outOfServiceReason: null,
+        outOfServiceUntil: null,
+        category: null,
+        assetKits: [],
+        assetLocations: [],
+        custody: [],
+      },
+    ] as never);
+    countMock.mockResolvedValueOnce(2);
+
+    const response = await loader(
+      createLoaderArgs({
+        request: new Request("http://localhost:3000/api/mobile/assets"),
+      })
+    );
+    assertIsDataWithResponseInit(response);
+
+    expect(findManyMock.mock.calls[0]![0]!.select).toMatchObject({
+      outOfServiceAt: true,
+      outOfServiceReason: true,
+      outOfServiceUntil: true,
+    });
+    const { assets } = response.data as { assets: unknown[] };
+    expect(assets[0]).toMatchObject({
+      outOfServiceAt: new Date("2026-11-30T09:00:00.000Z"),
+      outOfServiceReason: "Cracked housing",
+      outOfServiceUntil: "2026-12-20",
+    });
+    expect(assets[1]).toMatchObject({
+      outOfServiceAt: null,
+      outOfServiceReason: null,
+      outOfServiceUntil: null,
+    });
   });
 });

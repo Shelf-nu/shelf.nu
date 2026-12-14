@@ -15,6 +15,7 @@
  * @see {@link file://./../../../modules/asset/image-resolution.ts}
  * @see {@link file://./../../../modules/asset/service.server.ts} getPaginatedAndFilterableAssets
  */
+import { toOutOfServiceDateString } from "@shelf/labels";
 import { data, type LoaderFunctionArgs } from "react-router";
 import { db } from "~/database/db.server";
 import {
@@ -38,6 +39,7 @@ import {
   resolveDisplayCode,
   labelForPreference,
 } from "~/modules/barcode/display";
+import { ASSET_OUT_OF_SERVICE_SELECT } from "~/modules/booking/constants";
 import { canSeeBooking } from "~/utils/booking-authorization.server";
 import { makeShelfError } from "~/utils/error";
 import type { RoleAccess } from "~/utils/permissions/role-access";
@@ -119,6 +121,8 @@ async function resolveVisibleBookingId({
     select: {
       id: true,
       custodianUserId: true,
+      status: true,
+      creatorId: true,
       custodianTeamMember: { select: { userId: true } },
     },
   });
@@ -227,6 +231,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
               type: true,
               quantity: true,
               unitOfMeasure: true,
+              // The out-of-service state rides it too, for the same reason.
+              ...ASSET_OUT_OF_SERVICE_SELECT,
             },
           })
         : Promise.resolve([]),
@@ -332,6 +338,15 @@ export async function loader({ request }: LoaderFunctionArgs) {
         bookedQuantity: isQuantityTracked
           ? bookedByAssetId.get(asset.id) ?? null
           : null,
+        // The out-of-service state (additive). An out-of-service asset stays
+        // in the picker, `hideUnavailable` included, so the app can show it
+        // disabled and labelled; the server refuses adding it either way.
+        // The expected-back date is a calendar date, sent as `YYYY-MM-DD`.
+        outOfServiceAt: codeEntity?.outOfServiceAt ?? null,
+        outOfServiceReason: codeEntity?.outOfServiceReason ?? null,
+        outOfServiceUntil: toOutOfServiceDateString(
+          codeEntity?.outOfServiceUntil
+        ),
       };
     });
 
