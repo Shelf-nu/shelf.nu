@@ -21449,7 +21449,8 @@ describe("bulkArchiveBookings", () => {
         userId: "user-1",
         access: accessFor([OrganizationRoles.OWNER]),
       })
-    ).resolves.toBeUndefined();
+      // Already archived counts as neither archived now nor skipped.
+    ).resolves.toEqual({ archivedCount: 0, skippedCount: 0 });
 
     expect(db.booking.updateMany).not.toHaveBeenCalled();
     expect(bookingNoteService.createSystemBookingNote).not.toHaveBeenCalled();
@@ -21714,7 +21715,7 @@ describe("bulkArchiveBookings", () => {
   // reflect only the rows actually flipped — never the originally-fetched set —
   // or we'd log a booking as archived while it is still ONGOING.
   it("emits events + notes only for bookings the status guard actually archived", async () => {
-    expect.assertions(3);
+    expect.assertions(4);
 
     const findMany = db.booking.findMany as unknown as ReturnType<
       typeof vitest.fn
@@ -21748,12 +21749,15 @@ describe("bulkArchiveBookings", () => {
       .mockResolvedValueOnce({ count: 1 }) // completeIds → b1 archived
       .mockResolvedValueOnce({ count: 0 }); // reservedIds → r1 skipped
 
-    await bulkArchiveBookings({
+    const result = await bulkArchiveBookings({
       bookingIds: ["b1", "r1"],
       organizationId: "org-1",
       userId: "user-1",
       access: accessFor([OrganizationRoles.OWNER]),
     });
+
+    // One archived, one skipped by the guard: the route warns on the skip.
+    expect(result).toEqual({ archivedCount: 1, skippedCount: 1 });
 
     // Exactly one BOOKING_ARCHIVED event, for the archived booking only.
     expect(activityEventService.recordEvents).toHaveBeenCalledWith([
@@ -21816,6 +21820,10 @@ function heldReservation(id: string) {
 }
 
 describe("bulk ends re-ask the write rule on the locked rows", () => {
+  beforeEach(() => {
+    vitest.clearAllMocks();
+  });
+
   afterEach(() => {
     vitest.mocked(db.$queryRaw).mockResolvedValue([{ status: "ONGOING" }]);
   });

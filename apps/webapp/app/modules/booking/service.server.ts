@@ -19660,6 +19660,19 @@ export async function bulkDeleteBookings({
   }
 }
 
+/**
+ * Archives the selected bookings a member may act on.
+ *
+ * Each guarded write re-checks status and ownership on the row it updates, so
+ * a booking that moved on (or changed hands) after the read is skipped rather
+ * than archived.
+ *
+ * @returns How many bookings this call archived, and how many it skipped
+ *   because they changed before the write. Bookings already archived count
+ *   as neither.
+ * @throws {ShelfError} When the selection reaches past the member's
+ *   ownership, holds a booking that cannot be archived, or the write fails
+ */
 export async function bulkArchiveBookings({
   bookingIds,
   organizationId,
@@ -19896,6 +19909,11 @@ export async function bulkArchiveBookings({
 
     /** Cancel active schedulers only for the bookings actually archived. */
     await Promise.all(archivedBookings.map((b) => cancelScheduler(b)));
+
+    return {
+      archivedCount: archivedBookings.length,
+      skippedCount: bookings.length - archivedBookings.length,
+    };
   } catch (cause) {
     const isShelfError = isLikeShelfError(cause);
 

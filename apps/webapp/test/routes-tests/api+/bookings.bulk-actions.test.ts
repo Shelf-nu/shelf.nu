@@ -40,7 +40,10 @@ vi.mock("~/utils/roles.server", () => ({
 
 // why: the bulk services are the sinks a refused request must never reach
 vi.mock("~/modules/booking/service.server", () => ({
-  bulkArchiveBookings: vi.fn(),
+  bulkArchiveBookings: vi.fn(async () => ({
+    archivedCount: 1,
+    skippedCount: 0,
+  })),
   bulkCancelBookings: vi.fn(),
   bulkDeleteBookings: vi.fn(),
 }));
@@ -64,6 +67,7 @@ import {
   bulkDeleteBookings,
 } from "~/modules/booking/service.server";
 import { action } from "~/routes/api+/bookings.bulk-actions";
+import { sendNotification } from "~/utils/emitter/send-notification.server";
 
 // @vitest-environment node
 
@@ -193,6 +197,24 @@ describe("POST /api/bookings/bulk-actions", () => {
         access: expect.objectContaining({
           bookings: expect.objectContaining({ writeAll: false }),
         }),
+      })
+    );
+  });
+
+  it("warns, rather than reports success, when the archive skipped a booking", async () => {
+    asRole(OrganizationRoles.SELF_SERVICE);
+    vi.mocked(bulkArchiveBookings).mockResolvedValueOnce({
+      archivedCount: 2,
+      skippedCount: 1,
+    });
+
+    const response = await post("bulk-archive");
+
+    expect(response.status).toBe(200);
+    expect(sendNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Some bookings were not archived",
+        message: expect.stringContaining("Archived 2 of 3 bookings."),
       })
     );
   });
