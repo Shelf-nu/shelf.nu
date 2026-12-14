@@ -9,6 +9,7 @@ import { NODE_ENV, SESSION_SECRET } from "~/utils/env";
 import type { ErrorLabel } from "~/utils/error";
 import { ShelfError } from "~/utils/error";
 
+import { isSelectableWorkspace } from "./selectable-workspace";
 import type { OrganizationFromUser } from "./service.server";
 import { getUserOrganizations, isSsoUser } from "./service.server";
 
@@ -97,10 +98,11 @@ async function getSelectedOrganizationUncached({
   // needs an answer — see `isSsoUser`.
   const isSSO = await isSsoUser({ userId, userOrganizations });
 
-  // SSO users never see their personal workspace — filter it out.
-  const organizations = isSSO
-    ? allOrganizations.filter((org) => org.type !== "PERSONAL")
-    : allOrganizations;
+  // Only the workspaces this person may have selected: SSO users never see
+  // their personal workspace.
+  const organizations = allOrganizations.filter((org) =>
+    isSelectableWorkspace({ isSsoUser: isSSO, organizationType: org.type })
+  );
 
   // SSO user with no team orgs — return early with a sentinel so the
   // caller can redirect to the "pending assignment" page.

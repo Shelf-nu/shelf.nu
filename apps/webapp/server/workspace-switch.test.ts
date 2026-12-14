@@ -244,6 +244,17 @@ const NAVIGATION = {
 /** Headers of React Router's own data fetch and of a hover prefetch. */
 const DATA_FETCH = { "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty" };
 
+/**
+ * The membership lookup's answer: a team workspace of a person who signs in
+ * with a password, unless overridden.
+ */
+const membership = ({
+  name = "ZZ Test Workspace",
+  type = "TEAM",
+  sso = false,
+}: { name?: string; type?: "TEAM" | "PERSONAL"; sso?: boolean } = {}) =>
+  ({ organization: { name, type }, user: { sso } }) as never;
+
 describe("switchWorkspaceFromLink", () => {
   const app = new Hono();
   app.use("*", switchWorkspaceFromLink());
@@ -258,9 +269,7 @@ describe("switchWorkspaceFromLink", () => {
     );
     vi.mocked(getSelectedOrganizationIdCookie).mockResolvedValue("org-1");
     vi.mocked(setSelectedOrganizationIdCookie).mockResolvedValue(SET_COOKIE);
-    vi.mocked(db.userOrganization.findFirst).mockResolvedValue({
-      organization: { name: "ZZ Test Workspace" },
-    } as never);
+    vi.mocked(db.userOrganization.findFirst).mockResolvedValue(membership());
   });
 
   it("switches a member and redirects to the same page", async () => {
@@ -276,7 +285,10 @@ describe("switchWorkspaceFromLink", () => {
     expect(setSelectedOrganizationIdCookie).toHaveBeenCalledWith("org-2");
     expect(db.userOrganization.findFirst).toHaveBeenCalledWith({
       where: { userId: "user-1", organizationId: "org-2" },
-      select: { organization: { select: { name: true } } },
+      select: {
+        organization: { select: { name: true, type: true } },
+        user: { select: { sso: true } },
+      },
     });
   });
 
@@ -306,9 +318,9 @@ describe("switchWorkspaceFromLink", () => {
   });
 
   it("shortens a long workspace name so the notice cookie stays small", async () => {
-    vi.mocked(db.userOrganization.findFirst).mockResolvedValue({
-      organization: { name: "ZZ ".repeat(2000) },
-    } as never);
+    vi.mocked(db.userOrganization.findFirst).mockResolvedValue(
+      membership({ name: "ZZ ".repeat(2000) })
+    );
 
     const response = await app.request("/bookings/b-1?orgId=org-2", {
       headers: NAVIGATION,
@@ -564,6 +576,45 @@ describe("switchWorkspaceFromLink", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("Set-Cookie")).toBeNull();
     expect(setSelectedOrganizationIdCookie).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["page navigation", "/assets?orgId=org-personal", NAVIGATION],
+    ["single-fetch request", "/assets.data?orgId=org-personal", DATA_FETCH],
+  ])(
+    "leaves an SSO user in their workspace on a %s naming their personal one",
+    async (_case, url, headers) => {
+      // SSO users keep their personal workspace membership, but the workspace
+      // context never lets them have it selected.
+      vi.mocked(db.userOrganization.findFirst).mockResolvedValue(
+        membership({ type: "PERSONAL", sso: true })
+      );
+
+      const response = await app.request(url, { headers });
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get("Set-Cookie")).toBeNull();
+      expect(setSelectedOrganizationIdCookie).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ["an SSO user's team workspace", { type: "TEAM" as const, sso: true }],
+    [
+      "the personal workspace of someone who signs in with a password",
+      { type: "PERSONAL" as const, sso: false },
+    ],
+  ])("still switches to %s", async (_case, overrides) => {
+    vi.mocked(db.userOrganization.findFirst).mockResolvedValue(
+      membership(overrides)
+    );
+
+    const response = await app.request("/assets?orgId=org-2", {
+      headers: NAVIGATION,
+    });
+
+    expect(response.status).toBe(302);
+    expect(response.headers.getSetCookie()).toContain(SET_COOKIE);
   });
 
   it("sends a member who already has the workspace selected to the clean URL", async () => {
