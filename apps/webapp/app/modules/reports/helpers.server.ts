@@ -52,7 +52,7 @@ import { resolveCheckInTimes } from "./check-in-time.server";
 import { WITHOUT_LOCATION_ID } from "./filter-params";
 
 import {
-  computeOverdueValueAtRisk,
+  summariseOverdueBooking,
   type OverdueDispositionLog,
 } from "./overdue-value-at-risk";
 import type {
@@ -1451,13 +1451,17 @@ async function fetchOverdueRows(
       },
       // Checkout sessions: how many units each slice sent out by scanning.
       partialCheckouts: {
-        select: { assetIds: true, quantities: true, bookingAssetIds: true },
-      },
-      // Fetch partial check-ins to calculate outstanding assets
-      partialCheckins: {
         select: {
           assetIds: true,
+          quantities: true,
+          bookingAssetIds: true,
+          checkoutTimestamp: true,
         },
+      },
+      // Check-in sessions date the returns of individual slices, for the
+      // still-out test the completion gate uses.
+      partialCheckins: {
+        select: { assetIds: true, checkinTimestamp: true },
       },
       _count: {
         select: {
@@ -1482,28 +1486,15 @@ async function fetchOverdueRows(
       Math.ceil(msOverdue / (1000 * 60 * 60 * 24))
     );
 
-    /**
-     * Calculate check-in progress from partial check-ins. Intersect with the
-     * booking's current pivot rows so a partial-checkin row referencing an
-     * asset that was later removed from the booking doesn't overcount
-     * `checkedInCount`. It counts assets; `valueAtRisk` below counts each
-     * slice's units still out, so the two answer different questions.
-     */
-    const currentAssetIds = new Set(b.bookingAssets.map((ba) => ba.asset.id));
-    const checkedInAssetIds = new Set(
-      b.partialCheckins
-        .flatMap((pc) => pc.assetIds)
-        .filter((id) => currentAssetIds.has(id))
-    );
-    const checkedInCount = checkedInAssetIds.size;
-    const uncheckedCount = Math.max(0, b._count.bookingAssets - checkedInCount);
-
-    // The value of what is still out, the same figure the hero KPI sums.
-    const valueAtRisk = computeOverdueValueAtRisk({
-      bookingAssets: b.bookingAssets,
-      checkoutSessions: b.partialCheckouts,
-      dispositionLogs: logsByBooking.get(b.id) ?? [],
-    });
+    // What is still out, read from each slice's units: the same figures the
+    // hero KPIs sum. A pool slice with some units back stays outstanding.
+    const { valueAtRisk, slicesOutstanding, slicesBack } =
+      summariseOverdueBooking({
+        bookingAssets: b.bookingAssets,
+        checkoutSessions: b.partialCheckouts,
+        checkinSessions: b.partialCheckins,
+        dispositionLogs: logsByBooking.get(b.id) ?? [],
+      });
 
     return {
       id: b.id,
@@ -1516,8 +1507,8 @@ async function fetchOverdueRows(
         : null,
       custodianId: b.custodianUserId,
       assetCount: b._count.bookingAssets,
-      checkedInCount,
-      uncheckedCount,
+      checkedInCount: slicesBack,
+      uncheckedCount: slicesOutstanding,
       scheduledEnd,
       daysOverdue,
       valueAtRisk: valueAtRisk > 0 ? valueAtRisk : null,
@@ -1532,8 +1523,8 @@ async function computeOverdueKpis(
 ): Promise<ReportKpi[]> {
   const now = new Date();
 
-  // Fetch all overdue bookings with asset info via the BookingAsset pivot
-  // and partial check-ins.
+  // Fetch all overdue bookings with their slices and checkout sessions; their
+  // disposition logs are read below. Together: what each slice still has out.
   // `organizationId` is spread into the where alongside `baseWhere` as a
   // defense-in-depth guard — if a caller forgets to scope the base where
   // we still won't leak across orgs.
@@ -1563,12 +1554,17 @@ async function computeOverdueKpis(
       },
       // Checkout sessions: how many units each slice sent out by scanning.
       partialCheckouts: {
-        select: { assetIds: true, quantities: true, bookingAssetIds: true },
-      },
-      partialCheckins: {
         select: {
           assetIds: true,
+          quantities: true,
+          bookingAssetIds: true,
+          checkoutTimestamp: true,
         },
+      },
+      // Check-in sessions date the returns of individual slices, for the
+      // still-out test the completion gate uses.
+      partialCheckins: {
+        select: { assetIds: true, checkinTimestamp: true },
       },
       _count: {
         select: {
@@ -1582,33 +1578,22 @@ async function computeOverdueKpis(
   const logsByBooking = await loadOverdueDispositionLogs(overdueBookings);
 
   /**
-   * The outstanding asset count reads the booking's partial check-ins,
-   * intersected with its current pivot rows so an asset later removed from
-   * the booking is not counted. The value at risk reads each slice's units
-   * still out instead, so a pool with some units back can count as checked
-   * in while its remaining units are still valued.
+   * Both figures read each slice's units still out: a slice is outstanding
+   * while it has any unit out, and valued at `valuation x units still out`.
+   * Using `asset.quantity` (workspace stock) would value a 5-of-100 booked +
+   * overdue row at 100 units of risk. See select above.
    */
   let totalAssetsOutstanding = 0;
   let totalValueAtRisk = 0;
   for (const b of overdueBookings) {
-    const currentAssetIds = new Set(b.bookingAssets.map((ba) => ba.asset.id));
-    const checkedInAssetIds = new Set(
-      b.partialCheckins
-        .flatMap((pc) => pc.assetIds)
-        .filter((id) => currentAssetIds.has(id))
-    );
-    totalAssetsOutstanding += Math.max(
-      0,
-      b._count.bookingAssets - checkedInAssetIds.size
-    );
-    // Per-unit valuation × units still out of each slice. Using
-    // `asset.quantity` (workspace stock) would value a 5-of-100 booked +
-    // overdue row at 100 units of risk. See select above.
-    totalValueAtRisk += computeOverdueValueAtRisk({
+    const { valueAtRisk, slicesOutstanding } = summariseOverdueBooking({
       bookingAssets: b.bookingAssets,
       checkoutSessions: b.partialCheckouts,
+      checkinSessions: b.partialCheckins,
       dispositionLogs: logsByBooking.get(b.id) ?? [],
     });
+    totalAssetsOutstanding += slicesOutstanding;
+    totalValueAtRisk += valueAtRisk;
   }
 
   // Also track total for context in hero subtitle
