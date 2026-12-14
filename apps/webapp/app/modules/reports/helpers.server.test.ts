@@ -464,7 +464,6 @@ describe("overdueItemsReport — booked-unit value math", () => {
           asset: { id: "asset-1", type: "QUANTITY_TRACKED", valuation: 100 },
         },
       ],
-      partialCheckins: [],
       partialCheckouts: [],
       _count: { bookingAssets: 1 },
     };
@@ -481,8 +480,8 @@ describe("overdueItemsReport — booked-unit value math", () => {
   });
 
   it("leaves out the units of a pool already returned", async () => {
-    // 5 units of a $100 pool booked, 3 returned and listed in a partial
-    // check-in: the 2 still out are $200 at risk, not $500 and not $0.
+    // 5 units of a $100 pool booked, 3 returned: the 2 still out are $200 at
+    // risk, not $500 and not $0, and the pool is still outstanding.
     const overdueBooking = {
       id: "booking-partly-back",
       name: "Partly back",
@@ -501,7 +500,6 @@ describe("overdueItemsReport — booked-unit value math", () => {
           asset: { id: "asset-1", type: "QUANTITY_TRACKED", valuation: 100 },
         },
       ],
-      partialCheckins: [{ assetIds: ["asset-1"] }],
       partialCheckouts: [],
       _count: { bookingAssets: 1 },
     };
@@ -523,6 +521,74 @@ describe("overdueItemsReport — booked-unit value math", () => {
     expect(result.rows[0].valueAtRisk).toBe(200);
     const vaRKpi = result.kpis.find((k) => k.id === "total_value_at_risk");
     expect(vaRKpi?.rawValue).toBe(200);
+    expect(result.rows[0]).toMatchObject({
+      assetCount: 1,
+      uncheckedCount: 1,
+      checkedInCount: 0,
+    });
+    const outstanding = result.kpis.find(
+      (k) => k.id === "total_assets_at_risk"
+    );
+    expect(outstanding?.rawValue).toBe(1);
+  });
+
+  it("counts a pool back once its last unit is returned", async () => {
+    const overdueBooking = {
+      id: "booking-all-back",
+      name: "All back",
+      to: new Date("2026-04-10T12:00:00Z"),
+      custodianUserId: null,
+      custodianUser: null,
+      custodianTeamMember: null,
+      bookingAssets: [
+        {
+          id: "ba-1",
+          quantity: 5,
+          assetKitId: null,
+          checkedOutAt: new Date("2026-04-01T09:00:00Z"),
+          checkedInAt: null,
+          checkedOutQuantity: 5,
+          asset: { id: "asset-1", type: "QUANTITY_TRACKED", valuation: 100 },
+        },
+        {
+          id: "ba-drill",
+          quantity: 1,
+          assetKitId: null,
+          checkedOutAt: new Date("2026-04-01T09:00:00Z"),
+          checkedInAt: null,
+          checkedOutQuantity: 1,
+          asset: { id: "asset-drill", type: "INDIVIDUAL", valuation: 150 },
+        },
+      ],
+      partialCheckouts: [],
+      _count: { bookingAssets: 2 },
+    };
+    vi.mocked(db.booking.findMany).mockResolvedValue([overdueBooking] as any);
+    vi.mocked(db.consumptionLog.groupBy).mockResolvedValue([
+      {
+        bookingId: "booking-all-back",
+        assetId: "asset-1",
+        bookingAssetId: "ba-1",
+        _sum: { quantity: 5 },
+      },
+    ] as any);
+
+    const result = await overdueItemsReport({
+      organizationId: "org-1",
+      currency: "USD",
+    });
+
+    // The pool is back; the drill is still out.
+    expect(result.rows[0]).toMatchObject({
+      assetCount: 2,
+      uncheckedCount: 1,
+      checkedInCount: 1,
+      valueAtRisk: 150,
+    });
+    const outstanding = result.kpis.find(
+      (k) => k.id === "total_assets_at_risk"
+    );
+    expect(outstanding?.rawValue).toBe(1);
   });
 
   it("lowers only the value of the booking a return was logged on", async () => {
@@ -545,7 +611,6 @@ describe("overdueItemsReport — booked-unit value math", () => {
       custodianUser: null,
       custodianTeamMember: null,
       bookingAssets: [outSlice(sliceId)],
-      partialCheckins: [],
       partialCheckouts: [],
       _count: { bookingAssets: 1 },
     });
@@ -573,7 +638,7 @@ describe("overdueItemsReport — booked-unit value math", () => {
     expect(valueOf("booking-b")).toBe(500);
     const vaRKpi = result.kpis.find((k) => k.id === "total_value_at_risk");
     expect(vaRKpi?.rawValue).toBe(700);
-    // The asset counts still read the partial check-ins, none here.
+    // Both pools still have units out.
     expect(result.rows.map((row) => row.uncheckedCount)).toEqual([1, 1]);
     const outstanding = result.kpis.find(
       (k) => k.id === "total_assets_at_risk"
@@ -601,7 +666,6 @@ describe("overdueItemsReport — booked-unit value math", () => {
             asset: { id: "asset-drill", type: "INDIVIDUAL", valuation: 150 },
           },
         ],
-        partialCheckins: [],
         partialCheckouts: [],
         _count: { bookingAssets: 1 },
       },
@@ -635,7 +699,6 @@ describe("overdueItemsReport — booked-unit value math", () => {
           asset: { id: "asset-1", type: "QUANTITY_TRACKED", valuation: 100 },
         },
       ],
-      partialCheckins: [],
       partialCheckouts: [],
       _count: { bookingAssets: 1 },
     };
@@ -673,7 +736,6 @@ describe("overdueItemsReport — booked-unit value math", () => {
           asset: { id: "asset-1", type: "QUANTITY_TRACKED", valuation: 100 },
         },
       ],
-      partialCheckins: [],
       partialCheckouts: [],
       _count: { bookingAssets: 1 },
     };

@@ -7,6 +7,7 @@
 import { describe, expect, it } from "vitest";
 import {
   computeOverdueValueAtRisk,
+  summariseOverdueBooking,
   type OverdueBookingSlice,
 } from "./overdue-value-at-risk";
 
@@ -208,5 +209,60 @@ describe("computeOverdueValueAtRisk", () => {
         dispositionLogs: [],
       })
     ).toBe(0);
+  });
+});
+
+describe("summariseOverdueBooking", () => {
+  it("counts a pool slice with some units back as still out, not back", () => {
+    // 6 of the loose 10 came back: 4 are still out, so the slice is
+    // outstanding and valued at those 4.
+    expect(
+      summariseOverdueBooking({
+        bookingAssets: [pencilsLoose()],
+        checkoutSessions: [],
+        dispositionLogs: [
+          { assetId: "asset-pencils", bookingAssetId: "ba-loose", quantity: 6 },
+        ],
+      })
+    ).toEqual({ valueAtRisk: 8, slicesStillOut: 1, slicesBack: 0 });
+  });
+
+  it("counts a pool slice back once every unit it sent came back", () => {
+    // The kit's 4 are back; the loose 10 are still out.
+    expect(
+      summariseOverdueBooking({
+        bookingAssets: [pencilsLoose(), pencilsInKit()],
+        checkoutSessions: [],
+        dispositionLogs: [
+          { assetId: "asset-pencils", bookingAssetId: "ba-kit", quantity: 4 },
+        ],
+      })
+    ).toEqual({ valueAtRisk: 20, slicesStillOut: 1, slicesBack: 1 });
+  });
+
+  it("counts a slice that never left as neither still out nor back", () => {
+    expect(
+      summariseOverdueBooking({
+        bookingAssets: [
+          pencilsLoose({ checkedOutAt: null, checkedOutQuantity: 0 }),
+          drill({ checkedOutAt: null, checkedOutQuantity: 0 }),
+        ],
+        checkoutSessions: [],
+        dispositionLogs: [],
+      })
+    ).toEqual({ valueAtRisk: 0, slicesStillOut: 0, slicesBack: 0 });
+  });
+
+  it("counts an individual asset by its slice markers", () => {
+    expect(
+      summariseOverdueBooking({
+        bookingAssets: [
+          drill(),
+          drill({ id: "ba-drill-2", checkedInAt: IN_AT }),
+        ],
+        checkoutSessions: [],
+        dispositionLogs: [],
+      })
+    ).toEqual({ valueAtRisk: 150, slicesStillOut: 1, slicesBack: 1 });
   });
 });
