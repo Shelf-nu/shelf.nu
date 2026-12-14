@@ -1,5 +1,19 @@
 import Markdoc from "@markdoc/markdoc";
 import type { Config, Node } from "@markdoc/markdoc";
+import {
+  isMentionRole,
+  MENTION_TAG_NAME,
+  mentionRoleLabel,
+} from "./mention-markdoc";
+
+/**
+ * The class of a mention chip, in a rendered comment and in the editor. Styled
+ * in `app/styles/pm-doc.css`.
+ */
+export const MENTION_CHIP_CLASS = "mention-chip";
+
+/** The name shown for a mention when the reader supplied no name for its id. */
+export const MENTION_UNRESOLVED_NAME = "member";
 
 function collectRawContent(node: Node | undefined): string {
   if (!node) {
@@ -24,6 +38,7 @@ function collectRawContent(node: Node | undefined): string {
  * - link tag: Renders consistent links that open in new tabs
  * - booking_status tag: Renders booking status badges with consistent styling
  * - description tag: Renders truncated descriptions with popover for full text
+ * - mention tag: Renders a mentioned teammate as an "@Name" chip
  */
 
 export const markdocConfig: Config = {
@@ -206,6 +221,55 @@ export const markdocConfig: Config = {
         },
       },
       selfClosing: true,
+    },
+    [MENTION_TAG_NAME]: {
+      render: "MentionComponent",
+      description:
+        "A mentioned teammate, stored by user id. Renders as an @Name chip, with the name read from the `mentionNames` variable (user id to display name); a current member (`mentionMemberIds`) may be linked by the component.",
+      attributes: {
+        id: {
+          type: String,
+          description: "The mentioned user's id",
+        },
+        role: {
+          type: String,
+          description:
+            "A mentioned role group instead of a person, for example `BASE`. Shown by the role's plural label only, never linked or listed.",
+        },
+      },
+      selfClosing: true,
+      transform(node, config) {
+        const role: unknown = node.attributes.role;
+        if (isMentionRole(role)) {
+          return new Markdoc.Tag("span", { class: MENTION_CHIP_CLASS }, [
+            `@${mentionRoleLabel(role)}`,
+          ]);
+        }
+        const id: unknown = node.attributes.id;
+        const names: unknown = config.variables?.mentionNames;
+        const memberIds: unknown = config.variables?.mentionMemberIds;
+        const name =
+          typeof id === "string" &&
+          typeof names === "object" &&
+          names !== null &&
+          Object.hasOwn(names, id)
+            ? (names as Record<string, unknown>)[id]
+            : undefined;
+        const shown =
+          typeof name === "string" && name ? name : MENTION_UNRESOLVED_NAME;
+        // Only a current member's chip may link, which needs their id; every
+        // other chip is the plain span, with no id in its markup.
+        if (
+          typeof id === "string" &&
+          Array.isArray(memberIds) &&
+          memberIds.includes(id)
+        ) {
+          return new Markdoc.Tag("MentionComponent", { id, name: shown });
+        }
+        return new Markdoc.Tag("span", { class: MENTION_CHIP_CLASS }, [
+          `@${shown}`,
+        ]);
+      },
     },
     audit_images: {
       render: "AuditImagesComponent",

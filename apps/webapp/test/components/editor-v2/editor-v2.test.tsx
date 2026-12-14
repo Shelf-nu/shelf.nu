@@ -9,12 +9,16 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TextSelection } from "prosemirror-state";
-import { describe, expect, it, beforeAll, vi } from "vitest";
+import { describe, expect, it, beforeAll, vi, afterEach } from "vitest";
+import { Fragment, Slice } from "prosemirror-model";
 import type { Mark, Node as PMNode } from "prosemirror-model";
+import { MENTION_CANDIDATES_FIXTURE } from "@helpers/mention-candidates-fixture";
 
 import { EditorV2 } from "~/components/editor-v2/editor-v2";
 import { SlashCommandMenu } from "~/components/editor-v2/components/slash-command-menu";
+import { clearMentionCandidateCache } from "~/components/editor-v2/hooks/use-mention-menu";
 import {
+  MENTION_NODE_NAME,
   createEditorSchema,
   serializeMarkdoc,
 } from "~/modules/editor-v2/markdoc-utils";
@@ -545,6 +549,20 @@ describe("EditorV2", () => {
     expect(view.dom.className.includes("prose")).toBe(false);
   });
 
+  it("keeps ProseMirror's own class, whose pre-wrap keeps a trailing space, after the attributes update", async () => {
+    const { view, rerender } = await setupEditor({ disabled: false });
+    // Any change of the editor's props re-applies its attributes.
+    rerender(
+      <EditorV2 defaultValue="" label="Content" name="content" disabled />
+    );
+    rerender(<EditorV2 defaultValue="" label="Content" name="content" />);
+
+    await waitFor(() => {
+      expect(view.dom.classList.contains("ProseMirror")).toBe(true);
+    });
+    expect(view.dom.classList.contains("pm-doc")).toBe(true);
+  });
+
   it("applies the pm-doc spacing rules while editing", async () => {
     const { view } = await setupEditor({ defaultValue: PM_DOC_FIXTURE });
 
@@ -611,5 +629,183 @@ describe("EditorV2", () => {
     const selected = screen.getByRole("option", { selected: true });
     expect(selected.className).toContain("bg-gray-200");
     expect(selected.className).not.toContain("bg-primary-50");
+  });
+});
+
+/**
+ * What axe-core (4.11.1, `aria-allowed-attr`) accepts on an element with
+ * `role="textbox"`: the role's own attributes plus the global ones. Copied
+ * here because axe is not a dependency of this repo; a textbox takes no
+ * `aria-expanded`.
+ */
+const TEXTBOX_ALLOWED_ARIA = new Set([
+  // textbox
+  "aria-activedescendant",
+  "aria-autocomplete",
+  "aria-multiline",
+  "aria-placeholder",
+  "aria-readonly",
+  "aria-required",
+  // global
+  "aria-atomic",
+  "aria-busy",
+  "aria-controls",
+  "aria-current",
+  "aria-describedby",
+  "aria-details",
+  "aria-disabled",
+  "aria-dropeffect",
+  "aria-errormessage",
+  "aria-flowto",
+  "aria-grabbed",
+  "aria-haspopup",
+  "aria-hidden",
+  "aria-invalid",
+  "aria-keyshortcuts",
+  "aria-label",
+  "aria-labelledby",
+  "aria-live",
+  "aria-owns",
+  "aria-relevant",
+  "aria-roledescription",
+]);
+
+/** The aria attributes of an element that axe would refuse on a textbox. */
+const refusedOnTextbox = (element: Element) =>
+  element
+    .getAttributeNames()
+    .filter((name) => name.startsWith("aria-"))
+    .filter((name) => !TEXTBOX_ALLOWED_ARIA.has(name));
+
+describe("EditorV2 accessibility", () => {
+  const MENTIONS = {
+    api: "/api/bookings/b-1/mention-candidates",
+    fieldName: "mentions",
+  };
+  const [SAM] = MENTION_CANDIDATES_FIXTURE.users;
+
+  beforeAll(() => {
+    ensurePmDocStyles();
+  });
+
+  afterEach(() => {
+    clearMentionCandidateCache();
+    vi.unstubAllGlobals();
+  });
+
+  /** Renders the real editor and waits for its editable area. */
+  async function renderEditor(
+    props: Partial<ComponentProps<typeof EditorV2>> = {}
+  ) {
+    // why: the picker reads its people over the network
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({ error: null, ...MENTION_CANDIDATES_FIXTURE }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        )
+      )
+    );
+    render(<EditorV2 defaultValue="" label="Note" name="content" {...props} />);
+    const container = await screen.findByTestId("editor-v2-content");
+    let editable: HTMLElement | null = null;
+    await waitFor(() => {
+      editable = container.querySelector('[contenteditable="true"]');
+      expect(editable).not.toBeNull();
+    });
+    const view = (container as any).__editorView as {
+      dispatch: (tr: any) => void;
+      state: any;
+      someProp: (name: string, f: (value: any) => unknown) => unknown;
+    };
+    return { editable: editable as unknown as HTMLElement, view };
+  }
+
+  it("has one textbox, the editable area, labelled from its first render", async () => {
+    const { editable } = await renderEditor();
+
+    const textboxes = screen.getAllByRole("textbox");
+    expect(textboxes).toEqual([editable]);
+    expect(editable.getAttribute("aria-label")).toBe("Note");
+    expect(editable.getAttribute("aria-multiline")).toBe("true");
+    expect(editable.hasAttribute("aria-autocomplete")).toBe(false);
+    expect(refusedOnTextbox(editable)).toEqual([]);
+  });
+
+  it("with mentions, says it suggests from a list before the first @", async () => {
+    const { editable } = await renderEditor({ mentions: MENTIONS });
+
+    // Nothing typed yet: the attributes are there from mount.
+    expect(screen.getAllByRole("textbox")).toEqual([editable]);
+    expect(editable.getAttribute("aria-label")).toBe("Note");
+    expect(editable.getAttribute("aria-autocomplete")).toBe("list");
+    expect(editable.getAttribute("aria-haspopup")).toBe("listbox");
+    expect(editable.hasAttribute("aria-expanded")).toBe(false);
+    expect(refusedOnTextbox(editable)).toEqual([]);
+  });
+
+  it("with the list open, points only at elements that exist and stays a valid textbox", async () => {
+    const { editable, view } = await renderEditor({ mentions: MENTIONS });
+
+    act(() => {
+      view.dispatch(view.state.tr.insertText("hi @"));
+    });
+    const listbox = await screen.findByRole("listbox");
+
+    expect(editable.getAttribute("aria-controls")).toBe(listbox.id);
+    const active = document.getElementById(
+      editable.getAttribute("aria-activedescendant") ?? ""
+    );
+    expect(active?.getAttribute("role")).toBe("option");
+    expect(active?.textContent).toBe(SAM.name);
+    expect(refusedOnTextbox(editable)).toEqual([]);
+  });
+
+  /** What the editor makes of a pasted paragraph holding these chips. */
+  function paste(
+    view: Awaited<ReturnType<typeof renderEditor>>["view"],
+    ids: string[]
+  ) {
+    const schema = createEditorSchema();
+    const chips = ids.map((id) =>
+      schema.nodes[MENTION_NODE_NAME].create({ id, name: `Name ${id}` })
+    );
+    const slice = new Slice(
+      Fragment.from(schema.node("paragraph", null, chips)),
+      0,
+      0
+    );
+    const result = view.someProp("transformPasted", (transform) =>
+      transform(slice, view)
+    ) as Slice;
+    const kept: string[] = [];
+    result.content.descendants((node) => {
+      kept.push(node.isText ? `text:${node.text}` : node.type.name);
+    });
+    return kept;
+  }
+
+  it("turns a pasted chip into its text in an editor without mentions", async () => {
+    const { view } = await renderEditor();
+
+    expect(paste(view, [SAM.id])).toEqual([
+      "paragraph",
+      `text:@Name ${SAM.id}`,
+    ]);
+  });
+
+  it("keeps a pasted chip only for someone the picker offers", async () => {
+    const { view } = await renderEditor({ mentions: MENTIONS });
+    await waitFor(() => expect(fetch).toHaveBeenCalled());
+    await act(async () => {});
+
+    expect(paste(view, [SAM.id, "user-not-offered"])).toEqual([
+      "paragraph",
+      MENTION_NODE_NAME,
+      "text:@Name user-not-offered",
+    ]);
   });
 });

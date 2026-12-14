@@ -6,6 +6,7 @@ import { DateS } from "~/components/shared/date";
 import { Switch } from "~/components/shared/switch";
 import { Tag } from "~/components/shared/tag";
 import { timeAgo } from "~/utils/time-ago";
+import { tw } from "~/utils/tw";
 import type { UserNameFields } from "~/utils/user";
 import { resolveUserDisplayName } from "~/utils/user";
 
@@ -34,10 +35,32 @@ interface NoteProps {
   actionsDropdown?: ReactNode;
   /** Base URL for asset links (e.g., '/audits/audit-id/scan') */
   assetLinkBase?: string;
+  /** The element id a link can point at, such as `comment-<noteId>`. */
+  anchorId?: string;
+  /**
+   * Tint the note for a moment, for the one a link opened. Turning it off
+   * fades the tint out (instantly with reduced motion).
+   */
+  highlighted?: boolean;
 }
 
-export const Note = ({ note, actionsDropdown, assetLinkBase }: NoteProps) => (
-  <li key={note.id} className="note mb-2 rounded border bg-white md:mb-4">
+export const Note = ({
+  note,
+  actionsDropdown,
+  assetLinkBase,
+  anchorId,
+  highlighted = false,
+}: NoteProps) => (
+  <li
+    key={note.id}
+    id={anchorId}
+    // Focused by the page that opened it, so a screen reader starts here.
+    tabIndex={anchorId ? -1 : undefined}
+    className={tw(
+      "note mb-2 rounded border transition-colors duration-1000 focus:outline-none md:mb-4",
+      highlighted ? "border-primary-300 bg-primary-50" : "bg-white"
+    )}
+  >
     <Switch>
       <Comment
         when={note.type === "COMMENT"}
