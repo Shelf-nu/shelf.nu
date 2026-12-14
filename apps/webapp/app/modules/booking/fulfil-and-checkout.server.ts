@@ -55,7 +55,10 @@ import type {
   CheckoutDispositionInput,
   KitSliceSpec,
 } from "~/modules/booking/service.server";
-import { lockBookingForStatusCheck } from "~/modules/booking/utils.server";
+import {
+  assertNotOthersDraftUnderLock,
+  lockBookingForStatusCheck,
+} from "~/modules/booking/utils.server";
 import { claimUnstampedBookingRows } from "~/modules/booking-model-request/service.server";
 import { ShelfError } from "~/utils/error";
 
@@ -432,6 +435,12 @@ async function checkOutScannedUnits(
   if (assetIdsAlreadyOnBooking.length > 0) {
     await db.$transaction(async (tx) => {
       await lockBookingForStatusCheck(tx, bookingId, organizationId);
+      // Someone else's draft, decided under the same lock.
+      await assertNotOthersDraftUnderLock(tx, {
+        bookingId,
+        organizationId,
+        userId,
+      });
       // The preflight ran before this transaction: a request that is pending
       // again since (a requester's change cleared its approval) is refused
       // under the lock, before the claim stamps or fulfils anything.
