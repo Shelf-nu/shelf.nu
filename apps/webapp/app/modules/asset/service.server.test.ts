@@ -6240,8 +6240,21 @@ describe("bulkUpdateAssetCategory, large selections", () => {
     { id: "asset-3", category: null },
   ];
 
+  /**
+   * The client the transaction hands its callback. Distinct from the global
+   * `db`, so a write that goes through it is proven to run inside the
+   * transaction, not on the global client before or after it.
+   */
+  let transactionClient: typeof db;
+
   beforeEach(() => {
     vitest.clearAllMocks();
+    transactionClient = { ...db };
+    // why: the file default hands the callback the global `db`, which cannot
+    // tell a write inside the transaction from one made after the commit.
+    (db.$transaction as ReturnType<typeof vitest.fn>).mockImplementationOnce(
+      (callback: (tx: unknown) => unknown) => callback(transactionClient)
+    );
     //@ts-expect-error mock setup
     db.asset.findMany.mockResolvedValue(SELECTION);
     //@ts-expect-error mock setup
@@ -6270,9 +6283,13 @@ describe("bulkUpdateAssetCategory, large selections", () => {
     await moveSelectionToNewCategory();
 
     expect(lockAssetsForArchiveGuard).toHaveBeenCalledWith(
-      db,
+      expect.anything(),
       ["asset-1", "asset-3"],
       "org-1"
+    );
+    // Identity, not equality: the copy deep-equals the global `db`.
+    expect(vitest.mocked(lockAssetsForArchiveGuard).mock.calls[0][0]).toBe(
+      transactionClient
     );
   });
 
@@ -6308,9 +6325,13 @@ describe("bulkUpdateAssetCategory, large selections", () => {
         userId: "user-1",
         organizationId: "org-1",
       },
-      // The transaction client: a note lost after the commit could never be
-      // recreated, because a retry finds nothing left to change.
-      db
+      expect.anything()
+    );
+    // Written through the transaction client (identity, not equality: the
+    // copy deep-equals the global `db`). A note lost after the commit could
+    // never be recreated, because a retry finds nothing left to change.
+    expect(vitest.mocked(createNotesPerAsset).mock.calls[0][1]).toBe(
+      transactionClient
     );
     expect(createNote).not.toHaveBeenCalled();
   });
