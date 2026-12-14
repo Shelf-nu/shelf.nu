@@ -10111,6 +10111,8 @@ describe("bulkUpdateAssetLocation — location activity notes", () => {
   });
 
   it("writes the location activity inside the move's transaction", async () => {
+    // why: one INDIVIDUAL asset leaving loc-old, so the move writes location
+    // lines that can only land on one of the two clients.
     (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([
       {
         id: "asset-moving",
