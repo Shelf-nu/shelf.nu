@@ -101,9 +101,11 @@ export function workspaceSwitchTarget(
   const isDataRequest = normalized.endsWith(SINGLE_FETCH_SUFFIX);
   let path = url.pathname.replace(/^\/+/, "/");
   if (isDataRequest) {
-    // The suffix is cut from the path as sent. A spelling that only decodes
-    // to `.data` is not one the client makes, so it is left alone.
-    if (!path.toLowerCase().endsWith(SINGLE_FETCH_SUFFIX)) return null;
+    // The suffix is cut from the path as sent, matched case-sensitively as
+    // React Router matches it. Any other spelling (`.DATA`, or one that only
+    // decodes to `.data`) is not a request the client makes, so it is left
+    // alone rather than answered with a redirect only single fetch reads.
+    if (!path.endsWith(SINGLE_FETCH_SUFFIX)) return null;
     path = path.slice(0, -SINGLE_FETCH_SUFFIX.length);
     // Single fetch asks for the index page's data at `/_root.data`.
     if (normalizeRequestPath(path) === "/_root") path = "/";

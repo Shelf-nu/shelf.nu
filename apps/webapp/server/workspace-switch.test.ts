@@ -132,6 +132,10 @@ describe("workspaceSwitchTarget", () => {
     ).toBeNull();
   });
 
+  it("leaves a data suffix in other letter case alone, as React Router does", () => {
+    expect(target("https://app.test/bookings/b-1.DATA?orgId=org-2")).toBeNull();
+  });
+
   it.each([
     "https://app.test/%2F%2Fevil.example/path?orgId=org-2",
     "https://app.test/%5Cevil.example/path?orgId=org-2",
