@@ -14,7 +14,7 @@ import { safeRedirect } from "~/utils/http.server";
 import { isQrId } from "~/utils/id";
 import { Logger } from "~/utils/logger";
 import type { FlashData, SessionData } from "./session";
-import { authSessionKey } from "./session";
+import { authSessionKey, SESSION_VALIDATED_KEY } from "./session";
 
 /**
  * Ensure host headers for React Router CSRF protection
@@ -207,6 +207,7 @@ export function protect({
         `${onFailRedirectTo}?redirectTo=${pathToCheck}${LOGGED_OUT_PARAM}`
       );
     }
+    c.set(SESSION_VALIDATED_KEY, true);
     return next();
   });
 }

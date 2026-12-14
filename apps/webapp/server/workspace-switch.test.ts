@@ -6,15 +6,18 @@
  * @see {@link file://./workspace-switch.ts}
  */
 import { Hono } from "hono";
+import { createMiddleware } from "hono/factory";
 import { getPath } from "hono/utils/url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "~/database/db.server";
+import { validateSession } from "~/modules/auth/service.server";
 import {
   getSelectedOrganizationIdCookie,
   setSelectedOrganizationIdCookie,
 } from "~/modules/organization/context.server";
 import { FLASH_NOTICE_COOKIE, readFlashNotice } from "~/utils/flash-notice";
-import { authSessionKey } from "./session";
+import { protect } from "./middleware";
+import { authSessionKey, SESSION_VALIDATED_KEY } from "./session";
 import {
   isSpeculativeLoad,
   isTopLevelNavigation,
@@ -39,6 +42,12 @@ vi.mock("~/database/db.server", () => ({
 vi.mock("~/modules/organization/context.server", () => ({
   getSelectedOrganizationIdCookie: vi.fn(),
   setSelectedOrganizationIdCookie: vi.fn(),
+}));
+
+// why: protect() checks the session's refresh token in Postgres
+vi.mock("~/modules/auth/service.server", () => ({
+  validateSession: vi.fn(),
+  refreshAccessToken: vi.fn(),
 }));
 
 // why: keep the expected failure out of the test output
@@ -259,8 +268,18 @@ const membership = ({
 }: { name?: string; type?: "TEAM" | "PERSONAL"; sso?: boolean } = {}) =>
   ({ organization: { name, type }, user: { sso } }) as never;
 
+/**
+ * Stands in for `protect` having checked the session, which is what lets the
+ * switch act. The real order is exercised under "behind protect" below.
+ */
+const sessionValidated = createMiddleware(async (c, next) => {
+  c.set(SESSION_VALIDATED_KEY, true);
+  await next();
+});
+
 describe("switchWorkspaceFromLink", () => {
   const app = new Hono();
+  app.use("*", sessionValidated);
   app.use("*", switchWorkspaceFromLink());
   app.all("*", (c) => c.text("page"));
 
@@ -341,6 +360,7 @@ describe("switchWorkspaceFromLink", () => {
     // default tab both redirect once more. The server never reads the notice,
     // so whatever page finally renders still finds it.
     const chain = new Hono();
+    chain.use("*", sessionValidated);
     chain.use("*", switchWorkspaceFromLink());
     chain.get("/assets", (c) =>
       c.req.query("per_page")
@@ -669,6 +689,7 @@ describe("switchWorkspaceFromLink", () => {
       throw new Error("page failed");
     });
     const failing = new Hono();
+    failing.use("*", sessionValidated);
     failing.use("*", switchWorkspaceFromLink());
     failing.all("*", handler);
 
@@ -705,5 +726,56 @@ describe("switchWorkspaceFromLink", () => {
 
     expect(response.status).toBe(200);
     expect(response.headers.get("Set-Cookie")).toBeNull();
+  });
+});
+
+describe("switchWorkspaceFromLink behind protect", () => {
+  const app = new Hono();
+  app.use(
+    "*",
+    protect({ onFailRedirectTo: "/login", publicPaths: ["/qr/:qrId"] })
+  );
+  app.use("*", switchWorkspaceFromLink());
+  app.all("*", (c) => c.text("page"));
+
+  const SET_COOKIE = "selected-organization-id=signed-org-2; Path=/";
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    session.get.mockImplementation((key: string) =>
+      key === authSessionKey
+        ? { userId: "user-1", refreshToken: "refresh-1" }
+        : undefined
+    );
+    vi.mocked(getSelectedOrganizationIdCookie).mockResolvedValue("org-1");
+    vi.mocked(setSelectedOrganizationIdCookie).mockResolvedValue(SET_COOKIE);
+    vi.mocked(db.userOrganization.findFirst).mockResolvedValue(membership());
+  });
+
+  it("switches on a private page once protect has validated the session", async () => {
+    vi.mocked(validateSession).mockResolvedValue(true);
+
+    const response = await app.request("/assets?orgId=org-2", {
+      headers: NAVIGATION,
+    });
+
+    expect(response.status).toBe(302);
+    expect(response.headers.getSetCookie()).toContain(SET_COOKIE);
+  });
+
+  it("writes no cookie on a public page, where the session was not validated", async () => {
+    // The session cookie is present, but protect lets a public page through
+    // without asking the auth server whether that session is still live.
+    vi.mocked(validateSession).mockResolvedValue(false);
+
+    const response = await app.request("/qr/abc?orgId=org-2", {
+      headers: NAVIGATION,
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Set-Cookie")).toBeNull();
+    expect(validateSession).not.toHaveBeenCalled();
+    expect(db.userOrganization.findFirst).not.toHaveBeenCalled();
+    expect(setSelectedOrganizationIdCookie).not.toHaveBeenCalled();
   });
 });

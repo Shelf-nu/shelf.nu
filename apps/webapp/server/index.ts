@@ -318,8 +318,8 @@ export default createHonoServer<ServerEnv>({
 
     /**
      * Select the workspace a link names (`?orgId=`) before the page loads.
-     * After protect(), so only a signed-in request with a valid session gets
-     * here on a private page.
+     * After protect(): the switch acts only on a session protect() has
+     * validated, so never on a public page.
      */
     server.use("*", switchWorkspaceFromLink());
   },
