@@ -464,7 +464,9 @@ describe("createAssetLocationMoveNotes", () => {
     expect(mockDb.db.locationNote.createMany).not.toHaveBeenCalled();
   });
   describe("inside a transaction", () => {
-    /** A transaction client separate from the global `db`. */
+    // why: stands in for the caller's transaction client, separate from the
+    // global `db`, so a write made through it is told apart from one made on
+    // the global client after the commit.
     const transaction = () => ({
       locationNote: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
     });
