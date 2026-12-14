@@ -1,8 +1,38 @@
 import type { Booking, BookingNote, Prisma, User } from "@prisma/client";
 import { db } from "~/database/db.server";
-import { ShelfError } from "~/utils/error";
+import { prepareNotificationsRemovedAnnouncement } from "~/modules/notification/live-update.server";
+import { canMentionRoles } from "~/modules/notification/mention-eligibility.server";
+import {
+  announceMentions,
+  createMentionNotifications,
+  createRoleMentions,
+  getBookingMentionPickerUserIds,
+  getMentionNames,
+  loadBookingMentionContext,
+  mentionEmailJob,
+  mentionFanOutJob,
+  queueMentionJobs,
+} from "~/modules/notification/service.server";
+import { ShelfError, VALIDATION_ERROR } from "~/utils/error";
+import {
+  buildNoteContentWithMentions,
+  isMentionUserId,
+  mentionRoleFromPick,
+  TOO_MANY_MENTIONS_MESSAGE,
+} from "~/utils/mention-markdoc";
 
 const label = "Booking";
+
+/**
+ * Names in a sentence: "Sam", "Sam and Zoe", "Sam, Zoe and Kim".
+ *
+ * @param names - The names, in order
+ * @returns The names joined for a sentence
+ */
+function joinNames(names: readonly string[]): string {
+  if (names.length <= 1) return names[0] ?? "";
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
 
 /**
  * Minimal Prisma surface the booking-note CREATE helpers need when run inside a
@@ -175,6 +205,261 @@ export async function createBookingNote(
       label,
     });
   }
+}
+
+/**
+ * The most ids one comment submission may name. Far above the number of
+ * people a comment can mention; it only bounds the lookup.
+ */
+const MAX_SUBMITTED_MENTION_IDS = 50;
+
+/**
+ * Creates a member's comment on a booking, with the people and roles it
+ * mentions.
+ *
+ * The editor sends the text with numbered placeholders (`@[0]`, `@[1]`) and
+ * what each number stands for: a user id, or `role:<role>` for a role group.
+ * Every id is checked against what this author's picker offers on this
+ * booking, so an id sent by hand mentions someone only if the picker would
+ * have offered them. A chip for someone the picker no longer offers is
+ * refused with a 400 that names them, and nothing is written.
+ *
+ * A role is accepted only from an author whose role may mention roles
+ * (`canMentionRoles`); anyone else's role chip is refused as a field error.
+ * The roles' members are not read here: after the commit, one fan-out job per
+ * role writes their mentions (see `fan-out.server.ts`).
+ *
+ * More than ten people, or the same role twice, is refused with a field error
+ * and nothing is written, so a placeholder the editor produced is never stored
+ * as text.
+ *
+ * The comment, its `Mention`, `Notification` and `RoleMention` rows commit in
+ * one transaction. After it: the people named are told (live count and one
+ * push), and the comment's email job and the roles' fan-out jobs are queued in
+ * one write. A failure after the commit is logged and never fails the comment.
+ *
+ * @param args.content - The comment text, with placeholders
+ * @param args.mentionUserIds - What each placeholder number stands for, from
+ *   request input
+ * @param args.userId - Who writes the comment
+ * @param args.bookingId - The booking the comment is on
+ * @param args.organizationId - The author's (validated) workspace
+ * @returns The created note
+ * @throws {ShelfError} 400 naming who can no longer be mentioned, when a
+ *   submitted chip is for someone the picker no longer offers
+ * @throws {ShelfError} 400 with a field error on `content`, for more than ten
+ *   people, a role twice, or a role the author may not mention
+ * @throws {ShelfError} 404 if the booking is not in `organizationId`
+ */
+export async function createBookingComment({
+  content,
+  mentionUserIds = [],
+  userId,
+  bookingId,
+  organizationId,
+}: {
+  content: string;
+  mentionUserIds?: readonly unknown[];
+  userId: User["id"];
+  bookingId: Booking["id"];
+  organizationId: string;
+}) {
+  const candidateUserIds = [...new Set(mentionUserIds.filter(isMentionUserId))];
+  if (candidateUserIds.length > MAX_SUBMITTED_MENTION_IDS) {
+    throw mentionFieldError(TOO_MANY_MENTIONS_MESSAGE, {
+      userId,
+      bookingId,
+      organizationId,
+    });
+  }
+  const pickedRoles = [
+    ...new Set(
+      mentionUserIds.flatMap((entry) => {
+        const role = mentionRoleFromPick(entry);
+        return role ? [role] : [];
+      })
+    ),
+  ];
+
+  const [allowedUserIds, mayMentionRoles] = await Promise.all([
+    candidateUserIds.length > 0
+      ? getBookingMentionPickerUserIds({
+          organizationId,
+          bookingId,
+          authorUserId: userId,
+          candidateUserIds,
+        })
+      : Promise.resolve([]),
+    pickedRoles.length > 0
+      ? authorMayMentionRoles({ organizationId, bookingId, userId })
+      : Promise.resolve(false),
+  ]);
+
+  if (pickedRoles.length > 0 && !mayMentionRoles) {
+    throw mentionFieldError(ROLE_MENTION_NOT_ALLOWED_MESSAGE, {
+      userId,
+      bookingId,
+      organizationId,
+    });
+  }
+
+  // A chip for someone the picker no longer offers (the list was loaded a
+  // while ago, a role changed, a member left) is refused with a message,
+  // rather than stored as its `@[0]` placeholder text. Nothing is written.
+  const refusedUserIds = candidateUserIds.filter(
+    (id) => !allowedUserIds.includes(id)
+  );
+  if (refusedUserIds.length > 0) {
+    const names = await getMentionNames({
+      organizationId,
+      userIds: refusedUserIds,
+    });
+    throw new ShelfError({
+      cause: null,
+      message: `${joinNames(
+        refusedUserIds.map((id) => names[id])
+      )} can no longer be mentioned here. Reload to update the list.`,
+      additionalData: { userId, bookingId, organizationId, refusedUserIds },
+      label,
+      status: 400,
+      shouldBeCaptured: false,
+    });
+  }
+
+  const built = buildNoteContentWithMentions({
+    content,
+    mentionUserIds,
+    allowedUserIds,
+    allowedRoles: mayMentionRoles ? pickedRoles : [],
+  });
+  if (!built.ok) {
+    throw mentionFieldError(built.message, {
+      userId,
+      bookingId,
+      organizationId,
+      reason: built.reason,
+    });
+  }
+
+  try {
+    const { note, recipientUserIds, roleMentions } = await db.$transaction(
+      async (tx) => {
+        const note = await createBookingNote(
+          { content: built.content, userId, bookingId, organizationId },
+          tx
+        );
+        const ref = { bookingNoteId: note.id, bookingId };
+        const recipientUserIds =
+          built.mentionedUserIds.length > 0
+            ? await createMentionNotifications(
+                {
+                  organizationId,
+                  authorUserId: userId,
+                  mentionedUserIds: built.mentionedUserIds,
+                  note: ref,
+                },
+                tx
+              )
+            : [];
+        const roleMentions = await createRoleMentions(
+          {
+            organizationId,
+            authorUserId: userId,
+            roles: built.mentionedRoles,
+            note: ref,
+          },
+          tx
+        );
+        return { note, recipientUserIds, roleMentions };
+      }
+    );
+
+    await announceMentions({
+      organizationId,
+      authorUserId: userId,
+      bookingId,
+      bookingNoteId: note.id,
+      recipientUserIds,
+    });
+    await queueMentionJobs([
+      ...(recipientUserIds.length > 0
+        ? [
+            mentionEmailJob(
+              { organizationId, bookingNoteId: note.id },
+              note.createdAt
+            ),
+          ]
+        : []),
+      ...roleMentions.map(({ id }) =>
+        mentionFanOutJob({ roleMentionId: id, organizationId })
+      ),
+    ]);
+    return note;
+  } catch (cause) {
+    if (cause instanceof ShelfError) {
+      throw cause;
+    }
+    throw new ShelfError({
+      cause,
+      message: "Something went wrong while creating a booking note",
+      additionalData: { userId, bookingId, organizationId },
+      label,
+    });
+  }
+}
+
+/** The words an author sees when they may not mention a role. */
+const ROLE_MENTION_NOT_ALLOWED_MESSAGE =
+  "Only owners, administrators and managers can mention a role.";
+
+/**
+ * A refused comment, as a field error on its `content`, so the form shows the
+ * words under the editor and keeps the author's text.
+ *
+ * @param message - What the author is told
+ * @param additionalData - Ids for the log
+ * @returns The error to throw
+ */
+function mentionFieldError(
+  message: string,
+  additionalData: Record<string, unknown>
+): ShelfError {
+  return new ShelfError({
+    cause: null,
+    message,
+    additionalData: {
+      ...additionalData,
+      [VALIDATION_ERROR]: { content: { message } },
+    },
+    label,
+    status: 400,
+    shouldBeCaptured: false,
+  });
+}
+
+/**
+ * Whether the author may mention roles on this booking (`canMentionRoles`).
+ *
+ * @returns `false` when the booking or the author is not in the workspace
+ * @throws {ShelfError} If a database read fails
+ */
+async function authorMayMentionRoles({
+  organizationId,
+  bookingId,
+  userId,
+}: {
+  organizationId: string;
+  bookingId: string;
+  userId: string;
+}): Promise<boolean> {
+  const context = await loadBookingMentionContext({
+    organizationId,
+    bookingId,
+    authorUserId: userId,
+    candidateUserIds: [],
+    withCommentAuthors: false,
+  });
+  return context ? canMentionRoles(context) : false;
 }
 
 /**
@@ -395,6 +680,12 @@ export async function deleteBookingNote({
   organizationId: string;
 }) {
   try {
+    // Deleting the comment deletes its notifications too: read who had
+    // unread ones now, and tell them once the delete has committed.
+    const announceRemoved = await prepareNotificationsRemovedAnnouncement({
+      organizationId,
+      records: { bookingNoteId: id },
+    });
     const result = await db.bookingNote.deleteMany({
       where: {
         id,
@@ -422,6 +713,7 @@ export async function deleteBookingNote({
       });
     }
 
+    announceRemoved();
     return result;
   } catch (cause) {
     // The refusal above is a deliberate 4xx; re-wrapping it would replace a

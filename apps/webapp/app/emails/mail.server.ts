@@ -41,6 +41,16 @@ export const sendEmail = (payload: EmailPayloadType) => {
   void sendEmailAndWait(payload);
 };
 
+/**
+ * Queues the email on `email-queue` for delivery, with its retries, and does
+ * not try to send it now. For a job that must not wait on the mail server.
+ * Never rejects: a failure to queue is logged.
+ *
+ * @returns true when the email was queued, false when the enqueue failed
+ */
+export const queueEmail = (payload: EmailPayloadType): Promise<boolean> =>
+  addToQueue(payload);
+
 /** Queues the email for retried delivery. Resolves false when the enqueue fails. */
 const addToQueue = async (payload: EmailPayloadType): Promise<boolean> => {
   const options = {

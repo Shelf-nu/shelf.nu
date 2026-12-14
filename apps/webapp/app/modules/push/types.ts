@@ -19,6 +19,7 @@ export const PUSH_CATEGORIES = [
   "bookings",
   "audits",
   "stockAndReminders",
+  "mentions",
 ] as const;
 
 /** A kind of push a person can switch off on its own. */
@@ -38,6 +39,7 @@ export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
   bookings: true,
   audits: true,
   stockAndReminders: true,
+  mentions: true,
 };
 
 /** Names of the individual switches, master switch first. */
@@ -49,6 +51,19 @@ export const NOTIFICATION_PREFERENCE_KEYS = [
 /** One switch in {@link NotificationPreferences}. */
 export type NotificationPreferenceKey =
   (typeof NOTIFICATION_PREFERENCE_KEYS)[number];
+
+/**
+ * The Android notification channel each category's pushes are sent on. A
+ * phone drops a push sent on a channel its build never created, so a category
+ * is sent on a channel every installed build has. `mentions` shares the
+ * `bookings` channel: the companion creates no channel of its own for it.
+ */
+export const PUSH_ANDROID_CHANNELS: Record<PushCategory, string> = {
+  bookings: "bookings",
+  audits: "audits",
+  stockAndReminders: "stockAndReminders",
+  mentions: "bookings",
+};
 
 /**
  * One push event, addressed to people rather than devices. The worker turns it
