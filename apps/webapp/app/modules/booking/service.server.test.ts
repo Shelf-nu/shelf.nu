@@ -825,18 +825,14 @@ const mockCreateBookingParams = {
 };
 
 /**
- * Points the custodian guard (`teamMember.findFirst`) at fixed team member
- * rows: each id maps to the user it is linked to, `null` for a non-registered
- * member. The booking services read the custodian user from this row.
- */
-/**
  * Answers the booking row locks for a booking in `status` created by
  * `creatorId`: the status lock reads `{ status }`, the draft re-check reads
  * `{ status, creatorId }`.
  *
  * why: both are raw `SELECT ... FOR UPDATE` reads on one `$queryRaw` stub, so
- * the answer is routed on the statement. Persistent, like the plain status
- * answer it replaces; a case still queues its own `Once` answers first.
+ * the answer is routed on the statement. The answer persists for every read
+ * that follows; a case that needs a different answer queues `Once` answers,
+ * which are used first.
  */
 function answerBookingLocks(status: BookingStatus, creatorId: string) {
   vitest
@@ -849,6 +845,11 @@ function answerBookingLocks(status: BookingStatus, creatorId: string) {
       )) as never);
 }
 
+/**
+ * Points the custodian guard (`teamMember.findFirst`) at fixed team member
+ * rows: each id maps to the user it is linked to, `null` for a non-registered
+ * member. The booking services read the custodian user from this row.
+ */
 function stubCustodianTeamMembers(
   userIdByTeamMember: Record<string, string | null>
 ) {
@@ -10612,6 +10613,7 @@ describe("cancelBooking", () => {
       id: "booking-1",
       organizationId: "org-1",
       hints: mockClientHints,
+      userId: "user-1",
     });
 
     expect(db.booking.update).toHaveBeenCalledWith({
@@ -10644,8 +10646,40 @@ describe("cancelBooking", () => {
         id: mockBooking.id,
         organizationId: "org-1",
         hints: mockClientHints,
+        userId: "user-1",
       })
     ).rejects.toMatchObject({ status: 400 });
+    expect(db.booking.update).not.toHaveBeenCalled();
+  });
+
+  it("refuses a booking that became someone else's draft since it was read", async () => {
+    // Read as RESERVED; under the lock it is a draft another member created.
+    // Moving to DRAFT keeps the booking on the same side (not checked out),
+    // so only the draft re-check refuses it.
+    const mockBooking = {
+      ...mockBookingData,
+      status: BookingStatus.RESERVED,
+      bookingAssets: [],
+    };
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue(mockBooking);
+    vitest
+      .mocked(db.$queryRaw)
+      .mockResolvedValueOnce([
+        { id: mockBooking.id, status: BookingStatus.DRAFT },
+      ])
+      .mockResolvedValueOnce([
+        { status: BookingStatus.DRAFT, creatorId: "someone-else" },
+      ]);
+
+    await expect(
+      cancelBooking({
+        id: mockBooking.id,
+        organizationId: "org-1",
+        hints: mockClientHints,
+        userId: "user-1",
+      })
+    ).rejects.toMatchObject({ status: 403 });
     expect(db.booking.update).not.toHaveBeenCalled();
   });
 
@@ -10661,6 +10695,7 @@ describe("cancelBooking", () => {
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
+        userId: "user-1",
       })
     ).rejects.toThrow(ShelfError);
   });
@@ -10757,6 +10792,7 @@ describe("cancelBooking", () => {
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
+        userId: "user-1",
       });
 
       const queryRaw = vitest.mocked(db.$queryRaw);
@@ -10818,6 +10854,7 @@ describe("cancelBooking", () => {
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
+        userId: "user-1",
       });
 
       // Per-asset terminal write keeps CHECKED_OUT. NOT the blanket
@@ -10871,6 +10908,7 @@ describe("cancelBooking", () => {
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
+        userId: "user-1",
       });
 
       expect(db.asset.updateMany).toHaveBeenCalledWith({
@@ -10923,6 +10961,7 @@ describe("cancelBooking", () => {
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
+        userId: "user-1",
       });
 
       expect(db.asset.updateMany).toHaveBeenCalledWith({
@@ -10953,6 +10992,31 @@ describe("deleteBooking", () => {
     );
 
     expect(db.booking.findUnique).toHaveBeenCalled();
+  });
+
+  it("refuses a booking that became someone else's draft since it was read", async () => {
+    expect.assertions(2);
+
+    //@ts-expect-error missing vitest type
+    db.booking.findUnique.mockResolvedValue({
+      ...mockBookingData,
+      status: BookingStatus.RESERVED,
+    });
+    // why: the draft re-check is the one raw read before the delete.
+    vitest
+      .mocked(db.$queryRaw)
+      .mockResolvedValueOnce([
+        { status: BookingStatus.DRAFT, creatorId: "someone-else" },
+      ] as never);
+
+    await expect(
+      deleteBooking(
+        { id: "booking-1", organizationId: "org-1" },
+        mockClientHints,
+        "user-1"
+      )
+    ).rejects.toMatchObject({ status: 403 });
+    expect(db.booking.delete).not.toHaveBeenCalled();
   });
 
   // why: bug #99 — deleting an ONGOING/OVERDUE booking previously routed
@@ -24663,6 +24727,7 @@ describe("cancelBooking — handled validation (SHELF-WEBAPP-222)", () => {
         id: "booking-1",
         organizationId: "org-1",
         hints: { timeZone: "UTC", locale: "en-US" } as never,
+        userId: "user-1",
       });
     } catch (error) {
       thrown = error;

@@ -59,6 +59,7 @@ import {
   checkoutBooking,
   checkoutRemainingAssets,
   createBooking,
+  deleteBooking,
   getBookingFlags,
   getOutOfServiceKitMembersStillToGoOut,
   partialCheckoutBooking,
@@ -703,6 +704,11 @@ describe("a booking that is someone else's draft is refused under the lock", () 
           userId: USER,
           access: ADMIN,
         }),
+    },
+    {
+      name: "deleteBooking",
+      run: () =>
+        deleteBooking({ id: BOOKING_ID, organizationId: ORG }, HINTS, USER),
     },
   ])("$name refuses with 403 and commits nothing", async ({ run }) => {
     resetBookingWorld(fake, {

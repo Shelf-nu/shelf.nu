@@ -14325,7 +14325,8 @@ export async function cancelBooking({
   cancellationReason,
 }: Pick<Booking, "id" | "organizationId"> & {
   hints: ClientHint;
-  userId?: string;
+  /** The member cancelling; the draft rule is re-checked for them under the lock. */
+  userId: User["id"];
   cancellationReason?: string;
 }) {
   try {
@@ -14410,6 +14411,13 @@ export async function cancelBooking({
         }),
         [bookingFound]
       );
+      // The check above lets RESERVED to DRAFT through, so the draft rule is
+      // asked again here, under the same lock.
+      await assertNotOthersDraftUnderLock(tx, {
+        bookingId: bookingFound.id,
+        organizationId,
+        userId,
+      });
       // What this cancel hands back was decided from the slices read before
       // the transaction; refuse when one joined since.
       await assertNoSliceAddedSinceRead(tx, {
@@ -17562,16 +17570,18 @@ export async function assertBookingDeleteConfirmed({
  *
  * @param booking - Org-scoped booking identifier
  * @param hints - Client hints used to format email subject lines and times
- * @param userId - Optional editor user id, used to skip notifying the actor
+ * @param userId - The member deleting: the draft rule is re-checked for them
+ *          under the booking lock, and they are not notified of their own act
  * @returns The deleted booking row (with the includes needed for email
  *          rendering and the post-tx caller).
- * @throws {ShelfError} 404 if the booking does not exist; otherwise wraps any
- *          underlying Prisma/email failure.
+ * @throws {ShelfError} 404 if the booking does not exist; 403 when it is a
+ *          draft someone else created; otherwise wraps any underlying
+ *          Prisma/email failure.
  */
 export async function deleteBooking(
   booking: Pick<Booking, "id" | "organizationId">,
   hints: ClientHint,
-  userId?: string
+  userId: User["id"]
 ) {
   const { id, organizationId } = booking;
   const currentBooking = await db.booking.findUnique({
@@ -17636,6 +17646,12 @@ export async function deleteBooking(
      * atomicity rationale.
      */
     const b = await db.$transaction(async (tx) => {
+      // Locks the row, so the draft rule cannot change before the delete.
+      await assertNotOthersDraftUnderLock(tx, {
+        bookingId: id,
+        organizationId,
+        userId,
+      });
       const deleted = await tx.booking.delete({
         where: { id, organizationId },
         include: {
