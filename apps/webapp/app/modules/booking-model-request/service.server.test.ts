@@ -51,7 +51,7 @@ vitest.mock("~/modules/booking/request-change.server", () => ({
 }));
 
 // why: the draft re-check under the booking lock is a raw `SELECT ... FOR
-// UPDATE` with its own suite (`booking/utils.server.test.ts`). This suite's
+// UPDATE` with its own suite (`booking/utils.server.draft-lock.test.ts`). This suite's
 // raw-query stub routes several lock statements by their SQL, so here only
 // that every write runs the check, with the right booking and member, and
 // stops when it refuses.

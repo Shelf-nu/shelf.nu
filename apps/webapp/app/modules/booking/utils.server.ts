@@ -1117,10 +1117,12 @@ export async function lockBookingForStatusCheck(
  *
  * Routes check the draft rule (`isOthersDraft`) on a read before their write
  * transaction opens. A booking can still turn into a draft between that read
- * and the write (`revertBookingToDraft` moves RESERVED back to DRAFT), so every
+ * and the write (`revertBookingToDraft` moves RESERVED back to DRAFT), so a
  * service that writes to a booking a member chose by id re-reads the status
  * and creator here, under `FOR UPDATE`, inside its own transaction. The lock
  * is held until commit, so the answer cannot change before the write lands.
+ * A service whose locked status rule already refuses every draft (partial
+ * check-out, approve, extend) needs no second check.
  *
  * A missing or cross-org booking is left to the caller's own not-found
  * handling: this only ever refuses someone else's draft.

@@ -64,7 +64,7 @@ type BookingScope = {
    * Who makes the change. Raising an amount on an approved request clears
    * its approval unless this member may approve (`applyRequestGrowthRule`).
    */
-  actorUserId: string | null;
+  actorUserId: string;
   /** The booking's own window, or null for a dateless booking. */
   window: { from: Date; to: Date } | null;
 };
@@ -158,13 +158,11 @@ export async function setStandaloneBookedQuantitiesWithinTx(
     // Someone else's draft, decided under that lock: the caller's own check
     // ran before this transaction, when the booking may not yet have been a
     // draft.
-    if (actorUserId) {
-      await assertNotOthersDraftUnderLock(tx, {
-        bookingId,
-        organizationId,
-        userId: actorUserId,
-      });
-    }
+    await assertNotOthersDraftUnderLock(tx, {
+      bookingId,
+      organizationId,
+      userId: actorUserId,
+    });
   }
   const ordered = [...changes].sort((a, b) =>
     a.assetId.localeCompare(b.assetId)

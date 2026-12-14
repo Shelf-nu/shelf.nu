@@ -829,6 +829,26 @@ const mockCreateBookingParams = {
  * rows: each id maps to the user it is linked to, `null` for a non-registered
  * member. The booking services read the custodian user from this row.
  */
+/**
+ * Answers the booking row locks for a booking in `status` created by
+ * `creatorId`: the status lock reads `{ status }`, the draft re-check reads
+ * `{ status, creatorId }`.
+ *
+ * why: both are raw `SELECT ... FOR UPDATE` reads on one `$queryRaw` stub, so
+ * the answer is routed on the statement. Persistent, like the plain status
+ * answer it replaces; a case still queues its own `Once` answers first.
+ */
+function answerBookingLocks(status: BookingStatus, creatorId: string) {
+  vitest
+    .mocked(db.$queryRaw)
+    .mockImplementation(((strings: TemplateStringsArray) =>
+      Promise.resolve(
+        strings.join("").includes('"creatorId"')
+          ? [{ status, creatorId }]
+          : [{ status }]
+      )) as never);
+}
+
 function stubCustodianTeamMembers(
   userIdByTeamMember: Record<string, string | null>
 ) {
@@ -2501,10 +2521,9 @@ describe("updateBasicBooking", () => {
       "team-member-1": "user-1",
       "team-member-2": "user-2",
     });
-    // The row lock reads the booking as the tests' snapshot has it: a draft.
-    vitest
-      .mocked(db.$queryRaw)
-      .mockResolvedValue([{ status: BookingStatus.DRAFT }]);
+    // The row locks read the booking as the tests' snapshot has it: a draft,
+    // created by the member editing it.
+    answerBookingLocks(BookingStatus.DRAFT, "editor-1");
   });
 
   it("refuses a draft-only edit when the booking left DRAFT before the write", async () => {
@@ -2528,6 +2547,26 @@ describe("updateBasicBooking", () => {
     expect(db.booking.update).not.toHaveBeenCalled();
   });
 
+  it("refuses an edit once the booking has become someone else's draft", async () => {
+    expect.assertions(2);
+    // Read as RESERVED, then reverted to a draft another member created
+    // before the write locked the row.
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue({
+      id: "booking-1",
+      status: BookingStatus.RESERVED,
+      custodianUserId: "user-1",
+      name: "Old Name",
+      tags: [],
+    });
+    answerBookingLocks(BookingStatus.DRAFT, "someone-else");
+
+    await expect(
+      updateBasicBooking(mockUpdateBookingParams)
+    ).rejects.toMatchObject({ status: 403 });
+    expect(db.booking.update).not.toHaveBeenCalled();
+  });
+
   const mockUpdateBookingParams = {
     id: "booking-1",
     organizationId: "org-1",
@@ -2537,6 +2576,7 @@ describe("updateBasicBooking", () => {
     to: new Date("2024-02-01T17:00:00Z"),
     custodianTeamMemberId: "team-member-2",
     tags: [{ id: "tag-1" }, { id: "tag-2" }],
+    userId: "editor-1",
   };
 
   it("cannot be used to inject a Markdoc tag via the booking name", async () => {
@@ -3312,6 +3352,7 @@ describe("updateBookingAssets", () => {
     organizationId: "org-1",
     assetIds: ["asset-1", "asset-2"],
     access: accessFor([OrganizationRoles.ADMIN]),
+    userId: "user-1",
   };
 
   it("should update booking assets successfully for DRAFT booking", async () => {
@@ -3576,6 +3617,7 @@ describe("updateBookingAssets", () => {
       id: "booking-1",
       organizationId: "org-1",
       access: accessFor([OrganizationRoles.ADMIN]),
+      userId: "user-1",
       // No standalone assets — this mirrors a kit-add submission.
       assetIds: [] as string[],
       // `kitIds` is always passed on the kit-add path; it skips the
@@ -3721,6 +3763,7 @@ describe("updateBookingAssets", () => {
       access: accessFor([OrganizationRoles.ADMIN]),
       assetIds: [QT_ASSET_ID],
       quantities: { [QT_ASSET_ID]: 7 },
+      userId: "user-1",
     };
 
     /**
@@ -4374,9 +4417,9 @@ describe("reserveBooking", () => {
     db.bookingAsset.findFirst.mockResolvedValue(null);
     //@ts-expect-error missing vitest type
     db.bookingModelRequest.count.mockResolvedValue(1);
-    // The row lock reads the booking still DRAFT: nothing reserved it since.
-    //@ts-expect-error missing vitest type
-    db.$queryRaw.mockResolvedValue([{ status: "DRAFT" }]);
+    // The row locks read the booking still DRAFT, nothing reserved it since,
+    // and created by the member reserving it.
+    answerBookingLocks(BookingStatus.DRAFT, "user-1");
     stubCustodianTeamMembers({ "team-1": "user-1" });
   });
 
@@ -4451,6 +4494,7 @@ describe("reserveBooking", () => {
     alertsOrgOnReservation: false,
     actorApprovalSetting: "none" as const,
     tags: [],
+    userId: "user-1",
   };
 
   /**
@@ -4597,6 +4641,8 @@ describe("reserveBooking", () => {
 
       it("lands a Base reservation as a pending request", async () => {
         // why: the actor's role picks the switch; Base is gated here.
+        // The draft being reserved is the actor's own.
+        answerBookingLocks(BookingStatus.DRAFT, "user-2");
         await reserveBooking({
           ...mockReserveParams,
           alertsOrgOnReservation: true,
@@ -4638,6 +4684,8 @@ describe("reserveBooking", () => {
           requireApprovalForSelfService: fresh.requireApprovalForSelfService,
         });
 
+        // The draft being reserved is the actor's own.
+        answerBookingLocks(BookingStatus.DRAFT, "user-2");
         await reserveBooking({
           ...mockReserveParams,
           alertsOrgOnReservation: true,
@@ -4658,6 +4706,8 @@ describe("reserveBooking", () => {
       });
 
       it("approves an administrator's own reservation in the same write", async () => {
+        // The draft being reserved is the actor's own.
+        answerBookingLocks(BookingStatus.DRAFT, "admin-1");
         await reserveBooking({
           ...mockReserveParams,
           alertsOrgOnReservation: false,
@@ -4693,6 +4743,8 @@ describe("reserveBooking", () => {
           requireApprovalForSelfService: false,
         });
 
+        // The draft being reserved is the actor's own.
+        answerBookingLocks(BookingStatus.DRAFT, "user-2");
         await reserveBooking({
           ...mockReserveParams,
           alertsOrgOnReservation: true,
@@ -5830,6 +5882,7 @@ describe("checkoutBooking", () => {
     hints: mockClientHints,
     from: futureFromDate,
     to: futureToDate,
+    userId: "user-1",
   };
 
   it("aborts checkout and performs no writes when an attached asset is not in the caller's org", async () => {
@@ -10455,6 +10508,25 @@ describe("archiveBooking", () => {
       },
       data: { status: BookingStatus.ARCHIVED, archivedWithoutCheckin: true },
     });
+  });
+
+  it("refuses a discard that names no member", async () => {
+    expect.assertions(2);
+
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue({
+      ...mockBookingData,
+      status: BookingStatus.DRAFT,
+    });
+
+    await expect(
+      archiveBooking({
+        id: "booking-1",
+        organizationId: "org-1",
+        discardDraft: true,
+      })
+    ).rejects.toMatchObject({ status: 403 });
+    expect(db.booking.update).not.toHaveBeenCalled();
   });
 
   it("refuses to discard a draft someone else created", async () => {
@@ -15631,6 +15703,23 @@ describe("removeAssets", () => {
       userId: "user-1",
       organizationId: "org-1",
     };
+
+    it("refuses once the booking has become someone else's draft", async () => {
+      expect.assertions(2);
+      nothingRemains(BookingStatus.DRAFT);
+      // why: the draft re-check is the one raw read here; answered once with
+      // a draft another member created.
+      vitest
+        .mocked(db.$queryRaw)
+        .mockResolvedValueOnce([
+          { status: BookingStatus.DRAFT, creatorId: "someone-else" },
+        ] as never);
+
+      await expect(
+        removeAssets({ booking: emptyingBooking, ...baseArgs })
+      ).rejects.toMatchObject({ status: 403 });
+      expect(db.bookingAsset.deleteMany).not.toHaveBeenCalled();
+    });
 
     it("refuses when the booking is RESERVED", async () => {
       expect.assertions(1);
@@ -26350,6 +26439,7 @@ describe("model reservation guard — write paths", () => {
       alertsOrgOnReservation: false,
       actorApprovalSetting: "none" as const,
       tags: [],
+      userId: "user-1",
     };
 
     /** A draft holding one standalone unit and one kit-driven unit. */

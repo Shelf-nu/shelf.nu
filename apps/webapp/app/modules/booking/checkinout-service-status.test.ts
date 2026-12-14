@@ -82,9 +82,16 @@ const h = vi.hoisted(() => {
     {
       get(_target, prop) {
         if (typeof prop !== "string" || prop === "then") return undefined;
-        // The locked in-transaction status read (`lockBookingForStatusCheck`).
+        // The locked in-transaction reads: the status
+        // (`lockBookingForStatusCheck`) and the draft re-check's creator.
         if (prop === "$queryRaw") {
-          return () => Promise.resolve([{ status: state.booking?.status }]);
+          return () =>
+            Promise.resolve([
+              {
+                status: state.booking?.status,
+                creatorId: state.booking?.creatorId,
+              },
+            ]);
         }
         if (prop === "$transaction") {
           return (work: unknown) =>

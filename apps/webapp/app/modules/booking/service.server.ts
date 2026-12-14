@@ -1857,7 +1857,11 @@ export async function updateBasicBooking({
 > &
   Pick<Booking, "id" | "organizationId"> & {
     tags: { id: string }[];
-    userId?: User["id"];
+    /**
+     * The member making the edit. Someone else's draft is refused under the
+     * booking lock.
+     */
+    userId: User["id"];
     hints?: ClientHint;
   }) {
   try {
@@ -2024,6 +2028,14 @@ export async function updateBasicBooking({
     }
 
     const updatedBooking = await db.$transaction(async (tx) => {
+      // Someone else's draft, decided under the booking row lock this takes:
+      // the read above ran before the booking may have become a draft, and
+      // every field this writes is out of reach on someone else's draft.
+      await assertNotOthersDraftUnderLock(tx, {
+        bookingId: booking.id,
+        organizationId,
+        userId,
+      });
       // Dates and custodian are written only on a draft, decided from the read
       // above. Decided again on the locked row: a booking reserved (and maybe
       // approved) since then keeps the dates and custodian it was approved for.
@@ -2487,7 +2499,11 @@ export async function reserveBooking({
      */
     actorApprovalSetting: RolePolicy["bookings"]["approvalSetting"] | null;
     tags: { id: string }[];
-    userId?: User["id"];
+    /**
+     * The member reserving. Someone else's draft is refused under the booking
+     * lock.
+     */
+    userId: User["id"];
     /**
      * The caller's `access.bookings.seeAll`. A model-pool refusal names other
      * members' bookings only when it is true; absent means they stay unnamed.
@@ -2824,6 +2840,12 @@ export async function reserveBooking({
           additionalData: { bookingId: id, status: lockedStatus },
         });
       }
+      // Only the creator reserves a draft, decided under the same lock.
+      await assertNotOthersDraftUnderLock(tx, {
+        bookingId: id,
+        organizationId,
+        userId,
+      });
 
       /**
        * Eligibility, re-read through `tx` immediately before the status write.
@@ -4744,7 +4766,11 @@ export async function checkoutBooking({
   newEndDate?: Date | null;
   from?: Date | null;
   to?: Date | null;
-  userId?: string;
+  /**
+   * The member checking out. Someone else's draft is refused under the
+   * booking lock.
+   */
+  userId: string;
   /**
    * How and from where the check-out was made. Recorded on every
    * `BOOKING_CHECKED_OUT` event and said on the booking's activity line. The
@@ -5115,6 +5141,12 @@ export async function checkoutBooking({
           status: lockedStatus,
           operation: "check out",
           bookingId: id,
+        });
+        // Someone else's draft, decided under the same lock.
+        await assertNotOthersDraftUnderLock(tx, {
+          bookingId: id,
+          organizationId,
+          userId,
         });
 
         // An expired reservation re-dated to a new end later than the approved
@@ -5656,6 +5688,12 @@ export async function fulfilModelRequestsAndCheckout({
           bookingId,
           organizationId
         );
+        // Someone else's draft, decided under the same lock.
+        await assertNotOthersDraftUnderLock(tx, {
+          bookingId,
+          organizationId,
+          userId,
+        });
         // A pending request is refused under the lock, before the scan below
         // adds anything.
         await assertRequestApprovedWithinTx(tx, {
@@ -14118,7 +14156,8 @@ function assertBookingsUnchangedSinceRead(
  * @param args.discardDraft - Accept a DRAFT and nothing else
  * @returns The archived booking
  * @throws {ShelfError} 404 when the booking is not in the workspace, 400 when
- *   its status cannot be archived through this entry point
+ *   its status cannot be archived through this entry point, 403 when a
+ *   discard targets a draft someone else created (or names no member)
  */
 export async function archiveBooking({
   id,
@@ -14126,6 +14165,10 @@ export async function archiveBooking({
   userId,
   discardDraft = false,
 }: Pick<Booking, "id" | "organizationId"> & {
+  /**
+   * The member archiving. Required for a discard: only the creator discards
+   * a draft, and a discard without a member is refused.
+   */
   userId?: string;
   discardDraft?: boolean;
 }) {
@@ -14170,10 +14213,11 @@ export async function archiveBooking({
           message: "Only draft bookings can be discarded.",
         });
       }
-      // Someone else's draft is out of reach for every role. The write below
-      // also matches on the creator, so the check and the write cannot be
-      // split by a status change in between.
-      if (userId && isOthersDraft({ booking, userId })) {
+      // Someone else's draft is out of reach for every role, and a discard
+      // with no member cannot show it is the creator's. The write below also
+      // matches on the creator, so the check and the write cannot be split by
+      // a status change in between.
+      if (!userId || isOthersDraft({ booking, userId })) {
         throw new ShelfError({
           cause: null,
           label,
@@ -14217,7 +14261,7 @@ export async function archiveBooking({
           id: booking.id,
           status: booking.status,
           // A discard archives only the caller's own draft.
-          ...(discardDraft && userId ? { creatorId: userId } : {}),
+          ...(discardDraft ? { creatorId: userId } : {}),
         },
         data: {
           status: BookingStatus.ARCHIVED,
@@ -16864,6 +16908,12 @@ export async function removeAssets({
       // the transaction, so the booking row is locked before any slice, the
       // same order a check-out takes them in.
       await touchBookingVersion(tx, { bookingId: id, organizationId });
+      // Someone else's draft, decided under that lock.
+      await assertNotOthersDraftUnderLock(tx, {
+        bookingId: id,
+        organizationId,
+        userId,
+      });
 
       // Read the source booking's status under the SAME tx snapshot used by
       // `bookingAsset.deleteMany` below. Doing it inside the tx removes the
@@ -20477,6 +20527,12 @@ async function addScannedAssetsToBookingWithinTx(
     status: scanTargetStatus,
     operation: "add scanned items to",
     bookingId,
+  });
+  // Someone else's draft, decided under the same lock.
+  await assertNotOthersDraftUnderLock(tx, {
+    bookingId,
+    organizationId,
+    userId,
   });
   if (callerAccess) {
     assertCanAddBookingItems({
