@@ -17,7 +17,6 @@ import {
   MOBILE_OUT_OF_SERVICE_STATUS,
   mobileOutOfServiceRefusalFrom,
 } from "~/modules/api/mobile-out-of-service.server";
-import { isOthersDraft } from "~/modules/booking/draft-visibility";
 import {
   assertBookingDeparturesAreInService,
   getBookingFlags,
@@ -25,6 +24,7 @@ import {
 } from "~/modules/booking/service.server";
 import { getBookingSettingsForOrganization } from "~/modules/booking-settings/service.server";
 import { getWorkingHoursForOrganization } from "~/modules/working-hours/service.server";
+import { canWriteBooking } from "~/utils/bookings";
 import { getClientHint, type ClientHint } from "~/utils/client-hints";
 import { DATE_TIME_FORMAT } from "~/utils/constants";
 import { isValidTimeZone } from "~/utils/date-format";
@@ -126,13 +126,11 @@ export async function action({ request }: ActionFunctionArgs) {
       );
     }
 
-    // Someone else's draft is out of reach for every role. Otherwise a caller
-    // who does not write every booking may only reserve bookings they are the
-    // custodian of.
-    if (
-      isOthersDraft({ booking, userId: user.id }) ||
-      (!access.bookings.writeAll && booking.custodianUserId !== user.id)
-    ) {
+    // The booking write rule, as on web: someone else's draft is out of reach
+    // for every role, and a caller who does not write every booking may only
+    // reserve one they created or hold. The service asks it again under the
+    // booking lock.
+    if (!canWriteBooking({ booking, userId: user.id, access })) {
       throw new ShelfError({
         cause: null,
         message: "You can only reserve your own bookings.",

@@ -169,7 +169,9 @@ describe("POST/DELETE /api/mobile/bookings/:bookingId/model-requests", () => {
       quantity: 3,
       organizationId: ORG_ID,
       userId: CALLER_ID,
-      access: expect.objectContaining({ bookings: expect.any(Object) }),
+      access: expect.objectContaining({
+        bookings: expect.objectContaining({ writeAll: false }),
+      }),
     });
   });
 
@@ -230,7 +232,9 @@ describe("POST/DELETE /api/mobile/bookings/:bookingId/model-requests", () => {
       assetModelId: MODEL_ID,
       organizationId: ORG_ID,
       userId: CALLER_ID,
-      access: expect.objectContaining({ bookings: expect.any(Object) }),
+      access: expect.objectContaining({
+        bookings: expect.objectContaining({ writeAll: true }),
+      }),
     });
     expect(upsertMock).not.toHaveBeenCalled();
   });

@@ -65,6 +65,7 @@ import {
   getOutOfServiceKitMembersStillToGoOut,
   partialCheckoutBooking,
   processBooking,
+  removeAssets,
   reserveBooking,
   updateBookingAssets,
 } from "~/modules/booking/service.server";
@@ -797,12 +798,41 @@ describe("a restricted member who no longer holds the booking is refused under t
           BASE
         ),
     },
+    {
+      name: "removeAssets",
+      run: () =>
+        removeAssets({
+          access: BASE,
+          booking: { id: BOOKING_ID, assetIds: [SAW] },
+          firstName: "Ada",
+          lastName: "Lovelace",
+          displayName: null,
+          userId: USER,
+          assets: [{ id: SAW, title: "Saw" }],
+          organizationId: ORG,
+        }),
+    },
+    {
+      // Fulfil and check out skips the add rule (`access: null`); the write
+      // rule still runs, on the member's own access.
+      name: "addScannedAssetsToBooking",
+      run: () =>
+        addScannedAssetsToBooking({
+          assetIds: [DRILL],
+          kitIds: [],
+          bookingId: BOOKING_ID,
+          organizationId: ORG,
+          userId: USER,
+          access: null,
+          actorAccess: BASE,
+        }),
+    },
   ])("$name refuses with 403 and commits nothing", async ({ run }) => {
     resetBookingWorld(fake, {
       status: "RESERVED",
       creatorId: SOMEONE_ELSE,
       custodianUserId: SOMEONE_ELSE,
-      assets: [saw],
+      assets: [drill(false), saw],
       slices: [{ assetId: SAW }],
     });
 

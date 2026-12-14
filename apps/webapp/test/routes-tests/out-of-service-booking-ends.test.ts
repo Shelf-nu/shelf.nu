@@ -353,6 +353,7 @@ const ROWS: Row[] = [
       revertBookingToDraft({
         id: BOOKING_ID,
         organizationId: ORG,
+        access: ADMIN,
         userId: USER,
         hints: HINTS,
       }),

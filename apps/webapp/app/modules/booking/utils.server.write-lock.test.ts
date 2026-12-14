@@ -1,6 +1,7 @@
 /**
- * Tests for {@link assertCanWriteBookingUnderLock}: the booking write rule
- * (`canWriteBooking`) re-read under the booking row lock inside a write
+ * Tests for {@link assertCanWriteBookingUnderLock} and its bulk twin
+ * {@link assertCanWriteBookingsUnderLock}: the booking write rule
+ * (`canWriteBooking`) re-read under the booking row locks inside a write
  * transaction.
  *
  * @see {@link file://./utils.server.ts}
@@ -9,7 +10,10 @@
 import { BookingStatus, OrganizationRoles } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
 import { accessFor } from "@helpers/role-access";
-import { assertCanWriteBookingUnderLock } from "./utils.server";
+import {
+  assertCanWriteBookingUnderLock,
+  assertCanWriteBookingsUnderLock,
+} from "./utils.server";
 
 /**
  * A transaction client whose raw query returns `rows`.
@@ -125,5 +129,76 @@ describe("assertCanWriteBookingUnderLock", () => {
     expect(sql).toContain('"organizationId"');
     expect(sql).toContain("FOR UPDATE");
     expect(values).toEqual(["booking-1", "org-1"]);
+  });
+});
+
+describe("assertCanWriteBookingsUnderLock", () => {
+  const BULK = {
+    bookingIds: ["booking-2", "booking-1"],
+    organizationId: "org-1",
+    userId: "user-1",
+  };
+
+  it("refuses the whole action when one locked booking changed hands", async () => {
+    const tx = txReturning([
+      { id: "booking-1", ...row({ creatorId: "user-1" }) },
+      { id: "booking-2", ...row({}) },
+    ]);
+
+    await expect(
+      assertCanWriteBookingsUnderLock(tx, { ...BULK, access: BASE })
+    ).rejects.toMatchObject({
+      status: 403,
+      additionalData: { bookingIds: ["booking-2"] },
+    });
+  });
+
+  it("refuses someone else's draft even to a role that writes every booking", async () => {
+    const tx = txReturning([
+      { id: "booking-1", ...row({ status: BookingStatus.DRAFT }) },
+    ]);
+
+    await expect(
+      assertCanWriteBookingsUnderLock(tx, { ...BULK, access: ADMIN })
+    ).rejects.toMatchObject({
+      status: 403,
+      message: "One of these bookings is a draft someone else created.",
+    });
+  });
+
+  it("lets a restricted member through when they created or hold every booking", async () => {
+    const tx = txReturning([
+      { id: "booking-1", ...row({ creatorId: "user-1" }) },
+      { id: "booking-2", ...row({ custodianUserId: "user-1" }) },
+    ]);
+
+    await expect(
+      assertCanWriteBookingsUnderLock(tx, { ...BULK, access: BASE })
+    ).resolves.toBeUndefined();
+  });
+
+  it("locks every booking in byte order, scoped to the workspace", async () => {
+    const tx = txReturning([]);
+
+    await assertCanWriteBookingsUnderLock(tx, { ...BULK, access: BASE });
+
+    const [strings] = tx.$queryRaw.mock.calls[0];
+    const sql = (strings as string[]).join("?");
+    expect(sql).toContain('"custodianUserId"');
+    expect(sql).toContain('"organizationId"');
+    expect(sql).toContain('ORDER BY id COLLATE "C"');
+    expect(sql).toContain("FOR UPDATE");
+  });
+
+  it("sends no query for an empty selection", async () => {
+    const tx = txReturning([]);
+
+    await assertCanWriteBookingsUnderLock(tx, {
+      ...BULK,
+      bookingIds: [],
+      access: BASE,
+    });
+
+    expect(tx.$queryRaw).not.toHaveBeenCalled();
   });
 });

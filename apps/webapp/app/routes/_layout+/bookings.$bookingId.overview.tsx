@@ -2385,6 +2385,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           userId,
           hints: getClientHint(request),
           reason: revertReason,
+          access,
         });
 
         sendNotification({

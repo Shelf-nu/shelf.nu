@@ -201,6 +201,29 @@ vitest.mock("~/modules/booking-note/service.server", () => ({
  * same raw-query stub the suite routes by statement.
  */
 function answerBookingAsOthersDraft() {
+  answerBookingWriteLockWith({ status: "DRAFT", creatorId: "someone-else" });
+}
+
+/**
+ * Answers the write-rule re-check with a reservation another member created
+ * and holds: a restricted member who passed the route's ownership check on an
+ * earlier read no longer owns it.
+ *
+ * why: as {@link answerBookingAsOthersDraft}, only the locked row is staged.
+ */
+function answerBookingAsHeldBySomeoneElse() {
+  answerBookingWriteLockWith({
+    status: "RESERVED",
+    creatorId: "someone-else",
+    custodianUserId: "someone-else",
+  });
+}
+
+/**
+ * Routes the raw read naming `"creatorId"` (the write-rule lock) to `row`,
+ * and every other raw statement to what the test already staged.
+ */
+function answerBookingWriteLockWith(row: Record<string, unknown>) {
   const staged = vitest.mocked(db.$queryRaw).getMockImplementation();
   vitest
     .mocked(db.$queryRaw)
@@ -209,7 +232,7 @@ function answerBookingAsOthersDraft() {
       ...values: unknown[]
     ) =>
       Array.isArray(strings) && strings.join("").includes('"creatorId"')
-        ? Promise.resolve([{ status: "DRAFT", creatorId: "someone-else" }])
+        ? Promise.resolve([row])
         : staged
         ? (staged as (...args: unknown[]) => unknown)(strings, ...values)
         : Promise.resolve([])) as never);
@@ -1313,6 +1336,26 @@ describe("upsertBookingModelRequest", () => {
     ).rejects.toMatchObject({
       status: 403,
       message: "This booking is a draft someone else created.",
+    });
+
+    expect(db.bookingModelRequest.upsert).not.toHaveBeenCalled();
+  });
+
+  it("stops before writing when a restricted member no longer holds the booking under the lock", async () => {
+    answerBookingAsHeldBySomeoneElse();
+
+    await expect(
+      upsertBookingModelRequest({
+        bookingId: BOOKING_ID,
+        assetModelId: MODEL_ID,
+        quantity: 1,
+        organizationId: ORG_ID,
+        userId: USER_ID,
+        access: accessFor([OrganizationRoles.BASE]),
+      })
+    ).rejects.toMatchObject({
+      status: 403,
+      message: "You can only change bookings you created or hold.",
     });
 
     expect(db.bookingModelRequest.upsert).not.toHaveBeenCalled();

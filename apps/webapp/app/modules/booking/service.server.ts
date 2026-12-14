@@ -355,6 +355,7 @@ import {
   assertBulkSelectionWithinOwnership,
   createBookingConflictConditions,
   assertCanWriteBookingUnderLock,
+  assertCanWriteBookingsUnderLock,
   lockBookingForStatusCheck,
   touchBookingVersion,
   getBookingOwnershipScope,
@@ -14977,8 +14978,14 @@ export async function revertBookingToDraft({
   userId,
   hints,
   reason,
+  access,
 }: Pick<Booking, "id" | "organizationId"> & {
   userId?: User["id"];
+  /**
+   * The acting member's access. A member who does not write every booking may
+   * revert only one they created or hold, decided by the guarded write below.
+   */
+  access: RoleAccess;
   /** Acting user's client hints, the fallback prefs for the notification emails. */
   hints: ClientHint;
   /**
@@ -15020,11 +15027,20 @@ export async function revertBookingToDraft({
      * and the revert is refused, instead of pulling an archived or checked-out
      * booking back to DRAFT (where its `archivedWithoutCheckin` flag would
      * linger on a booking that later goes out).
+     *
+     * The ownership scope rides in the same WHERE, which Postgres re-evaluates
+     * on the locked row: a reservation that changed hands since the route's
+     * ownership check matches no row and is refused the same way.
      */
+    const ownership = getBookingOwnershipScope({ access, userId });
     const draftBooking = await db.booking
       .update({
         // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: booking id already org-checked via findUniqueOrThrow({where:{id,organizationId}}) above; this is the write on that same proven id
-        where: { id: booking.id, status: BookingStatus.RESERVED },
+        where: {
+          id: booking.id,
+          status: BookingStatus.RESERVED,
+          ...(ownership ? { AND: [ownership] } : {}),
+        },
         // Clear any earlier approval: a reverted request must be re-approved
         // after it is edited and re-reserved.
         data: {
@@ -15043,7 +15059,7 @@ export async function revertBookingToDraft({
             cause: null,
             label,
             message:
-              "This booking's status changed before it could be reverted to draft. Please refresh and try again.",
+              "This booking changed before it could be reverted to draft. Please refresh and try again.",
             status: 400,
             shouldBeCaptured: false,
             additionalData: { id, organizationId },
@@ -17639,8 +17655,9 @@ export async function assertBookingDeleteConfirmed({
  * @returns The deleted booking row (with the includes needed for email
  *          rendering and the post-tx caller).
  * @throws {ShelfError} 404 if the booking does not exist; 403 when it is a
- *          draft someone else created; otherwise wraps any underlying
- *          Prisma/email failure.
+ *          draft someone else created, or a booking a member without
+ *          `bookings.writeAll` neither created nor holds; otherwise wraps any
+ *          underlying Prisma/email failure.
  */
 export async function deleteBooking(
   booking: Pick<Booking, "id" | "organizationId">,
@@ -19495,6 +19512,14 @@ export async function bulkDeleteBookings({
         }),
         bookings
       );
+      // The selection was scoped by ownership on the read above; the write
+      // rule is asked again on the locked rows.
+      await assertCanWriteBookingsUnderLock(tx, {
+        bookingIds: bookings.map((booking) => booking.id),
+        organizationId,
+        userId,
+        access,
+      });
       // What this delete hands back and notes was decided from the slices
       // read before the transaction; refuse when one joined since.
       await assertNoSliceAddedSinceRead(tx, {
@@ -19759,6 +19784,12 @@ export async function bulkArchiveBookings({
       .filter((b) => b.status === BookingStatus.COMPLETE)
       .map((b) => b.id);
 
+    // The selection was scoped by ownership on the read above. Each update
+    // repeats that scope in its WHERE, which Postgres re-evaluates on the
+    // locked row, so a reservation that changed hands since is skipped.
+    const ownership = getBookingOwnershipScope({ access, userId });
+    const ownershipWhere = ownership ? { AND: [ownership] } : {};
+
     let archivedCompleteCount = 0;
     if (completeIds.length > 0) {
       const { count } = await db.booking.updateMany({
@@ -19768,6 +19799,7 @@ export async function bulkArchiveBookings({
           id: { in: completeIds },
           organizationId,
           status: BookingStatus.COMPLETE,
+          ...ownershipWhere,
         },
         data: { status: BookingStatus.ARCHIVED },
       });
@@ -19784,6 +19816,7 @@ export async function bulkArchiveBookings({
           id: { in: reservedIds },
           organizationId,
           status: BookingStatus.RESERVED,
+          ...ownershipWhere,
         },
         data: { status: BookingStatus.ARCHIVED, archivedWithoutCheckin: true },
       });
@@ -19793,8 +19826,8 @@ export async function bulkArchiveBookings({
     /**
      * Reconcile the follow-up writes (activity events, transition notes,
      * scheduler cleanup) against the rows the status-guarded updateMany
-     * ACTUALLY flipped — not the rows originally fetched. If a booking's status
-     * changed between the findMany and the guarded write (e.g. a RESERVED
+     * ACTUALLY flipped, not the rows originally fetched. If a booking's status
+     * (or its owner) changed between the findMany and the guarded write (e.g. a RESERVED
      * booking was checked out mid-batch), its row is skipped by the guard;
      * without this we'd log a phantom "archived" note + BOOKING_ARCHIVED event
      * for a booking that is still ONGOING, and cancel a scheduler it still
@@ -20027,13 +20060,35 @@ export async function bulkCancelBookings({
     await db.$transaction(async (tx) => {
       // The lock order (`out-of-service-guard.server.ts`) before the first
       // write: the bookings, then the kits and assets they hand back.
-      assertBookingsUnchangedSinceRead(
-        await lockBookingsForUpdate(tx, {
-          bookingIds: bookings.map((b) => b.id),
-          organizationId,
-        }),
-        bookings
-      );
+      const lockedStatusById = await lockBookingsForUpdate(tx, {
+        bookingIds: bookings.map((b) => b.id),
+        organizationId,
+      });
+      assertBookingsUnchangedSinceRead(lockedStatusById, bookings);
+      // The statuses a cancel refuses, and the write rule, are asked again on
+      // the locked rows: a reservation can go back to DRAFT, or change hands,
+      // after the read above.
+      if (
+        [...lockedStatusById.values()].some((status) =>
+          unavailableBookingStatus.includes(status)
+        )
+      ) {
+        throw new ShelfError({
+          cause: null,
+          label,
+          message:
+            "A booking changed while this was being saved. Please refresh the page and try again.",
+          status: 400,
+          shouldBeCaptured: false,
+          additionalData: { bookingIds: bookings.map((b) => b.id) },
+        });
+      }
+      await assertCanWriteBookingsUnderLock(tx, {
+        bookingIds: bookings.map((b) => b.id),
+        organizationId,
+        userId,
+        access,
+      });
       // What this cancel hands back and notes was decided from the slices
       // read before the transaction; refuse when one joined since.
       await assertNoSliceAddedSinceRead(tx, {
@@ -21510,7 +21565,9 @@ export async function addScannedAssetsToBooking({
 }) {
   try {
     // The write rule needs an access to ask; with none there is nobody to
-    // decide for, so the add is refused rather than left unchecked.
+    // decide for, so the add is refused rather than left unchecked. Only a
+    // caller that passes neither reaches this, which is a coding mistake, so
+    // it is captured rather than shown as a permission refusal.
     const writeAccess = actorAccess ?? access;
     if (!writeAccess) {
       throw new ShelfError({
@@ -21518,8 +21575,8 @@ export async function addScannedAssetsToBooking({
         label,
         message: "Cannot tell whether you may change this booking.",
         additionalData: { bookingId, userId },
-        status: 403,
-        shouldBeCaptured: false,
+        status: 500,
+        shouldBeCaptured: true,
       });
     }
 

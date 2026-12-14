@@ -11480,7 +11480,9 @@ describe("duplicateBooking", () => {
       bookingId: "booking-2",
       organizationId: "org-1",
       userId: "user-1",
-      access: expect.objectContaining({ bookings: expect.any(Object) }),
+      access: expect.objectContaining({
+        bookings: expect.objectContaining({ writeAll: true }),
+      }),
       requested: [
         { assetModelId: "model-camera", assetModelName: "Camera", quantity: 4 },
       ],
@@ -12748,6 +12750,7 @@ describe("revertBookingToDraft", () => {
     const result = await revertBookingToDraft({
       id: "booking-1",
       organizationId: "org-1",
+      access: ADMIN_ACCESS,
       hints: mockClientHints,
     });
 
@@ -12765,6 +12768,43 @@ describe("revertBookingToDraft", () => {
       include: expect.any(Object),
     });
     expect(result).toEqual(draftBooking);
+  });
+
+  it("guards a restricted member's revert on owning the booking at the write", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue({
+      ...mockBookingData,
+      status: BookingStatus.RESERVED,
+      bookingAssets: [],
+    });
+    //@ts-expect-error missing vitest type
+    db.booking.update.mockResolvedValue({
+      ...mockBookingData,
+      status: BookingStatus.DRAFT,
+      bookingAssets: [],
+    });
+
+    await revertBookingToDraft({
+      id: "booking-1",
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.BASE]),
+      hints: mockClientHints,
+    });
+
+    // The ownership scope rides in the guarded WHERE, so a reservation that
+    // changed hands after the route's check matches no row.
+    expect(db.booking.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id: "booking-1",
+          status: BookingStatus.RESERVED,
+          AND: [
+            { OR: [{ creatorId: "user-1" }, { custodianUserId: "user-1" }] },
+          ],
+        },
+      })
+    );
   });
 
   describe("activity note for a request sent back", () => {
@@ -12803,6 +12843,7 @@ describe("revertBookingToDraft", () => {
       await revertBookingToDraft({
         id: "booking-1",
         organizationId: "org-1",
+        access: ADMIN_ACCESS,
         userId: "admin-1",
         hints: mockClientHints,
       });
@@ -12848,11 +12889,12 @@ describe("revertBookingToDraft", () => {
       revertBookingToDraft({
         id: "booking-1",
         organizationId: "org-1",
+        access: ADMIN_ACCESS,
         hints: mockClientHints,
       })
     ).rejects.toMatchObject({
       status: 400,
-      message: expect.stringContaining("status changed"),
+      message: expect.stringContaining("changed before it could be reverted"),
     });
   });
 
@@ -12871,6 +12913,7 @@ describe("revertBookingToDraft", () => {
       await revertBookingToDraft({
         id: "booking-1",
         organizationId: "org-1",
+        access: ADMIN_ACCESS,
         hints: mockClientHints,
       });
     } catch (error) {
@@ -12940,6 +12983,7 @@ describe("revertBookingToDraft", () => {
     await revertBookingToDraft({
       id: "booking-1",
       organizationId: "org-1",
+      access: ADMIN_ACCESS,
       userId: "admin-1",
       hints: mockClientHints,
     });
@@ -13010,6 +13054,7 @@ describe("revertBookingToDraft", () => {
     await revertBookingToDraft({
       id: "booking-1",
       organizationId: "org-1",
+      access: ADMIN_ACCESS,
       userId: "admin-1",
       hints: mockClientHints,
       reason: "Pick a shorter slot, the camera is booked after 15:00",
@@ -21725,6 +21770,141 @@ describe("bulkArchiveBookings", () => {
   });
 });
 
+/**
+ * Answers the booking row locks a bulk end takes: the status lock reads
+ * `status` as given, and the write-rule lock (the query naming "creatorId")
+ * reads a row someone else created and holds.
+ *
+ * why: both are raw `SELECT ... FOR UPDATE` statements on the one `$queryRaw`
+ * stub; each case states what the locked rows hold at write time.
+ */
+function lockedBookingsHeldBySomeoneElse(id: string, status: BookingStatus) {
+  vitest.mocked(db.$queryRaw).mockImplementation(((strings: string[]) => {
+    const sql = strings.join("?");
+    if (!sql.includes('FROM "Booking"')) return Promise.resolve([]);
+    return Promise.resolve(
+      sql.includes('"creatorId"')
+        ? [
+            {
+              id,
+              status,
+              creatorId: "someone-else",
+              custodianUserId: "someone-else",
+            },
+          ]
+        : [{ id, status }]
+    );
+  }) as never);
+}
+
+/** A reservation, as a restricted member's scoped bulk read returns it. */
+function heldReservation(id: string) {
+  return {
+    id,
+    name: id,
+    status: BookingStatus.RESERVED,
+    custodianUserId: "user-1",
+    activeSchedulerReference: null,
+    bookingAssets: [],
+    from: new Date("2025-01-01T09:00:00Z"),
+    to: new Date("2025-01-02T17:00:00Z"),
+    organization: { customEmailFooter: null },
+    custodianUser: null,
+    custodianTeamMember: null,
+    _count: { bookingAssets: 0 },
+  };
+}
+
+describe("bulk ends re-ask the write rule on the locked rows", () => {
+  afterEach(() => {
+    vitest.mocked(db.$queryRaw).mockResolvedValue([{ status: "ONGOING" }]);
+  });
+
+  it("bulk cancel refuses a reservation that changed hands since the read", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([heldReservation("bk-1")]);
+    lockedBookingsHeldBySomeoneElse("bk-1", BookingStatus.RESERVED);
+
+    await expect(
+      bulkCancelBookings({
+        bookingIds: ["bk-1"],
+        organizationId: "org-1",
+        userId: "user-1",
+        access: accessFor([OrganizationRoles.SELF_SERVICE]),
+        hints: mockClientHints,
+      })
+    ).rejects.toMatchObject({ status: 403 });
+    expect(db.booking.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("bulk cancel refuses a reservation sent back to draft since the read", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([heldReservation("bk-1")]);
+    vitest
+      .mocked(db.$queryRaw)
+      .mockResolvedValue([{ id: "bk-1", status: BookingStatus.DRAFT }]);
+
+    await expect(
+      bulkCancelBookings({
+        bookingIds: ["bk-1"],
+        organizationId: "org-1",
+        userId: "user-1",
+        access: accessFor([OrganizationRoles.OWNER]),
+        hints: mockClientHints,
+      })
+    ).rejects.toMatchObject({ status: 400 });
+    expect(db.booking.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("bulk delete refuses a booking that changed hands since the read", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([heldReservation("bk-1")]);
+    lockedBookingsHeldBySomeoneElse("bk-1", BookingStatus.RESERVED);
+
+    await expect(
+      bulkDeleteBookings({
+        bookingIds: ["bk-1"],
+        confirmation: "1",
+        organizationId: "org-1",
+        userId: "user-1",
+        access: accessFor([OrganizationRoles.BASE]),
+        hints: mockClientHints,
+      })
+    ).rejects.toMatchObject({ status: 403 });
+    expect(db.booking.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it("bulk archive repeats the ownership scope in each guarded write", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([
+      {
+        id: "bk-1",
+        status: BookingStatus.COMPLETE,
+        custodianUserId: "user-1",
+        activeSchedulerReference: null,
+      },
+    ]);
+
+    await bulkArchiveBookings({
+      bookingIds: ["bk-1"],
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.BASE]),
+    });
+
+    expect(db.booking.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          status: BookingStatus.COMPLETE,
+          AND: [
+            { OR: [{ creatorId: "user-1" }, { custodianUserId: "user-1" }] },
+          ],
+        }),
+      })
+    );
+  });
+});
+
 describe("bulkCancelBookings", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
@@ -22562,6 +22742,57 @@ describe("addScannedAssetsToBooking", () => {
     expect(db.$transaction).toHaveBeenLastCalledWith(expect.any(Function), {
       timeout: RESERVATION_BATCH_TX_TIMEOUT_MS,
     });
+  });
+
+  it("refuses, before any write, a caller that passes neither access", async () => {
+    await expect(
+      addScannedAssetsToBooking({
+        assetIds: ["asset-1"],
+        kitIds: [],
+        bookingId: "booking-1",
+        organizationId: "org-1",
+        userId: "user-1",
+        access: null,
+      })
+    ).rejects.toMatchObject({
+      message: "Cannot tell whether you may change this booking.",
+      status: 500,
+      shouldBeCaptured: true,
+    });
+    expect(db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("asks the write rule with actorAccess when the add rule is skipped", async () => {
+    // why: the write-rule lock is a raw read; answer it with a reservation
+    // someone else created and holds, so only a restricted actorAccess refuses.
+    (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValue([
+      {
+        status: BookingStatus.RESERVED,
+        creatorId: "someone-else",
+        custodianUserId: "someone-else",
+      },
+    ]);
+
+    try {
+      await expect(
+        addScannedAssetsToBooking({
+          assetIds: ["asset-1"],
+          kitIds: [],
+          bookingId: "booking-1",
+          organizationId: "org-1",
+          userId: "user-1",
+          access: null,
+          actorAccess: accessFor([OrganizationRoles.BASE]),
+        })
+      ).rejects.toMatchObject({
+        status: 403,
+        message: "You can only change bookings you created or hold.",
+      });
+    } finally {
+      (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValue([
+        { status: "ONGOING" },
+      ]);
+    }
   });
 
   it.each([
@@ -29626,6 +29857,7 @@ describe("booking emails name who acted", () => {
     await revertBookingToDraft({
       id: "booking-1",
       organizationId: "org-1",
+      access: ADMIN_ACCESS,
       userId: "user-1",
       hints: mockClientHints,
     });
