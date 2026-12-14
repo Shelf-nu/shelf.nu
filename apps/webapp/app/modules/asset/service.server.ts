@@ -286,6 +286,7 @@ import {
 import {
   buildAssetModelChangeNote,
   buildAvailableToBookChangeNote,
+  buildCategoryChangeNote,
   resolveUserLink,
 } from "../note/helpers.server";
 import {
@@ -297,6 +298,7 @@ import {
   createAssetValuationChangeNote,
   createNote,
   createNotes,
+  createNotesPerAsset,
   createTagChangeNoteIfNeeded,
   type TagSummary,
 } from "../note/service.server";
@@ -304,6 +306,16 @@ import { USER_NAME_SELECT } from "../user/fields";
 import { getUserByID } from "../user/service.server";
 
 const label: ErrorLabel = "Assets";
+
+/**
+ * Options for the write transaction of a bulk asset action (archive,
+ * reinstate, custody, location, category).
+ *
+ * The locks, checks and writes inside those transactions all grow with the
+ * selection, so a select-all over a large workspace needs more than Prisma's
+ * 5s interactive-transaction default.
+ */
+const BULK_ASSET_TX_OPTIONS = { timeout: 15000 };
 
 const ASSET_BEFORE_UPDATE_SELECT = Prisma.validator<Prisma.AssetSelect>()({
   title: true,
@@ -4469,7 +4481,7 @@ export async function bulkArchiveAssets({
         assetIds: archivedIds,
         organizationId,
       });
-    });
+    }, BULK_ASSET_TX_OPTIONS);
 
     return {
       archivedCount: archivedIds.length,
@@ -4641,7 +4653,7 @@ export async function bulkUnarchiveAssets({
         actorLink,
         verb: "reinstated",
       });
-    });
+    }, BULK_ASSET_TX_OPTIONS);
 
     return {
       unarchivedCount: unarchivedIds.length,
@@ -8076,7 +8088,7 @@ export async function bulkCheckOutAssets({
         })),
         tx
       );
-    });
+    }, BULK_ASSET_TX_OPTIONS);
 
     return { success: true, skippedQuantityTracked };
   } catch (cause) {
@@ -8604,10 +8616,13 @@ export async function bulkUpdateAssetLocation({
     await db.$transaction(async (tx) => {
       // The archived check above is a read; an archive committing before this
       // write would still be modified. Re-checked under the row lock the
-      // archive paths take, so the two serialize (issue #382).
-      await lockAssetsForArchiveGuard(tx, resolvedIds, organizationId);
+      // archive paths take, so the two serialize (issue #382). Only the rows
+      // this call writes need the lock: an asset already at the target
+      // location is not written, so an archive racing it changes nothing.
+      const idsToUpdate = assetsToUpdate.map((asset) => asset.id);
+      await lockAssetsForArchiveGuard(tx, idsToUpdate, organizationId);
       await assertAssetsAreNotArchived(
-        { assetIds: resolvedIds, organizationId, actorUserId: userId },
+        { assetIds: idsToUpdate, organizationId, actorUserId: userId },
         tx
       );
       if (assetsToUpdate.length > 0) {
@@ -8688,7 +8703,7 @@ export async function bulkUpdateAssetLocation({
           tx
         );
       }
-    });
+    }, BULK_ASSET_TX_OPTIONS);
 
     /**
      * Location activity reads the rows the transaction above actually wrote:
@@ -8985,53 +9000,67 @@ export async function bulkUpdateAssetCategory({
       });
     }
 
-    await db.$transaction(async (tx) => {
-      // The archived check above is a read; an archive committing before this
-      // write would still be modified. Re-checked under the row lock the
-      // archive paths take, so the two serialize (issue #382).
-      await lockAssetsForArchiveGuard(tx, resolvedIds, organizationId);
-      await assertAssetsAreNotArchived(
-        { assetIds: resolvedIds, organizationId, actorUserId: userId },
-        tx
-      );
-      await tx.asset.updateMany({
-        // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: assetsThatChange is derived from assetsBeforeUpdate fetched on lines 4322-4326 with where { id in resolvedIds, organizationId }; every id is already org-proven
-        where: { id: { in: assetsThatChange.map((a) => a.id) } },
-        data: { categoryId: newCategoryId },
-      });
+    const changedIds = assetsThatChange.map((asset) => asset.id);
 
-      // Activity events — one ASSET_CATEGORY_CHANGED per asset that changed.
-      await recordEvents(
-        assetsThatChange.map((asset) => ({
-          organizationId,
-          actorUserId: userId,
-          action: "ASSET_CATEGORY_CHANGED" as const,
-          entityType: "ASSET" as const,
-          entityId: asset.id,
-          assetId: asset.id,
-          field: "categoryId",
-          fromValue: asset.category?.id ?? null,
-          toValue: newCategoryId,
-        })),
-        tx
-      );
-    });
+    await db.$transaction(
+      async (tx) => {
+        // The archived check above is a read; an archive committing before
+        // this write would still be modified. Re-checked under the row lock
+        // the archive paths take, so the two serialize (issue #382). Only the
+        // rows this call writes need the lock: an asset already in the target
+        // category is not written, so an archive racing it changes nothing.
+        await lockAssetsForArchiveGuard(tx, changedIds, organizationId);
+        await assertAssetsAreNotArchived(
+          { assetIds: changedIds, organizationId, actorUserId: userId },
+          tx
+        );
+        await tx.asset.updateMany({
+          // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: changedIds come from assetsBeforeUpdate, read with where { id in resolvedIds, organizationId }; every id is already org-proven
+          where: { id: { in: changedIds } },
+          data: { categoryId: newCategoryId },
+        });
 
-    // Notes can be created outside the transaction (not critical for atomicity).
-    // Mirrors the singular `updateAsset` flow.
-    const loadUserForNotes = createLoadUserForNotes(userId);
-    await Promise.all(
-      assetsThatChange.map((asset) =>
-        createAssetCategoryChangeNote({
-          assetId: asset.id,
-          userId,
-          organizationId,
-          previousCategory: asset.category,
-          newCategory,
-          loadUserForNotes,
-        })
-      )
+        // Activity events, one ASSET_CATEGORY_CHANGED per asset that changed.
+        await recordEvents(
+          assetsThatChange.map((asset) => ({
+            organizationId,
+            actorUserId: userId,
+            action: "ASSET_CATEGORY_CHANGED" as const,
+            entityType: "ASSET" as const,
+            entityId: asset.id,
+            assetId: asset.id,
+            field: "categoryId",
+            fromValue: asset.category?.id ?? null,
+            toValue: newCategoryId,
+          })),
+          tx
+        );
+      },
+      // Writing `categoryId` (an indexed column) rewrites every index entry
+      // of each changed row, so this transaction grows with the selection.
+      BULK_ASSET_TX_OPTIONS
     );
+
+    // Notes are written after the transaction (not needed for atomicity), in
+    // one insert: a query per asset would flood the connection pool on a
+    // large selection.
+    const userLink = await resolveUserLink({
+      userId,
+      loadUserForNotes: createLoadUserForNotes(userId),
+    });
+    await createNotesPerAsset({
+      notes: assetsThatChange.flatMap((asset) => {
+        const content = buildCategoryChangeNote({
+          userLink,
+          previous: asset.category,
+          next: newCategory,
+        });
+        return content ? [{ assetId: asset.id, content }] : [];
+      }),
+      type: "UPDATE",
+      userId,
+      organizationId,
+    });
 
     return true;
   } catch (cause) {

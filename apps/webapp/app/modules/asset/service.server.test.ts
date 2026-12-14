@@ -51,6 +51,7 @@ import {
   createAssetModelChangeNote,
   createNotes,
   createNote,
+  createNotesPerAsset,
 } from "~/modules/note/service.server";
 import { getQr } from "~/modules/qr/service.server";
 import { CUSTODY_FILTER_REFUSED } from "~/utils/custody-filter";
@@ -508,6 +509,7 @@ vitest.mock("~/modules/user/service.server", () => ({
 vitest.mock("~/modules/note/service.server", () => ({
   createNote: vitest.fn().mockResolvedValue({}),
   createNotes: vitest.fn().mockResolvedValue({}),
+  createNotesPerAsset: vitest.fn().mockResolvedValue({ count: 0 }),
   createAssetCategoryChangeNote: vitest.fn().mockResolvedValue({}),
   createAssetModelChangeNote: vitest.fn().mockResolvedValue({}),
   createAssetDescriptionChangeNote: vitest.fn().mockResolvedValue({}),
@@ -6230,6 +6232,86 @@ describe("bulkUpdateAssetCategory", () => {
   });
 });
 
+describe("bulkUpdateAssetCategory, large selections", () => {
+  /** One asset moving off another category, one already in the target, one uncategorized. */
+  const SELECTION = [
+    { id: "asset-1", category: { id: "cat-old", name: "Old", color: "#000" } },
+    { id: "asset-2", category: { id: "cat-new", name: "New", color: "#fff" } },
+    { id: "asset-3", category: null },
+  ];
+
+  beforeEach(() => {
+    vitest.clearAllMocks();
+    //@ts-expect-error mock setup
+    db.asset.findMany.mockResolvedValue(SELECTION);
+    //@ts-expect-error mock setup
+    db.category.findFirst.mockResolvedValue({
+      id: "cat-new",
+      name: "New",
+      color: "#fff",
+    });
+    // why: the lock and the archived re-check run inside the transaction, so
+    // its body has to run for them to be observed.
+    (db.$transaction as ReturnType<typeof vitest.fn>).mockImplementation(
+      (callback: (tx: unknown) => unknown) => callback(db)
+    );
+  });
+
+  /** Runs the bulk update over {@link SELECTION}, moving it to `cat-new`. */
+  function moveSelectionToNewCategory() {
+    return bulkUpdateAssetCategory({
+      lastAuditDateAccess: "hidden",
+      bookableScope: null,
+      userId: "user-1",
+      assetIds: SELECTION.map((asset) => asset.id),
+      organizationId: "org-1",
+      categoryId: "cat-new",
+      // @ts-expect-error settings not relevant for this test
+      settings: {},
+    });
+  }
+
+  it("locks only the assets whose category changes", async () => {
+    await moveSelectionToNewCategory();
+
+    expect(lockAssetsForArchiveGuard).toHaveBeenCalledWith(
+      db,
+      ["asset-1", "asset-3"],
+      "org-1"
+    );
+  });
+
+  it("runs the write transaction with more than Prisma's 5s default", async () => {
+    await moveSelectionToNewCategory();
+
+    expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      timeout: 15000,
+    });
+  });
+
+  it("writes one note per changed asset in a single insert", async () => {
+    await moveSelectionToNewCategory();
+
+    expect(createNotesPerAsset).toHaveBeenCalledTimes(1);
+    expect(createNotesPerAsset).toHaveBeenCalledWith({
+      notes: [
+        {
+          assetId: "asset-1",
+          content: expect.stringContaining("changed the asset category from"),
+        },
+        {
+          assetId: "asset-3",
+          content: expect.stringContaining("set the asset category to"),
+        },
+      ],
+      type: "UPDATE",
+      userId: "user-1",
+      organizationId: "org-1",
+    });
+    expect(createNote).not.toHaveBeenCalled();
+  });
+});
+
 describe("bulkUpdateAssetModel", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
@@ -9931,6 +10013,68 @@ describe("bulkUpdateAssetLocation — location activity notes", () => {
         `${john} removed ${tripod} from ${oldLoc}. Moved to ${newLoc}.`,
       ],
     ]);
+  });
+
+  it("locks only the assets it moves, with more than Prisma's 5s default", async () => {
+    // why: one asset already at the destination is not written, so it must
+    // not be locked either.
+    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([
+      {
+        id: "asset-moving",
+        title: "Tripod",
+        type: AssetType.INDIVIDUAL,
+        quantity: null,
+        assetLocations: [
+          {
+            locationId: "loc-old",
+            location: { id: "loc-old", name: "Old Location" },
+          },
+        ],
+        assetKits: [],
+      },
+      {
+        id: "asset-staying",
+        title: "Light stand",
+        type: AssetType.INDIVIDUAL,
+        quantity: null,
+        assetLocations: [
+          {
+            locationId: "loc-new",
+            location: { id: "loc-new", name: "New Location" },
+          },
+        ],
+        assetKits: [],
+      },
+    ]);
+    // why: the destination is resolved through an org-scoped lookup.
+    (db.location.findFirst as ReturnType<typeof vitest.fn>).mockResolvedValue({
+      id: "loc-new",
+      name: "New Location",
+      organizationId: "org-1",
+    });
+    // why: the lock runs inside the transaction, so its body has to run.
+    (db.$transaction as ReturnType<typeof vitest.fn>).mockImplementation(
+      (callback: (tx: unknown) => unknown) => callback(db)
+    );
+
+    await bulkUpdateAssetLocation({
+      lastAuditDateAccess: "hidden",
+      bookableScope: null,
+      userId: "user-1",
+      assetIds: ["asset-moving", "asset-staying"],
+      organizationId: "org-1",
+      newLocationId: "loc-new",
+      settings: ASSET_INDEX_SETTINGS,
+    });
+
+    expect(lockAssetsForArchiveGuard).toHaveBeenCalledWith(
+      db,
+      ["asset-moving"],
+      "org-1"
+    );
+    expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      timeout: 15000,
+    });
   });
 });
 
