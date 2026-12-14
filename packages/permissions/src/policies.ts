@@ -104,6 +104,16 @@ type RolePolicyShape = {
     selectableAsRecipient: boolean;
     /** Receives the email when a member reports a problem with an asset. */
     problemReports: boolean;
+    /**
+     * May mention a role group in a comment (`@Base users`), which tells
+     * every member of that role who may read the record.
+     */
+    mentionRoleGroups: boolean;
+    /**
+     * Offered as a role group in the mention picker. Off for a role that a
+     * workspace holds once, whose holder is mentioned by name instead.
+     */
+    offeredAsRoleGroup: boolean;
   };
   ui: {
     /** Where `/` sends the user. */
@@ -186,6 +196,8 @@ export const ROLE_POLICIES: Record<OrganizationRole, RolePolicy> = {
       inventoryAlerts: true,
       selectableAsRecipient: true,
       problemReports: true,
+      mentionRoleGroups: true,
+      offeredAsRoleGroup: false,
     },
     ui: {
       landing: "/assets",
@@ -229,6 +241,8 @@ export const ROLE_POLICIES: Record<OrganizationRole, RolePolicy> = {
       inventoryAlerts: true,
       selectableAsRecipient: true,
       problemReports: true,
+      mentionRoleGroups: true,
+      offeredAsRoleGroup: true,
     },
     ui: {
       landing: "/assets",
@@ -277,6 +291,8 @@ export const ROLE_POLICIES: Record<OrganizationRole, RolePolicy> = {
       inventoryAlerts: false,
       selectableAsRecipient: true,
       problemReports: true,
+      mentionRoleGroups: true,
+      offeredAsRoleGroup: true,
     },
     ui: {
       landing: "/bookings",
@@ -322,6 +338,8 @@ export const ROLE_POLICIES: Record<OrganizationRole, RolePolicy> = {
       inventoryAlerts: false,
       selectableAsRecipient: false,
       problemReports: false,
+      mentionRoleGroups: false,
+      offeredAsRoleGroup: true,
     },
     ui: {
       landing: "/assets",
@@ -365,6 +383,8 @@ export const ROLE_POLICIES: Record<OrganizationRole, RolePolicy> = {
       inventoryAlerts: false,
       selectableAsRecipient: false,
       problemReports: false,
+      mentionRoleGroups: false,
+      offeredAsRoleGroup: true,
     },
     ui: {
       landing: "/assets",
