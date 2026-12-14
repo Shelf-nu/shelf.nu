@@ -471,14 +471,14 @@ const convertedSlice = {
  */
 function firstSliceReadOrder(): number | undefined {
   const findMany = mocked(db.bookingAsset.findMany);
-  const index = findMany.mock.calls.findIndex(
-    ([args]: [{ select?: Record<string, unknown> } | undefined]) =>
-      !(
-        args?.select &&
-        Object.keys(args.select).length === 1 &&
-        args.select.bookingId === true
-      )
-  );
+  const index = findMany.mock.calls.findIndex((call) => {
+    const args = call[0] as { select?: Record<string, unknown> } | undefined;
+    return !(
+      args?.select &&
+      Object.keys(args.select).length === 1 &&
+      args.select.bookingId === true
+    );
+  });
   return index === -1 ? undefined : findMany.mock.invocationCallOrder[index];
 }
 
@@ -1144,6 +1144,7 @@ describe("kit detach paths: one asset lock, workspace-scoped", () => {
       organizationId: "org-1",
       actorUserId: "user-1",
       bookingId: "booking-1",
+      lockedBookingIds: new Set(["booking-1"]),
       finishingBookingIds: ["booking-1"],
     });
 

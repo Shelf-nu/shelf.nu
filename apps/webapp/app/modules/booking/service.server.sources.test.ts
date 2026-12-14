@@ -201,33 +201,41 @@ vitest.mock("~/database/db.server", () => {
               )
           ),
       },
-      consumptionLog: { findMany: vitest.fn().mockResolvedValue([]) },
+      consumptionLog: {
+        findMany: vitest.fn().mockResolvedValue([]),
+        // why: removing a slice marks its logs before the delete clears their
+        // tag; these cases log nothing, so nothing is marked
+        updateMany: vitest.fn().mockResolvedValue({ count: 0 }),
+      },
       custody: { findMany: vitest.fn().mockResolvedValue([]) },
       bookingModelRequest: { count: vitest.fn().mockResolvedValue(1) },
       asset: {
         // why: the org guards compare the row count against the ids asked
         // for, and the writers read `type` to tell pool assets apart. Every
-        // asked id exists and none is archived.
-        findMany: vitest
-          .fn()
-          .mockImplementation(
-            (args: {
-              where?: { id?: { in?: string[] }; archivedAt?: unknown };
-            }) =>
-              Promise.resolve(
-                args?.where?.archivedAt && args.where.archivedAt !== null
-                  ? []
-                  : (args?.where?.id?.in ?? []).map((id) => ({
-                      id,
-                      title: id,
-                      type: store.assetTypes[id] ?? "INDIVIDUAL",
-                      status: "AVAILABLE",
-                      unitOfMeasure: null,
-                      assetModelId: null,
-                      bookingAssets: [],
-                    }))
-              )
-          ),
+        // asked id exists, none is archived and none is out of service.
+        findMany: vitest.fn().mockImplementation(
+          (args: {
+            where?: {
+              id?: { in?: string[] };
+              archivedAt?: unknown;
+              outOfServiceAt?: unknown;
+            };
+          }) =>
+            Promise.resolve(
+              (args?.where?.archivedAt && args.where.archivedAt !== null) ||
+                args?.where?.outOfServiceAt !== undefined
+                ? []
+                : (args?.where?.id?.in ?? []).map((id) => ({
+                    id,
+                    title: id,
+                    type: store.assetTypes[id] ?? "INDIVIDUAL",
+                    status: "AVAILABLE",
+                    unitOfMeasure: null,
+                    assetModelId: null,
+                    bookingAssets: [],
+                  }))
+            )
+        ),
         count: vitest.fn().mockResolvedValue(0),
         updateMany: vitest.fn().mockResolvedValue({ count: 0 }),
       },
@@ -347,6 +355,10 @@ vitest.mock("~/modules/booking-model-request/service.server", () => ({
   claimUnstampedBookingRows: vitest.fn().mockResolvedValue(new Map()),
   fulfilModelRequestsForAssets: vitest.fn().mockResolvedValue(new Map()),
   lockModelsForOutstandingRequests: vitest.fn().mockResolvedValue(undefined),
+  // why: the booking writes lock the models they measure before their asset
+  // rows; the locks themselves are covered in the service's own suite.
+  lockAssetModelsForReservation: vitest.fn().mockResolvedValue(undefined),
+  findAssetModelIdsOfAssets: vitest.fn().mockResolvedValue([]),
   loadActorBestEffort: vitest.fn().mockResolvedValue(null),
   reserveModelsUpToAvailability: vitest.fn().mockResolvedValue([]),
   writeBookingModelRequestInTx: vitest.fn(),

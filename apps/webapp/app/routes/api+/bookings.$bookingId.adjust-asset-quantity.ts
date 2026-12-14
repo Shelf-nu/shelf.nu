@@ -152,6 +152,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
 
     validateBookingOwnership({
       booking: {
+        status: bookingAsset.booking.status,
         creatorId: bookingAsset.booking.creatorId,
         custodianUserId: bookingAsset.booking.custodianUserId,
       },
