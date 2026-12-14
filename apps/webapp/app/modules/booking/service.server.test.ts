@@ -81,6 +81,7 @@ import {
   getPartialCheckinHistory,
   getTotalPartialCheckinCount,
   getPartiallyCheckedInAssetIds,
+  getDetailedPartialCheckinData,
   getKitIdsByAssets,
   getKitIdsByBookingSlices,
   getKitIdsToAcquire,
@@ -2264,6 +2265,10 @@ describe("getPartiallyCheckedInAssetIds", () => {
     ];
     //@ts-expect-error missing vitest type
     db.partialBookingCheckin.findMany.mockResolvedValue(mockPartialCheckins);
+    // None of them is a pool.
+    (
+      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([]);
 
     const result = await getPartiallyCheckedInAssetIds("booking-1");
 
@@ -2282,6 +2287,94 @@ describe("getPartiallyCheckedInAssetIds", () => {
     const result = await getPartiallyCheckedInAssetIds("booking-1");
 
     expect(result).toEqual([]);
+  });
+
+  it("leaves out a pool the booking still has units of to check in", async () => {
+    expect.assertions(1);
+    // A session named both pools and the drill. Pens: 5 booked, 3 back, so 2
+    // are still to check in. Clips: 4 booked, all 4 back.
+    //@ts-expect-error missing vitest type
+    db.partialBookingCheckin.findMany.mockResolvedValue([
+      { assetIds: ["asset-pens", "asset-clips", "asset-drill"] },
+    ]);
+    (db.bookingAsset.findMany as ReturnType<typeof vitest.fn>)
+      // The pools among the named assets.
+      .mockResolvedValueOnce([
+        { assetId: "asset-pens" },
+        { assetId: "asset-clips" },
+      ])
+      // Their slices, read for the units still to check in.
+      .mockResolvedValueOnce([
+        { id: "ba-pens", assetId: "asset-pens", quantity: 5 },
+        { id: "ba-clips", assetId: "asset-clips", quantity: 4 },
+      ]);
+    (
+      db.consumptionLog.groupBy as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([
+      {
+        assetId: "asset-pens",
+        bookingAssetId: "ba-pens",
+        _sum: { quantity: 3 },
+      },
+      {
+        assetId: "asset-clips",
+        bookingAssetId: "ba-clips",
+        _sum: { quantity: 4 },
+      },
+    ]);
+
+    const result = await getPartiallyCheckedInAssetIds("booking-1");
+
+    expect(result).toEqual(["asset-clips", "asset-drill"]);
+  });
+});
+
+describe("getDetailedPartialCheckinData", () => {
+  beforeEach(() => {
+    vitest.clearAllMocks();
+  });
+
+  it("dates a pool's first return but leaves it off the checked-in list while units are still out", async () => {
+    expect.assertions(2);
+    const at = new Date("2026-11-05T09:00:00Z");
+    const checkedInBy = {
+      id: "user-1",
+      firstName: "Ada",
+      lastName: "Lovelace",
+      displayName: null,
+      profilePicture: null,
+    };
+    //@ts-expect-error missing vitest type
+    db.partialBookingCheckin.findMany.mockResolvedValue([
+      {
+        assetIds: ["asset-pens", "asset-drill"],
+        checkinTimestamp: at,
+        checkedInBy,
+      },
+    ]);
+    // Pens: 5 booked, 3 back.
+    (db.bookingAsset.findMany as ReturnType<typeof vitest.fn>)
+      .mockResolvedValueOnce([{ assetId: "asset-pens" }])
+      .mockResolvedValueOnce([
+        { id: "ba-pens", assetId: "asset-pens", quantity: 5 },
+      ]);
+    (
+      db.consumptionLog.groupBy as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([
+      {
+        assetId: "asset-pens",
+        bookingAssetId: "ba-pens",
+        _sum: { quantity: 3 },
+      },
+    ]);
+
+    const result = await getDetailedPartialCheckinData("booking-1");
+
+    expect(result.checkedInAssetIds).toEqual(["asset-drill"]);
+    expect(Object.keys(result.partialCheckinDetails)).toEqual([
+      "asset-pens",
+      "asset-drill",
+    ]);
   });
 });
 

@@ -46,6 +46,7 @@ import {
   bookingDraftVisibilityClause,
   getBookings,
   getBookingsListWhereParams,
+  keepFullyCheckedInAssetIds,
   resolveCustodianScope,
 } from "~/modules/booking/service.server";
 import type { BookingWithCustodians } from "~/modules/booking/types";
@@ -1444,8 +1445,10 @@ type FlexibleBooking = Omit<BookingWithCustodians, "bookingAssets"> & {
 
 /**
  * Per-booking partial check-in state needed by the CSV export.
- * - `checkedInAssetIds`: set of asset IDs that have been (partially) checked in
- * - `checkinDateByAsset`: earliest check-in timestamp per asset, for the date column
+ * - `checkedInAssetIds`: asset IDs fully checked in. A pool with units still
+ *   to check in is left out (see `keepFullyCheckedInAssetIds`).
+ * - `checkinDateByAsset`: earliest check-in timestamp per asset, for the date
+ *   column, a pool still partly out included
  */
 type BookingCheckinInfo = {
   checkedInAssetIds: Set<string>;
@@ -1460,11 +1463,15 @@ type BookingCheckinInfo = {
  * check-in is kept (an asset can in principle appear in more than one check-in
  * session), matching {@link getDetailedPartialCheckinData}'s "first wins" rule.
  *
- * @param bookingIds - The bookings being exported
+ * A session names a quantity-tracked asset as soon as any of its units come
+ * back, so each booking's list is then narrowed to the assets fully checked
+ * in, one booking at a time to keep the export to one connection.
+ *
+ * @param bookingIds - The bookings being exported, already scoped to the caller
  * @returns Map of bookingId → {@link BookingCheckinInfo}; bookings with no
  *   partial check-ins are simply absent from the map
  */
-async function buildBookingCheckinMap(
+export async function buildBookingCheckinMap(
   bookingIds: string[]
 ): Promise<Map<string, BookingCheckinInfo>> {
   const map = new Map<string, BookingCheckinInfo>();
@@ -1497,6 +1504,15 @@ async function buildBookingCheckinMap(
         info.checkinDateByAsset.set(assetId, checkin.checkinTimestamp);
       }
     }
+  }
+
+  for (const [bookingId, info] of map) {
+    info.checkedInAssetIds = new Set(
+      // eslint-disable-next-line no-await-in-loop -- why: one booking at a time keeps a large export to one connection
+      await keepFullyCheckedInAssetIds(db, bookingId, [
+        ...info.checkedInAssetIds,
+      ])
+    );
   }
 
   return map;

@@ -22651,7 +22651,50 @@ export async function getTotalPartialCheckinCount(
 }
 
 /**
- * Get all unique asset IDs that have been checked in via partial check-ins
+ * Narrows the assets a booking's check-in sessions name to those fully checked
+ * in on it.
+ *
+ * A session names an individual asset once it is back, but names a
+ * quantity-tracked asset as soon as any of its units come back. So a pool
+ * stays out of the list while the booking still has units of it to check in
+ * ({@link computeBookingCheckinRemaining}); individual assets pass through.
+ *
+ * @param client - Prisma client or transaction
+ * @param bookingId - The booking, already scoped to the caller's workspace
+ * @param assetIds - Asset ids its check-in sessions name, in display order
+ * @returns The same ids, less every pool with units still to check in
+ */
+export async function keepFullyCheckedInAssetIds(
+  client: BookingCheckinRemainingClient,
+  bookingId: Booking["id"],
+  assetIds: Asset["id"][]
+): Promise<Asset["id"][]> {
+  if (assetIds.length === 0) return assetIds;
+
+  const poolSlices = await client.bookingAsset.findMany({
+    // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: every caller passes a booking it already loaded org-scoped
+    where: {
+      bookingId,
+      assetId: { in: assetIds },
+      asset: { type: AssetType.QUANTITY_TRACKED },
+    },
+    select: { assetId: true },
+  });
+  const poolIds = [...new Set(poolSlices.map((slice) => slice.assetId))];
+  if (poolIds.length === 0) return assetIds;
+
+  const { byAsset } = await computeBookingCheckinRemaining(
+    client,
+    bookingId,
+    poolIds
+  );
+  return assetIds.filter((assetId) => (byAsset.get(assetId) ?? 0) === 0);
+}
+
+/**
+ * Get all unique asset IDs fully checked in via partial check-ins. A pool
+ * with units still to check in is left out: see
+ * {@link keepFullyCheckedInAssetIds}.
  */
 export async function getPartiallyCheckedInAssetIds(
   bookingId: string
@@ -22663,12 +22706,17 @@ export async function getPartiallyCheckedInAssetIds(
 
   // Flatten all asset ID arrays and get unique values
   const allAssetIds = partialCheckins.flatMap((pc) => pc.assetIds);
-  return [...new Set(allAssetIds)];
+  return keepFullyCheckedInAssetIds(db, bookingId, [...new Set(allAssetIds)]);
 }
 
 /**
- * Get detailed partial check-in data with user and date information for each asset
- * Returns both the asset IDs and the detailed check-in data in one query
+ * Get detailed partial check-in data with user and date information for each
+ * asset.
+ *
+ * `partialCheckinDetails` holds the first check-in of every asset a session
+ * names, a pool with units still out included: it dates a return. The
+ * `checkedInAssetIds` list answers "is it checked in?", so it leaves out a
+ * pool with units still to check in ({@link keepFullyCheckedInAssetIds}).
  */
 export async function getDetailedPartialCheckinData(bookingId: string) {
   const partialCheckins = await db.partialBookingCheckin.findMany({
@@ -22719,7 +22767,11 @@ export async function getDetailedPartialCheckinData(bookingId: string) {
   });
 
   return {
-    checkedInAssetIds,
+    checkedInAssetIds: await keepFullyCheckedInAssetIds(
+      db,
+      bookingId,
+      checkedInAssetIds
+    ),
     partialCheckinDetails: assetCheckinRecord,
   };
 }
