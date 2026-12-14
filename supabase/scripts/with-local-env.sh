@@ -65,12 +65,17 @@ if [ ! -f "$SECRETS_FILE" ]; then
       exit 1
     }
   done
+  # Written to a file of this run's own, then hard-linked into place: `ln`
+  # never replaces an existing file, so when two launchers start at once the
+  # first one's secrets win and the other simply reads them.
+  TMP_SECRETS="$SECRETS_FILE.$$"
   (
     umask 077
     printf 'SESSION_SECRET=%s\nINVITE_TOKEN_SECRET=%s\nFINGERPRINT=%s\n' \
-      "$SESSION_SECRET" "$INVITE_TOKEN_SECRET" "$FINGERPRINT" >"$SECRETS_FILE.tmp"
+      "$SESSION_SECRET" "$INVITE_TOKEN_SECRET" "$FINGERPRINT" >"$TMP_SECRETS"
   )
-  mv "$SECRETS_FILE.tmp" "$SECRETS_FILE"
+  ln "$TMP_SECRETS" "$SECRETS_FILE" 2>/dev/null || true
+  rm -f "$TMP_SECRETS"
 fi
 set -a
 . "$SECRETS_FILE"

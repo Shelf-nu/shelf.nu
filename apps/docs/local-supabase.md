@@ -87,9 +87,16 @@ are ignored while it runs, so nothing there can point the bundle elsewhere.
 - **Sign in with a password.** The phone app has no one-time code sign-in, and
   `pnpm local:otp` is for the web. Create the user on the web and finish
   onboarding, which sets a password, then use that password on the phone.
-- **Sign out in the app before switching servers.** The app keeps its previous
-  session and workspace, and against a different server it fails quietly and
-  shows the sign-in screen. Sign out first, or erase the app's data.
+- **Return the app to its default server first.** The app remembers the last
+  session and the last server it connected to, and signing out keeps that
+  server. If it was ever connected to another Shelf server, tap "Disconnect
+  from" followed by that server's name on the sign-in screen (or disconnect in
+  Settings) so it uses the server this bundle names, or erase the app's data.
+  Otherwise it fails quietly and shows the sign-in screen.
+- **Plain HTTP only.** The app cannot verify the dev server's self-signed
+  certificate. If `apps/webapp/.cert` holds a certificate and key, run both
+  `DISABLE_HTTPS=true pnpm local:dev` and `DISABLE_HTTPS=true pnpm local:companion`;
+  `local:companion` refuses to start otherwise.
 - **Simulator only.** The iOS Simulator reaches the Mac at `localhost`. A
   physical phone on the LAN would need the Mac's LAN address for both the stack
   and the web app, which the scripts refuse on purpose; that setup is untested.

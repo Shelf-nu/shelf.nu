@@ -25,6 +25,16 @@ if [ -z "${SHELF_COMPANION_LOCAL_ENV:-}" ]; then
   SHELF_COMPANION_LOCAL_ENV=1 exec "$SCRIPTS/with-local-env.sh" "$SCRIPTS/companion.sh" "$@"
 fi
 
+# The app cannot verify the dev server's self-signed certificate, and the
+# failure shows only as a generic network error.
+case "$SERVER_URL" in
+  https://*)
+    echo "The phone app needs the web app on plain HTTP. Run both commands with" >&2
+    echo "DISABLE_HTTPS=true: DISABLE_HTTPS=true pnpm local:dev, and the same for local:companion." >&2
+    exit 1
+    ;;
+esac
+
 export EXPO_PUBLIC_SUPABASE_URL="$SUPABASE_URL"
 export EXPO_PUBLIC_SUPABASE_ANON_PUBLIC="$SUPABASE_ANON_PUBLIC"
 export EXPO_PUBLIC_API_URL="$SERVER_URL"
