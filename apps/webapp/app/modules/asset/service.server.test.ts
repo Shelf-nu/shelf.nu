@@ -6284,7 +6284,7 @@ describe("bulkUpdateAssetCategory, large selections", () => {
     });
   });
 
-  it("writes one note per changed asset in a single insert", async () => {
+  it("writes one note per changed asset in a single insert, inside the transaction", async () => {
     const john = '{% link to="/settings/team/users/user-1" text="John Doe" /%}';
     const oldBadge = '{% category_badge name="Old" color="#000" /%}';
     const newBadge = '{% category_badge name="New" color="#fff" /%}';
@@ -6292,21 +6292,26 @@ describe("bulkUpdateAssetCategory, large selections", () => {
     await moveSelectionToNewCategory();
 
     expect(createNotesPerAsset).toHaveBeenCalledTimes(1);
-    expect(createNotesPerAsset).toHaveBeenCalledWith({
-      notes: [
-        {
-          assetId: "asset-1",
-          content: `${john} changed the asset category from ${oldBadge} to ${newBadge}.`,
-        },
-        {
-          assetId: "asset-3",
-          content: `${john} set the asset category to ${newBadge}.`,
-        },
-      ],
-      type: "UPDATE",
-      userId: "user-1",
-      organizationId: "org-1",
-    });
+    expect(createNotesPerAsset).toHaveBeenCalledWith(
+      {
+        notes: [
+          {
+            assetId: "asset-1",
+            content: `${john} changed the asset category from ${oldBadge} to ${newBadge}.`,
+          },
+          {
+            assetId: "asset-3",
+            content: `${john} set the asset category to ${newBadge}.`,
+          },
+        ],
+        type: "UPDATE",
+        userId: "user-1",
+        organizationId: "org-1",
+      },
+      // The transaction client: a note lost after the commit could never be
+      // recreated, because a retry finds nothing left to change.
+      db
+    );
     expect(createNote).not.toHaveBeenCalled();
   });
 });

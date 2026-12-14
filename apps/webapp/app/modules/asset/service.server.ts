@@ -9002,6 +9002,20 @@ export async function bulkUpdateAssetCategory({
 
     const changedIds = assetsThatChange.map((asset) => asset.id);
 
+    // Built before the transaction so the user lookup does not run inside it.
+    const userLink = await resolveUserLink({
+      userId,
+      loadUserForNotes: createLoadUserForNotes(userId),
+    });
+    const notes = assetsThatChange.flatMap((asset) => {
+      const content = buildCategoryChangeNote({
+        userLink,
+        previous: asset.category,
+        next: newCategory,
+      });
+      return content ? [{ assetId: asset.id, content }] : [];
+    });
+
     await db.$transaction(
       async (tx) => {
         // The archived check above is a read; an archive committing before
@@ -9035,32 +9049,20 @@ export async function bulkUpdateAssetCategory({
           })),
           tx
         );
+
+        // Notes commit with the change: a note lost after the commit could
+        // never be recreated, because a retry finds nothing left to change.
+        // One insert for the whole batch keeps this to a fixed number of
+        // statements whatever the selection size.
+        await createNotesPerAsset(
+          { notes, type: "UPDATE", userId, organizationId },
+          tx
+        );
       },
       // Writing `categoryId` (an indexed column) rewrites every index entry
       // of each changed row, so this transaction grows with the selection.
       BULK_ASSET_TX_OPTIONS
     );
-
-    // Notes are written after the transaction (not needed for atomicity), in
-    // one insert: a query per asset would flood the connection pool on a
-    // large selection.
-    const userLink = await resolveUserLink({
-      userId,
-      loadUserForNotes: createLoadUserForNotes(userId),
-    });
-    await createNotesPerAsset({
-      notes: assetsThatChange.flatMap((asset) => {
-        const content = buildCategoryChangeNote({
-          userLink,
-          previous: asset.category,
-          next: newCategory,
-        });
-        return content ? [{ assetId: asset.id, content }] : [];
-      }),
-      type: "UPDATE",
-      userId,
-      organizationId,
-    });
 
     return true;
   } catch (cause) {
