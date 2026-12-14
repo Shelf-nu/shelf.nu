@@ -34,6 +34,19 @@ describe("quantitiesToSubmit", () => {
     expect(submitted).toEqual({ bulbs: 1, pens: 7 });
   });
 
+  it("submits an edited quantity for a member the dialog pre-selected", () => {
+    // Members are seeded as `{ id, type }`, with no picker meta.
+    const member = { id: "batteries", type: "QUANTITY_TRACKED" };
+
+    expect(
+      quantitiesToSubmit({
+        selected: [member],
+        quantities: { batteries: 6 },
+        initialKitQuantities: { batteries: 10 },
+      })
+    ).toEqual({ batteries: 6 });
+  });
+
   it("leaves out individual assets and rows no longer selected", () => {
     const camera = { id: "camera", type: "INDIVIDUAL" };
 

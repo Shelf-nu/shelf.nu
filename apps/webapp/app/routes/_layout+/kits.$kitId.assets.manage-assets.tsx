@@ -173,12 +173,15 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
             // quantity, so the picker can pre-fill the qty input for
             // qty-tracked rows the user is already managing.
             //
-            // `id` is the `AssetKit` id — the key the reserved-booking impact
+            // `id` is the `AssetKit` id, the key the reserved-booking impact
             // helper below is written against (`BookingAsset.assetKitId`).
+            // Members seed the selection, so each carries its `type`: the
+            // submitted quantities include a quantity-tracked member only
+            // when it is known to be one (`quantitiesToSubmit`).
             assetKits: {
               select: {
                 id: true,
-                asset: { select: { id: true } },
+                asset: { select: { id: true, type: true } },
                 quantity: true,
               },
             },
