@@ -218,21 +218,20 @@ export type LegacySourcedSlice = Omit<CountedSlice, "checkedOutAt"> & {
 };
 
 /**
- * Units still out per pool and location for LEGACY slices already read with
- * {@link LEGACY_SOURCED_SLICE_WHERE} on ONGOING or OVERDUE bookings: what each
+ * Units still out on each LEGACY slice already read with
+ * {@link LEGACY_SOURCED_SLICE_WHERE} on ONGOING or OVERDUE bookings: what it
  * checked out minus what came back on it (see {@link unitsStillOutBySlice}).
  * Two queries (siblings and logs, in parallel), none when no slice is given.
  *
  * @param client - `db`, or the caller's transaction
  * @param sourced - The sourced LEGACY slices
- * @returns Per asset id, the non-zero units out per location
+ * @returns Units still out per slice id
  */
-export async function bookedOutFromLegacySourcedSlices(
+export async function legacyUnitsStillOutBySlice(
   client: BookedOutClient,
   sourced: LegacySourcedSlice[]
-): Promise<Map<string, BookedOutFromLocation[]>> {
-  const result = new Map<string, BookedOutFromLocation[]>();
-  if (sourced.length === 0) return result;
+): Promise<Map<string, number>> {
+  if (sourced.length === 0) return new Map();
   const sliceSelect = SLICE_SELECT;
 
   const bookingIds = [...new Set(sourced.map((slice) => slice.bookingId))];
@@ -262,7 +261,7 @@ export async function bookedOutFromLegacySourcedSlices(
     }),
   ]);
 
-  const stillOut = unitsStillOutBySlice({
+  return unitsStillOutBySlice({
     sourced: sourced.map((slice) => ({
       ...slice,
       checkedOutAt: slice.checkedOutAt ?? null,
@@ -270,6 +269,25 @@ export async function bookedOutFromLegacySourcedSlices(
     siblings,
     logs,
   });
+}
+
+/**
+ * Units still out per pool and location for LEGACY slices already read with
+ * {@link LEGACY_SOURCED_SLICE_WHERE} on ONGOING or OVERDUE bookings: the
+ * per-slice counts of {@link legacyUnitsStillOutBySlice}, summed by the
+ * location each slice left from. Two queries, none when no slice is given.
+ *
+ * @param client - `db`, or the caller's transaction
+ * @param sourced - The sourced LEGACY slices
+ * @returns Per asset id, the non-zero units out per location
+ */
+export async function bookedOutFromLegacySourcedSlices(
+  client: BookedOutClient,
+  sourced: LegacySourcedSlice[]
+): Promise<Map<string, BookedOutFromLocation[]>> {
+  const result = new Map<string, BookedOutFromLocation[]>();
+  if (sourced.length === 0) return result;
+  const stillOut = await legacyUnitsStillOutBySlice(client, sourced);
   const byAssetAndLocation = new Map<string, Map<string, number>>();
   for (const slice of sourced) {
     const out = stillOut.get(slice.id) ?? 0;

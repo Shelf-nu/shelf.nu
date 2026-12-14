@@ -456,6 +456,123 @@ describe("computeFreeBySource", () => {
     ]);
   });
 
+  it("holds a LEGACY booking's units out at the location they left from", async () => {
+    // Studio has 5 placed; an older ongoing booking took 3 out from it and 1
+    // came back. A reserved older booking planned no location: it holds none.
+    const tx = fakeTx({
+      ...pool(10, [
+        ["studio", 5],
+        ["warehouse", 5],
+      ]),
+      bookings: [
+        booking(
+          "old-out",
+          "ONGOING",
+          "2026-01-01T00:00:00Z",
+          "2026-01-15T00:00:00Z"
+        ),
+        booking(
+          "old-late",
+          "OVERDUE",
+          "2025-12-01T00:00:00Z",
+          "2025-12-05T00:00:00Z"
+        ),
+        booking(
+          "old-reserved",
+          "RESERVED",
+          "2026-01-10T00:00:00Z",
+          "2026-01-20T00:00:00Z"
+        ),
+        booking(
+          "self",
+          "ONGOING",
+          "2026-01-01T00:00:00Z",
+          "2026-01-20T00:00:00Z"
+        ),
+      ],
+      slices: [
+        slice("s-old-out", "old-out", {
+          sourceAllocation: "LEGACY",
+          sourceLocationId: "studio",
+          quantity: 3,
+          checkedOutQuantity: 3,
+        }),
+        slice("s-old-late", "old-late", {
+          sourceAllocation: "LEGACY",
+          sourceLocationId: "warehouse",
+          quantity: 2,
+          checkedOutQuantity: 2,
+        }),
+        slice("s-old-reserved", "old-reserved", {
+          sourceAllocation: "LEGACY",
+          quantity: 4,
+        }),
+        // The booking being admitted never competes with itself.
+        slice("s-self", "self", {
+          sourceAllocation: "LEGACY",
+          sourceLocationId: "studio",
+          quantity: 2,
+          checkedOutQuantity: 2,
+        }),
+      ],
+      logs: [
+        {
+          bookingId: "old-out",
+          assetId: POOL,
+          bookingAssetId: "s-old-out",
+          quantity: 1,
+          category: "RETURN",
+          removedFromBookingAt: null,
+        },
+      ],
+    });
+
+    const free = await computeFreeBySource(asTx(tx), {
+      organizationId: ORG,
+      assetId: POOL,
+      window: WINDOW,
+      excludeBookingId: "self",
+    });
+
+    // Studio: 5 - (3 out - 1 back) = 3. Warehouse: 5 - 2 overdue = 3.
+    expect(free).toEqual([
+      { kind: "UNPLACED", locationId: null, free: 0, createdOrder: -1 },
+      { kind: "LOCATION", locationId: "studio", free: 3, createdOrder: 0 },
+      { kind: "LOCATION", locationId: "warehouse", free: 3, createdOrder: 1 },
+    ]);
+  });
+
+  it("frees a LEGACY booking's units after its end unless it is overdue", async () => {
+    const tx = fakeTx({
+      ...pool(5, [["studio", 5]]),
+      bookings: [
+        // Ongoing, due back before the window opens: its units are expected back.
+        booking(
+          "old-out",
+          "ONGOING",
+          "2026-01-01T00:00:00Z",
+          "2026-01-08T00:00:00Z"
+        ),
+      ],
+      slices: [
+        slice("s-old-out", "old-out", {
+          sourceAllocation: "LEGACY",
+          sourceLocationId: "studio",
+          quantity: 3,
+          checkedOutQuantity: 3,
+        }),
+      ],
+    });
+
+    const free = await computeFreeBySource(asTx(tx), {
+      organizationId: ORG,
+      assetId: POOL,
+      window: WINDOW,
+    });
+
+    expect(free.find((s) => s.locationId === "studio")?.free).toBe(5);
+  });
+
   it("floors free at 0 when custody and holds exceed what is placed", async () => {
     const tx = fakeTx({
       ...pool(3, [["loc-a", 3]]),
@@ -537,7 +654,7 @@ describe("computeFreeBySourceForPools", () => {
       window: WINDOW,
     });
 
-    expect(queryCount(txOne)).toBe(5);
+    expect(queryCount(txOne)).toBe(6);
     expect(queryCount(txThree)).toBe(queryCount(txOne));
     expect(freeOne.size).toBe(1);
     expect(freeThree.size).toBe(3);
@@ -551,7 +668,7 @@ describe("computeFreeBySourceForPools", () => {
 });
 
 describe("loadCompetingHoldsByPool", () => {
-  it("groups the holds of several pools by pool in two queries", async () => {
+  it("groups the holds of several pools by pool in three queries", async () => {
     const three = pools(3);
     const tx = fakeTx(three.seed);
 
@@ -561,7 +678,7 @@ describe("loadCompetingHoldsByPool", () => {
       window: WINDOW,
     });
 
-    expect(queryCount(tx)).toBe(2);
+    expect(queryCount(tx)).toBe(3);
     expect([...byPool.keys()].sort()).toEqual(three.ids);
     expect(byPool.get("pool-1")?.map((h) => h.sliceId)).toEqual(["s-1"]);
   });

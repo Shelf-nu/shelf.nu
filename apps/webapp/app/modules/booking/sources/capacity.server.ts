@@ -12,9 +12,11 @@
  *   kit-inherited custody count against no source.
  * - A competing hold is the remaining reservation (`quantity -
  *   releasedQuantity` = pending + out) of a LOCATION or UNPLACED row on an
- *   active booking (RESERVED, ONGOING, OVERDUE). Drafts hold nothing, LEGACY
- *   slices hold nothing at a source (the pool check bounds them), and the
- *   booking being admitted is excluded.
+ *   active booking (RESERVED, ONGOING, OVERDUE), or the units a LEGACY slice
+ *   still has out from its recorded location on an ONGOING or OVERDUE
+ *   booking. A LEGACY slice plans no source, so nothing else of it holds at a
+ *   source (the pool check bounds it). Drafts hold nothing, and the booking
+ *   being admitted is excluded.
  * - Free at a source over a window = capacity minus the peak, over the
  *   half-open window, of competing holds there, floored at 0.
  * - Physical now at a source = capacity minus units out right now: the
@@ -49,6 +51,7 @@ import { buildActiveBookingWhere } from "~/modules/asset/availability-primitives
 import {
   bookedOutFromLegacySourcedSlices,
   LEGACY_SOURCED_SLICE_WHERE,
+  legacyUnitsStillOutBySlice,
   loadBookedOutBySource,
   loadConvertedOutNow,
 } from "../units-out-by-source.server";
@@ -190,8 +193,10 @@ export async function loadSourceCapacity(
  * Holds of active bookings on the pools' loose sources that compete with a
  * window: one per LOCATION or UNPLACED row of an AUTO or MANUAL slice on a
  * RESERVED, ONGOING or OVERDUE booking overlapping the window (OVERDUE always
- * overlaps). Drafts, LEGACY and KIT slices, rows with nothing left to hold,
- * and the excluded booking are left out.
+ * overlaps), plus one per LEGACY slice on an ONGOING or OVERDUE booking with
+ * units still out from its recorded location (all `out`, nothing pending).
+ * Drafts, KIT slices, LEGACY slices with nothing out or no recorded location,
+ * rows with nothing left to hold, and the excluded booking are left out.
  *
  * Each hold's interval is its booking's full `[from, to)`, unclipped to the
  * window (the window only selects which bookings are read); an OVERDUE
@@ -199,7 +204,8 @@ export async function loadSourceCapacity(
  * return. {@link computeFreeBySource} clips each interval to the window before
  * taking the peak.
  *
- * Two queries, in sequence.
+ * Three queries in two parallel lanes (converted slices then their rows;
+ * LEGACY sourced slices), plus two more only when a LEGACY slice is out.
  *
  * @param tx - The caller's transaction
  * @param args.organizationId - The trusted workspace id
@@ -242,6 +248,26 @@ async function loadHoldsWithAsset(
   const ids = [...new Set(assetIds)];
   if (ids.length === 0) return [];
 
+  const [converted, legacy] = await Promise.all([
+    loadConvertedHolds(tx, { organizationId, ids, window, excludeBookingId }),
+    loadLegacyOutHolds(tx, { organizationId, ids, window, excludeBookingId }),
+  ]);
+  return [...converted, ...legacy];
+}
+
+/** Arguments shared by the two halves of {@link loadHoldsWithAsset}. */
+type HoldsArgs = {
+  organizationId: string;
+  ids: string[];
+  window: CapacityWindow;
+  excludeBookingId?: string;
+};
+
+/** Holds of AUTO / MANUAL slices: one per LOCATION or UNPLACED row. */
+async function loadConvertedHolds(
+  tx: CapacityTx,
+  { organizationId, ids, window, excludeBookingId }: HoldsArgs
+): Promise<PoolHold[]> {
   const slices = await tx.bookingAsset.findMany({
     where: {
       assetId: { in: ids },
@@ -317,6 +343,73 @@ async function loadHoldsWithAsset(
 }
 
 /**
+ * Holds of LEGACY slices: the units each still has out from the location its
+ * check-out recorded, held at that location over its booking interval (an
+ * OVERDUE booking's runs to the far-future sentinel). A LEGACY slice plans no
+ * source, so a RESERVED one holds nothing here; its units pick a location at
+ * check-out. This is the same count `loadPhysicalNow` subtracts, so planning
+ * and check-out agree on what a location has.
+ */
+async function loadLegacyOutHolds(
+  tx: CapacityTx,
+  { organizationId, ids, window, excludeBookingId }: HoldsArgs
+): Promise<PoolHold[]> {
+  const slices = await tx.bookingAsset.findMany({
+    where: {
+      assetId: { in: ids },
+      ...LEGACY_SOURCED_SLICE_WHERE,
+      booking: {
+        ...buildActiveBookingWhere(organizationId, window),
+        // Only a booking with units physically out holds them at a location.
+        status: { in: [BookingStatus.ONGOING, BookingStatus.OVERDUE] },
+        ...(excludeBookingId ? { id: { not: excludeBookingId } } : {}),
+      },
+    },
+    select: {
+      id: true,
+      bookingId: true,
+      assetId: true,
+      quantity: true,
+      assetKitId: true,
+      checkedOutAt: true,
+      checkedOutQuantity: true,
+      sourceLocationId: true,
+      booking: {
+        select: { from: true, to: true, status: true, createdAt: true },
+      },
+    },
+  });
+  if (slices.length === 0) return [];
+
+  const stillOut = await legacyUnitsStillOutBySlice(tx, slices);
+  const holds: PoolHold[] = [];
+  for (const slice of slices) {
+    const out = stillOut.get(slice.id) ?? 0;
+    if (out <= 0 || !slice.sourceLocationId || !slice.booking) continue;
+    holds.push({
+      assetId: slice.assetId,
+      sliceId: slice.id,
+      sourceKey: sourceKey({
+        kind: "LOCATION",
+        locationId: slice.sourceLocationId,
+      }),
+      bookingFrom: slice.booking.from,
+      bookingCreatedAt: slice.booking.createdAt,
+      bookingId: slice.bookingId,
+      from: slice.booking.from,
+      to: resolveIntervalTo(
+        slice.booking.status,
+        slice.booking.to,
+        slice.booking.to
+      ),
+      out,
+      pending: 0,
+    });
+  }
+  return holds;
+}
+
+/**
  * Peak of the holds' remaining reservation over a half-open window. Each
  * interval is clipped to the window first, so a hold ending exactly when the
  * window starts (or starting when it ends) contributes nothing.
@@ -343,8 +436,8 @@ function peakOverWindow(holds: SourceHold[], window: CapacityWindow): number {
  * placement in creation order (`createdOrder` 0, 1, ...), ready for the
  * allocation rule.
  *
- * Five queries in two parallel rounds (capacity: three; holds: two),
- * whatever the number of pools.
+ * Six queries in parallel lanes (capacity: three; holds: three), plus two
+ * when a LEGACY slice has units out, whatever the number of pools.
  *
  * @param tx - The caller's transaction
  * @param args.organizationId - The trusted workspace id
@@ -410,7 +503,7 @@ export async function computeFreeBySourceForPools(
 
 /**
  * Free units at each loose source of one pool over a window: the one-pool
- * form of {@link computeFreeBySourceForPools}. Five queries.
+ * form of {@link computeFreeBySourceForPools}. Six to eight queries.
  *
  * @param tx - The caller's transaction
  * @param args.organizationId - The trusted workspace id
@@ -438,7 +531,7 @@ export async function computeFreeBySource(
 
 /**
  * {@link loadCompetingHolds} for several pools at once, grouped by pool:
- * two queries whatever the number of pools.
+ * three queries (five with LEGACY units out) whatever the number of pools.
  *
  * @param tx - The caller's transaction
  * @param args - As {@link loadCompetingHolds}
