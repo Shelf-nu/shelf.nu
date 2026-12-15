@@ -45,18 +45,17 @@ export function availabilityEventClassNames(
 /**
  * The bar palette of a reservation request still waiting for a decision:
  * orange and dashed, so it reads as "not settled yet" next to the solid blue
- * of an approved reservation. The hex values are `BADGE_COLORS.orange`
- * (bg #FFF3E0, text #B54708) spelled out, because Tailwind only emits a
- * class it can read as a literal.
+ * of an approved reservation, in the `BADGE_COLORS.orange` pair. Written as
+ * literal class names because Tailwind only emits a class it can read.
  */
 const PENDING_APPROVAL_CLASSES = [
-  "md:!text-[#B54708]",
-  "md:bg-[#FFF3E0]",
-  "md:border-[#F9C98A]",
+  "md:!text-badge-orange-text",
+  "md:bg-badge-orange-bg",
+  "md:border-primary-200",
   "md:!border-dashed",
-  "[&_.fc-daygrid-event-dot]:!border-[#B54708]",
-  "[&_.fc-list-event-dot]:!border-[#B54708]",
-  "md:focus:!bg-[#FDE7C8]",
+  "[&_.fc-daygrid-event-dot]:!border-badge-orange-text",
+  "[&_.fc-list-event-dot]:!border-badge-orange-text",
+  "md:focus:!bg-primary-100",
 ];
 
 /**

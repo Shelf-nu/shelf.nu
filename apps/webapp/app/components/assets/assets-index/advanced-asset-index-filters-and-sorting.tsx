@@ -483,7 +483,7 @@ function AdvancedFilter() {
                   checked={lowStockActive}
                   className={tw(
                     "size-[14px]",
-                    lowStockActive ? "text-primary" : "text-white"
+                    lowStockActive ? "text-primary" : "text-surface"
                   )}
                 />
                 {/* Deliberately NOT "Low stock". The Stock status column emits a

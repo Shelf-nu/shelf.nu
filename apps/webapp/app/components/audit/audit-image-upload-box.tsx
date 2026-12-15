@@ -63,7 +63,7 @@ function UploadedImageBox({
         <button
           type="button"
           onClick={onRemove}
-          className="absolute right-1 top-1 rounded-full bg-gray-900/70 p-1 text-white opacity-0 transition-opacity group-hover:opacity-100 hover:bg-gray-900"
+          className="absolute right-1 top-1 rounded-full bg-backdrop-deep/70 p-1 text-white opacity-0 transition-opacity group-hover:opacity-100 hover:bg-backdrop-deep"
         >
           <X className="size-3" />
         </button>
@@ -394,7 +394,7 @@ export function AuditImageUploadSection({
               <button
                 type="button"
                 onClick={() => onExistingImageRemove(image.id)}
-                className="absolute right-1 top-1 z-10 rounded-full bg-gray-900/70 p-1 text-white opacity-0 transition-opacity group-hover:opacity-100 hover:bg-gray-900"
+                className="absolute right-1 top-1 z-10 rounded-full bg-backdrop-deep/70 p-1 text-white opacity-0 transition-opacity group-hover:opacity-100 hover:bg-backdrop-deep"
               >
                 <X className="size-3" />
               </button>

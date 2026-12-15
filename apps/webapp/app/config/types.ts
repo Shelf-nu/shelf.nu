@@ -21,6 +21,8 @@ export interface Config {
    */
   logoPath?: {
     fullLogo: string;
+    /** The full logo for dark pages (light lettering). Falls back to `fullLogo`. */
+    fullLogoOnDark?: string;
     symbol: string;
   };
 
