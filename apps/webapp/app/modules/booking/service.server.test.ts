@@ -193,8 +193,8 @@ vitest.mock("~/database/db.server", () => ({
       updateMany: vitest.fn().mockResolvedValue({ count: 0 }),
       // Answers as if every row the guarded write names was updated.
       updateManyAndReturn: vitest.fn(
-        async (args: { where: { id: { in: string[] } } }) =>
-          args.where.id.in.map((id) => ({ id }))
+        (args: { where: { id: { in: string[] } } }) =>
+          Promise.resolve(args.where.id.in.map((id) => ({ id })))
       ),
       findFirstOrThrow: vitest.fn().mockResolvedValue({}),
       findUnique: vitest.fn().mockResolvedValue(null),
@@ -21479,8 +21479,6 @@ describe("bulkArchiveBookings", () => {
         activeSchedulerReference: null,
       },
     ]);
-    // why: the guarded write flips the one COMPLETE row.
-    //@ts-expect-error mock setup
 
     await bulkArchiveBookings({
       bookingIds: ["b-archived", "b-complete"],
@@ -29660,6 +29658,9 @@ describe("booking emails name who acted", () => {
     vitest.useRealTimers();
     //@ts-expect-error missing vitest type
     db.user.findUnique.mockResolvedValue(null);
+    // Back to the factory default, so a stored-job stub here never leaks.
+    //@ts-expect-error missing vitest type
+    db.booking.updateMany.mockResolvedValue({ count: 0 });
   });
 
   it("reserveBooking: Reserved by", async () => {
@@ -30501,6 +30502,10 @@ describe("booking emails name who acted", () => {
       to: newEndDate,
       activeSchedulerReference: null,
     });
+    // why: the overdue job's guarded write finds the booking unchanged, so
+    // this extension stores its job and owns the reminder.
+    //@ts-expect-error missing vitest type
+    db.booking.updateMany.mockResolvedValue({ count: 1 });
     // The checkin reminder it sends at once, then the extension email: the
     // jobs are rescheduled before the note and the emails
     mockBerlinRecipient();

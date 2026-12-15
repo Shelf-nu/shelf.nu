@@ -40,10 +40,9 @@ vi.mock("~/utils/roles.server", () => ({
 
 // why: the bulk services are the sinks a refused request must never reach
 vi.mock("~/modules/booking/service.server", () => ({
-  bulkArchiveBookings: vi.fn(async () => ({
-    archivedCount: 1,
-    skippedCount: 0,
-  })),
+  bulkArchiveBookings: vi.fn(() =>
+    Promise.resolve({ archivedCount: 1, skippedCount: 0 })
+  ),
   bulkCancelBookings: vi.fn(),
   bulkDeleteBookings: vi.fn(),
 }));
