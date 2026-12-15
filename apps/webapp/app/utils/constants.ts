@@ -47,6 +47,20 @@ export const NOTE_MAX_CONTENT_LENGTH = 5000;
 export const ASSET_DESCRIPTION_MAX_LENGTH = 5000;
 
 /**
+ * Max number of characters a booking description can contain.
+ *
+ * The product's one long-text size, the same as notes
+ * ({@link NOTE_MAX_CONTENT_LENGTH}) and asset descriptions
+ * ({@link ASSET_DESCRIPTION_MAX_LENGTH}). The column itself is unbounded text,
+ * so this is a product rule and not a storage one. It is validated when a
+ * description is written (booking forms, mobile API) and is never enforced by
+ * blocking the keyboard, so a stored description that is longer than the limit
+ * still opens and can be shortened. The rule itself lives in
+ * `~/utils/booking-description`.
+ */
+export const BOOKING_DESCRIPTION_MAX_LENGTH = 5000;
+
+/**
  * Where the browser posts Sentry envelopes, so ad-blockers and tracking
  * protection see our own domain instead of Sentry's.
  *

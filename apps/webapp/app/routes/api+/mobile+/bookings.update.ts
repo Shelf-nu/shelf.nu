@@ -16,6 +16,7 @@ import { updateBasicBooking } from "~/modules/booking/service.server";
 import { getBookingSettingsForOrganization } from "~/modules/booking-settings/service.server";
 import { getTeamMember } from "~/modules/team-member/service.server";
 import { getWorkingHoursForOrganization } from "~/modules/working-hours/service.server";
+import { bookingDescriptionSchema } from "~/utils/booking-description";
 import { bookingCustodianIsSelf } from "~/utils/bookings";
 import { getClientHint, type ClientHint } from "~/utils/client-hints";
 import { isValidTimeZone } from "~/utils/date-format";
@@ -61,7 +62,7 @@ import { MAX_LIST_ITEMS } from "~/utils/zod";
 const BodySchema = z.object({
   bookingId: z.string().min(1),
   name: z.string().min(2, "Name is required"),
-  description: z.string().optional(),
+  description: bookingDescriptionSchema.optional(),
   custodianTeamMemberId: z.string().min(1, "Please select a custodian"),
   startDate: z.string().min(1, "Start date is required"),
   endDate: z.string().min(1, "End date is required"),

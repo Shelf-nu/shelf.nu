@@ -10,6 +10,7 @@ import {
   getOverrideDateKey,
   normalizeWorkingHoursForValidation,
 } from "~/modules/working-hours/utils";
+import { bookingDescriptionSchema } from "~/utils/booking-description";
 import type { ResolvedFormatPrefs } from "~/utils/date-format";
 import { MAX_LIST_ITEMS } from "~/utils/zod";
 
@@ -503,7 +504,7 @@ export function BookingFormSchema({
   const baseSchema = z.object({
     name: z.string().min(2, "Name is required"),
     assetIds: z.array(z.string()).max(MAX_LIST_ITEMS).optional(),
-    description: z.string().optional(),
+    description: bookingDescriptionSchema.optional(),
     custodian: z
       .string()
       .transform((val, ctx) => {
