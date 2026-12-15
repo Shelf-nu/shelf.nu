@@ -12,10 +12,16 @@ import { Alert } from "react-native";
 import * as Haptics from "expo-haptics";
 import { api, type TeamMember, type Location } from "@/lib/api";
 import type { KitDetail } from "@/lib/api/types";
+import { sendThenReload } from "@/lib/refresh-on-refusal";
 
 interface UseKitActionsParams {
   kit: KitDetail | null;
   currentOrg: { id: string } | null;
+  /**
+   * Reloads the kit. Runs after an assign whether the server accepted or
+   * refused it: a refusal usually means a member changed elsewhere (taken out
+   * of service on the web), and the screen must show that.
+   */
   fetchKit: () => Promise<void>;
 }
 
@@ -43,16 +49,13 @@ export function useKitActions({
     if (!currentOrg || !kit) return;
     setIsActionLoading(true);
     try {
-      const { error: err } = await api.bulkAssignKitCustody(
-        currentOrg.id,
-        [kit.id],
-        custodianId
-      );
-      if (err) Alert.alert("Error", err);
-      else {
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-        await fetchKit();
-      }
+      const err = await sendThenReload({
+        request: () =>
+          api.bulkAssignKitCustody(currentOrg.id, [kit.id], custodianId),
+        reload: fetchKit,
+        onRefused: (message) => Alert.alert("Error", message),
+      });
+      if (!err) Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     } catch {
       Alert.alert("Error", "Something went wrong");
     } finally {

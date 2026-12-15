@@ -13,6 +13,12 @@ interface UseAssetDataReturn {
   setError: React.Dispatch<React.SetStateAction<string | null>>;
   setIsLoading: React.Dispatch<React.SetStateAction<boolean>>;
   fetchAsset: () => Promise<void>;
+  /**
+   * Reloads the asset in place. On failure the asset on screen stays instead
+   * of being swapped for the error state, so it suits a reload after an
+   * action, where an error screen would hide the action's own alert.
+   */
+  reloadAsset: () => Promise<void>;
   onRefresh: () => Promise<void>;
 }
 
@@ -85,6 +91,7 @@ export function useAssetData(
   );
 
   const fetchAsset = useCallback(() => loadAsset(false), [loadAsset]);
+  const reloadAsset = useCallback(() => loadAsset(true), [loadAsset]);
 
   useEffect(() => {
     // why: when orgId is briefly undefined (org context still hydrating)
@@ -134,6 +141,7 @@ export function useAssetData(
     setError,
     setIsLoading,
     fetchAsset,
+    reloadAsset,
     onRefresh,
   };
 }

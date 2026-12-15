@@ -1,0 +1,71 @@
+/**
+ * Tests for reloading a detail screen when the server refuses an action.
+ *
+ * These run under Node's test runner via tsx, so this file and the module it
+ * tests must not import React Native, Expo, or `@/`-aliased paths.
+ *
+ * The contract under test: a refusal shows the server's sentence and then
+ * reloads the record, so a screen whose record changed elsewhere stops
+ * offering what the server just refused.
+ *
+ * @see ./refresh-on-refusal.ts
+ */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { sendThenReload } from "./refresh-on-refusal";
+
+/**
+ * Runs one action against a server that answers with `error`, logging what
+ * the screen would do, in order.
+ *
+ * @param error - The server's refusal, or null to accept
+ * @returns What `sendThenReload` returned, and the log
+ */
+async function run(error: string | null) {
+  const log: string[] = [];
+  const result = await sendThenReload({
+    request: async () => {
+      log.push("request");
+      return { error };
+    },
+    reload: async () => {
+      log.push("reload");
+    },
+    onRefused: (message) => {
+      log.push(`refused: ${message}`);
+    },
+  });
+  return { result, log };
+}
+
+test("a refusal shows the server's sentence, then reloads the record", async () => {
+  const sentence =
+    '"ZZ Tripod" is out of service and cannot be put into custody. Put it back in service first.';
+  const { result, log } = await run(sentence);
+  assert.equal(result, sentence);
+  assert.deepEqual(log, ["request", `refused: ${sentence}`, "reload"]);
+});
+
+test("an accepted action reloads the record and shows no refusal", async () => {
+  const { result, log } = await run(null);
+  assert.equal(result, null);
+  assert.deepEqual(log, ["request", "reload"]);
+});
+
+test("a request that throws reaches the caller without a reload", async () => {
+  let reloaded = false;
+  await assert.rejects(
+    sendThenReload({
+      request: async () => {
+        throw new Error("network down");
+      },
+      reload: async () => {
+        reloaded = true;
+      },
+      onRefused: () => {},
+    }),
+    /network down/
+  );
+  assert.equal(reloaded, false);
+});

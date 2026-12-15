@@ -95,6 +95,7 @@ import {
   takeOutOfServiceResult,
   type AssetMoreMenuItem,
 } from "@/lib/out-of-service";
+import { sendThenReload } from "@/lib/refresh-on-refusal";
 import { isQuantityTracked, formatQuantity } from "@/lib/quantity-format";
 import { useAssetData } from "@/hooks/use-asset-data";
 import { useCustodyActions } from "@/hooks/use-custody-actions";
@@ -178,6 +179,7 @@ export default function AssetDetailScreen() {
     setError,
     setIsLoading,
     fetchAsset,
+    reloadAsset,
     onRefresh,
   } = useAssetData(id, currentOrg?.id);
 
@@ -193,6 +195,7 @@ export default function AssetDetailScreen() {
     asset,
     currentOrg,
     fetchAsset,
+    reloadAsset,
     isSelfService: takesCustodyForSelfOnly,
   });
 
@@ -524,7 +527,8 @@ export default function AssetDetailScreen() {
    * success the sheet closes, the asset is read again so every part of the
    * screen shows the new state, and the result says what the take-out left
    * short. A refusal (400, or 409 when it is already out of service) goes
-   * back to the sheet, which shows the server's sentence.
+   * back to the sheet, which shows the server's sentence, and the asset is
+   * read again behind it: a refusal usually means it changed elsewhere.
    *
    * @param input - The reason and the optional expected-back date
    * @returns The server's refusal, or null once accepted
@@ -538,7 +542,10 @@ export default function AssetDetailScreen() {
       reason: input.reason,
       until: input.until,
     });
-    if (err || !data) return err ?? "Something went wrong.";
+    if (err || !data) {
+      await reloadAsset();
+      return err ?? "Something went wrong.";
+    }
     setShowTakeOutSheet(false);
     await fetchAsset();
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -548,7 +555,9 @@ export default function AssetDetailScreen() {
   };
 
   // Same action as the web asset page's "Put back in service", behind a
-  // confirm, like Reinstate.
+  // confirm, like Reinstate. A refusal (409 when it is already in service)
+  // reads the asset again, so the card goes away when someone else already
+  // put it back.
   const handlePutBackInService = () => {
     if (!asset) return;
     Alert.alert(
@@ -567,14 +576,14 @@ export default function AssetDetailScreen() {
   const performPutBackInService = async () => {
     if (!currentOrg || !asset) return;
     setIsPuttingBack(true);
-    const { error: err } = await api.putBackInService(currentOrg.id, asset.id);
-    if (err) {
-      setIsPuttingBack(false);
-      Alert.alert("Couldn't put it back in service", err);
-      return;
-    }
-    await fetchAsset();
+    const err = await sendThenReload({
+      request: () => api.putBackInService(currentOrg.id, asset.id),
+      reload: reloadAsset,
+      onRefused: (message) =>
+        Alert.alert("Couldn't put it back in service", message),
+    });
     setIsPuttingBack(false);
+    if (err) return;
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     Alert.alert(
       PUT_BACK_IN_SERVICE_RESULT.title,
