@@ -377,3 +377,61 @@ describe("account-details.general action: verifyEmailChange visitor address", ()
     });
   });
 });
+
+describe("account-details.general action: updateAppearance", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(rolesServer.requirePermission).mockResolvedValue({} as never);
+  });
+
+  /** Posts the appearance form with the given theme value. */
+  async function saveTheme(theme: string) {
+    const body = new URLSearchParams({
+      intent: "updateAppearance",
+      type: "updateAppearance",
+      theme,
+    });
+    const request = new Request("http://localhost/account-details/general", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: body.toString(),
+    });
+    const context = {
+      getSession: () => ({ userId: "user-1", email: "u@example.com" }),
+    };
+    return (await action(
+      createActionArgs({ request, context: context as never })
+    )) as unknown as {
+      data: { error: { additionalData?: Record<string, unknown> } | null };
+      init?: { status?: number; headers?: HeadersInit };
+    };
+  }
+
+  it("saves the pick in a cookie and touches no user record", async () => {
+    const result = await saveTheme("dark");
+
+    const setCookie = new Headers(result.init?.headers).get("Set-Cookie");
+    expect(setCookie).toMatch(/^shelf_theme=/);
+    expect(setCookie).toContain("Path=/");
+    expect(setCookie).toContain("HttpOnly");
+    expect(userService.updateUser).not.toHaveBeenCalled();
+
+    // The cookie it sets reads back as the same pick.
+    const { getThemePreference } = await import("~/utils/theme.server");
+    const cookie = setCookie!.split(";")[0];
+    const next = new Request("http://localhost/", {
+      headers: { Cookie: cookie },
+    });
+    expect(await getThemePreference(next)).toBe("dark");
+  });
+
+  it("refuses an unknown theme with a validation error for the field", async () => {
+    const result = await saveTheme("sepia");
+
+    expect(result.init?.status).toBe(400);
+    expect(new Headers(result.init?.headers).get("Set-Cookie")).toBeNull();
+    expect(result.data.error?.additionalData?.validationErrors).toHaveProperty(
+      "theme"
+    );
+  });
+});
