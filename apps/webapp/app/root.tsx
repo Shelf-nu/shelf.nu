@@ -182,13 +182,25 @@ export const loader = async ({ request, context }: LoaderFunctionArgs) => {
  * picks them up, and a new theme (`updateAppearance`), so the document keeps
  * the saved choice.
  *
+ * A theme save that answers with an error status (a refusal, or a save that
+ * got no answer, see `keepAppearanceOnSaveFailure`) changed nothing, so the
+ * root is left alone: asking a server that just failed to answer would most
+ * likely fail too and replace the page with the error screen.
+ *
  * @param args.formData - The submitted form data (present for form
  *   submissions); `undefined` for plain GET navigations.
+ * @param args.actionStatus - The HTTP status the action answered with
  * @returns `true` only after one of those two saves, `false` otherwise.
  */
-export const shouldRevalidate: ShouldRevalidateFunction = ({ formData }) => {
+export const shouldRevalidate: ShouldRevalidateFunction = ({
+  formData,
+  actionStatus,
+}) => {
   const intent = formData?.get("intent");
-  return intent === "updateFormatPrefs" || intent === UPDATE_APPEARANCE_INTENT;
+  if (intent === UPDATE_APPEARANCE_INTENT) {
+    return (actionStatus ?? 200) < 400;
+  }
+  return intent === "updateFormatPrefs";
 };
 
 /**

@@ -14,18 +14,25 @@ import { shouldRevalidate } from "~/root";
 vi.mock("~/database/db.server", () => ({ db: {} }));
 
 /** Calls the root gate as React Router does for a form submission. */
-function afterSubmitting(intent: string | null) {
+function afterSubmitting(intent: string | null, actionStatus = 200) {
   const formData = new FormData();
   if (intent) formData.set("intent", intent);
   return shouldRevalidate({
     formData,
-    defaultShouldRevalidate: true,
+    actionStatus,
+    defaultShouldRevalidate: actionStatus < 400,
   } as Parameters<typeof shouldRevalidate>[0]);
 }
 
 describe("root shouldRevalidate", () => {
   it("refreshes after a theme save, so the saved choice sticks", () => {
     expect(afterSubmitting("updateAppearance")).toBe(true);
+  });
+
+  it("stays put after a theme save that failed, so the page is not replaced", () => {
+    // 503: no answer (keepAppearanceOnSaveFailure); 400: a refused pick.
+    expect(afterSubmitting("updateAppearance", 503)).toBe(false);
+    expect(afterSubmitting("updateAppearance", 400)).toBe(false);
   });
 
   it("refreshes after a formatting preferences save", () => {

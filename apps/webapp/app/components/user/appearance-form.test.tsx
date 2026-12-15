@@ -133,7 +133,7 @@ describe("AppearanceForm when a save gets no answer", () => {
     // The first save of Light is dropped.
     await userEvent.click(screen.getByRole("radio", { name: /Light/ }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Light was not saved, so Shelf is still Dark."
+      "Could not confirm that Light was saved. Shelf is showing Dark, your last confirmed choice."
     );
     expect(screen.queryByText(/Unexpected Application Error/)).toBeNull();
     expect(screen.getByRole("group", { name: "Appearance" })).toBeVisible();

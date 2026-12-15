@@ -6,12 +6,14 @@
  * Router has no action result and throws to the route's error boundary, which
  * replaces the whole settings page. {@link keepAppearanceOnSaveFailure} is the
  * route's `clientAction`: for the appearance save only, it turns that failure
- * into action data, so the card stays, still shows the last saved theme, and
- * can offer to try again. Every other form on the page is passed straight
- * through.
+ * into action data, so the card stays, keeps showing the last confirmed
+ * theme, and can offer to try again. Every other form on the page is passed
+ * straight through.
  *
- * A response that never arrived never set the cookie, so the theme the page
- * shows after a failure is the one that is really saved.
+ * A failed save is unconfirmed, not known to be lost: a response cut off
+ * after its headers may still have set the cookie. So the page keeps the last
+ * confirmed theme and says the new one could not be confirmed, never that it
+ * was not saved.
  *
  * @see {@link file://./scan-submit-failure.ts} the transport classifier it reuses
  * @see {@link file://../components/user/appearance-form.tsx}
