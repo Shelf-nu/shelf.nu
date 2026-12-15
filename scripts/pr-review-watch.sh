@@ -1083,8 +1083,14 @@ poll_once() {
   local quiescent_now was_quiescent
   quiescent_now="$(compute_quiescent "$state" "$checks" "$fresh" "$ood" "$decisions" "$(now_utc)")"
   was_quiescent="$(printf '%s' "$state_before" | jq -r '.quiescent // false')"
+  # The payload names its own next step. The session reading this event may
+  # have lost the skill's text to context compaction, and a clean PR the user
+  # never hears about sits unmerged.
   if [[ "$quiescent_now" == "true" && "$was_quiescent" != "true" ]]; then
-    events+=("QUIESCENT|$(jq -c -n --arg sha "$sha" '{headSha: $sha}')")
+    events+=("QUIESCENT|$(jq -c -n --arg sha "$sha" --arg pr "$pr" '{
+      headSha: $sha,
+      next: ("Run: bash scripts/pr-ready-banner.sh \($pr) --head \($sha). If it prints ready:true, send the PushNotification and end your message with the READY TO MERGE banner (watchdog SKILL.md, Ready-to-merge signal).")
+    }')")
   fi
 
   state="$(jq -n --argjson s "$state" --argjson f "$fresh" --argjson o "$ood" \
