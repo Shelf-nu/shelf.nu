@@ -442,6 +442,16 @@ div[data-radix-popper-content-wrapper] > div[data-side="bottom"] {
   filter: invert(0.9) hue-rotate(180deg);
 }
 
+/* Printed previews keep the pictures as they print. */
+.dark
+  :is(.theme-light, .pdf-wrapper)
+  img[src$="/static/images/asset-placeholder.jpg"],
+.dark
+  :is(.theme-light, .pdf-wrapper)
+  img[src$="/static/images/default_pfp.jpg"] {
+  filter: none;
+}
+
 /**
  * Show an element in one theme only, e.g. the two versions of the Shelf logo
  * (dark lettering for light pages, white lettering for dark ones).
