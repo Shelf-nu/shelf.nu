@@ -159,7 +159,7 @@ function DeleteCategoryContent({
         <Form id={formId} method="delete" action="/categories">
           <input type="hidden" name="id" value={category.id} />
           <Button
-            className="border-error-600 bg-error-600 hover:border-danger-hover hover:bg-danger-hover"
+            variant="danger"
             type="submit"
             data-test-id="confirmDeleteCategoryButton"
             disabled={disabled || (needsTypedConfirm && !confirm.isConfirmed)}

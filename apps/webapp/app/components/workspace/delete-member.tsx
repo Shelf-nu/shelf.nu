@@ -89,10 +89,8 @@ const DeleteMemberContent = ({ id }: { id: TeamMember["id"] }) => {
         <Form method="post" className="w-full">
           <input type="hidden" name="teamMemberId" value={id} />
           <Button
-            className={tw(
-              "border-error-600 bg-error-600 hover:border-danger-hover hover:bg-danger-hover",
-              disabled ? "pointer-events-none opacity-50" : ""
-            )}
+            variant="danger"
+            className={tw(disabled ? "pointer-events-none opacity-50" : "")}
             type="submit"
             width="full"
             data-test-id="confirmdeleteAssetButton"

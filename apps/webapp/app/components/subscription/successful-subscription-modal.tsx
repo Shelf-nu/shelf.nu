@@ -140,8 +140,8 @@ function AreYouSureModal({ shouldBlock }: { shouldBlock: boolean }) {
             </Button>
 
             <Button
+              variant="danger"
               type="button"
-              className="border-error-600 bg-error-600 hover:border-danger-hover hover:bg-danger-hover"
               onClick={() => blocker.proceed()}
             >
               No, I will create it later

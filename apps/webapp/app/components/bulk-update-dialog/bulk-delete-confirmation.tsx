@@ -91,11 +91,10 @@ export function BulkDeleteConfirmation({
           Cancel
         </Button>
         <Button
+          variant="danger"
           type="submit"
-          variant="primary"
           width="full"
           disabled={disabled || !isConfirmed}
-          className="border-error-600 bg-error-600 hover:border-danger-hover hover:bg-danger-hover"
           data-test-id="confirm-bulk-delete-button"
         >
           {disabled ? "Deleting..." : "Delete"}

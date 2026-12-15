@@ -194,10 +194,11 @@ export default {
         // For the few fills that are white in both themes: switch knobs,
         // paper previews, QR code backgrounds.
         "always-white": "#ffffff",
-        // Dim layers behind menus and modals, and the few dark chips with
-        // white labels (image remove buttons, the unsaved-changes bar):
-        // dark in both themes. Light values equal gray-700 and gray-900.
-        backdrop: { DEFAULT: "#344054", deep: "#101828" },
+        // Dim layers behind menus and modals, the few dark chips with white
+        // labels (image remove buttons, the unsaved-changes bar) and the
+        // scanner's camera surface: dark in both themes. Light values equal
+        // gray-700, gray-900 and slate-800.
+        backdrop: { DEFAULT: "#344054", deep: "#101828", slate: "#1e293b" },
       },
       textColor: {
         black: tokenColor("ink"),
