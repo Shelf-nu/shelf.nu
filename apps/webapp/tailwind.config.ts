@@ -338,6 +338,11 @@ export default {
           ...buildThemeVariables("dark"),
           colorScheme: "dark",
         },
+        // Text colour is inherited already computed, so a light preview
+        // inside a dark page must restate the body text colour too.
+        ".theme-light, .pdf-wrapper": {
+          color: "rgb(var(--color-gray-900))",
+        },
       });
     }),
     require("@tailwindcss/typography"),
