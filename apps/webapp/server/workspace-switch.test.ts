@@ -221,9 +221,27 @@ describe("isTopLevelNavigation", () => {
     expect(isTopLevelNavigation(headers(init))).toBe(false);
   });
 
-  it("counts a request without fetch metadata as a navigation", () => {
-    expect(isTopLevelNavigation(headers({}))).toBe(true);
+  it("counts a page load without fetch metadata as a navigation", () => {
+    expect(
+      isTopLevelNavigation(
+        headers({
+          Accept:
+            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        })
+      )
+    ).toBe(true);
   });
+
+  it.each([
+    ["an image", { Accept: "image/avif,image/webp,image/*,*/*;q=0.8" }],
+    ["a stylesheet", { Accept: "text/css,*/*;q=0.1" }],
+    ["a request with no Accept header", {}],
+  ])(
+    "does not count %s without fetch metadata as a navigation",
+    (_label, init) => {
+      expect(isTopLevelNavigation(headers(init))).toBe(false);
+    }
+  );
 
   it.each([
     ["a prefetch", { "Sec-Purpose": "prefetch" }],
@@ -297,7 +315,8 @@ describe("switchWorkspaceFromLink", () => {
 
   it("switches a member and redirects to the same page", async () => {
     const response = await app.request(
-      "/bookings/b-1/activity?orgId=org-2&tab=notes"
+      "/bookings/b-1/activity?orgId=org-2&tab=notes",
+      { headers: NAVIGATION }
     );
 
     expect(response.status).toBe(302);
@@ -644,7 +663,9 @@ describe("switchWorkspaceFromLink", () => {
   it("sends a member who already has the workspace selected to the clean URL", async () => {
     vi.mocked(getSelectedOrganizationIdCookie).mockResolvedValue("org-2");
 
-    const response = await app.request("/bookings/b-1?orgId=org-2&tab=notes");
+    const response = await app.request("/bookings/b-1?orgId=org-2&tab=notes", {
+      headers: NAVIGATION,
+    });
 
     expect(response.status).toBe(302);
     expect(response.headers.get("Location")).toBe("/bookings/b-1?tab=notes");

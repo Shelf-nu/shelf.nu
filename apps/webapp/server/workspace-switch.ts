@@ -153,8 +153,10 @@ export function isSpeculativeLoad(headers: Headers): boolean {
  * Whether a request is a person opening a page: a top-level document
  * navigation, by the fetch metadata headers the browser sets and a page's
  * script cannot. A browser that sends no such headers (an old one, or any
- * browser on a plain-HTTP origin other than localhost) cannot be told apart,
- * so its request counts as a navigation.
+ * browser on a plain-HTTP origin other than localhost) is judged by its
+ * `Accept` header instead: a page load asks for `text/html`, while an image,
+ * script or stylesheet load does not, so an `<img>` pointing at a page URL
+ * never counts as opening it.
  *
  * A speculative load is never one, whatever its fetch metadata says. A
  * prerender from the address bar, a speculation rule or a link prefetch
@@ -171,7 +173,9 @@ export function isTopLevelNavigation(headers: Headers): boolean {
   if (isSpeculativeLoad(headers)) return false;
 
   const mode = headers.get("Sec-Fetch-Mode");
-  if (mode === null) return true;
+  if (mode === null) {
+    return (headers.get("Accept") ?? "").toLowerCase().includes("text/html");
+  }
   return mode === "navigate" && headers.get("Sec-Fetch-Dest") === "document";
 }
 
