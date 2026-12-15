@@ -21875,7 +21875,7 @@ describe("bulk ends re-ask the write rule on the locked rows", () => {
         hints: mockClientHints,
       })
     ).rejects.toMatchObject({ status: 403 });
-    expect(db.booking.updateManyAndReturn).not.toHaveBeenCalled();
+    expect(db.booking.updateMany).not.toHaveBeenCalled();
   });
 
   it("bulk cancel refuses a reservation sent back to draft since the read", async () => {
@@ -21894,7 +21894,7 @@ describe("bulk ends re-ask the write rule on the locked rows", () => {
         hints: mockClientHints,
       })
     ).rejects.toMatchObject({ status: 400 });
-    expect(db.booking.updateManyAndReturn).not.toHaveBeenCalled();
+    expect(db.booking.updateMany).not.toHaveBeenCalled();
   });
 
   it("bulk delete refuses a booking that changed hands since the read", async () => {
