@@ -23,12 +23,6 @@ vi.mock("~/hooks/use-organization-roles", () => ({
   useOrganizationRoles: () => [OrganizationRoles.ADMIN],
 }));
 
-// why: the details read the viewer's time zone from the root loader, which is
-// not mounted
-vi.mock("~/hooks/use-format-prefs", () => ({
-  useFormatPrefs: () => ({ timeZone: "UTC" }),
-}));
-
 // why: `DateS` reads the user's format preferences from the root loader;
 // printing its input is enough here
 vi.mock("~/components/shared/date", () => ({

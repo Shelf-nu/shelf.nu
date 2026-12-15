@@ -699,6 +699,36 @@ describe("buildCheckinReceipt — quantity-tracked slices", () => {
 });
 
 describe("buildCheckinReceipt — status stamp", () => {
+  it("does not call everything returned when an item since removed was written off", () => {
+    const result = build({
+      slices: [
+        slice({
+          bookingAssetId: "ba-1",
+          checkedOutAt: CHECKED_OUT_AT,
+          checkedInAt: CHECKED_IN_AT,
+          checkedInById: "user-1",
+        }),
+      ],
+      breakdownByBookingAsset: new Map(),
+      hasRemovedItemsCheckedIn: true,
+      hasRemovedItemsWrittenOff: true,
+    });
+
+    expect(result.totals.stillOut).toBe(0);
+    expect(result.stamp).toBe("All items accounted for");
+  });
+
+  it("says only items since removed went out when the booked rows never left", () => {
+    const result = build({
+      slices: [slice({ bookingAssetId: "ba-1" })],
+      breakdownByBookingAsset: new Map(),
+      hasRemovedItemsCheckedIn: true,
+    });
+
+    expect(result.totals.unitsSentOut).toBe(0);
+    expect(result.stamp).toBe("Only items since removed were checked out");
+  });
+
   it("refuses to state a return on a booking nothing ever left on", () => {
     // Archiving a reserved booking reaches this sheet with every row never
     // dispatched. "All items returned" would put a return on paper that never

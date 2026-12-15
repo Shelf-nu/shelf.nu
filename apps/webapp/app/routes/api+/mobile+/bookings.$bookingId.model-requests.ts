@@ -8,6 +8,7 @@ import {
   getMobileUserContext,
   assertMobileCanUseBookings,
 } from "~/modules/api/mobile-auth.server";
+import { isOthersDraft } from "~/modules/booking/draft-visibility";
 import {
   removeBookingModelRequest,
   upsertBookingModelRequest,
@@ -112,7 +113,12 @@ export async function action({ request, params }: ActionFunctionArgs) {
     // Org-scoped booking lookup — a foreign-org booking id 404s here.
     const booking = await db.booking.findFirst({
       where: { id: bookingId, organizationId },
-      select: { id: true, custodianUserId: true },
+      select: {
+        id: true,
+        status: true,
+        creatorId: true,
+        custodianUserId: true,
+      },
     });
 
     if (!booking) {
@@ -130,7 +136,11 @@ export async function action({ request, params }: ActionFunctionArgs) {
     // model reservations (cross-user IDOR within the org): the shared service
     // does not scope by custodian. A caller who does not write every booking
     // must be its custodian.
-    if (!access.bookings.writeAll && booking.custodianUserId !== user.id) {
+    // Someone else's draft is out of reach for every role.
+    if (
+      isOthersDraft({ booking, userId: user.id }) ||
+      (!access.bookings.writeAll && booking.custodianUserId !== user.id)
+    ) {
       throw new ShelfError({
         cause: null,
         message: "You can only modify your own bookings.",
@@ -166,6 +176,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
         quantity,
         organizationId,
         userId: user.id,
+        access,
       });
 
       // Return only `{ success: true }` (like DELETE). The client refetches the
@@ -183,6 +194,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
         assetModelId,
         organizationId,
         userId: user.id,
+        access,
       });
 
       return data({ success: true });

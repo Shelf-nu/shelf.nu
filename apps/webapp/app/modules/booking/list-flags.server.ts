@@ -509,8 +509,9 @@ const RECORDED_MARKER = new Date(0);
  *   their quantity-tracked slices;
  * - the bookings with a checked-in slice, ids only;
  * - the distinct (booking, asset) pairs with a disposition log. Like the
- *   overview loader's `hasDispositionedUnits`, a log counts only while its
- *   asset is still a quantity-tracked asset on the booking.
+ *   overview loader's `hasDispositionedUnits`, a log counts while its asset is
+ *   still a quantity-tracked asset on the booking, or when it belongs to a
+ *   slice since removed (the receipt prints those in their own section).
  *
  * Three bounded queries per page, run concurrently, whatever the row count.
  *
@@ -559,6 +560,8 @@ export async function getBookingIdsWithCheckinReceipt({
           },
           select: { id: true },
         }),
+        // Removed slices' logs included: the receipt prints them in their
+        // own section, so they make it available like any other hand-over.
         dbOrTx.consumptionLog.findMany({
           where: {
             bookingId: { in: bookingIds },
@@ -566,22 +569,35 @@ export async function getBookingIdsWithCheckinReceipt({
             booking: { organizationId },
             category: { in: [...BOOKING_DISPOSITION_CATEGORIES] },
           },
-          select: { bookingId: true, assetId: true },
-          distinct: ["bookingId", "assetId"],
+          select: {
+            bookingId: true,
+            assetId: true,
+            removedFromBookingAt: true,
+          },
+          distinct: ["bookingId", "assetId", "removedFromBookingAt"],
         }),
       ]);
 
     const checkedInIds = new Set(checkedInBookings.map((row) => row.id));
     const loggedAssetsByBooking = new Map<string, Set<string>>();
+    const bookingsWithRemovedSliceLogs = new Set<string>();
     for (const log of dispositionLogs) {
       if (!log.bookingId) continue;
+      if (log.removedFromBookingAt) {
+        bookingsWithRemovedSliceLogs.add(log.bookingId);
+        continue;
+      }
       const assets = loggedAssetsByBooking.get(log.bookingId) ?? new Set();
       assets.add(log.assetId);
       loggedAssetsByBooking.set(log.bookingId, assets);
     }
 
-    return new Set(
-      checkedOutBookings
+    // A removed slice's log is enough on its own (see
+    // `hasRemovedSliceDispositions` in the rule), including on a booking with
+    // no checked-out slice left, which the first query never returns.
+    return new Set([
+      ...bookingsWithRemovedSliceLogs,
+      ...checkedOutBookings
         .filter((booking) => {
           const logged = loggedAssetsByBooking.get(booking.id);
           // The selected slices are the quantity-tracked ones only.
@@ -604,8 +620,8 @@ export async function getBookingIdsWithCheckinReceipt({
             hasDispositionedUnits,
           });
         })
-        .map((booking) => booking.id)
-    );
+        .map((booking) => booking.id),
+    ]);
   } catch (cause) {
     throw new ShelfError({
       cause,

@@ -64,6 +64,7 @@ import {
   reservedUnitsStillHeld,
   resolveIntervalTo,
 } from "~/modules/asset/availability.server";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import type { ErrorLabel } from "~/utils/error";
 import { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
@@ -269,6 +270,7 @@ export async function flagBookingStockConflicts({
       const loggedGroups = await client.consumptionLog.groupBy({
         by: ["bookingAssetId", "bookingId", "assetId"],
         where: {
+          ...COUNTS_ON_BOOKING,
           assetId: { in: assetIds },
           bookingId: { in: bookingIds },
           category: { in: [...RESERVATION_REDUCING_CATEGORIES] },

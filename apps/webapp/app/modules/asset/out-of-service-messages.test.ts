@@ -8,7 +8,12 @@ import {
   takeOutOfServiceMessage,
 } from "./out-of-service-messages";
 
-const NONE_SKIPPED = { quantityTracked: 0, archived: 0, unchanged: 0 };
+const NONE_SKIPPED = {
+  quantityTracked: 0,
+  archived: 0,
+  unchanged: 0,
+  deleted: 0,
+};
 
 describe("takeOutOfServiceMessage", () => {
   it("says what the state means", () => {
@@ -54,7 +59,7 @@ describe("bulkOutOfServiceResultMessage", () => {
       bulkOutOfServiceResultMessage({
         direction: "take-out",
         changed: 1,
-        skipped: { quantityTracked: 2, archived: 1, unchanged: 3 },
+        skipped: { quantityTracked: 2, archived: 1, unchanged: 3, deleted: 0 },
         modelReservationsShort: 2,
       }).message
     ).toBe(
@@ -67,7 +72,7 @@ describe("bulkOutOfServiceResultMessage", () => {
       bulkOutOfServiceResultMessage({
         direction: "put-back",
         changed: 2,
-        skipped: { quantityTracked: 0, archived: 0, unchanged: 1 },
+        skipped: { quantityTracked: 0, archived: 0, unchanged: 1, deleted: 0 },
         // Never reported for a put-back.
         modelReservationsShort: 5,
       })
@@ -79,12 +84,24 @@ describe("bulkOutOfServiceResultMessage", () => {
     });
   });
 
+  it("counts the assets deleted while the change ran among the skipped", () => {
+    expect(
+      bulkOutOfServiceResultMessage({
+        direction: "take-out",
+        changed: 2,
+        skipped: { quantityTracked: 0, archived: 0, unchanged: 1, deleted: 1 },
+      }).message
+    ).toBe(
+      "2 assets taken out of service. 2 skipped (1 already out of service and 1 deleted)."
+    );
+  });
+
   it("is not a success when nothing changed, and says why", () => {
     expect(
       bulkOutOfServiceResultMessage({
         direction: "put-back",
         changed: 0,
-        skipped: { quantityTracked: 1, archived: 2, unchanged: 0 },
+        skipped: { quantityTracked: 1, archived: 2, unchanged: 0, deleted: 0 },
       })
     ).toEqual({
       title: "Nothing changed",

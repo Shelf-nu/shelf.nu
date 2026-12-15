@@ -18,7 +18,9 @@ import type { MockInstance } from "vitest";
 import { URL_SHAPED_VALUE, expectValueOnlyInTag } from "@helpers/note-tags";
 import { db } from "~/database/db.server";
 import { findModelReservationsShortAfterArchive } from "~/modules/booking-model-request/service.server";
+import { HARDCODED_DEFAULT_PREFS } from "~/utils/date-format";
 import { Logger } from "~/utils/logger";
+import { sanitizeNoteContent } from "~/utils/note-sanitizer.server";
 import { hasPermission } from "~/utils/permissions/permission.validator.server";
 import { lockAssetsForArchiveGuard } from "./archive-lock.server";
 import { resolveAssetIdsForBulkOperation } from "./bulk-operations-helper.server";
@@ -146,6 +148,9 @@ vi.mock("~/database/db.server", () => {
     asset: { ...assetReads, updateMany: rootWrites.assetUpdateMany },
     note: { createMany: rootWrites.noteCreateMany },
     booking: { count: vi.fn(() => Promise.resolve(2)) },
+    // why: kit memberships are rows in the database. The asset's memberships,
+    // then those kits' memberships: none unless a case stages them.
+    assetKit: { findMany: vi.fn(() => Promise.resolve([])) },
     $transaction: vi.fn(async (work: (tx: unknown) => Promise<unknown>) => {
       transaction.undo = [];
       try {
@@ -618,6 +623,26 @@ describe("buildTakeOutOfServiceNote", () => {
   });
 });
 
+describe("the expected-back date in an exported note", () => {
+  it("keeps the calendar date as written, west of UTC", () => {
+    // The Activity CSV runs the note through the sanitizer with the
+    // exporter's time zone. December 15 stays December 15 in New York.
+    const content = buildTakeOutOfServiceNote({
+      actorLink: "Mia M.",
+      reason: "Cracked housing",
+      until: "2026-12-15",
+    });
+
+    expect(
+      sanitizeNoteContent(content, {
+        ...HARDCODED_DEFAULT_PREFS,
+        dateFormat: "MM_DD_YYYY",
+        timeZone: "America/New_York",
+      })
+    ).toContain("expected back 12/15/2026");
+  });
+});
+
 describe("putAssetBackInService", () => {
   it("clears the state and writes one note and one event", async () => {
     store.assets = [brokenAsset("a1", { status: "CHECKED_OUT" })];
@@ -747,7 +772,7 @@ describe("putAssetBackInService", () => {
 });
 
 describe("countActiveBookingsHoldingAsset", () => {
-  it("counts bookings, not rows, that hold the asset and have not let it go", async () => {
+  it("counts bookings, not rows, that hold the asset still to go out", async () => {
     const count = await countActiveBookingsHoldingAsset({
       assetId: "a1",
       organizationId: ORG,
@@ -759,9 +784,67 @@ describe("countActiveBookingsHoldingAsset", () => {
         organizationId: ORG,
         // Expired reservations are still RESERVED; DRAFT promised nothing.
         status: { in: ["RESERVED", "ONGOING", "OVERDUE"] },
-        // Kit-driven rows are rows of the asset too; a row checked in has
-        // come back.
-        bookingAssets: { some: { assetId: "a1", checkedInAt: null } },
+        // Kit-driven rows are rows of the asset too. A row already sent out
+        // is not refused over the asset, so its booking is not counted: the
+        // dialog says the counted ones cannot be reserved or checked out.
+        OR: [
+          { bookingAssets: { some: { assetId: "a1", checkedOutAt: null } } },
+        ],
+      },
+    });
+  });
+
+  it("also counts bookings that hold one of the asset's kits still to go out", async () => {
+    // a1 is in Camera Kit (k1), whose memberships are ak-a1 and ak-body.
+    vi.mocked(db.assetKit.findMany)
+      .mockResolvedValueOnce([{ kitId: "k1" }] as never)
+      .mockResolvedValueOnce([{ id: "ak-a1" }, { id: "ak-body" }] as never);
+
+    await countActiveBookingsHoldingAsset({
+      assetId: "a1",
+      organizationId: ORG,
+    });
+
+    expect(db.assetKit.findMany).toHaveBeenNthCalledWith(1, {
+      where: { assetId: "a1", organizationId: ORG },
+      select: { kitId: true },
+    });
+    expect(db.booking.count).toHaveBeenCalledWith({
+      where: {
+        organizationId: ORG,
+        status: { in: ["RESERVED", "ONGOING", "OVERDUE"] },
+        OR: [
+          { bookingAssets: { some: { assetId: "a1", checkedOutAt: null } } },
+          {
+            // A row is the kit's when it names the kit or one of its
+            // memberships, or is a loose member of it: the kit guard refuses
+            // the kit over a1 even when a1 has no row on the booking.
+            bookingAssets: {
+              some: {
+                checkedOutAt: null,
+                OR: [
+                  { sourceKitId: { in: ["k1"] } },
+                  { assetKitId: { in: ["ak-a1", "ak-body"] } },
+                  {
+                    assetKitId: null,
+                    sourceKitId: null,
+                    asset: {
+                      type: "INDIVIDUAL",
+                      assetKits: { some: { kitId: { in: ["k1"] } } },
+                    },
+                  },
+                ],
+              },
+            },
+            // The guard lets a kit through over a member the booking
+            // already sent out.
+            NOT: {
+              bookingAssets: {
+                some: { assetId: "a1", checkedOutAt: { not: null } },
+              },
+            },
+          },
+        ],
       },
     });
   });
@@ -787,7 +870,7 @@ describe("bulkTakeAssetsOutOfService", () => {
 
     expect(result).toEqual({
       changed: 2,
-      skipped: { quantityTracked: 1, archived: 1, unchanged: 1 },
+      skipped: { quantityTracked: 1, archived: 1, unchanged: 1, deleted: 0 },
       modelReservationsShort: 0,
     });
     for (const id of ["a1", "a2"]) {
@@ -828,10 +911,53 @@ describe("bulkTakeAssetsOutOfService", () => {
       quantityTracked: 0,
       archived: 1,
       unchanged: 0,
+      deleted: 0,
     });
     expect(rowOf("a2").outOfServiceAt).toBeNull();
     expect(store.events.map((e) => e.assetId)).toEqual(["a1"]);
   });
+
+  it.each([
+    ["takes out", "take-out"],
+    ["puts back", "put-back"],
+  ] as const)(
+    "%s the rows still there and counts one deleted in between as skipped",
+    async (_verb, direction) => {
+      const row = direction === "take-out" ? asset : brokenAsset;
+      store.assets = [row("a1"), row("a2"), row("a3")];
+      vi.mocked(lockAssetsForArchiveGuard).mockImplementationOnce(() => {
+        store.assets = store.assets.filter((r) => r.id !== "a2");
+        return Promise.resolve();
+      });
+
+      const result =
+        direction === "take-out"
+          ? await bulkTakeAssetsOutOfService({
+              ...BULK,
+              assetIds: ["a1", "a2", "a3"],
+              reason: "Broken",
+              until: null,
+            })
+          : await bulkPutAssetsBackInService({
+              ...BULK,
+              assetIds: ["a1", "a2", "a3"],
+            });
+
+      expect(result.changed).toBe(2);
+      expect(result.skipped).toEqual({
+        quantityTracked: 0,
+        archived: 0,
+        unchanged: 0,
+        deleted: 1,
+      });
+      // What changed and what was skipped add up to the selection.
+      const { quantityTracked, archived, unchanged, deleted } = result.skipped;
+      expect(
+        result.changed + quantityTracked + archived + unchanged + deleted
+      ).toBe(3);
+      expect(store.events.map((e) => e.assetId)).toEqual(["a1", "a3"]);
+    }
+  );
 
   it("opens no transaction when nothing is eligible", async () => {
     store.assets = [brokenAsset("b1")];
@@ -845,7 +971,7 @@ describe("bulkTakeAssetsOutOfService", () => {
 
     expect(result).toEqual({
       changed: 0,
-      skipped: { quantityTracked: 0, archived: 0, unchanged: 1 },
+      skipped: { quantityTracked: 0, archived: 0, unchanged: 1, deleted: 0 },
       modelReservationsShort: 0,
     });
     expect(db.$transaction).not.toHaveBeenCalled();
@@ -913,7 +1039,7 @@ describe("bulkPutAssetsBackInService", () => {
 
     expect(result).toEqual({
       changed: 2,
-      skipped: { quantityTracked: 1, archived: 1, unchanged: 1 },
+      skipped: { quantityTracked: 1, archived: 1, unchanged: 1, deleted: 0 },
     });
     expect(rowOf("b1")).toEqual(asset("b1"));
     expect(rowOf("b2")).toEqual(asset("b2", { status: "IN_CUSTODY" }));
@@ -1010,7 +1136,7 @@ describe("the shortfall count after a take-out", () => {
 
     expect(result).toEqual({
       changed: 2,
-      skipped: { quantityTracked: 0, archived: 0, unchanged: 0 },
+      skipped: { quantityTracked: 0, archived: 0, unchanged: 0, deleted: 0 },
       modelReservationsShort: null,
     });
     expect(rowOf("a1").outOfServiceReason).toBe("Broken");

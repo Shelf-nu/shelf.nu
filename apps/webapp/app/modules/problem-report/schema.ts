@@ -1,7 +1,7 @@
 /**
  * Problem Report Schema
  *
- * The one rule for what a member may send with "Report a problem", shared by
+ * The one rule for what a member may send with "Report an issue", shared by
  * the web dialog, the web action and the mobile route so all three accept and
  * refuse the same text.
  *
@@ -36,7 +36,7 @@ const TOO_LONG = `Keep the description to ${PROBLEM_REPORT_MAX_LENGTH.toLocaleSt
  *    longer than step 1 allowed: stripping and trimming only shorten it.
  */
 export const problemReportContentSchema = z
-  .string(requiredError("Describe the problem."))
+  .string(requiredError("Describe the issue."))
   .max(PROBLEM_REPORT_MAX_LENGTH, TOO_LONG)
   .transform((value) => stripMarkdocDelimiters(value).trim())
   .pipe(
@@ -44,7 +44,7 @@ export const problemReportContentSchema = z
       .string()
       .min(
         PROBLEM_REPORT_MIN_LENGTH,
-        `Describe the problem in at least ${PROBLEM_REPORT_MIN_LENGTH} characters.`
+        `Describe the issue in at least ${PROBLEM_REPORT_MIN_LENGTH} characters.`
       )
   );
 

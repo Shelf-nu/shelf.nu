@@ -52,6 +52,7 @@ import {
   attributeDispositionsByBookingAsset,
   type CheckoutAttributionLog,
 } from "~/modules/booking/checkout-attribution";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import type { ErrorLabel } from "~/utils/error";
 import { ShelfError } from "~/utils/error";
 
@@ -414,6 +415,7 @@ export async function getPeakReservedUnitsByAsset({
   const loggedGroups = await tx.consumptionLog.groupBy({
     by: ["bookingAssetId", "bookingId", "assetId"],
     where: {
+      ...COUNTS_ON_BOOKING,
       assetId: { in: assetIds },
       bookingId: { in: [...new Set(rows.map((r) => r.bookingId))] },
       category: { in: [...RESERVATION_REDUCING_CATEGORIES] },

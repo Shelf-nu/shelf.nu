@@ -142,6 +142,7 @@ beforeEach(() => {
   findFirstMock.mockResolvedValue({
     id: BOOKING_ID,
     status: "DRAFT",
+    creatorId: "user-1",
     from: new Date("2026-01-01T00:00:00.000Z"),
     to: new Date("2026-01-02T00:00:00.000Z"),
     custodianUserId: "user-1",
@@ -302,5 +303,32 @@ describe("POST /api/mobile/bookings/remove-assets — the note", () => {
     const call = serviceCall();
     expect(call.assets?.map((asset) => asset.id)).toEqual(["a1"]);
     expect(call.kits).toEqual([{ id: "kit-1", name: "Camera kit" }]);
+  });
+});
+
+describe("POST /api/mobile/bookings/remove-assets: someone else's draft", () => {
+  it.each([
+    ["an ADMIN", [OrganizationRoles.ADMIN]],
+    ["its custodian", [OrganizationRoles.SELF_SERVICE]],
+  ])("refuses %s a draft someone else created", async (_label, roles) => {
+    vi.mocked(getMobileUserContext).mockResolvedValue(
+      mobileUserContext({ roles })
+    );
+    findFirstMock.mockResolvedValue({
+      id: BOOKING_ID,
+      status: "DRAFT",
+      creatorId: "someone-else",
+      from: new Date("2026-01-01T00:00:00.000Z"),
+      to: new Date("2026-01-02T00:00:00.000Z"),
+      custodianUserId: "user-1",
+      custodianTeamMember: { userId: "user-1" },
+    } as never);
+    world({ inOrg: ["a1"], onBooking: ["a1"] });
+
+    const response = await post({ assetIds: ["a1"] });
+
+    assertIsDataWithResponseInit(response);
+    expect(response.init?.status).toBe(403);
+    expect(removeAssetsMock).not.toHaveBeenCalled();
   });
 });

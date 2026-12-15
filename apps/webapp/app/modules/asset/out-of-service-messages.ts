@@ -26,6 +26,8 @@ export type OutOfServiceSkipCounts = {
   archived: number;
   /** Assets already in the requested state. */
   unchanged: number;
+  /** Assets deleted while the change was running. */
+  deleted: number;
 };
 
 /** Which way a bulk change goes. */
@@ -87,8 +89,8 @@ export function takeOutOfServiceMessage({
 }
 
 /**
- * Names the skipped rows by reason: "2 quantity-tracked, 1 archived and 3
- * already out of service".
+ * Names the skipped rows by reason: "2 quantity-tracked, 1 archived, 3
+ * already out of service and 1 deleted".
  *
  * @param skipped - The per-reason counts, at least one above zero
  * @param direction - Which way the change went, for the "already" wording
@@ -105,6 +107,7 @@ function skippedReasons(
       `${skipped.unchanged} already ${
         direction === "take-out" ? "out of service" : "in service"
       }`,
+    skipped.deleted > 0 && `${skipped.deleted} deleted`,
   ].filter((part): part is string => Boolean(part));
   if (parts.length === 1) return parts[0];
   return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
@@ -136,7 +139,10 @@ export function bulkOutOfServiceResultMessage({
   const verb =
     direction === "take-out" ? "taken out of service" : "put back in service";
   const skippedCount =
-    skipped.quantityTracked + skipped.archived + skipped.unchanged;
+    skipped.quantityTracked +
+    skipped.archived +
+    skipped.unchanged +
+    skipped.deleted;
   const skippedNote =
     skippedCount > 0
       ? ` ${skippedCount} skipped (${skippedReasons(skipped, direction)}).`

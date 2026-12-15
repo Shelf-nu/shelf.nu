@@ -21,6 +21,7 @@ import { useFillViewportHeight } from "~/hooks/use-fill-viewport-height";
 import { useScannerCameraId } from "~/hooks/use-scanner-camera-id";
 import { resolveAssetImage } from "~/modules/asset/image-resolution";
 import { getCheckoutSourceQuestions } from "~/modules/booking/checkout-source-location.server";
+import { isOthersDraft } from "~/modules/booking/draft-visibility";
 import { outranksReservations } from "~/modules/booking/helpers";
 import {
   checkoutAssets,
@@ -90,15 +91,18 @@ async function assertUserCanCheckoutBooking({
     request,
   });
 
-  const canCheckout = canPartialCheckInOut({
-    access,
-    booking: {
-      status: booking.status,
-      custodianUserId: booking.custodianUserId,
-    },
-    userId,
-    direction: "checkout",
-  });
+  // Someone else's draft is out of reach for every role, as in the lists.
+  const canCheckout =
+    !isOthersDraft({ booking, userId }) &&
+    canPartialCheckInOut({
+      access,
+      booking: {
+        status: booking.status,
+        custodianUserId: booking.custodianUserId,
+      },
+      userId,
+      direction: "checkout",
+    });
 
   if (!canCheckout) {
     throw new ShelfError({
@@ -155,11 +159,11 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       organizationId,
     });
 
-    // Assets already returned via partial check-in are AVAILABLE again but are
-    // DONE for this booking — they must be excluded from the "remaining to
-    // check out" count and from checkout eligibility, otherwise the scanner
-    // denominator over-counts (e.g. 16 booked, 2 returned would wrongly show
-    // /16 instead of /14).
+    // Assets fully checked in via partial check-in are DONE for this booking:
+    // they are left out of the "remaining to check out" count and of checkout
+    // eligibility, so 16 booked with 2 returned reads /14. A pool sent out
+    // again after a full return has units to check in, so it is not on this
+    // list and its units can still go out, gated by `remainingToCheckOutByAsset`.
     const checkedInAssetIds = await getPartiallyCheckedInAssetIds(booking.id);
 
     // Per-asset remaining-to-checkout for QUANTITY_TRACKED assets on this
@@ -461,6 +465,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       bookingId,
       organizationId,
       userId,
+      access,
       authSession,
       provenance: { surface: "web", method: "scanned" },
     });

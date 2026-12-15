@@ -20,6 +20,7 @@ import * as bookingAssets from "~/utils/booking-assets";
 import * as httpServer from "~/utils/http.server";
 import { CUSTODY_FILTER_REFUSED } from "~/utils/custody-filter";
 import { ALL_SELECTED_KEY } from "~/utils/list";
+import { SELECT_ALL_TAKE } from "~/utils/select-all-limit";
 import * as rolesServer from "~/utils/roles.server";
 
 // Import the action + loader functions
@@ -73,7 +74,7 @@ vi.mock("~/modules/location/descendants.server", () => ({
 }));
 
 vi.mock("~/modules/booking/service.server", () => ({
-  getDetailedPartialCheckinData: vi.fn(),
+  getPartialCheckinDetails: vi.fn(),
   updateBookingAssets: vi.fn(),
   removeAssets: vi.fn(),
   // Loader-only — used by the F2 loader tests below.
@@ -200,6 +201,8 @@ describe("manage-assets route validation", () => {
   // the action reads `booking.bookingAssets` now, so the mock shape follows.
   const mockBooking = {
     id: "booking123",
+    // The caller created it, so the draft rule never refuses it.
+    creatorId: "user123",
     status: BookingStatus.ONGOING,
     bookingAssets: [
       { asset: { id: "asset1" }, assetId: "asset1", quantity: 1, id: "ba1" },
@@ -237,10 +240,7 @@ describe("manage-assets route validation", () => {
 
     vi.mocked(userService.getUserByID).mockResolvedValue(mockUser);
     vi.mocked(db.booking.findUniqueOrThrow).mockResolvedValue(mockBooking);
-    vi.mocked(bookingService.getDetailedPartialCheckinData).mockResolvedValue({
-      checkedInAssetIds: [],
-      partialCheckinDetails: {},
-    });
+    vi.mocked(bookingService.getPartialCheckinDetails).mockResolvedValue({});
     vi.mocked(bookingService.updateBookingAssets).mockResolvedValue({
       id: "booking123",
       name: "Test Booking",
@@ -376,11 +376,8 @@ describe("manage-assets route validation", () => {
       });
 
       vi.mocked(db.asset.findMany).mockResolvedValue(mockAssets);
-      vi.mocked(bookingService.getDetailedPartialCheckinData).mockResolvedValue(
-        {
-          checkedInAssetIds: ["asset3"],
-          partialCheckinDetails: mockPartialCheckinDetails,
-        }
+      vi.mocked(bookingService.getPartialCheckinDetails).mockResolvedValue(
+        mockPartialCheckinDetails
       );
 
       // Mock that asset is partially checked in (available for other bookings)
@@ -699,11 +696,8 @@ describe("manage-assets route validation", () => {
       });
 
       vi.mocked(db.asset.findMany).mockResolvedValue(mockAssets);
-      vi.mocked(bookingService.getDetailedPartialCheckinData).mockResolvedValue(
-        {
-          checkedInAssetIds: ["asset3"],
-          partialCheckinDetails: mockPartialCheckinDetails,
-        }
+      vi.mocked(bookingService.getPartialCheckinDetails).mockResolvedValue(
+        mockPartialCheckinDetails
       );
       vi.mocked(bookingAssets.isAssetPartiallyCheckedIn).mockReturnValue(true);
 
@@ -834,6 +828,9 @@ describe("manage-assets route validation", () => {
         lastName: "Doe",
         displayName: null,
         userId: "user123",
+        access: expect.objectContaining({
+          bookings: expect.objectContaining({ writeAll: true }),
+        }),
         organizationId: "org123",
       });
     });
@@ -1241,7 +1238,8 @@ describe("manage-assets route validation", () => {
       expect((response as Response).status).toBe(302);
     });
 
-    it("allows the custodian to manage the booking's assets", async () => {
+    it("refuses the custodian of a draft someone else created", async () => {
+      // A draft is visible only to its creator, so custody does not open it.
       mockRole(OrganizationRoles.BASE);
       vi.mocked(db.booking.findUniqueOrThrow).mockResolvedValue(
         ownedBooking({ creatorId: "someone-else", custodianUserId: "user123" })
@@ -1255,8 +1253,9 @@ describe("manage-assets route validation", () => {
         })
       );
 
-      expect(response).toBeInstanceOf(Response);
-      expect((response as Response).status).toBe(302);
+      assertIsDataWithResponseInit(response);
+      expect(response.init?.status).toBe(403);
+      expect(bookingService.updateBookingAssets).not.toHaveBeenCalled();
     });
 
     it.each([OrganizationRoles.ADMIN, OrganizationRoles.OWNER])(
@@ -1615,6 +1614,7 @@ describe("manage-assets loader — units reserved by model elsewhere", () => {
       id: "booking123",
       name: "Test Booking",
       status: BookingStatus.DRAFT,
+      creatorId: "user123",
       from,
       to,
       bookingAssets: [],
@@ -2046,26 +2046,40 @@ describe("manage-assets loader: ownership gate", () => {
     ).resolves.toBeTruthy();
   });
 
-  it("allows the custodian to open the picker", async () => {
+  it("refuses the custodian of a draft someone else created", async () => {
+    // A draft is visible only to its creator, so custody does not open it.
     mockRole(OrganizationRoles.BASE);
     vi.mocked(bookingService.getBooking).mockResolvedValue(
       bookingWith({ creatorId: "someone-else", custodianUserId: "user123" })
     );
 
-    await expect(
-      loader(createLoaderArgs({ context: mockContext, params: mockParams }))
-    ).resolves.toBeTruthy();
+    const refusal = await runLoaderExpectingRefusal();
+    expect(refusal.init?.status).toBe(403);
   });
 
   it.each([OrganizationRoles.ADMIN, OrganizationRoles.OWNER])(
     "leaves %s able to open a booking they neither created nor hold custody of",
     async (role) => {
       mockRole(role);
-      vi.mocked(bookingService.getBooking).mockResolvedValue(bookingWith());
+      // Past DRAFT: someone else's draft is refused to every role.
+      vi.mocked(bookingService.getBooking).mockResolvedValue(
+        bookingWith({ status: BookingStatus.RESERVED })
+      );
 
       await expect(
         loader(createLoaderArgs({ context: mockContext, params: mockParams }))
       ).resolves.toBeTruthy();
+    }
+  );
+
+  it.each([OrganizationRoles.ADMIN, OrganizationRoles.OWNER])(
+    "refuses %s a draft someone else created",
+    async (role) => {
+      mockRole(role);
+      vi.mocked(bookingService.getBooking).mockResolvedValue(bookingWith());
+
+      const refusal = await runLoaderExpectingRefusal();
+      expect(refusal.init?.status).toBe(403);
     }
   );
 });
@@ -2150,6 +2164,7 @@ describe("manage-assets: include assets from child locations", () => {
       id: "booking123",
       name: "Test Booking",
       status: BookingStatus.DRAFT,
+      creatorId: "user123",
       from: new Date("2026-01-01"),
       to: new Date("2026-01-02"),
       bookingAssets: [],
@@ -2174,6 +2189,7 @@ describe("manage-assets: include assets from child locations", () => {
       id: "booking123",
       name: "Test Booking",
       status: BookingStatus.DRAFT,
+      creatorId: "user123",
       bookingAssets: [],
       organizationId: "org123",
     } as any);
@@ -2183,10 +2199,7 @@ describe("manage-assets: include assets from child locations", () => {
       lastName: "Doe",
       displayName: null,
     } as any);
-    vi.mocked(bookingService.getDetailedPartialCheckinData).mockResolvedValue({
-      checkedInAssetIds: [],
-      partialCheckinDetails: {},
-    });
+    vi.mocked(bookingService.getPartialCheckinDetails).mockResolvedValue({});
   });
 
   /** Makes the loader and the action read `query` as the request URL. */
@@ -2246,6 +2259,26 @@ describe("manage-assets: include assets from child locations", () => {
         ?.locationId) as { in: string[] } | undefined;
     return inLocations?.in;
   }
+
+  it("refuses a select-all past the limit before touching the booking", async () => {
+    vi.mocked(db.asset.findMany).mockResolvedValue(
+      Array.from({ length: SELECT_ALL_TAKE }, (_, i) => ({
+        id: `asset-${i}`,
+      })) as any
+    );
+
+    const response = await submitSelectAll("");
+
+    // One past the limit is read, so the overflow shows without a count.
+    expect(db.asset.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ select: { id: true }, take: SELECT_ALL_TAKE })
+    );
+    expect(response).toMatchObject({
+      init: { status: 400 },
+      data: { title: "Selection too large", status: 400 },
+    });
+    expect(db.booking.findUniqueOrThrow).not.toHaveBeenCalled();
+  });
 
   it("keeps both on the ticked location exactly while the checkbox is off", async () => {
     const query = "location=campus";

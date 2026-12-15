@@ -130,6 +130,12 @@ export const loader = async ({
       latenessNote: receipt.latenessNote,
       checkedInByNames: receipt.checkedInByNames,
       checkedInHow: receipt.checkedInHow,
+      removedFromBooking: receipt.removedFromBooking.map(
+        ({ lastReturnedAt, ...line }) => ({
+          ...line,
+          lastReturnedOn: printMoment(lastReturnedAt),
+        })
+      ),
     };
 
     captureServerEvent({

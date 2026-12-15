@@ -44,6 +44,7 @@ import {
 import {
   BOOKING_DISPOSITION_CATEGORIES,
   computeBookingSliceUnitCounts,
+  type QtyBookingAssetRow,
 } from "~/modules/booking/booking-slice-unit-counts.server";
 import {
   isManualSourceSlice,
@@ -103,6 +104,7 @@ import {
   assertQuickCheckoutAllowed,
 } from "~/modules/booking-settings/explicit-checkout";
 import { getBookingSettingsForOrganization } from "~/modules/booking-settings/service.server";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import { createNotes } from "~/modules/note/service.server";
 import { setSelectedOrganizationIdCookie } from "~/modules/organization/context.server";
 import { TAG_WITH_COLOR_SELECT } from "~/modules/tag/constants";
@@ -890,6 +892,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       qtyAssetIdsInBooking.length > 0
         ? await db.consumptionLog.findMany({
             where: {
+              ...COUNTS_ON_BOOKING,
               bookingId: booking.id,
               assetId: { in: qtyAssetIdsInBooking },
               category: { in: [...BOOKING_DISPOSITION_CATEGORIES] },
@@ -902,6 +905,19 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
             },
           })
         : [];
+
+    // The check-in receipt prints a removed slice's returns in their own
+    // section, so they make the receipt available as well, even when no slice
+    // still on the booking went out.
+    const hasRemovedSliceDispositions =
+      (await db.consumptionLog.findFirst({
+        where: {
+          bookingId: booking.id,
+          removedFromBookingAt: { not: null },
+          category: { in: [...BOOKING_DISPOSITION_CATEGORIES] },
+        },
+        select: { id: true },
+      })) !== null;
 
     type DispositionBreakdown = {
       returned: number;
@@ -920,14 +936,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
      * Each qty-tracked asset's slices on this booking, keyed by asset id: what
      * the per-slice unit counts below are attributed across.
      */
-    const bookingAssetRowsByAsset = new Map<
-      string,
-      Array<{
-        id: string;
-        quantity: number;
-        assetKitId: string | null;
-      }>
-    >();
+    const bookingAssetRowsByAsset = new Map<string, QtyBookingAssetRow[]>();
     /**
      * Live asset status per qty-tracked asset on this booking. Feeds the
      * per-asset half of the legacy all-at-once fallback below — the status
@@ -942,6 +951,8 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         id: ba.id,
         quantity: ba.quantity,
         assetKitId: ba.assetKitId ?? null,
+        checkedOutAt: ba.checkedOutAt,
+        checkedOutQuantity: ba.checkedOutQuantity,
       });
       bookingAssetRowsByAsset.set(ba.assetId, arr);
       assetStatusByAsset.set(ba.assetId, ba.asset.status);
@@ -1037,15 +1048,13 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
      * from "fully out" for QT assets that span multiple slices (kit +
      * standalone, or several kit slices).
      */
-    // Legacy / all-at-once checkout fallback. A quick checkout flips the asset
-    // status to CHECKED_OUT but writes NO `PartialBookingCheckout` rows, so the
-    // progressive `checkedOutByBookingAsset` counters are all 0 even though every
-    // booked unit is physically out. An ONGOING/OVERDUE booking with ZERO
-    // checkout sessions can ONLY have reached that state via the all-at-once flow
-    // (the progressive flow always writes a session row per batch), so treat every
-    // booked unit as out → remaining 0. Without this the inline math reports
-    // `booked − 0 = booked` and wrongly offers a fully-out QT asset for more
-    // checkout in the bulk-checkout dialog + scanner drawer.
+    // `checkedOutByBookingAsset` reads both the check-out sessions and each
+    // slice's own markers, so a slice the Check out button sent out (no
+    // session) already counts its units. The fallback below covers only a
+    // slice that carries no markers either while the asset reads CHECKED_OUT:
+    // every booked unit is then treated as out (remaining 0), so the
+    // bulk-checkout dialog and scanner drawer never offer a fully-out QT asset
+    // for more checkout.
     //
     // Decided PER ASSET, not per booking: an asset ADDED after that checkout is
     // still AVAILABLE and genuinely has units left (GitHub #2815), and an asset
@@ -1126,9 +1135,9 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
           dispositionBreakdown:
             (bookingAssetId && breakdownByBookingAsset.get(bookingAssetId)) ||
             emptyBreakdown(),
-          // Per-row units already checked OUT via progressive checkout.
-          // 0 for non-qty rows and for rows with no PartialBookingCheckout
-          // entries yet. Drives the "partially checked out, no returns yet"
+          // Per-row units already checked OUT, from the check-out sessions
+          // and the slice's own markers. 0 for non-qty rows and for slices
+          // that have not gone out. Drives the "partially checked out, no returns yet"
           // badge + the `{checkedOut}/{booked}` Qty-column display.
           checkedOutQuantity: bookingAssetId
             ? checkedOutByBookingAsset.get(bookingAssetId) ?? 0
@@ -1332,6 +1341,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
          * case, and reads this alongside the slice markers.
          */
         hasDispositionedUnits: dispositionLogs.length > 0,
+        hasRemovedSliceDispositions,
         nextReservations,
         // Shaped view for first paint (same field names the component reads),
         // post-enriched with per-row qty disposition data (Polish-6 multi-row).
@@ -1676,11 +1686,15 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
      * so we must not call findUniqueOrThrow before this.
      */
     if (intent === "delete") {
-      // A caller who writes every booking needs no lookup. Everyone else is
-      // held to their own bookings.
-      if (!access.bookings.writeAll) {
-        const b = await getBooking({ id, organizationId, request });
-        assertCanDeleteBooking({ access, booking: b, userId });
+      // Every role is held to the draft rule, and callers who do not write
+      // every booking also to their own bookings. A booking already gone is
+      // left to `deleteBooking` to report, so a missing row is not refused here.
+      const toDelete = await db.booking.findFirst({
+        where: { id, organizationId },
+        select: { status: true, creatorId: true, custodianUserId: true },
+      });
+      if (toDelete) {
+        assertCanDeleteBooking({ access, booking: toDelete, userId });
       }
 
       // The dialog asks for the booking's name; refuse a request that skipped
@@ -1691,7 +1705,8 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       const deletedBooking = await deleteBooking(
         { id, organizationId },
         getClientHint(request),
-        userId
+        userId,
+        access
       );
 
       const actor = wrapUserLinkForNote({ ...user, id: userId });
@@ -1807,7 +1822,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
      * own check, because it must not fetch the booking first. The compiler
      * confirms it: `intent` has already narrowed to exclude it.
      *
-     * No-op when `access.bookings.writeAll`.
+     * `access.bookings.writeAll` skips only the creator-or-custodian check, not the draft rule.
      */
     validateBookingOwnership({
       booking: basicBookingInfo,
@@ -1870,6 +1885,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           custodianTeamMemberId: custodian.id,
           tags,
           userId,
+          access,
           hints: getClientHint(request),
         });
 
@@ -1939,6 +1955,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           actorApprovalSetting: access.policy.bookings.approvalSetting,
           tags,
           userId,
+          access,
           seesAllBookings: access.bookings.seeAll,
         });
 
@@ -2028,6 +2045,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           from: basicBookingInfo.from,
           to: basicBookingInfo.to,
           userId: user.id,
+          access,
           seesAllBookings: access.bookings.seeAll,
           // The booking header's one-click "Check out".
           provenance: { surface: "web", method: "quick" },
@@ -2070,6 +2088,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           bookingId: id,
           organizationId,
           userId,
+          access,
           authSession,
           provenance: { surface: "web", method: "quick" },
         });
@@ -2130,6 +2149,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           bookingId: id,
           organizationId,
           userId,
+          access,
           authSession,
           provenance: { surface: "web", method: "selected" },
         });
@@ -2162,6 +2182,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           lastName: user?.lastName || "",
           displayName: user?.displayName ?? null,
           userId,
+          access,
           organizationId,
           assets: asset ? [asset] : [],
         });
@@ -2230,6 +2251,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           organizationId,
           hints: getClientHint(request),
           userId: user.id,
+          access,
           cancellationReason,
         });
 
@@ -2288,6 +2310,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           lastName: user?.lastName || "",
           displayName: user?.displayName ?? null,
           userId,
+          access,
           kitIds: [kitId],
           kits: [{ id: kit.id, name: kit.name }],
           // Don't pass individual assets for note generation when removing a single kit
@@ -2362,6 +2385,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           userId,
           hints: getClientHint(request),
           reason: revertReason,
+          access,
         });
 
         sendNotification({
@@ -2541,6 +2565,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           lastName: user?.lastName || "",
           displayName: user?.displayName ?? null,
           userId,
+          access,
           organizationId,
         });
 

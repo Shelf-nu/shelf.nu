@@ -1,4 +1,3 @@
-import { Prisma } from "@prisma/client";
 import { data, type LoaderFunctionArgs } from "react-router";
 import { z } from "zod";
 import { extractStoragePath } from "~/components/assets/asset-image/utils";
@@ -294,34 +293,43 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
       });
     }
 
-    // Update the asset with new signed URLs and expiration date
-    // Wrap in try-catch to handle race condition where asset is deleted between read and update
-    try {
-      const updatedAsset = await db.asset.update({
-        where: { id: assetId, organizationId },
-        data: {
-          mainImage: newMainImageUrl,
-          thumbnailImage: thumbnailUrl,
-          mainImageExpiration: oneDayFromNow(),
-        },
-        select: {
-          id: true,
-          mainImage: true,
-          thumbnailImage: true,
-        },
-      });
+    // Save the new URLs only while the asset still stores the images read
+    // above, so a refresh that overlaps an image change never puts the old
+    // image back. A deleted asset matches nothing either.
+    const { count } = await db.asset.updateMany({
+      where: {
+        id: assetId,
+        organizationId,
+        mainImage: asset.mainImage,
+        thumbnailImage: asset.thumbnailImage,
+      },
+      data: {
+        mainImage: newMainImageUrl,
+        thumbnailImage: thumbnailUrl,
+        mainImageExpiration: oneDayFromNow(),
+      },
+    });
 
-      return data(payload({ asset: updatedAsset }));
-    } catch (updateError) {
-      // Asset was deleted between the initial read and this update — not a bug
-      if (
-        updateError instanceof Prisma.PrismaClientKnownRequestError &&
-        updateError.code === "P2025"
-      ) {
-        return data(payload({ asset: null }));
-      }
-      throw updateError;
+    if (count > 0) {
+      return data(
+        payload({
+          asset: {
+            id: asset.id,
+            mainImage: newMainImageUrl,
+            thumbnailImage: thumbnailUrl,
+          },
+        })
+      );
     }
+
+    // The image changed (or the asset was deleted) since it was read: answer
+    // with what is stored now.
+    const current = await db.asset.findUnique({
+      // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: image refresh for the asset's own pages, which stay visible for archived assets
+      where: { id: assetId, organizationId },
+      select: { id: true, mainImage: true, thumbnailImage: true },
+    });
+    return data(payload({ asset: current }));
   } catch (cause) {
     // Log the error for debugging
     Logger.error(

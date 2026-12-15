@@ -665,7 +665,7 @@ const ConditionalActionsDropdown = () => {
                   >
                     <span className="flex items-center gap-2">
                       <MessageSquareWarningIcon className="size-5" />
-                      Report a problem
+                      Report an issue
                     </span>
                   </Button>
                 </div>

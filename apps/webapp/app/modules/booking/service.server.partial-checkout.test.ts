@@ -4,10 +4,12 @@ import {
   AssetStatus,
   AssetType,
   KitStatus,
+  OrganizationRoles,
 } from "@prisma/client";
 import { onTestFinished } from "vitest";
 import type { Mock } from "vitest";
 import { URL_SHAPED_VALUE, expectValueOnlyInTag } from "@helpers/note-tags";
+import { accessFor } from "@helpers/role-access";
 import { CheckoutIntentEnum } from "~/components/booking/checkout-dialog";
 
 import { db } from "~/database/db.server";
@@ -16,6 +18,7 @@ import {
   getAssetAvailability,
   getAssetAvailabilityBatch,
 } from "~/modules/asset/availability.server";
+import { lockAndAssertBookingStartIsInService } from "~/modules/booking/out-of-service-guard.server";
 import {
   createSystemBookingNote,
   createSystemBookingNotes,
@@ -24,6 +27,7 @@ import * as quantityLock from "~/modules/consumption-log/quantity-lock.server";
 import { createNotes } from "~/modules/note/service.server";
 import { ShelfError } from "~/utils/error";
 import { hasPermission } from "~/utils/permissions/permission.validator.server";
+import { scheduler } from "~/utils/scheduler.server";
 import {
   buildOverriddenReservationNotes,
   computeBookingAssetRemainingToCheckOut,
@@ -32,6 +36,12 @@ import {
   getRemainingCheckoutPayload,
   partialCheckoutBooking,
 } from "./service.server";
+
+/**
+ * An acting member who may write every booking, so the write rule asked under
+ * the booking lock comes down to the draft rule alone.
+ */
+const ADMIN_ACCESS = accessFor([OrganizationRoles.ADMIN]);
 
 // @vitest-environment node
 // 👋 see https://vitest.dev/guide/environment.html#environments-for-specific-files
@@ -103,6 +113,9 @@ vitest.mock("~/database/db.server", () => {
       },
       booking: {
         findUniqueOrThrow: vitest.fn().mockResolvedValue({}),
+        // why: scheduleNextBookingJob stores a guarded job reference with a
+        // compare-and-set updateMany; one matched row means it was stored
+        updateMany: vitest.fn().mockResolvedValue({ count: 1 }),
         // why: computeBookingAssetRemainingToCheckOut's legacy-ONGOING
         // fallback (bug #96 follow-up) reads `booking.status` via a cheap
         // findUnique. Default to RESERVED so the fallback short-circuits and
@@ -302,6 +315,18 @@ vitest.mock("~/modules/booking/out-of-service-guard.server", async () => ({
     "~/modules/booking/out-of-service-guard.server"
   )),
   assertBookingStartIsInService: vitest.fn(),
+  // why: the locked guard is the same check behind the row locks every
+  // booking start takes; its lock order is pinned in its own suite. Here it
+  // only takes the caller's model locks, so the model guards see them.
+  lockAndAssertBookingStartIsInService: vitest.fn(
+    async (
+      _tx: unknown,
+      _args: unknown,
+      locks?: { lockModels?: () => Promise<void> }
+    ) => {
+      await locks?.lockModels?.();
+    }
+  ),
 }));
 
 // why: lockAssetForQuantityUpdate uses $queryRaw (FOR UPDATE), which the
@@ -510,6 +535,7 @@ const reservedBooking = {
 };
 
 const baseParams = {
+  access: ADMIN_ACCESS,
   id: "booking-1",
   organizationId: "org-1",
   userId: "user-1",
@@ -808,6 +834,41 @@ describe("partialCheckoutBooking", () => {
     });
   });
 
+  it("guards the check-in reminder against the job stored when the first scan commits", async () => {
+    expect.assertions(2);
+    // The row lock still reads the booking RESERVED.
+    (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
+      { status: BookingStatus.RESERVED },
+    ]);
+    const withReminder = {
+      ...reservedBooking,
+      activeSchedulerReference: "job-checkout-reminder",
+    };
+    // Read before the reservation stored its checkout reminder; the read under
+    // the row lock sees it.
+    (db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>)
+      .mockResolvedValueOnce({
+        ...withReminder,
+        activeSchedulerReference: null,
+      })
+      .mockResolvedValue({ ...withReminder, status: BookingStatus.ONGOING });
+
+    await partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] });
+
+    expect(scheduler.cancel).toHaveBeenCalledWith("job-checkout-reminder");
+
+    expect(db.booking.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id: "booking-1",
+          to: futureTo,
+          activeSchedulerReference: "job-checkout-reminder",
+          status: BookingStatus.ONGOING,
+        },
+      })
+    );
+  });
+
   it.each([BookingStatus.ARCHIVED, BookingStatus.CANCELLED])(
     "refuses the scan when the booking turned %s after it was read, writing nothing",
     async (lockedStatus) => {
@@ -935,6 +996,55 @@ describe("partialCheckoutBooking", () => {
 
       expect(db.booking.update).toHaveBeenCalledWith(
         expect.objectContaining({ data: { status: BookingStatus.OVERDUE } })
+      );
+    });
+
+    it("starts the daily overdue reminders when scanned out as overdue", async () => {
+      expect.assertions(4);
+      // The row lock still reads the booking RESERVED.
+      (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
+        { status: BookingStatus.RESERVED },
+      ]);
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue({
+        ...expiredReservation,
+        activeSchedulerReference: "job-checkout-reminder",
+      });
+
+      await partialCheckoutBooking({
+        ...baseParams,
+        assetIds: ["asset-1"],
+        intentChoice: CheckoutIntentEnum["without-adjusted-date"],
+      });
+
+      // The first daily reminder lands on a whole number of days after the
+      // missed end, and in the future.
+      const reminderCall = vitest
+        .mocked(scheduler.sendAfter)
+        .mock.calls.find(
+          ([, data]) =>
+            (data as { eventType?: string }).eventType ===
+            "booking-overdue-reminder"
+        );
+      expect(reminderCall?.[1]).toEqual(
+        expect.objectContaining({ id: "booking-1" })
+      );
+      const when = new Date(reminderCall?.[3] as Date | string | number);
+      expect(when.getTime()).toBeGreaterThan(Date.now());
+      expect((when.getTime() - expiredTo.getTime()) % 86_400_000).toBe(0);
+
+      // The chain start is guarded like every later reminder, so a flow that
+      // rewrote the booking meanwhile keeps its own job.
+      expect(db.booking.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            id: "booking-1",
+            to: expiredTo,
+            activeSchedulerReference: "job-checkout-reminder",
+            status: BookingStatus.OVERDUE,
+          },
+        })
       );
     });
 
@@ -1609,6 +1719,59 @@ describe("partialCheckoutBooking", () => {
         bookingId: "other-booking",
         content: expect.stringContaining("Test Booking"),
       })
+    );
+  });
+
+  it("locks the reservation it overrides with this booking, before the kit and asset rows", async () => {
+    // The note on the reservation locks its booking row. A check-out of that
+    // reservation holds its row and then waits for the asset, so both
+    // bookings are locked first, in one sorted pass (the lock order in
+    // `out-of-service-guard.server.ts`).
+    (
+      db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+    ).mockResolvedValue({ ...reservedBooking, status: BookingStatus.ONGOING });
+    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockImplementation(
+      (args?: IdInArgs) => {
+        const ids = args?.where?.id?.in;
+        return Promise.resolve(
+          Array.isArray(ids)
+            ? ids.map((assetId: string) => ({
+                id: assetId,
+                title: `Asset ${assetId}`,
+                status: AssetStatus.AVAILABLE,
+                assetKits: [],
+                bookingAssets: [
+                  {
+                    booking: {
+                      id: "other-booking",
+                      status: BookingStatus.RESERVED,
+                      name: "Forensic Event A",
+                    },
+                  },
+                ],
+              }))
+            : []
+        );
+      }
+    );
+
+    await partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] });
+
+    const queryRaw = vitest.mocked(db.$queryRaw);
+    // A row lock, not a plain read: the pass must hold both bookings.
+    const pass = queryRaw.mock.calls.findIndex(
+      ([strings, ...values]) =>
+        Array.isArray(strings) &&
+        strings.join("?").includes('SELECT id, status FROM "Booking"') &&
+        /FOR UPDATE/.test(strings.join("?")) &&
+        JSON.stringify(values).includes("other-booking") &&
+        JSON.stringify(values).includes("booking-1")
+    );
+    expect(pass).toBeGreaterThan(-1);
+    const [firstLockStart] = vitest.mocked(lockAndAssertBookingStartIsInService)
+      .mock.invocationCallOrder;
+    expect(queryRaw.mock.invocationCallOrder[pass]).toBeLessThan(
+      firstLockStart
     );
   });
 

@@ -21,6 +21,7 @@ import {
   preserveKitDrivenPlacements,
   removeKitSlicesFromPlanningBookings,
 } from "~/modules/kit/service.server";
+import { createNote } from "~/modules/note/service.server";
 import { requirePermission } from "~/utils/roles.server";
 import { getUserByID } from "~/modules/user/service.server";
 
@@ -214,7 +215,14 @@ beforeEach(() => {
 
   dbMocks.custody.deleteMany.mockResolvedValue({ count: 1 });
   dbMocks.asset.update.mockResolvedValue({});
-  dbMocks.assetKit.findMany.mockResolvedValue([]);
+  // The asset is a member of the kit unless a test says otherwise.
+  dbMocks.assetKit.findMany.mockResolvedValue([
+    {
+      id: "ak-default",
+      quantity: 1,
+      asset: { type: "INDIVIDUAL", unitOfMeasure: null },
+    },
+  ]);
 });
 
 describe("kits/$kitId removeAsset action", () => {
@@ -331,5 +339,26 @@ describe("kits/$kitId removeAsset action", () => {
     expect(order(vi.mocked(preserveKitDrivenPlacements))).toBeLessThan(
       dbMocks.kit.update.mock.invocationCallOrder[0]
     );
+  });
+
+  it("refuses, and writes nothing, when the asset is no longer in the kit", async () => {
+    // why: with no membership there is nothing whose cleanup ran under the
+    // kit lock, so the delete, the custody cleanup and the note must not run.
+    dbMocks.assetKit.findMany.mockResolvedValue([]);
+    dbMocks.kit.update.mockResolvedValue({
+      name: "Custody Kit",
+      custody: { id: "kc-3", custodianId: "tm-1" },
+    });
+
+    const response = (await action(
+      createActionArgs(buildRemoveAssetRequest("asset-gone"))
+    )) as Response;
+
+    expect(response.status).toBe(400);
+    expect(removeKitSlicesFromPlanningBookings).not.toHaveBeenCalled();
+    expect(dbMocks.kit.update).not.toHaveBeenCalled();
+    expect(dbMocks.custody.deleteMany).not.toHaveBeenCalled();
+    expect(dbMocks.asset.updateMany).not.toHaveBeenCalled();
+    expect(createNote).not.toHaveBeenCalled();
   });
 });

@@ -124,9 +124,11 @@ export async function action({ request }: ActionFunctionArgs) {
 
     // `booking:update` reaches callers who may only write their own bookings;
     // without this they could resize another user's reservation by id (same
-    // guard as web). A no-op when `access.bookings.writeAll`.
+    // guard as web). `writeAll` skips only the creator-or-custodian check, not
+    // the draft rule.
     validateBookingOwnership({
       booking: {
+        status: bookingAsset.booking.status,
         creatorId: bookingAsset.booking.creatorId,
         custodianUserId: bookingAsset.booking.custodianUserId,
       },
@@ -176,6 +178,7 @@ export async function action({ request }: ActionFunctionArgs) {
       bookingId,
       organizationId,
       actorUserId: user.id,
+      actorAccess: access,
       window:
         bookingAsset.booking.from && bookingAsset.booking.to
           ? { from: bookingAsset.booking.from, to: bookingAsset.booking.to }

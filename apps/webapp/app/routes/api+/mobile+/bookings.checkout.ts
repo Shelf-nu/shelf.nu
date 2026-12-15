@@ -89,6 +89,7 @@ export async function action({ request }: ActionFunctionArgs) {
         to: true,
         creatorId: true,
         custodianUserId: true,
+        status: true,
       },
     });
 
@@ -102,9 +103,9 @@ export async function action({ request }: ActionFunctionArgs) {
     // Cross-user IDOR guard: SELF_SERVICE holds `booking:checkout` in the
     // permission map, so the role gate above passes for ANY booking id in the
     // organization. They may only check out bookings they created or are
-    // custodian of. No-op when `access.bookings.writeAll`. `checkoutBooking`
-    // does not check ownership itself, so without this the route is more
-    // permissive than web. Mirrors the guard on bookings.fulfil-and-checkout.ts.
+    // custodian of; `writeAll` skips only that check, and someone else's draft
+    // is refused to every role. `checkoutBooking` does not check ownership
+    // itself, so without this the route is more permissive than web. Mirrors the guard on bookings.fulfil-and-checkout.ts.
     const { access } = await getMobileUserContext(user.id, organizationId);
     validateBookingOwnership({
       booking: existingBooking,
@@ -155,6 +156,7 @@ export async function action({ request }: ActionFunctionArgs) {
       organizationId,
       hints,
       userId: user.id,
+      access,
       seesAllBookings: access.bookings.seeAll,
       // The phone's one tap keeps the stored dates: no early-start adjustment,
       // and an expired reservation goes out as overdue (see the route doc).

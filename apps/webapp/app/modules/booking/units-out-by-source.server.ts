@@ -20,6 +20,7 @@ import { BookingStatus } from "@prisma/client";
 import { db } from "~/database/db.server";
 import type { ExtendedPrismaClient } from "~/database/db.server";
 
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import { resolveSentUnits } from "./checkin-receipt";
 import {
   attributeDispositionsByBookingAsset,
@@ -197,6 +198,7 @@ export async function loadBookedOutBySource(
     }),
     client.consumptionLog.findMany({
       where: {
+        ...COUNTS_ON_BOOKING,
         // Booking and asset ids come from the scoped read above.
         bookingId: { in: bookingIds },
         assetId: { in: sourcedAssetIds },

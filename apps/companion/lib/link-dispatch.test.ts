@@ -176,6 +176,7 @@ function loggingEffects(qrOutcome?: QrOutcome) {
     },
     showWebOnly: (url, reason) => log.push(`notice:${reason}:${url}`),
     openBrowser: async (url) => log.push(`browser:${url}`),
+    openQrPage: (url, qrId) => log.push(`qr-page:${qrId}:${url}`),
   };
   return { effects, log };
 }
@@ -224,7 +225,7 @@ test("a QR link closes the modal only once its screen is known", async () => {
   await dispatchLinkOpening(opening, elsewhere.effects);
   assert.deepEqual(elsewhere.log, [
     "qr:qr_1",
-    "browser:https://assets.example.org/qr/qr_1",
+    "qr-page:qr_1:https://assets.example.org/qr/qr_1",
   ]);
 });
 

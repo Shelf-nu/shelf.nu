@@ -61,11 +61,13 @@ import {
   computeBookingCheckinRemaining,
   getBookingFlags,
   getDetailedPartialCheckinData,
+  getOutOfServiceKitMembersStillToGoOut,
 } from "~/modules/booking/service.server";
 import { sortCollapsedBookingAssets } from "~/modules/booking/shape-booking-assets";
 import { calculateBookingLifecycleProgress } from "~/modules/booking/utils.server";
 import { findModelRequestShortfallsForBooking } from "~/modules/booking-model-request/service.server";
 import { getBookingSettingsForOrganization } from "~/modules/booking-settings/service.server";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import { refreshExpiredKitImages } from "~/modules/kit/service.server";
 import {
   canSeeBooking,
@@ -218,6 +220,10 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
             id: true,
             quantity: true,
             assetKitId: true,
+            // The slice's own record of going out: its units are counted from
+            // these when the Check out button sent it, as that writes no session.
+            checkedOutAt: true,
+            checkedOutQuantity: true,
             // why: kit provenance that survives a member leaving the kit
             // mid-booking; such residue has no manual source to show.
             sourceKitId: true,
@@ -328,7 +334,13 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
      * and this same status, so a booking that opens on one platform opens on
      * the other.
      */
-    if (!canSeeBooking({ access, booking, userId: user.id })) {
+    if (
+      !canSeeBooking({
+        access,
+        booking: { ...booking, creatorId: booking.creator?.id ?? null },
+        userId: user.id,
+      })
+    ) {
       return data(
         { error: { message: "You are not authorized to view this booking" } },
         { status: 403 }
@@ -511,6 +523,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         id: ba.id,
         quantity: ba.quantity,
         assetKitId: ba.assetKitId,
+        checkedOutAt: ba.checkedOutAt,
+        checkedOutQuantity: ba.checkedOutQuantity,
       });
       qtyBookingAssetRowsByAsset.set(ba.asset.id, rows);
     }
@@ -543,6 +557,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         qtyBookingAssetRowsByAsset.size > 0
           ? db.consumptionLog.findMany({
               where: {
+                ...COUNTS_ON_BOOKING,
                 bookingId: booking.id,
                 assetId: { in: [...qtyBookingAssetRowsByAsset.keys()] },
                 category: { in: [...BOOKING_DISPOSITION_CATEGORIES] },
@@ -694,11 +709,11 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
      * `partialCheckinBooking` would accept.
      *
      * Bounded by `remainingToCheckIn` because that is the cap the endpoint
-     * applies to every claim. The two agree on every single-trip booking; they
-     * part on a row that went out, came back and went out again inside one
-     * booking, where the departure count keeps climbing while the endpoint's
-     * cap — booked minus everything dispositioned — has already reached zero.
-     * The app applies the same bound, so the flag and the rows agree.
+     * applies to every claim. The departure count adds up every trip a row
+     * makes, while `remainingToCheckIn` counts only its current trip, so the
+     * bound keeps a row that went out again from reading more units out than
+     * the endpoint accepts. The app applies the same bound, so the flag and
+     * the rows agree.
      */
     const unitsStillOut = (assetId: string): number =>
       Math.min(
@@ -721,6 +736,23 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     // play no part in this flag; the app confirms them with the operator
     // before submitting.
     const canCheckoutByState = booking.status === "RESERVED" && totalAssets > 0;
+    /**
+     * The out-of-service kit members the check-out guard would refuse the
+     * booking over: a kit goes out whole, so one holding an out-of-service
+     * member still to go stops the check-out. Read with the helper the web
+     * booking page uses, which resolves the kits from the slices still to go
+     * out the way the guard does, so a kit the booking holds through a
+     * standalone slice of one of its members counts too. A member with no
+     * slice on this booking is not among `assets`, so the app cannot see it;
+     * the out-of-service rows it does hold, the app badges and holds back
+     * itself.
+     */
+    const outOfServiceKitMembers = canCheckoutByState
+      ? await getOutOfServiceKitMembersStillToGoOut({
+          bookingId: booking.id,
+          organizationId,
+        })
+      : [];
     // Checkinable while ONGOING/OVERDUE AND something is still to check in.
     // INDIVIDUAL: global status CHECKED_OUT. QUANTITY_TRACKED: units that went
     // out on this booking and are not back yet. Status cannot answer this for a
@@ -851,6 +883,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     // this caller may only read offers no actions.
     const writesBooking = canWriteBooking({
       booking: {
+        status: booking.status,
         creatorId: booking.creator?.id ?? null,
         custodianUserId: booking.custodianUserId,
       },
@@ -860,6 +893,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     const canCheckout =
       writesBooking &&
       canCheckoutByState &&
+      outOfServiceKitMembers.length === 0 &&
       canCheckoutPerm &&
       !isPendingApproval;
     // Who may decide the request: the same `booking:approve` answer the web

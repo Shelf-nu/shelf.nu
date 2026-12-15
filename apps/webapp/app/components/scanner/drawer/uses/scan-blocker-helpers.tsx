@@ -150,6 +150,19 @@ export function outOfServiceAssetIdsOf(assets: AssetFromQr[]): string[] {
 /** A scanned kit's member asset, as the kit payload carries it. */
 type ScannedKitMember = KitFromQr["assetKits"][number]["asset"];
 
+/** A scanned kit's membership of one member: its `AssetKit` row and kit. */
+type ScannedKitMembership = { assetKitId: string; kitId: string };
+
+/**
+ * Whether a member still counts for a drawer's action. Receives the member
+ * and its membership of the scanned kit, for a drawer that judges a member
+ * by what the booking did with it as part of that kit.
+ */
+type MemberCounts = (
+  member: ScannedKitMember,
+  membership: ScannedKitMembership
+) => boolean;
+
 /**
  * Titles of a scanned kit's members that are out of service and not archived,
  * for the row label that names them.
@@ -162,11 +175,13 @@ type ScannedKitMember = KitFromQr["assetKits"][number]["asset"];
  */
 export function outOfServiceMemberTitlesOf(
   kit: KitFromQr,
-  memberCounts: (member: ScannedKitMember) => boolean = () => true
+  memberCounts: MemberCounts = () => true
 ): string[] {
   return kit.assetKits
     .filter(
-      (ak) => isOutOfServiceNotArchived(ak.asset) && memberCounts(ak.asset)
+      (ak) =>
+        isOutOfServiceNotArchived(ak.asset) &&
+        memberCounts(ak.asset, { assetKitId: ak.id, kitId: kit.id })
     )
     .map((ak) => ak.asset.title);
 }
@@ -182,7 +197,7 @@ export function outOfServiceMemberTitlesOf(
  */
 export function kitIdsWithOutOfServiceAssetsOf(
   kits: KitFromQr[],
-  memberCounts?: (member: ScannedKitMember) => boolean
+  memberCounts?: MemberCounts
 ): string[] {
   return kits
     .filter((kit) => outOfServiceMemberTitlesOf(kit, memberCounts).length > 0)

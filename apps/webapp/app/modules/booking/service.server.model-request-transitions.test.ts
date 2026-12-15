@@ -21,9 +21,15 @@
  * @see {@link file://./../booking-model-request/service.server.ts} for
  *   `assertOutstandingModelRequestsFit`
  */
-import { AssetStatus, AssetType, BookingStatus } from "@prisma/client";
+import {
+  AssetStatus,
+  AssetType,
+  BookingStatus,
+  OrganizationRoles,
+} from "@prisma/client";
 import { beforeEach, describe, expect, it, vitest } from "vitest";
 
+import { accessFor } from "@helpers/role-access";
 import { db } from "~/database/db.server";
 import {
   assertModelUnitsNotReservedElsewhere,
@@ -32,6 +38,12 @@ import {
 import { ShelfError } from "~/utils/error";
 
 import { checkoutBooking, reserveBooking } from "./service.server";
+
+/**
+ * An acting member who may write every booking, so the write rule asked under
+ * the booking lock comes down to the draft rule alone.
+ */
+const ADMIN_ACCESS = accessFor([OrganizationRoles.ADMIN]);
 
 // @vitest-environment node
 // 👋 see https://vitest.dev/guide/environment.html#environments-for-specific-files
@@ -55,10 +67,15 @@ vitest.mock("~/database/db.server", () => ({
     // status both suites are about, and the reserve path refuses anything else.
     // A string literal, not `BookingStatus.DRAFT`, because this factory is hoisted
     // above the imports.
-    $queryRaw: vitest.fn().mockResolvedValue([{ status: "DRAFT" }]),
+    $queryRaw: vitest
+      .fn()
+      .mockResolvedValue([{ status: "DRAFT", creatorId: "user-1" }]),
     booking: {
       findUniqueOrThrow: vitest.fn(),
       update: vitest.fn(),
+      // why: the reserve and check-out tails store their next job with a
+      // guarded `updateMany`; one matching row means the job is kept.
+      updateMany: vitest.fn().mockResolvedValue({ count: 1 }),
     },
     bookingAsset: {
       count: vitest.fn().mockResolvedValue(1),
@@ -113,6 +130,18 @@ vitest.mock("~/modules/booking/out-of-service-guard.server", async () => ({
     "~/modules/booking/out-of-service-guard.server"
   )),
   assertBookingStartIsInService: vitest.fn(),
+  // why: the locked guard is the same check behind the row locks every
+  // booking start takes; its lock order is pinned in its own suite. Here it
+  // only takes the caller's model locks, so the model guards see them.
+  lockAndAssertBookingStartIsInService: vitest.fn(
+    async (
+      _tx: unknown,
+      _args: unknown,
+      locks?: { lockModels?: () => Promise<void> }
+    ) => {
+      await locks?.lockModels?.();
+    }
+  ),
 }));
 
 // why: the reservation guards are the collaborators under observation. Their
@@ -128,6 +157,10 @@ vitest.mock("~/modules/booking-model-request/service.server", () => ({
   // why: a draft check-out takes its model locks through this before any
   // asset lock; the locks themselves are covered in the service's own suite.
   lockModelsForOutstandingRequests: vitest.fn().mockResolvedValue(undefined),
+  // why: the booking writes lock the models they measure before their asset
+  // rows; the locks themselves are covered in the service's own suite.
+  lockAssetModelsForReservation: vitest.fn().mockResolvedValue(undefined),
+  findAssetModelIdsOfAssets: vitest.fn().mockResolvedValue([]),
   claimUnstampedBookingRows: vitest.fn().mockResolvedValue(new Map()),
   fulfilModelRequestsForAssets: vitest.fn().mockResolvedValue(new Map()),
   materializeModelRequestForAsset: vitest
@@ -286,6 +319,7 @@ function firstCallOrder(mock: unknown) {
 }
 
 const reserveParams = {
+  access: ADMIN_ACCESS,
   id: BOOKING_ID,
   name: "Reserved Booking",
   organizationId: ORG_ID,
@@ -297,6 +331,7 @@ const reserveParams = {
   alertsOrgOnReservation: false,
   actorApprovalSetting: "none" as const,
   tags: [],
+  userId: "user-1",
 };
 
 beforeEach(() => {
@@ -304,7 +339,11 @@ beforeEach(() => {
   // `clearAllMocks` clears calls, not implementations, so the defaults the
   // factory set survive. The two that a case routinely changes are restated.
   // @ts-expect-error mocked
-  db.$queryRaw.mockResolvedValue([{ status: BookingStatus.DRAFT }]);
+  // The lock answers the status, and the draft re-check the creator: the
+  // member reserving.
+  db.$queryRaw.mockResolvedValue([
+    { status: BookingStatus.DRAFT, creatorId: "user-1" },
+  ]);
   // @ts-expect-error mocked
   db.booking.findUniqueOrThrow.mockResolvedValue(
     bookingRow(BookingStatus.DRAFT)
@@ -415,6 +454,7 @@ describe("reserveBooking", () => {
 
 describe("checkoutBooking", () => {
   const checkoutParams = {
+    access: ADMIN_ACCESS,
     id: BOOKING_ID,
     organizationId: ORG_ID,
     hints: hints as never,

@@ -49,6 +49,16 @@ import {
 } from "~/utils/permissions/permission.data";
 import { requirePermission } from "~/utils/roles.server";
 
+/**
+ * Takes the selected assets out of service, or puts them back, per `intent`.
+ *
+ * @param args - The route's action args; the form fields are listed in the
+ *   file header
+ * @returns The changed and skipped counts with a toast, in the payload envelope
+ * @throws Never: every failure is answered as an error payload with its
+ *   status (400 for invalid fields or select-all filters, 403 without
+ *   `asset: out-of-service`)
+ */
 export async function action({ context, request }: ActionFunctionArgs) {
   const authSession = context.getSession();
   const userId = authSession.userId;

@@ -144,6 +144,23 @@ const tx = {
   },
   // why: a changed amount moves the booking's version (`updatedAt`) first.
   booking: { updateMany: vi.fn() },
+  // why: the write rule is re-read under that lock with a raw query; it
+  // answers with the creator and custodian the route read, on a booking that
+  // is not a draft. The rule has its own suite.
+  $queryRaw: vi.fn(async () => {
+    const read = (await findFirstMock.mock.results.at(-1)?.value) as
+      | {
+          booking: { creatorId: string | null; custodianUserId: string | null };
+        }
+      | undefined;
+    return [
+      {
+        status: "RESERVED",
+        creatorId: read?.booking.creatorId ?? null,
+        custodianUserId: read?.booking.custodianUserId ?? null,
+      },
+    ];
+  }),
 };
 
 /** Build a POST request for this endpoint with a JSON body. */
@@ -368,7 +385,7 @@ describe("POST /api/mobile/bookings/adjust-asset-quantity", () => {
     // ownership, not on the role.
     withRole(OrganizationRoles.SELF_SERVICE);
     findFirstMock.mockResolvedValue(
-      buildSlice({ creatorId: OTHER_ID, custodianUserId: CALLER_ID }) as never
+      buildSlice({ creatorId: CALLER_ID, custodianUserId: CALLER_ID }) as never
     );
 
     const response = await action(
@@ -378,6 +395,23 @@ describe("POST /api/mobile/bookings/adjust-asset-quantity", () => {
     assertIsDataWithResponseInit(response);
     expect(response.data).toMatchObject({ success: true, quantity: 5 });
     expect(tx.bookingAsset.update).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a DRAFT someone else created, even to its custodian", async () => {
+    // A draft is visible only to its creator, so naming the caller as its
+    // custodian does not open it.
+    withRole(OrganizationRoles.SELF_SERVICE);
+    findFirstMock.mockResolvedValue(
+      buildSlice({ creatorId: OTHER_ID, custodianUserId: CALLER_ID }) as never
+    );
+
+    const response = await action(
+      makeArgs({ bookingId: BOOKING_ID, assetId: ASSET_ID, quantity: 5 })
+    );
+
+    assertIsDataWithResponseInit(response);
+    expect(response.init?.status).toBe(403);
+    expect(transactionMock).not.toHaveBeenCalled();
   });
 
   it("surfaces an availability shortfall with the guard's own status and message", async () => {

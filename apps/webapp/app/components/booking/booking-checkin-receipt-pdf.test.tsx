@@ -149,6 +149,7 @@ function viewWith(
     latenessNote: { text: "16 hours after the planned end", isLate: true },
     checkedInByNames: ["Ada Lovelace"],
     checkedInHow: null,
+    removedFromBooking: [],
     ...overrides,
     rows,
   };
@@ -544,5 +545,40 @@ describe("booking check-in receipt: how the items came back", () => {
       within(factsBlock(container)).queryByText("Check-in method")
     ).not.toBeInTheDocument();
     expect(cellsFor("Tripod")[7]).toHaveTextContent(/^Ada Lovelace$/);
+  });
+});
+
+describe("booking check-in receipt: slices removed from the booking", () => {
+  it("prints no section when nothing came back on a removed slice", () => {
+    renderReceipt();
+
+    expect(screen.queryByText("Removed from booking")).not.toBeInTheDocument();
+  });
+
+  it("lists what came back on a removed slice, who received it and when", () => {
+    renderReceipt({
+      removedFromBooking: [
+        {
+          assetId: "asset-boards",
+          title: "Boards",
+          returned: 4,
+          consumed: 0,
+          lost: 1,
+          damaged: 0,
+          lastReturnedOn: "02/09/2026 4:10 PM",
+          returnedByName: "Ada Lovelace",
+        },
+      ],
+    });
+
+    const heading = screen.getByText("Removed from booking");
+    const section = heading.closest("div[data-section]") as HTMLElement;
+    expect(section).toBeTruthy();
+    const line = within(section).getByText("Boards").closest("tr");
+    expect(line).toHaveTextContent("4 returned");
+    expect(line).toHaveTextContent("1 lost");
+    expect(line).not.toHaveTextContent("consumed");
+    expect(line).toHaveTextContent("02/09/2026 4:10 PM");
+    expect(line).toHaveTextContent("Ada Lovelace");
   });
 });

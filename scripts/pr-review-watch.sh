@@ -486,13 +486,23 @@ reviewed_head_map() {
 # omitting them makes a blocked PR read as clean and lets the loop settle on
 # it. `neutral` and `skipped` are deliberately NOT red — GitHub treats those
 # as non-blocking.
+#
+# Commit statuses (the older API some integrations still post through) are
+# counted too: a pending status keeps the PR from reading as quiet, and its
+# later success is what lets QUIESCENT fire, so the ready signal is checked
+# again once it finishes.
 collect_checks() {
-  gh api "repos/$REPO/commits/$1/check-runs" | jq '{
-    red: [.check_runs[] | select(.conclusion == "failure"
+  local runs statuses
+  runs="$(gh api "repos/$REPO/commits/$1/check-runs")" || return 1
+  statuses="$(gh api "repos/$REPO/commits/$1/status")" || return 1
+  jq -n --argjson r "$runs" --argjson s "$statuses" '{
+    red: (([$r.check_runs[] | select(.conclusion == "failure"
         or .conclusion == "timed_out" or .conclusion == "cancelled"
         or .conclusion == "action_required"
-        or .conclusion == "startup_failure")] | length,
-    pending: [.check_runs[] | select(.status != "completed")] | length
+        or .conclusion == "startup_failure")] | length)
+      + ([($s.statuses // [])[] | select(.state == "failure" or .state == "error")] | length)),
+    pending: (([$r.check_runs[] | select(.status != "completed")] | length)
+      + ([($s.statuses // [])[] | select(.state == "pending")] | length))
   }'
 }
 
@@ -967,6 +977,28 @@ poll_once() {
   state="$(jq -n --argjson s "$state" --argjson o "$ood" \
     '$s + {announcedOutOfDiff: (($s.announcedOutOfDiff // {})
                                 + ([$o[] | {(.reviewId|tostring): true}] | add // {}))}')"
+
+  # --- review decisions -----------------------------------------------------
+  #
+  # An approval or a change request can arrive as a review with no inline
+  # comment and no conversation comment, so neither NEW_FINDINGS nor
+  # HUMAN_COMMENT sees it. REVIEW_DECISION announces each one once, by review
+  # id, so the skill can re-check the ready signal. Skipped on a failed
+  # reviews fetch, like the other review-derived state.
+  if [[ "$reviews_ok" -eq 1 ]]; then
+    local newdecisions
+    newdecisions="$(printf '%s' "$reviews" | jq --argjson s "$state" '[.[]
+      | select(.state == "APPROVED" or .state == "CHANGES_REQUESTED")
+      | select((.user.login | endswith("[bot]")) | not)
+      | select((($s.announcedReviewDecisions // {})[(.id|tostring)]) == null)
+      | {id, author: .user.login, state}]')"
+    if printf '%s' "$newdecisions" | jq -e 'length > 0' >/dev/null; then
+      events+=("REVIEW_DECISION|$(printf '%s' "$newdecisions" | jq -c '{count: length, states: ([.[].state] | unique)}')")
+    fi
+    state="$(jq -n --argjson s "$state" --argjson n "$newdecisions" '
+      $s + {announcedReviewDecisions: (($s.announcedReviewDecisions // {})
+        + ([$n[] | {(.id|tostring): true}] | add // {}))}')"
+  fi
 
   # --- top-level PR comments ------------------------------------------------
   #

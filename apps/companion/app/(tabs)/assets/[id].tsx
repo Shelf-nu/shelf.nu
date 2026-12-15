@@ -1439,19 +1439,15 @@ export default function AssetDetailScreen() {
               onClose={() => setShowTakeOutSheet(false)}
             />
           )}
-          {asset && (
-            <ConfirmDeleteSheet
-              visible={showDeleteSheet}
-              title="Delete asset"
-              message={DELETE_CONSEQUENCE_LABELS.ASSET}
-              expected={asset.title}
-              isDeleting={isActionLoading}
-              onConfirm={(confirmation) =>
-                void performDeleteAsset(confirmation)
-              }
-              onClose={() => setShowDeleteSheet(false)}
-            />
-          )}
+          <ConfirmDeleteSheet
+            visible={showDeleteSheet}
+            title="Delete asset"
+            message={DELETE_CONSEQUENCE_LABELS.ASSET}
+            expected={asset.title}
+            isDeleting={isActionLoading}
+            onConfirm={(confirmation) => void performDeleteAsset(confirmation)}
+            onClose={() => setShowDeleteSheet(false)}
+          />
           {/* Quantity steps — mounted only for QUANTITY_TRACKED assets so
               INDIVIDUAL rendering stays byte-identical. */}
           {isQtyTracked && (

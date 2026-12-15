@@ -15,6 +15,7 @@
 import { BookingStatus, type Asset } from "@prisma/client";
 import { RESERVATION_REDUCING_CATEGORIES } from "@shelf/quantity-control";
 
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import {
   checkoutSessionsToLogsByAsset,
   computeUnitsStillOutBySlice,
@@ -212,6 +213,7 @@ export async function computeCheckedOutByBookingForAsset(
     >,
     tx.consumptionLog.findMany({
       where: {
+        ...COUNTS_ON_BOOKING,
         assetId,
         bookingId: { in: bookingIds },
         category: { in: [...RESERVATION_REDUCING_CATEGORIES] },

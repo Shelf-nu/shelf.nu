@@ -99,8 +99,8 @@ import { sendBookingUpdatedEmail } from "~/modules/booking/email-helpers";
 import { buildAddToActiveBookingBlockerWhere } from "~/modules/booking/helpers";
 import {
   getBooking,
-  getDetailedPartialCheckinData,
   getKitIdsByBookingSlices,
+  getPartialCheckinDetails,
   removeAssets,
   updateBookingAssets,
 } from "~/modules/booking/service.server";
@@ -111,6 +111,7 @@ import {
   readOwnNamedUnits,
 } from "~/modules/booking-model-request/service.server";
 import { createSystemBookingNote } from "~/modules/booking-note/service.server";
+import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import {
   hasTickedLocationWithChildren,
   resolveLocationFilterIds,
@@ -153,6 +154,10 @@ import {
 } from "~/utils/permissions/permission.data";
 import { canManageBookingItems } from "~/utils/permissions/role-access";
 import { requirePermission } from "~/utils/roles.server";
+import {
+  assertWithinSelectAllLimit,
+  SELECT_ALL_TAKE,
+} from "~/utils/select-all-limit";
 import { tw } from "~/utils/tw";
 import { MAX_LIST_ITEMS } from "~/utils/zod";
 
@@ -834,6 +839,12 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       const allAssets = await db.asset.findMany({
         where: assetsWhere,
         select: { id: true },
+        // One past the select-all limit, so an oversized selection is refused.
+        take: SELECT_ALL_TAKE,
+      });
+      assertWithinSelectAllLimit(allAssets.length, {
+        organizationId,
+        bookingId,
       });
       const bookingAssetRows = await db.bookingAsset.findMany({
         where: {
@@ -951,9 +962,8 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       actorUserId: userId,
     });
 
-    // Get partial check-in details to determine actual availability using context-aware status
-    const { partialCheckinDetails } =
-      await getDetailedPartialCheckinData(bookingId);
+    // Check-in dates, read for the context-aware availability status
+    const partialCheckinDetails = await getPartialCheckinDetails(bookingId);
 
     /**
      * Assets that physically block this add. INDIVIDUAL only — see
@@ -1178,6 +1188,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       const loggedSums = await db.consumptionLog.groupBy({
         by: ["assetId"],
         where: {
+          ...COUNTS_ON_BOOKING,
           bookingId,
           assetId: { in: changedAssetIds },
           category: { in: ["RETURN", "CONSUME", "LOSS", "DAMAGE"] },
@@ -1313,6 +1324,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         lastName: user?.lastName || "",
         displayName: user?.displayName ?? null,
         userId: authSession.userId,
+        access,
         organizationId,
         assets: removedAssets,
       });

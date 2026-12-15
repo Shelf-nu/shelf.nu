@@ -633,12 +633,12 @@ export default function PartialCheckinDrawer({
     .filter((asset) => !bookingAssetIds.has(asset.id))
     .map((a) => a.id);
 
-  // Assets that are already checked in for this booking
+  // Assets fully checked in on this booking. A pool sent out again after a
+  // full return is not among them, so its units can come back again.
   const alreadyCheckedInAssets = assets
     .filter(
       (asset) =>
-        bookingAssetIds.has(asset.id) &&
-        isAssetPartiallyCheckedIn(asset, partialCheckinDetails, booking.status)
+        bookingAssetIds.has(asset.id) && checkedInAssetIds.has(asset.id)
     )
     .map((a) => a.id);
 
@@ -737,16 +737,10 @@ export default function PartialCheckinDrawer({
         .map((ak) => ak.asset)
         .filter((asset) => bookingAssetIds.has(asset.id));
 
-      // Kit is considered already checked in only if ALL its assets in booking are checked in
+      // Kit is considered already checked in only if ALL its assets in booking are fully checked in
       return (
         kitAssetsInBooking.length > 0 &&
-        kitAssetsInBooking.every((asset) =>
-          isAssetPartiallyCheckedIn(
-            asset,
-            partialCheckinDetails,
-            booking.status
-          )
-        )
+        kitAssetsInBooking.every((asset) => checkedInAssetIds.has(asset.id))
       );
     })
     .map((kit) => kit.id);
@@ -1822,7 +1816,7 @@ function renderAlreadyReconciledAsset(asset: BookingExpectedAsset): ReactNode {
 
 // Asset row renderer
 export function AssetRow({ asset }: { asset: AssetFromQr }) {
-  const { booking, partialCheckinDetails } = useLoaderData<typeof loader>();
+  const { booking, partialCheckinProgress } = useLoaderData<typeof loader>();
   const items = useAtomValue(scannedItemsAtom);
   const expectedAssets = useAtomValue(bookingExpectedAssetsAtom);
 
@@ -1843,12 +1837,11 @@ export function AssetRow({ asset }: { asset: AssetFromQr }) {
     (ba) => ba.assetId === asset.id
   );
 
-  // Check if asset is already checked in within this booking using centralized helper
-  const isAlreadyCheckedIn = isAssetPartiallyCheckedIn(
-    asset,
-    partialCheckinDetails,
-    booking.status
-  );
+  // Fully checked in on this booking: a pool sent out again after a full
+  // return is not, so its row stays checkable.
+  const isAlreadyCheckedIn = (
+    partialCheckinProgress?.checkedInAssetIds ?? []
+  ).includes(asset.id);
 
   // `assetKits` itself tolerates fixtures without the pivot relation.
   const assetKitId = asset.assetKits?.[0]?.kitId;
@@ -2263,8 +2256,7 @@ function ScannedKitQtyMemberRow({ asset }: { asset: QtyExpectedAsset }) {
 }
 
 export function KitRow({ kit }: { kit: KitFromQr }) {
-  const { booking, partialCheckinProgress, partialCheckinDetails } =
-    useLoaderData<typeof loader>();
+  const { booking, partialCheckinProgress } = useLoaderData<typeof loader>();
   const items = useAtomValue(scannedItemsAtom);
 
   // Check how many assets from this kit are in the booking
@@ -2296,12 +2288,10 @@ export function KitRow({ kit }: { kit: KitFromQr }) {
     : uncheckedKitAssetsInBooking;
   const totalKitAssetsInBooking = kitAssetsInBooking.length;
 
-  // Check if all kit assets in booking are already checked in
+  // Check if all kit assets in booking are fully checked in
   const allKitAssetsInBookingAreCheckedIn =
     kitAssetsInBooking.length > 0 &&
-    kitAssetsInBooking.every((asset) =>
-      isAssetPartiallyCheckedIn(asset, partialCheckinDetails, booking.status)
-    );
+    kitAssetsInBooking.every((asset) => checkedInAssetIds.has(asset.id));
 
   // Use preset configurations to define the availability labels
   // Note: In check-in context, we don't show "checked out" labels as that's expected

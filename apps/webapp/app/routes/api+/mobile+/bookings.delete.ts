@@ -83,7 +83,8 @@ export async function action({ request }: ActionFunctionArgs) {
     await deleteBooking(
       { id: bookingId, organizationId },
       getClientHint(request),
-      user.id
+      user.id,
+      access
     );
 
     return data({ success: true });
