@@ -642,9 +642,8 @@ describe("relinkAssetQrCode (asset)", () => {
   });
 
   it("claims an UNCLAIMED QR inline, pinning the still-unclaimed state", async () => {
-    // why: this is the branch the mobile link flow now depends on — the
-    // separate claimQrCode step was removed, so an unclaimed code is claimed
-    // as part of the link. Nothing covered it before.
+    // why: the mobile link flow relies on this branch: an unclaimed QR code
+    // is claimed as part of the link, with no separate claim step.
     //@ts-expect-error mock setup
     getQr.mockResolvedValue({
       id: "qr-1",
