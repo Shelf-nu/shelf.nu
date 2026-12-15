@@ -22698,11 +22698,13 @@ export async function keepFullyCheckedInAssetIds(
  * sessions name to those fully checked in on it, in two queries whatever the
  * number of bookings.
  *
- * A session names an individual asset once it is back, but names a
- * quantity-tracked asset as soon as any of its units come back. So a pool
- * stays out of a booking's list while that booking still has units of it to
- * check in ({@link computeBookingCheckinRemaining}): booked units not yet
- * reconciled, units never sent included. Individual assets pass through.
+ * A session names an asset once it is fully checked in: an individual asset
+ * when it is back, a quantity-tracked asset once the booking has no units of
+ * it left to check in. A pool sent out again on a later trip is still named
+ * by the session that closed the earlier one, so a pool stays out of a
+ * booking's list while that booking has units of it to check in on the
+ * current trip ({@link computeBookingCheckinRemaining}). Individual assets
+ * pass through.
  *
  * @param client - Prisma client or transaction
  * @param assetIdsByBooking - Per booking id, already scoped to the caller's
@@ -22792,9 +22794,9 @@ export async function getPartiallyCheckedInAssetIds(
 
 /**
  * The first check-in of every asset a booking's check-in sessions name, with
- * who did it: it dates a return. A pool is named, and so dated, from the
- * first of its units to come back, so a pool here may still have units out.
- * Use {@link getDetailedPartialCheckinData} to ask whether an asset is
+ * who did it: it dates a return. A pool sent out again after a full return
+ * keeps the date of that earlier return, so a pool here may have units out
+ * again. Use {@link getDetailedPartialCheckinData} to ask whether an asset is
  * checked in.
  *
  * @param bookingId - The booking, already scoped to the caller's workspace
@@ -22851,9 +22853,10 @@ export async function getPartialCheckinDetails(bookingId: string) {
  * A booking's check-in dates ({@link getPartialCheckinDetails}) and the
  * assets fully checked in on it.
  *
- * `checkedInAssetIds` answers "is it checked in?": it leaves out a pool with
- * units still to check in ({@link keepFullyCheckedInAssetIds}), while
- * `partialCheckinDetails` still dates that pool's first return.
+ * `checkedInAssetIds` answers "is it checked in?": it leaves out a pool sent
+ * out again, with units to check in on the current trip
+ * ({@link keepFullyCheckedInAssetIds}), while `partialCheckinDetails` still
+ * dates that pool's earlier return.
  *
  * @param bookingId - The booking, already scoped to the caller's workspace
  */

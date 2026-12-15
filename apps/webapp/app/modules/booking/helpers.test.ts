@@ -433,9 +433,9 @@ describe("isAssetCheckoutEligible", () => {
   const noneCheckedOut = new Set<string>();
   const noneReturned = new Set<string>();
 
-  it("offers the never-sent units of a pool partly checked back in", () => {
-    // Pens: 5 booked, 3 sent, 1 back. The pool still has units to check in,
-    // so it is not on the fully-checked-in list, and 2 were never sent.
+  it("offers the rest of a pool sent out again after a full return", () => {
+    // Pens: 5 booked, all back on the first trip, 3 out again. The pool has
+    // units to check in, so it is not on the fully-checked-in list.
     const pens = {
       id: "pens",
       status: AssetStatus.AVAILABLE,

@@ -433,9 +433,9 @@ describe("PartialCheckinDrawer", () => {
     expect(label).toBeInTheDocument();
   });
 
-  it("lets a pool with units still out be scanned in, though a session named it", () => {
-    // 3 of 5 units already back: the earlier session named the pool, so it
-    // has a check-in date, but it is not fully checked in.
+  it("lets a pool sent out again be scanned in, though an earlier session named it", () => {
+    // All 5 came back on the first trip, so that session named the pool and
+    // dated it. 2 are out again, and 3 of the 5 are reconciled on this trip.
     const assets: BookingExpectedAsset[] = [
       qty({ id: "asset-pens", booked: 5, logged: 3, remaining: 2 }),
     ];

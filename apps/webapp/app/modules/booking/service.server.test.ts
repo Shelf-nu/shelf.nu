@@ -2294,8 +2294,9 @@ describe("getPartiallyCheckedInAssetIds", () => {
 
   it("leaves out a pool the booking still has units of to check in", async () => {
     expect.assertions(2);
-    // A session named both pools and the drill. Pens: 5 booked, 3 back, so 2
-    // are still to check in. Clips: 4 booked, all 4 back.
+    // An earlier session named both pools and the drill. The pens went out
+    // again and 2 of their 5 are still to check in on this trip; the clips
+    // are all back.
     //@ts-expect-error missing vitest type
     db.partialBookingCheckin.findMany.mockResolvedValue([
       { assetIds: ["asset-pens", "asset-clips", "asset-drill"] },
@@ -2357,7 +2358,8 @@ describe("keepFullyCheckedInAssetIdsByBooking", () => {
 
   it("judges each booking's pool by that booking's own units", async () => {
     expect.assertions(2);
-    // Pens on two bookings: A has all 2 back, B has 1 of 3 back.
+    // Pens on two bookings, each named by an earlier session: A has all 2
+    // back, B sent its pens out again and has 1 of 3 back on this trip.
     (
       db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
     ).mockResolvedValueOnce([
@@ -2409,7 +2411,7 @@ describe("getDetailedPartialCheckinData", () => {
     vitest.clearAllMocks();
   });
 
-  it("dates a pool's first return but leaves it off the checked-in list while units are still out", async () => {
+  it("keeps a pool's earlier return date but leaves it off the checked-in list once it is out again", async () => {
     expect.assertions(2);
     const at = new Date("2026-11-05T09:00:00Z");
     const checkedInBy = {
@@ -2427,7 +2429,7 @@ describe("getDetailedPartialCheckinData", () => {
         checkedInBy,
       },
     ]);
-    // Pens: 5 booked, 3 back.
+    // Pens: all 5 back on the first trip, out again, 3 reconciled since.
     (
       db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
     ).mockResolvedValueOnce([

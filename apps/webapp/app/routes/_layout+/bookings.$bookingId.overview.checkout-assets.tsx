@@ -161,9 +161,9 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
 
     // Assets fully checked in via partial check-in are DONE for this booking:
     // they are left out of the "remaining to check out" count and of checkout
-    // eligibility, so 16 booked with 2 returned reads /14. A pool with units
-    // still to check in is not on this list, so units of it never sent can
-    // still go out, gated by `remainingToCheckOutByAsset`.
+    // eligibility, so 16 booked with 2 returned reads /14. A pool sent out
+    // again after a full return has units to check in, so it is not on this
+    // list and its units can still go out, gated by `remainingToCheckOutByAsset`.
     const checkedInAssetIds = await getPartiallyCheckedInAssetIds(booking.id);
 
     // Per-asset remaining-to-checkout for QUANTITY_TRACKED assets on this

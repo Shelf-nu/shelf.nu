@@ -32,7 +32,8 @@ describe("buildBookingCheckinMap", () => {
   it.each([BookingStatus.ONGOING, BookingStatus.CANCELLED])(
     "lists a pool checked in on a %s booking only once it has no units of it left to check in",
     async (status) => {
-      // One session returned 3 of 5 pens, 4 of 4 clips and the drill.
+      // An earlier session closed the pens, the clips and the drill. The
+      // pens went out again and 3 of 5 are reconciled on this trip.
       vitest.mocked(db.partialBookingCheckin.findMany).mockResolvedValue([
         {
           bookingId: "booking-1",
@@ -78,7 +79,7 @@ describe("buildBookingCheckinMap", () => {
         "asset-clips",
         "asset-drill",
       ]);
-      // The pens' first return still dates the row.
+      // The pens' earlier return still dates the row.
       expect(info?.checkinDateByAsset.get("asset-pens")).toEqual(FIRST_AT);
     }
   );

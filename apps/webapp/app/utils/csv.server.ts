@@ -1449,7 +1449,7 @@ type FlexibleBooking = Omit<BookingWithCustodians, "bookingAssets"> & {
  *   Not narrowed for COMPLETE and ARCHIVED bookings, which read every asset
  *   as checked in whatever the list says.
  * - `checkinDateByAsset`: earliest check-in timestamp per asset, for the date
- *   column, a pool still partly out included
+ *   column, a pool sent out again after a full return included
  */
 type BookingCheckinInfo = {
   checkedInAssetIds: Set<string>;
@@ -1465,9 +1465,8 @@ type BookingCheckinInfo = {
  * check-in is kept (an asset can in principle appear in more than one check-in
  * session), matching {@link getPartialCheckinDetails}'s "first wins" rule.
  *
- * A session names a quantity-tracked asset as soon as any of its units come
- * back, so each booking's list is then narrowed to the assets fully checked
- * in. A COMPLETE or ARCHIVED booking reads every asset as checked in whatever
+ * A session that closed an earlier trip still names a pool sent out again,
+ * so each booking's list is then narrowed to the assets fully checked in. A COMPLETE or ARCHIVED booking reads every asset as checked in whatever
  * its list says, so its list is not narrowed.
  *
  * @param bookings - The bookings being exported, already scoped to the caller

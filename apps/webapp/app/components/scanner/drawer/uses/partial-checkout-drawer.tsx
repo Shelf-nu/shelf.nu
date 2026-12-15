@@ -355,9 +355,9 @@ export default function PartialCheckoutDrawer({
   // Assets fully checked in via partial check-in. They are DONE for this
   // booking, so they are neither offered for checkout nor counted in the
   // "remaining to check out" denominator: an asset checked out all at once
-  // leaves no partial-checkout record to rule it out otherwise. A pool with
-  // units still to check in is not on the list, so units of it never sent
-  // stay offered, gated by `remainingByAssetId`.
+  // leaves no partial-checkout record to rule it out otherwise. A pool sent
+  // out again after a full return has units to check in, so it is not on the
+  // list and its units stay offered, gated by `remainingByAssetId`.
   const alreadyReturned = new Set(checkedInAssetIds || []);
 
   // Eligible to check out = in this booking AND still checkout-eligible. The

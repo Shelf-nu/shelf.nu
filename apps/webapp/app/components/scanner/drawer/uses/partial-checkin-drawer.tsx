@@ -633,8 +633,8 @@ export default function PartialCheckinDrawer({
     .filter((asset) => !bookingAssetIds.has(asset.id))
     .map((a) => a.id);
 
-  // Assets fully checked in on this booking. A pool with units still to
-  // check in is not among them, so its last units can still come back.
+  // Assets fully checked in on this booking. A pool sent out again after a
+  // full return is not among them, so its units can come back again.
   const alreadyCheckedInAssets = assets
     .filter(
       (asset) =>
@@ -1837,8 +1837,8 @@ export function AssetRow({ asset }: { asset: AssetFromQr }) {
     (ba) => ba.assetId === asset.id
   );
 
-  // Fully checked in on this booking: a pool with units still to check in
-  // is not, so its row stays checkable.
+  // Fully checked in on this booking: a pool sent out again after a full
+  // return is not, so its row stays checkable.
   const isAlreadyCheckedIn = (
     partialCheckinProgress?.checkedInAssetIds ?? []
   ).includes(asset.id);

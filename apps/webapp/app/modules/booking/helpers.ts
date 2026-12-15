@@ -284,8 +284,9 @@ type CheckoutEligibilityAsset = {
  * - already checked out — by a partial-checkout record (`checkedOutIds`) OR a
  *   live `CHECKED_OUT` status (the all-at-once flow leaves no record);
  * - fully checked in via partial check-in (`returnedIds`): those are DONE for
- *   this booking. A pool with units still to check in is not on that list,
- *   so its units never sent stay eligible through `remainingByAssetId`;
+ *   this booking. A pool sent out again after a full return has units to
+ *   check in, so it is not on that list and stays eligible through
+ *   `remainingByAssetId`;
  * - an INDIVIDUAL asset in custody (must be released before it can go out).
  *
  * QUANTITY_TRACKED assets are partial top-off aware: when a per-asset

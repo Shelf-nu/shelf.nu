@@ -355,9 +355,9 @@ export function isAssetPartiallyCheckedIn(
  *   definition) OR when the asset is fully checked in while the booking is
  *   still ONGOING/OVERDUE.
  * - `"Checked out"`: the booking is active (ONGOING/OVERDUE) and the asset is
- *   not fully checked in. A quantity-tracked asset reads so until every booked
- *   unit is reconciled, units never sent included, the same rule that keeps
- *   those units open to check-out.
+ *   not fully checked in. A quantity-tracked asset reads so until every unit
+ *   booked on it is reconciled on the current trip, units not yet sent
+ *   included.
  * - `""` (blank)    — check-in status does not apply. Covers DRAFT/RESERVED
  *   (nothing was ever checked out) and CANCELLED. CANCELLED is deliberately
  *   blank rather than labeled: `cancelBooking` returns assets to AVAILABLE only
