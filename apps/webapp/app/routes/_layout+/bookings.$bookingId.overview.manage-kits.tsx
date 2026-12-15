@@ -58,8 +58,8 @@ import {
   buildKitSlicesForBooking,
   countArchivedKitMembers,
   getBooking,
-  getDetailedPartialCheckinData,
   getKitIdsByBookingSlices,
+  getPartialCheckinDetails,
   removeAssets,
   updateBookingAssets,
   createKitBookingNote,
@@ -571,9 +571,8 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       kitIdsAddingSlices.has(kit.id)
     );
 
-    // Get partial check-in details to determine actual availability using context-aware status
-    const { partialCheckinDetails } =
-      await getDetailedPartialCheckinData(bookingId);
+    // Check-in dates, read for the context-aware availability status
+    const partialCheckinDetails = await getPartialCheckinDetails(bookingId);
 
     const bookingAssetIds = new Set<string>(
       booking.bookingAssets.map((ba) => ba.asset.id)

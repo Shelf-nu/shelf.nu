@@ -433,6 +433,69 @@ describe("PartialCheckinDrawer", () => {
     expect(label).toBeInTheDocument();
   });
 
+  it("lets a pool sent out again be scanned in, though an earlier session named it", () => {
+    // All 5 came back on the first trip, so that session named the pool and
+    // dated it. 2 are out again, and 3 of the 5 are reconciled on this trip.
+    const assets: BookingExpectedAsset[] = [
+      qty({ id: "asset-pens", booked: 5, logged: 3, remaining: 2 }),
+    ];
+    const loaderData = makeLoaderData(assets);
+    useLoaderDataMock.mockReturnValue({
+      ...loaderData,
+      partialCheckinDetails: { "asset-pens": { id: "asset-pens" } },
+    });
+    const store = seedStore(assets, {
+      "qr-pens": {
+        type: "asset",
+        codeType: "qr",
+        data: {
+          id: "asset-pens",
+          title: "Pens",
+          status: AssetStatus.CHECKED_OUT,
+          mainImage: null,
+          thumbnailImage: null,
+          kitId: null,
+          consumptionType: "TWO_WAY",
+        },
+      },
+    });
+
+    renderDrawer(store);
+
+    expect(
+      screen.queryByText(/already been checked in for this booking/)
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Already checked in")).not.toBeInTheDocument();
+  });
+
+  it("blocks an asset fully checked in on the booking", () => {
+    const assets: BookingExpectedAsset[] = [
+      individual({ id: "asset-cam", alreadyCheckedIn: true }),
+    ];
+    useLoaderDataMock.mockReturnValue(makeLoaderData(assets));
+    const store = seedStore(assets, {
+      "qr-cam": {
+        type: "asset",
+        codeType: "qr",
+        data: {
+          id: "asset-cam",
+          title: "Camera",
+          status: AssetStatus.AVAILABLE,
+          mainImage: null,
+          thumbnailImage: null,
+          kitId: null,
+          consumptionType: null,
+        },
+      },
+    });
+
+    renderDrawer(store);
+
+    expect(
+      screen.getByText(/already been checked in for this booking/)
+    ).toBeInTheDocument();
+  });
+
   it("zero-disposition blocker trips when the primary input is cleared on a quick-checkin row", async () => {
     const assets: BookingExpectedAsset[] = [
       qty({
