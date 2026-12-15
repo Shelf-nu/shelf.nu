@@ -199,6 +199,14 @@ export default {
       textColor: {
         black: tokenColor("ink"),
       },
+      // White outlines separate stacked avatars and focus rings from the
+      // surface they sit on, so they follow the surface too.
+      borderColor: {
+        white: tokenColor("surface"),
+      },
+      ringOffsetColor: {
+        white: tokenColor("surface"),
+      },
       boxShadow: {
         DEFAULT: "0px 1px 2px rgb(var(--color-shadow) / 0.05)",
         sm: "0px 1px 3px rgb(var(--color-shadow) / 0.1), 0px 1px 2px rgb(var(--color-shadow) / 0.06)",

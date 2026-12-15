@@ -17,7 +17,7 @@
  * no colour for are derived by {@link deriveDarkScale}, or listed in
  * `INVENTED_DARK_VALUES` when picked by hand.
  *
- * Pure and dependency-free apart from Tailwind's own colour table, because
+ * Pure and free of path aliases (it imports by relative path only), because
  * the Tailwind config loads it at build time.
  *
  * @see {@link file://../../tailwind.config.ts}
@@ -25,6 +25,7 @@
  */
 import defaultColors from "tailwindcss/colors";
 import { BADGE_PALETTE } from "../utils/badge-colors";
+import { hexToRgb, overlayColor } from "../utils/color-contrast";
 
 /** A `#RRGGBB` colour. */
 type Hex = string;
@@ -41,54 +42,17 @@ export type ThemeScale = Record<string, ThemeColor>;
  */
 const DARK_SURFACE = "#161B22";
 
-/** Parses `#RGB` or `#RRGGBB` into channels. */
-function toChannels(hex: Hex): [number, number, number] {
-  const clean = hex.replace("#", "");
-  const full =
-    clean.length === 3
-      ? clean
-          .split("")
-          .map((c) => c + c)
-          .join("")
-      : clean;
-  return [0, 2, 4].map((i) => parseInt(full.slice(i, i + 2), 16)) as [
-    number,
-    number,
-    number,
-  ];
-}
-
 /**
  * Formats a hex colour as the space-separated channel triplet a CSS variable
  * holds, so Tailwind can wrap it as `rgb(var(--x) / <alpha-value>)` and the
  * opacity modifiers (`bg-white/50`) keep working.
  *
- * @param hex - `#RRGGBB` or `#RGB`
+ * @param hex - `#RRGGBB`
  * @returns e.g. `"22 27 34"`
  */
 export function hexToTriplet(hex: Hex): string {
-  return toChannels(hex).join(" ");
-}
-
-/**
- * Mixes `color` onto `base` at `amount` (0 to 1), as if painted with that
- * opacity.
- *
- * @returns The mixed colour as `#rrggbb`
- */
-export function mixHex(color: Hex, base: Hex, amount: number): Hex {
-  const a = toChannels(color);
-  const b = toChannels(base);
-  return (
-    "#" +
-    a
-      .map((channel, i) =>
-        Math.round(channel * amount + b[i] * (1 - amount))
-          .toString(16)
-          .padStart(2, "0")
-      )
-      .join("")
-  );
+  const { r, g, b } = hexToRgb(hex);
+  return `${r} ${g} ${b}`;
 }
 
 /**
@@ -110,7 +74,7 @@ export function deriveDarkScale(
   overrides: Record<string, Hex> = {}
 ): ThemeScale {
   const mid = scale[500];
-  const tint = (amount: number) => mixHex(mid, DARK_SURFACE, amount);
+  const tint = (amount: number) => overlayColor(mid, DARK_SURFACE, amount);
   const derived: Record<string, Hex | undefined> = {
     25: tint(0.08),
     50: tint(0.12),
@@ -147,7 +111,7 @@ const GRAY: ThemeScale = {
   700: { light: "#344054", dark: "#C9D1D9" },
   800: { light: "#1D2939", dark: "#E6EDF3" },
   900: { light: "#101828", dark: "#F0F6FC" },
-  950: { light: "#0C111D", dark: "#FFFFFF" },
+  950: { light: "#030712", dark: "#FFFFFF" },
 };
 
 /** Reuses the gray scale's dark values for another neutral Tailwind palette. */
@@ -302,9 +266,9 @@ export const THEME_TOKENS: Record<string, ThemeColor> = {
 };
 
 /**
- * Dark values chosen by hand because the phone app has no matching colour.
- * Listed so the PR and future readers can see what was invented; derived
- * shades are not listed (see {@link deriveDarkScale}).
+ * Dark values chosen by hand: the phone app has no matching colour and the
+ * derivation rule does not apply. Derived shades are not listed here (see
+ * {@link deriveDarkScale}).
  */
 export const INVENTED_DARK_VALUES = {
   "gray-900": GRAY[900].dark,

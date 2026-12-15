@@ -22,8 +22,8 @@ function hex(name: string, theme: "light" | "dark") {
 }
 
 describe("light theme", () => {
-  // Every value tailwind.config.ts held as plain hex before its colours
-  // switched through variables. Anyone who keeps Light sees these exactly.
+  // The fixed Light value of every shade the app defines. Anyone who keeps
+  // Light sees exactly these.
   const PREVIOUS_CONFIG: Record<string, Record<string, string>> = {
     gray: {
       25: "#FCFCFD",
@@ -106,6 +106,7 @@ describe("light theme", () => {
     ["blue-50", defaultColors.blue[50]],
     ["blue-700", defaultColors.blue[700]],
     ["slate-100", defaultColors.slate[100]],
+    ["gray-950", defaultColors.gray[950]],
     ["red-600", defaultColors.red[600]],
     ["surface", "#FFFFFF"],
     ["canvas", "#FFFFFF"],

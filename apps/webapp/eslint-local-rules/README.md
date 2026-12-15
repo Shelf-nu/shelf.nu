@@ -397,7 +397,7 @@ const PENDING_CLASSES = ["md:bg-[#FFF3E0]"];
 #### When does the rule trigger?
 
 1. The utility takes a colour: `bg`, `text`, `border` (and `border-t/r/b/l/x/y/s/e`), `ring`, `ring-offset`, `outline`, `fill`, `stroke`, `from`, `via`, `to`, `divide`, `decoration`, `accent`, `caret`, `placeholder`, `shadow`
-2. Its arbitrary value starts with `#`, `rgb(`, `rgba(`, `hsl(`, `hsla(`, or `color:` followed by one of those, and contains no `var(`
+2. Its arbitrary value starts with `#`, `rgb(`, `rgba(`, `hsl(`, `hsla(`, `hwb(`, `lab(`, `lch(`, `oklab(`, `oklch(`, `color-mix(` or `color(`, or `color:` followed by one of those, and contains no `var(`
 3. Variant prefixes (`hover:`, `md:`, `[&_.x]:`), the `!` marker and an `/opacity` suffix are stripped first
 4. The string sits in a JSX `class`/`className`/`*ClassName` attribute, in the arguments of `tw`, `cn`, `clsx`, `twMerge`, `twJoin`, `cva` or `classNames` (object keys and values included), or in a variable or object property whose name ends in `class`, `classes` or `className`
 

@@ -27,16 +27,20 @@ import {
 
 import type { ChartSeries } from "~/modules/reports/types";
 
-/** Shelf's color palette for charts */
+/**
+ * Shelf's colour palette for charts. Each colour reads a theme variable
+ * (see app/config/theme-palette.ts), so the chart follows dark mode and stays
+ * light inside printed reports.
+ */
 const CHART_COLORS = {
-  primary: "#101828", // gray-900
-  primaryLight: "#344054", // gray-700
-  secondary: "#667085", // gray-500
-  grid: "#F2F4F7", // gray-100
-  axis: "#667085", // gray-500
-  fill: "#101828", // gray-900
+  primary: "rgb(var(--color-gray-900))",
+  primaryLight: "rgb(var(--color-gray-700))",
+  secondary: "rgb(var(--color-gray-500))",
+  grid: "rgb(var(--color-gray-100))",
+  axis: "rgb(var(--color-gray-500))",
+  fill: "rgb(var(--color-gray-900))",
   fillOpacity: 0.1,
-  compare: "#98A2B3", // gray-400
+  compare: "rgb(var(--color-gray-400))",
 };
 
 export interface AreaChartProps {

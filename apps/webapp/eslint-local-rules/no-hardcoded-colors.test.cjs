@@ -75,6 +75,18 @@ ruleTester.run("no-hardcoded-colors", rule, {
 
   invalid: [
     // Each colour syntax.
+    {
+      code: `<div className="bg-[oklch(0.9_0.05_80)]" />`,
+      errors: [hit("bg-[oklch(0.9_0.05_80)]")],
+    },
+    {
+      code: `<div className="text-[hwb(10_20%_30%)]" />`,
+      errors: [hit("text-[hwb(10_20%_30%)]")],
+    },
+    {
+      code: `<div className="bg-[color-mix(in_srgb,#fff_50%,#000)]" />`,
+      errors: [hit("bg-[color-mix(in_srgb,#fff_50%,#000)]")],
+    },
     { code: `<div className="bg-[#FFF8E1]" />`, errors: [hit("bg-[#FFF8E1]")] },
     {
       code: `<div className="text-[rgb(1,2,3)]" />`,
