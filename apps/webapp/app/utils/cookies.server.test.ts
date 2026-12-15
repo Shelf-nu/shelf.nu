@@ -119,6 +119,45 @@ const SIMPLE_LISTS = [
   { name: "kitFilter_v2", path: "/" },
 ] as const;
 
+describe("filter cookies never keep the workspace a link named", () => {
+  it.each(SIMPLE_LISTS)(
+    "$name saves the filters without orgId",
+    async (cookie) => {
+      const { serializedCookie } = await getFiltersFromRequest(
+        listRequest("http://localhost/list?orgId=org-2&status=ONGOING"),
+        "org-1",
+        cookie
+      );
+
+      const saved = await createFilterCookie({
+        orgId: "org-1",
+        ...cookie,
+      }).parse(storedValue(serializedCookie as string));
+      expect(saved).toBe("status=ONGOING");
+    }
+  );
+
+  it.each(SIMPLE_LISTS)(
+    "$name does not send a person back to the workspace an older cookie names",
+    async (cookie) => {
+      const stale = storedValue(
+        await createFilterCookie({ orgId: "org-1", ...cookie }).serialize(
+          "orgId=org-2"
+        )
+      );
+
+      const { filters, redirectNeeded } = await getFiltersFromRequest(
+        listRequest("http://localhost/list", [stale]),
+        "org-1",
+        cookie
+      );
+
+      expect(redirectNeeded).toBe(false);
+      expect(filters).toBe("");
+    }
+  );
+});
+
 describe("filter cookies never keep a typed search", () => {
   it.each(SIMPLE_LISTS)(
     "$name saves the column filters and the page size, not the search",
