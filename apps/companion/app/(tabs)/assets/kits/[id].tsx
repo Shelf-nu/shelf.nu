@@ -14,7 +14,7 @@ import {
   isOutOfService,
   kitsWithOutOfServiceAssetsRefusal,
 } from "@shelf/labels";
-import { useState, useCallback, useEffect, useRef } from "react";
+import { useState, useCallback, useRef } from "react";
 import {
   View,
   Text,
@@ -98,7 +98,15 @@ export default function KitDetailScreen() {
     action: "out-of-service",
   });
 
-  const [kit, setKit] = useState<KitDetail | null>(null);
+  // The kit last loaded, with the kit id and workspace it was loaded for. It
+  // shows only while both still match, so after a workspace switch a failed
+  // load shows its error instead of the other workspace's kit and actions.
+  const [loadedKit, setLoadedKit] = useState<{
+    key: string;
+    kit: KitDetail;
+  } | null>(null);
+  const kitKey = `${currentOrg?.id ?? ""}:${id ?? ""}`;
+  const kit = loadedKit?.key === kitKey ? loadedKit.kit : null;
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -132,7 +140,7 @@ export default function KitDetailScreen() {
       if (fetchErr || !data) {
         setError(fetchErr || "Failed to load kit");
       } else {
-        setKit(data.kit);
+        setLoadedKit({ key: `${currentOrg.id}:${id}`, kit: data.kit });
       }
       setIsLoading(false);
       setIsRefreshing(false);
@@ -149,15 +157,6 @@ export default function KitDetailScreen() {
       fetchKit("focus");
     }, [fetchKit])
   );
-
-  // A kit on screen belongs to one kit id in one workspace. When either
-  // changes (a workspace switch while this screen stays mounted), the old kit
-  // goes, so a failed load shows its error instead of the other workspace's
-  // kit and actions.
-  useEffect(() => {
-    setKit(null);
-    setIsLoading(true);
-  }, [id, currentOrg?.id]);
 
   const {
     isActionLoading,
