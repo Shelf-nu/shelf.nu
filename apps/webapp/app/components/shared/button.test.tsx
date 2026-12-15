@@ -62,6 +62,20 @@ describe("destructive buttons on hover", () => {
     });
   }
 
+  it("destructive buttons use the danger variant, not hand-copied colour classes", () => {
+    // A hand-copied hover loses to the default variant's own enabled:hover
+    // class, so it never shows: only the variant carries the danger hover.
+    const appDir = join(__dirname, "..", "..");
+    const offenders = sourceFiles(appDir).filter(
+      (path) =>
+        // The variant and the palette entry are where the fill is defined.
+        !path.endsWith(join("shared", "button.tsx")) &&
+        !path.endsWith(join("config", "theme-palette.ts")) &&
+        /danger-hover/.test(readFileSync(path, "utf8"))
+    );
+    expect(offenders).toEqual([]);
+  });
+
   it("no class hovers a white-label button to error-800, which turns pale in dark mode", () => {
     const appDir = join(__dirname, "..", "..");
     const offenders = sourceFiles(appDir).filter((path) =>

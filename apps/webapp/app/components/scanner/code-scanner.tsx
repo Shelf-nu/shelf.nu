@@ -476,7 +476,7 @@ function ScannerMode({
     // input and hint stay visible on every page whatever chrome sits above.
     <div
       className={tw(
-        "flex h-full flex-col items-center justify-start bg-slate-800 pt-[68px] text-center",
+        "flex h-full flex-col items-center justify-start bg-backdrop-slate pt-[68px] text-center",
         className
       )}
     >
@@ -891,7 +891,7 @@ function CameraMode({
 
 function InfoOverlay({ children }: { children: ReactNode }) {
   return (
-    <div className="info-overlay absolute inset-0 z-20 flex items-center justify-center bg-slate-800 px-5">
+    <div className="info-overlay absolute inset-0 z-20 flex items-center justify-center bg-backdrop-slate px-5">
       <RadialBg />
       <div className="z-10 text-center text-white">{children}</div>
     </div>

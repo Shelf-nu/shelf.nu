@@ -61,11 +61,7 @@ const DeleteReminder = forwardRef<HTMLButtonElement, DeleteReminderProps>(
                 <input type="hidden" value={reminder.id} name="id" />
                 <input type="hidden" value="delete-reminder" name="intent" />
 
-                <Button
-                  type="submit"
-                  disabled={disabled}
-                  className="border-error-600 bg-error-600 hover:border-danger-hover hover:!bg-danger-hover"
-                >
+                <Button variant="danger" type="submit" disabled={disabled}>
                   Delete
                 </Button>
               </Form>
