@@ -11198,7 +11198,8 @@ describe("deleteBooking", () => {
     await deleteBooking(
       { id: "booking-1", organizationId: "org-1" },
       mockClientHints,
-      "user-1"
+      "user-1",
+      ADMIN_ACCESS
     );
 
     expect(prepareNotificationsRemovedAnnouncement).toHaveBeenCalledWith({
@@ -11223,7 +11224,8 @@ describe("deleteBooking", () => {
       deleteBooking(
         { id: "booking-1", organizationId: "org-1" },
         mockClientHints,
-        "user-1"
+        "user-1",
+        ADMIN_ACCESS
       )
     ).rejects.toThrow();
 
