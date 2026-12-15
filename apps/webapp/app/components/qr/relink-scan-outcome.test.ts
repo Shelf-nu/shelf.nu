@@ -50,6 +50,21 @@ describe("resolveRelinkScanOutcome", () => {
     expect(outcome.errorMessage).toContain("add it to the kit");
   });
 
+  it("does not send an unsupported barcode format to the add button", () => {
+    const outcome = resolveRelinkScanOutcome({
+      detection: {
+        value: "x",
+        type: "barcode",
+        error: "We detected a PDF417 barcode, which is not supported.",
+      },
+      itemLabel: "asset",
+    });
+
+    expect(outcome.newQrId).toBeUndefined();
+    expect(outcome.errorMessage).toContain("PDF417");
+    expect(outcome.errorMessage).not.toContain('"+" button');
+  });
+
   it("refuses the code the item already has", () => {
     const outcome = resolveRelinkScanOutcome({
       detection: { value: "old-qr", type: "qr" },

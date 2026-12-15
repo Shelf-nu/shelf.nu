@@ -48,6 +48,14 @@ export function resolveRelinkScanOutcome({
 }: ResolveRelinkScanOutcomeArgs): RelinkScanOutcome {
   const { value, type, error, barcodeType } = detection;
 
+  // A barcode reported with an error is in a format Shelf cannot store at
+  // all, so it must not be sent to the "+" button, which refuses it too.
+  if (type === "barcode" && error) {
+    return {
+      errorMessage: `${error} Only a Shelf QR code can become the ${itemLabel}'s QR code.`,
+    };
+  }
+
   if (type === "barcode") {
     const scanned =
       barcodeType === BarcodeType.ExternalQR

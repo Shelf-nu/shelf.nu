@@ -22,9 +22,12 @@ interface AddBarcodeFormProps {
   initialBarcodeType?: BarcodeType;
   initialBarcodeValue?: string;
   /**
-   * Keeps Cancel and Add Barcode pinned to the bottom of the nearest scroll
-   * container. For hosts with a capped height (the scanner's paused overlay),
-   * where the buttons would otherwise scroll out of view.
+   * Pins the form (its error and the Cancel / Add Barcode buttons) to the
+   * bottom of the nearest scroll container. For hosts with a capped height
+   * (the scanner's paused overlay), where the buttons would otherwise scroll
+   * out of view. The form itself is the sticky box, not the button row: a
+   * sticky element only travels inside its parent, so the parent has to be
+   * the host's content, which is taller than the scroll container.
    */
   stickyActions?: boolean;
 }
@@ -110,7 +113,16 @@ export function AddBarcodeForm({
   }, [barcodeType]);
 
   return (
-    <fetcher.Form method="post" action={action} className="space-y-4">
+    <fetcher.Form
+      method="post"
+      action={action}
+      className={tw(
+        "space-y-4",
+        // -mb-4 pb-4: covers the host card's bottom padding, so no content
+        // shows under the pinned buttons.
+        stickyActions && "sticky bottom-0 -mb-4 bg-white pb-4"
+      )}
+    >
       <input type="hidden" name="intent" value="add-barcode" />
       <input type="hidden" name="barcodeType" value={barcodeType} />
       <input type="hidden" name="barcodeValue" value={barcodeValue} />
@@ -165,12 +177,7 @@ export function AddBarcodeForm({
       )}
 
       {/* Action Buttons */}
-      <div
-        className={tw(
-          "flex justify-end gap-3 pt-4",
-          stickyActions && "sticky bottom-0 -mb-4 bg-white pb-4"
-        )}
-      >
+      <div className="flex justify-end gap-3 pt-4">
         <Button
           type="button"
           variant="secondary"
