@@ -10,7 +10,8 @@
  * Reported: a class whose utility takes a colour (`bg`, `text`, `border` and
  * its sides, `ring`, `ring-offset`, `outline`, `fill`, `stroke`, `from`, `via`,
  * `to`, `divide`, `decoration`, `accent`, `caret`, `placeholder`, `shadow`) and
- * whose arbitrary value starts with `#`, `rgb(`, `rgba(`, `hsl(`, `hsla(` or a
+ * whose arbitrary value starts with `#`, `rgb(`, `rgba(`, `hsl(`, `hsla(`,
+ * `hwb(`, `lab(`, `lch(`, `oklab(`, `oklch(`, `color-mix(` or `color(`, or a
  * `color:` hint followed by one of those. Variant prefixes (`hover:`, `md:`,
  * `[&_.x]:`), the important marker (`!`) and an opacity suffix (`/70`) are
  * stripped before matching.
@@ -48,7 +49,8 @@ const ARBITRARY_COLOR_CLASS = new RegExp(
 );
 
 /** A literal colour value, optionally behind the `color:` type hint. */
-const LITERAL_COLOR_VALUE = /^(?:color:)?(?:#|rgba?\(|hsla?\()/i;
+const LITERAL_COLOR_VALUE =
+  /^(?:color:)?(?:#|rgba?\(|hsla?\(|hwb\(|lab\(|lch\(|oklab\(|oklch\(|color-mix\(|color\()/i;
 
 /** Names (attributes, variables, properties) that hold class strings. */
 const CLASS_NAME_RE = /(?:^class|classnames?|classes)$/i;

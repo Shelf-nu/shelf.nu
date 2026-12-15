@@ -174,7 +174,7 @@ export function AppearanceForm() {
                     )}
                   >
                     {checked ? (
-                      <span className="size-1.5 rounded-full bg-white" />
+                      <span className="size-1.5 rounded-full bg-always-white" />
                     ) : null}
                   </span>
                   <span className="text-sm font-medium text-gray-900">

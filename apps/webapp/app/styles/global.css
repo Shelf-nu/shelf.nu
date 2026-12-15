@@ -433,6 +433,12 @@ div[data-radix-popper-content-wrapper] > div[data-side="bottom"] {
   mix-blend-mode: normal;
 }
 
+/* Printed previews keep the chip as it prints. */
+.dark :is(.theme-light, .pdf-wrapper) .user-color-chip {
+  color: var(--user-color-text-light);
+  mix-blend-mode: multiply;
+}
+
 /**
  * The stock "no image" and "no profile picture" pictures are pale JPGs. On dark pages it is inverted so
  * it reads as a dark tile with a light icon instead of a bright square.
@@ -457,6 +463,11 @@ div[data-radix-popper-content-wrapper] > div[data-side="bottom"] {
  * (dark lettering for light pages, white lettering for dark ones).
  */
 .dark .only-light-theme,
-:root:not(.dark) .only-dark-theme {
+:root:not(.dark) .only-dark-theme,
+.dark :is(.theme-light, .pdf-wrapper) .only-dark-theme {
   display: none;
+}
+
+.dark :is(.theme-light, .pdf-wrapper) .only-light-theme {
+  display: revert;
 }
