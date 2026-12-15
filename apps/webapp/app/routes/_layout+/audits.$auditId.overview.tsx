@@ -652,7 +652,7 @@ function StatCard({
       className={tw(
         "rounded-lg border p-4 text-left transition-all hover:shadow-md",
         isActive
-          ? "border-gray-900 bg-gray-900 text-white"
+          ? "border-gray-900 bg-gray-900 text-surface"
           : "border-gray-200 bg-white text-gray-900 hover:border-gray-300"
       )}
     >

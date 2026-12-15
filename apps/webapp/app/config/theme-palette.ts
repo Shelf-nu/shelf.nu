@@ -295,6 +295,8 @@ export const THEME_TOKENS: Record<string, ThemeColor> = {
   muted: { light: "#E5E7EB", dark: "#30363D" },
   /** Focus ring tint. */
   ring: { light: "#EAF2FF", dark: "#1F3A5F" },
+  /** The "shelf" wordmark beside the logo symbol. */
+  "logo-ink": { light: "#252422", dark: "#E6EDF3" },
   /** The colour shadows are cast in. Black on dark, as on the phone. */
   shadow: { light: "#101828", dark: "#000000" },
 };
@@ -339,6 +341,7 @@ export const PHONE_SOURCES: Record<string, string> = {
   surface: "white",
   canvas: "background",
   ink: "foreground",
+  "logo-ink": "foreground",
 };
 
 /**
@@ -397,6 +400,20 @@ export function buildTailwindColors(): Record<string, Record<string, string>> {
     );
   }
   colors.primary.DEFAULT = cssVarColor("--color-primary-500");
+  return colors;
+}
+
+/**
+ * The `theme.colors.badge` entries for Tailwind: `badge-<name>-bg` and
+ * `badge-<name>-text` for every pair in `BADGE_PALETTE`.
+ */
+export function buildBadgeTailwindColors(): Record<string, string> {
+  const colors: Record<string, string> = {};
+  for (const name of Object.keys(BADGE_PALETTE)) {
+    for (const part of ["bg", "text"]) {
+      colors[`${name}-${part}`] = cssVarColor(`--badge-${name}-${part}`);
+    }
+  }
   return colors;
 }
 

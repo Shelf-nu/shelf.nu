@@ -258,7 +258,7 @@ export default function CheckoutDropdown({
   return (
     <>
       {open && (
-        <div className="fixed right-0 top-0 z-10 h-screen w-screen cursor-pointer bg-gray-700/50 transition duration-300 ease-in-out md:hidden" />
+        <div className="fixed right-0 top-0 z-10 h-screen w-screen cursor-pointer bg-backdrop/50 transition duration-300 ease-in-out md:hidden" />
       )}
 
       <CheckoutDialog

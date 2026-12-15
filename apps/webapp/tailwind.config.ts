@@ -2,6 +2,7 @@ import type { Config } from "tailwindcss";
 import plugin from "tailwindcss/plugin";
 import {
   buildTailwindColors,
+  buildBadgeTailwindColors,
   buildThemeVariables,
   tokenColor,
 } from "./app/config/theme-palette";
@@ -107,6 +108,10 @@ export default {
         canvas: tokenColor("canvas"),
         surface: tokenColor("surface"),
         ink: tokenColor("ink"),
+        "logo-ink": tokenColor("logo-ink"),
+        // Badge pairs from app/utils/badge-colors.ts, as classes:
+        // bg-badge-orange-bg, text-badge-orange-text.
+        badge: buildBadgeTailwindColors(),
         muted: tokenColor("muted"),
         ring: {
           DEFAULT: tokenColor("ring"),
@@ -183,6 +188,13 @@ export default {
 
       backgroundColor: {
         white: tokenColor("surface"),
+        // For the few fills that are white in both themes: switch knobs,
+        // paper previews, QR code backgrounds.
+        "always-white": "#ffffff",
+        // Dim layers behind menus and modals, and the few dark chips with
+        // white labels (image remove buttons, the unsaved-changes bar):
+        // dark in both themes. Light values equal gray-700 and gray-900.
+        backdrop: { DEFAULT: "#344054", deep: "#101828" },
       },
       textColor: {
         black: tokenColor("ink"),
@@ -311,13 +323,14 @@ export default {
     },
   ],
   plugins: [
-    // Defines the colour variables every token above reads: light on :root
-    // (and on .theme-light, for printed and emailed previews that must stay
-    // light inside a dark page), dark on .dark. The .dark rule comes last so
-    // it wins on <html>.
+    // Defines the colour variables every token above reads: light on :root,
+    // dark on .dark. The .dark rule comes last so it wins on <html>.
+    // .theme-light and .pdf-wrapper (every printed document's root) restate
+    // the light set, so printed, labelled and emailed previews stay light
+    // inside a dark page without any change to the markup they print.
     plugin(({ addBase }) => {
       addBase({
-        ":root, .theme-light": {
+        ":root, .theme-light, .pdf-wrapper": {
           ...buildThemeVariables("light"),
           colorScheme: "light",
         },
@@ -329,6 +342,35 @@ export default {
     }),
     require("@tailwindcss/typography"),
     require("@tailwindcss/forms"),
+    // @tailwindcss/forms paints fields and checkboxes a fixed white. These
+    // rules use the same selectors, so they come later and win, and they
+    // sit in the base layer, so any bg-* utility on a field still wins.
+    plugin(({ addBase }) => {
+      addBase({
+        [[
+          "[type='text']",
+          "input:where(:not([type]))",
+          "[type='email']",
+          "[type='url']",
+          "[type='password']",
+          "[type='number']",
+          "[type='date']",
+          "[type='datetime-local']",
+          "[type='month']",
+          "[type='search']",
+          "[type='tel']",
+          "[type='time']",
+          "[type='week']",
+          "[multiple]",
+          "textarea",
+          "select",
+          "[type='checkbox']",
+          "[type='radio']",
+        ].join(", ")]: {
+          backgroundColor: "rgb(var(--color-surface))",
+        },
+      });
+    }),
     require("@tailwindcss/aspect-ratio"),
     require("tailwind-scrollbar"),
     require("tailwindcss-animate"),

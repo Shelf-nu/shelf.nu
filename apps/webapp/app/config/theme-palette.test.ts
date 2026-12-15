@@ -4,6 +4,7 @@
  *
  * @see {@link file://./theme-palette.ts}
  */
+import defaultColors from "tailwindcss/colors";
 import { describe, expect, it } from "vitest";
 import { getContrastRatio } from "~/utils/color-contrast";
 import {
@@ -21,37 +22,98 @@ function hex(name: string, theme: "light" | "dark") {
 }
 
 describe("light theme", () => {
-  // The values tailwind.config.ts held as plain hex before tokens switched
-  // through variables. Anyone who keeps Light must see these exact colours.
+  // Every value tailwind.config.ts held as plain hex before its colours
+  // switched through variables. Anyone who keeps Light sees these exactly.
+  const PREVIOUS_CONFIG: Record<string, Record<string, string>> = {
+    gray: {
+      25: "#FCFCFD",
+      50: "#F9FAFB",
+      100: "#F2F4F7",
+      200: "#EAECF0",
+      300: "#D0D5DD",
+      400: "#98A2B3",
+      500: "#667085",
+      600: "#475467",
+      700: "#344054",
+      800: "#1D2939",
+      900: "#101828",
+    },
+    primary: {
+      25: "#FEFAF5",
+      50: "#FEF6EE",
+      100: "#FDEAD7",
+      200: "#F9DBAF",
+      300: "#F7B27A",
+      400: "#F38744",
+      500: "#EF6820",
+      600: "#EF6820",
+      700: "#EF6820",
+      800: "#932F19",
+      900: "#772917",
+    },
+    error: {
+      25: "#FFFBFA",
+      50: "#FEF3F2",
+      100: "#FEE4E2",
+      200: "#FECDCA",
+      300: "#FDA29B",
+      400: "#F97066",
+      500: "#F04438",
+      600: "#D92D20",
+      700: "#B42318",
+      800: "#912018",
+      900: "#7A271A",
+    },
+    warning: {
+      25: "#FFFCF5",
+      50: "#FFFAEB",
+      100: "#FEF0C7",
+      200: "#FEDF89",
+      300: "#FEC84B",
+      400: "#FDB022",
+      500: "#F79009",
+      600: "#DC6803",
+      700: "#B54708",
+      800: "#93370D",
+      900: "#7A2E0E",
+    },
+    success: {
+      25: "#F6FEF9",
+      50: "#ECFDF3",
+      100: "#D1FADF",
+      200: "#A6F4C5",
+      300: "#6CE9A6",
+      400: "#32D583",
+      500: "#12B76A",
+      600: "#039855",
+      700: "#027A48",
+      800: "#05603A",
+      900: "#054F31",
+    },
+  };
+  it.each(
+    Object.entries(PREVIOUS_CONFIG).flatMap(([scale, shades]) =>
+      Object.entries(shades).map(([shade, value]) => [
+        `${scale}-${shade}`,
+        value,
+      ])
+    )
+  )("%s is %s", (name, value) => {
+    expect(hex(name, "light").toLowerCase()).toBe(value.toLowerCase());
+  });
+
   it.each([
-    ["gray-25", "#FCFCFD"],
-    ["gray-50", "#F9FAFB"],
-    ["gray-100", "#F2F4F7"],
-    ["gray-200", "#EAECF0"],
-    ["gray-300", "#D0D5DD"],
-    ["gray-400", "#98A2B3"],
-    ["gray-500", "#667085"],
-    ["gray-600", "#475467"],
-    ["gray-700", "#344054"],
-    ["gray-800", "#1D2939"],
-    ["gray-900", "#101828"],
-    ["primary-50", "#FEF6EE"],
-    ["primary-500", "#EF6820"],
-    ["primary-700", "#EF6820"],
-    ["primary-800", "#932F19"],
-    ["error-500", "#F04438"],
-    ["error-700", "#B42318"],
-    ["warning-50", "#FFFAEB"],
-    ["warning-700", "#B54708"],
-    ["success-50", "#ECFDF3"],
-    ["success-700", "#027A48"],
-    ["blue-50", "#eff6ff"],
-    ["blue-700", "#1d4ed8"],
-    ["slate-100", "#f1f5f9"],
+    ["blue-50", defaultColors.blue[50]],
+    ["blue-700", defaultColors.blue[700]],
+    ["slate-100", defaultColors.slate[100]],
+    ["red-600", defaultColors.red[600]],
     ["surface", "#FFFFFF"],
+    ["canvas", "#FFFFFF"],
     ["ink", "#000000"],
     ["ring", "#EAF2FF"],
-    ["muted", "#E5E7EB"],
+    ["muted", defaultColors.gray[200]],
+    ["logo-ink", "#252422"],
+    ["shadow", "#101828"],
   ])("%s is %s", (name, value) => {
     expect(hex(name, "light").toLowerCase()).toBe(value.toLowerCase());
   });

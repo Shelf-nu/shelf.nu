@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { darkenColor } from "~/utils/color-contrast";
+import { userColorChipStyle } from "~/utils/color-contrast";
 import { tw } from "~/utils/tw";
 
 export const Badge = ({
@@ -22,26 +22,27 @@ export const Badge = ({
   withDot?: boolean;
   className?: string;
 }) => {
-  // Use predefined textColor if provided, otherwise darken the color for WCAG AA contrast
-  // This allows user-generated colors (categories) to be automatically darkened,
-  // while predefined status badges can use hand-picked accessible color combinations
-  const finalTextColor = textColor || darkenColor(color, 0.5);
-
-  // When textColor is provided, use the background color as-is (predefined colors)
-  // Otherwise, apply 30% opacity for user-generated colors
-  const finalBgColor = textColor ? color : `${color}33`;
+  // Predefined status colours (with `textColor`) render as given; a user's
+  // colour (a category) becomes a tinted chip whose text shade follows the
+  // theme, see `userColorChipStyle`.
+  const isUserColor = !textColor;
 
   return (
     <span
-      style={{
-        backgroundColor: !noBg ? finalBgColor : undefined,
-        color: finalTextColor,
-        // Only use mix-blend-mode for auto-generated colors (user categories)
-        // Predefined status colors should render as-is
-        ...(textColor ? {} : { mixBlendMode: "multiply" }),
-      }}
+      style={
+        isUserColor
+          ? {
+              ...userColorChipStyle(color),
+              ...(noBg ? { backgroundColor: undefined } : {}),
+            }
+          : {
+              backgroundColor: !noBg ? color : undefined,
+              color: textColor,
+            }
+      }
       className={tw(
         "inline-flex items-center rounded-2xl py-[2px] pl-[6px] text-[12px] font-medium",
+        isUserColor && "user-color-chip",
         withDot ? " gap-1 pr-2" : "px-2",
         className
       )}
@@ -49,7 +50,7 @@ export const Badge = ({
       {withDot ? (
         <div
           style={{
-            backgroundColor: finalTextColor,
+            backgroundColor: "currentColor",
           }}
           className="size-1.5 rounded-full"
         />

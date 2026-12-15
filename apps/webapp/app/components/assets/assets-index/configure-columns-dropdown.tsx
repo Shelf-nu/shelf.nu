@@ -295,7 +295,7 @@ function ColumnItem({
             <FakeCheckbox
               checked={column.visible}
               className={tw(
-                "mr-1 text-white",
+                "mr-1 text-surface",
                 column.visible ? "text-primary" : ""
               )}
             />

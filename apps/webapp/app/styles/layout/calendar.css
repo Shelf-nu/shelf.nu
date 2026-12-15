@@ -5,8 +5,17 @@
   border-top-right-radius: 0.5rem !important;
 }
 
+/* FullCalendar paints sticky headers, list rows and neutral cells from its
+   own --fc-* variables; pointing them at the theme keeps the calendar in step
+   with dark mode. */
 .fc {
   @apply bg-white;
+  --fc-page-bg-color: rgb(var(--color-surface));
+  --fc-neutral-bg-color: rgb(var(--color-gray-50));
+  --fc-neutral-text-color: rgb(var(--color-gray-500));
+  --fc-border-color: rgb(var(--color-gray-200));
+  --fc-list-event-hover-bg-color: rgb(var(--color-gray-50));
+  --fc-today-bg-color: rgb(var(--color-primary-50));
 }
 .fc-event {
   white-space: nowrap;

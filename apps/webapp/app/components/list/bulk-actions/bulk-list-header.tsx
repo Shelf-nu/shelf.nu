@@ -121,7 +121,10 @@ export default function BulkListHeader({
           />
         ) : (
           <FakeCheckbox
-            className={tw("text-white", allItemsSelected ? "text-primary" : "")}
+            className={tw(
+              "text-surface",
+              allItemsSelected ? "text-primary" : ""
+            )}
             onClick={handleSelectAllIncomingItems}
             checked={allItemsSelected}
           />

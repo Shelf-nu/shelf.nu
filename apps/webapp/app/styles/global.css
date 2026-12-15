@@ -416,3 +416,37 @@ div[data-radix-popper-content-wrapper] > div[data-side="bottom"] {
 .pseudo-border-bottom {
   @apply after:absolute after:inset-x-0 after:bottom-0 after:border-b after:border-gray-200 after:content-[''] hover:bg-gray-100;
 }
+
+/**
+ * Chips tinted with a user-chosen colour (categories, coloured tags). See
+ * `userColorChipStyle` in utils/color-contrast.ts. Light pages take the dark
+ * shade and multiply the tint into the page; dark pages take the light shade
+ * and lay the tint on top.
+ */
+.user-color-chip {
+  color: var(--user-color-text-light);
+  mix-blend-mode: multiply;
+}
+
+.dark .user-color-chip {
+  color: var(--user-color-text-dark);
+  mix-blend-mode: normal;
+}
+
+/**
+ * The stock "no image" and "no profile picture" pictures are pale JPGs. On dark pages it is inverted so
+ * it reads as a dark tile with a light icon instead of a bright square.
+ */
+.dark img[src$="/static/images/asset-placeholder.jpg"],
+.dark img[src$="/static/images/default_pfp.jpg"] {
+  filter: invert(0.9) hue-rotate(180deg);
+}
+
+/**
+ * Show an element in one theme only, e.g. the two versions of the Shelf logo
+ * (dark lettering for light pages, white lettering for dark ones).
+ */
+.dark .only-light-theme,
+:root:not(.dark) .only-dark-theme {
+  display: none;
+}
