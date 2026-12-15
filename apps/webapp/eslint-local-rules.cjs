@@ -11,4 +11,5 @@ module.exports = {
   "no-direct-role-checks": require("./eslint-local-rules/no-direct-role-checks.cjs"),
   "no-hand-coerced-numeric-transform": require("./eslint-local-rules/no-hand-coerced-numeric-transform.cjs"),
   "require-archived-at-check-on-asset-queries": require("./eslint-local-rules/require-archived-at-check-on-asset-queries.cjs"),
+  "no-hardcoded-colors": require("./eslint-local-rules/no-hardcoded-colors.cjs"),
 };
