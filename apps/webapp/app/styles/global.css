@@ -16,14 +16,27 @@
 }
 
 :root {
-  --tw-ring-color: #eaf2ff;
-  --sidebar-background: theme(colors.white);
+  --tw-ring-color: rgb(var(--color-ring));
   --sidebar-foreground: 240 5.3% 26.1%;
   --sidebar-primary: 240 5.9% 10%;
   --sidebar-primary-foreground: 0 0% 98%;
   --sidebar-accent: 240 4.8% 95.9%;
   --sidebar-accent-foreground: 240 5.9% 10%;
   --sidebar-border: 220 13% 91%;
+}
+
+/**
+ * Dark theme values for the sidebar's HSL tokens, from the same phone palette
+ * as the colour variables in tailwind.config.ts (gray-700, gray-900, gray-100
+ * and gray-200 in their dark form).
+ */
+.dark {
+  --sidebar-foreground: 210 17.4% 82%;
+  --sidebar-primary: 210 66.7% 96.5%;
+  --sidebar-primary-foreground: 215 21.4% 11%;
+  --sidebar-accent: 215 15.4% 15.3%;
+  --sidebar-accent-foreground: 210 66.7% 96.5%;
+  --sidebar-border: 212 11.9% 21.4%;
 }
 
 html {
@@ -34,7 +47,7 @@ html {
 }
 
 body {
-  @apply bg-white text-text-sm text-gray-900;
+  @apply bg-canvas text-text-sm text-gray-900;
 }
 
 h1,
@@ -142,11 +155,11 @@ dialog {
 }
 
 .dialog > .scrollable-content::-webkit-scrollbar-thumb {
-  @apply rounded-br-lg rounded-tr-lg bg-[#a0a0a0];
+  @apply rounded-br-lg rounded-tr-lg bg-gray-400;
 }
 
 .dialog > .scrollable-content::-webkit-scrollbar-track {
-  @apply rounded-br-lg rounded-tr-lg bg-[#e2e2e2];
+  @apply rounded-br-lg rounded-tr-lg bg-gray-200;
 }
 
 .responsive-filters .form-wrapper {
@@ -169,11 +182,11 @@ dialog {
 }
 
 .switch > span {
-  filter: drop-shadow(0px 1px 2px rgba(16, 24, 40, 0.06))
-    drop-shadow(0px 1px 3px rgba(16, 24, 40, 0.1));
+  filter: drop-shadow(0px 1px 2px rgb(var(--color-shadow) / 0.06))
+    drop-shadow(0px 1px 3px rgb(var(--color-shadow) / 0.1));
 }
 .required-input-label:after {
-  color: #e32;
+  @apply text-error-500;
   content: " *";
   display: inline;
 }
@@ -271,7 +284,11 @@ dialog {
   top: 8px;
   bottom: 11px;
   width: 60px;
-  background: linear-gradient(to right, rgba(255, 255, 255, 0) 0%, #fff 100%);
+  background: linear-gradient(
+    to right,
+    rgb(var(--color-surface) / 0) 0%,
+    rgb(var(--color-surface)) 100%
+  );
   pointer-events: none;
   z-index: 1;
   display: none;
