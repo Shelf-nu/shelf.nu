@@ -91,16 +91,6 @@ export function mixHex(color: Hex, base: Hex, amount: number): Hex {
   );
 }
 
-/** Builds a scale whose dark values are the light ones (no change). */
-function same(scale: Record<string, Hex>): ThemeScale {
-  return Object.fromEntries(
-    Object.entries(scale).map(([shade, hex]) => [
-      shade,
-      { light: hex, dark: hex },
-    ])
-  );
-}
-
 /**
  * Derives a dark counterpart for a coloured scale whose light shades run from
  * pale tint (`25`) to deep ink (`950`).

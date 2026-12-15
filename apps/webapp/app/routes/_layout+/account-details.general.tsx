@@ -8,6 +8,10 @@ import { data, redirect, useLoaderData } from "react-router";
 
 import { z } from "zod";
 import { Card } from "~/components/shared/card";
+import {
+  AppearanceForm,
+  AppearanceFormSchema,
+} from "~/components/user/appearance-form";
 import { createChangeEmailSchema } from "~/components/user/change-email";
 import {
   UserDetailsForm,
@@ -60,6 +64,7 @@ import {
 } from "~/utils/permissions/permission.data";
 import { requirePermission } from "~/utils/roles.server";
 import { getConfiguredSSODomains } from "~/utils/sso.server";
+import { serializeThemePreference } from "~/utils/theme.server";
 
 // First we define our intent schema
 const IntentSchema = z.object({
@@ -72,6 +77,7 @@ const IntentSchema = z.object({
     "verifyEmailChange",
     "updateUserContact",
     "updateFormatPrefs",
+    "updateAppearance",
   ]),
 });
 
@@ -91,6 +97,10 @@ const ActionSchemas = {
 
   updateFormatPrefs: FormatPrefsFormSchema.extend({
     type: z.literal("updateFormatPrefs"),
+  }),
+
+  updateAppearance: AppearanceFormSchema.extend({
+    type: z.literal("updateAppearance"),
   }),
 
   updateUserContact: UserContactDetailsFormSchema.extend({
@@ -150,6 +160,17 @@ export async function action({ context, request }: ActionFunctionArgs) {
     );
 
     switch (intent) {
+      case "updateAppearance": {
+        if (parsedData.type !== "updateAppearance")
+          throw new Error("Invalid payload type");
+
+        // A browser preference, kept in a cookie rather than on the user.
+        return data(payload({ success: true }), {
+          headers: {
+            "Set-Cookie": await serializeThemePreference(parsedData.theme),
+          },
+        });
+      }
       case "resetPassword": {
         if (parsedData.type !== "resetPassword")
           throw new Error("Invalid payload type");
@@ -516,6 +537,7 @@ export default function UserPage() {
       {user.sso ? <DisplayNameForm user={user} /> : null}
       <UserContactDetailsForm user={user} />
       <LanguageRegionForm user={user} />
+      <AppearanceForm />
       {!user.sso && (
         <>
           <Card className="my-0">
