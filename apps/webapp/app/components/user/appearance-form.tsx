@@ -104,7 +104,7 @@ export function AppearanceForm() {
     fetcher.formData?.get("theme") ?? rootData?.theme
   );
 
-  /** This handles server side errors in case client side validation fails */
+  // The pick is checked on the server only; its field error shows here.
   const validationErrors = getValidationErrors<typeof AppearanceFormSchema>(
     fetcher.data?.error
   );

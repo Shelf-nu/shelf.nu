@@ -309,7 +309,7 @@ export const PHONE_SOURCES: Record<string, string> = {
 };
 
 /**
- * Resolves a token name such as `gray-700`, `primary-DEFAULT` or `surface`.
+ * Resolves a token name such as `gray-700`, `primary-500` or `surface`.
  *
  * @returns The token, or `undefined` when no such token exists
  */

@@ -244,7 +244,11 @@ describe("ListAssetContent", () => {
     expect(icon).not.toBeNull();
     // The badge colours are theme variables, which happy-dom cannot resolve,
     // so the inline style is read as written.
-    expect(icon?.getAttribute("style")).toContain(BADGE_COLORS.gray.text);
+    expect(icon?.getAttribute("style")).toMatch(
+      new RegExp(
+        `(^|;)\\s*color:\\s*${BADGE_COLORS.gray.text.replace(/[()]/g, "\\$&")}`
+      )
+    );
 
     expect(assetStatusBadgeMock).not.toHaveBeenCalled();
   });

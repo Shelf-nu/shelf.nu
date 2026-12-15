@@ -53,7 +53,7 @@ const LITERAL_COLOR_VALUE =
   /^(?:color:)?(?:#|rgba?\(|hsla?\(|hwb\(|lab\(|lch\(|oklab\(|oklch\(|color-mix\(|color\()/i;
 
 /** Names (attributes, variables, properties) that hold class strings. */
-const CLASS_NAME_RE = /(?:^class|classnames?|classes)$/i;
+const CLASS_NAME_RE = /(?:class|classnames?|classes)$/i;
 
 /** Helpers that join or build class strings. */
 const CLASS_HELPERS = new Set([
