@@ -82,6 +82,7 @@ import {
   getTotalPartialCheckinCount,
   getPartiallyCheckedInAssetIds,
   getDetailedPartialCheckinData,
+  keepFullyCheckedInAssetIdsByBooking,
   getKitIdsByAssets,
   getKitIdsByBookingSlices,
   getKitIdsToAcquire,
@@ -2257,7 +2258,7 @@ describe("getPartiallyCheckedInAssetIds", () => {
   });
 
   it("should return unique asset IDs from partial check-ins", async () => {
-    expect.assertions(2);
+    expect.assertions(3);
     const mockPartialCheckins = [
       { assetIds: ["asset-1", "asset-2"] },
       { assetIds: ["asset-2", "asset-3"] },
@@ -2277,6 +2278,8 @@ describe("getPartiallyCheckedInAssetIds", () => {
       select: { assetIds: true },
     });
     expect(result).toEqual(["asset-1", "asset-2", "asset-3", "asset-4"]);
+    // With no pool among them, nothing more is read.
+    expect(db.consumptionLog.groupBy).not.toHaveBeenCalled();
   });
 
   it("should return empty array when no partial check-ins exist", async () => {
@@ -2290,33 +2293,41 @@ describe("getPartiallyCheckedInAssetIds", () => {
   });
 
   it("leaves out a pool the booking still has units of to check in", async () => {
-    expect.assertions(1);
+    expect.assertions(2);
     // A session named both pools and the drill. Pens: 5 booked, 3 back, so 2
     // are still to check in. Clips: 4 booked, all 4 back.
     //@ts-expect-error missing vitest type
     db.partialBookingCheckin.findMany.mockResolvedValue([
       { assetIds: ["asset-pens", "asset-clips", "asset-drill"] },
     ]);
-    (db.bookingAsset.findMany as ReturnType<typeof vitest.fn>)
-      // The pools among the named assets.
-      .mockResolvedValueOnce([
-        { assetId: "asset-pens" },
-        { assetId: "asset-clips" },
-      ])
-      // Their slices, read for the units still to check in.
-      .mockResolvedValueOnce([
-        { id: "ba-pens", assetId: "asset-pens", quantity: 5 },
-        { id: "ba-clips", assetId: "asset-clips", quantity: 4 },
-      ]);
+    // The pool slices among the named assets: the drill is not a pool.
+    (
+      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([
+      {
+        id: "ba-pens",
+        bookingId: "booking-1",
+        assetId: "asset-pens",
+        quantity: 5,
+      },
+      {
+        id: "ba-clips",
+        bookingId: "booking-1",
+        assetId: "asset-clips",
+        quantity: 4,
+      },
+    ]);
     (
       db.consumptionLog.groupBy as ReturnType<typeof vitest.fn>
     ).mockResolvedValueOnce([
       {
+        bookingId: "booking-1",
         assetId: "asset-pens",
         bookingAssetId: "ba-pens",
         _sum: { quantity: 3 },
       },
       {
+        bookingId: "booking-1",
         assetId: "asset-clips",
         bookingAssetId: "ba-clips",
         _sum: { quantity: 4 },
@@ -2326,6 +2337,70 @@ describe("getPartiallyCheckedInAssetIds", () => {
     const result = await getPartiallyCheckedInAssetIds("booking-1");
 
     expect(result).toEqual(["asset-clips", "asset-drill"]);
+    // Only quantity-tracked slices of the named assets on this booking.
+    expect(db.bookingAsset.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          bookingId: { in: ["booking-1"] },
+          assetId: { in: ["asset-pens", "asset-clips", "asset-drill"] },
+          asset: { type: AssetType.QUANTITY_TRACKED },
+        },
+      })
+    );
+  });
+});
+
+describe("keepFullyCheckedInAssetIdsByBooking", () => {
+  beforeEach(() => {
+    vitest.clearAllMocks();
+  });
+
+  it("judges each booking's pool by that booking's own units", async () => {
+    expect.assertions(2);
+    // Pens on two bookings: A has all 2 back, B has 1 of 3 back.
+    (
+      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([
+      {
+        id: "ba-a",
+        bookingId: "booking-a",
+        assetId: "asset-pens",
+        quantity: 2,
+      },
+      {
+        id: "ba-b",
+        bookingId: "booking-b",
+        assetId: "asset-pens",
+        quantity: 3,
+      },
+    ]);
+    (
+      db.consumptionLog.groupBy as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([
+      {
+        bookingId: "booking-a",
+        assetId: "asset-pens",
+        bookingAssetId: "ba-a",
+        _sum: { quantity: 2 },
+      },
+      {
+        bookingId: "booking-b",
+        assetId: "asset-pens",
+        bookingAssetId: "ba-b",
+        _sum: { quantity: 1 },
+      },
+    ]);
+
+    const result = await keepFullyCheckedInAssetIdsByBooking(
+      db,
+      new Map([
+        ["booking-a", ["asset-pens"]],
+        ["booking-b", ["asset-pens", "asset-drill"]],
+      ])
+    );
+
+    expect(result.get("booking-a")).toEqual(["asset-pens"]);
+    expect(result.get("booking-b")).toEqual(["asset-drill"]);
   });
 });
 
@@ -2353,15 +2428,21 @@ describe("getDetailedPartialCheckinData", () => {
       },
     ]);
     // Pens: 5 booked, 3 back.
-    (db.bookingAsset.findMany as ReturnType<typeof vitest.fn>)
-      .mockResolvedValueOnce([{ assetId: "asset-pens" }])
-      .mockResolvedValueOnce([
-        { id: "ba-pens", assetId: "asset-pens", quantity: 5 },
-      ]);
+    (
+      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([
+      {
+        id: "ba-pens",
+        bookingId: "booking-1",
+        assetId: "asset-pens",
+        quantity: 5,
+      },
+    ]);
     (
       db.consumptionLog.groupBy as ReturnType<typeof vitest.fn>
     ).mockResolvedValueOnce([
       {
+        bookingId: "booking-1",
         assetId: "asset-pens",
         bookingAssetId: "ba-pens",
         _sum: { quantity: 3 },

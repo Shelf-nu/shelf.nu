@@ -1,13 +1,14 @@
 import type {
   Asset,
   AssetIndexSettings,
+  Booking,
   Note,
   Organization,
   Prisma,
   Tag,
   TeamMember,
 } from "@prisma/client";
-import { CustomFieldType } from "@prisma/client";
+import { BookingStatus, CustomFieldType } from "@prisma/client";
 import { parseFormData } from "@remix-run/form-data-parser";
 import {
   STOCK_STATUS_LABELS,
@@ -46,7 +47,7 @@ import {
   bookingDraftVisibilityClause,
   getBookings,
   getBookingsListWhereParams,
-  keepFullyCheckedInAssetIds,
+  keepFullyCheckedInAssetIdsByBooking,
   resolveCustodianScope,
 } from "~/modules/booking/service.server";
 import type { BookingWithCustodians } from "~/modules/booking/types";
@@ -1191,12 +1192,10 @@ export async function exportBookingsFromIndexToCsv({
       });
     }
 
-    // Fetch partial check-in state for the exported bookings in a single
-    // batched query (avoids an N+1 across the selection) so the export can
-    // surface which assets are still checked out vs already returned.
-    const checkinsByBooking = await buildBookingCheckinMap(
-      bookings.map((booking) => booking.id)
-    );
+    // Partial check-in state for the exported bookings, read in a fixed
+    // number of queries whatever the selection, so the export can surface
+    // which assets are still checked out vs already returned.
+    const checkinsByBooking = await buildBookingCheckinMap(bookings);
 
     // Acting user's prefs: this export was triggered by userId, so their
     // date/time preferences drive every humanized column.
@@ -1446,7 +1445,9 @@ type FlexibleBooking = Omit<BookingWithCustodians, "bookingAssets"> & {
 /**
  * Per-booking partial check-in state needed by the CSV export.
  * - `checkedInAssetIds`: asset IDs fully checked in. A pool with units still
- *   to check in is left out (see `keepFullyCheckedInAssetIds`).
+ *   to check in is left out (see `keepFullyCheckedInAssetIdsByBooking`).
+ *   Only kept accurate for ONGOING and OVERDUE bookings, the only states
+ *   whose label and rollup read it.
  * - `checkinDateByAsset`: earliest check-in timestamp per asset, for the date
  *   column, a pool still partly out included
  */
@@ -1456,29 +1457,32 @@ type BookingCheckinInfo = {
 };
 
 /**
- * Batch-fetch partial check-in state for a set of bookings.
+ * Batch-fetch partial check-in state for a set of bookings, in at most three
+ * queries whatever their number.
  *
  * Reads every {@link PartialBookingCheckin} for the given bookings in one query
  * and folds them into a per-booking lookup. For each asset only the earliest
  * check-in is kept (an asset can in principle appear in more than one check-in
- * session), matching {@link getDetailedPartialCheckinData}'s "first wins" rule.
+ * session), matching {@link getPartialCheckinDetails}'s "first wins" rule.
  *
  * A session names a quantity-tracked asset as soon as any of its units come
- * back, so each booking's list is then narrowed to the assets fully checked
- * in, one booking at a time to keep the export to one connection.
+ * back, so the lists of ONGOING and OVERDUE bookings are then narrowed to the
+ * assets fully checked in. A COMPLETE or ARCHIVED booking reads every asset
+ * as checked in whatever its list says, so its list is not narrowed.
  *
- * @param bookingIds - The bookings being exported, already scoped to the caller
+ * @param bookings - The bookings being exported, already scoped to the caller
  * @returns Map of bookingId → {@link BookingCheckinInfo}; bookings with no
  *   partial check-ins are simply absent from the map
  */
 export async function buildBookingCheckinMap(
-  bookingIds: string[]
+  bookings: Array<Pick<Booking, "id" | "status">>
 ): Promise<Map<string, BookingCheckinInfo>> {
   const map = new Map<string, BookingCheckinInfo>();
 
-  if (!bookingIds.length) {
+  if (!bookings.length) {
     return map;
   }
+  const bookingIds = bookings.map((booking) => booking.id);
 
   const checkins = await db.partialBookingCheckin.findMany({
     where: { bookingId: { in: bookingIds } },
@@ -1506,13 +1510,26 @@ export async function buildBookingCheckinMap(
     }
   }
 
-  for (const [bookingId, info] of map) {
-    info.checkedInAssetIds = new Set(
-      // eslint-disable-next-line no-await-in-loop -- why: one booking at a time keeps a large export to one connection
-      await keepFullyCheckedInAssetIds(db, bookingId, [
-        ...info.checkedInAssetIds,
-      ])
-    );
+  const activeBookingIds = new Set(
+    bookings
+      .filter(
+        (booking) =>
+          booking.status === BookingStatus.ONGOING ||
+          booking.status === BookingStatus.OVERDUE
+      )
+      .map((booking) => booking.id)
+  );
+  const narrowed = await keepFullyCheckedInAssetIdsByBooking(
+    db,
+    new Map(
+      [...map]
+        .filter(([bookingId]) => activeBookingIds.has(bookingId))
+        .map(([bookingId, info]) => [bookingId, [...info.checkedInAssetIds]])
+    )
+  );
+  for (const [bookingId, assetIds] of narrowed) {
+    const info = map.get(bookingId);
+    if (info) info.checkedInAssetIds = new Set(assetIds);
   }
 
   return map;

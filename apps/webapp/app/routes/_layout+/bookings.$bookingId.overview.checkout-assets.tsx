@@ -159,11 +159,11 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       organizationId,
     });
 
-    // Assets already returned via partial check-in are AVAILABLE again but are
-    // DONE for this booking — they must be excluded from the "remaining to
-    // check out" count and from checkout eligibility, otherwise the scanner
-    // denominator over-counts (e.g. 16 booked, 2 returned would wrongly show
-    // /16 instead of /14).
+    // Assets fully checked in via partial check-in are DONE for this booking:
+    // they are left out of the "remaining to check out" count and of checkout
+    // eligibility, so 16 booked with 2 returned reads /14. A pool with units
+    // still to check in is not on this list, so units of it never sent can
+    // still go out, gated by `remainingToCheckOutByAsset`.
     const checkedInAssetIds = await getPartiallyCheckedInAssetIds(booking.id);
 
     // Per-asset remaining-to-checkout for QUANTITY_TRACKED assets on this
