@@ -340,6 +340,7 @@ export default function PartialCheckinDrawer({
     partialCheckinDetails,
     qtyRemainingByAssetId,
     qtyRemainingByBookingAssetId,
+    qtyUnitsOutByAssetId,
     expectedKits,
   } = useLoaderData<typeof loader>();
 
@@ -599,16 +600,17 @@ export default function PartialCheckinDrawer({
     });
   }, [activatedQtyBookingAssetIds, qtyRemainingByBookingAssetId]);
 
-  // Final when it covers every asset still out and every unit still out on
-  // the booking's quantity-tracked slices; a partial return keeps it open.
+  // Final when it covers every asset still out and every unit those assets
+  // still have out; a partial return keeps it open.
   const remainingAssetCount =
     partialCheckinProgress?.uncheckedCount || booking.bookingAssets.length;
   const isFinalCheckin = isFinalScannerCheckin({
     assetIdsForCheckin,
     remainingAssetCount,
     dispositions,
-    remainingBySliceId: qtyRemainingByBookingAssetId ?? {},
+    consumptionTypeBySliceId: qtyRemainingByBookingAssetId ?? {},
     assetIdBySliceId: assetIdByBookingAssetId,
+    unitsOutByAssetId: qtyUnitsOutByAssetId ?? {},
   });
 
   // Check if it's an early check-in (only relevant for final check-ins)

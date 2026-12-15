@@ -15,24 +15,33 @@ const ASSETS = new Map([
   ["s-x", "x"],
   ["s-x-kit", "x"],
   ["s-batt", "batteries"],
-  ["s-other", "other"],
 ]);
 
-const twoWay = (remaining: number) => ({
-  remaining,
-  consumptionType: "TWO_WAY" as const,
-});
+const TWO_WAY = { consumptionType: "TWO_WAY" as const };
+
+/** Consumption type of every slice in {@link ASSETS}. */
+const CONSUMPTION = {
+  "s-bulbs": TWO_WAY,
+  "s-x": TWO_WAY,
+  "s-x-kit": TWO_WAY,
+  "s-batt": { consumptionType: "ONE_WAY" as const },
+};
+
+/** The arguments every case shares; each case names what it changes. */
+const base = {
+  remainingAssetCount: 1,
+  consumptionTypeBySliceId: CONSUMPTION,
+  assetIdBySliceId: ASSETS,
+};
 
 describe("isFinalScannerCheckin", () => {
-  it("is not final when a pool slice returns only part of its units", () => {
-    // The booking's one asset: 10 bulbs out, 4 coming back.
+  it("is not final when an asset returns only part of its units out", () => {
     expect(
       isFinalScannerCheckin({
+        ...base,
         assetIdsForCheckin: ["bulbs"],
-        remainingAssetCount: 1,
         dispositions: { "s-bulbs": entered("4") },
-        assetIdBySliceId: ASSETS,
-        remainingBySliceId: { "s-bulbs": twoWay(10) },
+        unitsOutByAssetId: { bulbs: 10 },
       })
     ).toBe(false);
   });
@@ -40,38 +49,57 @@ describe("isFinalScannerCheckin", () => {
   it("is final when returned, lost and damaged cover every unit out", () => {
     expect(
       isFinalScannerCheckin({
+        ...base,
         assetIdsForCheckin: ["bulbs", "camera"],
         remainingAssetCount: 2,
         dispositions: { "s-bulbs": entered("4", "1", "1") },
-        assetIdBySliceId: ASSETS,
-        remainingBySliceId: { "s-bulbs": twoWay(6) },
+        unitsOutByAssetId: { bulbs: 6 },
       })
     ).toBe(true);
   });
 
-  it("is not final while another slice of a scanned asset still has units out", () => {
+  it("is not final while the asset's kit slice still has units out", () => {
     // 5 standalone and 3 through a kit are out; only the standalone 5 return.
     expect(
       isFinalScannerCheckin({
+        ...base,
         assetIdsForCheckin: ["x"],
-        remainingAssetCount: 1,
         dispositions: { "s-x": entered("5") },
-        assetIdBySliceId: ASSETS,
-        remainingBySliceId: { "s-x": twoWay(5), "s-x-kit": twoWay(3) },
+        unitsOutByAssetId: { x: 8 },
       })
     ).toBe(false);
+  });
+
+  it("is final when both slices of the asset together cover its units out", () => {
+    expect(
+      isFinalScannerCheckin({
+        ...base,
+        assetIdsForCheckin: ["x"],
+        dispositions: { "s-x": entered("5"), "s-x-kit": entered("3") },
+        unitsOutByAssetId: { x: 8 },
+      })
+    ).toBe(true);
+  });
+
+  it("is final when a kit slice booked but never sent out is left alone", () => {
+    // 22 booked through the kit, none sent; the 2 standalone units return.
+    expect(
+      isFinalScannerCheckin({
+        ...base,
+        assetIdsForCheckin: ["x"],
+        dispositions: { "s-x": entered("2") },
+        unitsOutByAssetId: { x: 2 },
+      })
+    ).toBe(true);
   });
 
   it("counts consumed and returned-unused units of a one-way pool", () => {
     expect(
       isFinalScannerCheckin({
+        ...base,
         assetIdsForCheckin: ["batteries"],
-        remainingAssetCount: 1,
         dispositions: { "s-batt": entered("5", "", "", "15") },
-        assetIdBySliceId: ASSETS,
-        remainingBySliceId: {
-          "s-batt": { remaining: 20, consumptionType: "ONE_WAY" },
-        },
+        unitsOutByAssetId: { batteries: 20 },
       })
     ).toBe(true);
   });
@@ -79,36 +107,22 @@ describe("isFinalScannerCheckin", () => {
   it("never counts the returned field of a two-way slice", () => {
     expect(
       isFinalScannerCheckin({
+        ...base,
         assetIdsForCheckin: ["bulbs"],
-        remainingAssetCount: 1,
         dispositions: { "s-bulbs": entered("5", "", "", "5") },
-        assetIdBySliceId: ASSETS,
-        remainingBySliceId: { "s-bulbs": twoWay(10) },
+        unitsOutByAssetId: { bulbs: 10 },
       })
     ).toBe(false);
-  });
-
-  it("ignores slices of assets this check-in does not cover", () => {
-    // `other` never went out, so it is not among the assets still out.
-    expect(
-      isFinalScannerCheckin({
-        assetIdsForCheckin: ["bulbs"],
-        remainingAssetCount: 1,
-        dispositions: { "s-bulbs": entered("10") },
-        assetIdBySliceId: ASSETS,
-        remainingBySliceId: { "s-bulbs": twoWay(10), "s-other": twoWay(4) },
-      })
-    ).toBe(true);
   });
 
   it("is not final while other assets are still out", () => {
     expect(
       isFinalScannerCheckin({
+        ...base,
         assetIdsForCheckin: ["camera"],
         remainingAssetCount: 2,
         dispositions: {},
-        assetIdBySliceId: ASSETS,
-        remainingBySliceId: {},
+        unitsOutByAssetId: {},
       })
     ).toBe(false);
   });

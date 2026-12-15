@@ -563,6 +563,48 @@ export function computeDispatchedUnitsTotalByAsset(args: {
 }
 
 /**
+ * Units of each quantity-tracked asset a booking still has to check in: what
+ * went out (as {@link computeDispatchedUnitsTotalByAsset} counts it) minus
+ * every unit already returned, consumed, lost or damaged on the booking.
+ * Judged per ASSET across all of its slices, the same way
+ * `isBookingFullyCheckedIn` decides whether a check-in completes the booking,
+ * so a scanner that previews that outcome agrees with it. A slice that never
+ * went out adds nothing, whatever its booked quantity.
+ *
+ * Pure derivation, no DB calls.
+ *
+ * @param args.slices - ALL of the booking's quantity-tracked slices
+ * @param args.checkoutSessions - The booking's raw checkout sessions
+ * @param args.dispositionLogs - The booking's disposition logs for those
+ *   assets, already filtered to {@link BOOKING_DISPOSITION_CATEGORIES}
+ * @returns Map keyed by `assetId` → units still out (absent = 0)
+ */
+export function computeUnitsStillOutByAsset(args: {
+  slices: Parameters<typeof computeDispatchedUnitsTotalByAsset>[0]["slices"];
+  checkoutSessions: CheckoutSession[];
+  dispositionLogs: Array<{ assetId: string; quantity: number }>;
+}): Map<string, number> {
+  const { slices, checkoutSessions, dispositionLogs } = args;
+  const reconciledByAsset = new Map<string, number>();
+  for (const log of dispositionLogs) {
+    reconciledByAsset.set(
+      log.assetId,
+      (reconciledByAsset.get(log.assetId) ?? 0) + log.quantity
+    );
+  }
+  const stillOut = new Map<string, number>();
+  const dispatched = computeDispatchedUnitsTotalByAsset({
+    slices,
+    checkoutSessions,
+  });
+  for (const [assetId, units] of dispatched) {
+    const out = units - (reconciledByAsset.get(assetId) ?? 0);
+    if (out > 0) stillOut.set(assetId, out);
+  }
+  return stillOut;
+}
+
+/**
  * Units each slice of ONE asset has sent out on its booking, as
  * {@link computeUnitsStillOutBySlice} counts them: the larger of one trip's
  * worth (its session claims, capped at the booked quantity; with no claim, the

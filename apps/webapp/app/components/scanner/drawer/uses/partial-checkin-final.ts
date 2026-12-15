@@ -3,12 +3,14 @@
  * typed for a quantity-tracked slice, and whether a check-in finishes the
  * booking.
  *
- * A check-in is final when it covers every asset still out AND every
- * quantity-tracked slice of those assets gets all of its units still out
- * accounted for (returned, consumed, lost or damaged), scanned or not.
- * Returning 4 of 10 units, or the standalone units of an asset whose kit
- * slice is still out, checks in partially: the booking stays open, so the
+ * A check-in is final when it covers every asset still out AND, for each
+ * quantity-tracked one, the units entered across all of its slices account
+ * for every unit it still has out (returned, consumed, lost or damaged).
+ * Returning 4 of 10 units out, or the standalone units of an asset whose kit
+ * slice is also out, checks in partially: the booking stays open, so the
  * drawer must not offer the "completes the booking" early check-in dialog.
+ * Units still out are counted per asset as the server's completion rule
+ * counts them, so units booked but never sent out never hold it open.
  *
  * @see {@link file://./partial-checkin-drawer.tsx} the caller
  */
@@ -42,9 +44,8 @@ export function parseDispositionState(state: EnteredDisposition | undefined) {
   };
 }
 
-/** A slice's units still out, as the loader reports them. */
-type SliceRemaining = {
-  remaining: number;
+/** How a slice's asset is used up, which decides its input fields. */
+type SliceConsumption = {
   consumptionType: "ONE_WAY" | "TWO_WAY" | null;
 };
 
@@ -56,7 +57,7 @@ type SliceRemaining = {
  */
 function unitsEntered(
   state: EnteredDisposition | undefined,
-  consumptionType: SliceRemaining["consumptionType"]
+  consumptionType: SliceConsumption["consumptionType"]
 ): number {
   const parsed = parseDispositionState(state);
   const returnedUnused = consumptionType === "ONE_WAY" ? parsed.returned : 0;
@@ -67,38 +68,45 @@ function unitsEntered(
  * @param args.assetIdsForCheckin - Assets this check-in covers
  * @param args.remainingAssetCount - Assets the booking still has out
  * @param args.dispositions - Entered units per slice id
- * @param args.remainingBySliceId - The booking's quantity-tracked slices with
- *   their units still out; a slice the scan did not touch has no entered
- *   units, so it keeps the check-in partial while it has any
- * @param args.assetIdBySliceId - The asset of each slice; only slices of
- *   assets in `assetIdsForCheckin` are judged
+ * @param args.consumptionTypeBySliceId - Each quantity-tracked slice's
+ *   consumption type
+ * @param args.assetIdBySliceId - The asset of each slice on the booking
+ * @param args.unitsOutByAssetId - Units each quantity-tracked asset still has
+ *   out on the booking, across all of its slices
  * @returns True when the check-in completes the booking
  */
 export function isFinalScannerCheckin({
   assetIdsForCheckin,
   remainingAssetCount,
   dispositions,
-  remainingBySliceId,
+  consumptionTypeBySliceId,
   assetIdBySliceId,
+  unitsOutByAssetId,
 }: {
   assetIdsForCheckin: readonly string[];
   remainingAssetCount: number;
   dispositions: Record<string, EnteredDisposition | undefined>;
-  remainingBySliceId: Record<string, SliceRemaining | undefined>;
+  consumptionTypeBySliceId: Record<string, SliceConsumption | undefined>;
   assetIdBySliceId: ReadonlyMap<string, string>;
+  unitsOutByAssetId: Record<string, number>;
 }): boolean {
   if (remainingAssetCount <= 0) return false;
   if (assetIdsForCheckin.length !== remainingAssetCount) return false;
-  const covered = new Set(assetIdsForCheckin);
-  for (const [sliceId, info] of Object.entries(remainingBySliceId)) {
-    if (!info || info.remaining <= 0) continue;
-    const assetId = assetIdBySliceId.get(sliceId);
-    if (!assetId || !covered.has(assetId)) continue;
-    if (
-      unitsEntered(dispositions[sliceId], info.consumptionType) < info.remaining
-    ) {
-      return false;
-    }
+
+  const enteredByAsset = new Map<string, number>();
+  for (const [sliceId, assetId] of assetIdBySliceId) {
+    const consumption = consumptionTypeBySliceId[sliceId];
+    if (!consumption) continue;
+    enteredByAsset.set(
+      assetId,
+      (enteredByAsset.get(assetId) ?? 0) +
+        unitsEntered(dispositions[sliceId], consumption.consumptionType)
+    );
+  }
+
+  for (const assetId of assetIdsForCheckin) {
+    const out = unitsOutByAssetId[assetId] ?? 0;
+    if (out > 0 && (enteredByAsset.get(assetId) ?? 0) < out) return false;
   }
   return true;
 }

@@ -24,6 +24,7 @@ import {
   computeBookingSliceUnitCounts,
   type QtyBookingAssetRow,
 } from "~/modules/booking/booking-slice-unit-counts.server";
+import { computeUnitsStillOutByAsset } from "~/modules/booking/checkout-attribution";
 import { isOthersDraft } from "~/modules/booking/draft-visibility";
 import {
   checkinAssets,
@@ -297,6 +298,29 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     }
 
     /**
+     * Units each quantity-tracked asset still has out on the booking, keyed
+     * by `assetId`: sent out minus already accounted for, across all of its
+     * slices. The drawer compares the units an operator enters against this
+     * to tell whether a check-in completes the booking, so it reads the same
+     * figure the server's completion rule reads. A slice's `remaining` above
+     * is booked minus logged and also counts units that never left.
+     */
+    const qtyUnitsOutByAssetId = Object.fromEntries(
+      computeUnitsStillOutByAsset({
+        slices: qtyTrackedAssets.map((ba) => ({
+          id: ba.id,
+          assetId: ba.assetId,
+          quantity: ba.quantity,
+          assetKitId: ba.assetKitId ?? null,
+          checkedOutAt: ba.checkedOutAt,
+          checkedOutQuantity: ba.checkedOutQuantity,
+        })),
+        checkoutSessions,
+        dispositionLogs,
+      })
+    );
+
+    /**
      * Drawer "expected assets" list — one entry per BookingAsset row.
      * Polish-6 multi-row slices get separate entries so the user can
      * see "kit-driven slice done" alongside "standalone slice still
@@ -419,6 +443,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       partialCheckinDetails,
       qtyRemainingByAssetId,
       qtyRemainingByBookingAssetId,
+      qtyUnitsOutByAssetId,
       expectedAssets,
       expectedKits,
     });

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   attributeSessionCheckoutToSlices,
   checkoutSessionsToLogsByAsset,
+  computeUnitsStillOutByAsset,
   computeUnitsStillOutBySlice,
 } from "./checkout-attribution";
 
@@ -276,5 +277,64 @@ describe("computeUnitsStillOutBySlice", () => {
     });
 
     expect(out.get("s1")).toBe(0);
+  });
+});
+
+describe("computeUnitsStillOutByAsset", () => {
+  const OUT_AT = new Date("2026-12-01T09:00:00Z");
+  /** 2 standalone units out; 22 booked through a kit, none sent. */
+  const slices = [
+    {
+      id: "s-standalone",
+      assetId: "pencils",
+      quantity: 2,
+      assetKitId: null,
+      checkedOutAt: OUT_AT,
+      checkedOutQuantity: 2,
+    },
+    {
+      id: "s-kit",
+      assetId: "pencils",
+      quantity: 22,
+      assetKitId: "ak-1",
+      checkedOutAt: null,
+      checkedOutQuantity: 0,
+    },
+  ];
+
+  it("counts only the units that went out, not a slice never sent", () => {
+    const out = computeUnitsStillOutByAsset({
+      slices,
+      checkoutSessions: [],
+      dispositionLogs: [],
+    });
+
+    expect(out.get("pencils")).toBe(2);
+  });
+
+  it("subtracts every unit already accounted for on the asset", () => {
+    const out = computeUnitsStillOutByAsset({
+      slices: [
+        { ...slices[0], quantity: 10, checkedOutQuantity: 10 },
+        slices[1],
+      ],
+      checkoutSessions: [],
+      dispositionLogs: [
+        { assetId: "pencils", quantity: 3 },
+        { assetId: "pencils", quantity: 1 },
+      ],
+    });
+
+    expect(out.get("pencils")).toBe(6);
+  });
+
+  it("leaves out an asset whose units are all back", () => {
+    const out = computeUnitsStillOutByAsset({
+      slices,
+      checkoutSessions: [],
+      dispositionLogs: [{ assetId: "pencils", quantity: 2 }],
+    });
+
+    expect(out.has("pencils")).toBe(false);
   });
 });
