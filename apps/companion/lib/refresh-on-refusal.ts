@@ -47,3 +47,19 @@ export async function sendThenReload<TResponse extends RefusableResponse>({
   await reload();
   return error;
 }
+
+/**
+ * Whether a detail screen swaps itself for its full error view. Only while no
+ * record is on screen: a failed background reload (on focus, or after an
+ * action) keeps the record that is already showing, as an asset screen does.
+ *
+ * @param error - The last load error, or null
+ * @param loaded - Whether a record is on screen
+ * @returns True when the error view replaces the screen
+ */
+export function showsLoadErrorScreen(
+  error: string | null,
+  loaded: boolean
+): boolean {
+  return error !== null && !loaded;
+}

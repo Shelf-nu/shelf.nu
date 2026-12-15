@@ -13,7 +13,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { sendThenReload } from "./refresh-on-refusal";
+import { sendThenReload, showsLoadErrorScreen } from "./refresh-on-refusal";
 
 /**
  * Runs one action against a server that answers with `error`, logging what
@@ -68,4 +68,13 @@ test("a request that throws reaches the caller without a reload", async () => {
     /network down/
   );
   assert.equal(reloaded, false);
+});
+
+test("a failed reload keeps a record that is already on screen", () => {
+  assert.equal(showsLoadErrorScreen("Failed to load kit", true), false);
+});
+
+test("a failed first load shows the error view", () => {
+  assert.equal(showsLoadErrorScreen("Failed to load kit", false), true);
+  assert.equal(showsLoadErrorScreen(null, false), false);
 });

@@ -95,8 +95,12 @@ function AssetsListContent() {
   const filters = assetListFilters(
     !!currentOrg && outOfServiceOrgId === currentOrg.id
   );
-  // A chip that went away with the workspace falls back to "All".
+  // A chip that went away with the workspace falls back to "All", and the
+  // choice is reset so the chip coming back does not reselect it unasked.
   const filterIndex = activeFilter < filters.length ? activeFilter : 0;
+  useEffect(() => {
+    if (activeFilter >= filters.length) setActiveFilter(0);
+  }, [activeFilter, filters.length]);
   const currentFilter = filters[filterIndex];
   const [totalPages, setTotalPages] = useState(0);
   const nextPage = useRef(1);

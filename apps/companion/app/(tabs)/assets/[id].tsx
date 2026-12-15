@@ -96,6 +96,7 @@ import {
   type AssetMoreMenuItem,
 } from "@/lib/out-of-service";
 import { sendThenReload } from "@/lib/refresh-on-refusal";
+import { markAssetChanged } from "@/lib/asset-refresh";
 import { isQuantityTracked, formatQuantity } from "@/lib/quantity-format";
 import { useAssetData } from "@/hooks/use-asset-data";
 import { useCustodyActions } from "@/hooks/use-custody-actions";
@@ -542,12 +543,16 @@ export default function AssetDetailScreen() {
       reason: input.reason,
       until: input.until,
     });
+    // The list skips refetches while its rows are fresh, so it is told the
+    // asset changed, after a refusal too: a refusal usually means it changed
+    // elsewhere.
+    markAssetChanged(asset.id);
     if (err || !data) {
       await reloadAsset();
       return err ?? "Something went wrong.";
     }
     setShowTakeOutSheet(false);
-    await fetchAsset();
+    await reloadAsset();
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     const result = takeOutOfServiceResult(data.modelReservationsShort);
     Alert.alert(result.title, result.message);
@@ -577,7 +582,11 @@ export default function AssetDetailScreen() {
     if (!currentOrg || !asset) return;
     setIsPuttingBack(true);
     const err = await sendThenReload({
-      request: () => api.putBackInService(currentOrg.id, asset.id),
+      request: async () => {
+        const response = await api.putBackInService(currentOrg.id, asset.id);
+        markAssetChanged(asset.id);
+        return response;
+      },
       reload: reloadAsset,
       onRefused: (message) =>
         Alert.alert("Couldn't put it back in service", message),
@@ -1438,7 +1447,10 @@ export default function AssetDetailScreen() {
             onSelect={handleLocationSelect}
             onClose={() => setShowLocationPicker(false)}
           />
-          {serviceAction === "take-out" && (
+          {/* Stays mounted while open even when the asset no longer offers
+              take-out: a refusal reloads the asset (now out of service), and
+              the sheet must stay up to show the server's sentence. */}
+          {(serviceAction === "take-out" || showTakeOutSheet) && (
             <TakeOutOfServiceSheet
               visible={showTakeOutSheet}
               orgId={currentOrg.id}

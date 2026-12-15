@@ -48,6 +48,7 @@ import { KitActions } from "@/components/kit-detail/kit-actions";
 import { TeamMemberPicker } from "@/components/team-member-picker";
 import { LocationPicker } from "@/components/location-picker";
 import { useKitActions } from "@/hooks/use-kit-actions";
+import { showsLoadErrorScreen } from "@/lib/refresh-on-refusal";
 import { userHasPermission } from "@/lib/permissions";
 import {
   AssetStatusBadge,
@@ -200,7 +201,7 @@ export default function KitDetailScreen() {
     <View style={styles.container}>
       <Stack.Screen options={{ title: kit?.name ?? "Kit Details" }} />
 
-      {error ? (
+      {showsLoadErrorScreen(error, kit !== null) ? (
         <View style={styles.centered}>
           <Ionicons
             name="alert-circle-outline"
