@@ -111,7 +111,7 @@ export const DeleteLocation = ({ location, trigger }: DeleteLocationProps) => {
               action={`/locations/${location.id}`}
             >
               <Button
-                className="border-error-600 bg-error-600 hover:border-error-800 hover:bg-error-800"
+                className="border-error-600 bg-error-600 hover:border-danger-hover hover:bg-danger-hover"
                 type="submit"
                 data-test-id="confirmdeleteLocationButton"
                 disabled={disabled || !confirm.isConfirmed}

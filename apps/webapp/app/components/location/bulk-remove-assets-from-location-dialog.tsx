@@ -54,7 +54,7 @@ export default function BulkRemoveAssetsFromLocationDialog() {
               variant="primary"
               width="full"
               disabled={disabled}
-              className="border-error-600 bg-error-600 hover:border-error-800 hover:!bg-error-800"
+              className="border-error-600 bg-error-600 hover:border-danger-hover hover:!bg-danger-hover"
             >
               Confirm
             </Button>

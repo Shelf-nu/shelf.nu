@@ -92,7 +92,7 @@ export function CancelAuditDialog({
               <Button
                 type="submit"
                 className={tw(
-                  "border-error-600 bg-error-600 hover:border-error-800 hover:bg-error-800"
+                  "border-error-600 bg-error-600 hover:border-danger-hover hover:bg-danger-hover"
                 )}
                 disabled={disabled}
               >

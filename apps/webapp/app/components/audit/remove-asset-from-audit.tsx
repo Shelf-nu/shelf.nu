@@ -67,7 +67,7 @@ export const RemoveAssetFromAudit = ({
               <input type="hidden" name="auditAssetId" value={auditAssetId} />
               <input type="hidden" name="intent" value="remove-asset" />
               <Button
-                className="border-error-600 bg-error-600 hover:border-error-800 hover:!bg-error-800"
+                className="border-error-600 bg-error-600 hover:border-danger-hover hover:!bg-danger-hover"
                 type="submit"
                 disabled={disabled}
               >
