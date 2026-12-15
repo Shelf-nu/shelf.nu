@@ -2325,6 +2325,7 @@ describe("manage-assets: include assets from child locations", () => {
       bookableScope: null,
       honorArchivedView: false,
       honorLowStockFilter: false,
+      honorIdFilter: false,
     });
   });
 

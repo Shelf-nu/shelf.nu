@@ -29,6 +29,7 @@ import { CUSTODY_FILTER_REFUSED } from "~/utils/custody-filter";
 import type { ErrorLabel } from "~/utils/error";
 import { ShelfError } from "~/utils/error";
 import { getParamsValues } from "~/utils/list";
+import { parseAssetIdFilter } from "./id-filter";
 import { bookableListScopeWhere } from "./list-scope.server";
 import type { BookableListScope } from "./list-scope.server";
 import { resolveAssetSearchIds } from "./search-ids.server";
@@ -77,6 +78,12 @@ export type AssetListFilters = {
   assetKitFilter?: string | null;
   /** QUANTITY_TRACKED assets at or below their minimum only. */
   lowStockOnly?: boolean;
+  /**
+   * The assets the list is narrowed to (the index's `id` filter, see
+   * `id-filter.ts`). `null` or omitted applies no id filter; `[]` matches
+   * nothing.
+   */
+  assetIds?: Asset["id"][] | null;
   /** The caller's list scope; `null` or omitted lists every asset. */
   bookableScope?: BookableListScope | null;
   /**
@@ -116,6 +123,7 @@ export async function buildAssetListWhere(
     teamMemberIds,
     assetKitFilter,
     lowStockOnly,
+    assetIds,
     bookableScope,
     archivedFilter = "active",
   } = filters;
@@ -136,6 +144,10 @@ export async function buildAssetListWhere(
 
   if (lowStockOnly) {
     andAssetWhere(where, buildLowStockWhere());
+  }
+
+  if (assetIds) {
+    andAssetWhere(where, { id: { in: assetIds } });
   }
 
   if (search) {
@@ -416,6 +428,12 @@ type ResolveAssetListFiltersArgs = {
   honorArchivedView: boolean;
   /** Read the `?lowStockOnly=true` param; otherwise it is ignored. */
   honorLowStockFilter: boolean;
+  /**
+   * Read the `?id=matchesAny:` filter (see `id-filter.ts`); otherwise it is
+   * ignored. Only the asset index honours it: a picker has no control that
+   * clears it.
+   */
+  honorIdFilter: boolean;
 };
 
 /**
@@ -437,6 +455,7 @@ export function resolveAssetListFilters({
   locationIdsOverride,
   honorArchivedView,
   honorLowStockFilter,
+  honorIdFilter,
 }: ResolveAssetListFiltersArgs): AssetListFilters {
   const {
     search,
@@ -477,6 +496,7 @@ export function resolveAssetListFilters({
       : "active",
     lowStockOnly:
       honorLowStockFilter && searchParams.get("lowStockOnly") === "true",
+    assetIds: honorIdFilter ? parseAssetIdFilter(searchParams) : null,
   };
 }
 
@@ -508,6 +528,7 @@ export async function getAssetListWhereForSelectAll({
   locationIdsOverride,
   honorArchivedView,
   honorLowStockFilter,
+  honorIdFilter,
 }: {
   organizationId: Organization["id"];
   currentSearchParams: string | null | undefined;
@@ -517,6 +538,7 @@ export async function getAssetListWhereForSelectAll({
   locationIdsOverride: Location["id"][] | undefined;
   honorArchivedView: boolean;
   honorLowStockFilter: boolean;
+  honorIdFilter: boolean;
 }): Promise<Prisma.AssetWhereInput> {
   const searchParams = new URLSearchParams(currentSearchParams ?? "");
 
@@ -533,6 +555,7 @@ export async function getAssetListWhereForSelectAll({
       locationIdsOverride,
       honorArchivedView,
       honorLowStockFilter,
+      honorIdFilter,
     })
   );
 }

@@ -37,6 +37,7 @@ const pickerOptions = {
   locationIdsOverride: undefined,
   honorArchivedView: false,
   honorLowStockFilter: false,
+  honorIdFilter: false,
 };
 
 /** Every group in `where.AND`, as an array. */
@@ -51,6 +52,30 @@ beforeEach(() => {
 });
 
 describe("getAssetListWhereForSelectAll", () => {
+  it("narrows the asset index to the ids of an id filter", async () => {
+    const where = await getAssetListWhereForSelectAll({
+      custodySearchScope: "all",
+      organizationId: ORG,
+      currentSearchParams: "id=matchesAny:a1,a2",
+      ...pickerOptions,
+      honorIdFilter: true,
+    });
+
+    expect(where.organizationId).toBe(ORG);
+    expect(andGroups(where)).toContainEqual({ id: { in: ["a1", "a2"] } });
+  });
+
+  it("ignores an id filter on a list that does not honour it", async () => {
+    const where = await getAssetListWhereForSelectAll({
+      custodySearchScope: "all",
+      organizationId: ORG,
+      currentSearchParams: "id=matchesAny:a1,a2",
+      ...pickerOptions,
+    });
+
+    expect(andGroups(where)).toEqual([]);
+  });
+
   it("matches a search through the search id set, not the title alone", async () => {
     const where = await getAssetListWhereForSelectAll({
       custodySearchScope: "all",

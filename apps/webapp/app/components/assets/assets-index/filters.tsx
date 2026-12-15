@@ -34,7 +34,10 @@ export function AssetIndexFilters({
   disableTeamMemberFilter?: boolean;
 }) {
   /** Used for filtering based on user type */
-  const filterParams = ["category", "tag", "location", "lowStockOnly"];
+  // `id` is the filter a "View in asset index" link arrives with (see
+  // `modules/asset/id-filter.ts`). It has no control of its own in simple
+  // mode, so "Clear all filters" is what removes it.
+  const filterParams = ["category", "tag", "location", "lowStockOnly", "id"];
   if (!disableTeamMemberFilter) {
     filterParams.push("teamMember");
   }

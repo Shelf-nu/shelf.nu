@@ -1,4 +1,5 @@
 import { AuditStatus } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { db } from "~/database/db.server";
@@ -5033,6 +5034,7 @@ describe("getAssetsForAuditSession: unit counts", () => {
       request: new Request("http://localhost/audits/audit-1/overview"),
       organizationId: "org-1",
       auditSessionId: "audit-1",
+      custodySearchScope: "all",
     });
 
     const rowSelect = mockDb.auditAsset.findMany.mock.calls[0][0].select;
@@ -5053,6 +5055,69 @@ describe("getAssetsForAuditSession: unit counts", () => {
     expect(byId["camera-1"].auditData).toMatchObject({
       expectedQuantity: null,
       foundQuantity: null,
+    });
+  });
+});
+
+describe("getAssetsForAuditSession: search", () => {
+  /** One audit row per asset id, as the audit-asset lookup returns them. */
+  const auditRows = (...assetIds: string[]) =>
+    assetIds.map((assetId) => ({
+      id: `audit-asset-${assetId}`,
+      assetId,
+      expected: true,
+      status: "PENDING",
+      expectedQuantity: null,
+      foundQuantity: null,
+      _count: { notes: 0, images: 0 },
+    }));
+
+  const search = (s: string) =>
+    getAssetsForAuditSession({
+      request: new Request(
+        `http://localhost/audits/audit-1/overview?${new URLSearchParams({ s })}`
+      ),
+      organizationId: "org-1",
+      auditSessionId: "audit-1",
+      custodySearchScope: "all",
+    });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockDb.auditAsset.findMany.mockResolvedValue(
+      auditRows("row-220", "row-229", "projector")
+    );
+    mockDb.asset.findMany.mockResolvedValue([]);
+  });
+
+  it("searches every comma-separated term and keeps only the audit's assets", async () => {
+    // why: the shared asset search runs as raw SQL; it answers for the whole
+    // workspace, so one match here is an asset outside this audit.
+    mockDb.$queryRaw.mockResolvedValue([
+      { id: "row-220" },
+      { id: "row-229" },
+      { id: "elsewhere" },
+    ]);
+
+    await search("220, 229");
+
+    // Both terms reach the shared search as bound values.
+    const [query] = mockDb.$queryRaw.mock.calls[0] as [Prisma.Sql];
+    const boundValues = query.values;
+    expect(boundValues).toEqual(expect.arrayContaining(["%220%", "%229%"]));
+
+    expect(mockDb.asset.findMany.mock.calls[0][0].where).toMatchObject({
+      organizationId: "org-1",
+      id: { in: ["row-220", "row-229"] },
+    });
+  });
+
+  it("matches nothing for a search with no searchable term", async () => {
+    await search(" , ");
+
+    expect(mockDb.$queryRaw).not.toHaveBeenCalled();
+    expect(mockDb.asset.findMany.mock.calls[0][0].where).toMatchObject({
+      id: { in: [] },
     });
   });
 });

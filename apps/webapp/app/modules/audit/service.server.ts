@@ -18,6 +18,9 @@ import type { ExtendedPrismaClient } from "~/database/db.server";
 import { db } from "~/database/db.server";
 import { LONG_TRANSACTION_OPTIONS } from "~/database/transaction-options.server";
 import { ASSET_MODEL_IMAGE_SELECT } from "~/modules/asset/image-select";
+import { resolveAssetSearchIds } from "~/modules/asset/search-ids.server";
+import type { CustodySearchScope } from "~/modules/asset/search-union.server";
+import { splitAssetSearchTerms } from "~/modules/asset/search.server";
 import {
   ASSET_IMAGE_RESIGN_LIMITS,
   refreshExpiredAssetImages,
@@ -1341,20 +1344,31 @@ async function cancelAuditReminders(auditId: string, organizationId: string) {
 }
 
 /**
- * Get paginated and filterable assets for an audit session.
- * Similar to getAssetsForKits but for audit expected assets.
+ * The assets of an audit session, filtered by the request's audit status
+ * (`?auditStatus=`) and search (`?s=`). Returned as one page: the audit
+ * overview lists every match.
  *
- * @param input - Contains audit session ID, organization ID, and request for search/pagination
- * @returns Paginated list of expected assets with full details
+ * The search is the shared asset search, so it reads the same input as the
+ * asset index (see `.claude/rules/asset-lists-use-the-shared-search.md`).
+ *
+ * @param input.request - Carries the status filter and the search
+ * @param input.organizationId - Tenant scope
+ * @param input.auditSessionId - The audit whose assets are listed
+ * @param input.custodySearchScope - Whose custody the search may match by
+ *   custodian name (see `custodySearchScopeFor`)
+ * @returns The matching assets with their audit data
+ * @throws {ShelfError} If the assets cannot be loaded
  */
 export async function getAssetsForAuditSession({
   request,
   organizationId,
   auditSessionId,
+  custodySearchScope,
 }: {
   request: Request;
   organizationId: string;
   auditSessionId: string;
+  custodySearchScope: CustodySearchScope;
 }) {
   const searchParams = new URL(request.url).searchParams;
   const search = searchParams.get("s") || null;
@@ -1476,39 +1490,24 @@ export async function getAssetsForAuditSession({
       id: { in: assetIds },
     };
 
-    // Apply search filter if provided
+    // Search through the shared asset search (comma means "any of these",
+    // across every source the asset index searches), then keep the matches
+    // that are part of this audit.
     if (search) {
-      const searchTerm = search.toLowerCase().trim();
-      where.OR = [
-        { title: { contains: searchTerm, mode: "insensitive" } },
-        {
-          category: {
-            name: { contains: searchTerm, mode: "insensitive" },
-          },
-        },
-        {
-          assetLocations: {
-            some: {
-              location: {
-                name: { contains: searchTerm, mode: "insensitive" },
-              },
-            },
-          },
-        },
-        // Search by QR id and barcode values — audits are where field
-        // workers scan/read physical labels, so this is the most useful
-        // place to support searching by what's printed on the asset.
-        {
-          qrCodes: {
-            some: { id: { contains: searchTerm, mode: "insensitive" } },
-          },
-        },
-        {
-          barcodes: {
-            some: { value: { contains: searchTerm, mode: "insensitive" } },
-          },
-        },
-      ];
+      const terms = splitAssetSearchTerms(search);
+      const matchingIds =
+        terms.length > 0
+          ? new Set(
+              await resolveAssetSearchIds({
+                organizationId,
+                terms,
+                custodySearchScope,
+              })
+            )
+          : // Typed input with no searchable term (whitespace, bare commas)
+            // matches nothing, as on the asset index.
+            new Set<string>();
+      where.id = { in: assetIds.filter((id) => matchingIds.has(id)) };
     }
 
     // Fetch assets with full details

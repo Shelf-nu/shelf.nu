@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import {
   AUDIT_ASSET_STATUS_LABELS,
   AUDIT_UNASSIGNED_LABELS,
@@ -24,6 +25,7 @@ import { AuditStatusBadgeWithOverdue } from "~/components/audit/audit-status-bad
 import { AuditStatusFilter } from "~/components/audit/audit-status-filter";
 import BulkActionsDropdown from "~/components/audit/bulk-actions-dropdown";
 import { BulkRemoveAssetsFromAuditSchema } from "~/components/audit/bulk-remove-assets-from-audit-dialog";
+import { ViewInAssetIndexButton } from "~/components/audit/view-in-asset-index-button";
 import { List } from "~/components/list";
 import { Filters } from "~/components/list/filters";
 import { Button } from "~/components/shared/button";
@@ -35,6 +37,7 @@ import { Th } from "~/components/table";
 import { db } from "~/database/db.server";
 import { useSearchParams } from "~/hooks/search-params";
 import { useOrganizationRoles } from "~/hooks/use-organization-roles";
+import { custodySearchScopeFor } from "~/modules/asset/search-union.server";
 import { getAuditFilterMetadata } from "~/modules/audit/audit-filter-utils";
 import type { AuditFilterType } from "~/modules/audit/audit-filter-utils";
 import { completeAuditWithImages } from "~/modules/audit/complete-audit-with-images.server";
@@ -121,6 +124,10 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         request,
         organizationId,
         auditSessionId: auditId,
+        custodySearchScope: custodySearchScopeFor({
+          canSeeAllCustody: access.custody.seeAll,
+          userId,
+        }),
       }),
     ]);
 
@@ -314,6 +321,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
 export default function AuditOverview() {
   const {
     session,
+    items,
     totalItems,
     findingsPage,
     auditWideFindings,
@@ -326,6 +334,9 @@ export default function AuditOverview() {
     useRouteLoaderData<typeof auditLayoutLoader>(
       "routes/_layout+/audits.$auditId"
     )?.unitTotals ?? null;
+
+  // Every listed asset: the list is one page, so these are all of them.
+  const assetIds = useMemo(() => items.map((item) => item.id), [items]);
 
   const [searchParams] = useSearchParams();
   const currentFilter = searchParams.get(
@@ -553,9 +564,16 @@ export default function AuditOverview() {
         <List
           ItemComponent={AuditAssetListItem}
           customEmptyStateContent={filterMetadata.emptyState}
-          bulkActions={canRemoveAssets ? <BulkActionsDropdown /> : undefined}
-          // The bulk remove acts on the listed asset ids only; it does not
-          // resolve "Select all" across pages, so the list must not offer it.
+          // Rows are always selectable: a selection narrows "View in asset
+          // index", and on a pending audit it also feeds the bulk remove.
+          bulkActions={
+            <>
+              <ViewInAssetIndexButton assetIds={assetIds} />
+              {canRemoveAssets ? <BulkActionsDropdown /> : null}
+            </>
+          }
+          // Both controls act on the listed asset ids only; neither resolves
+          // "Select all" across pages, so the list must not offer it.
           disableSelectAllItems
           headerChildren={
             <>
