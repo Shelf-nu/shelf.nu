@@ -1446,8 +1446,8 @@ type FlexibleBooking = Omit<BookingWithCustodians, "bookingAssets"> & {
  * Per-booking partial check-in state needed by the CSV export.
  * - `checkedInAssetIds`: asset IDs fully checked in. A pool with units still
  *   to check in is left out (see `keepFullyCheckedInAssetIdsByBooking`).
- *   Only kept accurate for ONGOING and OVERDUE bookings, the only states
- *   whose label and rollup read it.
+ *   Not narrowed for COMPLETE and ARCHIVED bookings, which read every asset
+ *   as checked in whatever the list says.
  * - `checkinDateByAsset`: earliest check-in timestamp per asset, for the date
  *   column, a pool still partly out included
  */
@@ -1466,9 +1466,9 @@ type BookingCheckinInfo = {
  * session), matching {@link getPartialCheckinDetails}'s "first wins" rule.
  *
  * A session names a quantity-tracked asset as soon as any of its units come
- * back, so the lists of ONGOING and OVERDUE bookings are then narrowed to the
- * assets fully checked in. A COMPLETE or ARCHIVED booking reads every asset
- * as checked in whatever its list says, so its list is not narrowed.
+ * back, so each booking's list is then narrowed to the assets fully checked
+ * in. A COMPLETE or ARCHIVED booking reads every asset as checked in whatever
+ * its list says, so its list is not narrowed.
  *
  * @param bookings - The bookings being exported, already scoped to the caller
  * @returns Map of bookingId → {@link BookingCheckinInfo}; bookings with no
@@ -1510,12 +1510,14 @@ export async function buildBookingCheckinMap(
     }
   }
 
-  const activeBookingIds = new Set(
+  // COMPLETE and ARCHIVED bookings read every asset as checked in, whatever
+  // the list says; every other status reads the list in its rollup.
+  const narrowedBookingIds = new Set(
     bookings
       .filter(
         (booking) =>
-          booking.status === BookingStatus.ONGOING ||
-          booking.status === BookingStatus.OVERDUE
+          booking.status !== BookingStatus.COMPLETE &&
+          booking.status !== BookingStatus.ARCHIVED
       )
       .map((booking) => booking.id)
   );
@@ -1523,7 +1525,7 @@ export async function buildBookingCheckinMap(
     db,
     new Map(
       [...map]
-        .filter(([bookingId]) => activeBookingIds.has(bookingId))
+        .filter(([bookingId]) => narrowedBookingIds.has(bookingId))
         .map(([bookingId, info]) => [bookingId, [...info.checkedInAssetIds]])
     )
   );
