@@ -642,9 +642,8 @@ describe("relinkAssetQrCode (asset)", () => {
   });
 
   it("claims an UNCLAIMED QR inline, pinning the still-unclaimed state", async () => {
-    // why: this is the branch the mobile link flow now depends on — the
-    // separate claimQrCode step was removed, so an unclaimed code is claimed
-    // as part of the link. Nothing covered it before.
+    // why: the mobile link flow relies on this branch: an unclaimed QR code
+    // is claimed as part of the link, with no separate claim step.
     //@ts-expect-error mock setup
     getQr.mockResolvedValue({
       id: "qr-1",
@@ -10108,6 +10107,54 @@ describe("bulkUpdateAssetLocation — location activity notes", () => {
     expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
       timeout: 15000,
     });
+  });
+
+  it("writes the location activity inside the move's transaction", async () => {
+    // why: one INDIVIDUAL asset leaving loc-old, so the move writes location
+    // lines that can only land on one of the two clients.
+    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([
+      {
+        id: "asset-moving",
+        title: "Tripod",
+        type: AssetType.INDIVIDUAL,
+        quantity: null,
+        assetLocations: [
+          {
+            locationId: "loc-old",
+            location: { id: "loc-old", name: "Old Location" },
+          },
+        ],
+        assetKits: [],
+      },
+    ]);
+    // why: the destination is resolved through an org-scoped lookup.
+    (db.location.findFirst as ReturnType<typeof vitest.fn>).mockResolvedValue({
+      id: "loc-new",
+      name: "New Location",
+      organizationId: "org-1",
+    });
+    // why: a transaction client with its own `locationNote` delegate, so a
+    // line written on the global client after the commit is told apart.
+    const transactionLocationNotes = {
+      createMany: vitest.fn().mockResolvedValue({ count: 2 }),
+    };
+    (db.$transaction as ReturnType<typeof vitest.fn>).mockImplementationOnce(
+      (callback: (tx: unknown) => unknown) =>
+        callback({ ...db, locationNote: transactionLocationNotes })
+    );
+
+    await bulkUpdateAssetLocation({
+      lastAuditDateAccess: "hidden",
+      bookableScope: null,
+      userId: "user-1",
+      assetIds: ["asset-moving"],
+      organizationId: "org-1",
+      newLocationId: "loc-new",
+      settings: ASSET_INDEX_SETTINGS,
+    });
+
+    expect(transactionLocationNotes.createMany).toHaveBeenCalledTimes(1);
+    expect(db.locationNote.createMany).not.toHaveBeenCalled();
   });
 });
 

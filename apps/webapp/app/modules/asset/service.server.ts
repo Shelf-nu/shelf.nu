@@ -8702,22 +8702,27 @@ export async function bulkUpdateAssetLocation({
           })),
           tx
         );
+
+        /**
+         * The location's Activity tab commits with the move, like the asset
+         * notes and events above: a line lost after the commit could never
+         * be recreated, because a retry finds the assets already at the
+         * target. Quantity-tracked assets are filtered out of this path, and
+         * an asset already at the target moves nowhere.
+         */
+        await createAssetLocationMoveNotes(
+          {
+            moves: assetsToUpdate.map((asset) => ({
+              asset,
+              from: getPrimaryLocation(asset),
+              to: newLocation,
+            })),
+            actor: { ...user, id: userId },
+          },
+          tx
+        );
       }
     }, BULK_ASSET_TX_OPTIONS);
-
-    /**
-     * Location activity reads the rows the transaction above actually wrote:
-     * quantity-tracked assets are filtered out of this path, and an asset
-     * already at the target moves nowhere.
-     */
-    await createAssetLocationMoveNotes({
-      moves: assetsToUpdate.map((asset) => ({
-        asset,
-        from: getPrimaryLocation(asset),
-        to: newLocation,
-      })),
-      actor: { ...user, id: userId },
-    });
 
     // The count of quantity-tracked assets left where they were, so a caller
     // that let them be skipped can tell the user how many.
