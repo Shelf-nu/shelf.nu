@@ -74,6 +74,12 @@ ruleTester.run("no-hardcoded-colors", rule, {
   ],
 
   invalid: [
+    // A singular `Class` suffix on a variable or a property.
+    { code: `const buttonClass = "bg-[#fff]";`, errors: [hit("bg-[#fff]")] },
+    {
+      code: `const styles = { buttonClass: "bg-[#fff]" };`,
+      errors: [hit("bg-[#fff]")],
+    },
     // Each colour syntax.
     {
       code: `<div className="bg-[oklch(0.9_0.05_80)]" />`,
