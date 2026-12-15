@@ -103,10 +103,13 @@ reviewer's comment either; those are surfaced for you. It runs until you say
 **On a `QUIESCENT` event, always run the ready signal**, even when the skill's
 text is no longer in context: run the command in the event's `next` field
 (`bash scripts/pr-ready-banner.sh <pr> --head <headSha>`), and if it prints
-`"ready": true`, send the notification and end the message with the READY TO
+`"ready":true`, send the notification and end the message with the READY TO
 MERGE banner from the skill's "Ready-to-merge signal" section. Never report a
-clean PR in plain prose. On the next push, new finding or red check, run
-`bash scripts/pr-ready-banner.sh <pr> --clear`.
+clean PR in plain prose. Run `bash scripts/pr-ready-banner.sh <pr> --clear` on
+the next `NEW_FINDINGS`, `OUT_OF_DIFF`, `REPOST`, `DOCTOR`, `CHECKS_RED` or
+`PUSHED`, and when the loop stops. On `HUMAN_COMMENT` or `REVIEW_DECISION`,
+re-run the check with the state file's `.headSha` if it still reads
+`.quiescent == true`, and clear otherwise.
 
 📖 Full documentation: [apps/docs/watchdog.md](./apps/docs/watchdog.md).
 

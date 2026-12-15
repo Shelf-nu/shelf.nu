@@ -1089,7 +1089,7 @@ poll_once() {
   if [[ "$quiescent_now" == "true" && "$was_quiescent" != "true" ]]; then
     events+=("QUIESCENT|$(jq -c -n --arg sha "$sha" --arg pr "$pr" '{
       headSha: $sha,
-      next: ("Run: bash scripts/pr-ready-banner.sh \($pr) --head \($sha). If it prints ready:true, send the PushNotification and end your message with the READY TO MERGE banner (watchdog SKILL.md, Ready-to-merge signal).")
+      next: ("Run: bash scripts/pr-ready-banner.sh \($pr) --head \($sha). If it prints \"ready\":true, send the PushNotification and end your message with the READY TO MERGE banner (watchdog SKILL.md, Ready-to-merge signal).")
     }')")
   fi
 
