@@ -181,9 +181,11 @@ export function ScanBarcodeTab({
     // positioned box always has a definite size for the video to fill.
     //
     // From `md` up the dialog is as tall as its content, so there is no height
-    // to fill and the camera is given one: 400px, but never more than half the
-    // viewport, so the dialog still fits a short window. `size-full
-    // object-cover` on the video crops it to whatever height it gets.
+    // to fill and the camera is given one: 400px, or half the viewport when
+    // that is less, so the dialog still fits a short window. It never goes
+    // under 200px, the least it stays usable at, so below a 400px-tall
+    // viewport it is more than half. `size-full object-cover` on the video
+    // crops it to whatever height it gets.
     <div className="relative min-h-[200px] flex-1 md:flex-none">
       <CodeScanner
         onCodeDetectionSuccess={handleScanSuccess}
