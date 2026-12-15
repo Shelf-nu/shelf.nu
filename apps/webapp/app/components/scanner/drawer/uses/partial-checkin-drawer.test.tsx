@@ -245,6 +245,27 @@ function makeLoaderData(
         return acc;
       }, {}),
     qtyRemainingByBookingAssetId,
+    // Every unit a pool slice still owes counts as out, and every asset not
+    // yet back is still out, each once: what the loader derives from the
+    // slice markers for a booking checked out all at once.
+    qtyUnitsOutByAssetId: expectedAssets.reduce<Record<string, number>>(
+      (acc, a) => {
+        if (a.kind === "QUANTITY_TRACKED") {
+          acc[a.id] = (acc[a.id] ?? 0) + a.remaining;
+        }
+        return acc;
+      },
+      {}
+    ),
+    assetIdsStillOut: [
+      ...new Set(
+        expectedAssets
+          .filter((a) =>
+            a.kind === "INDIVIDUAL" ? !a.alreadyCheckedIn : a.remaining > 0
+          )
+          .map((a) => a.id)
+      ),
+    ],
     expectedKits: [],
   };
 }

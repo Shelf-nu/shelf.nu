@@ -97,7 +97,11 @@ import {
   parseDispositionState,
 } from "./partial-checkin-final";
 import { PendingItemsList } from "./pending-items-list";
-import { isOutOfServiceNotArchived } from "./scan-blocker-helpers";
+import {
+  findAssetScansCoveredByKits,
+  isOutOfServiceNotArchived,
+  sliceKitIdsByAssetId,
+} from "./scan-blocker-helpers";
 
 /**
  * Shape of a single per-asset disposition submitted by the check-in drawer.
@@ -341,6 +345,7 @@ export default function PartialCheckinDrawer({
     qtyRemainingByAssetId,
     qtyRemainingByBookingAssetId,
     qtyUnitsOutByAssetId,
+    assetIdsStillOut,
     expectedKits,
   } = useLoaderData<typeof loader>();
 
@@ -602,11 +607,9 @@ export default function PartialCheckinDrawer({
 
   // Final when it covers every asset still out and every unit those assets
   // still have out; a partial return keeps it open.
-  const remainingAssetCount =
-    partialCheckinProgress?.uncheckedCount || booking.bookingAssets.length;
   const isFinalCheckin = isFinalScannerCheckin({
     assetIdsForCheckin,
-    remainingAssetCount,
+    assetIdsStillOut: assetIdsStillOut ?? [],
     dispositions,
     consumptionTypeBySliceId: qtyRemainingByBookingAssetId ?? {},
     assetIdBySliceId: assetIdByBookingAssetId,
@@ -754,33 +757,21 @@ export default function PartialCheckinDrawer({
     })
     .map(([qrId]) => qrId);
 
-  // Assets that are redundant because their kit is also scanned
-  const redundantAssetIds: string[] = [];
-  const qrIdsOfRedundantAssets: string[] = [];
-
-  // Check for assets that belong to scanned kits
-  assets.forEach((asset) => {
-    // Optional chaining on `assetKits` itself keeps stale fixtures that
-    // never populated the relation from crashing the drawer.
-    const assetKitId = asset.assetKits?.[0]?.kitId;
-    if (!assetKitId) return;
-
-    // Check if this asset's kit is also scanned
-    const kitIsScanned = kits.some((kit) => kit.id === assetKitId);
-    if (kitIsScanned && bookingAssetIds.has(asset.id)) {
-      redundantAssetIds.push(asset.id);
-
-      // Find the QR ID for this asset
-      const assetQrId = Object.entries(items).find(
-        ([, item]) =>
-          item?.type === "asset" && (item?.data as any)?.id === asset.id
-      )?.[0];
-
-      if (assetQrId) {
-        qrIdsOfRedundantAssets.push(assetQrId);
-      }
-    }
+  // Assets whose every slice on the booking comes through a scanned kit: the
+  // kit scan already covers them. A pool asset with a standalone slice keeps
+  // its own scan, which is what reaches that slice.
+  const redundantAssetIds = findAssetScansCoveredByKits({
+    assetIds: assets.map((asset) => asset.id),
+    scannedKitIds: new Set(kits.map((kit) => kit.id)),
+    sliceKitIdsByAssetId: sliceKitIdsByAssetId(expectedAssets),
   });
+  const qrIdsOfRedundantAssets = Object.entries(items)
+    .filter(
+      ([, item]) =>
+        item?.type === "asset" &&
+        redundantAssetIds.includes((item.data as { id?: string })?.id ?? "")
+    )
+    .map(([qrId]) => qrId);
 
   /**
    * Phase 3c: qty-tracked assets that were scanned but have zero
@@ -1846,15 +1837,18 @@ export function AssetRow({ asset }: { asset: AssetFromQr }) {
   // `assetKits` itself tolerates fixtures without the pivot relation.
   const assetKitId = asset.assetKits?.[0]?.kitId;
 
-  // Check if this asset is redundant (kit is also scanned)
+  // Redundant when the scanned kits cover every slice this asset has on the
+  // booking; a standalone pool slice still needs the asset's own scan.
   const isRedundant =
-    !!assetKitId &&
-    (() => {
-      const kits = Object.values(items)
-        .filter((item) => !!item && item.data && item.type === "kit")
-        .map((item) => item?.data as any);
-      return kits.some((kit) => kit.id === assetKitId);
-    })();
+    findAssetScansCoveredByKits({
+      assetIds: [asset.id],
+      scannedKitIds: new Set(
+        Object.values(items)
+          .filter((item) => item?.type === "kit")
+          .map((item) => (item?.data as { id: string }).id)
+      ),
+      sliceKitIdsByAssetId: sliceKitIdsByAssetId(expectedAssets),
+    }).length > 0;
 
   // Check if this is the last asset of a kit in this booking
   const isLastKitAssetInBooking =

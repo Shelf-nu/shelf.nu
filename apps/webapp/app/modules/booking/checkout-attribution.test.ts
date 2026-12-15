@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   attributeSessionCheckoutToSlices,
   checkoutSessionsToLogsByAsset,
+  computeAssetIdsStillOut,
   computeUnitsStillOutByAsset,
   computeUnitsStillOutBySlice,
 } from "./checkout-attribution";
@@ -336,5 +337,55 @@ describe("computeUnitsStillOutByAsset", () => {
     });
 
     expect(out.has("pencils")).toBe(false);
+  });
+});
+
+describe("computeAssetIdsStillOut", () => {
+  const OUT_AT = new Date("2026-12-01T09:00:00Z");
+  const BACK_AT = new Date("2026-12-02T09:00:00Z");
+  const qt = (assetId: string) => ({
+    assetId,
+    checkedOutAt: OUT_AT,
+    checkedInAt: null,
+    asset: { type: "QUANTITY_TRACKED" },
+  });
+  const individual = (assetId: string, checkedInAt: Date | null) => ({
+    assetId,
+    checkedOutAt: OUT_AT,
+    checkedInAt,
+    asset: { type: "INDIVIDUAL" },
+  });
+
+  it("lists a pool asset once however many of its slices are on the booking", () => {
+    const out = computeAssetIdsStillOut({
+      slices: [qt("pencils"), qt("pencils")],
+      checkinSessions: [],
+      checkoutSessions: [],
+      unitsOutByAssetId: new Map([["pencils", 2]]),
+    });
+
+    expect(out).toEqual(["pencils"]);
+  });
+
+  it("leaves out a pool asset with no units out", () => {
+    const out = computeAssetIdsStillOut({
+      slices: [qt("pencils")],
+      checkinSessions: [],
+      checkoutSessions: [],
+      unitsOutByAssetId: new Map(),
+    });
+
+    expect(out).toEqual([]);
+  });
+
+  it("lists an individual asset until its slice is back", () => {
+    const out = computeAssetIdsStillOut({
+      slices: [individual("camera", null), individual("tripod", BACK_AT)],
+      checkinSessions: [],
+      checkoutSessions: [],
+      unitsOutByAssetId: new Map(),
+    });
+
+    expect(out).toEqual(["camera"]);
   });
 });

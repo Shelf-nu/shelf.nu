@@ -20,7 +20,10 @@
  * @see docs/superpowers/specs/2026-07-03-multislice-qt-checkout-fix-design.md sections D + F
  */
 
-import { isSliceOutByMarker } from "./slice-return";
+import {
+  isSliceOutByMarker,
+  makeIsIndividualSliceOutstanding,
+} from "./slice-return";
 
 /**
  * The `ConsumptionLog` categories that account for a booked unit coming off a
@@ -602,6 +605,53 @@ export function computeUnitsStillOutByAsset(args: {
     if (out > 0) stillOut.set(assetId, out);
   }
   return stillOut;
+}
+
+/**
+ * The assets a booking still has out, by the same tests
+ * `isBookingFullyCheckedIn` applies: an INDIVIDUAL asset while any of its
+ * slices is outstanding, a quantity-tracked one while it has units out
+ * (see {@link computeUnitsStillOutByAsset}). The booking is complete exactly
+ * when this is empty, so a check-in covering all of it finishes the booking.
+ * An asset counts once however many slices it has on the booking.
+ *
+ * Pure derivation, no DB calls.
+ *
+ * @param args.slices - ALL of the booking's slices with their markers
+ * @param args.checkinSessions - The booking's progressive check-in sessions
+ * @param args.checkoutSessions - The booking's progressive check-out sessions
+ * @param args.unitsOutByAssetId - Units each quantity-tracked asset still has
+ *   out, from {@link computeUnitsStillOutByAsset}
+ * @returns The ids of the assets still out
+ */
+export function computeAssetIdsStillOut(args: {
+  slices: Array<{
+    assetId: string;
+    checkedOutAt: Date | null;
+    checkedInAt: Date | null;
+    asset: { type: string };
+  }>;
+  checkinSessions: Array<{ assetIds: string[]; checkinTimestamp: Date | null }>;
+  checkoutSessions: Array<{
+    assetIds: string[];
+    checkoutTimestamp: Date | null;
+  }>;
+  unitsOutByAssetId: ReadonlyMap<string, number>;
+}): string[] {
+  const { slices, checkinSessions, checkoutSessions, unitsOutByAssetId } = args;
+  const isIndividualSliceOutstanding = makeIsIndividualSliceOutstanding({
+    checkinSessions,
+    checkoutSessions,
+  });
+  const stillOut = new Set<string>();
+  for (const slice of slices) {
+    const isOut =
+      slice.asset.type === "QUANTITY_TRACKED"
+        ? (unitsOutByAssetId.get(slice.assetId) ?? 0) > 0
+        : isIndividualSliceOutstanding(slice);
+    if (isOut) stillOut.add(slice.assetId);
+  }
+  return [...stillOut];
 }
 
 /**

@@ -3,7 +3,8 @@
  * typed for a quantity-tracked slice, and whether a check-in finishes the
  * booking.
  *
- * A check-in is final when it covers every asset still out AND, for each
+ * A check-in is final when it covers every asset still out (each asset once,
+ * however many slices it has on the booking) AND, for each
  * quantity-tracked one, the units entered across all of its slices account
  * for every unit it still has out (returned, consumed, lost or damaged).
  * Returning 4 of 10 units out, or the standalone units of an asset whose kit
@@ -66,7 +67,7 @@ function unitsEntered(
 
 /**
  * @param args.assetIdsForCheckin - Assets this check-in covers
- * @param args.remainingAssetCount - Assets the booking still has out
+ * @param args.assetIdsStillOut - Assets the booking still has out, each once
  * @param args.dispositions - Entered units per slice id
  * @param args.consumptionTypeBySliceId - Each quantity-tracked slice's
  *   consumption type
@@ -77,21 +78,22 @@ function unitsEntered(
  */
 export function isFinalScannerCheckin({
   assetIdsForCheckin,
-  remainingAssetCount,
+  assetIdsStillOut,
   dispositions,
   consumptionTypeBySliceId,
   assetIdBySliceId,
   unitsOutByAssetId,
 }: {
   assetIdsForCheckin: readonly string[];
-  remainingAssetCount: number;
+  assetIdsStillOut: readonly string[];
   dispositions: Record<string, EnteredDisposition | undefined>;
   consumptionTypeBySliceId: Record<string, SliceConsumption | undefined>;
   assetIdBySliceId: ReadonlyMap<string, string>;
   unitsOutByAssetId: Record<string, number>;
 }): boolean {
-  if (remainingAssetCount <= 0) return false;
-  if (assetIdsForCheckin.length !== remainingAssetCount) return false;
+  if (assetIdsStillOut.length === 0) return false;
+  const covered = new Set(assetIdsForCheckin);
+  if (!assetIdsStillOut.every((assetId) => covered.has(assetId))) return false;
 
   const enteredByAsset = new Map<string, number>();
   for (const [sliceId, assetId] of assetIdBySliceId) {
@@ -104,7 +106,7 @@ export function isFinalScannerCheckin({
     );
   }
 
-  for (const assetId of assetIdsForCheckin) {
+  for (const assetId of assetIdsStillOut) {
     const out = unitsOutByAssetId[assetId] ?? 0;
     if (out > 0 && (enteredByAsset.get(assetId) ?? 0) < out) return false;
   }

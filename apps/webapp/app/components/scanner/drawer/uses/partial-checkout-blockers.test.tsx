@@ -118,8 +118,16 @@ function build(
     assetsInKitsBookedElsewhere = [],
     shortSourceAssetIds = [],
     pickedSourceAssetIds = [],
+    // Members m1 and m2 are booked through kit k1; a1 and a2 stand alone.
+    sliceKits = {
+      a1: [null],
+      a2: [null],
+      m1: ["k1"],
+      m2: ["k1"],
+    },
   }: {
     bookingAssetIds?: string[];
+    sliceKits?: Record<string, Array<string | null>>;
     remainingByAssetId?: Record<string, number>;
     alreadyCheckedOut?: string[];
     alreadyReturned?: string[];
@@ -139,6 +147,7 @@ function build(
     ...buildPartialCheckoutBlockers({
       items,
       bookingAssetIds: new Set(bookingAssetIds),
+      sliceKitIdsByAssetId: new Map(Object.entries(sliceKits)),
       remainingByAssetId,
       alreadyCheckedOut: new Set(alreadyCheckedOut),
       alreadyReturned: new Set(alreadyReturned),
@@ -385,6 +394,19 @@ describe("buildPartialCheckoutBlockers", () => {
       .find((b) => b.id === "redundant-kit-assets")
       ?.onResolve();
     expect(built.removeItemsFromList).toHaveBeenCalledWith(["qrAsset"]);
+  });
+
+  it("redundant-kit-assets: not raised for a pool asset with a standalone slice of its own", () => {
+    // 2 units booked standalone and more through kit k1: the asset scan is
+    // what reaches the standalone slice, so the kit does not cover it.
+    const built = build(
+      {
+        qrAsset: assetItem({ id: "m1", assetKits: [{ kitId: "k1" }] as never }),
+        qrKit: kitItem("k1", { members: [{ id: "m1" }] }),
+      },
+      { sliceKits: { m1: [null, "k1"] } }
+    );
+    expect(activeIds(built)).not.toContain("redundant-kit-assets");
   });
 
   it("kits-not-in-booking: a kit none of whose members are booked", () => {

@@ -30,6 +30,7 @@ import type { BlockerConfig } from "../blockers-factory";
 import {
   archivedAssetIdsOf,
   archivedAssetsBlocker,
+  findAssetScansCoveredByKits,
   isOutOfServiceNotArchived,
   kitIdsWithOutOfServiceAssetsOf,
   kitsWithOutOfServiceAssetsBlocker,
@@ -86,6 +87,12 @@ export type PartialCheckoutBlockerArgs = {
   items: ScanListItems;
   /** Unique asset ids booked on this booking, across every slice. */
   bookingAssetIds: Set<string>;
+  /**
+   * Each booked asset's slices, by the kit each came through (`null` for a
+   * standalone slice), from `sliceKitIdsByAssetId`. An asset scanned with its
+   * kit is redundant only when the scanned kits cover every one of them.
+   */
+  sliceKitIdsByAssetId: ReadonlyMap<string, ReadonlyArray<string | null>>;
   /** Units still to check out per QUANTITY_TRACKED asset on this booking. */
   remainingByAssetId: Record<string, number>;
   /** Asset ids recorded in prior partial check-outs of this booking. */
@@ -261,6 +268,7 @@ function qrIdsFor(
 export function buildPartialCheckoutBlockers({
   items,
   bookingAssetIds,
+  sliceKitIdsByAssetId,
   remainingByAssetId,
   alreadyCheckedOut,
   alreadyReturned,
@@ -375,28 +383,15 @@ export function buildPartialCheckoutBlockers({
     .map((kit) => kit.id);
   const qrIdsOfKitsHeldElsewhere = qrIdsFor(items, "kit", kitsHeldElsewhere);
 
-  // Assets that are redundant because their kit is also scanned.
-  const redundantAssetIds: string[] = [];
-  const qrIdsOfRedundantAssets: string[] = [];
-  assets.forEach((asset) => {
-    // Kit membership lives on `Asset.assetKits[]`. The first pivot row's kitId
-    // carries the 1-asset-1-kit semantics this redundancy check expresses.
-    const assetKitId = asset.assetKits?.[0]?.kitId;
-    if (!assetKitId) return;
-
-    const kitIsScanned = kits.some((kit) => kit.id === assetKitId);
-    if (kitIsScanned && bookingAssetIds.has(asset.id)) {
-      redundantAssetIds.push(asset.id);
-      const assetQrId = Object.entries(items).find(
-        ([, item]) =>
-          item?.type === "asset" &&
-          (item.data as { id?: string } | undefined)?.id === asset.id
-      )?.[0];
-      if (assetQrId) {
-        qrIdsOfRedundantAssets.push(assetQrId);
-      }
-    }
+  // Assets whose every slice on the booking comes through a scanned kit: the
+  // kit scan already covers them. A pool asset with a standalone slice keeps
+  // its own scan, which is what reaches that slice.
+  const redundantAssetIds = findAssetScansCoveredByKits({
+    assetIds: assets.map((asset) => asset.id),
+    scannedKitIds: new Set(kits.map((kit) => kit.id)),
+    sliceKitIdsByAssetId,
   });
+  const qrIdsOfRedundantAssets = qrIdsFor(items, "asset", redundantAssetIds);
 
   // A member scanned alongside its kit is already reported as redundant, and
   // the kit carries the conflict, so it is not counted twice.

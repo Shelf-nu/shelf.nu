@@ -29,7 +29,6 @@ const CONSUMPTION = {
 
 /** The arguments every case shares; each case names what it changes. */
 const base = {
-  remainingAssetCount: 1,
   consumptionTypeBySliceId: CONSUMPTION,
   assetIdBySliceId: ASSETS,
 };
@@ -40,6 +39,7 @@ describe("isFinalScannerCheckin", () => {
       isFinalScannerCheckin({
         ...base,
         assetIdsForCheckin: ["bulbs"],
+        assetIdsStillOut: ["bulbs"],
         dispositions: { "s-bulbs": entered("4") },
         unitsOutByAssetId: { bulbs: 10 },
       })
@@ -51,7 +51,7 @@ describe("isFinalScannerCheckin", () => {
       isFinalScannerCheckin({
         ...base,
         assetIdsForCheckin: ["bulbs", "camera"],
-        remainingAssetCount: 2,
+        assetIdsStillOut: ["bulbs", "camera"],
         dispositions: { "s-bulbs": entered("4", "1", "1") },
         unitsOutByAssetId: { bulbs: 6 },
       })
@@ -64,6 +64,7 @@ describe("isFinalScannerCheckin", () => {
       isFinalScannerCheckin({
         ...base,
         assetIdsForCheckin: ["x"],
+        assetIdsStillOut: ["x"],
         dispositions: { "s-x": entered("5") },
         unitsOutByAssetId: { x: 8 },
       })
@@ -75,6 +76,7 @@ describe("isFinalScannerCheckin", () => {
       isFinalScannerCheckin({
         ...base,
         assetIdsForCheckin: ["x"],
+        assetIdsStillOut: ["x"],
         dispositions: { "s-x": entered("5"), "s-x-kit": entered("3") },
         unitsOutByAssetId: { x: 8 },
       })
@@ -87,6 +89,7 @@ describe("isFinalScannerCheckin", () => {
       isFinalScannerCheckin({
         ...base,
         assetIdsForCheckin: ["x"],
+        assetIdsStillOut: ["x"],
         dispositions: { "s-x": entered("2") },
         unitsOutByAssetId: { x: 2 },
       })
@@ -98,6 +101,7 @@ describe("isFinalScannerCheckin", () => {
       isFinalScannerCheckin({
         ...base,
         assetIdsForCheckin: ["batteries"],
+        assetIdsStillOut: ["batteries"],
         dispositions: { "s-batt": entered("5", "", "", "15") },
         unitsOutByAssetId: { batteries: 20 },
       })
@@ -109,8 +113,21 @@ describe("isFinalScannerCheckin", () => {
       isFinalScannerCheckin({
         ...base,
         assetIdsForCheckin: ["bulbs"],
+        assetIdsStillOut: ["bulbs"],
         dispositions: { "s-bulbs": entered("5", "", "", "5") },
         unitsOutByAssetId: { bulbs: 10 },
+      })
+    ).toBe(false);
+  });
+
+  it("is not final when the booking has nothing still out", () => {
+    expect(
+      isFinalScannerCheckin({
+        ...base,
+        assetIdsForCheckin: ["x"],
+        assetIdsStillOut: [],
+        dispositions: { "s-x": entered("2") },
+        unitsOutByAssetId: {},
       })
     ).toBe(false);
   });
@@ -120,7 +137,7 @@ describe("isFinalScannerCheckin", () => {
       isFinalScannerCheckin({
         ...base,
         assetIdsForCheckin: ["camera"],
-        remainingAssetCount: 2,
+        assetIdsStillOut: ["camera", "bulbs"],
         dispositions: {},
         unitsOutByAssetId: {},
       })

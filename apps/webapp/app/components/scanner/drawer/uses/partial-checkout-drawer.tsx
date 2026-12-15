@@ -69,8 +69,10 @@ import {
 } from "./partial-checkout-blockers";
 import { PendingItemsList } from "./pending-items-list";
 import {
+  findAssetScansCoveredByKits,
   isOutOfServiceNotArchived,
   outOfServiceMemberTitlesOf,
+  sliceKitIdsByAssetId,
 } from "./scan-blocker-helpers";
 
 /** Narrowed alias used when classifying expected qty-tracked slices below. */
@@ -714,6 +716,7 @@ export default function PartialCheckoutDrawer({
   const { blockerConfigs } = buildPartialCheckoutBlockers({
     items,
     bookingAssetIds,
+    sliceKitIdsByAssetId: sliceKitIdsByAssetId(expectedAssets),
     remainingByAssetId,
     alreadyCheckedOut,
     alreadyReturned,
@@ -1019,15 +1022,19 @@ export function AssetRow({ asset }: { asset: AssetFromQr }) {
   // pivot row's kitId for the customer-facing 1-asset-1-kit semantics here.
   const assetKitId = asset.assetKits?.[0]?.kitId ?? null;
 
-  // Check if this asset is redundant (kit is also scanned)
+  // Redundant when the scanned kits cover every slice this asset has on the
+  // booking; a standalone pool slice still needs the asset's own scan.
+  const rowExpectedAssets = useAtomValue(bookingExpectedAssetsAtom);
   const isRedundant =
-    !!assetKitId &&
-    (() => {
-      const kits = Object.values(items)
-        .filter((item) => !!item && item.data && item.type === "kit")
-        .map((item) => item?.data as any);
-      return kits.some((kit) => kit.id === assetKitId);
-    })();
+    findAssetScansCoveredByKits({
+      assetIds: [asset.id],
+      scannedKitIds: new Set(
+        Object.values(items)
+          .filter((item) => item?.type === "kit")
+          .map((item) => (item?.data as { id: string }).id)
+      ),
+      sliceKitIdsByAssetId: sliceKitIdsByAssetId(rowExpectedAssets),
+    }).length > 0;
 
   // Check if this is the last asset of a kit in this booking
   const isLastKitAssetInBooking =
