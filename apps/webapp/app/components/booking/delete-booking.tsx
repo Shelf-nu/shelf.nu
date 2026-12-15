@@ -94,7 +94,7 @@ export const DeleteBooking = ({
             <Form id={formId} method="delete">
               <Button
                 className={tw(
-                  "border-error-600 bg-error-600 hover:border-error-800 hover:bg-error-800"
+                  "border-error-600 bg-error-600 hover:border-danger-hover hover:bg-danger-hover"
                 )}
                 type="submit"
                 data-test-id="confirmDeleteBookingButton"

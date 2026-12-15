@@ -109,6 +109,9 @@ export default {
         surface: tokenColor("surface"),
         ink: tokenColor("ink"),
         "logo-ink": tokenColor("logo-ink"),
+        danger: {
+          hover: tokenColor("danger-hover"),
+        },
         // Badge pairs from app/utils/badge-colors.ts, as classes:
         // bg-badge-orange-bg, text-badge-orange-text.
         badge: buildBadgeTailwindColors(),

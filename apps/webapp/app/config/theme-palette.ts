@@ -261,6 +261,13 @@ export const THEME_TOKENS: Record<string, ThemeColor> = {
   ring: { light: "#EAF2FF", dark: "#1F3A5F" },
   /** The "shelf" wordmark beside the logo symbol. */
   "logo-ink": { light: "#252422", dark: "#E6EDF3" },
+  /**
+   * The hover fill of destructive buttons (`hover:bg-danger-hover`), behind a
+   * white label. Deep red in both themes: the error scale's 800 shade turns
+   * pale in dark mode because it serves as text there, which would leave
+   * the white label unreadable. Equal to the light error-800.
+   */
+  "danger-hover": { light: "#912018", dark: "#912018" },
   /** The colour shadows are cast in. Black on dark, as on the phone. */
   shadow: { light: "#101828", dark: "#000000" },
 };

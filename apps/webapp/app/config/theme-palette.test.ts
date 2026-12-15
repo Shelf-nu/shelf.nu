@@ -173,3 +173,22 @@ describe("dark theme text contrast (WCAG 2.1 AA, 4.5:1)", () => {
     }
   );
 });
+
+describe("destructive buttons keep a readable white label", () => {
+  it("hover fill is the light error-800 in both themes", () => {
+    expect(hex("danger-hover", "light")).toBe(hex("error-800", "light"));
+    expect(hex("danger-hover", "dark")).toBe(hex("error-800", "light"));
+  });
+
+  it.each(["light", "dark"] as const)(
+    "white on the normal and hover fills clears 4.5:1 in %s",
+    (theme) => {
+      expect(
+        getContrastRatio("#FFFFFF", hex("error-600", theme))
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        getContrastRatio("#FFFFFF", hex("danger-hover", theme))
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+  );
+});
