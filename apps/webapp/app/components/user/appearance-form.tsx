@@ -7,14 +7,23 @@
  * applies the pick before the server answers (see `root.tsx`), and the
  * action stores it in a cookie under the `updateAppearance` intent.
  *
+ * A save that fails leaves the card in place (see
+ * `keepAppearanceOnSaveFailure`): the page returns to the theme that is
+ * really saved, the card says the pick was not saved, and Try again sends the
+ * same pick once more.
+ *
  * @see {@link file://../../routes/_layout+/account-details.general.tsx}
  * @see {@link file://../../utils/theme.ts}
  */
+import { useState } from "react";
 import { useFetcher, useRouteLoaderData } from "react-router";
 import { z } from "zod";
+import { Button } from "~/components/shared/button";
 import { Card } from "~/components/shared/card";
+import { useDisabled } from "~/hooks/use-disabled";
 import type { loader as rootLoader } from "~/root";
 import type { UserPageActionData } from "~/routes/_layout+/account-details.general";
+import { getAppearanceSaveFailure } from "~/utils/appearance-save-failure";
 import { getValidationErrors } from "~/utils/http";
 import type { ThemePreference } from "~/utils/theme";
 import {
@@ -100,14 +109,41 @@ export function AppearanceForm() {
     key: APPEARANCE_FETCHER_KEY,
   });
   const rootData = useRouteLoaderData<typeof rootLoader>("root");
-  const current = parseThemePreference(
-    fetcher.formData?.get("theme") ?? rootData?.theme
-  );
+  const disabled = useDisabled(fetcher);
+  /** The theme the cookie holds, which the page falls back to after a failure. */
+  const saved = parseThemePreference(rootData?.theme);
+  const current = parseThemePreference(fetcher.formData?.get("theme") ?? saved);
+  /** The last pick sent, so Try again can send it once more. */
+  const [attempted, setAttempted] = useState<ThemePreference | null>(null);
 
   // The pick is checked on the server only; its field error shows here.
   const validationErrors = getValidationErrors<typeof AppearanceFormSchema>(
     fetcher.data?.error
   );
+  // A save that got no answer, or one the server answered with an error of
+  // its own. Neither saved the pick.
+  const saveFailed =
+    fetcher.state === "idle" &&
+    (getAppearanceSaveFailure(fetcher.data) !== null ||
+      (Boolean(fetcher.data?.error) && !validationErrors));
+  const errorId = validationErrors?.theme
+    ? "appearance-error"
+    : saveFailed
+    ? "appearance-save-error"
+    : null;
+
+  /** Sends a pick to the settings action. */
+  function save(theme: ThemePreference) {
+    setAttempted(theme);
+    void fetcher.submit(
+      {
+        intent: UPDATE_APPEARANCE_INTENT,
+        type: UPDATE_APPEARANCE_INTENT,
+        theme,
+      },
+      { method: "post" }
+    );
+  }
 
   return (
     <Card className="my-0">
@@ -122,15 +158,18 @@ export function AppearanceForm() {
       </div>
       <fetcher.Form
         method="post"
-        onChange={(event) => void fetcher.submit(event.currentTarget)}
+        onChange={(event) => {
+          const picked = new FormData(event.currentTarget).get("theme");
+          save(parseThemePreference(picked));
+        }}
       >
         <input type="hidden" name="intent" value={UPDATE_APPEARANCE_INTENT} />
         <input type="hidden" name="type" value={UPDATE_APPEARANCE_INTENT} />
         <fieldset
           aria-labelledby="appearance-heading"
           aria-describedby={
-            validationErrors?.theme
-              ? "appearance-description appearance-error"
+            errorId
+              ? `appearance-description ${errorId}`
               : "appearance-description"
           }
           className="grid grid-cols-1 gap-4 sm:grid-cols-3"
@@ -196,6 +235,32 @@ export function AppearanceForm() {
           >
             {validationErrors.theme.message}
           </p>
+        ) : null}
+        {saveFailed && !validationErrors?.theme ? (
+          <div
+            id="appearance-save-error"
+            role="alert"
+            className="mt-3 flex flex-wrap items-center gap-3 rounded-md border border-error-300 bg-error-25 p-3"
+          >
+            <p className="text-sm text-error-700">
+              {attempted
+                ? `${CHOICES[attempted].label} was not saved`
+                : "Not saved"}
+              , so Shelf is still {CHOICES[saved].label}. Check your connection
+              and try again.
+            </p>
+            {attempted ? (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={disabled}
+                onClick={() => save(attempted)}
+              >
+                Try again
+              </Button>
+            ) : null}
+          </div>
         ) : null}
       </fetcher.Form>
     </Card>

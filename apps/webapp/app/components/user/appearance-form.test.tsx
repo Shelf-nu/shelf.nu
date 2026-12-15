@@ -8,6 +8,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createRoutesStub } from "react-router";
 import { describe, expect, it } from "vitest";
+import { keepAppearanceOnSaveFailure } from "~/utils/appearance-save-failure";
 import type { ThemePreference } from "~/utils/theme";
 import { AppearanceForm } from "./appearance-form";
 
@@ -79,5 +80,77 @@ describe("AppearanceForm", () => {
       "aria-describedby",
       "appearance-description appearance-error"
     );
+  });
+});
+
+describe("AppearanceForm when a save gets no answer", () => {
+  /**
+   * The browser's saved theme, standing in for the cookie: the root loader
+   * reads it, and a save that reaches the server writes it.
+   */
+  const browser = { theme: "dark" as ThemePreference, saveAttempts: 0 };
+
+  /**
+   * Renders the settings page as the app does: a root route whose loader
+   * reads the saved theme, and the page route whose `clientAction` is
+   * `keepAppearanceOnSaveFailure`. The first save is dropped in transit the
+   * way `fetch` reports it; later saves reach the server.
+   */
+  function renderSettingsPage() {
+    const Stub = createRoutesStub([
+      {
+        id: "root",
+        path: "/",
+        loader: () => ({ theme: browser.theme }),
+        children: [
+          {
+            index: true,
+            Component: AppearanceForm,
+            action: ({ request }) =>
+              keepAppearanceOnSaveFailure({
+                request,
+                serverAction: async () => {
+                  browser.saveAttempts += 1;
+                  if (browser.saveAttempts === 1) {
+                    throw new TypeError("Failed to fetch");
+                  }
+                  const form = await request.formData();
+                  browser.theme = form.get("theme") as ThemePreference;
+                  return { error: null };
+                },
+              }),
+          },
+        ],
+      },
+    ]);
+    return render(<Stub />);
+  }
+
+  it("keeps the card and the saved theme, lets the person retry, and the retry sticks", async () => {
+    const page = renderSettingsPage();
+    expect(await screen.findByRole("radio", { name: /Dark/ })).toBeChecked();
+
+    // The first save of Light is dropped.
+    await userEvent.click(screen.getByRole("radio", { name: /Light/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Light was not saved, so Shelf is still Dark."
+    );
+    expect(screen.queryByText(/Unexpected Application Error/)).toBeNull();
+    expect(screen.getByRole("group", { name: "Appearance" })).toBeVisible();
+    expect(screen.getByRole("radio", { name: /Dark/ })).toBeChecked();
+
+    // Try again reaches the server.
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() =>
+      expect(screen.getByRole("radio", { name: /Light/ })).toBeChecked()
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(browser).toEqual({ theme: "light", saveAttempts: 2 });
+
+    // After a reload the page reads Light back from what was saved.
+    page.unmount();
+    renderSettingsPage();
+    expect(await screen.findByRole("radio", { name: /Light/ })).toBeChecked();
+    expect(screen.getByRole("radio", { name: /Dark/ })).not.toBeChecked();
   });
 });

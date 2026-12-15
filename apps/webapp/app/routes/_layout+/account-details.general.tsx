@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import type {
   ActionFunctionArgs,
+  ClientActionFunctionArgs,
   LoaderFunctionArgs,
   MetaFunction,
 } from "react-router";
@@ -50,6 +51,7 @@ import {
 import type { UpdateUserPayload } from "~/modules/user/types";
 import type { UpdateUserContactPayload } from "~/modules/user-contact/service.server";
 import { updateUserContact } from "~/modules/user-contact/service.server";
+import { keepAppearanceOnSaveFailure } from "~/utils/appearance-save-failure";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import { checkExhaustiveSwitch } from "~/utils/check-exhaustive-switch";
 import { getClientIpFromHeaders } from "~/utils/client-ip.server";
@@ -497,6 +499,18 @@ export async function action({ context, request }: ActionFunctionArgs) {
     const reason = makeShelfError(cause, { userId });
     return data(error(reason), { status: reason.status });
   }
+}
+
+/**
+ * Keeps the Appearance card on screen when a theme save gets no answer (see
+ * `keepAppearanceOnSaveFailure`). Every other form on this page goes
+ * straight to the server action as before.
+ */
+export function clientAction({
+  request,
+  serverAction,
+}: ClientActionFunctionArgs) {
+  return keepAppearanceOnSaveFailure({ request, serverAction });
 }
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
