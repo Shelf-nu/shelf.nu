@@ -9,6 +9,7 @@ import {
   validateBarcodeValue,
   normalizeBarcodeValue,
 } from "~/modules/barcode/validation";
+import { tw } from "~/utils/tw";
 import Input from "../forms/input";
 
 interface AddBarcodeFormProps {
@@ -20,6 +21,12 @@ interface AddBarcodeFormProps {
   hideFields?: boolean;
   initialBarcodeType?: BarcodeType;
   initialBarcodeValue?: string;
+  /**
+   * Keeps Cancel and Add Barcode pinned to the bottom of the nearest scroll
+   * container. For hosts with a capped height (the scanner's paused overlay),
+   * where the buttons would otherwise scroll out of view.
+   */
+  stickyActions?: boolean;
 }
 
 export function AddBarcodeForm({
@@ -30,6 +37,7 @@ export function AddBarcodeForm({
   hideFields = false,
   initialBarcodeType = BarcodeType.Code128,
   initialBarcodeValue = "",
+  stickyActions = false,
 }: AddBarcodeFormProps) {
   const fetcher = useFetcher<{ error?: string; success?: boolean }>();
   const disabled = useDisabled(fetcher);
@@ -157,7 +165,12 @@ export function AddBarcodeForm({
       )}
 
       {/* Action Buttons */}
-      <div className="flex justify-end gap-3 pt-4">
+      <div
+        className={tw(
+          "flex justify-end gap-3 pt-4",
+          stickyActions && "sticky bottom-0 -mb-4 bg-white pb-4"
+        )}
+      >
         <Button
           type="button"
           variant="secondary"
