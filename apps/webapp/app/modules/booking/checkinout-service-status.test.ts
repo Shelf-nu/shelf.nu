@@ -31,7 +31,12 @@
  * @see {@link file://../../../test/routes-tests/checkinout-paths.characterization.test.ts}
  */
 
-import { AssetStatus, AssetType, BookingStatus } from "@prisma/client";
+import {
+  AssetStatus,
+  AssetType,
+  BookingStatus,
+  OrganizationRoles,
+} from "@prisma/client";
 
 // @vitest-environment node
 
@@ -115,6 +120,7 @@ const h = vi.hoisted(() => {
 // its status check, which is what "accepted" means here.
 vi.mock("~/database/db.server", () => ({ db: h.db }));
 
+import { accessFor } from "@helpers/role-access";
 import {
   checkinAssets,
   checkinBooking,
@@ -124,6 +130,12 @@ import {
   partialCheckinBooking,
   partialCheckoutBooking,
 } from "./service.server";
+
+/**
+ * An acting member who may write every booking, so the write rule asked under
+ * the booking lock comes down to the draft rule alone.
+ */
+const ADMIN_ACCESS = accessFor([OrganizationRoles.ADMIN]);
 
 const USER_ID = "user-1";
 const ORG_ID = "org-1";
@@ -231,6 +243,7 @@ const PROBES = {
     sliceOut: false,
     run: () =>
       checkoutBooking({
+        access: ADMIN_ACCESS,
         id: BOOKING_ID,
         organizationId: ORG_ID,
         hints: HINTS,
@@ -251,6 +264,7 @@ const PROBES = {
     sliceOut: false,
     run: () =>
       partialCheckoutBooking({
+        access: ADMIN_ACCESS,
         id: BOOKING_ID,
         organizationId: ORG_ID,
         assetIds: [ASSET_ID],
@@ -262,6 +276,7 @@ const PROBES = {
     sliceOut: false,
     run: () =>
       checkoutAssets({
+        access: ADMIN_ACCESS,
         formData: scanForm(),
         request: new Request("https://app.shelf.nu/"),
         bookingId: BOOKING_ID,
@@ -301,6 +316,7 @@ const PROBES = {
     sliceOut: false,
     run: () =>
       fulfilModelRequestsAndCheckout({
+        access: ADMIN_ACCESS,
         bookingId: BOOKING_ID,
         organizationId: ORG_ID,
         userId: USER_ID,

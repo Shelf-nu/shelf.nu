@@ -278,6 +278,7 @@ export async function action({ request }: ActionFunctionArgs) {
       lastName: user.lastName ?? "",
       displayName: user.displayName ?? null,
       userId: user.id,
+      access,
       assets: requestedAssets,
       organizationId,
     });

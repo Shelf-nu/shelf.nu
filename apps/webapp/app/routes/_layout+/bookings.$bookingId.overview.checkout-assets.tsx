@@ -465,6 +465,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       bookingId,
       organizationId,
       userId,
+      access,
       authSession,
       provenance: { surface: "web", method: "scanned" },
     });

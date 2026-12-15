@@ -250,6 +250,7 @@ export async function action({ request }: ActionFunctionArgs) {
       custodianTeamMemberId: custodian.id,
       tags: body.tags.map((id) => ({ id })),
       userId: user.id,
+      access,
       hints,
     });
 

@@ -732,6 +732,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         lastName: user?.lastName || "",
         displayName: user?.displayName ?? null,
         userId,
+        access,
         kitIds: removedKitIds,
         kits: removedKits.map((kit) => ({ id: kit.id, name: kit.name })),
         organizationId,

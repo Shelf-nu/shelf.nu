@@ -5,9 +5,11 @@
  * @see {@link file://./booked-quantity.server.ts}
  */
 
+import { OrganizationRoles } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { URL_SHAPED_VALUE, expectValueOnlyInTag } from "@helpers/note-tags";
+import { accessFor } from "@helpers/role-access";
 
 import { db } from "~/database/db.server";
 import { assertAssetQuantityAvailable } from "~/modules/asset/availability.server";
@@ -80,6 +82,7 @@ const SCOPE = {
   bookingId: "booking-1",
   organizationId: "org-1",
   actorUserId: "user-1",
+  actorAccess: accessFor([OrganizationRoles.ADMIN]),
   window: {
     from: new Date("2026-09-10T09:00:00.000Z"),
     to: new Date("2026-09-12T17:00:00.000Z"),
@@ -200,6 +203,26 @@ describe("setStandaloneBookedQuantities", () => {
 
     await expect(
       setStandaloneBookedQuantities({ ...SCOPE, changes: [change("a", 5)] })
+    ).rejects.toMatchObject({ status: 403 });
+    expect(tx.bookingAsset.update).not.toHaveBeenCalled();
+  });
+
+  it("refuses a restricted member who no longer holds the booking under the lock", async () => {
+    slicesHold({ "slice-a": { quantity: 2 } });
+    tx.$queryRaw.mockResolvedValue([
+      {
+        status: "RESERVED",
+        creatorId: "someone-else",
+        custodianUserId: "someone-else",
+      },
+    ]);
+
+    await expect(
+      setStandaloneBookedQuantities({
+        ...SCOPE,
+        actorAccess: accessFor([OrganizationRoles.BASE]),
+        changes: [change("a", 5)],
+      })
     ).rejects.toMatchObject({ status: 403 });
     expect(tx.bookingAsset.update).not.toHaveBeenCalled();
   });
