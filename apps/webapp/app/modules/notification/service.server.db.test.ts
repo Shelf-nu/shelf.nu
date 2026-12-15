@@ -78,7 +78,8 @@ describe.skipIf(!NOTIFICATION_TEST_DATABASE_URL)(
     it("has the unread index and none of the removed delivery columns", async () => {
       const indexes = await world.db.$queryRaw<{ indexname: string }[]>`
         SELECT indexname FROM pg_indexes
-        WHERE indexname IN (
+        WHERE schemaname = current_schema()
+          AND indexname IN (
           'Notification_unread_idx',
           'Notification_delivery_unchecked_idx',
           'RoleMention_bookingNoteId_role_key'
@@ -91,13 +92,15 @@ describe.skipIf(!NOTIFICATION_TEST_DATABASE_URL)(
       ]);
       const columns = await world.db.$queryRaw<{ column_name: string }[]>`
         SELECT column_name FROM information_schema.columns
-        WHERE table_name = 'Notification'
+        WHERE table_schema = current_schema()
+          AND table_name = 'Notification'
           AND column_name IN ('deliveryCheckedAt', 'emailClaimedAt')
       `;
       expect(columns).toEqual([]);
       const tables = await world.db.$queryRaw<{ table_name: string }[]>`
         SELECT table_name FROM information_schema.tables
-        WHERE table_name = 'MentionRateLimit'
+        WHERE table_schema = current_schema()
+          AND table_name = 'MentionRateLimit'
       `;
       expect(tables).toEqual([]);
     });
@@ -174,14 +177,21 @@ describe.skipIf(!NOTIFICATION_TEST_DATABASE_URL)(
           tx
         )
       );
+      // Read by id afterwards: a notification left behind by a missing
+      // cascade would no longer be reachable through its deleted mention.
+      const [, written] = await rowsFor(note.bookingNoteId);
+      const notificationIds = written.map(({ id }) => id);
+      expect(notificationIds).toHaveLength(2);
 
       await world.db.bookingNote.delete({ where: { id: note.bookingNoteId } });
 
-      const [mentions, notifications, roleMentions] = await rowsFor(
-        note.bookingNoteId
-      );
+      const [mentions, , roleMentions] = await rowsFor(note.bookingNoteId);
       expect(mentions).toEqual([]);
-      expect(notifications).toEqual([]);
+      expect(
+        await world.db.notification.findMany({
+          where: { id: { in: notificationIds } },
+        })
+      ).toEqual([]);
       expect(roleMentions).toEqual([]);
     });
   }

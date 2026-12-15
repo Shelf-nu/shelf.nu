@@ -263,11 +263,13 @@ export function useMentionMenu(
         to: selection.from,
         left: 0,
         top: 0,
+        caretTop: 0,
       };
       try {
         const coords = view.coordsAtPos(from);
         next.left = coords.left;
         next.top = coords.bottom + 6;
+        next.caretTop = coords.top;
       } catch {
         // Keep the top-left fallback when the position cannot be measured.
       }
@@ -357,6 +359,8 @@ export function useMentionMenu(
     (event: KeyboardEvent) => {
       const state = mentionStateRef.current;
       if (!state?.active) return false;
+      // Keys that confirm or move through an IME composition belong to it.
+      if (event.isComposing || event.keyCode === 229) return false;
 
       if (event.key === "Escape") {
         event.preventDefault();

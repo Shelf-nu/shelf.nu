@@ -531,6 +531,22 @@ export function flattenMentionChips(
   return changed ? Fragment.from(children) : fragment;
 }
 
+/**
+ * Whether content holds a mention chip anywhere, at any depth.
+ *
+ * @param fragment - The content to look through, such as a pasted slice's
+ * @returns `true` when at least one chip is in it
+ */
+export function fragmentHasMention(fragment: Fragment): boolean {
+  let found = false;
+  fragment.descendants((node) => {
+    if (found) return false;
+    if (node.type.name === MENTION_NODE_NAME) found = true;
+    return !found;
+  });
+  return found;
+}
+
 export function countRawBlocks(doc: ProseMirrorNode): number {
   let count = 0;
   doc.descendants((node) => {

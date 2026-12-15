@@ -135,6 +135,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       organizationId,
       cursor: searchParams.get("cursor"),
       perPage: cookie.perPage,
+      listedAt: new Date(listedAt),
     });
 
     const header: HeaderData = { title: "Notifications" };

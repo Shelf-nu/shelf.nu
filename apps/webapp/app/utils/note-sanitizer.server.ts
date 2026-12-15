@@ -189,7 +189,8 @@ function spaceMentionWords(text: string): string {
 /**
  * What the author typed literally, read left to right in one pass: a Markdown
  * backslash escape (a backslash before ASCII punctuation, captured as
- * `escaped`), a fenced code block (its fence captured as `fence`) or an inline
+ * `escaped`), a fenced code block (its fence, a run of three or more
+ * backticks closed by a run of the same length, captured as `fence`) or an inline
  * code span (its delimiter captured as `ticks`, its inside as `code`). One
  * pass is what keeps them apart: an escaped backtick is taken as an escape
  * before it can open or close a code span, and a backslash inside a code span
@@ -200,7 +201,7 @@ function spaceMentionWords(text: string): string {
  * runs: the editor stores `` a`b `` for the code "a`b".
  */
 const LITERAL_TEXT =
-  /\\(?<escaped>[!-/:-@[-`{-~])|(?<fence>```)[\s\S]*?```|(?<!`)(?<ticks>`+)(?!`)(?<code>[^\n]*?[^`\n])\k<ticks>(?!`)/g;
+  /\\(?<escaped>[!-/:-@[-`{-~])|(?<!`)(?<fence>`{3,})[\s\S]*?\k<fence>(?!`)|(?<!`)(?<ticks>`+)(?!`)(?<code>[^\n]*?[^`\n])\k<ticks>(?!`)/g;
 
 /** The named groups of one {@link LITERAL_TEXT} match. */
 type LiteralTextGroups = {
@@ -285,9 +286,11 @@ export const sanitizeNoteContent = (
       if (groups.code !== undefined) {
         return shieldPunctuation(unpadInlineCode(groups.code));
       }
+      // The cleanup removes three-backtick fences, so a longer fence is
+      // written as one before its inside is set aside.
       const fence = groups.fence ?? "";
       const inner = match.slice(fence.length, match.length - fence.length);
-      return `${fence}${shieldPunctuation(inner)}${fence}`;
+      return `\`\`\`${shieldPunctuation(inner)}\`\`\``;
     }
   );
   return spaceMentionWords(

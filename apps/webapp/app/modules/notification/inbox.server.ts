@@ -187,6 +187,10 @@ function mayReadBookingActivity({
  * @param args.cursor - The `cursor` search param, or nothing for the newest
  *   page. It only narrows the caller's own rows, so any value is safe.
  * @param args.perPage - Rows per page; out-of-range values use the default
+ * @param args.listedAt - Optional: only rows created at or before this time.
+ *   The page passes the same time to "Mark all as read", so every row the
+ *   list shows is one that marks, and a later arrival waits for the "New
+ *   notifications" button.
  * @returns The page; empty when the person is not a member of the workspace
  * @throws {ShelfError} If a database read fails
  */
@@ -195,11 +199,13 @@ export async function getNotificationInbox({
   organizationId,
   cursor: cursorParam,
   perPage: requestedPerPage,
+  listedAt,
 }: {
   userId: string;
   organizationId: string;
   cursor?: string | null;
   perPage: number;
+  listedAt?: Date;
 }): Promise<NotificationInboxPage> {
   const perPage =
     Number.isInteger(requestedPerPage) &&
@@ -226,7 +232,11 @@ export async function getNotificationInbox({
     });
     if (!membership) return empty;
 
-    const own = { recipientUserId: userId, organizationId };
+    const own = {
+      recipientUserId: userId,
+      organizationId,
+      ...(listedAt && { createdAt: { lte: listedAt } }),
+    };
     const [found, totalItems] = await Promise.all([
       db.notification.findMany({
         where: cursor

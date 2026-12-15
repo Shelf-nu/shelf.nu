@@ -127,7 +127,10 @@ beforeEach(() => {
   vi.mocked(loadBookingMentionContext).mockResolvedValue(
     authorContext(["ADMIN"]) as never
   );
-  vi.mocked(createMentionNotifications).mockResolvedValue([ALICE]);
+  // Everyone picked is still a member when the rows are written.
+  vi.mocked(createMentionNotifications).mockImplementation(
+    ({ mentionedUserIds }) => Promise.resolve([...mentionedUserIds])
+  );
   vi.mocked(createRoleMentions).mockResolvedValue([]);
   vi.mocked(queueMentionJobs).mockResolvedValue(true);
 });
@@ -334,6 +337,26 @@ describe("createBookingComment", () => {
     });
   });
 
+  it("refuses, and rolls back, a comment whose person left before the rows were written", async () => {
+    // Bob passed the picker check but is no longer a member at the write.
+    vi.mocked(createMentionNotifications).mockResolvedValue([ALICE]);
+    vi.mocked(getMentionNames).mockResolvedValue({ [BOB]: "Bob Example" });
+
+    await expect(
+      createBookingComment({
+        ...BASE,
+        content: "hi @[0] and @[1]",
+        mentionUserIds: [ALICE, BOB],
+      })
+    ).rejects.toMatchObject({
+      status: 400,
+      message:
+        "Bob Example can no longer be mentioned here. Reload to update the list.",
+    });
+    expect(announceMentions).not.toHaveBeenCalled();
+    expect(queueMentionJobs).not.toHaveBeenCalled();
+  });
+
   it("tells nobody and queues nothing when the transaction rolls back", async () => {
     vi.mocked(createMentionNotifications).mockRejectedValue(
       new Error("insert failed")
@@ -359,9 +382,34 @@ describe("createBookingComment", () => {
   });
 });
 
+/**
+ * An admin author on a booking every role may read, with one member holding
+ * each role a group can be: every role group is offered.
+ */
+function roleGroupContext() {
+  const context = authorContext(["ADMIN"]);
+  return {
+    ...context,
+    members: [
+      ...context.members,
+      { userId: "user-admin", roles: ["ADMIN"] },
+      { userId: "user-manager", roles: ["MANAGER"] },
+      { userId: "user-base", roles: ["BASE"] },
+      { userId: "user-self", roles: ["SELF_SERVICE"] },
+    ],
+    workspace: {
+      ...context.workspace,
+      selfServiceCanSeeBookings: true,
+      baseUserCanSeeBookings: true,
+    },
+  };
+}
+
 describe("createBookingComment with a role", () => {
   beforeEach(() => {
-    vi.mocked(createMentionNotifications).mockResolvedValue([]);
+    vi.mocked(loadBookingMentionContext).mockResolvedValue(
+      roleGroupContext() as never
+    );
     vi.mocked(createRoleMentions).mockResolvedValue([
       { id: "rm-1", role: "BASE" },
     ]);
@@ -413,6 +461,41 @@ describe("createBookingComment with a role", () => {
     });
 
     expect(mentionsIn(storedContent())).toHaveLength(MAX_MENTIONS_PER_NOTE + 1);
+  });
+
+  it("refuses a role the picker no longer offers, writing nothing", async () => {
+    const context = roleGroupContext();
+    vi.mocked(loadBookingMentionContext).mockResolvedValue({
+      ...context,
+      // The only manager has left the workspace.
+      members: context.members.filter(({ roles }) => roles[0] !== "MANAGER"),
+    } as never);
+
+    await expect(
+      createBookingComment({
+        ...BASE,
+        content: "ask @[0]",
+        mentionUserIds: ["role:MANAGER"],
+      })
+    ).rejects.toMatchObject({
+      status: 400,
+      message:
+        "Managers can no longer be mentioned here. Reload to update the list.",
+      additionalData: { [VALIDATION_ERROR]: { content: expect.anything() } },
+    });
+    expect(db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("reads only the author and the members holding a picked role", async () => {
+    await createBookingComment({
+      ...BASE,
+      content: "ask @[0]",
+      mentionUserIds: ["role:BASE"],
+    });
+
+    expect(loadBookingMentionContext).toHaveBeenCalledWith(
+      expect.objectContaining({ onlyRoles: ["BASE"] })
+    );
   });
 
   it("refuses the same role twice with a field error", async () => {

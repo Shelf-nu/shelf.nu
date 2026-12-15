@@ -58,6 +58,13 @@ describe("sanitizeNoteContent", () => {
     );
   });
 
+  it("keeps a fenced block that holds a three-backtick line, written between four-backtick fences", () => {
+    expect(sanitize("````\n```\n````")).toBe("```");
+    expect(sanitize("````\n```\n@[0] *text*\n```\n````")).toBe(
+      "```\n@[0] *text*\n```"
+    );
+  });
+
   it("keeps code that holds a backtick, written between longer delimiters", () => {
     // The editor stores the code "a`*b*" padded, between two-backtick runs.
     expect(sanitize("run `` a`*b* `` now")).toBe("run a`*b* now");

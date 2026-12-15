@@ -51,7 +51,8 @@ export const FAN_OUT_BATCH_SIZE = 500;
  *
  * @param job - The role mention and its workspace
  * @returns How many people this run wrote a notification for
- * @throws When a database read or write fails, so pg-boss retries
+ * @throws When a database read or write fails, or its email job cannot be
+ *   queued, so pg-boss retries
  */
 export async function fanOutRoleMention({
   roleMentionId,
@@ -128,13 +129,22 @@ export async function fanOutRoleMention({
   // Queued whenever the role reaches someone, not only when this run wrote
   // rows: a retry after the writes must still queue it. A second job for the
   // same rows finds them already emailed and sends nothing.
+  // A failure to queue it fails the job, so the retry queues it again.
   if (userIds.length > 0) {
-    await queueMentionJobs([
+    const queuedEmail = await queueMentionJobs([
       mentionEmailJob(
         { organizationId, bookingNoteId, roleMentionId },
         createdAt
       ),
     ]);
+    if (!queuedEmail) {
+      throw new ShelfError({
+        cause: null,
+        message: "The email for a role mention could not be queued.",
+        additionalData: { organizationId, roleMentionId },
+        label: "Notification",
+      });
+    }
   }
   Logger.info("notification.fan-out done", {
     organizationId,

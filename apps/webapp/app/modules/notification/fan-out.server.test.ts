@@ -75,6 +75,7 @@ function members(count: number) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(queueMentionJobs).mockResolvedValue(true);
   vi.mocked(db.roleMention.findFirst).mockResolvedValue(ROLE_MENTION as never);
   vi.mocked(db.organization.findUnique).mockResolvedValue(
     ALL_TOGGLES_OFF as never
@@ -201,6 +202,14 @@ describe("fanOutRoleMention", () => {
     const [[{ recipientUserIds }]] = vi.mocked(announceMentions).mock.calls;
     expect(recipientUserIds).toEqual([]);
     expect(queueMentionJobs).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails, for a retry, when its email job cannot be queued", async () => {
+    vi.mocked(queueMentionJobs).mockResolvedValue(false);
+
+    await expect(
+      fanOutRoleMention({ roleMentionId: "rm-1", organizationId: ORG })
+    ).rejects.toThrow("The email for a role mention could not be queued.");
   });
 
   it("does nothing when the comment was deleted", async () => {

@@ -68,7 +68,8 @@ export interface MentionCandidate {
   name: string;
   /**
    * More words the entry is found by, never shown: a person's first and last
-   * name, username and workspace name, a role's singular label.
+   * name, username and workspace name (only for an author who may open team
+   * member pages), a role's singular label.
    */
   terms?: readonly string[];
   /** A role group's secondary line. */
@@ -87,6 +88,11 @@ export interface MentionState {
   /** Viewport coordinates of the menu's top-left corner. */
   left: number;
   top: number;
+  /**
+   * Viewport y of the top of the caret's line, so the menu can open above
+   * it when there is no room below.
+   */
+  caretTop: number;
 }
 
 /**

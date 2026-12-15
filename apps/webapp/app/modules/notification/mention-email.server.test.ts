@@ -313,6 +313,25 @@ describe("deliverMentionEmail", () => {
     });
   });
 
+  it("throws, for a retry, when the next run cannot be queued, after handling this run's recipients", async () => {
+    const waiting = Array.from(
+      { length: MAX_RECIPIENTS_PER_EMAIL_JOB + 1 },
+      (_, n) => ({
+        recipientUserId: `user-${String(n).padStart(3, "0")}`,
+        authorUserId: "user-author",
+      })
+    );
+    arrange({ waiting, rows: [] });
+    vi.mocked(queueMentionJobs).mockResolvedValueOnce(false);
+
+    await expect(deliverMentionEmail(JOB, RUNS)).rejects.toThrow(
+      "A mention email could not be queued."
+    );
+    expect(checkNotificationDelivery).toHaveBeenCalledTimes(
+      MAX_RECIPIENTS_PER_EMAIL_JOB
+    );
+  });
+
   it("starts after the given recipient on a follow-on run", async () => {
     arrange();
 

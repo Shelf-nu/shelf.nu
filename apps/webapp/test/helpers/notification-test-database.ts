@@ -68,43 +68,68 @@ export async function setUpNotificationTestWorld(
     base2: "",
     outsider: "",
   };
-  for (const key of Object.keys(users) as (keyof NotificationTestUsers)[]) {
-    const user = await db.user.create({
-      data: {
-        email: `zz-${key}-${stamp}@example.com`,
-        firstName: `ZZ ${key}`,
-        lastName: "Test",
-      },
-    });
-    users[key] = user.id;
+  let organizationId = "";
+  let bookingId = "";
+
+  /** Deletes whatever this world has created so far. */
+  async function removeFixture() {
+    if (organizationId) {
+      await db.organization.delete({ where: { id: organizationId } });
+      await db.$executeRawUnsafe(
+        `DROP SEQUENCE IF EXISTS "org_${organizationId}_asset_sequence"`
+      );
+    }
+    const userIds = Object.values(users).filter(Boolean);
+    if (userIds.length > 0) {
+      await db.user.deleteMany({ where: { id: { in: userIds } } });
+    }
   }
 
-  const organization = await db.organization.create({
-    data: { name: `ZZ Test ${stamp}`, userId: users.author, type: "TEAM" },
-  });
-  const organizationId = organization.id;
-  await db.userOrganization.createMany({
-    data: [
-      { userId: users.author, organizationId, roles: ["OWNER"] },
-      { userId: users.admin, organizationId, roles: ["ADMIN"] },
-      { userId: users.manager, organizationId, roles: ["MANAGER"] },
-      { userId: users.base, organizationId, roles: ["BASE"] },
-      { userId: users.base2, organizationId, roles: ["BASE"] },
-    ],
-    skipDuplicates: true,
-  });
+  // A setup that fails half way removes what it made before rethrowing: the
+  // caller has no world to clean up yet.
+  try {
+    for (const key of Object.keys(users) as (keyof NotificationTestUsers)[]) {
+      const user = await db.user.create({
+        data: {
+          email: `zz-${key}-${stamp}@example.com`,
+          firstName: `ZZ ${key}`,
+          lastName: "Test",
+        },
+      });
+      users[key] = user.id;
+    }
 
-  const booking = await db.booking.create({
-    data: {
-      name: `ZZ Test booking ${stamp}`,
-      status: "RESERVED",
-      creatorId: users.author,
-      organizationId,
-      from: new Date("2030-01-01T09:00:00Z"),
-      to: new Date("2030-01-02T09:00:00Z"),
-    },
-  });
-  const bookingId = booking.id;
+    const organization = await db.organization.create({
+      data: { name: `ZZ Test ${stamp}`, userId: users.author, type: "TEAM" },
+    });
+    organizationId = organization.id;
+    await db.userOrganization.createMany({
+      data: [
+        { userId: users.author, organizationId, roles: ["OWNER"] },
+        { userId: users.admin, organizationId, roles: ["ADMIN"] },
+        { userId: users.manager, organizationId, roles: ["MANAGER"] },
+        { userId: users.base, organizationId, roles: ["BASE"] },
+        { userId: users.base2, organizationId, roles: ["BASE"] },
+      ],
+      skipDuplicates: true,
+    });
+
+    const booking = await db.booking.create({
+      data: {
+        name: `ZZ Test booking ${stamp}`,
+        status: "RESERVED",
+        creatorId: users.author,
+        organizationId,
+        from: new Date("2030-01-01T09:00:00Z"),
+        to: new Date("2030-01-02T09:00:00Z"),
+      },
+    });
+    bookingId = booking.id;
+  } catch (error) {
+    await removeFixture().catch(() => {});
+    await db.$disconnect();
+    throw error;
+  }
 
   return {
     db,
@@ -118,13 +143,7 @@ export async function setUpNotificationTestWorld(
       return { bookingNoteId: note.id, bookingId };
     },
     async cleanUp() {
-      await db.organization.delete({ where: { id: organizationId } });
-      await db.$executeRawUnsafe(
-        `DROP SEQUENCE IF EXISTS "org_${organizationId}_asset_sequence"`
-      );
-      await db.user.deleteMany({
-        where: { id: { in: Object.values(users) } },
-      });
+      await removeFixture();
       await db.$disconnect();
     },
   };

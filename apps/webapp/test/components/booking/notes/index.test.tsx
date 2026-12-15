@@ -2,7 +2,7 @@ import { StrictMode } from "react";
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { BookingNotes } from "~/components/booking/notes";
+import { BookingNotes, mergeMentionNames } from "~/components/booking/notes";
 import { useFetcher, useLoaderData } from "react-router";
 
 // why: supplying deterministic Remix hooks for BookingNotes component rendering
@@ -224,6 +224,31 @@ describe("BookingNotes", () => {
       render(<BookingNotes />);
 
       expect(scrollIntoView).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe("mergeMentionNames", () => {
+  it("counts someone picked as a member until the loader names them", () => {
+    expect(
+      mergeMentionNames({
+        picked: { "user-new": "New Person" },
+        names: {},
+        memberIds: [],
+      })
+    ).toEqual({ names: { "user-new": "New Person" }, memberIds: ["user-new"] });
+  });
+
+  it("lets the loader decide once it has answered, so someone who left is not linked", () => {
+    expect(
+      mergeMentionNames({
+        picked: { "user-left": "Left Person", "user-sam": "Sam" },
+        names: { "user-left": "Former member", "user-sam": "Sam" },
+        memberIds: ["user-sam"],
+      })
+    ).toEqual({
+      names: { "user-left": "Former member", "user-sam": "Sam" },
+      memberIds: ["user-sam"],
     });
   });
 });

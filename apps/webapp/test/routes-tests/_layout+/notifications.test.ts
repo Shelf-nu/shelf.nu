@@ -99,9 +99,12 @@ describe("notifications page loader", () => {
   it("reads the caller's own rows in their current workspace, and writes nothing", async () => {
     const response = await load();
 
+    // Only rows created by the time the list was read, the same cutoff
+    // "Mark all as read" uses.
+    const listedAt = new Date(response.data.listedAt as number);
     expect(db.notification.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: own,
+        where: { ...own, createdAt: { lte: listedAt } },
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       })
     );
@@ -126,6 +129,7 @@ describe("notifications page loader", () => {
       expect.objectContaining({
         where: {
           ...own,
+          createdAt: { lte: new Date(response.data.listedAt as number) },
           OR: [
             { createdAt: { lt: after.createdAt } },
             { createdAt: after.createdAt, id: { lt: "n-5" } },

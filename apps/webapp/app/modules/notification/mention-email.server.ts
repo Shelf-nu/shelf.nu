@@ -74,7 +74,8 @@ type PendingMention = {
  * @param job - The comment, its workspace, and the role mention if any
  * @param now - The time of the run
  * @returns How many emails were queued
- * @throws {ShelfError} When an email could not be rendered or queued, after
+ * @throws {ShelfError} When an email could not be rendered or queued, or the
+ *   next run could not be queued, after
  *   the other recipients were handled, so pg-boss retries
  */
 export async function deliverMentionEmail(
@@ -117,18 +118,21 @@ export async function deliverMentionEmail(
   }
   // More recipients than one run handles: queue the next run for them now,
   // so a role of any size is emailed in bounded steps.
+  // A next run that could not be queued fails this one (after it has done
+  // its own recipients), so the job is retried and queues it again.
+  let failure: unknown = null;
   const last = thisRun[thisRun.length - 1];
   if (waiting.length > MAX_RECIPIENTS_PER_EMAIL_JOB && last) {
-    await queueMentionJobs([
+    const queuedNext = await queueMentionJobs([
       mentionEmailJob(
         { ...job, afterRecipientUserId: last.recipientUserId },
         new Date(now.getTime() - MENTION_EMAIL_DELAY_SECONDS * 1000)
       ),
     ]);
+    if (!queuedNext) failure = new Error("The next email run was not queued.");
   }
 
   let queued = 0;
-  let failure: unknown = null;
   for (const [recipientUserId, authorUserId] of recipients) {
     try {
       if (

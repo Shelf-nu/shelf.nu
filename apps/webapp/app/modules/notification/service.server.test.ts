@@ -1154,14 +1154,11 @@ describe("getBookingMentionPicker", () => {
       authorUserId: AUTHOR,
     });
 
-    // No legal name behind a display name, and no username.
+    // Only the display name: no legal name, no username, and not the team
+    // member name, which can hold the legal name.
     expect(picker.users).toEqual([
       { id: "user-sam", name: "Sam", terms: ["Sam"] },
-      {
-        id: "user-zoe",
-        name: "Zoe Example",
-        terms: ["Zoe Example", "Zo from Stores"],
-      },
+      { id: "user-zoe", name: "Zoe Example", terms: ["Zoe Example"] },
     ]);
   });
 

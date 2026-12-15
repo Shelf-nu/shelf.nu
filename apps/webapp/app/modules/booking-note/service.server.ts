@@ -1,7 +1,10 @@
 import type { Booking, BookingNote, Prisma, User } from "@prisma/client";
 import { db } from "~/database/db.server";
 import { prepareNotificationsRemovedAnnouncement } from "~/modules/notification/live-update.server";
-import { canMentionRoles } from "~/modules/notification/mention-eligibility.server";
+import {
+  canMentionRoles,
+  listOfferedRoleGroups,
+} from "~/modules/notification/mention-eligibility.server";
 import {
   announceMentions,
   createMentionNotifications,
@@ -18,13 +21,16 @@ import {
   buildNoteContentWithMentions,
   isMentionUserId,
   mentionRoleFromPick,
+  mentionRoleLabel,
   TOO_MANY_MENTIONS_MESSAGE,
 } from "~/utils/mention-markdoc";
+import type { MentionRole } from "~/utils/mention-markdoc";
 import {
   PermissionAction,
   PermissionEntity,
   roleHasPermission,
 } from "~/utils/permissions/permission.data";
+import { mentionableRoleGroups } from "~/utils/permissions/role-access";
 
 const label = "Booking";
 
@@ -286,7 +292,7 @@ export async function createBookingComment({
     ),
   ];
 
-  const [allowedUserIds, mayMentionRoles] = await Promise.all([
+  const [allowedUserIds, roleAnswer] = await Promise.all([
     candidateUserIds.length > 0
       ? getBookingMentionPickerUserIds({
           organizationId,
@@ -296,16 +302,33 @@ export async function createBookingComment({
         })
       : Promise.resolve([]),
     pickedRoles.length > 0
-      ? authorMayMentionRoles({ organizationId, bookingId, userId })
-      : Promise.resolve(false),
+      ? offeredRolesFor({ organizationId, bookingId, userId, pickedRoles })
+      : Promise.resolve(null),
   ]);
 
-  if (pickedRoles.length > 0 && !mayMentionRoles) {
+  if (pickedRoles.length > 0 && !roleAnswer?.mayMentionRoles) {
     throw mentionFieldError(ROLE_MENTION_NOT_ALLOWED_MESSAGE, {
       userId,
       bookingId,
       organizationId,
     });
+  }
+  // A role chip the picker no longer offers (its group reaches nobody here
+  // any more) is refused like a stale person chip, rather than stored as a
+  // mention that notifies nobody. A role that is never a group (the owner)
+  // is left to the build below, which keeps it as text.
+  const offeredRoles = roleAnswer?.offered ?? [];
+  const groupRoles = mentionableRoleGroups();
+  const refusedRoles = pickedRoles.filter(
+    (role) => groupRoles.includes(role) && !offeredRoles.includes(role)
+  );
+  if (refusedRoles.length > 0) {
+    throw mentionFieldError(
+      `${joinNames(
+        refusedRoles.map(mentionRoleLabel)
+      )} can no longer be mentioned here. Reload to update the list.`,
+      { userId, bookingId, organizationId, refusedRoles }
+    );
   }
 
   // A chip for someone the picker no longer offers (the list was loaded a
@@ -315,28 +338,11 @@ export async function createBookingComment({
     (id) => !allowedUserIds.includes(id)
   );
   if (refusedUserIds.length > 0) {
-    // Names go only to an author who may already read them on the team
-    // member pages; anyone else could otherwise learn a member's name from
-    // an id sent by hand.
-    const named = await authorMayReadProfiles({
+    throw await staleChipError({
       organizationId,
       bookingId,
       userId,
-    });
-    const names = named
-      ? await getMentionNames({ organizationId, userIds: refusedUserIds })
-      : null;
-    throw new ShelfError({
-      cause: null,
-      message: names
-        ? `${joinNames(
-            refusedUserIds.map((id) => names[id])
-          )} can no longer be mentioned here. Reload to update the list.`
-        : "Someone in this comment can no longer be mentioned here. Reload to update the list.",
-      additionalData: { userId, bookingId, organizationId, refusedUserIds },
-      label,
-      status: 400,
-      shouldBeCaptured: false,
+      refusedUserIds,
     });
   }
 
@@ -344,7 +350,7 @@ export async function createBookingComment({
     content,
     mentionUserIds,
     allowedUserIds,
-    allowedRoles: mayMentionRoles ? pickedRoles : [],
+    allowedRoles: offeredRoles,
   });
   if (!built.ok) {
     throw mentionFieldError(built.message, {
@@ -375,6 +381,20 @@ export async function createBookingComment({
                 tx
               )
             : [];
+        // Someone who left the workspace between the check above and this
+        // write gets no row; the comment is refused (and rolled back) rather
+        // than stored with a chip that notified nobody.
+        const missedUserIds = built.mentionedUserIds.filter(
+          (id) => !recipientUserIds.includes(id)
+        );
+        if (missedUserIds.length > 0) {
+          throw await staleChipError({
+            organizationId,
+            bookingId,
+            userId,
+            refusedUserIds: missedUserIds,
+          });
+        }
         const roleMentions = await createRoleMentions(
           {
             organizationId,
@@ -485,28 +505,81 @@ async function authorMayReadProfiles({
 }
 
 /**
- * Whether the author may mention roles on this booking (`canMentionRoles`).
+ * What the author may do with the role chips they picked on this booking:
+ * whether they may mention roles at all (`canMentionRoles`), and which of the
+ * picked roles the picker still offers (`listOfferedRoleGroups`). Only the
+ * author and the members holding a picked role are read.
  *
- * @returns `false` when the booking or the author is not in the workspace
+ * @param args.pickedRoles - The roles the submitted chips name
+ * @returns `null` when the booking or the author is not in the workspace
  * @throws {ShelfError} If a database read fails
  */
-async function authorMayMentionRoles({
+async function offeredRolesFor({
   organizationId,
   bookingId,
   userId,
+  pickedRoles,
 }: {
   organizationId: string;
   bookingId: string;
   userId: string;
-}): Promise<boolean> {
+  pickedRoles: readonly MentionRole[];
+}): Promise<{ mayMentionRoles: boolean; offered: MentionRole[] } | null> {
   const context = await loadBookingMentionContext({
     organizationId,
     bookingId,
     authorUserId: userId,
-    candidateUserIds: [],
     withCommentAuthors: false,
+    onlyRoles: pickedRoles,
   });
-  return context ? canMentionRoles(context) : false;
+  if (!context) return null;
+  const offered = listOfferedRoleGroups(context);
+  return {
+    mayMentionRoles: canMentionRoles(context),
+    offered: pickedRoles.filter((role) => offered.includes(role)),
+  };
+}
+
+/**
+ * The refusal for chips naming people who can no longer be mentioned. Names
+ * go only to an author who may already read them on the team member pages;
+ * anyone else could otherwise learn a member's name from an id sent by hand.
+ *
+ * @param args.refusedUserIds - The people who can no longer be mentioned
+ * @returns The 400 error to throw
+ * @throws {ShelfError} If a database read fails
+ */
+async function staleChipError({
+  organizationId,
+  bookingId,
+  userId,
+  refusedUserIds,
+}: {
+  organizationId: string;
+  bookingId: string;
+  userId: string;
+  refusedUserIds: readonly string[];
+}): Promise<ShelfError> {
+  const named = await authorMayReadProfiles({
+    organizationId,
+    bookingId,
+    userId,
+  });
+  const names = named
+    ? await getMentionNames({ organizationId, userIds: [...refusedUserIds] })
+    : null;
+  return new ShelfError({
+    cause: null,
+    message: names
+      ? `${joinNames(
+          refusedUserIds.map((id) => names[id])
+        )} can no longer be mentioned here. Reload to update the list.`
+      : "Someone in this comment can no longer be mentioned here. Reload to update the list.",
+    additionalData: { userId, bookingId, organizationId, refusedUserIds },
+    label,
+    status: 400,
+    shouldBeCaptured: false,
+  });
 }
 
 /**

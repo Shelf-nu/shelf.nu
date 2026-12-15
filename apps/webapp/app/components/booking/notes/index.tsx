@@ -66,20 +66,53 @@ function optimisticNoteContent(formData: FormData): string {
 const noteAuthorName = (note: NoteWithUser) =>
   note.user ? resolveUserDisplayName(note.user) : "Unknown";
 
+/**
+ * The names and members the comments render mention chips with: the
+ * loader's answer, plus the people picked in the editor on this visit that it
+ * has not answered for yet. Someone picked counts as a member until the
+ * loader names them; from then on its answer decides, so someone who left is
+ * no longer linked.
+ *
+ * @param args.picked - Names of people picked in the editor, by user id
+ * @param args.names - The loader's names, by user id
+ * @param args.memberIds - The loader's current members
+ * @returns The names and member ids to render with
+ */
+export function mergeMentionNames({
+  picked,
+  names,
+  memberIds,
+}: {
+  picked: Record<string, string>;
+  names: Record<string, string>;
+  memberIds: readonly string[];
+}): { names: Record<string, string>; memberIds: string[] } {
+  return {
+    names: { ...picked, ...names },
+    memberIds: [
+      ...new Set([
+        ...Object.keys(picked).filter((id) => !Object.hasOwn(names, id)),
+        ...memberIds,
+      ]),
+    ],
+  };
+}
+
 export const BookingNotes = () => {
   const { booking, linkTitles, mentionNames, mentionMemberIds } =
     useLoaderData<typeof loader>();
   // Names of people picked in the editor on this visit: a comment still being
   // saved mentions people the loader has not answered for yet. The picker
-  // offers current members only, so they count as members until it answers.
+  // offers current members only, so they count as members until it answers;
+  // once it has, its answer decides (someone who left is no longer linked).
   const pickedMentionNames = useAtomValue(pickedMentionNamesAtom);
   const allMentionNames = useMemo(
-    () => ({
-      names: { ...pickedMentionNames, ...mentionNames },
-      memberIds: [
-        ...new Set([...Object.keys(pickedMentionNames), ...mentionMemberIds]),
-      ],
-    }),
+    () =>
+      mergeMentionNames({
+        picked: pickedMentionNames,
+        names: mentionNames,
+        memberIds: mentionMemberIds,
+      }),
     [pickedMentionNames, mentionNames, mentionMemberIds]
   );
 

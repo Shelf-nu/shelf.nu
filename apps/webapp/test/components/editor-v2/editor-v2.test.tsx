@@ -808,4 +808,41 @@ describe("EditorV2 accessibility", () => {
       "text:@Name user-not-offered",
     ]);
   });
+
+  /** Whether the editor's paste handler takes over a paste of this slice. */
+  function handledAsMarkdown(
+    view: Awaited<ReturnType<typeof renderEditor>>["view"],
+    slice: Slice,
+    text: string
+  ) {
+    const event = {
+      clipboardData: { getData: () => text },
+    } as unknown as ClipboardEvent;
+    return Boolean(
+      view.someProp("handlePaste", (handle) => handle(view, event, slice))
+    );
+  }
+
+  it("inserts a copied slice holding a chip as it is, even when its text reads as Markdown", async () => {
+    const { view } = await renderEditor({ mentions: MENTIONS });
+    const schema = createEditorSchema();
+    const withChip = new Slice(
+      Fragment.from(
+        schema.node("paragraph", null, [
+          schema.text("**bold** "),
+          schema.nodes[MENTION_NODE_NAME].create({ id: SAM.id, name: "Sam" }),
+        ])
+      ),
+      0,
+      0
+    );
+    const plain = new Slice(
+      Fragment.from(schema.node("paragraph", null, [schema.text("**bold**")])),
+      0,
+      0
+    );
+
+    expect(handledAsMarkdown(view, withChip, "**bold** @Sam")).toBe(false);
+    expect(handledAsMarkdown(view, plain, "**bold**")).toBe(true);
+  });
 });

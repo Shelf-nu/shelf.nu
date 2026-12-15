@@ -1026,6 +1026,8 @@ export async function getBookingMentionPickerUserIds({
  * @param args.candidateUserIds - Optional: only read these members
  * @param args.withCommentAuthors - Also read who commented on the booking
  * @param args.onlyRole - Optional: only read members holding this role
+ * @param args.onlyRoles - Optional: only read members holding one of these
+ *   roles (and the author)
  * @returns `null` when the booking or the author is not in the workspace
  * @throws {ShelfError} If a database read fails
  */
@@ -1036,6 +1038,7 @@ export async function loadBookingMentionContext({
   candidateUserIds,
   withCommentAuthors,
   onlyRole,
+  onlyRoles,
 }: {
   organizationId: string;
   bookingId: string;
@@ -1047,6 +1050,8 @@ export async function loadBookingMentionContext({
    * mention in a big workspace never loads the other members.
    */
   onlyRole?: OrganizationRole;
+  /** Like `onlyRole`, for several roles at once. */
+  onlyRoles?: readonly OrganizationRole[];
 }) {
   try {
     const [workspace, booking, memberships, comments] = await Promise.all([
@@ -1066,6 +1071,12 @@ export async function loadBookingMentionContext({
           }),
           ...(onlyRole && {
             OR: [{ userId: authorUserId }, { roles: { has: onlyRole } }],
+          }),
+          ...(onlyRoles && {
+            OR: [
+              { userId: authorUserId },
+              { roles: { hasSome: [...onlyRoles] } },
+            ],
           }),
         },
         select: { userId: true, roles: true },
@@ -1115,12 +1126,12 @@ export type MentionPickerUser = {
   name: string;
   /**
    * The words the picker matches what the author types against, never shown.
-   * Always the display name and the name the workspace knows them by
-   * (`TeamMember.name`). For an author who may open team member pages
-   * (`teamMemberProfile: read`), also the first name, last name, both
-   * together and the username, which those pages already show them. Any
-   * other author only gets names they can already see, so the response never
-   * reveals a legal name behind a display name.
+   * Always the display name. For an author who may open team member pages
+   * (`teamMemberProfile: read`), also the name the workspace knows them by
+   * (`TeamMember.name`, which can hold the legal name), the first name, last
+   * name, both together and the username, which those pages already show
+   * them. Any other author gets only the display name, so the response never
+   * reveals a legal name behind it.
    */
   terms: string[];
 };
@@ -1172,8 +1183,9 @@ export async function getBookingMentionPicker(args: {
   if (!context) return { users: [], roles: [] };
 
   const userIds = listMentionableUserIds(context);
-  // Legal names and usernames go out only to an author who may already read
-  // them on the team member pages.
+  // Every name but the display name (legal names, usernames, and the
+  // workspace's team member name, which can hold the legal name) goes out
+  // only to an author who may already read them on the team member pages.
   const mayReadProfiles = roleHasPermission({
     roles: context.author.roles,
     entity: PermissionEntity.teamMemberProfile,
@@ -1221,9 +1233,14 @@ export async function getBookingMentionPicker(args: {
           ...new Set(
             [
               name,
-              ...user.teamMembers.map((member) => member.name),
               ...(mayReadProfiles
-                ? [user.firstName, user.lastName, fullName, user.username]
+                ? [
+                    ...user.teamMembers.map((member) => member.name),
+                    user.firstName,
+                    user.lastName,
+                    fullName,
+                    user.username,
+                  ]
                 : []),
             ].flatMap((term) => {
               const trimmed = term?.trim();

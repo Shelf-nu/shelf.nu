@@ -45,11 +45,13 @@ export const MENTION_PLACEHOLDER_HINT = ", type @ to mention someone";
 export const NOTE_MENTIONS_FIELD = "mentions";
 
 /**
- * The most entries the mention field may carry. One entry per placeholder
- * number, and a number the text holds as typed text keeps an empty entry, so
- * this is above the mentions a comment can hold; it only bounds the input.
+ * The most entries the mention field may carry: one per placeholder number,
+ * and a number the text holds as typed text keeps an empty entry. The editor
+ * gives a chip the lowest number nobody typed, and a note's length limit
+ * leaves room for fewer than 1,000 typed placeholders, so every number it
+ * can give is below this. It only bounds the input.
  */
-const MAX_MENTION_ENTRIES = 100;
+const MAX_MENTION_ENTRIES = 1000;
 
 /** The longest entry: a user id (64) or `role:<role>`. */
 const MAX_MENTION_ENTRY_LENGTH = 64;
@@ -185,13 +187,14 @@ export function MarkdownNoteForm({
   // refuse a note, and the author's text (and chips) must still be there to
   // fix. A refusal keeps it open with the server's message. With mentions the
   // picker also loads its list again, since a refused mention means the list
-  // it offered was out of date.
+  // it offered was out of date; `fetcher.data` is a dependency so a second
+  // refusal in a row loads it again too.
   useEffect(() => {
     if (outcome.status === "accepted") setIsEditing(false);
     if (outcome.status === "rejected" && mentionsApi) {
       forgetMentionCandidates(mentionsApi);
     }
-  }, [mentionsApi, outcome.status, setIsEditing]);
+  }, [mentionsApi, outcome.status, setIsEditing, fetcher.data]);
 
   // Combine refs for both Zorm and our form state
   const combinedFormRef = useCallback(

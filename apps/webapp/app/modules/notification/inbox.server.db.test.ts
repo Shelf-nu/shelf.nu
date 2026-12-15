@@ -17,7 +17,15 @@
  *
  * @see {@link file://./inbox.server.ts}
  */
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 // Types only: the modules are imported inside `beforeAll`, once the database
 // URL points at the real database.
 import type * as DbModule from "~/database/db.server";
@@ -131,13 +139,15 @@ describe.skipIf(!DATABASE_URL)("notification inbox (real database)", () => {
   const read = (
     organizationId: string,
     cursor: string | null = null,
-    perPage = 20
+    perPage = 20,
+    listedAt?: Date
   ) =>
     inbox.getNotificationInbox({
       userId: users.reader,
       organizationId,
       cursor,
       perPage,
+      listedAt,
     });
 
   /** Every row id, page by page of `perPage`, following the cursors. */
@@ -170,6 +180,34 @@ describe.skipIf(!DATABASE_URL)("notification inbox (real database)", () => {
     await createUser("other");
     await createWorkspace("main");
     await createWorkspace("second");
+  }, 120_000);
+
+  // Every test starts from the same rows and memberships: the comments (and,
+  // by cascade, their mentions and notifications) are written again, and the
+  // reader is an admin in both workspaces.
+  beforeEach(async () => {
+    await db.bookingNote.deleteMany({
+      where: { bookingId: { in: Object.values(bookings) } },
+    });
+    await db.userOrganization.updateMany({
+      where: {
+        userId: users.reader,
+        organizationId: { in: Object.values(orgs) },
+      },
+      data: { roles: ["ADMIN"] },
+    });
+    const inSecond = await db.userOrganization.findFirst({
+      where: { userId: users.reader, organizationId: orgs.second },
+    });
+    if (!inSecond) {
+      await db.userOrganization.create({
+        data: {
+          userId: users.reader,
+          organizationId: orgs.second,
+          roles: ["ADMIN"],
+        },
+      });
+    }
 
     // Three for the reader in the main workspace, one for someone else there,
     // one for the reader in the second workspace.
@@ -177,7 +215,7 @@ describe.skipIf(!DATABASE_URL)("notification inbox (real database)", () => {
     await mention("main", [users.reader], "ZZ second");
     await mention("main", [users.reader, users.other], "ZZ third");
     await mention("second", [users.reader], "ZZ elsewhere");
-  }, 120_000);
+  }, 60_000);
 
   afterAll(async () => {
     if (!db) return;
@@ -301,11 +339,6 @@ describe.skipIf(!DATABASE_URL)("notification inbox (real database)", () => {
           item.groupName === null
       )
     ).toBe(true);
-
-    await db.userOrganization.updateMany({
-      where: { userId: users.reader, organizationId: orgs.main },
-      data: { roles: ["ADMIN"] },
-    });
   });
 
   it("marks all the reader's rows in the workspace read, and nobody else's", async () => {
@@ -315,31 +348,40 @@ describe.skipIf(!DATABASE_URL)("notification inbox (real database)", () => {
       listedAt: new Date(),
     });
 
-    expect(marked).toBe(2);
+    expect(marked).toBe(3);
     expect(await unread(orgs.main)).toBe(0);
     expect(await unread(orgs.main, users.other)).toBe(1);
     expect(await unread(orgs.second)).toBe(1);
   });
 
-  it("leaves a row created after the list was read unread", async () => {
-    // The reader's list was read before this mention arrived.
+  it("neither lists nor marks a row created after the list was read", async () => {
+    // The seeded rows were listed and read; the reader's next list was read
+    // a minute before one more mention arrived.
+    await inbox.markAllNotificationsRead({
+      userId: users.reader,
+      organizationId: orgs.main,
+      listedAt: new Date(),
+    });
     const listedAt = new Date(Date.now() - 60_000);
+    await db.notification.updateMany({
+      where: { recipientUserId: users.reader, organizationId: orgs.main },
+      data: { createdAt: new Date(listedAt.getTime() - 60_000) },
+    });
     await mention("main", [users.reader], "ZZ arrives after the list");
 
+    const page = await read(orgs.main, null, 20, listedAt);
     const marked = await inbox.markAllNotificationsRead({
       userId: users.reader,
       organizationId: orgs.main,
       listedAt,
     });
 
+    expect(page.items.map((item) => item.excerpt)).not.toContain(
+      "ZZ arrives after the list"
+    );
+    expect(page.totalItems).toBe(3);
     expect(marked).toBe(0);
     expect(await unread(orgs.main)).toBe(1);
-
-    await inbox.markAllNotificationsRead({
-      userId: users.reader,
-      organizationId: orgs.main,
-      listedAt: new Date(),
-    });
   });
 
   it("shows nothing and counts nothing for a workspace the reader left", async () => {

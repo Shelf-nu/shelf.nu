@@ -8,6 +8,7 @@ import { EditorView } from "prosemirror-view";
 import {
   countRawBlocks,
   flattenMentionChips,
+  fragmentHasMention,
   parseMarkdoc,
   serializeEditorDocument,
   serializeMarkdoc,
@@ -235,9 +236,13 @@ export function useEditorView(
           ? slice
           : new Slice(content, slice.openStart, slice.openEnd);
       },
-      handlePaste: (view, event) => {
+      handlePaste: (view, event, pasted) => {
         const text = event.clipboardData?.getData("text/plain");
         if (!text) return false;
+        // A slice that holds a mention chip came from an editor: insert it as
+        // it is, so the chip keeps its person. Reparsing its plain text would
+        // turn the chip into "@Name".
+        if (fragmentHasMention(pasted.content)) return false;
 
         // Check if the pasted text contains markdown syntax
         const hasMarkdown =

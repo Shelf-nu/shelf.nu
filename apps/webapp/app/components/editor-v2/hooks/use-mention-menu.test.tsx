@@ -107,11 +107,11 @@ async function setup(
   const sync = () =>
     act(() => hook.result.current.updateMention(editor.state, editor));
   /** Presses a key the way ProseMirror hands it to the picker. */
-  const press = (key: string) => {
+  const press = (key: string, init: KeyboardEventInit = {}) => {
     let handled = false;
     act(() => {
       handled = hook.result.current.handleMentionKeyDown(
-        new KeyboardEvent("keydown", { key, cancelable: true })
+        new KeyboardEvent("keydown", { key, cancelable: true, ...init })
       );
     });
     return handled;
@@ -130,6 +130,16 @@ describe("useMentionMenu", () => {
     // The people, then the Base users role as one entry.
     expect(hook.result.current.mentionOptions).toEqual([SAM, ZOE, BASE_USERS]);
     expect(fetchMock).toHaveBeenCalledWith(CONFIG.api, expect.anything());
+  });
+
+  it("leaves Enter, arrows and Escape to an IME composition", async () => {
+    const { hook, press } = await setup("hi @");
+
+    expect(press("Enter", { isComposing: true })).toBe(false);
+    expect(press("ArrowDown", { isComposing: true })).toBe(false);
+    expect(press("Escape", { keyCode: 229 })).toBe(false);
+    expect(hook.result.current.mentionState?.active).toBe(true);
+    expect(hook.result.current.mentionIndex).toBe(0);
   });
 
   it("loads the people once, when the editor opens, and reuses them for the next editor", async () => {
@@ -460,7 +470,15 @@ describe("useMentionMenu", () => {
 });
 
 describe("MentionMenu", () => {
-  const state = { active: true, query: "", from: 1, to: 2, left: 10, top: 20 };
+  const state = {
+    active: true,
+    query: "",
+    from: 1,
+    to: 2,
+    left: 10,
+    top: 20,
+    caretTop: 0,
+  };
 
   it("is a labelled listbox whose options carry the ids the editor points at", () => {
     render(
@@ -487,6 +505,29 @@ describe("MentionMenu", () => {
     expect(options[1].id).toBe(mentionOptionId("menu", ZOE.id));
     expect(options[0]).toHaveAttribute("aria-selected", "false");
     expect(options[1]).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("scrolls the highlighted option into view as it moves", () => {
+    const scrolled: string[] = [];
+    // why: happy-dom does not lay out, so scrolling is observed, not measured
+    const spy = vi
+      .spyOn(Element.prototype, "scrollIntoView")
+      .mockImplementation(function (this: Element) {
+        scrolled.push(this.id);
+      });
+    const props = {
+      id: "menu",
+      state,
+      options: [SAM, ZOE],
+      loading: false,
+      onSelect: vi.fn(),
+      onPick: vi.fn(),
+    };
+    const { rerender } = render(<MentionMenu {...props} selectedIndex={0} />);
+    rerender(<MentionMenu {...props} selectedIndex={1} />);
+
+    expect(scrolled.at(-1)).toBe(mentionOptionId("menu", ZOE.id));
+    spy.mockRestore();
   });
 
   it("picks the clicked person", async () => {
