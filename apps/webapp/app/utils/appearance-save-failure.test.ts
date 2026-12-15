@@ -1,7 +1,7 @@
 /**
  * Which save failures the settings page survives: only a theme save that got
- * no answer. Every other form, and every other kind of failure, behaves as it
- * did without the client action.
+ * no answer. Every other form, and every other kind of failure, still reaches
+ * the error page.
  *
  * @see {@link file://./appearance-save-failure.ts}
  */
@@ -49,7 +49,7 @@ describe("keepAppearanceOnSaveFailure", () => {
     ).toBe(answer);
   });
 
-  it("leaves every other form on the page to the error page as before", async () => {
+  it("leaves every other form on the page to the error page", async () => {
     await expect(
       keepAppearanceOnSaveFailure({
         request: post("updateUser"),

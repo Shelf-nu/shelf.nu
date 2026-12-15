@@ -8,8 +8,8 @@
  * action stores it in a cookie under the `updateAppearance` intent.
  *
  * A save that fails leaves the card in place (see
- * `keepAppearanceOnSaveFailure`): the page returns to the theme that is
- * really saved, the card says the pick was not saved, and Try again sends the
+ * `keepAppearanceOnSaveFailure`): the page keeps the last confirmed theme,
+ * the card says the pick could not be confirmed, and Try again sends the
  * same pick once more.
  *
  * @see {@link file://../../routes/_layout+/account-details.general.tsx}
@@ -110,7 +110,7 @@ export function AppearanceForm() {
   });
   const rootData = useRouteLoaderData<typeof rootLoader>("root");
   const disabled = useDisabled(fetcher);
-  /** The theme the cookie holds, which the page falls back to after a failure. */
+  /** The last confirmed theme, which the page keeps after a failed save. */
   const saved = parseThemePreference(rootData?.theme);
   const current = parseThemePreference(fetcher.formData?.get("theme") ?? saved);
   /** The last pick sent, so Try again can send it once more. */
@@ -244,10 +244,10 @@ export function AppearanceForm() {
           >
             <p className="text-sm text-error-700">
               {attempted
-                ? `${CHOICES[attempted].label} was not saved`
-                : "Not saved"}
-              , so Shelf is still {CHOICES[saved].label}. Check your connection
-              and try again.
+                ? `Could not confirm that ${CHOICES[attempted].label} was saved.`
+                : "Could not confirm the save."}{" "}
+              Shelf is showing {CHOICES[saved].label}, your last confirmed
+              choice. Check your connection and try again.
             </p>
             {attempted ? (
               <Button

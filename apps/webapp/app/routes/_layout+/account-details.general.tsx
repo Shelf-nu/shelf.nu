@@ -315,18 +315,11 @@ export async function action({ context, request }: ActionFunctionArgs) {
         /**
          * Both addresses come from the SESSION, never from the form.
          *
-         * `parsedData.email` is submitted by the client and was used verbatim
-         * as the `to:` of the confirmation email, with only `z.string()`
-         * validation. Any authenticated user could therefore make Shelf send
-         * a Shelf-branded email, from Shelf's sending domain, to an address of
-         * their choosing — a spam relay that borrows our deliverability
-         * reputation. The form field was never a security control; the session
-         * already knows who is asking.
-         *
-         * The admin notification takes the session address too: it previously
-         * reported whatever email the client claimed, so the one place a human
-         * reviews these requests could be shown an address the account does
-         * not own.
+         * The submitted `email` field is client input. Sending the
+         * confirmation to it would let any signed-in user make Shelf email an
+         * address of their choosing from Shelf's sending domain. The admin
+         * notification uses the session address too, so the request a person
+         * reviews always names the address the account really owns.
          */
         sendEmail({
           to: ADMIN_EMAIL || `"Shelf" <updates@emails.shelf.nu>`,
@@ -504,7 +497,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
 /**
  * Keeps the Appearance card on screen when a theme save gets no answer (see
  * `keepAppearanceOnSaveFailure`). Every other form on this page goes
- * straight to the server action as before.
+ * straight to the server action.
  */
 export function clientAction({
   request,
