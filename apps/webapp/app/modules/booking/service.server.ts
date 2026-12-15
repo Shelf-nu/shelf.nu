@@ -19803,9 +19803,13 @@ export async function bulkArchiveBookings({
     const ownership = getBookingOwnershipScope({ access, userId });
     const ownershipWhere = ownership ? { AND: [ownership] } : {};
 
-    let archivedCompleteCount = 0;
+    // Each guarded write returns the ids it actually archived. Everything after
+    // (events, notes, scheduler cleanup, the counts) follows those ids only: a
+    // booking skipped by a guard (checked out, changed hands, or archived by a
+    // concurrent request in between) gets no second event or note here.
+    const archivedIds = new Set<string>();
     if (completeIds.length > 0) {
-      const { count } = await db.booking.updateMany({
+      const rows = await db.booking.updateManyAndReturn({
         // status guard: only rows still COMPLETE are archived, in case one was
         // transitioned between the findMany above and this write.
         where: {
@@ -19815,15 +19819,15 @@ export async function bulkArchiveBookings({
           ...ownershipWhere,
         },
         data: { status: BookingStatus.ARCHIVED },
+        select: { id: true },
       });
-      archivedCompleteCount = count;
+      rows.forEach((row) => archivedIds.add(row.id));
     }
 
-    let archivedReservedCount = 0;
     if (reservedIds.length > 0) {
-      const { count } = await db.booking.updateMany({
-        // status guard: a reservation checked out between the findMany above and
-        // this write is no longer RESERVED, so it is skipped — its now
+      const rows = await db.booking.updateManyAndReturn({
+        // status guard: a reservation checked out between the findMany above
+        // and this write is no longer RESERVED, so it is skipped and its
         // checked-out assets keep their active booking (no orphaned custody).
         where: {
           id: { in: reservedIds },
@@ -19832,37 +19836,12 @@ export async function bulkArchiveBookings({
           ...ownershipWhere,
         },
         data: { status: BookingStatus.ARCHIVED, archivedWithoutCheckin: true },
-      });
-      archivedReservedCount = count;
-    }
-
-    /**
-     * Reconcile the follow-up writes (activity events, transition notes,
-     * scheduler cleanup) against the rows the status-guarded updateMany
-     * ACTUALLY flipped, not the rows originally fetched. If a booking's status
-     * (or its owner) changed between the findMany and the guarded write (e.g. a RESERVED
-     * booking was checked out mid-batch), its row is skipped by the guard;
-     * without this we'd log a phantom "archived" note + BOOKING_ARCHIVED event
-     * for a booking that is still ONGOING, and cancel a scheduler it still
-     * needs. Every eligible booking is COMPLETE or past-due RESERVED (asserted
-     * above), so the candidate count equals `bookings.length`; when the archived
-     * count matches, no row was skipped and we reuse `bookings` without an extra
-     * read. Only the rare concurrent-transition case pays the reconciling query.
-     */
-    const archivedCount = archivedCompleteCount + archivedReservedCount;
-    let archivedBookings = bookings;
-    if (archivedCount !== completeIds.length + reservedIds.length) {
-      const archivedRows = await db.booking.findMany({
-        where: {
-          id: { in: bookings.map((b) => b.id) },
-          organizationId,
-          status: BookingStatus.ARCHIVED,
-        },
         select: { id: true },
       });
-      const archivedIds = new Set(archivedRows.map((b) => b.id));
-      archivedBookings = bookings.filter((b) => archivedIds.has(b.id));
+      rows.forEach((row) => archivedIds.add(row.id));
     }
+
+    const archivedBookings = bookings.filter((b) => archivedIds.has(b.id));
 
     /**
      * One BOOKING_ARCHIVED activity event per booking ACTUALLY archived —

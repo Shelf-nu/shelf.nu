@@ -191,6 +191,11 @@ vitest.mock("~/database/db.server", () => ({
       create: vitest.fn().mockResolvedValue({}),
       update: vitest.fn().mockResolvedValue({}),
       updateMany: vitest.fn().mockResolvedValue({ count: 0 }),
+      // Answers as if every row the guarded write names was updated.
+      updateManyAndReturn: vitest.fn(
+        async (args: { where: { id: { in: string[] } } }) =>
+          args.where.id.in.map((id) => ({ id }))
+      ),
       findFirstOrThrow: vitest.fn().mockResolvedValue({}),
       findUnique: vitest.fn().mockResolvedValue(null),
       findUniqueOrThrow: vitest.fn().mockResolvedValue({}),
@@ -21398,13 +21403,14 @@ describe("bulkArchiveBookings", () => {
       access: accessFor([OrganizationRoles.OWNER]),
     });
 
-    expect(db.booking.updateMany).toHaveBeenCalledWith({
+    expect(db.booking.updateManyAndReturn).toHaveBeenCalledWith({
       where: {
         id: { in: ["b1", "b2"] },
         organizationId: "org-1",
         status: BookingStatus.COMPLETE,
       },
       data: { status: BookingStatus.ARCHIVED },
+      select: { id: true },
     });
     // The fix removed the interactive transaction entirely for this path.
     expect(db.$transaction).not.toHaveBeenCalled();
@@ -21452,7 +21458,7 @@ describe("bulkArchiveBookings", () => {
       // Already archived counts as neither archived now nor skipped.
     ).resolves.toEqual({ archivedCount: 0, skippedCount: 0 });
 
-    expect(db.booking.updateMany).not.toHaveBeenCalled();
+    expect(db.booking.updateManyAndReturn).not.toHaveBeenCalled();
     expect(bookingNoteService.createSystemBookingNote).not.toHaveBeenCalled();
   });
 
@@ -21475,7 +21481,6 @@ describe("bulkArchiveBookings", () => {
     ]);
     // why: the guarded write flips the one COMPLETE row.
     //@ts-expect-error mock setup
-    db.booking.updateMany.mockResolvedValue({ count: 1 });
 
     await bulkArchiveBookings({
       bookingIds: ["b-archived", "b-complete"],
@@ -21484,7 +21489,7 @@ describe("bulkArchiveBookings", () => {
       access: accessFor([OrganizationRoles.OWNER]),
     });
 
-    expect(db.booking.updateMany).toHaveBeenCalledWith(
+    expect(db.booking.updateManyAndReturn).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({ id: { in: ["b-complete"] } }),
       })
@@ -21558,7 +21563,7 @@ describe("bulkArchiveBookings", () => {
       access: accessFor([OrganizationRoles.OWNER]),
     });
 
-    expect(db.booking.updateMany).toHaveBeenCalledWith({
+    expect(db.booking.updateManyAndReturn).toHaveBeenCalledWith({
       where: {
         id: { in: ["r1"] },
         organizationId: "org-1",
@@ -21568,6 +21573,7 @@ describe("bulkArchiveBookings", () => {
         status: BookingStatus.ARCHIVED,
         archivedWithoutCheckin: true,
       },
+      select: { id: true },
     });
   });
 
@@ -21592,7 +21598,7 @@ describe("bulkArchiveBookings", () => {
         access: accessFor([OrganizationRoles.OWNER]),
       })
     ).rejects.toThrow(ShelfError);
-    expect(db.booking.updateMany).not.toHaveBeenCalled();
+    expect(db.booking.updateManyAndReturn).not.toHaveBeenCalled();
   });
 
   it("rejects OVERDUE bookings even when past their end date (assets still checked out)", async () => {
@@ -21646,16 +21652,17 @@ describe("bulkArchiveBookings", () => {
     });
 
     // COMPLETE rows archive without the flag…
-    expect(db.booking.updateMany).toHaveBeenCalledWith({
+    expect(db.booking.updateManyAndReturn).toHaveBeenCalledWith({
       where: {
         id: { in: ["c1"] },
         organizationId: "org-1",
         status: BookingStatus.COMPLETE,
       },
       data: { status: BookingStatus.ARCHIVED },
+      select: { id: true },
     });
     // …RESERVED rows archive WITH the never-returned flag.
-    expect(db.booking.updateMany).toHaveBeenCalledWith({
+    expect(db.booking.updateManyAndReturn).toHaveBeenCalledWith({
       where: {
         id: { in: ["r1"] },
         organizationId: "org-1",
@@ -21665,6 +21672,7 @@ describe("bulkArchiveBookings", () => {
         status: BookingStatus.ARCHIVED,
         archivedWithoutCheckin: true,
       },
+      select: { id: true },
     });
   });
 
@@ -21714,6 +21722,37 @@ describe("bulkArchiveBookings", () => {
   // RESERVED booking checked out mid-batch). The follow-up events + notes must
   // reflect only the rows actually flipped — never the originally-fetched set —
   // or we'd log a booking as archived while it is still ONGOING.
+  it("writes nothing for a booking a concurrent request archived first", async () => {
+    // why: answer the main read with one COMPLETE booking; the guarded write
+    // returns no row because another request archived it in between.
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValueOnce([
+      {
+        id: "b1",
+        status: BookingStatus.COMPLETE,
+        to: new Date("2020-01-01T00:00:00Z"),
+        custodianUserId: null,
+        activeSchedulerReference: null,
+      },
+    ]);
+    (
+      db.booking.updateManyAndReturn as unknown as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([]);
+
+    const result = await bulkArchiveBookings({
+      bookingIds: ["b1"],
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.OWNER]),
+    });
+
+    expect(result).toEqual({ archivedCount: 0, skippedCount: 1 });
+    expect(bookingNoteService.createSystemBookingNote).not.toHaveBeenCalled();
+    expect(activityEventService.recordEvents).not.toHaveBeenCalledWith(
+      expect.arrayContaining([expect.objectContaining({ bookingId: "b1" })])
+    );
+  });
+
   it("emits events + notes only for bookings the status guard actually archived", async () => {
     expect.assertions(4);
 
@@ -21737,17 +21776,13 @@ describe("bulkArchiveBookings", () => {
           custodianUserId: null,
           activeSchedulerReference: null,
         },
-      ])
-      // reconcile read: only b1 ended up ARCHIVED — r1 was checked out and its
-      // RESERVED-guarded updateMany matched no row.
-      .mockResolvedValueOnce([{ id: "b1" }]);
+      ]);
 
-    const updateMany = db.booking.updateMany as unknown as ReturnType<
-      typeof vitest.fn
-    >;
-    updateMany
-      .mockResolvedValueOnce({ count: 1 }) // completeIds → b1 archived
-      .mockResolvedValueOnce({ count: 0 }); // reservedIds → r1 skipped
+    const updateManyAndReturn = db.booking
+      .updateManyAndReturn as unknown as ReturnType<typeof vitest.fn>;
+    updateManyAndReturn
+      .mockResolvedValueOnce([{ id: "b1" }]) // completeIds: b1 archived
+      .mockResolvedValueOnce([]); // reservedIds: r1 skipped (checked out)
 
     const result = await bulkArchiveBookings({
       bookingIds: ["b1", "r1"],
@@ -21842,7 +21877,7 @@ describe("bulk ends re-ask the write rule on the locked rows", () => {
         hints: mockClientHints,
       })
     ).rejects.toMatchObject({ status: 403 });
-    expect(db.booking.updateMany).not.toHaveBeenCalled();
+    expect(db.booking.updateManyAndReturn).not.toHaveBeenCalled();
   });
 
   it("bulk cancel refuses a reservation sent back to draft since the read", async () => {
@@ -21861,7 +21896,7 @@ describe("bulk ends re-ask the write rule on the locked rows", () => {
         hints: mockClientHints,
       })
     ).rejects.toMatchObject({ status: 400 });
-    expect(db.booking.updateMany).not.toHaveBeenCalled();
+    expect(db.booking.updateManyAndReturn).not.toHaveBeenCalled();
   });
 
   it("bulk delete refuses a booking that changed hands since the read", async () => {
@@ -21900,7 +21935,7 @@ describe("bulk ends re-ask the write rule on the locked rows", () => {
       access: accessFor([OrganizationRoles.BASE]),
     });
 
-    expect(db.booking.updateMany).toHaveBeenCalledWith(
+    expect(db.booking.updateManyAndReturn).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
           status: BookingStatus.COMPLETE,
