@@ -4,6 +4,7 @@ import * as Haptics from "expo-haptics";
 import { api, type AssetDetail, type TeamMember } from "@/lib/api";
 import { useSheetSubmit } from "@/hooks/use-sheet-submit";
 import { sendThenReload } from "@/lib/refresh-on-refusal";
+import { markAssetChanged } from "@/lib/asset-refresh";
 
 interface UseCustodyActionsParams {
   asset: AssetDetail | null;
@@ -86,7 +87,17 @@ export function useCustodyActions({
     setIsActionLoading(true);
     try {
       const err = await sendThenReload({
-        request: () => api.assignCustody(currentOrg.id, asset.id, custodianId),
+        request: async () => {
+          const response = await api.assignCustody(
+            currentOrg.id,
+            asset.id,
+            custodianId
+          );
+          // Marked before the quiet reload: if that reload fails, the next
+          // focus of this screen (and the list) still reads the asset again.
+          markAssetChanged(asset.id);
+          return response;
+        },
         reload: reloadAsset,
         onRefused: (message) => Alert.alert("Error", message),
       });

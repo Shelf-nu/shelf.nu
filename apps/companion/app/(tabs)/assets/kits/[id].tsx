@@ -14,7 +14,7 @@ import {
   isOutOfService,
   kitsWithOutOfServiceAssetsRefusal,
 } from "@shelf/labels";
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import {
   View,
   Text,
@@ -149,6 +149,15 @@ export default function KitDetailScreen() {
       fetchKit("focus");
     }, [fetchKit])
   );
+
+  // A kit on screen belongs to one kit id in one workspace. When either
+  // changes (a workspace switch while this screen stays mounted), the old kit
+  // goes, so a failed load shows its error instead of the other workspace's
+  // kit and actions.
+  useEffect(() => {
+    setKit(null);
+    setIsLoading(true);
+  }, [id, currentOrg?.id]);
 
   const {
     isActionLoading,
