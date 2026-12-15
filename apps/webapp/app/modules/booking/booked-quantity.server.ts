@@ -9,9 +9,10 @@ import { makeShelfError, ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
 import { stripMarkdocDelimiters } from "~/utils/markdoc-sanitize";
 import { wrapLinkForNote, wrapUserLinkForNote } from "~/utils/markdoc-wrappers";
+import type { RoleAccess } from "~/utils/permissions/role-access";
 import { applyRequestGrowthRule } from "./request-change.server";
 import {
-  assertNotOthersDraftUnderLock,
+  assertCanWriteBookingUnderLock,
   touchBookingVersion,
 } from "./utils.server";
 
@@ -65,6 +66,11 @@ type BookingScope = {
    * its approval unless this member may approve (`applyRequestGrowthRule`).
    */
   actorUserId: string;
+  /**
+   * The actor's access: under the booking lock, a member without
+   * `bookings.writeAll` must still have created or hold the booking.
+   */
+  actorAccess: Pick<RoleAccess, "bookings">;
   /** The booking's own window, or null for a dateless booking. */
   window: { from: Date; to: Date } | null;
 };
@@ -145,6 +151,7 @@ export async function setStandaloneBookedQuantitiesWithinTx(
     bookingId,
     organizationId,
     actorUserId,
+    actorAccess,
     window,
     changes,
   }: BookingScope & { changes: BookedQuantityChange[] }
@@ -155,13 +162,14 @@ export async function setStandaloneBookedQuantitiesWithinTx(
   // check-out takes them in.
   if (changes.length > 0) {
     await touchBookingVersion(tx, { bookingId, organizationId });
-    // Someone else's draft, decided under that lock: the caller's own check
-    // ran before this transaction, when the booking may not yet have been a
-    // draft.
-    await assertNotOthersDraftUnderLock(tx, {
+    // The write rule, decided under that lock: the caller's own check ran
+    // before this transaction, and the booking's status or custodian may
+    // have changed since.
+    await assertCanWriteBookingUnderLock(tx, {
       bookingId,
       organizationId,
       userId: actorUserId,
+      access: actorAccess,
     });
   }
   const ordered = [...changes].sort((a, b) =>
@@ -235,6 +243,7 @@ export async function setStandaloneBookedQuantity({
   bookingId,
   organizationId,
   actorUserId,
+  actorAccess,
   window,
   ...change
 }: BookingScope & BookedQuantityChange): Promise<{
@@ -244,6 +253,7 @@ export async function setStandaloneBookedQuantity({
     bookingId,
     organizationId,
     actorUserId,
+    actorAccess,
     window,
     changes: [change],
   });

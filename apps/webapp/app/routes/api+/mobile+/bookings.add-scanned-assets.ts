@@ -21,12 +21,12 @@ import {
   type AppliedBookedQuantityChange,
   type BookedQuantityChange,
 } from "~/modules/booking/booked-quantity.server";
-import { isOthersDraft } from "~/modules/booking/draft-visibility";
 import {
   addScannedAssetsToBooking,
   buildKitSlicesForBooking,
   countArchivedKitMembers,
 } from "~/modules/booking/service.server";
+import { canWriteBooking } from "~/utils/bookings";
 import { getClientHint } from "~/utils/client-hints";
 import { makeShelfError, ShelfError } from "~/utils/error";
 import { assertAssetsBelongToOrg } from "~/utils/org-validation.server";
@@ -205,12 +205,11 @@ export async function action({ request }: ActionFunctionArgs) {
     // rule below to the statuses their policy allows.
     const { access } = await getMobileUserContext(user.id, organizationId);
 
-    // A caller who does not write every booking may only modify their own.
-    // Someone else's draft is out of reach for every role.
-    if (
-      isOthersDraft({ booking, userId: user.id }) ||
-      (!access.bookings.writeAll && booking.custodianUserId !== user.id)
-    ) {
+    // The booking write rule, as on web: someone else's draft is out of reach
+    // for every role, and a caller who does not write every booking may only
+    // modify one they created or hold. The service asks it again under the
+    // booking lock.
+    if (!canWriteBooking({ booking, userId: user.id, access })) {
       throw new ShelfError({
         cause: null,
         message: "You can only modify your own bookings.",
@@ -439,6 +438,7 @@ export async function action({ request }: ActionFunctionArgs) {
           bookingId,
           organizationId,
           actorUserId: user.id,
+          actorAccess: access,
           window,
           changes: resizes,
         });

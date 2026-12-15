@@ -82,6 +82,8 @@ import {
   getPartialCheckinHistory,
   getTotalPartialCheckinCount,
   getPartiallyCheckedInAssetIds,
+  getDetailedPartialCheckinData,
+  keepFullyCheckedInAssetIdsByBooking,
   getKitIdsByAssets,
   getKitIdsByBookingSlices,
   getKitIdsToAcquire,
@@ -133,6 +135,12 @@ import {
   resolveExpiredCheckoutState,
   scheduleNextBookingJob,
 } from "./service.server";
+
+/**
+ * An acting member who may write every booking, so the write rule asked under
+ * the booking lock comes down to the draft rule alone.
+ */
+const ADMIN_ACCESS = accessFor([OrganizationRoles.ADMIN]);
 
 // @vitest-environment node
 // 👋 see https://vitest.dev/guide/environment.html#environments-for-specific-files
@@ -197,6 +205,11 @@ vitest.mock("~/database/db.server", () => ({
       create: vitest.fn().mockResolvedValue({}),
       update: vitest.fn().mockResolvedValue({}),
       updateMany: vitest.fn().mockResolvedValue({ count: 0 }),
+      // Answers as if every row the guarded write names was updated.
+      updateManyAndReturn: vitest.fn(
+        (args: { where: { id: { in: string[] } } }) =>
+          Promise.resolve(args.where.id.in.map((id) => ({ id })))
+      ),
       findFirstOrThrow: vitest.fn().mockResolvedValue({}),
       findUnique: vitest.fn().mockResolvedValue(null),
       findUniqueOrThrow: vitest.fn().mockResolvedValue({}),
@@ -2289,7 +2302,7 @@ describe("getPartiallyCheckedInAssetIds", () => {
   });
 
   it("should return unique asset IDs from partial check-ins", async () => {
-    expect.assertions(2);
+    expect.assertions(3);
     const mockPartialCheckins = [
       { assetIds: ["asset-1", "asset-2"] },
       { assetIds: ["asset-2", "asset-3"] },
@@ -2297,6 +2310,10 @@ describe("getPartiallyCheckedInAssetIds", () => {
     ];
     //@ts-expect-error missing vitest type
     db.partialBookingCheckin.findMany.mockResolvedValue(mockPartialCheckins);
+    // None of them is a pool.
+    (
+      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([]);
 
     const result = await getPartiallyCheckedInAssetIds("booking-1");
 
@@ -2305,6 +2322,8 @@ describe("getPartiallyCheckedInAssetIds", () => {
       select: { assetIds: true },
     });
     expect(result).toEqual(["asset-1", "asset-2", "asset-3", "asset-4"]);
+    // With no pool among them, nothing more is read.
+    expect(db.consumptionLog.groupBy).not.toHaveBeenCalled();
   });
 
   it("should return empty array when no partial check-ins exist", async () => {
@@ -2315,6 +2334,174 @@ describe("getPartiallyCheckedInAssetIds", () => {
     const result = await getPartiallyCheckedInAssetIds("booking-1");
 
     expect(result).toEqual([]);
+  });
+
+  it("leaves out a pool the booking still has units of to check in", async () => {
+    expect.assertions(2);
+    // An earlier session named both pools and the drill. The pens went out
+    // again and 2 of their 5 are still to check in on this trip; the clips
+    // are all back.
+    //@ts-expect-error missing vitest type
+    db.partialBookingCheckin.findMany.mockResolvedValue([
+      { assetIds: ["asset-pens", "asset-clips", "asset-drill"] },
+    ]);
+    // The pool slices among the named assets: the drill is not a pool.
+    (
+      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([
+      {
+        id: "ba-pens",
+        bookingId: "booking-1",
+        assetId: "asset-pens",
+        quantity: 5,
+      },
+      {
+        id: "ba-clips",
+        bookingId: "booking-1",
+        assetId: "asset-clips",
+        quantity: 4,
+      },
+    ]);
+    (
+      db.consumptionLog.groupBy as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([
+      {
+        bookingId: "booking-1",
+        assetId: "asset-pens",
+        bookingAssetId: "ba-pens",
+        _sum: { quantity: 3 },
+      },
+      {
+        bookingId: "booking-1",
+        assetId: "asset-clips",
+        bookingAssetId: "ba-clips",
+        _sum: { quantity: 4 },
+      },
+    ]);
+
+    const result = await getPartiallyCheckedInAssetIds("booking-1");
+
+    expect(result).toEqual(["asset-clips", "asset-drill"]);
+    // Only quantity-tracked slices of the named assets on this booking.
+    expect(db.bookingAsset.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          bookingId: { in: ["booking-1"] },
+          assetId: { in: ["asset-pens", "asset-clips", "asset-drill"] },
+          asset: { type: AssetType.QUANTITY_TRACKED },
+        },
+      })
+    );
+  });
+});
+
+describe("keepFullyCheckedInAssetIdsByBooking", () => {
+  beforeEach(() => {
+    vitest.clearAllMocks();
+  });
+
+  it("judges each booking's pool by that booking's own units", async () => {
+    expect.assertions(2);
+    // Pens on two bookings, each named by an earlier session: A has all 2
+    // back, B sent its pens out again and has 1 of 3 back on this trip.
+    (
+      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([
+      {
+        id: "ba-a",
+        bookingId: "booking-a",
+        assetId: "asset-pens",
+        quantity: 2,
+      },
+      {
+        id: "ba-b",
+        bookingId: "booking-b",
+        assetId: "asset-pens",
+        quantity: 3,
+      },
+    ]);
+    (
+      db.consumptionLog.groupBy as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([
+      {
+        bookingId: "booking-a",
+        assetId: "asset-pens",
+        bookingAssetId: "ba-a",
+        _sum: { quantity: 2 },
+      },
+      {
+        bookingId: "booking-b",
+        assetId: "asset-pens",
+        bookingAssetId: "ba-b",
+        _sum: { quantity: 1 },
+      },
+    ]);
+
+    const result = await keepFullyCheckedInAssetIdsByBooking(
+      db,
+      new Map([
+        ["booking-a", ["asset-pens"]],
+        ["booking-b", ["asset-pens", "asset-drill"]],
+      ])
+    );
+
+    expect(result.get("booking-a")).toEqual(["asset-pens"]);
+    expect(result.get("booking-b")).toEqual(["asset-drill"]);
+  });
+});
+
+describe("getDetailedPartialCheckinData", () => {
+  beforeEach(() => {
+    vitest.clearAllMocks();
+  });
+
+  it("keeps a pool's earlier return date but leaves it off the checked-in list once it is out again", async () => {
+    expect.assertions(2);
+    const at = new Date("2026-11-05T09:00:00Z");
+    const checkedInBy = {
+      id: "user-1",
+      firstName: "Ada",
+      lastName: "Lovelace",
+      displayName: null,
+      profilePicture: null,
+    };
+    //@ts-expect-error missing vitest type
+    db.partialBookingCheckin.findMany.mockResolvedValue([
+      {
+        assetIds: ["asset-pens", "asset-drill"],
+        checkinTimestamp: at,
+        checkedInBy,
+      },
+    ]);
+    // Pens: all 5 back on the first trip, out again, 3 reconciled since.
+    (
+      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([
+      {
+        id: "ba-pens",
+        bookingId: "booking-1",
+        assetId: "asset-pens",
+        quantity: 5,
+      },
+    ]);
+    (
+      db.consumptionLog.groupBy as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([
+      {
+        bookingId: "booking-1",
+        assetId: "asset-pens",
+        bookingAssetId: "ba-pens",
+        _sum: { quantity: 3 },
+      },
+    ]);
+
+    const result = await getDetailedPartialCheckinData("booking-1");
+
+    expect(result.checkedInAssetIds).toEqual(["asset-drill"]);
+    expect(Object.keys(result.partialCheckinDetails)).toEqual([
+      "asset-pens",
+      "asset-drill",
+    ]);
   });
 });
 
@@ -2581,6 +2768,7 @@ describe("updateBasicBooking", () => {
   });
 
   const mockUpdateBookingParams = {
+    access: ADMIN_ACCESS,
     id: "booking-1",
     organizationId: "org-1",
     name: "Updated Booking Name",
@@ -3101,6 +3289,7 @@ describe("updateBasicBooking", () => {
     db.booking.update.mockResolvedValue({ id: "booking-1" });
 
     await updateBasicBooking({
+      access: ADMIN_ACCESS,
       id: "booking-1",
       organizationId: "org-1",
       name: "Same Name",
@@ -4496,6 +4685,7 @@ describe("reserveBooking", () => {
   }
 
   const mockReserveParams = {
+    access: ADMIN_ACCESS,
     id: "booking-1",
     name: "Reserved Booking",
     organizationId: "org-1",
@@ -5890,6 +6080,7 @@ describe("checkoutBooking", () => {
   });
 
   const mockCheckoutParams = {
+    access: ADMIN_ACCESS,
     id: "booking-1",
     organizationId: "org-1",
     hints: mockClientHints,
@@ -8137,6 +8328,7 @@ describe("fulfilModelRequestsAndCheckout", () => {
   });
 
   const mockFulfilParams = {
+    access: ADMIN_ACCESS,
     bookingId: "booking-1",
     organizationId: "org-1",
     userId: "user-1",
@@ -10622,6 +10814,7 @@ describe("cancelBooking", () => {
     db.booking.update.mockResolvedValue(cancelledBooking);
 
     const result = await cancelBooking({
+      access: ADMIN_ACCESS,
       id: "booking-1",
       organizationId: "org-1",
       hints: mockClientHints,
@@ -10655,6 +10848,7 @@ describe("cancelBooking", () => {
 
     await expect(
       cancelBooking({
+        access: ADMIN_ACCESS,
         id: mockBooking.id,
         organizationId: "org-1",
         hints: mockClientHints,
@@ -10686,6 +10880,7 @@ describe("cancelBooking", () => {
 
     await expect(
       cancelBooking({
+        access: ADMIN_ACCESS,
         id: mockBooking.id,
         organizationId: "org-1",
         hints: mockClientHints,
@@ -10704,6 +10899,7 @@ describe("cancelBooking", () => {
 
     await expect(
       cancelBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
@@ -10801,6 +10997,7 @@ describe("cancelBooking", () => {
       mockReconciliationCounts({}, {});
 
       await cancelBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
@@ -10863,6 +11060,7 @@ describe("cancelBooking", () => {
       mockReconciliationCounts({ "asset-1": 1 }, { "asset-1": 0 });
 
       await cancelBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
@@ -10917,6 +11115,7 @@ describe("cancelBooking", () => {
       mockReconciliationCounts({ "asset-1": 0 }, { "asset-1": 1 });
 
       await cancelBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
@@ -10970,6 +11169,7 @@ describe("cancelBooking", () => {
       mockReconciliationCounts({ "asset-1": 0 }, { "asset-1": 0 });
 
       await cancelBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
@@ -11041,7 +11241,8 @@ describe("deleteBooking", () => {
     await deleteBooking(
       { id: "booking-1", organizationId: "org-1" },
       mockClientHints,
-      "user-1"
+      "user-1",
+      ADMIN_ACCESS
     );
 
     expect(db.booking.findUnique).toHaveBeenCalled();
@@ -11066,7 +11267,8 @@ describe("deleteBooking", () => {
       deleteBooking(
         { id: "booking-1", organizationId: "org-1" },
         mockClientHints,
-        "user-1"
+        "user-1",
+        ADMIN_ACCESS
       )
     ).rejects.toMatchObject({ status: 403 });
     expect(db.booking.delete).not.toHaveBeenCalled();
@@ -11149,7 +11351,8 @@ describe("deleteBooking", () => {
       await deleteBooking(
         { id: "booking-1", organizationId: "org-1" },
         mockClientHints,
-        "user-1"
+        "user-1",
+        ADMIN_ACCESS
       );
 
       expect(db.asset.updateMany).toHaveBeenCalledWith({
@@ -11201,7 +11404,8 @@ describe("deleteBooking", () => {
       await deleteBooking(
         { id: "booking-1", organizationId: "org-1" },
         mockClientHints,
-        "user-1"
+        "user-1",
+        ADMIN_ACCESS
       );
 
       expect(db.asset.updateMany).toHaveBeenCalledWith({
@@ -11248,7 +11452,8 @@ describe("deleteBooking", () => {
       await deleteBooking(
         { id: "booking-1", organizationId: "org-1" },
         mockClientHints,
-        "user-1"
+        "user-1",
+        ADMIN_ACCESS
       );
 
       expect(db.asset.updateMany).toHaveBeenCalledWith({
@@ -11509,6 +11714,9 @@ describe("duplicateBooking", () => {
       bookingId: "booking-2",
       organizationId: "org-1",
       userId: "user-1",
+      access: expect.objectContaining({
+        bookings: expect.objectContaining({ writeAll: true }),
+      }),
       requested: [
         { assetModelId: "model-camera", assetModelName: "Camera", quantity: 4 },
       ],
@@ -12776,6 +12984,7 @@ describe("revertBookingToDraft", () => {
     const result = await revertBookingToDraft({
       id: "booking-1",
       organizationId: "org-1",
+      access: ADMIN_ACCESS,
       hints: mockClientHints,
     });
 
@@ -12793,6 +13002,43 @@ describe("revertBookingToDraft", () => {
       include: expect.any(Object),
     });
     expect(result).toEqual(draftBooking);
+  });
+
+  it("guards a restricted member's revert on owning the booking at the write", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue({
+      ...mockBookingData,
+      status: BookingStatus.RESERVED,
+      bookingAssets: [],
+    });
+    //@ts-expect-error missing vitest type
+    db.booking.update.mockResolvedValue({
+      ...mockBookingData,
+      status: BookingStatus.DRAFT,
+      bookingAssets: [],
+    });
+
+    await revertBookingToDraft({
+      id: "booking-1",
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.BASE]),
+      hints: mockClientHints,
+    });
+
+    // The ownership scope rides in the guarded WHERE, so a reservation that
+    // changed hands after the route's check matches no row.
+    expect(db.booking.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id: "booking-1",
+          status: BookingStatus.RESERVED,
+          AND: [
+            { OR: [{ creatorId: "user-1" }, { custodianUserId: "user-1" }] },
+          ],
+        },
+      })
+    );
   });
 
   describe("activity note for a request sent back", () => {
@@ -12831,6 +13077,7 @@ describe("revertBookingToDraft", () => {
       await revertBookingToDraft({
         id: "booking-1",
         organizationId: "org-1",
+        access: ADMIN_ACCESS,
         userId: "admin-1",
         hints: mockClientHints,
       });
@@ -12876,11 +13123,12 @@ describe("revertBookingToDraft", () => {
       revertBookingToDraft({
         id: "booking-1",
         organizationId: "org-1",
+        access: ADMIN_ACCESS,
         hints: mockClientHints,
       })
     ).rejects.toMatchObject({
       status: 400,
-      message: expect.stringContaining("status changed"),
+      message: expect.stringContaining("changed before it could be reverted"),
     });
   });
 
@@ -12899,6 +13147,7 @@ describe("revertBookingToDraft", () => {
       await revertBookingToDraft({
         id: "booking-1",
         organizationId: "org-1",
+        access: ADMIN_ACCESS,
         hints: mockClientHints,
       });
     } catch (error) {
@@ -12968,6 +13217,7 @@ describe("revertBookingToDraft", () => {
     await revertBookingToDraft({
       id: "booking-1",
       organizationId: "org-1",
+      access: ADMIN_ACCESS,
       userId: "admin-1",
       hints: mockClientHints,
     });
@@ -13038,6 +13288,7 @@ describe("revertBookingToDraft", () => {
     await revertBookingToDraft({
       id: "booking-1",
       organizationId: "org-1",
+      access: ADMIN_ACCESS,
       userId: "admin-1",
       hints: mockClientHints,
       reason: "Pick a shorter slot, the camera is booked after 15:00",
@@ -15814,6 +16065,7 @@ describe("removeAssets", () => {
     }
 
     const baseArgs = {
+      access: ADMIN_ACCESS,
       firstName: "Test",
       lastName: "User",
       displayName: null,
@@ -15905,6 +16157,7 @@ describe("removeAssets", () => {
     });
 
     await removeAssets({
+      access: ADMIN_ACCESS,
       booking: mockBooking,
       firstName: "Test",
       lastName: "User",
@@ -16006,6 +16259,7 @@ describe("removeAssets", () => {
     });
 
     await removeAssets({
+      access: ADMIN_ACCESS,
       booking: mockBooking,
       firstName: "Test",
       lastName: "User",
@@ -16050,6 +16304,7 @@ describe("removeAssets", () => {
     });
 
     await removeAssets({
+      access: ADMIN_ACCESS,
       booking: mockBooking,
       firstName: "Test",
       lastName: "User",
@@ -16080,6 +16335,7 @@ describe("removeAssets", () => {
     });
 
     await removeAssets({
+      access: ADMIN_ACCESS,
       booking: mockBooking,
       standaloneAssetIds: ["asset-1"],
       firstName: "Test",
@@ -16134,6 +16390,7 @@ describe("removeAssets", () => {
     });
 
     await removeAssets({
+      access: ADMIN_ACCESS,
       booking: mockBooking,
       standaloneAssetIds: ["asset-1"],
       firstName: "Test",
@@ -16163,6 +16420,7 @@ describe("removeAssets", () => {
     });
 
     await removeAssets({
+      access: ADMIN_ACCESS,
       booking: mockBooking,
       firstName: "Test",
       lastName: "User",
@@ -16197,6 +16455,7 @@ describe("removeAssets", () => {
     });
 
     await removeAssets({
+      access: ADMIN_ACCESS,
       booking: mockBooking,
       firstName: "Test",
       lastName: "User",
@@ -16252,6 +16511,7 @@ describe("removeAssets", () => {
     });
 
     await removeAssets({
+      access: ADMIN_ACCESS,
       booking: mockBooking,
       firstName: "Test",
       lastName: "User",
@@ -16302,6 +16562,7 @@ describe("removeAssets", () => {
     });
 
     await removeAssets({
+      access: ADMIN_ACCESS,
       booking: mockBooking,
       firstName: "Test",
       lastName: "User",
@@ -16350,6 +16611,7 @@ describe("removeAssets", () => {
 
     await expect(
       removeAssets({
+        access: ADMIN_ACCESS,
         booking: mockBooking,
         firstName: "Test",
         lastName: "User",
@@ -16391,6 +16653,7 @@ describe("removeAssets", () => {
     });
 
     await removeAssets({
+      access: ADMIN_ACCESS,
       booking: mockBooking,
       firstName: "Test",
       lastName: "User",
@@ -16436,6 +16699,7 @@ describe("removeAssets", () => {
     });
 
     await removeAssets({
+      access: ADMIN_ACCESS,
       booking: mockBooking,
       firstName: "Test",
       lastName: "User",
@@ -16576,6 +16840,7 @@ describe("removeAssets", () => {
       });
 
       await removeAssets({
+        access: ADMIN_ACCESS,
         booking: mockBooking,
         firstName: "Test",
         lastName: "User",
@@ -16620,6 +16885,7 @@ describe("removeAssets", () => {
       );
 
       await removeAssets({
+        access: ADMIN_ACCESS,
         booking: mockBooking,
         firstName: "Test",
         lastName: "User",
@@ -16659,6 +16925,7 @@ describe("removeAssets", () => {
       );
 
       await removeAssets({
+        access: ADMIN_ACCESS,
         booking: mockBooking,
         firstName: "Test",
         lastName: "User",
@@ -16684,6 +16951,7 @@ describe("removeAssets", () => {
       );
 
       await removeAssets({
+        access: ADMIN_ACCESS,
         booking: mockBooking,
         firstName: "Test",
         lastName: "User",
@@ -16708,6 +16976,7 @@ describe("removeAssets", () => {
       });
 
       await removeAssets({
+        access: ADMIN_ACCESS,
         booking: mockBooking,
         firstName: "Test",
         lastName: "User",
@@ -16781,6 +17050,7 @@ describe("removeAssets", () => {
       mockReconciliationCounts({ "asset-1": 1 }, { "asset-1": 0 });
 
       await removeAssets({
+        access: ADMIN_ACCESS,
         booking: mockBooking,
         firstName: "Test",
         lastName: "User",
@@ -16821,6 +17091,7 @@ describe("removeAssets", () => {
       mockReconciliationCounts({ "asset-1": 0 }, { "asset-1": 1 });
 
       await removeAssets({
+        access: ADMIN_ACCESS,
         booking: mockBooking,
         firstName: "Test",
         lastName: "User",
@@ -16856,6 +17127,7 @@ describe("removeAssets", () => {
       mockReconciliationCounts({ "asset-1": 0 }, { "asset-1": 0 });
 
       await removeAssets({
+        access: ADMIN_ACCESS,
         booking: mockBooking,
         firstName: "Test",
         lastName: "User",
@@ -21360,13 +21632,14 @@ describe("bulkArchiveBookings", () => {
       access: accessFor([OrganizationRoles.OWNER]),
     });
 
-    expect(db.booking.updateMany).toHaveBeenCalledWith({
+    expect(db.booking.updateManyAndReturn).toHaveBeenCalledWith({
       where: {
         id: { in: ["b1", "b2"] },
         organizationId: "org-1",
         status: BookingStatus.COMPLETE,
       },
       data: { status: BookingStatus.ARCHIVED },
+      select: { id: true },
     });
     // The fix removed the interactive transaction entirely for this path.
     expect(db.$transaction).not.toHaveBeenCalled();
@@ -21411,9 +21684,10 @@ describe("bulkArchiveBookings", () => {
         userId: "user-1",
         access: accessFor([OrganizationRoles.OWNER]),
       })
-    ).resolves.toBeUndefined();
+      // Already archived counts as neither archived now nor skipped.
+    ).resolves.toEqual({ archivedCount: 0, skippedCount: 0 });
 
-    expect(db.booking.updateMany).not.toHaveBeenCalled();
+    expect(db.booking.updateManyAndReturn).not.toHaveBeenCalled();
     expect(bookingNoteService.createSystemBookingNote).not.toHaveBeenCalled();
   });
 
@@ -21434,9 +21708,6 @@ describe("bulkArchiveBookings", () => {
         activeSchedulerReference: null,
       },
     ]);
-    // why: the guarded write flips the one COMPLETE row.
-    //@ts-expect-error mock setup
-    db.booking.updateMany.mockResolvedValue({ count: 1 });
 
     await bulkArchiveBookings({
       bookingIds: ["b-archived", "b-complete"],
@@ -21445,7 +21716,7 @@ describe("bulkArchiveBookings", () => {
       access: accessFor([OrganizationRoles.OWNER]),
     });
 
-    expect(db.booking.updateMany).toHaveBeenCalledWith(
+    expect(db.booking.updateManyAndReturn).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({ id: { in: ["b-complete"] } }),
       })
@@ -21519,7 +21790,7 @@ describe("bulkArchiveBookings", () => {
       access: accessFor([OrganizationRoles.OWNER]),
     });
 
-    expect(db.booking.updateMany).toHaveBeenCalledWith({
+    expect(db.booking.updateManyAndReturn).toHaveBeenCalledWith({
       where: {
         id: { in: ["r1"] },
         organizationId: "org-1",
@@ -21529,6 +21800,7 @@ describe("bulkArchiveBookings", () => {
         status: BookingStatus.ARCHIVED,
         archivedWithoutCheckin: true,
       },
+      select: { id: true },
     });
   });
 
@@ -21553,7 +21825,7 @@ describe("bulkArchiveBookings", () => {
         access: accessFor([OrganizationRoles.OWNER]),
       })
     ).rejects.toThrow(ShelfError);
-    expect(db.booking.updateMany).not.toHaveBeenCalled();
+    expect(db.booking.updateManyAndReturn).not.toHaveBeenCalled();
   });
 
   it("rejects OVERDUE bookings even when past their end date (assets still checked out)", async () => {
@@ -21607,16 +21879,17 @@ describe("bulkArchiveBookings", () => {
     });
 
     // COMPLETE rows archive without the flag…
-    expect(db.booking.updateMany).toHaveBeenCalledWith({
+    expect(db.booking.updateManyAndReturn).toHaveBeenCalledWith({
       where: {
         id: { in: ["c1"] },
         organizationId: "org-1",
         status: BookingStatus.COMPLETE,
       },
       data: { status: BookingStatus.ARCHIVED },
+      select: { id: true },
     });
     // …RESERVED rows archive WITH the never-returned flag.
-    expect(db.booking.updateMany).toHaveBeenCalledWith({
+    expect(db.booking.updateManyAndReturn).toHaveBeenCalledWith({
       where: {
         id: { in: ["r1"] },
         organizationId: "org-1",
@@ -21626,6 +21899,7 @@ describe("bulkArchiveBookings", () => {
         status: BookingStatus.ARCHIVED,
         archivedWithoutCheckin: true,
       },
+      select: { id: true },
     });
   });
 
@@ -21675,8 +21949,39 @@ describe("bulkArchiveBookings", () => {
   // RESERVED booking checked out mid-batch). The follow-up events + notes must
   // reflect only the rows actually flipped — never the originally-fetched set —
   // or we'd log a booking as archived while it is still ONGOING.
+  it("writes nothing for a booking a concurrent request archived first", async () => {
+    // why: answer the main read with one COMPLETE booking; the guarded write
+    // returns no row because another request archived it in between.
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValueOnce([
+      {
+        id: "b1",
+        status: BookingStatus.COMPLETE,
+        to: new Date("2020-01-01T00:00:00Z"),
+        custodianUserId: null,
+        activeSchedulerReference: null,
+      },
+    ]);
+    (
+      db.booking.updateManyAndReturn as unknown as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([]);
+
+    const result = await bulkArchiveBookings({
+      bookingIds: ["b1"],
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.OWNER]),
+    });
+
+    expect(result).toEqual({ archivedCount: 0, skippedCount: 1 });
+    expect(bookingNoteService.createSystemBookingNote).not.toHaveBeenCalled();
+    expect(activityEventService.recordEvents).not.toHaveBeenCalledWith(
+      expect.arrayContaining([expect.objectContaining({ bookingId: "b1" })])
+    );
+  });
+
   it("emits events + notes only for bookings the status guard actually archived", async () => {
-    expect.assertions(3);
+    expect.assertions(4);
 
     const findMany = db.booking.findMany as unknown as ReturnType<
       typeof vitest.fn
@@ -21698,24 +22003,23 @@ describe("bulkArchiveBookings", () => {
           custodianUserId: null,
           activeSchedulerReference: null,
         },
-      ])
-      // reconcile read: only b1 ended up ARCHIVED — r1 was checked out and its
-      // RESERVED-guarded updateMany matched no row.
-      .mockResolvedValueOnce([{ id: "b1" }]);
+      ]);
 
-    const updateMany = db.booking.updateMany as unknown as ReturnType<
-      typeof vitest.fn
-    >;
-    updateMany
-      .mockResolvedValueOnce({ count: 1 }) // completeIds → b1 archived
-      .mockResolvedValueOnce({ count: 0 }); // reservedIds → r1 skipped
+    const updateManyAndReturn = db.booking
+      .updateManyAndReturn as unknown as ReturnType<typeof vitest.fn>;
+    updateManyAndReturn
+      .mockResolvedValueOnce([{ id: "b1" }]) // completeIds: b1 archived
+      .mockResolvedValueOnce([]); // reservedIds: r1 skipped (checked out)
 
-    await bulkArchiveBookings({
+    const result = await bulkArchiveBookings({
       bookingIds: ["b1", "r1"],
       organizationId: "org-1",
       userId: "user-1",
       access: accessFor([OrganizationRoles.OWNER]),
     });
+
+    // One archived, one skipped by the guard: the route warns on the skip.
+    expect(result).toEqual({ archivedCount: 1, skippedCount: 1 });
 
     // Exactly one BOOKING_ARCHIVED event, for the archived booking only.
     expect(activityEventService.recordEvents).toHaveBeenCalledWith([
@@ -21728,6 +22032,145 @@ describe("bulkArchiveBookings", () => {
     // … but never for the concurrently-skipped one.
     expect(bookingNoteService.createSystemBookingNote).not.toHaveBeenCalledWith(
       expect.objectContaining({ bookingId: "r1" })
+    );
+  });
+});
+
+/**
+ * Answers the booking row locks a bulk end takes: the status lock reads
+ * `status` as given, and the write-rule lock (the query naming "creatorId")
+ * reads a row someone else created and holds.
+ *
+ * why: both are raw `SELECT ... FOR UPDATE` statements on the one `$queryRaw`
+ * stub; each case states what the locked rows hold at write time.
+ */
+function lockedBookingsHeldBySomeoneElse(id: string, status: BookingStatus) {
+  vitest.mocked(db.$queryRaw).mockImplementation(((strings: string[]) => {
+    const sql = strings.join("?");
+    if (!sql.includes('FROM "Booking"')) return Promise.resolve([]);
+    return Promise.resolve(
+      sql.includes('"creatorId"')
+        ? [
+            {
+              id,
+              status,
+              creatorId: "someone-else",
+              custodianUserId: "someone-else",
+            },
+          ]
+        : [{ id, status }]
+    );
+  }) as never);
+}
+
+/** A reservation, as a restricted member's scoped bulk read returns it. */
+function heldReservation(id: string) {
+  return {
+    id,
+    name: id,
+    status: BookingStatus.RESERVED,
+    custodianUserId: "user-1",
+    activeSchedulerReference: null,
+    bookingAssets: [],
+    from: new Date("2025-01-01T09:00:00Z"),
+    to: new Date("2025-01-02T17:00:00Z"),
+    organization: { customEmailFooter: null },
+    custodianUser: null,
+    custodianTeamMember: null,
+    _count: { bookingAssets: 0 },
+  };
+}
+
+describe("bulk ends re-ask the write rule on the locked rows", () => {
+  beforeEach(() => {
+    vitest.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vitest.mocked(db.$queryRaw).mockResolvedValue([{ status: "ONGOING" }]);
+  });
+
+  it("bulk cancel refuses a reservation that changed hands since the read", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([heldReservation("bk-1")]);
+    lockedBookingsHeldBySomeoneElse("bk-1", BookingStatus.RESERVED);
+
+    await expect(
+      bulkCancelBookings({
+        bookingIds: ["bk-1"],
+        organizationId: "org-1",
+        userId: "user-1",
+        access: accessFor([OrganizationRoles.SELF_SERVICE]),
+        hints: mockClientHints,
+      })
+    ).rejects.toMatchObject({ status: 403 });
+    expect(db.booking.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("bulk cancel refuses a reservation sent back to draft since the read", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([heldReservation("bk-1")]);
+    vitest
+      .mocked(db.$queryRaw)
+      .mockResolvedValue([{ id: "bk-1", status: BookingStatus.DRAFT }]);
+
+    await expect(
+      bulkCancelBookings({
+        bookingIds: ["bk-1"],
+        organizationId: "org-1",
+        userId: "user-1",
+        access: accessFor([OrganizationRoles.OWNER]),
+        hints: mockClientHints,
+      })
+    ).rejects.toMatchObject({ status: 400 });
+    expect(db.booking.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("bulk delete refuses a booking that changed hands since the read", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([heldReservation("bk-1")]);
+    lockedBookingsHeldBySomeoneElse("bk-1", BookingStatus.RESERVED);
+
+    await expect(
+      bulkDeleteBookings({
+        bookingIds: ["bk-1"],
+        confirmation: "1",
+        organizationId: "org-1",
+        userId: "user-1",
+        access: accessFor([OrganizationRoles.BASE]),
+        hints: mockClientHints,
+      })
+    ).rejects.toMatchObject({ status: 403 });
+    expect(db.booking.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it("bulk archive repeats the ownership scope in each guarded write", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([
+      {
+        id: "bk-1",
+        status: BookingStatus.COMPLETE,
+        custodianUserId: "user-1",
+        activeSchedulerReference: null,
+      },
+    ]);
+
+    await bulkArchiveBookings({
+      bookingIds: ["bk-1"],
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.BASE]),
+    });
+
+    expect(db.booking.updateManyAndReturn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          status: BookingStatus.COMPLETE,
+          AND: [
+            { OR: [{ creatorId: "user-1" }, { custodianUserId: "user-1" }] },
+          ],
+        }),
+      })
     );
   });
 });
@@ -22500,6 +22943,7 @@ describe("booking ends refuse a slice that joined after their read", () => {
 
     await expect(
       cancelBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
@@ -22608,6 +23052,57 @@ describe("addScannedAssetsToBooking", () => {
     expect(db.$transaction).toHaveBeenLastCalledWith(expect.any(Function), {
       timeout: RESERVATION_BATCH_TX_TIMEOUT_MS,
     });
+  });
+
+  it("refuses, before any write, a caller that passes neither access", async () => {
+    await expect(
+      addScannedAssetsToBooking({
+        assetIds: ["asset-1"],
+        kitIds: [],
+        bookingId: "booking-1",
+        organizationId: "org-1",
+        userId: "user-1",
+        access: null,
+      })
+    ).rejects.toMatchObject({
+      message: "Cannot tell whether you may change this booking.",
+      status: 500,
+      shouldBeCaptured: true,
+    });
+    expect(db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("asks the write rule with actorAccess when the add rule is skipped", async () => {
+    // why: the write-rule lock is a raw read; answer it with a reservation
+    // someone else created and holds, so only a restricted actorAccess refuses.
+    (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValue([
+      {
+        status: BookingStatus.RESERVED,
+        creatorId: "someone-else",
+        custodianUserId: "someone-else",
+      },
+    ]);
+
+    try {
+      await expect(
+        addScannedAssetsToBooking({
+          assetIds: ["asset-1"],
+          kitIds: [],
+          bookingId: "booking-1",
+          organizationId: "org-1",
+          userId: "user-1",
+          access: null,
+          actorAccess: accessFor([OrganizationRoles.BASE]),
+        })
+      ).rejects.toMatchObject({
+        status: 403,
+        message: "You can only change bookings you created or hold.",
+      });
+    } finally {
+      (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValue([
+        { status: "ONGOING" },
+      ]);
+    }
   });
 
   it.each([
@@ -22807,6 +23302,7 @@ describe("addScannedAssetsToBooking", () => {
           userId: "user-1",
           // The fulfil flow authorizes under the check-out rule.
           access: null,
+          actorAccess: ADMIN_ACCESS,
           atCheckout,
         });
         if (atCheckout) {
@@ -22864,6 +23360,7 @@ describe("addScannedAssetsToBooking", () => {
           organizationId: "org-1",
           userId: "user-1",
           access: null,
+          actorAccess: ADMIN_ACCESS,
           atCheckout: true,
         })
       ).rejects.toThrow(/Approve the request first/);
@@ -24639,6 +25136,7 @@ describe("booking notes + events — qty-tracked axis", () => {
     );
 
     await removeAssets({
+      access: ADMIN_ACCESS,
       booking: mockBooking,
       firstName: "Test",
       lastName: "User",
@@ -24817,6 +25315,7 @@ describe("cancelBooking — handled validation (SHELF-WEBAPP-222)", () => {
     let thrown: unknown;
     try {
       await cancelBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         organizationId: "org-1",
         hints: { timeZone: "UTC", locale: "en-US" } as never,
@@ -26355,6 +26854,7 @@ describe("model reservation guard — write paths", () => {
         organizationId: "org-1",
         userId: "user-1",
         access: null,
+        actorAccess: ADMIN_ACCESS,
         hints: mockClientHints,
       });
       await addScannedAssetsToBooking({
@@ -26363,6 +26863,7 @@ describe("model reservation guard — write paths", () => {
         organizationId: "org-1",
         userId: "user-1",
         access: null,
+        actorAccess: ADMIN_ACCESS,
         seesAllBookings: true,
         hints: mockClientHints,
       });
@@ -26585,6 +27086,7 @@ describe("model reservation guard — write paths", () => {
 
   describe("reserveBooking", () => {
     const reserveParams = {
+      access: ADMIN_ACCESS,
       id: "booking-1",
       name: "Reserved Booking",
       organizationId: "org-1",
@@ -28425,6 +28927,7 @@ describe("check-in and check-out method on activity events", () => {
     db.booking.update.mockResolvedValue({ id: "booking-1" });
 
     await checkoutBooking({
+      access: ADMIN_ACCESS,
       id: "booking-1",
       organizationId: "org-1",
       hints: mockClientHints,
@@ -28872,6 +29375,7 @@ describe("asset activity lines for a whole-booking check-out and check-in", () =
       ]);
 
       await checkoutBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
@@ -28903,6 +29407,7 @@ describe("asset activity lines for a whole-booking check-out and check-in", () =
     ]);
 
     await checkoutBooking({
+      access: ADMIN_ACCESS,
       id: "booking-1",
       organizationId: "org-1",
       hints: mockClientHints,
@@ -29121,6 +29626,7 @@ describe("asset activity lines for a whole-booking check-out and check-in", () =
     ]);
 
     await checkoutBooking({
+      access: ADMIN_ACCESS,
       id: "booking-1",
       organizationId: "org-1",
       hints: mockClientHints,
@@ -29225,6 +29731,7 @@ describe("asset activity lines for a whole-booking check-out and check-in", () =
       setupTopUp({ backInFull });
 
       await checkoutBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
@@ -29262,6 +29769,7 @@ describe("asset activity lines for a whole-booking check-out and check-in", () =
 
     await expect(
       checkoutBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
@@ -29419,6 +29927,9 @@ describe("booking emails name who acted", () => {
     vitest.useRealTimers();
     //@ts-expect-error missing vitest type
     db.user.findUnique.mockResolvedValue(null);
+    // Back to the factory default, so a stored-job stub here never leaks.
+    //@ts-expect-error missing vitest type
+    db.booking.updateMany.mockResolvedValue({ count: 0 });
   });
 
   it("reserveBooking: Reserved by", async () => {
@@ -29459,6 +29970,7 @@ describe("booking emails name who acted", () => {
       .mocked(db.$queryRaw)
       .mockResolvedValueOnce([{ status: "DRAFT" }] as never);
     await reserveBooking({
+      access: ADMIN_ACCESS,
       id: "booking-1",
       name: "Test Booking",
       organizationId: "org-1",
@@ -29620,6 +30132,7 @@ describe("booking emails name who acted", () => {
     mockBerlinRecipient();
 
     await cancelBooking({
+      access: ADMIN_ACCESS,
       id: "booking-1",
       organizationId: "org-1",
       hints: mockClientHints,
@@ -29657,6 +30170,7 @@ describe("booking emails name who acted", () => {
     await revertBookingToDraft({
       id: "booking-1",
       organizationId: "org-1",
+      access: ADMIN_ACCESS,
       userId: "user-1",
       hints: mockClientHints,
     });
@@ -29763,7 +30277,8 @@ describe("booking emails name who acted", () => {
     await deleteBooking(
       { id: "booking-1", organizationId: "org-1" },
       mockClientHints,
-      "user-1"
+      "user-1",
+      ADMIN_ACCESS
     );
 
     expectActorLine("Deleted by");
@@ -29907,6 +30422,7 @@ describe("booking emails name who acted", () => {
       .mocked(db.$queryRaw)
       .mockResolvedValueOnce([{ status: "DRAFT" }] as never);
     await reserveBooking({
+      access: ADMIN_ACCESS,
       id: "booking-1",
       name: "Test Booking",
       organizationId: "org-1",
@@ -30007,6 +30523,7 @@ describe("booking emails name who acted", () => {
       .mocked(db.$queryRaw)
       .mockResolvedValueOnce([{ status: "DRAFT" }] as never);
     await reserveBooking({
+      access: ADMIN_ACCESS,
       id: "booking-1",
       name: "Test Booking",
       organizationId: "org-1",
@@ -30091,6 +30608,7 @@ describe("booking emails name who acted", () => {
       .mocked(db.$queryRaw)
       .mockResolvedValueOnce([{ status: "DRAFT" }] as never);
     const result = await reserveBooking({
+      access: ADMIN_ACCESS,
       id: "booking-1",
       name: "Test Booking",
       organizationId: "org-1",
@@ -30160,6 +30678,7 @@ describe("booking emails name who acted", () => {
         .mocked(db.$queryRaw)
         .mockResolvedValueOnce([{ status: "DRAFT" }] as never);
       await reserveBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         name: "Test Booking",
         organizationId: "org-1",
@@ -30252,6 +30771,10 @@ describe("booking emails name who acted", () => {
       to: newEndDate,
       activeSchedulerReference: null,
     });
+    // why: the overdue job's guarded write finds the booking unchanged, so
+    // this extension stores its job and owns the reminder.
+    //@ts-expect-error missing vitest type
+    db.booking.updateMany.mockResolvedValue({ count: 1 });
     // The checkin reminder it sends at once, then the extension email: the
     // jobs are rescheduled before the note and the emails
     mockBerlinRecipient();
@@ -30332,6 +30855,7 @@ describe("booking emails name who acted", () => {
       const reserved = mockReservedBookingEndingSoon();
 
       await checkoutBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
@@ -30349,6 +30873,7 @@ describe("booking emails name who acted", () => {
       const reserved = mockReservedBookingEndingSoon(59);
 
       await checkoutBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
@@ -30374,6 +30899,7 @@ describe("booking emails name who acted", () => {
       try {
         await expect(
           checkoutBooking({
+            access: ADMIN_ACCESS,
             id: "booking-1",
             organizationId: "org-1",
             hints: mockClientHints,
@@ -30405,6 +30931,7 @@ describe("booking emails name who acted", () => {
       db.booking.updateMany.mockResolvedValue({ count: 0 });
 
       await checkoutBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
@@ -30435,6 +30962,7 @@ describe("booking emails name who acted", () => {
 
       try {
         await checkoutBooking({
+          access: ADMIN_ACCESS,
           id: "booking-1",
           organizationId: "org-1",
           hints: mockClientHints,
@@ -30467,6 +30995,7 @@ describe("booking emails name who acted", () => {
 
       try {
         await checkoutBooking({
+          access: ADMIN_ACCESS,
           id: "booking-1",
           organizationId: "org-1",
           hints: mockClientHints,
@@ -30493,6 +31022,7 @@ describe("booking emails name who acted", () => {
       try {
         await expect(
           checkoutBooking({
+            access: ADMIN_ACCESS,
             id: "booking-1",
             organizationId: "org-1",
             hints: mockClientHints,
@@ -30538,6 +31068,7 @@ describe("booking emails name who acted", () => {
       try {
         await expect(
           checkoutBooking({
+            access: ADMIN_ACCESS,
             id: "booking-1",
             organizationId: "org-1",
             hints: mockClientHints,
@@ -30575,6 +31106,7 @@ describe("booking emails name who acted", () => {
       const reserved = mockReservedBookingEndingSoon();
 
       await checkoutBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,

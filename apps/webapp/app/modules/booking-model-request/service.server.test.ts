@@ -11,10 +11,11 @@
  * `toHaveBeenCalledTimes(N)` without an invariant reason.
  */
 import Markdoc from "@markdoc/markdoc";
-import { AssetType, BookingStatus } from "@prisma/client";
+import { AssetType, BookingStatus, OrganizationRoles } from "@prisma/client";
 import { beforeEach, describe, expect, it, vitest } from "vitest";
 import type { Mock } from "vitest";
 import { URL_SHAPED_VALUE, expectValueOnlyInTag } from "@helpers/note-tags";
+import { accessFor } from "@helpers/role-access";
 import { db } from "~/database/db.server";
 import { applyRequestGrowthRule } from "~/modules/booking/request-change.server";
 import { createSystemBookingNote } from "~/modules/booking-note/service.server";
@@ -200,6 +201,29 @@ vitest.mock("~/modules/booking-note/service.server", () => ({
  * same raw-query stub the suite routes by statement.
  */
 function answerBookingAsOthersDraft() {
+  answerBookingWriteLockWith({ status: "DRAFT", creatorId: "someone-else" });
+}
+
+/**
+ * Answers the write-rule re-check with a reservation another member created
+ * and holds: a restricted member who passed the route's ownership check on an
+ * earlier read no longer owns it.
+ *
+ * why: as {@link answerBookingAsOthersDraft}, only the locked row is staged.
+ */
+function answerBookingAsHeldBySomeoneElse() {
+  answerBookingWriteLockWith({
+    status: "RESERVED",
+    creatorId: "someone-else",
+    custodianUserId: "someone-else",
+  });
+}
+
+/**
+ * Routes the raw read naming `"creatorId"` (the write-rule lock) to `row`,
+ * and every other raw statement to what the test already staged.
+ */
+function answerBookingWriteLockWith(row: Record<string, unknown>) {
   const staged = vitest.mocked(db.$queryRaw).getMockImplementation();
   vitest
     .mocked(db.$queryRaw)
@@ -208,7 +232,7 @@ function answerBookingAsOthersDraft() {
       ...values: unknown[]
     ) =>
       Array.isArray(strings) && strings.join("").includes('"creatorId"')
-        ? Promise.resolve([{ status: "DRAFT", creatorId: "someone-else" }])
+        ? Promise.resolve([row])
         : staged
         ? (staged as (...args: unknown[]) => unknown)(strings, ...values)
         : Promise.resolve([])) as never);
@@ -501,6 +525,11 @@ function stageOtherBookings(
 const BOOKING_ID = "booking-1";
 const ORG_ID = "org-1";
 const USER_ID = "user-1";
+/**
+ * An acting member who may write every booking, so the write rule asked under
+ * the booking lock comes down to the draft rule alone.
+ */
+const ADMIN_ACCESS = accessFor([OrganizationRoles.ADMIN]);
 const MODEL_ID = "model-1";
 
 /** Shape of an `ActivityEvent` row as `recordEvent` writes it. */
@@ -1302,10 +1331,31 @@ describe("upsertBookingModelRequest", () => {
         quantity: 1,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       })
     ).rejects.toMatchObject({
       status: 403,
       message: "This booking is a draft someone else created.",
+    });
+
+    expect(db.bookingModelRequest.upsert).not.toHaveBeenCalled();
+  });
+
+  it("stops before writing when a restricted member no longer holds the booking under the lock", async () => {
+    answerBookingAsHeldBySomeoneElse();
+
+    await expect(
+      upsertBookingModelRequest({
+        bookingId: BOOKING_ID,
+        assetModelId: MODEL_ID,
+        quantity: 1,
+        organizationId: ORG_ID,
+        userId: USER_ID,
+        access: accessFor([OrganizationRoles.BASE]),
+      })
+    ).rejects.toMatchObject({
+      status: 403,
+      message: "You can only change bookings you created or hold.",
     });
 
     expect(db.bookingModelRequest.upsert).not.toHaveBeenCalled();
@@ -1329,6 +1379,7 @@ describe("upsertBookingModelRequest", () => {
       quantity: 3,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     }).catch((cause) => cause);
 
     expect(error).toBeInstanceOf(ShelfError);
@@ -1354,6 +1405,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 1,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       })
     ).resolves.toBeDefined();
     expect(db.bookingModelRequest.upsert).toHaveBeenCalled();
@@ -1369,6 +1421,7 @@ describe("upsertBookingModelRequest", () => {
       quantity: 3,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     // Measuring a pool nobody has claimed is the race: two callers read the
@@ -1403,6 +1456,7 @@ describe("upsertBookingModelRequest", () => {
       quantity: 9,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     // Everything this function decides — the floor, whether the write is a
@@ -1431,6 +1485,7 @@ describe("upsertBookingModelRequest", () => {
       quantity: 3,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     // Assignment takes these two in this order (pool locks first in
@@ -1452,6 +1507,7 @@ describe("upsertBookingModelRequest", () => {
       quantity: 3,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     expect(lockOn("BookingModelRequest")!.values).toEqual([
@@ -1470,6 +1526,7 @@ describe("upsertBookingModelRequest", () => {
       quantity: 1,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     // A foreign-org model id must match zero rows rather than take a real
@@ -1498,6 +1555,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 1,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       })
     ).rejects.toThrow(ShelfError);
 
@@ -1515,6 +1573,7 @@ describe("upsertBookingModelRequest", () => {
       quantity: 3,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     expect(db.bookingModelRequest.upsert).toHaveBeenCalledWith({
@@ -1563,6 +1622,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 3,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       })
     ).rejects.toThrow(/make a new booking request/);
   });
@@ -1578,6 +1638,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 5,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       })
     ).rejects.toThrow(ShelfError);
     expect(db.bookingModelRequest.upsert).not.toHaveBeenCalled();
@@ -1617,6 +1678,7 @@ describe("upsertBookingModelRequest", () => {
       quantity: 8,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     expect(db.bookingModelRequest.upsert).toHaveBeenCalledWith(
@@ -1650,6 +1712,7 @@ describe("upsertBookingModelRequest", () => {
       quantity: 2,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     expect(db.bookingModelRequest.upsert).toHaveBeenCalledWith(
@@ -1696,6 +1759,7 @@ describe("upsertBookingModelRequest", () => {
       quantity: 8,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     expect(db.bookingModelRequest.upsert).toHaveBeenCalledWith(
@@ -1734,6 +1798,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 5,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       })
     ).rejects.toThrow(ShelfError);
     expect(db.bookingModelRequest.upsert).not.toHaveBeenCalled();
@@ -1762,6 +1827,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 1,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       })
     ).rejects.toThrow(ShelfError);
     expect(db.bookingModelRequest.upsert).not.toHaveBeenCalled();
@@ -1777,6 +1843,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 0,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       })
     ).rejects.toThrow(ShelfError);
     expect(db.bookingModelRequest.upsert).not.toHaveBeenCalled();
@@ -1792,6 +1859,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 0,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       })
     ).rejects.toThrow(/positive integer/i);
 
@@ -1802,6 +1870,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 1.5,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       })
     ).rejects.toThrow(/positive integer/i);
 
@@ -1823,6 +1892,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 3,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       });
 
       // The AssetModel is carried in `meta` — `ActivityEvent` has no
@@ -1872,6 +1942,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 5,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       });
 
       // field/fromValue/toValue is what makes "who changed 3 → 5, and when?"
@@ -1915,6 +1986,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 5,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       });
 
       // The transition is recorded (fromValue unknowable → null), and no
@@ -1954,6 +2026,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 3,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       });
 
       const updateData = (
@@ -1995,6 +2068,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 3,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       });
 
       // A re-save that changes no field must not pad the audit trail.
@@ -2030,6 +2104,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 3,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       });
 
       // Two fields moved, so two events — one umbrella "request updated" row
@@ -2080,6 +2155,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 8,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       });
 
       const changes = eventsOfAction("BOOKING_MODEL_REQUEST_CHANGED");
@@ -2111,6 +2187,7 @@ describe("upsertBookingModelRequest", () => {
           quantity: 5,
           organizationId: ORG_ID,
           userId: USER_ID,
+          access: ADMIN_ACCESS,
         })
       ).rejects.toThrow(ShelfError);
       // The event lives inside the transaction, so a rejected reservation
@@ -2128,6 +2205,7 @@ describe("upsertBookingModelRequest", () => {
         quantity: 3,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       });
 
       expect(db.activityEvent.create).toHaveBeenCalled();
@@ -2151,6 +2229,7 @@ describe("upsertBookingModelRequest", () => {
       quantity: 3,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     const content = (
@@ -2178,6 +2257,7 @@ describe("upsertBookingModelRequest", () => {
       quantity: 3,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     const content = (
@@ -2310,6 +2390,7 @@ describe("upsertBookingModelRequests", () => {
         bookingId: BOOKING_ID,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
         additions: [{ assetModelId: MODEL_ID, quantity: 3 }],
       })
     ).rejects.toMatchObject({
@@ -2339,6 +2420,7 @@ describe("upsertBookingModelRequests", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       additions: [{ assetModelId: MODEL_ID, quantity: 3 }],
     });
 
@@ -2354,6 +2436,7 @@ describe("upsertBookingModelRequests", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       additions: [{ assetModelId: MODEL_ID, quantity: 3 }],
     });
 
@@ -2383,6 +2466,7 @@ describe("upsertBookingModelRequests", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       additions: [{ assetModelId: SECOND_MODEL_ID, quantity: 4 }],
     });
 
@@ -2406,6 +2490,7 @@ describe("upsertBookingModelRequests", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       additions: [
         { assetModelId: MODEL_ID, quantity: 3 },
         { assetModelId: MODEL_ID, quantity: 1 },
@@ -2430,6 +2515,7 @@ describe("upsertBookingModelRequests", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       additions: [
         { assetModelId: MODEL_ID, quantity: 1 },
         { assetModelId: SECOND_MODEL_ID, quantity: 99 },
@@ -2465,6 +2551,7 @@ describe("upsertBookingModelRequests", () => {
         bookingId: BOOKING_ID,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
         additions: [],
       })
     ).rejects.toThrow(/at least one/i);
@@ -2482,6 +2569,7 @@ describe("upsertBookingModelRequests", () => {
         bookingId: BOOKING_ID,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
         additions: [{ assetModelId: MODEL_ID, quantity: 0 }],
       })
     ).rejects.toThrow(/positive integer/i);
@@ -2491,6 +2579,7 @@ describe("upsertBookingModelRequests", () => {
         bookingId: BOOKING_ID,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
         additions: [{ assetModelId: MODEL_ID, quantity: 1.5 }],
       })
     ).rejects.toThrow(/positive integer/i);
@@ -2521,6 +2610,7 @@ describe("upsertBookingModelRequests", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       additions: additionsForModels(MAX_MODELS_PER_RESERVATION_BATCH + 1),
     }).catch((cause) => cause);
 
@@ -2547,6 +2637,7 @@ describe("upsertBookingModelRequests", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       additions: additionsForModels(MAX_MODELS_PER_RESERVATION_BATCH),
     });
 
@@ -2572,6 +2663,7 @@ describe("upsertBookingModelRequests", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       additions: Array.from(
         { length: MAX_MODELS_PER_RESERVATION_BATCH + 5 },
         () => ({ assetModelId: MODEL_ID, quantity: 1 })
@@ -2593,6 +2685,7 @@ describe("upsertBookingModelRequests", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       additions: [{ assetModelId: MODEL_ID, quantity: 1 }],
     });
 
@@ -2709,6 +2802,7 @@ describe("reserveModelsUpToAvailability", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       requested: [{ assetModelId: MODEL_ID, quantity: 3 }],
     });
 
@@ -2728,6 +2822,7 @@ describe("reserveModelsUpToAvailability", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       requested: [{ assetModelId: MODEL_ID, quantity: 3 }],
     });
 
@@ -2746,6 +2841,7 @@ describe("reserveModelsUpToAvailability", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       requested: [{ assetModelId: MODEL_ID, quantity: 10 }],
     });
 
@@ -2769,6 +2865,7 @@ describe("reserveModelsUpToAvailability", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       requested: [{ assetModelId: MODEL_ID, quantity: 2 }],
     });
 
@@ -2783,6 +2880,7 @@ describe("reserveModelsUpToAvailability", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       requested: [
         { assetModelId: MODEL_ID, quantity: 2 },
         { assetModelId: MODEL_ID, quantity: 3 },
@@ -2802,6 +2900,7 @@ describe("reserveModelsUpToAvailability", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       // Listed in reverse, so the write order shows the sort.
       requested: [...ids]
         .reverse()
@@ -2833,6 +2932,7 @@ describe("reserveModelsUpToAvailability", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       requested: ids.map((assetModelId) => ({ assetModelId, quantity: 1 })),
     });
 
@@ -2860,6 +2960,7 @@ describe("reserveModelsUpToAvailability", () => {
       bookingId: BOOKING_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
       requested: [
         { assetModelId: MODEL_ID, quantity: 1 },
         { assetModelId: "model-other-org", quantity: 1 },
@@ -2909,6 +3010,7 @@ describe("removeBookingModelRequest", () => {
         assetModelId: MODEL_ID,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       })
     ).rejects.toMatchObject({
       status: 403,
@@ -2939,6 +3041,7 @@ describe("removeBookingModelRequest", () => {
       assetModelId: MODEL_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     expect(db.bookingModelRequest.deleteMany).toHaveBeenCalledWith({
@@ -2981,6 +3084,7 @@ describe("removeBookingModelRequest", () => {
       assetModelId: MODEL_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     // The "nothing assigned yet" guard lives in application code, so it is
@@ -3025,6 +3129,7 @@ describe("removeBookingModelRequest", () => {
         assetModelId: MODEL_ID,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       })
     ).rejects.toThrow(ShelfError);
   });
@@ -3044,6 +3149,7 @@ describe("removeBookingModelRequest", () => {
       assetModelId: MODEL_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     expect(db.bookingModelRequest.deleteMany).not.toHaveBeenCalled();
@@ -3071,6 +3177,7 @@ describe("removeBookingModelRequest", () => {
       assetModelId: MODEL_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
+      access: ADMIN_ACCESS,
     });
 
     expect(db.bookingModelRequest.deleteMany).toHaveBeenCalled();
@@ -3101,6 +3208,7 @@ describe("removeBookingModelRequest", () => {
         assetModelId: MODEL_ID,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       })
     ).rejects.toThrow(ShelfError);
     expect(db.bookingModelRequest.deleteMany).not.toHaveBeenCalled();
@@ -3124,6 +3232,7 @@ describe("removeBookingModelRequest", () => {
         assetModelId: MODEL_ID,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       })
     ).rejects.toThrow(ShelfError);
     expect(db.bookingModelRequest.deleteMany).not.toHaveBeenCalled();
@@ -3152,6 +3261,7 @@ describe("removeBookingModelRequest", () => {
         assetModelId: MODEL_ID,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       });
 
       // The row is gone after this, so the event's `meta` is the only record
@@ -3193,6 +3303,7 @@ describe("removeBookingModelRequest", () => {
         assetModelId: MODEL_ID,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       });
 
       const content = (
@@ -3233,6 +3344,7 @@ describe("removeBookingModelRequest", () => {
         assetModelId: MODEL_ID,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       });
 
       const content = (
@@ -3267,6 +3379,7 @@ describe("removeBookingModelRequest", () => {
         assetModelId: MODEL_ID,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       });
 
       const content = (
@@ -3304,6 +3417,7 @@ describe("removeBookingModelRequest", () => {
         assetModelId: MODEL_ID,
         organizationId: ORG_ID,
         userId: USER_ID,
+        access: ADMIN_ACCESS,
       });
 
       // The idempotent no-op path must not report a cancellation.
