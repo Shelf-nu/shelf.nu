@@ -332,3 +332,65 @@ describe("POST /api/mobile/bookings/remove-assets: someone else's draft", () => 
     expect(removeAssetsMock).not.toHaveBeenCalled();
   });
 });
+
+describe("POST /api/mobile/bookings/remove-assets: whose booking", () => {
+  /** A RESERVED booking, which SELF_SERVICE may remove items from. */
+  function reservedBooking(links: {
+    creatorId: string;
+    custodianUserId: string | null;
+    custodianTeamMember: { userId: string | null } | null;
+  }) {
+    findFirstMock.mockResolvedValue({
+      id: BOOKING_ID,
+      status: "RESERVED",
+      from: new Date("2026-01-01T00:00:00.000Z"),
+      to: new Date("2026-01-02T00:00:00.000Z"),
+      ...links,
+    } as never);
+  }
+
+  beforeEach(() => {
+    vi.mocked(getMobileUserContext).mockResolvedValue(
+      mobileUserContext({ roles: [OrganizationRoles.SELF_SERVICE] })
+    );
+    world({ inOrg: ["a1"], onBooking: ["a1"] });
+  });
+
+  it("refuses a custodian held only through the team-member link, as the service does", async () => {
+    reservedBooking({
+      creatorId: "someone-else",
+      custodianUserId: null,
+      custodianTeamMember: { userId: "user-1" },
+    });
+
+    const response = await post({ assetIds: ["a1"] });
+
+    assertIsDataWithResponseInit(response);
+    expect(response.init?.status).toBe(403);
+    expect(removeAssetsMock).not.toHaveBeenCalled();
+  });
+
+  it("lets the booking's creator remove items, as the service does", async () => {
+    reservedBooking({
+      creatorId: "user-1",
+      custodianUserId: "someone-else",
+      custodianTeamMember: { userId: "someone-else" },
+    });
+
+    await post({ assetIds: ["a1"] });
+
+    expect(removeAssetsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets the custodian on the user link remove items", async () => {
+    reservedBooking({
+      creatorId: "someone-else",
+      custodianUserId: "user-1",
+      custodianTeamMember: { userId: "user-1" },
+    });
+
+    await post({ assetIds: ["a1"] });
+
+    expect(removeAssetsMock).toHaveBeenCalledTimes(1);
+  });
+});
