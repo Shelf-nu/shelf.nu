@@ -21,12 +21,34 @@
  */
 
 import { BookingStatus, OrganizationRoles } from "@prisma/client";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { accessFor } from "@helpers/role-access";
 // Types only: the modules are imported inside `beforeAll`, once the database
 // URL points at the real database.
 import type * as DbModule from "~/database/db.server";
 import type * as BookingService from "./service.server";
+
+// why: the reservation confirmation goes out through the mail queue, which
+// does not run in tests. Capturing what is sent is how the test checks that
+// a refused reservation tells nobody it was reserved.
+const sentEmails = vi.hoisted(() => [] as Array<{ subject: string }>);
+vi.mock("~/emails/mail.server", () => ({
+  sendEmail: (payload: { subject: string }) => {
+    sentEmails.push(payload);
+  },
+  sendEmailAndWait: (payload: { subject: string }) => {
+    sentEmails.push(payload);
+    return Promise.resolve(true);
+  },
+}));
 
 const DATABASE_URL = process.env.RESERVE_RACE_TEST_DATABASE_URL;
 
@@ -41,6 +63,8 @@ describe.skipIf(!DATABASE_URL)("reserve race (real database)", () => {
   let userId = "";
   let organizationId = "";
   const custodians = { first: "", second: "" };
+  /** Users behind the borrowers, deleted with the test user at the end. */
+  const borrowerUserIds: string[] = [];
 
   beforeAll(async () => {
     // The test environment points Prisma at a placeholder; the client is
@@ -66,17 +90,31 @@ describe.skipIf(!DATABASE_URL)("reserve race (real database)", () => {
         data: { name: `ZZ Reserve race test ${stamp}`, userId },
       })
     ).id;
-    custodians.first = (
-      await db.teamMember.create({
-        data: { name: "ZZ First Borrower", organizationId },
-      })
-    ).id;
-    custodians.second = (
-      await db.teamMember.create({
-        data: { name: "ZZ Second Borrower", organizationId },
-      })
-    ).id;
+    // Each borrower has an account, so a reservation emails its custodian.
+    const borrower = async (name: string, slug: string) => {
+      const user = await db.user.create({
+        data: {
+          email: `reserve-race-${slug}-${stamp}@example.com`,
+          firstName: name,
+        },
+      });
+      borrowerUserIds.push(user.id);
+      await db.userOrganization.create({
+        data: { userId: user.id, organizationId, roles: ["BASE"] },
+      });
+      return (
+        await db.teamMember.create({
+          data: { name, organizationId, userId: user.id },
+        })
+      ).id;
+    };
+    custodians.first = await borrower("ZZ First Borrower", "first");
+    custodians.second = await borrower("ZZ Second Borrower", "second");
   }, 60_000);
+
+  beforeEach(() => {
+    sentEmails.length = 0;
+  });
 
   afterAll(async () => {
     if (!db) return;
@@ -87,6 +125,9 @@ describe.skipIf(!DATABASE_URL)("reserve race (real database)", () => {
       );
     }
     if (userId) await db.user.delete({ where: { id: userId } });
+    if (borrowerUserIds.length > 0) {
+      await db.user.deleteMany({ where: { id: { in: borrowerUserIds } } });
+    }
     await db.$disconnect();
   }, 60_000);
 
@@ -188,7 +229,16 @@ describe.skipIf(!DATABASE_URL)("reserve race (real database)", () => {
       if (Date.now() > deadline) {
         release();
         await holder;
-        throw new Error(`only ${waiting} request(s) reached the row lock`);
+        const outcomes = (await settled).map((o) =>
+          o.status === "rejected"
+            ? `rejected: ${(o.reason as Error)?.message}`
+            : "fulfilled"
+        );
+        throw new Error(
+          `only ${waiting} request(s) reached the row lock (${outcomes.join(
+            "; "
+          )})`
+        );
       }
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
@@ -238,12 +288,27 @@ describe.skipIf(!DATABASE_URL)("reserve race (real database)", () => {
 
     const stored = await db.booking.findMany({
       where: { id: { in: [first.id, second.id] }, organizationId },
-      select: { status: true },
+      select: { name: true, status: true },
     });
     expect(stored.map((b) => b.status).sort()).toEqual([
       BookingStatus.DRAFT,
       BookingStatus.RESERVED,
     ]);
+
+    // Confirmations go out for the reservation that committed, never for
+    // the refused one.
+    const winner = stored.find((b) => b.status === BookingStatus.RESERVED);
+    const loser = stored.find((b) => b.status === BookingStatus.DRAFT);
+    const confirmations = sentEmails.filter((email) =>
+      email.subject.includes("Booking reserved")
+    );
+    expect(confirmations.length).toBeGreaterThan(0);
+    expect(
+      confirmations.every((email) => email.subject.includes(winner!.name))
+    ).toBe(true);
+    expect(
+      sentEmails.some((email) => email.subject.includes(loser!.name))
+    ).toBe(false);
   }, 60_000);
 
   it("still reserves two drafts of one asset whose windows do not overlap", async () => {
