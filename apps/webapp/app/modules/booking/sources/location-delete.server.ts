@@ -20,9 +20,10 @@
  * locations never claim the same free units. Slices on RESERVED, ONGOING and
  * OVERDUE bookings are planned first; drafts and finished bookings hold
  * nothing, so their parts go wherever free units remain and claim none. The
- * emptied rows are deleted, and the function refuses (500, nothing deleted)
- * when a row is still at a deleted location afterwards, before the foreign
- * key would.
+ * emptied rows are deleted. A row still at a deleted location afterwards is
+ * refused before the foreign key would, nothing deleted: 500 when it is a row
+ * the evacuation planned to move, 409 (retry) when it arrived after the
+ * locked reread.
  *
  * Locking: asset locks only, one sorted statement, before every read that
  * decides; source rows and shares are the only writes. Workspaces without
@@ -384,9 +385,11 @@ export function isLocationSourceFkViolation(cause: unknown): boolean {
  * @param args.locationIds - Locations about to be deleted, already proven to
  *   belong to the workspace
  * @param args.now - The current instant (tests pass a fixed one)
- * @throws {ShelfError} 409 when the rows at the locations changed between
- *   the probe and the lock (retry), 500 when a row is still at a deleted
- *   location after the evacuation; nothing has been deleted either way
+ * @throws {ShelfError} 409 (not captured) when the rows at the locations
+ *   changed between the probe and the lock, or when a row the evacuation
+ *   never read is at a deleted location afterwards (retry); 500 (captured)
+ *   when a row the evacuation planned to move is still at a deleted location
+ *   afterwards. Nothing has been deleted either way
  */
 export async function evacuateLocationsForDelete(
   tx: LocationDeleteTx,
@@ -581,20 +584,31 @@ export async function evacuateLocationsForDelete(
   }
   await writeSourcePlan(tx, { organizationId, plan });
 
+  // Uncapped: a planned row left behind must never hide behind rows that
+  // arrived later. After a successful write this reads nothing.
   const remaining = await tx.bookingAssetSource.findMany({
     where: { organizationId, locationId: { in: ids } },
     select: { id: true },
-    take: 10,
   });
-  if (remaining.length > 0) {
+  if (remaining.length === 0) return;
+
+  // A planned origin still here means the plan failed to write: a bug.
+  const plannedIds = new Set(origins.map((o) => o.id));
+  const plannedLeftovers = remaining.filter((r) => plannedIds.has(r.id));
+  if (plannedLeftovers.length > 0) {
     throw refuseDelete(
       "A booking at this location could not be moved. Nothing was deleted.",
       500,
       {
         organizationId,
         locationIds: ids,
-        remainingRowIds: remaining.map((r) => r.id),
+        remainingRowIds: plannedLeftovers.slice(0, 10).map((r) => r.id),
       }
     );
   }
+
+  // Only rows the locked reread never saw: a booking for an unlocked pool
+  // planned units from the location meanwhile. Same outcome as the foreign
+  // key catching it a moment later: a retry evacuates them.
+  throw bookingsChangedDuringDelete({ organizationId, locationIds: ids });
 }

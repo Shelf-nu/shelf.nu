@@ -805,10 +805,13 @@ function assetMatchesBookingTerm(
 }
 
 /**
- * In-memory replacement for the old Prisma multi-relation `OR` search on a
- * booking's assets. An asset matches if ANY comma-separated term is a
- * case-insensitive substring of ANY of its searchable fields. A match inside a
- * kit re-expands to surface the ENTIRE kit (all sibling assets).
+ * In-memory search over a booking's asset rows. A row matches if ANY
+ * comma-separated term is a case-insensitive substring of ANY of its
+ * searchable fields. A match inside a kit re-expands to surface the ENTIRE kit (all sibling assets).
+ *
+ * Each entry is one booking slice row, so a direct match is kept per row: a
+ * quantity-tracked asset whose standalone row matches does not also keep its
+ * kit rows, unless that kit is itself surfaced by a match.
  *
  * Input order is preserved (callers sort afterwards). Blank/missing search
  * returns the input array unchanged.
@@ -841,10 +844,14 @@ export function filterBookingAssets<T extends SearchableBookingAsset>(
     return directMatches;
   }
 
-  const directIds = new Set(directMatches.map((asset) => asset.id));
+  // Rows are per BookingAsset slice: one quantity-tracked asset can have a
+  // standalone row and kit rows sharing `asset.id`, each with its own
+  // searchable fields. Keep direct matches by row identity so a matching
+  // standalone slice does not drag in its non-matching kit slices.
+  const directRows = new Set<T>(directMatches);
   return assets.filter(
     (asset) =>
-      directIds.has(asset.id) ||
+      directRows.has(asset) ||
       (asset.kitId != null && matchedKitIds.has(asset.kitId))
   );
 }

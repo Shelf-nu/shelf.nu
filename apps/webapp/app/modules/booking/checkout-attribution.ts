@@ -501,13 +501,20 @@ export function attributeSessionCheckoutToSlices(args: {
  * - stamps alone would inflate a partially-dispatched progressive slice to
  *   its full booked quantity (the stamp is boolean, per slice).
  *
- * So per slice: session units attributed to that slice (tagged + greedy,
- * via {@link attributeDispositionsByBookingAsset} — the same order the
+ * So per LEGACY slice: session units attributed to that slice (tagged +
+ * greedy, via {@link attributeDispositionsByBookingAsset}, the same order the
  * stamper uses) when any exist, capped by the slice's booked quantity;
- * otherwise, when it is stamped, the whole slice for a LEGACY slice and its
- * `checkedOutQuantity` (capped the same way) for a converted one (see
- * {@link isConvertedSliceMode}); otherwise zero. The asset's dispatched units
- * are the sum over its slices.
+ * otherwise the whole slice when it is stamped; otherwise zero.
+ *
+ * A converted slice (see {@link isConvertedSliceMode}) reads its
+ * `checkedOutQuantity`, capped by its booked quantity, and never its
+ * sessions: the counter is exact for every checkout, while a session holds
+ * only the units scanned in it, so a slice sent partly by the button and
+ * partly by a scan after it grew would read as the scan alone. The counter
+ * is cumulative over the booking, like the disposition shares a converted
+ * group nets off it (see {@link groupDispositionsForStillOut}).
+ *
+ * The asset's dispatched units are the sum over its slices.
  *
  * Pure derivation — no DB calls; caller pre-fetches slices and sessions.
  * Consumed by completion (`isBookingFullyCheckedIn`) and by the lifecycle
@@ -558,13 +565,17 @@ export function computeDispatchedUnitsByAsset(args: {
 
     let dispatched = 0;
     for (const s of assetSlices) {
+      // A converted slice's counter is exact whichever checkout sent its
+      // units, so its sessions (which miss the button's units) never answer.
+      if (isConvertedSliceMode(s.sourceAllocation)) {
+        dispatched += Math.min(s.checkedOutQuantity ?? 0, s.quantity);
+        continue;
+      }
       const sessionUnits = sessionUnitsBySlice.get(s.id) ?? 0;
       if (sessionUnits > 0) {
         dispatched += Math.min(sessionUnits, s.quantity);
       } else if (s.checkedOutAt) {
-        dispatched += isConvertedSliceMode(s.sourceAllocation)
-          ? Math.min(s.checkedOutQuantity ?? 0, s.quantity)
-          : s.quantity;
+        dispatched += s.quantity;
       }
     }
     if (dispatched > 0) dispatchedByAsset.set(assetId, dispatched);
@@ -767,12 +778,17 @@ export function computeAssetIdsStillOut(args: {
 
 /**
  * Units each slice of ONE asset has sent out on its booking, as
- * {@link computeUnitsStillOutBySlice} counts them: the larger of one trip's
- * worth (its session claims, capped at the booked quantity; with no claim, the
- * whole slice when its `checkedOutAt` is set) and its cumulative
- * `checkedOutQuantity`. A converted slice ({@link isConvertedSliceMode}) never
- * takes the whole-slice reading: its counter is exact, and units it gained
- * while out are pending, not departed.
+ * {@link computeUnitsStillOutBySlice} counts them.
+ *
+ * A LEGACY slice reads the larger of one trip's worth (its session claims,
+ * capped at the booked quantity; with no claim, the whole slice when its
+ * `checkedOutAt` is set) and its cumulative `checkedOutQuantity`.
+ *
+ * A converted slice ({@link isConvertedSliceMode}) reads its
+ * `checkedOutQuantity` alone. The counter is exact, units the slice gained
+ * while out are pending rather than departed, and its claims cannot be
+ * trusted: an untagged claim is spread by the slices' current booked
+ * quantities, so a slice raised while out would absorb units a sibling sent.
  *
  * Pure derivation, no DB calls.
  *
@@ -798,11 +814,18 @@ export function computeDepartedUnitsBySlice(args: {
   });
   const departedBySlice = new Map<string, number>();
   for (const slice of slices) {
+    // A converted slice's counter is exact. Its claims are not: an untagged
+    // claim is spread by each slice's CURRENT booked quantity, which no longer
+    // matches where the units went once a slice grows while out.
+    if (isConvertedSliceMode(slice.sourceAllocation)) {
+      departedBySlice.set(slice.id, slice.checkedOutQuantity ?? 0);
+      continue;
+    }
     const claimed = claimedBySlice.get(slice.id) ?? 0;
     const recorded =
       claimed > 0
         ? Math.min(slice.quantity, claimed)
-        : slice.checkedOutAt && !isConvertedSliceMode(slice.sourceAllocation)
+        : slice.checkedOutAt
         ? slice.quantity
         : 0;
     departedBySlice.set(
@@ -853,7 +876,7 @@ export function attributeDispositionsOverDepartedUnits(args: {
  *   {@link attributeDispositionsByBookingAsset}) capped at the booked quantity;
  *   with no claim, the whole slice when its own `checkedOutAt` is set (the
  *   all-at-once checkout stamps it and writes no session); otherwise nothing.
- *   A converted slice skips the stamp reading (see
+ *   A converted slice reads its counter alone (see
  *   {@link computeDepartedUnitsBySlice});
  * - the stored `checkedOutQuantity`. It is cumulative, so it is the one that
  *   still counts a slice sent out a second time, by either checkout.

@@ -641,6 +641,14 @@ export type BookingExpectedAsset =
       logged: number;
       /** `max(0, booked − logged)`. Remaining units to reconcile. */
       remaining: number;
+      /**
+       * Units this slice still has off the shelf on its current trip:
+       * sent on that trip minus logged. Unlike `remaining`, it leaves out
+       * units that never left, so it is what a check-in of the slice can
+       * return. Sent by the check-in loader; absent on the check-out
+       * drawer's list.
+       */
+      unitsOut?: number;
       /** Per-category split of `logged` for this slice, so the drawer
        * can render the same Booked/Returned/Consumed/Lost/Remaining
        * tooltip the booking page shows. */

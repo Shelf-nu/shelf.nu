@@ -1002,6 +1002,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         assetKitId: ba.assetKitId ?? null,
         checkedOutAt: ba.checkedOutAt,
         checkedOutQuantity: ba.checkedOutQuantity,
+        sourceAllocation: ba.sourceAllocation,
       });
       bookingAssetRowsByAsset.set(ba.assetId, arr);
       assetStatusByAsset.set(ba.assetId, ba.asset.status);

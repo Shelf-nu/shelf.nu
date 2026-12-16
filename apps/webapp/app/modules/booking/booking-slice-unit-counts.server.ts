@@ -25,6 +25,7 @@ import {
   CATEGORY_FIELD,
   checkoutSessionsToLogsByAsset,
   compareSlicesForGreedyFill,
+  isConvertedSliceMode,
   type CheckoutSession,
   type DispositionCategoryBreakdown,
 } from "./checkout-attribution";
@@ -237,10 +238,15 @@ function placeDispositionsOverEveryTrip(
 /**
  * Units each slice sent out over every trip.
  *
- * The Check out button writes no session, so a slice it sent out is counted
- * from its own markers. Sessions still place untagged scans on the slices;
- * whichever record says more units left wins. Both add up every trip the slice
- * makes.
+ * A LEGACY slice: the Check out button writes no session, so a slice it sent
+ * out is counted from its own markers. Sessions still place untagged scans on
+ * the slices; whichever record says more units left wins. Both add up every
+ * trip the slice makes.
+ *
+ * A converted slice (`isConvertedSliceMode`) reads its `checkedOutQuantity`
+ * alone, as `computeDepartedUnitsBySlice` does: the counter is exact, and an
+ * untagged claim is spread by each slice's current booked quantity, which
+ * stops matching where the units went once a slice grows while out.
  *
  * @param rows - One asset's slices on the booking
  * @param checkedOut - The asset's check-out claims placed on those slices
@@ -253,14 +259,18 @@ function sentUnitsByRow(
   return new Map(
     rows.map((row) => [
       row.id,
-      Math.max(
-        checkedOut.get(row.id) ?? 0,
-        resolveSentUnits({
-          quantity: row.quantity,
-          checkedOutAt: row.checkedOutAt ? new Date(row.checkedOutAt) : null,
-          checkedOutQuantity: row.checkedOutQuantity,
-        })
-      ),
+      isConvertedSliceMode(row.sourceAllocation)
+        ? row.checkedOutQuantity ?? 0
+        : Math.max(
+            checkedOut.get(row.id) ?? 0,
+            resolveSentUnits({
+              quantity: row.quantity,
+              checkedOutAt: row.checkedOutAt
+                ? new Date(row.checkedOutAt)
+                : null,
+              checkedOutQuantity: row.checkedOutQuantity,
+            })
+          ),
     ])
   );
 }
@@ -269,9 +279,10 @@ function sentUnitsByRow(
  * Counts the checked-out and dispositioned units of every quantity-tracked
  * slice on a booking.
  *
- * A slice's checked-out units are the larger of what its check-out sessions
- * put on it and what its own markers say left (`resolveSentUnits`): the Check
- * out button stamps the markers and writes no session. Both add up every trip
+ * A LEGACY slice's checked-out units are the larger of what its check-out
+ * sessions put on it and what its own markers say left (`resolveSentUnits`):
+ * the Check out button stamps the markers and writes no session. A converted
+ * slice's are its `checkedOutQuantity` alone (see `sentUnitsByRow`). Both add up every trip
  * the slice makes, so the count is capped at the slice's booked units, and the
  * units sent past it come off its dispositions: they were settled on an earlier
  * trip, and only the current trip's units count as back.

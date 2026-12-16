@@ -776,7 +776,55 @@ describe("evacuateLocationsForDelete", () => {
     }).catch((e: unknown) => e);
 
     expect(error).toBeInstanceOf(ShelfError);
-    expect(error).toMatchObject({ status: 500 });
+    expect(error).toMatchObject({ status: 500, shouldBeCaptured: true });
+  });
+
+  it("asks for a retry when only a row inserted after the lock is left at the location", async () => {
+    const atA = row("r-a", "s1", "LOCATION", A, { q: 5 });
+    const { tx, state } = fakeTx({ rows: [atA], slices: [slice("s1")] });
+    // The plan moves r-a; another booking's row lands at A meanwhile.
+    mocks.writeSourcePlan.mockImplementation(
+      (_tx: unknown, args: { plan: SourcePlanWrite }) => {
+        state.rows = [
+          ...applyPlan(state.rows, args.plan),
+          row("r-new", "s-other", "LOCATION", A, { q: 2 }),
+        ].map((r) => ({ ...r, organizationId: ORG }));
+        return Promise.resolve();
+      }
+    );
+
+    const error = await evacuateLocationsForDelete(tx, {
+      organizationId: ORG,
+      locationIds: [A],
+      now: NOW,
+    }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(ShelfError);
+    expect(error).toMatchObject({ status: 409, shouldBeCaptured: false });
+  });
+
+  it("still refuses with a 500 when a planned row is left behind among many new ones", async () => {
+    const atA = row("r-a", "s1", "LOCATION", A, { q: 5 });
+    const { tx, state } = fakeTx({ rows: [atA], slices: [slice("s1")] });
+    // The writer leaves r-a in place, and new rows sort ahead of it.
+    mocks.writeSourcePlan.mockImplementation(() => {
+      const fresh = Array.from({ length: 12 }, (_, i) =>
+        row(`r-0${i}`, `s-new-${i}`, "LOCATION", A, { q: 1 })
+      );
+      state.rows = [...fresh, ...state.rows].map((r) => ({
+        ...r,
+        organizationId: ORG,
+      }));
+      return Promise.resolve();
+    });
+
+    const error = await evacuateLocationsForDelete(tx, {
+      organizationId: ORG,
+      locationIds: [A],
+      now: NOW,
+    }).catch((e: unknown) => e);
+
+    expect(error).toMatchObject({ status: 500, shouldBeCaptured: true });
   });
 
   it("asks for a retry when a pool with rows at the location was not locked", async () => {

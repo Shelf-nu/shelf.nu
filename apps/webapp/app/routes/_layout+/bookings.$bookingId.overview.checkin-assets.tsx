@@ -230,6 +230,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         assetKitId: ba.assetKitId ?? null,
         checkedOutAt: ba.checkedOutAt,
         checkedOutQuantity: ba.checkedOutQuantity,
+        sourceAllocation: ba.sourceAllocation,
       });
       bookingAssetRowsByAsset.set(ba.assetId, rows);
     }
@@ -243,6 +244,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
      * with its own Booked/Returned/Consumed/Lost/Remaining tooltip.
      */
     const {
+      checkedOutByBookingAsset: sentOnTripByBookingAssetId,
       dispositionedByBookingAsset: loggedByBookingAssetId,
       breakdownByBookingAsset: breakdownByBookingAssetId,
     } = computeBookingSliceUnitCounts({
@@ -253,9 +255,15 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
 
     /**
      * Shape consumed by `partial-checkin-drawer.tsx`:
-     *   { [bookingAssetId]: { booked, logged, remaining, consumptionType } }
-     * `consumptionType` lets the drawer pick between "Returned" (TWO_WAY)
-     * and "Consumed" (ONE_WAY) as the primary input label.
+     *   { [bookingAssetId]: { booked, logged, remaining, unitsOut, consumptionType } }
+     * `remaining` (booked minus logged) also counts units that never left;
+     * `unitsOut` is what the slice still has off the shelf on its current
+     * trip: the units it sent on that trip minus the units logged against
+     * it. The server holds a check-in naming the slice to `unitsOut`, so the
+     * drawer reads it to pick the slice a bare scan targets and to seed the
+     * quantity it returns. `consumptionType` lets the drawer pick between
+     * "Returned" (TWO_WAY) and "Consumed" (ONE_WAY) as the primary input
+     * label.
      */
     const qtyRemainingByBookingAssetId: Record<
       string,
@@ -263,6 +271,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         booked: number;
         logged: number;
         remaining: number;
+        unitsOut: number;
         consumptionType: "ONE_WAY" | "TWO_WAY" | null;
       }
     > = {};
@@ -293,6 +302,10 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         booked,
         logged,
         remaining: Math.max(0, booked - logged),
+        unitsOut: Math.max(
+          0,
+          (sentOnTripByBookingAssetId.get(ba.id) ?? 0) - logged
+        ),
         consumptionType:
           (ba.asset.consumptionType as "ONE_WAY" | "TWO_WAY" | null) ?? null,
       };
@@ -403,6 +416,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
             booked,
             logged,
             remaining,
+            unitsOut: qty?.unitsOut ?? 0,
             breakdown: breakdownByBookingAssetId.get(ba.id) ?? {
               returned: 0,
               consumed: 0,

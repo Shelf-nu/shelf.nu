@@ -1851,16 +1851,16 @@ describe("POOL_AGGREGATE_JOIN, the SQL twin of getAssetAvailability", () => {
     expect(sql).toContain(
       `WHEN oc.claimed > 0 THEN LEAST(oc.quantity, oc.claimed)`
     );
-    // A converted slice skips the whole-slice reading: its counter is exact,
-    // and units it gained while out are pending, not departed.
+    // A LEGACY slice stamped with no claim sent its whole booked quantity.
+    // A converted slice never reaches this reading (see the next test).
     expect(sql).toContain(
-      `WHEN oc.checked_out_at IS NOT NULL AND oc.mode = 'LEGACY' THEN oc.quantity`
+      `WHEN oc.checked_out_at IS NOT NULL THEN oc.quantity`
     );
     expect(sql).toContain(`ba."sourceAllocation"::text AS mode`);
     expect(sql).not.toContain(`a.status = 'CHECKED_OUT'`);
     // The cumulative counter floors both readings, so a slice sent out a
     // second time, by either checkout, still counts.
-    expect(sql).toMatch(/END,\s+oc\.counter\s+\) AS departed/);
+    expect(sql).toMatch(/END,\s+oc\.counter\s+\)\s+END AS departed/);
     // What came back comes off the slice, never below zero or above booked.
     expect(sql).toContain(`LEAST(od.quantity, GREATEST(od.departed - (`);
     // Untagged claims and returns fill standalone slices first, then by id in
@@ -1870,6 +1870,19 @@ describe("POOL_AGGREGATE_JOIN, the SQL twin of getAssetAvailability", () => {
     );
     expect(sql).toContain(
       `ORDER BY NOT od.standalone, od.slice_id COLLATE "C"`
+    );
+  });
+
+  it("counts a converted slice's departures from its counter alone", () => {
+    // Mirror of computeDepartedUnitsBySlice: an untagged claim is spread by
+    // each slice's current booked quantity, so a converted slice raised while
+    // out would absorb a sibling's units. Its counter is exact.
+    expect(sql).toMatch(
+      /CASE\s+WHEN oc\.mode IN \('KIT', 'AUTO', 'MANUAL'\) THEN COALESCE\(oc\.counter, 0\)\s+ELSE GREATEST\(/
+    );
+    // What it sent, for the logged units it owes, is its counter too.
+    expect(sql).toMatch(
+      /WHEN act\.mode IN \('KIT', 'AUTO', 'MANUAL'\) THEN COALESCE\(act\.counter, 0\)\s+WHEN COALESCE\(act\.counter, 0\) > 0 THEN act\.counter/
     );
   });
 

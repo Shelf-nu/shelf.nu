@@ -597,6 +597,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         assetKitId: ba.assetKitId,
         checkedOutAt: ba.checkedOutAt,
         checkedOutQuantity: ba.checkedOutQuantity,
+        sourceAllocation: ba.sourceAllocation,
       });
       qtyBookingAssetRowsByAsset.set(ba.asset.id, rows);
     }

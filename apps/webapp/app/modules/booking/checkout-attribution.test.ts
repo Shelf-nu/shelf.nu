@@ -5,6 +5,7 @@ import {
   checkoutSessionsToLogsByAsset,
   computeAssetIdsStillOut,
   computeDepartedUnitsBySlice,
+  computeDispatchedUnitsByAsset,
   computeDispatchedUnitsTotalByAsset,
   computeSlicesRemainingToCheckOut,
   computeUnitsStillOutByAsset,
@@ -533,6 +534,128 @@ describe("remaining on a converted slice out by its markers", () => {
         { quantity: 3, outQuantity: 0, releasedQuantity: 0 },
         { quantity: 2, outQuantity: 0, releasedQuantity: 2 },
       ])
+    ).toBe(3);
+  });
+});
+
+/**
+ * A converted slice's counter is the exact record of what left it. An untagged
+ * claim is spread over the slices by their CURRENT booked quantity, so once a
+ * slice grows while out, that spread no longer matches where the units went.
+ */
+describe("a converted slice that grew after an untagged check-out", () => {
+  const OUT_AT = new Date("2026-12-01T09:00:00Z");
+  /** Booked 5 when 5 went out untagged, then raised to 8 while out. */
+  const standalone = {
+    id: "s-pool",
+    assetId: "pencils",
+    quantity: 8,
+    assetKitId: null,
+    checkedOutAt: OUT_AT,
+    checkedInAt: null,
+    checkedOutQuantity: 5,
+    sourceAllocation: "AUTO" as const,
+  };
+  /** The kit's 3 units, sent in the same untagged claim. */
+  const kit = {
+    ...standalone,
+    id: "s-kit",
+    assetKitId: "ak-1",
+    quantity: 3,
+    checkedOutQuantity: 3,
+    sourceAllocation: "KIT" as const,
+  };
+  /** One session claiming all 8 units with no slice named. */
+  const untaggedEight = {
+    assetIds: ["pencils"],
+    quantities: [8],
+    bookingAssetIds: [""],
+  };
+
+  it("counts each slice's departures from its counter, not the claim spread", () => {
+    const departed = computeDepartedUnitsBySlice({
+      slices: [standalone, kit],
+      checkoutClaims: [{ bookingAssetId: null, quantity: 8 }],
+    });
+
+    expect(departed.get("s-pool")).toBe(5);
+    expect(departed.get("s-kit")).toBe(3);
+  });
+
+  it("reads 8 units out across the asset, not 11", () => {
+    const stillOut = computeUnitsStillOutBySlice({
+      slices: [standalone, kit],
+      checkoutClaims: [{ bookingAssetId: null, quantity: 8 }],
+      dispositions: [],
+    });
+
+    expect(stillOut.get("s-pool")).toBe(5);
+    expect(stillOut.get("s-kit")).toBe(3);
+    expect(
+      computeUnitsStillOutByAsset({
+        slices: [standalone, kit],
+        checkoutSessions: [untaggedEight],
+        dispositionLogs: [],
+      }).get("pencils")
+    ).toBe(8);
+  });
+
+  it("keeps a LEGACY group on the claim reading", () => {
+    const departed = computeDepartedUnitsBySlice({
+      slices: [
+        { ...standalone, sourceAllocation: "LEGACY" as const },
+        { ...kit, sourceAllocation: "LEGACY" as const },
+      ],
+      checkoutClaims: [{ bookingAssetId: null, quantity: 8 }],
+    });
+
+    expect(departed.get("s-pool")).toBe(8);
+    expect(departed.get("s-kit")).toBe(3);
+  });
+});
+
+describe("dispatched units of a converted slice scanned out after it grew", () => {
+  const OUT_AT = new Date("2026-12-01T09:00:00Z");
+  /**
+   * 5 sent with the button (no session), raised to 8, then the 3 pending
+   * units scanned out in a 3-unit session: the counter reads 8.
+   */
+  const slice = {
+    id: "s-pool",
+    assetId: "pencils",
+    quantity: 8,
+    assetKitId: null,
+    checkedOutAt: OUT_AT,
+    checkedOutQuantity: 8,
+    sourceAllocation: "MANUAL" as const,
+  };
+  const scanThree = {
+    assetIds: ["pencils"],
+    quantities: [3],
+    bookingAssetIds: ["s-pool"],
+  };
+
+  it("reads every unit that left, not only the scanned session", () => {
+    expect(
+      computeDispatchedUnitsByAsset({
+        slices: [slice],
+        checkoutSessions: [scanThree],
+      }).get("pencils")
+    ).toBe(8);
+    expect(
+      computeDispatchedUnitsTotalByAsset({
+        slices: [slice],
+        checkoutSessions: [scanThree],
+      }).get("pencils")
+    ).toBe(8);
+  });
+
+  it("keeps a LEGACY slice on its session units", () => {
+    expect(
+      computeDispatchedUnitsByAsset({
+        slices: [{ ...slice, sourceAllocation: "LEGACY" as const }],
+        checkoutSessions: [scanThree],
+      }).get("pencils")
     ).toBe(3);
   });
 });

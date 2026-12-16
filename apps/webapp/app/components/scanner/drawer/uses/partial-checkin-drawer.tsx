@@ -102,6 +102,7 @@ import {
   isOutOfServiceNotArchived,
   kitsOf,
   resolvePendingQtySliceForAssetScan,
+  returnableUnitsOfSlice,
   sliceKitIdsByAssetId,
 } from "./scan-blocker-helpers";
 
@@ -192,6 +193,11 @@ type DispositionContextValue = {
       booked: number;
       logged: number;
       remaining: number;
+      /**
+       * Units the slice still has out on its current trip. `remaining`
+       * also counts units that never left; a return is held to these.
+       */
+      unitsOut?: number;
       consumptionType: "ONE_WAY" | "TWO_WAY" | null;
     }
   >;
@@ -580,8 +586,9 @@ export default function PartialCheckinDrawer({
    * 1. Drop entries for slices no longer activated (the user removed the
    *    scan via the trash icon) so a re-scan doesn't restore stale typed
    *    values.
-   * 2. Seed newly-activated slices with their remaining quantity so the
-   *    happy-path is "scan and submit". Existing entries are preserved so
+   * 2. Seed newly-activated slices with the units they can bring back
+   *    ({@link returnableUnitsOfSlice}: remaining, capped by the units out)
+   *    so the happy-path is "scan and submit". Existing entries are preserved so
    *    typing isn't lost as other scans arrive.
    *
    * Returns the previous reference when nothing changed to avoid
@@ -607,7 +614,7 @@ export default function PartialCheckinDrawer({
         next = {
           ...next,
           [baId]: {
-            primary: String(info.remaining),
+            primary: String(returnableUnitsOfSlice(info)),
             returned: "",
             lost: "",
             damaged: "",

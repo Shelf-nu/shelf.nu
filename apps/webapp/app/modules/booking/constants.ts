@@ -292,6 +292,9 @@ export const BOOKINGS_LIST_ASSETS_INCLUDE = {
       // out with the Check out button from these, as it writes no session.
       checkedOutAt: true,
       checkedOutQuantity: true,
+      // A converted slice's departures are its counter alone (see
+      // `computeDepartedUnitsBySlice`).
+      sourceAllocation: true,
       asset: {
         select: {
           title: true,
