@@ -31,6 +31,7 @@ import { createStyles } from "@/lib/create-styles";
 import { KitStatusBadge } from "@/components/asset-status-badge";
 import { kitOutOfServiceAssets } from "@/lib/out-of-service";
 import { assetChangeVersion } from "@/lib/asset-refresh";
+import { createLatestRequest } from "@/lib/latest-request";
 import { InventorySegment } from "@/components/kits/inventory-segment";
 
 const PAGE_SIZE = 20;
@@ -78,6 +79,10 @@ export default function KitsListScreen() {
   // the check is always current inside fetchKits without putting the value in
   // the callback's deps (which would re-create it mid-pagination).
   const isLoadingMoreRef = useRef(false);
+  // Only the newest load answers. A reload (focus, pull, search, filter or a
+  // workspace switch) abandons whatever is in flight, so a late page or an
+  // answer about the workspace being left never lands on the new rows.
+  const latestRequest = useRef(createLatestRequest()).current;
   // The asset change version the loaded kits reflect (see
   // lib/asset-refresh.ts). A kit's "Has out-of-service asset" chip follows
   // its members, so a member taken out of service or put back elsewhere
@@ -98,21 +103,39 @@ export default function KitsListScreen() {
       if (mode === "refresh") setIsRefreshing(true);
       if (mode === "more") {
         if (!hasMoreRef.current || isLoadingMoreRef.current) return;
+        // A page fetched while a reload is on its way would belong to the
+        // rows being replaced.
+        if (latestRequest.isResetPending()) return;
         isLoadingMoreRef.current = true;
         setIsLoadingMore(true);
       }
+      const signal =
+        mode === "more" ? latestRequest.begin() : latestRequest.beginReset();
       setError(null);
 
       const page = mode === "more" ? nextPageRef.current : 1;
       const assetVersion = assetChangeVersion();
       const filter = FILTERS[activeFilter];
-      const { data, error: fetchErr } = await api.kits(currentOrg.id, {
-        search: debouncedSearch || undefined,
-        status: filter.status || undefined,
-        myCustody: filter.myCustody || undefined,
-        page,
-        perPage: PAGE_SIZE,
-      });
+      const { data, error: fetchErr } = await api.kits(
+        currentOrg.id,
+        {
+          search: debouncedSearch || undefined,
+          status: filter.status || undefined,
+          myCustody: filter.myCustody || undefined,
+          page,
+          perPage: PAGE_SIZE,
+        },
+        { signal }
+      );
+      if (mode !== "more") latestRequest.endReset(signal);
+      // Abandoned for a newer load: that load owns the rows and the spinners.
+      if (signal.aborted || (!data && !fetchErr)) {
+        if (mode === "more") {
+          isLoadingMoreRef.current = false;
+          setIsLoadingMore(false);
+        }
+        return;
+      }
 
       if (fetchErr || !data) {
         setError(fetchErr || "Failed to load kits");
@@ -130,7 +153,7 @@ export default function KitsListScreen() {
       setIsLoadingMore(false);
       isLoadingMoreRef.current = false;
     },
-    [currentOrg, debouncedSearch, activeFilter]
+    [currentOrg, debouncedSearch, activeFilter, latestRequest]
   );
 
   // Initial load + reload on search/filter change
