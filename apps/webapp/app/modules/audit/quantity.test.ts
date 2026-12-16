@@ -7,11 +7,14 @@
 import { describe, expect, it } from "vitest";
 import type { AuditUnitGroup } from "./quantity";
 import {
+  auditResultFigures,
+  describeAuditCompletion,
   describeAuditUnits,
   expectedQuantityFor,
   auditRowHeading,
   auditUnitScope,
   scopedExpectedUnits,
+  summarizeAudit,
   totalAuditUnitGroups,
   totalAuditUnits,
 } from "./quantity";
@@ -333,5 +336,207 @@ describe("totalAuditUnitGroups", () => {
 
   it("returns null when there are no groups", () => {
     expect(totalAuditUnitGroups([])).toBeNull();
+  });
+});
+
+/**
+ * A location audit expecting one 2-unit pool. The auditor scanned it and
+ * saved a count of 0, so the session counts the line as found.
+ */
+const POOL_COUNTED_ZERO = {
+  lines: { expected: 1, found: 1, missing: 0, unexpected: 0 },
+  rows: [
+    {
+      expected: true,
+      status: "FOUND",
+      expectedQuantity: 2,
+      foundQuantity: 0,
+    },
+  ],
+};
+
+describe("summarizeAudit", () => {
+  it("does not count a pool counted at zero as found", () => {
+    const result = summarizeAudit(POOL_COUNTED_ZERO);
+
+    expect(result).toMatchObject({
+      expected: 1,
+      located: 1,
+      found: 0,
+      countedShort: 1,
+      notCounted: 0,
+      missing: 0,
+      unexpected: 0,
+    });
+    expect(result.units).toMatchObject({
+      expectedUnits: 2,
+      foundUnits: 0,
+      shortUnits: 2,
+    });
+  });
+
+  it("keeps a located pool with no count apart from one counted at zero", () => {
+    const result = summarizeAudit({
+      lines: { expected: 1, found: 1, missing: 0, unexpected: 0 },
+      rows: [
+        {
+          expected: true,
+          status: "FOUND",
+          expectedQuantity: 2,
+          foundQuantity: null,
+        },
+      ],
+    });
+
+    expect(result).toMatchObject({ found: 0, countedShort: 0, notCounted: 1 });
+    expect(result.units).toMatchObject({ shortUnits: 0, uncountedRows: 1 });
+  });
+
+  it("counts a pool counted at or above what was expected as found", () => {
+    const result = summarizeAudit({
+      lines: { expected: 2, found: 2, missing: 0, unexpected: 0 },
+      rows: [
+        {
+          expected: true,
+          status: "FOUND",
+          expectedQuantity: 2,
+          foundQuantity: 2,
+        },
+        {
+          expected: true,
+          status: "FOUND",
+          expectedQuantity: 3,
+          foundQuantity: 5,
+        },
+      ],
+    });
+
+    expect(result).toMatchObject({ found: 2, countedShort: 0, notCounted: 0 });
+    expect(result.units).toMatchObject({ shortUnits: 0 });
+  });
+
+  it("takes individual assets from the line counts alone", () => {
+    expect(
+      summarizeAudit({
+        lines: { expected: 3, found: 2, missing: 1, unexpected: 1 },
+        rows: [],
+      })
+    ).toEqual({
+      expected: 3,
+      located: 2,
+      found: 2,
+      countedShort: 0,
+      notCounted: 0,
+      missing: 1,
+      unexpected: 1,
+      units: null,
+    });
+  });
+
+  it("counts every unit of a pool never found as short", () => {
+    const result = summarizeAudit({
+      lines: { expected: 1, found: 0, missing: 1, unexpected: 0 },
+      rows: [
+        {
+          expected: true,
+          status: "MISSING",
+          expectedQuantity: 4,
+          foundQuantity: null,
+        },
+      ],
+    });
+
+    expect(result).toMatchObject({ found: 0, countedShort: 0, missing: 1 });
+    expect(result.units).toMatchObject({ foundUnits: 0, shortUnits: 4 });
+  });
+
+  it("leaves a pool that was not on the list out of the found lines", () => {
+    const result = summarizeAudit({
+      lines: { expected: 0, found: 0, missing: 0, unexpected: 1 },
+      rows: [
+        {
+          expected: false,
+          status: "UNEXPECTED",
+          expectedQuantity: 6,
+          foundQuantity: 0,
+        },
+      ],
+    });
+
+    expect(result).toMatchObject({ found: 0, countedShort: 0, unexpected: 1 });
+    expect(result.units).toMatchObject({ shortUnits: 0, unexpectedUnits: 0 });
+  });
+});
+
+describe("describeAuditUnits, found and short", () => {
+  it("names the units short", () => {
+    expect(describeAuditUnits(summarizeAudit(POOL_COUNTED_ZERO).units!)).toBe(
+      "Units: 0 of 2 found, 2 short."
+    );
+  });
+});
+
+describe("auditResultFigures", () => {
+  it("adds Counted short beside Found when a pool was counted short", () => {
+    expect(
+      auditResultFigures(summarizeAudit(POOL_COUNTED_ZERO), {
+        isAuditCompleted: true,
+      }).map(({ label, value }) => [label, value])
+    ).toEqual([
+      ["Expected", 1],
+      ["Found", 0],
+      ["Counted short", 1],
+      ["Missing", 0],
+      ["Unexpected", 0],
+    ]);
+  });
+
+  it("keeps the four figures when nothing was short", () => {
+    expect(
+      auditResultFigures(
+        summarizeAudit({
+          lines: { expected: 3, found: 1, missing: 2, unexpected: 0 },
+          rows: [],
+        }),
+        { isAuditCompleted: false }
+      ).map(({ label, value }) => [label, value])
+    ).toEqual([
+      ["Expected", 3],
+      ["Found", 1],
+      ["Not scanned", 2],
+      ["Unexpected", 0],
+    ]);
+  });
+});
+
+describe("describeAuditCompletion", () => {
+  it("does not claim every asset was found when a pool was counted short", () => {
+    expect(describeAuditCompletion(summarizeAudit(POOL_COUNTED_ZERO))).toBe(
+      "Audit completed. Found **0/1** expected assets (**0%**), **1** counted short, **0** missing, **0** unexpected. Units: 0 of 2 found, 2 short."
+    );
+  });
+
+  it("words an audit of individual assets as before", () => {
+    expect(
+      describeAuditCompletion(
+        summarizeAudit({
+          lines: { expected: 30, found: 27, missing: 3, unexpected: 2 },
+          rows: [],
+        })
+      )
+    ).toBe(
+      "Audit completed. Found **27/30** expected assets (**90%**), **3** missing, **2** unexpected."
+    );
+  });
+
+  it("never rounds a shortfall up to 100%", () => {
+    expect(
+      describeAuditCompletion(
+        summarizeAudit({
+          lines: { expected: 200, found: 199, missing: 1, unexpected: 0 },
+          rows: [],
+        })
+      )
+    ).toContain("(**99%**)");
   });
 });

@@ -14,7 +14,6 @@ import Markdoc from "@markdoc/markdoc";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { URL_SHAPED_VALUE, expectValueOnlyInTag } from "@helpers/note-tags";
 import type * as MarkdocWrappersModule from "~/utils/markdoc-wrappers";
-
 import {
   createAssetScanNote,
   createAssigneesChangedNote,
@@ -29,6 +28,7 @@ import {
   createAuditImageEvidenceNote,
   createAuditUpdateNote,
 } from "./helpers.server";
+import { summarizeAudit } from "./quantity";
 
 // Mock the markdoc wrappers
 vi.mock("~/utils/markdoc-wrappers", async (importOriginal) => ({
@@ -634,6 +634,39 @@ describe("audit helpers", () => {
       expect(createCall.data.content).toContain("**90%**");
       expect(createCall.data.content).toContain("**10** missing");
       expect(createCall.data.content).toContain("**5** unexpected");
+    });
+
+    it("does not report a pool counted short as found", async () => {
+      mockTx.user.findUnique.mockResolvedValue({
+        id: "user-2",
+        firstName: "Jane",
+        lastName: "Smith",
+      });
+
+      // One expected 2-unit pool, scanned and counted at 0.
+      await createAuditCompletedNote({
+        auditSessionId: "audit-2",
+        userId: "user-2",
+        result: summarizeAudit({
+          lines: { expected: 1, found: 1, missing: 0, unexpected: 0 },
+          rows: [
+            {
+              expected: true,
+              status: "FOUND",
+              expectedQuantity: 2,
+              foundQuantity: 0,
+            },
+          ],
+        }),
+        tx: mockTx,
+      });
+
+      const content: string =
+        mockTx.auditNote.create.mock.calls[0][0].data.content;
+      expect(content).toContain(
+        "Found **0/1** expected assets (**0%**), **1** counted short, **0** missing, **0** unexpected. Units: 0 of 2 found, 2 short."
+      );
+      expect(content).not.toContain("100%");
     });
 
     it("includes user's completion note when provided", async () => {
