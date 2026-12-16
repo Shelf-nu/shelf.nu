@@ -5612,6 +5612,66 @@ describe("reserveBooking", () => {
       expect(db.booking.update).not.toHaveBeenCalled();
     });
 
+    it("refuses a kit another booking reserved after the outer conflict read", async () => {
+      expect.assertions(2);
+
+      // The outer read: nobody else holds the kit.
+      mockHeldKitElsewhere([]);
+      //@ts-expect-error missing vitest type
+      db.booking.findUniqueOrThrow.mockResolvedValue(draftHoldingKit);
+      const tx = installTxEligibility({
+        sliceCount: 1,
+        unavailableSlice: null,
+        modelRequestCount: 0,
+      });
+      // why: read again under the locks, the kit is held by a reservation
+      // that committed after the outer read. The booking's own slices are
+      // answered as stored; every other pivot read keeps the outer answer.
+      const outerSliceRead = db.bookingAsset.findMany as unknown as (
+        args: unknown
+      ) => Promise<unknown>;
+      Object.assign(tx.bookingAsset, {
+        findMany: vitest.fn(
+          (args?: {
+            where?: {
+              bookingId?: unknown;
+              assetKitId?: { in?: string[] } | null;
+            };
+          }) => {
+            const where = args?.where;
+            if (where?.bookingId === mockReserveParams.id) {
+              return Promise.resolve([
+                {
+                  assetId: "asset-cables",
+                  assetKitId: HELD_KIT.membershipId,
+                  sourceKitId: HELD_KIT.id,
+                },
+              ]);
+            }
+            if (where?.assetKitId?.in && !where?.bookingId) {
+              return Promise.resolve([
+                {
+                  assetKitId: HELD_KIT.membershipId,
+                  checkedOutAt: null,
+                  checkedInAt: null,
+                  booking: {
+                    id: "booking-reserved-meanwhile",
+                    status: BookingStatus.RESERVED,
+                  },
+                },
+              ]);
+            }
+            return outerSliceRead(args);
+          }
+        ),
+      });
+
+      await expect(reserveBooking(mockReserveParams)).rejects.toThrow(
+        "Cannot reserve booking. Some kits are already booked or checked out for an overlapping period: Camera case. Please remove them and try again."
+      );
+      expect(db.booking.update).not.toHaveBeenCalled();
+    });
+
     it("reserves a kit whose overlapping booking has already returned it", async () => {
       expect.assertions(2);
 

@@ -10,7 +10,8 @@
  * queue deterministically: a third transaction holds the asset row lock until
  * both requests are waiting on it, then lets them go.
  *
- * Needs a database with every migration applied, so it is skipped unless
+ * Needs a database with every migration applied and nothing else running
+ * against it (it counts lock waiters per database), so it is skipped unless
  * `RESERVE_RACE_TEST_DATABASE_URL` is set. It creates its own user and
  * workspace and deletes them at the end:
  *
@@ -22,9 +23,9 @@
 
 import { BookingStatus, OrganizationRoles } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { accessFor } from "@helpers/role-access";
 // Types only: the modules are imported inside `beforeAll`, once the database
 // URL points at the real database.
-import { accessFor } from "@helpers/role-access";
 import type * as DbModule from "~/database/db.server";
 import type * as BookingService from "./service.server";
 
@@ -137,7 +138,9 @@ describe.skipIf(!DATABASE_URL)("reserve race (real database)", () => {
   /**
    * Runs `requests` while another transaction holds the row lock on
    * `assetId`, and releases the lock only once `requests.length` backends in
-   * this database are waiting for a row lock. Every request has then passed
+   * this database wait for a row lock (the second waiter queues behind the
+   * first, not behind the holder, so the count is per database; run this
+   * against a database nothing else is using). Every request has then passed
    * its pre-transaction checks and is queued at the same point, so the order
    * they run in afterwards is the only thing left to chance, and the outcome
    * must not depend on it.

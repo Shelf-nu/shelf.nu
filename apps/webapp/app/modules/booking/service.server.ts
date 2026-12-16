@@ -2501,6 +2501,37 @@ async function assertKitsNotBookedElsewhere(
 }
 
 /**
+ * The refusal of a reservation whose individually tracked assets another
+ * booking holds over the window: names up to three, counts the rest, and
+ * lists every id in `additionalData.assetIds`.
+ *
+ * @param bookingId - The booking being reserved
+ * @param conflicted - The assets another booking holds
+ * @returns The 400 "Booking conflict" error to throw
+ */
+function reserveAssetConflictError(
+  bookingId: Booking["id"],
+  conflicted: Array<{ id: string; title: string }>
+) {
+  const names = conflicted
+    .slice(0, 3)
+    .map((asset) => asset.title)
+    .join(", ");
+  const more =
+    conflicted.length > 3 ? ` and ${conflicted.length - 3} more` : "";
+
+  return new ShelfError({
+    cause: null,
+    label,
+    title: "Booking conflict",
+    message: `Cannot reserve booking. Some assets are already booked or checked out: ${names}${more}. Please remove conflicted assets and try again.`,
+    additionalData: { bookingId, assetIds: conflicted.map((a) => a.id) },
+    status: 400,
+    shouldBeCaptured: false,
+  });
+}
+
+/**
  * Refuses a reservation when another booking holds one of its individually
  * tracked assets over the window, judged inside the reservation's transaction.
  *
@@ -2556,24 +2587,9 @@ async function assertAssetsNotBookedElsewhereUnderLock(
   const conflicted = assets.filter((asset) =>
     hasAssetBookingConflicts(asset, bookingId)
   );
-  if (conflicted.length === 0) return;
-
-  const names = conflicted
-    .slice(0, 3)
-    .map((asset) => asset.title)
-    .join(", ");
-  const more =
-    conflicted.length > 3 ? ` and ${conflicted.length - 3} more` : "";
-
-  throw new ShelfError({
-    cause: null,
-    label,
-    title: "Booking conflict",
-    message: `Cannot reserve booking. Some assets are already booked or checked out: ${names}${more}. Please remove conflicted assets and try again.`,
-    additionalData: { bookingId, assetIds: conflicted.map((a) => a.id) },
-    status: 400,
-    shouldBeCaptured: false,
-  });
+  if (conflicted.length > 0) {
+    throw reserveAssetConflictError(bookingId, conflicted);
+  }
 }
 
 /**
@@ -2736,23 +2752,7 @@ export async function reserveBooking({
         .filter((asset) => hasAssetBookingConflicts(asset, id));
 
       if (conflictedAssets.length > 0) {
-        const conflictedAssetNames = conflictedAssets
-          .slice(0, 3)
-          .map((asset) => asset.title)
-          .join(", ");
-        const additionalCount =
-          conflictedAssets.length > 3 ? conflictedAssets.length - 3 : 0;
-        const additionalText =
-          additionalCount > 0 ? ` and ${additionalCount} more` : "";
-
-        throw new ShelfError({
-          cause: null,
-          label,
-          title: "Booking conflict",
-          message: `Cannot reserve booking. Some assets are already booked or checked out: ${conflictedAssetNames}${additionalText}. Please remove conflicted assets and try again.`,
-          status: 400,
-          shouldBeCaptured: false,
-        });
+        throw reserveAssetConflictError(id, conflictedAssets);
       }
     }
 
@@ -3063,8 +3063,9 @@ export async function reserveBooking({
         );
 
         // The asset and kit conflict checks again, now that this
-        // transaction holds the asset and kit rows: another draft reserving
-        // the same assets has either committed (and is seen here) or waits.
+        // transaction holds the asset and kit rows: another reservation of
+        // the same assets has either committed (and is seen here) or waits
+        // for these locks.
         await assertAssetsNotBookedElsewhereUnderLock(tx, {
           bookingId: id,
           organizationId,
