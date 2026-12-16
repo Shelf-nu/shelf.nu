@@ -12,6 +12,7 @@ import { test } from "node:test";
 import {
   MY_CUSTODY_FILTER_INDEX,
   assetListFilters,
+  keptFilterIndex,
 } from "./asset-list-filters";
 
 test("a server without the state gets the five chips it always had", () => {
@@ -48,4 +49,24 @@ test("My custody keeps its index whichever chips show", () => {
 test("the same answer gives the same list, so a screen's memo holds", () => {
   assert.equal(assetListFilters(true), assetListFilters(true));
   assert.equal(assetListFilters(false), assetListFilters(false));
+});
+
+test("a chip that goes away falls back to All, and coming back does not reselect it", () => {
+  const outOfServiceIndex = assetListFilters(true).length - 1;
+  // Workspace B's rows do not carry the state yet: five chips.
+  const stored = keptFilterIndex(
+    outOfServiceIndex,
+    assetListFilters(false).length
+  );
+  assert.equal(stored, 0);
+  // B's rows then carry it and the sixth chip returns; the stored choice holds.
+  assert.equal(keptFilterIndex(stored, assetListFilters(true).length), 0);
+});
+
+test("a choice that still has its chip is kept", () => {
+  assert.equal(
+    keptFilterIndex(MY_CUSTODY_FILTER_INDEX, 5),
+    MY_CUSTODY_FILTER_INDEX
+  );
+  assert.equal(keptFilterIndex(5, 6), 5);
 });

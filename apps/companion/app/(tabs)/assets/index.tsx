@@ -39,6 +39,7 @@ import { assetChangeVersion } from "@/lib/asset-refresh";
 import { listErrorView, planFocusRefresh } from "@/lib/asset-list-refresh";
 import {
   assetListFilters,
+  keptFilterIndex,
   MY_CUSTODY_FILTER_INDEX,
 } from "@/lib/asset-list-filters";
 import { assetStateWords, listCarriesOutOfService } from "@/lib/out-of-service";
@@ -97,10 +98,10 @@ function AssetsListContent() {
   );
   // A chip that went away with the workspace falls back to "All", and the
   // choice is reset so the chip coming back does not reselect it unasked.
-  const filterIndex = activeFilter < filters.length ? activeFilter : 0;
+  const filterIndex = keptFilterIndex(activeFilter, filters.length);
   useEffect(() => {
-    if (activeFilter >= filters.length) setActiveFilter(0);
-  }, [activeFilter, filters.length]);
+    if (filterIndex !== activeFilter) setActiveFilter(filterIndex);
+  }, [activeFilter, filterIndex]);
   const currentFilter = filters[filterIndex];
   const [totalPages, setTotalPages] = useState(0);
   const nextPage = useRef(1);

@@ -62,3 +62,17 @@ export function assetListFilters(
 ): readonly AssetListFilter[] {
   return serverKnowsOutOfService ? WITH_OUT_OF_SERVICE : BASE_FILTERS;
 }
+
+/**
+ * The chip index to keep for a stored choice, given the chips on screen now.
+ * A choice past the end (the "Out of service" chip went away with a workspace
+ * switch) falls back to "All". The list stores the result as its new choice,
+ * so the chip coming back later does not reselect itself.
+ *
+ * @param stored - The index the operator chose last
+ * @param chipCount - How many chips show now
+ * @returns The index to show and to store
+ */
+export function keptFilterIndex(stored: number, chipCount: number): number {
+  return stored < chipCount ? stored : 0;
+}
