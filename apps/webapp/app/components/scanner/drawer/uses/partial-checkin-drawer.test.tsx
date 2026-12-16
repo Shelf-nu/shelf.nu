@@ -539,6 +539,60 @@ describe("PartialCheckinDrawer", () => {
     expect(await screen.findByText(/no quantity entered/i)).toBeInTheDocument();
   });
 
+  it("blocks a re-scan of a kit whose units are back and sends none of the pool's loose units", () => {
+    // Kit A's 2 units of the pool are back; its loose slice still has 3 out.
+    const assets: BookingExpectedAsset[] = [
+      qty({
+        id: "pool-cables",
+        bookingAssetId: "ba-kit",
+        kitId: "kit-a",
+        kitName: "ZZ Test Kit",
+        booked: 2,
+        logged: 2,
+        remaining: 0,
+      }),
+      qty({
+        id: "pool-cables",
+        bookingAssetId: "ba-loose",
+        booked: 3,
+        logged: 0,
+        remaining: 3,
+      }),
+    ];
+    useLoaderDataMock.mockReturnValue(makeLoaderData(assets));
+    const store = seedStore(assets, {
+      "qr-kit-a": {
+        type: "kit",
+        codeType: "qr",
+        data: {
+          id: "kit-a",
+          name: "ZZ Test Kit",
+          status: "CHECKED_OUT",
+          mainImage: null,
+          assetKits: [
+            {
+              asset: {
+                id: "pool-cables",
+                title: "ZZ Cables",
+                status: AssetStatus.CHECKED_OUT,
+                type: "QUANTITY_TRACKED",
+              },
+            },
+          ],
+        },
+      },
+    });
+
+    const { container } = renderDrawer(store);
+
+    expect(
+      screen.getByText(/already been checked in for this booking/)
+    ).toBeInTheDocument();
+    expect(
+      container.querySelector('input[type="hidden"][value="pool-cables"]')
+    ).toBeNull();
+  });
+
   it("offers a slice partly checked out only the units that went out", async () => {
     // 5 booked, 2 sent: the server refuses a check-in of more than 2.
     const assets: BookingExpectedAsset[] = [

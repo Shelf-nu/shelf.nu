@@ -92,6 +92,10 @@ import {
   bookingSavedCheck,
   ScanSubmitFailureAlert,
 } from "../scan-submit-failure-alert";
+import {
+  isKitMemberCheckedIn,
+  kitCoversMemberForCheckin,
+} from "./partial-checkin-kit-members";
 import { PendingItemsList } from "./pending-items-list";
 import { isOutOfServiceNotArchived } from "./scan-blocker-helpers";
 
@@ -474,23 +478,6 @@ export default function PartialCheckinDrawer({
     return a.status === AssetStatus.CHECKED_OUT;
   };
 
-  // Only assets that have units still outstanding (QT) or were
-  // actually checked out (INDIVIDUAL) can be checked in. This excludes
-  // still-Booked / fully-reconciled assets from the submit payload —
-  // they are surfaced to the user via a blocker instead (progressive
-  // checkout guard).
-  const assetIdsForCheckin = Array.from(
-    new Set([
-      ...assets.filter(isAssetCheckable).map((a) => a.id),
-      ...kits.flatMap((k) =>
-        k.assetKits
-          .map((ak) => ak.asset)
-          .filter(isAssetCheckable)
-          .map((a) => a.id)
-      ),
-    ])
-  );
-
   /**
    * Slices the operator checked "without scanning": their entry sits under a
    * synthetic quick-check-in key, the prefix plus the slice's `BookingAsset`
@@ -568,6 +555,32 @@ export default function PartialCheckinDrawer({
       qrIdByBookingAssetId: qrIdByBaId,
     };
   }, [items, expectedAssets, qtyRemainingByBookingAssetId]);
+
+  // Only assets that have units out (QT) or were actually checked out
+  // (INDIVIDUAL) can be checked in. Still-Booked and fully reconciled assets
+  // stay out of the submit payload; a blocker tells the operator why
+  // (progressive checkout guard). A scanned kit adds a pool member only
+  // through its own slice of it, so it never checks in the pool's loose units.
+  const assetIdsForCheckin = Array.from(
+    new Set([
+      ...assets.filter(isAssetCheckable).map((a) => a.id),
+      ...kits.flatMap((k) =>
+        k.assetKits
+          .map((ak) => ak.asset)
+          .filter(
+            (a) =>
+              isAssetCheckable(a) &&
+              kitCoversMemberForCheckin({
+                assetId: a.id,
+                kitId: k.id,
+                expectedAssets,
+                activatedBookingAssetIds: activatedQtyBookingAssetIds,
+              })
+          )
+          .map((a) => a.id)
+      ),
+    ])
+  );
 
   /**
    * Keep the disposition map in sync with the current activation set:
@@ -731,18 +744,26 @@ export default function PartialCheckinDrawer({
     })
     .map(([qrId]) => qrId);
 
-  // Kits that are already checked in for this booking (ALL kit assets in booking are checked in)
+  // Kits already checked in on this booking: every member on the booking is
+  // checked in for this kit. A pool member is judged by the kit's own slice of
+  // it, so a kit whose units are back stays blocked while the pool's loose
+  // slice is still out.
   const alreadyCheckedInKits = kits
     .filter((kit) => {
-      // Get kit assets that are in this booking
       const kitAssetsInBooking = kit.assetKits
         .map((ak) => ak.asset)
         .filter((asset) => bookingAssetIds.has(asset.id));
 
-      // Kit is considered already checked in only if ALL its assets in booking are fully checked in
       return (
         kitAssetsInBooking.length > 0 &&
-        kitAssetsInBooking.every((asset) => checkedInAssetIds.has(asset.id))
+        kitAssetsInBooking.every((asset) =>
+          isKitMemberCheckedIn({
+            assetId: asset.id,
+            kitId: kit.id,
+            checkedInAssetIds,
+            expectedAssets,
+          })
+        )
       );
     })
     .map((kit) => kit.id);
@@ -2262,6 +2283,7 @@ function ScannedKitQtyMemberRow({ asset }: { asset: QtyExpectedAsset }) {
 export function KitRow({ kit }: { kit: KitFromQr }) {
   const { booking, partialCheckinProgress } = useLoaderData<typeof loader>();
   const items = useAtomValue(scannedItemsAtom);
+  const expectedAssets = useAtomValue(bookingExpectedAssetsAtom);
 
   // Check how many assets from this kit are in the booking
   const bookingAssetIds = new Set(
@@ -2282,9 +2304,17 @@ export function KitRow({ kit }: { kit: KitFromQr }) {
     (item) => item?.type === "kit" && (item?.data as KitFromQr)?.id === kit.id
   );
 
-  // Calculate remaining assets (not already checked in)
+  // Members not yet checked in for this kit; a pool member is judged by the
+  // kit's own slice of it.
+  const isCheckedInForKit = (assetId: string) =>
+    isKitMemberCheckedIn({
+      assetId,
+      kitId: kit.id,
+      checkedInAssetIds,
+      expectedAssets,
+    });
   const uncheckedKitAssetsInBooking = kitAssetsInBooking.filter(
-    (asset) => !checkedInAssetIds.has(asset.id)
+    (asset) => !isCheckedInForKit(asset.id)
   );
 
   const remainingKitAssetsInBooking = isKitScanned
@@ -2295,7 +2325,7 @@ export function KitRow({ kit }: { kit: KitFromQr }) {
   // Check if all kit assets in booking are fully checked in
   const allKitAssetsInBookingAreCheckedIn =
     kitAssetsInBooking.length > 0 &&
-    kitAssetsInBooking.every((asset) => checkedInAssetIds.has(asset.id));
+    kitAssetsInBooking.every((asset) => isCheckedInForKit(asset.id));
 
   // Use preset configurations to define the availability labels
   // Note: In check-in context, we don't show "checked out" labels as that's expected
