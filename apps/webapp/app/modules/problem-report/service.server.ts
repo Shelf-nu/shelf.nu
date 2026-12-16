@@ -4,8 +4,14 @@
  * "Report an issue" on an asset: a member says what is wrong, the report is
  * saved as a `ProblemReport` row, the asset's history gets a system note (type
  * UPDATE) and an activity event, and the people who run the workspace get an
- * email. The activity events are also what the hourly limit counts. The web action and the mobile route both call
- * {@link reportAssetProblem}, so they accept and refuse the same requests.
+ * email. The activity events are also what the hourly limit counts. The web
+ * action and the mobile route both call {@link reportAssetProblem}, or its two
+ * halves {@link admitProblemReport} and {@link saveProblemReport} around the
+ * photo upload, so they accept and refuse the same requests.
+ *
+ * A report may carry photos (`ProblemReportPhoto`). Their files are stored
+ * before the report is saved, so admission runs first: nothing is stored for
+ * a member who may not report.
  *
  * The row is the record of the report; the note is its line in the asset's
  * history. Deleting that line deletes the row with it (the database cascades),
@@ -19,11 +25,16 @@
  * never emailed about their own report.
  *
  * @see {@link file://./schema.ts} - the text rule
+ * @see {@link file://./photos.server.ts} - receiving and storing the photos
  * @see {@link file://../../emails/problem-report.tsx} - the email
  * @see {@link file://../../routes/_layout+/assets.$assetId.report-problem.tsx}
  * @see {@link file://../../routes/api+/mobile+/asset.report-problem.ts}
  */
-import type { UserOrganization } from "@prisma/client";
+import type { Prisma, UserOrganization } from "@prisma/client";
+import {
+  PROBLEM_REPORT_MAX_PHOTOS,
+  PROBLEM_REPORT_MESSAGES,
+} from "@shelf/labels";
 import { db } from "~/database/db.server";
 import { sendEmail } from "~/emails/mail.server";
 import {
@@ -41,6 +52,7 @@ import { Logger } from "~/utils/logger";
 import { wrapNameForNote, wrapUserLinkForNote } from "~/utils/markdoc-wrappers";
 import { assertAssetsAreNotArchived } from "~/utils/org-validation.server";
 import { resolveUserDisplayName, resolveUserGreetingName } from "~/utils/user";
+import type { StoredProblemReportPhoto } from "./photos.server";
 
 const label = "Assets";
 
@@ -86,52 +98,57 @@ export function buildProblemReportNote(
   )}${PROBLEM_REPORT_PHRASE}${wrapNameForNote(content.replace(/\s+/g, " "))}`;
 }
 
+/** What is read of the reporter: who to name, and where replies go. */
+const REPORTER_SELECT = {
+  id: true,
+  email: true,
+  ...USER_NAME_SELECT,
+} as const satisfies Prisma.UserSelect;
+
+/** Who is reporting on what, once the request has been admitted. */
+export type ProblemReportAdmission = {
+  asset: Awaited<ReturnType<typeof getAssetToReport>>;
+  reporter: Prisma.UserGetPayload<{ select: typeof REPORTER_SELECT }>;
+  organization: { name: string; customEmailFooter: string | null };
+  organizationId: string;
+  userId: string;
+};
+
 /**
- * Records a problem report on an asset and emails the workspace's
- * problem-report audience.
+ * Decides whether a member may send a report on an asset, before anything is
+ * written or stored.
  *
  * Refuses exactly when the asset page would refuse to open the asset (the
  * same `getAsset` lookup), and refuses an archived asset with the reason every
- * other action on an archived asset gives, and refuses in a Personal
- * workspace. The report row, its history note and its activity event are
- * written together or not at all, before any email is sent. The emails are
- * sent after this returns, so the member never waits for them; a failed
- * audience lookup or email is logged and never undoes the report or fails the
- * request.
+ * other action on an archived asset gives, a Personal workspace, and a member
+ * who is already at the hourly limit. The archived and limit checks run again
+ * inside the transaction that writes the report; running them here as well
+ * keeps a refused member's photos from ever being stored.
  *
  * @param args.assetId - The asset the report is about, from the request
  * @param args.organizationId - The reporter's current workspace
  * @param args.userId - The reporter
- * @param args.content - The report text, already validated by
- *   `problemReportContentSchema`
  * @param args.userOrganizations - The reporter's workspaces (web only), so an
  *   asset in another of their workspaces answers like the asset page does
  * @param args.request - The request (web only), for that same answer
- * @returns The saved report and its history note; `emailed`, whether anyone
- *   is being emailed (the emails are sent after this returns); and
- *   `emailsDone`, which settles once every email has been handed to the mailer
- *   or its failure logged. It never rejects. The routes ignore it; tests
- *   await it.
+ * @returns The admission to hand to {@link saveProblemReport}
  * @throws {ShelfError} 404 when the reporter cannot open the asset; 400 when
  *   it is archived or the workspace is a Personal one; 429 when the reporter
- *   is over the hourly limit or another report from them is still being
- *   saved; or the database error when the report cannot be written
+ *   is at the hourly limit
  */
-export async function reportAssetProblem({
+export async function admitProblemReport({
   assetId,
   organizationId,
   userId,
-  content,
   userOrganizations,
   request,
 }: {
   assetId: string;
   organizationId: string;
   userId: string;
-  content: string;
   userOrganizations?: Pick<UserOrganization, "organizationId">[];
   request?: Request;
-}) {
+}): Promise<ProblemReportAdmission> {
   const asset = await getAssetToReport({
     assetId,
     organizationId,
@@ -142,7 +159,7 @@ export async function reportAssetProblem({
   const [reporter, organization] = await Promise.all([
     db.user.findUniqueOrThrow({
       where: { id: userId },
-      select: { id: true, email: true, ...USER_NAME_SELECT },
+      select: REPORTER_SELECT,
     }),
     db.organization.findUniqueOrThrow({
       where: { id: organizationId },
@@ -157,6 +174,65 @@ export async function reportAssetProblem({
       title: "Not available in a Personal workspace",
       message: PERSONAL_WORKSPACE_REFUSAL,
       additionalData: { organizationId },
+      label,
+      status: 400,
+      shouldBeCaptured: false,
+    });
+  }
+
+  await assertAssetsAreNotArchived({
+    assetIds: [asset.id],
+    organizationId,
+    actorUserId: userId,
+  });
+  await assertUnderProblemReportLimit({ userId, organizationId }, db);
+
+  return { asset, reporter, organization, organizationId, userId };
+}
+
+/**
+ * Saves an admitted report and emails the workspace's problem-report
+ * audience.
+ *
+ * The report row, its photo rows, its history note and its activity event are
+ * written together or not at all, before any email is sent. The emails are
+ * sent after this returns, so the member never waits for them; a failed
+ * audience lookup or email is logged and never undoes the report or fails the
+ * request. The email says how many photos the report has and never links to
+ * a file.
+ *
+ * @param args.admission - From {@link admitProblemReport}, for this request
+ * @param args.content - The report text, already validated by
+ *   `problemReportContentSchema`
+ * @param args.photos - The stored photos, in the order they were attached.
+ *   The caller removes their files when this throws
+ * @returns The saved report and its history note; `emailed`, whether anyone
+ *   is being emailed (the emails are sent after this returns); and
+ *   `emailsDone`, which settles once every email has been handed to the mailer
+ *   or its failure logged. It never rejects. The routes ignore it; tests
+ *   await it.
+ * @throws {ShelfError} 400 when the asset was archived meanwhile or there are
+ *   more than `PROBLEM_REPORT_MAX_PHOTOS` photos; 429 when the reporter is
+ *   over the hourly limit or another report from them is still being saved;
+ *   or the database error when the report cannot be written
+ */
+export async function saveProblemReport({
+  admission,
+  content,
+  photos = [],
+}: {
+  admission: ProblemReportAdmission;
+  content: string;
+  photos?: StoredProblemReportPhoto[];
+}) {
+  const { asset, reporter, organization, organizationId, userId } = admission;
+
+  if (photos.length > PROBLEM_REPORT_MAX_PHOTOS) {
+    throw new ShelfError({
+      cause: null,
+      title: "Too many photos",
+      message: PROBLEM_REPORT_MESSAGES.TOO_MANY_PHOTOS,
+      additionalData: { organizationId, photoCount: photos.length },
       label,
       status: 400,
       shouldBeCaptured: false,
@@ -194,6 +270,14 @@ export async function reportAssetProblem({
         organizationId,
         reporterId: userId,
         noteId: note.id,
+        photos: {
+          create: photos.map((photo, position) => ({
+            imagePath: photo.imagePath,
+            thumbnailPath: photo.thumbnailPath,
+            position,
+            organizationId,
+          })),
+        },
       },
     });
     // The event names the report and never carries its text: events feed
@@ -253,9 +337,31 @@ export async function reportAssetProblem({
     organizationId,
     asset,
     content,
+    photoCount: photos.length,
   });
 
   return { report, note, emailed: recipients.length > 0, emailsDone };
+}
+
+/**
+ * Admits and saves a report in one call, for a request whose whole body is
+ * already read: {@link admitProblemReport}, then {@link saveProblemReport}.
+ *
+ * @param args - The admission arguments, the validated `content` and any
+ *   stored `photos`
+ * @returns What {@link saveProblemReport} returns
+ * @throws {ShelfError} Every refusal of the two halves
+ */
+export async function reportAssetProblem({
+  content,
+  photos,
+  ...who
+}: Parameters<typeof admitProblemReport>[0] & {
+  content: string;
+  photos?: StoredProblemReportPhoto[];
+}) {
+  const admission = await admitProblemReport(who);
+  return saveProblemReport({ admission, content, photos });
 }
 
 /**
@@ -271,6 +377,7 @@ async function sendProblemReportEmails({
   organizationId,
   asset,
   content,
+  photoCount,
 }: {
   recipients: Awaited<ReturnType<typeof getOrganizationNotificationAudience>>;
   reporter: { email: string } & Parameters<typeof resolveUserDisplayName>[0];
@@ -278,6 +385,7 @@ async function sendProblemReportEmails({
   organizationId: string;
   asset: { id: string; title: string };
   content: string;
+  photoCount: number;
 }): Promise<void> {
   try {
     const reporterName = resolveUserDisplayName(reporter) || reporter.email;
@@ -294,6 +402,7 @@ async function sendProblemReportEmails({
           assetTitle: asset.title,
           reporterName,
           content,
+          photoCount,
           customEmailFooter: organization.customEmailFooter,
         };
         sendEmail({
@@ -424,7 +533,8 @@ async function lockMemberProblemReports(
  *
  * The count holds across servers and covers the web form and the mobile
  * route alike. Run it inside the transaction that writes the report, after
- * {@link lockMemberProblemReports}, or two reports can both pass.
+ * {@link lockMemberProblemReports}, or two reports can both pass. Admission
+ * also runs it outside one, as an early refusal only.
  *
  * @throws {ShelfError} 429 when the member is over the limit
  */

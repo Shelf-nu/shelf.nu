@@ -551,6 +551,12 @@ export declare const PROBLEM_REPORT_MIN_LENGTH: 3;
 /** Most characters a problem report may have, counted as sent. */
 export declare const PROBLEM_REPORT_MAX_LENGTH: 1000;
 
+/** Most photos one problem report may carry. */
+export declare const PROBLEM_REPORT_MAX_PHOTOS: 3;
+
+/** Largest photo file a problem report accepts, in megabytes, as uploaded. */
+export declare const PROBLEM_REPORT_MAX_PHOTO_MEGABYTES: 4;
+
 /** The words of the "Report an issue" form, in both apps. */
 export declare const PROBLEM_REPORT_LABELS: {
   /** The menu row and button that open the form, and the form's title. */
@@ -563,10 +569,16 @@ export declare const PROBLEM_REPORT_LABELS: {
   readonly SEND: "Send";
   /** The send button while the report is on its way. */
   readonly SENDING: "Sending...";
+  /** The label of the optional photos field. */
+  readonly PHOTOS: "Photos (optional)";
+  /** The line under the photos field that says what it accepts. */
+  readonly PHOTOS_HINT: "Up to 3 photos, 4 MB each.";
+  /** The phone's button that attaches a photo. */
+  readonly ADD_PHOTO: "Add photo";
 };
 
 /**
- * Why a problem report is refused. The first three are the server's own
+ * Why a problem report is refused. All but `FAILED` are the server's own
  * validation messages; `FAILED` is shown when a refusal carries no message.
  */
 export declare const PROBLEM_REPORT_MESSAGES: {
@@ -574,6 +586,9 @@ export declare const PROBLEM_REPORT_MESSAGES: {
   readonly TOO_SHORT: "Describe the issue in at least 3 characters.";
   readonly TOO_LONG: "Keep the description to 1,000 characters or fewer.";
   readonly FAILED: "The issue could not be reported. Try again.";
+  readonly TOO_MANY_PHOTOS: "Attach at most 3 photos.";
+  readonly PHOTO_TOO_LARGE: "Each photo must be 4 MB or smaller.";
+  readonly PHOTO_NOT_IMAGE: "Photos must be image files.";
 };
 
 /**

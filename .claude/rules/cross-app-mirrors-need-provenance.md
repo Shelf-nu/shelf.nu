@@ -62,6 +62,7 @@ Existing mirrors:
 | `lib/qr-utils.ts` → `planScan` (which values are a Shelf QR)                                   | `apps/webapp/app/utils/qr-code.ts` → `isShelfQrCode`                                                                             | a pure `packages/*` scanner module (none yet)         |
 | `lib/workspace-access.ts` → `WORKSPACE_INACTIVE_REASON`                                        | `apps/webapp/app/modules/api/mobile-auth.server.ts` → `MOBILE_WORKSPACE_INACTIVE_REASON`                                         | a pure `packages/*` mobile-contract module (none yet) |
 | `lib/problem-report.ts` → `problemReportTextError`                                             | `apps/webapp/app/modules/problem-report/schema.ts` → `problemReportContentSchema`, minus its Markdoc delimiter strip             | a pure `packages/*` text module (none yet)            |
+| `lib/problem-report.ts` → `PROBLEM_REPORT_MAX_PHOTO_BYTES` in `readReportPhoto`                | `apps/webapp/app/modules/problem-report/photos.server.ts` → `PROBLEM_REPORT_MAX_PHOTO_BYTES`                                     | `@shelf/labels`                                       |
 
 The permissions mirror is gone — it was extracted to `@shelf/permissions`
 (packages/permissions). If you create a new mirror, add it to this table; when

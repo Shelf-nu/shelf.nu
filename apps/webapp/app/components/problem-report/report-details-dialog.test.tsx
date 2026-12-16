@@ -1,14 +1,14 @@
 /**
  * Tests for {@link ProblemReportDetailsDialog}.
  *
- * The dialog is a named modal that shows the whole report, can always be
- * closed, sends focus where its owner says on close, and submits through the
- * request state its owner keeps.
+ * The dialog is a named modal that shows the whole report with its photos,
+ * can always be closed, sends focus where its owner says on close, and
+ * submits through the request state its owner keeps.
  *
  * @see {@link file://./report-details-dialog.tsx}
  */
 import type { ReactNode } from "react";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ProblemReportDetailsDialog } from "./report-details-dialog";
@@ -56,6 +56,7 @@ const report = {
     profilePicture: null,
   },
   resolvedBy: null,
+  photos: [] as { id: string }[],
 };
 
 const onClose = vi.fn();
@@ -69,9 +70,11 @@ const request = { marker: "the row's request state" } as never;
 function Harness({
   open,
   answered = false,
+  photos = report.photos,
 }: {
   open: boolean;
   answered?: boolean;
+  photos?: { id: string }[];
 }) {
   return (
     <>
@@ -79,7 +82,7 @@ function Harness({
         Open report
       </button>
       <ProblemReportDetailsDialog
-        report={report as never}
+        report={{ ...report, photos } as never}
         open={open}
         onClose={onClose}
         returnFocusTo={() =>
@@ -105,6 +108,57 @@ describe("ProblemReportDetailsDialog", () => {
     expect(screen.getByText(/The lens is cracked/).textContent).toBe(
       "The lens is cracked\nSecond line"
     );
+  });
+
+  it("shows each photo as a thumbnail that opens the full photo in a new tab", () => {
+    render(<Harness open photos={[{ id: "photo-a" }, { id: "photo-b" }]} />);
+
+    const dialog = screen.getByRole("alertdialog", { name: "Issue" });
+    expect(
+      within(dialog).getByRole("heading", { name: "Photos" })
+    ).toBeInTheDocument();
+    const links = within(dialog).getAllByRole("link", {
+      name: /^Issue on ZZ Camera, /,
+    });
+    expect(
+      links.map((link) => [
+        link.getAttribute("href"),
+        link.getAttribute("target"),
+        link.getAttribute("rel"),
+      ])
+    ).toEqual([
+      ["/api/problem-reports/report-1/photos/photo-a", "_blank", "noreferrer"],
+      ["/api/problem-reports/report-1/photos/photo-b", "_blank", "noreferrer"],
+    ]);
+    expect(
+      within(dialog)
+        .getAllByRole("img", { name: /^Issue on ZZ Camera, / })
+        .map((img) => [img.getAttribute("alt"), img.getAttribute("src")])
+    ).toEqual([
+      [
+        "Issue on ZZ Camera, 1 of 2",
+        "/api/problem-reports/report-1/photos/photo-a?size=thumbnail",
+      ],
+      [
+        "Issue on ZZ Camera, 2 of 2",
+        "/api/problem-reports/report-1/photos/photo-b?size=thumbnail",
+      ],
+    ]);
+    expect(links[0]).toHaveAccessibleName(
+      "Issue on ZZ Camera, 1 of 2 (opens full size in a new tab)"
+    );
+  });
+
+  it("shows no photos for a report without any", () => {
+    render(<Harness open />);
+
+    const dialog = screen.getByRole("alertdialog", { name: "Issue" });
+    expect(
+      within(dialog).queryByRole("heading", { name: "Photos" })
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryAllByRole("img", { name: /^Issue on ZZ Camera, / })
+    ).toHaveLength(0);
   });
 
   it("closes from its Close button", () => {

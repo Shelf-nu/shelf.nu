@@ -1,7 +1,7 @@
 /**
  * Asset Problem Reports Card
  *
- * The open issues on this asset, on its overview: the text, who
+ * The open issues on this asset, on its overview: the text, its photos, who
  * reported it, when, and "Mark resolved". Shown to members who may read
  * reports; for everyone else the loader sends `null` and the card renders
  * nothing, so no report text reaches their browser.
@@ -21,6 +21,7 @@ import { exactProblemReportSearch } from "~/modules/problem-report/search-terms"
 import type { loader } from "~/routes/_layout+/assets.$assetId.overview";
 import { tw } from "~/utils/tw";
 import { ProblemReportReporter } from "../problem-report/report-meta";
+import { ProblemReportPhotos } from "../problem-report/report-photos";
 import { ProblemReportStatusButton } from "../problem-report/status-button";
 import {
   ProblemReportStatusRegion,
@@ -124,11 +125,12 @@ export function AssetProblemReportsCard({
 }
 
 /**
- * One open report in the card: its text, who reported it and when, and "Mark
- * resolved". It owns the report's request state for as long as it is listed.
+ * One open report in the card: its text, its photos, who reported it and when,
+ * and "Mark resolved". It owns the report's request state for as long as it is
+ * listed.
  *
  * @param props.report - The report
- * @param props.assetTitle - Names the report for screen readers
+ * @param props.assetTitle - Names the report and its photos for screen readers
  * @param props.onChanged - Called with the sentence for an accepted change
  * @param props.onRefused - Called with the refusal for a refused one
  */
@@ -150,6 +152,12 @@ function OpenReportItem({
       <p className="mb-2 whitespace-pre-wrap break-words text-sm text-gray-900">
         {report.content}
       </p>
+      <ProblemReportPhotos
+        reportId={report.id}
+        photos={report.photos}
+        assetTitle={assetTitle}
+        className="mb-2"
+      />
       <p className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-gray-600">
         <ProblemReportReporter reporter={report.reporter} />
         <DateS date={report.createdAt} includeTime />

@@ -19,7 +19,6 @@ import {
   Platform,
   ActivityIndicator,
   Alert,
-  ActionSheetIOS,
   ScrollView,
 } from "react-native";
 import { Image } from "expo-image";
@@ -42,7 +41,7 @@ import type { ScannedItem } from "@/hooks/use-audit-init";
 import { LinkedText } from "@/components/links/linked-text";
 import { hasUnsentEvidence } from "@/lib/audit-evidence-draft";
 import type { PickerSource } from "@/lib/picker-failure";
-import { pickPhoto } from "@/lib/photo-picker";
+import { askPhotoSource, pickPhoto } from "@/lib/photo-picker";
 
 // Lazy-load native image modules below all imports (keeps import/first happy)
 // to avoid a crash when the native module isn't present in the current build.
@@ -389,24 +388,12 @@ export function EvidenceModal({
   }, []);
 
   const handleImagePress = useCallback(() => {
-    if (Platform.OS === "ios") {
-      ActionSheetIOS.showActionSheetWithOptions(
-        {
-          options: ["Cancel", "Take Photo", "Choose from Library"],
-          cancelButtonIndex: 0,
-        },
-        (buttonIndex) => {
-          if (buttonIndex === 1) pickImage(true);
-          else if (buttonIndex === 2) pickImage(false);
-        }
-      );
-    } else {
-      Alert.alert("Add Photo", "Choose an option", [
-        { text: "Cancel", style: "cancel" },
-        { text: "Take Photo", onPress: () => pickImage(true) },
-        { text: "Choose from Library", onPress: () => pickImage(false) },
-      ]);
-    }
+    void askPhotoSource({
+      title: "Add Photo",
+      message: "Choose an option",
+    }).then((source) => {
+      if (source) void pickImage(source === "camera");
+    });
   }, [pickImage]);
 
   const handleSubmitImage = useCallback(async () => {

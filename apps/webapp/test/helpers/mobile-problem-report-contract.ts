@@ -3,9 +3,10 @@
  * from the file the companion's tests also read
  * (`apps/companion/lib/api/contracts/problem-report.json`).
  *
- * The route test posts the request sample and must emit exactly the answer
- * samples; the companion builds the same request and reads the same answers.
- * A payload change that updates one side only fails the other side's test.
+ * The route test posts the request samples (JSON, and multipart with photos)
+ * and must emit exactly the answer samples; the companion builds the same
+ * requests and reads the same answers. A payload change that updates one side
+ * only fails the other side's test.
  *
  * @see {@link file://../../../companion/lib/api/contracts/problem-report.json}
  * @see {@link file://../routes-tests/api+/mobile+/asset.report-problem.test.ts}
@@ -20,9 +21,21 @@ const CONTRACT_PATH = fileURLToPath(
   )
 );
 
-/** The samples: the body the phone sends and each answer it reads. */
+/** The samples: the requests the phone sends and each answer it reads. */
 export type MobileProblemReportContract = {
+  /** A report without photos: the JSON body. */
   request: { assetId: string; content: string };
+  /**
+   * A report with photos, sent as `multipart/form-data`: the query values
+   * besides `orgId`, the text fields in the order they are sent, then
+   * `photoCount` image files under `photoField`.
+   */
+  photoRequest: {
+    query: { assetId: string };
+    fields: { content: string };
+    photoField: string;
+    photoCount: number;
+  };
   /** The answer when the report is saved and someone is being emailed. */
   accepted: { emailed: boolean };
   /** The answer when the report is saved and nobody is emailed. */

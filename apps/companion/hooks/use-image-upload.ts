@@ -1,13 +1,14 @@
 import { useState } from "react";
-import { Alert, Platform, ActionSheetIOS } from "react-native";
+import { Alert } from "react-native";
 import * as Haptics from "expo-haptics";
-import { api, type AssetDetail } from "@/lib/api";
-import { pickPhoto } from "@/lib/photo-picker";
+import { api } from "@/lib/api";
+import { askPhotoSource, pickPhoto } from "@/lib/photo-picker";
 
-// expo-image-picker requires native module — lazy-loaded to avoid crash
+// expo-image-picker requires a native module: lazy-loaded to avoid a crash
 // if the dev client hasn't been rebuilt yet
 let ImagePicker: typeof import("expo-image-picker") | null = null;
 try {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
   ImagePicker = require("expo-image-picker");
 } catch {
   console.warn(
@@ -84,27 +85,12 @@ export function useImageUpload({
   const handleImagePress = () => {
     if (isUploadingImage) return;
 
-    if (Platform.OS === "ios") {
-      ActionSheetIOS.showActionSheetWithOptions(
-        {
-          options: ["Cancel", "Take Photo", "Choose from Library"],
-          cancelButtonIndex: 0,
-        },
-        (buttonIndex) => {
-          if (buttonIndex === 1) pickAndUploadImage("camera");
-          else if (buttonIndex === 2) pickAndUploadImage("library");
-        }
-      );
-    } else {
-      Alert.alert("Update Image", "Choose a source", [
-        { text: "Cancel", style: "cancel" },
-        { text: "Take Photo", onPress: () => pickAndUploadImage("camera") },
-        {
-          text: "Choose from Library",
-          onPress: () => pickAndUploadImage("library"),
-        },
-      ]);
-    }
+    void askPhotoSource({
+      title: "Update Image",
+      message: "Choose a source",
+    }).then((source) => {
+      if (source) void pickAndUploadImage(source);
+    });
   };
 
   return { isUploadingImage, pickAndUploadImage, handleImagePress };

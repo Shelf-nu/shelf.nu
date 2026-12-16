@@ -347,4 +347,88 @@ describe("apiUpload", () => {
       globals.XMLHttpRequest = realXhr;
     }
   });
+
+  /**
+   * Uploads an empty form through a fake XMLHttpRequest that answers each
+   * request with `answer`.
+   *
+   * @returns The upload's result and how many requests were opened
+   */
+  async function uploadAnswering(
+    answer: { status: number; responseText: string } | { networkError: true }
+  ) {
+    const globals = globalThis as { XMLHttpRequest?: unknown };
+    const realXhr = globals.XMLHttpRequest;
+    let opened = 0;
+    // why: Node has no XMLHttpRequest; this one answers once the body is sent.
+    globals.XMLHttpRequest = class {
+      status = 0;
+      responseText = "";
+      onload?: () => void;
+      onerror?: () => void;
+      open() {
+        opened += 1;
+      }
+      setRequestHeader() {}
+      abort() {}
+      send() {
+        queueMicrotask(() => {
+          if ("networkError" in answer) {
+            this.onerror?.();
+            return;
+          }
+          this.status = answer.status;
+          this.responseText = answer.responseText;
+          this.onload?.();
+        });
+      }
+    };
+    try {
+      const upload = client.apiUpload<unknown>(
+        "/api/mobile/asset/report-problem?orgId=o&assetId=asset_1",
+        new FormData()
+      );
+      answerRead("token-a");
+      return { result: await upload, opened };
+    } finally {
+      globals.XMLHttpRequest = realXhr;
+    }
+  }
+
+  it("passes on the status and message of a refusal", async () => {
+    const { result } = await uploadAnswering({
+      status: 429,
+      responseText:
+        '{"error":{"message":"You have reported 10 issues in the last hour. Try again later."}}',
+    });
+
+    assert.deepEqual(result, {
+      data: null,
+      error: "You have reported 10 issues in the last hour. Try again later.",
+      status: 429,
+    });
+  });
+
+  it("passes on the status of a refusal whose body is not JSON", async () => {
+    const { result } = await uploadAnswering({
+      status: 502,
+      responseText: "<html>Bad gateway</html>",
+    });
+
+    assert.deepEqual(result, {
+      data: null,
+      error: "Upload failed (502)",
+      status: 502,
+    });
+  });
+
+  it("sends a failed upload once and answers without a status", async () => {
+    const { result, opened } = await uploadAnswering({ networkError: true });
+
+    assert.deepEqual(result, {
+      data: null,
+      error: "Network request failed",
+    });
+    assert.equal(opened, 1);
+  });
 });

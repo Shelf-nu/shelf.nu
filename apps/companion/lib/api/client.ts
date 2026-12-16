@@ -427,11 +427,18 @@ export async function apiFetch<T>(
 /**
  * Makes an authenticated multipart upload to the Shelf webapp.
  * Used for image uploads where we send FormData instead of JSON.
+ *
+ * - Returns structured { data, error } -- never throws.
+ * - On any HTTP error, `status` carries the response status, as `apiFetch`
+ *   does, so a caller can tell "the server refused" from "no answer" (offline,
+ *   a timeout), where `status` is absent.
+ * - Never retried: an upload that timed out may still have landed, and some
+ *   uploads (a problem report) save a record and email people on each call.
  */
 export async function apiUpload<T>(
   path: string,
   formData: FormData
-): Promise<{ data: T | null; error: string | null }> {
+): Promise<{ data: T | null; error: string | null; status?: number }> {
   try {
     const target = await resolveRequestTarget();
     if (!target.ok) return target.result;
@@ -457,7 +464,11 @@ export async function apiUpload<T>(
       json = text ? JSON.parse(text) : null;
     } catch {
       if (!response.ok) {
-        return { data: null, error: `Upload failed (${response.status})` };
+        return {
+          data: null,
+          error: `Upload failed (${response.status})`,
+          status: response.status,
+        };
       }
       return { data: null, error: "Invalid response from server" };
     }
@@ -465,7 +476,11 @@ export async function apiUpload<T>(
     if (!response.ok) {
       if (response.status === 401) {
         notifyAuthError();
-        return { data: null, error: "Session expired. Please sign in again." };
+        return {
+          data: null,
+          error: "Session expired. Please sign in again.",
+          status: response.status,
+        };
       }
       if (response.status === 403) {
         if (recheckAfterRefusal(path)) notifyForbidden();
@@ -474,11 +489,13 @@ export async function apiUpload<T>(
           error:
             json?.error?.message ||
             "You don't have permission to perform this action.",
+          status: response.status,
         };
       }
       return {
         data: null,
         error: json?.error?.message || `Upload failed (${response.status})`,
+        status: response.status,
       };
     }
 

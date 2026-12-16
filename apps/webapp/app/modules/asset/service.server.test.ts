@@ -124,6 +124,11 @@ vitest.mock("~/database/db.server", () => ({
     // why: getAssets resolves its search term to matching asset ids via the
     // shared buildAssetSearchUnion, executed as a raw query.
     $queryRaw: vitest.fn().mockResolvedValue([]),
+    // why: deleting assets first reads the photos of their issue reports;
+    // none of these assets has any.
+    problemReportPhoto: {
+      findMany: vitest.fn(() => Promise.resolve([])),
+    },
     // why: a move's location activity log lines are written in one batch;
     // the rows handed over are the output the move tests assert.
     locationNote: {

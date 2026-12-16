@@ -8,7 +8,7 @@
  * @see {@link file://./asset-problem-reports-card.tsx}
  */
 import type { ReactNode } from "react";
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AssetProblemReportsCard } from "./asset-problem-reports-card";
@@ -25,6 +25,7 @@ type Report = {
     displayName: string | null;
     profilePicture: null;
   } | null;
+  photos: { id: string }[];
 };
 
 let loaderData: {
@@ -74,7 +75,12 @@ vi.mock("../shared/date", () => ({
   DateS: ({ date }: { date: string }) => <time>{date}</time>,
 }));
 
-function report(id: string, content: string, reporter = true): Report {
+function report(
+  id: string,
+  content: string,
+  reporter = true,
+  photoIds: string[] = []
+): Report {
   return {
     id,
     content,
@@ -89,6 +95,7 @@ function report(id: string, content: string, reporter = true): Report {
           profilePicture: null,
         }
       : null,
+    photos: photoIds.map((photoId) => ({ id: photoId })),
   };
 }
 
@@ -136,6 +143,50 @@ describe("AssetProblemReportsCard", () => {
     expect(screen.getByText("Bea B.")).toBeInTheDocument();
     expect(screen.getByText("Former member")).toBeInTheDocument();
     expect(screen.getAllByRole("button")).toHaveLength(2);
+  });
+
+  it("shows a report's photos as thumbnails that open the full photo, and none for a report without", () => {
+    loaderData.openProblemReports = {
+      reports: [
+        report("report-2", "The lens is cracked", true, ["photo-a", "photo-b"]),
+        report("report-1", "Battery door is loose"),
+      ],
+      total: 2,
+    };
+
+    render(<AssetProblemReportsCard />);
+
+    const withPhotos = screen.getByText("The lens is cracked").closest("li")!;
+    const withoutPhotos = screen
+      .getByText("Battery door is loose")
+      .closest("li")!;
+    expect(
+      within(withPhotos)
+        .getAllByRole("link", { name: /^Issue on ZZ Camera, / })
+        .map((link) => link.getAttribute("href"))
+    ).toEqual([
+      "/api/problem-reports/report-2/photos/photo-a",
+      "/api/problem-reports/report-2/photos/photo-b",
+    ]);
+    expect(
+      within(withPhotos)
+        .getAllByRole("img", { name: /^Issue on ZZ Camera, / })
+        .map((img) => [img.getAttribute("alt"), img.getAttribute("src")])
+    ).toEqual([
+      [
+        "Issue on ZZ Camera, 1 of 2",
+        "/api/problem-reports/report-2/photos/photo-a?size=thumbnail",
+      ],
+      [
+        "Issue on ZZ Camera, 2 of 2",
+        "/api/problem-reports/report-2/photos/photo-b?size=thumbnail",
+      ],
+    ]);
+    expect(
+      within(withoutPhotos).queryAllByRole("link", {
+        name: /^Issue on ZZ Camera, /,
+      })
+    ).toHaveLength(0);
   });
 
   it("says how many open reports it is not showing", () => {

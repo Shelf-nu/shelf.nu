@@ -1,9 +1,9 @@
 /**
- * The "Report an issue" request and answers, checked against the samples the
- * webapp's route test checks the route against
- * (`./contracts/problem-report.json`). The JSON is read as `unknown` and goes
- * through the same functions the API call uses, so a field renamed on either
- * side fails here.
+ * The "Report an issue" requests (JSON, and multipart with photos) and
+ * answers, checked against the samples the webapp's route test checks the
+ * route against (`./contracts/problem-report.json`). The JSON is read as
+ * `unknown` and goes through the same functions the API call uses, so a field
+ * renamed on either side fails here.
  *
  * @see ./problem-report-payload.ts
  */
@@ -13,9 +13,11 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { extractErrorDetails } from "./error-details";
 import {
+  appendReportProblemUpload,
   readReportProblemAnswer,
   reportProblemBody,
   reportProblemResult,
+  reportProblemUploadPath,
 } from "./problem-report-payload";
 
 /** The samples as parsed JSON, with no type claimed. */
@@ -27,10 +29,104 @@ function samples(): Record<string, unknown> {
   return { ...parsed };
 }
 
+/**
+ * The multipart sample, checked field by field so a renamed or retyped key
+ * fails here rather than reading as `undefined`.
+ */
+function photoRequestSample(): {
+  query: Record<string, unknown>;
+  fields: Record<string, unknown>;
+  photoField: string;
+  photoCount: number;
+} {
+  const sample = samples().photoRequest;
+  assert.ok(typeof sample === "object" && sample !== null);
+  const { query, fields, photoField, photoCount } = sample as Record<
+    string,
+    unknown
+  >;
+  assert.ok(typeof query === "object" && query !== null);
+  assert.ok(typeof fields === "object" && fields !== null);
+  assert.equal(typeof photoField, "string");
+  assert.equal(typeof photoCount, "number");
+  return {
+    query: { ...query },
+    fields: { ...fields },
+    photoField: photoField as string,
+    photoCount: photoCount as number,
+  };
+}
+
 test("the body the app sends is the request sample", () => {
   assert.deepEqual(
     reportProblemBody("asset-1", "The battery does not charge."),
     samples().request
+  );
+});
+
+test("a report with photos goes to the sample's query, with the workspace beside it", () => {
+  const url = new URL(
+    reportProblemUploadPath("org-1", "asset-1"),
+    "https://shelf.test"
+  );
+  assert.equal(url.pathname, "/api/mobile/asset/report-problem");
+  const { orgId, ...query } = Object.fromEntries(url.searchParams);
+  assert.equal(orgId, "org-1");
+  assert.deepEqual(query, { assetId: "asset-1" });
+  assert.deepEqual(query, photoRequestSample().query);
+});
+
+test("the path encodes ids, so an id cannot add a query parameter", () => {
+  const url = new URL(
+    reportProblemUploadPath("org-1", "asset-1&orgId=org-2"),
+    "https://shelf.test"
+  );
+  assert.deepEqual(url.searchParams.getAll("orgId"), ["org-1"]);
+  assert.equal(url.searchParams.get("assetId"), "asset-1&orgId=org-2");
+});
+
+test("the multipart body is the photo request sample: the text, then each photo under one field", () => {
+  const parts: [string, unknown][] = [];
+  appendReportProblemUpload(
+    {
+      append: (name: string, value: string | Blob) => parts.push([name, value]),
+    },
+    "The battery does not charge.",
+    [
+      { uri: "file:///report-photo-a.jpg", mimeType: "image/jpeg" },
+      { uri: "file:///report-photo-b.png", mimeType: "image/png" },
+    ]
+  );
+
+  assert.deepEqual(parts, [
+    ["content", "The battery does not charge."],
+    [
+      "photo",
+      {
+        uri: "file:///report-photo-a.jpg",
+        type: "image/jpeg",
+        name: "report-photo-1.jpg",
+      },
+    ],
+    [
+      "photo",
+      {
+        uri: "file:///report-photo-b.png",
+        type: "image/png",
+        name: "report-photo-2.png",
+      },
+    ],
+  ]);
+
+  const sample = photoRequestSample();
+  const textFields = Object.keys(sample.fields);
+  assert.deepEqual(
+    parts.map(([name]) => name),
+    [...textFields, ...Array(sample.photoCount).fill(sample.photoField)]
+  );
+  assert.deepEqual(
+    Object.fromEntries(parts.slice(0, textFields.length)),
+    sample.fields
   );
 });
 

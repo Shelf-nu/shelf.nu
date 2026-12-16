@@ -898,6 +898,9 @@ model ProblemReport {
   note   Note   @relation(fields: [noteId], references: [id], onDelete: Cascade, onUpdate: Cascade)
   noteId String @unique
 
+  // Photos the member attached when they sent the report.
+  photos ProblemReportPhoto[]
+
   // Indexes for foreign keys
   @@index([assetId])
   @@index([organizationId])
@@ -907,6 +910,37 @@ model ProblemReport {
   // every status view. `resolvedAt` is left out on purpose: Postgres does not
   // read an index in order past an IS NULL column, so it would sort anyway.
   @@index([organizationId, createdAt(sort: Desc), id(sort: Desc)])
+}
+
+// A photo attached to a problem report. The files live in the private
+// `assets` storage bucket and are only ever handed out by a route that checks
+// `problemReport: read`, so the row holds object paths, never URLs.
+model ProblemReportPhoto {
+  id String @id @default(cuid())
+
+  // Object path of the stored photo in the `assets` bucket. It starts with
+  // the workspace id: `<organizationId>/problem-reports/<file>`.
+  imagePath     String
+  // Object path of its small square preview, in the same folder.
+  thumbnailPath String
+
+  // Where the photo sits among its report's photos, counted from 0 in the
+  // order the member attached them.
+  position Int
+
+  // Datetime
+  createdAt DateTime @default(now())
+
+  // Relationships
+  problemReport   ProblemReport @relation(fields: [problemReportId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  problemReportId String
+
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  organizationId String
+
+  // Indexes for foreign keys
+  @@index([problemReportId])
+  @@index([organizationId])
 }
 
 enum ErrorCorrection {
@@ -1254,6 +1288,7 @@ model Organization {
   teamMemberNotes     TeamMemberNote[]
   activityEvents      ActivityEvent[]
   problemReports      ProblemReport[]
+  problemReportPhotos ProblemReportPhoto[]
 
 
   // Migration flag to track if sequential IDs have been generated for this organization's existing assets

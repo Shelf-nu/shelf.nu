@@ -302,6 +302,10 @@ import {
   createTagChangeNoteIfNeeded,
   type TagSummary,
 } from "../note/service.server";
+import {
+  getProblemReportPhotosDeletedWith,
+  removeProblemReportPhotoFiles,
+} from "../problem-report/photos.server";
 import { USER_NAME_SELECT } from "../user/fields";
 import { getUserByID } from "../user/service.server";
 
@@ -3642,6 +3646,13 @@ export async function deleteAsset({
   actorUserId?: string;
 }) {
   try {
+    // Read before the delete: the asset's problem reports and their photo
+    // rows go with it, and only the rows know where the files are.
+    const reportPhotos = await getProblemReportPhotosDeletedWith({
+      organizationId,
+      assetIds: [id],
+    });
+
     // Use transaction to ensure delete and activity event are atomic
     const deletedAsset = await db.$transaction(async (tx) => {
       const deleted = await tx.asset.delete({
@@ -3679,6 +3690,8 @@ export async function deleteAsset({
 
     // Not awaited: it reads storage and the workspace's assets, never rejects.
     void removeImageFilesOfDeletedAssets({ assetIds: [id], organizationId });
+    // Not awaited either: best effort, never rejects.
+    void removeProblemReportPhotoFiles(reportPhotos);
 
     // Cancel reminders outside transaction (cleanup operation, not critical for atomicity)
     await Promise.all(deletedAsset.reminders.map(cancelAssetReminderScheduler));
@@ -7669,6 +7682,13 @@ export async function bulkDeleteAssets({
       label,
     });
 
+    // Read before the delete: the assets' problem reports and their photo
+    // rows go with them, and only the rows know where the files are.
+    const reportPhotos = await getProblemReportPhotosDeletedWith({
+      organizationId,
+      assetIds: assets.map((asset) => asset.id),
+    });
+
     try {
       // Defense-in-depth: a bulk delete cascades across every asset relation
       // (notes, custody, codes, custom-field values, booking joins …), so a
@@ -7710,6 +7730,8 @@ export async function bulkDeleteAssets({
         assetIds: assets.map((asset) => asset.id),
         organizationId,
       });
+      // Not awaited either: best effort, never rejects.
+      void removeProblemReportPhotoFiles(reportPhotos);
     } catch (cause) {
       throw new ShelfError({
         cause,

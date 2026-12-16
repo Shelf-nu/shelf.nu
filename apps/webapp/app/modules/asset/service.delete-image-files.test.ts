@@ -22,6 +22,8 @@ const dbMocks = vi.hoisted(() => ({
     deleteMany: vi.fn(),
     findMany: vi.fn(),
   },
+  // The photos of the issue reports a deleted asset takes with it.
+  problemReportPhoto: { findMany: vi.fn() },
   $transaction: vi.fn(),
   $queryRaw: vi.fn(),
 }));
@@ -62,6 +64,7 @@ beforeEach(() => {
     (cb: (tx: typeof dbMocks) => Promise<unknown>) => cb(dbMocks)
   );
   dbMocks.asset.delete.mockResolvedValue({ reminders: [] });
+  dbMocks.problemReportPhoto.findMany.mockResolvedValue([]);
   dbMocks.asset.deleteMany.mockResolvedValue({ count: 0 });
 });
 
@@ -83,6 +86,34 @@ describe("deleteAsset", () => {
     // The files are only looked up once the row is gone.
     expect(dbMocks.asset.delete.mock.invocationCallOrder[0]).toBeLessThan(
       assetImageStorage.queryRaw.mock.invocationCallOrder[0]
+    );
+  });
+
+  it("removes the photos of the asset's issue reports once the delete has committed", async () => {
+    dbMocks.problemReportPhoto.findMany.mockResolvedValue([
+      {
+        imagePath: "org-1/problem-reports/photo-1.webp",
+        thumbnailPath: "org-1/problem-reports/photo-1-thumbnail.webp",
+      },
+    ]);
+
+    await deleteAsset({ id: "asset-1", organizationId: "org-1" });
+    await settleBackgroundWork();
+
+    expect(dbMocks.problemReportPhoto.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          organizationId: "org-1",
+          problemReport: { assetId: { in: ["asset-1"] } },
+        },
+      })
+    );
+    expect(assetImageStorage.remove).toHaveBeenCalledWith([
+      "org-1/problem-reports/photo-1.webp",
+      "org-1/problem-reports/photo-1-thumbnail.webp",
+    ]);
+    expect(dbMocks.asset.delete.mock.invocationCallOrder[0]).toBeLessThan(
+      assetImageStorage.remove.mock.invocationCallOrder[0]
     );
   });
 
