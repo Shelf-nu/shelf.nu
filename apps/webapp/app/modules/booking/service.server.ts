@@ -339,6 +339,14 @@ import {
   requestGrowthRefusal,
 } from "./request-change.server";
 import { readBookingRequestVersion } from "./request-version.server";
+import {
+  buildSliceAttribution,
+  sliceAttributionUserIds,
+} from "./slice-attribution";
+import type {
+  SliceAttributionByBookingAssetId,
+  SliceMarkers,
+} from "./slice-attribution";
 import { resolveSliceKitIds } from "./slice-kit-attribution";
 import {
   isSliceOutByMarker,
@@ -23206,6 +23214,29 @@ export type PartialCheckinDetailsType = Record<
     };
   }
 >;
+
+/**
+ * Who checked each slice of a booking out and in, and when, from the slices'
+ * markers. This attributes every path that moves an asset, including the
+ * header buttons and quick check-in, which write no session rows.
+ *
+ * @param slices - The booking's slices, read through the org-scoped
+ *   `getBooking`, so every user id here was written by that booking
+ * @returns Attribution keyed by `BookingAsset.id`
+ */
+export async function getBookingSliceAttribution(
+  slices: SliceMarkers[]
+): Promise<SliceAttributionByBookingAssetId> {
+  const userIds = sliceAttributionUserIds(slices);
+  const users =
+    userIds.length > 0
+      ? await db.user.findMany({
+          where: { id: { in: userIds } },
+          select: { id: true, ...USER_NAME_SELECT, profilePicture: true },
+        })
+      : [];
+  return buildSliceAttribution(slices, users);
+}
 
 export async function checkinAssets({
   formData,

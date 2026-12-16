@@ -76,6 +76,7 @@ import {
   extendBooking,
   getBooking,
   getBookingFlags,
+  getBookingSliceAttribution,
   getDetailedPartialCheckinData,
   getDetailedPartialCheckoutData,
   getOutOfServiceKitMembersStillToGoOut,
@@ -415,6 +416,14 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
             organizationId,
           })
         : { checkedOutAssetIds: [] as string[], partialCheckoutDetails: {} };
+
+    // Who checked each row out and in, and when, from the slice markers that
+    // every check-out and check-in path writes. Feeds the "Checked out on/by"
+    // and "Checked in on/by" cells; the session details above remain their
+    // fallback for slices without markers.
+    const sliceAttribution = await getBookingSliceAttribution(
+      booking.bookingAssets
+    );
 
     // `booking` already has full asset+kit light data via the BookingAsset pivot.
     // Derive all asset IDs and all (current-booking) kit IDs from the
@@ -1427,6 +1436,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
          */
         availableUnitsByAsset,
         partialCheckoutDetails,
+        sliceAttribution,
         // Pivot-projected, view-ready raw assets + raw kits + shaping inputs
         // so clientLoader can re-shape without a server round-trip on
         // search/sort/pagination navigations. `rawAssets` here is the per-

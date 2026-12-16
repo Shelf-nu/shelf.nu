@@ -14,6 +14,7 @@ import type {
   PartialCheckinDetailsType,
   PartialCheckoutDetailsType,
 } from "~/modules/booking/service.server";
+import type { SliceAttributionByBookingAssetId } from "~/modules/booking/slice-attribution";
 import type { BookingWithCustodians } from "~/modules/booking/types";
 import type { AssetWithBooking } from "~/routes/_layout+/bookings.$bookingId.overview.manage-assets";
 import {
@@ -97,12 +98,14 @@ export default function ListAssetContent({
    * working — the lookup just returns `undefined` and both the badge
    * condition and the dialog fall back to their pre-existing behavior.
    */
-  const { booking, availableUnitsByAsset } = useLoaderData<{
+  const { booking, availableUnitsByAsset, sliceAttribution } = useLoaderData<{
     booking: BookingWithCustodians;
     availableUnitsByAsset?: Record<
       string,
       { bookable: number; physicalNow: number; reserved: number }
     >;
+    /** Who moved each slice and when, keyed by `bookingAssetId`. */
+    sliceAttribution?: SliceAttributionByBookingAssetId;
   }>();
   const currentOrganization = useCurrentOrganization();
   const roles = useOrganizationRoles();
@@ -285,8 +288,8 @@ export default function ListAssetContent({
     isKitDriven: Boolean(item.isKitDriven),
   });
 
-  // Per-asset partial check-OUT record (if any). Presence of a record drives
-  // the "Checked out on/by" cell content for this asset.
+  // Per-asset partial check-OUT record (if any), from the progressive
+  // sessions. It dates a check-out only when the slice has no marker.
   const checkoutDetails = partialCheckoutDetails[item.id];
 
   // An asset only "returned" if it was actually checked out. When the booking
@@ -301,6 +304,31 @@ export default function ListAssetContent({
     isQtyFullyCheckedIn ||
     isQtyPartiallyCheckedIn ||
     isAssetPartiallyCheckedIn(item, partialCheckinDetails, booking.status);
+
+  /**
+   * The "Checked out on/by" and "Checked in on/by" cells. The slice's own
+   * markers answer first: every check-out and check-in path writes them,
+   * while the session records exist only for progressive batches. A slice
+   * without a marker falls back to its asset's session record, so a
+   * quantity-tracked pool returned in part keeps its existing reading.
+   */
+  const sliceMoments = item.bookingAssetId
+    ? sliceAttribution?.[item.bookingAssetId]
+    : undefined;
+  const checkinDetails =
+    isPartiallyCheckedIn && partialCheckinDetails[item.id]
+      ? partialCheckinDetails[item.id]
+      : undefined;
+  const checkedOutCell = sliceMoments?.checkedOut
+    ? sliceMoments.checkedOut
+    : checkoutDetails
+    ? { at: checkoutDetails.checkoutDate, by: checkoutDetails.checkedOutBy }
+    : null;
+  const checkedInCell = sliceMoments?.checkedIn
+    ? sliceMoments.checkedIn
+    : checkinDetails
+    ? { at: checkinDetails.checkinDate, by: checkinDetails.checkedInBy }
+    : null;
 
   return (
     <>
@@ -652,9 +680,9 @@ export default function ListAssetContent({
               isKitAsset ? "bg-gray-50/50" : "" // Light background for kit assets
             )}
           >
-            {checkoutDetails ? (
+            {checkedOutCell ? (
               <span className="text-sm text-gray-600">
-                <DateS date={checkoutDetails.checkoutDate} includeTime />
+                <DateS date={checkedOutCell.at} includeTime />
               </span>
             ) : (
               <EmptyTableValue />
@@ -667,9 +695,9 @@ export default function ListAssetContent({
               isKitAsset ? "bg-gray-50/50" : "" // Light background for kit assets
             )}
           >
-            {checkoutDetails ? (
+            {checkedOutCell?.by ? (
               <span className="text-sm text-gray-600">
-                <UserBadge user={checkoutDetails.checkedOutBy} />
+                <UserBadge user={checkedOutCell.by} />
               </span>
             ) : (
               <EmptyTableValue />
@@ -686,19 +714,12 @@ export default function ListAssetContent({
               isKitAsset ? "bg-gray-50/50" : "" // Light background for kit assets
             )}
           >
-            {/* Only INDIVIDUAL partials populate `partialCheckinDetails`
-                (qty-tracked partials live in ConsumptionLog across
-                multiple sessions and don't have a single "checked in
-                at" timestamp to show). Guard on the lookup rather than
-                `isPartiallyCheckedIn` alone — the latter is also true
-                for qty-tracked partials, where the lookup is
-                undefined. */}
-            {isPartiallyCheckedIn && partialCheckinDetails[item.id] ? (
+            {/* A quantity-tracked slice returned in part has no marker and
+                no single check-in instant (its returns live in
+                ConsumptionLog across sessions), so it stays empty. */}
+            {checkedInCell ? (
               <span className="text-sm text-gray-600">
-                <DateS
-                  date={partialCheckinDetails[item.id].checkinDate}
-                  includeTime
-                />
+                <DateS date={checkedInCell.at} includeTime />
               </span>
             ) : (
               <EmptyTableValue />
@@ -711,13 +732,9 @@ export default function ListAssetContent({
               isKitAsset ? "bg-gray-50/50" : "" // Light background for kit assets
             )}
           >
-            {isPartiallyCheckedIn && partialCheckinDetails[item.id] ? (
+            {checkedInCell?.by ? (
               <span className="text-sm text-gray-600">
-                {(() => {
-                  const details = partialCheckinDetails[item.id];
-
-                  return <UserBadge user={details.checkedInBy} />;
-                })()}
+                <UserBadge user={checkedInCell.by} />
               </span>
             ) : (
               <EmptyTableValue />
