@@ -350,12 +350,14 @@ export function isAssetPartiallyCheckedIn(
  * ({@link getBookingContextAssetStatus}, {@link calculatePartialCheckinProgress})
  * but flattens them to the three plain-text tokens an export consumer needs:
  *
- * - `"Checked in"`  — the asset has been returned. True when the booking is in
+ * - `"Checked in"`: the asset has been returned. True when the booking is in
  *   a final state (COMPLETE/ARCHIVED, where every asset is returned by
- *   definition) OR when the asset appears in the booking's partial check-ins
- *   while the booking is still ONGOING/OVERDUE.
- * - `"Checked out"` — the booking is active (ONGOING/OVERDUE) and the asset has
- *   not yet been checked in.
+ *   definition) OR when the asset is fully checked in while the booking is
+ *   still ONGOING/OVERDUE.
+ * - `"Checked out"`: the booking is active (ONGOING/OVERDUE) and the asset is
+ *   not fully checked in. A quantity-tracked asset reads so until every unit
+ *   booked on it is reconciled on the current trip, units not yet sent
+ *   included.
  * - `""` (blank)    — check-in status does not apply. Covers DRAFT/RESERVED
  *   (nothing was ever checked out) and CANCELLED. CANCELLED is deliberately
  *   blank rather than labeled: `cancelBooking` returns assets to AVAILABLE only
@@ -371,7 +373,7 @@ export function isAssetPartiallyCheckedIn(
  * correctly yields no reminder (it won't match a "Checked out" filter).
  *
  * @param assetId - The asset whose label to resolve
- * @param checkedInAssetIds - Set of asset IDs partially checked in for the booking
+ * @param checkedInAssetIds - Set of asset IDs fully checked in on the booking
  * @param bookingStatus - The parent booking's status (BookingStatus value)
  * @returns The export label: "Checked in", "Checked out", or "" when N/A
  */

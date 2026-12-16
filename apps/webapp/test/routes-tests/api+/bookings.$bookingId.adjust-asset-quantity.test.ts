@@ -37,8 +37,9 @@ const dbMocks = vi.hoisted(() => {
   // Re-read of the slice's booked quantity UNDER the asset lock (the TOCTOU
   // guard). Hoisted so tests can control the FRESH value per-scenario.
   const bookingAssetFindUnique = vi.fn();
+  const bookingAssetFindFirst = vi.fn();
   return {
-    bookingAssetFindFirst: vi.fn(),
+    bookingAssetFindFirst,
     bookingAssetFindUnique,
     $transaction: vi.fn(async (cb: any) =>
       cb({
@@ -48,6 +49,19 @@ const dbMocks = vi.hoisted(() => {
         },
         // why: a changed amount moves the booking's version (updatedAt) first.
         booking: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+        // why: the write rule is re-read under that lock with a raw query; it
+        // answers with the creator and custodian the route read, on a booking
+        // that is not a draft. The rule has its own suite.
+        $queryRaw: vi.fn(async () => {
+          const read = await bookingAssetFindFirst.mock.results.at(-1)?.value;
+          return [
+            {
+              status: "RESERVED",
+              creatorId: read?.booking.creatorId ?? null,
+              custodianUserId: read?.booking.custodianUserId ?? null,
+            },
+          ];
+        }),
       })
     ),
   };

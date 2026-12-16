@@ -182,6 +182,9 @@ describe("POST /api/mobile/bookings/checkout", () => {
       organizationId: "org-1",
       hints: { timeZone: "UTC", locale: "en-US" },
       userId: "user-1",
+      access: expect.objectContaining({
+        bookings: expect.objectContaining({ writeAll: false }),
+      }),
       // A self-service caller with the workspace toggle off sees only their
       // own bookings, so a model-pool refusal keeps other members' unnamed.
       seesAllBookings: false,

@@ -70,6 +70,10 @@ export type World = {
    * reservation that is still a request.
    */
   pendingApproval?: boolean;
+  /** Who created the booking; the member every row acts as unless set. */
+  creatorId?: string;
+  /** Who holds the booking (the user custody link); the acting member unless set. */
+  custodianUserId?: string;
 };
 
 /** The fake's state: the log, the world, and the writes a rollback dropped. */
@@ -198,8 +202,8 @@ function worldReaders(state: BookingWorldState) {
     description: null,
     status: world().status,
     organizationId: ORG,
-    creatorId: USER,
-    custodianUserId: USER,
+    creatorId: world().creatorId ?? USER,
+    custodianUserId: world().custodianUserId ?? USER,
     custodianTeamMemberId: "tm-1",
     ...bookingWindow(world().status),
     originalFrom: bookingWindow(world().status).from,
@@ -585,10 +589,17 @@ export function createBookingWorldDb(state: BookingWorldState): object {
                 values,
                 ...tag,
               });
-              // The booking row lock reads the status it locked.
+              // The booking row locks read the status, and the write-rule
+              // re-check the creator and custodian, of the row they locked.
               return Promise.resolve(
                 rawText(query).includes('FROM "Booking"')
-                  ? [{ status: state.world.status }]
+                  ? [
+                      {
+                        status: state.world.status,
+                        creatorId: state.world.creatorId ?? USER,
+                        custodianUserId: state.world.custodianUserId ?? USER,
+                      },
+                    ]
                   : []
               );
             };

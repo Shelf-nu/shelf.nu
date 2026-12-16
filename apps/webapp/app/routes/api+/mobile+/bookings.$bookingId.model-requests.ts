@@ -8,11 +8,11 @@ import {
   getMobileUserContext,
   assertMobileCanUseBookings,
 } from "~/modules/api/mobile-auth.server";
-import { isOthersDraft } from "~/modules/booking/draft-visibility";
 import {
   removeBookingModelRequest,
   upsertBookingModelRequest,
 } from "~/modules/booking-model-request/service.server";
+import { canWriteBooking } from "~/utils/bookings";
 import { makeShelfError, notAllowedMethod, ShelfError } from "~/utils/error";
 import { getParams, isDelete, isPost } from "~/utils/http.server";
 import {
@@ -33,11 +33,10 @@ import { enforceUserRateLimit } from "~/utils/rate-limit.server";
  * availability guard, the live-booking rule, the can't-drop-below-assigned
  * rule and the activity notes all stay identical.
  *
- * Security stack (mirrors `bookings.add-scanned-assets.ts` — the services do
- * NOT check custodian ownership, so a naive wrapper would be a cross-user
- * IDOR): auth → per-user rate limit → org access → `booking:update`
- * permission → TEAM-tier gate → org-scoped booking lookup → SELF_SERVICE/BASE
- * may only touch a booking they own.
+ * Security stack (mirrors `bookings.add-scanned-assets.ts`): auth, per-user
+ * rate limit, org access, `booking:update` permission, TEAM-tier gate,
+ * org-scoped booking lookup, then the booking write rule (`canWriteBooking`),
+ * which the services ask again under the booking lock.
  *
  * @see {@link file://../bookings.$bookingId.model-requests.ts} web twin
  * @see {@link file://../../../modules/booking-model-request/service.server.ts} shared services
@@ -130,17 +129,12 @@ export async function action({ request, params }: ActionFunctionArgs) {
 
     const { access } = await getMobileUserContext(user.id, organizationId);
 
-    // The `booking:update` permission is granted to SELF_SERVICE / BASE, so
-    // the permission check alone lets any user in the org reach any bookingId.
-    // Without this ownership check those roles could manipulate other users'
-    // model reservations (cross-user IDOR within the org): the shared service
-    // does not scope by custodian. A caller who does not write every booking
-    // must be its custodian.
-    // Someone else's draft is out of reach for every role.
-    if (
-      isOthersDraft({ booking, userId: user.id }) ||
-      (!access.bookings.writeAll && booking.custodianUserId !== user.id)
-    ) {
+    // `booking:update` lets SELF_SERVICE and BASE through the gate above, so
+    // the booking write rule narrows them: someone else's draft is out of
+    // reach for every role, and a caller who does not write every booking may
+    // only change one they created or hold through the user custody link. The
+    // services ask the same rule again under the booking lock.
+    if (!canWriteBooking({ booking, userId: user.id, access })) {
       throw new ShelfError({
         cause: null,
         message: "You can only modify your own bookings.",
@@ -176,6 +170,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
         quantity,
         organizationId,
         userId: user.id,
+        access,
       });
 
       // Return only `{ success: true }` (like DELETE). The client refetches the
@@ -193,6 +188,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
         assetModelId,
         organizationId,
         userId: user.id,
+        access,
       });
 
       return data({ success: true });

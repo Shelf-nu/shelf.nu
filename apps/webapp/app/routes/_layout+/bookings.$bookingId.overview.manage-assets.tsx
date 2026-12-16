@@ -99,8 +99,8 @@ import { sendBookingUpdatedEmail } from "~/modules/booking/email-helpers";
 import { buildAddToActiveBookingBlockerWhere } from "~/modules/booking/helpers";
 import {
   getBooking,
-  getDetailedPartialCheckinData,
   getKitIdsByBookingSlices,
+  getPartialCheckinDetails,
   removeAssets,
   updateBookingAssets,
 } from "~/modules/booking/service.server";
@@ -962,9 +962,8 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       actorUserId: userId,
     });
 
-    // Get partial check-in details to determine actual availability using context-aware status
-    const { partialCheckinDetails } =
-      await getDetailedPartialCheckinData(bookingId);
+    // Check-in dates, read for the context-aware availability status
+    const partialCheckinDetails = await getPartialCheckinDetails(bookingId);
 
     /**
      * Assets that physically block this add. INDIVIDUAL only — see
@@ -1325,6 +1324,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         lastName: user?.lastName || "",
         displayName: user?.displayName ?? null,
         userId: authSession.userId,
+        access,
         organizationId,
         assets: removedAssets,
       });

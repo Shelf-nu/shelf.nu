@@ -283,7 +283,10 @@ import type {
   ReservationEmailAsset,
   ReservationEmailModelRequest,
 } from "./constants";
-import { bookingDraftVisibilityClause } from "./draft-visibility";
+import {
+  bookingDraftVisibilityClause,
+  isOthersDraft,
+} from "./draft-visibility";
 import {
   assetReservedEmailContent,
   bookingApprovedEmailContent,
@@ -351,6 +354,8 @@ import {
   assertBookingIsOpen,
   assertBulkSelectionWithinOwnership,
   createBookingConflictConditions,
+  assertCanWriteBookingUnderLock,
+  assertCanWriteBookingsUnderLock,
   lockBookingForStatusCheck,
   touchBookingVersion,
   getBookingOwnershipScope,
@@ -1838,6 +1843,7 @@ export async function updateBasicBooking({
   organizationId,
   tags,
   userId,
+  access,
   hints,
 }: Partial<
   Pick<
@@ -1853,7 +1859,16 @@ export async function updateBasicBooking({
 > &
   Pick<Booking, "id" | "organizationId"> & {
     tags: { id: string }[];
-    userId?: User["id"];
+    /**
+     * The member making the edit. Someone else's draft is refused under the
+     * booking lock.
+     */
+    userId: User["id"];
+    /**
+     * The member's access: under the booking lock, a member without
+     * `bookings.writeAll` must still have created or hold the booking.
+     */
+    access: RoleAccess;
     hints?: ClientHint;
   }) {
   try {
@@ -2020,6 +2035,15 @@ export async function updateBasicBooking({
     }
 
     const updatedBooking = await db.$transaction(async (tx) => {
+      // The write rule, decided under the booking row lock this takes: the
+      // read above ran before the booking's status or custodian may have
+      // changed, and every field this writes needs the caller to own it.
+      await assertCanWriteBookingUnderLock(tx, {
+        bookingId: booking.id,
+        organizationId,
+        userId,
+        access,
+      });
       // Dates and custodian are written only on a draft, decided from the read
       // above. Decided again on the locked row: a booking reserved (and maybe
       // approved) since then keeps the dates and custodian it was approved for.
@@ -2455,6 +2479,7 @@ export async function reserveBooking({
   actorApprovalSetting,
   tags,
   userId,
+  access,
   seesAllBookings = false,
 }: Partial<
   Pick<
@@ -2483,7 +2508,16 @@ export async function reserveBooking({
      */
     actorApprovalSetting: RolePolicy["bookings"]["approvalSetting"] | null;
     tags: { id: string }[];
-    userId?: User["id"];
+    /**
+     * The member reserving. Someone else's draft is refused under the booking
+     * lock.
+     */
+    userId: User["id"];
+    /**
+     * The member's access: under the booking lock, a member without
+     * `bookings.writeAll` must still have created or hold the booking.
+     */
+    access: RoleAccess;
     /**
      * The caller's `access.bookings.seeAll`. A model-pool refusal names other
      * members' bookings only when it is true; absent means they stay unnamed.
@@ -2820,6 +2854,14 @@ export async function reserveBooking({
           additionalData: { bookingId: id, status: lockedStatus },
         });
       }
+      // Only the creator reserves a draft, and the write rule holds, decided
+      // under the same lock.
+      await assertCanWriteBookingUnderLock(tx, {
+        bookingId: id,
+        organizationId,
+        userId,
+        access,
+      });
 
       /**
        * Eligibility, re-read through `tx` immediately before the status write.
@@ -4722,6 +4764,7 @@ export async function checkoutBooking({
   from,
   to,
   userId,
+  access,
   provenance,
   sourceLocations,
   seesAllBookings = false,
@@ -4740,7 +4783,16 @@ export async function checkoutBooking({
   newEndDate?: Date | null;
   from?: Date | null;
   to?: Date | null;
-  userId?: string;
+  /**
+   * The member checking out. Someone else's draft is refused under the
+   * booking lock.
+   */
+  userId: string;
+  /**
+   * The member's access: under the booking lock, a member without
+   * `bookings.writeAll` must still have created or hold the booking.
+   */
+  access: RoleAccess;
   /**
    * How and from where the check-out was made. Recorded on every
    * `BOOKING_CHECKED_OUT` event and said on the booking's activity line. The
@@ -5112,6 +5164,13 @@ export async function checkoutBooking({
           operation: "check out",
           bookingId: id,
         });
+        // The write rule, decided under the same lock.
+        await assertCanWriteBookingUnderLock(tx, {
+          bookingId: id,
+          organizationId,
+          userId,
+          access,
+        });
 
         // An expired reservation re-dated to a new end later than the approved
         // one asks for more time than was approved: refused for a member whose
@@ -5392,6 +5451,7 @@ export async function fulfilModelRequestsAndCheckout({
   bookingId,
   organizationId,
   userId,
+  access,
   assetIds,
   kitIds = [],
   kitSlices = [],
@@ -5406,6 +5466,11 @@ export async function fulfilModelRequestsAndCheckout({
   bookingId: Booking["id"];
   organizationId: Booking["organizationId"];
   userId: string;
+  /**
+   * The member's access: under the booking lock, a member without
+   * `bookings.writeAll` must still have created or hold the booking.
+   */
+  access: RoleAccess;
   /**
    * The caller's `access.bookings.seeAll`. A model-pool refusal names other
    * members' bookings only when it is true; absent means they stay unnamed.
@@ -5652,6 +5717,13 @@ export async function fulfilModelRequestsAndCheckout({
           bookingId,
           organizationId
         );
+        // The write rule, decided under the same lock.
+        await assertCanWriteBookingUnderLock(tx, {
+          bookingId,
+          organizationId,
+          userId,
+          access,
+        });
         // A pending request is refused under the lock, before the scan below
         // adds anything.
         await assertRequestApprovedWithinTx(tx, {
@@ -5721,6 +5793,7 @@ export async function fulfilModelRequestsAndCheckout({
           bookingId,
           organizationId,
           userId,
+          actorAccess: access,
           hints,
           revealOtherBookings: seesAllBookings,
         });
@@ -6219,21 +6292,45 @@ export async function computeBookingCheckinRemaining(
       },
       _sum: { quantity: true },
     }),
-  ])) as [
-    Array<{
-      id: string;
-      assetId: string;
-      quantity: number | null;
-      checkedOutAt?: Date | null;
-      checkedOutQuantity?: number | null;
-    }>,
-    Array<{
-      assetId: string;
-      bookingAssetId: string | null;
-      _sum: { quantity: number | null } | null;
-    }>,
-  ];
+  ])) as [CheckinRemainingSlice[], CheckinRemainingLogGroup[]];
 
+  return foldBookingCheckinRemaining(ids, slices, loggedGroups);
+}
+
+/** A booking slice as {@link foldBookingCheckinRemaining} reads it. */
+type CheckinRemainingSlice = {
+  id: string;
+  assetId: string;
+  quantity: number | null;
+  checkedOutAt?: Date | null;
+  checkedOutQuantity?: number | null;
+};
+
+/** Check-in log units summed per asset and slice, for one booking. */
+type CheckinRemainingLogGroup = {
+  assetId: string;
+  bookingAssetId: string | null;
+  _sum: { quantity: number | null } | null;
+};
+
+/**
+ * The arithmetic of {@link computeBookingCheckinRemaining}, over rows already
+ * read for ONE booking: its slices of the measured assets and its check-in
+ * log sums. Pure, so a read across many bookings can group its rows by
+ * booking and fold each group the same way.
+ *
+ * @param ids - The measured asset ids, deduplicated
+ * @param slices - The booking's slices of those assets
+ * @param loggedGroups - The booking's check-in log units by asset and slice
+ * @returns Remaining units by asset id and by slice id
+ */
+function foldBookingCheckinRemaining(
+  ids: Asset["id"][],
+  slices: CheckinRemainingSlice[],
+  loggedGroups: CheckinRemainingLogGroup[]
+): BookingCheckinRemaining {
+  const byAsset = new Map<string, number>();
+  const bySlice = new Map<string, number>();
   const loggedByAsset = new Map<string, number>();
   const loggedBySlice = new Map<string, number>();
   for (const group of loggedGroups) {
@@ -10894,6 +10991,7 @@ export async function partialCheckoutBooking({
   assetIds: rawAssetIds,
   checkouts,
   userId,
+  access,
   hints,
   intentChoice,
   provenance,
@@ -10907,6 +11005,11 @@ export async function partialCheckoutBooking({
    *  QUANTITY_TRACKED rows arrive here with explicit `quantity`. */
   checkouts?: CheckoutDispositionInput[];
   userId: User["id"];
+  /**
+   * The member's access: under the booking lock, a member without
+   * `bookings.writeAll` must still have created or hold the booking.
+   */
+  access: RoleAccess;
   hints: ClientHint;
   intentChoice?: CheckoutIntentEnum;
   /**
@@ -11317,6 +11420,7 @@ export async function partialCheckoutBooking({
         from: bookingFound.from,
         to: bookingFound.to,
         userId,
+        access,
         // The batch takes the whole booking out through the full check-out,
         // which writes the events; the rows were still scanned or selected
         // here, so what the route said about them travels with the delegate.
@@ -11669,6 +11773,15 @@ export async function partialCheckoutBooking({
             additionalData: { bookingId: id },
           });
         }
+        // The write rule, decided under the same lock: a reserved booking can
+        // pass through a draft and change hands between the route's check and
+        // this transaction.
+        await assertCanWriteBookingUnderLock(tx, {
+          bookingId: id,
+          organizationId,
+          userId,
+          access,
+        });
         // The first scan moves a RESERVED booking out, so the approval gate
         // runs here, before any unit is locked or claimed: a pending request
         // is refused with nothing written. This is the phone scanner's way
@@ -13207,7 +13320,11 @@ export async function updateBookingAssets({
    */
   assetIds: Asset["id"][];
   kitIds?: Kit["id"][];
-  userId?: User["id"];
+  /**
+   * The member making the change. Someone else's draft is refused under the
+   * booking lock, and the activity names them.
+   */
+  userId: User["id"];
   /** Optional map of assetId → quantity for standalone QUANTITY_TRACKED assets. Defaults to 1 for any asset not in the map. */
   quantities?: Record<string, number>;
   /**
@@ -13284,6 +13401,15 @@ export async function updateBookingAssets({
         bookingId: id,
       });
       assertCanAddBookingItems({ access, bookingStatus: lockedStatus });
+      // The write rule, decided under the same lock: the caller's own check
+      // ran before this transaction, and the booking's status or custodian
+      // may have changed since.
+      await assertCanWriteBookingUnderLock(tx, {
+        bookingId: id,
+        organizationId,
+        userId,
+        access,
+      });
 
       const slices = kitSlices ?? [];
 
@@ -14102,7 +14228,8 @@ function assertBookingsUnchangedSinceRead(
  * @param args.discardDraft - Accept a DRAFT and nothing else
  * @returns The archived booking
  * @throws {ShelfError} 404 when the booking is not in the workspace, 400 when
- *   its status cannot be archived through this entry point
+ *   its status cannot be archived through this entry point, 403 when a
+ *   discard targets a draft someone else created (or names no member)
  */
 export async function archiveBooking({
   id,
@@ -14110,6 +14237,10 @@ export async function archiveBooking({
   userId,
   discardDraft = false,
 }: Pick<Booking, "id" | "organizationId"> & {
+  /**
+   * The member archiving. Required for a discard: only the creator discards
+   * a draft, and a discard without a member is refused.
+   */
   userId?: string;
   discardDraft?: boolean;
 }) {
@@ -14123,6 +14254,8 @@ export async function archiveBooking({
           approvedAt: true,
           to: true,
           activeSchedulerReference: true,
+          // Read by the discard branch: only the creator may discard a draft.
+          creatorId: true,
         },
       })
       .catch((cause) => {
@@ -14150,6 +14283,20 @@ export async function archiveBooking({
           status: 400,
           shouldBeCaptured: false,
           message: "Only draft bookings can be discarded.",
+        });
+      }
+      // Someone else's draft is out of reach for every role, and a discard
+      // with no member cannot show it is the creator's. The write below also
+      // matches on the creator, so the check and the write cannot be split by
+      // a status change in between.
+      if (!userId || isOthersDraft({ booking, userId })) {
+        throw new ShelfError({
+          cause: null,
+          label,
+          title: "Not allowed",
+          status: 403,
+          shouldBeCaptured: false,
+          message: "This booking is a draft someone else created.",
         });
       }
     } else if (
@@ -14182,7 +14329,12 @@ export async function archiveBooking({
     const updatedBooking = await db.booking
       .update({
         // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: booking id already org-checked via findUniqueOrThrow({where:{id,organizationId}}) above; this is the write on that same proven id
-        where: { id: booking.id, status: booking.status },
+        where: {
+          id: booking.id,
+          status: booking.status,
+          // A discard archives only the caller's own draft.
+          ...(discardDraft ? { creatorId: userId } : {}),
+        },
         data: {
           status: BookingStatus.ARCHIVED,
           ...(archivedWithoutCheckin ? { archivedWithoutCheckin: true } : {}),
@@ -14242,10 +14394,17 @@ export async function cancelBooking({
   organizationId,
   hints,
   userId,
+  access,
   cancellationReason,
 }: Pick<Booking, "id" | "organizationId"> & {
   hints: ClientHint;
-  userId?: string;
+  /** The member cancelling; the write rule is re-checked for them under the lock. */
+  userId: User["id"];
+  /**
+   * The member's access: under the booking lock, a member without
+   * `bookings.writeAll` must still have created or hold the booking.
+   */
+  access: RoleAccess;
   cancellationReason?: string;
 }) {
   try {
@@ -14330,6 +14489,15 @@ export async function cancelBooking({
         }),
         [bookingFound]
       );
+      // The check above looks only at whether the booking is out, so the
+      // write rule (draft and ownership) is asked again here, under the same
+      // lock.
+      await assertCanWriteBookingUnderLock(tx, {
+        bookingId: bookingFound.id,
+        organizationId,
+        userId,
+        access,
+      });
       // What this cancel hands back was decided from the slices read before
       // the transaction; refuse when one joined since.
       await assertNoSliceAddedSinceRead(tx, {
@@ -14834,8 +15002,14 @@ export async function revertBookingToDraft({
   userId,
   hints,
   reason,
+  access,
 }: Pick<Booking, "id" | "organizationId"> & {
   userId?: User["id"];
+  /**
+   * The acting member's access. A member who does not write every booking may
+   * revert only one they created or hold, decided by the guarded write below.
+   */
+  access: RoleAccess;
   /** Acting user's client hints, the fallback prefs for the notification emails. */
   hints: ClientHint;
   /**
@@ -14877,11 +15051,20 @@ export async function revertBookingToDraft({
      * and the revert is refused, instead of pulling an archived or checked-out
      * booking back to DRAFT (where its `archivedWithoutCheckin` flag would
      * linger on a booking that later goes out).
+     *
+     * The ownership scope rides in the same WHERE, which Postgres re-evaluates
+     * on the locked row: a reservation that changed hands since the route's
+     * ownership check matches no row and is refused the same way.
      */
+    const ownership = getBookingOwnershipScope({ access, userId });
     const draftBooking = await db.booking
       .update({
         // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: booking id already org-checked via findUniqueOrThrow({where:{id,organizationId}}) above; this is the write on that same proven id
-        where: { id: booking.id, status: BookingStatus.RESERVED },
+        where: {
+          id: booking.id,
+          status: BookingStatus.RESERVED,
+          ...(ownership ? { AND: [ownership] } : {}),
+        },
         // Clear any earlier approval: a reverted request must be re-approved
         // after it is edited and re-reserved.
         data: {
@@ -14900,7 +15083,7 @@ export async function revertBookingToDraft({
             cause: null,
             label,
             message:
-              "This booking's status changed before it could be reverted to draft. Please refresh and try again.",
+              "This booking changed before it could be reverted to draft. Please refresh and try again.",
             status: 400,
             shouldBeCaptured: false,
             additionalData: { id, organizationId },
@@ -15193,7 +15376,7 @@ export async function extendBooking({
       });
     }
 
-    /** Assets still out, not returned through partial check-in */
+    /** Individual assets still out, not returned through partial check-in */
     const activeAssets = getAssetsStillOutForExtend(
       booking.bookingAssets.map((ba) => ba.asset),
       booking.partialCheckins.flatMap((checkin) => checkin.assetIds)
@@ -15309,9 +15492,7 @@ export async function extendBooking({
               client: tx,
               organizationId,
               bookingId: booking.id,
-              activeAssetIds: activeAssets
-                .filter((a) => a.type !== AssetType.QUANTITY_TRACKED)
-                .map((a) => a.id),
+              activeAssetIds: activeAssets.map((a) => a.id),
               heldKits,
               after: booking.to,
               until: newEndDate,
@@ -16737,6 +16918,7 @@ export async function removeAssets({
   lastName,
   displayName,
   userId,
+  access,
   kitIds = [],
   kits = [],
   assets = [],
@@ -16755,6 +16937,11 @@ export async function removeAssets({
    */
   displayName: string | null;
   userId: string;
+  /**
+   * The member's access: under the booking lock, a member without
+   * `bookings.writeAll` must still have created or hold the booking.
+   */
+  access: RoleAccess;
   kitIds?: Kit["id"][];
   kits?: Array<{ id: string; name: string }>;
   assets?: Array<{ id: string; title: string }>;
@@ -16828,6 +17015,13 @@ export async function removeAssets({
       // the transaction, so the booking row is locked before any slice, the
       // same order a check-out takes them in.
       await touchBookingVersion(tx, { bookingId: id, organizationId });
+      // The write rule, decided under that lock.
+      await assertCanWriteBookingUnderLock(tx, {
+        bookingId: id,
+        organizationId,
+        userId,
+        access,
+      });
 
       // Read the source booking's status under the SAME tx snapshot used by
       // `bookingAsset.deleteMany` below. Doing it inside the tx removes the
@@ -17476,16 +17670,22 @@ export async function assertBookingDeleteConfirmed({
  *
  * @param booking - Org-scoped booking identifier
  * @param hints - Client hints used to format email subject lines and times
- * @param userId - Optional editor user id, used to skip notifying the actor
+ * @param userId - The member deleting: the write rule is re-checked for them
+ *          under the booking lock, and they are not notified of their own act
+ * @param access - The member's access: without `bookings.writeAll` they must
+ *          still have created or hold the booking, decided under the lock
  * @returns The deleted booking row (with the includes needed for email
  *          rendering and the post-tx caller).
- * @throws {ShelfError} 404 if the booking does not exist; otherwise wraps any
+ * @throws {ShelfError} 404 if the booking does not exist; 403 when it is a
+ *          draft someone else created, or a booking a member without
+ *          `bookings.writeAll` neither created nor holds; otherwise wraps any
  *          underlying Prisma/email failure.
  */
 export async function deleteBooking(
   booking: Pick<Booking, "id" | "organizationId">,
   hints: ClientHint,
-  userId?: string
+  userId: User["id"],
+  access: RoleAccess
 ) {
   const { id, organizationId } = booking;
   const currentBooking = await db.booking.findUnique({
@@ -17550,6 +17750,13 @@ export async function deleteBooking(
      * atomicity rationale.
      */
     const b = await db.$transaction(async (tx) => {
+      // Locks the row, so the write rule cannot change before the delete.
+      await assertCanWriteBookingUnderLock(tx, {
+        bookingId: id,
+        organizationId,
+        userId,
+        access,
+      });
       const deleted = await tx.booking.delete({
         where: { id, organizationId },
         include: {
@@ -19327,6 +19534,14 @@ export async function bulkDeleteBookings({
         }),
         bookings
       );
+      // The selection was scoped by ownership on the read above; the write
+      // rule is asked again on the locked rows.
+      await assertCanWriteBookingsUnderLock(tx, {
+        bookingIds: bookings.map((booking) => booking.id),
+        organizationId,
+        userId,
+        access,
+      });
       // What this delete hands back and notes was decided from the slices
       // read before the transaction; refuse when one joined since.
       await assertNoSliceAddedSinceRead(tx, {
@@ -19467,6 +19682,19 @@ export async function bulkDeleteBookings({
   }
 }
 
+/**
+ * Archives the selected bookings a member may act on.
+ *
+ * Each guarded write re-checks status and ownership on the row it updates, so
+ * a booking that moved on (or changed hands) after the read is skipped rather
+ * than archived.
+ *
+ * @returns How many bookings this call archived, and how many it skipped
+ *   because they changed before the write. Bookings already archived count
+ *   as neither.
+ * @throws {ShelfError} When the selection reaches past the member's
+ *   ownership, holds a booking that cannot be archived, or the write fails
+ */
 export async function bulkArchiveBookings({
   bookingIds,
   organizationId,
@@ -19591,64 +19819,51 @@ export async function bulkArchiveBookings({
       .filter((b) => b.status === BookingStatus.COMPLETE)
       .map((b) => b.id);
 
-    let archivedCompleteCount = 0;
+    // The selection was scoped by ownership on the read above. Each update
+    // repeats that scope in its WHERE, which Postgres re-evaluates on the
+    // locked row, so a reservation that changed hands since is skipped.
+    const ownership = getBookingOwnershipScope({ access, userId });
+    const ownershipWhere = ownership ? { AND: [ownership] } : {};
+
+    // Each guarded write returns the ids it actually archived. Everything after
+    // (events, notes, scheduler cleanup, the counts) follows those ids only: a
+    // booking skipped by a guard (checked out, changed hands, or archived by a
+    // concurrent request in between) gets no second event or note here.
+    const archivedIds = new Set<string>();
     if (completeIds.length > 0) {
-      const { count } = await db.booking.updateMany({
+      const rows = await db.booking.updateManyAndReturn({
         // status guard: only rows still COMPLETE are archived, in case one was
         // transitioned between the findMany above and this write.
         where: {
           id: { in: completeIds },
           organizationId,
           status: BookingStatus.COMPLETE,
+          ...ownershipWhere,
         },
         data: { status: BookingStatus.ARCHIVED },
+        select: { id: true },
       });
-      archivedCompleteCount = count;
+      rows.forEach((row) => archivedIds.add(row.id));
     }
 
-    let archivedReservedCount = 0;
     if (reservedIds.length > 0) {
-      const { count } = await db.booking.updateMany({
-        // status guard: a reservation checked out between the findMany above and
-        // this write is no longer RESERVED, so it is skipped — its now
+      const rows = await db.booking.updateManyAndReturn({
+        // status guard: a reservation checked out between the findMany above
+        // and this write is no longer RESERVED, so it is skipped and its
         // checked-out assets keep their active booking (no orphaned custody).
         where: {
           id: { in: reservedIds },
           organizationId,
           status: BookingStatus.RESERVED,
+          ...ownershipWhere,
         },
         data: { status: BookingStatus.ARCHIVED, archivedWithoutCheckin: true },
-      });
-      archivedReservedCount = count;
-    }
-
-    /**
-     * Reconcile the follow-up writes (activity events, transition notes,
-     * scheduler cleanup) against the rows the status-guarded updateMany
-     * ACTUALLY flipped — not the rows originally fetched. If a booking's status
-     * changed between the findMany and the guarded write (e.g. a RESERVED
-     * booking was checked out mid-batch), its row is skipped by the guard;
-     * without this we'd log a phantom "archived" note + BOOKING_ARCHIVED event
-     * for a booking that is still ONGOING, and cancel a scheduler it still
-     * needs. Every eligible booking is COMPLETE or past-due RESERVED (asserted
-     * above), so the candidate count equals `bookings.length`; when the archived
-     * count matches, no row was skipped and we reuse `bookings` without an extra
-     * read. Only the rare concurrent-transition case pays the reconciling query.
-     */
-    const archivedCount = archivedCompleteCount + archivedReservedCount;
-    let archivedBookings = bookings;
-    if (archivedCount !== completeIds.length + reservedIds.length) {
-      const archivedRows = await db.booking.findMany({
-        where: {
-          id: { in: bookings.map((b) => b.id) },
-          organizationId,
-          status: BookingStatus.ARCHIVED,
-        },
         select: { id: true },
       });
-      const archivedIds = new Set(archivedRows.map((b) => b.id));
-      archivedBookings = bookings.filter((b) => archivedIds.has(b.id));
+      rows.forEach((row) => archivedIds.add(row.id));
     }
+
+    const archivedBookings = bookings.filter((b) => archivedIds.has(b.id));
 
     /**
      * One BOOKING_ARCHIVED activity event per booking ACTUALLY archived —
@@ -19695,6 +19910,11 @@ export async function bulkArchiveBookings({
 
     /** Cancel active schedulers only for the bookings actually archived. */
     await Promise.all(archivedBookings.map((b) => cancelScheduler(b)));
+
+    return {
+      archivedCount: archivedBookings.length,
+      skippedCount: bookings.length - archivedBookings.length,
+    };
   } catch (cause) {
     const isShelfError = isLikeShelfError(cause);
 
@@ -19859,13 +20079,35 @@ export async function bulkCancelBookings({
     await db.$transaction(async (tx) => {
       // The lock order (`out-of-service-guard.server.ts`) before the first
       // write: the bookings, then the kits and assets they hand back.
-      assertBookingsUnchangedSinceRead(
-        await lockBookingsForUpdate(tx, {
-          bookingIds: bookings.map((b) => b.id),
-          organizationId,
-        }),
-        bookings
-      );
+      const lockedStatusById = await lockBookingsForUpdate(tx, {
+        bookingIds: bookings.map((b) => b.id),
+        organizationId,
+      });
+      assertBookingsUnchangedSinceRead(lockedStatusById, bookings);
+      // The statuses a cancel refuses, and the write rule, are asked again on
+      // the locked rows: a reservation can go back to DRAFT, or change hands,
+      // after the read above.
+      if (
+        [...lockedStatusById.values()].some((status) =>
+          unavailableBookingStatus.includes(status)
+        )
+      ) {
+        throw new ShelfError({
+          cause: null,
+          label,
+          message:
+            "A booking changed while this was being saved. Please refresh the page and try again.",
+          status: 400,
+          shouldBeCaptured: false,
+          additionalData: { bookingIds: bookings.map((b) => b.id) },
+        });
+      }
+      await assertCanWriteBookingsUnderLock(tx, {
+        bookingIds: bookings.map((b) => b.id),
+        organizationId,
+        userId,
+        access,
+      });
       // What this cancel hands back and notes was decided from the slices
       // read before the transaction; refuse when one joined since.
       await assertNoSliceAddedSinceRead(tx, {
@@ -20346,6 +20588,7 @@ async function addScannedAssetsToBookingWithinTx(
     quantities = {},
     kitSlices = [],
     callerAccess,
+    actorAccess,
     hints,
     revealOtherBookings = false,
   }: {
@@ -20385,6 +20628,12 @@ async function addScannedAssetsToBookingWithinTx(
      * fulfil-and-checkout flow omits it: it runs the check-out rule instead.
      */
     callerAccess?: RoleAccess;
+    /**
+     * The acting user's access, for the write rule asked under the booking
+     * lock: a member without `bookings.writeAll` must have created or hold
+     * the booking. Required on every path, including fulfil and check out.
+     */
+    actorAccess: RoleAccess;
     /** Acting user's locale and time zone, for the day a pool refusal names. */
     hints?: ClientHint;
     /**
@@ -20441,6 +20690,13 @@ async function addScannedAssetsToBookingWithinTx(
     status: scanTargetStatus,
     operation: "add scanned items to",
     bookingId,
+  });
+  // The write rule, decided under the same lock.
+  await assertCanWriteBookingUnderLock(tx, {
+    bookingId,
+    organizationId,
+    userId,
+    access: actorAccess,
   });
   if (callerAccess) {
     assertCanAddBookingItems({
@@ -21267,6 +21523,7 @@ export async function addScannedAssetsToBooking({
   quantities = {},
   kitSlices = [],
   access,
+  actorAccess,
   inSameTransaction,
   hints,
   seesAllBookings,
@@ -21309,6 +21566,12 @@ export async function addScannedAssetsToBooking({
    */
   access: RoleAccess | null;
   /**
+   * The acting user's access for the write rule asked under the booking
+   * lock. Defaults to `access`; a caller passing `access: null` must give it,
+   * and the add is refused when neither is given.
+   */
+  actorAccess?: RoleAccess;
+  /**
    * Per-asset quantity for standalone QUANTITY_TRACKED scans. Missing
    * entries default `BookingAsset.quantity` to 1.
    */
@@ -21320,6 +21583,22 @@ export async function addScannedAssetsToBooking({
   kitSlices?: ScannedKitSliceSpec[];
 }) {
   try {
+    // The write rule needs an access to ask; with none there is nobody to
+    // decide for, so the add is refused rather than left unchecked. Only a
+    // caller that passes neither reaches this, which is a coding mistake, so
+    // it is captured rather than shown as a permission refusal.
+    const writeAccess = actorAccess ?? access;
+    if (!writeAccess) {
+      throw new ShelfError({
+        cause: null,
+        label,
+        message: "Cannot tell whether you may change this booking.",
+        additionalData: { bookingId, userId },
+        status: 500,
+        shouldBeCaptured: true,
+      });
+    }
+
     // A scanned kit's members arrive as `kitSlices`, never in `assetIds`, so no
     // kit exempts a loose member here: one in `assetIds` would be booked alone.
     await assertScannedUnitsAreNotKitMembers({
@@ -21352,6 +21631,7 @@ export async function addScannedAssetsToBooking({
         quantities,
         kitSlices,
         callerAccess: access ?? undefined,
+        actorAccess: writeAccess,
         hints,
         revealOtherBookings:
           seesAllBookings ?? access?.bookings.seeAll ?? false,
@@ -22563,6 +22843,7 @@ export async function duplicateBooking({
         bookingId: newBooking.booking.id,
         organizationId,
         userId,
+        access,
         requested: openRequests,
       });
     } catch (cause) {
@@ -22651,7 +22932,111 @@ export async function getTotalPartialCheckinCount(
 }
 
 /**
- * Get all unique asset IDs that have been checked in via partial check-ins
+ * Narrows the assets a booking's check-in sessions name to those fully checked
+ * in on it. One booking's case of {@link keepFullyCheckedInAssetIdsByBooking}.
+ *
+ * @param client - Prisma client or transaction
+ * @param bookingId - The booking, already scoped to the caller's workspace
+ * @param assetIds - Asset ids its check-in sessions name, in display order
+ * @returns The same ids, less every pool with units still to check in
+ */
+export async function keepFullyCheckedInAssetIds(
+  client: BookingCheckinRemainingClient,
+  bookingId: Booking["id"],
+  assetIds: Asset["id"][]
+): Promise<Asset["id"][]> {
+  const narrowed = await keepFullyCheckedInAssetIdsByBooking(
+    client,
+    new Map([[bookingId, assetIds]])
+  );
+  return narrowed.get(bookingId) ?? assetIds;
+}
+
+/**
+ * Narrows, for many bookings at once, the assets each booking's check-in
+ * sessions name to those fully checked in on it, in two queries whatever the
+ * number of bookings.
+ *
+ * A session names an asset once it is fully checked in: an individual asset
+ * when it is back, a quantity-tracked asset once the booking has no units of
+ * it left to check in. A pool sent out again on a later trip is still named
+ * by the session that closed the earlier one, so a pool stays out of a
+ * booking's list while that booking has units of it to check in on the
+ * current trip ({@link computeBookingCheckinRemaining}). Individual assets
+ * pass through.
+ *
+ * @param client - Prisma client or transaction
+ * @param assetIdsByBooking - Per booking id, already scoped to the caller's
+ *   workspace, the asset ids its check-in sessions name, in display order
+ * @returns The same map, each list less every pool with units still to check in
+ */
+export async function keepFullyCheckedInAssetIdsByBooking(
+  client: BookingCheckinRemainingClient,
+  assetIdsByBooking: Map<Booking["id"], Asset["id"][]>
+): Promise<Map<Booking["id"], Asset["id"][]>> {
+  const bookingIds = [...assetIdsByBooking.keys()].filter(
+    (bookingId) => (assetIdsByBooking.get(bookingId) ?? []).length > 0
+  );
+  if (bookingIds.length === 0) return assetIdsByBooking;
+  const assetIds = [
+    ...new Set(bookingIds.flatMap((id) => assetIdsByBooking.get(id) ?? [])),
+  ];
+
+  // Only pools can be named before they are fully back, so only their slices
+  // are read; a booking with none keeps its list as it is.
+  const poolSlices = (await client.bookingAsset.findMany({
+    // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: every caller passes bookings it already loaded org-scoped
+    where: {
+      bookingId: { in: bookingIds },
+      assetId: { in: assetIds },
+      asset: { type: AssetType.QUANTITY_TRACKED },
+    },
+    select: {
+      id: true,
+      bookingId: true,
+      assetId: true,
+      quantity: true,
+      checkedOutAt: true,
+      checkedOutQuantity: true,
+    },
+  })) as Array<CheckinRemainingSlice & { bookingId: string }>;
+  if (poolSlices.length === 0) return assetIdsByBooking;
+
+  const poolBookingIds = [...new Set(poolSlices.map((s) => s.bookingId))];
+  const poolAssetIds = [...new Set(poolSlices.map((s) => s.assetId))];
+  const loggedGroups = (await client.consumptionLog.groupBy({
+    by: ["bookingId", "assetId", "bookingAssetId"],
+    where: {
+      ...COUNTS_ON_BOOKING,
+      bookingId: { in: poolBookingIds },
+      assetId: { in: poolAssetIds },
+      category: { in: [...CHECKIN_DISPOSITION_CATEGORIES] },
+    },
+    _sum: { quantity: true },
+  })) as Array<CheckinRemainingLogGroup & { bookingId: string | null }>;
+
+  const narrowed = new Map(assetIdsByBooking);
+  for (const bookingId of poolBookingIds) {
+    const named = assetIdsByBooking.get(bookingId) ?? [];
+    const slices = poolSlices.filter((s) => s.bookingId === bookingId);
+    const pools = [...new Set(slices.map((s) => s.assetId))];
+    const { byAsset } = foldBookingCheckinRemaining(
+      pools,
+      slices,
+      loggedGroups.filter((group) => group.bookingId === bookingId)
+    );
+    narrowed.set(
+      bookingId,
+      named.filter((assetId) => (byAsset.get(assetId) ?? 0) === 0)
+    );
+  }
+  return narrowed;
+}
+
+/**
+ * Get all unique asset IDs fully checked in via partial check-ins. A pool
+ * with units still to check in is left out: see
+ * {@link keepFullyCheckedInAssetIds}.
  */
 export async function getPartiallyCheckedInAssetIds(
   bookingId: string
@@ -22663,14 +23048,21 @@ export async function getPartiallyCheckedInAssetIds(
 
   // Flatten all asset ID arrays and get unique values
   const allAssetIds = partialCheckins.flatMap((pc) => pc.assetIds);
-  return [...new Set(allAssetIds)];
+  return keepFullyCheckedInAssetIds(db, bookingId, [...new Set(allAssetIds)]);
 }
 
 /**
- * Get detailed partial check-in data with user and date information for each asset
- * Returns both the asset IDs and the detailed check-in data in one query
+ * The first check-in of every asset a booking's check-in sessions name, with
+ * who did it: it dates a return. A pool sent out again after a full return
+ * keeps the date of that earlier return, so a pool here may have units out
+ * again. Use {@link getDetailedPartialCheckinData} to ask whether an asset is
+ * checked in.
+ *
+ * @param bookingId - The booking, already scoped to the caller's workspace
+ * @returns Per asset id, its first check-in date and the user who did it, in
+ *   check-in order
  */
-export async function getDetailedPartialCheckinData(bookingId: string) {
+export async function getPartialCheckinDetails(bookingId: string) {
   const partialCheckins = await db.partialBookingCheckin.findMany({
     where: { bookingId },
     include: {
@@ -22687,7 +23079,6 @@ export async function getDetailedPartialCheckinData(bookingId: string) {
     orderBy: { checkinTimestamp: "asc" },
   });
 
-  // Create a record of asset ID to its check-in details
   const assetCheckinRecord: Record<
     string,
     {
@@ -22702,9 +23093,6 @@ export async function getDetailedPartialCheckinData(bookingId: string) {
     }
   > = {};
 
-  // Collect all unique asset IDs
-  const checkedInAssetIds: string[] = [];
-
   partialCheckins.forEach((checkin) => {
     checkin.assetIds.forEach((assetId) => {
       // Only store the first (earliest) check-in for each asset
@@ -22713,14 +23101,33 @@ export async function getDetailedPartialCheckinData(bookingId: string) {
           checkinDate: checkin.checkinTimestamp,
           checkedInBy: checkin.checkedInBy,
         };
-        checkedInAssetIds.push(assetId);
       }
     });
   });
 
+  return assetCheckinRecord;
+}
+
+/**
+ * A booking's check-in dates ({@link getPartialCheckinDetails}) and the
+ * assets fully checked in on it.
+ *
+ * `checkedInAssetIds` answers "is it checked in?": it leaves out a pool sent
+ * out again, with units to check in on the current trip
+ * ({@link keepFullyCheckedInAssetIds}), while `partialCheckinDetails` still
+ * dates that pool's earlier return.
+ *
+ * @param bookingId - The booking, already scoped to the caller's workspace
+ */
+export async function getDetailedPartialCheckinData(bookingId: string) {
+  const partialCheckinDetails = await getPartialCheckinDetails(bookingId);
   return {
-    checkedInAssetIds,
-    partialCheckinDetails: assetCheckinRecord,
+    checkedInAssetIds: await keepFullyCheckedInAssetIds(
+      db,
+      bookingId,
+      Object.keys(partialCheckinDetails)
+    ),
+    partialCheckinDetails,
   };
 }
 
@@ -22988,6 +23395,7 @@ export async function checkoutAssets({
   bookingId,
   organizationId,
   userId,
+  access,
   authSession,
   provenance,
 }: {
@@ -22996,6 +23404,10 @@ export async function checkoutAssets({
   bookingId: string;
   organizationId: string;
   userId: string;
+  /**
+   * The member's access, for the write rule asked under the booking lock.
+   */
+  access: RoleAccess;
   authSession: AuthSession;
   /** How the route knows this batch was made; see {@link checkinAssets}. */
   provenance: BookingMethodProvenance;
@@ -23043,6 +23455,7 @@ export async function checkoutAssets({
     assetIds,
     checkouts,
     userId,
+    access,
     hints,
     intentChoice: checkoutIntentChoice,
     provenance: withSelectedBookingAssetIds(
@@ -23351,6 +23764,7 @@ export async function checkoutRemainingAssets({
   bookingId,
   organizationId,
   userId,
+  access,
   authSession,
   provenance,
 }: {
@@ -23359,6 +23773,10 @@ export async function checkoutRemainingAssets({
   bookingId: string;
   organizationId: string;
   userId: string;
+  /**
+   * The member's access, for the write rule asked under the booking lock.
+   */
+  access: RoleAccess;
   authSession: AuthSession;
   /** One click on the web, as the route states it. */
   provenance: BookingMethodProvenance;
@@ -23398,6 +23816,7 @@ export async function checkoutRemainingAssets({
     assetIds,
     checkouts,
     userId,
+    access,
     hints,
     intentChoice: checkoutIntentChoice,
     provenance,
