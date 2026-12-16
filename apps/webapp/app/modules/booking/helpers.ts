@@ -217,38 +217,44 @@ export function isBookingEarlyCheckout(from: Date): boolean {
 }
 
 /**
- * When a check-out takes the booking's assets: now for an early check-out,
- * the booking's start otherwise.
+ * When a check-out takes the booking's assets: now, if the booking's start is
+ * still ahead, otherwise the stored start.
  *
  * The assets leave the shelf when they are checked out, whether or not the
- * operator moves the booking's start date to now. So every conflict guard of
- * a check-out judges the window from this instant to the booking's end: a
- * reservation of the same asset between now and the planned start is a
- * conflict, even though it does not overlap the stored dates.
+ * operator moves the booking's start date to now. So every guard of a
+ * check-out that takes a hold judges the window from this instant to the
+ * booking's end: a reservation of the same asset between now and the planned
+ * start is a conflict, even though it does not overlap the stored dates. This
+ * is not the 15 minute "early check-out" rule ({@link isBookingEarlyCheckout}),
+ * which only decides whether to offer moving the start date.
  *
  * @param from - The booking's stored start
- * @returns Now when the check-out is early (see {@link isBookingEarlyCheckout}),
- *   otherwise `from` unchanged
+ * @param now - The check-out instant
+ * @returns `now` when `from` is later, otherwise `from` unchanged
  */
 export function departureStart<T extends Date | null | undefined>(
-  from: T
+  from: T,
+  now: Date = new Date()
 ): T | Date {
-  return from && isBookingEarlyCheckout(from) ? new Date() : from;
+  return from && from > now ? now : from;
 }
 
 /**
- * The sentence a check-out conflict adds when the check-out is early, so the
- * operator knows that bookings before this one's planned start count too.
+ * The sentence a check-out conflict adds when the check-out comes before the
+ * booking's planned start, so the operator knows that bookings before that
+ * start count too.
  *
  * @param storedFrom - The booking's stored start
  * @param judgedFrom - The start the conflict guard judged
+ * @returns The sentence with a leading space, or "" when the guard judged the
+ *   stored start
  */
 export function earlyCheckoutConflictNote(
   storedFrom: Date | null | undefined,
   judgedFrom: Date | null | undefined
 ): string {
   return storedFrom && judgedFrom && judgedFrom < storedFrom
-    ? " This is an early check-out: the assets would leave now, so bookings before this one's planned start count too. Check out closer to the start, or remove the conflicted assets."
+    ? " This check-out is before the booking's planned start: the assets would leave now, so bookings before that start count too. Wait until they are free, or remove the conflicted assets."
     : "";
 }
 

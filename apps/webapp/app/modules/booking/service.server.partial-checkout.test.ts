@@ -406,6 +406,18 @@ vitest.mock("~/modules/note/service.server", () => ({
 type IdInArgs = { where?: { id?: { in?: string[] } } };
 
 /**
+ * The start of the window a conflict include judges: the bound
+ * `createBookingConflictConditions` puts on another booking's end.
+ */
+function conflictWindowStart(bookingAssetsArgs: unknown) {
+  return (
+    bookingAssetsArgs as {
+      where: { booking: { OR: { OR: { to: { gte: Date } }[] }[] } };
+    }
+  ).where.booking.OR[0].OR[0].to.gte;
+}
+
+/**
  * The stateful `PartialBookingCheckout` escape hatches the `~/database/db.server`
  * mock hangs off the `db` object (see the top-of-mock comment). They exist only
  * in this suite, so the real `PrismaClient` type has no knowledge of them —
@@ -1645,6 +1657,82 @@ describe("partialCheckoutBooking", () => {
 
     // No partial record written when conflict validation rejects.
     expect(db.partialBookingCheckout.create).not.toHaveBeenCalled();
+  });
+
+  describe("a scan two days before the planned start", () => {
+    const now = new Date(futureFrom.getTime() - 2 * 24 * 60 * 60 * 1000);
+
+    beforeEach(() => {
+      // why: the conflict window of a first scan starts at the scan instant.
+      vitest.useFakeTimers({ toFake: ["Date"] });
+      vitest.setSystemTime(now);
+      // why: the scanned asset is out on another ongoing booking, a conflict
+      // for this booking whether it is reserved or already out.
+      (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([
+        {
+          id: "asset-1",
+          title: "Camera",
+          status: AssetStatus.CHECKED_OUT,
+          bookingAssets: [
+            {
+              booking: {
+                id: "other-booking",
+                status: BookingStatus.ONGOING,
+                name: "Other Booking",
+              },
+            },
+          ],
+          assetKits: [],
+        },
+      ]);
+    });
+
+    afterEach(() => {
+      vitest.useRealTimers();
+    });
+
+    /** The start of the window the scanned-asset conflict read judged. */
+    function judgedFrom() {
+      const read = (
+        db.asset.findMany as ReturnType<typeof vitest.fn>
+      ).mock.calls.find(([args]) => args?.include?.bookingAssets)?.[0];
+      return conflictWindowStart(read.include.bookingAssets);
+    }
+
+    it("judges a reservation's first scan from now and says it is early", async () => {
+      expect.assertions(2);
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue(reservedBooking);
+
+      await expect(
+        partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] })
+      ).rejects.toMatchObject({
+        status: 400,
+        message:
+          "Cannot check out. Some assets are already booked or checked out elsewhere: Camera. This check-out is before the booking's planned start: the assets would leave now, so bookings before that start count too. Wait until they are free, or remove the conflicted assets.",
+      });
+      expect(judgedFrom()).toEqual(now);
+    });
+
+    it("judges a booking already out from its stored start, with no early note", async () => {
+      expect.assertions(2);
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue({
+        ...reservedBooking,
+        status: BookingStatus.ONGOING,
+      });
+
+      await expect(
+        partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] })
+      ).rejects.toMatchObject({
+        status: 400,
+        message:
+          "Cannot check out. Some assets are already booked or checked out elsewhere: Camera. Remove the conflicted assets and try again.",
+      });
+      expect(judgedFrom()).toEqual(futureFrom);
+    });
   });
 
   it("lets an ONGOING booking check out an asset an overlapping RESERVED booking also holds", async () => {
@@ -3854,6 +3942,14 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
 
     it("counts other bookings' reservations against a reserved booking's first scan", async () => {
       expect.assertions(2);
+      // why: a first scan before the start reads the pool from the scan
+      // instant, so the clock has to be fixed for the window to be known.
+      const now = new Date(futureFrom.getTime() - 2 * 24 * 60 * 60 * 1000);
+      vitest.useFakeTimers({ toFake: ["Date"] });
+      vitest.setSystemTime(now);
+      onTestFinished(() => {
+        vitest.useRealTimers();
+      });
 
       // 10 on the shelf, but 7 of them promised to an overlapping
       // reservation: a booking not yet out cannot take them.
@@ -3871,10 +3967,11 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
         })
       ).rejects.toThrow(/"Pens": requested 5, only 3 available in this window/);
 
-      // Read over this booking's own window, without its own reservation.
+      // Read from the scan instant to this booking's end, without its own
+      // reservation.
       expect(getAssetAvailabilityBatch).toHaveBeenCalledWith(["asset-qty-1"], {
         organizationId: "org-1",
-        window: { from: futureFrom, to: futureTo },
+        window: { from: now, to: futureTo },
         excludeBookingId: "booking-1",
         db,
       });

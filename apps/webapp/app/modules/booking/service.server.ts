@@ -3861,11 +3861,10 @@ async function checkoutBookingWritesWithinTx(
      * {@link getAssetAvailability}'s `window`, so that OTHER bookings whose
      * dates don't overlap this one no longer count against it (the #2724
      * "checkout wrongly refused" bug — the previous guard summed every
-     * active reservation for the asset GLOBALLY, all-time). This is
-     * deliberately the booking's PERSISTED dates, not the optional
-     * conflict-check override params `checkoutBooking`/
-     * `fulfilModelRequestsAndCheckout` accept for early-checkout handling —
-     * those gate a different, pre-tx guard.
+     * active reservation for the asset GLOBALLY, all-time). Callers pass
+     * the window the check-out takes the units for: from now when it comes
+     * before the booking's start (`departureStart`), so a reservation
+     * between now and that start counts against the pool.
      */
     from: Booking["from"];
     to: Booking["to"];
@@ -4867,9 +4866,10 @@ export async function checkoutBooking({
             newEndDate,
           }).rescheduledWindow
         : null;
-    // An early check-out takes the assets now, so the conflict include judges
-    // the window from now on, whether or not the start date moves.
-    const conflictFrom = previewWindow?.from ?? departureStart(from);
+    // A check-out before the start takes the assets now, so the conflict
+    // include judges the window from now on, whether or not the start moves.
+    const departure = departureStart(from);
+    const conflictFrom = previewWindow?.from ?? departure;
     const conflictTo = previewWindow?.to ?? to;
 
     const bookingFound = await db.booking
@@ -4993,7 +4993,7 @@ export async function checkoutBooking({
     }
     /** The window every guard below judges; see {@link CheckoutWindow}. */
     const checkoutWindow: CheckoutWindow = rescheduledWindow ?? {
-      from: bookingFound.from,
+      from: departureStart(bookingFound.from, departure ?? undefined),
       to: bookingFound.to,
     };
 
@@ -5032,7 +5032,7 @@ export async function checkoutBooking({
     await assertKitsNotBookedElsewhere({
       slices: bookingFound.bookingAssets,
       bookingId: id,
-      from: departureStart(checkoutWindow.from),
+      from: checkoutWindow.from,
       to: checkoutWindow.to,
       organizationId,
       action: "check out booking",
@@ -5332,9 +5332,10 @@ export async function checkoutBooking({
           dataToUpdate,
           kitIds,
           hasKits,
-          // The window this check-out commits (the booking's own, or the
-          // shifted one on a reschedule). It windows the QT availability
-          // guard; see the doc comment on `checkoutBookingWritesWithinTx`.
+          // The window this check-out takes the assets for: from now when it
+          // comes before the start, the shifted one on a reschedule. It
+          // windows the QT availability guard; see the doc comment on
+          // `checkoutBookingWritesWithinTx`.
           from: checkoutWindow.from,
           to: checkoutWindow.to,
           checkedOutById: userId ?? null,
@@ -5553,7 +5554,7 @@ export async function fulfilModelRequestsAndCheckout({
      * not judge them. A reschedule is refused and pointed at the header's
      * Check out.
      */
-    // An early check-out takes the assets now; see `departureStart`.
+    // A check-out before the start takes the assets now; see `departureStart`.
     const conflictFrom = departureStart(from);
     const conflictTo = to;
 
@@ -5645,7 +5646,7 @@ export async function fulfilModelRequestsAndCheckout({
     await assertKitsNotBookedElsewhere({
       slices: bookingFound.bookingAssets,
       bookingId,
-      from: departureStart(bookingFound.from),
+      from: departureStart(bookingFound.from, conflictFrom ?? undefined),
       to: bookingFound.to,
       organizationId,
       action: "check out booking",
@@ -5928,10 +5929,10 @@ export async function fulfilModelRequestsAndCheckout({
           dataToUpdate,
           kitIds: unionKitIds,
           hasKits,
-          // The booking's own committed window: it windows the QT
+          // The window the check-out takes the units for: it windows the QT
           // availability guard (see the doc comment on
           // `checkoutBookingWritesWithinTx`).
-          from: bookingFound.from,
+          from: departureStart(bookingFound.from, conflictFrom ?? undefined),
           to: bookingFound.to,
           checkedOutById: userId ?? null,
           sourceLocations,
@@ -11538,6 +11539,16 @@ export async function partialCheckoutBooking({
       };
     }
 
+    /**
+     * The first scan of a reservation takes the assets now, so before the
+     * booking's start its guards judge the window from now on. A booking
+     * already out keeps its stored window and the in-flight rule below.
+     */
+    const scanFrom =
+      bookingFound.status === BookingStatus.RESERVED
+        ? departureStart(bookingFound.from)
+        : bookingFound.from;
+
     // Validate the SCANNED assets only: reject if any is in custody or is
     // booked/checked-out by another overlapping booking. Mirrors
     // checkoutBooking's guards, scoped to this scan batch. Post-pivot we
@@ -11550,8 +11561,7 @@ export async function partialCheckoutBooking({
         bookingAssets: {
           ...createBookingConflictConditions({
             currentBookingId: id,
-            // An early first scan takes the assets now; see `departureStart`.
-            fromDate: departureStart(bookingFound.from),
+            fromDate: scanFrom,
             toDate: bookingFound.to,
           }),
           select: {
@@ -11644,10 +11654,8 @@ export async function partialCheckoutBooking({
           label,
           title: "Booking conflict",
           message: `Cannot check out. Some assets are already booked or checked out elsewhere: ${names}${more}.${
-            earlyCheckoutConflictNote(
-              bookingFound.from,
-              departureStart(bookingFound.from)
-            ) || " Remove the conflicted assets and try again."
+            earlyCheckoutConflictNote(bookingFound.from, scanFrom) ||
+            " Remove the conflicted assets and try again."
           }`,
           shouldBeCaptured: false,
         });
@@ -11666,7 +11674,7 @@ export async function partialCheckoutBooking({
           sourceKitId: ba.sourceKitId,
         })),
       bookingId: id,
-      from: departureStart(bookingFound.from),
+      from: scanFrom,
       to: bookingFound.to,
       organizationId,
       ignoreReservedConflicts: inFlight,
@@ -11978,8 +11986,8 @@ export async function partialCheckoutBooking({
           {
             organizationId,
             window:
-              bookingFound.from && bookingFound.to
-                ? { from: bookingFound.from, to: bookingFound.to }
+              scanFrom && bookingFound.to
+                ? { from: scanFrom, to: bookingFound.to }
                 : null,
             excludeBookingId: id,
             db: tx,

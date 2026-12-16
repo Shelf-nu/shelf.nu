@@ -1,4 +1,4 @@
-import { AssetType } from "@prisma/client";
+import { AssetType, BookingStatus } from "@prisma/client";
 import { useSetAtom } from "jotai";
 import type {
   MetaFunction,
@@ -22,7 +22,10 @@ import { useScannerCameraId } from "~/hooks/use-scanner-camera-id";
 import { resolveAssetImage } from "~/modules/asset/image-resolution";
 import { getCheckoutSourceQuestions } from "~/modules/booking/checkout-source-location.server";
 import { isOthersDraft } from "~/modules/booking/draft-visibility";
-import { outranksReservations } from "~/modules/booking/helpers";
+import {
+  departureStart,
+  outranksReservations,
+} from "~/modules/booking/helpers";
 import {
   checkoutAssets,
   computeBookingAssetRemainingToCheckOut,
@@ -394,7 +397,10 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
           sourceKitId: ba.sourceKitId,
         })),
         bookingId: booking.id,
-        from: booking.from,
+        from:
+          booking.status === BookingStatus.RESERVED
+            ? departureStart(booking.from)
+            : booking.from,
         to: booking.to,
         organizationId,
         ignoreReservedConflicts: outranksReservations(booking.status),

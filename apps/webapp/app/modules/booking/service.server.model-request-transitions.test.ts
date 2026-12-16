@@ -467,17 +467,26 @@ describe("checkoutBooking", () => {
     expect.assertions(3);
     const tx = openTx();
     tx.booking.update.mockResolvedValue({ id: BOOKING_ID });
+    // why: the booking starts in 30 days, so the check-out takes its units
+    // now; a fixed clock lets the window's start be asserted.
+    const checkedOutAt = new Date(from.getTime() - 30 * 24 * 60 * 60 * 1000);
+    vitest.useFakeTimers({ toFake: ["Date"] });
+    vitest.setSystemTime(checkedOutAt);
 
-    await checkoutBooking(checkoutParams);
+    try {
+      await checkoutBooking(checkoutParams);
+    } finally {
+      vitest.useRealTimers();
+    }
 
     expect(assertOutstandingModelRequestsFit).toHaveBeenCalledWith(
       expect.objectContaining({
         bookingId: BOOKING_ID,
         organizationId: ORG_ID,
         action: "check out booking",
-        // The booking's own committed window, as the quantity-tracked guard
-        // beside it is scoped.
-        from,
+        // The window the check-out takes the units for, as the
+        // quantity-tracked guard beside it is scoped: from now to the end.
+        from: checkedOutAt,
         to,
         tx,
       })

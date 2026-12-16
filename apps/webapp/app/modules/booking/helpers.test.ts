@@ -1611,13 +1611,17 @@ describe("departureStart", () => {
     vi.useRealTimers();
   });
 
-  it("is now for a booking that starts more than 15 minutes later", () => {
+  it("is now for a booking that starts later", () => {
     expect(departureStart(new Date("2026-12-16T18:01:00Z"))).toEqual(NOW);
   });
 
-  it("is the stored start within the 15 minute buffer", () => {
-    const from = new Date("2026-12-16T14:30:00Z");
-    expect(departureStart(from)).toBe(from);
+  it("is now within the 15 minute buffer too: the assets still leave now", () => {
+    expect(departureStart(new Date("2026-12-16T14:30:00Z"))).toEqual(NOW);
+  });
+
+  it("takes the check-out instant it is given", () => {
+    const at = new Date("2026-12-16T12:00:00Z");
+    expect(departureStart(new Date("2026-12-16T18:01:00Z"), at)).toBe(at);
   });
 
   it("is the stored start once the booking has started", () => {
@@ -1637,7 +1641,7 @@ describe("earlyCheckoutConflictNote", () => {
     expect(
       earlyCheckoutConflictNote(stored, new Date("2026-12-16T14:20:00Z"))
     ).toBe(
-      " This is an early check-out: the assets would leave now, so bookings before this one's planned start count too. Check out closer to the start, or remove the conflicted assets."
+      " This check-out is before the booking's planned start: the assets would leave now, so bookings before that start count too. Wait until they are free, or remove the conflicted assets."
     );
   });
 
