@@ -40,6 +40,11 @@ export type OverdueBookingSlice = {
   checkedInAt: Date | null;
   /** Cumulative units sent out on the slice. */
   checkedOutQuantity: number | null;
+  /**
+   * `BookingAsset.sourceAllocation`. A converted slice counts only the units
+   * its counter says left; absent reads as LEGACY.
+   */
+  sourceAllocation?: string | null;
   asset: {
     id: string;
     type: string;

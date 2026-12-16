@@ -134,21 +134,28 @@ export async function loadReservedNextAtLocation({
 }
 
 /**
- * Units in operator custody per pool, wherever they came from. For a pool
- * with one manual placement every unit in custody counts as taken from that
- * placement. Kit-inherited custody is kit units and never counts.
+ * Units in operator custody per pool that were taken from `locationId`.
+ * Custody taken from the unplaced units (`locationId` NULL) or whose source
+ * was never recorded (`sourceUnknown`) counts against no placement, the same
+ * rule as `custodyFromSource`. Kit-inherited custody is kit units and never
+ * counts.
  *
  * One query; none for an empty list.
  *
  * @param args.organizationId - Scopes the read
+ * @param args.locationId - The location the custody must have come from
  * @param args.assetIds - The pools to read
- * @returns Units in custody per asset id; pools with none are absent
+ * @returns Units in custody from the location per asset id; pools with none
+ *   are absent
+ * @see {@link file://./../../asset/custody-source.ts} `custodyFromSource`
  */
 export async function loadOperatorCustodyByPool({
   organizationId,
+  locationId,
   assetIds,
 }: {
   organizationId: string;
+  locationId: string;
   assetIds: string[];
 }): Promise<Map<string, number>> {
   const result = new Map<string, number>();
@@ -159,6 +166,8 @@ export async function loadOperatorCustodyByPool({
     where: {
       assetId: { in: ids },
       kitCustodyId: null,
+      locationId,
+      sourceUnknown: false,
       asset: { organizationId },
     },
     _sum: { quantity: true },

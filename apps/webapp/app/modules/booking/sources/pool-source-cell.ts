@@ -43,8 +43,9 @@ export function isStandalonePoolSlice(slice: {
  * includes units left behind when an asset leaves a kit) allocated by source
  * (`AUTO` or `MANUAL`) with something to show qualify. A pool with no
  * placements at all keeps the ordinary cell while all its units come from
- * Unplaced: every unit of such a pool is unplaced and its Location cell is
- * already empty, so the sources would say nothing new. A pool placed only
+ * Unplaced and Unplaced covers them: every unit of such a pool is unplaced and
+ * its Location cell is already empty, so the sources would say nothing new.
+ * A short Unplaced part still shows, so the shortage is visible. A pool placed only
  * through kits does show "Unplaced": its Location cell names the kit's
  * location, which these loose units do not come from. Individual assets, kit
  * rows and `LEGACY` slices never reach this cell.
@@ -68,7 +69,7 @@ export function selectPoolSourceCell(args: {
   if (summary.parts.length === 0) return null;
   if (
     !hasPlacements &&
-    summary.parts.every((part) => part.kind === "UNPLACED")
+    summary.parts.every((part) => part.kind === "UNPLACED" && !part.short)
   ) {
     return null;
   }

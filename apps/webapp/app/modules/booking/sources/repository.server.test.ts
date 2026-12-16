@@ -911,6 +911,35 @@ describe("writeSourcePlan", () => {
       })
     ).rejects.toMatchObject({ status: 500 });
   });
+  it("writes the last mode a plan sets for a slice", async () => {
+    const convertedAt = new Date("2026-11-01T00:00:00Z");
+    const { tx, tables } = fakeTx({
+      slices: [
+        slice({
+          id: "s1",
+          sourceAllocation: "AUTO",
+          sourcesConvertedAt: convertedAt,
+        }),
+      ],
+      rows: [sourceRow({ id: "r1", bookingAssetId: "s1", quantity: 10 })],
+    });
+
+    await writeSourcePlan(tx, {
+      organizationId: ORG,
+      plan: emptyPlan({
+        setModes: [
+          { bookingAssetId: "s1", mode: "MANUAL" },
+          { bookingAssetId: "s1", mode: "AUTO" },
+        ],
+      }),
+    });
+
+    expect(tables.bookingAsset[0]).toMatchObject({
+      sourceAllocation: "AUTO",
+      sourcesConvertedAt: convertedAt,
+    });
+  });
+
   /** An AUTO slice with history on two LOCATION rows and an empty UNKNOWN row. */
   function historyFixture(orgOfRows = ORG) {
     return fakeTx({

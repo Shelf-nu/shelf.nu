@@ -17,9 +17,11 @@ import { ShelfError } from "~/utils/error";
 
 import type { LocationDeleteTx, PersistedRow } from "./location-delete.server";
 import {
+  bookingsChangedDuringDelete,
   buildEvacuationPlan,
   evacuateLocationsForDelete,
   freeAfterDelete,
+  isLocationSourceFkViolation,
   sliceEvacuationWindow,
 } from "./location-delete.server";
 import type { EvacuationRow } from "./rehome";
@@ -802,5 +804,56 @@ describe("evacuateLocationsForDelete", () => {
       now: NOW,
     });
     expect(calls).toEqual(["bookingAssetSource.findMany"]);
+  });
+});
+
+describe("isLocationSourceFkViolation", () => {
+  it("recognises a P2003 on the source row's location key", () => {
+    expect(
+      isLocationSourceFkViolation({
+        code: "P2003",
+        meta: { constraint: "BookingAssetSource_locationId_fkey" },
+      })
+    ).toBe(true);
+    // Some adapters only name the constraint in the message.
+    expect(
+      isLocationSourceFkViolation({
+        code: "P2003",
+        message: 'violates "BookingAssetSource_locationId_fkey"',
+      })
+    ).toBe(true);
+  });
+
+  it("ignores other foreign keys, other codes and non-objects", () => {
+    expect(
+      isLocationSourceFkViolation({
+        code: "P2003",
+        meta: { constraint: "Asset_locationId_fkey" },
+      })
+    ).toBe(false);
+    expect(
+      isLocationSourceFkViolation({
+        code: "P2025",
+        meta: { constraint: "BookingAssetSource_locationId_fkey" },
+      })
+    ).toBe(false);
+    expect(isLocationSourceFkViolation(new Error("boom"))).toBe(false);
+    expect(isLocationSourceFkViolation(null)).toBe(false);
+  });
+});
+
+describe("bookingsChangedDuringDelete", () => {
+  it("is an uncaptured 409 asking for a retry", () => {
+    const error = bookingsChangedDuringDelete({
+      organizationId: ORG,
+      locationIds: [A],
+    });
+    expect(error).toBeInstanceOf(ShelfError);
+    expect(error).toMatchObject({
+      status: 409,
+      shouldBeCaptured: false,
+      message:
+        "Bookings at this location changed while it was being deleted. Please try again.",
+    });
   });
 });

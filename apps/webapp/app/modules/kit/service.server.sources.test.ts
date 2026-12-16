@@ -526,10 +526,18 @@ describe("updateKitAssets: kit quantity change", () => {
             ?.bookingAssetId !== undefined
       )
     ).toBe(false);
+    // The converted slice is written by the id the resize decided, so a
+    // booking archived or cancelled since cannot leave its KIT row resized
+    // and its quantity not; the status-filtered write skips it.
+    expect(db.bookingAsset.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ["ba-kit"] } },
+      data: { quantity: 6 },
+    });
     expect(db.bookingAsset.updateMany).toHaveBeenCalledWith({
       where: {
         assetKitId: "ak-pens",
         booking: { status: { in: ACTIVE_STATUSES } },
+        id: { notIn: ["ba-kit"] },
       },
       data: { quantity: 6 },
     });
@@ -828,10 +836,17 @@ describe("moveAssetKitUnits: converted destination slices", () => {
       slices: [{ sliceId: "ba-dst", assetId: "pens", quantity: 15 }],
       belowOut: "clamp",
     });
+    // Written by the id the resize decided; the status-filtered write that
+    // LEGACY slices take skips it.
+    expect(db.bookingAsset.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ["ba-dst"] } },
+      data: { quantity: 15 },
+    });
     expect(db.bookingAsset.updateMany).toHaveBeenCalledWith({
       where: {
         assetKitId: "ak-dst",
         booking: { status: { in: ACTIVE_STATUSES } },
+        id: { notIn: ["ba-dst"] },
       },
       data: { quantity: 15 },
     });

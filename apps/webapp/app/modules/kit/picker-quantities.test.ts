@@ -47,6 +47,34 @@ describe("quantitiesToSubmit", () => {
     ).toEqual({ batteries: 6 });
   });
 
+  it("submits what the row shows when picker meta changed after the tick", () => {
+    // Ticked when this kit could claim 2; the reloaded row now allows 5.
+    const reloaded = { ...bulbs, pickerMeta: { maxAllowedForThisKit: 5 } };
+
+    const submitted = quantitiesToSubmit({
+      selected: [bulbs],
+      current: [reloaded],
+      quantities: {},
+      initialKitQuantities: {},
+    });
+
+    expect(submitted).toEqual({
+      bulbs: shownKitQuantity(reloaded, {}, {}),
+    });
+    expect(submitted).toEqual({ bulbs: 5 });
+  });
+
+  it("falls back to the ticked row when it is off the current page", () => {
+    expect(
+      quantitiesToSubmit({
+        selected: [bulbs],
+        current: [],
+        quantities: {},
+        initialKitQuantities: {},
+      })
+    ).toEqual({ bulbs: 2 });
+  });
+
   it("leaves out individual assets and rows no longer selected", () => {
     const camera = { id: "camera", type: "INDIVIDUAL" };
 

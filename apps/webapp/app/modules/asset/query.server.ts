@@ -2683,7 +2683,9 @@ export const assetQueryFragment = (options: AssetQueryOptions = {}) => {
  *   computes it. What left: the larger of one trip's reading (the slice's
  *   session claims capped at the booked quantity; with no claim, the whole
  *   slice when its own `checkedOutAt` is set, which the all-at-once checkout
- *   stamps; otherwise nothing) and its stored, cumulative `checkedOutQuantity`.
+ *   stamps, on a LEGACY slice only; otherwise nothing) and its stored,
+ *   cumulative `checkedOutQuantity`. A converted slice's counter is exact, and
+ *   units it gained while out are pending, not departed.
  *   Never `Asset.status`: it is global, so an asset out on one booking would
  *   read as out on every booking holding a slice of it.
  *   Untagged claims and untagged returns both fill
@@ -2713,7 +2715,8 @@ export const POOL_AGGREGATE_JOIN = Prisma.sql`
         (ba."assetKitId" IS NULL) AS standalone,
         ba.quantity,
         ba."checkedOutAt" AS checked_out_at,
-        ba."checkedOutQuantity" AS counter
+        ba."checkedOutQuantity" AS counter,
+        ba."sourceAllocation"::text AS mode
       FROM public."BookingAsset" ba
       -- One primary-key lookup per slice of THIS asset. OFFSET 0 keeps the
       -- planner from flattening the lookup into a join that scans every
@@ -2764,6 +2767,7 @@ export const POOL_AGGREGATE_JOIN = Prisma.sql`
         act.quantity,
         act.checked_out_at,
         act.counter,
+        act.mode,
         COALESCE((SELECT c.q FROM claims c WHERE c."bookingId" = act."bookingId" AND c.tag = act.slice_id), 0) AS claim_tagged,
         COALESCE((SELECT c.q FROM claims c WHERE c."bookingId" = act."bookingId" AND c.tag IS NULL), 0) AS claim_pool,
         COALESCE((SELECT l.q FROM logs l WHERE l."bookingId" = act."bookingId" AND l.tag = act.slice_id), 0) AS disp_tagged,
@@ -2793,7 +2797,7 @@ export const POOL_AGGREGATE_JOIN = Prisma.sql`
         GREATEST(
           CASE
             WHEN oc.claimed > 0 THEN LEAST(oc.quantity, oc.claimed)
-            WHEN oc.checked_out_at IS NOT NULL THEN oc.quantity
+            WHEN oc.checked_out_at IS NOT NULL AND oc.mode = 'LEGACY' THEN oc.quantity
             ELSE 0
           END,
           oc.counter

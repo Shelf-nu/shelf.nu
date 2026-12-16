@@ -100,6 +100,8 @@ import { PendingItemsList } from "./pending-items-list";
 import {
   findAssetScansCoveredByKits,
   isOutOfServiceNotArchived,
+  kitsOf,
+  resolvePendingQtySliceForAssetScan,
   sliceKitIdsByAssetId,
 } from "./scan-blocker-helpers";
 
@@ -293,23 +295,29 @@ function assetIdForScannedKey(item: {
 }
 
 /**
- * Resolve the `BookingAsset` slice id a scanned item targets (Polish-7b).
+ * Resolve the `BookingAsset` slice id a scanned item targets.
  *
- * - Synthetic quick-checkin entry → the key suffix IS the bookingAssetId
- *   (also mirrored on `data.bookingAssetId`).
- * - Real qty scan → the asset's first still-PENDING qty slice. For a
- *   single-slice asset (the legacy / common case) that's the one slice,
- *   so behaviour is unchanged.
+ * - Synthetic quick-checkin entry: the key suffix IS the bookingAssetId
+ *   (also mirrored on `data.bookingAssetId`). Both are authoritative.
+ * - Real qty scan: the pending slice picked by
+ *   {@link resolvePendingQtySliceForAssetScan}, which prefers the asset's
+ *   standalone slice and leaves a scanned kit's slice to that kit's scan.
  *
  * Returns `undefined` for INDIVIDUAL assets (they don't carry per-slice
  * dispositions) and for qty assets with no pending slice.
+ *
+ * @param key - The scanned-items key of the row
+ * @param item - The scanned row
+ * @param expectedAssets - The drawer's expected slices
+ * @param scannedKitIds - Kits scanned in the same session
  */
 function bookingAssetIdForScannedItem(
   key: string,
   item: {
     data?: { id?: string; bookingAssetId?: string } | null | undefined;
   },
-  expectedAssets: BookingExpectedAsset[]
+  expectedAssets: BookingExpectedAsset[],
+  scannedKitIds: ReadonlySet<string>
 ): string | undefined {
   if (key.startsWith(QUICK_CHECKIN_QR_PREFIX)) {
     return key.slice(QUICK_CHECKIN_QR_PREFIX.length);
@@ -317,10 +325,11 @@ function bookingAssetIdForScannedItem(
   if (item?.data?.bookingAssetId) return item.data.bookingAssetId;
   const assetId = item?.data?.id;
   if (!assetId) return undefined;
-  const slice = expectedAssets.find(
-    (a) => a.kind === "QUANTITY_TRACKED" && a.id === assetId && a.remaining > 0
-  );
-  return slice?.bookingAssetId;
+  return resolvePendingQtySliceForAssetScan(
+    assetId,
+    expectedAssets,
+    scannedKitIds
+  )?.bookingAssetId;
 }
 
 /**
@@ -528,11 +537,17 @@ export default function PartialCheckinDrawer({
       if (!qrIdByBaId.has(baId)) qrIdByBaId.set(baId, qrId);
     };
 
+    const scannedKitIds = new Set(kitsOf(items).map((kit) => kit.id));
     for (const [qrId, item] of Object.entries(items)) {
       if (!item || item.error) continue;
       if (item.type === "asset") {
         activate(
-          bookingAssetIdForScannedItem(qrId, item, expectedAssets),
+          bookingAssetIdForScannedItem(
+            qrId,
+            item,
+            expectedAssets,
+            scannedKitIds
+          ),
           qrId
         );
         continue;
@@ -1070,6 +1085,8 @@ export default function PartialCheckinDrawer({
       expectedByBookingAssetId.set(a.bookingAssetId, a);
     }
 
+    const scannedKitIds = new Set(kitsOf(items).map((kit) => kit.id));
+
     // First pass: walk scanned items to classify scanned buckets.
     for (const [qrId, item] of Object.entries(items)) {
       if (!item) continue;
@@ -1108,7 +1125,8 @@ export default function PartialCheckinDrawer({
       const baId = bookingAssetIdForScannedItem(
         qrId,
         item as { data?: { id?: string; bookingAssetId?: string } },
-        expectedAssets
+        expectedAssets,
+        scannedKitIds
       );
       const slice = baId ? expectedByBookingAssetId.get(baId) : undefined;
       if (baId && slice && slice.kind === "QUANTITY_TRACKED") {
@@ -1810,16 +1828,18 @@ export function AssetRow({ asset }: { asset: AssetFromQr }) {
   const items = useAtomValue(scannedItemsAtom);
   const expectedAssets = useAtomValue(bookingExpectedAssetsAtom);
 
-  // The BookingAsset slice this row represents (Polish-7b). A synthetic
-  // quick-checkin entry carries `bookingAssetId` on its data; a real scan
-  // resolves to the asset's first still-pending qty slice (single-slice
-  // assets resolve to their one slice — unchanged behaviour).
+  // Kits scanned in this session. Their slices are reached by their own
+  // scans, so a scan of the asset itself targets another slice first.
+  const scannedKitIds = new Set(kitsOf(items).map((kit) => kit.id));
+
+  // The BookingAsset slice this row represents. A synthetic quick-checkin
+  // entry carries `bookingAssetId` on its data; a real scan resolves to the
+  // pending slice the activation memo picks for it, so the row and the
+  // submission agree on which slice the scan reaches.
   const bookingAssetId =
     (asset as unknown as { bookingAssetId?: string }).bookingAssetId ??
-    expectedAssets.find(
-      (a) =>
-        a.kind === "QUANTITY_TRACKED" && a.id === asset.id && a.remaining > 0
-    )?.bookingAssetId ??
+    resolvePendingQtySliceForAssetScan(asset.id, expectedAssets, scannedKitIds)
+      ?.bookingAssetId ??
     null;
 
   // Check if asset is in this booking
@@ -1842,11 +1862,7 @@ export function AssetRow({ asset }: { asset: AssetFromQr }) {
   const isRedundant =
     findAssetScansCoveredByKits({
       assetIds: [asset.id],
-      scannedKitIds: new Set(
-        Object.values(items)
-          .filter((item) => item?.type === "kit")
-          .map((item) => (item?.data as { id: string }).id)
-      ),
+      scannedKitIds,
       sliceKitIdsByAssetId: sliceKitIdsByAssetId(expectedAssets),
     }).length > 0;
 

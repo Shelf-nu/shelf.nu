@@ -70,22 +70,31 @@ export function shownKitQuantity(
  * quantity-tracked asset, equal to what its row shows. Selected individual
  * assets and deselected rows are left out.
  *
+ * A selected row is read from `current` (the rows the page renders now) when
+ * it is there, because the selection keeps the row as it was when ticked and
+ * its `pickerMeta` can be stale; the row display reads the current row.
+ *
  * @param args.selected - The selected rows
+ * @param args.current - The rows the page currently renders, if any
  * @param args.quantities - Quantities the operator entered or the picker seeded
  * @param args.initialKitQuantities - `AssetKit.quantity` per asset already in the kit
  * @returns Units in this kit per asset id
  */
 export function quantitiesToSubmit({
   selected,
+  current = [],
   quantities,
   initialKitQuantities,
 }: {
   selected: PickerSelection[];
+  current?: PickerSelection[];
   quantities: Record<string, number>;
   initialKitQuantities: Record<string, number>;
 }): Record<string, number> {
+  const currentById = new Map(current.map((row) => [row.id, row]));
   const out: Record<string, number> = {};
-  for (const item of selected) {
+  for (const ticked of selected) {
+    const item = currentById.get(ticked.id) ?? ticked;
     if (item.type !== AssetType.QUANTITY_TRACKED) continue;
     out[item.id] = shownKitQuantity(item, quantities, initialKitQuantities);
   }

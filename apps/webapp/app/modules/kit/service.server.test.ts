@@ -9229,9 +9229,19 @@ describe("updateKitAssets - CHECKED_OUT stamp is booking-derived, not Kit.status
        * left, or one whose members have since come back.
        */
       priorSlices?: PriorSlice[];
+      /**
+       * Bookings on which the newcomer's new kit slice has already left: a
+       * scan of the kit that committed between the membership transaction
+       * and the propagation added the slice and sent it out itself.
+       */
+      newcomerAlreadyOutOn?: string[];
     } = {}
   ) {
-    const { extraBookings = [], priorSlices } = options;
+    const {
+      extraBookings = [],
+      priorSlices,
+      newcomerAlreadyOutOn = [],
+    } = options;
 
     // The sitting member's slices of this kit, one per booking that holds it.
     const kitSlices: FixtureKitSlice[] = [
@@ -9258,9 +9268,31 @@ describe("updateKitAssets - CHECKED_OUT stamp is booking-derived, not Kit.status
         checkedInAt: null,
       },
     ];
+    // The departing read (it selects `checkedOutQuantity`) finds the
+    // newcomer's kit slice on each booking it names, less those that left
+    // already when it asks only for slices with no `checkedOutAt`.
+    const departingNewcomerSlices = (where?: Record<string, unknown>) => {
+      const bookingIds =
+        (where?.bookingId as { in?: string[] } | undefined)?.in ?? [];
+      return bookingIds
+        .filter(
+          (bookingId) =>
+            where?.checkedOutAt !== null ||
+            !newcomerAlreadyOutOn.includes(bookingId)
+        )
+        .map((bookingId) => ({
+          id: `ba-newcomer-${bookingId}`,
+          bookingId,
+          assetId: "newcomer",
+          quantity: 1,
+          checkedOutQuantity: 0,
+        }));
+    };
     answerBookingAssetReads((args) =>
       Promise.resolve(
-        args?.select?.checkedOutAt
+        args?.select?.checkedOutQuantity
+          ? departingNewcomerSlices(args.where)
+          : args?.select?.checkedOutAt
           ? slices
           : kitSlicesMatching(kitSlices, args as never)
       )
@@ -9488,11 +9520,19 @@ describe("updateKitAssets - CHECKED_OUT stamp is booking-derived, not Kit.status
 
     const markers = sliceCheckoutMarkers();
     expect(markers).toHaveLength(1);
-    // Keyed on the brand-new AssetKit id, never on assetId: a member can hold
-    // a standalone slice on the same booking that did not go out with the kit.
+    // Keyed on the departing slice ids, read by the brand-new AssetKit id,
+    // never by assetId: a member can hold a standalone slice on the same
+    // booking that did not go out with the kit.
     expect(markers[0][0].where).toEqual({
+      id: { in: ["ba-newcomer-booking-1"] },
+    });
+    const departingRead = vitest
+      .mocked(db.bookingAsset.findMany)
+      .mock.calls.find(([args]) => args?.select?.checkedOutQuantity);
+    expect(departingRead?.[0]?.where).toEqual({
       bookingId: { in: ["booking-1"] },
       assetKitId: { in: ["ak-newcomer"] },
+      checkedOutAt: null,
     });
     expect(markers[0][0].data?.checkedOutById).toBe("user-1");
     expect(markers[0][0].data?.checkedOutAt).toBeInstanceOf(Date);
@@ -9644,7 +9684,61 @@ describe("updateKitAssets - CHECKED_OUT stamp is booking-derived, not Kit.status
 
     const markers = sliceCheckoutMarkers();
     expect(markers).toHaveLength(1);
-    expect(markers[0][0].where?.bookingId).toEqual({ in: ["booking-1"] });
+    expect(markers[0][0].where).toEqual({
+      id: { in: ["ba-newcomer-booking-1"] },
+    });
+  });
+
+  it("leaves a new kit slice that a scan already sent out unmarked and uncounted", async () => {
+    // The membership committed before the propagation opened, and a scan of
+    // the kit on booking-1 landed in between: it added the newcomer's slice
+    // and sent it out. Only booking-2's slice still has to leave here.
+    arrange(BookingStatus.ONGOING, KitStatus.CHECKED_OUT, true, {
+      extraBookings: [{ id: "booking-2", status: BookingStatus.ONGOING }],
+      priorSlices: [
+        { bookingId: "booking-1", checkedOutAt: WENT_OUT, checkedInAt: null },
+        { bookingId: "booking-2", checkedOutAt: WENT_OUT, checkedInAt: null },
+      ],
+      newcomerAlreadyOutOn: ["booking-1"],
+    });
+
+    await act();
+
+    const markers = sliceCheckoutMarkers();
+    expect(markers).toHaveLength(1);
+    expect(markers[0][0].where).toEqual({
+      id: { in: ["ba-newcomer-booking-2"] },
+    });
+    const counterWrites = vitest
+      .mocked(db.bookingAsset.updateMany)
+      .mock.calls.map(([args]) => args as { where?: unknown; data?: object })
+      .filter((args) => args.data && "checkedOutQuantity" in args.data);
+    expect(counterWrites).toEqual([
+      {
+        where: { id: { in: ["ba-newcomer-booking-2"] } },
+        data: { checkedOutQuantity: 1 },
+      },
+    ]);
+  });
+
+  it("writes no marker, status or counter when every new kit slice already left", async () => {
+    arrange(BookingStatus.ONGOING, KitStatus.CHECKED_OUT, true, {
+      newcomerAlreadyOutOn: ["booking-1"],
+    });
+
+    await act();
+
+    expect(sliceCheckoutMarkers()).toEqual([]);
+    expect(checkedOutStamps()).toEqual([]);
+    expect(
+      vitest
+        .mocked(db.bookingAsset.updateMany)
+        .mock.calls.filter(
+          ([args]) =>
+            (args as { data?: object }).data &&
+            "checkedOutQuantity" in (args as { data: object }).data
+        )
+    ).toEqual([]);
   });
 
   it("does NOT stamp when the kit only half left the booking", async () => {
@@ -9795,10 +9889,21 @@ describe("updateKitAssets - CHECKED_OUT stamp is booking-derived, not Kit.status
     expect(Math.max(...lockOrder)).toBeLessThan(Math.min(...insertOrder));
   });
 
-  it("dispatches a pool member's new kit slice through the facade before its counter is set, never converting a LEGACY group", async () => {
+  /** The window of the booking a pool newcomer is dispatched on. */
+  const POOL_FROM = new Date("2026-08-01T09:00:00Z");
+  const POOL_TO = new Date("2026-08-05T09:00:00Z");
+
+  /**
+   * Arranges a quantity-tracked newcomer joining with 3 units a kit that is
+   * out on booking-1.
+   *
+   * @param alreadyOut - Whether a scan already sent the newcomer's new kit
+   *   slice out before the propagation ran
+   */
+  function arrangePoolNewcomer(alreadyOut = false) {
     arrange(BookingStatus.ONGOING);
-    const from = new Date("2026-08-01T09:00:00Z");
-    const to = new Date("2026-08-05T09:00:00Z");
+    const from = POOL_FROM;
+    const to = POOL_TO;
     // The newcomer is a quantity-tracked pool joining with 3 units.
     //@ts-expect-error missing vitest type
     db.asset.findMany.mockImplementation(
@@ -9848,16 +9953,24 @@ describe("updateKitAssets - CHECKED_OUT stamp is booking-derived, not Kit.status
       .getMockImplementation();
     //@ts-expect-error missing vitest type
     db.bookingAsset.findMany.mockImplementation(
-      (args?: { select?: { quantity?: boolean; checkedOutAt?: boolean } }) =>
-        args?.select?.quantity && !args.select.checkedOutAt
-          ? Promise.resolve([
-              {
-                id: "ba-newcomer",
-                bookingId: "booking-1",
-                assetId: "newcomer",
-                quantity: 3,
-              },
-            ])
+      (args?: {
+        select?: { checkedOutQuantity?: boolean };
+        where?: { checkedOutAt?: null };
+      }) =>
+        args?.select?.checkedOutQuantity
+          ? Promise.resolve(
+              alreadyOut && args.where?.checkedOutAt === null
+                ? []
+                : [
+                    {
+                      id: "ba-newcomer",
+                      bookingId: "booking-1",
+                      assetId: "newcomer",
+                      quantity: 3,
+                      checkedOutQuantity: 0,
+                    },
+                  ]
+            )
           : eligibility?.(args as never) ?? Promise.resolve([])
     );
     // why: the booking windows the dispatch measures over; the shared db mock
@@ -9869,6 +9982,12 @@ describe("updateKitAssets - CHECKED_OUT stamp is booking-derived, not Kit.status
           .mockResolvedValue([{ id: "booking-1", from, to }]),
       },
     });
+  }
+
+  it("dispatches a pool member's new kit slice through the facade before its counter is set, never converting a LEGACY group", async () => {
+    arrangePoolNewcomer();
+    const from = POOL_FROM;
+    const to = POOL_TO;
 
     await act();
 
@@ -9897,6 +10016,18 @@ describe("updateKitAssets - CHECKED_OUT stamp is booking-derived, not Kit.status
         counterWrites[0].index
       ]
     );
+  });
+
+  it("does not dispatch a pool member's new kit slice again when a scan already sent it out", async () => {
+    // In a converted group a second dispatch of the same units overbooks
+    // the KIT row and rolls the propagation back for every booking; in a
+    // LEGACY one it records the slice's source twice.
+    arrangePoolNewcomer(true);
+
+    await act();
+
+    expect(dispatchUnits).not.toHaveBeenCalled();
+    expect(sliceCheckoutMarkers()).toEqual([]);
   });
 });
 

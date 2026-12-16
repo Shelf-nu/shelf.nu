@@ -395,7 +395,7 @@ describe("locations.$locationId.assets loader: source figures", () => {
     ]);
   });
 
-  it("measures a converted pool at one placement: units out from its rows, every unit in custody", async () => {
+  it("measures a converted pool at one placement: units out and in custody from here", async () => {
     vi.mocked(getLocation).mockResolvedValue({
       location: { id: "location-1", name: "Shelf B2" },
       totalAssetsWithinLocation: 1,
@@ -421,6 +421,7 @@ describe("locations.$locationId.assets loader: source figures", () => {
     });
     expect(loadOperatorCustodyByPool).toHaveBeenCalledWith({
       organizationId: "org-1",
+      locationId: "location-1",
       assetIds: ["cables"],
     });
     const [row] = loaderData(result).items as Row[];

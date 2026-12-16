@@ -415,10 +415,11 @@ export default function ManageAssetsInKit() {
     () =>
       quantitiesToSubmit({
         selected: selectedBulkItems,
+        current: items,
         quantities,
         initialKitQuantities,
       }),
-    [selectedBulkItems, quantities, initialKitQuantities]
+    [selectedBulkItems, items, quantities, initialKitQuantities]
   );
 
   /** Compute the set of qty-tracked assets where the user changed qty

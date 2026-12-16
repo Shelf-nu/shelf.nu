@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type * as LocationDeleteModule from "~/modules/booking/sources/location-delete.server";
 import { ShelfError } from "~/utils/error";
 import { ALL_SELECTED_KEY } from "~/utils/list";
 import { Logger } from "~/utils/logger";
@@ -34,11 +35,29 @@ vi.mock("~/utils/storage.server", () => ({
 
 // why: the evacuation of booking source rows has its own tests
 // (`booking/sources/location-delete.server.test.ts`); these tests pin where
-// the delete paths call it and what happens when it refuses.
+// the delete paths call it and what happens when it refuses. The rest of the
+// module (the race detector and its 409) is pure and stays real.
 const evacuateMock = vi.hoisted(() => vi.fn());
-vi.mock("~/modules/booking/sources/location-delete.server", () => ({
-  evacuateLocationsForDelete: evacuateMock,
-}));
+vi.mock(
+  "~/modules/booking/sources/location-delete.server",
+  async (importOriginal) => ({
+    ...(await importOriginal<typeof LocationDeleteModule>()),
+    evacuateLocationsForDelete: evacuateMock,
+  })
+);
+
+/** What Prisma throws when a source row still points at a deleted location. */
+const sourceRowFkViolation = Object.assign(
+  new Error("Foreign key constraint violated"),
+  {
+    code: "P2003",
+    meta: { constraint: "BookingAssetSource_locationId_fkey" },
+  }
+);
+
+/** The retry message both delete paths give for a mid-delete booking change. */
+const RETRY_MESSAGE =
+  "Bookings at this location changed while it was being deleted. Please try again.";
 
 const { deleteLocation, bulkDeleteLocations } = await import(
   "./service.server"
@@ -262,7 +281,55 @@ describe("deleteLocation", () => {
   });
 });
 
+describe("deleteLocation: a source row added after the evacuation", () => {
+  it("asks for a retry (409) instead of failing with a generic error", async () => {
+    dbMocks.location.delete.mockRejectedValue(sourceRowFkViolation);
+
+    await expect(
+      deleteLocation({ id: "loc-1", organizationId: "org-1" })
+    ).rejects.toMatchObject({
+      status: 409,
+      message: RETRY_MESSAGE,
+      shouldBeCaptured: false,
+    });
+    expect(removePublicFilesMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps the generic error for any other database failure", async () => {
+    dbMocks.location.delete.mockRejectedValue(
+      Object.assign(new Error("other key"), {
+        code: "P2003",
+        meta: { constraint: "Asset_locationId_fkey" },
+      })
+    );
+
+    await expect(
+      deleteLocation({ id: "loc-1", organizationId: "org-1" })
+    ).rejects.toMatchObject({
+      message: "Something went wrong while deleting the location",
+    });
+  });
+});
+
 describe("bulkDeleteLocations", () => {
+  it("asks for a retry (409) when a source row was added after the evacuation", async () => {
+    dbMocks.location.findMany.mockResolvedValue([makeLocation("loc-a")]);
+    dbMocks.location.deleteMany.mockRejectedValue(sourceRowFkViolation);
+
+    await expect(
+      bulkDeleteLocations({
+        locationIds: ["loc-a"],
+        confirmation: "1",
+        organizationId: "org-1",
+      })
+    ).rejects.toMatchObject({
+      status: 409,
+      message: RETRY_MESSAGE,
+      shouldBeCaptured: false,
+    });
+    expect(removePublicFilesMock).not.toHaveBeenCalled();
+  });
+
   // Bulk delete resolves once the transaction commits and removes the files
   // in the background, so these tests wait for the cleanup to settle.
 

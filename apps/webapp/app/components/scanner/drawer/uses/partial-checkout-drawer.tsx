@@ -419,67 +419,52 @@ export default function PartialCheckoutDrawer({
     ])
   );
 
-  // Build the per-slice qty-info map from the booking's QUANTITY_TRACKED
-  // BookingAsset rows. The map is keyed by `bookingAssetId` (slice id),
-  // not asset id, so two slices of the same asset (kit-driven +
-  // standalone) get independent rows. Slices whose asset is already
-  // returned via partial check-in are skipped (terminal for that asset
-  // on this booking).
-  //
-  // Per-slice `remaining` is derived from the asset-level
-  // `remainingByAssetId` via a deterministic greedy allocation across
-  // the asset's slices (ordered by `bookingAsset.id`). Each slice
-  // claims up to its booked `quantity` from the asset's remaining
-  // budget. This caps the qty input correctly under partial top-off
-  // (5 of 50 already out → next scan's input maxes at 45) WITHOUT
-  // letting a multi-slice asset over-commit by treating each slice as
-  // having the full remaining budget. Slices that fall outside the
-  // budget (or assets with no remaining) are omitted, which gates the
-  // qty input off in `AssetRow`. Falls back to the booked quantity sum
-  // when the loader didn't ship a value (older deploys / tests).
+  /**
+   * Per-slice quantity info for the booking's QUANTITY_TRACKED rows, keyed by
+   * `bookingAssetId`, so two slices of one asset (kit-driven and standalone)
+   * get independent rows. Slices of an asset already returned through a
+   * partial check-in are left out: that asset is done on this booking.
+   *
+   * Each slice's `remaining` is the loader's own per-slice figure
+   * (`expectedAssets[].remaining`, from
+   * `computeBookingAssetSliceRemainingToCheckOut`), which attributes units
+   * already out the way the server does when it checks the batch. A slice
+   * the expected list does not carry falls back to its booked quantity. Both
+   * are capped by the asset's remaining, so the quantity input never offers
+   * more than the pool has left. A slice with nothing left is omitted, which
+   * turns its quantity input off in `AssetRow`.
+   */
   const qtyByBookingAssetId = useMemo<Record<string, CheckoutQtyInfo>>(() => {
     const out: Record<string, CheckoutQtyInfo> = {};
-    // Group QT slices by asset id so the greedy allocation sees them
-    // together.
-    const slicesByAsset = new Map<
-      string,
-      (typeof booking.bookingAssets)[number][]
-    >();
+    const sliceRemainingById = new Map<string, number>();
+    for (const entry of expectedAssets) {
+      if (entry.kind === "QUANTITY_TRACKED") {
+        sliceRemainingById.set(entry.bookingAssetId, entry.remaining);
+      }
+    }
     for (const ba of booking.bookingAssets) {
       if (ba.asset.type !== AssetType.QUANTITY_TRACKED) continue;
       if (alreadyReturned.has(ba.asset.id)) continue;
-      const list = slicesByAsset.get(ba.asset.id) ?? [];
-      list.push(ba);
-      slicesByAsset.set(ba.asset.id, list);
-    }
-    for (const [assetId, slices] of slicesByAsset) {
-      const fallbackTotal = slices.reduce(
-        (acc, s) => acc + (s.quantity ?? 0),
-        0
-      );
-      let assetRemaining = remainingByAssetId[assetId] ?? fallbackTotal;
-      if (assetRemaining <= 0) continue;
-      // Stable allocation order across renders — slice ids are
-      // immutable so this is deterministic.
-      const ordered = [...slices].sort((a, b) => a.id.localeCompare(b.id));
-      for (const ba of ordered) {
-        if (assetRemaining <= 0) break;
-        const booked = ba.quantity ?? 0;
-        if (booked <= 0) continue;
-        const sliceRemaining = Math.min(booked, assetRemaining);
-        if (sliceRemaining <= 0) continue;
-        out[ba.id] = {
-          remaining: sliceRemaining,
-          unitOfMeasure: ba.asset.unitOfMeasure ?? null,
-        };
-        assetRemaining -= sliceRemaining;
-      }
+      const booked = ba.quantity ?? 0;
+      const sliceRemaining = sliceRemainingById.get(ba.id) ?? booked;
+      const assetRemaining = remainingByAssetId[ba.asset.id] ?? sliceRemaining;
+      const remaining = Math.min(sliceRemaining, assetRemaining);
+      if (remaining <= 0) continue;
+      out[ba.id] = {
+        remaining,
+        unitOfMeasure: ba.asset.unitOfMeasure ?? null,
+      };
     }
     return out;
     // `booking.bookingAssets` is stable per loader response; the
     // remaining map and `Set`s only change when the loader refreshes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [booking.bookingAssets, checkedInAssetIds, remainingToCheckOutByAsset]);
+  }, [
+    booking.bookingAssets,
+    checkedInAssetIds,
+    remainingToCheckOutByAsset,
+    expectedAssets,
+  ]);
 
   // Resolve which qty-tracked slices the operator is actively checking
   // out by intersecting (a) scanned-asset / scanned-kit membership with
@@ -729,6 +714,7 @@ export default function PartialCheckoutDrawer({
       sourceQuestionsAtSubmit,
       sourcePicks
     ),
+    omittedAssetIds: zeroedQtyAssetIds,
     removeAssetsFromList,
     removeItemsFromList,
   });

@@ -51,6 +51,7 @@ import { resolveSentUnits } from "~/modules/booking/checkin-receipt";
 import {
   attributeDispositionsByBookingAsset,
   type CheckoutAttributionLog,
+  pendingUnitsOfSourceRows,
 } from "~/modules/booking/checkout-attribution";
 import { COUNTS_ON_BOOKING } from "~/modules/consumption-log/constants";
 import type { ErrorLabel } from "~/utils/error";
@@ -240,6 +241,67 @@ export async function loadRemainingReservationBySlice(
       row.bookingAssetId,
       (result.get(row.bookingAssetId) ?? 0) +
         Math.max(0, row.quantity - row.releasedQuantity)
+    );
+  }
+  return result;
+}
+
+/**
+ * The source-row read {@link loadPendingUnitsBySlice} issues. Structural so
+ * the root client and an interactive transaction both satisfy it.
+ */
+export type PendingUnitsClient = {
+  bookingAssetSource: {
+    findMany: (args: {
+      where: { organizationId: string; bookingAssetId: { in: string[] } };
+      select: {
+        bookingAssetId: true;
+        quantity: true;
+        outQuantity: true;
+        releasedQuantity: true;
+      };
+    }) => Promise<
+      Array<{
+        bookingAssetId: string;
+        quantity: number;
+        outQuantity: number;
+        releasedQuantity: number;
+      }>
+    >;
+  };
+};
+
+/**
+ * Pending units (planned, not out, not released) of each converted slice, in
+ * one query, for `computeSlicesRemainingToCheckOut`. Issues no query for no
+ * slices; pick the ids with `sliceIdsNeedingPendingUnits`.
+ *
+ * @param tx - Client or transaction
+ * @param organizationId - Scopes the read through the rows' own column
+ * @param sliceIds - Converted slices (KIT, AUTO or MANUAL)
+ * @returns Pending units per slice id; every requested id is present
+ */
+export async function loadPendingUnitsBySlice(
+  tx: PendingUnitsClient,
+  organizationId: string,
+  sliceIds: string[]
+): Promise<Map<string, number>> {
+  const result = new Map<string, number>();
+  if (sliceIds.length === 0) return result;
+  for (const id of sliceIds) result.set(id, 0);
+  const rows = await tx.bookingAssetSource.findMany({
+    where: { organizationId, bookingAssetId: { in: sliceIds } },
+    select: {
+      bookingAssetId: true,
+      quantity: true,
+      outQuantity: true,
+      releasedQuantity: true,
+    },
+  });
+  for (const row of rows) {
+    result.set(
+      row.bookingAssetId,
+      (result.get(row.bookingAssetId) ?? 0) + pendingUnitsOfSourceRows([row])
     );
   }
   return result;

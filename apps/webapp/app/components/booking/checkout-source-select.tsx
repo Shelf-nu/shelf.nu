@@ -22,7 +22,8 @@
  * A slice that goes out by its plan pre-selects "As planned". The option names
  * the plan ("As planned: Demo Warehouse 8 · Unplaced 7") and a line under the
  * picker names the plan and says what leaving it alone does, linked to the
- * picker's trigger by `aria-describedby`.
+ * picker's trigger by `aria-describedby`. The line shows only while "As
+ * planned" is the selected option.
  *
  * @see {@link file://../../modules/booking/checkout-source-location.ts} the rule and the option labels
  */
@@ -100,7 +101,9 @@ export function CheckoutSourceSelect({
   /** Whether the operator picked an answer: only then is it posted. */
   const [picked, setPicked] = useState(false);
   const isInline = variant === "inline";
-  const hint = asPlannedHint(question);
+  /** The plan hint describes "As planned" only while it is the live choice. */
+  const hint =
+    value === ALLOCATION_SOURCE_FORM_VALUE ? asPlannedHint(question) : null;
 
   return (
     <div

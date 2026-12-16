@@ -56,6 +56,86 @@ export function isBookingDispositionCategory(
 }
 
 /**
+ * True when a slice belongs to a converted group (KIT, AUTO or MANUAL). A row
+ * read without the column counts as LEGACY.
+ *
+ * A converted slice's departures are counted exactly by its
+ * `checkedOutQuantity`: the database contract (check 7 of
+ * `booking_source_contract`) keeps it equal to the `dispatchedTotal` of the
+ * slice's source rows. So a converted slice never needs the all-at-once
+ * fallback that reads a stamped slice as its whole booked quantity, and must
+ * not use it: a slice raised while out holds units that are planned on its
+ * source rows but never left.
+ *
+ * @param sourceAllocation - `BookingAsset.sourceAllocation`, when read
+ * @returns Whether the slice's departures come from its counter alone
+ */
+export function isConvertedSliceMode(
+  sourceAllocation: string | null | undefined
+): boolean {
+  return (
+    sourceAllocation === "KIT" ||
+    sourceAllocation === "AUTO" ||
+    sourceAllocation === "MANUAL"
+  );
+}
+
+/**
+ * Units of a converted slice still to check out, from its source rows:
+ * `quantity - releasedQuantity - outQuantity` summed over the rows, the
+ * pending units a check-out dispatches first. UNASSIGNED rows count: their
+ * units are planned and have not left.
+ *
+ * @param rows - The slice's `BookingAssetSource` counters
+ * @returns Pending units, never negative
+ */
+export function pendingUnitsOfSourceRows(
+  rows: Array<{
+    quantity: number;
+    outQuantity: number;
+    releasedQuantity: number;
+  }>
+): number {
+  let pending = 0;
+  for (const row of rows) {
+    pending += Math.max(
+      0,
+      row.quantity - row.releasedQuantity - row.outQuantity
+    );
+  }
+  return pending;
+}
+
+/**
+ * Ids of the slices whose remaining to check out reads their source rows: on
+ * an active booking, a converted slice out by its markers. Callers read
+ * pending units for these only, so a booking with no such slice issues no
+ * source-row read.
+ *
+ * @param slices - Slices with their markers and `sourceAllocation`
+ * @param isActiveBooking - Whether the booking is ONGOING or OVERDUE
+ * @returns The slice ids, possibly empty
+ */
+export function sliceIdsNeedingPendingUnits(
+  slices: Array<{
+    id: string;
+    checkedOutAt: Date | null;
+    checkedInAt: Date | null;
+    sourceAllocation?: string | null;
+  }>,
+  isActiveBooking: boolean
+): string[] {
+  if (!isActiveBooking) return [];
+  return slices
+    .filter(
+      (slice) =>
+        isConvertedSliceMode(slice.sourceAllocation) &&
+        isSliceOutByMarker(slice)
+    )
+    .map((slice) => slice.id);
+}
+
+/**
  * One raw persisted checkout session, as stored on `PartialBookingCheckout`.
  *
  * The three arrays are positional (see module docs): element `i` of each
@@ -265,6 +345,13 @@ export function attributeDispositionsByBookingAsset(args: {
  * of its own has nothing left to send. A slice that fully came back reads as
  * not out, so it may go out again.
  *
+ * A converted slice out by its markers on an active booking reads its
+ * pending units from `pendingUnitsBySlice` instead, whatever its claims: its
+ * source rows record exactly what is planned and has not left, including
+ * units it gained when raised while out (which neither the marker nor the
+ * claims can see) and units a later scan already sent. A converted slice
+ * missing from the map keeps the claim and marker reading above.
+ *
  * The asset-level and per-slice remaining readers both derive from this, so
  * the total for an asset and the sum over its slices cannot disagree.
  *
@@ -273,6 +360,10 @@ export function attributeDispositionsByBookingAsset(args: {
  * @param args.slices - Every slice of the asset on the booking, with markers.
  * @param args.checkoutClaims - The asset's checkout claims from its sessions.
  * @param args.isActiveBooking - Whether the booking is ONGOING or OVERDUE.
+ * @param args.pendingUnitsBySlice - Pending units of each converted slice out
+ *   by its markers, from {@link pendingUnitsOfSourceRows}. Only read for a
+ *   slice whose `sourceAllocation` is converted; pick the ids with
+ *   {@link sliceIdsNeedingPendingUnits}.
  * @returns Map of slice id to units still to check out.
  */
 export function computeSlicesRemainingToCheckOut(args: {
@@ -282,17 +373,29 @@ export function computeSlicesRemainingToCheckOut(args: {
     assetKitId: string | null;
     checkedOutAt: Date | null;
     checkedInAt: Date | null;
+    sourceAllocation?: string | null;
   }>;
   checkoutClaims: Array<{ bookingAssetId: string | null; quantity: number }>;
   isActiveBooking: boolean;
+  pendingUnitsBySlice?: ReadonlyMap<string, number>;
 }): Map<string, number> {
-  const { slices, checkoutClaims, isActiveBooking } = args;
+  const { slices, checkoutClaims, isActiveBooking, pendingUnitsBySlice } = args;
   const claimedBySlice = attributeDispositionsByBookingAsset({
     bookingAssetRows: slices,
     consumptionLogs: checkoutClaims,
   });
   const remaining = new Map<string, number>();
   for (const slice of slices) {
+    const pending = pendingUnitsBySlice?.get(slice.id);
+    if (
+      pending !== undefined &&
+      isActiveBooking &&
+      isConvertedSliceMode(slice.sourceAllocation) &&
+      isSliceOutByMarker(slice)
+    ) {
+      remaining.set(slice.id, Math.min(slice.quantity, Math.max(0, pending)));
+      continue;
+    }
     const claimed = claimedBySlice.get(slice.id) ?? 0;
     const sentAllAtOnce =
       isActiveBooking &&
@@ -401,15 +504,18 @@ export function attributeSessionCheckoutToSlices(args: {
  * So per slice: session units attributed to that slice (tagged + greedy,
  * via {@link attributeDispositionsByBookingAsset} — the same order the
  * stamper uses) when any exist, capped by the slice's booked quantity;
- * otherwise the whole slice when it is stamped; otherwise zero. The
- * asset's dispatched units are the sum over its slices.
+ * otherwise, when it is stamped, the whole slice for a LEGACY slice and its
+ * `checkedOutQuantity` (capped the same way) for a converted one (see
+ * {@link isConvertedSliceMode}); otherwise zero. The asset's dispatched units
+ * are the sum over its slices.
  *
  * Pure derivation — no DB calls; caller pre-fetches slices and sessions.
  * Consumed by completion (`isBookingFullyCheckedIn`) and by the lifecycle
  * progress loaders so the two can never disagree on what went out.
  *
  * @param args.slices - ALL of the booking's slices (`id`, `assetId`, booked
- *   `quantity`, `assetKitId`, `checkedOutAt`).
+ *   `quantity`, `assetKitId`, `checkedOutAt`, and for a converted slice its
+ *   `sourceAllocation` and `checkedOutQuantity`).
  * @param args.checkoutSessions - The booking's raw checkout sessions.
  * @returns Map keyed by `assetId` → dispatched units (absent = 0).
  */
@@ -420,6 +526,8 @@ export function computeDispatchedUnitsByAsset(args: {
     quantity: number;
     assetKitId: string | null;
     checkedOutAt: Date | null;
+    checkedOutQuantity?: number | null;
+    sourceAllocation?: string | null;
   }>;
   checkoutSessions: CheckoutSession[];
 }): Map<string, number> {
@@ -454,7 +562,9 @@ export function computeDispatchedUnitsByAsset(args: {
       if (sessionUnits > 0) {
         dispatched += Math.min(sessionUnits, s.quantity);
       } else if (s.checkedOutAt) {
-        dispatched += s.quantity;
+        dispatched += isConvertedSliceMode(s.sourceAllocation)
+          ? Math.min(s.checkedOutQuantity ?? 0, s.quantity)
+          : s.quantity;
       }
     }
     if (dispatched > 0) dispatchedByAsset.set(assetId, dispatched);
@@ -552,6 +662,7 @@ export function computeDispatchedUnitsTotalByAsset(args: {
     assetKitId: string | null;
     checkedOutAt: Date | null;
     checkedOutQuantity: number | null;
+    sourceAllocation?: string | null;
   }>;
   checkoutSessions: CheckoutSession[];
 }): Map<string, number> {
@@ -659,7 +770,9 @@ export function computeAssetIdsStillOut(args: {
  * {@link computeUnitsStillOutBySlice} counts them: the larger of one trip's
  * worth (its session claims, capped at the booked quantity; with no claim, the
  * whole slice when its `checkedOutAt` is set) and its cumulative
- * `checkedOutQuantity`.
+ * `checkedOutQuantity`. A converted slice ({@link isConvertedSliceMode}) never
+ * takes the whole-slice reading: its counter is exact, and units it gained
+ * while out are pending, not departed.
  *
  * Pure derivation, no DB calls.
  *
@@ -674,6 +787,7 @@ export function computeDepartedUnitsBySlice(args: {
     assetKitId: string | null;
     checkedOutAt: Date | string | null;
     checkedOutQuantity: number | null;
+    sourceAllocation?: string | null;
   }>;
   checkoutClaims: CheckoutAttributionLog[];
 }): Map<string, number> {
@@ -688,7 +802,7 @@ export function computeDepartedUnitsBySlice(args: {
     const recorded =
       claimed > 0
         ? Math.min(slice.quantity, claimed)
-        : slice.checkedOutAt
+        : slice.checkedOutAt && !isConvertedSliceMode(slice.sourceAllocation)
         ? slice.quantity
         : 0;
     departedBySlice.set(
@@ -738,7 +852,9 @@ export function attributeDispositionsOverDepartedUnits(args: {
  *   it: the slice's session claims (tagged exactly, untagged spread by
  *   {@link attributeDispositionsByBookingAsset}) capped at the booked quantity;
  *   with no claim, the whole slice when its own `checkedOutAt` is set (the
- *   all-at-once checkout stamps it and writes no session); otherwise nothing;
+ *   all-at-once checkout stamps it and writes no session); otherwise nothing.
+ *   A converted slice skips the stamp reading (see
+ *   {@link computeDepartedUnitsBySlice});
  * - the stored `checkedOutQuantity`. It is cumulative, so it is the one that
  *   still counts a slice sent out a second time, by either checkout.
  *
@@ -768,6 +884,7 @@ export function computeUnitsStillOutBySlice(args: {
     assetKitId: string | null;
     checkedOutAt: Date | null;
     checkedOutQuantity: number | null;
+    sourceAllocation?: string | null;
   }>;
   checkoutClaims: CheckoutAttributionLog[];
   dispositions: CheckoutAttributionLog[];

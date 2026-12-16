@@ -371,6 +371,24 @@ describe("filterBookingAssets", () => {
     ]);
   });
 
+  it("matches a pool's source location names, not only its primary location", () => {
+    const assets = [
+      asset({
+        id: "pool",
+        location: { name: "Alpha Room" },
+        searchLocationNames: ["Beta Store", "Unplaced"],
+      }),
+      asset({ id: "other", location: { name: "Alpha Room" } }),
+    ];
+    expect(filterBookingAssets(assets, "beta").map((a) => a.id)).toEqual([
+      "pool",
+    ]);
+    expect(filterBookingAssets(assets, "alpha").map((a) => a.id)).toEqual([
+      "pool",
+      "other",
+    ]);
+  });
+
   it("treats commas as OR across terms", () => {
     const assets = [
       asset({ id: "a1", title: "laptop" }),

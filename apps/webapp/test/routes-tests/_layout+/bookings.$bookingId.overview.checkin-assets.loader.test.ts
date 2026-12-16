@@ -34,16 +34,22 @@ vi.mock("~/modules/booking/service.server", async () => ({
 }));
 
 // why: the loader reads the slice count, the disposition logs and the
-// check-out sessions directly through Prisma
-const { consumptionLogFindMany, partialCheckoutFindMany } = vi.hoisted(() => ({
+// check-out and check-in sessions directly through Prisma
+const {
+  consumptionLogFindMany,
+  partialCheckoutFindMany,
+  partialCheckinFindMany,
+} = vi.hoisted(() => ({
   consumptionLogFindMany: vi.fn(),
   partialCheckoutFindMany: vi.fn(),
+  partialCheckinFindMany: vi.fn(),
 }));
 vi.mock("~/database/db.server", () => ({
   db: {
     bookingAsset: { count: vi.fn(async () => 1) },
     consumptionLog: { findMany: consumptionLogFindMany },
     partialBookingCheckout: { findMany: partialCheckoutFindMany },
+    partialBookingCheckin: { findMany: partialCheckinFindMany },
   },
 }));
 
@@ -103,6 +109,7 @@ async function slicePassedToDrawer(sent: number, returned: number) {
       : []
   );
   partialCheckoutFindMany.mockResolvedValue([]);
+  partialCheckinFindMany.mockResolvedValue([]);
 
   const response = (await loader({
     request: new Request(

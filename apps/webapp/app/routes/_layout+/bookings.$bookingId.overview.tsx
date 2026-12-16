@@ -883,6 +883,17 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         kitId: matchedAssetKit?.kitId ?? snapshotKit?.id ?? null,
         kit: matchedAssetKit?.kit ?? snapshotKit,
         location: getPrimaryLocation(base) ?? null,
+        /**
+         * The location names a pool row's Location cell shows in place of the
+         * primary location (its sources, "Unplaced" included), so the
+         * in-memory search finds the row by what it displays. Carried on
+         * `rawAssets`, so the clientLoader search sees it too.
+         */
+        searchLocationNames: (poolSourcesBySlice[ba.id]?.parts ?? [])
+          .filter(
+            (part) => part.kind === "LOCATION" || part.kind === "UNPLACED"
+          )
+          .map((part) => part.label),
         bookingAssetId: ba.id,
         bookedQuantity: ba.quantity ?? 1,
         isRemovedFromKit,

@@ -1287,8 +1287,12 @@ function BookingDetailScreen({ id }: { id: string }) {
   ) => {
     if (!qtyEdit || !booking || !currentOrg) return;
     const target = qtyEdit;
-    setQtyEdit(null);
-    if (quantity === target.current && !sources) return;
+    if (quantity === target.current && !sources) {
+      setQtyEdit(null);
+      return;
+    }
+    // The sheet stays open while saving and after a refusal, so the entered
+    // quantity survives an error; it closes only once the server accepts.
     setIsActioning(true);
     const { error: err } = await api.adjustBookingAssetQuantity(
       currentOrg.id,
@@ -1302,6 +1306,7 @@ function BookingDetailScreen({ id }: { id: string }) {
       Alert.alert("Couldn't change quantity", err);
       return;
     }
+    setQtyEdit(null);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     markBookingsListDirty();
     fetchBooking();
@@ -1585,7 +1590,14 @@ function BookingDetailScreen({ id }: { id: string }) {
                           unitOfMeasure={item.unitOfMeasure}
                           label="booked"
                         />
-                        <Text style={styles.assetKit} numberOfLines={1}>
+                        <Text
+                          style={styles.assetKit}
+                          // A source summary can list several locations, so
+                          // it wraps; every other label stays on one line.
+                          numberOfLines={
+                            sourceLine && !slice.kit ? undefined : 1
+                          }
+                        >
                           {slice.kit
                             ? `Kit: ${slice.kit.name}`
                             : sourceLine
@@ -2952,6 +2964,7 @@ function BookingDetailScreen({ id }: { id: string }) {
               : undefined
           }
           confirmLabel="Save"
+          isSubmitting={isActioning}
           onSubmit={(quantity) => void handleQtyEditSubmit(quantity)}
           onClose={() => setQtyEdit(null)}
         />
@@ -3680,10 +3693,7 @@ function SliceSourceLines({ slice }: { slice: BookingAssetSlice }) {
   if (line) {
     return (
       <>
-        <Text
-          style={line.placed ? styles.assetKit : styles.sourceWarning}
-          numberOfLines={2}
-        >
+        <Text style={line.placed ? styles.assetKit : styles.sourceWarning}>
           {sourceLineText(line)}
         </Text>
         {line.warnings.map((warning) => (

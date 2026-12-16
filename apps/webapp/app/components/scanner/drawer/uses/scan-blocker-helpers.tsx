@@ -407,3 +407,61 @@ export function findAssetScansCoveredByKits({
     );
   });
 }
+
+/**
+ * The fields of a booking drawer's expected slice that
+ * {@link resolvePendingQtySliceForAssetScan} reads. Individual slices carry
+ * no `remaining`, so they never match.
+ */
+type ExpectedSliceForScan =
+  | {
+      kind: "QUANTITY_TRACKED";
+      id: string;
+      bookingAssetId: string;
+      kitId?: string | null;
+      remaining: number;
+    }
+  | { kind: "INDIVIDUAL"; id: string; bookingAssetId: string };
+
+/** A quantity-tracked expected slice, as {@link ExpectedSliceForScan} reads it. */
+type PendingQtySlice = Extract<
+  ExpectedSliceForScan,
+  { kind: "QUANTITY_TRACKED" }
+>;
+
+/**
+ * The pending quantity-tracked slice a scan of the asset itself targets,
+ * when the scan names no slice of its own. The order of an asset's sibling
+ * slices in the expected list is not stable, so the first match is not
+ * enough: a kit slice listed first would take the asset scan too, and the
+ * standalone slice it was meant for would never be submitted.
+ *
+ * Preference, among the asset's slices with units remaining:
+ * 1. a standalone slice (`kitId` null)
+ * 2. a slice through a kit that was not scanned (the kit's scan reaches the rest)
+ * 3. the first pending slice
+ *
+ * @param assetId - The scanned asset
+ * @param expectedAssets - The drawer's expected slices
+ * @param scannedKitIds - Kits scanned in the same session, whose slices
+ *   their own scans already reach
+ * @returns The slice, or `undefined` for an individual asset or a pool with
+ *   nothing pending
+ */
+export function resolvePendingQtySliceForAssetScan(
+  assetId: string,
+  expectedAssets: ReadonlyArray<ExpectedSliceForScan>,
+  scannedKitIds: ReadonlySet<string> = new Set()
+): PendingQtySlice | undefined {
+  const pending = expectedAssets.filter(
+    (slice): slice is PendingQtySlice =>
+      slice.kind === "QUANTITY_TRACKED" &&
+      slice.id === assetId &&
+      slice.remaining > 0
+  );
+  return (
+    pending.find((slice) => !slice.kitId) ??
+    pending.find((slice) => !!slice.kitId && !scannedKitIds.has(slice.kitId)) ??
+    pending[0]
+  );
+}

@@ -129,6 +129,12 @@ export type PartialCheckoutBlockerArgs = {
    * the server: a pick the server refuses comes back as its own message.
    */
   pickedSourceAssetIds: Set<string>;
+  /**
+   * Quantity-tracked assets the form leaves out of the submission: pools
+   * whose opened slices were all cleared or set to 0. Nothing of them leaves,
+   * so `short-source` does not hold the check-out back for them.
+   */
+  omittedAssetIds: ReadonlySet<string>;
   /** Drops rows by ASSET id. */
   removeAssetsFromList: (assetIds: string[]) => void;
   /** Drops rows by the CODE that scanned them, which is how kits are keyed. */
@@ -276,6 +282,7 @@ export function buildPartialCheckoutBlockers({
   assetsInKitsBookedElsewhere,
   shortSourceAssetIds,
   pickedSourceAssetIds,
+  omittedAssetIds,
   removeAssetsFromList,
   removeItemsFromList,
 }: PartialCheckoutBlockerArgs): PartialCheckoutBlockers {
@@ -323,12 +330,14 @@ export function buildPartialCheckoutBlockers({
   // out. Assets already reported as not booked or fully out are left to
   // those blockers, and so is a pool the operator sends out from a picked
   // source with room: the plan's short source is then not where it leaves.
+  // A pool the form leaves out of the submission sends nothing out at all.
   const assetsShortAtSource = assets
     .filter(
       (asset) =>
         bookingAssetIds.has(asset.id) &&
         shortSourceAssetIds.has(asset.id) &&
         !pickedSourceAssetIds.has(asset.id) &&
+        !omittedAssetIds.has(asset.id) &&
         !alreadyCheckedOutAssets.includes(asset.id)
     )
     .map((a) => a.id);

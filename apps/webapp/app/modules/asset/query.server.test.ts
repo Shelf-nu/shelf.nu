@@ -1851,9 +1851,12 @@ describe("POOL_AGGREGATE_JOIN, the SQL twin of getAssetAvailability", () => {
     expect(sql).toContain(
       `WHEN oc.claimed > 0 THEN LEAST(oc.quantity, oc.claimed)`
     );
+    // A converted slice skips the whole-slice reading: its counter is exact,
+    // and units it gained while out are pending, not departed.
     expect(sql).toContain(
-      `WHEN oc.checked_out_at IS NOT NULL THEN oc.quantity`
+      `WHEN oc.checked_out_at IS NOT NULL AND oc.mode = 'LEGACY' THEN oc.quantity`
     );
+    expect(sql).toContain(`ba."sourceAllocation"::text AS mode`);
     expect(sql).not.toContain(`a.status = 'CHECKED_OUT'`);
     // The cumulative counter floors both readings, so a slice sent out a
     // second time, by either checkout, still counts.

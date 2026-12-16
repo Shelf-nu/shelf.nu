@@ -107,6 +107,23 @@ describe("CheckoutSourceSelect", () => {
     expect(getPostedInput(container)).toBeNull();
   });
 
+  it("drops the hint while a location is picked and restores it for As planned", () => {
+    render(<CheckoutSourceSelect question={plannedQuestion} fieldKey="ba-1" />);
+
+    fireEvent.click(getTrigger());
+    fireEvent.click(screen.getByRole("option", { name: /^Camera Room/ }));
+
+    expect(getTrigger()).not.toHaveAttribute("aria-describedby");
+    expect(screen.queryByText(/^Planned:/)).not.toBeInTheDocument();
+
+    fireEvent.click(getTrigger());
+    fireEvent.click(
+      screen.getByRole("option", { name: "As planned: Studio 8 · Unplaced 7" })
+    );
+
+    expect(getTrigger()).toHaveAccessibleDescription(PLANNED_HINT);
+  });
+
   it("shows no hint for a question that defaults to a location", () => {
     render(
       <CheckoutSourceSelect

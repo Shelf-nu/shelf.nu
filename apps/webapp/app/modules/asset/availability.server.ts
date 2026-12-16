@@ -650,8 +650,8 @@ export type AvailabilityBatchClient = {
         // slice's departure records.
         checkedOutAt?: true;
         checkedOutQuantity?: true;
-        // Only the reserved-rows reads need the mode, to pick the method per
-        // group.
+        // The reserved-rows and checked-out reads select the mode, to pick
+        // the method per group; reads that do not split by group omit it.
         sourceAllocation?: true;
         booking: { select: { from: true; to: true; status: true } };
       };
@@ -1202,6 +1202,7 @@ export async function computeCheckedOutByBookingBatch(
     assetKitId: string | null;
     checkedOutAt: Date | null;
     checkedOutQuantity: number;
+    sourceAllocation: BookingSourceAllocation | null;
   };
   const slicesByBookingByAsset = new Map<string, Map<string, Slice[]>>();
   for (const p of pivots) {
@@ -1219,6 +1220,7 @@ export async function computeCheckedOutByBookingBatch(
       assetKitId: p.assetKitId ?? null,
       checkedOutAt: p.checkedOutAt ?? null,
       checkedOutQuantity: p.checkedOutQuantity ?? 0,
+      sourceAllocation: p.sourceAllocation ?? null,
     };
     const list = byAsset.get(p.assetId);
     if (list) {

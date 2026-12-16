@@ -57,6 +57,13 @@ type CallerEntry = {
   assetLock?:
     | "lockEveryAssetForQuantityUpdate"
     | "lockAssetRowsForQuantityUpdate";
+  /**
+   * The call that first locks the booking row in a booking disposition
+   * writer, which must come before its asset lock. Defaults to
+   * `lockBookingForStatusCheck`; a writer that can remove kit slices locks
+   * the booking through `lockForKitSliceRemoval` instead.
+   */
+  bookingLock?: "lockBookingForStatusCheck" | "lockForKitSliceRemoval";
 };
 
 /** Calls every booking disposition writer must make, besides its asset lock. */
@@ -83,12 +90,14 @@ const CALLERS: Record<string, CallerEntry> = {
       "lockEveryAssetForQuantityUpdate",
     ],
     assetLock: "lockEveryAssetForQuantityUpdate",
+    bookingLock: "lockForKitSliceRemoval",
   },
   "modules/booking/service.server.ts#partialCheckinBooking": {
     writesBookingDispositions: true,
     lock: "booking lock, then lockAssetRowsForQuantityUpdate over the session's quantity-tracked assets in one sorted statement that returns the rows, before openSettlement and every read that decides what comes back",
     mustCall: [...BOOKING_WRITER_CALLS, "lockAssetRowsForQuantityUpdate"],
     assetLock: "lockAssetRowsForQuantityUpdate",
+    bookingLock: "lockForKitSliceRemoval",
   },
   "modules/asset/service.server.ts#createAsset": {
     writesBookingDispositions: false,
@@ -281,8 +290,10 @@ describe("disposition log writers", () => {
       const body = callers.get(key) ?? "";
       const at = (call: string) => body.search(new RegExp(`\\b${call}\\s*\\(`));
       const assetLock = entry.assetLock ?? "lockEveryAssetForQuantityUpdate";
+      const bookingLock = entry.bookingLock ?? "lockBookingForStatusCheck";
+      expect(at(bookingLock), key).toBeGreaterThan(-1);
       expect(at(assetLock), key).toBeGreaterThan(-1);
-      expect(at("lockBookingForStatusCheck"), key).toBeLessThan(at(assetLock));
+      expect(at(bookingLock), key).toBeLessThan(at(assetLock));
       expect(at(assetLock), key).toBeLessThan(at("openSettlement"));
       expect(at("openSettlement"), key).toBeLessThan(
         at("createConsumptionLog")

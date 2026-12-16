@@ -240,8 +240,9 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
      *  - a pool placed at two or more locations: custody and booked units
      *    record the place they left from;
      *  - a converted pool at one placement: its units out are its LOCATION
-     *    source rows here, and with one placement every unit in custody was
-     *    taken from it.
+     *    source rows here, and its units in custody are the custody rows
+     *    recorded as taken from here (custody from the unplaced units or
+     *    with no recorded source is left out).
      * Every other pool keeps "N units at this location". "Reserved next" is
      * the peak of units still to leave here over the next booking window.
      * Counts only, never a name, and none changes the placed count. While
@@ -283,6 +284,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
             ? new Map<string, number>()
             : loadOperatorCustodyByPool({
                 organizationId,
+                locationId,
                 assetIds: singlePlacedConverted,
               }),
         ]);

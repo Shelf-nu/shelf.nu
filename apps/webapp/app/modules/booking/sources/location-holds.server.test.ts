@@ -155,7 +155,7 @@ describe("loadOperatorCustodyByPool", () => {
     vi.clearAllMocks();
   });
 
-  it("sums operator custody per pool, leaving kit custody out", async () => {
+  it("sums operator custody taken from the location, leaving kit custody out", async () => {
     vi.mocked(db.custody.groupBy).mockResolvedValue([
       { assetId: "cables", _sum: { quantity: 2 } },
       { assetId: "tape", _sum: { quantity: 0 } },
@@ -163,6 +163,7 @@ describe("loadOperatorCustodyByPool", () => {
 
     const result = await loadOperatorCustodyByPool({
       organizationId: ORG,
+      locationId: "loc-a",
       assetIds: ["cables", "tape"],
     });
 
@@ -172,15 +173,38 @@ describe("loadOperatorCustodyByPool", () => {
       where: {
         assetId: { in: ["cables", "tape"] },
         kitCustodyId: null,
+        locationId: "loc-a",
+        sourceUnknown: false,
         asset: { organizationId: ORG },
       },
       _sum: { quantity: true },
     });
   });
 
+  it("does not count custody taken from Unplaced or with no recorded source", async () => {
+    // One placement at loc-a, plus custody rows from Unplaced (locationId
+    // null) and with an unknown source: the read is scoped so neither of
+    // those rows can reach the sum.
+    vi.mocked(db.custody.groupBy).mockResolvedValue([]);
+
+    const result = await loadOperatorCustodyByPool({
+      organizationId: ORG,
+      locationId: "loc-a",
+      assetIds: ["cables"],
+    });
+
+    expect(result.size).toBe(0);
+    const [[args]] = vi.mocked(db.custody.groupBy).mock.calls as unknown as [
+      [{ where: { locationId: unknown; sourceUnknown: unknown } }],
+    ];
+    expect(args.where.locationId).toBe("loc-a");
+    expect(args.where.sourceUnknown).toBe(false);
+  });
+
   it("reads nothing for no pools", async () => {
     const result = await loadOperatorCustodyByPool({
       organizationId: ORG,
+      locationId: "loc-a",
       assetIds: [],
     });
 

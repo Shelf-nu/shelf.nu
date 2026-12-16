@@ -310,6 +310,66 @@ function refuseDelete(
   });
 }
 
+/** The retry message for bookings at a location changing mid-delete. */
+const BOOKINGS_CHANGED_MESSAGE =
+  "Bookings at this location changed while it was being deleted. Please try again.";
+
+/**
+ * The 409 for a location delete that raced a booking change: a source row at
+ * the location appeared or moved while the delete ran. Nothing was deleted
+ * and a retry evacuates the new rows. Shared by the evacuation's own
+ * refusal and by the delete paths when the database rejects the delete
+ * ({@link isLocationSourceFkViolation}). Not reported to Sentry: it is a
+ * concurrency outcome, not a bug.
+ *
+ * @param additionalData - Context for the error (workspace, location ids)
+ * @param cause - The database error behind it, when there is one
+ * @returns The error to throw
+ */
+export function bookingsChangedDuringDelete(
+  additionalData: Record<string, string | string[]>,
+  cause: unknown = null
+): ShelfError {
+  return new ShelfError({
+    cause,
+    title: "Location not deleted",
+    message: BOOKINGS_CHANGED_MESSAGE,
+    additionalData,
+    label: "Location",
+    status: 409,
+    shouldBeCaptured: false,
+  });
+}
+
+/**
+ * Whether a thrown value is Prisma's P2003 foreign-key violation on
+ * `BookingAssetSource_locationId_fkey`: a source row still points at a
+ * location being deleted. The evacuation's probe takes no lock, so a booking
+ * that plans units from the location after the probe leaves such a row; the
+ * delete paths turn it into {@link bookingsChangedDuringDelete}. Every other
+ * error, other foreign keys included, is a real failure.
+ *
+ * Structural check: Prisma reports the constraint in `meta.constraint`, and
+ * some adapters only in the message text, so both are read.
+ *
+ * @param cause - The thrown value from the delete transaction
+ * @returns `true` only for a P2003 on the source row's location key
+ */
+export function isLocationSourceFkViolation(cause: unknown): boolean {
+  if (typeof cause !== "object" || cause === null) return false;
+  const code = "code" in cause ? (cause as { code?: unknown }).code : undefined;
+  if (code !== "P2003") return false;
+  const meta = "meta" in cause ? (cause as { meta?: unknown }).meta : undefined;
+  const constraint =
+    typeof meta === "object" && meta !== null && "constraint" in meta
+      ? String((meta as { constraint?: unknown }).constraint)
+      : "";
+  const message =
+    "message" in cause ? String((cause as { message?: unknown }).message) : "";
+  const key = "BookingAssetSource_locationId_fkey";
+  return constraint.includes(key) || message.includes(key);
+}
+
 /**
  * Moves every booking source row away from locations about to be deleted.
  * Call it inside the delete's transaction, right before the delete.
@@ -399,11 +459,7 @@ export async function evacuateLocationsForDelete(
   const sliceById = new Map(slices.map((s) => [s.id, s]));
   const unlocked = slices.filter((s) => !lockedIds.has(s.assetId));
   if (unlocked.length > 0) {
-    throw refuseDelete(
-      "Bookings at this location changed while it was being deleted. Please try again.",
-      409,
-      { organizationId, locationIds: ids }
-    );
+    throw bookingsChangedDuringDelete({ organizationId, locationIds: ids });
   }
 
   // Origins: LOCATION rows at the deleted locations, on standalone slices.

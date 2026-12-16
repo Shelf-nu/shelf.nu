@@ -655,6 +655,9 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
             // WHETHER a slice went out; only this says HOW MANY, which is what
             // sizes a check-in.
             checkedOutQuantity: true,
+            // A converted slice's departures are its counter alone, never
+            // its booked quantity (see `computeDispatchedUnitsByAsset`).
+            sourceAllocation: true,
           },
         }),
         kitIdsOnBooking.length > 0

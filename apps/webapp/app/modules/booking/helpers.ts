@@ -749,6 +749,12 @@ export type SearchableBookingAsset = {
     location?: { name: string } | null;
     category?: { name: string } | null;
   } | null;
+  /**
+   * Extra location names the row's Location cell shows, such as the source
+   * locations of a quantity-tracked pool, so a search finds the row by any
+   * location it displays and not only by `location`.
+   */
+  searchLocationNames?: string[] | null;
 };
 
 /**
@@ -769,7 +775,8 @@ function parseBookingSearchTerms(search: string): string[] {
 
 /**
  * True when `term` is a case-insensitive substring of any searchable field of
- * the asset (its own fields, its tags/codes, or its kit's fields).
+ * the asset (its own fields, its tags/codes, its kit's fields, or the extra
+ * location names its row shows).
  *
  * @param asset - The asset to test
  * @param term - An already-lowercased search term
@@ -789,6 +796,7 @@ function assetMatchesBookingTerm(
     ...(asset.tags?.map((tag) => tag.name) ?? []),
     ...(asset.qrCodes?.map((qr) => qr.id) ?? []),
     ...(asset.barcodes?.map((barcode) => barcode.value) ?? []),
+    ...(asset.searchLocationNames ?? []),
   ];
 
   return haystacks.some(

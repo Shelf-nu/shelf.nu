@@ -285,8 +285,8 @@ describe("loadSourceCapacity", () => {
 
 describe("loadPoolSources", () => {
   it("lists manual placements oldest first, and never a location with custody but no placement", async () => {
-    // The fake returns placements in the order stored, which stands for the
-    // reader's createdAt-then-id order.
+    // The fake returns placements in the order stored and ignores orderBy,
+    // so the order the reader asks for is pinned on the call below.
     const tx = fakeTx({
       ...pool(20, [
         ["loc-b", 5],
@@ -308,6 +308,11 @@ describe("loadPoolSources", () => {
       assetIds: [POOL],
     });
 
+    expect(tx.assetLocation.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      })
+    );
     expect(pools.get(POOL)?.locationOrder).toEqual(["loc-b", "loc-a"]);
     // Custody taken from loc-c still shows in its capacity.
     expect(pools.get(POOL)?.capacity.get("LOCATION:loc-c")).toBe(-1);

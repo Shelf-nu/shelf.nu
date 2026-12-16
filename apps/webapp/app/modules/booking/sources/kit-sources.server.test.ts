@@ -882,6 +882,56 @@ describe("detachKitSliceSources", () => {
     });
   });
 
+  it("kit delete over two overlapping DRAFT bookings: a draft holds no units, so neither waits for a location", async () => {
+    // A 10-unit pool, all Unplaced; each draft's kit slice has 7 pending.
+    h.freeUnplaced = 10;
+    const OTHER = "booking-2";
+    seedGroups([
+      { converted: true, slices: [kitSlice("ba-kit-1", {}, 7)] },
+      {
+        bookingId: OTHER,
+        converted: true,
+        slices: [kitSlice("ba-kit-2", {}, 7)],
+      },
+    ]);
+    const window = {
+      from: new Date("2026-11-30T09:00:00Z"),
+      to: new Date("2026-12-05T09:00:00Z"),
+    };
+    const tx = fakeTx({
+      bookings: [
+        { id: BOOKING, status: "DRAFT", ...window },
+        { id: OTHER, status: "DRAFT", ...window },
+      ],
+    });
+
+    await detachKitSliceSources(tx, {
+      organizationId: ORG,
+      kitSlices: [
+        {
+          id: "ba-kit-1",
+          bookingId: BOOKING,
+          assetId: POOL,
+          sourceAllocation: "KIT",
+        },
+        {
+          id: "ba-kit-2",
+          bookingId: OTHER,
+          assetId: POOL,
+          sourceAllocation: "KIT",
+        },
+      ],
+      adoptionEnabled: false,
+      now: NOW,
+    });
+
+    const plan = writtenPlan();
+    expect(upsert(plan, "ba-kit-1", "UNPLACED")).toMatchObject({ quantity: 7 });
+    expect(upsert(plan, "ba-kit-2", "UNPLACED")).toMatchObject({ quantity: 7 });
+    expect(upsert(plan, "ba-kit-1", "UNASSIGNED")).toBeUndefined();
+    expect(upsert(plan, "ba-kit-2", "UNASSIGNED")).toBeUndefined();
+  });
+
   it("kit delete over two bookings whose windows do not overlap: each gets the free units in full", async () => {
     h.freeUnplaced = 4;
     const OTHER = "booking-2";
@@ -1227,6 +1277,73 @@ describe("seedKitRowsForNewKitSlices", () => {
       bookingAssetId: "ba-standalone",
       mode: "AUTO",
     });
+  });
+
+  it("with adoption on, two overlapping DRAFT bookings each place their units: a draft holds none", async () => {
+    // A 10-unit pool, all Unplaced; each draft has 7 standalone units that
+    // convert and need placing.
+    h.freeUnplaced = 10;
+    const OTHER = "booking-2";
+    seedGroups([
+      {
+        slices: [
+          slice({ id: "ba-standalone-1", quantity: 7 }),
+          slice({ id: "ba-new-kit-1", quantity: 2, assetKitId: "ak-new" }),
+        ],
+      },
+      {
+        bookingId: OTHER,
+        slices: [
+          slice({ id: "ba-standalone-2", quantity: 7 }),
+          slice({ id: "ba-new-kit-2", quantity: 2, assetKitId: "ak-new" }),
+        ],
+      },
+    ]);
+    const window = {
+      from: new Date("2026-11-30T09:00:00Z"),
+      to: new Date("2026-12-05T09:00:00Z"),
+    };
+    const tx = fakeTx({
+      bookings: [
+        { id: BOOKING, status: "DRAFT", ...window },
+        { id: OTHER, status: "DRAFT", ...window },
+      ],
+      createdSlices: [
+        {
+          id: "ba-new-kit-1",
+          bookingId: BOOKING,
+          assetId: POOL,
+          assetKitId: "ak-new",
+        },
+        {
+          id: "ba-new-kit-2",
+          bookingId: OTHER,
+          assetId: POOL,
+          assetKitId: "ak-new",
+        },
+      ],
+    });
+
+    await seedKitRowsForNewKitSlices(tx, {
+      organizationId: ORG,
+      kitSlices: [
+        { bookingId: BOOKING, assetId: POOL, assetKitId: "ak-new" },
+        { bookingId: OTHER, assetId: POOL, assetKitId: "ak-new" },
+      ],
+      adoptionEnabled: true,
+      now: NOW,
+    });
+
+    const plan = writtenPlan();
+    expect(upsert(plan, "ba-standalone-1", "UNPLACED")).toMatchObject({
+      quantity: 7,
+    });
+    expect(upsert(plan, "ba-standalone-2", "UNPLACED")).toMatchObject({
+      quantity: 7,
+    });
+    expect(
+      plan.upsertRows.filter((r) => r.kind === "UNASSIGNED" && r.quantity > 0)
+    ).toEqual([]);
   });
 
   it("sends no query for no new kit slices", async () => {

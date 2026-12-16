@@ -109,6 +109,17 @@ describe("selectPoolSourceCell", () => {
     ).toBeNull();
   });
 
+  it("shows a pool with no placements whose Unplaced units fall short", () => {
+    const shortUnplaced = { ...UNPLACED, short: true };
+    expect(
+      selectPoolSourceCell({
+        ...base,
+        hasPlacements: false,
+        summary: { parts: [shortUnplaced], mode: "AUTO" },
+      })
+    ).toEqual({ parts: [shortUnplaced] });
+  });
+
   it("shows Unplaced for a pool placed only through kits", () => {
     // The row's Location cell would name the kit's location, which these
     // loose units do not come from; the caller counts kit-driven placements.

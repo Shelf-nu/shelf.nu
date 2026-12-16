@@ -882,20 +882,24 @@ export async function writeSourcePlan(
     });
   }
 
-  // 10. Modes, one update per distinct change.
+  // 10. Modes, one update per distinct change. Each slice the plan names
+  // gets its final mode (the last entry wins), the one validated above.
   const now = new Date();
   const modeBatches = new Map<
     string,
     { mode: SourceAllocationMode; stamp: boolean; ids: string[] }
   >();
-  for (const m of plan.setModes) {
-    const current = sliceById.get(m.bookingAssetId);
-    if (!current) continue;
-    const stamp = m.mode !== "LEGACY" && current.sourcesConvertedAt === null;
-    if (current.sourceAllocation === m.mode && !stamp) continue;
-    const batchKey = `${m.mode}|${stamp}`;
-    const batch = modeBatches.get(batchKey) ?? { mode: m.mode, stamp, ids: [] };
-    batch.ids.push(m.bookingAssetId);
+  for (const bookingAssetId of new Set(
+    plan.setModes.map((m) => m.bookingAssetId)
+  )) {
+    const current = sliceById.get(bookingAssetId);
+    const mode = finalMode.get(bookingAssetId);
+    if (!current || !mode) continue;
+    const stamp = mode !== "LEGACY" && current.sourcesConvertedAt === null;
+    if (current.sourceAllocation === mode && !stamp) continue;
+    const batchKey = `${mode}|${stamp}`;
+    const batch = modeBatches.get(batchKey) ?? { mode, stamp, ids: [] };
+    batch.ids.push(bookingAssetId);
     modeBatches.set(batchKey, batch);
   }
   for (const batch of modeBatches.values()) {

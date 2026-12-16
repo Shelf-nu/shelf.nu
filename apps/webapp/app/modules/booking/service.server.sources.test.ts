@@ -29,8 +29,13 @@ import { accessFor } from "@helpers/role-access";
 
 import { CheckoutIntentEnum } from "~/components/booking/checkout-dialog";
 import { db } from "~/database/db.server";
+import { lockAssetsForArchiveGuard } from "~/modules/asset/archive-lock.server";
 import type * as availabilityModule from "~/modules/asset/availability.server";
 import { getAssetAvailabilityBatch } from "~/modules/asset/availability.server";
+import {
+  attributeDispositionsByBookingAsset,
+  checkoutSessionsToLogsByAsset,
+} from "~/modules/booking/checkout-attribution";
 import { lockEveryAssetForQuantityUpdate } from "~/modules/consumption-log/quantity-lock.server";
 import type * as envModule from "~/utils/env";
 import { ShelfError } from "~/utils/error";
@@ -266,6 +271,9 @@ vitest.mock("~/database/db.server", () => {
       partialBookingCheckout: {
         create: vitest.fn().mockResolvedValue({}),
         findMany: vitest.fn().mockResolvedValue([]),
+        // why: removing a slice names the untagged entries of the booking's
+        // check-out sessions in place.
+        update: vitest.fn().mockResolvedValue({}),
       },
       bookingSettings: { findUnique: vitest.fn().mockResolvedValue(null) },
     },
@@ -1091,6 +1099,30 @@ describe("checkoutBooking source admission", () => {
     expect(firstCallOrder(lockEveryAssetForQuantityUpdate)).toBeLessThan(
       firstCallOrder(admitWindowChange)
     );
+  });
+
+  it("takes the pool locks in the ordered serviceability pass, before the quantity lock and the admission", async () => {
+    stageBooking(BookingStatus.DRAFT);
+    stagePool();
+    const tx = openTx();
+    vitest
+      .mocked(tx.booking.update)
+      .mockResolvedValue({ id: BOOKING_ID } as never);
+
+    await checkout();
+
+    // The pass's one sorted asset statement holds the pool row too, so the
+    // quantity lock and the admission only re-take rows already held.
+    expect(lockAssetsForArchiveGuard).toHaveBeenCalledWith(
+      tx,
+      expect.arrayContaining(["qt-1"]),
+      ORG_ID
+    );
+    const passOrder = firstCallOrder(lockAssetsForArchiveGuard);
+    expect(passOrder).toBeLessThan(
+      firstCallOrder(lockEveryAssetForQuantityUpdate)
+    );
+    expect(passOrder).toBeLessThan(firstCallOrder(admitWindowChange));
   });
 
   it("admits a draft's early check-out over the window it writes", async () => {
@@ -2146,6 +2178,101 @@ describe("removeAssets", () => {
     expect(admitWindowChange).not.toHaveBeenCalled();
     expect(allocateNewSlices).not.toHaveBeenCalled();
     expect(resizeSlices).not.toHaveBeenCalled();
+  });
+
+  it("names an untagged check-out entry before removing a converted group's slice, so the kit slice still has its units to go", async () => {
+    store.assetTypes = { "qt-1": "QUANTITY_TRACKED" };
+    store.lockedStatus = BookingStatus.ONGOING;
+    store.slices = [
+      {
+        id: "ba-standalone",
+        assetId: "qt-1",
+        assetKitId: null,
+        quantity: 2,
+        checkedOutAt: new Date("2026-01-01T10:00:00.000Z"),
+        checkedInAt: null,
+        checkedOutQuantity: 1,
+        sourceAllocation: "AUTO",
+      },
+      {
+        id: "ba-kit",
+        assetId: "qt-1",
+        assetKitId: "ak-1",
+        quantity: 1,
+        checkedOutAt: null,
+        checkedInAt: null,
+        sourceAllocation: "KIT",
+      },
+    ];
+    vitest.mocked(db.booking.findUniqueOrThrow).mockResolvedValue({
+      status: BookingStatus.ONGOING,
+      name: "Booking",
+    } as never);
+    // why: one earlier scan session took 1 unit of the pool, untagged (a
+    // phone claim names no slice); the greedy fill credits it to the
+    // standalone slice.
+    const untaggedSession = {
+      id: "pbc-1",
+      assetIds: ["qt-1"],
+      quantities: [1],
+      bookingAssetIds: [] as string[],
+    };
+    vitest
+      .mocked(db.partialBookingCheckout.findMany)
+      .mockResolvedValueOnce([untaggedSession] as never);
+    // why: the removal reads each deleted slice's asset type to pick the
+    // pools it names records for; the shared fake leaves the type out.
+    vitest.mocked(db.bookingAsset.findMany).mockImplementation(((args: {
+      where?: Record<string, unknown>;
+    }) =>
+      fakeSliceFindMany(args).then((rows) =>
+        rows.map((row) => ({
+          ...row,
+          asset: { ...row.asset, type: store.assetTypes[row.assetId] },
+        }))
+      )) as never);
+    const tx = openTx();
+
+    await removeAssets({
+      booking: { id: BOOKING_ID, assetIds: ["qt-1"] },
+      firstName: "Test",
+      lastName: "User",
+      displayName: null,
+      userId: "user-1",
+      standaloneAssetIds: ["qt-1"],
+      organizationId: ORG_ID,
+    });
+
+    // The entry now names the standalone slice it was credited to.
+    expect(tx.partialBookingCheckout.update).toHaveBeenCalledTimes(1);
+    const [[{ data: named }]] = vitest.mocked(tx.partialBookingCheckout.update)
+      .mock.calls as unknown as Array<
+      [
+        {
+          data: {
+            assetIds: string[];
+            quantities: number[];
+            bookingAssetIds: string[];
+          };
+        },
+      ]
+    >;
+    expect(named.bookingAssetIds).toEqual(["ba-standalone"]);
+    // With the standalone slice gone, the kit slice still has its 1 unit to
+    // check out: the named entry is not credited to it.
+    const kitRow = { id: "ba-kit", quantity: 1, assetKitId: "ak-1" };
+    const credited = attributeDispositionsByBookingAsset({
+      bookingAssetRows: [kitRow],
+      consumptionLogs:
+        checkoutSessionsToLogsByAsset(
+          [{ id: untaggedSession.id, ...named }],
+          () => true
+        ).get("qt-1") ?? [],
+    });
+    expect(kitRow.quantity - (credited.get("ba-kit") ?? 0)).toBe(1);
+    // A converted group's disposition logs stay whole: they are not read
+    // for naming.
+    expect(tx.consumptionLog.findMany).not.toHaveBeenCalled();
   });
 
   it("refuses when the booking left a removable status before the lock", async () => {

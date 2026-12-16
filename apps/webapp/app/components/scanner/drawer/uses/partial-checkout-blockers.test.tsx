@@ -118,6 +118,7 @@ function build(
     assetsInKitsBookedElsewhere = [],
     shortSourceAssetIds = [],
     pickedSourceAssetIds = [],
+    omittedAssetIds = [],
     // Members m1 and m2 are booked through kit k1; a1 and a2 stand alone.
     sliceKits = {
       a1: [null],
@@ -135,6 +136,7 @@ function build(
     assetsInKitsBookedElsewhere?: string[];
     shortSourceAssetIds?: string[];
     pickedSourceAssetIds?: string[];
+    omittedAssetIds?: string[];
   } = {}
 ): PartialCheckoutBlockers & {
   removeAssetsFromList: ReturnType<typeof vi.fn>;
@@ -155,6 +157,7 @@ function build(
       assetsInKitsBookedElsewhere: new Set(assetsInKitsBookedElsewhere),
       shortSourceAssetIds: new Set(shortSourceAssetIds),
       pickedSourceAssetIds: new Set(pickedSourceAssetIds),
+      omittedAssetIds: new Set(omittedAssetIds),
       removeAssetsFromList,
       removeItemsFromList,
     }),
@@ -261,6 +264,30 @@ describe("buildPartialCheckoutBlockers", () => {
       }
     );
     expect(activeIds(built)).toEqual([]);
+  });
+
+  it("short-source: a short pool the form leaves out of the submission does not block", () => {
+    const built = build(
+      { qrPool: assetItem({ id: "a1", type: "QUANTITY_TRACKED" } as never) },
+      {
+        remainingByAssetId: { a1: 5 },
+        shortSourceAssetIds: ["a1"],
+        omittedAssetIds: ["a1"],
+      }
+    );
+    expect(activeIds(built)).toEqual([]);
+  });
+
+  it("short-source: leaving another pool out of the submission keeps a short pool blocked", () => {
+    const built = build(
+      { qrPool: assetItem({ id: "a1", type: "QUANTITY_TRACKED" } as never) },
+      {
+        remainingByAssetId: { a1: 5 },
+        shortSourceAssetIds: ["a1"],
+        omittedAssetIds: ["a2"],
+      }
+    );
+    expect(activeIds(built)).toEqual(["short-source"]);
   });
 
   it("short-source: a pick for another pool leaves a short pool blocked", () => {

@@ -277,6 +277,7 @@ function createFakeClient(fixture: {
       findMany: vitest.fn(
         ({
           where,
+          select,
         }: {
           where: {
             assetId?: ScalarFilter;
@@ -284,6 +285,7 @@ function createFakeClient(fixture: {
             assetKitId?: null;
             booking?: { status?: ScalarFilter; organizationId?: string };
           };
+          select?: { sourceAllocation?: boolean };
         }) =>
           bookingAssetRows
             .filter((row) => {
@@ -316,7 +318,12 @@ function createFakeClient(fixture: {
               assetKitId: row.assetKitId,
               checkedOutQuantity: row.checkedOutQuantity,
               checkedOutAt: row.checkedOutAt,
-              sourceAllocation: row.sourceAllocation,
+              // Returned only when selected, like Prisma: a read that stops
+              // selecting the mode sees every slice as LEGACY and the parity
+              // check below catches it.
+              ...(select?.sourceAllocation
+                ? { sourceAllocation: row.sourceAllocation }
+                : {}),
               // Neither formula under test reads `booking.from`/`.to` for the
               // checked-out computation (that's only consulted by the
               // `reserved` side of `getAssetAvailabilityBatch`, which this
@@ -1092,6 +1099,43 @@ describe("a converted group nets its disposition shares, not its raw logs", () =
     expect(batch?.checkedOut).toBe(real);
     expect(batch?.physicalAvailable).toBe(24);
   });
+
+  it.each([
+    // Only standalone units come off the physical shelf figure.
+    ["standalone", null, "AUTO" as const, 25],
+    ["kit", "ak-1", "KIT" as const, 30],
+  ])(
+    "agree that a %s slice raised while out has only its sent units out",
+    async (_, assetKitId, sourceAllocation, physicalAvailable) => {
+      // Booked 5, all 5 sent with the Check out button (no session), then
+      // raised to 8: the 3 new units are pending, still on the shelf.
+      const client = createFakeClient({
+        bookingAssets: [
+          {
+            id: "s-raised",
+            assetId: "a1",
+            bookingId: "b1",
+            quantity: 8,
+            assetKitId,
+            checkedOutQuantity: 5,
+            stamped: true,
+            sourceAllocation,
+          },
+        ],
+        bookings: [
+          { id: "b1", status: BookingStatus.ONGOING, organizationId: ORG_ID },
+        ],
+        sessions: [],
+        assets: [{ id: "a1", quantity: 30 }],
+      });
+
+      const { real, batch } = await bothFor(client, "a1");
+
+      expect(real).toBe(5);
+      expect(batch?.checkedOut).toBe(real);
+      expect(batch?.physicalAvailable).toBe(physicalAvailable);
+    }
+  );
 
   it("issues no share read for a LEGACY-only batch", async () => {
     const client = createFakeClient({

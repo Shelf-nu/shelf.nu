@@ -188,6 +188,7 @@ export async function computeCheckedOutByBookingForAsset(
       assetKitId: string | null;
       checkedOutAt: Date | null;
       checkedOutQuantity: number;
+      sourceAllocation: BookingSourceAllocation | null;
     }>
   >();
   /**
@@ -205,6 +206,7 @@ export async function computeCheckedOutByBookingForAsset(
       assetKitId: slice.assetKitId,
       checkedOutAt: slice.checkedOutAt ?? null,
       checkedOutQuantity: slice.checkedOutQuantity ?? 0,
+      sourceAllocation: slice.sourceAllocation ?? null,
     };
     const list = slicesByBooking.get(slice.bookingId);
     if (list) {

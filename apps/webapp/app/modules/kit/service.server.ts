@@ -6705,6 +6705,42 @@ export async function bulkUpdateKitLocation({
   }
 }
 
+/**
+ * Writes `BookingAsset.quantity` of converted kit slices whose KIT rows
+ * {@link resizeKitSourceRows} just resized, by slice id, one write per
+ * distinct quantity.
+ *
+ * By id, never through a booking status filter: the resize already decided
+ * these slices, and a status filter decides again. A booking archived or
+ * cancelled in between would leave its KIT row resized and its slice not,
+ * and the deferred source contract check would roll back the whole kit edit.
+ *
+ * @param tx - The caller's transaction, the one that resized the KIT rows
+ * @param quantityBySliceId - The quantity each resized slice ends with, as
+ *   `resizeKitSourceRows` returns it
+ * @returns The ids written, for the caller to leave out of any status
+ *   filtered write that follows
+ */
+async function writeResizedKitSliceQuantities(
+  tx: KitLocationTxClient,
+  quantityBySliceId: Map<string, number>
+): Promise<string[]> {
+  const sliceIdsByQuantity = new Map<number, string[]>();
+  for (const [sliceId, quantity] of quantityBySliceId) {
+    sliceIdsByQuantity.set(quantity, [
+      ...(sliceIdsByQuantity.get(quantity) ?? []),
+      sliceId,
+    ]);
+  }
+  for (const [quantity, sliceIds] of sliceIdsByQuantity) {
+    await tx.bookingAsset.updateMany({
+      where: { id: { in: sliceIds } },
+      data: { quantity },
+    });
+  }
+  return [...quantityBySliceId.keys()];
+}
+
 export async function updateKitAssets({
   kitId,
   organizationId,
@@ -7634,6 +7670,8 @@ export async function updateKitAssets({
         const akIdsWithNewQty = [...newQtyByAk.entries()]
           .filter(([, q]) => q != null)
           .map(([id]) => id);
+        /** Converted slices written by id below, out of the status write. */
+        let resizedSliceIds: string[] = [];
         if (akIdsWithNewQty.length > 0) {
           type DrivenRow = {
             id: string;
@@ -7706,7 +7744,7 @@ export async function updateKitAssets({
             }
           }
           if (convertedRows.length > 0) {
-            const { refused } = await resizeKitSourceRows(tx, {
+            const { refused, quantities } = await resizeKitSourceRows(tx, {
               organizationId,
               slices: convertedRows.flatMap((row) => {
                 const newQty = newQtyOf(row);
@@ -7740,15 +7778,24 @@ export async function updateKitAssets({
                 shouldBeCaptured: false,
               });
             }
+            resizedSliceIds = await writeResizedKitSliceQuantities(
+              tx,
+              quantities
+            );
           }
         }
 
+        // LEGACY slices follow the kit through the booking status filter;
+        // the converted ones were written by id above.
         for (const [akId, newQty] of newQtyByAk) {
           if (newQty == null) continue;
           await tx.bookingAsset.updateMany({
             where: {
               assetKitId: akId,
               booking: { status: { in: KIT_PROPAGATION_STATUSES } },
+              ...(resizedSliceIds.length > 0
+                ? { id: { notIn: resizedSliceIds } }
+                : {}),
             },
             data: { quantity: newQty },
           });
@@ -8588,22 +8635,63 @@ export async function updateKitAssets({
                * read under the kit lock, the same set the rows and
                * `propagatedEvents` were built from.
                */
-              const stampable = assetsToPropagate.flatMap((a) => {
+              const stampableAssetKitIds = assetsToPropagate.flatMap((a) => {
                 const ak = akByAssetId.get(a.id);
-                return ak
-                  ? [
-                      {
-                        assetId: a.id,
-                        assetKitId: ak.id,
-                        // The same reading `createMany` above wrote the row
-                        // with, so the count it receives matches what it booked.
-                        quantity: ak.quantity ?? 1,
-                      },
-                    ]
-                  : [];
+                return ak ? [ak.id] : [];
               });
 
-              if (stampable.length > 0) {
+              /**
+               * The new kit slices that still have to leave, read before any
+               * write and under the booking locks above, so nothing that sends
+               * a slice out can commit between this read and the writes below.
+               *
+               * The membership has committed before this transaction opens,
+               * so a scan of the kit can land in between: it adds the kit's
+               * new slice itself and sends it out. That slice is not
+               * departing here. Stamping it again would move its
+               * `checkedOutAt`/`checkedOutById`, and dispatching its units
+               * again would overbook a converted group (rolling back this
+               * propagation for every booking) or record a LEGACY slice's
+               * source twice. So a slice qualifies only while `checkedOutAt`
+               * is NULL, and departs with the units it has not sent yet.
+               *
+               * Keyed on the `AssetKit` ids the membership write created,
+               * never on `assetId`: a member can hold a standalone slice on
+               * the same booking alongside its kit-driven one (the two partial
+               * uniques allow exactly that), and the standalone one did not go
+               * out with this kit. Scoped to `eligibleBookingIds`, so a
+               * booking this kit never left (one still in planning, or one
+               * that is live for a different kit's sake) keeps an unmarked
+               * slice. `BookingAsset` carries no organization column; tenancy
+               * comes from both keys: the booking ids from this kit's own
+               * org-scoped slices, the assetKit ids from the org-scoped
+               * membership write above.
+               */
+              const departingKitSlices =
+                stampableAssetKitIds.length > 0
+                  ? (
+                      await tx.bookingAsset.findMany({
+                        where: {
+                          bookingId: { in: eligibleBookingIds },
+                          assetKitId: { in: stampableAssetKitIds },
+                          checkedOutAt: null,
+                        },
+                        select: {
+                          id: true,
+                          bookingId: true,
+                          assetId: true,
+                          quantity: true,
+                          checkedOutQuantity: true,
+                        },
+                      })
+                    ).flatMap((slice) => {
+                      const units = slice.quantity - slice.checkedOutQuantity;
+                      return units > 0 ? [{ ...slice, units }] : [];
+                    })
+                  : [];
+              const departingSliceIds = departingKitSlices.map((s) => s.id);
+
+              if (departingKitSlices.length > 0) {
                 /**
                  * Status and slice marker are written together, in the SAME
                  * transaction as the count they rest on.
@@ -8613,7 +8701,7 @@ export async function updateKitAssets({
                  * ON, and that is what the check-in guard reads to decide
                  * eligibility. A member handed the status without the marker
                  * is refused at the scanner with "Cannot check in assets that
-                 * were never checked out" — every path that sends an asset out
+                 * were never checked out". Every path that sends an asset out
                  * maintains both, per
                  * `.claude/rules/booking-checkout-is-recorded-per-slice.md`.
                  *
@@ -8623,77 +8711,34 @@ export async function updateKitAssets({
                  */
                 await tx.asset.updateMany({
                   where: {
-                    id: { in: stampable.map((s) => s.assetId) },
+                    id: {
+                      in: [
+                        ...new Set(departingKitSlices.map((s) => s.assetId)),
+                      ],
+                    },
                     organizationId,
                   },
                   data: { status: AssetStatus.CHECKED_OUT },
                 });
 
-                /**
-                 * Keyed on the `AssetKit` ids the membership write just
-                 * created, never on `assetId`: a member can hold a standalone
-                 * slice on the same booking alongside its kit-driven one (the
-                 * two partial uniques allow exactly that), and the standalone
-                 * one did not go out with this kit. Those ids are new, so the
-                 * only rows they reach are the ones `createMany` wrote above.
-                 *
-                 * Scoped to `eligibleBookingIds`, so a booking this kit never
-                 * left — one still in planning, or one that is live for a
-                 * different kit's sake — keeps an unmarked slice.
-                 */
+                // Only the slices read above as still to leave; tenancy as
+                // for that read.
                 await tx.bookingAsset.updateMany({
-                  // `BookingAsset` carries no organization column; tenancy here
-                  // comes from both keys — the booking ids from this kit's own
-                  // org-scoped slices, the assetKit ids from the org-scoped
-                  // membership write above.
-                  where: {
-                    bookingId: { in: eligibleBookingIds },
-                    assetKitId: { in: stampable.map((s) => s.assetKitId) },
-                  },
+                  where: { id: { in: departingSliceIds } },
                   data: { checkedOutAt: new Date(), checkedOutById: userId },
                 });
 
                 /**
-                 * Size those departures. A member joining a kit that is already
-                 * out goes out whole, so its count is its full booked quantity.
-                 *
-                 * Grouped by quantity because `updateMany`'s `data` takes
-                 * literals only and cannot name another column on the row. Same
-                 * keys as the marker above, so a slice gets a count exactly when
-                 * it got a marker — a marker without one leaves a departure
-                 * nothing can size.
+                 * Each departing kit slice goes out with its kit, before its
+                 * counter is set to its full booked quantity. In a converted
+                 * group a pool member's slice dispatches from its KIT row, so
+                 * the rows' `dispatchedTotal` keeps summing to
+                 * `checkedOutQuantity`; a LEGACY slice records the kit's
+                 * location while its counter still reads what it read before
+                 * (see `dispatchCheckoutSources`). LEGACY groups never convert
+                 * here: adding a member is not a check-out of the booking's
+                 * other units.
                  */
-                const assetKitIdsByQuantity = new Map<number, string[]>();
-                for (const s of stampable) {
-                  const ids = assetKitIdsByQuantity.get(s.quantity);
-                  if (ids) {
-                    ids.push(s.assetKitId);
-                  } else {
-                    assetKitIdsByQuantity.set(s.quantity, [s.assetKitId]);
-                  }
-                }
-                /**
-                 * Each new kit slice goes out with its kit, before its counter
-                 * is set to the same units. In a converted group a pool
-                 * member's slice dispatches from its KIT row, so the rows'
-                 * `dispatchedTotal` keeps summing to `checkedOutQuantity`; a
-                 * LEGACY slice records the kit's location while its counter
-                 * still reads 0 (see `dispatchCheckoutSources`). LEGACY groups
-                 * never convert here: adding a member is not a check-out of
-                 * the booking's other units.
-                 */
-                const departingKitSlices = await tx.bookingAsset.findMany({
-                  where: {
-                    bookingId: { in: eligibleBookingIds },
-                    assetKitId: { in: stampable.map((s) => s.assetKitId) },
-                  },
-                  select: {
-                    id: true,
-                    bookingId: true,
-                    assetId: true,
-                    quantity: true,
-                  },
-                });
                 const poolAssetIds = new Set(
                   assetsToPropagate
                     .filter((a) => a.type === AssetType.QUANTITY_TRACKED)
@@ -8706,13 +8751,16 @@ export async function updateKitAssets({
                 ) {
                   await recordCheckoutSourceLocations(tx, {
                     organizationId,
-                    sliceIds: departingKitSlices.map((slice) => slice.id),
+                    sliceIds: departingSliceIds,
                   });
                 } else {
+                  const departingBookingIds = [
+                    ...new Set(departingKitSlices.map((s) => s.bookingId)),
+                  ];
                   // One window read for the bookings, then one dispatch per
                   // booking (the bookings holding this kit: few).
                   const windows = await tx.booking.findMany({
-                    where: { id: { in: eligibleBookingIds }, organizationId },
+                    where: { id: { in: departingBookingIds }, organizationId },
                     select: { id: true, from: true, to: true },
                     orderBy: { id: "asc" },
                   });
@@ -8725,7 +8773,7 @@ export async function updateKitAssets({
                         .map((slice) => ({
                           sliceId: slice.id,
                           assetId: slice.assetId,
-                          units: slice.quantity,
+                          units: slice.units,
                         })),
                       poolAssetIds,
                       window: { from: booking.from, to: booking.to },
@@ -8734,14 +8782,26 @@ export async function updateKitAssets({
                   }
                 }
 
-                for (const [quantity, assetKitIds] of assetKitIdsByQuantity) {
+                /**
+                 * Size those departures: a member joining a kit that is
+                 * already out goes out whole, so its counter reads its full
+                 * booked quantity. Grouped by quantity because `updateMany`'s
+                 * `data` takes literals only and cannot name another column on
+                 * the row. Same slice ids as the marker above, so a slice gets
+                 * a count exactly when it got a marker.
+                 */
+                const sliceIdsByQuantity = new Map<number, string[]>();
+                for (const slice of departingKitSlices) {
+                  const ids = sliceIdsByQuantity.get(slice.quantity);
+                  if (ids) {
+                    ids.push(slice.id);
+                  } else {
+                    sliceIdsByQuantity.set(slice.quantity, [slice.id]);
+                  }
+                }
+                for (const [quantity, sliceIds] of sliceIdsByQuantity) {
                   await tx.bookingAsset.updateMany({
-                    // Same two keys as the marker write above, and tenancy comes
-                    // from them the same way.
-                    where: {
-                      bookingId: { in: eligibleBookingIds },
-                      assetKitId: { in: assetKitIds },
-                    },
+                    where: { id: { in: sliceIds } },
                     data: { checkedOutQuantity: quantity },
                   });
                 }
@@ -9590,34 +9650,23 @@ export async function moveAssetKitUnits(
           belowOut: "clamp",
         }
       );
-      // Converted slices clamped to a quantity other than the destination's
-      // get their own write, grouped by that quantity; every other active
-      // slice on the destination takes `dest.quantity`.
-      const clampedSliceIdsByQuantity = new Map<number, string[]>();
-      for (const [sliceId, sliceQuantity] of destQuantityBySliceId) {
-        if (sliceQuantity === dest.quantity) continue;
-        clampedSliceIdsByQuantity.set(sliceQuantity, [
-          ...(clampedSliceIdsByQuantity.get(sliceQuantity) ?? []),
-          sliceId,
-        ]);
-      }
-      const clampedSliceIds = [...clampedSliceIdsByQuantity.values()].flat();
+      // Converted slices are written by id with the quantity their KIT row
+      // ended with, grouped by that quantity; every other active slice on
+      // the destination (LEGACY) takes `dest.quantity`.
+      const resizedSliceIds = await writeResizedKitSliceQuantities(
+        tx,
+        destQuantityBySliceId
+      );
       await tx.bookingAsset.updateMany({
         where: {
           assetKitId: dest.id,
           booking: { status: { in: KIT_PROPAGATION_STATUSES } },
-          ...(clampedSliceIds.length > 0
-            ? { id: { notIn: clampedSliceIds } }
+          ...(resizedSliceIds.length > 0
+            ? { id: { notIn: resizedSliceIds } }
             : {}),
         },
         data: { quantity: dest.quantity },
       });
-      for (const [sliceQuantity, sliceIds] of clampedSliceIdsByQuantity) {
-        await tx.bookingAsset.updateMany({
-          where: { id: { in: sliceIds } },
-          data: { quantity: sliceQuantity },
-        });
-      }
 
       // 11. Paired ASSET_KIT_CHANGED events. `moveCorrelationId` lets
       //     reports rebuild the move from the two halves.

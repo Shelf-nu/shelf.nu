@@ -58,6 +58,11 @@ export type QtyBookingAssetRow = {
   checkedOutAt: Date | string | null;
   /** Cumulative units the slice has sent out. */
   checkedOutQuantity: number | null;
+  /**
+   * `BookingAsset.sourceAllocation`. A converted slice's departures are its
+   * counter alone (see `computeDepartedUnitsBySlice`); absent reads as LEGACY.
+   */
+  sourceAllocation?: string | null;
 };
 
 /** A `ConsumptionLog` row recorded against the booking. */

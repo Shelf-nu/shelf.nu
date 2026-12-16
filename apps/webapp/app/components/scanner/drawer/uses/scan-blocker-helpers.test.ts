@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   findAssetScansCoveredByKits,
+  resolvePendingQtySliceForAssetScan,
   sliceKitIdsByAssetId,
 } from "./scan-blocker-helpers";
 
@@ -55,5 +56,75 @@ describe("findAssetScansCoveredByKits", () => {
         sliceKitIdsByAssetId: new Map(),
       })
     ).toEqual([]);
+  });
+});
+
+describe("resolvePendingQtySliceForAssetScan", () => {
+  const slice = (
+    bookingAssetId: string,
+    kitId: string | null,
+    remaining: number,
+    id = "pencils"
+  ) => ({
+    kind: "QUANTITY_TRACKED" as const,
+    id,
+    bookingAssetId,
+    kitId,
+    remaining,
+  });
+
+  it("picks the standalone slice even when the kit slice is listed first", () => {
+    const expected = [slice("ba-kit", "kit-a", 3), slice("ba-own", null, 2)];
+
+    expect(
+      resolvePendingQtySliceForAssetScan("pencils", expected)?.bookingAssetId
+    ).toBe("ba-own");
+  });
+
+  it("leaves the slice of a scanned kit to that kit's scan", () => {
+    const expected = [
+      slice("ba-kit-a", "kit-a", 3),
+      slice("ba-kit-b", "kit-b", 1),
+    ];
+
+    expect(
+      resolvePendingQtySliceForAssetScan(
+        "pencils",
+        expected,
+        new Set(["kit-a"])
+      )?.bookingAssetId
+    ).toBe("ba-kit-b");
+  });
+
+  it("falls back to the first pending slice when every one is a scanned kit's", () => {
+    const expected = [slice("ba-kit-a", "kit-a", 3)];
+
+    expect(
+      resolvePendingQtySliceForAssetScan(
+        "pencils",
+        expected,
+        new Set(["kit-a"])
+      )?.bookingAssetId
+    ).toBe("ba-kit-a");
+  });
+
+  it("skips slices with nothing left and slices of other assets", () => {
+    const expected = [
+      slice("ba-own-done", null, 0),
+      slice("ba-other", null, 4, "camera"),
+      slice("ba-kit", "kit-a", 2),
+    ];
+
+    expect(
+      resolvePendingQtySliceForAssetScan("pencils", expected)?.bookingAssetId
+    ).toBe("ba-kit");
+  });
+
+  it("returns undefined for an individual asset", () => {
+    expect(
+      resolvePendingQtySliceForAssetScan("camera", [
+        { kind: "INDIVIDUAL", id: "camera", bookingAssetId: "ba-1" },
+      ])
+    ).toBeUndefined();
   });
 });

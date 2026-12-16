@@ -39,7 +39,11 @@
  */
 
 import { BookingStatus, Prisma } from "@prisma/client";
-import { pendingOf, sourceKey } from "@shelf/quantity-control";
+import {
+  ACTIVE_BOOKING_STATUSES,
+  pendingOf,
+  sourceKey,
+} from "@shelf/quantity-control";
 import type { SourceRowState } from "@shelf/quantity-control";
 
 import { BOOKING_SOURCES_ENABLED } from "~/utils/env";
@@ -78,6 +82,15 @@ export const KIT_PROPAGATION_STATUSES: BookingStatus[] = [
   BookingStatus.ONGOING,
   BookingStatus.OVERDUE,
 ];
+
+/**
+ * Statuses whose planned loose units hold stock. A DRAFT follows the kit
+ * (`KIT_PROPAGATION_STATUSES`) but holds nothing, so units planned for a
+ * draft never reduce what a later booking of the same call can be given.
+ */
+const HOLDING_STATUSES: ReadonlySet<string> = new Set<string>(
+  ACTIVE_BOOKING_STATUSES
+);
 
 /** Modes of a converted slice; anything else (LEGACY, unread) is legacy. */
 const CONVERTED_MODES: ReadonlySet<string> = new Set(["KIT", "AUTO", "MANUAL"]);
@@ -371,7 +384,8 @@ function plannedLooseIncrease(group: WorkingGroup): Map<string, number> {
 
 /**
  * Records the loose units a planned session added, so the next booking's
- * session in the same call does not hand them out again.
+ * session in the same call does not hand them out again. Call it only for a
+ * booking that holds stock (`HOLDING_STATUSES`): a draft's units hold nothing.
  *
  * @param session - The planned session of one booking
  * @param window - That booking's allocation window
@@ -699,7 +713,9 @@ export async function detachKitSliceSources(
         convertedSliceIds.add(kit.id);
       }
     }
-    if (active) recordPlannedLooseHolds(session, window, planned);
+    if (active && HOLDING_STATUSES.has(booking.status)) {
+      recordPlannedLooseHolds(session, window, planned);
+    }
 
     const sessionPlan = buildSessionPlan(session);
     plan.upsertRows.push(...sessionPlan.upsertRows);
@@ -860,7 +876,9 @@ export async function seedKitRowsForNewKitSlices(
     // Conversion seeds pending units on standalone slices; the kit change is
     // not the booking's choice, so they are placed without refusing.
     await allocateSessionPending(tx, session, "involuntary");
-    if (active) recordPlannedLooseHolds(session, window, planned);
+    if (active && HOLDING_STATUSES.has(booking.status)) {
+      recordPlannedLooseHolds(session, window, planned);
+    }
 
     for (const assetId of assetIds) {
       const group = session.groups.get(groupMapKey({ bookingId, assetId }));
