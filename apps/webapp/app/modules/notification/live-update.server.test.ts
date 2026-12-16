@@ -150,11 +150,21 @@ describe("publishNotificationsChangedToMany", () => {
   });
 
   it("is for each listed person and nobody else", () => {
-    const payload = { senderId: "a", recipientUserIds: ["a", "b"] };
+    const payload = {
+      type: NOTIFICATIONS_CHANGED_TYPE,
+      senderId: "a",
+      recipientUserIds: ["a", "b"],
+    };
     expect(isPayloadFor(payload, "a")).toBe(true);
     expect(isPayloadFor(payload, "b")).toBe(true);
     expect(isPayloadFor(payload, "c")).toBe(false);
     expect(isPayloadFor({ senderId: "c" }, "c")).toBe(true);
+  });
+
+  it("sends a toast to its sender only, whatever list it carries", () => {
+    const toast = { senderId: "a", recipientUserIds: ["b"], title: "Hi" };
+    expect(isPayloadFor(toast, "a")).toBe(true);
+    expect(isPayloadFor(toast, "b")).toBe(false);
   });
 });
 

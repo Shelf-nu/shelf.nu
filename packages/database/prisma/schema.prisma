@@ -2528,6 +2528,7 @@ model RoleMention {
 
   createdAt DateTime @default(now())
 
+  @@index([authorUserId])
   @@index([bookingId])
 }
 

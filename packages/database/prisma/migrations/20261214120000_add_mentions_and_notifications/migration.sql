@@ -78,6 +78,7 @@ CREATE UNIQUE INDEX "Notification_dedupeKey_key" ON "Notification"("dedupeKey");
 CREATE INDEX "Notification_mentionId_idx" ON "Notification"("mentionId");
 CREATE INDEX "Notification_recipientUserId_organizationId_createdAt_idx" ON "Notification"("recipientUserId", "organizationId", "createdAt");
 CREATE INDEX "RoleMention_bookingId_idx" ON "RoleMention"("bookingId");
+CREATE INDEX "RoleMention_authorUserId_idx" ON "RoleMention"("authorUserId");
 
 -- AddForeignKey
 ALTER TABLE "Notification" ADD CONSTRAINT "Notification_mentionId_fkey" FOREIGN KEY ("mentionId") REFERENCES "Mention"("id") ON DELETE CASCADE ON UPDATE CASCADE;

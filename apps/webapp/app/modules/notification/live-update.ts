@@ -76,8 +76,10 @@ export type UnreadNotificationCount = {
 };
 
 /**
- * Whether a bus payload is for a person: they are its `senderId`, or they are
- * in its `recipientUserIds`. The stream sends a payload only to its people.
+ * Whether a bus payload is for a person: they are its `senderId`, or, for a
+ * "notifications changed" signal only, they are in its `recipientUserIds`.
+ * Any other payload, such as a toast, goes to its `senderId` alone, whatever
+ * list it carries. The stream sends a payload only to its people.
  *
  * @param payload - A parsed bus payload
  * @param userId - The signed-in person the stream is for
@@ -89,6 +91,7 @@ export function isPayloadFor(
 ): boolean {
   if (payload.senderId === userId) return true;
   return (
+    isNotificationsChangedPayload(payload) &&
     Array.isArray(payload.recipientUserIds) &&
     payload.recipientUserIds.includes(userId)
   );
