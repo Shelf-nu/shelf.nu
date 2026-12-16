@@ -19,6 +19,7 @@ import {
   MAX_RECIPIENTS_PER_EMAIL_JOB,
 } from "./mention-email.server";
 import { checkNotificationDelivery, queueMentionJobs } from "./service.server";
+import type * as ServiceModule from "./service.server";
 
 // @vitest-environment node
 
@@ -40,17 +41,19 @@ vi.mock("~/database/db.server", () => ({
 // assertion
 vi.mock("~/emails/mail.server", () => ({ queueEmail: vi.fn() }));
 
-// why: the eligibility check is tested in service.server.test.ts; here each
-// case sets its answer. The name helpers read the membership table, which
-// this file does not model.
-vi.mock("./service.server", () => ({
-  MENTION_EMAIL_DELAY_SECONDS: 600,
-  // The job's shape is tested in service.server.test.ts; here it carries its
-  // arguments so the test can read what was queued.
-  mentionEmailJob: vi.fn((job: object, commentedAt: Date) => ({
-    job,
-    commentedAt,
-  })),
+// why: the job builders are imported by the real service module, which
+// names the queue; pg-boss itself is never reached
+vi.mock("~/utils/scheduler.server", () => ({
+  QueueNames: { mentionQueue: "mention-queue" },
+  scheduler: { insert: vi.fn() },
+}));
+
+// why: queueing writes to pg-boss, so the jobs handed to it are the
+// assertion; the eligibility check is tested in service.server.test.ts and
+// each case here sets its answer; the name helpers read the membership table,
+// which this file does not model. The job builders stay real.
+vi.mock("./service.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof ServiceModule>()),
   queueMentionJobs: vi.fn(() => Promise.resolve(true)),
   checkNotificationDelivery: vi.fn(),
   getMentionNames: vi.fn(() =>
@@ -306,10 +309,14 @@ describe("deliverMentionEmail", () => {
     expect(checkNotificationDelivery).toHaveBeenCalledTimes(
       MAX_RECIPIENTS_PER_EMAIL_JOB
     );
+    // The next run starts now, after the last recipient handled, under a
+    // key of its own so it never merges with this comment's first job.
     const [[next]] = vi.mocked(queueMentionJobs).mock.calls[0];
     expect(next).toMatchObject({
-      job: { ...JOB, afterRecipientUserId: "user-199" },
-      commentedAt: new Date(RUNS.getTime() - 600 * 1000),
+      name: "mention-queue",
+      data: { kind: "email", ...JOB, afterRecipientUserId: "user-199" },
+      startAfter: RUNS,
+      singletonKey: "mention-email:note-1:user-199",
     });
   });
 
