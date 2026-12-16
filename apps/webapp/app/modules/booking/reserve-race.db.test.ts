@@ -10,8 +10,7 @@
  * queue deterministically: a third transaction holds the asset row lock until
  * both requests are waiting on it, then lets them go.
  *
- * Needs a database with every migration applied and nothing else running
- * against it (it counts lock waiters per database), so it is skipped unless
+ * Needs a database with every migration applied, so it is skipped unless
  * `RESERVE_RACE_TEST_DATABASE_URL` is set. It creates its own user and
  * workspace and deletes them at the end:
  *
@@ -137,10 +136,9 @@ describe.skipIf(!DATABASE_URL)("reserve race (real database)", () => {
 
   /**
    * Runs `requests` while another transaction holds the row lock on
-   * `assetId`, and releases the lock only once `requests.length` backends in
-   * this database wait for a row lock (the second waiter queues behind the
-   * first, not behind the holder, so the count is per database; run this
-   * against a database nothing else is using). Every request has then passed
+   * `assetId`, and releases the lock only once `requests.length` backends
+   * wait on it: those the holder blocks, and those queued behind them (a
+   * second waiter for a row queues behind the first, not the holder). Every request has then passed
    * its pre-transaction checks and is queued at the same point, so the order
    * they run in afterwards is the only thing left to chance, and the outcome
    * must not depend on it.
@@ -158,9 +156,12 @@ describe.skipIf(!DATABASE_URL)("reserve race (real database)", () => {
       locked = resolve;
     });
 
+    let holderPid = 0;
     const holder = db.$transaction(
       async (tx) => {
         await tx.$queryRaw`SELECT id FROM "Asset" WHERE id = ${assetId} FOR UPDATE`;
+        [{ pid: holderPid }] = await tx.$queryRaw<[{ pid: number }]>`
+          SELECT pg_backend_pid() AS pid`;
         locked();
         await released;
       },
@@ -173,9 +174,16 @@ describe.skipIf(!DATABASE_URL)("reserve race (real database)", () => {
     const deadline = Date.now() + 20_000;
     for (;;) {
       const [{ waiting }] = await db.$queryRaw<[{ waiting: number }]>`
-        SELECT count(*)::int AS waiting FROM pg_stat_activity
-        WHERE datname = current_database()
-          AND wait_event_type = 'Lock' AND query ILIKE '%FOR UPDATE%'`;
+        WITH behind_holder AS (
+          SELECT pid FROM pg_stat_activity
+          WHERE ${holderPid}::int = ANY(pg_blocking_pids(pid))
+        )
+        SELECT (
+          (SELECT count(*) FROM behind_holder) +
+          (SELECT count(*) FROM pg_stat_activity
+            WHERE pid NOT IN (SELECT pid FROM behind_holder)
+              AND pg_blocking_pids(pid) && ARRAY(SELECT pid FROM behind_holder))
+        )::int AS waiting`;
       if (waiting >= requests.length) break;
       if (Date.now() > deadline) {
         release();
