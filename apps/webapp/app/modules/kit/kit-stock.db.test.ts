@@ -280,8 +280,16 @@ describe.skipIf(!DATABASE_URL)("kit-packed pool stock (real database)", () => {
     expect(ledger.replayStockLedger(rows)).toEqual({ total, byPlace });
   }
 
-  /** A booking holding the kit, checked out through the booking service. */
-  async function checkedOutKitBooking(kitId: string) {
+  /**
+   * A booking holding the kit, reserved and checked out through the booking
+   * service. Returns the pool's slice on it, or null when the kit holds none
+   * of the pool.
+   */
+  async function checkedOutKitBooking(kitId: string, poolId: string) {
+    const window = {
+      from: new Date(Date.now() + 5 * 60_000),
+      to: new Date(Date.now() + 86_400_000),
+    };
     const kitSlices = await bookings.buildKitSlicesForBooking({
       kitIds: [kitId],
       organizationId,
@@ -292,8 +300,8 @@ describe.skipIf(!DATABASE_URL)("kit-packed pool stock (real database)", () => {
         description: null,
         creatorId: userId,
         organizationId,
-        from: new Date(Date.now() - 60_000),
-        to: new Date(Date.now() + 86_400_000),
+        from: window.from,
+        to: window.to,
         custodianTeamMemberId: teamMemberId,
         tags: [],
       },
@@ -304,22 +312,47 @@ describe.skipIf(!DATABASE_URL)("kit-packed pool stock (real database)", () => {
     const organization = await db.organization.findUniqueOrThrow({
       where: { id: organizationId },
     });
+    const access = roleAccess.resolveRoleAccess({
+      roles: ["OWNER"],
+      workspace: organization,
+    });
+    await bookings.reserveBooking({
+      id: created.id,
+      organizationId,
+      ...window,
+      name: `Kit stock booking ${stamp}`,
+      custodianTeamMemberId: teamMemberId,
+      hints,
+      alertsOrgOnReservation: false,
+      actorApprovalSetting: null,
+      tags: [],
+      userId,
+      access,
+    });
     await bookings.checkoutBooking({
       id: created.id,
       organizationId,
       userId,
       hints,
-      access: roleAccess.resolveRoleAccess({
-        roles: ["OWNER"],
-        workspace: organization,
-      }),
+      access,
     });
-    const slice = await db.bookingAsset.findFirstOrThrow({
-      where: { bookingId: created.id },
-      select: { id: true, assetId: true, checkedOutAt: true },
+    const booked = await db.booking.findUniqueOrThrow({
+      where: { id: created.id, organizationId },
+      select: { status: true },
     });
-    expect(slice.checkedOutAt).not.toBeNull();
-    return { bookingId: created.id, sliceId: slice.id };
+    expect(booked.status).toBe("ONGOING");
+    const slice = await db.bookingAsset.findFirst({
+      where: { bookingId: created.id, assetId: poolId },
+      select: { id: true, checkedOutAt: true, checkedOutQuantity: true },
+    });
+    return { bookingId: created.id, slice };
+  }
+
+  /** {@link checkedOutKitBooking} for a kit that holds the pool. */
+  async function checkedOutPoolSlice(kitId: string, poolId: string) {
+    const { bookingId, slice } = await checkedOutKitBooking(kitId, poolId);
+    expect(slice?.checkedOutAt).not.toBeNull();
+    return { bookingId, sliceId: slice!.id };
   }
 
   it("expects and shows the units the manual placements already cover once", async () => {
@@ -382,7 +415,7 @@ describe.skipIf(!DATABASE_URL)("kit-packed pool stock (real database)", () => {
       inKit: 2,
       kitLocationId: loc.van,
     });
-    const { bookingId, sliceId } = await checkedOutKitBooking(kitId);
+    const { bookingId, sliceId } = await checkedOutPoolSlice(kitId, poolId);
 
     await bookings.checkinBooking({
       id: bookingId,
@@ -416,7 +449,7 @@ describe.skipIf(!DATABASE_URL)("kit-packed pool stock (real database)", () => {
       inKit: 2,
       kitLocationId: loc.van,
     });
-    const { bookingId, sliceId } = await checkedOutKitBooking(kitId);
+    const { bookingId, sliceId } = await checkedOutPoolSlice(kitId, poolId);
 
     await bookings.partialCheckinBooking({
       id: bookingId,
@@ -446,7 +479,7 @@ describe.skipIf(!DATABASE_URL)("kit-packed pool stock (real database)", () => {
       inKit: 2,
       kitLocationId: loc.van,
     });
-    const { bookingId, sliceId } = await checkedOutKitBooking(kitId);
+    const { bookingId, sliceId } = await checkedOutPoolSlice(kitId, poolId);
 
     await bookings.checkinBooking({
       id: bookingId,
@@ -466,4 +499,82 @@ describe.skipIf(!DATABASE_URL)("kit-packed pool stock (real database)", () => {
     });
     await expectLedgerMatchesLive(poolId);
   }, 60_000);
+
+  it.each([
+    {
+      shape: "kit units no placement covers",
+      manual: (l: typeof loc) => [{ locationId: l.warehouse, quantity: 8 }],
+    },
+    {
+      shape: "kit units the placements also cover",
+      manual: (l: typeof loc) => [
+        { locationId: l.warehouse, quantity: 8 },
+        { locationId: l.van, quantity: 2 },
+      ],
+    },
+  ])(
+    "sends out none of the pool once every kit unit was used up ($shape)",
+    async ({ manual }) => {
+      // A kit of 2 filters and a bag. One booking uses one filter up and
+      // damages the other; nobody restocks the kit; a second booking takes
+      // the kit out again.
+      const { poolId, kitId } = await packedPool({
+        title: "Filter emptied",
+        quantity: 10,
+        manual: manual(loc),
+        inKit: 2,
+        kitLocationId: loc.van,
+      });
+      const bag = await asset.createAsset({
+        title: "Filter emptied bag",
+        description: null,
+        userId,
+        organizationId,
+        categoryId: null,
+        valuation: null,
+      });
+      await kits.updateKitAssets({
+        kitId,
+        organizationId,
+        userId,
+        assetIds: [bag.id],
+        request: request(),
+        addOnly: true,
+      });
+
+      const first = await checkedOutPoolSlice(kitId, poolId);
+      await bookings.checkinBooking({
+        id: first.bookingId,
+        organizationId,
+        userId,
+        hints,
+        checkins: [
+          {
+            assetId: poolId,
+            bookingAssetId: first.sliceId,
+            consumed: 1,
+            damaged: 1,
+          },
+        ],
+      });
+
+      expect(await stockShape(poolId, kitId)).toMatchObject({
+        total: 8,
+        inKit: 0,
+        kitPlaced: [],
+      });
+      await expectLedgerMatchesLive(poolId);
+
+      const second = await checkedOutKitBooking(kitId, poolId);
+      expect(second.slice).toBeNull();
+      const out = await db.bookingAsset.findMany({
+        where: { bookingId: second.bookingId },
+        select: { assetId: true, checkedOutAt: true },
+      });
+      expect(out).toEqual([
+        { assetId: bag.id, checkedOutAt: expect.any(Date) },
+      ]);
+    },
+    60_000
+  );
 });
