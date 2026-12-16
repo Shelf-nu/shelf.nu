@@ -154,7 +154,8 @@ describe.skipIf(!DATABASE_URL)(
       for (;;) {
         const [{ waiting }] = await db.$queryRaw<[{ waiting: number }]>`
         SELECT count(*)::int AS waiting FROM pg_stat_activity
-        WHERE wait_event_type = 'Lock' AND query ILIKE '%FOR UPDATE%'`;
+        WHERE datname = current_database()
+          AND wait_event_type = 'Lock' AND query ILIKE '%FOR UPDATE%'`;
         if (waiting >= requests.length) break;
         if (Date.now() > deadline) {
           release();
@@ -230,8 +231,9 @@ describe.skipIf(!DATABASE_URL)(
 
       const [single, batch] = await raceOnRowLock(pumpId, [
         () => assign([pumpId], custodians.first),
-        // The batch takes the manifold's lock first (ids are locked in order),
-        // so only order the pump's lock decides is which request wins.
+        // Rows are locked in id order, so the batch may already hold the
+        // manifold's lock while it waits for the pump's. Either request may
+        // win; the assertions below cover both outcomes.
         () => assign([pumpId, manifoldId], custodians.second),
       ]);
 

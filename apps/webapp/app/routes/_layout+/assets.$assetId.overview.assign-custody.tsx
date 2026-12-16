@@ -27,7 +27,7 @@ import {
   assertNotKitMembers,
   refuseKitMembers,
 } from "~/modules/custody/service.server";
-import { hasCustody } from "~/modules/custody/utils";
+import { hasCustody, holderNameForViewer } from "~/modules/custody/utils";
 import { createNote } from "~/modules/note/service.server";
 import { getTeamMember } from "~/modules/team-member/service.server";
 import { USER_NAME_SELECT } from "~/modules/user/fields";
@@ -398,7 +398,8 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
          *
          * `count === 0` means the row was filtered out, so we read only on that
          * failure path to tell the causes apart and name the asset in the
-         * message.
+         * message. The row lock `assertNotKitMembers` took is held, so that
+         * read sees every committed custody row.
          */
         const claimed = await tx.asset.updateMany({
           where: {
@@ -453,17 +454,29 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
             });
           }
 
-          if (blocked?.status === AssetStatus.IN_CUSTODY) {
-            const holder = blocked.custody[0]?.custodian;
-            const mayName =
-              access.custody.seeAll || holder?.user?.id === userId;
+          /**
+           * IN_CUSTODY with no custody row at all means nobody holds it: the
+           * status and the custody rows disagree. Assigning it is how that
+           * state is repaired, so it proceeds as if it were AVAILABLE (its
+           * status is already IN_CUSTODY). An assignment that won a race
+           * always commits its custody row with the status, so it is never
+           * mistaken for this.
+           */
+          const heldByNobody =
+            blocked?.status === AssetStatus.IN_CUSTODY &&
+            blocked.custody.length === 0;
+
+          if (blocked?.status === AssetStatus.IN_CUSTODY && !heldByNobody) {
             throw new ShelfError({
               cause: null,
               title: "Asset is already in custody",
-              message: `"${blocked.title}" is already in the custody of ${
-                (mayName && resolveTeamMemberName(holder)) ||
-                "another team member"
-              }. Release it first to give it to someone else.`,
+              message: `"${
+                blocked.title
+              }" is already in the custody of ${holderNameForViewer({
+                custodian: blocked.custody[0]?.custodian,
+                viewerUserId: userId,
+                canSeeAllCustody: access.custody.seeAll,
+              })}. Release it first to give it to someone else.`,
               additionalData: { userId, assetId, custodianId },
               label: "Assets",
               shouldBeCaptured: false,
@@ -471,17 +484,19 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
             });
           }
 
-          throw new ShelfError({
-            cause: null,
-            title: "Asset is checked out",
-            message: blocked
-              ? `"${blocked.title}" is currently checked out on a booking, so it cannot be given to a custodian. Check the booking in first.`
-              : "This asset could not be found in your workspace.",
-            additionalData: { userId, assetId, custodianId },
-            label: "Assets",
-            shouldBeCaptured: false,
-            status: blocked ? 400 : 404,
-          });
+          if (!heldByNobody) {
+            throw new ShelfError({
+              cause: null,
+              title: "Asset is checked out",
+              message: blocked
+                ? `"${blocked.title}" is currently checked out on a booking, so it cannot be given to a custodian. Check the booking in first.`
+                : "This asset could not be found in your workspace.",
+              additionalData: { userId, assetId, custodianId },
+              label: "Assets",
+              shouldBeCaptured: false,
+              status: blocked ? 400 : 404,
+            });
+          }
         }
 
         // `kitCustodyId: null` — this assign owns only operator-assigned rows.

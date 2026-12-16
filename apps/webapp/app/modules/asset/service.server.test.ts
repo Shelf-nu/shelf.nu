@@ -60,6 +60,7 @@ import { Logger } from "~/utils/logger";
 import { createSignedUrl, parseFileFormData } from "~/utils/storage.server";
 import { resolveAssetIdsForBulkOperation } from "./bulk-operations-helper.server";
 import { bookableListScopeWhere } from "./list-scope.server";
+import type { CustodySearchScope } from "./search-union.server";
 import {
   ASSET_SEARCH_CEILING_MESSAGE,
   MAX_MATCHED_ASSET_SEARCH_IDS,
@@ -7261,9 +7262,33 @@ describe("bulkCheckOutAssets — status guard gates the batch", () => {
   });
 
   it("refuses the batch when an asset was assigned to someone else before the lock", async () => {
-    // why: the pre-check read both assets as AVAILABLE; the re-read under the
-    // row lock (`status: { not: AVAILABLE }`) finds the drill already held,
-    // which is what Postgres returns once a racing assignment has committed.
+    takenUnderLock([
+      {
+        id: "asset-1",
+        title: "Drill",
+        status: "IN_CUSTODY",
+        custody: [{ custodian: { name: "ZZ First Borrower", user: null } }],
+      },
+    ]);
+
+    const caught = await assignBoth();
+
+    expect(caught).toBeInstanceOf(ShelfError);
+    expect((caught as ShelfError).status).toBe(409);
+    expect((caught as ShelfError).message).toBe(
+      '"Drill" was assigned to ZZ First Borrower while this action was in progress. No custody was assigned. Remove it from the list and try again.'
+    );
+    // The stale-custody cleanup would delete the holder's row: never reached.
+    expect(db.custody.deleteMany).not.toHaveBeenCalled();
+    expect(db.custody.createMany).not.toHaveBeenCalled();
+  });
+
+  /**
+   * Answers the under-lock re-read (`status: { not: AVAILABLE }`) with
+   * `taken`, and every other asset read with both assets AVAILABLE, the way
+   * Postgres does once a racing write has committed after the pre-check.
+   */
+  function takenUnderLock(taken: unknown[]) {
     const inService = assetRowsInService([
       {
         id: "asset-1",
@@ -7276,21 +7301,15 @@ describe("bulkCheckOutAssets — status guard gates the batch", () => {
     (db.asset.findMany as ReturnType<typeof vitest.fn>).mockImplementation(
       (args?: { where?: { status?: { not?: string } } }) =>
         args?.where?.status?.not === "AVAILABLE"
-          ? Promise.resolve([
-              {
-                id: "asset-1",
-                title: "Drill",
-                status: "IN_CUSTODY",
-                custody: [
-                  { custodian: { name: "ZZ First Borrower", user: null } },
-                ],
-              },
-            ])
+          ? Promise.resolve(taken)
           : inService(args)
     );
+  }
 
-    const caught = await bulkCheckOutAssets({
-      custodySearchScope: "all",
+  /** Runs a two-asset assignment and returns the refusal it must throw. */
+  function assignBoth(custodySearchScope: CustodySearchScope = "all") {
+    return bulkCheckOutAssets({
+      custodySearchScope,
       lastAuditDateAccess: "hidden",
       bookableScope: null,
       allowedTeamMemberIds: "all" as const,
@@ -7301,15 +7320,80 @@ describe("bulkCheckOutAssets — status guard gates the batch", () => {
       organizationId: "org-1",
       settings: ASSET_INDEX_SETTINGS,
       custodyAssign: "anyone",
-    }).catch((err: unknown) => err);
-
-    expect(caught).toBeInstanceOf(ShelfError);
-    expect((caught as ShelfError).status).toBe(409);
-    expect((caught as ShelfError).message).toBe(
-      '"Drill" was assigned to ZZ First Borrower while this action was in progress. No custody was assigned. Remove it from the list and try again.'
+    }).then(
+      () => {
+        throw new Error("expected the assignment to be refused");
+      },
+      (err: unknown) => err as ShelfError
     );
-    // The stale-custody cleanup would delete the holder's row: never reached.
-    expect(db.custody.deleteMany).not.toHaveBeenCalled();
+  }
+
+  it("does not name another member's custody to a caller who sees only their own", async () => {
+    takenUnderLock([
+      {
+        id: "asset-1",
+        title: "Drill",
+        status: "IN_CUSTODY",
+        custody: [
+          {
+            custodian: {
+              name: "ZZ First Borrower",
+              user: { id: "user-other", firstName: "ZZ", lastName: "First" },
+            },
+          },
+        ],
+      },
+    ]);
+
+    const caught = await assignBoth({ userId: "user-current" });
+
+    expect(caught.message).toBe(
+      '"Drill" was assigned to another team member while this action was in progress. No custody was assigned. Remove it from the list and try again.'
+    );
+  });
+
+  it("names the caller's own custody to a caller who sees only their own", async () => {
+    takenUnderLock([
+      {
+        id: "asset-1",
+        title: "Drill",
+        status: "IN_CUSTODY",
+        custody: [
+          {
+            custodian: {
+              name: "ZZ Me",
+              user: { id: "user-current", firstName: "ZZ", lastName: "Me" },
+            },
+          },
+        ],
+      },
+    ]);
+
+    const caught = await assignBoth({ userId: "user-current" });
+
+    expect(caught.message).toBe(
+      '"Drill" was assigned to ZZ Me while this action was in progress. No custody was assigned. Remove it from the list and try again.'
+    );
+  });
+
+  it("names every taken asset, a checkout included, in one refusal", async () => {
+    takenUnderLock([
+      { id: "asset-1", title: "Drill", status: "CHECKED_OUT", custody: [] },
+      {
+        id: "asset-2",
+        title: "Saw",
+        status: "IN_CUSTODY",
+        custody: [{ custodian: { name: "ZZ First Borrower", user: null } }],
+      },
+    ]);
+
+    const caught = await assignBoth();
+
+    expect(caught.status).toBe(409);
+    expect(caught.message).toBe(
+      '"Drill" was checked out on a booking; "Saw" was assigned to ZZ First Borrower while this action was in progress. No custody was assigned. Remove them from the list and try again.'
+    );
+    expect(caught.additionalData?.assetIds).toEqual(["asset-1", "asset-2"]);
     expect(db.custody.createMany).not.toHaveBeenCalled();
   });
 

@@ -112,7 +112,11 @@ import {
   assertNoKitDerivedCustody,
   assertNotKitMembers,
 } from "~/modules/custody/service.server";
-import { getPrimaryCustody, hasCustody } from "~/modules/custody/utils";
+import {
+  getPrimaryCustody,
+  hasCustody,
+  holderNameForViewer,
+} from "~/modules/custody/utils";
 import {
   createCustomFieldsIfNotExists,
   getActiveCustomFields,
@@ -7799,13 +7803,11 @@ async function assertStillAvailableForCustody(
     if (asset.status === AssetStatus.CHECKED_OUT) {
       return `"${asset.title}" was checked out on a booking`;
     }
-    const custodian = asset.custody[0]?.custodian;
-    const mayName =
-      custodySearchScope === "all" || custodian?.user?.id === userId;
-    const holder = mayName ? resolveTeamMemberName(custodian) : "";
-    return `"${asset.title}" was assigned to ${
-      holder || "another team member"
-    }`;
+    return `"${asset.title}" was assigned to ${holderNameForViewer({
+      custodian: asset.custody[0]?.custodian,
+      viewerUserId: userId,
+      canSeeAllCustody: custodySearchScope === "all",
+    })}`;
   };
 
   throw new ShelfError({
@@ -7844,6 +7846,9 @@ async function assertStillAvailableForCustody(
  *   if any selected asset is not AVAILABLE, or 400 if any selected
  *   individually tracked asset belongs to a kit, is archived or is out of
  *   service (`additionalData.reason` "out-of-service", naming the assets)
+ * @throws {ShelfError} 409 when an asset stopped being AVAILABLE between the
+ *   status read and the row lock (another assignment or a checkout committed
+ *   first). Nothing is written; `additionalData.assetIds` names those assets.
  */
 export async function bulkCheckOutAssets({
   userId,
@@ -8102,21 +8107,14 @@ export async function bulkCheckOutAssets({
       await assertNoKitDerivedCustody(tx, assetIdsToCustody, organizationId);
 
       /**
-       * Updating status of assets to IN_CUSTODY — BEFORE the custody rows.
+       * Updating status of assets to IN_CUSTODY, before the custody rows.
        *
-       * Routed through the shared guard so it cannot disturb `CHECKED_OUT`.
-       * The `assetsNotAvailable` pre-check above already rejects checked-out
-       * assets, but that read happens OUTSIDE this transaction — a checkout
-       * committing in between would be silently overwritten. Guarding the
-       * write closes that window and keeps every custody-driven status write
-       * uniform.
-       *
-       * It runs FIRST because its return count gates everything after it. The
-       * guard skipping a row is not a no-op we can absorb: writing the custody
-       * row, note and CUSTODY_ASSIGNED event anyway would assert in the audit
-       * trail that custody was granted over an asset that is physically out on
-       * a booking. A shortfall means the world moved under the pre-check, so
-       * the whole batch rolls back rather than half-applying.
+       * Routed through the shared guard so it cannot disturb `CHECKED_OUT`,
+       * like every custody-driven status write. The under-lock re-check above
+       * has already refused any asset that is no longer AVAILABLE, so the
+       * count below is a backstop: if it ever falls short, writing the custody
+       * row, note and CUSTODY_ASSIGNED event anyway would record a grant over
+       * an asset that is out on a booking, so the whole batch rolls back.
        *
        * @see {@link file://./custody-status.server.ts}
        */
@@ -8127,11 +8125,9 @@ export async function bulkCheckOutAssets({
         AssetStatus.IN_CUSTODY
       );
 
-      // This is the RACE path only — the common case is caught by the
-      // `assetsNotAvailable` pre-check, which names the offending assets and
-      // reads better. 409 rather than the ShelfError default of 500: the world
-      // moved under a valid request, which is the client's cue to refresh, not
-      // a server fault worth capturing.
+      // Backstop for the guard above. 409 rather than the ShelfError default
+      // of 500: the world moved under a valid request, which is the client's
+      // cue to refresh, not a server fault worth capturing.
       if (statusUpdatedCount !== assetIdsToCustody.length) {
         throw new ShelfError({
           cause: null,

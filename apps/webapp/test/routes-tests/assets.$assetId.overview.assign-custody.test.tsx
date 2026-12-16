@@ -722,6 +722,72 @@ describe("assign-custody — CHECKED_OUT conflict", () => {
     );
   });
 
+  it("names a self-service caller's own custody back to them", async () => {
+    requirePermissionMock.mockResolvedValue({
+      organizationId: TEST_ORG_ID,
+      role: OrganizationRoles.SELF_SERVICE,
+      access: accessFor([OrganizationRoles.SELF_SERVICE]),
+      userOrganizations: [{ organizationId: TEST_ORG_ID }],
+    } as unknown as Awaited<ReturnType<typeof requirePermission>>);
+    // why: a self-service caller may only assign to their own team member.
+    mockGetTeamMember.mockResolvedValue({
+      ...createTeamMember({
+        id: TEST_TEAM_MEMBER_ID,
+        organizationId: TEST_ORG_ID,
+      }),
+      userId: "user-123",
+      user: { id: "user-123", firstName: "Self", lastName: "Service" },
+    });
+    // why: `count: 0`, the row is IN_CUSTODY so the claim matched nothing.
+    dbMocks.asset.updateMany.mockResolvedValue({ count: 0 });
+    // why: the rejection path re-reads the row; the caller holds it.
+    dbMocks.asset.findFirst.mockResolvedValue({
+      title: "Standby Pump",
+      archivedAt: null,
+      status: AssetStatus.IN_CUSTODY,
+      custody: [
+        {
+          custodian: {
+            name: "ZZ Self Service",
+            user: { id: "user-123", firstName: "ZZ", lastName: "Self" },
+          },
+        },
+      ],
+    });
+
+    const response = await postAssignment();
+
+    expect(response.status).toBe(409);
+    expect((await response.json()).error.message).toBe(
+      '"Standby Pump" is already in the custody of ZZ Self. Release it first to give it to someone else.'
+    );
+  });
+
+  it("assigns an asset marked in custody that nobody holds", async () => {
+    // why: `count: 0`, the row's status is IN_CUSTODY, not AVAILABLE.
+    dbMocks.asset.updateMany.mockResolvedValue({ count: 0 });
+    // why: the re-read finds no custody row at all, so nobody holds it.
+    dbMocks.asset.findFirst.mockResolvedValue({
+      title: "Standby Pump",
+      archivedAt: null,
+      status: AssetStatus.IN_CUSTODY,
+      custody: [],
+    });
+
+    const response = await postAssignment();
+
+    expect(response.status).not.toBe(409);
+    expect(dbMocks.asset.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: {
+          custody: {
+            create: { custodian: { connect: { id: TEST_TEAM_MEMBER_ID } } },
+          },
+        },
+      })
+    );
+  });
+
   it("claims the asset atomically rather than reading its status first", async () => {
     // why: `count: 1` means the guard matched and the claim landed.
     dbMocks.asset.updateMany.mockResolvedValue({ count: 1 });
