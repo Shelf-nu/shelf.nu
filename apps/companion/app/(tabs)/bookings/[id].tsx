@@ -34,7 +34,9 @@ import { TagChip } from "@/components/tag-chip";
 import {
   consumeBookingDirty,
   markBookingsListDirty,
+  shouldRefetchBookingOnFocus,
 } from "@/lib/booking-refresh";
+import { assetChangeVersion } from "@/lib/asset-refresh";
 import { Ionicons } from "@expo/vector-icons";
 import {
   api,
@@ -320,6 +322,10 @@ function BookingDetailScreen({ id }: { id: string }) {
   } | null>(null);
 
   const lastFetchedAt = useRef(0);
+  // The asset change version the loaded booking reflects (see
+  // lib/asset-refresh.ts). Recorded only once a load succeeds, so a failed
+  // refetch after an asset change is retried on the next focus.
+  const seenAssetVersion = useRef(assetChangeVersion());
 
   /**
    * Held while a check-in or check-out request runs, so a second tap cannot
@@ -330,8 +336,9 @@ function BookingDetailScreen({ id }: { id: string }) {
 
   const fetchBooking = useCallback(async () => {
     if (!id || !currentOrg) return;
+    const assetVersion = assetChangeVersion();
     const { data, error: fetchErr } = await api.booking(id, currentOrg.id);
-    // Request cancelled (navigation) — ignore
+    // Request cancelled (navigation): ignore
     if (!data && !fetchErr) return;
     if (fetchErr || !data) {
       setError(fetchErr || "Failed to load booking");
@@ -361,6 +368,7 @@ function BookingDetailScreen({ id }: { id: string }) {
       setSelectMode((mode) => (mode === "checkout" ? null : mode));
     }
     lastFetchedAt.current = Date.now();
+    seenAssetVersion.current = assetVersion;
   }, [id, currentOrg]);
 
   /**
@@ -381,14 +389,17 @@ function BookingDetailScreen({ id }: { id: string }) {
     return data?.booking.modelRequests ?? null;
   }, [id, currentOrg]);
 
-  // Stale-while-revalidate: refetch on focus if data is > 60s old — UNLESS
-  // a flow that mutated this booking (e.g. scan-to-add) marked it dirty,
-  // which must bypass the freshness gate.
+  // Stale-while-revalidate on focus. The rules (dirty flag, asset changed
+  // elsewhere, age) live in lib/booking-refresh.ts.
   useFocusEffect(
     useCallback(() => {
-      const mustRefresh = consumeBookingDirty(id);
-      const age = Date.now() - lastFetchedAt.current;
-      if (!mustRefresh && age < 60_000 && booking) return; // fresh enough
+      const refetch = shouldRefetchBookingOnFocus({
+        loaded: booking !== null,
+        dirty: consumeBookingDirty(id),
+        ageMs: Date.now() - lastFetchedAt.current,
+        assetChanged: assetChangeVersion() !== seenAssetVersion.current,
+      });
+      if (!refetch) return;
       setIsLoading(!booking); // show skeleton only on first load
       fetchBooking().finally(() => setIsLoading(false));
     }, [fetchBooking, booking, id])

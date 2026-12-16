@@ -52,3 +52,36 @@ export function consumeBookingsListDirty(): boolean {
   bookingsListDirty = false;
   return true;
 }
+
+/** How long a loaded booking counts as fresh when nothing marked it changed. */
+export const BOOKING_FRESH_MS = 60_000;
+
+/**
+ * Whether the booking detail refetches when it comes back into view.
+ *
+ * It refetches when nothing is loaded yet, when another screen marked this
+ * booking dirty, when any asset changed since the last load (an asset taken
+ * out of service or put back from one of its rows changes what the booking
+ * may do; see `lib/asset-refresh.ts`), or when the data is older than
+ * {@link BOOKING_FRESH_MS}.
+ *
+ * @param args.loaded - Whether a booking is on screen
+ * @param args.dirty - The booking's dirty flag, already consumed
+ * @param args.ageMs - Time since the last successful load
+ * @param args.assetChanged - Whether the asset change version moved since
+ *   the last successful load
+ * @returns True when the screen should refetch
+ */
+export function shouldRefetchBookingOnFocus({
+  loaded,
+  dirty,
+  ageMs,
+  assetChanged,
+}: {
+  loaded: boolean;
+  dirty: boolean;
+  ageMs: number;
+  assetChanged: boolean;
+}): boolean {
+  return !loaded || dirty || assetChanged || ageMs >= BOOKING_FRESH_MS;
+}
