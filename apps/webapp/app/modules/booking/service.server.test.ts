@@ -2771,10 +2771,12 @@ describe("updateBasicBooking", () => {
       // The editor's own concurrent save made themself the custodian between
       // the read and the lock; re-sending the old custodian would hand the
       // draft back to someone else.
-      //@ts-expect-error missing vitest type
-      db.booking.findUniqueOrThrow
-        .mockResolvedValueOnce(snapshot)
-        .mockResolvedValueOnce({ custodianTeamMemberId: "team-member-self" });
+      vitest
+        .mocked(db.booking.findUniqueOrThrow)
+        .mockResolvedValueOnce(snapshot as never)
+        .mockResolvedValueOnce({
+          custodianTeamMemberId: "team-member-self",
+        } as never);
 
       await expect(
         updateBasicBooking({
@@ -2786,10 +2788,12 @@ describe("updateBasicBooking", () => {
     });
 
     it("keeps a custodian the locked draft still has", async () => {
-      //@ts-expect-error missing vitest type
-      db.booking.findUniqueOrThrow
-        .mockResolvedValueOnce(snapshot)
-        .mockResolvedValueOnce({ custodianTeamMemberId: "team-member-2" });
+      vitest
+        .mocked(db.booking.findUniqueOrThrow)
+        .mockResolvedValueOnce(snapshot as never)
+        .mockResolvedValueOnce({
+          custodianTeamMemberId: "team-member-2",
+        } as never);
       //@ts-expect-error missing vitest type
       db.booking.update.mockResolvedValue(mockBookingData);
 
