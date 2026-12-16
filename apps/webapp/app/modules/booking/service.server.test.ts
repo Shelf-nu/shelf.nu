@@ -8177,6 +8177,37 @@ describe("checkoutBooking", () => {
       expect(db.booking.update).not.toHaveBeenCalled();
     });
 
+    it("(b2) blocks a check-out before the start over a reservation between now and the start, and says why", async () => {
+      expect.assertions(2);
+
+      const thisBooking = {
+        ...mockBookingData,
+        status: BookingStatus.RESERVED,
+        bookingAssets: [qtyBookingAssetRow(CAMERA_ID, "Camera", 7, "ba-cam")],
+      };
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue(thisBooking);
+
+      // Another booking holds 5 of the 10 units, ending an hour before this
+      // booking's planned start: no overlap with the stored window, but the
+      // units this check-out takes now would be gone while it runs.
+      mockReservedRows([
+        {
+          assetId: CAMERA_ID,
+          bookingId: "other-booking",
+          quantity: 5,
+          from: new Date(futureFromDate.getTime() - 3 * 60 * 60 * 1000),
+          to: new Date(futureFromDate.getTime() - 60 * 60 * 1000),
+        },
+      ]);
+
+      await expect(checkoutBooking(mockCheckoutParams)).rejects.toThrow(
+        `Some quantity-tracked assets have insufficient availability:\n"Camera": requested 7, only 5 available in this window\nPlease adjust quantities in the booking before checkout. This check-out is before the booking's planned start: the assets would leave now, so bookings before that start count too. Wait until they are free, or remove the conflicted assets.`
+      );
+      expect(db.booking.update).not.toHaveBeenCalled();
+    });
+
     it("(c) aggregates only the truly-insufficient assets when multiple QUANTITY_TRACKED assets are checked out together", async () => {
       expect.assertions(2);
 

@@ -3819,6 +3819,7 @@ async function checkoutBookingWritesWithinTx(
     hasKits,
     from,
     to,
+    plannedFrom,
     checkedOutById,
     sourceLocations,
     hints,
@@ -3826,6 +3827,12 @@ async function checkoutBookingWritesWithinTx(
   }: {
     bookingId: Booking["id"];
     organizationId: Booking["organizationId"];
+    /**
+     * The booking's stored start. When `from` is earlier (a check-out before
+     * the start), a pool refusal says that units reserved before the planned
+     * start count too.
+     */
+    plannedFrom?: Booking["from"];
     /** Acting user's locale and time zone, for the day a pool refusal names. */
     hints?: ClientHint;
     /**
@@ -4072,7 +4079,10 @@ async function checkoutBookingWritesWithinTx(
         label,
         message: `Some quantity-tracked assets have insufficient availability:\n${insufficientQtyWarnings.join(
           "\n"
-        )}\nPlease adjust quantities in the booking before checkout.`,
+        )}\nPlease adjust quantities in the booking before checkout.${earlyCheckoutConflictNote(
+          plannedFrom,
+          from
+        )}`,
         shouldBeCaptured: false,
         status: 400,
       });
@@ -5338,6 +5348,7 @@ export async function checkoutBooking({
           // `checkoutBookingWritesWithinTx`.
           from: checkoutWindow.from,
           to: checkoutWindow.to,
+          plannedFrom: bookingFound.from,
           checkedOutById: userId ?? null,
           sourceLocations,
           hints,
@@ -5850,6 +5861,8 @@ export async function fulfilModelRequestsAndCheckout({
           actorAccess: access,
           hints,
           revealOtherBookings: seesAllBookings,
+          // The scanned items leave with this check-out: judge them from now.
+          departureFrom: conflictFrom,
         });
         // A scanned extra that answers no reservation asks for more than was
         // approved. At check-out there is no later approval to wait for, so
@@ -5934,6 +5947,7 @@ export async function fulfilModelRequestsAndCheckout({
           // `checkoutBookingWritesWithinTx`).
           from: departureStart(bookingFound.from, conflictFrom ?? undefined),
           to: bookingFound.to,
+          plannedFrom: bookingFound.from,
           checkedOutById: userId ?? null,
           sourceLocations,
           hints,
@@ -12599,7 +12613,10 @@ export async function partialCheckoutBooking({
             shouldBeCaptured: false,
             message: `Some quantity-tracked assets have insufficient availability:\n${freeStockShortfalls.join(
               "\n"
-            )}\nThe rest are in custody, in kits, or out on or reserved for other bookings. Release custody, check units in or adjust quantities, then try again.`,
+            )}\nThe rest are in custody, in kits, or out on or reserved for other bookings. Release custody, check units in or adjust quantities, then try again.${earlyCheckoutConflictNote(
+              bookingFound.from,
+              scanFrom
+            )}`,
             additionalData: { bookingId: id, organizationId },
           });
         }
@@ -20680,7 +20697,16 @@ async function addScannedAssetsToBookingWithinTx(
     actorAccess,
     hints,
     revealOtherBookings = false,
+    departureFrom,
   }: {
+    /**
+     * For a caller that checks the booking out in the same transaction: the
+     * instant the assets leave (`departureStart`). The asset and kit conflict
+     * checks of the scanned items then judge the window from it to the
+     * booking's end. Absent for an ordinary add, which judges the stored
+     * window.
+     */
+    departureFrom?: Date | null;
     /** Directly-scanned (standalone) asset IDs — written with `assetKitId = null`. */
     assetIds: Asset["id"][];
     /**
@@ -20993,7 +21019,7 @@ async function addScannedAssetsToBookingWithinTx(
         bookingAssets: {
           ...createBookingConflictConditions({
             currentBookingId: bookingId,
-            fromDate: bookingWindow.from,
+            fromDate: departureFrom ?? bookingWindow.from,
             toDate: bookingWindow.to,
           }),
           select: {
@@ -21045,7 +21071,7 @@ async function addScannedAssetsToBookingWithinTx(
           sourceKitId: null,
         })),
         bookingId,
-        from: bookingWindow.from,
+        from: departureFrom ?? bookingWindow.from,
         to: bookingWindow.to,
         organizationId,
         action: "add to booking",
