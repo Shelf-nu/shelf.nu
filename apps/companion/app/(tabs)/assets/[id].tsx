@@ -4,9 +4,7 @@ import {
   ASSET_QUANTITY_FIGURE_LABELS,
   DELETE_CONSEQUENCE_LABELS,
   isOutOfService,
-  OUT_OF_SERVICE_ACTION_LABELS,
   outOfServiceAssetsRefusal,
-  PUT_BACK_IN_SERVICE_RESULT,
 } from "@shelf/labels";
 import { useMemo, useState } from "react";
 import {
@@ -81,25 +79,19 @@ import { ImageZoomModal } from "@/components/shared/image-zoom-modal";
 import { ArchivedNotice } from "@/components/shared/archived-notice";
 import { AssetStatusBadge } from "@/components/asset-status-badge";
 import { OutOfServiceCard } from "@/components/asset-detail/out-of-service-card";
-import {
-  TakeOutOfServiceSheet,
-  type TakeOutOfServiceInput,
-} from "@/components/asset-detail/take-out-of-service-sheet";
+import { TakeOutOfServiceSheet } from "@/components/asset-detail/take-out-of-service-sheet";
 import { isArchivedAsset } from "@/lib/archived-assets";
 import {
   assetMoreMenu,
   outOfServiceActionFor,
   outOfServiceCard,
-  putBackInServiceConfirmMessage,
   reinstateConfirmMessage,
-  takeOutOfServiceResult,
   type AssetMoreMenuItem,
 } from "@/lib/out-of-service";
-import { sendThenReload } from "@/lib/refresh-on-refusal";
-import { markAssetChanged } from "@/lib/asset-refresh";
 import { isQuantityTracked, formatQuantity } from "@/lib/quantity-format";
 import { useAssetData } from "@/hooks/use-asset-data";
 import { useCustodyActions } from "@/hooks/use-custody-actions";
+import { useServiceActions } from "@/hooks/use-service-actions";
 import { useRoleAccess } from "@/hooks/use-role-access";
 import { mayReleaseAssetCustody } from "@/lib/role-access";
 import { useImageUpload } from "@/hooks/use-image-upload";
@@ -277,8 +269,6 @@ export default function AssetDetailScreen() {
   const [showAdjustSheet, setShowAdjustSheet] = useState(false);
   const [showImageZoom, setShowImageZoom] = useState(false);
   const [isReinstating, setIsReinstating] = useState(false);
-  const [showTakeOutSheet, setShowTakeOutSheet] = useState(false);
-  const [isPuttingBack, setIsPuttingBack] = useState(false);
 
   // Quantity-custody steps (QUANTITY_TRACKED assets only). Non-null values
   // double as the "sheet visible" flag AND carry the pending target, so the
@@ -523,82 +513,14 @@ export default function AssetDetailScreen() {
 
   // ── Out of service ────────────────────────────────
 
-  /**
-   * Sends the take-out from the sheet, which stays open while it runs. On
-   * success the sheet closes, the asset is read again so every part of the
-   * screen shows the new state, and the result says what the take-out left
-   * short. A refusal (400, or 409 when it is already out of service) goes
-   * back to the sheet, which shows the server's sentence, and the asset is
-   * read again behind it: a refusal usually means it changed elsewhere.
-   *
-   * @param input - The reason and the optional expected-back date
-   * @returns The server's refusal, or null once accepted
-   */
-  const performTakeOutOfService = async (
-    input: TakeOutOfServiceInput
-  ): Promise<string | null> => {
-    if (!currentOrg || !asset) return "Something went wrong.";
-    const { data, error: err } = await api.takeOutOfService(currentOrg.id, {
-      assetId: asset.id,
-      reason: input.reason,
-      until: input.until,
-    });
-    // The list skips refetches while its rows are fresh, so it is told the
-    // asset changed, after a refusal too: a refusal usually means it changed
-    // elsewhere.
-    markAssetChanged(asset.id);
-    if (err || !data) {
-      await reloadAsset();
-      return err ?? "Something went wrong.";
-    }
-    setShowTakeOutSheet(false);
-    await reloadAsset();
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    const result = takeOutOfServiceResult(data.modelReservationsShort);
-    Alert.alert(result.title, result.message);
-    return null;
-  };
-
-  // Same action as the web asset page's "Put back in service", behind a
-  // confirm, like Reinstate. A refusal (409 when it is already in service)
-  // reads the asset again, so the card goes away when someone else already
-  // put it back.
-  const handlePutBackInService = () => {
-    if (!asset) return;
-    Alert.alert(
-      `${OUT_OF_SERVICE_ACTION_LABELS.PUT_BACK}?`,
-      putBackInServiceConfirmMessage(asset.title),
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: OUT_OF_SERVICE_ACTION_LABELS.PUT_BACK,
-          onPress: () => void performPutBackInService(),
-        },
-      ]
-    );
-  };
-
-  const performPutBackInService = async () => {
-    if (!currentOrg || !asset) return;
-    setIsPuttingBack(true);
-    const err = await sendThenReload({
-      request: async () => {
-        const response = await api.putBackInService(currentOrg.id, asset.id);
-        markAssetChanged(asset.id);
-        return response;
-      },
-      reload: reloadAsset,
-      onRefused: (message) =>
-        Alert.alert("Couldn't put it back in service", message),
-    });
-    setIsPuttingBack(false);
-    if (err) return;
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    Alert.alert(
-      PUT_BACK_IN_SERVICE_RESULT.title,
-      PUT_BACK_IN_SERVICE_RESULT.message
-    );
-  };
+  // Take out of service and put back: see hooks/use-service-actions.ts.
+  const {
+    showTakeOutSheet,
+    setShowTakeOutSheet,
+    isPuttingBack,
+    performTakeOutOfService,
+    handlePutBackInService,
+  } = useServiceActions({ asset, currentOrg, reloadAsset });
 
   /** Runs the entry picked from the "More" menu (iOS sheet or Android modal). */
   const handleMoreAction = (key: AssetMoreMenuItem["key"]) => {

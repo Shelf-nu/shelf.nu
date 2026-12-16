@@ -1,0 +1,182 @@
+/**
+ * Tests for taking an asset out of service and putting it back from its
+ * detail screen: each action marks the asset changed and reads it again,
+ * after a refusal too, and a refused take-out keeps the sheet open so it can
+ * show the server's sentence.
+ *
+ * Runs under `node --test` with module mocks, so the hook renders in a plain
+ * React test tree without native modules.
+ *
+ * @see {@link file://./use-service-actions.ts}
+ */
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { before, beforeEach, describe, it, mock } from "node:test";
+import { act, createElement } from "react";
+import { create } from "react-test-renderer";
+
+type AlertButton = { text: string; onPress?: () => void };
+
+/** What the screen did, in order. */
+const log: string[] = [];
+/** Every alert the hook showed. */
+const alerts: { title: string; message: string; buttons?: AlertButton[] }[] =
+  [];
+/** How the fake server answers: an error sentence, or null to accept. */
+const server = { refusal: null as string | null };
+
+const lib = (path: string) =>
+  pathToFileURL(join(__dirname, "..", "lib", path)).href;
+
+// why: Alert is a native dialog. The mock records it so a test can press the
+// confirm button and read the refusal.
+mock.module("react-native", {
+  namedExports: {
+    Alert: {
+      alert: (title: string, message: string, buttons?: AlertButton[]) => {
+        alerts.push({ title, message, buttons });
+        if (!buttons) log.push(`alert: ${title}`);
+      },
+    },
+  },
+});
+
+// why: haptics are native; their timing is not under test.
+mock.module("expo-haptics", {
+  namedExports: {
+    impactAsync: () => {},
+    notificationAsync: () => {},
+    ImpactFeedbackStyle: { Light: "light" },
+    NotificationFeedbackType: { Success: "success", Error: "error" },
+  },
+});
+
+// why: the API layer reaches the network through Supabase. The fake answers
+// with the refusal the test sets.
+mock.module(lib("api.ts"), {
+  namedExports: {
+    api: {
+      takeOutOfService: async () => {
+        log.push("request");
+        return server.refusal
+          ? { data: null, error: server.refusal }
+          : { data: { modelReservationsShort: [] }, error: null };
+      },
+      putBackInService: async () => {
+        log.push("request");
+        return server.refusal
+          ? { data: null, error: server.refusal }
+          : { data: { asset: { id: "asset_1" } }, error: null };
+      },
+    },
+  },
+});
+
+// why: the change signal is module state shared by every screen; the fake
+// records when the hook raises it relative to the reload.
+mock.module(lib("asset-refresh.ts"), {
+  namedExports: {
+    markAssetChanged: (id: string) => {
+      log.push(`mark ${id}`);
+    },
+  },
+});
+
+let useServiceActions: typeof import("./use-service-actions").useServiceActions;
+
+before(async () => {
+  ({ useServiceActions } = await import("./use-service-actions"));
+  (
+    globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  ).IS_REACT_ACT_ENVIRONMENT = true;
+});
+
+beforeEach(() => {
+  log.length = 0;
+  alerts.length = 0;
+  server.refusal = null;
+});
+
+/** Renders the hook and exposes its latest result. */
+function renderActions() {
+  const latest: { current: ReturnType<typeof useServiceActions> | null } = {
+    current: null,
+  };
+  function Probe() {
+    latest.current = useServiceActions({
+      asset: { id: "asset_1", title: "ZZ Tripod" },
+      currentOrg: { id: "org_1" },
+      reloadAsset: async () => {
+        log.push("reload");
+      },
+    });
+    return null;
+  }
+  act(() => {
+    create(createElement(Probe));
+  });
+  return latest;
+}
+
+/** Lets pending promise callbacks run. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+describe("taking an asset out of service", () => {
+  it("a refusal returns the server's sentence to the open sheet, marks the asset changed and reloads it", async () => {
+    server.refusal = '"ZZ Tripod" is already out of service.';
+    const actions = renderActions();
+    act(() => actions.current!.setShowTakeOutSheet(true));
+    let returned: string | null = null;
+    await act(async () => {
+      returned = await actions.current!.performTakeOutOfService({
+        reason: "Leg clamp broken",
+        until: null,
+      });
+    });
+    assert.equal(returned, server.refusal);
+    assert.deepEqual(log, ["request", "mark asset_1", "reload"]);
+    assert.equal(actions.current!.showTakeOutSheet, true);
+  });
+
+  it("an accepted take-out closes the sheet, marks the asset changed, reloads and confirms", async () => {
+    const actions = renderActions();
+    act(() => actions.current!.setShowTakeOutSheet(true));
+    await act(async () => {
+      await actions.current!.performTakeOutOfService({
+        reason: "Leg clamp broken",
+        until: null,
+      });
+    });
+    assert.deepEqual(log, [
+      "request",
+      "mark asset_1",
+      "reload",
+      "alert: Asset out of service",
+    ]);
+    assert.equal(actions.current!.showTakeOutSheet, false);
+  });
+});
+
+describe("putting an asset back in service", () => {
+  it("a refusal shows the server's sentence, marks the asset changed, then reloads it", async () => {
+    server.refusal = '"ZZ Tripod" is already in service.';
+    const actions = renderActions();
+    act(() => actions.current!.handlePutBackInService());
+    const confirm = alerts[0].buttons!.find(
+      (b) => b.text === "Put back in service"
+    )!;
+    await act(async () => {
+      confirm.onPress!();
+      await settle();
+    });
+    assert.deepEqual(log, [
+      "request",
+      "mark asset_1",
+      "alert: Couldn't put it back in service",
+      "reload",
+    ]);
+    assert.equal(alerts.at(-1)!.message, server.refusal);
+    assert.equal(actions.current!.isPuttingBack, false);
+  });
+});
