@@ -172,9 +172,10 @@ type DispositionContextValue = {
   /** Map of bookingAssetId → per-slice disposition state. */
   dispositions: DispositionMap;
   /**
-   * Per-slice `remaining` + `consumptionType` coming from the loader,
-   * keyed by `bookingAssetId`. Empty when the booking has no qty-tracked
-   * assets.
+   * Per-slice counts from the loader, keyed by `bookingAssetId`. Empty when
+   * the booking has no qty-tracked assets. `remaining` is what the slice
+   * still has to reconcile; `out` is the units it has out right now, the
+   * most a check-in may claim on it, which seeds and caps the inputs.
    */
   qtyRemainingByBookingAssetId: Record<
     string,
@@ -182,6 +183,7 @@ type DispositionContextValue = {
       booked: number;
       logged: number;
       remaining: number;
+      out: number;
       consumptionType: "ONE_WAY" | "TWO_WAY" | null;
     }
   >;
@@ -443,12 +445,12 @@ export default function PartialCheckinDrawer({
    * CHECKED_OUT to be eligible (a still-Booked asset was never
    * scanned out, so it can't be checked in).
    *
-   * QUANTITY_TRACKED assets: gate on remaining units, NOT
+   * QUANTITY_TRACKED assets: gate on units out, NOT
    * `asset.status`. A QT asset reached via progressive partial
    * checkouts may sit at any unit-level state (partially-out,
    * fully-out, even refreshed-to-zero by an earlier check-in). The
    * authoritative signal is "are there units still outstanding to
-   * check back in?" — i.e. `qtyRemainingByAssetId[asset.id].remaining > 0`.
+   * check back in?", i.e. `qtyRemainingByAssetId[asset.id].out > 0`.
    *
    * Defensive fallback: when the loader didn't ship
    * `qtyRemainingByAssetId` (legacy / pre-Wave-B tests), fall back
@@ -467,7 +469,7 @@ export default function PartialCheckinDrawer({
     }
     const qtyInfo = qtyRemainingByAssetId?.[a.id];
     if (qtyInfo) {
-      return qtyInfo.remaining > 0;
+      return qtyInfo.out > 0;
     }
     return a.status === AssetStatus.CHECKED_OUT;
   };
@@ -522,7 +524,7 @@ export default function PartialCheckinDrawer({
    * SLICES put in play this session — via a real scan resolved to the
    * asset's pending slice, a quick-checkin synthetic entry (keyed by the
    * slice), or a scanned kit covering a kit-driven slice. Only slices
-   * with `remaining > 0` qualify. `qrIdByBookingAssetId` lets blockers map
+   * with units out (`out > 0`) qualify. `qrIdByBookingAssetId` lets blockers map
    * a slice back to the scanned-item key that activated it.
    */
   const { activatedQtyBookingAssetIds, qrIdByBookingAssetId } = useMemo(() => {
@@ -531,7 +533,7 @@ export default function PartialCheckinDrawer({
     const activate = (baId: string | undefined, qrId: string) => {
       if (!baId) return;
       const info = qtyRemainingByBookingAssetId?.[baId];
-      if (!info || info.remaining <= 0) return;
+      if (!info || info.out <= 0) return;
       activated.add(baId);
       if (!qrIdByBaId.has(baId)) qrIdByBaId.set(baId, qrId);
     };
@@ -573,7 +575,7 @@ export default function PartialCheckinDrawer({
    * 1. Drop entries for slices no longer activated (the user removed the
    *    scan via the trash icon) so a re-scan doesn't restore stale typed
    *    values.
-   * 2. Seed newly-activated slices with their remaining quantity so the
+   * 2. Seed newly-activated slices with their units out so the
    *    happy-path is "scan and submit". Existing entries are preserved so
    *    typing isn't lost as other scans arrive.
    *
@@ -600,7 +602,7 @@ export default function PartialCheckinDrawer({
         next = {
           ...next,
           [baId]: {
-            primary: String(info.remaining),
+            primary: String(info.out),
             returned: "",
             lost: "",
             damaged: "",
@@ -656,7 +658,7 @@ export default function PartialCheckinDrawer({
    * INDIVIDUAL: flag when `asset.status !== CHECKED_OUT` — never
    * scanned out, so can't be checked in.
    *
-   * QUANTITY_TRACKED: flag when `qtyRemainingByAssetId[id].remaining <= 0`
+   * QUANTITY_TRACKED: flag when `qtyRemainingByAssetId[id].out <= 0`
    * AND no partial-checkin record exists. Crucially, do NOT consult
    * `asset.status` for QT assets: a partially-out QT asset (e.g. 30
    * of 50 units out) the user wants to top-off-check-in might still
@@ -675,7 +677,7 @@ export default function PartialCheckinDrawer({
       return false;
     const qtyInfo = qtyRemainingByAssetId?.[asset.id];
     if (qtyInfo) {
-      return qtyInfo.remaining <= 0;
+      return qtyInfo.out <= 0;
     }
     return asset.status !== AssetStatus.CHECKED_OUT;
   };
@@ -809,7 +811,7 @@ export default function PartialCheckinDrawer({
 
   /**
    * Also flag over-return: if the entered total exceeds the slice's
-   * remaining count, the server will reject the submission. Surface it
+   * units out, the server will reject the submission. Surface it
    * client-side so the user can fix before hitting submit. Per-slice.
    */
   const overReturnQtyIds = [...activatedQtyBookingAssetIds].filter((baId) => {
@@ -817,8 +819,7 @@ export default function PartialCheckinDrawer({
     if (!info) return false;
     const parsed = parseDispositionState(dispositions[baId]);
     return (
-      parsed.primary + parsed.returned + parsed.lost + parsed.damaged >
-      info.remaining
+      parsed.primary + parsed.returned + parsed.lost + parsed.damaged > info.out
     );
   });
   const qrIdsOfOverReturnQty = overReturnQtyIds
@@ -934,11 +935,11 @@ export default function PartialCheckinDrawer({
           <strong>{`${count} quantity-tracked asset${
             count > 1 ? "s exceed" : " exceeds"
           }`}</strong>{" "}
-          the remaining quantity on this booking.
+          the units out on this booking.
         </>
       ),
       description:
-        "Reduce the entered values to match what's remaining — or remove the scan.",
+        "Reduce the entered values to the units that went out, or remove the scan.",
       onResolve: () => removeItemsFromList(qrIdsOfOverReturnQty),
     },
   ];
@@ -1125,7 +1126,9 @@ export default function PartialCheckinDrawer({
         const parsed = parseDispositionState(dispositions[baId]);
         const sum =
           parsed.primary + parsed.returned + parsed.lost + parsed.damaged;
-        if (slice.remaining > 0 && sum < slice.remaining) {
+        // A slice can take no more than its units out.
+        const out = qtyRemainingByBookingAssetId?.[baId]?.out ?? 0;
+        if (out > 0 && sum < out) {
           scannedWithPending.push({ qrId, asset: slice });
         } else {
           scannedComplete.push({ qrId, kind: "asset" });
@@ -1187,6 +1190,7 @@ export default function PartialCheckinDrawer({
     dispositions,
     scannedAssetIds,
     activatedQtyBookingAssetIds,
+    qtyRemainingByBookingAssetId,
   ]);
 
   /**
@@ -1964,7 +1968,7 @@ export function AssetRow({ asset }: { asset: AssetFromQr }) {
     !!bookingAssetId &&
     isInBooking &&
     !isAlreadyCheckedIn &&
-    qtyInfo.remaining > 0;
+    qtyInfo.out > 0;
 
   return (
     // Mobile: title column + disposition block stack vertically (the
@@ -2042,12 +2046,12 @@ function QuantityDispositionBlock({
   };
   const parsed = parseDispositionState(state);
   const total = parsed.primary + parsed.returned + parsed.lost + parsed.damaged;
-  const pending = Math.max(0, info.remaining - total);
-  const isOverLimit = total > info.remaining;
-  const isFullyReturned = !isOverLimit && parsed.primary === info.remaining;
+  const pending = Math.max(0, info.out - total);
+  const isOverLimit = total > info.out;
+  const isFullyReturned = !isOverLimit && parsed.primary === info.out;
   const isOneWay = info.consumptionType === "ONE_WAY";
   const shortfallVisible =
-    parsed.primary < info.remaining ||
+    parsed.primary < info.out ||
     parsed.returned > 0 ||
     parsed.lost > 0 ||
     parsed.damaged > 0;
@@ -2106,7 +2110,7 @@ function QuantityDispositionBlock({
             type="number"
             {...numberInputWheelGuard}
             min={0}
-            max={info.remaining}
+            max={info.out}
             step={1}
             value={state.primary}
             onChange={(e) =>
@@ -2117,7 +2121,7 @@ function QuantityDispositionBlock({
             className={numInput}
           />
           <span className="text-xs tabular-nums text-gray-500">
-            of {info.remaining}
+            of {info.out}
           </span>
           {isFullyReturned ? (
             <CheckIcon className="size-3.5 text-emerald-500" />
@@ -2141,7 +2145,7 @@ function QuantityDispositionBlock({
                 type="number"
                 {...numberInputWheelGuard}
                 min={0}
-                max={info.remaining}
+                max={info.out}
                 step={1}
                 value={state.returned}
                 onChange={(e) =>
@@ -2159,7 +2163,7 @@ function QuantityDispositionBlock({
               type="number"
               {...numberInputWheelGuard}
               min={0}
-              max={info.remaining}
+              max={info.out}
               step={1}
               value={state.lost}
               onChange={(e) =>
@@ -2176,7 +2180,7 @@ function QuantityDispositionBlock({
               type="number"
               {...numberInputWheelGuard}
               min={0}
-              max={info.remaining}
+              max={info.out}
               step={1}
               value={state.damaged}
               onChange={(e) =>
@@ -2218,8 +2222,8 @@ function ScannedKitQtyMemberRow({ asset }: { asset: QtyExpectedAsset }) {
   const { qtyRemainingByBookingAssetId, recentlyAddedBookingAssetId } =
     useDispositionContext();
   const info = qtyRemainingByBookingAssetId[asset.bookingAssetId] ?? null;
-  // Nothing to reconcile (already fully logged) → no row.
-  if (!info || info.remaining <= 0) return null;
+  // No units out to check in → no row.
+  if (!info || info.out <= 0) return null;
 
   return (
     <Tr key={`scanned-kit-qty-${asset.bookingAssetId}`} skipEntrance>

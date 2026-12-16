@@ -173,6 +173,7 @@ function makeLoaderData(
         booked: number;
         logged: number;
         remaining: number;
+        out: number;
         consumptionType: "ONE_WAY" | "TWO_WAY" | null;
       }
     >;
@@ -207,6 +208,7 @@ function makeLoaderData(
           booked: number;
           logged: number;
           remaining: number;
+          out: number;
           consumptionType: "ONE_WAY" | "TWO_WAY" | null;
         }
       >
@@ -216,6 +218,8 @@ function makeLoaderData(
           booked: a.booked,
           logged: a.logged,
           remaining: a.remaining,
+          // Fixtures model slices whose unreconciled units are all out.
+          out: a.remaining,
           consumptionType: a.consumptionType,
         };
       }
@@ -533,6 +537,34 @@ describe("PartialCheckinDrawer", () => {
     // Substring match — the blocker copy may evolve. We key off the
     // stable phrase about "no quantity entered".
     expect(await screen.findByText(/no quantity entered/i)).toBeInTheDocument();
+  });
+
+  it("offers a slice partly checked out only the units that went out", async () => {
+    // 5 booked, 2 sent: the server refuses a check-in of more than 2.
+    const assets: BookingExpectedAsset[] = [
+      qty({ id: "asset-partly-out", booked: 5, logged: 0, remaining: 5 }),
+    ];
+    const loaderData = makeLoaderData(assets);
+    loaderData.qtyRemainingByBookingAssetId["ba-asset-partly-out"].out = 2;
+    useLoaderDataMock.mockReturnValue(loaderData);
+
+    renderDrawer(seedStore(assets));
+    await userEvent
+      .setup()
+      .click(
+        screen.getByRole("button", { name: /check in without scanning/i })
+      );
+
+    const primaryInput = (await screen.findByLabelText(
+      /returned quantity/i
+    )) as HTMLInputElement;
+    expect(primaryInput.value).toBe("2");
+    expect(primaryInput.max).toBe("2");
+
+    fireEvent.change(primaryInput, { target: { value: "3" } });
+    expect(
+      await screen.findByText(/the units out on this booking/i)
+    ).toBeInTheDocument();
   });
 });
 
