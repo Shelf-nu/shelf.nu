@@ -259,8 +259,11 @@ export const THEME_TOKENS: Record<string, ThemeColor> = {
   muted: { light: "#E5E7EB", dark: "#30363D" },
   /** Focus ring tint. */
   ring: { light: "#EAF2FF", dark: "#1F3A5F" },
-  /** The "shelf" wordmark beside the logo symbol. */
-  "logo-ink": { light: "#252422", dark: "#E6EDF3" },
+  /**
+   * The "shelf" wordmark beside the logo symbol: the official lettering
+   * colours, dark on light pages and white on dark ones.
+   */
+  "logo-ink": { light: "#252422", dark: "#FFFFFF" },
   /**
    * The hover fill of destructive buttons (`hover:bg-danger-hover`), behind a
    * white label. Deep red in both themes: the error scale's 800 shade turns
@@ -312,7 +315,6 @@ export const PHONE_SOURCES: Record<string, string> = {
   surface: "white",
   canvas: "background",
   ink: "foreground",
-  "logo-ink": "foreground",
 };
 
 /**
