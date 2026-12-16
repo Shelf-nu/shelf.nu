@@ -797,3 +797,15 @@ export declare function describeAuditPhoto(
     };
   }
 ): AuditPhotoDescription;
+
+/**
+ * How well one of a person's names matches what an author typed after "@" in
+ * the mention picker. The best match of any term wins. See `index.js`.
+ *
+ * @param terms - The words the person can be found by
+ * @param query - The text typed after "@", spaces included
+ */
+export function matchMentionTerms(
+  terms: readonly string[],
+  query: string
+): "wordStart" | "anywhere" | null;

@@ -93,7 +93,9 @@ describe("notifications tab loader", () => {
           bookings: true,
           audits: true,
           stockAndReminders: true,
+          mentions: true,
         },
+        mentionEmails: true,
         pushAvailable: true,
       })
     );
@@ -127,8 +129,46 @@ describe("notifications tab action", () => {
         bookings: false,
         audits: false,
         stockAndReminders: true,
+        mentions: true,
       },
     });
+  });
+
+  it("saves the mentions push switch", async () => {
+    const result = await submit({ preference: "mentions", enabled: "off" });
+
+    expect(result).toEqual({
+      error: null,
+      preferences: {
+        pushEnabled: true,
+        bookings: true,
+        audits: true,
+        stockAndReminders: true,
+        mentions: false,
+      },
+    });
+  });
+
+  it("saves the mention email switch on its own, leaving the push switches alone", async () => {
+    seedPreferences({ userId: "user-1", bookings: false });
+
+    const result = await submit({
+      preference: "mentionEmails",
+      enabled: "off",
+    });
+
+    expect(result).toEqual({ error: null, mentionEmails: false });
+    expect(pushStore.preferences).toEqual([
+      expect.objectContaining({
+        userId: "user-1",
+        bookings: false,
+        mentions: true,
+        mentionEmails: false,
+      }),
+    ]);
+
+    const reloaded = await loader(createLoaderArgs({ context: ctx }));
+    expect(reloaded).toEqual(expect.objectContaining({ mentionEmails: false }));
   });
 
   it("answers 400 with a field error for an unknown switch and saves nothing", async () => {

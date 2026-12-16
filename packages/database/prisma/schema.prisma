@@ -1255,7 +1255,6 @@ model Organization {
   activityEvents      ActivityEvent[]
   problemReports      ProblemReport[]
 
-
   // Migration flag to track if sequential IDs have been generated for this organization's existing assets
   hasSequentialIdsMigrated Boolean @default(false)
 
@@ -2371,9 +2370,9 @@ model PushToken {
   @@index([userId])
 }
 
-/// A person's push notification switches. A missing row means every switch
-/// is on, so no backfill is needed. The three category columns are named
-/// after `PushCategory` in apps/webapp/app/modules/push/types.ts.
+/// A person's notification switches. A missing row means every switch is on,
+/// so no backfill is needed. The four push category columns are named after
+/// `PushCategory` in apps/webapp/app/modules/push/types.ts.
 model NotificationPreference {
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
   userId String @id
@@ -2382,8 +2381,155 @@ model NotificationPreference {
   bookings          Boolean @default(true)
   audits            Boolean @default(true)
   stockAndReminders Boolean @default(true)
+  mentions          Boolean @default(true)
+
+  // Email, not push: whether mentions in comments are also emailed.
+  mentionEmails Boolean @default(true)
 
   updatedAt DateTime @updatedAt
+}
+
+/// One person mentioned in one comment. Written in the same transaction as the
+/// comment, so a stored mention tag always has its row.
+///
+/// The comment lives in one of four note tables, so exactly one of the four
+/// note links is set and the record column beside it names what the comment is
+/// on. A CHECK constraint enforces both, and one partial unique index per link
+/// keeps a person to one row per comment. All of that is raw SQL in migration
+/// 20261214120000_add_mentions_and_notifications, because Prisma can express
+/// neither.
+model Mention {
+  id String @id @default(cuid())
+
+  // Plain column, no relation: rows leave with the comment they belong to.
+  organizationId String
+
+  // Plain column: a relation on `User` pushes the extended client's generics
+  // past TypeScript's instantiation limit. The foreign key (ON DELETE CASCADE)
+  // is created by hand in the migration.
+  mentionedUserId String
+
+  // Who wrote the comment. Plain column, no relation: kept for the sender
+  // checks and reports after the account is gone.
+  authorUserId String
+
+  // The comment. Exactly one is set. Plain columns, for the same reason as
+  // `mentionedUserId`; each has a hand-written foreign key (ON DELETE CASCADE),
+  // so a mention leaves with its comment.
+  bookingNoteId  String?
+  noteId         String?
+  auditNoteId    String?
+  locationNoteId String?
+
+  // The record the comment is on, for queries. Set together with its link:
+  // bookingId with bookingNoteId, assetId with noteId, auditSessionId with
+  // auditNoteId, locationId with locationNoteId.
+  bookingId      String?
+  assetId        String?
+  auditSessionId String?
+  locationId     String?
+
+  // The role group this person was reached through, when they were reached
+  // only by a role mention (`@Base users`). Null for a person named in the
+  // comment, which wins when both apply.
+  viaRole OrganizationRoles?
+
+  createdAt DateTime @default(now())
+
+  notifications Notification[]
+
+  @@index([mentionedUserId])
+  @@index([organizationId])
+  @@index([bookingId])
+  @@index([assetId])
+  @@index([auditSessionId])
+  @@index([locationId])
+}
+
+/// What a notification tells its recipient about.
+enum NotificationKind {
+  MENTION
+}
+
+/// One thing one person is told: their inbox row, its read state and its send
+/// log in one. Written in the same transaction as what it reports, so it
+/// exists even if the server stops right after.
+///
+/// Each kind points at its own source row through a nullable link
+/// (`mentionId` for MENTION); a CHECK constraint in migration
+/// 20261214120000_add_mentions_and_notifications requires the link its kind
+/// needs. The same migration creates the partial index Prisma cannot express:
+/// unread rows per recipient and workspace.
+model Notification {
+  id   String           @id @default(cuid())
+  kind NotificationKind
+
+  // Plain column, no relation: the inbox reads it joined to the recipient's
+  // current membership.
+  organizationId String
+
+  // Plain column, for the same reason as `Mention.mentionedUserId`. The
+  // foreign key (ON DELETE CASCADE) is created by hand in the migration.
+  recipientUserId String
+
+  // Who caused it. Plain column, no relation, null for system notifications.
+  actorUserId String?
+
+  mention   Mention? @relation(fields: [mentionId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  mentionId String?
+
+  // Makes writing the same notification twice a no-op, e.g. `mention:<id>`.
+  dedupeKey String @unique
+
+  // When the recipient saw it. Null means unread.
+  readAt DateTime?
+
+  // When an email covering this row was handed to the email queue. Set by the
+  // mention email job as its claim, before it queues the email, so two jobs
+  // never email the same row; set back to null when queueing fails.
+  emailQueuedAt DateTime?
+
+  createdAt DateTime @default(now())
+
+  @@index([mentionId])
+  @@index([recipientUserId, organizationId, createdAt])
+}
+
+/// One role group mentioned in one comment (`@Base users`). The comment stores
+/// one tag naming the role, never its members; the fan-out job reads this row
+/// and writes a `Mention` and a `Notification` for each member of the role who
+/// may be told. A partial unique index per note link keeps a role to one row
+/// per comment, and the same CHECK constraints as `Mention` keep exactly one
+/// note link with its record. All of that is raw SQL in migration
+/// 20261214120000_add_mentions_and_notifications.
+model RoleMention {
+  id String @id @default(cuid())
+
+  // Plain column, no relation: rows leave with the comment they belong to.
+  organizationId String
+
+  // Who wrote the comment. Plain column, for the same reason as
+  // `Mention.mentionedUserId`; the foreign key (ON DELETE CASCADE) is created
+  // by hand in the migration.
+  authorUserId String
+
+  // The role the comment mentions.
+  role OrganizationRoles
+
+  // The comment, exactly one set, with the record beside it, as on `Mention`.
+  bookingNoteId  String?
+  noteId         String?
+  auditNoteId    String?
+  locationNoteId String?
+  bookingId      String?
+  assetId        String?
+  auditSessionId String?
+  locationId     String?
+
+  createdAt DateTime @default(now())
+
+  @@index([authorUserId])
+  @@index([bookingId])
 }
 
 model Kit {

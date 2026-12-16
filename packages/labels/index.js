@@ -1443,3 +1443,47 @@ export function describeAuditPhoto(photo, { format, now = new Date() }) {
     detail: sentence.charAt(0).toUpperCase() + sentence.slice(1),
   };
 }
+
+/**
+ * How well one of a person's names matches what an author typed after "@" in
+ * the mention picker: `"wordStart"`, `"anywhere"` or `null`. Shared by the
+ * web and phone pickers so both offer the same people for the same text.
+ *
+ * Every term (display name, first name, last name, both together, username,
+ * the name the workspace knows them by) is lowercased and its spaces
+ * collapsed, then matched; the best match of any term wins. A one-word query
+ * matches a term with a word that starts with it (`wordStart`), or failing
+ * that a term that holds it anywhere. A query that holds a space is a phrase:
+ * the term must hold all of it, in order, at a word start. Its trailing space
+ * counts, so "sam " matches "Sam Example" and not a person named only "Sam":
+ * the text typed after a complete name is the rest of the sentence.
+ *
+ * @param {readonly string[]} terms - The words the person can be found by
+ * @param {string} query - The text typed after "@", spaces included
+ * @returns {"wordStart" | "anywhere" | null}
+ */
+export function matchMentionTerms(terms, query) {
+  const needle = normalizeMentionText(query).trimStart();
+  if (!needle) return "wordStart";
+  let best = null;
+  for (const term of terms) {
+    const name = normalizeMentionText(term).trim();
+    if (!name) continue;
+    if (needle.includes(" ")) {
+      if (name.startsWith(needle) || name.includes(` ${needle}`)) {
+        return "wordStart";
+      }
+      continue;
+    }
+    if (name.split(" ").some((word) => word.startsWith(needle))) {
+      return "wordStart";
+    }
+    if (name.includes(needle)) best = "anywhere";
+  }
+  return best;
+}
+
+/** Lowercases and collapses every run of whitespace to one space. */
+function normalizeMentionText(text) {
+  return String(text).toLocaleLowerCase().replace(/\s+/g, " ");
+}

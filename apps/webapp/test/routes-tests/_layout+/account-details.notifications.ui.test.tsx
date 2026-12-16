@@ -25,6 +25,7 @@ const SAVED = {
   bookings: true,
   audits: false,
   stockAndReminders: true,
+  mentions: true,
 };
 
 /** Keys of every fetcher seen in flight while the tab was mounted. */
@@ -55,6 +56,7 @@ function renderTab(
         error: null,
         title: "Notifications",
         preferences: SAVED,
+        mentionEmails: true,
         pushAvailable,
       }),
       action: async ({ request }) =>
@@ -89,6 +91,37 @@ describe("notifications tab", () => {
         "Push arrives on phones where you are signed in to the Shelf app."
       )
     ).toBeInTheDocument();
+  });
+
+  it("has a push switch for mentions and, on its own card, a switch for mention emails", async () => {
+    const submissions: Record<string, FormDataEntryValue>[] = [];
+    renderTab((submitted) => {
+      submissions.push(submitted);
+      return "preference" in submitted && submitted.preference === "mentions"
+        ? accept()
+        : { error: null, mentionEmails: false };
+    });
+
+    const push = await screen.findByRole("switch", { name: "Mentions" });
+    expect(push).toHaveAttribute("aria-checked", "true");
+    expect(push).toHaveAccessibleDescription(/mentions you in a comment/);
+    const email = screen.getByRole("switch", { name: "Mention emails" });
+    expect(email).toHaveAttribute("aria-checked", "true");
+    expect(email).toHaveAccessibleDescription(/email/i);
+    expect(
+      screen.getByRole("heading", { name: "Email notifications" })
+    ).toBeInTheDocument();
+
+    await userEvent.click(push);
+    await waitFor(() => expect(submissions).toHaveLength(1));
+    await userEvent.click(email);
+
+    await waitFor(() =>
+      expect(submissions).toEqual([
+        { preference: "mentions", enabled: "off" },
+        { preference: "mentionEmails", enabled: "off" },
+      ])
+    );
   });
 
   it("submits only the switch that was flipped", async () => {

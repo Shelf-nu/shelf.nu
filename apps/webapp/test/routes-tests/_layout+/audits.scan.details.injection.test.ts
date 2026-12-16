@@ -162,6 +162,8 @@ import { uploadAuditImage } from "~/modules/audit/image.service.server";
 import { createAuditImageEvidenceNote } from "~/modules/audit/helpers.server";
 import { stripMarkdocDelimiters } from "~/modules/audit/note-content.server";
 import { db } from "~/database/db.server";
+import Markdoc from "@markdoc/markdoc";
+import { buildMentionTag } from "~/utils/mention-markdoc";
 
 /** Context shape the route reads via `context.getSession()` */
 const mockContext = {
@@ -499,5 +501,79 @@ describe("audits.$auditId.scan.$auditAssetId.details action — upload-image inj
     expect(status).toBe(400);
     expect(uploadAuditImage).not.toHaveBeenCalled();
     expect(createAuditImageEvidenceNote).not.toHaveBeenCalled();
+  });
+});
+
+describe("audits.$auditId.scan.$auditAssetId.details action: add-images-to-note strips mention tags", () => {
+  const MENTIONED = "5f0c8a52-3d0e-4a53-9a4e-1f6c2f1f8a01";
+
+  /** Tag names the parser finds in note content, in order. */
+  const tagNamesIn = (content: string) =>
+    [...Markdoc.parse(content).walk()]
+      .filter((node) => node.type === "tag")
+      .map((node) => node.tag);
+
+  /** Runs the action for one stored note and returns the content written. */
+  async function rewrite(storedContent: string): Promise<string> {
+    txNoteOps.findFirst.mockResolvedValue({
+      id: "note-1",
+      content: storedContent,
+    });
+
+    const form = new FormData();
+    form.set("intent", "add-images-to-note");
+    form.set("noteId", "note-1");
+    form.append("images", new File(["d"], "p.jpg", { type: "image/jpeg" }));
+
+    await action({
+      request: new Request(
+        "http://localhost/audits/session-1/scan/audit-asset-1/details",
+        { method: "POST", body: form }
+      ),
+      params: { auditId: "session-1", auditAssetId: "audit-asset-1" },
+      context: { getSession: () => ({ userId: "user-1" }) },
+    } as unknown as Parameters<typeof action>[0]);
+
+    return txNoteOps.updateMany.mock.calls[0][0].data.content;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(requirePermission).mockResolvedValue({
+      organizationId: "org-1",
+      access: accessFor([OrganizationRoles.ADMIN]),
+    } as never);
+    dbNoteOps.findFirst.mockResolvedValue({ id: "note-1" });
+    txNoteOps.updateMany.mockResolvedValue({ count: 1 });
+    vi.mocked(uploadAuditImage).mockResolvedValue({ id: "img-new" } as never);
+    dbAuditSession.findFirst.mockResolvedValue({ status: "ACTIVE" });
+    txQueryRaw.mockResolvedValue([{ status: "ACTIVE" }]);
+  });
+
+  it("strips a mention tag from an audit note when images are appended", async () => {
+    // Audit comments cannot hold mentions, so a tag here was typed into a
+    // note stored before writes were stripped, and must stay inert.
+    const content = await rewrite(
+      `scratched, ${buildMentionTag(MENTIONED)} please check`
+    );
+
+    expect(tagNamesIn(content)).toEqual(["audit_images"]);
+  });
+
+  it("keeps the earlier images through a second rewrite", async () => {
+    const content = await rewrite(
+      `see photos\n\n{% audit_images count=1 ids="img-old" /%}`
+    );
+
+    expect(tagNamesIn(content)).toEqual(["audit_images"]);
+    expect(content).toContain('ids="img-old,img-new"');
+  });
+
+  it("still strips any other tag from the stored body", async () => {
+    const content = await rewrite(
+      `{{% link to="javascript:alert(1)" text="x" /%}} {% mention id="x" extra="1" /%}`
+    );
+
+    expect(tagNamesIn(content)).toEqual(["audit_images"]);
   });
 });

@@ -1,0 +1,355 @@
+/**
+ * Tests for the delayed mention email job: who it emails, what one email
+ * lists, the claim on `emailQueuedAt`, and what it does when queueing fails.
+ *
+ * The job reads the rows as they are when it runs, so every case arranges
+ * what the database holds at that moment and asserts on the email handed to
+ * the email queue. That two jobs running at once never list the same row is
+ * pinned against a real database in `mention-email.server.db.test.ts`.
+ *
+ * @see {@link file://./mention-email.server.ts}
+ */
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { db } from "~/database/db.server";
+import { queueEmail } from "~/emails/mail.server";
+import { HARDCODED_DEFAULT_PREFS } from "~/utils/date-format";
+import { buildMentionTag } from "~/utils/mention-markdoc";
+import {
+  deliverMentionEmail,
+  MAX_RECIPIENTS_PER_EMAIL_JOB,
+} from "./mention-email.server";
+import { checkNotificationDelivery, queueMentionJobs } from "./service.server";
+import type * as ServiceModule from "./service.server";
+
+// @vitest-environment node
+
+// why: no database in unit tests; each case sets what the queries return
+vi.mock("~/database/db.server", () => ({
+  db: {
+    notification: {
+      findMany: vi.fn(),
+      updateMany: vi.fn(),
+      updateManyAndReturn: vi.fn(),
+    },
+    user: { findUnique: vi.fn() },
+    booking: { findFirst: vi.fn() },
+    bookingNote: { findFirst: vi.fn(), findMany: vi.fn() },
+  },
+}));
+
+// why: queueing writes to pg-boss; the email handed to the queue is the
+// assertion
+vi.mock("~/emails/mail.server", () => ({ queueEmail: vi.fn() }));
+
+// why: the job builders are imported by the real service module, which
+// names the queue; pg-boss itself is never reached
+vi.mock("~/utils/scheduler.server", () => ({
+  QueueNames: { mentionQueue: "mention-queue" },
+  scheduler: { insert: vi.fn() },
+}));
+
+// why: queueing writes to pg-boss, so the jobs handed to it are the
+// assertion; the eligibility check is tested in service.server.test.ts and
+// each case here sets its answer; the name helpers read the membership table,
+// which this file does not model. The job builders stay real.
+vi.mock("./service.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof ServiceModule>()),
+  queueMentionJobs: vi.fn(() => Promise.resolve(true)),
+  checkNotificationDelivery: vi.fn(),
+  getMentionNames: vi.fn(() =>
+    Promise.resolve({ "user-author": "Robin Example", "user-other": "Zoe" })
+  ),
+  getMentionNamesForNotes: vi.fn(() =>
+    Promise.resolve({ "user-recipient": "Sam" })
+  ),
+}));
+
+// why: the recipient's date preferences come from the user table
+vi.mock("~/utils/date-format.server", () => ({
+  resolveUserFormatPrefsById: vi.fn(() =>
+    Promise.resolve(HARDCODED_DEFAULT_PREFS)
+  ),
+}));
+
+// why: keep the info lines out of the test output
+vi.mock("~/utils/logger", () => ({
+  Logger: { error: vi.fn(), info: vi.fn(), warn: vi.fn() },
+}));
+
+const ORG = "org-1";
+const JOB = { organizationId: ORG, bookingNoteId: "note-1" };
+const RUNS = new Date("2026-12-01T10:10:00.000Z");
+
+/** An unread, not yet emailed mention of the recipient on the booking. */
+const pending = (
+  id: string,
+  noteId: string,
+  { authorUserId = "user-author", viaRole = null as string | null } = {}
+) => ({
+  id,
+  createdAt: new Date("2026-12-01T10:00:00.000Z"),
+  mention: { authorUserId, bookingNoteId: noteId, viaRole },
+});
+
+/**
+ * The database as the job finds it: the comment's waiting recipients, each
+ * recipient's pending mentions on the booking, and the comments' text.
+ */
+function arrange({
+  waiting = [
+    { recipientUserId: "user-recipient", authorUserId: "user-author" },
+  ],
+  rows = [pending("n-1", "note-1")],
+  claimed,
+}: {
+  waiting?: { recipientUserId: string; authorUserId: string }[];
+  rows?: ReturnType<typeof pending>[];
+  /** The ids the claim gets; all of `rows` by default. */
+  claimed?: string[];
+} = {}) {
+  vi.mocked(db.bookingNote.findFirst).mockResolvedValue({
+    bookingId: "booking-1",
+  } as never);
+  // Reset, so a case that never reached the second read leaves no queued
+  // answer behind for the next case.
+  vi.mocked(db.notification.findMany)
+    .mockReset()
+    .mockResolvedValueOnce(
+      waiting.map(({ recipientUserId, authorUserId }) => ({
+        recipientUserId,
+        mention: { authorUserId },
+      })) as never
+    )
+    .mockResolvedValue(rows as never);
+  vi.mocked(db.notification.updateManyAndReturn).mockResolvedValue(
+    (claimed ?? rows.map(({ id }) => id)).map((id) => ({ id })) as never
+  );
+  vi.mocked(db.notification.updateMany).mockResolvedValue({ count: 1 });
+  vi.mocked(db.user.findUnique).mockResolvedValue({
+    email: "sam@example.com",
+    firstName: "Sam",
+    lastName: "Example",
+    displayName: null,
+  } as never);
+  vi.mocked(db.booking.findFirst).mockResolvedValue({
+    name: "Shoot day",
+    organization: { name: "ZZ Test Workspace", customEmailFooter: null },
+  } as never);
+  vi.mocked(db.bookingNote.findMany).mockResolvedValue([
+    { id: "note-1", content: "first comment", type: "COMMENT" },
+    {
+      id: "note-2",
+      content: `second, for ${buildMentionTag("user-recipient")}`,
+      type: "COMMENT",
+    },
+  ] as never);
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(checkNotificationDelivery).mockResolvedValue({
+    deliver: true,
+    push: true,
+    email: true,
+  });
+  vi.mocked(queueEmail).mockResolvedValue(true);
+});
+
+describe("deliverMentionEmail", () => {
+  it("queues one email listing every unread mention of the person on the booking", async () => {
+    arrange({ rows: [pending("n-1", "note-1"), pending("n-2", "note-2")] });
+
+    expect(await deliverMentionEmail(JOB, RUNS)).toBe(1);
+
+    expect(queueEmail).toHaveBeenCalledTimes(1);
+    const [email] = vi.mocked(queueEmail).mock.calls[0];
+    expect(email.to).toBe("sam@example.com");
+    expect(email.subject).toContain("Shoot day");
+    expect(email.text).toContain("first comment");
+    expect(email.text).toContain("second, for @Sam");
+    // The rows of the whole booking are read, not only this comment's.
+    expect(vi.mocked(db.notification.findMany).mock.calls[1][0]).toMatchObject({
+      where: {
+        organizationId: ORG,
+        recipientUserId: "user-recipient",
+        readAt: null,
+        emailQueuedAt: null,
+        mention: { bookingId: "booking-1" },
+      },
+    });
+  });
+
+  it("claims the rows on emailQueuedAt, only while unread and not yet emailed, before queueing", async () => {
+    arrange();
+
+    await deliverMentionEmail(JOB, RUNS);
+
+    expect(db.notification.updateManyAndReturn).toHaveBeenCalledWith({
+      where: {
+        id: { in: ["n-1"] },
+        organizationId: ORG,
+        readAt: null,
+        emailQueuedAt: null,
+      },
+      data: { emailQueuedAt: RUNS },
+      select: { id: true },
+    });
+    expect(
+      vi.mocked(db.notification.updateManyAndReturn).mock.invocationCallOrder[0]
+    ).toBeLessThan(vi.mocked(queueEmail).mock.invocationCallOrder[0]);
+  });
+
+  it("lists only the rows its claim got, so a row another job took is not emailed twice", async () => {
+    arrange({
+      rows: [pending("n-1", "note-1"), pending("n-2", "note-2")],
+      claimed: ["n-2"],
+    });
+
+    await deliverMentionEmail(JOB, RUNS);
+
+    const [email] = vi.mocked(queueEmail).mock.calls[0];
+    expect(email.text).not.toContain("first comment");
+    expect(email.text).toContain("second, for @Sam");
+  });
+
+  it("sends nothing when another job claimed every row first", async () => {
+    arrange({ claimed: [] });
+
+    expect(await deliverMentionEmail(JOB, RUNS)).toBe(0);
+    expect(queueEmail).not.toHaveBeenCalled();
+  });
+
+  it("says a mention reached them through a role", async () => {
+    arrange({ rows: [pending("n-1", "note-1", { viaRole: "BASE" })] });
+
+    await deliverMentionEmail(JOB, RUNS);
+
+    const [email] = vi.mocked(queueEmail).mock.calls[0];
+    expect(email.text).toContain("Base users");
+  });
+
+  it("skips a person who may no longer read the booking, without claiming anything", async () => {
+    arrange();
+    vi.mocked(checkNotificationDelivery).mockResolvedValue({
+      deliver: false,
+      reason: "notEligible",
+    });
+
+    expect(await deliverMentionEmail(JOB, RUNS)).toBe(0);
+    expect(db.notification.updateManyAndReturn).not.toHaveBeenCalled();
+    expect(queueEmail).not.toHaveBeenCalled();
+  });
+
+  it("skips a person who switched mention emails off", async () => {
+    arrange();
+    vi.mocked(checkNotificationDelivery).mockResolvedValue({
+      deliver: true,
+      push: true,
+      email: false,
+    });
+
+    expect(await deliverMentionEmail(JOB, RUNS)).toBe(0);
+    expect(queueEmail).not.toHaveBeenCalled();
+  });
+
+  it("does nothing when everyone read the comment already", async () => {
+    arrange({ waiting: [] });
+
+    expect(await deliverMentionEmail(JOB, RUNS)).toBe(0);
+    expect(checkNotificationDelivery).not.toHaveBeenCalled();
+  });
+
+  it("does nothing for a deleted comment", async () => {
+    arrange();
+    vi.mocked(db.bookingNote.findFirst).mockResolvedValue(null);
+
+    expect(await deliverMentionEmail(JOB, RUNS)).toBe(0);
+    expect(db.notification.findMany).not.toHaveBeenCalled();
+  });
+
+  it("releases the claim and throws when the email cannot be queued, after emailing the others", async () => {
+    arrange({
+      waiting: [
+        { recipientUserId: "user-recipient", authorUserId: "user-author" },
+        { recipientUserId: "user-other", authorUserId: "user-author" },
+      ],
+    });
+    vi.mocked(queueEmail)
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+
+    await expect(deliverMentionEmail(JOB, RUNS)).rejects.toThrow(
+      "A mention email could not be queued."
+    );
+
+    expect(queueEmail).toHaveBeenCalledTimes(2);
+    expect(db.notification.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ["n-1"] }, organizationId: ORG, emailQueuedAt: RUNS },
+      data: { emailQueuedAt: null },
+    });
+  });
+
+  it("handles at most 200 recipients a run and queues the rest after the last one", async () => {
+    const waiting = Array.from(
+      { length: MAX_RECIPIENTS_PER_EMAIL_JOB + 1 },
+      (_, n) => ({
+        recipientUserId: `user-${String(n).padStart(3, "0")}`,
+        authorUserId: "user-author",
+      })
+    );
+    arrange({ waiting, rows: [] });
+
+    await deliverMentionEmail(JOB, RUNS);
+
+    // The read asks for one more than a run handles, in a stable order.
+    expect(vi.mocked(db.notification.findMany).mock.calls[0][0]).toMatchObject({
+      orderBy: { recipientUserId: "asc" },
+      take: MAX_RECIPIENTS_PER_EMAIL_JOB + 1,
+    });
+    expect(checkNotificationDelivery).toHaveBeenCalledTimes(
+      MAX_RECIPIENTS_PER_EMAIL_JOB
+    );
+    // The next run starts now, after the last recipient handled, under a
+    // key of its own so it never merges with this comment's first job.
+    const [[next]] = vi.mocked(queueMentionJobs).mock.calls[0];
+    expect(next).toMatchObject({
+      name: "mention-queue",
+      data: { kind: "email", ...JOB, afterRecipientUserId: "user-199" },
+      startAfter: RUNS,
+      singletonKey: "mention-email:note-1:user-199",
+    });
+  });
+
+  it("throws, for a retry, when the next run cannot be queued, after handling this run's recipients", async () => {
+    const waiting = Array.from(
+      { length: MAX_RECIPIENTS_PER_EMAIL_JOB + 1 },
+      (_, n) => ({
+        recipientUserId: `user-${String(n).padStart(3, "0")}`,
+        authorUserId: "user-author",
+      })
+    );
+    arrange({ waiting, rows: [] });
+    vi.mocked(queueMentionJobs).mockResolvedValueOnce(false);
+
+    await expect(deliverMentionEmail(JOB, RUNS)).rejects.toThrow(
+      "A mention email could not be queued."
+    );
+    expect(checkNotificationDelivery).toHaveBeenCalledTimes(
+      MAX_RECIPIENTS_PER_EMAIL_JOB
+    );
+  });
+
+  it("starts after the given recipient on a follow-on run", async () => {
+    arrange();
+
+    await deliverMentionEmail(
+      { ...JOB, afterRecipientUserId: "user-199" },
+      RUNS
+    );
+
+    expect(vi.mocked(db.notification.findMany).mock.calls[0][0]).toMatchObject({
+      where: { recipientUserId: { gt: "user-199" } },
+    });
+    expect(queueMentionJobs).not.toHaveBeenCalled();
+  });
+});

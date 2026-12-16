@@ -1,6 +1,9 @@
 import Markdoc from "@markdoc/markdoc";
 import { describe, it, expect } from "vitest";
-import { stripMarkdocDelimiters } from "./markdoc-sanitize";
+import {
+  removeMarkdocDelimiters,
+  stripMarkdocDelimiters,
+} from "./markdoc-sanitize";
 
 /** Tag nodes Markdoc finds in a string — the thing an injection must not produce. */
 const tagsIn = (content: string) =>
@@ -62,5 +65,15 @@ describe("stripMarkdocDelimiters", () => {
 
     expect(tagsIn(payload)).toHaveLength(1); // sanity: the raw payload IS a tag
     expect(tagsIn(stripMarkdocDelimiters(payload))).toHaveLength(0);
+  });
+});
+
+describe("removeMarkdocDelimiters", () => {
+  it("removes delimiters but keeps the whitespace at the edges", () => {
+    expect(removeMarkdocDelimiters("  a {% b %} c  ")).toBe("  a  b  c  ");
+  });
+
+  it("loops until no delimiter is left", () => {
+    expect(tagsIn(removeMarkdocDelimiters('{{% link to="x" /%}}'))).toEqual([]);
   });
 });

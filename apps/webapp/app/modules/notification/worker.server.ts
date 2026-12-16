@@ -1,0 +1,126 @@
+/**
+ * Mention queue worker
+ *
+ * Runs the two jobs on `QueueNames.mentionQueue`:
+ * - `fanOut`: writes a role mention's members' mentions
+ *   ({@link fanOutRoleMention}).
+ * - `email`: the delayed mention email ({@link deliverMentionEmail}).
+ *
+ * A failing job is rethrown so pg-boss retries it within the `retryLimit` set
+ * when it was queued. On its last attempt it is first logged to Sentry with
+ * its ids, so a role mention that reaches nobody, or an email that never
+ * goes, is seen and can be fixed by hand. Nothing sweeps for it.
+ *
+ * @see {@link file://./fan-out.server.ts} the fan-out job
+ * @see {@link file://./mention-email.server.ts} the email job
+ * @see {@link file://../../entry.server.tsx} where the worker is registered
+ */
+import type PgBoss from "pg-boss";
+import { checkExhaustiveSwitch } from "~/utils/check-exhaustive-switch";
+import { ShelfError } from "~/utils/error";
+import { isLastAttempt } from "~/utils/job-retry";
+import { Logger } from "~/utils/logger";
+import { QueueNames, scheduler } from "~/utils/scheduler.server";
+import { fanOutRoleMention } from "./fan-out.server";
+import { deliverMentionEmail } from "./mention-email.server";
+import type { MentionJob } from "./types";
+
+/**
+ * A mention is only useful while fresh, so the worker polls every five
+ * seconds rather than at the scheduler default of five minutes, like the push
+ * worker. `includeMetadata` gives each job its retry count, which is how the
+ * handler knows an attempt is the last.
+ */
+const MENTION_WORKER_OPTIONS = {
+  newJobCheckIntervalSeconds: 5,
+  teamSize: 10,
+  teamConcurrency: 5,
+  includeMetadata: true,
+} as const;
+
+/**
+ * Runs one job's body.
+ *
+ * @param job - The job's data
+ * @throws When the job fails, so pg-boss retries
+ */
+async function runMentionJob(job: MentionJob): Promise<void> {
+  switch (job.kind) {
+    case "fanOut":
+      await fanOutRoleMention(job);
+      return;
+    case "email":
+      await deliverMentionEmail(job);
+      return;
+    default:
+      checkExhaustiveSwitch(job);
+      throw new ShelfError({
+        cause: null,
+        message: "Unknown mention job kind.",
+        additionalData: { kind: String((job as { kind: unknown }).kind) },
+        label: "Notification",
+      });
+  }
+}
+
+/**
+ * The ids a failed job is logged with: enough to find what it was for and
+ * fix it by hand.
+ *
+ * @param job - The job's data
+ * @returns The ids
+ */
+function jobIds(job: MentionJob): Record<string, string | undefined> {
+  return job.kind === "fanOut"
+    ? {
+        kind: job.kind,
+        roleMentionId: job.roleMentionId,
+        organizationId: job.organizationId,
+      }
+    : {
+        kind: job.kind,
+        bookingNoteId: job.bookingNoteId,
+        roleMentionId: job.roleMentionId,
+        organizationId: job.organizationId,
+      };
+}
+
+/**
+ * Handles one pg-boss job: runs it, and when it fails, logs it on its last
+ * attempt and rethrows so pg-boss retries (or, after the last, fails it).
+ *
+ * @param job - The job, with its retry metadata
+ * @throws The job's own failure, always
+ */
+export async function handleMentionJob(
+  job: PgBoss.JobWithMetadata<MentionJob>
+): Promise<void> {
+  try {
+    await runMentionJob(job.data);
+  } catch (cause) {
+    if (isLastAttempt(job)) {
+      Logger.error(
+        new ShelfError({
+          cause,
+          message: "A mention job failed after exhausting all retries.",
+          additionalData: {
+            ...jobIds(job.data),
+            retryCount: job.retrycount,
+            retryLimit: job.retrylimit,
+          },
+          label: "Notification",
+        })
+      );
+    }
+    throw cause;
+  }
+}
+
+/** Registers the mention queue worker. Call once at boot. */
+export async function registerMentionWorkers() {
+  await scheduler.work<MentionJob>(
+    QueueNames.mentionQueue,
+    MENTION_WORKER_OPTIONS,
+    handleMentionJob
+  );
+}
