@@ -216,3 +216,32 @@ export function poolIdsWithNothingOut({
     ),
   ];
 }
+
+/**
+ * Whether a kit member is on the booking for that kit.
+ *
+ * A pool member is, only through a slice the kit holds of it: a pool booked
+ * loose, or through another kit, gives the scanned kit nothing to check in.
+ * Any other member is on the booking when its asset is.
+ *
+ * @param args.assetId - The member asset
+ * @param args.kitId - The scanned kit
+ * @param args.bookingAssetIds - Assets on the booking
+ * @param args.expectedAssets - The drawer's expected list, one entry per slice
+ * @returns True when scanning the kit reaches this member on the booking
+ */
+export function isKitMemberOnBooking({
+  assetId,
+  kitId,
+  bookingAssetIds,
+  expectedAssets,
+}: {
+  assetId: string;
+  kitId: string;
+  bookingAssetIds: ReadonlySet<string>;
+  expectedAssets: ReadonlyArray<BookingExpectedAsset>;
+}): boolean {
+  const slices = poolSlicesOf(expectedAssets, assetId);
+  if (slices.length === 0) return bookingAssetIds.has(assetId);
+  return slices.some((slice) => slice.kitId === kitId);
+}

@@ -97,6 +97,7 @@ import {
   hasUnitsOut,
   isInCheckinBatch,
   isKitMemberCheckedIn,
+  isKitMemberOnBooking,
   poolIdsWithNothingOut,
   resolveScannedPoolSlice,
 } from "./partial-checkin-pools";
@@ -752,10 +753,20 @@ export default function PartialCheckinDrawer({
   // Note: In partial check-in context, we allow individual kit assets to be checked in
   // so we don't create blockers for assets that are part of kits
 
-  // Kit blockers - kits not in this booking
+  // Kits with no member on this booking for them. A pool member counts only
+  // through the kit's own slice, so a kit whose pool is booked loose is not
+  // on the booking: scanning it checks nothing in.
   const kitsNotInBooking = kits
     .filter(
-      (kit) => !kit.assetKits.some((ak) => bookingAssetIds.has(ak.asset.id))
+      (kit) =>
+        !kit.assetKits.some((ak) =>
+          isKitMemberOnBooking({
+            assetId: ak.asset.id,
+            kitId: kit.id,
+            bookingAssetIds,
+            expectedAssets,
+          })
+        )
     )
     .map((kit) => kit.id);
 
@@ -774,7 +785,14 @@ export default function PartialCheckinDrawer({
     .filter((kit) => {
       const kitAssetsInBooking = kit.assetKits
         .map((ak) => ak.asset)
-        .filter((asset) => bookingAssetIds.has(asset.id));
+        .filter((asset) =>
+          isKitMemberOnBooking({
+            assetId: asset.id,
+            kitId: kit.id,
+            bookingAssetIds,
+            expectedAssets,
+          })
+        );
 
       return (
         kitAssetsInBooking.length > 0 &&
@@ -2258,7 +2276,15 @@ export function KitRow({ kit }: { kit: KitFromQr }) {
     booking.bookingAssets.map((ba) => ba.assetId)
   );
   const kitAssets = kit.assetKits.map((ak) => ak.asset);
-  const kitAssetsInBooking = kitAssets.filter((a) => bookingAssetIds.has(a.id));
+  // A pool member is on the booking for this kit only through its own slice.
+  const kitAssetsInBooking = kitAssets.filter((a) =>
+    isKitMemberOnBooking({
+      assetId: a.id,
+      kitId: kit.id,
+      bookingAssetIds,
+      expectedAssets,
+    })
+  );
   const allKitAssetsInBooking = kitAssetsInBooking.length === kitAssets.length;
   const noKitAssetsInBooking = kitAssetsInBooking.length === 0;
 

@@ -878,6 +878,47 @@ describe("PartialCheckinDrawer", () => {
     expect(screen.getByText("Already checked in")).toBeInTheDocument();
     expect(poolIdInput("pool-p")).toBeNull();
   });
+
+  it("blocks a kit scan whose only booked member is a pool booked loose", () => {
+    // Kit B is not on the booking; its pool is, but only as a loose slice.
+    const assets: BookingExpectedAsset[] = [
+      qty({
+        id: "pool-p",
+        bookingAssetId: "ba-loose",
+        booked: 3,
+        remaining: 3,
+      }),
+    ];
+    useLoaderDataMock.mockReturnValue(makeLoaderData(assets));
+    renderDrawer(
+      seedStore(assets, {
+        "qr-kit-b": {
+          type: "kit",
+          codeType: "qr",
+          data: {
+            id: "kit-b",
+            name: "ZZ Other Kit",
+            status: "CHECKED_OUT",
+            mainImage: null,
+            assetKits: [
+              {
+                asset: {
+                  id: "pool-p",
+                  title: "ZZ Pool",
+                  status: AssetStatus.CHECKED_OUT,
+                  type: "QUANTITY_TRACKED",
+                },
+              },
+            ],
+          },
+        },
+      })
+    );
+
+    expect(screen.getByText(/not\s+part of this booking/)).toBeInTheDocument();
+    expect(screen.getByText("Not in this booking")).toBeInTheDocument();
+    expect(poolIdInput("pool-p")).toBeNull();
+  });
 });
 
 /** A real scan of a pool's own code: it names the asset, not a slice. */

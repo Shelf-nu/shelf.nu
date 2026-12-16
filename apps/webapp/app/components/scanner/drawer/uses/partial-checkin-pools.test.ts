@@ -12,6 +12,7 @@ import {
   hasUnitsOut,
   isInCheckinBatch,
   isKitMemberCheckedIn,
+  isKitMemberOnBooking,
   poolIdsWithNothingOut,
   resolveScannedPoolSlice,
 } from "./partial-checkin-pools";
@@ -269,5 +270,33 @@ describe("poolIdsWithNothingOut", () => {
         bookingAssetIds: new Set(),
       })
     ).toEqual([]);
+  });
+});
+
+describe("isKitMemberOnBooking", () => {
+  const bookingAssetIds = new Set(["pool-1", "cam-1"]);
+
+  it("reaches a pool only through the kit's own slice", () => {
+    const args = { assetId: "pool-1", bookingAssetIds };
+    expect(
+      isKitMemberOnBooking({
+        ...args,
+        kitId: "kit-a",
+        expectedAssets: kitBackLooseOut,
+      })
+    ).toBe(true);
+    expect(
+      isKitMemberOnBooking({
+        ...args,
+        kitId: "kit-b",
+        expectedAssets: kitBackLooseOut,
+      })
+    ).toBe(false);
+  });
+
+  it("reaches an individual member when its asset is on the booking", () => {
+    const args = { kitId: "kit-b", bookingAssetIds, expectedAssets: [] };
+    expect(isKitMemberOnBooking({ ...args, assetId: "cam-1" })).toBe(true);
+    expect(isKitMemberOnBooking({ ...args, assetId: "cam-2" })).toBe(false);
   });
 });
