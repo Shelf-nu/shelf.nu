@@ -23,8 +23,10 @@ import { splitFilterParam } from "./filter-param";
 
 /**
  * Most assets one id filter may name. The ids travel in the URL, so the cap
- * keeps a link far below the length a browser or proxy refuses. The server
- * refuses a longer list too: each id is one bound query parameter.
+ * keeps a link far below the length a browser or proxy refuses. The simple
+ * index also refuses a longer list on the server (`readAssetIdFilter` in
+ * `list-where.server.ts`): each id is one bound query parameter. The advanced
+ * index reads `id` as an ordinary column filter and applies no cap of its own.
  */
 export const MAX_ASSET_ID_FILTER_IDS = 100;
 
