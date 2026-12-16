@@ -14,6 +14,7 @@ import type { Prisma } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "~/database/db.server";
 import { CUSTODY_FILTER_REFUSED } from "~/utils/custody-filter";
+import { MAX_ASSET_ID_FILTER_IDS } from "./id-filter";
 import { bookableListScopeWhere } from "./list-scope.server";
 import { getAssetListWhereForSelectAll } from "./list-where.server";
 import { buildLowStockWhere } from "./utils.server";
@@ -63,6 +64,23 @@ describe("getAssetListWhereForSelectAll", () => {
 
     expect(where.organizationId).toBe(ORG);
     expect(andGroups(where)).toContainEqual({ id: { in: ["a1", "a2"] } });
+  });
+
+  it("refuses an id filter that names more assets than the cap", async () => {
+    const tooMany = Array.from(
+      { length: MAX_ASSET_ID_FILTER_IDS + 1 },
+      (_, index) => `a${index}`
+    );
+
+    await expect(
+      getAssetListWhereForSelectAll({
+        custodySearchScope: "all",
+        organizationId: ORG,
+        currentSearchParams: `id=matchesAny:${tooMany.join(",")}`,
+        ...pickerOptions,
+        honorIdFilter: true,
+      })
+    ).rejects.toMatchObject({ status: 400 });
   });
 
   it("ignores an id filter on a list that does not honour it", async () => {

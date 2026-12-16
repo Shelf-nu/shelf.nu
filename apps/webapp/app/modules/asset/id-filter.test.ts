@@ -28,6 +28,18 @@ describe("parseAssetIdFilter", () => {
     expect(parseAssetIdFilter(paramsOf(href))).toEqual(["a1", "a2"]);
   });
 
+  it("asks the index for archived assets too", () => {
+    const href = buildAssetIdFilterHref(["a1"]);
+
+    expect(paramsOf(href).get("archived")).toBe("all");
+  });
+
+  it("reads a repeated id once", () => {
+    expect(
+      parseAssetIdFilter(new URLSearchParams("id=matchesAny:a1,a2,a1"))
+    ).toEqual(["a1", "a2"]);
+  });
+
   it("reads a single id written with `is`", () => {
     expect(parseAssetIdFilter(new URLSearchParams("id=is:a1"))).toEqual(["a1"]);
   });

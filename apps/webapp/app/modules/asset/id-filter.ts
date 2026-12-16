@@ -7,6 +7,11 @@
  * assets, in the asset index" builds its link with {@link buildAssetIdFilterHref},
  * so both modes read the same URL.
  *
+ * The link names exact assets, so it asks for every archive state
+ * (`archived=all`): an archived asset the linking page shows is listed too. The
+ * index reads `archived` only for members who may view archived assets, so the
+ * link never widens what a role sees.
+ *
  * Dependency-free: the link is built in the browser and the filter is read on
  * the server.
  *
@@ -17,8 +22,9 @@
 import { splitFilterParam } from "./filter-param";
 
 /**
- * Most assets one id-filter link may carry. The ids travel in the URL, so the
- * cap keeps the link far below the length a browser or proxy refuses.
+ * Most assets one id filter may name. The ids travel in the URL, so the cap
+ * keeps a link far below the length a browser or proxy refuses. The server
+ * refuses a longer list too: each id is one bound query parameter.
  */
 export const MAX_ASSET_ID_FILTER_IDS = 100;
 
@@ -26,15 +32,17 @@ export const MAX_ASSET_ID_FILTER_IDS = 100;
 const ID_FILTER_OPERATORS = new Set(["is", "matchesAny"]);
 
 /**
- * Builds the asset index URL that lists exactly the given assets.
+ * Builds the asset index URL that lists exactly the given assets, archived
+ * ones included.
  *
  * @param assetIds - The assets to list; callers keep it within
  *   {@link MAX_ASSET_ID_FILTER_IDS}
- * @returns The index href, e.g. `/assets?id=matchesAny%3Aa%2Cb`
+ * @returns The index href, e.g. `/assets?id=matchesAny%3Aa%2Cb&archived=all`
  */
 export function buildAssetIdFilterHref(assetIds: string[]): string {
   const params = new URLSearchParams({
     id: `matchesAny:${assetIds.join(",")}`,
+    archived: "all",
   });
   return `/assets?${params.toString()}`;
 }
@@ -46,7 +54,9 @@ export function buildAssetIdFilterHref(assetIds: string[]): string {
  * @returns The asset ids the list is narrowed to, or `null` when the URL
  *   carries no id filter the simple index reads. An id filter that names no id
  *   (`id=matchesAny:`) returns `[]`, which matches nothing: a filter the reader
- *   applied never widens to the whole list.
+ *   applied never widens to the whole list. Each id appears once. The list is
+ *   not capped here: the server reader refuses one over
+ *   {@link MAX_ASSET_ID_FILTER_IDS}.
  */
 export function parseAssetIdFilter(
   searchParams: URLSearchParams
@@ -57,10 +67,14 @@ export function parseAssetIdFilter(
   const [operator, value] = splitFilterParam(raw);
   if (value === undefined || !ID_FILTER_OPERATORS.has(operator)) return null;
 
-  return value
-    .split(",")
-    .map((id) => id.trim())
-    .filter(Boolean);
+  return [
+    ...new Set(
+      value
+        .split(",")
+        .map((id) => id.trim())
+        .filter(Boolean)
+    ),
+  ];
 }
 
 /** What a "view these assets in the index" control shows. */

@@ -29,7 +29,7 @@ import { CUSTODY_FILTER_REFUSED } from "~/utils/custody-filter";
 import type { ErrorLabel } from "~/utils/error";
 import { ShelfError } from "~/utils/error";
 import { getParamsValues } from "~/utils/list";
-import { parseAssetIdFilter } from "./id-filter";
+import { MAX_ASSET_ID_FILTER_IDS, parseAssetIdFilter } from "./id-filter";
 import { bookableListScopeWhere } from "./list-scope.server";
 import type { BookableListScope } from "./list-scope.server";
 import { resolveAssetSearchIds } from "./search-ids.server";
@@ -496,8 +496,41 @@ export function resolveAssetListFilters({
       : "active",
     lowStockOnly:
       honorLowStockFilter && searchParams.get("lowStockOnly") === "true",
-    assetIds: honorIdFilter ? parseAssetIdFilter(searchParams) : null,
+    assetIds: honorIdFilter ? readAssetIdFilter(searchParams) : null,
   };
+}
+
+/**
+ * Reads the `id` filter of an asset list request and refuses one that names
+ * more assets than {@link MAX_ASSET_ID_FILTER_IDS}.
+ *
+ * The list reaches Prisma as `id: { in: [...] }`, one bound parameter per id,
+ * and arrives from the URL or from a select-all request body, so the cap is
+ * enforced here and not only where links are built. An over-long list is
+ * refused, never cut short: a truncated list would read as the whole answer.
+ *
+ * @param searchParams - The list request's params
+ * @returns The asset ids the list is narrowed to, or `null` without an id filter
+ * @throws {ShelfError} 400 when the filter names more than the cap
+ */
+function readAssetIdFilter(searchParams: URLSearchParams): string[] | null {
+  const assetIds = parseAssetIdFilter(searchParams);
+
+  if (assetIds && assetIds.length > MAX_ASSET_ID_FILTER_IDS) {
+    throw new ShelfError({
+      cause: null,
+      message: `The asset filter names ${assetIds.length} assets. It can name at most ${MAX_ASSET_ID_FILTER_IDS}.`,
+      label: "Assets",
+      status: 400,
+      shouldBeCaptured: false,
+      additionalData: {
+        idCount: assetIds.length,
+        ceiling: MAX_ASSET_ID_FILTER_IDS,
+      },
+    });
+  }
+
+  return assetIds;
 }
 
 /**
