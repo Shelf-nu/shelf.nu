@@ -7,6 +7,7 @@ import {
 } from "react-native";
 import * as Haptics from "expo-haptics";
 import { useReducedMotion } from "@/lib/a11y";
+import { nextSwipeFilterIndex } from "@/lib/swipe-filter-index";
 
 const SWIPE_THRESHOLD = 50;
 const VELOCITY_THRESHOLD = 0.3;
@@ -157,17 +158,13 @@ export function useSwipeFilters(
         const swipedRight = dx > SWIPE_THRESHOLD || vx > VELOCITY_THRESHOLD;
         if (!swipedLeft && !swipedRight) return;
 
-        const count = filterCountRef.current;
         const current = activeIndexRef.current;
-        let next: number;
-
-        if (swipedLeft) {
-          next = current + 1;
-          if (next >= count) next = wrap ? 0 : count - 1;
-        } else {
-          next = current - 1;
-          if (next < 0) next = wrap ? count - 1 : 0;
-        }
+        const next = nextSwipeFilterIndex({
+          current,
+          count: filterCountRef.current,
+          direction: swipedLeft ? "next" : "previous",
+          wrap,
+        });
 
         if (next === current) return;
         triggerRef.current(next, swipedLeft ? -1 : 1);
