@@ -2477,7 +2477,18 @@ export async function findKitsBookedElsewhere(
  * @throws {ShelfError} 400 naming the kits another booking holds
  */
 async function assertKitsNotBookedElsewhere(
-  { action, ...args }: KitsBookedElsewhereArgs & { action: string },
+  {
+    action,
+    plannedFrom,
+    ...args
+  }: KitsBookedElsewhereArgs & {
+    action: string;
+    /**
+     * The booking's stored start, for a check-out: when `from` is earlier
+     * (a check-out before the start), the refusal says so.
+     */
+    plannedFrom?: Date | null;
+  },
   client: Pick<ExtendedPrismaClient, "assetKit" | "bookingAsset"> = db
 ) {
   const { bookingId } = args;
@@ -2496,7 +2507,10 @@ async function assertKitsNotBookedElsewhere(
     status: 400,
     label,
     title: "Booking conflict",
-    message: `Cannot ${action}. Some kits are already booked or checked out for an overlapping period: ${names}${more}. Please remove them and try again.`,
+    message: `Cannot ${action}. Some kits are already booked or checked out for an overlapping period: ${names}${more}. Please remove them and try again.${earlyCheckoutConflictNote(
+      plannedFrom,
+      args.from ? new Date(args.from) : null
+    )}`,
     additionalData: { bookingId, kitIds: conflicting.map((k) => k.id) },
     shouldBeCaptured: false,
   });
@@ -5046,6 +5060,7 @@ export async function checkoutBooking({
       to: checkoutWindow.to,
       organizationId,
       action: "check out booking",
+      plannedFrom: bookingFound.from,
     });
 
     /**
@@ -5661,6 +5676,7 @@ export async function fulfilModelRequestsAndCheckout({
       to: bookingFound.to,
       organizationId,
       action: "check out booking",
+      plannedFrom: bookingFound.from,
     });
 
     /**
@@ -11693,6 +11709,7 @@ export async function partialCheckoutBooking({
       organizationId,
       ignoreReservedConflicts: inFlight,
       action: "check out",
+      plannedFrom: bookingFound.from,
     });
 
     // Defensive: skip assets already checked out for this booking, by record
@@ -21055,7 +21072,10 @@ async function addScannedAssetsToBookingWithinTx(
         cause: null,
         label,
         title: "Booking conflict",
-        message: `Cannot add to booking. Some assets are already booked or checked out for an overlapping period: ${conflictedNames}${additionalText}. Please remove them and try again.`,
+        message: `Cannot add to booking. Some assets are already booked or checked out for an overlapping period: ${conflictedNames}${additionalText}. Please remove them and try again.${earlyCheckoutConflictNote(
+          departureFrom ? bookingWindow.from : null,
+          departureFrom
+        )}`,
         status: 400,
         shouldBeCaptured: false,
       });
@@ -21075,6 +21095,7 @@ async function addScannedAssetsToBookingWithinTx(
         to: bookingWindow.to,
         organizationId,
         action: "add to booking",
+        plannedFrom: departureFrom ? bookingWindow.from : null,
       },
       tx
     );
