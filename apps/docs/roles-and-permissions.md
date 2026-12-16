@@ -49,8 +49,8 @@ partial check-in and check-out pages, the bulk actions' posted ids) applies its
 single-row mirror, `isOthersDraft`, both in
 `app/modules/booking/draft-visibility.ts`. The booking write rule,
 `canWriteBooking` in `@shelf/permissions` (and so `validateBookingOwnership`,
-every mobile booking write endpoint and the companion's item actions), makes
-the same draft check itself. Being the draft's custodian does not open it
+the mobile booking endpoints that call either of them and the companion's item
+actions), makes the same draft check itself. Being the draft's custodian does not open it
 either.
 
 ## Workspace permission switches
