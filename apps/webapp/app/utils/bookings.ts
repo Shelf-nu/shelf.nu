@@ -1,13 +1,13 @@
 import type { Booking, Currency } from "@prisma/client";
 import { BookingStatus } from "@prisma/client";
 import type { RolePolicy } from "@shelf/permissions";
-import {
-  type BookingDraftFields,
-  isOthersDraft,
-} from "~/modules/booking/draft-visibility";
+import type { BookingDraftFields } from "~/modules/booking/draft-visibility";
 import { BADGE_COLORS, type BadgeColorScheme } from "./badge-colors";
 import { formatCurrency } from "./currency";
-import { canRemoveBookingItems } from "./permissions/role-access";
+import {
+  canRemoveBookingItems,
+  canWriteBookingRule,
+} from "./permissions/role-access";
 import type { BookingStatusName, RoleAccess } from "./permissions/role-access";
 import type { UserNameFields } from "./user";
 import { resolveTeamMemberName } from "./user";
@@ -188,11 +188,12 @@ export function bookingCustodianIsSelf(
 /**
  * Whether the caller may write to this booking: every booking for roles with
  * `bookings.writeAll`, otherwise only ones they created or hold through the
- * user custody link. Someone else's DRAFT is refused for every role
- * (`isOthersDraft`). The non-throwing form of `validateBookingOwnership`
+ * user custody link. Someone else's DRAFT is refused for every role. The
+ * non-throwing form of `validateBookingOwnership`
  * (`~/utils/booking-authorization.server`), for surfaces that decide which
- * actions to offer. Pure and client-safe, so the server guard and the UI that
- * hides what it refuses share one rule.
+ * actions to offer. Delegates to `canWriteBooking` in `@shelf/permissions`,
+ * which the companion calls too, so the server guards, the web UI and the
+ * phone share one rule.
  *
  * @param params.booking - The booking's status, creator and user custody link
  * @param params.userId - The caller
@@ -208,15 +209,7 @@ export function canWriteBooking({
   userId: string;
   access: Pick<RoleAccess, "bookings">;
 }): boolean {
-  // Someone else's draft is out of reach for every role, as in the lists.
-  if (isOthersDraft({ booking, userId })) {
-    return false;
-  }
-  return (
-    access.bookings.writeAll ||
-    booking.creatorId === userId ||
-    booking.custodianUserId === userId
-  );
+  return canWriteBookingRule({ booking, userId, access });
 }
 
 export const bookingStatusColorMap: {
