@@ -11,11 +11,11 @@ import {
   assertMobileCanUseBookings,
 } from "~/modules/api/mobile-auth.server";
 import { parseMobileBody } from "~/modules/api/mobile-body.server";
+import { resolveBookingCustodian } from "~/modules/booking/booking-custodian.server";
 import { updateBasicBooking } from "~/modules/booking/service.server";
 import { getBookingSettingsForOrganization } from "~/modules/booking-settings/service.server";
-import { getTeamMember } from "~/modules/team-member/service.server";
 import { getWorkingHoursForOrganization } from "~/modules/working-hours/service.server";
-import { bookingCustodianIsSelf, canWriteBooking } from "~/utils/bookings";
+import { canWriteBooking } from "~/utils/bookings";
 import { getClientHint, type ClientHint } from "~/utils/client-hints";
 import { isValidTimeZone } from "~/utils/date-format";
 import { prefsForDeclaredZone } from "~/utils/date-format.server";
@@ -131,42 +131,17 @@ export async function action({ request }: ActionFunctionArgs) {
       });
     }
 
-    // Validate + org-scope the custodian team member (cross-org IDOR guard).
-    const custodian = await getTeamMember({
-      id: body.custodianTeamMemberId,
+    // The custodian, loaded from this workspace (cross-org IDOR guard) and
+    // held to the self-only rule, as on web. Keeping the booking's current
+    // custodian is not an assignment, so a creator may save a booking they
+    // made for someone else.
+    const custodian = await resolveBookingCustodian({
+      custodianTeamMemberId: body.custodianTeamMemberId,
       organizationId,
-      select: { id: true, name: true, userId: true },
-    }).catch((cause) => {
-      throw new ShelfError({
-        cause,
-        title: "Team member not found",
-        message: "The selected custodian could not be found.",
-        additionalData: {
-          userId,
-          custodianTeamMemberId: body.custodianTeamMemberId,
-        },
-        label: "Booking",
-        status: 404,
-      });
+      userId: user.id,
+      access,
+      currentCustodianTeamMemberId: existing.custodianTeamMemberId,
     });
-
-    // A member whose booking custodian is fixed to themself may only assign
-    // a booking to themself. Keeping the current custodian is not an
-    // assignment, so a creator may save a booking they made for someone else.
-    const custodianChanges = custodian.id !== existing.custodianTeamMemberId;
-    if (
-      custodianChanges &&
-      bookingCustodianIsSelf(access) &&
-      custodian.userId !== user.id
-    ) {
-      throw new ShelfError({
-        cause: null,
-        message: "Self user can assign booking to themselves only.",
-        label: "Booking",
-        status: 403,
-        shouldBeCaptured: false,
-      });
-    }
 
     const hints: ClientHint = {
       ...getClientHint(request),

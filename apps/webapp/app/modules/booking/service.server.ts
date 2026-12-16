@@ -17065,9 +17065,8 @@ export async function removeAssets({
       ) {
         throw new ShelfError({
           cause: null,
-          title: "Action not allowed",
           message:
-            "Assets cannot be removed from this booking in its current status.",
+            "Removing items is not allowed for the current status of the booking.",
           additionalData: {
             bookingId: id,
             role: access.role,

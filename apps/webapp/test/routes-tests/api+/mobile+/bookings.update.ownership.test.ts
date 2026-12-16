@@ -144,6 +144,35 @@ describe("POST /api/mobile/bookings/update: whose booking", () => {
     expect(updateBasicBooking).toHaveBeenCalledTimes(1);
   });
 
+  it("lets the custodian on the user link save a booking someone else created", async () => {
+    booking({
+      custodianUserId: "user-1",
+      custodianTeamMemberId: "tm-me",
+    });
+    vi.mocked(getTeamMember).mockResolvedValue({
+      id: "tm-me",
+      name: "Me",
+      userId: "user-1",
+    } as never);
+
+    const response = await post({ custodianTeamMemberId: "tm-me" });
+
+    expect(response.init?.status).toBeUndefined();
+    expect(updateBasicBooking).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets a role that writes every booking save someone else's", async () => {
+    vi.mocked(getMobileUserContext).mockResolvedValue(
+      mobileUserContext({ roles: [OrganizationRoles.ADMIN] })
+    );
+    booking();
+
+    const response = await post();
+
+    expect(response.init?.status).toBeUndefined();
+    expect(updateBasicBooking).toHaveBeenCalledTimes(1);
+  });
+
   it("refuses a booking the caller neither created nor holds", async () => {
     booking();
 

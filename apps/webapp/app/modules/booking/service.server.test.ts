@@ -16064,6 +16064,37 @@ describe("removeAssets", () => {
       }
     );
 
+    it.each([
+      [OrganizationRoles.SELF_SERVICE, BookingStatus.DRAFT],
+      [OrganizationRoles.SELF_SERVICE, BookingStatus.RESERVED],
+      [OrganizationRoles.BASE, BookingStatus.DRAFT],
+    ])(
+      "lets %s remove from its own %s booking, a status its role allows",
+      async (role, status) => {
+        nothingRemains(status);
+        // Something stays on the booking, so the RESERVED emptiness guard is
+        // not what decides.
+        //@ts-expect-error missing vitest type
+        db.bookingAsset.count.mockResolvedValue(1);
+        // why: the ownership re-check is the one raw read here; the caller
+        // created and holds the booking.
+        vitest
+          .mocked(db.$queryRaw)
+          .mockResolvedValueOnce([
+            { status, creatorId: "user-1", custodianUserId: "user-1" },
+          ] as never);
+
+        await expect(
+          removeAssets({
+            booking: emptyingBooking,
+            ...baseArgs,
+            access: accessFor([role]),
+          })
+        ).resolves.not.toThrow();
+        expect(db.bookingAsset.deleteMany).toHaveBeenCalled();
+      }
+    );
+
     it("refuses when the booking is RESERVED", async () => {
       expect.assertions(1);
       nothingRemains(BookingStatus.RESERVED);
