@@ -118,6 +118,7 @@ async function slicePassedToDrawer(sent: number, returned: number) {
       remaining?: number;
     }>;
     qtyRemainingByBookingAssetId: Record<string, { out: number }>;
+    qtyRemainingByAssetId: Record<string, { out: number }>;
   };
 
   return {
@@ -125,6 +126,8 @@ async function slicePassedToDrawer(sent: number, returned: number) {
       (asset) => asset.bookingAssetId === "ba-boards"
     ),
     out: response.qtyRemainingByBookingAssetId["ba-boards"]?.out,
+    /** The pool's units out, summed over its slices (one here). */
+    assetOut: response.qtyRemainingByAssetId["boards"]?.out,
   };
 }
 
@@ -135,6 +138,7 @@ describe("checkin-assets loader", () => {
       logged: 0,
       remaining: 3,
       out: 3,
+      assetOut: 3,
     });
   });
 
@@ -143,6 +147,7 @@ describe("checkin-assets loader", () => {
       logged: 2,
       remaining: 1,
       out: 1,
+      assetOut: 1,
     });
   });
 
@@ -152,11 +157,15 @@ describe("checkin-assets loader", () => {
     expect(await slicePassedToDrawer(2, 0)).toMatchObject({
       remaining: 3,
       out: 2,
+      assetOut: 2,
     });
   });
 
   it("offers only the units out on a second trip that sent part of the slice", async () => {
     // Out 3, back 3, out 1 again.
-    expect(await slicePassedToDrawer(4, 3)).toMatchObject({ out: 1 });
+    expect(await slicePassedToDrawer(4, 3)).toMatchObject({
+      out: 1,
+      assetOut: 1,
+    });
   });
 });
