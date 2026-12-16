@@ -8189,6 +8189,10 @@ export async function bulkCheckOutAssets({
 
     return { success: true, skippedQuantityTracked };
   } catch (cause) {
+    // A refusal of the selection (4xx) reaches the caller as thrown, so its
+    // `additionalData` (for a 409, the assets that were taken) survives.
+    rethrowIfClientError(cause);
+
     const message =
       cause instanceof ShelfError
         ? cause.message

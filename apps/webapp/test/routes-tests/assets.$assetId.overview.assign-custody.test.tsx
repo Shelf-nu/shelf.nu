@@ -788,6 +788,37 @@ describe("assign-custody — CHECKED_OUT conflict", () => {
     );
   });
 
+  it("writes the custody note inside the assignment's transaction", async () => {
+    // why: `count: 1` means the claim landed.
+    dbMocks.asset.updateMany.mockResolvedValue({ count: 1 });
+
+    await postAssignment();
+
+    // The second argument is the transaction client the claim ran on, so the
+    // note commits or rolls back with the custody row.
+    expect(createNoteMock).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "UPDATE", assetId: TEST_ASSET_ID }),
+      expect.objectContaining({ custody: expect.anything() })
+    );
+  });
+
+  it("fails the assignment when its note cannot be written", async () => {
+    // why: `count: 1` means the claim landed.
+    dbMocks.asset.updateMany.mockResolvedValue({ count: 1 });
+    // why: a note write failing inside the transaction rolls the claim back.
+    createNoteMock.mockRejectedValueOnce(new Error("note write failed"));
+
+    const response = await postAssignment();
+
+    expect(response.status).toBe(500);
+    // No "now in custody" success toast for an assignment that rolled back.
+    expect(sendNotificationMock).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        icon: { name: "success", variant: "success" },
+      })
+    );
+  });
+
   it("claims the asset atomically rather than reading its status first", async () => {
     // why: `count: 1` means the guard matched and the claim landed.
     dbMocks.asset.updateMany.mockResolvedValue({ count: 1 });

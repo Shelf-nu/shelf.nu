@@ -7278,6 +7278,10 @@ describe("bulkCheckOutAssets — status guard gates the batch", () => {
     expect((caught as ShelfError).message).toBe(
       '"Drill" was assigned to ZZ First Borrower while this action was in progress. No custody was assigned. Remove it from the list and try again.'
     );
+    // Only the taken asset is named, not the whole selection.
+    expect((caught as ShelfError).additionalData?.assetIds).toEqual([
+      "asset-1",
+    ]);
     // The stale-custody cleanup would delete the holder's row: never reached.
     expect(db.custody.deleteMany).not.toHaveBeenCalled();
     expect(db.custody.createMany).not.toHaveBeenCalled();

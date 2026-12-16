@@ -358,7 +358,21 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       actorUserId: userId,
     });
 
-    // Use transaction to ensure custody assignment and activity event are atomic
+    /** The system note the assignment writes, with its activity event. */
+    const actor = wrapUserLinkForNote(user);
+    const custodianDisplay = wrapCustodianForNote({
+      teamMember: {
+        name: custodianDisplayName,
+        user: custodianTeamMember.user,
+      },
+    });
+    const noteContent = assignsSelfOnly
+      ? `${actor} took custody.`
+      : `${actor} assigned custody to ${custodianDisplay}.`;
+
+    // One transaction for the custody, its activity event and its note: a
+    // failure in any of them leaves the asset AVAILABLE, so the assignment
+    // can simply be tried again.
     const asset = await db
       .$transaction(async (tx) => {
         // Custody of an individually tracked kit member comes from its kit.
@@ -549,6 +563,17 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           tx
         );
 
+        await createNote(
+          {
+            content: noteContent,
+            type: "UPDATE",
+            userId,
+            assetId: updated.id,
+            organizationId,
+          },
+          tx
+        );
+
         return updated;
       })
       .catch((cause) => {
@@ -571,28 +596,6 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           label: "Assets",
         });
       });
-
-    /** Once the asset is updated, we create the note */
-    const actor = wrapUserLinkForNote(user);
-
-    const custodianDisplay = wrapCustodianForNote({
-      teamMember: {
-        name: custodianDisplayName,
-        user: custodianTeamMember.user,
-      },
-    });
-
-    const content = assignsSelfOnly
-      ? `${actor} took custody.`
-      : `${actor} assigned custody to ${custodianDisplay}.`;
-
-    await createNote({
-      content,
-      type: "UPDATE",
-      userId: userId,
-      assetId: asset.id,
-      organizationId,
-    });
 
     sendNotification({
       title: `‘${asset.title}’ is now in custody of ${custodianDisplayName}`,
