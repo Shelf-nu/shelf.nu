@@ -120,8 +120,9 @@ describe.skipIf(!DATABASE_URL)(
 
     /**
      * Runs `requests` while another transaction holds the row lock on
-     * `assetId`, and releases the lock only once `requests.length` backends are
-     * waiting for a row lock. Every request has then finished its pre-checks
+     * `assetId`, and releases the lock only once `requests.length` backends
+     * wait on it: those the holder blocks, and those queued behind them (a
+     * second waiter for a row queues behind the first, not the holder). Every request has then finished its pre-checks
      * and is queued at the same point, so the order they run in afterwards is
      * the only thing left to chance, and the outcome must not depend on it.
      */
@@ -138,9 +139,12 @@ describe.skipIf(!DATABASE_URL)(
         locked = resolve;
       });
 
+      let holderPid = 0;
       const holder = db.$transaction(
         async (tx) => {
           await tx.$queryRaw`SELECT id FROM "Asset" WHERE id = ${assetId} FOR UPDATE`;
+          [{ pid: holderPid }] = await tx.$queryRaw<[{ pid: number }]>`
+            SELECT pg_backend_pid() AS pid`;
           locked();
           await released;
         },
@@ -153,9 +157,16 @@ describe.skipIf(!DATABASE_URL)(
       const deadline = Date.now() + 20_000;
       for (;;) {
         const [{ waiting }] = await db.$queryRaw<[{ waiting: number }]>`
-        SELECT count(*)::int AS waiting FROM pg_stat_activity
-        WHERE datname = current_database()
-          AND wait_event_type = 'Lock' AND query ILIKE '%FOR UPDATE%'`;
+        WITH behind_holder AS (
+          SELECT pid FROM pg_stat_activity
+          WHERE ${holderPid}::int = ANY(pg_blocking_pids(pid))
+        )
+        SELECT (
+          (SELECT count(*) FROM behind_holder) +
+          (SELECT count(*) FROM pg_stat_activity
+            WHERE pid NOT IN (SELECT pid FROM behind_holder)
+              AND pg_blocking_pids(pid) && ARRAY(SELECT pid FROM behind_holder))
+        )::int AS waiting`;
         if (waiting >= requests.length) break;
         if (Date.now() > deadline) {
           release();
