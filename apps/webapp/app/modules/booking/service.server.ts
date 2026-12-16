@@ -2501,6 +2501,82 @@ async function assertKitsNotBookedElsewhere(
 }
 
 /**
+ * Refuses a reservation when another booking holds one of its individually
+ * tracked assets over the window, judged inside the reservation's transaction.
+ *
+ * Call it after the transaction has locked the booking's asset rows
+ * (`lockAndAssertBookingDeparturesAreInService`). The conflict read before
+ * the transaction is not enough on its own: two drafts for the same asset
+ * both pass it, then wait for the same row lock. Read again under the lock,
+ * the second sees the first one's committed reservation. The booking's
+ * assets are read here too, so an asset added since the first read is judged.
+ *
+ * @param tx - The reservation's transaction, holding the asset row locks
+ * @param args.bookingId - The booking being reserved
+ * @param args.organizationId - Its workspace
+ * @param args.from - The reservation window's start
+ * @param args.to - The reservation window's end
+ * @throws {ShelfError} 400 "Booking conflict" naming the assets another
+ *   booking holds, with `additionalData.assetIds`
+ */
+async function assertAssetsNotBookedElsewhereUnderLock(
+  tx: Pick<ExtendedPrismaClient, "asset">,
+  {
+    bookingId,
+    organizationId,
+    from,
+    to,
+  }: {
+    bookingId: Booking["id"];
+    organizationId: Booking["organizationId"];
+    from: Date;
+    to: Date;
+  }
+) {
+  const assets = await tx.asset.findMany({
+    // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: judges every asset already on the booking; archived ones are refused by their own guard
+    where: { organizationId, bookingAssets: { some: { bookingId } } },
+    select: {
+      id: true,
+      title: true,
+      status: true,
+      type: true,
+      bookingAssets: {
+        ...createBookingConflictConditions({
+          currentBookingId: bookingId,
+          fromDate: from,
+          toDate: to,
+        }),
+        select: { booking: { select: { id: true, status: true } } },
+      },
+    },
+    orderBy: { title: "asc" },
+  });
+
+  const conflicted = assets.filter((asset) =>
+    hasAssetBookingConflicts(asset, bookingId)
+  );
+  if (conflicted.length === 0) return;
+
+  const names = conflicted
+    .slice(0, 3)
+    .map((asset) => asset.title)
+    .join(", ");
+  const more =
+    conflicted.length > 3 ? ` and ${conflicted.length - 3} more` : "";
+
+  throw new ShelfError({
+    cause: null,
+    label,
+    title: "Booking conflict",
+    message: `Cannot reserve booking. Some assets are already booked or checked out: ${names}${more}. Please remove conflicted assets and try again.`,
+    additionalData: { bookingId, assetIds: conflicted.map((a) => a.id) },
+    status: 400,
+    shouldBeCaptured: false,
+  });
+}
+
+/**
  * Changes the status of a booking to RESERVED
  *
  * The custodian user is read from the `custodianTeamMemberId` row in this
@@ -2984,6 +3060,30 @@ export async function reserveBooking({
                 alsoLockAssetModelIds: namedModelIds,
               }),
           }
+        );
+
+        // The asset and kit conflict checks again, now that this
+        // transaction holds the asset and kit rows: another draft reserving
+        // the same assets has either committed (and is seen here) or waits.
+        await assertAssetsNotBookedElsewhereUnderLock(tx, {
+          bookingId: id,
+          organizationId,
+          from,
+          to,
+        });
+        await assertKitsNotBookedElsewhere(
+          {
+            slices: await tx.bookingAsset.findMany({
+              where: { bookingId: id },
+              select: { assetId: true, assetKitId: true, sourceKitId: true },
+            }),
+            bookingId: id,
+            from,
+            to,
+            organizationId,
+            action: "reserve booking",
+          },
+          tx
         );
 
         const unavailableSlice = await tx.bookingAsset.findFirst({

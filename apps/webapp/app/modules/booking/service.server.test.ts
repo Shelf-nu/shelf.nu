@@ -4794,6 +4794,56 @@ describe("reserveBooking", () => {
       );
     });
 
+    it("refuses an asset another draft reserved after the outer conflict read", async () => {
+      //@ts-expect-error missing vitest type
+      db.booking.findUniqueOrThrow.mockResolvedValue(healthyOuterRead);
+      const tx = installTxEligibility({
+        sliceCount: 1,
+        unavailableSlice: null,
+        modelRequestCount: 0,
+      });
+      // why: the under-lock read (the one selecting conflicting slices) sees
+      // the reservation another draft committed after the outer read; every
+      // other asset read keeps the outer mock's answer.
+      const outerFindMany = db.asset.findMany;
+      Object.assign(tx, {
+        asset: {
+          ...db.asset,
+          findMany: vitest.fn(
+            (args?: { select?: { bookingAssets?: unknown } }) =>
+              args?.select?.bookingAssets
+                ? Promise.resolve([
+                    {
+                      id: "asset-1",
+                      title: "Asset 1",
+                      status: "AVAILABLE",
+                      type: "INDIVIDUAL",
+                      bookingAssets: [
+                        {
+                          booking: {
+                            id: "other-draft",
+                            status: BookingStatus.RESERVED,
+                          },
+                        },
+                      ],
+                    },
+                  ])
+                : (
+                    outerFindMany as unknown as (a: unknown) => Promise<unknown>
+                  )(args)
+          ),
+        },
+      });
+
+      await expect(reserveBooking(mockReserveParams)).rejects.toMatchObject({
+        status: 400,
+        title: "Booking conflict",
+        message:
+          "Cannot reserve booking. Some assets are already booked or checked out: Asset 1. Please remove conflicted assets and try again.",
+      });
+      expect(db.booking.update).not.toHaveBeenCalled();
+    });
+
     it("reserves a booking that holds only a model request", async () => {
       //@ts-expect-error missing vitest type
       db.booking.findUniqueOrThrow.mockResolvedValue({
