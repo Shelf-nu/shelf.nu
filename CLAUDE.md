@@ -109,7 +109,8 @@ clean PR in plain prose. Run `bash scripts/pr-ready-banner.sh <pr> --clear` on
 the next `NEW_FINDINGS`, `OUT_OF_DIFF`, `REPOST`, `DOCTOR`, `CHECKS_RED` or
 `PUSHED`, and when the loop stops. On `HUMAN_COMMENT` or `REVIEW_DECISION`,
 re-run the check with the state file's `.headSha` if it still reads
-`.quiescent == true`, and clear otherwise.
+`.quiescent == true`: signal when it prints `"ready":true`, clear when it
+prints `"ready":false`. Clear when `.quiescent` is not `true`.
 
 📖 Full documentation: [apps/docs/watchdog.md](./apps/docs/watchdog.md).
 
