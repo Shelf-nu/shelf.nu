@@ -172,6 +172,48 @@ export function canRemoveBookingItems({
 }
 
 /**
+ * The booking write rule: whether the caller may change this booking (edit
+ * it, add or remove items, reserve, check out, cancel, ...).
+ *
+ * Someone else's DRAFT is refused for every role, as the lists hide it. Past
+ * that, roles with `bookings.writeAll` write every booking, and everyone else
+ * only one they created or hold through the user custody link. A team-member
+ * custody link does not count, and seeing every booking (a workspace
+ * see-toggle) never widens writing.
+ *
+ * One function for every surface: the webapp's guards and the booking lock
+ * re-check, the mobile endpoints, and the companion's affordances. A surface
+ * that answers differently either offers an action that 403s or hides one the
+ * server accepts.
+ *
+ * @param args.access - The caller's access
+ * @param args.userId - The caller; missing while a client is still loading
+ * @param args.booking - The booking's status, creator and user custody link
+ * @returns `true` when the caller may write this booking
+ */
+export function canWriteBooking({
+  access,
+  userId,
+  booking,
+}: {
+  access: Pick<RoleAccess, "bookings">;
+  userId: string | undefined;
+  booking: {
+    status: string;
+    creatorId: string | null | undefined;
+    custodianUserId: string | null | undefined;
+  };
+}): boolean {
+  // An unknown caller is nobody's creator, so an absent id never matches one.
+  if (booking.status === "DRAFT" && (!userId || booking.creatorId !== userId)) {
+    return false;
+  }
+  if (access.bookings.writeAll) return true;
+  if (!userId) return false;
+  return booking.creatorId === userId || booking.custodianUserId === userId;
+}
+
+/**
  * The partial-scan pages' rule (web check-out/check-in pages, mobile partial
  * check-in): the manage-items rule, or, for roles with `partialScanAsCustodian`,
  * a live booking the caller is the custodian of. Only the partial check-out

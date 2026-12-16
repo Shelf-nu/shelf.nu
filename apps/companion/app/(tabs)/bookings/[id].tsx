@@ -65,8 +65,7 @@ import {
 import {
   canAddItemsToBooking,
   canRemoveItemsFromBooking,
-  mayRemoveBookingItemsAsCustodian,
-  mayWriteBookingItems,
+  canWriteBooking,
 } from "@/lib/role-access";
 import { useRoleAccess } from "@/hooks/use-role-access";
 import { fontSize, spacing, borderRadius, formatStatus } from "@/lib/constants";
@@ -1429,17 +1428,21 @@ function BookingDetailScreen({ id }: { id: string }) {
   );
 
   /**
-   * Whether the server lets the caller write this booking: any booking with
-   * `bookings.writeAll`, otherwise only one they created or hold. Mirrors the
-   * server's `canWriteBooking` (creator OR custodian), which is wider than the
-   * custodian-only rule the add-items endpoints apply.
+   * Whether the server lets the caller write this booking: the shared booking
+   * write rule (`canWriteBooking`), which every mobile booking write endpoint
+   * asks. Gates check-out, the booked-quantity edit and the item changes.
    */
   const mayWriteThisBooking =
     !!booking &&
-    (access.bookings.writeAll ||
-      (!!user?.id &&
-        (booking.creator.id === user.id ||
-          booking.custodianUser?.id === user.id)));
+    canWriteBooking({
+      access,
+      userId: user?.id,
+      booking: {
+        status: booking.status,
+        creatorId: booking.creator.id,
+        custodianUserId: booking.custodianUser?.id,
+      },
+    });
 
   const renderAsset = useCallback(
     (item: BookingAsset, inKit: boolean) => {
@@ -1947,29 +1950,13 @@ function BookingDetailScreen({ id }: { id: string }) {
     mayWriteThisBooking &&
     approvalView.mayCheckOutNow;
 
-  /**
-   * Whether the server accepts this member changing this booking's items. A
-   * role whose writes are scoped must be the custodian: the add and
-   * model-request endpoints check the direct custodian user only, while the
-   * remove endpoint also accepts the custodian team member's user. Every item
-   * affordance below requires its own check, so none of them leads to a 403.
-   */
-  const mayAddItems = mayWriteBookingItems({
-    access,
-    userId: user?.id,
-    custodianUserId: booking.custodianUser?.id,
-  });
-  const mayRemoveItems = mayRemoveBookingItemsAsCustodian({
-    access,
-    userId: user?.id,
-    custodianUserId: booking.custodianUser?.id,
-    custodianTeamMemberUserId: booking.custodianTeamMember?.userId,
-  });
+  // Item changes (add, remove, model reservations, fulfil) go through endpoints
+  // that all ask the booking write rule, then a status rule per direction.
   const canAddItems =
-    mayAddItems &&
+    mayWriteThisBooking &&
     canAddItemsToBooking(access, booking.status, currentOrg?.roles);
   const canRemoveItems =
-    mayRemoveItems &&
+    mayWriteThisBooking &&
     canRemoveItemsFromBooking(access, booking.status, currentOrg?.roles);
 
   // Model reservations are item changes, so they share the add gate.
