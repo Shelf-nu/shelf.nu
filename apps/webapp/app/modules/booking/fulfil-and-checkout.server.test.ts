@@ -4,9 +4,10 @@
  *
  * @see {@link file://./fulfil-and-checkout.server.ts}
  */
-import { AssetType, BookingStatus } from "@prisma/client";
+import { AssetType, BookingStatus, OrganizationRoles } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { accessFor } from "@helpers/role-access";
 import { CheckoutIntentEnum } from "~/components/booking/checkout-dialog";
 import { db } from "~/database/db.server";
 import {
@@ -23,6 +24,12 @@ import { claimUnstampedBookingRows } from "~/modules/booking-model-request/servi
 import { ShelfError } from "~/utils/error";
 
 import { fulfilAndCheckOut } from "./fulfil-and-checkout.server";
+
+/**
+ * An acting member who may write every booking, so the write rule asked under
+ * the booking lock comes down to the draft rule alone.
+ */
+const ADMIN_ACCESS = accessFor([OrganizationRoles.ADMIN]);
 
 // @vitest-environment node
 
@@ -57,8 +64,11 @@ vi.mock("~/modules/booking/out-of-service-guard.server", () => ({
 // a raw `SELECT … FOR UPDATE`, which the model-shaped stubs above cannot
 // answer; this module only has to take it, and the ordering it guarantees is
 // asserted below.
+// The write rule re-checked under the same lock has its own suite
+// (`utils.server.write-lock.test.ts`); here the caller may write the booking.
 vi.mock("~/modules/booking/utils.server", () => ({
   lockBookingForStatusCheck: vi.fn().mockResolvedValue("RESERVED"),
+  assertCanWriteBookingUnderLock: vi.fn().mockResolvedValue(undefined),
 }));
 
 // why: the full fulfil flow, scan-to-add and progressive check-out each have
@@ -100,6 +110,7 @@ vi.mock("~/modules/booking-model-request/service.server", () => ({
 const hints = { timeZone: "Europe/Sofia", locale: "en-US" } as never;
 
 const baseArgs = {
+  access: ADMIN_ACCESS,
   bookingId: "booking-1",
   organizationId: "org-1",
   userId: "user-1",
@@ -298,6 +309,8 @@ describe("fulfilAndCheckOut", () => {
       userId: "user-1",
       // Fulfil is authorized by the check-out rule, so it skips the add rule.
       access: null,
+      // The write rule still runs under the lock, for the member checking out.
+      actorAccess: ADMIN_ACCESS,
       // A scanned extra that asks for more than was approved is refused in the
       // add's own transaction.
       atCheckout: true,
@@ -311,6 +324,7 @@ describe("fulfilAndCheckOut", () => {
       organizationId: "org-1",
       assetIds: ["dell-1"],
       userId: "user-1",
+      access: ADMIN_ACCESS,
       hints,
       intentChoice: undefined,
     });

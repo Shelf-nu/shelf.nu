@@ -56,13 +56,16 @@ import { fulfilAndCheckOut } from "~/modules/booking/fulfil-and-checkout.server"
 import {
   addScannedAssetsToBooking,
   buildKitSlicesForBooking,
+  cancelBooking,
   checkoutBooking,
   checkoutRemainingAssets,
   createBooking,
+  deleteBooking,
   getBookingFlags,
   getOutOfServiceKitMembersStillToGoOut,
   partialCheckoutBooking,
   processBooking,
+  removeAssets,
   reserveBooking,
   updateBookingAssets,
 } from "~/modules/booking/service.server";
@@ -175,6 +178,8 @@ vi.mock("~/utils/scheduler.server", () => ({
 
 const HINTS = { timeZone: "UTC", locale: "en-US" } as never;
 const ADMIN = accessFor([OrganizationRoles.ADMIN]);
+/** A member who may write only the bookings they created or hold. */
+const BASE = accessFor([OrganizationRoles.BASE]);
 
 const DRILL = "asset-drill";
 const SAW = "asset-saw";
@@ -391,6 +396,7 @@ const ROWS: Row[] = [
     }),
     run: () =>
       reserveBooking({
+        access: ADMIN,
         id: BOOKING_ID,
         organizationId: ORG,
         hints: HINTS,
@@ -417,6 +423,7 @@ const ROWS: Row[] = [
     }),
     run: () =>
       reserveBooking({
+        access: ADMIN,
         id: BOOKING_ID,
         organizationId: ORG,
         hints: HINTS,
@@ -441,6 +448,7 @@ const ROWS: Row[] = [
     }),
     run: () =>
       checkoutBooking({
+        access: ADMIN,
         id: BOOKING_ID,
         organizationId: ORG,
         hints: HINTS,
@@ -462,6 +470,7 @@ const ROWS: Row[] = [
     }),
     run: () =>
       checkoutBooking({
+        access: ADMIN,
         id: BOOKING_ID,
         organizationId: ORG,
         hints: HINTS,
@@ -499,6 +508,7 @@ const ROWS: Row[] = [
     }),
     run: () =>
       partialCheckoutBooking({
+        access: ADMIN,
         id: BOOKING_ID,
         organizationId: ORG,
         assetIds: [DRILL],
@@ -523,6 +533,7 @@ const ROWS: Row[] = [
     // server still refuses the kit whole.
     run: () =>
       partialCheckoutBooking({
+        access: ADMIN,
         id: BOOKING_ID,
         organizationId: ORG,
         assetIds: [BODY],
@@ -542,6 +553,7 @@ const ROWS: Row[] = [
     }),
     run: () =>
       checkoutRemainingAssets({
+        access: ADMIN,
         formData: emptyForm(),
         request: new Request("http://localhost/bookings/booking-1"),
         bookingId: BOOKING_ID,
@@ -568,6 +580,7 @@ const ROWS: Row[] = [
     // is refused whole, with the kit named, not the member as a loose asset.
     run: () =>
       checkoutRemainingAssets({
+        access: ADMIN,
         formData: emptyForm(),
         request: new Request("http://localhost/bookings/booking-1"),
         bookingId: BOOKING_ID,
@@ -591,6 +604,7 @@ const ROWS: Row[] = [
     // booking leaves with the same check-out.
     run: () =>
       fulfilAndCheckOut({
+        access: ADMIN,
         bookingId: BOOKING_ID,
         organizationId: ORG,
         userId: USER,
@@ -610,6 +624,7 @@ const ROWS: Row[] = [
     }),
     run: () =>
       fulfilAndCheckOut({
+        access: ADMIN,
         bookingId: BOOKING_ID,
         organizationId: ORG,
         userId: USER,
@@ -631,6 +646,7 @@ const ROWS: Row[] = [
     // Drill is already on the booking and would be refused in the second.
     run: () =>
       fulfilAndCheckOut({
+        access: ADMIN,
         bookingId: BOOKING_ID,
         organizationId: ORG,
         userId: USER,
@@ -644,6 +660,192 @@ const ROWS: Row[] = [
 ];
 
 /** Runs a row and returns what it threw, or `null` when it resolved. */
+/**
+ * Someone else's draft is out of reach for every role. Each service re-reads
+ * the booking's status and creator under its row lock, so a booking that
+ * became another member's draft after the caller's own check is refused
+ * before anything is written.
+ */
+describe("a booking that is someone else's draft is refused under the lock", () => {
+  const SOMEONE_ELSE = "user-someone-else";
+
+  it.each([
+    {
+      name: "reserveBooking",
+      run: () =>
+        reserveBooking({
+          access: ADMIN,
+          id: BOOKING_ID,
+          organizationId: ORG,
+          hints: HINTS,
+          alertsOrgOnReservation: false,
+          actorApprovalSetting: null,
+          tags: [],
+          userId: USER,
+          name: "Shoot",
+          custodianTeamMemberId: "tm-1",
+          ...bookingWindow("DRAFT"),
+        }),
+    },
+    {
+      name: "checkoutBooking",
+      run: () =>
+        checkoutBooking({
+          access: ADMIN,
+          id: BOOKING_ID,
+          organizationId: ORG,
+          hints: HINTS,
+          userId: USER,
+          ...bookingWindow("DRAFT"),
+        }),
+    },
+    {
+      name: "addScannedAssetsToBooking",
+      run: () =>
+        addScannedAssetsToBooking({
+          assetIds: [SAW],
+          kitIds: [],
+          bookingId: BOOKING_ID,
+          organizationId: ORG,
+          userId: USER,
+          access: ADMIN,
+        }),
+    },
+    {
+      name: "updateBookingAssets",
+      run: () =>
+        updateBookingAssets({
+          id: BOOKING_ID,
+          organizationId: ORG,
+          assetIds: [SAW],
+          userId: USER,
+          access: ADMIN,
+        }),
+    },
+    {
+      name: "deleteBooking",
+      run: () =>
+        deleteBooking(
+          { id: BOOKING_ID, organizationId: ORG },
+          HINTS,
+          USER,
+          ADMIN
+        ),
+    },
+  ])("$name refuses with 403 and commits nothing", async ({ run }) => {
+    resetBookingWorld(fake, {
+      status: "DRAFT",
+      creatorId: SOMEONE_ELSE,
+      assets: [drill(false), saw],
+      slices: [{ assetId: DRILL }],
+    });
+
+    const error = await errorOf(run);
+
+    expect(error).toMatchObject({ status: 403 });
+    expect(committedWrites(fake)).toEqual([]);
+  });
+});
+
+describe("a restricted member who no longer holds the booking is refused under the lock", () => {
+  // The route's ownership check passed on an earlier read; by the time the
+  // write locks the row, another member created and holds the booking.
+  const SOMEONE_ELSE = "user-someone-else";
+
+  it.each([
+    {
+      name: "checkoutBooking",
+      run: () =>
+        checkoutBooking({
+          id: BOOKING_ID,
+          organizationId: ORG,
+          hints: HINTS,
+          userId: USER,
+          access: BASE,
+          ...bookingWindow(),
+        }),
+    },
+    {
+      name: "partialCheckoutBooking",
+      run: () =>
+        partialCheckoutBooking({
+          id: BOOKING_ID,
+          organizationId: ORG,
+          assetIds: [SAW],
+          userId: USER,
+          access: BASE,
+          hints: HINTS,
+        }),
+    },
+    {
+      name: "cancelBooking",
+      run: () =>
+        cancelBooking({
+          id: BOOKING_ID,
+          organizationId: ORG,
+          hints: HINTS,
+          userId: USER,
+          access: BASE,
+        }),
+    },
+    {
+      name: "deleteBooking",
+      run: () =>
+        deleteBooking(
+          { id: BOOKING_ID, organizationId: ORG },
+          HINTS,
+          USER,
+          BASE
+        ),
+    },
+    {
+      name: "removeAssets",
+      run: () =>
+        removeAssets({
+          access: BASE,
+          booking: { id: BOOKING_ID, assetIds: [SAW] },
+          firstName: "Ada",
+          lastName: "Lovelace",
+          displayName: null,
+          userId: USER,
+          assets: [{ id: SAW, title: "Saw" }],
+          organizationId: ORG,
+        }),
+    },
+    {
+      // Fulfil and check out skips the add rule (`access: null`); the write
+      // rule still runs, on the member's own access.
+      name: "addScannedAssetsToBooking",
+      run: () =>
+        addScannedAssetsToBooking({
+          assetIds: [DRILL],
+          kitIds: [],
+          bookingId: BOOKING_ID,
+          organizationId: ORG,
+          userId: USER,
+          access: null,
+          actorAccess: BASE,
+        }),
+    },
+  ])("$name refuses with 403 and commits nothing", async ({ run }) => {
+    resetBookingWorld(fake, {
+      status: "RESERVED",
+      creatorId: SOMEONE_ELSE,
+      custodianUserId: SOMEONE_ELSE,
+      assets: [drill(false), saw],
+      slices: [{ assetId: SAW }],
+    });
+
+    const error = await errorOf(run);
+
+    expect(error).toMatchObject({
+      status: 403,
+      message: "You can only change bookings you created or hold.",
+    });
+    expect(committedWrites(fake)).toEqual([]);
+  });
+});
+
 async function errorOf(run: () => Promise<unknown>): Promise<unknown> {
   try {
     await run();
@@ -760,6 +962,7 @@ describe("only what would leave is refused", () => {
 
     const error = await errorOf(() =>
       partialCheckoutBooking({
+        access: ADMIN,
         id: BOOKING_ID,
         organizationId: ORG,
         assetIds: [SAW],
@@ -792,6 +995,7 @@ describe("only what would leave is refused", () => {
 
     const error = await errorOf(() =>
       partialCheckoutBooking({
+        access: ADMIN,
         id: BOOKING_ID,
         organizationId: ORG,
         assetIds: [BODY],
@@ -823,6 +1027,7 @@ describe("only what would leave is refused", () => {
 
     const error = await errorOf(() =>
       checkoutBooking({
+        access: ADMIN,
         id: BOOKING_ID,
         organizationId: ORG,
         hints: HINTS,
@@ -872,6 +1077,7 @@ describe("the booking page judges a kit by its current members, as the server do
     const refusal = mobileOutOfServiceRefusalFrom(
       await errorOf(() =>
         reserveBooking({
+          access: ADMIN,
           id: BOOKING_ID,
           organizationId: ORG,
           hints: HINTS,
@@ -948,6 +1154,7 @@ describe("a reservation judges what the booking holds when it locks it", () => {
     const refusal = mobileOutOfServiceRefusalFrom(
       await errorOf(() =>
         reserveBooking({
+          access: ADMIN,
           id: BOOKING_ID,
           organizationId: ORG,
           hints: HINTS,
@@ -1000,6 +1207,7 @@ describe("a reservation judges what the booking holds when it locks it", () => {
 
     const error = await errorOf(() =>
       fulfilAndCheckOut({
+        access: ADMIN,
         bookingId: BOOKING_ID,
         organizationId: ORG,
         userId: USER,
@@ -1133,12 +1341,16 @@ describe("the booking fake", () => {
 
 describe("lock order", () => {
   /** The tables the transaction row-locked, in the order it locked them. */
+  // A lock taken again on a row the transaction already holds (the draft
+  // re-check after the status lock on the booking) waits on nothing, so it is
+  // folded into the one before it: the order is about new locks.
   const lockedTables = () =>
     fake.log
       .filter(
         (call) => call.model === "$raw" && /FOR UPDATE/.test(rawText(call.args))
       )
-      .map((call) => /FROM "(\w+)"/.exec(rawText(call.args))?.[1]);
+      .map((call) => /FROM "(\w+)"/.exec(rawText(call.args))?.[1])
+      .filter((table, index, tables) => table !== tables[index - 1]);
 
   it("a partial check-out of a kit locks the kit row before its members' asset rows", async () => {
     // Kit row first, then asset rows: the order a kit's membership change and
@@ -1155,6 +1367,7 @@ describe("lock order", () => {
 
     const error = await errorOf(() =>
       partialCheckoutBooking({
+        access: ADMIN,
         id: BOOKING_ID,
         organizationId: ORG,
         assetIds: [LENS, BODY],
@@ -1313,6 +1526,7 @@ describe("a kit member with no slice on the booking is locked before the kit gua
       }),
       run: () =>
         reserveBooking({
+          access: ADMIN,
           id: BOOKING_ID,
           organizationId: ORG,
           hints: HINTS,
@@ -1336,6 +1550,7 @@ describe("a kit member with no slice on the booking is locked before the kit gua
       }),
       run: () =>
         checkoutBooking({
+          access: ADMIN,
           id: BOOKING_ID,
           organizationId: ORG,
           hints: HINTS,
@@ -1358,6 +1573,7 @@ describe("a kit member with no slice on the booking is locked before the kit gua
       }),
       run: () =>
         partialCheckoutBooking({
+          access: ADMIN,
           id: BOOKING_ID,
           organizationId: ORG,
           assetIds: [BODY],

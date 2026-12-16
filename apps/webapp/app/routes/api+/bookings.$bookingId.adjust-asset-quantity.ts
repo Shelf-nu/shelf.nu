@@ -153,6 +153,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       bookingId,
       organizationId,
       actorUserId: userId,
+      actorAccess: access,
       window:
         bookingAsset.booking.from && bookingAsset.booking.to
           ? { from: bookingAsset.booking.from, to: bookingAsset.booking.to }

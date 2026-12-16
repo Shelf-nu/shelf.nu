@@ -49,7 +49,10 @@ import type { ExtendedPrismaClient } from "~/database/db.server";
 import { db } from "~/database/db.server";
 import type { ModelReservationShortfall } from "~/modules/asset/archive-shortfall";
 import { applyRequestGrowthRule } from "~/modules/booking/request-change.server";
-import { touchBookingVersion } from "~/modules/booking/utils.server";
+import {
+  assertCanWriteBookingUnderLock,
+  touchBookingVersion,
+} from "~/modules/booking/utils.server";
 import {
   canEditModelReservations,
   getReservationCeiling,
@@ -68,6 +71,7 @@ import {
   wrapNameForNote,
   wrapUserLinkForNote,
 } from "~/utils/markdoc-wrappers";
+import type { RoleAccess } from "~/utils/permissions/role-access";
 import { recordEvent, recordEvents } from "../activity-event/service.server";
 import type {
   ActivityEventInput,
@@ -2655,6 +2659,11 @@ type UpsertBookingModelRequestArgs = {
   quantity: number;
   organizationId: string;
   userId: string;
+  /**
+   * The acting user's access: under the booking lock, a member without
+   * `bookings.writeAll` must still have created or hold the booking.
+   */
+  access: Pick<RoleAccess, "bookings">;
 };
 
 /**
@@ -3004,6 +3013,7 @@ export async function upsertBookingModelRequest({
   quantity,
   organizationId,
   userId,
+  access,
 }: UpsertBookingModelRequestArgs) {
   try {
     if (!Number.isInteger(quantity) || quantity < 1) {
@@ -3024,6 +3034,13 @@ export async function upsertBookingModelRequest({
 
     const result = await db.$transaction(async (tx) => {
       await touchBookingVersion(tx, { bookingId, organizationId });
+      // The write rule, decided under the lock just taken.
+      await assertCanWriteBookingUnderLock(tx, {
+        bookingId,
+        organizationId,
+        userId,
+        access,
+      });
       return writeBookingModelRequestInTx(tx, {
         bookingId,
         assetModelId,
@@ -3100,6 +3117,11 @@ type UpsertBookingModelRequestsArgs = {
   bookingId: string;
   organizationId: string;
   userId: string;
+  /**
+   * The acting user's access: under the booking lock, a member without
+   * `bookings.writeAll` must still have created or hold the booking.
+   */
+  access: Pick<RoleAccess, "bookings">;
   /** One entry per model. Repeated models are summed into a single write. */
   additions: BookingModelRequestAddition[];
 };
@@ -3149,6 +3171,7 @@ export async function upsertBookingModelRequests({
   bookingId,
   organizationId,
   userId,
+  access,
   additions,
 }: UpsertBookingModelRequestsArgs) {
   if (additions.length === 0) {
@@ -3207,6 +3230,13 @@ export async function upsertBookingModelRequests({
     return await db.$transaction(
       async (tx) => {
         await touchBookingVersion(tx, { bookingId, organizationId });
+        // The write rule, decided under the lock just taken.
+        await assertCanWriteBookingUnderLock(tx, {
+          bookingId,
+          organizationId,
+          userId,
+          access,
+        });
         /**
          * Locks first, then the read they protect.
          *
@@ -3338,11 +3368,17 @@ export async function reserveModelsUpToAvailability({
   bookingId,
   organizationId,
   userId,
+  access,
   requested,
 }: {
   bookingId: string;
   organizationId: string;
   userId: string;
+  /**
+   * The acting user's access: under the booking lock, a member without
+   * `bookings.writeAll` must still have created or hold the booking.
+   */
+  access: Pick<RoleAccess, "bookings">;
   requested: BookingModelRequestAddition[];
 }): Promise<ReducedModelReservation[]> {
   const wantedByModel = new Map<string, number>();
@@ -3387,6 +3423,13 @@ export async function reserveModelsUpToAvailability({
       const batchReduced = await db.$transaction(
         async (tx) => {
           await touchBookingVersion(tx, { bookingId, organizationId });
+          // The write rule, decided under the lock just taken.
+          await assertCanWriteBookingUnderLock(tx, {
+            bookingId,
+            organizationId,
+            userId,
+            access,
+          });
           const booking = await tx.booking.findUnique({
             where: { id: bookingId, organizationId },
             select: { from: true, to: true },
@@ -3481,6 +3524,11 @@ type RemoveBookingModelRequestArgs = {
   assetModelId: string;
   organizationId: string;
   userId: string;
+  /**
+   * The acting user's access: under the booking lock, a member without
+   * `bookings.writeAll` must still have created or hold the booking.
+   */
+  access: Pick<RoleAccess, "bookings">;
 };
 
 /**
@@ -3499,6 +3547,7 @@ export async function removeBookingModelRequest({
   assetModelId,
   organizationId,
   userId,
+  access,
 }: RemoveBookingModelRequestArgs) {
   try {
     // Hoisted out of the tx for the same reason as in the upsert path, and
@@ -3516,6 +3565,13 @@ export async function removeBookingModelRequest({
      */
     const cancelled = await db.$transaction(async (tx) => {
       await touchBookingVersion(tx, { bookingId, organizationId });
+      // The write rule, decided under the lock just taken.
+      await assertCanWriteBookingUnderLock(tx, {
+        bookingId,
+        organizationId,
+        userId,
+        access,
+      });
       const booking = await tx.booking.findUnique({
         where: { id: bookingId, organizationId },
         select: { id: true, status: true },

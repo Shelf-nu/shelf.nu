@@ -433,6 +433,27 @@ describe("isAssetCheckoutEligible", () => {
   const noneCheckedOut = new Set<string>();
   const noneReturned = new Set<string>();
 
+  it("offers the rest of a pool sent out again after a full return", () => {
+    // Pens: 5 booked, all back on the first trip, 3 out again. The pool has
+    // units to check in, so it is not on the fully-checked-in list.
+    const pens = {
+      id: "pens",
+      status: AssetStatus.AVAILABLE,
+      type: AssetType.QUANTITY_TRACKED,
+    };
+    expect(
+      isAssetCheckoutEligible(pens, new Set(["pens"]), noneReturned, {
+        pens: 2,
+      })
+    ).toBe(true);
+    // Once every unit is reconciled, the pool is on the list and done.
+    expect(
+      isAssetCheckoutEligible(pens, new Set(["pens"]), new Set(["pens"]), {
+        pens: 2,
+      })
+    ).toBe(false);
+  });
+
   it("is eligible when AVAILABLE and not checked out or returned", () => {
     expect(
       isAssetCheckoutEligible(

@@ -144,6 +144,23 @@ const tx = {
   },
   // why: a changed amount moves the booking's version (`updatedAt`) first.
   booking: { updateMany: vi.fn() },
+  // why: the write rule is re-read under that lock with a raw query; it
+  // answers with the creator and custodian the route read, on a booking that
+  // is not a draft. The rule has its own suite.
+  $queryRaw: vi.fn(async () => {
+    const read = (await findFirstMock.mock.results.at(-1)?.value) as
+      | {
+          booking: { creatorId: string | null; custodianUserId: string | null };
+        }
+      | undefined;
+    return [
+      {
+        status: "RESERVED",
+        creatorId: read?.booking.creatorId ?? null,
+        custodianUserId: read?.booking.custodianUserId ?? null,
+      },
+    ];
+  }),
 };
 
 /** Build a POST request for this endpoint with a JSON body. */

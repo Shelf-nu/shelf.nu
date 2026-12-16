@@ -37,7 +37,7 @@ vi.mock("~/database/db.server", () => ({
 }));
 
 vi.mock("~/modules/booking/service.server", () => ({
-  getDetailedPartialCheckinData: vi.fn(),
+  getPartialCheckinDetails: vi.fn(),
   updateBookingAssets: vi.fn(),
   createKitBookingNote: vi.fn(),
   buildKitSlicesForBooking: vi.fn(),
@@ -192,10 +192,7 @@ describe("manage-kits route validation", () => {
 
     vi.mocked(userService.getUserByID).mockResolvedValue(mockUser);
     vi.mocked(db.booking.findUniqueOrThrow).mockResolvedValue(mockBooking);
-    vi.mocked(bookingService.getDetailedPartialCheckinData).mockResolvedValue({
-      checkedInAssetIds: [],
-      partialCheckinDetails: {},
-    });
+    vi.mocked(bookingService.getPartialCheckinDetails).mockResolvedValue({});
     vi.mocked(bookingService.updateBookingAssets).mockResolvedValue({
       id: "booking123",
       name: "Test Booking",
@@ -628,11 +625,8 @@ describe("manage-kits route validation", () => {
       });
 
       vi.mocked(db.kit.findMany).mockResolvedValue(mockKits);
-      vi.mocked(bookingService.getDetailedPartialCheckinData).mockResolvedValue(
-        {
-          checkedInAssetIds: ["asset3"],
-          partialCheckinDetails: mockPartialCheckinDetails,
-        }
+      vi.mocked(bookingService.getPartialCheckinDetails).mockResolvedValue(
+        mockPartialCheckinDetails
       );
 
       // Mock that kit is partially checked in (available for other bookings)
@@ -817,11 +811,8 @@ describe("manage-kits route validation", () => {
       });
 
       vi.mocked(db.kit.findMany).mockResolvedValue(mockKits);
-      vi.mocked(bookingService.getDetailedPartialCheckinData).mockResolvedValue(
-        {
-          checkedInAssetIds: ["asset3"],
-          partialCheckinDetails: mockPartialCheckinDetails,
-        }
+      vi.mocked(bookingService.getPartialCheckinDetails).mockResolvedValue(
+        mockPartialCheckinDetails
       );
       vi.mocked(bookingAssets.isKitPartiallyCheckedIn).mockReturnValue(true);
 
