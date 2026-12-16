@@ -194,10 +194,10 @@ describe("destructive buttons keep a readable white label", () => {
 });
 
 describe("the Shelf logo", () => {
-  it("uses the official lettering colours in both themes", () => {
-    // #252422 is the lettering of logo-full-color(x2).png; #FFFFFF is the
-    // lettering of the official light-lettering logo.
+  it("keeps the logo's lettering in Light and uses the dark text colour in Dark", () => {
+    // #252422 is the lettering of logo-full-color(x2).png. The dark value is
+    // also the lettering of logo-full-color-on-dark(x2).png.
     expect(hex("logo-ink", "light")).toBe("#252422");
-    expect(hex("logo-ink", "dark")).toBe("#FFFFFF");
+    expect(hex("logo-ink", "dark")).toBe("#E6EDF3");
   });
 });

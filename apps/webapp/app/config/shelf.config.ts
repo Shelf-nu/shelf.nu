@@ -21,8 +21,8 @@ export const config: Config = {
 
   logoPath: {
     fullLogo: "/static/images/logo-full-color(x2).png",
-    // The official full-colour logo with its lettering in white: the symbol
-    // pixels are identical to fullLogo's.
+    // fullLogo with only its lettering recoloured to the dark-mode text
+    // colour (#E6EDF3): the symbol pixels are identical to fullLogo's.
     fullLogoOnDark: "/static/images/logo-full-color-on-dark(x2).png",
     symbol: "/static/images/shelf-symbol.png",
   },
