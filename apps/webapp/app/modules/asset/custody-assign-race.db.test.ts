@@ -208,10 +208,13 @@ describe.skipIf(!DATABASE_URL)(
       const loser = [first, second].find((r) => r.status === "rejected") as
         | PromiseRejectedResult
         | undefined;
+      const winnerName =
+        winner === custodians.first
+          ? "ZZ First Borrower"
+          : "ZZ Second Borrower";
       expect(loser?.reason).toMatchObject({
         status: 409,
-        message:
-          '"ZZ Standby Pump" was assigned to someone else while this action was in progress. No custody was assigned. Remove it from the list and try again.',
+        message: `"ZZ Standby Pump" was assigned to ${winnerName} while this action was in progress. No custody was assigned. Remove it from the list and try again.`,
       });
 
       expect(await custodyStateOf(pumpId)).toEqual({

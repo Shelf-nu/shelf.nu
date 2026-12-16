@@ -24,6 +24,7 @@ import {
   Prisma,
   TagUseFor,
 } from "@prisma/client";
+import type { ITXClientDenyList } from "@prisma/client/runtime/library";
 import { withPrismaRetry } from "@shelf/database";
 import {
   archivedAssetsRefusal,
@@ -38,6 +39,7 @@ import type {
   SortingDirection,
   SortingOptions,
 } from "~/components/list/filters/sort-by";
+import type { ExtendedPrismaClient } from "~/database/db.server";
 import { db } from "~/database/db.server";
 import { LONG_TRANSACTION_OPTIONS } from "~/database/transaction-options.server";
 import { getSupabaseAdmin } from "~/integrations/supabase/client";
@@ -7737,6 +7739,93 @@ export async function bulkDeleteAssets({
 }
 
 /**
+ * Refuses a custody assignment when any of its assets stopped being AVAILABLE.
+ *
+ * Call it inside the assignment's transaction, after the asset rows are
+ * locked (`lockAssetsForArchiveGuard`), so the statuses it reads cannot change
+ * before the custody write. The message names each asset and what took it:
+ * the new custodian when the caller may see everyone's custody or holds it
+ * themselves, "another team member" otherwise.
+ *
+ * @param tx - The assignment's transaction client, holding the row locks
+ * @param args.assetIds - Individually tracked assets about to be assigned
+ * @param args.organizationId - The caller's organization
+ * @param args.userId - The caller, to name their own custody to them
+ * @param args.custodySearchScope - Whose custody the caller may see
+ * @throws {ShelfError} 409 naming the assets that were taken, with
+ *   `additionalData.assetIds` listing them
+ */
+async function assertStillAvailableForCustody(
+  tx: Omit<ExtendedPrismaClient, ITXClientDenyList>,
+  {
+    assetIds,
+    organizationId,
+    userId,
+    custodySearchScope,
+  }: {
+    assetIds: Asset["id"][];
+    organizationId: Asset["organizationId"];
+    userId: User["id"];
+    custodySearchScope: CustodySearchScope;
+  }
+) {
+  const taken = await tx.asset.findMany({
+    where: {
+      id: { in: assetIds },
+      organizationId,
+      archivedAt: null,
+      status: { not: AssetStatus.AVAILABLE },
+    },
+    select: {
+      id: true,
+      title: true,
+      status: true,
+      custody: {
+        select: {
+          custodian: {
+            select: {
+              name: true,
+              user: { select: { id: true, ...USER_NAME_SELECT } },
+            },
+          },
+        },
+      },
+    },
+    orderBy: { title: "asc" },
+  });
+  if (taken.length === 0) return;
+
+  const whatTook = (asset: (typeof taken)[number]) => {
+    if (asset.status === AssetStatus.CHECKED_OUT) {
+      return `"${asset.title}" was checked out on a booking`;
+    }
+    const custodian = asset.custody[0]?.custodian;
+    const mayName =
+      custodySearchScope === "all" || custodian?.user?.id === userId;
+    const holder = mayName ? resolveTeamMemberName(custodian) : "";
+    return `"${asset.title}" was assigned to ${
+      holder || "another team member"
+    }`;
+  };
+
+  throw new ShelfError({
+    cause: null,
+    title: "Asset no longer available",
+    message: `${taken
+      .map(whatTook)
+      .join(
+        "; "
+      )} while this action was in progress. No custody was assigned. Remove ${
+      taken.length === 1 ? "it" : "them"
+    } from the list and try again.`,
+    additionalData: { userId, assetIds: taken.map((asset) => asset.id) },
+    label: "Assets",
+    status: 409,
+    shouldBeCaptured: false,
+  });
+}
+
+/**
  * Assigns custody of multiple assets to a team member.
  *
  * Sets each asset's status to IN_CUSTODY, creates custody records linking
@@ -7983,6 +8072,18 @@ export async function bulkCheckOutAssets({
       // This one call covers every caller: the web assets index bulk action,
       // the mobile bulk route and the mobile single-asset route.
       await assertNotKitMembers(tx, assetIdsToCustody, organizationId);
+
+      // The `assetsNotAvailable` check above read the statuses before this
+      // transaction took the row locks, so another assignment or a checkout
+      // may have committed since. Re-read under the locks; the stale-custody
+      // cleanup below must only ever see an asset that is still AVAILABLE,
+      // or it would delete the custody row another request just granted.
+      await assertStillAvailableForCustody(tx, {
+        assetIds: assetIdsToCustody,
+        organizationId,
+        userId,
+        custodySearchScope,
+      });
 
       /** Clean up any stale custody records that may exist despite AVAILABLE status.
        * This prevents P2002 unique constraint violations when a previous

@@ -30,6 +30,7 @@ import {
 import { hasCustody } from "~/modules/custody/utils";
 import { createNote } from "~/modules/note/service.server";
 import { getTeamMember } from "~/modules/team-member/service.server";
+import { USER_NAME_SELECT } from "~/modules/user/fields";
 import { getUserByID } from "~/modules/user/service.server";
 import styles from "~/styles/layout/custom-modal.css?url";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
@@ -381,34 +382,29 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         );
 
         /**
-         * Refuse to take custody of an asset that is checked out on a booking.
+         * Claim the asset only while it is AVAILABLE.
          *
-         * `Asset.status` is a single column, so an unguarded write would
-         * silently overwrite `CHECKED_OUT` and the asset would stop being
-         * counted as off the shelf. Precedence is
-         * `CHECKED_OUT` > `IN_CUSTODY` > `AVAILABLE`, per
-         * `reconcileAssetStatusForBookingExit`.
+         * An INDIVIDUAL asset is one physical item: one already in someone's
+         * custody or checked out on a booking cannot be handed to another
+         * custodian. Without this, the stale-custody cleanup below would
+         * delete the current holder's custody row and grant a second one.
          *
          * The predicate lives on the UPDATE itself, not in a preceding read.
          * Postgres runs at READ COMMITTED here, where a plain `SELECT` takes no
-         * row lock, so a read-then-write leaves exactly the last-writer-wins
-         * window this PR exists to close: a checkout committing between the two
-         * statements would be overwritten. Constraining the UPDATE makes the
-         * check atomic — the same pattern as `checkOutQuantity`,
-         * `releaseQuantity` and every kit custody path.
+         * row lock, so a read-then-write would let another assignment or a
+         * checkout commit between the two statements. A concurrent UPDATE of
+         * the row makes this one wait, then re-evaluate the predicate against
+         * the committed row, so exactly one of two racing claims matches.
          *
          * `count === 0` means the row was filtered out, so we read only on that
-         * failure path to tell "checked out" apart from "no such asset" and to
-         * name the asset in the message. Rejecting rather than skipping mirrors
-         * `bulkCheckOutAssets`: an INDIVIDUAL asset is one physical item, so a
-         * custody claim while it is out is a real conflict the operator must
-         * see.
+         * failure path to tell the causes apart and name the asset in the
+         * message.
          */
         const claimed = await tx.asset.updateMany({
           where: {
             id: assetId,
             organizationId,
-            status: { not: AssetStatus.CHECKED_OUT },
+            status: AssetStatus.AVAILABLE,
             // The archived check above is a read outside this claim, so an
             // archive committed in between would otherwise still be handed a
             // custodian. Riding the predicate on the UPDATE closes that gap;
@@ -422,7 +418,21 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           const blocked = await tx.asset.findFirst({
             // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: tells the zero-row claim's causes apart, so it must read an archived row's archivedAt
             where: { id: assetId, organizationId },
-            select: { title: true, archivedAt: true },
+            select: {
+              title: true,
+              archivedAt: true,
+              status: true,
+              custody: {
+                select: {
+                  custodian: {
+                    select: {
+                      name: true,
+                      user: { select: { id: true, ...USER_NAME_SELECT } },
+                    },
+                  },
+                },
+              },
+            },
           });
 
           if (blocked?.archivedAt) {
@@ -440,6 +450,24 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
               label: "Assets",
               shouldBeCaptured: false,
               status: 400,
+            });
+          }
+
+          if (blocked?.status === AssetStatus.IN_CUSTODY) {
+            const holder = blocked.custody[0]?.custodian;
+            const mayName =
+              access.custody.seeAll || holder?.user?.id === userId;
+            throw new ShelfError({
+              cause: null,
+              title: "Asset is already in custody",
+              message: `"${blocked.title}" is already in the custody of ${
+                (mayName && resolveTeamMemberName(holder)) ||
+                "another team member"
+              }. Release it first to give it to someone else.`,
+              additionalData: { userId, assetId, custodianId },
+              label: "Assets",
+              shouldBeCaptured: false,
+              status: 409,
             });
           }
 

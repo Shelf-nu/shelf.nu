@@ -5435,12 +5435,21 @@ const ASSET_INDEX_SETTINGS: AssetIndexSettings = {
  */
 /**
  * A fake `asset.findMany` that answers with `rows`, except the out-of-service
- * guard's read (`where.outOfServiceAt`), which finds nothing: the fake ignores
- * `where`, and no fixture that uses this is out of service.
+ * guard's read (`where.outOfServiceAt`), which finds nothing: no fixture that
+ * uses this is out of service. A `where.status.not` filter is applied, so the
+ * under-lock availability re-check sees the fixtures' own statuses; every
+ * other part of `where` is ignored.
  */
-function assetRowsInService(rows: unknown[]) {
-  return (args?: { where?: { outOfServiceAt?: unknown } }) =>
-    Promise.resolve(args?.where?.outOfServiceAt ? [] : rows);
+function assetRowsInService<Row extends { status?: string }>(rows: Row[]) {
+  return (args?: {
+    where?: { outOfServiceAt?: unknown; status?: { not?: string } };
+  }) => {
+    if (args?.where?.outOfServiceAt) return Promise.resolve([]);
+    const excluded = args?.where?.status?.not;
+    return Promise.resolve(
+      excluded ? rows.filter((row) => row.status !== excluded) : rows
+    );
+  };
 }
 
 describe("bulk custody — refusals of the selection answer 400", () => {
@@ -7249,6 +7258,59 @@ describe("bulkCheckOutAssets — status guard gates the batch", () => {
 
     expect((caught as ShelfError).status).toBe(409);
     expect((caught as ShelfError).shouldBeCaptured).toBe(false);
+  });
+
+  it("refuses the batch when an asset was assigned to someone else before the lock", async () => {
+    // why: the pre-check read both assets as AVAILABLE; the re-read under the
+    // row lock (`status: { not: AVAILABLE }`) finds the drill already held,
+    // which is what Postgres returns once a racing assignment has committed.
+    const inService = assetRowsInService([
+      {
+        id: "asset-1",
+        title: "Drill",
+        status: "AVAILABLE",
+        type: "INDIVIDUAL",
+      },
+      { id: "asset-2", title: "Saw", status: "AVAILABLE", type: "INDIVIDUAL" },
+    ]);
+    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockImplementation(
+      (args?: { where?: { status?: { not?: string } } }) =>
+        args?.where?.status?.not === "AVAILABLE"
+          ? Promise.resolve([
+              {
+                id: "asset-1",
+                title: "Drill",
+                status: "IN_CUSTODY",
+                custody: [
+                  { custodian: { name: "ZZ First Borrower", user: null } },
+                ],
+              },
+            ])
+          : inService(args)
+    );
+
+    const caught = await bulkCheckOutAssets({
+      custodySearchScope: "all",
+      lastAuditDateAccess: "hidden",
+      bookableScope: null,
+      allowedTeamMemberIds: "all" as const,
+      userId: "user-current",
+      assetIds: ["asset-1", "asset-2"],
+      custodianId: "tm-1",
+      custodianName: "Custodian",
+      organizationId: "org-1",
+      settings: ASSET_INDEX_SETTINGS,
+      custodyAssign: "anyone",
+    }).catch((err: unknown) => err);
+
+    expect(caught).toBeInstanceOf(ShelfError);
+    expect((caught as ShelfError).status).toBe(409);
+    expect((caught as ShelfError).message).toBe(
+      '"Drill" was assigned to ZZ First Borrower while this action was in progress. No custody was assigned. Remove it from the list and try again.'
+    );
+    // The stale-custody cleanup would delete the holder's row: never reached.
+    expect(db.custody.deleteMany).not.toHaveBeenCalled();
+    expect(db.custody.createMany).not.toHaveBeenCalled();
   });
 
   it("proceeds to write custody when every asset survives the guard", async () => {
