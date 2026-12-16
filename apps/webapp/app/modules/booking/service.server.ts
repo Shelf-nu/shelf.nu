@@ -224,7 +224,10 @@ import {
   PermissionEntity,
 } from "~/utils/permissions/permission.data";
 import { hasPermission } from "~/utils/permissions/permission.validator.server";
-import type { RoleAccess } from "~/utils/permissions/role-access";
+import {
+  canRemoveBookingItems,
+  type RoleAccess,
+} from "~/utils/permissions/role-access";
 import { QueueNames, scheduler } from "~/utils/scheduler.server";
 import { resolveUserDisplayName } from "~/utils/user";
 import type { MergeInclude } from "~/utils/utils";
@@ -17047,6 +17050,29 @@ export async function removeAssets({
           message:
             "Removing items is not allowed for the current status of the booking.",
           additionalData: { bookingId: id, status: sourceBooking.status },
+          label,
+          status: 403,
+          shouldBeCaptured: false,
+        });
+      }
+
+      // The caller's own status rule (`bookings.removableItemStatuses`), on
+      // the same locked read. Callers check it before calling, but a check-out
+      // committing in between would otherwise let a role that stops at DRAFT
+      // or RESERVED remove from a live booking and reset assets that are out.
+      if (
+        !canRemoveBookingItems({ access, bookingStatus: sourceBooking.status })
+      ) {
+        throw new ShelfError({
+          cause: null,
+          title: "Action not allowed",
+          message:
+            "Assets cannot be removed from this booking in its current status.",
+          additionalData: {
+            bookingId: id,
+            role: access.role,
+            status: sourceBooking.status,
+          },
           label,
           status: 403,
           shouldBeCaptured: false,

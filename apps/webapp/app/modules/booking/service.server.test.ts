@@ -16037,6 +16037,33 @@ describe("removeAssets", () => {
       expect(db.bookingAsset.deleteMany).not.toHaveBeenCalled();
     });
 
+    it.each([
+      [OrganizationRoles.SELF_SERVICE, BookingStatus.ONGOING],
+      [OrganizationRoles.BASE, BookingStatus.RESERVED],
+    ])(
+      "refuses %s once the locked booking is %s, a status its role may not remove from",
+      async (role, status) => {
+        expect.assertions(2);
+        nothingRemains(status);
+        // why: the ownership re-check is the one raw read here; the caller
+        // created and holds the booking, so only the status rule can refuse.
+        vitest
+          .mocked(db.$queryRaw)
+          .mockResolvedValueOnce([
+            { status, creatorId: "user-1", custodianUserId: "user-1" },
+          ] as never);
+
+        await expect(
+          removeAssets({
+            booking: emptyingBooking,
+            ...baseArgs,
+            access: accessFor([role]),
+          })
+        ).rejects.toMatchObject({ status: 403 });
+        expect(db.bookingAsset.deleteMany).not.toHaveBeenCalled();
+      }
+    );
+
     it("refuses when the booking is RESERVED", async () => {
       expect.assertions(1);
       nothingRemains(BookingStatus.RESERVED);
