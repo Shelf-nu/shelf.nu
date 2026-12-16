@@ -19,7 +19,7 @@ import {
   RefreshControl,
   ScrollView,
 } from "react-native";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { Image } from "expo-image";
 import { api } from "@/lib/api";
@@ -30,6 +30,7 @@ import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
 import { KitStatusBadge } from "@/components/asset-status-badge";
 import { kitOutOfServiceAssets } from "@/lib/out-of-service";
+import { assetChangeVersion } from "@/lib/asset-refresh";
 import { InventorySegment } from "@/components/kits/inventory-segment";
 
 const PAGE_SIZE = 20;
@@ -77,6 +78,12 @@ export default function KitsListScreen() {
   // the check is always current inside fetchKits without putting the value in
   // the callback's deps (which would re-create it mid-pagination).
   const isLoadingMoreRef = useRef(false);
+  // The asset change version the loaded kits reflect (see
+  // lib/asset-refresh.ts). A kit's "Has out-of-service asset" chip follows
+  // its members, so a member taken out of service or put back elsewhere
+  // reloads the list when it comes back into view. Recorded only once a load
+  // succeeds, so a failed reload is retried on the next focus.
+  const seenAssetVersion = useRef(assetChangeVersion());
 
   // Debounce search input
   useEffect(() => {
@@ -97,6 +104,7 @@ export default function KitsListScreen() {
       setError(null);
 
       const page = mode === "more" ? nextPageRef.current : 1;
+      const assetVersion = assetChangeVersion();
       const filter = FILTERS[activeFilter];
       const { data, error: fetchErr } = await api.kits(currentOrg.id, {
         search: debouncedSearch || undefined,
@@ -114,6 +122,7 @@ export default function KitsListScreen() {
         );
         hasMoreRef.current = data.page < data.totalPages;
         nextPageRef.current = data.page + 1;
+        if (mode !== "more") seenAssetVersion.current = assetVersion;
       }
 
       setIsLoading(false);
@@ -128,6 +137,14 @@ export default function KitsListScreen() {
   useEffect(() => {
     fetchKits("initial");
   }, [fetchKits]);
+
+  // Reload on return when an asset changed since the last load.
+  useFocusEffect(
+    useCallback(() => {
+      if (assetChangeVersion() === seenAssetVersion.current) return;
+      void fetchKits("refresh");
+    }, [fetchKits])
+  );
 
   const renderKit = useCallback(
     ({ item }: { item: KitListItem }) => {
