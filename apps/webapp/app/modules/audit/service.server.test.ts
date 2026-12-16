@@ -9,6 +9,10 @@ import {
   recordEvents,
 } from "~/modules/activity-event/service.server";
 import {
+  ASSET_SEARCH_CEILING_MESSAGE,
+  MAX_MATCHED_ASSET_SEARCH_IDS,
+} from "~/modules/asset/search.server";
+import {
   createAssetNotesForAuditAddition,
   createAssetNotesForAuditRemoval,
 } from "~/modules/note/service.server";
@@ -5109,6 +5113,21 @@ describe("getAssetsForAuditSession: search", () => {
     expect(mockDb.asset.findMany.mock.calls[0][0].where).toMatchObject({
       organizationId: "org-1",
       id: { in: ["row-220", "row-229"] },
+    });
+  });
+
+  it("tells the reader to narrow a search that matched too many assets", async () => {
+    // why: the shared search runs as raw SQL; this is a workspace where one
+    // term matches more assets than a single query may name.
+    mockDb.$queryRaw.mockResolvedValue(
+      Array.from({ length: MAX_MATCHED_ASSET_SEARCH_IDS + 1 }, (_, index) => ({
+        id: `asset-${index}`,
+      }))
+    );
+
+    await expect(search("a")).rejects.toMatchObject({
+      status: 400,
+      message: ASSET_SEARCH_CEILING_MESSAGE,
     });
   });
 

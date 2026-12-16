@@ -42,6 +42,7 @@ import type { ErrorLabel } from "~/utils/error";
 import {
   isHandledClientError,
   isLikeShelfError,
+  rethrowIfClientError,
   ShelfError,
 } from "~/utils/error";
 import { getRedirectUrlFromRequest } from "~/utils/http";
@@ -1602,6 +1603,9 @@ export async function getAssetsForAuditSession({
       search,
     };
   } catch (cause) {
+    // A search that matched too many assets is the reader's to fix: they get
+    // the message that tells them to narrow it, not a generic failure.
+    rethrowIfClientError(cause);
     throw new ShelfError({
       cause,
       message: "Failed to load assets for audit session",

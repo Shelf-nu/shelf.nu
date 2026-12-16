@@ -7,27 +7,21 @@ paths:
 
 # Asset Lists Use The Shared Asset Search
 
-A search box over assets reads the same input everywhere: a comma means "any
-of these" (`220,229`), and a term matches name, description, QR id, barcodes,
-tags, category, location, custodian and custom fields. That lives in one place,
-`~/modules/asset/search.server` (`splitAssetSearchTerms`) and
-`~/modules/asset/search-ids.server` (`resolveAssetSearchIds`).
-
-A hand-written `OR: [{ title: { contains } }, ...]` block searches fewer fields
-and ignores commas. It still returns rows, so no check or test notices.
+Every asset search box reads its input the same way: a comma means "any of
+these" (`220,229`), and a term matches name, description, QR id, barcodes, tags,
+category, location, custodian and custom fields. A hand-written `contains` block
+searches fewer fields and ignores commas. It still returns rows, so no check
+notices.
 
 ```ts
 // ❌ Bad: one literal term, a handful of fields
-where.OR = [
-  { title: { contains: search, mode: "insensitive" } },
-  { qrCodes: { some: { id: { contains: search, mode: "insensitive" } } } },
-];
+where.OR = [{ title: { contains: search, mode: "insensitive" } }];
 
 // ✅ Good: the shared search, then narrow to this list's own assets
-const terms = splitAssetSearchTerms(search);
-const ids = terms.length
+const terms = splitAssetSearchTerms(search); // ~/modules/asset/search.server
+const ids = terms.length // no term in typed input matches nothing
   ? await resolveAssetSearchIds({ organizationId, terms, custodySearchScope })
-  : []; // typed input with no term matches nothing
+  : [];
 where.id = { in: listAssetIds.filter((id) => ids.includes(id)) };
 ```
 
