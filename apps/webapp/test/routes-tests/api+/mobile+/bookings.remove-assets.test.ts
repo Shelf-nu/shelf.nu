@@ -146,7 +146,6 @@ beforeEach(() => {
     from: new Date("2026-01-01T00:00:00.000Z"),
     to: new Date("2026-01-02T00:00:00.000Z"),
     custodianUserId: "user-1",
-    custodianTeamMember: { userId: "user-1" },
   } as never);
   world({ inOrg: [], onBooking: [] });
 });
@@ -321,7 +320,6 @@ describe("POST /api/mobile/bookings/remove-assets: someone else's draft", () => 
       from: new Date("2026-01-01T00:00:00.000Z"),
       to: new Date("2026-01-02T00:00:00.000Z"),
       custodianUserId: "user-1",
-      custodianTeamMember: { userId: "user-1" },
     } as never);
     world({ inOrg: ["a1"], onBooking: ["a1"] });
 
@@ -334,11 +332,14 @@ describe("POST /api/mobile/bookings/remove-assets: someone else's draft", () => 
 });
 
 describe("POST /api/mobile/bookings/remove-assets: whose booking", () => {
-  /** A RESERVED booking, which SELF_SERVICE may remove items from. */
+  /**
+   * A RESERVED booking, which SELF_SERVICE may remove items from. Extra fields
+   * pass through, so a test can return a relation the route does not select.
+   */
   function reservedBooking(links: {
     creatorId: string;
     custodianUserId: string | null;
-    custodianTeamMember: { userId: string | null } | null;
+    [field: string]: unknown;
   }) {
     findFirstMock.mockResolvedValue({
       id: BOOKING_ID,
@@ -357,6 +358,8 @@ describe("POST /api/mobile/bookings/remove-assets: whose booking", () => {
   });
 
   it("refuses a custodian held only through the team-member link, as the service does", async () => {
+    // The team-member link names the caller, but the write rule reads only
+    // the user link, so the route refuses as the service would.
     reservedBooking({
       creatorId: "someone-else",
       custodianUserId: null,
@@ -374,7 +377,6 @@ describe("POST /api/mobile/bookings/remove-assets: whose booking", () => {
     reservedBooking({
       creatorId: "user-1",
       custodianUserId: "someone-else",
-      custodianTeamMember: { userId: "someone-else" },
     });
 
     await post({ assetIds: ["a1"] });
@@ -386,7 +388,6 @@ describe("POST /api/mobile/bookings/remove-assets: whose booking", () => {
     reservedBooking({
       creatorId: "someone-else",
       custodianUserId: "user-1",
-      custodianTeamMember: { userId: "user-1" },
     });
 
     await post({ assetIds: ["a1"] });

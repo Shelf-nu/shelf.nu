@@ -10,6 +10,7 @@ import {
   canManageBookingItems,
   canPartialCheckInOut,
   canRemoveBookingItems,
+  canWriteBooking,
   isExplicitScanRequired,
   isWorkspaceOwner,
   labelToRole,
@@ -221,5 +222,122 @@ describe("labelToRole", () => {
   test("returns undefined for text that is no label", () => {
     assert.equal(labelToRole("Admin"), undefined);
     assert.equal(labelToRole(""), undefined);
+  });
+});
+
+describe("canWriteBooking", () => {
+  const booking = (
+    over: Partial<Parameters<typeof canWriteBooking>[0]["booking"]> = {}
+  ) => ({
+    status: "RESERVED",
+    creatorId: "someone-else",
+    custodianUserId: "someone-else",
+    ...over,
+  });
+
+  test("a restricted role writes a booking it created or holds, and no other", () => {
+    for (const roles of [["SELF_SERVICE"], ["BASE"]]) {
+      const a = access(roles);
+      const label = roles.join("+");
+      assert.equal(
+        canWriteBooking({
+          access: a,
+          userId: "me",
+          booking: booking({ creatorId: "me" }),
+        }),
+        true,
+        label
+      );
+      assert.equal(
+        canWriteBooking({
+          access: a,
+          userId: "me",
+          booking: booking({ custodianUserId: "me" }),
+        }),
+        true,
+        label
+      );
+      assert.equal(
+        canWriteBooking({ access: a, userId: "me", booking: booking() }),
+        false,
+        label
+      );
+    }
+  });
+
+  test("seeing every booking does not widen writing", () => {
+    const a = access(["SELF_SERVICE"], {
+      ...OFF,
+      selfServiceCanSeeBookings: true,
+    });
+    assert.equal(
+      canWriteBooking({ access: a, userId: "me", booking: booking() }),
+      false
+    );
+  });
+
+  test("a role that writes every booking writes anyone's", () => {
+    for (const roles of [["ADMIN"], ["MANAGER"], ["OWNER"]]) {
+      assert.equal(
+        canWriteBooking({
+          access: access(roles),
+          userId: "me",
+          booking: booking(),
+        }),
+        true,
+        roles.join("+")
+      );
+    }
+  });
+
+  test("someone else's draft is refused for every role, its creator's is not", () => {
+    for (const roles of [["ADMIN"], ["SELF_SERVICE"]]) {
+      assert.equal(
+        canWriteBooking({
+          access: access(roles),
+          userId: "me",
+          booking: booking({ status: "DRAFT", custodianUserId: "me" }),
+        }),
+        false,
+        roles.join("+")
+      );
+    }
+    assert.equal(
+      canWriteBooking({
+        access: access(["SELF_SERVICE"]),
+        userId: "me",
+        booking: booking({ status: "DRAFT", creatorId: "me" }),
+      }),
+      true
+    );
+  });
+
+  test("an unknown caller or missing links refuse a restricted role", () => {
+    const a = access(["SELF_SERVICE"]);
+    assert.equal(
+      canWriteBooking({
+        access: a,
+        userId: undefined,
+        booking: booking({ creatorId: undefined, custodianUserId: undefined }),
+      }),
+      false
+    );
+    assert.equal(
+      canWriteBooking({
+        access: a,
+        userId: "me",
+        booking: booking({ creatorId: null, custodianUserId: null }),
+      }),
+      false
+    );
+    // Even an admin's draft check fails closed while the caller is unknown.
+    assert.equal(
+      canWriteBooking({
+        access: access(["ADMIN"]),
+        userId: undefined,
+        booking: booking({ status: "DRAFT", creatorId: undefined }),
+      }),
+      false
+    );
   });
 });

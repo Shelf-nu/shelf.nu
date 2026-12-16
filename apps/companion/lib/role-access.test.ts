@@ -27,8 +27,7 @@ import {
   canAddItemsToBooking,
   canRemoveItemsFromBooking,
   mayReleaseAssetCustody,
-  mayRemoveBookingItemsAsCustodian,
-  mayWriteBookingItems,
+  canWriteBooking,
 } from "./role-access";
 
 /** One organization from `/api/mobile/me`, as it arrives over the wire. */
@@ -280,44 +279,65 @@ describe("booking item rules", () => {
   });
 });
 
-describe("mayWriteBookingItems", () => {
-  const custodian = { custodianUserId: "user-1" };
-  const colleagues = { custodianUserId: "user-2" };
+describe("canWriteBooking", () => {
+  const theirs = {
+    status: "RESERVED",
+    creatorId: "user-2",
+    custodianUserId: "user-2",
+  };
 
-  test("a role whose booking writes are scoped needs to be the custodian", () => {
+  test("a scoped role writes a booking it created or holds by the user link", () => {
     for (const roles of [["SELF_SERVICE"], ["BASE"]]) {
       const access = accessOf(roles);
       const label = roles.join("+");
+      for (const booking of [
+        { ...theirs, creatorId: "user-1" },
+        { ...theirs, custodianUserId: "user-1" },
+      ]) {
+        assert.equal(
+          canWriteBooking({ access, userId: "user-1", booking }),
+          true,
+          label
+        );
+      }
       assert.equal(
-        mayWriteBookingItems({ access, userId: "user-1", ...custodian }),
-        true,
-        label
-      );
-      assert.equal(
-        mayWriteBookingItems({ access, userId: "user-1", ...colleagues }),
+        canWriteBooking({ access, userId: "user-1", booking: theirs }),
         false,
         label
       );
     }
   });
 
-  test("seeing every booking does not widen who may change its items", () => {
+  test("a custodian held only through the team member link may not write", () => {
+    // The booking detail carries the team member link, but the server's
+    // write rule does not read it: offering the action would 403.
+    assert.equal(
+      canWriteBooking({
+        access: accessOf(["SELF_SERVICE"]),
+        userId: "user-1",
+        booking: { ...theirs, custodianUserId: undefined },
+      }),
+      false
+    );
+  });
+
+  test("seeing every booking does not widen writing", () => {
     const access = accessForOrganization(
       meOrganization({ selfServiceCanSeeBookings: true })
     );
     assert.equal(
-      mayWriteBookingItems({ access, userId: "user-1", ...colleagues }),
+      canWriteBooking({ access, userId: "user-1", booking: theirs }),
       false
     );
   });
 
-  test("a role that writes every booking may change anyone's", () => {
+  test("a role that writes every booking writes anyone's", () => {
     for (const roles of [["ADMIN"], ["MANAGER"]]) {
       assert.equal(
-        mayWriteBookingItems({
+        canWriteBooking({
           access: accessOf(roles),
           userId: "user-1",
-          ...colleagues,
+          booking: theirs,
         }),
         true,
         roles.join("+")
@@ -325,87 +345,15 @@ describe("mayWriteBookingItems", () => {
     }
   });
 
-  test("an unknown signed-in user or custodian denies a scoped role", () => {
-    const access = accessOf(["SELF_SERVICE"]);
+  test("an unknown signed-in user denies a scoped role", () => {
     assert.equal(
-      mayWriteBookingItems({ access, userId: undefined, ...custodian }),
-      false
-    );
-    assert.equal(
-      mayWriteBookingItems({
-        access,
-        userId: "user-1",
-        custodianUserId: undefined,
-      }),
-      false
-    );
-  });
-});
-
-describe("mayRemoveBookingItemsAsCustodian", () => {
-  test("a scoped role is the custodian through the direct user link", () => {
-    assert.equal(
-      mayRemoveBookingItemsAsCustodian({
-        access: accessOf(["SELF_SERVICE"]),
-        userId: "user-1",
-        custodianUserId: "user-1",
-        custodianTeamMemberUserId: undefined,
-      }),
-      true
-    );
-  });
-
-  test("a scoped role is the custodian through the team member link", () => {
-    // Custody assigned before the member accepted their invite: the booking has
-    // no direct user link, only the team member that is now theirs.
-    assert.equal(
-      mayRemoveBookingItemsAsCustodian({
-        access: accessOf(["SELF_SERVICE"]),
-        userId: "user-1",
-        custodianUserId: undefined,
-        custodianTeamMemberUserId: "user-1",
-      }),
-      true
-    );
-  });
-
-  test("a scoped role on a colleague's booking is refused on both links", () => {
-    assert.equal(
-      mayRemoveBookingItemsAsCustodian({
-        access: accessOf(["SELF_SERVICE"]),
-        userId: "user-1",
-        custodianUserId: "user-2",
-        custodianTeamMemberUserId: "user-2",
-      }),
-      false
-    );
-  });
-
-  test("an unknown signed-in user is refused even with no links set", () => {
-    assert.equal(
-      mayRemoveBookingItemsAsCustodian({
+      canWriteBooking({
         access: accessOf(["SELF_SERVICE"]),
         userId: undefined,
-        custodianUserId: undefined,
-        custodianTeamMemberUserId: undefined,
+        booking: theirs,
       }),
       false
     );
-  });
-
-  test("a role that writes every booking may remove from anyone's", () => {
-    for (const roles of [["ADMIN"], ["MANAGER"]]) {
-      assert.equal(
-        mayRemoveBookingItemsAsCustodian({
-          access: accessOf(roles),
-          userId: "user-1",
-          custodianUserId: "user-2",
-          custodianTeamMemberUserId: undefined,
-        }),
-        true,
-        roles.join("+")
-      );
-    }
   });
 });
 

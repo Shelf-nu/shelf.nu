@@ -44,11 +44,14 @@ Each widens what one role may **see**. None widens what it may **change**.
 
 A DRAFT booking is visible only to the person who created it, whatever their
 role or the toggles above. Lists apply `bookingDraftVisibilityClause`; every
-guard that opens one booking (`canSeeBooking`, `canWriteBooking` and so
-`validateBookingOwnership`, the document download gate, the partial check-in
-and check-out pages, the bulk actions' posted ids) applies its single-row
-mirror, `isOthersDraft`, both in `app/modules/booking/draft-visibility.ts`.
-Being the draft's custodian does not open it either.
+guard that opens one booking (`canSeeBooking`, the document download gate, the
+partial check-in and check-out pages, the bulk actions' posted ids) applies its
+single-row mirror, `isOthersDraft`, both in
+`app/modules/booking/draft-visibility.ts`. The booking write rule,
+`canWriteBooking` in `@shelf/permissions` (and so `validateBookingOwnership`,
+every mobile booking write endpoint and the companion's item actions), makes
+the same draft check itself. Being the draft's custodian does not open it
+either.
 
 ## Workspace permission switches
 
