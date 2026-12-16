@@ -4842,6 +4842,9 @@ describe("reserveBooking", () => {
           "Cannot reserve booking. Some assets are already booked or checked out: Asset 1. Please remove conflicted assets and try again.",
       });
       expect(db.booking.update).not.toHaveBeenCalled();
+      // The losing reservation sends no confirmation: emails go out only
+      // after the reservation commits.
+      expect(sendEmail).not.toHaveBeenCalled();
     });
 
     it("reserves a booking that holds only a model request", async () => {
@@ -5613,7 +5616,7 @@ describe("reserveBooking", () => {
     });
 
     it("refuses a kit another booking reserved after the outer conflict read", async () => {
-      expect.assertions(2);
+      expect.assertions(3);
 
       // The outer read: nobody else holds the kit.
       mockHeldKitElsewhere([]);
@@ -5670,6 +5673,7 @@ describe("reserveBooking", () => {
         "Cannot reserve booking. Some kits are already booked or checked out for an overlapping period: Camera case. Please remove them and try again."
       );
       expect(db.booking.update).not.toHaveBeenCalled();
+      expect(sendEmail).not.toHaveBeenCalled();
     });
 
     it("reserves a kit whose overlapping booking has already returned it", async () => {
