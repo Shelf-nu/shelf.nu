@@ -315,6 +315,8 @@ import {
   hasAssetBookingConflicts,
   isBookingArchivable,
   isBookingEarlyCheckin,
+  departureStart,
+  earlyCheckoutConflictNote,
   isBookingEarlyCheckout,
   outranksReservations,
 } from "./helpers";
@@ -4865,7 +4867,9 @@ export async function checkoutBooking({
             newEndDate,
           }).rescheduledWindow
         : null;
-    const conflictFrom = previewWindow?.from ?? from;
+    // An early check-out takes the assets now, so the conflict include judges
+    // the window from now on, whether or not the start date moves.
+    const conflictFrom = previewWindow?.from ?? departureStart(from);
     const conflictTo = previewWindow?.to ?? to;
 
     const bookingFound = await db.booking
@@ -5013,10 +5017,13 @@ export async function checkoutBooking({
           cause: null,
           label,
           title: "Booking conflict",
-          message: `Cannot check out booking. Some assets are already booked or checked out: ${conflictedAssetNames}${additionalText}. Please remove conflicted assets and try again.`,
-          // Expected business-rule conflict shown to the user — a 400, not a
-          // server error. Mirrors the reserve path above (was noise:
-          // SHELF-WEBAPP-1KR).
+          message: `Cannot check out booking. Some assets are already booked or checked out: ${conflictedAssetNames}${additionalText}.${
+            earlyCheckoutConflictNote(from, conflictFrom) ||
+            " Please remove conflicted assets and try again."
+          }`,
+          // Expected business-rule conflict shown to the user, a 400, not a
+          // server error. Mirrors the reserve path above.
+          status: 400,
           shouldBeCaptured: false,
         });
       }
@@ -5025,7 +5032,7 @@ export async function checkoutBooking({
     await assertKitsNotBookedElsewhere({
       slices: bookingFound.bookingAssets,
       bookingId: id,
-      from: checkoutWindow.from,
+      from: departureStart(checkoutWindow.from),
       to: checkoutWindow.to,
       organizationId,
       action: "check out booking",
@@ -5546,7 +5553,8 @@ export async function fulfilModelRequestsAndCheckout({
      * not judge them. A reschedule is refused and pointed at the header's
      * Check out.
      */
-    const conflictFrom = from;
+    // An early check-out takes the assets now; see `departureStart`.
+    const conflictFrom = departureStart(from);
     const conflictTo = to;
 
     /**
@@ -5624,7 +5632,12 @@ export async function fulfilModelRequestsAndCheckout({
         throw new ShelfError({
           cause: null,
           label,
-          message: `Cannot check out booking. Some assets are already booked or checked out: ${conflictedAssetNames}${additionalText}. Please remove conflicted assets and try again.`,
+          message: `Cannot check out booking. Some assets are already booked or checked out: ${conflictedAssetNames}${additionalText}.${
+            earlyCheckoutConflictNote(from, conflictFrom) ||
+            " Please remove conflicted assets and try again."
+          }`,
+          status: 400,
+          shouldBeCaptured: false,
         });
       }
     }
@@ -5632,7 +5645,7 @@ export async function fulfilModelRequestsAndCheckout({
     await assertKitsNotBookedElsewhere({
       slices: bookingFound.bookingAssets,
       bookingId,
-      from: bookingFound.from,
+      from: departureStart(bookingFound.from),
       to: bookingFound.to,
       organizationId,
       action: "check out booking",
@@ -11537,7 +11550,8 @@ export async function partialCheckoutBooking({
         bookingAssets: {
           ...createBookingConflictConditions({
             currentBookingId: id,
-            fromDate: bookingFound.from,
+            // An early first scan takes the assets now; see `departureStart`.
+            fromDate: departureStart(bookingFound.from),
             toDate: bookingFound.to,
           }),
           select: {
@@ -11629,7 +11643,12 @@ export async function partialCheckoutBooking({
           status: 400,
           label,
           title: "Booking conflict",
-          message: `Cannot check out. Some assets are already booked or checked out elsewhere: ${names}${more}. Remove the conflicted assets and try again.`,
+          message: `Cannot check out. Some assets are already booked or checked out elsewhere: ${names}${more}.${
+            earlyCheckoutConflictNote(
+              bookingFound.from,
+              departureStart(bookingFound.from)
+            ) || " Remove the conflicted assets and try again."
+          }`,
           shouldBeCaptured: false,
         });
       }
@@ -11647,7 +11666,7 @@ export async function partialCheckoutBooking({
           sourceKitId: ba.sourceKitId,
         })),
       bookingId: id,
-      from: bookingFound.from,
+      from: departureStart(bookingFound.from),
       to: bookingFound.to,
       organizationId,
       ignoreReservedConflicts: inFlight,

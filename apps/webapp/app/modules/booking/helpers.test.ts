@@ -1,6 +1,8 @@
 import { AssetStatus, AssetType, BookingStatus } from "@prisma/client";
-import { describe, it, expect } from "vitest";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import {
+  departureStart,
+  earlyCheckoutConflictNote,
   buildAddToActiveBookingBlockerWhere,
   buildPdfAssetRows,
   buildPdfBookingAssetSlices,
@@ -1595,5 +1597,51 @@ describe("isReservationExpired", () => {
     expect(isReservationExpired(BookingStatus.RESERVED, "not a date")).toBe(
       false
     );
+  });
+});
+
+describe("departureStart", () => {
+  const NOW = new Date("2026-12-16T14:20:00Z");
+  // why: whether a check-out is early depends on the clock.
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("is now for a booking that starts more than 15 minutes later", () => {
+    expect(departureStart(new Date("2026-12-16T18:01:00Z"))).toEqual(NOW);
+  });
+
+  it("is the stored start within the 15 minute buffer", () => {
+    const from = new Date("2026-12-16T14:30:00Z");
+    expect(departureStart(from)).toBe(from);
+  });
+
+  it("is the stored start once the booking has started", () => {
+    const from = new Date("2026-12-16T09:00:00Z");
+    expect(departureStart(from)).toBe(from);
+  });
+
+  it("passes a missing start through", () => {
+    expect(departureStart(null)).toBeNull();
+  });
+});
+
+describe("earlyCheckoutConflictNote", () => {
+  const stored = new Date("2026-12-16T18:01:00Z");
+
+  it("explains a clash before the planned start", () => {
+    expect(
+      earlyCheckoutConflictNote(stored, new Date("2026-12-16T14:20:00Z"))
+    ).toBe(
+      " This is an early check-out: the assets would leave now, so bookings before this one's planned start count too. Check out closer to the start, or remove the conflicted assets."
+    );
+  });
+
+  it("adds nothing when the guard judged the stored start", () => {
+    expect(earlyCheckoutConflictNote(stored, stored)).toBe("");
   });
 });

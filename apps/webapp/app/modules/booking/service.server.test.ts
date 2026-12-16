@@ -7606,7 +7606,7 @@ describe("checkoutBooking", () => {
     db.booking.findUniqueOrThrow.mockResolvedValue(mockBooking);
 
     await expect(checkoutBooking(mockCheckoutParams)).rejects.toThrow(
-      "Cannot check out booking. Some assets are already booked or checked out: Asset 1. Please remove conflicted assets and try again."
+      "Cannot check out booking. Some assets are already booked or checked out: Asset 1. This is an early check-out: the assets would leave now, so bookings before this one's planned start count too. Check out closer to the start, or remove the conflicted assets."
     );
   });
 

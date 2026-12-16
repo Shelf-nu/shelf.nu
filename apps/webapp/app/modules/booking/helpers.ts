@@ -217,6 +217,42 @@ export function isBookingEarlyCheckout(from: Date): boolean {
 }
 
 /**
+ * When a check-out takes the booking's assets: now for an early check-out,
+ * the booking's start otherwise.
+ *
+ * The assets leave the shelf when they are checked out, whether or not the
+ * operator moves the booking's start date to now. So every conflict guard of
+ * a check-out judges the window from this instant to the booking's end: a
+ * reservation of the same asset between now and the planned start is a
+ * conflict, even though it does not overlap the stored dates.
+ *
+ * @param from - The booking's stored start
+ * @returns Now when the check-out is early (see {@link isBookingEarlyCheckout}),
+ *   otherwise `from` unchanged
+ */
+export function departureStart<T extends Date | null | undefined>(
+  from: T
+): T | Date {
+  return from && isBookingEarlyCheckout(from) ? new Date() : from;
+}
+
+/**
+ * The sentence a check-out conflict adds when the check-out is early, so the
+ * operator knows that bookings before this one's planned start count too.
+ *
+ * @param storedFrom - The booking's stored start
+ * @param judgedFrom - The start the conflict guard judged
+ */
+export function earlyCheckoutConflictNote(
+  storedFrom: Date | null | undefined,
+  judgedFrom: Date | null | undefined
+): string {
+  return storedFrom && judgedFrom && judgedFrom < storedFrom
+    ? " This is an early check-out: the assets would leave now, so bookings before this one's planned start count too. Check out closer to the start, or remove the conflicted assets."
+    : "";
+}
+
+/**
  * Decide whether a checkout should show the early-checkout "adjust start date"
  * prompt. This is ONLY appropriate for the first checkout that transitions the
  * booking RESERVED → ONGOING: adjusting the start date once the booking has
