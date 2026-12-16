@@ -14,7 +14,8 @@ import type {
   PartialCheckinDetailsType,
   PartialCheckoutDetailsType,
 } from "~/modules/booking/service.server";
-import type { SliceAttributionByBookingAssetId } from "~/modules/booking/slice-attribution";
+import { resolveSliceRowAttribution } from "~/modules/booking/slice-attribution";
+import type { BookingSliceAttribution } from "~/modules/booking/slice-attribution";
 import type { BookingWithCustodians } from "~/modules/booking/types";
 import type { AssetWithBooking } from "~/routes/_layout+/bookings.$bookingId.overview.manage-assets";
 import {
@@ -104,8 +105,8 @@ export default function ListAssetContent({
       string,
       { bookable: number; physicalNow: number; reserved: number }
     >;
-    /** Who moved each slice and when, keyed by `bookingAssetId`. */
-    sliceAttribution?: SliceAttributionByBookingAssetId;
+    /** Who moved each slice and when, and the users they name. */
+    sliceAttribution?: BookingSliceAttribution;
   }>();
   const currentOrganization = useCurrentOrganization();
   const roles = useOrganizationRoles();
@@ -288,17 +289,29 @@ export default function ListAssetContent({
     isKitDriven: Boolean(item.isKitDriven),
   });
 
-  // Per-asset partial check-OUT record (if any), from the progressive
-  // sessions. It dates a check-out only when the slice has no marker.
+  /**
+   * This row's moves from its slice's own markers, which every check-out and
+   * check-in path writes. `undefined` when the markers do not answer for the
+   * slice (it never moved and is its asset's only slice on the booking, or
+   * the surface does not load them); the row then reads the progressive
+   * session records, which are keyed by asset.
+   */
+  const sliceRow = resolveSliceRowAttribution(
+    sliceAttribution,
+    item.bookingAssetId
+  );
+
+  // Per-asset partial check-OUT session record (if any).
   const checkoutDetails = partialCheckoutDetails[item.id];
 
-  // An asset only "returned" if it was actually checked out. When the booking
-  // used progressive checkout, partialCheckoutDetails identifies the checked-out
-  // assets; when it has no checkout records (quick/all-at-once checkout), every
-  // asset was checked out.
+  // An asset only "returned" if it was actually checked out. Without markers,
+  // the session records identify the checked-out assets when the booking used
+  // progressive checkout; when it has none (quick/all-at-once checkout),
+  // every asset was checked out.
   const hasProgressiveCheckout = Object.keys(partialCheckoutDetails).length > 0;
-  const wasCheckedOut =
-    !hasProgressiveCheckout || Boolean(partialCheckoutDetails[item.id]);
+  const wasCheckedOut = sliceRow
+    ? Boolean(sliceRow.checkedOut || sliceRow.checkedIn)
+    : !hasProgressiveCheckout || Boolean(checkoutDetails);
 
   const isPartiallyCheckedIn =
     isQtyFullyCheckedIn ||
@@ -306,26 +319,22 @@ export default function ListAssetContent({
     isAssetPartiallyCheckedIn(item, partialCheckinDetails, booking.status);
 
   /**
-   * The "Checked out on/by" and "Checked in on/by" cells. The slice's own
-   * markers answer first: every check-out and check-in path writes them,
-   * while the session records exist only for progressive batches. A slice
-   * without a marker falls back to its asset's session record, so a
-   * quantity-tracked pool returned in part keeps its existing reading.
+   * The "Checked out on/by" and "Checked in on/by" cells. When the markers
+   * answer for the slice they answer both sides: a slice sent out again has
+   * its check-in marker cleared, and an older session check-in must not sit
+   * beside the new check-out.
    */
-  const sliceMoments = item.bookingAssetId
-    ? sliceAttribution?.[item.bookingAssetId]
-    : undefined;
   const checkinDetails =
     isPartiallyCheckedIn && partialCheckinDetails[item.id]
       ? partialCheckinDetails[item.id]
       : undefined;
-  const checkedOutCell = sliceMoments?.checkedOut
-    ? sliceMoments.checkedOut
+  const checkedOutCell = sliceRow
+    ? sliceRow.checkedOut
     : checkoutDetails
     ? { at: checkoutDetails.checkoutDate, by: checkoutDetails.checkedOutBy }
     : null;
-  const checkedInCell = sliceMoments?.checkedIn
-    ? sliceMoments.checkedIn
+  const checkedInCell = sliceRow
+    ? sliceRow.checkedIn
     : checkinDetails
     ? { at: checkinDetails.checkinDate, by: checkinDetails.checkedInBy }
     : null;

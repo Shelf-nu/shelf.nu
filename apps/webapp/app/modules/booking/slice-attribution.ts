@@ -9,11 +9,11 @@
  * rows (`PartialBookingCheckout` / `PartialBookingCheckin`) exist only for the
  * progressive batches, so they cannot attribute the other paths.
  *
- * The marker columns hold user ids without a Prisma relation, so the caller
- * loads the users and hands them in. This module stays pure so the booking
- * page's row component and its tests can share it.
+ * The payload names each user once in `users` and each slice's moves by user
+ * id, so a large booking does not repeat a name and avatar on every slice.
+ * This module stays pure so the booking page's rows and their tests share it.
  *
- * @see {@link file://./service.server.ts} `getBookingSliceAttribution`, the loader-side reader
+ * @see {@link file://./slice-attribution.server.ts} the loader-side reader
  * @see {@link file://./../../components/booking/list-asset-content.tsx} the row that renders it
  */
 import type { UserNameFields } from "~/utils/user";
@@ -24,30 +24,52 @@ export type SliceAttributionUser = UserNameFields & {
   profilePicture: string | null;
 };
 
-/** One recorded move of a slice: when it happened and who did it. */
-export type SliceMoment = {
+/** One recorded move of a slice: when it happened and the id of who did it. */
+export type SliceMove = {
   /** A `Date` on the server, an ISO string once serialized to the client. */
   at: Date | string;
-  /** `null` when the marker's user no longer resolves to a user row. */
-  by: SliceAttributionUser | null;
+  byId: string | null;
 };
 
 /** The current check-out and check-in of one slice, each absent until it happens. */
-export type SliceAttribution = {
-  checkedOut: SliceMoment | null;
-  checkedIn: SliceMoment | null;
+export type SliceMoves = {
+  checkedOut: SliceMove | null;
+  checkedIn: SliceMove | null;
 };
 
-/** Attribution keyed by `BookingAsset.id`. Slices with no marker are left out. */
-export type SliceAttributionByBookingAssetId = Record<string, SliceAttribution>;
+/** Who moved a booking's slices, and the users they name. */
+export type BookingSliceAttribution = {
+  /**
+   * Keyed by `BookingAsset.id`. A slice has an entry when its own markers
+   * answer for it: it carries a marker, or its asset fills more than one
+   * slice of the booking, where the asset-keyed session records cannot say
+   * which slice they mean. A slice without an entry falls back to them.
+   */
+  slices: Record<string, SliceMoves>;
+  /** Every user a marker names, keyed by id. */
+  users: Record<string, SliceAttributionUser>;
+};
 
-/** The marker columns of one `BookingAsset` row. */
+/** The marker columns of one `BookingAsset` row, and the asset it books. */
 export type SliceMarkers = {
   id: string;
+  assetId: string;
   checkedOutAt: Date | null;
   checkedOutById: string | null;
   checkedInAt: Date | null;
   checkedInById: string | null;
+};
+
+/** A move ready to render: the user resolved, `null` when they no longer exist. */
+export type SliceMoment = {
+  at: Date | string;
+  by: SliceAttributionUser | null;
+};
+
+/** One row's attribution cells, resolved from its slice's markers. */
+export type SliceRowAttribution = {
+  checkedOut: SliceMoment | null;
+  checkedIn: SliceMoment | null;
 };
 
 /**
@@ -67,32 +89,70 @@ export function sliceAttributionUserIds(slices: SliceMarkers[]): string[] {
 }
 
 /**
- * Pairs each slice's markers with the users they name.
+ * Pairs the slices' markers with the users they name.
  *
- * A side is set only when its timestamp is: a marker user id without a
+ * A move is set only when its timestamp is: a marker user id without a
  * timestamp does not describe a move.
  *
  * @param slices - The booking's slices with their marker columns
  * @param users - The users named by {@link sliceAttributionUserIds}
- * @returns Attribution for every slice that carries at least one marker
+ * @returns The booking's attribution, see {@link BookingSliceAttribution}
  */
 export function buildSliceAttribution(
   slices: SliceMarkers[],
   users: SliceAttributionUser[]
-): SliceAttributionByBookingAssetId {
-  const userById = new Map(users.map((user) => [user.id, user]));
-  const moment = (at: Date | null, byId: string | null): SliceMoment | null =>
-    at ? { at, by: (byId && userById.get(byId)) || null } : null;
-
-  const attribution: SliceAttributionByBookingAssetId = {};
+): BookingSliceAttribution {
+  const sliceCountByAssetId = new Map<string, number>();
   for (const slice of slices) {
-    const checkedOut = moment(slice.checkedOutAt, slice.checkedOutById);
-    const checkedIn = moment(slice.checkedInAt, slice.checkedInById);
-    if (checkedOut || checkedIn) {
-      attribution[slice.id] = { checkedOut, checkedIn };
+    sliceCountByAssetId.set(
+      slice.assetId,
+      (sliceCountByAssetId.get(slice.assetId) ?? 0) + 1
+    );
+  }
+  const move = (at: Date | null, byId: string | null): SliceMove | null =>
+    at ? { at, byId } : null;
+
+  const entries: Record<string, SliceMoves> = {};
+  for (const slice of slices) {
+    const checkedOut = move(slice.checkedOutAt, slice.checkedOutById);
+    const checkedIn = move(slice.checkedInAt, slice.checkedInById);
+    const sharesItsAsset = (sliceCountByAssetId.get(slice.assetId) ?? 0) > 1;
+    if (checkedOut || checkedIn || sharesItsAsset) {
+      entries[slice.id] = { checkedOut, checkedIn };
     }
   }
-  return attribution;
+  return {
+    slices: entries,
+    users: Object.fromEntries(users.map((user) => [user.id, user])),
+  };
+}
+
+/**
+ * The attribution cells of one row, or `undefined` when its slice has no
+ * entry and the row falls back to the session records.
+ *
+ * @param attribution - The booking's attribution, absent on surfaces that don't load it
+ * @param bookingAssetId - The slice the row renders, absent on surfaces that don't project it
+ */
+export function resolveSliceRowAttribution(
+  attribution: BookingSliceAttribution | undefined,
+  bookingAssetId: string | null | undefined
+): SliceRowAttribution | undefined {
+  const moves = bookingAssetId ? attribution?.slices[bookingAssetId] : null;
+  if (!attribution || !moves) {
+    return undefined;
+  }
+  const moment = (recorded: SliceMove | null): SliceMoment | null =>
+    recorded
+      ? {
+          at: recorded.at,
+          by: (recorded.byId && attribution.users[recorded.byId]) || null,
+        }
+      : null;
+  return {
+    checkedOut: moment(moves.checkedOut),
+    checkedIn: moment(moves.checkedIn),
+  };
 }
 
 /**
@@ -102,7 +162,23 @@ export function buildSliceAttribution(
  * @param attribution - The booking's slice attribution
  */
 export function hasCheckedOutSlice(
-  attribution: SliceAttributionByBookingAssetId
+  attribution: BookingSliceAttribution
 ): boolean {
-  return Object.values(attribution).some((slice) => slice.checkedOut !== null);
+  return Object.values(attribution.slices).some(
+    (slice) => slice.checkedOut !== null
+  );
+}
+
+/**
+ * Whether any slice of the booking has been checked in, which is when the
+ * "Checked in on / by" columns have something to show.
+ *
+ * @param attribution - The booking's slice attribution
+ */
+export function hasCheckedInSlice(
+  attribution: BookingSliceAttribution
+): boolean {
+  return Object.values(attribution.slices).some(
+    (slice) => slice.checkedIn !== null
+  );
 }

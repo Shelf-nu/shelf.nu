@@ -6,7 +6,10 @@ import { useBookingStatusHelpers } from "~/hooks/use-booking-status";
 import { useRoleAccess } from "~/hooks/use-role-access";
 import { useViewportHeight } from "~/hooks/use-viewport-height";
 import type { AssetWithResolvableImage } from "~/modules/asset/image-resolution";
-import { hasCheckedOutSlice } from "~/modules/booking/slice-attribution";
+import {
+  hasCheckedInSlice,
+  hasCheckedOutSlice,
+} from "~/modules/booking/slice-attribution";
 import type { BookingPageLoaderData } from "~/routes/_layout+/bookings.$bookingId.overview";
 import type { AssetWithBooking } from "~/routes/_layout+/bookings.$bookingId.overview.manage-assets";
 import { canAssignModelUnits } from "~/utils/booking-model-requests";
@@ -91,24 +94,24 @@ export function BookingAssetsColumn() {
     booking.status
   );
 
-  // Determine if we should show the check-in columns
+  // Whether to show the check-in columns: once anything on the booking has
+  // come back, by a slice's check-in marker (written by every check-in path)
+  // or by the progress the session records report.
   const shouldShowCheckinColumns = useMemo(() => {
-    // const currentStatusFilter = searchParams.get("status");
     const hasValidStatus =
       booking.status === BookingStatus.ONGOING ||
       booking.status === BookingStatus.OVERDUE ||
       booking.status === BookingStatus.COMPLETE ||
       booking.status === BookingStatus.ARCHIVED;
-    const hasPartialCheckins = partialCheckinProgress?.hasPartialCheckins;
-    // const isNotCheckedOutFilter =
-    //   currentStatusFilter !== AssetStatus.CHECKED_OUT;
+    const hasCheckins =
+      Boolean(partialCheckinProgress?.hasPartialCheckins) ||
+      hasCheckedInSlice(sliceAttribution);
 
-    return hasValidStatus && hasPartialCheckins;
-    // && isNotCheckedOutFilter;
+    return hasValidStatus && hasCheckins;
   }, [
     booking.status,
     partialCheckinProgress?.hasPartialCheckins,
-    // searchParams,
+    sliceAttribution,
   ]);
 
   // Whether to show the check-OUT columns: once anything on the booking has

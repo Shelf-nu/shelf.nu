@@ -3,7 +3,8 @@
  *
  * The cells name the person and time recorded on the row's own slice markers,
  * whatever path moved the asset, and fall back to the progressive session
- * records for a slice without markers.
+ * records only for a slice the markers do not answer for. The same markers
+ * decide whether a finished booking's row reads Returned.
  *
  * @see {@link file://./list-asset-content.tsx}
  */
@@ -109,11 +110,16 @@ const camera = {
   assetKits: [],
 } as unknown as AssetWithBooking;
 
+/** The loader's attribution with the users named once. */
+const users = { "user-out": checkedOutBy, "user-in": checkedInBy };
+
 /** Renders one row with every attribution column shown, as on a finished booking. */
 function renderRow({
+  item = camera,
   partialCheckinDetails = {},
   partialCheckoutDetails = {},
 }: {
+  item?: AssetWithBooking;
   partialCheckinDetails?: Parameters<
     typeof ListAssetContent
   >[0]["partialCheckinDetails"];
@@ -127,7 +133,7 @@ function renderRow({
         <tbody>
           <tr data-testid="row">
             <ListAssetContent
-              item={camera}
+              item={item}
               partialCheckinDetails={partialCheckinDetails}
               shouldShowCheckinColumns
               partialCheckoutDetails={partialCheckoutDetails}
@@ -154,10 +160,13 @@ describe("ListAssetContent attribution cells", () => {
     mockUseLoaderData.mockReturnValue({
       booking: { id: "booking-1", status: "COMPLETE", custodianUser: null },
       sliceAttribution: {
-        "ba-camera": {
-          checkedOut: { at: "2026-12-01T09:00:00.000Z", by: checkedOutBy },
-          checkedIn: { at: "2026-12-03T17:30:00.000Z", by: checkedInBy },
+        slices: {
+          "ba-camera": {
+            checkedOut: { at: "2026-12-01T09:00:00.000Z", byId: "user-out" },
+            checkedIn: { at: "2026-12-03T17:30:00.000Z", byId: "user-in" },
+          },
         },
+        users,
       },
     });
 
@@ -173,7 +182,7 @@ describe("ListAssetContent attribution cells", () => {
   it("still names the progressive session's user and time for a slice with no markers", () => {
     mockUseLoaderData.mockReturnValue({
       booking: { id: "booking-2", status: "ONGOING", custodianUser: null },
-      sliceAttribution: {},
+      sliceAttribution: { slices: {}, users: {} },
     });
 
     const row = renderRow({
@@ -195,5 +204,155 @@ describe("ListAssetContent attribution cells", () => {
     expect(row.getByText("Liv Out")).toBeInTheDocument();
     expect(row.getByText("2026-11-21T12:00:00.000Z")).toBeInTheDocument();
     expect(row.getByText("Van In")).toBeInTheDocument();
+  });
+
+  it("does not show an earlier session check-in beside a new check-out", () => {
+    // Checked in by a progressive batch, then sent out again: the re-checkout
+    // stamped a new check-out and cleared the check-in marker.
+    mockUseLoaderData.mockReturnValue({
+      booking: { id: "booking-3", status: "ONGOING", custodianUser: null },
+      sliceAttribution: {
+        slices: {
+          "ba-camera": {
+            checkedOut: { at: "2026-12-05T10:00:00.000Z", byId: "user-out" },
+            checkedIn: null,
+          },
+        },
+        users,
+      },
+    });
+
+    const row = renderRow({
+      partialCheckinDetails: {
+        "asset-camera": {
+          checkinDate: "2026-12-02T12:00:00.000Z",
+          checkedInBy,
+        },
+      },
+    });
+
+    expect(row.getByText("2026-12-05T10:00:00.000Z")).toBeInTheDocument();
+    expect(row.queryByText("2026-12-02T12:00:00.000Z")).not.toBeInTheDocument();
+    expect(row.queryByText("Van In")).not.toBeInTheDocument();
+  });
+
+  it("takes the marker over the session record when both exist", () => {
+    mockUseLoaderData.mockReturnValue({
+      booking: { id: "booking-4", status: "ONGOING", custodianUser: null },
+      sliceAttribution: {
+        slices: {
+          "ba-camera": {
+            checkedOut: { at: "2026-12-05T10:00:00.000Z", byId: "user-in" },
+            checkedIn: null,
+          },
+        },
+        users,
+      },
+    });
+
+    const row = renderRow({
+      partialCheckoutDetails: {
+        "asset-camera": {
+          checkoutDate: "2026-11-20T08:00:00.000Z",
+          checkedOutBy,
+        },
+      },
+    });
+
+    expect(row.getByText("2026-12-05T10:00:00.000Z")).toBeInTheDocument();
+    expect(row.getByText("Van In")).toBeInTheDocument();
+    expect(row.queryByText("2026-11-20T08:00:00.000Z")).not.toBeInTheDocument();
+    expect(row.queryByText("Liv Out")).not.toBeInTheDocument();
+  });
+
+  it("dates a move whose user no longer exists and names no one, not the session's user", () => {
+    mockUseLoaderData.mockReturnValue({
+      booking: { id: "booking-5", status: "ONGOING", custodianUser: null },
+      sliceAttribution: {
+        slices: {
+          "ba-camera": {
+            checkedOut: {
+              at: "2026-12-05T10:00:00.000Z",
+              byId: "user-deleted",
+            },
+            checkedIn: null,
+          },
+        },
+        users,
+      },
+    });
+
+    const row = renderRow({
+      partialCheckoutDetails: {
+        "asset-camera": {
+          checkoutDate: "2026-11-20T08:00:00.000Z",
+          checkedOutBy,
+        },
+      },
+    });
+
+    expect(row.getByText("2026-12-05T10:00:00.000Z")).toBeInTheDocument();
+    expect(row.queryByText("Liv Out")).not.toBeInTheDocument();
+  });
+
+  it("reads Returned on a finished booking for a slice that went out, though the sessions never named its asset", () => {
+    mockUseLoaderData.mockReturnValue({
+      booking: { id: "booking-6", status: "COMPLETE", custodianUser: null },
+      sliceAttribution: {
+        slices: {
+          "ba-camera": {
+            checkedOut: { at: "2026-12-01T09:00:00.000Z", byId: "user-out" },
+            checkedIn: { at: "2026-12-03T17:30:00.000Z", byId: "user-in" },
+          },
+        },
+        users,
+      },
+    });
+
+    // Another asset was scanned out progressively; the camera went out with
+    // the header button, which records no session.
+    const row = renderRow({
+      partialCheckoutDetails: {
+        "asset-other": {
+          checkoutDate: "2026-12-01T08:00:00.000Z",
+          checkedOutBy,
+        },
+      },
+    });
+
+    expect(row.getByText("Returned")).toBeInTheDocument();
+  });
+
+  it("gives a never-sent slice of a multi-slice asset neither the asset's session record nor Returned", () => {
+    // The camera's standalone slice went out; this kit slice of the same
+    // camera never did. The session record is keyed by the asset and cannot
+    // tell the two apart.
+    mockUseLoaderData.mockReturnValue({
+      booking: { id: "booking-7", status: "COMPLETE", custodianUser: null },
+      sliceAttribution: {
+        slices: {
+          "ba-camera": {
+            checkedOut: { at: "2026-12-01T09:00:00.000Z", byId: "user-out" },
+            checkedIn: { at: "2026-12-03T17:30:00.000Z", byId: "user-in" },
+          },
+          "ba-camera-kit": { checkedOut: null, checkedIn: null },
+        },
+        users,
+      },
+    });
+
+    const row = renderRow({
+      item: { ...camera, bookingAssetId: "ba-camera-kit" },
+      partialCheckoutDetails: {
+        "asset-camera": {
+          checkoutDate: "2026-12-01T09:00:00.000Z",
+          checkedOutBy,
+        },
+      },
+    });
+
+    expect(row.queryByText("2026-12-01T09:00:00.000Z")).not.toBeInTheDocument();
+    expect(row.queryByText("Liv Out")).not.toBeInTheDocument();
+    expect(row.queryByText("Returned")).not.toBeInTheDocument();
   });
 });

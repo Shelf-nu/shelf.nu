@@ -76,7 +76,6 @@ import {
   extendBooking,
   getBooking,
   getBookingFlags,
-  getBookingSliceAttribution,
   getDetailedPartialCheckinData,
   getDetailedPartialCheckoutData,
   getOutOfServiceKitMembersStillToGoOut,
@@ -88,6 +87,7 @@ import {
   updateBookingNotificationRecipients,
 } from "~/modules/booking/service.server";
 import { shapeBookingAssets } from "~/modules/booking/shape-booking-assets";
+import { getBookingSliceAttribution } from "~/modules/booking/slice-attribution.server";
 import {
   buildArchivedAssets,
   buildOutOfServiceAssets,
@@ -383,20 +383,14 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       booking.status
     );
 
-    // Fetch partial check-in data if there are already partial check-ins OR if the booking could have them
-    const { checkedInAssetIds, partialCheckinDetails } =
-      hasAvailableAssets || canHavePartialCheckins
-        ? await getDetailedPartialCheckinData(booking.id)
-        : { checkedInAssetIds: [] as string[], partialCheckinDetails: {} };
-
     // Progressive checkout: a booking can have items scanned out one-by-one.
     // Fetch the partial-checkout records whenever the booking could have them.
     // This MUST include COMPLETE/ARCHIVED: once a booking is finished all assets
     // are back to AVAILABLE, so a status check alone (`hasCheckedOutAssets`)
-    // would miss them — and then never-checked-out assets would wrongly render
+    // would miss them, and then never-checked-out assets would wrongly render
     // the "Returned" badge again (hasProgressiveCheckout would be false because
     // checkedOutAssetIds came back empty). DRAFT/CANCELLED never have records.
-    // `booking.assets` no longer exists post-pivot — derive the CHECKED_OUT
+    // `booking.assets` no longer exists post-pivot; derive the CHECKED_OUT
     // probe from `booking.bookingAssets` (whose `asset.status` is selected via
     // BOOKING_WITH_ASSETS_INCLUDE).
     const hasCheckedOutAssets = booking.bookingAssets.some(
@@ -409,21 +403,29 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       "COMPLETE",
       "ARCHIVED",
     ].includes(booking.status);
-    const { checkedOutAssetIds, partialCheckoutDetails } =
+
+    const [
+      { checkedInAssetIds, partialCheckinDetails },
+      { checkedOutAssetIds, partialCheckoutDetails },
+      sliceAttribution,
+    ] = await Promise.all([
+      // Fetch partial check-in data if there are already partial check-ins OR
+      // if the booking could have them
+      hasAvailableAssets || canHavePartialCheckins
+        ? getDetailedPartialCheckinData(booking.id)
+        : { checkedInAssetIds: [] as string[], partialCheckinDetails: {} },
       hasCheckedOutAssets || canHavePartialCheckouts
-        ? await getDetailedPartialCheckoutData({
+        ? getDetailedPartialCheckoutData({
             bookingId: booking.id,
             organizationId,
           })
-        : { checkedOutAssetIds: [] as string[], partialCheckoutDetails: {} };
-
-    // Who checked each row out and in, and when, from the slice markers that
-    // every check-out and check-in path writes. Feeds the "Checked out on/by"
-    // and "Checked in on/by" cells; the session details above remain their
-    // fallback for slices without markers.
-    const sliceAttribution = await getBookingSliceAttribution(
-      booking.bookingAssets
-    );
+        : { checkedOutAssetIds: [] as string[], partialCheckoutDetails: {} },
+      // Who checked each row out and in, and when, from the slice markers
+      // that every check-out and check-in path writes. Feeds the "Checked out
+      // on/by" and "Checked in on/by" cells; the session details above remain
+      // their fallback for slices the markers do not answer for.
+      getBookingSliceAttribution({ bookingId: booking.id, organizationId }),
+    ]);
 
     // `booking` already has full asset+kit light data via the BookingAsset pivot.
     // Derive all asset IDs and all (current-booking) kit IDs from the
