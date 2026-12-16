@@ -11,12 +11,11 @@ import {
   assertMobileCanUseBookings,
 } from "~/modules/api/mobile-auth.server";
 import { parseMobileBody } from "~/modules/api/mobile-body.server";
-import { isOthersDraft } from "~/modules/booking/draft-visibility";
 import { updateBasicBooking } from "~/modules/booking/service.server";
 import { getBookingSettingsForOrganization } from "~/modules/booking-settings/service.server";
 import { getTeamMember } from "~/modules/team-member/service.server";
 import { getWorkingHoursForOrganization } from "~/modules/working-hours/service.server";
-import { bookingCustodianIsSelf } from "~/utils/bookings";
+import { bookingCustodianIsSelf, canWriteBooking } from "~/utils/bookings";
 import { getClientHint, type ClientHint } from "~/utils/client-hints";
 import { isValidTimeZone } from "~/utils/date-format";
 import { prefsForDeclaredZone } from "~/utils/date-format.server";
@@ -41,9 +40,10 @@ import { MAX_LIST_ITEMS } from "~/utils/zod";
  * - Validation runs through the shared {@link BookingFormSchema} with
  *   `action: "save"` + the booking's current status (so active bookings only
  *   validate name/custodian/tags, DRAFTs validate dates too).
- * - A caller who does not write every booking may only edit bookings they are
- *   the custodian of; one whose booking custodian is fixed to themselves may
- *   only assign themselves as custodian.
+ * - The booking write rule (`canWriteBooking`): a caller who does not write
+ *   every booking may edit one they created or hold. One whose booking
+ *   custodian is fixed to themselves may only assign themselves as custodian;
+ *   keeping the booking's current custodian is not an assignment.
  * - Bookings are a TEAM-plan feature (`assertMobileCanUseBookings`).
  *
  * Reschedules of a *non-DRAFT* booking are intentionally out of scope here —
@@ -106,6 +106,7 @@ export async function action({ request }: ActionFunctionArgs) {
         status: true,
         creatorId: true,
         custodianUserId: true,
+        custodianTeamMemberId: true,
       },
     });
 
@@ -116,13 +117,11 @@ export async function action({ request }: ActionFunctionArgs) {
       );
     }
 
-    // A caller who does not write every booking may only edit bookings they
-    // are the custodian of.
-    // Someone else's draft is out of reach for every role.
-    if (
-      isOthersDraft({ booking: existing, userId: user.id }) ||
-      (!access.bookings.writeAll && existing.custodianUserId !== user.id)
-    ) {
+    // The booking write rule, as on web: someone else's draft is out of reach
+    // for every role, and a caller who does not write every booking may only
+    // edit one they created or hold. The service asks it again under the
+    // booking lock.
+    if (!canWriteBooking({ booking: existing, userId: user.id, access })) {
       throw new ShelfError({
         cause: null,
         message: "You can only edit your own bookings.",
@@ -152,8 +151,14 @@ export async function action({ request }: ActionFunctionArgs) {
     });
 
     // A member whose booking custodian is fixed to themself may only assign
-    // a booking to themself.
-    if (bookingCustodianIsSelf(access) && custodian.userId !== user.id) {
+    // a booking to themself. Keeping the current custodian is not an
+    // assignment, so a creator may save a booking they made for someone else.
+    const custodianChanges = custodian.id !== existing.custodianTeamMemberId;
+    if (
+      custodianChanges &&
+      bookingCustodianIsSelf(access) &&
+      custodian.userId !== user.id
+    ) {
       throw new ShelfError({
         cause: null,
         message: "Self user can assign booking to themselves only.",
