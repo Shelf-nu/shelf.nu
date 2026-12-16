@@ -15,6 +15,7 @@ import { pathToFileURL } from "node:url";
 import { before, beforeEach, describe, it, mock } from "node:test";
 import { act, createElement } from "react";
 import { create } from "react-test-renderer";
+import { assetChangeVersion } from "../lib/asset-refresh";
 
 type AlertButton = { text: string; onPress?: () => void };
 
@@ -73,16 +74,6 @@ mock.module(lib("api.ts"), {
   },
 });
 
-// why: the change signal is module state shared by every screen; the fake
-// records when the hook raises it relative to the reload.
-mock.module(lib("asset-refresh.ts"), {
-  namedExports: {
-    markAssetChanged: (id: string) => {
-      log.push(`mark ${id}`);
-    },
-  },
-});
-
 let useServiceActions: typeof import("./use-service-actions").useServiceActions;
 
 before(async () => {
@@ -92,7 +83,18 @@ before(async () => {
   ).IS_REACT_ACT_ENVIRONMENT = true;
 });
 
+/** The asset's real change version when the current test began. */
+let versionAtStart = 0;
+/**
+ * Whether the real change signal (lib/asset-refresh.ts) moved for the asset
+ * since the test began, which is what the list, booking and detail screens
+ * read on focus.
+ */
+const markedState = () =>
+  assetChangeVersion("asset_1") > versionAtStart ? "marked" : "not marked";
+
 beforeEach(() => {
+  versionAtStart = assetChangeVersion("asset_1");
   log.length = 0;
   alerts.length = 0;
   server.refusal = null;
@@ -108,7 +110,7 @@ function renderActions() {
       asset: { id: "asset_1", title: "ZZ Tripod" },
       currentOrg: { id: "org_1" },
       reloadAsset: async () => {
-        log.push("reload");
+        log.push(`reload (asset ${markedState()})`);
       },
     });
     return null;
@@ -135,7 +137,7 @@ describe("taking an asset out of service", () => {
       });
     });
     assert.equal(returned, server.refusal);
-    assert.deepEqual(log, ["request", "mark asset_1", "reload"]);
+    assert.deepEqual(log, ["request", "reload (asset marked)"]);
     assert.equal(actions.current!.showTakeOutSheet, true);
   });
 
@@ -150,8 +152,7 @@ describe("taking an asset out of service", () => {
     });
     assert.deepEqual(log, [
       "request",
-      "mark asset_1",
-      "reload",
+      "reload (asset marked)",
       "alert: Asset out of service",
     ]);
     assert.equal(actions.current!.showTakeOutSheet, false);
@@ -172,9 +173,8 @@ describe("putting an asset back in service", () => {
     });
     assert.deepEqual(log, [
       "request",
-      "mark asset_1",
       "alert: Couldn't put it back in service",
-      "reload",
+      "reload (asset marked)",
     ]);
     assert.equal(alerts.at(-1)!.message, server.refusal);
     assert.equal(actions.current!.isPuttingBack, false);

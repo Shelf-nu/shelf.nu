@@ -15,6 +15,7 @@ import { pathToFileURL } from "node:url";
 import { before, beforeEach, describe, it, mock } from "node:test";
 import { act, createElement } from "react";
 import { create } from "react-test-renderer";
+import { assetChangeVersion } from "../lib/asset-refresh";
 import type { AssetDetail, TeamMember } from "@/lib/api";
 
 type AlertButton = { text: string; onPress?: () => void };
@@ -68,16 +69,6 @@ mock.module(lib("api.ts"), {
   },
 });
 
-// why: the change signal is module state shared by every screen; the fake
-// records when the hook raises it relative to the reload.
-mock.module(lib("asset-refresh.ts"), {
-  namedExports: {
-    markAssetChanged: (id: string) => {
-      log.push(`mark ${id}`);
-    },
-  },
-});
-
 let useCustodyActions: typeof import("./use-custody-actions").useCustodyActions;
 
 before(async () => {
@@ -87,7 +78,18 @@ before(async () => {
   ).IS_REACT_ACT_ENVIRONMENT = true;
 });
 
+/** The asset's real change version when the current test began. */
+let versionAtStart = 0;
+/**
+ * Whether the real change signal (lib/asset-refresh.ts) moved for the asset
+ * since the test began, which is what the list, booking and detail screens
+ * read on focus.
+ */
+const markedState = () =>
+  assetChangeVersion("asset_1") > versionAtStart ? "marked" : "not marked";
+
 beforeEach(() => {
+  versionAtStart = assetChangeVersion("asset_1");
   log.length = 0;
   alerts.length = 0;
   server.refusal = null;
@@ -111,7 +113,7 @@ async function assignAndConfirm() {
         log.push("fetch (not quiet)");
       },
       reloadAsset: async () => {
-        log.push("reload");
+        log.push(`reload (asset ${markedState()})`);
       },
     });
     return null;
@@ -136,14 +138,13 @@ describe("assigning custody of an asset", () => {
     await assignAndConfirm();
     assert.deepEqual(log, [
       "request",
-      "mark asset_1",
       `alert: ${server.refusal}`,
-      "reload",
+      "reload (asset marked)",
     ]);
   });
 
   it("an accepted assign marks the asset changed and reloads it quietly", async () => {
     await assignAndConfirm();
-    assert.deepEqual(log, ["request", "mark asset_1", "reload"]);
+    assert.deepEqual(log, ["request", "reload (asset marked)"]);
   });
 });
