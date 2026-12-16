@@ -281,6 +281,54 @@ describe.skipIf(!DATABASE_URL)("kit-packed pool stock (real database)", () => {
   }
 
   /**
+   * The used-up unit is on the ledger against the booking, its slice, the
+   * person who checked it in and Van, and the kit's shrink is an activity
+   * event on the booking.
+   */
+  async function expectAttributed({
+    poolId,
+    kitId,
+    bookingId,
+    sliceId,
+  }: {
+    poolId: string;
+    kitId: string;
+    bookingId: string;
+    sliceId: string;
+  }) {
+    const consumed = await db.consumptionLog.findMany({
+      where: { assetId: poolId, category: "CONSUME" },
+      select: {
+        stockChange: true,
+        locationId: true,
+        bookingId: true,
+        bookingAssetId: true,
+        userId: true,
+      },
+    });
+    expect(consumed).toEqual([
+      {
+        stockChange: -1,
+        locationId: loc.van,
+        bookingId,
+        bookingAssetId: sliceId,
+        userId,
+      },
+    ]);
+    const kitEvents = await db.activityEvent.findMany({
+      where: {
+        organizationId,
+        assetId: poolId,
+        kitId,
+        action: "ASSET_KIT_CHANGED",
+        bookingId,
+      },
+      select: { actorUserId: true },
+    });
+    expect(kitEvents).toEqual([{ actorUserId: userId }]);
+  }
+
+  /**
    * A booking holding the kit, reserved and checked out through the booking
    * service. Returns the pool's slice on it, or null when the kit holds none
    * of the pool.
@@ -436,6 +484,7 @@ describe.skipIf(!DATABASE_URL)("kit-packed pool stock (real database)", () => {
     expect(await overviewInLocations(poolId)).toBe(9);
     expect(await auditExpects(poolId, [loc.van])).toBe(1);
     await expectLedgerMatchesLive(poolId);
+    await expectAttributed({ poolId, kitId, bookingId, sliceId });
   }, 60_000);
 
   it("takes units used up at a partial check-in out of the kit and its location", async () => {
@@ -458,6 +507,7 @@ describe.skipIf(!DATABASE_URL)("kit-packed pool stock (real database)", () => {
       hints,
       checkins: [{ assetId: poolId, bookingAssetId: sliceId, consumed: 1 }],
     });
+    await expectAttributed({ poolId, kitId, bookingId, sliceId });
 
     expect(await stockShape(poolId, kitId)).toEqual({
       total: 9,

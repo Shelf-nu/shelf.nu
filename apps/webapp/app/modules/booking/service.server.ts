@@ -8121,13 +8121,18 @@ export async function checkinBooking({
               tx,
               // The units left from the location recorded at check-out, so
               // that placement loses them. None recorded (or a kit slice):
-              // the unplaced units absorb the drop, as before.
+              // the unplaced units absorb the drop.
               sources: checkinPlacementSources({
                 slice,
                 consumed: disposition.consumed,
                 lost: disposition.lost,
                 damaged: disposition.damaged,
               }),
+              // A kit slice's units leave the kit; a manual placement at the
+              // kit's location loses them only if it also claims them.
+              kitSlices: slice.assetKitId
+                ? [{ assetKitId: slice.assetKitId, quantity: poolDecrement }]
+                : [],
             });
 
             reportAmbiguousPlacementReconcile({
@@ -10019,6 +10024,16 @@ export async function partialCheckinBooking({
             newTotal: beforeQuantity - poolDecrement,
             tx,
             sources: placementSources,
+            kitSlices: shares.flatMap((share) =>
+              share.slice?.assetKitId
+                ? [
+                    {
+                      assetKitId: share.slice.assetKitId,
+                      quantity: share.consumed + share.lost + share.damaged,
+                    },
+                  ]
+                : []
+            ),
           });
 
           reportAmbiguousPlacementReconcile({

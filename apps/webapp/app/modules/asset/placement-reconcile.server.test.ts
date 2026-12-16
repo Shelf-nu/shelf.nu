@@ -9,6 +9,7 @@
  * @see {@link file://./placement-reconcile.server.ts}
  */
 
+import type { Prisma } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ShelfError } from "~/utils/error";
@@ -261,6 +262,157 @@ describe("reconcileManualPlacementsForStockDecrease", () => {
         where: { assetId: "asset-1", assetKitId: null },
       })
     );
+  });
+});
+
+/**
+ * A tx double over manual and kit-driven rows that answers each `findMany`
+ * by its `where`, for the reconcile of units destroyed out of a kit.
+ */
+function txWithRows(
+  rows: Array<{
+    id: string;
+    locationId: string;
+    assetKitId: string | null;
+    quantity: number;
+  }>
+) {
+  // why: the kit step reads the kit-driven row and the manual rows with
+  // different filters, and the reconcile re-reads what it wrote; answering by
+  // `where` over rows the writes change keeps both shapes visible at the call
+  // site, and the assertions are about which placement was lowered.
+  const live = rows.map((row) => ({ ...row }));
+  const update = vi.fn((args: Prisma.AssetLocationUpdateArgs) => {
+    const row = live.find((candidate) => candidate.id === args.where.id);
+    if (row && typeof args.data.quantity === "number") {
+      row.quantity = args.data.quantity;
+    }
+    return Promise.resolve({});
+  });
+  const destroy = vi.fn((args: Prisma.AssetLocationDeleteArgs) => {
+    const index = live.findIndex((candidate) => candidate.id === args.where.id);
+    if (index >= 0) live.splice(index, 1);
+    return Promise.resolve({});
+  });
+  const findMany = vi.fn((args: Prisma.AssetLocationFindManyArgs) => {
+    const { assetKitId, locationId } = args.where ?? {};
+    return Promise.resolve(
+      live
+        .filter(
+          (row) =>
+            (assetKitId === undefined || row.assetKitId === assetKitId) &&
+            (locationId === undefined || row.locationId === locationId)
+        )
+        .map(({ id, locationId: at, quantity }) => ({
+          id,
+          locationId: at,
+          quantity,
+        }))
+    );
+  });
+  return {
+    tx: { assetLocation: { findMany, update, delete: destroy } },
+    update,
+    destroy,
+  };
+}
+
+describe("reconcileManualPlacementsForStockDecrease with kit units", () => {
+  it("lowers the hand placement at the kit's location when it claims the kit's units", async () => {
+    // Pool 10: Warehouse 8 and Van 2 by hand, a 2-unit kit at Van. One kit
+    // unit is used up: the total drops to 9 and Van's 2 were the kit's units.
+    const { tx, update } = txWithRows([
+      { id: "wh", locationId: "warehouse", assetKitId: null, quantity: 8 },
+      { id: "van", locationId: "van", assetKitId: null, quantity: 2 },
+      { id: "kit-van", locationId: "van", assetKitId: "ak-1", quantity: 2 },
+    ]);
+
+    const result = await reconcileManualPlacementsForStockDecrease({
+      assetId: "asset-1",
+      newTotal: 9,
+      tx,
+      kitSlices: [{ assetKitId: "ak-1", quantity: 1 }],
+    });
+
+    expect(result).toEqual({
+      outcome: "reduced",
+      locationId: "van",
+      reducedBy: 1,
+    });
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledWith({
+      where: { id: "van" },
+      data: { quantity: 1 },
+    });
+  });
+
+  it("leaves hand placements alone while they fit the new total", async () => {
+    // Pool 10: Warehouse 6 by hand, a 2-unit kit at Van; one kit unit used up.
+    const { tx, update, destroy } = txWithRows([
+      { id: "wh", locationId: "warehouse", assetKitId: null, quantity: 6 },
+      { id: "kit-van", locationId: "van", assetKitId: "ak-1", quantity: 2 },
+    ]);
+
+    const result = await reconcileManualPlacementsForStockDecrease({
+      assetId: "asset-1",
+      newTotal: 9,
+      tx,
+      kitSlices: [{ assetKitId: "ak-1", quantity: 1 }],
+    });
+
+    expect(result).toEqual({ outcome: "within_total" });
+    expect(update).not.toHaveBeenCalled();
+    expect(destroy).not.toHaveBeenCalled();
+  });
+
+  it("lowers the kit's location by no more than the excess", async () => {
+    // Pool 10: Warehouse 7 and Van 2 by hand (1 unplaced), a 2-unit kit at
+    // Van; both kit units used up. Only 1 of them was claimed by hand.
+    const { tx, update } = txWithRows([
+      { id: "wh", locationId: "warehouse", assetKitId: null, quantity: 7 },
+      { id: "van", locationId: "van", assetKitId: null, quantity: 2 },
+      { id: "kit-van", locationId: "van", assetKitId: "ak-1", quantity: 2 },
+    ]);
+
+    const result = await reconcileManualPlacementsForStockDecrease({
+      assetId: "asset-1",
+      newTotal: 8,
+      tx,
+      kitSlices: [{ assetKitId: "ak-1", quantity: 2 }],
+    });
+
+    expect(result).toEqual({
+      outcome: "reduced",
+      locationId: "van",
+      reducedBy: 1,
+    });
+    expect(update).toHaveBeenCalledWith({
+      where: { id: "van" },
+      data: { quantity: 1 },
+    });
+  });
+
+  it("stays ambiguous when no hand placement sits at the kit's location", async () => {
+    // Pool 10: Warehouse 8 and Depot 2 by hand, a 2-unit kit at Van.
+    const { tx, update } = txWithRows([
+      { id: "wh", locationId: "warehouse", assetKitId: null, quantity: 8 },
+      { id: "depot", locationId: "depot", assetKitId: null, quantity: 2 },
+      { id: "kit-van", locationId: "van", assetKitId: "ak-1", quantity: 2 },
+    ]);
+
+    const result = await reconcileManualPlacementsForStockDecrease({
+      assetId: "asset-1",
+      newTotal: 9,
+      tx,
+      kitSlices: [{ assetKitId: "ak-1", quantity: 1 }],
+    });
+
+    expect(result).toEqual({
+      outcome: "ambiguous",
+      deficit: 1,
+      locationIds: ["warehouse", "depot"],
+    });
+    expect(update).not.toHaveBeenCalled();
   });
 });
 

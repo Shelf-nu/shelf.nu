@@ -129,4 +129,33 @@ describe("buildQuantityData", () => {
     expect(quantityData.reserved).toBe(0);
     expect(quantityData.reservingBookingCount).toBe(0);
   });
+
+  it("counts units placed by hand and packed into a kit at the same place once", () => {
+    // Pool 10: Warehouse 8 and Van 2 by hand, 2 of them in a kit at Van.
+    const quantityData = buildQuantityData({
+      availability: makeAvailability({ total: 10, inKits: 2 }),
+      placements: [
+        { assetKitId: null, quantity: 8 },
+        { assetKitId: null, quantity: 2 },
+        { assetKitId: "asset-kit-1", quantity: 2 },
+      ],
+    });
+
+    expect(quantityData.inLocations).toBe(10);
+    expect(quantityData.inLocationsManual).toBe(10);
+  });
+
+  it("adds a kit's placed units no hand placement claims", () => {
+    // Pool 10: Warehouse 6 by hand, 2 more in a kit at Van.
+    const quantityData = buildQuantityData({
+      availability: makeAvailability({ total: 10, inKits: 2 }),
+      placements: [
+        { assetKitId: null, quantity: 6 },
+        { assetKitId: "asset-kit-1", quantity: 2 },
+      ],
+    });
+
+    expect(quantityData.inLocations).toBe(8);
+    expect(quantityData.inLocationsManual).toBe(6);
+  });
 });
