@@ -159,6 +159,7 @@ import {
   BOOKING_APPROVAL_ENABLED_WHERE,
   PENDING_APPROVAL_NOTE_STATUS,
   type BookingApprovalSwitches,
+  bookingCustodianIsSelf,
 } from "~/utils/bookings";
 import { getStatusClasses, isOneDayEvent } from "~/utils/calendar";
 import { getClientHint, type ClientHint } from "~/utils/client-hints";
@@ -1967,6 +1968,9 @@ export async function updateBasicBooking({
       });
     }
 
+    /** The user linked to the custodian this edit writes, once it is known. */
+    let requestedCustodianUserId: string | null = null;
+
     /**
      * Changing of booking dates and custodian is only allowed for DRAFT status
      */
@@ -1997,6 +2001,7 @@ export async function updateBasicBooking({
           teamMemberId: custodianTeamMemberId,
           organizationId,
         });
+        requestedCustodianUserId = custodian.userId ?? null;
 
         dataToUpdate.custodianTeamMember = {
           connect: { id: custodianTeamMemberId },
@@ -2067,6 +2072,38 @@ export async function updateBasicBooking({
             status: 409,
             shouldBeCaptured: false,
           });
+        }
+
+        // The self-only custodian rule, on the locked row. Callers apply it
+        // to the read they took before the lock, where keeping the current
+        // custodian is not an assignment. A save that committed in between may
+        // have changed that custodian, so "keeping" it can mean handing the
+        // draft to someone else.
+        if (
+          custodianTeamMemberId &&
+          bookingCustodianIsSelf(access) &&
+          requestedCustodianUserId !== userId
+        ) {
+          // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: scoped by id + organizationId
+          const locked = await tx.booking.findUniqueOrThrow({
+            where: { id: booking.id, organizationId },
+            select: { custodianTeamMemberId: true },
+          });
+          if (locked.custodianTeamMemberId !== custodianTeamMemberId) {
+            throw new ShelfError({
+              cause: null,
+              title: "Not allowed",
+              message: "Self user can assign booking to themselves only.",
+              additionalData: {
+                bookingId: booking.id,
+                userId,
+                custodianTeamMemberId,
+              },
+              label,
+              status: 403,
+              shouldBeCaptured: false,
+            });
+          }
         }
       }
 

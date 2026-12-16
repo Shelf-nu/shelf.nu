@@ -2755,6 +2755,53 @@ describe("updateBasicBooking", () => {
     expect(db.booking.update).not.toHaveBeenCalled();
   });
 
+  describe("the self-only custodian rule on the locked row", () => {
+    /** The draft as read before the lock: held by team-member-2 (user-2). */
+    const snapshot = {
+      id: "booking-1",
+      status: BookingStatus.DRAFT,
+      custodianUserId: "user-2",
+      custodianTeamMemberId: "team-member-2",
+      name: "Old Name",
+      tags: [],
+    };
+
+    it("refuses keeping a custodian the locked draft no longer has", async () => {
+      expect.assertions(2);
+      // The editor's own concurrent save made themself the custodian between
+      // the read and the lock; re-sending the old custodian would hand the
+      // draft back to someone else.
+      //@ts-expect-error missing vitest type
+      db.booking.findUniqueOrThrow
+        .mockResolvedValueOnce(snapshot)
+        .mockResolvedValueOnce({ custodianTeamMemberId: "team-member-self" });
+
+      await expect(
+        updateBasicBooking({
+          ...mockUpdateBookingParams,
+          access: accessFor([OrganizationRoles.SELF_SERVICE]),
+        })
+      ).rejects.toMatchObject({ status: 403 });
+      expect(db.booking.update).not.toHaveBeenCalled();
+    });
+
+    it("keeps a custodian the locked draft still has", async () => {
+      //@ts-expect-error missing vitest type
+      db.booking.findUniqueOrThrow
+        .mockResolvedValueOnce(snapshot)
+        .mockResolvedValueOnce({ custodianTeamMemberId: "team-member-2" });
+      //@ts-expect-error missing vitest type
+      db.booking.update.mockResolvedValue(mockBookingData);
+
+      await updateBasicBooking({
+        ...mockUpdateBookingParams,
+        access: accessFor([OrganizationRoles.SELF_SERVICE]),
+      });
+
+      expect(db.booking.update).toHaveBeenCalledTimes(1);
+    });
+  });
+
   const mockUpdateBookingParams = {
     access: ADMIN_ACCESS,
     id: "booking-1",
