@@ -98,29 +98,40 @@ export type QuantityData = {
   custodyAvailable: number;
 };
 
+/** One `AssetLocation` row of the asset, as {@link buildQuantityData} reads it. */
+export type QuantityPlacement = {
+  /** Set on a kit-driven row (the kit's slice at the kit's location), null on a manual one. */
+  assetKitId: string | null;
+  quantity: number | null;
+};
+
 /** Arguments for {@link buildQuantityData}. */
 type BuildQuantityDataArgs = {
   /** Result of `getAssetAvailability({ assetId, organizationId })`, called with NO window (current-state mode). */
   availability: AssetAvailability;
-  /** Sum of `AssetLocation.quantity` for this asset — not returned by the primitive, computed separately by the loader. */
-  inLocations: number;
-  /** Sum of MANUAL (`assetKitId IS NULL`) `AssetLocation.quantity` — the axis the location trigger bounds. */
-  inLocationsManual: number;
+  /** Every `AssetLocation` row of the asset, manual and kit-driven. */
+  placements: ReadonlyArray<QuantityPlacement>;
 };
 
 /**
  * Maps the shared {@link AssetAvailability} primitive's current-state
- * (unwindowed) result — plus the already-loaded location-placement total —
- * into the {@link QuantityData} shape the asset overview sidebar renders.
+ * (unwindowed) result, plus the asset's placement rows, into the
+ * {@link QuantityData} shape the asset overview sidebar renders.
  *
  * @param args - See {@link BuildQuantityDataArgs}.
  * @returns The `QuantityData` shape consumed by `<QuantityOverviewCard>`.
  */
 export function buildQuantityData({
   availability,
-  inLocations,
-  inLocationsManual,
+  placements,
 }: BuildQuantityDataArgs): QuantityData {
+  let inLocations = 0;
+  let inLocationsManual = 0;
+  for (const placement of placements) {
+    const units = placement.quantity ?? 0;
+    inLocations += units;
+    if (placement.assetKitId === null) inLocationsManual += units;
+  }
   return {
     total: availability.total,
     inCustody: availability.inCustody,
@@ -130,8 +141,8 @@ export function buildQuantityData({
     reserved: availability.reservedTotal,
     reservingBookingCount: availability.reservingBookingCount,
     checkedOut: availability.checkedOut,
-    // Current-state headline — never dragged negative by all-time
-    // reservations. See the #2724 fix note on `QuantityData.available`.
+    // Current-state headline, never dragged negative by all-time
+    // reservations. See `QuantityData.available`.
     available: availability.physicalAvailable,
     custodyAvailable: availability.physicalAvailable,
   };

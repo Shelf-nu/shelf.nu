@@ -68,8 +68,7 @@ describe("buildQuantityData", () => {
 
     const quantityData = buildQuantityData({
       availability,
-      inLocations: 0,
-      inLocationsManual: 0,
+      placements: [],
     });
 
     // The old inline formula (`total - inKits - custody - reserved -
@@ -87,8 +86,7 @@ describe("buildQuantityData", () => {
 
     const quantityData = buildQuantityData({
       availability,
-      inLocations: 0,
-      inLocationsManual: 0,
+      placements: [],
     });
 
     expect(quantityData.available).toBe(7);
@@ -106,15 +104,17 @@ describe("buildQuantityData", () => {
 
     const quantityData = buildQuantityData({
       availability,
-      inLocations: 9,
-      inLocationsManual: 9,
+      placements: [
+        { assetKitId: null, quantity: 5 },
+        { assetKitId: null, quantity: 4 },
+      ],
     });
 
     expect(quantityData.total).toBe(25);
     expect(quantityData.inCustody).toBe(3);
     expect(quantityData.inKits).toBe(4);
     expect(quantityData.checkedOut).toBe(2);
-    // `inLocations` comes from the caller (loader), not the primitive.
+    // `inLocations` comes from the placement rows, not the primitive.
     expect(quantityData.inLocations).toBe(9);
   });
 
@@ -123,8 +123,7 @@ describe("buildQuantityData", () => {
 
     const quantityData = buildQuantityData({
       availability,
-      inLocations: 0,
-      inLocationsManual: 0,
+      placements: [],
     });
 
     expect(quantityData.reserved).toBe(0);
