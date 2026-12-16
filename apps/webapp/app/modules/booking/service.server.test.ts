@@ -2755,6 +2755,57 @@ describe("updateBasicBooking", () => {
     expect(db.booking.update).not.toHaveBeenCalled();
   });
 
+  describe("the self-only custodian rule on the locked row", () => {
+    /** The draft as read before the lock: held by team-member-2 (user-2). */
+    const snapshot = {
+      id: "booking-1",
+      status: BookingStatus.DRAFT,
+      custodianUserId: "user-2",
+      custodianTeamMemberId: "team-member-2",
+      name: "Old Name",
+      tags: [],
+    };
+
+    it("refuses keeping a custodian the locked draft no longer has", async () => {
+      expect.assertions(2);
+      // The editor's own concurrent save made themself the custodian between
+      // the read and the lock; re-sending the old custodian would hand the
+      // draft back to someone else.
+      vitest
+        .mocked(db.booking.findUniqueOrThrow)
+        .mockResolvedValueOnce(snapshot as never)
+        .mockResolvedValueOnce({
+          custodianTeamMemberId: "team-member-self",
+        } as never);
+
+      await expect(
+        updateBasicBooking({
+          ...mockUpdateBookingParams,
+          access: accessFor([OrganizationRoles.SELF_SERVICE]),
+        })
+      ).rejects.toMatchObject({ status: 403 });
+      expect(db.booking.update).not.toHaveBeenCalled();
+    });
+
+    it("keeps a custodian the locked draft still has", async () => {
+      vitest
+        .mocked(db.booking.findUniqueOrThrow)
+        .mockResolvedValueOnce(snapshot as never)
+        .mockResolvedValueOnce({
+          custodianTeamMemberId: "team-member-2",
+        } as never);
+      //@ts-expect-error missing vitest type
+      db.booking.update.mockResolvedValue(mockBookingData);
+
+      await updateBasicBooking({
+        ...mockUpdateBookingParams,
+        access: accessFor([OrganizationRoles.SELF_SERVICE]),
+      });
+
+      expect(db.booking.update).toHaveBeenCalledTimes(1);
+    });
+  });
+
   const mockUpdateBookingParams = {
     access: ADMIN_ACCESS,
     id: "booking-1",
@@ -16036,6 +16087,64 @@ describe("removeAssets", () => {
       ).rejects.toMatchObject({ status: 403 });
       expect(db.bookingAsset.deleteMany).not.toHaveBeenCalled();
     });
+
+    it.each([
+      [OrganizationRoles.SELF_SERVICE, BookingStatus.ONGOING],
+      [OrganizationRoles.BASE, BookingStatus.RESERVED],
+    ])(
+      "refuses %s once the locked booking is %s, a status its role may not remove from",
+      async (role, status) => {
+        expect.assertions(2);
+        nothingRemains(status);
+        // why: the ownership re-check is the one raw read here; the caller
+        // created and holds the booking, so only the status rule can refuse.
+        vitest
+          .mocked(db.$queryRaw)
+          .mockResolvedValueOnce([
+            { status, creatorId: "user-1", custodianUserId: "user-1" },
+          ] as never);
+
+        await expect(
+          removeAssets({
+            booking: emptyingBooking,
+            ...baseArgs,
+            access: accessFor([role]),
+          })
+        ).rejects.toMatchObject({ status: 403 });
+        expect(db.bookingAsset.deleteMany).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each([
+      [OrganizationRoles.SELF_SERVICE, BookingStatus.DRAFT],
+      [OrganizationRoles.SELF_SERVICE, BookingStatus.RESERVED],
+      [OrganizationRoles.BASE, BookingStatus.DRAFT],
+    ])(
+      "lets %s remove from its own %s booking, a status its role allows",
+      async (role, status) => {
+        nothingRemains(status);
+        // Something stays on the booking, so the RESERVED emptiness guard is
+        // not what decides.
+        //@ts-expect-error missing vitest type
+        db.bookingAsset.count.mockResolvedValue(1);
+        // why: the ownership re-check is the one raw read here; the caller
+        // created and holds the booking.
+        vitest
+          .mocked(db.$queryRaw)
+          .mockResolvedValueOnce([
+            { status, creatorId: "user-1", custodianUserId: "user-1" },
+          ] as never);
+
+        await expect(
+          removeAssets({
+            booking: emptyingBooking,
+            ...baseArgs,
+            access: accessFor([role]),
+          })
+        ).resolves.not.toThrow();
+        expect(db.bookingAsset.deleteMany).toHaveBeenCalled();
+      }
+    );
 
     it("refuses when the booking is RESERVED", async () => {
       expect.assertions(1);
