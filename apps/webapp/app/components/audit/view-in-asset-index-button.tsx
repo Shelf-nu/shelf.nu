@@ -50,7 +50,6 @@ export function ViewInAssetIndexButton({ assetIds }: { assetIds: string[] }) {
         type="button"
         variant="link"
         className={LINK_CLASS_NAME}
-        className={LINK_CLASS_NAME}
         aria-label="View in asset list"
         disabled={{ title: "View in asset list", reason: link.reason }}
       >
@@ -67,7 +66,13 @@ export function ViewInAssetIndexButton({ assetIds }: { assetIds: string[] }) {
     : `${label}: opens the asset list filtered to the assets listed here, ${DESTINATION_HINT} Select rows to view only those.`;
 
   return (
-    <Button to={link.href} variant="link" aria-label={label} tooltip={tooltip}>
+    <Button
+      to={link.href}
+      variant="link"
+      className={LINK_CLASS_NAME}
+      aria-label={label}
+      tooltip={tooltip}
+    >
       {LINK_ICON}
     </Button>
   );
