@@ -334,6 +334,28 @@ describe("PartialCheckinDrawer", () => {
     expect(screen.queryByText("Camera body")).toBeInTheDocument();
   });
 
+  it("turns off 'Check in without scanning' on a slice whose units never left", () => {
+    const assets: BookingExpectedAsset[] = [
+      qty({ id: "asset-qty-out", title: "Battery", unitsOut: 4 }),
+      qty({ id: "asset-qty-home", title: "Charger", unitsOut: 0 }),
+    ];
+    useLoaderDataMock.mockReturnValue(makeLoaderData(assets));
+
+    renderDrawer(seedStore(assets));
+
+    const notOut = screen.getByRole("button", {
+      name: /not out on this trip/i,
+    });
+    expect(notOut).toBeDisabled();
+    expect(within(notOut.closest("tr")!).getByText("Charger")).toBeVisible();
+
+    const live = screen.getByRole("button", {
+      name: /check in without scanning/i,
+    });
+    expect(live).toBeEnabled();
+    expect(within(live.closest("tr")!).getByText("Battery")).toBeVisible();
+  });
+
   it("click inserts a synthetic-keyed entry into scannedItemsAtom", async () => {
     const assets: BookingExpectedAsset[] = [
       qty({ id: "asset-qty-click", title: "Tripod", booked: 5, remaining: 5 }),

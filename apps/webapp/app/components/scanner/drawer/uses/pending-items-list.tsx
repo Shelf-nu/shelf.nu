@@ -26,6 +26,7 @@ import { Button } from "~/components/shared/button";
 import { tw } from "~/utils/tw";
 
 import { Tr } from "../generic-item-row";
+import { returnableUnitsOfSlice } from "./scan-blocker-helpers";
 
 /** Narrowed type alias for readability below. */
 type QtyExpectedAsset = Extract<
@@ -58,6 +59,13 @@ const assetTypePillClass = tw(
 type ModeCopy = {
   /** Label on the secondary action button next to a pending qty row. */
   quickActionButton: string;
+  /**
+   * Label on that button, disabled, for a slice with no units out to act on.
+   * Only the check-in list carries units out, so only it reaches this.
+   */
+  nothingOutButton: string;
+  /** Hover text explaining the disabled button. */
+  nothingOutTitle: string;
   /** Tooltip for the "needs N" chip on pending qty rows. */
   needsTooltipTitle: string;
   /**
@@ -79,6 +87,9 @@ type ModeCopy = {
 const COPY_BY_MODE: Record<PendingItemsListMode, ModeCopy> = {
   checkin: {
     quickActionButton: "Check in without scanning",
+    nothingOutButton: "Not out on this trip",
+    nothingOutTitle:
+      "None of these units left on this trip, so there is nothing to check in.",
     needsTooltipTitle: "Remaining units",
     needsTooltipBody: (remaining) =>
       `${remaining} unit${
@@ -92,6 +103,8 @@ const COPY_BY_MODE: Record<PendingItemsListMode, ModeCopy> = {
   },
   checkout: {
     quickActionButton: "Check out without scanning",
+    nothingOutButton: "Nothing to check out",
+    nothingOutTitle: "This slice has no units left to check out.",
     needsTooltipTitle: "Remaining units",
     needsTooltipBody: (remaining) =>
       `${remaining} unit${
@@ -304,22 +317,56 @@ function PendingKitQtyChild({
             </div>
           </div>
 
-          <Button
-            type="button"
-            variant="secondary"
-            size="xs"
-            onClick={onQuickAction}
-            title="Skip scan — enter disposition inline below."
-            className="w-full sm:w-auto sm:shrink-0"
-          >
-            {copy.quickActionButton}
-          </Button>
+          <QuickActionButton
+            asset={asset}
+            copy={copy}
+            onQuickAction={onQuickAction}
+          />
         </div>
       </td>
       <td>
         <div className="w-[52px]" />
       </td>
     </Tr>
+  );
+}
+
+/**
+ * The "Check in / out without scanning" button of a pending qty row. A slice
+ * with no units it can act on ({@link returnableUnitsOfSlice} is 0: on
+ * check-in, booked units that never left) gets the button disabled with a
+ * label saying why, instead of a row the drawer could not submit.
+ *
+ * @param props.asset - The pending slice
+ * @param props.copy - The list mode's copy
+ * @param props.onQuickAction - Inserts the slice as a row checked without scanning
+ */
+function QuickActionButton({
+  asset,
+  copy,
+  onQuickAction,
+}: {
+  asset: QtyExpectedAsset;
+  copy: ModeCopy;
+  onQuickAction: () => void;
+}) {
+  const hasUnits = returnableUnitsOfSlice(asset) > 0;
+  return (
+    <Button
+      type="button"
+      variant="secondary"
+      size="xs"
+      onClick={onQuickAction}
+      disabled={!hasUnits}
+      title={
+        hasUnits
+          ? "Skip scan, enter the quantities inline below."
+          : copy.nothingOutTitle
+      }
+      className="w-full sm:w-auto sm:shrink-0"
+    >
+      {hasUnits ? copy.quickActionButton : copy.nothingOutButton}
+    </Button>
   );
 }
 
@@ -447,16 +494,11 @@ function renderPendingQtyAsset(
             </div>
           </div>
 
-          <Button
-            type="button"
-            variant="secondary"
-            size="xs"
-            onClick={onQuickAction}
-            title="Skip scan — enter disposition inline below."
-            className="w-full sm:w-auto sm:shrink-0"
-          >
-            {copy.quickActionButton}
-          </Button>
+          <QuickActionButton
+            asset={asset}
+            copy={copy}
+            onQuickAction={onQuickAction}
+          />
         </div>
       </td>
       <td>
