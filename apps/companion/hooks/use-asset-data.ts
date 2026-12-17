@@ -51,8 +51,12 @@ export function useAssetData(
   const latestRequest = useRef(0);
 
   // Whether an asset is on screen. A quiet failure may only stay quiet when
-  // there is something to keep showing.
+  // there is something to keep showing. It follows the `asset` state rather
+  // than the loads, because callers also set the asset through `setAsset`.
   const hasAsset = useRef(false);
+  useEffect(() => {
+    hasAsset.current = asset !== null;
+  }, [asset]);
 
   // The asset-change version this screen's data reflects (see
   // lib/asset-refresh.ts). Read before each fetch starts, so a change saved
@@ -79,11 +83,9 @@ export function useAssetData(
       if (fetchErr || !data) {
         if (quiet && hasAsset.current) return;
         setError(fetchErr || "Failed to load asset details");
-        hasAsset.current = false;
         setAsset(null);
       } else {
         seenChangeVersion.current = version;
-        hasAsset.current = true;
         setAsset(data.asset);
         setError(null);
       }
