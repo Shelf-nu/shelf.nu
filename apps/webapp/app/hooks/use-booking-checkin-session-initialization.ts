@@ -15,10 +15,11 @@
  *
  * Re-runs its seeding effect when the booking ID or session status
  * changes, or when the expected-asset list's significant fields
- * (identity, qty-tracked `remaining`, `logged`, `booked`,
- * `alreadyCheckedIn`) change — so a loader refresh after the
- * operator submits a session (with the drawer still mounted)
- * re-syncs the atoms.
+ * (asset and slice identity, qty-tracked `remaining`, `logged`,
+ * `booked`, `unitsOut`, `alreadyCheckedIn`) change, so a loader refresh
+ * after the operator submits a session (with the drawer still mounted)
+ * re-syncs the atoms. The slice id (`bookingAssetId`) is part of the
+ * signature because the drawer keys every slice lookup by it.
  *
  * @see {@link file://./../routes/_layout+/bookings.$bookingId.overview.checkin-assets.tsx}
  * @see {@link file://./../atoms/qr-scanner.ts}
@@ -128,12 +129,14 @@ export function useBookingCheckinSessionInitialization(
             ? {
                 k: "I",
                 id: asset.id,
+                bi: asset.bookingAssetId,
                 c: asset.alreadyCheckedIn,
                 ki: asset.kitId ?? null,
               }
             : {
                 k: "Q",
                 id: asset.id,
+                bi: asset.bookingAssetId,
                 b: asset.booked,
                 l: asset.logged,
                 r: asset.remaining,
