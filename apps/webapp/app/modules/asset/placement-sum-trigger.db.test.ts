@@ -12,9 +12,11 @@
  * by hand, a kit slice of 2, and stock down to 8. From there:
  *
  * - writes that cannot raise the hand-placed total commit: lowering or
- *   deleting a placement, moving the kit slice;
+ *   deleting a placement, relocating one with the same quantity, moving the
+ *   kit slice, adding another kit slice;
  * - writes that add hand-placed units are refused: raising a placement,
- *   adding one, turning the kit row into a manual one;
+ *   adding one, moving units between placements, turning the kit row into a
+ *   manual one, moving a placement onto another asset that is already full;
  * - bringing the placements within stock commits.
  *
  * Needs a database with every migration applied, so it is skipped unless
@@ -44,6 +46,10 @@ describe.skipIf(!DATABASE_URL)(
     let organizationId = "";
     let assetId = "";
     let kitId = "";
+    /** A second kit, for adding a kit slice while the asset is over-placed. */
+    let otherKitId = "";
+    /** A second quantity-tracked asset, fully placed at the shelf. */
+    let fullAssetId = "";
     const loc = { shelf: "", cage: "", van: "" };
 
     /** Placement row ids, rebuilt before every test. */
@@ -102,6 +108,36 @@ describe.skipIf(!DATABASE_URL)(
           },
         })
       ).id;
+      otherKitId = (
+        await db.kit.create({
+          data: {
+            name: "ZZ Other kit",
+            organizationId,
+            createdById: userId,
+            locationId: loc.van,
+          },
+        })
+      ).id;
+
+      fullAssetId = (
+        await db.asset.create({
+          data: {
+            title: "ZZ Zip bags",
+            type: "QUANTITY_TRACKED",
+            quantity: 3,
+            userId,
+            organizationId,
+          },
+        })
+      ).id;
+      await db.assetLocation.create({
+        data: {
+          assetId: fullAssetId,
+          organizationId,
+          locationId: loc.shelf,
+          quantity: 3,
+        },
+      });
     }, 60_000);
 
     beforeEach(async () => {
@@ -187,6 +223,46 @@ describe.skipIf(!DATABASE_URL)(
       expect(await placedByHand()).toBe(5);
     });
 
+    it("commits a placement relocated with the same quantity", async () => {
+      await db.$transaction((tx) =>
+        tx.assetLocation.update({
+          where: { id: row.cage, organizationId },
+          data: { locationId: loc.van },
+        })
+      );
+
+      const relocated = await db.assetLocation.findUniqueOrThrow({
+        where: { id: row.cage, organizationId },
+      });
+      expect(relocated.locationId).toBe(loc.van);
+      expect(await placedByHand()).toBe(10);
+    });
+
+    it("commits another kit slice added while over stock", async () => {
+      await db.$transaction(async (tx) => {
+        const assetKitId = (
+          await tx.assetKit.create({
+            data: { assetId, kitId: otherKitId, organizationId, quantity: 1 },
+          })
+        ).id;
+        await tx.assetLocation.create({
+          data: {
+            assetId,
+            organizationId,
+            locationId: loc.van,
+            quantity: 1,
+            assetKitId,
+          },
+        });
+      });
+
+      expect(
+        await db.assetLocation.count({
+          where: { assetId, assetKitId: { not: null } },
+        })
+      ).toBe(2);
+    });
+
     it("commits a move of the kit slice", async () => {
       await db.$transaction((tx) =>
         tx.assetLocation.update({
@@ -219,6 +295,36 @@ describe.skipIf(!DATABASE_URL)(
         db.$transaction((tx) =>
           tx.assetLocation.create({
             data: { assetId, organizationId, locationId: loc.van, quantity: 1 },
+          })
+        )
+      ).rejects.toThrow(/exceeds Asset.quantity/);
+
+      expect(await placedByHand()).toBe(10);
+    });
+
+    it("refuses moving units between placements while over stock", async () => {
+      await expect(
+        db.$transaction(async (tx) => {
+          await tx.assetLocation.update({
+            where: { id: row.shelf, organizationId },
+            data: { quantity: 3 },
+          });
+          await tx.assetLocation.update({
+            where: { id: row.cage, organizationId },
+            data: { quantity: 7 },
+          });
+        })
+      ).rejects.toThrow(/exceeds Asset.quantity/);
+
+      expect(await placedByHand()).toBe(10);
+    });
+
+    it("refuses moving a placement onto an asset that is already full", async () => {
+      await expect(
+        db.$transaction((tx) =>
+          tx.assetLocation.update({
+            where: { id: row.cage, organizationId },
+            data: { assetId: fullAssetId, locationId: loc.van },
           })
         )
       ).rejects.toThrow(/exceeds Asset.quantity/);
