@@ -121,6 +121,9 @@ importers:
       '@sentry/react-native':
         specifier: ~8.28.0
         version: 8.28.0(@babel/core@7.29.7)(@expo/config-types@58.0.3)(@expo/config@58.0.10(typescript@6.0.3))(@expo/env@2.5.3)(@react-navigation/native@7.1.33(react-native@0.88.1(@babel/core@7.29.7)(@react-native/metro-config@0.88.1(@babel/core@7.29.7))(@types/react@19.2.14)(react@19.3.0))(react@19.3.0))(dotenv@17.4.2)(expo-router@58.0.29)(expo-updates@58.0.20(expo-dev-client@58.0.18(expo@58.0.22)(react-native@0.88.1(@babel/core@7.29.7)(@react-native/metro-config@0.88.1(@babel/core@7.29.7))(@types/react@19.2.14)(react@19.3.0)))(expo@58.0.22)(react-native@0.88.1(@babel/core@7.29.7)(@react-native/metro-config@0.88.1(@babel/core@7.29.7))(@types/react@19.2.14)(react@19.3.0))(react@19.3.0))(expo@58.0.22)(metro-config@0.87.3)(metro-resolver@0.87.3)(metro@0.87.3)(open@8.4.2)(promise@8.3.0)(react-native@0.88.1(@babel/core@7.29.7)(@react-native/metro-config@0.88.1(@babel/core@7.29.7))(@types/react@19.2.14)(react@19.3.0))(react@19.3.0)(rollup@4.64.12)
+      '@shelf/barcodes':
+        specifier: workspace:*
+        version: link:../../packages/barcodes
       '@shelf/datetime':
         specifier: workspace:*
         version: link:../../packages/datetime
@@ -371,6 +374,9 @@ importers:
       '@sentry/react-router':
         specifier: ^10.76.2
         version: 10.76.2(@opentelemetry/core@2.12.0(@opentelemetry/api@1.9.1))(@react-router/node@7.18.5(react-router@7.18.5(react-dom@19.2.1(react@19.2.1))(react@19.2.1))(typescript@6.0.3))(react-router@7.18.5(react-dom@19.2.1(react@19.2.1))(react@19.2.1))(react@19.2.1)(rollup@4.64.12)
+      '@shelf/barcodes':
+        specifier: workspace:*
+        version: link:../../packages/barcodes
       '@shelf/database':
         specifier: workspace:*
         version: link:../../packages/database
@@ -792,6 +798,21 @@ importers:
       vitest:
         specifier: ^5.0.5
         version: 5.0.5(@opentelemetry/api@1.9.1)(@types/node@26.6.5)(@vitest/coverage-v8@5.0.5)(happy-dom@21.0.4)(msw@2.14.2(@types/node@26.6.5)(typescript@6.0.3))(vite@7.3.7(@types/node@26.6.5)(jiti@1.21.7)(lightningcss@1.32.0)(terser@5.51.3)(tsx@4.23.15)(yaml@2.8.3))
+
+  packages/barcodes:
+    devDependencies:
+      '@shelf/typescript-config':
+        specifier: workspace:*
+        version: link:../../tooling/typescript
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      tsx:
+        specifier: ^4.23.15
+        version: 4.23.15
+      typescript:
+        specifier: ^6.0.2
+        version: 6.0.3
 
   packages/database:
     dependencies:
