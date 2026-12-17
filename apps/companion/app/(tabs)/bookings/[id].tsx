@@ -157,6 +157,24 @@ const LIFECYCLE_COLORS = {
  * booking its own instance, so nothing from the previous one carries over and
  * a reply still in flight for it lands nowhere.
  */
+/**
+ * The facts the shared booking write rule (`canWriteBooking`) reads from a
+ * booking.
+ *
+ * @param booking - The booking as the detail endpoint sends it
+ * @returns Its status, creator and custodian
+ */
+function writeFactsOf(booking: BookingDetail) {
+  return {
+    status: booking.status,
+    creatorId: booking.creator.id,
+    custodianUserId: booking.custodianUser?.id,
+    custodianTeamMember: booking.custodianTeamMember
+      ? { userId: booking.custodianTeamMember.userId ?? null }
+      : null,
+  };
+}
+
 export default function BookingDetailRoute() {
   const { id } = useLocalSearchParams<{ id: string }>();
   return <BookingDetailScreen key={id} id={id} />;
@@ -281,12 +299,17 @@ function BookingDetailScreen({ id }: { id: string }) {
     "checkin" | "checkout" | "remove" | null
   >(null);
   const isSelectMode = selectMode !== null;
-  // The mode a reload reads to keep the selection, without making
-  // `fetchBooking` change on every mode switch.
+  // The mode a reload reads to keep the selection, and the caller's reach it
+  // reads to tell whether they may still check out, without making
+  // `fetchBooking` change on every mode switch or render.
   const selectModeRef = useRef(selectMode);
   useEffect(() => {
     selectModeRef.current = selectMode;
   }, [selectMode]);
+  const callerRef = useRef({ access, userId: user?.id });
+  useEffect(() => {
+    callerRef.current = { access, userId: user?.id };
+  }, [access, user?.id]);
   // Kits open collapsed, as on the website: a booking of several kits should
   // read as a short list of cases, not as every asset inside them. Only the
   // user opens a kit; entering a selection mode leaves them as they are.
@@ -373,6 +396,17 @@ function BookingDetailScreen({ id }: { id: string }) {
     const mode =
       selectModeRef.current === "checkout" &&
       !checkoutSelectionStillOffered({
+        mayCheckOut:
+          userHasPermission({
+            roles: currentOrg.roles,
+            workspace: currentOrg,
+            entity: "booking",
+            action: "checkout",
+          }) &&
+          canWriteBooking({
+            ...callerRef.current,
+            booking: writeFactsOf(data.booking),
+          }),
         status: data.booking.status,
         mayCheckOutNow: bookingApprovalView(data.booking).mayCheckOutNow,
         hasUnitsLeftToCheckOut: hasAssetsLeftToCheckOut(
@@ -1473,14 +1507,7 @@ function BookingDetailScreen({ id }: { id: string }) {
     canWriteBooking({
       access,
       userId: user?.id,
-      booking: {
-        status: booking.status,
-        creatorId: booking.creator.id,
-        custodianUserId: booking.custodianUser?.id,
-        custodianTeamMember: booking.custodianTeamMember
-          ? { userId: booking.custodianTeamMember.userId ?? null }
-          : null,
-      },
+      booking: writeFactsOf(booking),
     });
 
   const renderAsset = useCallback(

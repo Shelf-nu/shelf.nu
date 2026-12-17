@@ -97,6 +97,8 @@ export default function KitsListScreen() {
   // reloads the list when it comes back into view. Recorded only once a load
   // succeeds, so a failed reload is retried on the next focus.
   const seenAssetVersion = useRef(assetChangeVersion());
+  // True while an `initial` load (first load, search or filter change) runs.
+  const queryLoadPending = useRef(false);
 
   // Debounce search input
   useEffect(() => {
@@ -133,6 +135,7 @@ export default function KitsListScreen() {
       }
       const signal =
         mode === "more" ? latestRequest.begin() : latestRequest.beginReset();
+      if (mode === "initial") queryLoadPending.current = true;
       setError(null);
 
       const pages =
@@ -160,6 +163,9 @@ export default function KitsListScreen() {
         )
       );
       if (mode !== "more") latestRequest.endReset(signal);
+      // Any page-1 load that answers loads the current query, so a pull that
+      // replaced the query load ends the wait too.
+      if (mode !== "more" && !signal.aborted) queryLoadPending.current = false;
       // Abandoned for a newer load: that load owns the rows and the spinners.
       if (
         signal.aborted ||
@@ -213,15 +219,17 @@ export default function KitsListScreen() {
   useFocusEffect(
     useCallback(() => {
       // A search or filter change is loading page 1 already; a quiet reload
-      // would abort it and could keep the previous query's rows on failure.
-      if (latestRequest.isResetPending()) return;
+      // would abort it and could keep the previous query's rows on failure. A
+      // pending pull-to-refresh or quiet reload is the same query, so the
+      // newer reload replaces it.
+      if (queryLoadPending.current) return;
       const pageCount = kitsFocusReloadPages({
         changeVersion: assetChangeVersion(),
         seenVersion: seenAssetVersion.current,
         loadedPages: nextPageRef.current - 1,
       });
       if (pageCount > 0) void fetchKits("quiet", pageCount);
-    }, [fetchKits, latestRequest])
+    }, [fetchKits])
   );
 
   const errorView = listErrorView(error, kits.length);

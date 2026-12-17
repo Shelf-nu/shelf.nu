@@ -93,23 +93,29 @@ export function shouldRefetchBookingOnFocus({
  * not the full check-out's `canCheckout`: an out-of-service member blocks
  * "Check out all" but the healthy rows can still be picked. The mode ends when
  * the booking left the active states, waits for approval again, or has nothing
- * left to go out.
+ * left to go out, or the caller may no longer check it out (role or
+ * ownership).
  *
+ * @param args.mayCheckOut - Whether the caller may still check this booking
+ *   out: the check-out permission and the booking write rule
  * @param args.status - The booking's status as reloaded
  * @param args.mayCheckOutNow - The approval view's answer as reloaded
  * @param args.hasUnitsLeftToCheckOut - Whether any row can still go out
  * @returns True when check-out selection stays open
  */
 export function checkoutSelectionStillOffered({
+  mayCheckOut,
   status,
   mayCheckOutNow,
   hasUnitsLeftToCheckOut,
 }: {
+  mayCheckOut: boolean;
   status: string;
   mayCheckOutNow: boolean;
   hasUnitsLeftToCheckOut: boolean;
 }): boolean {
   return (
+    mayCheckOut &&
     ["RESERVED", "ONGOING", "OVERDUE"].includes(status) &&
     mayCheckOutNow &&
     hasUnitsLeftToCheckOut

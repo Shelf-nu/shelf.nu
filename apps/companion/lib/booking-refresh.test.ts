@@ -57,6 +57,7 @@ test("nothing loaded yet always fetches", () => {
 test("check-out selection stays open while healthy rows can still go out", () => {
   assert.equal(
     checkoutSelectionStillOffered({
+      mayCheckOut: true,
       status: "ONGOING",
       mayCheckOutNow: true,
       hasUnitsLeftToCheckOut: true,
@@ -68,6 +69,7 @@ test("check-out selection stays open while healthy rows can still go out", () =>
 test("check-out selection ends when the booking waits for approval again", () => {
   assert.equal(
     checkoutSelectionStillOffered({
+      mayCheckOut: true,
       status: "RESERVED",
       mayCheckOutNow: false,
       hasUnitsLeftToCheckOut: true,
@@ -79,6 +81,7 @@ test("check-out selection ends when the booking waits for approval again", () =>
 test("check-out selection ends when nothing is left or the booking ended", () => {
   assert.equal(
     checkoutSelectionStillOffered({
+      mayCheckOut: true,
       status: "ONGOING",
       mayCheckOutNow: true,
       hasUnitsLeftToCheckOut: false,
@@ -87,7 +90,20 @@ test("check-out selection ends when nothing is left or the booking ended", () =>
   );
   assert.equal(
     checkoutSelectionStillOffered({
+      mayCheckOut: true,
       status: "COMPLETE",
+      mayCheckOutNow: true,
+      hasUnitsLeftToCheckOut: true,
+    }),
+    false
+  );
+});
+
+test("check-out selection ends when the caller may no longer check the booking out", () => {
+  assert.equal(
+    checkoutSelectionStillOffered({
+      mayCheckOut: false,
+      status: "RESERVED",
       mayCheckOutNow: true,
       hasUnitsLeftToCheckOut: true,
     }),
