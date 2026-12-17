@@ -5,7 +5,8 @@
  * `ASSET_IMPORT_CHUNK_SIZE` rows) in a single transaction, with one batch
  * statement per table. Each row ends up exactly as `createAsset` would leave
  * it: the asset with its sequential id, a QR code, tags, placement, kit pivot,
- * direct custody, custom field values, barcodes, one `ASSET_CREATED` event and,
+ * direct custody (with its `CUSTODY_ASSIGNED` event and, for a pool, its
+ * `CHECKOUT` log), custom field values, barcodes, one `ASSET_CREATED` event and,
  * for a placed row, one `ASSET_LOCATION_CHANGED` event from no location plus,
  * after the commit, its line on the location's Activity tab.
  * Kit custody is not written here: the FINALIZE step assigns it per kit.
@@ -43,6 +44,7 @@ import { getAssetModelsDefaults } from "~/modules/asset-model/defaults.server";
 import { resolveImportedAssetModel } from "~/modules/asset-model/service.server";
 import { BARCODE_IMPORT_COLUMNS } from "~/modules/barcode/service.server";
 import { normalizeBarcodeValue } from "~/modules/barcode/validation";
+import { custodyOnCreateRecords } from "~/modules/custody/custody-on-create";
 import type { AssetLocationMove } from "~/modules/location-note/service.server";
 import {
   createAssetLocationMoveNotes,
@@ -951,6 +953,39 @@ export async function writeImportChunk({
           await tx.custody.createMany({
             data: withCustody.map(toCustodyCreateManyInput),
           });
+
+          // The records an assignment writes: one CUSTODY_ASSIGNED event per
+          // row and, for a quantity-tracked row, the CHECKOUT log of the
+          // units handed out. The same units and source as the custody rows.
+          const custodians = await tx.teamMember.findMany({
+            where: {
+              id: { in: distinct(withCustody.map((p) => p.custodianId)) },
+              organizationId,
+            },
+            select: { id: true, userId: true },
+          });
+          const userIdByTeamMember = new Map(
+            custodians.map((member) => [member.id, member.userId])
+          );
+          const { events, checkoutLogs } = custodyOnCreateRecords({
+            organizationId,
+            userId,
+            custodies: withCustody.map((p) => {
+              const custody = toCustodyCreateManyInput(p);
+              return {
+                assetId: p.row.assetId,
+                type: p.type ?? AssetType.INDIVIDUAL,
+                teamMemberId: custody.teamMemberId,
+                targetUserId: userIdByTeamMember.get(custody.teamMemberId),
+                quantity: custody.quantity ?? 1,
+                locationId: custody.locationId ?? null,
+              };
+            }),
+          });
+          await recordEvents(events, tx);
+          if (checkoutLogs.length > 0) {
+            await tx.consumptionLog.createMany({ data: checkoutLogs });
+          }
         }
 
         if (customFieldValues.length > 0) {

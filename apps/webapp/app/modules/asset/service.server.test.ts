@@ -286,6 +286,10 @@ vitest.mock("~/database/db.server", () => ({
     assetCustomFieldValue: {
       findMany: vitest.fn().mockResolvedValue([]),
     },
+    // why: createAsset logs the units handed to a custodian given at creation.
+    consumptionLog: {
+      createMany: vitest.fn().mockResolvedValue({ count: 1 }),
+    },
     customField: {
       findMany: vitest.fn().mockResolvedValue([]),
     },
@@ -2975,6 +2979,7 @@ describe("createAsset custody for a custodian", () => {
     // connecting it; a hit is how the org-scoped lookup says it does.
     vi.mocked(db.teamMember.findFirst).mockResolvedValue({
       id: "tm-sam",
+      userId: "user-sam",
     } as never);
   });
 
@@ -3037,6 +3042,34 @@ describe("createAsset custody for a custodian", () => {
       quantity: 40,
       location: { connect: { id: "loc-store" } },
     });
+    // The hand-out is logged and recorded as an assignment would be, so a
+    // later release has units to return.
+    expect(db.consumptionLog.createMany).toHaveBeenCalledWith({
+      data: [
+        {
+          assetId: "asset-new",
+          category: "CHECKOUT",
+          quantity: 40,
+          userId: "user-1",
+          custodianId: "tm-sam",
+          locationId: "loc-store",
+          stockChange: 0,
+        },
+      ],
+    });
+    expect(recordEvents).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          action: "CUSTODY_ASSIGNED",
+          assetId: "asset-new",
+          teamMemberId: "tm-sam",
+          targetUserId: "user-sam",
+          locationId: "loc-store",
+          meta: { quantity: 40, viaQuantity: true },
+        }),
+      ],
+      expect.anything()
+    );
   });
 
   it("gives no direct custody to an asset created into a kit", async () => {
@@ -3064,6 +3097,12 @@ describe("createAsset custody for a custodian", () => {
     // The kit slice holds all 40 units; a second hold on them would leave
     // the pool 40 units short.
     expect(createdCustody()).toBeUndefined();
+    // The kit's custody, when it has one, is recorded by the kit.
+    expect(db.consumptionLog.createMany).not.toHaveBeenCalled();
+    const actions = vi
+      .mocked(recordEvents)
+      .mock.calls.flatMap(([events]) => events.map((e) => e.action));
+    expect(actions).not.toContain("CUSTODY_ASSIGNED");
   });
 
   it("refuses a custodian from outside the workspace", async () => {
@@ -3105,6 +3144,23 @@ describe("createAsset custody for a custodian", () => {
     expect(createdCustody()).toEqual({
       custodian: { connect: { id: "tm-sam" } },
     });
+    // Recorded with no unit count, and no consumption log.
+    expect(recordEvents).toHaveBeenCalledWith(
+      [
+        {
+          organizationId: "org-1",
+          actorUserId: "user-1",
+          action: "CUSTODY_ASSIGNED",
+          entityType: "ASSET",
+          entityId: "asset-new",
+          assetId: "asset-new",
+          teamMemberId: "tm-sam",
+          targetUserId: "user-sam",
+        },
+      ],
+      expect.anything()
+    );
+    expect(db.consumptionLog.createMany).not.toHaveBeenCalled();
   });
 });
 
