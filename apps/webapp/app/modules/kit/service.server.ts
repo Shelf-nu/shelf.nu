@@ -8610,77 +8610,16 @@ export async function bulkRemoveAssetsFromKits({
       bookableScope,
     });
 
-    // Every kit the asset sits in comes back through the `assetKits` pivot:
-    // one row for an INDIVIDUAL asset, possibly several for a quantity-tracked
-    // one.
-    const assetRows = await db.asset.findMany({
-      // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: removing assets from kits is allowed for archived assets
-      where: { id: { in: resolvedIds }, organizationId },
-      select: {
-        id: true,
-        title: true,
-        // type + unitOfMeasure label the qty-tracked unit count in the
-        // custody-release note ("custody of 50 units").
-        type: true,
-        unitOfMeasure: true,
-        assetKits: {
-          select: {
-            // This kit's per-row slice — surfaced in the cascade
-            // ASSET_KIT_CHANGED event meta ("removed 50 units"). This is
-            // AssetKit.quantity, NOT Asset.quantity.
-            quantity: true,
-            kit: {
-              select: {
-                id: true,
-                name: true,
-                custody: { select: { id: true } },
-              },
-            },
-          },
-        },
-        custody: {
-          select: {
-            id: true,
-            teamMemberId: true,
-            kitCustodyId: true,
-            // quantity → qty-tracked unit count in the CUSTODY_RELEASED
-            // event meta + the release note below.
-            quantity: true,
-            custodian: {
-              select: {
-                id: true,
-                name: true,
-                user: {
-                  select: {
-                    id: true,
-                    firstName: true,
-                    lastName: true,
-                    displayName: true,
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
-    });
-
-    /**
-     * One entry per (asset, kit) membership being removed. A quantity-tracked
-     * asset can sit in several kits at once, and every kit it leaves gets its
-     * own custody release, note and event, exactly as a single-kit removal
-     * does. `kitQuantity` is AssetKit.quantity (the units held in that kit),
-     * NOT Asset.quantity.
-     */
-    const memberships = assetRows.flatMap((asset) =>
-      // `?? []`: an asset with no pivot rows is in no kit and contributes
-      // nothing.
-      (asset.assetKits ?? []).map((assetKit) => ({
-        asset,
-        kit: assetKit.kit,
-        kitQuantity: assetKit.quantity ?? null,
-      }))
-    );
+    // The assets in this organization, for the lock set. Their kits and
+    // custody are read under the locks below: a custody assigned to a kit
+    // before the locks is then released with the rest.
+    const allRemovedAssetIds = (
+      await db.asset.findMany({
+        // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: removing assets from kits is allowed for archived assets
+        where: { id: { in: resolvedIds }, organizationId },
+        select: { id: true },
+      })
+    ).map((a) => a.id);
 
     // Collect AssetKit ids being deleted across the bulk removal
     // branches so the post-tx emitter can write per-booking notes for
@@ -8689,8 +8628,6 @@ export async function bulkRemoveAssetsFromKits({
     let bulkDetachmentImpact: Awaited<
       ReturnType<typeof fetchAssetKitDetachmentImpact>
     > = [];
-
-    const allRemovedAssetIds = assetRows.map((a) => a.id);
 
     const removedFromKitCount = await lockOrderedTransaction(async (tx) => {
       bulkDetachmentImpact = [];
@@ -8709,6 +8646,79 @@ export async function bulkRemoveAssetsFromKits({
           assetIds: allRemovedAssetIds,
           organizationId,
         }
+      );
+
+      // Every kit the asset sits in comes back through the `assetKits` pivot:
+      // one row for an INDIVIDUAL asset, possibly several for a quantity-tracked
+      // one. Read under the kit and asset locks, so the kit custody and the
+      // custody rows below are the ones this transaction releases.
+      const assetRows = await tx.asset.findMany({
+        // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: removing assets from kits is allowed for archived assets
+        where: { id: { in: allRemovedAssetIds }, organizationId },
+        select: {
+          id: true,
+          title: true,
+          // type + unitOfMeasure label the qty-tracked unit count in the
+          // custody-release note ("custody of 50 units").
+          type: true,
+          unitOfMeasure: true,
+          assetKits: {
+            select: {
+              // This kit's per-row slice, surfaced in the cascade
+              // ASSET_KIT_CHANGED event meta ("removed 50 units"). This is
+              // AssetKit.quantity, NOT Asset.quantity.
+              quantity: true,
+              kit: {
+                select: {
+                  id: true,
+                  name: true,
+                  custody: { select: { id: true } },
+                },
+              },
+            },
+          },
+          custody: {
+            select: {
+              id: true,
+              teamMemberId: true,
+              kitCustodyId: true,
+              // quantity → qty-tracked unit count in the CUSTODY_RELEASED
+              // event meta + the release note below.
+              quantity: true,
+              custodian: {
+                select: {
+                  id: true,
+                  name: true,
+                  user: {
+                    select: {
+                      id: true,
+                      firstName: true,
+                      lastName: true,
+                      displayName: true,
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+
+      /**
+       * One entry per (asset, kit) membership being removed. A quantity-tracked
+       * asset can sit in several kits at once, and every kit it leaves gets its
+       * own custody release, note and event, exactly as a single-kit removal
+       * does. `kitQuantity` is AssetKit.quantity (the units held in that kit),
+       * NOT Asset.quantity.
+       */
+      const memberships = assetRows.flatMap((asset) =>
+        // `?? []`: an asset with no pivot rows is in no kit and contributes
+        // nothing.
+        (asset.assetKits ?? []).map((assetKit) => ({
+          asset,
+          kit: assetKit.kit,
+          kitQuantity: assetKit.quantity ?? null,
+        }))
       );
 
       /**
@@ -8810,9 +8820,10 @@ export async function bulkRemoveAssetsFromKits({
         throw new LockSetChangedError();
       }
       // The custody release, the notes, the events and the count all come
-      // from `memberships`, read before this transaction. A membership that
-      // changed since would be removed without them, or reported though it
-      // is not removed. A retry would reuse that read, so this refuses.
+      // from `memberships`. Both reads run under the locks, so they agree; a
+      // mismatch means a write slipped past them, and this refuses rather
+      // than remove a membership without its release, note and event. It is
+      // captured: a write that skips the locks is a bug to find.
       const membershipKey = (kitId: string, assetId: string) =>
         `${kitId}:${assetId}`;
       const readMembershipKeys = new Set(
@@ -8833,7 +8844,7 @@ export async function bulkRemoveAssetsFromKits({
           message:
             "A kit changed while this was being saved. Please refresh the page and try again.",
           status: 400,
-          shouldBeCaptured: false,
+          shouldBeCaptured: true,
           additionalData: { assetIds: allRemovedAssetIds, organizationId },
         });
       }
@@ -8945,7 +8956,9 @@ export async function bulkRemoveAssetsFromKits({
       // the number of ids it was given. An asset leaving several kits
       // counts once.
       return new Set(memberships.map(({ asset }) => asset.id)).size;
-    });
+      // A select-all removal reads and writes every selected asset under
+      // its locks, which can outrun the default 5s.
+    }, LONG_TRANSACTION_OPTIONS);
 
     // Notify each affected booking that its kit-driven BookingAsset
     // slice has been converted to standalone.
