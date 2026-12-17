@@ -337,7 +337,8 @@ describe("bulkCheckoutBookings", () => {
       )
     ).rejects.toMatchObject({
       status: 403,
-      message: "You can only check out bookings you created or hold.",
+      message:
+        "You can only check out bookings you hold, or created and can still see.",
     });
     expect(checkoutMock).not.toHaveBeenCalled();
   });
@@ -505,7 +506,8 @@ describe("bulkCheckinBookings", () => {
       )
     ).rejects.toMatchObject({
       status: 403,
-      message: "You can only check in bookings you created or hold.",
+      message:
+        "You can only check in bookings you hold, or created and can still see.",
     });
     expect(checkinMock).not.toHaveBeenCalled();
   });

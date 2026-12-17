@@ -164,11 +164,18 @@ const CUSTODIAN_SCOPE = clause.buildCustodianScope({
 });
 
 /**
- * WRITE restriction — mirrors `validateBookingOwnership`, which is what the
- * "Add to existing booking" actions enforce on submit.
+ * WRITE restriction, mirroring `validateBookingOwnership`, which is what the
+ * "Add to existing booking" actions enforce on submit. With the see-toggle on
+ * a creator writes what they created; off, only what they still hold.
  */
 const WRITE_SCOPE = {
-  OR: [{ creatorId: "user-1" }, { custodianUserId: "user-1" }],
+  OR: [{ custodianUserId: "user-1" }, { creatorId: "user-1" }],
+};
+const WRITE_SCOPE_HIDDEN = {
+  OR: [
+    { custodianUserId: "user-1" },
+    { creatorId: "user-1", custodianTeamMember: { userId: "user-1" } },
+  ],
 };
 
 /**
@@ -692,7 +699,7 @@ describe("GET /api/model-filters", () => {
         expect(lastWhere().AND).toEqual([
           DRAFT_VISIBILITY,
           CUSTODIAN_SCOPE,
-          WRITE_SCOPE,
+          WRITE_SCOPE_HIDDEN,
           DRAFTS_ONLY,
         ]);
       }
@@ -755,7 +762,7 @@ describe("GET /api/model-filters", () => {
       expect(lastWhere().AND).toEqual([
         DRAFT_VISIBILITY,
         CUSTODIAN_SCOPE,
-        WRITE_SCOPE,
+        WRITE_SCOPE_HIDDEN,
         DRAFTS_ONLY,
       ]);
     });

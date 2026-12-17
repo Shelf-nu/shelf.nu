@@ -68,7 +68,7 @@ type BookingScope = {
   actorUserId: string;
   /**
    * The actor's access: under the booking lock, a member without
-   * `bookings.writeAll` must still have created or hold the booking.
+   * `bookings.writeAll` must still hold the booking, or have created it and still see it.
    */
   actorAccess: Pick<RoleAccess, "bookings">;
   /** The booking's own window, or null for a dateless booking. */

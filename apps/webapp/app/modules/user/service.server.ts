@@ -2330,8 +2330,8 @@ export function bookingsReassignedOnDemotionWhere({
  *   custodian (an unassigned draft, or a legacy row held via the team-member
  *   link with a null `custodianUserId`).
  *
- * Why scope demotion that way: `validateBookingOwnership` grants
- * SELF_SERVICE/BASE access on `creatorId === userId || custodianUserId === userId`.
+ * Why scope demotion that way: `validateBookingOwnership` lets SELF_SERVICE/BASE
+ * write a booking they hold, or created and still see (`canWriteBooking`).
  * Transferring ALL of a demoted user's `creatorId` would hide their own drafts
  * from them (DRAFT visibility keys solely on `creatorId`) and leak those drafts
  * to the recipient; keeping ALL of it would let them retain write access to
@@ -2341,7 +2341,7 @@ export function bookingsReassignedOnDemotionWhere({
  * Narrow, accepted residue on `demotion`: a booking created for a NON-registered
  * member (null `custodianUserId`, custody on the team-member link only) keeps
  * the demoted user as creator, since there is no registered custodian to hand
- * it to.
+ * it to. They write it only while their role sees every booking.
  *
  * Notes (Note, BookingNote, LocationNote) are intentionally NOT transferred:
  * their userId represents authorship, not ownership.
