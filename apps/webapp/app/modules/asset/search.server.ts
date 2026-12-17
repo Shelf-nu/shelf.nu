@@ -165,10 +165,10 @@ export function assertAssetSearchIdCeiling(count: number): void {
       label: "Assets",
       status: 400,
       shouldBeCaptured: false,
-      additionalData: {
-        matchedCount: count,
-        ceiling: MAX_MATCHED_ASSET_SEARCH_IDS,
-      },
+      // Only the fixed ceiling: additional data reaches the client, and the
+      // match count is a fact about the workspace's assets that the caller
+      // was never shown.
+      additionalData: { ceiling: MAX_MATCHED_ASSET_SEARCH_IDS },
     });
   }
 }
