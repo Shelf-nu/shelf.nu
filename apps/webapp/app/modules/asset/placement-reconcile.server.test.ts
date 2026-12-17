@@ -331,6 +331,7 @@ describe("reconcileManualPlacementsForStockDecrease with kit units", () => {
       assetId: "asset-1",
       newTotal: 9,
       tx,
+      previousTotal: 10,
       kitSlices: [{ assetKitId: "ak-1", quantity: 1 }],
     });
 
@@ -357,6 +358,7 @@ describe("reconcileManualPlacementsForStockDecrease with kit units", () => {
       assetId: "asset-1",
       newTotal: 9,
       tx,
+      previousTotal: 10,
       kitSlices: [{ assetKitId: "ak-1", quantity: 1 }],
     });
 
@@ -378,6 +380,7 @@ describe("reconcileManualPlacementsForStockDecrease with kit units", () => {
       assetId: "asset-1",
       newTotal: 8,
       tx,
+      previousTotal: 10,
       kitSlices: [{ assetKitId: "ak-1", quantity: 2 }],
     });
 
@@ -404,6 +407,7 @@ describe("reconcileManualPlacementsForStockDecrease with kit units", () => {
       assetId: "asset-1",
       newTotal: 9,
       tx,
+      previousTotal: 10,
       kitSlices: [{ assetKitId: "ak-1", quantity: 1 }],
     });
 
@@ -413,6 +417,94 @@ describe("reconcileManualPlacementsForStockDecrease with kit units", () => {
       locationIds: ["warehouse", "depot"],
     });
     expect(update).not.toHaveBeenCalled();
+  });
+});
+
+describe("reconcileManualPlacementsForStockDecrease bounds on the kit step", () => {
+  it("lowers the hand placement by no more than the kit's placement holds", async () => {
+    // Pool 10: Warehouse 7 and Van 3 by hand, a kit at Van placed with 1
+    // unit. 2 units used up through the kit: it gives up at most its 1.
+    const { tx, update } = txWithRows([
+      { id: "wh", locationId: "warehouse", assetKitId: null, quantity: 7 },
+      { id: "van", locationId: "van", assetKitId: null, quantity: 3 },
+      { id: "kit-van", locationId: "van", assetKitId: "ak-1", quantity: 1 },
+    ]);
+
+    const result = await reconcileManualPlacementsForStockDecrease({
+      assetId: "asset-1",
+      previousTotal: 10,
+      newTotal: 8,
+      tx,
+      kitSlices: [{ assetKitId: "ak-1", quantity: 2 }],
+    });
+
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledWith({
+      where: { id: "van" },
+      data: { quantity: 2 },
+    });
+    expect(result).toEqual({
+      outcome: "ambiguous",
+      deficit: 1,
+      locationIds: ["warehouse", "van"],
+      alsoReduced: [{ locationId: "van", reducedBy: 1 }],
+    });
+  });
+
+  it("reports the kit step's reduction alongside the single placement's", async () => {
+    // Pool 10: Van 10 by hand, a kit at Van placed with 1 unit. 2 units used
+    // up through the kit: Van loses 1 as the kit's, then 1 as the only
+    // placement left over the total.
+    const { tx, update } = txWithRows([
+      { id: "van", locationId: "van", assetKitId: null, quantity: 10 },
+      { id: "kit-van", locationId: "van", assetKitId: "ak-1", quantity: 1 },
+    ]);
+
+    const result = await reconcileManualPlacementsForStockDecrease({
+      assetId: "asset-1",
+      previousTotal: 10,
+      newTotal: 8,
+      tx,
+      kitSlices: [{ assetKitId: "ak-1", quantity: 2 }],
+    });
+
+    expect(update).toHaveBeenLastCalledWith({
+      where: { id: "van" },
+      data: { quantity: 8 },
+    });
+    expect(result).toEqual({
+      outcome: "reduced",
+      locationId: "van",
+      reducedBy: 1,
+      alsoReduced: [{ locationId: "van", reducedBy: 1 }],
+    });
+  });
+
+  it("leaves hand placements that already exceeded the total to the ambiguous path", async () => {
+    // Pool 10 with Warehouse 9 and Van 3 by hand (already 2 over), a 2-unit
+    // kit at Van; 1 kit unit used up. Nothing says Van's hand units are the
+    // kit's, so nothing is lowered and the whole excess is reported.
+    const { tx, update, destroy } = txWithRows([
+      { id: "wh", locationId: "warehouse", assetKitId: null, quantity: 9 },
+      { id: "van", locationId: "van", assetKitId: null, quantity: 3 },
+      { id: "kit-van", locationId: "van", assetKitId: "ak-1", quantity: 2 },
+    ]);
+
+    const result = await reconcileManualPlacementsForStockDecrease({
+      assetId: "asset-1",
+      previousTotal: 10,
+      newTotal: 9,
+      tx,
+      kitSlices: [{ assetKitId: "ak-1", quantity: 1 }],
+    });
+
+    expect(update).not.toHaveBeenCalled();
+    expect(destroy).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      outcome: "ambiguous",
+      deficit: 3,
+      locationIds: ["warehouse", "van"],
+    });
   });
 });
 

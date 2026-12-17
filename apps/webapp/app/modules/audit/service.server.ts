@@ -500,25 +500,23 @@ async function snapshotExpectedQuantities(
         quantity: true,
       },
     });
-    const inScope = new Set(scope.locationIds);
+    const placementsByPool = new Map<string, typeof placements>();
+    for (const placement of placements) {
+      const rows = placementsByPool.get(placement.assetId) ?? [];
+      rows.push(placement);
+      placementsByPool.set(placement.assetId, rows);
+    }
+    const locationIds = new Set(scope.locationIds);
     for (const pool of pools) {
-      const units = { manualHere: 0, kitHere: 0, manualTotal: 0, kitTotal: 0 };
-      for (const placement of placements) {
-        if (placement.assetId !== pool.id) continue;
-        const here = inScope.has(placement.locationId);
-        if (placement.assetKitId === null) {
-          units.manualTotal += placement.quantity;
-          if (here) units.manualHere += placement.quantity;
-        } else {
-          units.kitTotal += placement.quantity;
-          if (here) units.kitHere += placement.quantity;
-        }
-      }
       const poolUnits = pool.quantity ?? 0;
       snapshots.set(
         pool.id,
         scopedExpectedUnits(
-          unitsPlacedOnce({ ...units, pool: poolUnits }),
+          unitsPlacedOnce({
+            placements: placementsByPool.get(pool.id) ?? [],
+            pool: poolUnits,
+            locationIds,
+          }),
           poolUnits
         )
       );

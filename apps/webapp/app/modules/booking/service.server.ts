@@ -8117,6 +8117,7 @@ export async function checkinBooking({
              */
             const reconcile = await reconcileManualPlacementsForStockDecrease({
               assetId: slice.assetId,
+              previousTotal: beforeQuantity,
               newTotal: beforeQuantity - poolDecrement,
               tx,
               // The units left from the location recorded at check-out, so
@@ -10021,6 +10022,7 @@ export async function partialCheckinBooking({
            */
           const reconcile = await reconcileManualPlacementsForStockDecrease({
             assetId: disp.assetId,
+            previousTotal: beforeQuantity,
             newTotal: beforeQuantity - poolDecrement,
             tx,
             sources: placementSources,

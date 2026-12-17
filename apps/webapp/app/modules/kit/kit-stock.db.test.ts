@@ -205,7 +205,7 @@ describe.skipIf(!DATABASE_URL)("kit-packed pool stock (real database)", () => {
   async function overviewInLocations(poolId: string) {
     const placements = await db.assetLocation.findMany({
       where: { assetId: poolId },
-      select: { assetKitId: true, quantity: true },
+      select: { assetKitId: true, locationId: true, quantity: true },
     });
     return overview.buildQuantityData({
       availability: await availability.getAssetAvailability({

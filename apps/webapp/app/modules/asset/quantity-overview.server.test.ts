@@ -105,8 +105,8 @@ describe("buildQuantityData", () => {
     const quantityData = buildQuantityData({
       availability,
       placements: [
-        { assetKitId: null, quantity: 5 },
-        { assetKitId: null, quantity: 4 },
+        { locationId: "loc-1", assetKitId: null, quantity: 5 },
+        { locationId: "loc-2", assetKitId: null, quantity: 4 },
       ],
     });
 
@@ -135,9 +135,9 @@ describe("buildQuantityData", () => {
     const quantityData = buildQuantityData({
       availability: makeAvailability({ total: 10, inKits: 2 }),
       placements: [
-        { assetKitId: null, quantity: 8 },
-        { assetKitId: null, quantity: 2 },
-        { assetKitId: "asset-kit-1", quantity: 2 },
+        { locationId: "warehouse", assetKitId: null, quantity: 8 },
+        { locationId: "van", assetKitId: null, quantity: 2 },
+        { locationId: "van", assetKitId: "asset-kit-1", quantity: 2 },
       ],
     });
 
@@ -145,13 +145,27 @@ describe("buildQuantityData", () => {
     expect(quantityData.inLocationsManual).toBe(10);
   });
 
+  it("never counts more than the pool when a kit sits apart from the hand placements", () => {
+    // Pool 10: Warehouse 8 and Van 2 by hand, 2 of them in a kit at Depot.
+    const quantityData = buildQuantityData({
+      availability: makeAvailability({ total: 10, inKits: 2 }),
+      placements: [
+        { locationId: "warehouse", assetKitId: null, quantity: 8 },
+        { locationId: "van", assetKitId: null, quantity: 2 },
+        { locationId: "depot", assetKitId: "asset-kit-1", quantity: 2 },
+      ],
+    });
+
+    expect(quantityData.inLocations).toBe(10);
+  });
+
   it("adds a kit's placed units no hand placement claims", () => {
     // Pool 10: Warehouse 6 by hand, 2 more in a kit at Van.
     const quantityData = buildQuantityData({
       availability: makeAvailability({ total: 10, inKits: 2 }),
       placements: [
-        { assetKitId: null, quantity: 6 },
-        { assetKitId: "asset-kit-1", quantity: 2 },
+        { locationId: "warehouse", assetKitId: null, quantity: 6 },
+        { locationId: "van", assetKitId: "asset-kit-1", quantity: 2 },
       ],
     });
 

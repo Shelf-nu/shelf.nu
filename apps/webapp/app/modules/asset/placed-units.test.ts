@@ -1,22 +1,31 @@
 /**
  * Unit tests for `unitsPlacedOnce`: units at some locations with the units a
- * manual placement and a kit both claim counted once.
+ * manual placement and a kit both claim at one location counted once.
  *
  * @see {@link file://./placed-units.ts}
  */
 import { describe, expect, it } from "vitest";
+import type { PlacementRow } from "./placed-units";
 import { unitsPlacedOnce } from "./placed-units";
+
+/** A manual placement row. */
+function manual(locationId: string, quantity: number): PlacementRow {
+  return { locationId, assetKitId: null, quantity };
+}
+
+/** A kit-driven placement row at the kit's location. */
+function kit(locationId: string, quantity: number): PlacementRow {
+  return { locationId, assetKitId: `ak-${locationId}`, quantity };
+}
 
 describe("unitsPlacedOnce", () => {
   it("counts hand-placed units at a kit's location as the kit's units when the axes overlap", () => {
     // Pool 10: Warehouse 8 and Van 2 by hand, a 2-unit kit at Van.
     expect(
       unitsPlacedOnce({
-        manualHere: 2,
-        kitHere: 2,
-        manualTotal: 10,
-        kitTotal: 2,
+        placements: [manual("warehouse", 8), manual("van", 2), kit("van", 2)],
         pool: 10,
+        locationIds: new Set(["van"]),
       })
     ).toBe(2);
   });
@@ -25,11 +34,9 @@ describe("unitsPlacedOnce", () => {
     // Pool 10: Warehouse 6 by hand, a 2-unit kit at Van.
     expect(
       unitsPlacedOnce({
-        manualHere: 0,
-        kitHere: 2,
-        manualTotal: 6,
-        kitTotal: 2,
+        placements: [manual("warehouse", 6), kit("van", 2)],
         pool: 10,
+        locationIds: new Set(["van"]),
       })
     ).toBe(2);
   });
@@ -38,11 +45,9 @@ describe("unitsPlacedOnce", () => {
     // Pool 10: Warehouse 10 by hand, a 2-unit kit at Van.
     expect(
       unitsPlacedOnce({
-        manualHere: 0,
-        kitHere: 2,
-        manualTotal: 10,
-        kitTotal: 2,
+        placements: [manual("warehouse", 10), kit("van", 2)],
         pool: 10,
+        locationIds: new Set(["van"]),
       })
     ).toBe(2);
   });
@@ -52,22 +57,55 @@ describe("unitsPlacedOnce", () => {
     // claimed twice.
     expect(
       unitsPlacedOnce({
-        manualHere: 5,
-        kitHere: 2,
-        manualTotal: 9,
-        kitTotal: 2,
+        placements: [manual("van", 5), manual("warehouse", 4), kit("van", 2)],
         pool: 10,
+        locationIds: new Set(["van"]),
       })
     ).toBe(6);
+  });
+
+  it("takes nothing off for a kit at a counted location with no hand placement there", () => {
+    // Pool 10: Warehouse 8 and Van 2 by hand, a 2-unit kit at Depot. Counting
+    // Warehouse and Depot: Warehouse's 8 and the kit's 2.
+    expect(
+      unitsPlacedOnce({
+        placements: [manual("warehouse", 8), manual("van", 2), kit("depot", 2)],
+        pool: 10,
+        locationIds: new Set(["warehouse", "depot"]),
+      })
+    ).toBe(10);
+  });
+
+  it("sums what each counted location claims twice", () => {
+    // Pool 10: Warehouse 5 and Van 5 by hand, a 3-unit kit at each.
+    expect(
+      unitsPlacedOnce({
+        placements: [
+          manual("warehouse", 5),
+          manual("van", 5),
+          kit("warehouse", 3),
+          kit("van", 3),
+        ],
+        pool: 10,
+        locationIds: new Set(["warehouse", "van"]),
+      })
+    ).toBe(10);
   });
 
   it("never exceeds the pool across every location", () => {
     expect(
       unitsPlacedOnce({
-        manualHere: 10,
-        kitHere: 2,
-        manualTotal: 10,
-        kitTotal: 2,
+        placements: [manual("van", 10), kit("van", 2)],
+        pool: 10,
+      })
+    ).toBe(10);
+  });
+
+  it("never exceeds the pool across every location when the kit sits apart", () => {
+    // Pool 10: Warehouse 8 and Van 2 by hand, a 2-unit kit at Depot.
+    expect(
+      unitsPlacedOnce({
+        placements: [manual("warehouse", 8), manual("van", 2), kit("depot", 2)],
         pool: 10,
       })
     ).toBe(10);
@@ -76,10 +114,7 @@ describe("unitsPlacedOnce", () => {
   it("keeps hand placements that outrun the pool, for the over-placed warning", () => {
     expect(
       unitsPlacedOnce({
-        manualHere: 12,
-        kitHere: 0,
-        manualTotal: 12,
-        kitTotal: 0,
+        placements: [manual("warehouse", 12)],
         pool: 10,
       })
     ).toBe(12);

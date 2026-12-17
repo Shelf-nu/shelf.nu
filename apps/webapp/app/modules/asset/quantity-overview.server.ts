@@ -99,6 +99,7 @@ export type QuantityData = {
 
 /** One `AssetLocation` row of the asset, as {@link buildQuantityData} reads it. */
 export type QuantityPlacement = {
+  locationId: string;
   /** Set on a kit-driven row (the kit's slice at the kit's location), null on a manual one. */
   assetKitId: string | null;
   quantity: number | null;
@@ -124,18 +125,17 @@ export function buildQuantityData({
   availability,
   placements,
 }: BuildQuantityDataArgs): QuantityData {
-  let inLocationsManual = 0;
-  let inLocationsKit = 0;
-  for (const placement of placements) {
-    const units = placement.quantity ?? 0;
-    if (placement.assetKitId === null) inLocationsManual += units;
-    else inLocationsKit += units;
-  }
+  const rows = placements.map((placement) => ({
+    locationId: placement.locationId,
+    assetKitId: placement.assetKitId,
+    quantity: placement.quantity ?? 0,
+  }));
+  const inLocationsManual = rows.reduce(
+    (sum, row) => sum + (row.assetKitId === null ? row.quantity : 0),
+    0
+  );
   const inLocations = unitsPlacedOnce({
-    manualHere: inLocationsManual,
-    kitHere: inLocationsKit,
-    manualTotal: inLocationsManual,
-    kitTotal: inLocationsKit,
+    placements: rows,
     pool: availability.total,
   });
   return {

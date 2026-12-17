@@ -5400,6 +5400,44 @@ describe("audit unit counts: surplus and location scope", () => {
     });
   });
 
+  it("takes nothing off hand-placed units at a location with no kit", async () => {
+    // A pool of 10 placed by hand at Warehouse (8) and Van (2), with 2 units
+    // in a kit at Depot. Warehouse holds 8 and Depot the kit's 2.
+    mockDb.asset.findMany.mockResolvedValue([
+      { id: "pool-1", title: "Filter", type: "QUANTITY_TRACKED", quantity: 10 },
+    ]);
+    mockDb.assetLocation.findMany.mockResolvedValue([
+      {
+        assetId: "pool-1",
+        locationId: "warehouse",
+        assetKitId: null,
+        quantity: 8,
+      },
+      { assetId: "pool-1", locationId: "van", assetKitId: null, quantity: 2 },
+      {
+        assetId: "pool-1",
+        locationId: "depot",
+        assetKitId: "asset-kit-1",
+        quantity: 2,
+      },
+    ]);
+    mockCreate();
+
+    await createAuditSession({
+      name: "Warehouse and Depot check",
+      assetIds: ["pool-1"],
+      organizationId: "org-1",
+      createdById: "user-1",
+      scopeMeta: { locationIds: ["warehouse", "depot"] },
+    });
+
+    expect(mockDb.auditAsset.createMany).toHaveBeenCalledWith({
+      data: [
+        expect.objectContaining({ assetId: "pool-1", expectedQuantity: 10 }),
+      ],
+    });
+  });
+
   it("expects the whole pool when none of it is placed at the audited locations", async () => {
     mockDb.asset.findMany.mockResolvedValue([
       {
