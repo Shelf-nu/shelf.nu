@@ -2675,7 +2675,7 @@ type UpsertBookingModelRequestArgs = {
   userId: string;
   /**
    * The acting user's access: under the booking lock, a member without
-   * `bookings.writeAll` must still have created or hold the booking.
+   * `bookings.writeAll` must still hold the booking, or have created it and still see it.
    */
   access: Pick<RoleAccess, "bookings">;
 };
@@ -3133,7 +3133,7 @@ type UpsertBookingModelRequestsArgs = {
   userId: string;
   /**
    * The acting user's access: under the booking lock, a member without
-   * `bookings.writeAll` must still have created or hold the booking.
+   * `bookings.writeAll` must still hold the booking, or have created it and still see it.
    */
   access: Pick<RoleAccess, "bookings">;
   /** One entry per model. Repeated models are summed into a single write. */
@@ -3390,7 +3390,7 @@ export async function reserveModelsUpToAvailability({
   userId: string;
   /**
    * The acting user's access: under the booking lock, a member without
-   * `bookings.writeAll` must still have created or hold the booking.
+   * `bookings.writeAll` must still hold the booking, or have created it and still see it.
    */
   access: Pick<RoleAccess, "bookings">;
   requested: BookingModelRequestAddition[];
@@ -3540,7 +3540,7 @@ type RemoveBookingModelRequestArgs = {
   userId: string;
   /**
    * The acting user's access: under the booking lock, a member without
-   * `bookings.writeAll` must still have created or hold the booking.
+   * `bookings.writeAll` must still hold the booking, or have created it and still see it.
    */
   access: Pick<RoleAccess, "bookings">;
 };

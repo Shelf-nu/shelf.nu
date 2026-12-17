@@ -1412,6 +1412,9 @@ function BookingDetailScreen({ id }: { id: string }) {
         status: booking.status,
         creatorId: booking.creator.id,
         custodianUserId: booking.custodianUser?.id,
+        custodianTeamMember: booking.custodianTeamMember
+          ? { userId: booking.custodianTeamMember.userId ?? null }
+          : null,
       },
     });
 

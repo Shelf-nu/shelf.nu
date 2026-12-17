@@ -159,7 +159,9 @@ describe("demotion preserves booking visibility (observable outcome)", () => {
     for (const booking of [reserved, draft]) {
       expect(() =>
         validateBookingOwnership({
-          booking,
+          // The rows carry the team-member link as an id; Paul holds both
+          // through the user link, so the relation adds nothing here.
+          booking: { ...booking, custodianTeamMember: null },
           userId: PAUL_ID,
           access: accessFor([OrganizationRoles.SELF_SERVICE]),
           action: "view",
