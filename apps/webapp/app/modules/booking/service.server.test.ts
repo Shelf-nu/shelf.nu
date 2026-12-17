@@ -21291,6 +21291,15 @@ describe("checkinBooking — qty-tracked auto-default", () => {
     // why: the batched check-in read takes the slices as they left.
     mockCheckinSlices(partlySent.bookingAssets);
     // why: the asset-type read that sorts the batch into pools and items.
+    // The module default echoes ids for the org guard; later tests need it.
+    const echoAssets = (
+      db.asset.findMany as ReturnType<typeof vitest.fn>
+    ).getMockImplementation();
+    onTestFinished(() => {
+      (db.asset.findMany as ReturnType<typeof vitest.fn>).mockImplementation(
+        echoAssets!
+      );
+    });
     (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([
       {
         id: mockQtyAssetId,
@@ -21312,6 +21321,86 @@ describe("checkinBooking — qty-tracked auto-default", () => {
       isComplete: true,
       checkedInAssetCount: 1,
       checkedInUnitCount: 3,
+    });
+  });
+
+  it("counts the camera and the pens the full check-in brought back when a bare check-in hands over", async () => {
+    expect.assertions(1);
+
+    // 10 pens booked and sent, and a camera. A batch naming both closes the
+    // booking through the full check-in.
+    setupCheckinMocks(ConsumptionType.TWO_WAY);
+    const booking = makeBooking(ConsumptionType.TWO_WAY);
+    const withCamera = {
+      ...booking,
+      bookingAssets: [
+        ...booking.bookingAssets,
+        {
+          id: "ba-camera",
+          checkedOutAt: new Date("2026-01-01T10:00:00.000Z"),
+          checkedInAt: null,
+          assetId: "asset-camera",
+          assetKitId: null,
+          quantity: 1,
+          asset: {
+            id: "asset-camera",
+            type: AssetType.INDIVIDUAL,
+            consumptionType: null,
+            title: "Camera",
+            assetKits: [],
+            status: AssetStatus.CHECKED_OUT,
+            bookingAssets: [
+              {
+                booking: { id: mockBookingId, status: BookingStatus.ONGOING },
+              },
+            ],
+          },
+        },
+      ],
+    };
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue(withCamera);
+    // why: the batched check-in read takes the slices as they left.
+    mockCheckinSlices(withCamera.bookingAssets);
+    // why: the asset-type read that sorts the batch into pools and items.
+    // The module default echoes ids for the org guard; later tests need it.
+    const echoAssets = (
+      db.asset.findMany as ReturnType<typeof vitest.fn>
+    ).getMockImplementation();
+    onTestFinished(() => {
+      (db.asset.findMany as ReturnType<typeof vitest.fn>).mockImplementation(
+        echoAssets!
+      );
+    });
+    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([
+      {
+        id: mockQtyAssetId,
+        title: "Pens",
+        type: AssetType.QUANTITY_TRACKED,
+        status: AssetStatus.CHECKED_OUT,
+      },
+      {
+        id: "asset-camera",
+        title: "Camera",
+        type: AssetType.INDIVIDUAL,
+        status: AssetStatus.CHECKED_OUT,
+      },
+    ]);
+
+    // The camera is named twice, once by its slice and once without one.
+    const result = await partialCheckinBooking({
+      ...baseParams,
+      checkins: [
+        { assetId: "asset-camera", bookingAssetId: "ba-camera" },
+        { assetId: "asset-camera" },
+      ],
+      assetIds: [mockQtyAssetId],
+    });
+
+    // One camera and 10 pens came back.
+    expect(result).toMatchObject({
+      isComplete: true,
+      checkedInUnitCount: 11,
     });
   });
 
