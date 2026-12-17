@@ -50,6 +50,10 @@ export function useAssetData(
   // never replaces a newer one.
   const latestRequest = useRef(0);
 
+  // Whether an asset is on screen. A quiet failure may only stay quiet when
+  // there is something to keep showing.
+  const hasAsset = useRef(false);
+
   // The asset-change version this screen's data reflects (see
   // lib/asset-refresh.ts). Read before each fetch starts, so a change saved
   // while a request is in flight still triggers the next focus refetch.
@@ -60,7 +64,8 @@ export function useAssetData(
    * Every successful load marks the change version it started at as seen.
    *
    * @param quiet - On failure, keep the asset on screen instead of switching
-   *   to the error state
+   *   to the error state. With no asset loaded yet there is nothing to keep,
+   *   so the error state shows anyway.
    */
   const loadAsset = useCallback(
     async (quiet: boolean) => {
@@ -72,11 +77,13 @@ export function useAssetData(
       // Request cancelled (navigation): ignore
       if (!data && !fetchErr) return;
       if (fetchErr || !data) {
-        if (quiet) return;
+        if (quiet && hasAsset.current) return;
         setError(fetchErr || "Failed to load asset details");
+        hasAsset.current = false;
         setAsset(null);
       } else {
         seenChangeVersion.current = version;
+        hasAsset.current = true;
         setAsset(data.asset);
         setError(null);
       }

@@ -102,13 +102,17 @@ export default function KitDetailScreen() {
   // Counts the loads started. Only the newest one's answer is applied, so a
   // slow earlier answer cannot put an older kit back on screen.
   const latestRequest = useRef(0);
+  // Whether a kit is on screen. A quiet failure may only stay quiet when
+  // there is something to keep showing.
+  const hasKit = useRef(false);
 
   /**
    * Loads the kit.
    *
    * @param mode - `initial` shows the loading state, `refresh` the pull
    *   spinner; both show the error state on failure. `quiet` shows neither
-   *   and, on failure, keeps the kit already on screen. An answer that a
+   *   and, on failure, keeps the kit already on screen; with no kit loaded
+   *   yet it shows the error state like the others. An answer that a
    *   newer load has overtaken is dropped, whatever the mode.
    */
   const fetchKit = useCallback(
@@ -124,9 +128,12 @@ export default function KitDetailScreen() {
       // A newer load owns the screen, spinners included.
       if (request !== latestRequest.current) return;
       if (fetchErr || !data) {
-        if (mode !== "quiet") setError(fetchErr || "Failed to load kit");
+        if (mode !== "quiet" || !hasKit.current) {
+          setError(fetchErr || "Failed to load kit");
+        }
       } else {
         seenChangeVersion.current = version;
+        hasKit.current = true;
         setKit(data.kit);
         // Fresh data replaces an error left by an earlier load, in any mode.
         setError(null);
