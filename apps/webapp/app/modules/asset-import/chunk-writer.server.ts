@@ -949,6 +949,10 @@ export async function writeImportChunk({
           });
         }
 
+        // Recorded after the assets' ASSET_CREATED events, so a feed never
+        // shows a custody before the asset it belongs to.
+        let custodyEvents: ReturnType<typeof custodyOnCreateRecords>["events"] =
+          [];
         if (withCustody.length > 0) {
           await tx.custody.createMany({
             data: withCustody.map(toCustodyCreateManyInput),
@@ -982,7 +986,7 @@ export async function writeImportChunk({
               };
             }),
           });
-          await recordEvents(events, tx);
+          custodyEvents = events;
           if (checkoutLogs.length > 0) {
             await tx.consumptionLog.createMany({ data: checkoutLogs });
           }
@@ -1016,6 +1020,9 @@ export async function writeImportChunk({
           })),
           tx
         );
+        if (custodyEvents.length > 0) {
+          await recordEvents(custodyEvents, tx);
+        }
 
         // Each first placement, in the same shape as a move from nowhere, so
         // the Activity Summary shows where the asset arrived. The same list

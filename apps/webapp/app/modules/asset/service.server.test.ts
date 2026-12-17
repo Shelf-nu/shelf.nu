@@ -3011,6 +3011,24 @@ describe("createAsset custody for a custodian", () => {
       custodian: { connect: { id: "tm-sam" } },
       quantity: 40,
     });
+    // The units come from the unplaced pool: no source on the log or event.
+    expect(db.consumptionLog.createMany).toHaveBeenCalledWith({
+      data: [
+        expect.objectContaining({
+          category: "CHECKOUT",
+          quantity: 40,
+          locationId: null,
+        }),
+      ],
+    });
+    const custodyEvent = vi
+      .mocked(recordEvents)
+      .mock.calls.flatMap(([events]) => events)
+      .find((event) => event.action === "CUSTODY_ASSIGNED");
+    expect(custodyEvent).toMatchObject({
+      meta: { quantity: 40, viaQuantity: true },
+    });
+    expect(custodyEvent).not.toHaveProperty("locationId");
   });
 
   it("takes the units from the location the asset is created at", async () => {

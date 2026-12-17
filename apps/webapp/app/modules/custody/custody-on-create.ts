@@ -79,17 +79,22 @@ export function custodyOnCreateRecords({
       targetUserId: custody.targetUserId ?? undefined,
       // Quantity-tracked: the units handed out and where they came from,
       // flagged `viaQuantity` like a custody assigned by quantity.
+      ...(isPool && custody.locationId
+        ? { locationId: custody.locationId }
+        : {}),
       ...(isPool
-        ? {
-            locationId: custody.locationId ?? undefined,
-            meta: { quantity: custody.quantity, viaQuantity: true },
-          }
+        ? { meta: { quantity: custody.quantity, viaQuantity: true } }
         : {}),
     };
   });
 
   const checkoutLogs = custodies
-    .filter((custody) => custody.type === AssetType.QUANTITY_TRACKED)
+    // `createConsumptionLog` refuses a log of no units; a custody of none
+    // hands nothing out, so it gets no log.
+    .filter(
+      (custody) =>
+        custody.type === AssetType.QUANTITY_TRACKED && custody.quantity > 0
+    )
     .map(
       (custody): Prisma.ConsumptionLogCreateManyInput => ({
         assetId: custody.assetId,

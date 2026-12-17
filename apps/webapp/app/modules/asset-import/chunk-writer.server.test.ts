@@ -430,6 +430,33 @@ describe("writeImportChunk", () => {
     expect(tx.custody.createMany.mock.calls[0][0].data).toEqual([
       { assetId: "q1", teamMemberId: "tm-sam", quantity: 40 },
     ]);
+    // The units come from the unplaced pool: no source on the log or event.
+    expect(tx.consumptionLog.createMany.mock.calls[0][0].data).toEqual([
+      expect.objectContaining({
+        assetId: "q1",
+        category: "CHECKOUT",
+        quantity: 40,
+        locationId: null,
+      }),
+    ]);
+    const custodyEvent = vi
+      .mocked(recordEvents)
+      .mock.calls.flatMap(([events]) => events)
+      .find((event) => event.action === "CUSTODY_ASSIGNED");
+    expect(custodyEvent).toMatchObject({
+      assetId: "q1",
+      meta: { quantity: 40, viaQuantity: true },
+    });
+    expect(custodyEvent).not.toHaveProperty("locationId");
+  });
+
+  it("records a row's custody after the asset is created", async () => {
+    tx.assetImport.updateMany.mockResolvedValue({ count: 1 });
+    await writeImportChunk(args({ rows: [row("i1", { custodian: "Sam" })] }));
+    const actions = vi
+      .mocked(recordEvents)
+      .mock.calls.flatMap(([events]) => events.map((e) => e.action));
+    expect(actions).toEqual(["ASSET_CREATED", "CUSTODY_ASSIGNED"]);
   });
 
   it("individual rows are placed with one unit and custody has no source", async () => {
