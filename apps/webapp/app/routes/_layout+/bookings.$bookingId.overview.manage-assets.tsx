@@ -834,6 +834,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         bookableScope: null,
         honorArchivedView: false,
         honorLowStockFilter: false,
+        honorIdFilter: false,
       });
 
       const allAssets = await db.asset.findMany({
