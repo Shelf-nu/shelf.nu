@@ -8822,7 +8822,8 @@ export async function bulkRemoveAssetsFromKits({
       // The custody release, the notes, the events and the count all come
       // from `memberships`. Both reads run under the locks, so they agree; a
       // mismatch means a write slipped past them, and this refuses rather
-      // than remove a membership without its release, note and event.
+      // than remove a membership without its release, note and event. It is
+      // captured: a write that skips the locks is a bug to find.
       const membershipKey = (kitId: string, assetId: string) =>
         `${kitId}:${assetId}`;
       const readMembershipKeys = new Set(
@@ -8843,7 +8844,7 @@ export async function bulkRemoveAssetsFromKits({
           message:
             "A kit changed while this was being saved. Please refresh the page and try again.",
           status: 400,
-          shouldBeCaptured: false,
+          shouldBeCaptured: true,
           additionalData: { assetIds: allRemovedAssetIds, organizationId },
         });
       }
@@ -8955,7 +8956,9 @@ export async function bulkRemoveAssetsFromKits({
       // the number of ids it was given. An asset leaving several kits
       // counts once.
       return new Set(memberships.map(({ asset }) => asset.id)).size;
-    });
+      // A select-all removal reads and writes every selected asset under
+      // its locks, which can outrun the default 5s.
+    }, LONG_TRANSACTION_OPTIONS);
 
     // Notify each affected booking that its kit-driven BookingAsset
     // slice has been converted to standalone.
