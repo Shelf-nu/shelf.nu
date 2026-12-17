@@ -290,6 +290,14 @@ export type AssetQuantityBreakdown = {
  */
 export type BarcodeSymbology = BarcodeType;
 
+/** The record an added barcode attaches to: an asset or a kit. */
+export type AddBarcodeTarget = { assetId: string } | { kitId: string };
+
+/** Response of `POST /api/mobile/barcodes/add`: the stored barcode. */
+export type AddBarcodeResponse = {
+  barcode: { id: string; type: BarcodeSymbology; value: string };
+};
+
 /**
  * What a resolved display code turned out to be. Adds the two non-barcode
  * identifiers a workspace can prefer to {@link BarcodeSymbology}.

@@ -1,0 +1,221 @@
+/**
+ * Tests for the pure logic behind the "add a code" screen: access, camera
+ * symbology mapping, typed and scanned value checks, error text and the
+ * screen's reducer.
+ *
+ * Runs under Node's test runner via tsx, so this file and the module it tests
+ * must not import React Native, Expo, or `@/`-aliased paths.
+ *
+ * @see ./add-barcode.ts
+ */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { getExternalQrValueWarning } from "@shelf/barcodes";
+
+import {
+  addBarcodeErrorText,
+  addBarcodeReducer,
+  addCodeAccess,
+  barcodeTypeFromCamera,
+  checkTypedCode,
+  initialAddBarcodeState,
+  resolveAddBarcodeScan,
+  type AddBarcodeScanOutcome,
+} from "./add-barcode";
+
+const S = "https://app.example.test";
+
+test("addCodeAccess hides without update permission and disables without the add-on", () => {
+  assert.equal(
+    addCodeAccess({ canUpdate: false, barcodesEnabled: true }),
+    "hidden"
+  );
+  assert.equal(
+    addCodeAccess({ canUpdate: false, barcodesEnabled: false }),
+    "hidden"
+  );
+  assert.equal(
+    addCodeAccess({ canUpdate: true, barcodesEnabled: false }),
+    "disabled"
+  );
+  assert.equal(
+    addCodeAccess({ canUpdate: true, barcodesEnabled: true }),
+    "enabled"
+  );
+});
+
+test("barcodeTypeFromCamera maps every camera name, case-insensitively", () => {
+  assert.equal(barcodeTypeFromCamera("code128"), "Code128");
+  assert.equal(barcodeTypeFromCamera("CODE39"), "Code39");
+  assert.equal(barcodeTypeFromCamera("datamatrix"), "DataMatrix");
+  assert.equal(barcodeTypeFromCamera("ean13"), "EAN13");
+  assert.equal(barcodeTypeFromCamera("qr"), "ExternalQR");
+  assert.equal(barcodeTypeFromCamera("org.iso.QRCode"), "ExternalQR");
+  assert.equal(barcodeTypeFromCamera("org.iso.Code128"), "Code128");
+  assert.equal(barcodeTypeFromCamera("org.iso.Code39"), "Code39");
+  assert.equal(barcodeTypeFromCamera("org.iso.DataMatrix"), "DataMatrix");
+  assert.equal(barcodeTypeFromCamera("org.gs1.EAN-13"), "EAN13");
+  assert.equal(barcodeTypeFromCamera("pdf417"), null);
+});
+
+test("checkTypedCode normalizes then validates", () => {
+  assert.deepEqual(checkTypedCode("Code39", "abc123"), {
+    ok: true,
+    barcodeType: "Code39",
+    value: "ABC123",
+    warning: null,
+  });
+  assert.deepEqual(checkTypedCode("Code128", "AB"), {
+    ok: false,
+    message: "Code128 barcode must be at least 4 characters",
+  });
+});
+
+test("checkTypedCode refuses an empty or blank value with the rule's message", () => {
+  for (const raw of ["", "   "]) {
+    const result = checkTypedCode("Code128", raw);
+    assert.equal(result.ok, false);
+  }
+});
+
+test("checkTypedCode warns about a long Code128 value", () => {
+  const result = checkTypedCode("Code128", "A".repeat(31));
+  assert.equal(result.ok, true);
+  if (result.ok) assert.notEqual(result.warning, null);
+});
+
+test("checkTypedCode passes the bare-web-address warning for ExternalQR", () => {
+  const result = checkTypedCode("ExternalQR", "example.com/abc");
+  assert.equal(result.ok, true);
+  if (result.ok) {
+    assert.equal(result.warning, getExternalQrValueWarning("example.com/abc"));
+    assert.notEqual(result.warning, null);
+  }
+});
+
+test("resolveAddBarcodeScan normalizes a recognised linear code", () => {
+  assert.deepEqual(
+    resolveAddBarcodeScan({ data: "abc-1234", type: "code128" }, S),
+    { kind: "barcode", barcodeType: "Code128", value: "ABC-1234" }
+  );
+});
+
+test("resolveAddBarcodeScan refuses an unmapped symbology", () => {
+  const outcome = resolveAddBarcodeScan({ data: "x", type: "pdf417" }, S);
+  assert.deepEqual(outcome, {
+    kind: "refused",
+    title: "Code not recognized",
+    message: "This code cannot be added. Scan a different code.",
+  });
+});
+
+test("resolveAddBarcodeScan refuses a value that fails its type's rule", () => {
+  const outcome = resolveAddBarcodeScan({ data: "12", type: "code128" }, S);
+  assert.equal(outcome.kind, "refused");
+  if (outcome.kind === "refused") {
+    assert.equal(outcome.title, "Code not valid");
+    assert.equal(
+      outcome.message,
+      "Code128 barcode must be at least 4 characters"
+    );
+  }
+});
+
+test("resolveAddBarcodeScan refuses a Shelf QR link on the active server", () => {
+  assert.deepEqual(
+    resolveAddBarcodeScan({ data: `${S}/qr/clx1abcdefghij`, type: "qr" }, S),
+    {
+      kind: "refused",
+      title: "Shelf QR code detected",
+      message: "This is a Shelf QR code. It cannot be added as an extra code.",
+    }
+  );
+});
+
+test("resolveAddBarcodeScan keeps a QR link on another server as an external QR", () => {
+  const data = "https://other.example/qr/clx1abcdefghij";
+  assert.deepEqual(resolveAddBarcodeScan({ data, type: "qr" }, S), {
+    kind: "barcode",
+    barcodeType: "ExternalQR",
+    value: data,
+  });
+});
+
+test("resolveAddBarcodeScan leaves a bare id QR to the server", () => {
+  const outcome = resolveAddBarcodeScan(
+    { data: "clx1abcdefghij", type: "qr" },
+    S
+  );
+  assert.equal(outcome.kind, "barcode");
+  if (outcome.kind === "barcode")
+    assert.equal(outcome.barcodeType, "ExternalQR");
+});
+
+test("addBarcodeErrorText explains a 404, passes server text and falls back", () => {
+  assert.equal(
+    addBarcodeErrorText(404, "Not Found"),
+    "This server does not support adding codes yet."
+  );
+  const used = 'This barcode value is already used by "ZZ Test Camera"';
+  assert.equal(addBarcodeErrorText(400, used), used);
+  assert.equal(
+    addBarcodeErrorText(undefined, null),
+    "Could not add the code. Try again."
+  );
+});
+
+test("reducer: submit is guarded against a double submit", () => {
+  const failed = addBarcodeReducer(
+    { ...initialAddBarcodeState, submitError: "old" },
+    { type: "submit" }
+  );
+  assert.equal(failed.submitting, true);
+  assert.equal(failed.submitError, null);
+  assert.equal(addBarcodeReducer(failed, { type: "submit" }), failed);
+});
+
+test("reducer: submit_failed, scanned and scan_again", () => {
+  const submitting = addBarcodeReducer(initialAddBarcodeState, {
+    type: "submit",
+  });
+  const failed = addBarcodeReducer(submitting, {
+    type: "submit_failed",
+    message: "nope",
+  });
+  assert.equal(failed.submitting, false);
+  assert.equal(failed.submitError, "nope");
+
+  const outcome: AddBarcodeScanOutcome = {
+    kind: "barcode",
+    barcodeType: "Code128",
+    value: "ABCD",
+  };
+  const scanned = addBarcodeReducer(failed, { type: "scanned", outcome });
+  assert.deepEqual(scanned.scan, outcome);
+
+  const again = addBarcodeReducer(scanned, { type: "scan_again" });
+  assert.equal(again.scan, null);
+  assert.equal(again.submitError, null);
+});
+
+test("reducer: editing the form clears a submit error", () => {
+  const withError = { ...initialAddBarcodeState, submitError: "boom" };
+  assert.equal(initialAddBarcodeState.barcodeType, "Code128");
+  const actions = [
+    { type: "set_value", value: "x" },
+    { type: "set_type", barcodeType: "Code39" },
+    { type: "tab", tab: "scan" },
+  ] as const;
+  for (const action of actions) {
+    assert.equal(addBarcodeReducer(withError, action).submitError, null);
+  }
+  assert.equal(
+    addBarcodeReducer(withError, { type: "set_value", value: "x" }).value,
+    "x"
+  );
+  assert.equal(
+    addBarcodeReducer(withError, { type: "tab", tab: "scan" }).tab,
+    "scan"
+  );
+});
