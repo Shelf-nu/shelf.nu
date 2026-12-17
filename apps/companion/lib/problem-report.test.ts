@@ -10,6 +10,7 @@ import {
   EMPTY_REPORT_FORM,
   PROBLEM_REPORT_AUDIENCE,
   problemReportTextError,
+  isUnconfirmedReport,
   reportFailureMessage,
   reportFormReducer,
   reportProblemEntry,
@@ -246,4 +247,13 @@ test("a refusal shows the server's message, or the fallback when it is blank", (
     reportFailureMessage({ error: null, status: 400, canReadActivity: true }),
     "The issue could not be reported. Try again."
   );
+});
+
+test("only a send with no answer or a 5xx may have saved a report", () => {
+  assert.equal(isUnconfirmedReport({}), true);
+  assert.equal(isUnconfirmedReport({ status: 500 }), true);
+  assert.equal(isUnconfirmedReport({ status: 504 }), true);
+  assert.equal(isUnconfirmedReport({ status: 400 }), false);
+  assert.equal(isUnconfirmedReport({ status: 403 }), false);
+  assert.equal(isUnconfirmedReport({ status: 429 }), false);
 });

@@ -71,7 +71,7 @@ import { LinkedParagraph } from "@/components/links/linked-paragraph";
 import { QuickActions } from "@/components/asset-detail/quick-actions";
 import { ReportProblemButton } from "@/components/asset-detail/report-problem-button";
 import { ReportProblemSheet } from "@/components/asset-detail/report-problem-sheet";
-import { reportProblemEntry } from "@/lib/problem-report";
+import { isUnconfirmedReport, reportProblemEntry } from "@/lib/problem-report";
 import { NotesSection } from "@/components/asset-detail/notes-section";
 import { CodeSection } from "@/components/shared/code-section";
 import { CustomFieldsSection } from "@/components/asset-detail/custom-fields-section";
@@ -1303,9 +1303,20 @@ export default function AssetDetailScreen() {
           <ReportProblemSheet
             visible={showReportSheet}
             assetTitle={asset.title}
-            onSend={(content) =>
-              api.reportProblem(currentOrg.id, asset.id, content)
-            }
+            onSend={async (content) => {
+              const result = await api.reportProblem(
+                currentOrg.id,
+                asset.id,
+                content
+              );
+              // An unconfirmed send may have saved the report, and the sheet
+              // sends the member to the activity to check: reload it so what
+              // they find there is fresh.
+              if (!result.data && isUnconfirmedReport(result)) {
+                void refetchQuietly();
+              }
+              return result;
+            }}
             canReadActivity={canReadActivity}
             // Quiet: a failed reload keeps the asset and the confirmation on
             // screen instead of swapping both for the error state.

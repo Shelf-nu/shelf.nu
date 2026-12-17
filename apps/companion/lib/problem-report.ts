@@ -174,11 +174,26 @@ const REPORT_UNCONFIRMED_MESSAGES = {
 } as const;
 
 /**
- * The sentence for a report that was not saved, or may not have been.
+ * Whether a send that saved no confirmed report may still have saved one.
  *
  * A 5xx answer, a gateway timeout included, does not say the server refused
- * the report, so it reads like no answer at all. A 4xx is a refusal (the
- * hourly cap, a Personal workspace) and shows the server's message.
+ * the report, so it counts like no answer at all. A 4xx is a refusal (the
+ * hourly cap, a Personal workspace): nothing was saved.
+ *
+ * @param result.status - The HTTP status of the answer. Undefined when no
+ *   readable answer arrived: offline, a timeout, or a success body the app
+ *   could not read
+ * @returns true without a status or with a 5xx
+ */
+export function isUnconfirmedReport({ status }: { status?: number }): boolean {
+  return status === undefined || status >= 500;
+}
+
+/**
+ * The sentence for a report that was not saved, or may not have been.
+ *
+ * An unconfirmed send ({@link isUnconfirmedReport}) asks the member to check
+ * before sending again. A refusal shows the server's message.
  *
  * @param result.error - The call's error
  * @param result.status - The HTTP status of the answer. Undefined when no
@@ -198,7 +213,7 @@ export function reportFailureMessage({
   status?: number;
   canReadActivity: boolean;
 }): string {
-  if (status === undefined || status >= 500) {
+  if (isUnconfirmedReport({ status })) {
     return canReadActivity
       ? REPORT_UNCONFIRMED_MESSAGES.withActivity
       : REPORT_UNCONFIRMED_MESSAGES.withoutActivity;
