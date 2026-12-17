@@ -3,8 +3,9 @@
  * they are about to skip.
  *
  * A bulk action with no unit count per asset (update location, assign or
- * release custody, add to kit) cannot act on a quantity-tracked asset, so the server skips it
- * and moves the rest. The dialog says so before the user confirms.
+ * release custody, add to kit) cannot act on a quantity-tracked asset, so the
+ * server skips it and moves the rest. The dialog says so before the user
+ * confirms.
  *
  * What the dialog knows depends on how the rows were selected. Hand-picked
  * rows are all in memory, so it can give an exact count. With "select all",
