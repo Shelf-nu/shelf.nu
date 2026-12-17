@@ -73,10 +73,15 @@ test("checkTypedCode normalizes then validates", () => {
 });
 
 test("checkTypedCode refuses an empty or blank value with the rule's message", () => {
-  for (const raw of ["", "   "]) {
-    const result = checkTypedCode("Code128", raw);
-    assert.equal(result.ok, false);
-  }
+  assert.deepEqual(checkTypedCode("Code128", ""), {
+    ok: false,
+    message: "Barcode value is required",
+  });
+  // Code128 does not trim: a blank value fails on its length.
+  assert.deepEqual(checkTypedCode("Code128", "   "), {
+    ok: false,
+    message: "Code128 barcode must be at least 4 characters",
+  });
 });
 
 test("checkTypedCode warns about a long Code128 value", () => {
@@ -197,6 +202,39 @@ test("reducer: submit_failed, scanned and scan_again", () => {
   const again = addBarcodeReducer(scanned, { type: "scan_again" });
   assert.equal(again.scan, null);
   assert.equal(again.submitError, null);
+});
+
+test("reducer: starts with nothing added", () => {
+  assert.equal(initialAddBarcodeState.added, false);
+});
+
+test("reducer: submitted clears submitting and the error and records the add", () => {
+  const submitting = addBarcodeReducer(
+    { ...initialAddBarcodeState, submitError: "old" },
+    { type: "submit" }
+  );
+  const added = addBarcodeReducer(
+    { ...submitting, submitError: "stale" },
+    { type: "submitted" }
+  );
+  assert.equal(added.submitting, false);
+  assert.equal(added.added, true);
+  assert.equal(added.submitError, null);
+});
+
+test("reducer: submit_failed is the same action whether or not the screen is focused", () => {
+  // The reducer has no focus input: one action, one result, so a failure that
+  // lands while the person is on another tab still clears the spinner.
+  const submitting = addBarcodeReducer(initialAddBarcodeState, {
+    type: "submit",
+  });
+  const action = { type: "submit_failed", message: "nope" } as const;
+  assert.deepEqual(addBarcodeReducer(submitting, action), {
+    ...submitting,
+    submitting: false,
+    submitError: "nope",
+    added: false,
+  });
 });
 
 test("reducer: editing the form clears a submit error", () => {

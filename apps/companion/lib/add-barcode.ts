@@ -43,7 +43,15 @@ export function addCodeAccess(args: {
 export const NO_ADDON_NOTE =
   "Needs the Alternative Barcodes add-on. Ask your workspace owner.";
 
-/** Message for a value that cannot be added because it is a Shelf QR link. */
+/**
+ * Message for a value that cannot be added because it is a Shelf QR link.
+ *
+ * MIRROR of the refusal text in `assertNotShelfQr`
+ * (`apps/webapp/app/modules/barcode/add-barcode.server.ts`): change both
+ * together. The server enforces the real rule; this copy only lets the scan
+ * card say it before a request is sent. Extraction target: a pure
+ * `packages/*` scanner module (none yet).
+ */
 const SHELF_QR_MESSAGE =
   "This is a Shelf QR code. It cannot be added as an extra code.";
 
@@ -128,7 +136,15 @@ export type AddBarcodeScanOutcome =
   | { kind: "barcode"; barcodeType: BarcodeSymbology; value: string }
   | { kind: "refused"; title: string; message: string };
 
-/** Canonical Shelf QR link shape; the host is checked separately. */
+/**
+ * Canonical Shelf QR link shape; the host is checked separately.
+ *
+ * MIRROR of the app-origin link match in `getShelfQrId`
+ * (`apps/webapp/app/utils/qr-code.ts`), which also accepts a bare QR id and a
+ * short link. Cosmetic only: the server decides with `getShelfQrId` and
+ * refuses an existing Shelf QR whatever this says. Extraction target: a pure
+ * `packages/*` scanner module (none yet).
+ */
 const SHELF_QR_LINK = /^https?:\/\/[^/]+\/qr\/[a-zA-Z0-9]+$/;
 
 /**
@@ -202,6 +218,11 @@ export type AddBarcodeState = {
   scan: AddBarcodeScanOutcome | null;
   submitting: boolean;
   submitError: string | null;
+  /**
+   * True once the add succeeded while the screen was not focused. The screen
+   * goes back to the record the next time it is focused.
+   */
+  added: boolean;
 };
 
 /** Events the add-code screen dispatches. */
@@ -212,6 +233,7 @@ export type AddBarcodeAction =
   | { type: "scanned"; outcome: AddBarcodeScanOutcome }
   | { type: "scan_again" }
   | { type: "submit" }
+  | { type: "submitted" }
   | { type: "submit_failed"; message: string };
 
 /** Starting state: the input tab on Code128 with nothing typed. */
@@ -222,12 +244,15 @@ export const initialAddBarcodeState: AddBarcodeState = {
   scan: null,
   submitting: false,
   submitError: null,
+  added: false,
 };
 
 /**
  * Reducer for the add-code screen. A `submit` while one is in flight returns
  * the same state object, so a double tap cannot send two requests; editing
- * the form clears the last submit error.
+ * the form clears the last submit error. `submitted` ends a request that
+ * succeeded while the screen was not focused, so the screen is not left
+ * frozen on its spinner and leaves on its next focus.
  *
  * @param state - Current state
  * @param action - The event
@@ -251,6 +276,8 @@ export function addBarcodeReducer(
     case "submit":
       if (state.submitting) return state;
       return { ...state, submitting: true, submitError: null };
+    case "submitted":
+      return { ...state, submitting: false, submitError: null, added: true };
     case "submit_failed":
       return { ...state, submitting: false, submitError: action.message };
   }

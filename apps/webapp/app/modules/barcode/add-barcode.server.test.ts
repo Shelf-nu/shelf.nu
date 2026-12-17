@@ -162,6 +162,27 @@ describe("addBarcodeToItem", () => {
     expect(mockCreate).not.toHaveBeenCalled();
   });
 
+  it("refuses a Shelf QR id pasted with surrounding whitespace", async () => {
+    mockQrFind.mockResolvedValue({ id: QR_SHAPED });
+
+    const result = addBarcodeToItem({
+      ...base,
+      type: BarcodeType.ExternalQR,
+      value: ` ${QR_SHAPED}\n`,
+      target: assetTarget,
+    });
+
+    await expect(result).rejects.toMatchObject({
+      status: 400,
+      message: "This is a Shelf QR code. It cannot be added as an extra code.",
+    });
+    expect(mockQrFind).toHaveBeenCalledWith({
+      where: { id: QR_SHAPED },
+      select: { id: true },
+    });
+    expect(mockCreate).not.toHaveBeenCalled();
+  });
+
   it("accepts an external QR shaped like a Shelf QR id that no QR row has", async () => {
     mockQrFind.mockResolvedValue(null);
 
@@ -217,5 +238,25 @@ describe("addBarcodeToItem", () => {
       status: 400,
       message: named,
     });
+  });
+
+  it("rethrows a refusal that names no duplicate untouched", async () => {
+    const limit = new ShelfError({
+      cause: null,
+      message:
+        "An item can have up to 100 barcodes. Remove one, then add this one again.",
+      status: 400,
+      label: "Barcode",
+    });
+    mockCreate.mockRejectedValue(limit);
+
+    const result = addBarcodeToItem({
+      ...base,
+      type: BarcodeType.Code39,
+      value: "ABC123",
+      target: assetTarget,
+    });
+
+    await expect(result).rejects.toBe(limit);
   });
 });

@@ -116,13 +116,13 @@ export async function addBarcodeToItem({
   } catch (cause) {
     // A duplicate names the item that holds the value; that sentence is the
     // one worth showing, not the generic "some values are in use".
-    const named = namedDuplicateMessage(cause);
-    if (named && cause instanceof ShelfError) {
+    const duplicate = namedDuplicate(cause);
+    if (duplicate) {
       throw new ShelfError({
-        cause,
-        message: named,
-        status: cause.status ?? 400,
-        additionalData: cause.additionalData,
+        cause: duplicate.error,
+        message: duplicate.message,
+        status: duplicate.error.status ?? 400,
+        additionalData: duplicate.error.additionalData,
         shouldBeCaptured: false,
         label,
       });
@@ -136,11 +136,15 @@ export async function addBarcodeToItem({
  * value shaped like a QR id with no row behind it is someone else's code.
  * The lookup spans workspaces because a QR code is unique across them.
  *
+ * The value is trimmed for the check only, so a Shelf QR id or link pasted
+ * with a stray space or newline is still recognised. The stored value is
+ * left as it is.
+ *
  * @param value - The normalized ExternalQR value
  * @throws {ShelfError} 400 when the value is an existing Shelf QR code
  */
 async function assertNotShelfQr(value: string): Promise<void> {
-  const qrId = getShelfQrId(value);
+  const qrId = getShelfQrId(value.trim());
   if (!qrId) return;
 
   const qr = await db.qr.findUnique({
@@ -163,9 +167,12 @@ async function assertNotShelfQr(value: string): Promise<void> {
  * Reads the named duplicate sentence out of a barcode-uniqueness error.
  *
  * @param cause - Whatever `createBarcode` threw
- * @returns The sentence, or `null` when the error carries none
+ * @returns The error with its sentence, or `null` when `cause` is not a
+ *   `ShelfError` or carries no sentence
  */
-function namedDuplicateMessage(cause: unknown): string | null {
+function namedDuplicate(
+  cause: unknown
+): { error: ShelfError; message: string } | null {
   if (!(cause instanceof ShelfError)) return null;
   const errors = cause.additionalData?.[VALIDATION_ERROR];
   if (typeof errors !== "object" || errors === null) return null;
@@ -173,5 +180,7 @@ function namedDuplicateMessage(cause: unknown): string | null {
   if (typeof entry !== "object" || entry === null || !("message" in entry)) {
     return null;
   }
-  return typeof entry.message === "string" ? entry.message : null;
+  return typeof entry.message === "string"
+    ? { error: cause, message: entry.message }
+    : null;
 }

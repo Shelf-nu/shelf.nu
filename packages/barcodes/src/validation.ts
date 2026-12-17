@@ -8,7 +8,11 @@
 
 import type { BarcodeType } from "./types";
 
-// Barcode length constants for easy maintenance
+/**
+ * Length limits for each barcode type, and the length from which a Code128
+ * value draws the "hard to scan" warning. Every rule and message below reads
+ * these values.
+ */
 export const BARCODE_LENGTHS = {
   CODE128_MIN: 4,
   CODE128_MAX: 40,
@@ -175,6 +179,10 @@ function calculateEAN13CheckDigit(first12Digits: string): number {
 /**
  * Normalizes a barcode value based on its type
  * ExternalQR preserves original case, others are converted to uppercase
+ *
+ * @param type - The barcode type
+ * @param value - The value as entered or scanned
+ * @returns The value unchanged for ExternalQR, uppercased for every other type
  */
 export function normalizeBarcodeValue(
   type: BarcodeType,
@@ -195,6 +203,11 @@ export function normalizeBarcodeValue(
 
 /**
  * Check if Code128 value should show warning (over 30 characters)
+ *
+ * @param type - The barcode type
+ * @param value - The normalized value
+ * @returns True for a Code128 value longer than
+ *   `BARCODE_LENGTHS.CODE128_WARN_THRESHOLD`, false otherwise
  */
 export function shouldWarnLongBarcode(
   type: BarcodeType,
@@ -240,6 +253,10 @@ export function getExternalQrValueWarning(value: string): string | null {
 
 /**
  * Validates a barcode value based on its type
+ *
+ * @param type - The barcode type
+ * @param value - The normalized value
+ * @returns The message to show for an invalid value, or null when it is valid
  */
 export function validateBarcodeValue(
   type: BarcodeType,

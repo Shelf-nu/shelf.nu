@@ -13,7 +13,11 @@ import { assertIsDataWithResponseInit } from "@helpers/assertions";
 import { createActionArgs } from "@mocks/remix";
 
 import { addBarcodeToItem } from "~/modules/barcode/add-barcode.server";
-import { requireMobilePermission } from "~/modules/api/mobile-auth.server";
+import {
+  requireMobileAuth,
+  requireMobilePermission,
+  requireOrganizationAccess,
+} from "~/modules/api/mobile-auth.server";
 import { ShelfError } from "~/utils/error";
 import {
   PermissionAction,
@@ -158,7 +162,7 @@ describe("POST /api/mobile/barcodes/add", () => {
 
   it("passes the helper's refusal to the phone with its status and message", async () => {
     const message = 'This barcode value is already used by "ZZ Test Camera"';
-    vi.mocked(addBarcodeToItem).mockRejectedValue(
+    vi.mocked(addBarcodeToItem).mockRejectedValueOnce(
       new ShelfError({ cause: null, message, label: "Barcode", status: 400 })
     );
 
@@ -173,8 +177,8 @@ describe("POST /api/mobile/barcodes/add", () => {
   });
 
   it("passes a 403 from the helper through", async () => {
-    const message = "Barcodes are not enabled for this workspace";
-    vi.mocked(addBarcodeToItem).mockRejectedValue(
+    const message = "Adding barcodes needs the Alternative Barcodes add-on.";
+    vi.mocked(addBarcodeToItem).mockRejectedValueOnce(
       new ShelfError({ cause: null, message, label: "Barcode", status: 403 })
     );
 
@@ -189,7 +193,7 @@ describe("POST /api/mobile/barcodes/add", () => {
   });
 
   it("answers with the permission failure's status and never adds", async () => {
-    vi.mocked(requireMobilePermission).mockRejectedValue(
+    vi.mocked(requireMobilePermission).mockRejectedValueOnce(
       new ShelfError({
         cause: null,
         message: "You do not have permission",
@@ -205,6 +209,40 @@ describe("POST /api/mobile/barcodes/add", () => {
     });
 
     expect(response.init?.status).toBe(403);
+    expect(addBarcodeToItem).not.toHaveBeenCalled();
+  });
+
+  it("answers a failed sign-in check with 401 and never adds", async () => {
+    const message = "ZZ Test sign-in refusal";
+    vi.mocked(requireMobileAuth).mockRejectedValueOnce(
+      new ShelfError({ cause: null, message, label: "Auth", status: 401 })
+    );
+
+    const response = await post({
+      barcodeType: "Code128",
+      barcodeValue: "ABCD",
+      assetId: "a1",
+    });
+
+    expect(response.init?.status).toBe(401);
+    expect(response.data).toEqual({ error: { message } });
+    expect(addBarcodeToItem).not.toHaveBeenCalled();
+  });
+
+  it("answers a workspace the user cannot reach with 403 and never adds", async () => {
+    const message = "ZZ Test workspace refusal";
+    vi.mocked(requireOrganizationAccess).mockRejectedValueOnce(
+      new ShelfError({ cause: null, message, label: "Auth", status: 403 })
+    );
+
+    const response = await post({
+      barcodeType: "Code128",
+      barcodeValue: "ABCD",
+      kitId: "k1",
+    });
+
+    expect(response.init?.status).toBe(403);
+    expect(response.data).toEqual({ error: { message } });
     expect(addBarcodeToItem).not.toHaveBeenCalled();
   });
 });
