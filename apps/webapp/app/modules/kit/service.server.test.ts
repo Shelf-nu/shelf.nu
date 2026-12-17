@@ -2054,6 +2054,75 @@ describe("bulkRemoveAssetsFromKits", () => {
     );
   });
 
+  it("releases a kit custody assigned before the removal took its locks", async () => {
+    // The kit's custody is assigned after the removal resolved its selection
+    // and before it locked the kit and its assets. The lock is where a
+    // concurrent assignment commits first, so the release must see it.
+    let custodyAssigned = false;
+    vitest.mocked(lockAssetsForArchiveGuard).mockImplementationOnce(() => {
+      custodyAssigned = true;
+      return Promise.resolve();
+    });
+    //@ts-expect-error missing vitest type
+    db.asset.findMany.mockImplementation(() =>
+      Promise.resolve([
+        {
+          id: "asset-1",
+          title: "Asset 1",
+          assetKits: [
+            {
+              kit: {
+                id: "kit-1",
+                name: "Kit 1",
+                custody: custodyAssigned ? { id: "kit-custody-1" } : null,
+              },
+            },
+          ],
+          custody: custodyAssigned
+            ? [
+                {
+                  id: "custody-1",
+                  teamMemberId: "tm-1",
+                  kitCustodyId: "kit-custody-1",
+                  custodian: {
+                    id: "tm-1",
+                    name: "Custodian",
+                    user: { id: "user-2", firstName: "C", lastName: "U" },
+                  },
+                },
+              ]
+            : [],
+        },
+      ])
+    );
+
+    await bulkRemoveAssetsFromKits({
+      lastAuditDateAccess: "hidden",
+      bookableScope: null,
+      assetIds: ["asset-1"],
+      organizationId: "org-1",
+      userId: "user-1",
+      request: new Request("http://test.com"),
+      currentSearchParams: null,
+      // @ts-expect-error settings shape not relevant
+      settings: {},
+    });
+
+    expect(db.custody.deleteMany).toHaveBeenCalledWith({
+      where: { id: { in: ["custody-1"] } },
+    });
+    expect(recordEvents).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          action: "CUSTODY_RELEASED",
+          assetId: "asset-1",
+          kitId: "kit-1",
+        }),
+      ],
+      expect.anything()
+    );
+  });
+
   describe("a quantity-tracked asset in two kits that are both in custody", () => {
     const custodian = (id: string, userId: string) => ({
       id,
