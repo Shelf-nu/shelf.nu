@@ -95,7 +95,6 @@ import {
   peakConcurrent,
   RESERVATION_REDUCING_CATEGORIES,
   reservedUnitsStillHeld,
-  resolveIntervalFrom,
   resolveIntervalTo,
 } from "./availability-primitives.server";
 import type {
@@ -120,7 +119,6 @@ export {
   peakConcurrent,
   RESERVATION_REDUCING_CATEGORIES,
   reservedUnitsStillHeld,
-  resolveIntervalFrom,
   resolveIntervalTo,
 };
 export type {
@@ -491,13 +489,7 @@ export async function getAssetAvailability({
           // A row with no window on its own booking can't be placed on the
           // timeline — treat it as spanning (and therefore always
           // concurrent within) the query window, the conservative reading.
-          // A booking already out occupies the pool from now even when its
-          // stored start is later (see `resolveIntervalFrom`).
-          const from = resolveIntervalFrom(
-            row.booking?.status,
-            row.booking?.from ?? undefined,
-            window.from
-          );
+          const from = row.booking?.from ?? window.from;
           const to = resolveIntervalTo(
             row.booking?.status,
             row.booking?.to,
@@ -906,13 +898,7 @@ export async function getAssetAvailabilityBatch(
           // A row with no window on its own booking can't be placed on the
           // timeline — treat it as spanning (and therefore always
           // concurrent within) the query window, the conservative reading.
-          // A booking already out occupies the pool from now even when its
-          // stored start is later (see `resolveIntervalFrom`).
-          const from = resolveIntervalFrom(
-            row.booking?.status,
-            row.booking?.from ?? undefined,
-            window.from
-          );
+          const from = row.booking?.from ?? window.from;
           const to = resolveIntervalTo(
             row.booking?.status,
             row.booking?.to,

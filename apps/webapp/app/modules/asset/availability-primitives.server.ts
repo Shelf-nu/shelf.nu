@@ -44,7 +44,6 @@ import {
   checkQuantityNotBelowCommitted,
   peakConcurrent,
   RESERVATION_REDUCING_CATEGORIES,
-  resolveIntervalFrom,
   resolveIntervalTo,
 } from "@shelf/quantity-control";
 import type { AvailabilityInterval } from "@shelf/quantity-control";
@@ -72,7 +71,6 @@ export {
   ACTIVE_BOOKING_STATUSES,
   peakConcurrent,
   RESERVATION_REDUCING_CATEGORIES,
-  resolveIntervalFrom,
   resolveIntervalTo,
 };
 export type { AvailabilityInterval };
@@ -428,9 +426,6 @@ export async function getPeakReservedUnitsByAsset({
   const loggedByRow = loggedUnitsByReservationRow(rows, loggedGroups);
 
   const intervalsByAsset = new Map<string, AvailabilityInterval[]>();
-  // A booking already out occupies the pool from now, whatever its stored
-  // start (see `resolveIntervalFrom`).
-  const now = new Date();
   for (const row of rows) {
     // Kit-driven slices are counted through `AssetKit.quantity`; summing them
     // here too would subtract the same units twice.
@@ -447,11 +442,7 @@ export async function getPeakReservedUnitsByAsset({
     );
 
     const intervals = intervalsByAsset.get(row.assetId) ?? [];
-    intervals.push({
-      from: resolveIntervalFrom(row.booking.status, row.booking.from, now),
-      to,
-      qty: remaining,
-    });
+    intervals.push({ from: row.booking.from, to, qty: remaining });
     intervalsByAsset.set(row.assetId, intervals);
   }
 

@@ -954,50 +954,6 @@ describe("getAssetAvailability", () => {
     expect(a.reserved).toBe(5);
     expect(a.bookable).toBe(5); // 10 - 0 - 0 - 5(reserved)
   });
-
-  it("(d) an ONGOING booking out ahead of its stored start occupies the window from its start", async () => {
-    resetMocks();
-    computeCheckedOutBreakdownForAssetMock.mockResolvedValue({
-      total: 3,
-      standalone: 3,
-    });
-    // Y has 3 units out but kept its dates (12:00 to 16:00). Z holds 4 for
-    // 10:30 to 11:00, before Y's stored start.
-    // @ts-expect-error mocked
-    db.bookingAsset.findMany.mockResolvedValue([
-      {
-        bookingId: "y",
-        quantity: 3,
-        booking: {
-          from: new Date("2026-08-05T12:00:00Z"),
-          to: new Date("2026-08-05T16:00:00Z"),
-          status: "ONGOING",
-        },
-      },
-      {
-        bookingId: "z",
-        quantity: 4,
-        booking: {
-          from: new Date("2026-08-05T10:30:00Z"),
-          to: new Date("2026-08-05T11:00:00Z"),
-          status: "RESERVED",
-        },
-      },
-    ]);
-
-    const a = await getAssetAvailability({
-      assetId: ASSET_ID,
-      organizationId: ORG_ID,
-      window: {
-        from: new Date("2026-08-05T10:00:00Z"),
-        to: new Date("2026-08-05T14:00:00Z"),
-      },
-    });
-
-    // Y's units are off the shelf from 10:00, so they sit beside Z's: 7, not 4.
-    expect(a.reserved).toBe(7);
-    expect(a.bookable).toBe(3); // 10 - 0 - 0 - 7(reserved)
-  });
 });
 
 /* -------------------------------------------------------------------------- */
