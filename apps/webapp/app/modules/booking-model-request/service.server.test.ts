@@ -5607,6 +5607,18 @@ describe("assertModelUnitsNotReservedElsewhere", () => {
       );
     });
 
+    it("discounts a departing unit a custodian holds, which the pool already left out", async () => {
+      // Of four units, two go to the reservation elsewhere and one to a
+      // custodian, so one is free. The booking has two units off the shelf,
+      // one of them the custodian's, so it takes only that free one.
+      stagePool({ total: 4, inCustody: 1, requestedElsewhere: 2 });
+      stageHeldUnits(["asset-scan-0", "asset-scan-1"], ["asset-scan-0"]);
+
+      await expect(
+        guard(scanned(2), { departingUnitsOnly: true })
+      ).resolves.toBeUndefined();
+    });
+
     it("still charges the unassigned remainder when the start itself moves to now", async () => {
       stageHeldUnits(["asset-scan-0"]);
 

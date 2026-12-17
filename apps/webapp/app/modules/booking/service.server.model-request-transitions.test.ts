@@ -467,8 +467,9 @@ describe("checkoutBooking", () => {
     expect.assertions(3);
     const tx = openTx();
     tx.booking.update.mockResolvedValue({ id: BOOKING_ID });
-    // why: the booking starts in 30 days, so the check-out takes its units
-    // now; a fixed clock lets the window's start be asserted.
+    // why: the booking starts in 30 days, so the check-out is ahead of its
+    // start; a fixed clock pins that, and the guard must still get the stored
+    // start.
     const checkedOutAt = new Date(from.getTime() - 30 * 24 * 60 * 60 * 1000);
     vitest.useFakeTimers({ toFake: ["Date"] });
     vitest.setSystemTime(checkedOutAt);
@@ -484,9 +485,9 @@ describe("checkoutBooking", () => {
         bookingId: BOOKING_ID,
         organizationId: ORG_ID,
         action: "check out booking",
-        // The window the check-out takes the units for, as the
-        // quantity-tracked guard beside it is scoped: from now to the end.
-        from: checkedOutAt,
+        // The stored window: unassigned reservations stay promised there;
+        // the units leaving early are measured by the early model guard.
+        from,
         to,
         tx,
       })

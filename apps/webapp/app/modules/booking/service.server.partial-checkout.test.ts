@@ -4854,8 +4854,9 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
 
     // Session reads are O(1) in slice count: a handful of batched booking-level
     // reads (pre-tx idempotency + slice precompute + asset-level precompute +
-    // post-tx completion), NOT one+ per slice. Bound generously — the point is
-    // it does NOT scale with SLICE_COUNT.
+    // post-tx completion, plus the locked slice-marker read of a scan ahead
+    // of the planned start), NOT one+ per slice. Bound generously: the point
+    // is it does NOT scale with SLICE_COUNT.
     const pbcFindManyCalls = (
       db.partialBookingCheckout.findMany as ReturnType<typeof vitest.fn>
     ).mock.calls.length;
@@ -4865,7 +4866,7 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
 
     expect(pbcFindManyCalls).toBeLessThanOrEqual(6);
     expect(pbcFindManyCalls).toBeLessThan(SLICE_COUNT);
-    expect(bookingAssetFindManyCalls).toBeLessThanOrEqual(8);
+    expect(bookingAssetFindManyCalls).toBeLessThanOrEqual(9);
     expect(bookingAssetFindManyCalls).toBeLessThan(SLICE_COUNT);
 
     // Sanity: the batch still records every slice (1 of 10 each → none complete).

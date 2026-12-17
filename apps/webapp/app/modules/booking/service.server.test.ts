@@ -6595,6 +6595,17 @@ describe("checkoutBooking", () => {
       expect(lockModelsForOutstandingRequests).not.toHaveBeenCalled();
     });
 
+    it("keeps a draft's unassigned reservations on its stored window when it leaves early", async () => {
+      expect.assertions(1);
+      bookingToCheckOut(BookingStatus.DRAFT, futureFromDate);
+
+      await checkoutBooking(mockCheckoutParams);
+
+      expect(assertOutstandingModelRequestsFit).toHaveBeenCalledWith(
+        expect.objectContaining({ from: futureFromDate })
+      );
+    });
+
     it("locks the models of the departing units when a reservation leaves ahead of its start", async () => {
       expect.assertions(2);
       bookingToCheckOut(BookingStatus.RESERVED, futureFromDate);

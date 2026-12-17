@@ -1234,6 +1234,8 @@ type OwnNamedUnits = {
   unitIds: Set<string>;
   /** How many of those units a custodian is holding. */
   inCustody: number;
+  /** Which of those units a custodian is holding. */
+  inCustodyUnitIds: Set<string>;
   /**
    * The units the booking holds that are out of service. They are not part of
    * the pool, so they are charged to neither side of a pool comparison.
@@ -1301,13 +1303,17 @@ export async function readOwnNamedUnits({
     const entry = byModel.get(row.assetModelId) ?? {
       unitIds: new Set<string>(),
       inCustody: 0,
+      inCustodyUnitIds: new Set<string>(),
       outOfServiceUnitIds: new Set<string>(),
     };
     if (isOutOfService(row)) {
       entry.outOfServiceUnitIds.add(row.id);
     } else if (!entry.unitIds.has(row.id)) {
       entry.unitIds.add(row.id);
-      if (row.custody.length > 0) entry.inCustody += 1;
+      if (row.custody.length > 0) {
+        entry.inCustody += 1;
+        entry.inCustodyUnitIds.add(row.id);
+      }
     }
     byModel.set(row.assetModelId, entry);
   }
@@ -1521,8 +1527,13 @@ export async function assertModelUnitsNotReservedElsewhere({
         // the booking for a unit that was never in the promisable pool. Only
         // units this booking holds can be discounted: a unit it is merely
         // adding is not yet known to be one of them.
+        // In `departingUnitsOnly` mode only the named units off the shelf are
+        // charged, so only those among them a custodian holds are discounted.
         namedNotInCustody:
-          named.size - (departingUnitsOnly ? 0 : held?.inCustody ?? 0),
+          named.size -
+          (departingUnitsOnly
+            ? newAssetIds.filter((id) => held?.inCustodyUnitIds.has(id)).length
+            : held?.inCustody ?? 0),
         stillToAssign: departingUnitsOnly
           ? 0
           : Math.max(0, remaining - addedUnits),

@@ -4340,7 +4340,9 @@ async function checkoutBookingWritesWithinTx(
     await assertOutstandingModelRequestsFit({
       bookingId,
       organizationId,
-      from,
+      // The unassigned requests stay promised over the stored window; the
+      // units leaving early are measured by the early model guard above.
+      from: plannedFrom ?? from,
       to,
       action: "check out booking",
       tx,
@@ -12196,16 +12198,30 @@ export async function partialCheckoutBooking({
         /**
          * The units off the shelf before the planned start once this scan
          * lands: the ones it sends out and the ones an earlier scan sent out.
-         * The early model guard below charges these and nothing else.
+         * The early model guard below charges these and nothing else. The
+         * slice markers are read here, under the booking lock, so a scan or a
+         * check-in that committed since the read above is seen.
          */
-        const offShelfAssetIds = [
-          ...new Set([
-            ...assetIdsToCheckOut,
-            ...bookingFound.bookingAssets
-              .filter(isSliceOutByMarker)
-              .map((ba) => ba.asset.id),
-          ]),
-        ];
+        const offShelfAssetIds = earlyGap
+          ? [
+              ...new Set([
+                ...assetIdsToCheckOut,
+                ...(
+                  await tx.bookingAsset.findMany({
+                    // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: the booking was read org-scoped above and is locked in this transaction
+                    where: { bookingId: id },
+                    select: {
+                      assetId: true,
+                      checkedOutAt: true,
+                      checkedInAt: true,
+                    },
+                  })
+                )
+                  .filter(isSliceOutByMarker)
+                  .map((slice) => slice.assetId),
+              ]),
+            ]
+          : [];
         await lockAndAssertBookingStartIsInService(
           tx,
           {
