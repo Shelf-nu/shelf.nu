@@ -166,6 +166,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         status: bookingInfo.status,
         creatorId: bookingInfo.creatorId,
         custodianUserId: bookingInfo.custodianUserId,
+        custodianTeamMember: bookingInfo.custodianTeamMember,
       },
       userId,
       access,

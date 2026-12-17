@@ -12,6 +12,7 @@ import { parseMobileBody } from "~/modules/api/mobile-body.server";
 import { checkinBooking } from "~/modules/booking/service.server";
 import { getBookingSettingsForOrganization } from "~/modules/booking-settings/service.server";
 import { validateBookingOwnership } from "~/utils/booking-authorization.server";
+import { BOOKING_WRITE_RULE_SELECT } from "~/utils/bookings";
 import { getClientHint, type ClientHint } from "~/utils/client-hints";
 import { makeShelfError, ShelfError } from "~/utils/error";
 import {
@@ -63,7 +64,7 @@ export async function action({ request }: ActionFunctionArgs) {
     // Org-scoped, so a foreign-org id 404s before ownership is evaluated.
     const existingBooking = await db.booking.findFirst({
       where: { id: bookingId, organizationId },
-      select: { status: true, creatorId: true, custodianUserId: true },
+      select: BOOKING_WRITE_RULE_SELECT,
     });
 
     if (!existingBooking) {
