@@ -554,14 +554,14 @@ describe("audit receipt PDF: unit counts", () => {
     receiptWithPool();
 
     expect(
-      screen.getByText(/Units counted: 8 of 14 across 1 quantity-tracked asset/)
+      screen.getByText(/Units: 8 of 14 found, 6 short\./)
     ).toBeInTheDocument();
   });
 
   it("leaves the statistics and the table as they were for an audit of individual assets", () => {
     renderReceipt({ displayCode: SAM_CODE });
 
-    expect(screen.queryByText(/Units counted/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Units:/)).not.toBeInTheDocument();
     expect(
       screen.queryByRole("columnheader", { name: "Quantity" })
     ).not.toBeInTheDocument();
@@ -602,9 +602,7 @@ describe("audit receipt PDF: unit counts", () => {
     expect(quantityCell("Sandbag")).toBe("0 of 14 pcs");
     // A missing pool is counted as zero found, not as "not counted".
     expect(
-      screen.getByText(
-        /Units counted: 0 of 14 across 1 quantity-tracked asset\.$/
-      )
+      screen.getByText(/Units: 0 of 14 found, 14 short\.$/)
     ).toBeInTheDocument();
   });
 

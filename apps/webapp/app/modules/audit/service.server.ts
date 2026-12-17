@@ -76,13 +76,13 @@ import {
   createAssetScanRemovedNote,
   createAuditCountUpdatedNote,
 } from "./helpers.server";
-import type { AuditUnitScope, AuditUnitTotals } from "./quantity";
+import type { AuditLineCounts, AuditResult, AuditUnitScope } from "./quantity";
 import {
   auditUnitScope,
   expectedQuantityFor,
   MAX_AUDIT_FOUND_QUANTITY,
   scopedExpectedUnits,
-  totalAuditUnitGroups,
+  summarizeAudit,
 } from "./quantity";
 import type { AuditSchedulerData } from "./types";
 import { recordEvent, recordEvents } from "../activity-event/service.server";
@@ -2480,33 +2480,36 @@ async function updateAuditScanCount({
 }
 
 /**
- * Unit totals of an audit's quantity-tracked rows, for the overview's
- * statistics and the Complete Audit dialog. Callers must already have proven
- * the audit belongs to the caller's organization (for example through
+ * The result of an audit: its line counts split into fully found, counted
+ * short and not counted, with the unit totals of its quantity-tracked rows.
+ * For the overview's statistics, the Complete Audit dialog, the completion
+ * note and the completion email. Callers must already have proven the audit
+ * belongs to the caller's organization (for example through
  * `getAuditSessionDetails`).
  *
+ * Reads the quantity-tracked rows only: an individual asset's row adds
+ * nothing the line counts do not already say.
+ *
  * @param auditSessionId - the audit, already org-checked by the caller
- * @returns the totals, or null when the audit has no quantity rows
+ * @param lines - the audit's line counts, from the session's counters
+ * @param client - pass the active `tx` to read inside a transaction
+ * @returns the result every audit surface reports
  */
-export async function getAuditUnitTotals(
-  auditSessionId: string
-): Promise<AuditUnitTotals | null> {
-  const groups = await db.auditAsset.groupBy({
-    by: ["expected", "status"],
+export async function getAuditResult(
+  auditSessionId: string,
+  lines: AuditLineCounts,
+  client: Pick<ExtendedPrismaClient, "auditAsset"> = db
+): Promise<AuditResult> {
+  const rows = await client.auditAsset.findMany({
     where: { auditSessionId, expectedQuantity: { not: null } },
-    _count: { _all: true, foundQuantity: true },
-    _sum: { expectedQuantity: true, foundQuantity: true },
+    select: {
+      expected: true,
+      status: true,
+      expectedQuantity: true,
+      foundQuantity: true,
+    },
   });
-  return totalAuditUnitGroups(
-    groups.map((group) => ({
-      expected: group.expected,
-      status: group.status,
-      rows: group._count._all,
-      countedRows: group._count.foundQuantity,
-      expectedUnits: group._sum.expectedQuantity,
-      foundUnits: group._sum.foundQuantity,
-    }))
-  );
+  return summarizeAudit({ lines, rows });
 }
 
 /** Arguments for {@link removeAuditScan}. */
@@ -3023,7 +3026,7 @@ export async function completeAuditSession({
   hints: ClientHint;
 }): Promise<void> {
   try {
-    await db.$transaction(async (tx) => {
+    const result = await db.$transaction(async (tx) => {
       // Verify session exists and belongs to organization
       const session = await tx.auditSession.findUnique({
         where: { id: sessionId, organizationId },
@@ -3121,14 +3124,24 @@ export async function completeAuditSession({
         },
       });
 
+      // Read after the unscanned rows turned MISSING above, so every expected
+      // row is either located or missing.
+      const result = await getAuditResult(
+        sessionId,
+        {
+          expected: expectedCount,
+          found: foundCount,
+          missing: missingCount,
+          unexpected: unexpectedCount,
+        },
+        tx
+      );
+
       // Create automatic completion note with stats and optional user message
       await createAuditCompletedNote({
         auditSessionId: sessionId,
         userId,
-        expectedCount,
-        foundCount,
-        missingCount,
-        unexpectedCount,
+        result,
         completionNote,
         tx,
       });
@@ -3152,6 +3165,8 @@ export async function completeAuditSession({
         },
         tx
       );
+
+      return result;
     });
 
     // Fetch full audit details for email notification
@@ -3257,6 +3272,7 @@ export async function completeAuditSession({
         hints,
         completedAt: completedAudit.completedAt,
         wasOverdue: Boolean(wasOverdue),
+        result,
       });
     }
 

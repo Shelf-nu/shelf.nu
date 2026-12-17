@@ -1,18 +1,17 @@
 import type React from "react";
 import { useEffect, useRef, useState } from "react";
 import type { AuditStatus, AuditAssetStatus } from "@prisma/client";
-import {
-  AUDIT_ASSET_STATUS_LABELS,
-  auditAssetStatusLabel,
-  auditCountLabel,
-  isAuditCompleted,
-} from "@shelf/labels";
+import { auditCountLabel, isAuditCompleted } from "@shelf/labels";
 import { AUDIT_PHOTO_KEY } from "@shelf/labels";
 import { useReactToPrint } from "react-to-print";
 import useApiQuery from "~/hooks/use-api-query";
 import { getAuditStatusLabel } from "~/modules/audit/audit-filter-utils";
 import type { AuditPdfDbResult } from "~/modules/audit/pdf-helpers";
-import { describeAuditUnits, totalAuditUnits } from "~/modules/audit/quantity";
+import {
+  auditResultFigures,
+  describeAuditUnits,
+  summarizeAudit,
+} from "~/modules/audit/quantity";
 import { PDF_CODE_COLUMN_PERCENT } from "~/modules/barcode/pdf-code-image";
 import { sanitizeFilename } from "~/utils/sanitize-filename";
 import { tw } from "~/utils/tw";
@@ -72,6 +71,16 @@ const ASSET_TABLE_COLUMNS_WITH_QUANTITY = [
  * the cell's edge. The badges size to their text by default. The slimmer
  * padding keeps a common label such as "Uncategorized" on one line.
  */
+/**
+ * Grid columns of the statistics row by how many figures it prints: four,
+ * plus Counted short and Not counted when the audit has any.
+ */
+const STATISTICS_GRID_COLUMNS: Record<number, string> = {
+  4: "grid-cols-4",
+  5: "grid-cols-5",
+  6: "grid-cols-6",
+};
+
 const WRAPPING_BADGE_CLASS =
   "w-auto max-w-full px-1.5 [overflow-wrap:anywhere]";
 
@@ -235,18 +244,29 @@ export const AuditPDFContent = ({
   // seeded with the full expected count at creation, so it only means "lost"
   // once the audit is complete.
   const auditIsCompleted = isAuditCompleted(session);
-  const unscannedLabel = auditAssetStatusLabel("PENDING", auditIsCompleted);
 
-  // Units across the quantity-tracked rows; null (no units line) when the
-  // audit holds none.
-  const unitTotals = totalAuditUnits(
-    assets.map((asset) => ({
+  // The statistics: the session's line counts, with the located lines split
+  // by what was counted on each quantity-tracked row.
+  const result = summarizeAudit({
+    lines: {
+      expected: session.expectedAssetCount,
+      found: session.foundAssetCount ?? 0,
+      missing: session.missingAssetCount ?? 0,
+      unexpected: session.unexpectedAssetCount ?? 0,
+    },
+    rows: assets.map((asset) => ({
       expected: asset.auditData.expected,
       status: asset.auditData.auditStatus,
       expectedQuantity: asset.auditData.expectedQuantity,
       foundQuantity: asset.auditData.foundQuantity,
-    }))
-  );
+    })),
+  });
+  const figures = auditResultFigures(result, {
+    isAuditCompleted: auditIsCompleted,
+  });
+  // Units across the quantity-tracked rows; null (no units line) when the
+  // audit holds none.
+  const unitTotals = result.units;
   // The Quantity column appears only when there is a count to print.
   const showQuantity = unitTotals !== null;
   const tableColumns = showQuantity
@@ -434,35 +454,21 @@ export const AuditPDFContent = ({
       {/* Statistics Section - Grid layout with counts */}
       <section className="mb-5">
         <h2 className="mb-2 text-lg font-medium">Statistics</h2>
-        <div className="grid grid-cols-4 gap-4">
-          <div className="border border-gray-300 p-3 text-center">
-            <div className="text-2xl font-bold">
-              {session.expectedAssetCount}
+        <div
+          className={tw(
+            "grid gap-4",
+            STATISTICS_GRID_COLUMNS[figures.length] ?? "grid-cols-4"
+          )}
+        >
+          {figures.map((figure) => (
+            <div
+              key={figure.key}
+              className="border border-gray-300 p-3 text-center"
+            >
+              <div className="text-2xl font-bold">{figure.value}</div>
+              <div className="text-sm text-gray-600">{figure.label}</div>
             </div>
-            <div className="text-sm text-gray-600">Expected</div>
-          </div>
-          <div className="border border-gray-300 p-3 text-center">
-            <div className="text-2xl font-bold">
-              {session.foundAssetCount ?? 0}
-            </div>
-            <div className="text-sm text-gray-600">
-              {AUDIT_ASSET_STATUS_LABELS.FOUND}
-            </div>
-          </div>
-          <div className="border border-gray-300 p-3 text-center">
-            <div className="text-2xl font-bold">
-              {session.missingAssetCount ?? 0}
-            </div>
-            <div className="text-sm text-gray-600">{unscannedLabel}</div>
-          </div>
-          <div className="border border-gray-300 p-3 text-center">
-            <div className="text-2xl font-bold">
-              {session.unexpectedAssetCount ?? 0}
-            </div>
-            <div className="text-sm text-gray-600">
-              {AUDIT_ASSET_STATUS_LABELS.UNEXPECTED}
-            </div>
-          </div>
+          ))}
         </div>
         {unitTotals ? (
           <p className="mt-2 text-sm text-gray-700">

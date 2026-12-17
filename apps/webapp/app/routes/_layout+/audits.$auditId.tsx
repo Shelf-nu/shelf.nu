@@ -28,7 +28,7 @@ import { sendAuditAssignedEmails } from "~/modules/audit/assignment-emails.serve
 import { completeAuditWithImages } from "~/modules/audit/complete-audit-with-images.server";
 import {
   getAuditSessionDetails,
-  getAuditUnitTotals,
+  getAuditResult,
   updateAuditSession,
   cancelAuditSession,
   archiveAuditSession,
@@ -274,13 +274,6 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       request,
     });
 
-    const stats = {
-      expectedCount: session.expectedAssetCount,
-      foundCount: session.foundAssetCount,
-      missingCount: session.missingAssetCount,
-      unexpectedCount: session.unexpectedAssetCount,
-    };
-
     // Callers limited to assigned audits may open only those.
     if (!access.audits.seeAll) {
       const isAssignee = session.assignments.some(
@@ -300,14 +293,19 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     }
     const header = { title: `${session.name} · Overview` };
 
-    // Read together: the scan count (dynamic button text), the units line of
-    // the header's Complete Audit dialog (the overview reads it from here
+    // Read together: the scan count (dynamic button text), the audit's result
+    // for the header's Complete Audit dialog (the overview reads it from here
     // too), and the team members for the edit dialog's assignment. The edit
     // dialog is offered only to callers who manage others' audits, so the
     // roster is read for them alone and is an empty list for everyone else.
-    const [scanCount, unitTotals, teamMembers] = await Promise.all([
+    const [scanCount, auditResult, teamMembers] = await Promise.all([
       db.auditScan.count({ where: { auditSessionId: auditId } }),
-      getAuditUnitTotals(auditId),
+      getAuditResult(auditId, {
+        expected: session.expectedAssetCount,
+        found: session.foundAssetCount,
+        missing: session.missingAssetCount,
+        unexpected: session.unexpectedAssetCount,
+      }),
       access.policy.audits.manageOthers
         ? db.teamMember.findMany({
             where: {
@@ -333,8 +331,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         canSeeAllAudits: access.audits.seeAll,
         canManageOthersAudits: access.policy.audits.manageOthers,
         hasScans,
-        stats,
-        unitTotals,
+        auditResult,
         userId,
         teamMembers,
       })
@@ -351,8 +348,7 @@ export default function AuditDetailsPage() {
     canSeeAllAudits,
     canManageOthersAudits,
     hasScans,
-    stats,
-    unitTotals,
+    auditResult,
     userId,
   } = useLoaderData<typeof loader>();
   const roles = useOrganizationRoles();
@@ -435,8 +431,7 @@ export default function AuditDetailsPage() {
             canScanAndComplete && (
               <CompleteAuditDialog
                 auditName={session.name}
-                stats={stats}
-                units={unitTotals}
+                result={auditResult}
               />
             )}
         </div>

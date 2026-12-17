@@ -17,11 +17,15 @@ import { ALL_SELECTED_KEY } from "~/utils/list";
 import { Logger } from "~/utils/logger";
 import { scheduler } from "~/utils/scheduler.server";
 import { createSignedUrl } from "~/utils/storage.server";
-import { sendAuditCancelledEmails } from "./email-helpers";
+import {
+  sendAuditCancelledEmails,
+  sendAuditCompletedEmail,
+} from "./email-helpers";
 import {
   createAssetsAddedToAuditNote,
   createAssigneesChangedNote,
   createAssetScanNote,
+  createAuditCompletedNote,
   createAuditCountUpdatedNote,
   createAuditResumedNote,
   createAuditStartedNote,
@@ -44,7 +48,7 @@ import {
   bulkDeleteAudits,
   duplicateAuditSession,
   getAuditScans,
-  getAuditUnitTotals,
+  getAuditResult,
   getAssetsForAuditSession,
   recordAuditScan,
   requireAuditAssignee,
@@ -73,6 +77,7 @@ vi.mock("./helpers.server", () => ({
   createAuditUpdateNote: vi.fn(),
   createDueDateChangedNote: vi.fn(),
   createAuditCountUpdatedNote: vi.fn(),
+  createAuditCompletedNote: vi.fn(),
 }));
 
 // why: deterministic note content for assertions; real impl returns markdoc syntax
@@ -5585,67 +5590,165 @@ describe("audit unit counts: surplus and location scope", () => {
   });
 });
 
-describe("getAuditUnitTotals", () => {
+describe("getAuditResult", () => {
+  const LINES = { expected: 4, found: 3, missing: 1, unexpected: 1 };
+
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it("sums only the quantity rows of the audit, in one grouped query", async () => {
-    mockDb.auditAsset.groupBy.mockResolvedValue([]);
+  it("reads only the quantity rows of the audit", async () => {
+    mockDb.auditAsset.findMany.mockResolvedValue([]);
 
-    await getAuditUnitTotals("audit-1");
+    await getAuditResult("audit-1", LINES);
 
-    expect(mockDb.auditAsset.groupBy).toHaveBeenCalledTimes(1);
-    expect(mockDb.auditAsset.groupBy).toHaveBeenCalledWith({
-      by: ["expected", "status"],
+    expect(mockDb.auditAsset.findMany).toHaveBeenCalledTimes(1);
+    expect(mockDb.auditAsset.findMany).toHaveBeenCalledWith({
       // without this filter individual assets would join the units line
       where: { auditSessionId: "audit-1", expectedQuantity: { not: null } },
-      _count: { _all: true, foundQuantity: true },
-      _sum: { expectedQuantity: true, foundQuantity: true },
+      select: {
+        expected: true,
+        status: true,
+        expectedQuantity: true,
+        foundQuantity: true,
+      },
     });
-    expect(mockDb.auditAsset.findMany).not.toHaveBeenCalled();
   });
 
-  it("totals mixed rows: found, short, uncounted, missing and unexpected pools", async () => {
-    mockDb.auditAsset.groupBy.mockResolvedValue([
-      // three found pools of 14, 10 and 6; two counted (8 and 10)
+  it("splits the located lines into found, counted short and not counted", async () => {
+    mockDb.auditAsset.findMany.mockResolvedValue([
+      // counted in full, counted short, located without a count
       {
         expected: true,
         status: "FOUND",
-        _count: { _all: 3, foundQuantity: 2 },
-        _sum: { expectedQuantity: 30, foundQuantity: 18 },
+        expectedQuantity: 10,
+        foundQuantity: 10,
+      },
+      {
+        expected: true,
+        status: "FOUND",
+        expectedQuantity: 14,
+        foundQuantity: 8,
+      },
+      {
+        expected: true,
+        status: "FOUND",
+        expectedQuantity: 6,
+        foundQuantity: null,
       },
       // a pool the completed audit never found: zero found, not uncounted
       {
         expected: true,
         status: "MISSING",
-        _count: { _all: 1, foundQuantity: 0 },
-        _sum: { expectedQuantity: 5, foundQuantity: null },
+        expectedQuantity: 5,
+        foundQuantity: null,
       },
-      // two unlisted pools, one counted at 3
+      // a pool that was not on the list, counted at 3
       {
         expected: false,
         status: "UNEXPECTED",
-        _count: { _all: 2, foundQuantity: 1 },
-        _sum: { expectedQuantity: 20, foundQuantity: 3 },
+        expectedQuantity: 20,
+        foundQuantity: 3,
       },
     ]);
 
-    expect(await getAuditUnitTotals("audit-1")).toEqual({
-      quantityRows: 4,
-      expectedUnits: 35,
-      foundUnits: 18,
-      uncountedRows: 1,
-      unexpectedRows: 2,
-      unexpectedUnits: 3,
-      unexpectedUncountedRows: 1,
+    expect(await getAuditResult("audit-1", LINES)).toEqual({
+      expected: 4,
+      located: 3,
+      found: 1,
+      countedShort: 1,
+      notCounted: 1,
+      missing: 1,
+      unexpected: 1,
+      units: {
+        quantityRows: 4,
+        expectedUnits: 35,
+        foundUnits: 18,
+        shortUnits: 11,
+        uncountedRows: 1,
+        unexpectedRows: 1,
+        unexpectedUnits: 3,
+        unexpectedUncountedRows: 0,
+      },
     });
   });
 
-  it("is null for an audit of individual assets only", async () => {
-    mockDb.auditAsset.groupBy.mockResolvedValue([]);
+  it("has no unit totals for an audit of individual assets only", async () => {
+    mockDb.auditAsset.findMany.mockResolvedValue([]);
 
-    expect(await getAuditUnitTotals("audit-1")).toBeNull();
+    expect(await getAuditResult("audit-1", LINES)).toMatchObject({
+      found: 3,
+      countedShort: 0,
+      notCounted: 0,
+      units: null,
+    });
+  });
+});
+
+describe("completeAuditSession, result", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("writes the note and the email from one result, with a pool counted at zero not found", async () => {
+    mockDb.auditSession.findUnique.mockResolvedValue({
+      id: "audit-1",
+      status: "ACTIVE",
+      scopeMeta: null,
+    });
+    mockDb.auditSession.updateMany.mockResolvedValue({ count: 1 });
+    mockDb.auditAsset.updateMany.mockResolvedValue({ count: 0 });
+    // expected, FOUND, MISSING, unexpected
+    mockDb.auditAsset.count
+      .mockResolvedValueOnce(1)
+      .mockResolvedValueOnce(1)
+      .mockResolvedValueOnce(0)
+      .mockResolvedValueOnce(0);
+    mockDb.auditAsset.findMany
+      // no pool row lacks its expected units
+      .mockResolvedValueOnce([])
+      // the audit's one pool: 2 expected, scanned and counted at 0
+      .mockResolvedValueOnce([
+        {
+          expected: true,
+          status: "FOUND",
+          expectedQuantity: 2,
+          foundQuantity: 0,
+        },
+      ]);
+    mockDb.auditSession.findFirst.mockResolvedValue({
+      id: "audit-1",
+      name: "ZZ Test Audit",
+      description: null,
+      dueDate: null,
+      completedAt: new Date("2026-11-04T09:00:00Z"),
+      organizationId: "org-1",
+      organization: { name: "ZZ Test Org", customEmailFooter: null, owner: {} },
+      _count: { assets: 1 },
+      createdBy: { id: "creator-1", email: "creator@example.com" },
+      assignments: [],
+    });
+
+    await completeAuditSession({
+      sessionId: "audit-1",
+      organizationId: "org-1",
+      userId: "user-1",
+      hints: { locale: "en-US", timeZone: "UTC" } as never,
+    });
+
+    const result = expect.objectContaining({
+      expected: 1,
+      found: 0,
+      countedShort: 1,
+      missing: 0,
+      units: expect.objectContaining({ foundUnits: 0, shortUnits: 2 }),
+    });
+    expect(createAuditCompletedNote).toHaveBeenCalledWith(
+      expect.objectContaining({ auditSessionId: "audit-1", result })
+    );
+    expect(sendAuditCompletedEmail).toHaveBeenCalledWith(
+      expect.objectContaining({ result })
+    );
   });
 });
 

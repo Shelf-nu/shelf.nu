@@ -281,7 +281,7 @@ describe("sendAuditCompletedEmail", () => {
     expect(text).toContain(
       [
         "Result:",
-        "Found: 0 of 1 expected assets",
+        "Found: 0 of 1 expected asset",
         "Counted short: 1",
         "Missing: 0",
         "Unexpected: 0",

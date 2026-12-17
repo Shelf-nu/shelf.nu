@@ -15,11 +15,22 @@
  * `foundQuantity < expectedQuantity` is a pool that was located with units
  * short, and surfaces read the gap from these two numbers.
  *
+ * The session's line counts (`foundAssetCount` and the rest) answer the same
+ * row question, so a pool counted short is a found line there. Every surface
+ * that reports an audit's result (the scan drawer, the Complete Audit dialog,
+ * the overview, the receipt, the completion note and the completion email)
+ * reads it through {@link summarizeAudit}, which splits the found lines into
+ * fully found, counted short and not counted.
+ *
  * Pure module (no server imports) so the web components, the PDF and the
  * server share one wording.
  */
 
 import type { AssetType } from "@prisma/client";
+import {
+  AUDIT_ASSET_STATUS_LABELS,
+  auditAssetStatusLabel,
+} from "@shelf/labels";
 import { MAX_AUDIT_COUNT } from "@shelf/quantity-control";
 import { isQuantityTracked } from "~/modules/asset/utils";
 
@@ -126,6 +137,12 @@ export type AuditUnitTotals = {
   expectedUnits: number;
   /** Sum of counted units over expected rows; a MISSING row adds 0. */
   foundUnits: number;
+  /**
+   * Units below expectation, row by row, over expected rows that have a count
+   * or are MISSING. A row counted above expectation does not offset another
+   * row's shortfall, and a row not counted yet adds nothing.
+   */
+  shortUnits: number;
   /** Expected quantity rows still without a count (not scanned yet, or scanned by a build that did not ask). */
   uncountedRows: number;
   /** Rows of quantity-tracked assets the audit did not expect. */
@@ -156,6 +173,7 @@ export function totalAuditUnits(
     quantityRows: 0,
     expectedUnits: 0,
     foundUnits: 0,
+    shortUnits: 0,
     uncountedRows: 0,
     unexpectedRows: 0,
     unexpectedUnits: 0,
@@ -173,67 +191,17 @@ export function totalAuditUnits(
       }
       continue;
     }
+    const expectedUnits = row.expectedQuantity ?? 0;
     totals.quantityRows += 1;
-    totals.expectedUnits += row.expectedQuantity ?? 0;
+    totals.expectedUnits += expectedUnits;
     if (row.foundQuantity !== null && row.foundQuantity !== undefined) {
       totals.foundUnits += row.foundQuantity;
-    } else if (row.status !== "MISSING") {
+      totals.shortUnits += Math.max(0, expectedUnits - row.foundQuantity);
+    } else if (row.status === "MISSING") {
+      totals.shortUnits += expectedUnits;
+    } else {
       totals.uncountedRows += 1;
     }
-  }
-
-  return totals.quantityRows + totals.unexpectedRows > 0 ? totals : null;
-}
-
-/**
- * One group of an audit's quantity rows, as a `groupBy` over `expected` and
- * `status` returns it: the row count, how many carry a count, and the sums.
- */
-export type AuditUnitGroup = {
-  expected: boolean;
-  status: string;
-  /** Rows in the group. */
-  rows: number;
-  /** Rows in the group with a `foundQuantity`. */
-  countedRows: number;
-  expectedUnits: number | null;
-  foundUnits: number | null;
-};
-
-/**
- * {@link totalAuditUnits} over grouped rows, so the database sums the units
- * instead of sending every row. Same rules: unexpected rows are totalled apart,
- * and an uncounted MISSING row counts as zero found, not as uncounted.
- *
- * @param groups - the quantity rows of one audit (`expectedQuantity` set),
- *   grouped by `expected` and `status`
- * @returns the totals, or null when there are no quantity rows
- */
-export function totalAuditUnitGroups(
-  groups: ReadonlyArray<AuditUnitGroup>
-): AuditUnitTotals | null {
-  const totals: AuditUnitTotals = {
-    quantityRows: 0,
-    expectedUnits: 0,
-    foundUnits: 0,
-    uncountedRows: 0,
-    unexpectedRows: 0,
-    unexpectedUnits: 0,
-    unexpectedUncountedRows: 0,
-  };
-
-  for (const group of groups) {
-    const uncounted = group.rows - group.countedRows;
-    if (!group.expected) {
-      totals.unexpectedRows += group.rows;
-      totals.unexpectedUnits += group.foundUnits ?? 0;
-      totals.unexpectedUncountedRows += uncounted;
-      continue;
-    }
-    totals.quantityRows += group.rows;
-    totals.expectedUnits += group.expectedUnits ?? 0;
-    totals.foundUnits += group.foundUnits ?? 0;
-    if (group.status !== "MISSING") totals.uncountedRows += uncounted;
   }
 
   return totals.quantityRows + totals.unexpectedRows > 0 ? totals : null;
@@ -244,31 +212,259 @@ function quantityAssets(count: number): string {
   return `${count} quantity-tracked ${count === 1 ? "asset" : "assets"}`;
 }
 
+/** "1 asset" / "2 assets". */
+function assets(count: number): string {
+  return `${count} ${count === 1 ? "asset" : "assets"}`;
+}
+
 /**
- * The units line under an audit's statistics, e.g. "Units counted: 8 of 14
- * across 1 quantity-tracked asset, 1 not counted; 5 more on 1
- * quantity-tracked asset not on the list." One wording for the overview and
- * the receipt.
+ * The units line under an audit's statistics, e.g. "Units: 8 of 14 found, 6
+ * short, 1 asset not counted; 5 more on 1 quantity-tracked asset not on the
+ * list." One wording for every surface that reports an audit's result.
  */
 export function describeAuditUnits(totals: AuditUnitTotals): string {
   const unexpectedUncounted =
     totals.unexpectedUncountedRows > 0
-      ? `, ${totals.unexpectedUncountedRows} not counted`
+      ? `, ${assets(totals.unexpectedUncountedRows)} not counted`
       : "";
   const unexpected = `${totals.unexpectedUnits} ${
-    totals.quantityRows > 0 ? "more " : ""
-  }on ${quantityAssets(
+    totals.quantityRows > 0 ? "more" : "counted"
+  } on ${quantityAssets(
     totals.unexpectedRows
   )} not on the list${unexpectedUncounted}`;
   if (totals.quantityRows === 0) {
-    return `Units counted: ${unexpected}.`;
+    return `Units: ${unexpected}.`;
   }
+  const short = totals.shortUnits > 0 ? `, ${totals.shortUnits} short` : "";
   const uncounted =
-    totals.uncountedRows > 0 ? `, ${totals.uncountedRows} not counted` : "";
+    totals.uncountedRows > 0
+      ? `, ${assets(totals.uncountedRows)} not counted`
+      : "";
   const extra = totals.unexpectedRows > 0 ? `; ${unexpected}` : "";
-  return `Units counted: ${totals.foundUnits} of ${
-    totals.expectedUnits
-  } across ${quantityAssets(totals.quantityRows)}${uncounted}${extra}.`;
+  return `Units: ${totals.foundUnits} of ${totals.expectedUnits} found${short}${uncounted}${extra}.`;
+}
+
+/**
+ * An audit's line counts as the session (or the live scan drawer) keeps them:
+ * one line per asset row, a quantity-tracked pool included, whatever was
+ * counted on it.
+ */
+export type AuditLineCounts = {
+  /** Lines the audit expected. */
+  expected: number;
+  /** Expected lines located (scanned), at any count. */
+  found: number;
+  /** Expected lines not located: not scanned yet, or missing once complete. */
+  missing: number;
+  /** Lines scanned that the audit did not expect. */
+  unexpected: number;
+};
+
+/** One audit row, as {@link summarizeAudit} reads it. */
+export type AuditResultRow = AuditRowQuantity & {
+  expected: boolean;
+  /** `FOUND` marks an expected row as located; `MISSING` as never found. */
+  status?: string | null;
+};
+
+/**
+ * The result of an audit, telling lines from units. Every expected line is
+ * exactly one of `found`, `countedShort`, `notCounted` or `missing`.
+ */
+export type AuditResult = {
+  /** Lines the audit expected. */
+  expected: number;
+  /** Expected lines located, at any count: `found + countedShort + notCounted`. */
+  located: number;
+  /**
+   * Expected lines fully found: individual assets located, and pools counted
+   * at or above what was expected.
+   */
+  found: number;
+  /** Pools located and counted below what was expected, a count of 0 included. */
+  countedShort: number;
+  /** Pools located without a count, which is not the same as a count of 0. */
+  notCounted: number;
+  /** Expected lines not located. */
+  missing: number;
+  /** Lines scanned that the audit did not expect. */
+  unexpected: number;
+  /** Unit totals, or null when the audit holds no quantity-tracked rows. */
+  units: AuditUnitTotals | null;
+};
+
+/**
+ * The result of an audit from its line counts and its rows.
+ *
+ * The line counts come from wherever the surface already reads them (the
+ * session's counters, or the drawer's live scan list); the rows split the
+ * located lines. Only quantity-tracked rows matter to the split, so a caller
+ * may pass those alone.
+ *
+ * @param args.lines - the audit's line counts
+ * @param args.rows - the audit's rows, or at least its quantity-tracked rows
+ * @returns the result every audit surface reports
+ */
+export function summarizeAudit({
+  lines,
+  rows,
+}: {
+  lines: AuditLineCounts;
+  rows: ReadonlyArray<AuditResultRow>;
+}): AuditResult {
+  let countedShort = 0;
+  let notCounted = 0;
+  for (const row of rows) {
+    if (!row.expected || row.status !== "FOUND" || !isQuantityAuditRow(row)) {
+      continue;
+    }
+    if (row.foundQuantity === null || row.foundQuantity === undefined) {
+      notCounted += 1;
+    } else if (row.foundQuantity < (row.expectedQuantity ?? 0)) {
+      countedShort += 1;
+    }
+  }
+
+  return {
+    expected: lines.expected,
+    located: lines.found,
+    found: Math.max(0, lines.found - countedShort - notCounted),
+    countedShort,
+    notCounted,
+    missing: lines.missing,
+    unexpected: lines.unexpected,
+    units: totalAuditUnits(rows),
+  };
+}
+
+/** Labels an audit's result adds to the asset status labels. */
+export const AUDIT_RESULT_LABELS = {
+  countedShort: "Counted short",
+  notCounted: "Not counted",
+} as const;
+
+/** One figure of an audit's statistics, such as "Found 3". */
+export type AuditResultFigure = {
+  key:
+    | "expected"
+    | "found"
+    | "countedShort"
+    | "notCounted"
+    | "missing"
+    | "unexpected";
+  label: string;
+  value: number;
+};
+
+/**
+ * The statistics of an audit, in display order: Expected, Found, then
+ * Counted short and Not counted when they are above 0, then Missing (or "Not
+ * scanned" while the audit is open) and Unexpected.
+ *
+ * @param result - from {@link summarizeAudit}
+ * @param options.isAuditCompleted - whether unlocated lines are missing yet
+ */
+export function auditResultFigures(
+  result: AuditResult,
+  { isAuditCompleted }: { isAuditCompleted: boolean }
+): AuditResultFigure[] {
+  const figures: AuditResultFigure[] = [
+    { key: "expected", label: "Expected", value: result.expected },
+    {
+      key: "found",
+      label: AUDIT_ASSET_STATUS_LABELS.FOUND,
+      value: result.found,
+    },
+  ];
+  if (result.countedShort > 0) {
+    figures.push({
+      key: "countedShort",
+      label: AUDIT_RESULT_LABELS.countedShort,
+      value: result.countedShort,
+    });
+  }
+  if (result.notCounted > 0) {
+    figures.push({
+      key: "notCounted",
+      label: AUDIT_RESULT_LABELS.notCounted,
+      value: result.notCounted,
+    });
+  }
+  figures.push(
+    {
+      key: "missing",
+      label: auditAssetStatusLabel("PENDING", isAuditCompleted),
+      value: result.missing,
+    },
+    {
+      key: "unexpected",
+      label: AUDIT_ASSET_STATUS_LABELS.UNEXPECTED,
+      value: result.unexpected,
+    }
+  );
+  return figures;
+}
+
+/**
+ * The share of expected lines fully found, rounded down so a shortfall never
+ * reads as 100%.
+ */
+function foundPercentage(result: AuditResult): number {
+  return result.expected > 0
+    ? Math.floor((result.found / result.expected) * 100)
+    : 0;
+}
+
+/**
+ * The opening of the note an audit's completion writes to its activity, in
+ * Markdown: "Audit completed. Found **3/4** expected assets (**75%**), **1**
+ * counted short, **0** missing, **0** unexpected. Units: 0 of 2 found, 2
+ * short." Built from counts alone, so it carries no user text.
+ */
+export function describeAuditCompletion(result: AuditResult): string {
+  const parts = [
+    `Found **${result.found}/${
+      result.expected
+    }** expected assets (**${foundPercentage(result)}%**)`,
+  ];
+  if (result.countedShort > 0) {
+    parts.push(`**${result.countedShort}** counted short`);
+  }
+  if (result.notCounted > 0) {
+    parts.push(`**${result.notCounted}** not counted`);
+  }
+  parts.push(
+    `**${result.missing}** missing`,
+    `**${result.unexpected}** unexpected`
+  );
+  const units = result.units ? ` ${describeAuditUnits(result.units)}` : "";
+  return `Audit completed. ${parts.join(", ")}.${units}`;
+}
+
+/**
+ * The result block of the audit completion email, one line each: "Found: 3
+ * of 4 expected assets", "Counted short: 1" and "Not counted: 1" when above
+ * 0, "Missing: 0", "Unexpected: 0", and the units line when the audit holds
+ * quantity-tracked rows. The plain-text and HTML emails print the same lines.
+ */
+export function auditResultEmailLines(result: AuditResult): string[] {
+  const lines = [
+    `Found: ${result.found} of ${result.expected} expected ${
+      result.expected === 1 ? "asset" : "assets"
+    }`,
+  ];
+  if (result.countedShort > 0) {
+    lines.push(`${AUDIT_RESULT_LABELS.countedShort}: ${result.countedShort}`);
+  }
+  if (result.notCounted > 0) {
+    lines.push(`${AUDIT_RESULT_LABELS.notCounted}: ${result.notCounted}`);
+  }
+  lines.push(
+    `${AUDIT_ASSET_STATUS_LABELS.MISSING}: ${result.missing}`,
+    `${AUDIT_ASSET_STATUS_LABELS.UNEXPECTED}: ${result.unexpected}`
+  );
+  if (result.units) lines.push(describeAuditUnits(result.units));
+  return lines;
 }
 
 /**

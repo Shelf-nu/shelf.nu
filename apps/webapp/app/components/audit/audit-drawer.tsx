@@ -49,8 +49,8 @@ import { ScanItemGroup } from "~/components/scanner/drawer/scan-item-group";
 import { Button } from "~/components/shared/button";
 import { Progress } from "~/components/shared/progress";
 import { Spinner } from "~/components/shared/spinner";
-import type { AuditUnitTotals } from "~/modules/audit/quantity";
-import { totalAuditUnits } from "~/modules/audit/quantity";
+import type { AuditResult } from "~/modules/audit/quantity";
+import { summarizeAudit } from "~/modules/audit/quantity";
 import type { AssetFromQr } from "~/routes/api+/get-scanned-item.$qrId";
 import {
   countDeletedExpectedScans,
@@ -112,8 +112,7 @@ function AuditDrawerFooter({
   disabledReason,
   auditName,
   portalContainer,
-  stats,
-  units,
+  result,
   expanded,
 }: {
   disabled: boolean;
@@ -121,14 +120,8 @@ function AuditDrawerFooter({
   disabledReason: string | null;
   auditName: string;
   portalContainer?: HTMLElement;
-  stats: {
-    expectedCount: number;
-    foundCount: number;
-    missingCount: number;
-    unexpectedCount: number;
-  };
-  /** Unit totals for the summary; null when the audit has no quantity rows. */
-  units: AuditUnitTotals | null;
+  /** What the audit holds right now, for the dialog's summary. */
+  result: AuditResult;
   expanded: boolean;
 }) {
   return (
@@ -150,8 +143,7 @@ function AuditDrawerFooter({
         portalContainer={portalContainer}
         // The scan route's client action reads the intent from the URL.
         intentInActionUrl
-        stats={stats}
-        units={units}
+        result={result}
       />
     </div>
   );
@@ -161,39 +153,33 @@ function AuditDrawerFooter({
 type AuditDrawerTitleProps = {
   /** Human-readable name of the audited context (location/kit/selection). */
   contextName: string;
-  /** Number of expected assets that have been found so far. */
-  foundCount: number;
-  /** Total number of expected assets in this audit. */
-  totalExpected: number;
-  /** Number of scanned assets that were not expected. */
-  unexpectedCount: number;
+  /** What the audit holds right now, from `summarizeAudit`. */
+  result: AuditResult;
   /** Count of resolved scans still being persisted to the database. */
   pendingScanCount: number;
-  /** Unit totals of the expected quantity-tracked assets, null when there are none. */
-  units: AuditUnitTotals | null;
 };
 
 /**
  * Drawer title shown while an audit session is active: a summary line plus
  * either a "saving scans" indicator (while persists are in flight) or a
- * progress bar of found-vs-expected assets.
+ * progress bar of scanned-vs-expected assets. A pool counted below what was
+ * expected is scanned, but reads as counted short, not as found.
  *
  * @param props - See {@link AuditDrawerTitleProps}.
  * @returns The active-audit drawer title node.
  */
 function AuditDrawerTitle({
   contextName,
-  foundCount,
-  totalExpected,
-  unexpectedCount,
+  result,
   pendingScanCount,
-  units,
 }: AuditDrawerTitleProps) {
+  const units = result.units;
   return (
     <div className="text-right">
       <span className="block text-gray-600">
-        Audit: {contextName} • {foundCount}/{totalExpected} found
-        {unexpectedCount > 0 && ` • ${unexpectedCount} unexpected`}
+        Audit: {contextName} • {result.found}/{result.expected} found
+        {result.countedShort > 0 && ` • ${result.countedShort} counted short`}
+        {result.unexpected > 0 && ` • ${result.unexpected} unexpected`}
       </span>
       {units ? (
         <span className="block text-xs text-gray-500">
@@ -216,8 +202,10 @@ function AuditDrawerTitle({
       ) : (
         <span className="flex h-5 flex-col justify-center font-medium text-gray-900">
           <Progress
-            aria-label={`Audit progress: ${foundCount} of ${totalExpected} assets found`}
-            value={totalExpected > 0 ? (foundCount / totalExpected) * 100 : 0}
+            aria-label={`Audit progress: ${result.located} of ${result.expected} assets scanned`}
+            value={
+              result.expected > 0 ? (result.located / result.expected) * 100 : 0
+            }
           />
         </span>
       )}
@@ -499,34 +487,54 @@ export default function AuditDrawer({
     ]
   );
 
-  // Units across the expected quantity-tracked assets. A row counts as found
-  // only once scanned here, so a count left from a removed scan is ignored.
-  const units = useMemo(
+  // What the audit holds right now: the live line counts, split by what was
+  // counted on each quantity-tracked row. A row counts as found only once
+  // scanned here, so a count left from a removed scan is ignored.
+  const result = useMemo(
     () =>
-      totalAuditUnits([
-        ...expectedAssets.map((asset) => ({
-          expected: true,
-          // A finished audit's unscanned row counts 0 found, not "not counted".
-          status: asset.rowStatus,
-          expectedQuantity: auditCounts[asset.id]?.expectedQuantity ?? null,
-          // A row scanned here, or saved by another auditor (the loader's
-          // FOUND), carries its count; a removed scan's count is ignored.
-          foundQuantity:
-            scannedAssetIds.has(asset.id) || asset.rowStatus === "FOUND"
-              ? auditCounts[asset.id]?.foundQuantity ?? null
-              : null,
-        })),
-        // Scanned pools that are not on the list, as the overview and the
-        // receipt count them.
-        ...[...scannedAssetIds]
-          .filter((assetId) => !expectedAssetIds.has(assetId))
-          .map((assetId) => ({
-            expected: false,
-            expectedQuantity: auditCounts[assetId]?.expectedQuantity ?? null,
-            foundQuantity: auditCounts[assetId]?.foundQuantity ?? null,
-          })),
-      ]),
-    [expectedAssets, expectedAssetIds, auditCounts, scannedAssetIds]
+      summarizeAudit({
+        lines: {
+          expected: stats.totalExpected,
+          found: stats.foundCount,
+          missing: stats.missingCount,
+          unexpected: stats.unexpectedCount,
+        },
+        rows: [
+          ...expectedAssets.map((asset) => {
+            // A row scanned here, or saved by another auditor (the loader's
+            // FOUND), carries its count; a removed scan's count is ignored.
+            const counted =
+              scannedAssetIds.has(asset.id) || asset.rowStatus === "FOUND";
+            // Only a row in the drawer's scans is among `lines.found`, so
+            // only such a row may be split into counted short or not counted.
+            const located = scannedAssetIds.has(asset.id);
+            return {
+              expected: true,
+              // A finished audit's unscanned row counts 0 found, not "not
+              // counted".
+              status: located
+                ? "FOUND"
+                : asset.rowStatus === "FOUND"
+                ? null
+                : asset.rowStatus,
+              expectedQuantity: auditCounts[asset.id]?.expectedQuantity ?? null,
+              foundQuantity: counted
+                ? auditCounts[asset.id]?.foundQuantity ?? null
+                : null,
+            };
+          }),
+          // Scanned pools that are not on the list, as the overview and the
+          // receipt count them.
+          ...[...scannedAssetIds]
+            .filter((assetId) => !expectedAssetIds.has(assetId))
+            .map((assetId) => ({
+              expected: false,
+              expectedQuantity: auditCounts[assetId]?.expectedQuantity ?? null,
+              foundQuantity: auditCounts[assetId]?.foundQuantity ?? null,
+            })),
+        ],
+      }),
+    [stats, expectedAssets, expectedAssetIds, auditCounts, scannedAssetIds]
   );
 
   /** Opens the count dialog to correct a scanned quantity-tracked row. */
@@ -565,23 +573,11 @@ export default function AuditDrawer({
     return (
       <AuditDrawerTitle
         contextName={contextName}
-        foundCount={stats.foundCount}
-        totalExpected={stats.totalExpected}
-        unexpectedCount={stats.unexpectedCount}
+        result={result}
         pendingScanCount={pendingScanCount}
-        units={units}
       />
     );
-  }, [
-    contextLabel,
-    contextName,
-    auditSession,
-    pendingScanCount,
-    units,
-    stats.foundCount,
-    stats.totalExpected,
-    stats.unexpectedCount,
-  ]);
+  }, [contextLabel, contextName, auditSession, pendingScanCount, result]);
 
   const { Blockers, hasBlockers } = useMemo(() => {
     // Unexpected assets are findings and never block; kits and codes that
@@ -782,13 +778,7 @@ export default function AuditDrawer({
             }
             auditName={auditSession?.name || ""}
             portalContainer={portalContainer}
-            stats={{
-              expectedCount: stats.totalExpected,
-              foundCount: stats.foundCount,
-              missingCount: stats.missingCount,
-              unexpectedCount: stats.unexpectedCount,
-            }}
-            units={units}
+            result={result}
             expanded={expanded}
           />
         </>

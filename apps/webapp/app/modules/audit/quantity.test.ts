@@ -5,7 +5,6 @@
  * @see {@link file://./quantity.ts}
  */
 import { describe, expect, it } from "vitest";
-import type { AuditUnitGroup } from "./quantity";
 import {
   auditResultFigures,
   describeAuditCompletion,
@@ -15,7 +14,6 @@ import {
   auditUnitScope,
   scopedExpectedUnits,
   summarizeAudit,
-  totalAuditUnitGroups,
   totalAuditUnits,
 } from "./quantity";
 
@@ -59,6 +57,7 @@ describe("totalAuditUnits", () => {
       quantityRows: 2,
       expectedUnits: 20,
       foundUnits: 8,
+      shortUnits: 6,
       uncountedRows: 1,
       unexpectedRows: 0,
       unexpectedUnits: 0,
@@ -76,6 +75,7 @@ describe("totalAuditUnits", () => {
       quantityRows: 1,
       expectedUnits: 14,
       foundUnits: 14,
+      shortUnits: 0,
       uncountedRows: 0,
       unexpectedRows: 1,
       unexpectedUnits: 5,
@@ -111,6 +111,7 @@ describe("totalAuditUnits", () => {
       quantityRows: 2,
       expectedUnits: 28,
       foundUnits: 8,
+      shortUnits: 20,
       uncountedRows: 0,
       unexpectedRows: 0,
       unexpectedUnits: 0,
@@ -126,28 +127,28 @@ describe("describeAuditUnits", () => {
         quantityRows: 2,
         expectedUnits: 20,
         foundUnits: 8,
+        shortUnits: 6,
         uncountedRows: 1,
         unexpectedRows: 0,
         unexpectedUnits: 0,
         unexpectedUncountedRows: 0,
       })
-    ).toBe(
-      "Units counted: 8 of 20 across 2 quantity-tracked assets, 1 not counted."
-    );
+    ).toBe("Units: 8 of 20 found, 6 short, 1 asset not counted.");
   });
 
-  it("uses the singular for one asset", () => {
+  it("names the units short of what was expected", () => {
     expect(
       describeAuditUnits({
         quantityRows: 1,
         expectedUnits: 14,
         foundUnits: 8,
+        shortUnits: 6,
         uncountedRows: 0,
         unexpectedRows: 0,
         unexpectedUnits: 0,
         unexpectedUncountedRows: 0,
       })
-    ).toBe("Units counted: 8 of 14 across 1 quantity-tracked asset.");
+    ).toBe("Units: 8 of 14 found, 6 short.");
   });
 
   it("adds units found on assets not on the list", () => {
@@ -156,13 +157,14 @@ describe("describeAuditUnits", () => {
         quantityRows: 1,
         expectedUnits: 4,
         foundUnits: 6,
+        shortUnits: 0,
         uncountedRows: 0,
         unexpectedRows: 1,
         unexpectedUnits: 3,
         unexpectedUncountedRows: 0,
       })
     ).toBe(
-      "Units counted: 6 of 4 across 1 quantity-tracked asset; 3 more on 1 quantity-tracked asset not on the list."
+      "Units: 6 of 4 found; 3 more on 1 quantity-tracked asset not on the list."
     );
   });
 
@@ -172,12 +174,13 @@ describe("describeAuditUnits", () => {
         quantityRows: 0,
         expectedUnits: 0,
         foundUnits: 0,
+        shortUnits: 0,
         uncountedRows: 0,
         unexpectedRows: 1,
         unexpectedUnits: 5,
         unexpectedUncountedRows: 0,
       })
-    ).toBe("Units counted: 5 on 1 quantity-tracked asset not on the list.");
+    ).toBe("Units: 5 counted on 1 quantity-tracked asset not on the list.");
   });
 });
 
@@ -192,7 +195,7 @@ describe("unlisted pools without a count", () => {
       unexpectedUncountedRows: 1,
     });
     expect(describeAuditUnits(totals!)).toBe(
-      "Units counted: 0 on 1 quantity-tracked asset not on the list, 1 not counted."
+      "Units: 0 counted on 1 quantity-tracked asset not on the list, 1 asset not counted."
     );
   });
 });
@@ -266,76 +269,6 @@ describe("auditRowHeading", () => {
     expect(
       auditRowHeading(null, { status: "FOUND", foundQuantity: null })
     ).toBe("Notes and images");
-  });
-});
-
-describe("totalAuditUnitGroups", () => {
-  it("gives the same totals as the row-by-row sum", () => {
-    const rows = [
-      {
-        expected: true,
-        status: "FOUND",
-        expectedQuantity: 14,
-        foundQuantity: 8,
-      },
-      {
-        expected: true,
-        status: "FOUND",
-        expectedQuantity: 10,
-        foundQuantity: null,
-      },
-      {
-        expected: true,
-        status: "MISSING",
-        expectedQuantity: 5,
-        foundQuantity: null,
-      },
-      {
-        expected: true,
-        status: "PENDING",
-        expectedQuantity: 4,
-        foundQuantity: null,
-      },
-      {
-        expected: false,
-        status: "UNEXPECTED",
-        expectedQuantity: 9,
-        foundQuantity: 3,
-      },
-      {
-        expected: false,
-        status: "UNEXPECTED",
-        expectedQuantity: 2,
-        foundQuantity: null,
-      },
-    ];
-    const groups = new Map<string, AuditUnitGroup>();
-    for (const row of rows) {
-      const key = `${row.expected}:${row.status}`;
-      const group = groups.get(key) ?? {
-        expected: row.expected,
-        status: row.status,
-        rows: 0,
-        countedRows: 0,
-        expectedUnits: null,
-        foundUnits: null,
-      };
-      group.rows += 1;
-      group.expectedUnits = (group.expectedUnits ?? 0) + row.expectedQuantity;
-      if (row.foundQuantity !== null) {
-        group.countedRows += 1;
-        group.foundUnits = (group.foundUnits ?? 0) + row.foundQuantity;
-      }
-      groups.set(key, group);
-    }
-
-    expect(totalAuditUnitGroups([...groups.values()])).toEqual(
-      totalAuditUnits(rows)
-    );
-  });
-
-  it("returns null when there are no groups", () => {
-    expect(totalAuditUnitGroups([])).toBeNull();
   });
 });
 

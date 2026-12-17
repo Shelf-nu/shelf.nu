@@ -42,7 +42,12 @@ import {
   getAuditFindingsPage,
   getAuditWideFindings,
 } from "~/modules/audit/findings.server";
-import { describeAuditUnits } from "~/modules/audit/quantity";
+import type { AuditResultFigure } from "~/modules/audit/quantity";
+import {
+  auditResultFigures,
+  describeAuditUnits,
+  summarizeAudit,
+} from "~/modules/audit/quantity";
 import {
   getAuditSessionDetails,
   getAssetsForAuditSession,
@@ -319,13 +324,12 @@ export default function AuditOverview() {
     auditWideFindings,
     canRemoveAssets,
   } = useLoaderData<typeof loader>();
-  // The audit layout's loader already reads the unit totals for the header's
-  // Complete Audit dialog; reading them here again would repeat the query on
-  // every revalidation.
-  const unitTotals =
-    useRouteLoaderData<typeof auditLayoutLoader>(
-      "routes/_layout+/audits.$auditId"
-    )?.unitTotals ?? null;
+  // The audit layout's loader already reads the audit's result for the
+  // header's Complete Audit dialog; reading it here again would repeat the
+  // query on every revalidation.
+  const layoutResult = useRouteLoaderData<typeof auditLayoutLoader>(
+    "routes/_layout+/audits.$auditId"
+  )?.auditResult;
 
   const [searchParams] = useSearchParams();
   const currentFilter = searchParams.get(
@@ -352,8 +356,21 @@ export default function AuditOverview() {
   // The `completedAt`-not-`status` rule lives in `@shelf/labels` so every
   // surface in both apps derives it identically — see `isAuditCompleted`.
   const auditIsCompleted = isAuditCompleted(session);
-  const unscannedLabel = auditAssetStatusLabel("PENDING", auditIsCompleted);
   const unexpectedCount = session.unexpectedAssetCount || 0;
+  // Without the layout's result the line counts stand alone: every located
+  // line reads as found and there is no units line.
+  const result =
+    layoutResult ??
+    summarizeAudit({
+      lines: {
+        expected: expectedCount,
+        found: foundCount,
+        missing: missingCount,
+        unexpected: unexpectedCount,
+      },
+      rows: [],
+    });
+  const unitTotals = result.units;
 
   const filterMetadata = getAuditFilterMetadata(
     currentFilter,
@@ -379,30 +396,22 @@ export default function AuditOverview() {
               )}
             </div>
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-              <StatCard
-                label="Expected"
-                value={expectedCount}
-                filterType="EXPECTED"
-                isActive={currentFilter === "EXPECTED"}
-              />
-              <StatCard
-                label={AUDIT_ASSET_STATUS_LABELS.FOUND}
-                value={foundCount}
-                filterType="FOUND"
-                isActive={currentFilter === "FOUND"}
-              />
-              <StatCard
-                label={unscannedLabel}
-                value={missingCount}
-                filterType="MISSING"
-                isActive={currentFilter === "MISSING"}
-              />
-              <StatCard
-                label={AUDIT_ASSET_STATUS_LABELS.UNEXPECTED}
-                value={unexpectedCount}
-                filterType="UNEXPECTED"
-                isActive={currentFilter === "UNEXPECTED"}
-              />
+              {auditResultFigures(result, {
+                isAuditCompleted: auditIsCompleted,
+              }).map((figure) => {
+                const filterType = STAT_FILTERS[figure.key];
+                return (
+                  <StatCard
+                    key={figure.key}
+                    label={figure.label}
+                    value={figure.value}
+                    filterType={filterType}
+                    isActive={
+                      filterType !== undefined && currentFilter === filterType
+                    }
+                  />
+                );
+              })}
             </div>
             {unitTotals ? (
               <p className="mt-3 text-sm text-gray-600">
@@ -626,6 +635,20 @@ function CustodianHeader() {
   );
 }
 
+/**
+ * The list filter behind each statistics figure. Counted short and Not
+ * counted have none: their rows are found lines, which the Found filter
+ * lists.
+ */
+const STAT_FILTERS: Partial<Record<AuditResultFigure["key"], AuditFilterType>> =
+  {
+    expected: "EXPECTED",
+    found: "FOUND",
+    missing: "MISSING",
+    unexpected: "UNEXPECTED",
+  };
+
+/** One figure of the statistics row, a filter button when it has a filter. */
 function StatCard({
   label,
   value,
@@ -634,10 +657,20 @@ function StatCard({
 }: {
   label: string;
   value: number;
-  filterType: AuditFilterType;
+  /** The list filter the card applies; a card without one is not a button. */
+  filterType?: AuditFilterType;
   isActive: boolean;
 }) {
   const [, setSearchParams] = useSearchParams();
+
+  if (!filterType) {
+    return (
+      <div className="rounded-lg border border-gray-200 bg-white p-4 text-left text-gray-900">
+        <div className="text-sm font-medium">{label}</div>
+        <div className="mt-1 text-3xl font-bold">{value}</div>
+      </div>
+    );
+  }
 
   const handleClick = () => {
     setSearchParams((prev) => {

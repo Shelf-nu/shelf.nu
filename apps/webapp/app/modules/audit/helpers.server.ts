@@ -9,6 +9,8 @@ import {
 } from "~/utils/markdoc-wrappers";
 import type { UserNameFields } from "~/utils/user";
 import { buildAuditImagesNoteContent } from "./note-content.server";
+import { describeAuditCompletion } from "./quantity";
+import type { AuditResult } from "./quantity";
 
 /**
  * Creates an automatic note when an audit is created.
@@ -373,25 +375,21 @@ export async function createAuditResumedNote({
 
 /**
  * Creates a COMMENT note when an audit is completed.
- * The note includes completion stats, receipt link, and any user-provided note/images.
+ * The note includes the audit's result, receipt link, and any user-provided note/images.
  * Using COMMENT type for better layout (header with user info, content below without indentation).
+ *
+ * @param result - What the audit found, from `summarizeAudit`
  */
 export async function createAuditCompletedNote({
   auditSessionId,
   userId,
-  expectedCount,
-  foundCount,
-  missingCount,
-  unexpectedCount,
+  result,
   completionNote,
   tx,
 }: {
   auditSessionId: string;
   userId: string;
-  expectedCount: number;
-  foundCount: number;
-  missingCount: number;
-  unexpectedCount: number;
+  result: AuditResult;
   completionNote?: string | null;
   tx: any; // Prisma transaction client
 }) {
@@ -409,12 +407,10 @@ export async function createAuditCompletedNote({
     return; // Skip note creation if user not found
   }
 
-  // Calculate completion percentage
-  const percentage =
-    expectedCount > 0 ? Math.round((foundCount / expectedCount) * 100) : 0;
-
-  // Build the note content starting with completion stats
-  let content = `Audit completed. Found **${foundCount}/${expectedCount}** expected assets (**${percentage}%**), **${missingCount}** missing, **${unexpectedCount}** unexpected. [View receipt](/audits/${auditSessionId}/overview?receipt=1)`;
+  // The result is built from counts alone, so it carries no user text.
+  let content = `${describeAuditCompletion(
+    result
+  )} [View receipt](/audits/${auditSessionId}/overview?receipt=1)`;
 
   // Append user's completion note if provided. The note is untrusted text
   // spliced into a body the feed renders through Markdoc, so its delimiters

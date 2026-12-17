@@ -15,8 +15,22 @@ import {
   AlertDialogTrigger,
 } from "~/components/shared/modal";
 import { useDisabled } from "~/hooks/use-disabled";
-import type { AuditUnitTotals } from "~/modules/audit/quantity";
-import { describeAuditUnits } from "~/modules/audit/quantity";
+import type { AuditResult, AuditResultFigure } from "~/modules/audit/quantity";
+import {
+  auditResultFigures,
+  describeAuditUnits,
+} from "~/modules/audit/quantity";
+import { tw } from "~/utils/tw";
+
+/** Text colour of each figure in the summary; Expected keeps the default. */
+const FIGURE_TONE: Record<AuditResultFigure["key"], string> = {
+  expected: "",
+  found: "text-success-600",
+  countedShort: "text-warning-600",
+  notCounted: "text-warning-600",
+  missing: "text-error-600",
+  unexpected: "text-warning-600",
+};
 
 type CompleteAuditDialogProps = {
   /** Whether the button should be disabled */
@@ -40,15 +54,12 @@ type CompleteAuditDialogProps = {
    * the route that renders the form whatever tab is open.
    */
   intentInActionUrl?: boolean;
-  /** Stats for display in confirmation */
-  stats: {
-    expectedCount: number;
-    foundCount: number;
-    missingCount: number;
-    unexpectedCount: number;
-  };
-  /** Unit totals of the audit's quantity-tracked rows; null when it has none. */
-  units?: AuditUnitTotals | null;
+  /**
+   * What the audit holds right now, from `summarizeAudit`, for the summary in
+   * the confirmation. Lines not located yet read as Missing: completing the
+   * audit is what makes them so.
+   */
+  result: AuditResult;
 };
 
 /**
@@ -66,8 +77,7 @@ export default function CompleteAuditDialog({
   auditName,
   portalContainer,
   intentInActionUrl = false,
-  stats,
-  units = null,
+  result,
 }: CompleteAuditDialogProps) {
   const [open, setOpen] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -122,10 +132,10 @@ export default function CompleteAuditDialog({
                 . This action cannot be undone.
               </p>
 
-              {stats.foundCount + stats.unexpectedCount === 0 ? (
+              {result.located + result.unexpected === 0 ? (
                 <div className="rounded-lg border border-warning-300 bg-warning-25 p-3 text-sm text-warning-700">
                   No assets were scanned. Completing now marks all{" "}
-                  <span className="font-semibold">{stats.expectedCount}</span>{" "}
+                  <span className="font-semibold">{result.expected}</span>{" "}
                   expected assets as missing.
                 </div>
               ) : null}
@@ -135,32 +145,22 @@ export default function CompleteAuditDialog({
                   Audit Summary
                 </h4>
                 <div className="grid grid-cols-2 gap-2 text-sm">
-                  <div className="flex justify-between">
-                    <span className="text-gray-600">Expected:</span>
-                    <span className="font-medium">{stats.expectedCount}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-600">Found:</span>
-                    <span className="font-medium text-success-600">
-                      {stats.foundCount}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-600">Missing:</span>
-                    <span className="font-medium text-error-600">
-                      {stats.missingCount}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-600">Unexpected:</span>
-                    <span className="font-medium text-warning-600">
-                      {stats.unexpectedCount}
-                    </span>
-                  </div>
+                  {auditResultFigures(result, { isAuditCompleted: true }).map(
+                    (figure) => (
+                      <div key={figure.key} className="flex justify-between">
+                        <span className="text-gray-600">{`${figure.label}:`}</span>
+                        <span
+                          className={tw("font-medium", FIGURE_TONE[figure.key])}
+                        >
+                          {figure.value}
+                        </span>
+                      </div>
+                    )
+                  )}
                 </div>
-                {units ? (
+                {result.units ? (
                   <p className="mt-3 text-sm text-gray-600">
-                    {describeAuditUnits(units)}
+                    {describeAuditUnits(result.units)}
                   </p>
                 ) : null}
               </div>
