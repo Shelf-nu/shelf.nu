@@ -11,7 +11,7 @@
  * @see {@link file://./../../routes/_layout+/audits.$auditId.overview.tsx}
  */
 import { useAtomValue } from "jotai";
-import { ArrowUpRightIcon } from "lucide-react";
+import { SquareArrowOutUpRightIcon } from "lucide-react";
 import { selectedBulkItemsAtom } from "~/atoms/list";
 import { Button } from "~/components/shared/button";
 import { resolveAssetIdFilterLink } from "~/modules/asset/id-filter";
@@ -50,7 +50,7 @@ export function ViewInAssetIndexButton({ assetIds }: { assetIds: string[] }) {
         aria-label="View in asset list"
         disabled={{ title: "View in asset list", reason: link.reason }}
       >
-        <ArrowUpRightIcon className="size-4" aria-hidden />
+        <SquareArrowOutUpRightIcon className="size-4" aria-hidden />
       </Button>
     );
   }
@@ -70,7 +70,7 @@ export function ViewInAssetIndexButton({ assetIds }: { assetIds: string[] }) {
       aria-label={label}
       tooltip={tooltip}
     >
-      <ArrowUpRightIcon className="size-4" aria-hidden />
+      <SquareArrowOutUpRightIcon className="size-4" aria-hidden />
     </Button>
   );
 }
