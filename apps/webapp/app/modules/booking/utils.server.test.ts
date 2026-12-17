@@ -555,7 +555,7 @@ describe("calculateBookingLifecycleProgress (quantity-tracked)", () => {
     expect(p.countMode).toBe("assets");
   });
 
-  it("qty asset fully checked out — C >= B with D < B → CheckedOut bucket", () => {
+  it("qty asset fully checked out with nothing back (C >= B, D = 0) reads Checked out", () => {
     const p = calculateBookingLifecycleProgress({
       bookingAssets: [QT("pencils", 50, 50, 0)],
       checkedInAssetIds: [],
@@ -573,6 +573,22 @@ describe("calculateBookingLifecycleProgress (quantity-tracked)", () => {
     expect(p.checkinProgressPercentage).toBe(0);
     expect(p.hasPartialCheckouts).toBe(true);
     expect(p.hasPartialCheckins).toBe(false);
+  });
+
+  it("qty asset fully checked out with some units returned reads Partial, not Checked out", () => {
+    const p = calculateBookingLifecycleProgress({
+      bookingAssets: [QT("batteries", 2, 2, 1)],
+      checkedInAssetIds: [],
+      checkedOutAssetIds: ["batteries"],
+      bookingStatus: BookingStatus.ONGOING,
+    });
+    expect(p.totalUnits).toBe(1);
+    expect(p.bookedCount).toBe(0);
+    expect(p.partialCount).toBe(1);
+    expect(p.checkedOutCount).toBe(0);
+    expect(p.returnedCount).toBe(0);
+    expect(p.checkoutProgressCount).toBe(1);
+    expect(p.checkinProgressCount).toBe(0);
   });
 
   it("qty asset quick-checked-out — CHECKED_OUT status with no progressive records → CheckedOut", () => {

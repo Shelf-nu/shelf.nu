@@ -425,10 +425,12 @@ export function describeCheckedInCount({
  * 2. **Checked out** (fully out):
  *    - INDIVIDUAL: `status === CHECKED_OUT`.
  *    - QUANTITY_TRACKED: `checkedOutQuantity >= bookedQuantity` AND
- *      `dispositionedQuantity < bookedQuantity` (every unit out, none back).
- * 3. **Partial** (QT only — INDIVIDUAL can never land here):
+ *      `dispositionedQuantity === 0` (every unit out, none back).
+ * 3. **Partial** (QT only, INDIVIDUAL can never land here):
  *    - QUANTITY_TRACKED with `0 < checkedOutQuantity < bookedQuantity` OR
- *      `0 < dispositionedQuantity < bookedQuantity` (mid-flight).
+ *      `0 < dispositionedQuantity < bookedQuantity` (mid-flight: some units
+ *      out but not all, or some back but not all). A pool with every unit out
+ *      and some back is Partial, as its row badge says.
  * 4. **Booked**: anything else (reserved, nothing out yet).
  *
  * In unit mode (`countKitsAsSingleUnit`), each standalone asset is one item
@@ -629,7 +631,7 @@ export function calculateBookingLifecycleProgress({
       return D > 0 ? "partial" : "checkedOut";
     }
     if (B > 0 && D >= B) return "returned";
-    if (B > 0 && C >= B && D < B) return "checkedOut";
+    if (B > 0 && C >= B && D === 0) return "checkedOut";
     if ((C > 0 && C < B) || (D > 0 && D < B)) return "partial";
     return "booked";
   };
