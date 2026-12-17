@@ -165,6 +165,7 @@ export async function action({ request }: ActionFunctionArgs) {
       organizationId,
       hints,
       userId: user.id,
+      access,
       seesAllBookings: access.bookings.seeAll,
       // The phone's one tap keeps the stored dates: no early-start adjustment,
       // and an expired reservation goes out as overdue (see the route doc).

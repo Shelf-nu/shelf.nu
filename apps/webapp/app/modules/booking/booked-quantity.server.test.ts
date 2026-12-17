@@ -42,7 +42,9 @@ import {
 
 /** The transaction client the service is handed; reset per test. */
 const tx = {
-  // The booking row lock (`SELECT status ... FOR UPDATE`).
+  // why: the booking row lock (`SELECT status, "from", "to" ... FOR UPDATE`)
+  // and the write rule re-read under it are raw queries; one row answers
+  // both with the booking's status, window and creator.
   $queryRaw: vi.fn(),
   bookingAsset: { findUnique: vi.fn(), update: vi.fn() },
   bookingAssetSource: { findMany: vi.fn() },
@@ -111,6 +113,7 @@ const SCOPE = {
   bookingId: "booking-1",
   organizationId: "org-1",
   actorUserId: "user-1",
+  actorAccess: ADMIN_ACCESS,
 };
 
 /** The booking's window as the booking lock reads it, unless a case moves it. */
@@ -164,7 +167,9 @@ function slicesHold(rows: Record<string, HeldSlice | null>) {
  * statement ({@link WINDOW} unless a case moves it).
  */
 function bookingIs(status: string, window = WINDOW) {
-  tx.$queryRaw.mockResolvedValue([{ status, ...window }]);
+  // The window lock reads status and dates; the write rule reads the creator
+  // (the acting member) from the same row.
+  tx.$queryRaw.mockResolvedValue([{ status, ...window, creatorId: "user-1" }]);
 }
 
 /** A source row as the service reads it. */
@@ -256,6 +261,53 @@ describe("setStandaloneBookedQuantities", () => {
     ).toBeLessThan(
       vi.mocked(lockAssetForQuantityUpdate).mock.invocationCallOrder[0]
     );
+  });
+
+  it("refuses a booking that became someone else's draft before the lock", async () => {
+    slicesHold({ "slice-a": { quantity: 2 } });
+    tx.$queryRaw.mockResolvedValue([
+      { status: "DRAFT", ...WINDOW, creatorId: "someone-else" },
+    ]);
+
+    await expect(
+      setStandaloneBookedQuantities({ ...SCOPE, changes: [change("a", 5)] })
+    ).rejects.toMatchObject({ status: 403 });
+    expect(tx.bookingAsset.update).not.toHaveBeenCalled();
+  });
+
+  it("refuses a restricted member who no longer holds the booking under the lock", async () => {
+    slicesHold({ "slice-a": { quantity: 2 } });
+    tx.$queryRaw.mockResolvedValue([
+      {
+        status: "RESERVED",
+        ...WINDOW,
+        creatorId: "someone-else",
+        custodianUserId: "someone-else",
+      },
+    ]);
+
+    await expect(
+      setStandaloneBookedQuantities({
+        ...SCOPE,
+        actorAccess: accessFor([OrganizationRoles.BASE]),
+        changes: [change("a", 5)],
+      })
+    ).rejects.toMatchObject({ status: 403 });
+    expect(tx.bookingAsset.update).not.toHaveBeenCalled();
+  });
+
+  it("lets the creator change their own draft", async () => {
+    slicesHold({ "slice-a": { quantity: 2 } });
+    tx.$queryRaw.mockResolvedValue([
+      { status: "DRAFT", ...WINDOW, creatorId: "user-1" },
+    ]);
+
+    await setStandaloneBookedQuantities({
+      ...SCOPE,
+      changes: [change("a", 5)],
+    });
+
+    expect(tx.bookingAsset.update).toHaveBeenCalledTimes(1);
   });
 
   it("measures against the amount read under the lock, not a caller snapshot", async () => {

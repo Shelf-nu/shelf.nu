@@ -16,7 +16,7 @@
  * Re-runs its seeding effect when the booking ID or session status
  * changes, or when the expected-asset list's significant fields
  * (asset and slice identity, qty-tracked `remaining`, `logged`,
- * `booked`, `unitsOut`, `alreadyCheckedIn`) change, so a loader refresh
+ * `booked`, `alreadyCheckedIn`) change, so a loader refresh
  * after the operator submits a session (with the drawer still mounted)
  * re-syncs the atoms. The slice id (`bookingAssetId`) is part of the
  * signature because the drawer keys every slice lookup by it.
@@ -116,7 +116,7 @@ export function useBookingCheckinSessionInitialization(
    * Stable signature of the fields that meaningfully affect the
    * expected-asset list. Used as a dependency so the second effect
    * re-seeds `bookingExpectedAssetsAtom` when a loader refresh
-   * returns updated `remaining`/`logged`/`unitsOut` counts, but NOT on every
+   * returns updated `remaining`/`logged` counts, but NOT on every
    * render (which would be the case if we depended on
    * `expectedAssets` directly, since Remix gives us a new array
    * reference on each loader call).
@@ -140,7 +140,6 @@ export function useBookingCheckinSessionInitialization(
                 b: asset.booked,
                 l: asset.logged,
                 r: asset.remaining,
-                o: asset.unitsOut ?? null,
                 ct: asset.consumptionType,
                 ki: asset.kitId ?? null,
               }

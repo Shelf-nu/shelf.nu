@@ -74,7 +74,7 @@ vi.mock("~/modules/location/descendants.server", () => ({
 }));
 
 vi.mock("~/modules/booking/service.server", () => ({
-  getDetailedPartialCheckinData: vi.fn(),
+  getPartialCheckinDetails: vi.fn(),
   updateBookingAssets: vi.fn(),
   removeAssets: vi.fn(),
   // Loader-only — used by the F2 loader tests below.
@@ -240,10 +240,7 @@ describe("manage-assets route validation", () => {
 
     vi.mocked(userService.getUserByID).mockResolvedValue(mockUser);
     vi.mocked(db.booking.findUniqueOrThrow).mockResolvedValue(mockBooking);
-    vi.mocked(bookingService.getDetailedPartialCheckinData).mockResolvedValue({
-      checkedInAssetIds: [],
-      partialCheckinDetails: {},
-    });
+    vi.mocked(bookingService.getPartialCheckinDetails).mockResolvedValue({});
     vi.mocked(bookingService.updateBookingAssets).mockResolvedValue({
       id: "booking123",
       name: "Test Booking",
@@ -374,11 +371,8 @@ describe("manage-assets route validation", () => {
       });
 
       vi.mocked(db.asset.findMany).mockResolvedValue(mockAssets);
-      vi.mocked(bookingService.getDetailedPartialCheckinData).mockResolvedValue(
-        {
-          checkedInAssetIds: ["asset3"],
-          partialCheckinDetails: mockPartialCheckinDetails,
-        }
+      vi.mocked(bookingService.getPartialCheckinDetails).mockResolvedValue(
+        mockPartialCheckinDetails
       );
 
       // Mock that asset is partially checked in (available for other bookings)
@@ -697,11 +691,8 @@ describe("manage-assets route validation", () => {
       });
 
       vi.mocked(db.asset.findMany).mockResolvedValue(mockAssets);
-      vi.mocked(bookingService.getDetailedPartialCheckinData).mockResolvedValue(
-        {
-          checkedInAssetIds: ["asset3"],
-          partialCheckinDetails: mockPartialCheckinDetails,
-        }
+      vi.mocked(bookingService.getPartialCheckinDetails).mockResolvedValue(
+        mockPartialCheckinDetails
       );
       vi.mocked(bookingAssets.isAssetPartiallyCheckedIn).mockReturnValue(true);
 
@@ -832,6 +823,9 @@ describe("manage-assets route validation", () => {
         lastName: "Doe",
         displayName: null,
         userId: "user123",
+        access: expect.objectContaining({
+          bookings: expect.objectContaining({ writeAll: true }),
+        }),
         organizationId: "org123",
       });
     });
@@ -2200,10 +2194,7 @@ describe("manage-assets: include assets from child locations", () => {
       lastName: "Doe",
       displayName: null,
     } as any);
-    vi.mocked(bookingService.getDetailedPartialCheckinData).mockResolvedValue({
-      checkedInAssetIds: [],
-      partialCheckinDetails: {},
-    });
+    vi.mocked(bookingService.getPartialCheckinDetails).mockResolvedValue({});
   });
 
   /** Makes the loader and the action read `query` as the request URL. */

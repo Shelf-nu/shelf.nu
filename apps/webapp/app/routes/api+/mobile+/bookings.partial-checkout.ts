@@ -179,6 +179,7 @@ export async function action({ request }: ActionFunctionArgs) {
       assetIds,
       checkouts,
       userId: user.id,
+      access,
       hints,
       // The phone keeps the stored dates: an expired reservation's first scan
       // goes out as overdue, since the app has no reschedule prompt (see

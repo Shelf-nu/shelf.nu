@@ -188,6 +188,7 @@ export async function action({ request }: ActionFunctionArgs) {
       bookingId,
       organizationId,
       userId: user.id,
+      access,
       assetIds,
       kitIds,
       hints,

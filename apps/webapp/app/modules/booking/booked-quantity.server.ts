@@ -24,7 +24,11 @@ import {
 } from "./sources/booking-sources.server";
 import type { BookingSourcesInput } from "./sources/sources-input";
 import type { Window } from "./sources/types";
-import { lockBookingWithWindow, touchBookingVersion } from "./utils.server";
+import {
+  assertCanWriteBookingUnderLock,
+  lockBookingWithWindow,
+  touchBookingVersion,
+} from "./utils.server";
 
 /**
  * Booked Quantity Service
@@ -102,7 +106,12 @@ type BookingScope = {
    * Who makes the change. Raising an amount on an approved request clears
    * its approval unless this member may approve (`applyRequestGrowthRule`).
    */
-  actorUserId: string | null;
+  actorUserId: string;
+  /**
+   * The actor's access: under the booking lock, a member without
+   * `bookings.writeAll` must still have created or hold the booking.
+   */
+  actorAccess: Pick<RoleAccess, "bookings">;
 };
 
 /** What a change did, for the activity notes. */
@@ -288,6 +297,7 @@ async function applyChangesUnderBookingLock(
     bookingId,
     organizationId,
     actorUserId,
+    actorAccess,
     lockedWindow,
     changes,
     bookingStatus,
@@ -307,6 +317,15 @@ async function applyChangesUnderBookingLock(
   // the same, keeping the booking-then-assets order a check-out takes.
   if (changes.length > 0) {
     await touchBookingVersion(tx, { bookingId, organizationId });
+    // The write rule, decided under that lock: the caller's own check ran
+    // before this transaction, and the booking's status or custodian may
+    // have changed since.
+    await assertCanWriteBookingUnderLock(tx, {
+      bookingId,
+      organizationId,
+      userId: actorUserId,
+      access: actorAccess,
+    });
   }
   const ordered = [...changes].sort((a, b) =>
     a.assetId.localeCompare(b.assetId)
@@ -646,7 +665,8 @@ async function applySourcesUnderBookingLock(
  * shares it: COMPLETE, CANCELLED and ARCHIVED bookings refuse every change,
  * and callers held to DRAFT may only change a DRAFT booking.
  *
- * @param args.access - The caller's role access
+ * @param args.access - The caller's role access; also decides, under the
+ *   booking lock, whether the caller must have created or hold the booking
  * @param args.sources - Optional sources change
  * @returns the quantity the slice held before the change, read under the
  *   lock, and whether the sources changed
@@ -661,7 +681,7 @@ export async function setStandaloneBookedQuantity({
   sources,
   access,
   ...change
-}: BookingScope &
+}: Omit<BookingScope, "actorAccess"> &
   BookedQuantityChange & {
     sources?: SourcesRequest;
     access: RoleAccess;
@@ -691,6 +711,8 @@ export async function setStandaloneBookedQuantity({
       bookingId,
       organizationId,
       actorUserId,
+      // The caller's role access is also the write rule's input.
+      actorAccess: access,
       lockedWindow,
       changes: [change],
       bookingStatus,

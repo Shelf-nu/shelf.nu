@@ -244,7 +244,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
      * with its own Booked/Returned/Consumed/Lost/Remaining tooltip.
      */
     const {
-      checkedOutByBookingAsset: sentOnTripByBookingAssetId,
+      checkedOutByBookingAsset: checkedOutByBookingAssetId,
       dispositionedByBookingAsset: loggedByBookingAssetId,
       breakdownByBookingAsset: breakdownByBookingAssetId,
     } = computeBookingSliceUnitCounts({
@@ -255,15 +255,15 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
 
     /**
      * Shape consumed by `partial-checkin-drawer.tsx`:
-     *   { [bookingAssetId]: { booked, logged, remaining, unitsOut, consumptionType } }
-     * `remaining` (booked minus logged) also counts units that never left;
-     * `unitsOut` is what the slice still has off the shelf on its current
-     * trip: the units it sent on that trip minus the units logged against
-     * it. The server holds a check-in naming the slice to `unitsOut`, so the
-     * drawer reads it to pick the slice a bare scan targets and to seed the
-     * quantity it returns. `consumptionType` lets the drawer pick between
-     * "Returned" (TWO_WAY) and "Consumed" (ONE_WAY) as the primary input
-     * label.
+     *   { [bookingAssetId]: { booked, logged, remaining, out, consumptionType } }
+     * `remaining` is what the slice still has to reconcile (booked minus
+     * logged), and decides whether the drawer lists it as pending. `out` is
+     * the units it has out right now (checked out minus logged): the most a
+     * check-in may claim on it, so the drawer seeds and caps its inputs with
+     * it, the same bound the server enforces. The two differ on a slice
+     * checked out in part.
+     * `consumptionType` lets the drawer pick between "Returned" (TWO_WAY)
+     * and "Consumed" (ONE_WAY) as the primary input label.
      */
     const qtyRemainingByBookingAssetId: Record<
       string,
@@ -271,7 +271,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         booked: number;
         logged: number;
         remaining: number;
-        unitsOut: number;
+        out: number;
         consumptionType: "ONE_WAY" | "TWO_WAY" | null;
       }
     > = {};
@@ -282,7 +282,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
      * validation, "all units of this asset still pending" checks).
      * For QUANTITY_TRACKED assets with multiple slices, `booked` and
      * `logged` are summed across rows; `remaining` is the asset's
-     * total outstanding. The new per-bookingAssetId map below is the
+     * total outstanding, and `out` its units out across its slices. The new per-bookingAssetId map below is the
      * source of truth for per-row UI.
      */
     const qtyRemainingByAssetId: Record<
@@ -291,6 +291,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         booked: number;
         logged: number;
         remaining: number;
+        out: number;
         consumptionType: "ONE_WAY" | "TWO_WAY" | null;
       }
     > = {};
@@ -298,14 +299,15 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     for (const ba of qtyTrackedAssets) {
       const booked = ba.quantity ?? 0;
       const logged = loggedByBookingAssetId.get(ba.id) ?? 0;
+      const out = Math.max(
+        0,
+        (checkedOutByBookingAssetId.get(ba.id) ?? 0) - logged
+      );
       qtyRemainingByBookingAssetId[ba.id] = {
         booked,
         logged,
         remaining: Math.max(0, booked - logged),
-        unitsOut: Math.max(
-          0,
-          (sentOnTripByBookingAssetId.get(ba.id) ?? 0) - logged
-        ),
+        out,
         consumptionType:
           (ba.asset.consumptionType as "ONE_WAY" | "TWO_WAY" | null) ?? null,
       };
@@ -314,12 +316,14 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         booked: 0,
         logged: 0,
         remaining: 0,
+        out: 0,
         consumptionType:
           (ba.asset.consumptionType as "ONE_WAY" | "TWO_WAY" | null) ?? null,
       };
       aggregate.booked += booked;
       aggregate.logged += logged;
       aggregate.remaining = Math.max(0, aggregate.booked - aggregate.logged);
+      aggregate.out += out;
       qtyRemainingByAssetId[ba.assetId] = aggregate;
     }
 
@@ -416,7 +420,6 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
             booked,
             logged,
             remaining,
-            unitsOut: qty?.unitsOut ?? 0,
             breakdown: breakdownByBookingAssetId.get(ba.id) ?? {
               returned: 0,
               consumed: 0,

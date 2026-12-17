@@ -92,25 +92,25 @@ import {
   bookingSavedCheck,
   ScanSubmitFailureAlert,
 } from "../scan-submit-failure-alert";
-import {
-  activateCheckinQtySlices,
-  bareQtyScansWithNothingOut,
-  buildCheckinQtyBlockers,
-  canCheckInSlice,
-  checkinAssetIdsToSubmit,
-  pinAssetScanSlices,
-  type SliceIdByScanKey,
-} from "./checkin-qty-slices";
+import { buildPartialCheckinBlockers } from "./partial-checkin-blockers";
 import {
   isFinalScannerCheckin,
   parseDispositionState,
 } from "./partial-checkin-final";
+import {
+  hasUnitsOut,
+  isInCheckinBatch,
+  isKitMemberCheckedIn,
+  isKitMemberOnBooking,
+  poolIdsWithNothingOut,
+  resolveScannedPoolSlice,
+} from "./partial-checkin-pools";
+import type { OutByBookingAssetId } from "./partial-checkin-pools";
 import { PendingItemsList } from "./pending-items-list";
 import {
   findAssetScansCoveredByKits,
   isOutOfServiceNotArchived,
   kitsOf,
-  returnableUnitsOfSlice,
   sliceKitIdsByAssetId,
 } from "./scan-blocker-helpers";
 
@@ -175,7 +175,7 @@ type QtyDispositionState = {
   damaged: string;
 };
 
-/** Keyed by `bookingAssetId` (the slice), not `asset.id` — Polish-7b. */
+/** Keyed by `bookingAssetId` (the slice), not `asset.id`. */
 type DispositionMap = Record<string, QtyDispositionState>;
 
 /**
@@ -191,9 +191,10 @@ type DispositionContextValue = {
   /** Map of bookingAssetId → per-slice disposition state. */
   dispositions: DispositionMap;
   /**
-   * Per-slice `remaining` + `consumptionType` coming from the loader,
-   * keyed by `bookingAssetId`. Empty when the booking has no qty-tracked
-   * assets.
+   * Per-slice counts from the loader, keyed by `bookingAssetId`. Empty when
+   * the booking has no qty-tracked assets. `remaining` is what the slice
+   * still has to reconcile; `out` is the units it has out right now, the
+   * most a check-in may claim on it, which seeds and caps the inputs.
    */
   qtyRemainingByBookingAssetId: Record<
     string,
@@ -201,11 +202,7 @@ type DispositionContextValue = {
       booked: number;
       logged: number;
       remaining: number;
-      /**
-       * Units the slice still has out on its current trip. `remaining`
-       * also counts units that never left; a return is held to these.
-       */
-      unitsOut?: number;
+      out: number;
       consumptionType: "ONE_WAY" | "TWO_WAY" | null;
     }
   >;
@@ -214,11 +211,6 @@ type DispositionContextValue = {
     field: keyof QtyDispositionState,
     value: string
   ) => void;
-  /**
-   * The slice each scanned asset row reaches, by scanned-item key. The row
-   * and the submission both read this one map, so they always agree.
-   */
-  sliceIdByScanKey: SliceIdByScanKey;
   /**
    * When set to a bookingAssetId, the corresponding
    * {@link QuantityDispositionBlock} auto-focuses its primary input and
@@ -303,14 +295,46 @@ type IndividualExpectedAsset = Extract<
 
 /**
  * Derive the asset id for a scanned item. Both real scans and synthetic
- * quick-checkin entries carry `data.id` (the synthetic entry's suffix is
- * now a BookingAsset id, not an asset id — Polish-7b — so we always read
- * `data.id` rather than slicing the key).
+ * quick-checkin entries carry `data.id`. A synthetic entry's key suffix is
+ * a BookingAsset id, not an asset id, so read `data.id` rather than slicing
+ * the key.
  */
 function assetIdForScannedKey(item: {
   data?: { id?: string } | null | undefined;
 }): string | undefined {
   return item?.data?.id;
+}
+
+/**
+ * Resolve the `BookingAsset` slice id a scanned item targets.
+ *
+ * - Synthetic quick-checkin entry: the key suffix IS the bookingAssetId
+ *   (also mirrored on `data.bookingAssetId`).
+ * - Real qty scan: the slice {@link resolveScannedPoolSlice} picks, one with
+ *   units out first. For a single-slice asset that is its one slice.
+ *
+ * Returns `undefined` for INDIVIDUAL assets (they don't carry per-slice
+ * dispositions) and for qty assets with nothing left to reconcile.
+ */
+function bookingAssetIdForScannedItem(
+  key: string,
+  item: {
+    data?: { id?: string; bookingAssetId?: string } | null | undefined;
+  },
+  expectedAssets: BookingExpectedAsset[],
+  outByBookingAssetId: OutByBookingAssetId
+): string | undefined {
+  if (key.startsWith(QUICK_CHECKIN_QR_PREFIX)) {
+    return key.slice(QUICK_CHECKIN_QR_PREFIX.length);
+  }
+  if (item?.data?.bookingAssetId) return item.data.bookingAssetId;
+  const assetId = item?.data?.id;
+  if (!assetId) return undefined;
+  return resolveScannedPoolSlice({
+    assetId,
+    expectedAssets,
+    outByBookingAssetId,
+  });
 }
 
 /**
@@ -372,10 +396,10 @@ export default function PartialCheckinDrawer({
   );
 
   /**
-   * Per-slice disposition state. Keyed by `bookingAssetId` (Polish-7b).
-   * Populated on-demand when a qty-tracked slice is scanned / quick-checked
-   * (see effect below). Primary defaults to the remaining count so the
-   * happy-path is "scan and submit".
+   * Per-slice disposition state, keyed by `bookingAssetId`. Populated when
+   * a qty-tracked slice is scanned or quick-checked (see effect below).
+   * Primary defaults to the slice's units out, so the happy path is "scan
+   * and submit".
    */
   const [dispositions, setDispositions] = useState<DispositionMap>({});
 
@@ -425,16 +449,16 @@ export default function PartialCheckinDrawer({
    * CHECKED_OUT to be eligible (a still-Booked asset was never
    * scanned out, so it can't be checked in).
    *
-   * QUANTITY_TRACKED assets: gate on remaining units, NOT
+   * QUANTITY_TRACKED assets: gate on units out, NOT
    * `asset.status`. A QT asset reached via progressive partial
    * checkouts may sit at any unit-level state (partially-out,
    * fully-out, even refreshed-to-zero by an earlier check-in). The
    * authoritative signal is "are there units still outstanding to
-   * check back in?" — i.e. `qtyRemainingByAssetId[asset.id].remaining > 0`.
+   * check back in?", i.e. `qtyRemainingByAssetId[asset.id].out > 0`.
    *
    * Defensive fallback: when the loader didn't ship
-   * `qtyRemainingByAssetId` (legacy / pre-Wave-B tests), fall back
-   * to the binary gate so existing component tests keep passing.
+   * an entry for the asset (an individual asset), fall back to the binary
+   * gate.
    *
    * Accepts the narrowest shape both scanned-asset payloads
    * (standalone `AssetFromQr` and kit-member `assetKits[*].asset`)
@@ -449,27 +473,10 @@ export default function PartialCheckinDrawer({
     }
     const qtyInfo = qtyRemainingByAssetId?.[a.id];
     if (qtyInfo) {
-      return qtyInfo.remaining > 0;
+      return qtyInfo.out > 0;
     }
     return a.status === AssetStatus.CHECKED_OUT;
   };
-
-  // Only assets that have units still outstanding (QT) or were
-  // actually checked out (INDIVIDUAL) can be checked in. This excludes
-  // still-Booked / fully-reconciled assets from the submit payload —
-  // they are surfaced to the user via a blocker instead (progressive
-  // checkout guard).
-  const checkableAssetIds = Array.from(
-    new Set([
-      ...assets.filter(isAssetCheckable).map((a) => a.id),
-      ...kits.flatMap((k) =>
-        k.assetKits
-          .map((ak) => ak.asset)
-          .filter(isAssetCheckable)
-          .map((a) => a.id)
-      ),
-    ])
-  );
 
   /**
    * Slices the operator checked "without scanning": their entry sits under a
@@ -500,63 +507,96 @@ export default function PartialCheckinDrawer({
   }, [expectedAssets]);
 
   /**
-   * The slice each scanned asset row reaches. A bare pool scan stays on the
-   * slice it first resolved to across loader refreshes, so the ref carries
-   * the previous answer into the next one (see {@link pinAssetScanSlices}).
-   * The function is pure and idempotent, so a render React discards leaves
-   * a pin that is still right for its inputs.
-   */
-  const slicePinsRef = useRef<SliceIdByScanKey>({});
-  const sliceIdByScanKey = useMemo(() => {
-    const next = pinAssetScanSlices({
-      items,
-      expectedAssets,
-      previousPins: slicePinsRef.current,
-    });
-    slicePinsRef.current = next;
-    return next;
-  }, [items, expectedAssets]);
-
-  /**
-   * Bare pool scans that reach no slice: nothing of that asset is out on this
-   * trip. They raise `qty-nothing-out-on-trip`.
-   */
-  const nothingOutScans = useMemo(
-    () =>
-      bareQtyScansWithNothingOut({ items, expectedAssets, sliceIdByScanKey }),
-    [items, expectedAssets, sliceIdByScanKey]
-  );
-
-  /**
-   * Activation set: the `bookingAssetId`s of qty-tracked slices put in play
-   * this session, by an asset row (scan or "Check in without scanning") or a
-   * scanned kit covering its slices. Only slices with units out qualify.
-   * `qrIdByBookingAssetId` lets blockers map a slice back to the scanned-item
-   * key that activated it.
+   * Activation set: the `bookingAssetId`s of qty-tracked SLICES put in
+   * play this session, via a real scan resolved to a slice with units out,
+   * a quick-checkin synthetic entry (keyed by the slice), or a scanned kit
+   * covering a kit-driven slice. Only slices
+   * with units out (`out > 0`) qualify. `qrIdByBookingAssetId` lets blockers map
+   * a slice back to the scanned-item key that activated it.
    */
   const { activatedQtyBookingAssetIds, qrIdByBookingAssetId } = useMemo(() => {
-    const { activated, qrIdByBookingAssetId: qrIdByBaId } =
-      activateCheckinQtySlices({
-        items,
-        expectedAssets,
-        sliceIdByScanKey,
-        qtyInfoByBookingAssetId: qtyRemainingByBookingAssetId ?? {},
-      });
+    const activated = new Set<string>();
+    const qrIdByBaId = new Map<string, string>();
+    const activate = (baId: string | undefined, qrId: string) => {
+      if (!baId) return;
+      const info = qtyRemainingByBookingAssetId?.[baId];
+      if (!info || info.out <= 0) return;
+      activated.add(baId);
+      if (!qrIdByBaId.has(baId)) qrIdByBaId.set(baId, qrId);
+    };
+
+    for (const [qrId, item] of Object.entries(items)) {
+      if (!item || item.error) continue;
+      if (item.type === "asset") {
+        activate(
+          bookingAssetIdForScannedItem(
+            qrId,
+            item,
+            expectedAssets,
+            qtyRemainingByBookingAssetId ?? {}
+          ),
+          qrId
+        );
+        continue;
+      }
+      // A scanned kit covers its members: activate each kit-driven qty
+      // slice whose own `kitId` matches the scanned kit. The kit payload
+      // exposes `assetKits` (not a flat `assets` list), but the per-slice
+      // `kitId` from the loader is the authoritative link — so we match on
+      // that alone rather than the kit's member-id list.
+      if (item.type === "kit" && item.data) {
+        const kitId = (item.data as { id?: string }).id;
+        if (kitId) {
+          for (const a of expectedAssets) {
+            if (a.kind === "QUANTITY_TRACKED" && a.kitId === kitId) {
+              activate(a.bookingAssetId, qrId);
+            }
+          }
+        }
+      }
+    }
     return {
       activatedQtyBookingAssetIds: activated,
       qrIdByBookingAssetId: qrIdByBaId,
     };
-  }, [items, expectedAssets, sliceIdByScanKey, qtyRemainingByBookingAssetId]);
+  }, [items, expectedAssets, qtyRemainingByBookingAssetId]);
 
-  /**
-   * The asset ids this check-in submits: a pool asset goes only through a
-   * slice with units out on this trip (see {@link checkinAssetIdsToSubmit}).
-   */
-  const assetIdsForCheckin = checkinAssetIdsToSubmit({
-    checkableAssetIds,
-    activatedQtyBookingAssetIds,
-    expectedAssets,
-  });
+  // Only assets that have units out (QT) or were actually checked out
+  // (INDIVIDUAL) can be checked in. Still-Booked and fully reconciled assets
+  // stay out of the submit payload; a blocker tells the operator why
+  // (progressive checkout guard). A pool goes in only through a slice in
+  // play ({@link isInCheckinBatch}), so its bare id never returns units of a
+  // slice nobody scanned or picked.
+  const assetIdsForCheckin = Array.from(
+    new Set([
+      ...assets
+        .filter(
+          (a) =>
+            isAssetCheckable(a) &&
+            isInCheckinBatch({
+              assetId: a.id,
+              expectedAssets,
+              activatedBookingAssetIds: activatedQtyBookingAssetIds,
+            })
+        )
+        .map((a) => a.id),
+      ...kits.flatMap((k) =>
+        k.assetKits
+          .map((ak) => ak.asset)
+          .filter(
+            (a) =>
+              isAssetCheckable(a) &&
+              isInCheckinBatch({
+                assetId: a.id,
+                kitId: k.id,
+                expectedAssets,
+                activatedBookingAssetIds: activatedQtyBookingAssetIds,
+              })
+          )
+          .map((a) => a.id)
+      ),
+    ])
+  );
 
   /**
    * Keep the disposition map in sync with the current activation set:
@@ -564,9 +604,8 @@ export default function PartialCheckinDrawer({
    * 1. Drop entries for slices no longer activated (the user removed the
    *    scan via the trash icon) so a re-scan doesn't restore stale typed
    *    values.
-   * 2. Seed newly-activated slices with the units they can bring back
-   *    ({@link returnableUnitsOfSlice}: remaining, capped by the units out)
-   *    so the happy-path is "scan and submit". Existing entries are preserved so
+   * 2. Seed newly-activated slices with their units out so the
+   *    happy-path is "scan and submit". Existing entries are preserved so
    *    typing isn't lost as other scans arrive.
    *
    * Returns the previous reference when nothing changed to avoid
@@ -592,7 +631,7 @@ export default function PartialCheckinDrawer({
         next = {
           ...next,
           [baId]: {
-            primary: String(returnableUnitsOfSlice(info)),
+            primary: String(info.out),
             returned: "",
             lost: "",
             damaged: "",
@@ -629,12 +668,12 @@ export default function PartialCheckinDrawer({
     .filter((asset) => !bookingAssetIds.has(asset.id))
     .map((a) => a.id);
 
-  // Assets that are already checked in for this booking
+  // Assets fully checked in on this booking. A pool sent out again after a
+  // full return is not among them, so its units can come back again.
   const alreadyCheckedInAssets = assets
     .filter(
       (asset) =>
-        bookingAssetIds.has(asset.id) &&
-        isAssetPartiallyCheckedIn(asset, partialCheckinDetails, booking.status)
+        bookingAssetIds.has(asset.id) && checkedInAssetIds.has(asset.id)
     )
     .map((a) => a.id);
 
@@ -652,7 +691,7 @@ export default function PartialCheckinDrawer({
    * INDIVIDUAL: flag when `asset.status !== CHECKED_OUT` — never
    * scanned out, so can't be checked in.
    *
-   * QUANTITY_TRACKED: flag when `qtyRemainingByAssetId[id].remaining <= 0`
+   * QUANTITY_TRACKED: flag when `qtyRemainingByAssetId[id].out <= 0`
    * AND no partial-checkin record exists. Crucially, do NOT consult
    * `asset.status` for QT assets: a partially-out QT asset (e.g. 30
    * of 50 units out) the user wants to top-off-check-in might still
@@ -660,7 +699,7 @@ export default function PartialCheckinDrawer({
    * units outstanding, and the binary check would wrongly block it.
    *
    * Defensive fallback: when `qtyRemainingByAssetId` is absent
-   * (legacy / pre-Wave-B tests), fall back to the binary gate.
+   * (a booking with no qty-tracked assets), fall back to the binary gate.
    */
   const isAssetNeverCheckedOut = (asset: {
     id: string;
@@ -671,7 +710,7 @@ export default function PartialCheckinDrawer({
       return false;
     const qtyInfo = qtyRemainingByAssetId?.[asset.id];
     if (qtyInfo) {
-      return qtyInfo.remaining <= 0;
+      return qtyInfo.out <= 0;
     }
     return asset.status !== AssetStatus.CHECKED_OUT;
   };
@@ -711,10 +750,20 @@ export default function PartialCheckinDrawer({
   // Note: In partial check-in context, we allow individual kit assets to be checked in
   // so we don't create blockers for assets that are part of kits
 
-  // Kit blockers - kits not in this booking
+  // Kits with no member on this booking for them. A pool member counts only
+  // through the kit's own slice, so a kit whose pool is booked loose is not
+  // on the booking: scanning it checks nothing in.
   const kitsNotInBooking = kits
     .filter(
-      (kit) => !kit.assetKits.some((ak) => bookingAssetIds.has(ak.asset.id))
+      (kit) =>
+        !kit.assetKits.some((ak) =>
+          isKitMemberOnBooking({
+            assetId: ak.asset.id,
+            kitId: kit.id,
+            bookingAssetIds,
+            expectedAssets,
+          })
+        )
     )
     .map((kit) => kit.id);
 
@@ -725,23 +774,33 @@ export default function PartialCheckinDrawer({
     })
     .map(([qrId]) => qrId);
 
-  // Kits that are already checked in for this booking (ALL kit assets in booking are checked in)
+  // Kits already checked in on this booking: every member on the booking is
+  // checked in for this kit. A pool member is judged by the kit's own slice of
+  // it, so a kit whose units are back stays blocked while the pool's loose
+  // slice is still out.
   const alreadyCheckedInKits = kits
     .filter((kit) => {
-      // Get kit assets that are in this booking
       const kitAssetsInBooking = kit.assetKits
         .map((ak) => ak.asset)
-        .filter((asset) => bookingAssetIds.has(asset.id));
+        .filter((asset) =>
+          isKitMemberOnBooking({
+            assetId: asset.id,
+            kitId: kit.id,
+            bookingAssetIds,
+            expectedAssets,
+          })
+        );
 
-      // Kit is considered already checked in only if ALL its assets in booking are checked in
       return (
         kitAssetsInBooking.length > 0 &&
         kitAssetsInBooking.every((asset) =>
-          isAssetPartiallyCheckedIn(
-            asset,
-            partialCheckinDetails,
-            booking.status
-          )
+          isKitMemberCheckedIn({
+            assetId: asset.id,
+            kitId: kit.id,
+            checkedInAssetIds,
+            expectedAssets,
+            outByBookingAssetId: qtyRemainingByBookingAssetId ?? {},
+          })
         )
       );
     })
@@ -773,104 +832,102 @@ export default function PartialCheckinDrawer({
     )
     .map(([qrId]) => qrId);
 
-  // Nothing typed for an activated slice, or more than it has out.
-  const { blockerConfigs: qtyBlockerConfigs } = buildCheckinQtyBlockers({
-    activatedQtyBookingAssetIds,
-    qrIdByBookingAssetId,
-    dispositions,
-    qtyInfoByBookingAssetId: qtyRemainingByBookingAssetId ?? {},
-    nothingOutScanQrIds: nothingOutScans.qrIds,
+  /**
+   * Phase 3c: qty-tracked assets that were scanned but have zero
+   * disposition entered across all inputs (primary + lost + damaged).
+   * Blocks submission — matches the existing "you must do something with
+   * this" pattern of other blockers. Resolvable either by entering a
+   * value or removing the scan.
+   */
+  // Keyed by `bookingAssetId`: one entry per activated slice with no
+  // disposition entered. Mapped back to the scanned-item qrId for
+  // resolution via `qrIdByBookingAssetId`.
+  const zeroDispositionQtyIds = [...activatedQtyBookingAssetIds].filter(
+    (baId) => {
+      const parsed = parseDispositionState(dispositions[baId]);
+      // Include `returned` — a ONE_WAY asset with only a Returned
+      // entry is non-zero, even if the primary (Consumed) is 0.
+      return (
+        parsed.primary + parsed.returned + parsed.lost + parsed.damaged === 0
+      );
+    }
+  );
+  const qrIdsOfZeroDispositionQty = zeroDispositionQtyIds
+    .map((baId) => qrIdByBookingAssetId.get(baId))
+    .filter((qrId): qrId is string => Boolean(qrId));
+
+  /**
+   * Also flag over-return: if the entered total exceeds the slice's
+   * units out, the server will reject the submission. Surface it
+   * client-side so the user can fix before hitting submit. Per-slice.
+   */
+  const overReturnQtyIds = [...activatedQtyBookingAssetIds].filter((baId) => {
+    const info = qtyRemainingByBookingAssetId?.[baId];
+    if (!info) return false;
+    const parsed = parseDispositionState(dispositions[baId]);
+    return (
+      parsed.primary + parsed.returned + parsed.lost + parsed.damaged > info.out
+    );
+  });
+  const qrIdsOfOverReturnQty = overReturnQtyIds
+    .map((baId) => qrIdByBookingAssetId.get(baId))
+    .filter((qrId): qrId is string => Boolean(qrId));
+
+  // Scanned pools with nothing out: every unit they sent is back.
+  const poolsWithNothingOutIds = poolIdsWithNothingOut({
+    scannedAssetIds: assets.map((a) => a.id),
+    bookingAssetIds,
+    checkedInAssetIds,
+    neverCheckedOutAssetIds: neverCheckedOutAssetIdSet,
+    outByAssetId: qtyRemainingByAssetId ?? {},
+  });
+  const poolsWithNothingOutIdSet = new Set(poolsWithNothingOutIds);
+  const qrIdsOfPoolsWithNothingOut = Object.entries(items)
+    .filter(
+      ([, item]) =>
+        item?.type === "asset" &&
+        poolsWithNothingOutIdSet.has((item?.data as { id?: string })?.id ?? "")
+    )
+    .map(([qrId]) => qrId);
+
+  const blockerConfigs = buildPartialCheckinBlockers({
+    assetIdsNotInBooking: assetsNotInBookingIds,
+    alreadyCheckedInAssets: {
+      ids: alreadyCheckedInAssets,
+      qrIds: qrIdsOfAlreadyCheckedInAssets,
+    },
+    neverCheckedOutAssets: {
+      ids: neverCheckedOutAssetIds,
+      qrIds: qrIdsOfNeverCheckedOutAssets,
+    },
+    poolsWithNothingOut: {
+      ids: poolsWithNothingOutIds,
+      qrIds: qrIdsOfPoolsWithNothingOut,
+    },
+    alreadyCheckedInKits: {
+      ids: alreadyCheckedInKits,
+      qrIds: qrIdsOfAlreadyCheckedInKits,
+    },
+    assetsCoveredByScannedKits: {
+      ids: redundantAssetIds,
+      qrIds: qrIdsOfRedundantAssets,
+    },
+    kitsNotInBooking: {
+      ids: kitsNotInBooking,
+      qrIds: qrIdsOfKitsNotInBooking,
+    },
+    invalidQrIds: errors.map(([qrId]) => qrId),
+    slicesWithNothingEntered: {
+      ids: zeroDispositionQtyIds,
+      qrIds: qrIdsOfZeroDispositionQty,
+    },
+    slicesOverUnitsOut: {
+      ids: overReturnQtyIds,
+      qrIds: qrIdsOfOverReturnQty,
+    },
+    removeAssetsFromList,
     removeItemsFromList,
   });
-
-  // Create blockers configuration
-  const blockerConfigs = [
-    {
-      condition: assetsNotInBookingIds.length > 0,
-      count: assetsNotInBookingIds.length,
-      message: (count: number) => (
-        <>
-          <strong>{`${count} asset${count > 1 ? "s are" : " is"}`}</strong> not
-          part of this booking.
-        </>
-      ),
-      onResolve: () => removeAssetsFromList(assetsNotInBookingIds),
-    },
-    {
-      condition: alreadyCheckedInAssets.length > 0,
-      count: alreadyCheckedInAssets.length,
-      message: (count: number) => (
-        <>
-          <strong>{`${count} asset${count > 1 ? "s have" : " has"}`}</strong>{" "}
-          already been checked in for this booking.
-        </>
-      ),
-      description: "These assets cannot be checked in again",
-      onResolve: () => removeItemsFromList(qrIdsOfAlreadyCheckedInAssets),
-    },
-    {
-      condition: neverCheckedOutAssetIds.length > 0,
-      count: neverCheckedOutAssetIds.length,
-      message: (count: number) => (
-        <>
-          <strong>{`${count} asset${
-            count > 1 ? "s haven't" : " hasn't"
-          }`}</strong>{" "}
-          been checked out yet and can't be checked in.
-        </>
-      ),
-      description:
-        "Only assets that were checked out can be checked back in. Check these out first.",
-      onResolve: () => removeItemsFromList(qrIdsOfNeverCheckedOutAssets),
-    },
-    {
-      condition: alreadyCheckedInKits.length > 0,
-      count: alreadyCheckedInKits.length,
-      message: (count: number) => (
-        <>
-          <strong>{`${count} kit${count > 1 ? "s have" : " has"}`}</strong>{" "}
-          already been checked in for this booking.
-        </>
-      ),
-      description: "All assets from these kits have already been checked in",
-      onResolve: () => removeItemsFromList(qrIdsOfAlreadyCheckedInKits),
-    },
-    {
-      condition: redundantAssetIds.length > 0,
-      count: redundantAssetIds.length,
-      message: (count: number) => (
-        <>
-          <strong>{`${count} asset${count > 1 ? "s are" : " is"}`}</strong>{" "}
-          already covered by scanned kit QR codes.
-        </>
-      ),
-      description: "Kit QR codes include all kit assets automatically",
-      onResolve: () => removeItemsFromList(qrIdsOfRedundantAssets),
-    },
-    {
-      condition: kitsNotInBooking.length > 0,
-      count: kitsNotInBooking.length,
-      message: (count: number) => (
-        <>
-          <strong>{`${count} kit${count > 1 ? "s are" : " is"} `}</strong> not
-          part of this booking.
-        </>
-      ),
-      onResolve: () => removeItemsFromList(qrIdsOfKitsNotInBooking),
-    },
-    {
-      condition: errors.length > 0,
-      count: errors.length,
-      message: (count: number) => (
-        <>
-          <strong>{`${count} QR code${count > 1 ? "s" : ""}`}</strong>{" "}
-          {count > 1 ? "are" : "is"} invalid.
-        </>
-      ),
-      onResolve: () => removeItemsFromList(errors.map(([qrId]) => qrId)),
-    },
-    ...qtyBlockerConfigs,
-  ];
 
   // Create blockers component
   const [hasBlockers, Blockers] = createBlockers({
@@ -893,7 +950,7 @@ export default function PartialCheckinDrawer({
         const isOneWay = info?.consumptionType === "ONE_WAY";
         /**
          * `bookingAssetId` lets the server attribute the disposition to the
-         * exact slice (Polish-7b). ONE_WAY: `primary` holds the Consumed
+         * exact slice. ONE_WAY: `primary` holds the Consumed
          * count; the `returned` shortfall input holds units returned to the
          * pool unused. TWO_WAY: `primary` is the Returned count.
          */
@@ -922,14 +979,12 @@ export default function PartialCheckinDrawer({
       qtyRemainingByBookingAssetId: qtyRemainingByBookingAssetId ?? {},
       updateField,
       recentlyAddedBookingAssetId,
-      sliceIdByScanKey,
     }),
     [
       dispositions,
       qtyRemainingByBookingAssetId,
       updateField,
       recentlyAddedBookingAssetId,
-      sliceIdByScanKey,
     ]
   );
 
@@ -981,10 +1036,9 @@ export default function PartialCheckinDrawer({
    * 2. scannedComplete     — INDIVIDUAL scans, or qty rows fully filled
    * 3. unexpectedScans     — scans whose asset id isn't on the booking
    * 4. pendingIndividuals  — expected INDIVIDUAL, not yet scanned
-   * 5. pendingQtyTracked: expected QTY_TRACKED with remaining > 0
+   * 5. pendingQtyTracked   — expected QTY_TRACKED with remaining > 0
    *                          (includes partially-reconciled; badge
-   *                          varies by `logged`). A slice with nothing
-   *                          out stays listed, its quick check-in off.
+   *                          varies by `logged`)
    * 6. alreadyReconciled   — INDIVIDUAL alreadyCheckedIn, or qty rows
    *                          with remaining === 0 (bottom, dimmed)
    *
@@ -1004,7 +1058,7 @@ export default function PartialCheckinDrawer({
     const alreadyReconciled: BookingExpectedAsset[] = [];
 
     // Index expected assets by id (INDIVIDUAL / unexpected lookup, 1:1)
-    // and by bookingAssetId (qty slices — Polish-7b).
+    // and by bookingAssetId (qty slices).
     const expectedById = new Map<string, BookingExpectedAsset>();
     const expectedByBookingAssetId = new Map<string, BookingExpectedAsset>();
     for (const a of expectedAssets) {
@@ -1045,16 +1099,22 @@ export default function PartialCheckinDrawer({
         continue;
       }
 
-      // Qty slice? Classify against the units the slice this row reaches
-      // can bring back.
-      const baId = sliceIdByScanKey[qrId];
+      // Qty slice? Resolve the bookingAssetId this scan targets and
+      // classify against THAT slice's units out.
+      const baId = bookingAssetIdForScannedItem(
+        qrId,
+        item as { data?: { id?: string; bookingAssetId?: string } },
+        expectedAssets,
+        qtyRemainingByBookingAssetId ?? {}
+      );
       const slice = baId ? expectedByBookingAssetId.get(baId) : undefined;
       if (baId && slice && slice.kind === "QUANTITY_TRACKED") {
         const parsed = parseDispositionState(dispositions[baId]);
         const sum =
           parsed.primary + parsed.returned + parsed.lost + parsed.damaged;
-        const returnable = returnableUnitsOfSlice(slice);
-        if (returnable > 0 && sum < returnable) {
+        // A slice can take no more than its units out.
+        const out = qtyRemainingByBookingAssetId?.[baId]?.out ?? 0;
+        if (out > 0 && sum < out) {
           scannedWithPending.push({ qrId, asset: slice });
         } else {
           scannedComplete.push({ qrId, kind: "asset" });
@@ -1091,7 +1151,7 @@ export default function PartialCheckinDrawer({
         continue;
       }
 
-      // QUANTITY_TRACKED — per-slice (Polish-7b). Skip the slice if it was
+      // QUANTITY_TRACKED, per slice. Skip the slice if it was
       // activated this session (it renders in the scanned buckets above);
       // a sibling slice of the SAME asset stays independently pending.
       if (activatedQtyBookingAssetIds.has(asset.bookingAssetId)) continue;
@@ -1116,7 +1176,7 @@ export default function PartialCheckinDrawer({
     dispositions,
     scannedAssetIds,
     activatedQtyBookingAssetIds,
-    sliceIdByScanKey,
+    qtyRemainingByBookingAssetId,
   ]);
 
   /**
@@ -1163,8 +1223,6 @@ export default function PartialCheckinDrawer({
    */
   const handleQuickCheckin = useCallback(
     (asset: QtyExpectedAsset) => {
-      // A slice whose units never left has nothing to check in.
-      if (!canCheckInSlice(asset)) return;
       quickCheckinQtyAsset(asset);
       setRecentlyAddedBookingAssetId(asset.bookingAssetId);
       if (recentlyAddedTimerRef.current) {
@@ -1247,8 +1305,8 @@ export default function PartialCheckinDrawer({
           >
             {/* Scanned rows (buckets 1–3). A scanned kit also renders an
             editable disposition row for each of its qty-tracked members
-            (Polish-7b) so the operator can split their consumption log —
-            individuals are covered by the kit row's summary. */}
+            so the operator can split their consumption log. Individuals
+            are covered by the kit row's summary. */}
             {scannedQrIdsInOrder.map((qrId) => {
               const item = items[qrId];
               const kitId =
@@ -1283,7 +1341,7 @@ export default function PartialCheckinDrawer({
         ) : null}
 
         {/**
-         * Pending section (Polish-7b — grouped by each entry's OWN
+         * Pending section (grouped by each entry's OWN
          * `kitId`, the per-slice attribution from the loader):
          *  1. Kit groups — one foldable header, child rows indented.
          *     Children are individuals (no action) AND qty slices (with
@@ -1304,6 +1362,10 @@ export default function PartialCheckinDrawer({
               pendingQtyTracked={pendingQtyTracked}
               kitMetaById={kitMetaById}
               onQuickAction={handleQuickCheckin}
+              // A slice with nothing out has nothing to check in.
+              canQuickAct={(asset) =>
+                hasUnitsOut(asset, qtyRemainingByBookingAssetId ?? {})
+              }
             />
           </ScanItemGroup>
         ) : null}
@@ -1333,6 +1395,7 @@ export default function PartialCheckinDrawer({
     kitMetaById,
     handleQuickCheckin,
     onRemoveScanned,
+    qtyRemainingByBookingAssetId,
   ]);
 
   const progressLabel = (
@@ -1426,7 +1489,7 @@ function ScannedItemRow({
       )}
       renderItem={(data) => {
         if (item?.type === "asset") {
-          return <AssetRow qrId={qrId} asset={data as AssetFromQr} />;
+          return <AssetRow asset={data as AssetFromQr} />;
         } else if (item?.type === "kit") {
           return <KitRow kit={data as KitFromQr} />;
         }
@@ -1746,50 +1809,37 @@ function renderAlreadyReconciledAsset(asset: BookingExpectedAsset): ReactNode {
   );
 }
 
-/**
- * A scanned asset row: badges, and the quantity inputs when the row reaches a
- * quantity-tracked slice with units out.
- *
- * @param props.qrId - The row's scanned-item key, which names its slice in
- *   the drawer's shared `sliceIdByScanKey`
- * @param props.asset - The scanned asset payload
- */
-export function AssetRow({
-  qrId,
-  asset,
-}: {
-  qrId: string;
-  asset: AssetFromQr;
-}) {
-  const { booking, partialCheckinDetails } = useLoaderData<typeof loader>();
+// Asset row renderer
+export function AssetRow({ asset }: { asset: AssetFromQr }) {
+  const { booking, partialCheckinProgress } = useLoaderData<typeof loader>();
   const items = useAtomValue(scannedItemsAtom);
   const expectedAssets = useAtomValue(bookingExpectedAssetsAtom);
 
-  // Kits scanned in this session. Their slices are reached by their own
-  // scans, so a scan of the asset itself targets another slice first.
-  const scannedKitIds = new Set(kitsOf(items).map((kit) => kit.id));
+  const { qtyRemainingByBookingAssetId, recentlyAddedBookingAssetId } =
+    useDispositionContext();
 
-  const {
-    qtyRemainingByBookingAssetId,
-    recentlyAddedBookingAssetId,
-    sliceIdByScanKey,
-  } = useDispositionContext();
-
-  // The BookingAsset slice this row reaches, read from the same map the
-  // submission reads, so the row and the payload agree on it.
-  const bookingAssetId = sliceIdByScanKey[qrId] ?? null;
+  // The BookingAsset slice this row represents. A synthetic quick-checkin
+  // entry carries `bookingAssetId` on its data; a real scan resolves the way
+  // the drawer's activation does, so the row and its inputs agree.
+  const bookingAssetId =
+    (asset as unknown as { bookingAssetId?: string }).bookingAssetId ??
+    resolveScannedPoolSlice({
+      assetId: asset.id,
+      expectedAssets,
+      outByBookingAssetId: qtyRemainingByBookingAssetId,
+    }) ??
+    null;
 
   // Check if asset is in this booking
   const isInBooking = booking.bookingAssets.some(
     (ba) => ba.assetId === asset.id
   );
 
-  // Check if asset is already checked in within this booking using centralized helper
-  const isAlreadyCheckedIn = isAssetPartiallyCheckedIn(
-    asset,
-    partialCheckinDetails,
-    booking.status
-  );
+  // Fully checked in on this booking: a pool sent out again after a full
+  // return is not, so its row stays checkable.
+  const isAlreadyCheckedIn = (
+    partialCheckinProgress?.checkedInAssetIds ?? []
+  ).includes(asset.id);
 
   // `assetKits` itself tolerates fixtures without the pivot relation.
   const assetKitId = asset.assetKits?.[0]?.kitId;
@@ -1799,7 +1849,7 @@ export function AssetRow({
   const isRedundant =
     findAssetScansCoveredByKits({
       assetIds: [asset.id],
-      scannedKitIds,
+      scannedKitIds: new Set(kitsOf(items).map((kit) => kit.id)),
       sliceKitIdsByAssetId: sliceKitIdsByAssetId(expectedAssets),
     }).length > 0;
 
@@ -1909,7 +1959,7 @@ export function AssetRow({
     !!bookingAssetId &&
     isInBooking &&
     !isAlreadyCheckedIn &&
-    canCheckInSlice(qtyInfo);
+    qtyInfo.out > 0;
 
   return (
     // Mobile: title column + disposition block stack vertically (the
@@ -1987,16 +2037,12 @@ function QuantityDispositionBlock({
   };
   const parsed = parseDispositionState(state);
   const total = parsed.primary + parsed.returned + parsed.lost + parsed.damaged;
-  // Units this check-in can account for: the slice's units out on its
-  // current trip. Booked units that never left are not the operator's to
-  // return, so they are neither offered nor counted as pending.
-  const limit = returnableUnitsOfSlice(info);
-  const pending = Math.max(0, limit - total);
-  const isOverLimit = total > limit;
-  const isFullyReturned = !isOverLimit && parsed.primary === limit;
+  const pending = Math.max(0, info.out - total);
+  const isOverLimit = total > info.out;
+  const isFullyReturned = !isOverLimit && parsed.primary === info.out;
   const isOneWay = info.consumptionType === "ONE_WAY";
   const shortfallVisible =
-    parsed.primary < limit ||
+    parsed.primary < info.out ||
     parsed.returned > 0 ||
     parsed.lost > 0 ||
     parsed.damaged > 0;
@@ -2055,7 +2101,7 @@ function QuantityDispositionBlock({
             type="number"
             {...numberInputWheelGuard}
             min={0}
-            max={limit}
+            max={info.out}
             step={1}
             value={state.primary}
             onChange={(e) =>
@@ -2065,14 +2111,16 @@ function QuantityDispositionBlock({
             aria-label={`${primaryLabel} quantity`}
             className={numInput}
           />
-          <span className="text-xs tabular-nums text-gray-500">of {limit}</span>
+          <span className="text-xs tabular-nums text-gray-500">
+            of {info.out}
+          </span>
           {isFullyReturned ? (
             <CheckIcon className="size-3.5 text-emerald-500" />
           ) : null}
         </div>
       </label>
 
-      {/* Shortfall row — appears when primary < remaining OR user has
+      {/* Shortfall row: appears when primary < units out OR user has
           typed in lost/damaged. Compact horizontal layout, inputs aligned
           on the right to match the primary. */}
       {shortfallVisible ? (
@@ -2088,7 +2136,7 @@ function QuantityDispositionBlock({
                 type="number"
                 {...numberInputWheelGuard}
                 min={0}
-                max={limit}
+                max={info.out}
                 step={1}
                 value={state.returned}
                 onChange={(e) =>
@@ -2106,7 +2154,7 @@ function QuantityDispositionBlock({
               type="number"
               {...numberInputWheelGuard}
               min={0}
-              max={limit}
+              max={info.out}
               step={1}
               value={state.lost}
               onChange={(e) =>
@@ -2123,7 +2171,7 @@ function QuantityDispositionBlock({
               type="number"
               {...numberInputWheelGuard}
               min={0}
-              max={limit}
+              max={info.out}
               step={1}
               value={state.damaged}
               onChange={(e) =>
@@ -2151,13 +2199,12 @@ function QuantityDispositionBlock({
 
 /**
  * Editable disposition row for a qty-tracked member of a SCANNED kit
- * (Polish-7b). Scanning a kit covers its members, but qty members still
- * need a consumption-log split (Consumed / Returned / Lost / Damaged) just
- * like a standalone qty asset — they aren't simply "checked in" at full
- * remaining. Rendered indented beneath the kit row in the scanned section,
+ * Scanning a kit covers its members, but qty members still need a
+ * consumption-log split (Consumed / Returned / Lost / Damaged) just like a
+ * standalone qty asset: they aren't simply "checked in" at full units out. Rendered indented beneath the kit row in the scanned section,
  * keyed by the slice's `bookingAssetId`.
  *
- * The disposition state is seeded to the slice's full remaining by the
+ * The disposition state is seeded to the slice's units out by the
  * activation effect, so submitting as-is reconciles everything; the
  * operator can edit before submit.
  */
@@ -2165,8 +2212,8 @@ function ScannedKitQtyMemberRow({ asset }: { asset: QtyExpectedAsset }) {
   const { qtyRemainingByBookingAssetId, recentlyAddedBookingAssetId } =
     useDispositionContext();
   const info = qtyRemainingByBookingAssetId[asset.bookingAssetId] ?? null;
-  // Nothing out to bring back: no row.
-  if (!canCheckInSlice(info ?? undefined)) return null;
+  // No units out to check in → no row.
+  if (!info || info.out <= 0) return null;
 
   return (
     <Tr key={`scanned-kit-qty-${asset.bookingAssetId}`} skipEntrance>
@@ -2203,16 +2250,25 @@ function ScannedKitQtyMemberRow({ asset }: { asset: QtyExpectedAsset }) {
 }
 
 export function KitRow({ kit }: { kit: KitFromQr }) {
-  const { booking, partialCheckinProgress, partialCheckinDetails } =
+  const { booking, partialCheckinProgress, qtyRemainingByBookingAssetId } =
     useLoaderData<typeof loader>();
   const items = useAtomValue(scannedItemsAtom);
+  const expectedAssets = useAtomValue(bookingExpectedAssetsAtom);
 
   // Check how many assets from this kit are in the booking
   const bookingAssetIds = new Set(
     booking.bookingAssets.map((ba) => ba.assetId)
   );
   const kitAssets = kit.assetKits.map((ak) => ak.asset);
-  const kitAssetsInBooking = kitAssets.filter((a) => bookingAssetIds.has(a.id));
+  // A pool member is on the booking for this kit only through its own slice.
+  const kitAssetsInBooking = kitAssets.filter((a) =>
+    isKitMemberOnBooking({
+      assetId: a.id,
+      kitId: kit.id,
+      bookingAssetIds,
+      expectedAssets,
+    })
+  );
   const allKitAssetsInBooking = kitAssetsInBooking.length === kitAssets.length;
   const noKitAssetsInBooking = kitAssetsInBooking.length === 0;
 
@@ -2226,9 +2282,18 @@ export function KitRow({ kit }: { kit: KitFromQr }) {
     (item) => item?.type === "kit" && (item?.data as KitFromQr)?.id === kit.id
   );
 
-  // Calculate remaining assets (not already checked in)
+  // Members not yet checked in for this kit; a pool member is judged by the
+  // kit's own slice of it.
+  const isCheckedInForKit = (assetId: string) =>
+    isKitMemberCheckedIn({
+      assetId,
+      kitId: kit.id,
+      checkedInAssetIds,
+      expectedAssets,
+      outByBookingAssetId: qtyRemainingByBookingAssetId ?? {},
+    });
   const uncheckedKitAssetsInBooking = kitAssetsInBooking.filter(
-    (asset) => !checkedInAssetIds.has(asset.id)
+    (asset) => !isCheckedInForKit(asset.id)
   );
 
   const remainingKitAssetsInBooking = isKitScanned
@@ -2236,12 +2301,10 @@ export function KitRow({ kit }: { kit: KitFromQr }) {
     : uncheckedKitAssetsInBooking;
   const totalKitAssetsInBooking = kitAssetsInBooking.length;
 
-  // Check if all kit assets in booking are already checked in
+  // Check if all kit assets in booking are fully checked in
   const allKitAssetsInBookingAreCheckedIn =
     kitAssetsInBooking.length > 0 &&
-    kitAssetsInBooking.every((asset) =>
-      isAssetPartiallyCheckedIn(asset, partialCheckinDetails, booking.status)
-    );
+    kitAssetsInBooking.every((asset) => isCheckedInForKit(asset.id));
 
   // Use preset configurations to define the availability labels
   // Note: In check-in context, we don't show "checked out" labels as that's expected

@@ -616,14 +616,22 @@ describe("POST /api/mobile/bookings/add-scanned-assets: who may add", () => {
     expect(serviceCall().assetIds).toEqual(["asset-9"]);
   });
 
-  it("refuses SELF_SERVICE on someone else's booking with a 403", async () => {
-    bookingIs("DRAFT", "someone-else");
+  it("refuses SELF_SERVICE on a booking someone else created and holds with a 403", async () => {
+    bookingIs("DRAFT", "someone-else", "someone-else");
 
     const response = await postAs([OrganizationRoles.SELF_SERVICE]);
 
     assertIsDataWithResponseInit(response);
     expect(response.init?.status).toBe(403);
     expect(addScannedAssetsToBookingMock).not.toHaveBeenCalled();
+  });
+
+  it("lets SELF_SERVICE add to a draft it created for someone else, as on web", async () => {
+    bookingIs("DRAFT", "someone-else");
+
+    await postAs([OrganizationRoles.SELF_SERVICE]);
+
+    expect(addScannedAssetsToBookingMock).toHaveBeenCalled();
   });
 
   it("refuses SELF_SERVICE on its own booking once it is reserved", async () => {
@@ -773,6 +781,10 @@ describe("POST /api/mobile/bookings/add-scanned-assets: quantities", () => {
       organizationId: "org-1",
       // Who makes the change, for the approval rule on a raised amount.
       actorUserId: "user-1",
+      // Their access, for the write rule asked under the booking lock.
+      actorAccess: expect.objectContaining({
+        bookings: expect.objectContaining({ writeAll: true }),
+      }),
       changes: [
         {
           bookingAssetId: "slice-asset-9",

@@ -34,7 +34,12 @@
  * @see {@link file://../../../test/routes-tests/checkinout-paths.characterization.test.ts}
  */
 
-import { AssetStatus, AssetType, BookingStatus } from "@prisma/client";
+import {
+  AssetStatus,
+  AssetType,
+  BookingStatus,
+  OrganizationRoles,
+} from "@prisma/client";
 
 // @vitest-environment node
 
@@ -43,7 +48,12 @@ const h = vi.hoisted(() => {
   class PastStatusCheck extends Error {}
 
   const state = {
-    booking: null as { status: string; from?: Date; to?: Date } | null,
+    booking: null as {
+      status: string;
+      from?: Date;
+      to?: Date;
+      creatorId?: string;
+    } | null,
   };
   const READS = new Set([
     "findUniqueOrThrow",
@@ -87,8 +97,9 @@ const h = vi.hoisted(() => {
     {
       get(_target, prop) {
         if (typeof prop !== "string" || prop === "then") return undefined;
-        // The locked in-transaction read (`lockBookingForStatusCheck`, and
-        // `lockBookingWithWindow`, which also reads the window).
+        // The locked in-transaction reads: the status
+        // (`lockBookingForStatusCheck`, and `lockBookingWithWindow`, which
+        // also reads the window) and the draft re-check's creator.
         if (prop === "$queryRaw") {
           return () =>
             Promise.resolve([
@@ -96,6 +107,7 @@ const h = vi.hoisted(() => {
                 status: state.booking?.status,
                 from: state.booking?.from,
                 to: state.booking?.to,
+                creatorId: state.booking?.creatorId,
               },
             ]);
         }
@@ -119,6 +131,7 @@ const h = vi.hoisted(() => {
 // its status check, which is what "accepted" means here.
 vi.mock("~/database/db.server", () => ({ db: h.db }));
 
+import { accessFor } from "@helpers/role-access";
 import {
   checkinAssets,
   checkinBooking,
@@ -128,6 +141,12 @@ import {
   partialCheckinBooking,
   partialCheckoutBooking,
 } from "./service.server";
+
+/**
+ * An acting member who may write every booking, so the write rule asked under
+ * the booking lock comes down to the draft rule alone.
+ */
+const ADMIN_ACCESS = accessFor([OrganizationRoles.ADMIN]);
 
 const USER_ID = "user-1";
 const ORG_ID = "org-1";
@@ -235,6 +254,7 @@ const PROBES = {
     sliceOut: false,
     run: () =>
       checkoutBooking({
+        access: ADMIN_ACCESS,
         id: BOOKING_ID,
         organizationId: ORG_ID,
         hints: HINTS,
@@ -255,6 +275,7 @@ const PROBES = {
     sliceOut: false,
     run: () =>
       partialCheckoutBooking({
+        access: ADMIN_ACCESS,
         id: BOOKING_ID,
         organizationId: ORG_ID,
         assetIds: [ASSET_ID],
@@ -266,6 +287,7 @@ const PROBES = {
     sliceOut: false,
     run: () =>
       checkoutAssets({
+        access: ADMIN_ACCESS,
         formData: scanForm(),
         request: new Request("https://app.shelf.nu/"),
         bookingId: BOOKING_ID,
@@ -305,6 +327,7 @@ const PROBES = {
     sliceOut: false,
     run: () =>
       fulfilModelRequestsAndCheckout({
+        access: ADMIN_ACCESS,
         bookingId: BOOKING_ID,
         organizationId: ORG_ID,
         userId: USER_ID,

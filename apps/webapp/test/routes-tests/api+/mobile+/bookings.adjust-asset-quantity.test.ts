@@ -158,10 +158,32 @@ const SLICE_ID = "ba-1";
 const BOOKING_FROM = new Date("2026-09-10T09:00:00.000Z");
 const BOOKING_TO = new Date("2026-09-12T17:00:00.000Z");
 
+/**
+ * The booking row lock's answer: status and window, set per case. The write
+ * rule re-read under that lock gets the creator and custodian from it too.
+ */
+const lockedRow = vi.fn();
+
 /** The client the mocked transaction hands to the route's callback. */
 const tx = {
-  // The booking row lock reads the booking's status.
-  $queryRaw: vi.fn(),
+  // why: the booking row lock and the write rule re-read under it are raw
+  // queries. One row answers both: the case's status and window, with the
+  // creator and custodian the route read. The rule has its own suite.
+  $queryRaw: vi.fn(async (...args: unknown[]) => {
+    const rows = ((await lockedRow(...args)) ?? []) as Array<
+      Record<string, unknown>
+    >;
+    const read = (await findFirstMock.mock.results.at(-1)?.value) as
+      | {
+          booking: { creatorId: string | null; custodianUserId: string | null };
+        }
+      | undefined;
+    return rows.map((row) => ({
+      creatorId: read?.booking.creatorId ?? null,
+      custodianUserId: read?.booking.custodianUserId ?? null,
+      ...row,
+    }));
+  }),
   bookingAsset: {
     findUnique: vi.fn(),
     update: vi.fn(),
@@ -245,7 +267,7 @@ beforeEach(() => {
   tx.bookingAsset.findUnique.mockResolvedValue({ quantity: 2 });
   tx.bookingAsset.update.mockResolvedValue(undefined);
   // The booking lock reads the status and the window in one statement.
-  tx.$queryRaw.mockResolvedValue([
+  lockedRow.mockResolvedValue([
     { status: BookingStatus.DRAFT, from: BOOKING_FROM, to: BOOKING_TO },
   ]);
   tx.bookingAssetSource.findMany.mockResolvedValue([]);
@@ -579,7 +601,7 @@ describe("POST /api/mobile/bookings/adjust-asset-quantity: locked status rule", 
   it("403s when the booking was reserved after the snapshot, for a caller held to DRAFT", async () => {
     withRole(OrganizationRoles.SELF_SERVICE);
     // The snapshot still says DRAFT; the locked row says RESERVED.
-    tx.$queryRaw.mockResolvedValue([{ status: BookingStatus.RESERVED }]);
+    lockedRow.mockResolvedValue([{ status: BookingStatus.RESERVED }]);
 
     const response = await action(
       makeArgs({ bookingId: BOOKING_ID, assetId: ASSET_ID, quantity: 5 })

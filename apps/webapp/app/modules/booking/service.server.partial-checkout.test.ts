@@ -4,10 +4,12 @@ import {
   AssetStatus,
   AssetType,
   KitStatus,
+  OrganizationRoles,
 } from "@prisma/client";
 import { onTestFinished } from "vitest";
 import type { Mock } from "vitest";
 import { URL_SHAPED_VALUE, expectValueOnlyInTag } from "@helpers/note-tags";
+import { accessFor } from "@helpers/role-access";
 import { CheckoutIntentEnum } from "~/components/booking/checkout-dialog";
 
 import { db } from "~/database/db.server";
@@ -42,6 +44,12 @@ import {
   bookingSourcesInPlay,
   dispatchUnits,
 } from "./sources/booking-sources.server";
+
+/**
+ * An acting member who may write every booking, so the write rule asked under
+ * the booking lock comes down to the draft rule alone.
+ */
+const ADMIN_ACCESS = accessFor([OrganizationRoles.ADMIN]);
 
 // @vitest-environment node
 // 👋 see https://vitest.dev/guide/environment.html#environments-for-specific-files
@@ -568,6 +576,7 @@ const reservedBooking = {
 };
 
 const baseParams = {
+  access: ADMIN_ACCESS,
   id: "booking-1",
   organizationId: "org-1",
   userId: "user-1",

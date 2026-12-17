@@ -21,9 +21,15 @@
  * @see {@link file://./../booking-model-request/service.server.ts} for
  *   `assertOutstandingModelRequestsFit`
  */
-import { AssetStatus, AssetType, BookingStatus } from "@prisma/client";
+import {
+  AssetStatus,
+  AssetType,
+  BookingStatus,
+  OrganizationRoles,
+} from "@prisma/client";
 import { beforeEach, describe, expect, it, vitest } from "vitest";
 
+import { accessFor } from "@helpers/role-access";
 import { CheckoutIntentEnum } from "~/components/booking/checkout-dialog";
 import { db } from "~/database/db.server";
 import {
@@ -33,6 +39,12 @@ import {
 import { ShelfError } from "~/utils/error";
 
 import { checkoutBooking, reserveBooking } from "./service.server";
+
+/**
+ * An acting member who may write every booking, so the write rule asked under
+ * the booking lock comes down to the draft rule alone.
+ */
+const ADMIN_ACCESS = accessFor([OrganizationRoles.ADMIN]);
 
 // @vitest-environment node
 // 👋 see https://vitest.dev/guide/environment.html#environments-for-specific-files
@@ -56,7 +68,9 @@ vitest.mock("~/database/db.server", () => ({
     // status both suites are about, and the reserve path refuses anything else.
     // A string literal, not `BookingStatus.DRAFT`, because this factory is hoisted
     // above the imports.
-    $queryRaw: vitest.fn().mockResolvedValue([{ status: "DRAFT" }]),
+    $queryRaw: vitest
+      .fn()
+      .mockResolvedValue([{ status: "DRAFT", creatorId: "user-1" }]),
     booking: {
       findUniqueOrThrow: vitest.fn(),
       update: vitest.fn(),
@@ -306,6 +320,7 @@ function firstCallOrder(mock: unknown) {
 }
 
 const reserveParams = {
+  access: ADMIN_ACCESS,
   id: BOOKING_ID,
   name: "Reserved Booking",
   organizationId: ORG_ID,
@@ -317,6 +332,7 @@ const reserveParams = {
   alertsOrgOnReservation: false,
   actorApprovalSetting: "none" as const,
   tags: [],
+  userId: "user-1",
 };
 
 beforeEach(() => {
@@ -326,7 +342,11 @@ beforeEach(() => {
   // The booking lock answers with the staged row's window: check-out refuses
   // a window that moved since its earlier read.
   // @ts-expect-error mocked
-  db.$queryRaw.mockResolvedValue([{ status: BookingStatus.DRAFT, from, to }]);
+  // The lock answers the status and window, and the draft re-check the
+  // creator: the member reserving.
+  db.$queryRaw.mockResolvedValue([
+    { status: BookingStatus.DRAFT, from, to, creatorId: "user-1" },
+  ]);
   // @ts-expect-error mocked
   db.booking.findUniqueOrThrow.mockResolvedValue(
     bookingRow(BookingStatus.DRAFT)
@@ -437,6 +457,7 @@ describe("reserveBooking", () => {
 
 describe("checkoutBooking", () => {
   const checkoutParams = {
+    access: ADMIN_ACCESS,
     id: BOOKING_ID,
     organizationId: ORG_ID,
     hints: hints as never,

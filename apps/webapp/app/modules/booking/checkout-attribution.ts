@@ -898,6 +898,9 @@ export function attributeDispositionsOverDepartedUnits(args: {
  *   parsed by {@link checkoutSessionsToLogsByAsset}.
  * @param args.dispositions - This asset's RETURN / CONSUME / LOSS / DAMAGE logs
  *   on the booking.
+ * @param args.departedBySlice - What left, per slice, when the caller already
+ *   holds it from {@link computeDepartedUnitsBySlice} for these slices and
+ *   claims; read from them otherwise.
  * @returns Map keyed by every slice id to the units it still has out.
  */
 export function computeUnitsStillOutBySlice(args: {
@@ -911,13 +914,13 @@ export function computeUnitsStillOutBySlice(args: {
   }>;
   checkoutClaims: CheckoutAttributionLog[];
   dispositions: CheckoutAttributionLog[];
+  departedBySlice?: Map<string, number>;
 }): Map<string, number> {
   const { slices, checkoutClaims, dispositions } = args;
 
-  const departedBySlice = computeDepartedUnitsBySlice({
-    slices,
-    checkoutClaims,
-  });
+  const departedBySlice =
+    args.departedBySlice ??
+    computeDepartedUnitsBySlice({ slices, checkoutClaims });
   const disposedBySlice = attributeDispositionsOverDepartedUnits({
     slices,
     departedBySlice,

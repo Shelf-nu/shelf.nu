@@ -40,11 +40,25 @@ const dbMocks = vi.hoisted(() => {
   // Re-read of the slice's booked quantity UNDER the asset lock (the TOCTOU
   // guard). Hoisted so tests can control the FRESH value per-scenario.
   const bookingAssetFindUnique = vi.fn();
+  const bookingAssetFindFirst = vi.fn();
   const bookingAssetUpdate = vi.fn().mockResolvedValue(undefined);
-  // The booking row lock reads the booking's status.
+  // The booking row lock reads the booking's status (set per case here).
   const queryRaw = vi.fn();
   const tx = {
-    $queryRaw: queryRaw,
+    // why: the lock's row also answers the write rule, re-read under that
+    // lock: it carries the creator and custodian the route read. The rule
+    // has its own suite.
+    $queryRaw: vi.fn(async (...args: unknown[]) => {
+      const rows = ((await queryRaw(...args)) ?? []) as Array<
+        Record<string, unknown>
+      >;
+      const read = await bookingAssetFindFirst.mock.results.at(-1)?.value;
+      return rows.map((row) => ({
+        creatorId: read?.booking.creatorId ?? null,
+        custodianUserId: read?.booking.custodianUserId ?? null,
+        ...row,
+      }));
+    }),
     bookingAsset: {
       findUnique: bookingAssetFindUnique,
       update: bookingAssetUpdate,
@@ -55,7 +69,7 @@ const dbMocks = vi.hoisted(() => {
     booking: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
   };
   return {
-    bookingAssetFindFirst: vi.fn(),
+    bookingAssetFindFirst,
     bookingAssetFindUnique,
     bookingAssetUpdate,
     queryRaw,
@@ -275,7 +289,7 @@ describe("api/bookings/:bookingId/adjust-asset-quantity — ownership guard", ()
     );
   });
 
-  it("allows SELF_SERVICE user when they're the custodian (not creator)", async () => {
+  it("lets a SELF_SERVICE custodian past the route guard, then refuses someone else's draft under the lock", async () => {
     requirePermissionMock.mockResolvedValue(
       permissionContext({ roles: [OrganizationRoles.SELF_SERVICE] }) as never
     );
@@ -291,8 +305,14 @@ describe("api/bookings/:bookingId/adjust-asset-quantity — ownership guard", ()
       buildArgs(buildRequest())
     )) as unknown as Response;
 
-    expect(response.status).toBe(200);
+    // Holding the booking passes the route's ownership guard. A member held to
+    // drafts may change items only on a DRAFT, and a draft is out of reach for
+    // everyone but its creator, so the locked re-check refuses it.
     expect(dbMocks.$transaction).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({
+      error: { message: "This booking is a draft someone else created." },
+    });
   });
 
   it("returns 404 when bookingAsset isn't found in this org", async () => {
@@ -314,6 +334,9 @@ describe("api/bookings/:bookingId/adjust-asset-quantity — ownership guard", ()
     requirePermissionMock.mockResolvedValue(
       permissionContext({ roles: [OrganizationRoles.ADMIN] }) as never
     );
+    // A reserved booking: the draft rule keeps someone else's draft out of
+    // reach for every role, so only a non-draft shows the guard is skipped.
+    dbMocks.queryRaw.mockResolvedValue([{ status: "RESERVED" }]);
 
     dbMocks.bookingAssetFindFirst.mockResolvedValue(
       buildBookingAsset({
@@ -334,6 +357,9 @@ describe("api/bookings/:bookingId/adjust-asset-quantity — ownership guard", ()
     requirePermissionMock.mockResolvedValue(
       permissionContext({ roles: [OrganizationRoles.OWNER] }) as never
     );
+    // A reserved booking: the draft rule keeps someone else's draft out of
+    // reach for every role, so only a non-draft shows the guard is skipped.
+    dbMocks.queryRaw.mockResolvedValue([{ status: "RESERVED" }]);
 
     dbMocks.bookingAssetFindFirst.mockResolvedValue(
       buildBookingAsset({

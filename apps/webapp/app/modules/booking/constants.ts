@@ -4,6 +4,17 @@ import { TAG_WITH_COLOR_SELECT } from "../tag/constants";
 import { USER_NAME_SELECT } from "../user/fields";
 
 /**
+ * Interactive-transaction options for the bulk booking writes that act on a
+ * whole selection (bulk delete, bulk cancel).
+ *
+ * The locks, the booking write, the asset and kit releases and the notes all
+ * grow with the selection, so a select-all over a large workspace outlasts
+ * Prisma's 5s interactive-transaction default on a remote database and rolls
+ * back with `P2028`, changing nothing.
+ */
+export const BULK_BOOKING_TX_OPTIONS = { timeout: 15_000 };
+
+/**
  * The bookings list's "Expired" status option: RESERVED bookings whose end
  * date has passed with no check-out. A view over RESERVED, not a stored
  * status, so it lives beside the enum rather than in it. `getParamsValues`

@@ -166,6 +166,9 @@ describe("POST /api/mobile/bookings/partial-checkout", () => {
       // Legacy clients omit `checkouts` — service treats this as INDIVIDUAL.
       checkouts: undefined,
       userId: "user-1",
+      access: expect.objectContaining({
+        bookings: expect.objectContaining({ writeAll: false }),
+      }),
       hints: { timeZone: "UTC", locale: "en-US" },
       // The phone keeps the stored dates: an expired reservation's first scan
       // goes out as overdue (see `resolveExpiredCheckoutState`).
@@ -265,6 +268,9 @@ describe("POST /api/mobile/bookings/partial-checkout", () => {
       assetIds: [assetCuid1, assetCuid2],
       checkouts,
       userId: "user-1",
+      access: expect.objectContaining({
+        bookings: expect.objectContaining({ writeAll: false }),
+      }),
       // Body-supplied timeZone overrides the Accept-Language/cookie hints.
       hints: expect.objectContaining({ timeZone: "Europe/Berlin" }),
       intentChoice: "without-adjusted-date",

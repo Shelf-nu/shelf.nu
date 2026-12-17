@@ -5,12 +5,11 @@
  * Pins that a slice which came back in full and went out again reads as still
  * to check in, with nothing logged on its current trip. Its earlier trip's
  * returns must not count, or the drawer files the slice under "Already checked
- * in" and offers no way to bring its units back.
+ * in" and offers no way to bring its units back. Pins too that the drawer is
+ * told each slice's units out, the most the server accepts on a check-in.
  *
- * Also pins `unitsOut`, each slice's units still off the shelf on its current
- * trip, on both the expected slices and the per-slice map. The drawer resolves
- * a bare scan and seeds its return quantity from it, so a slice whose units
- * never left is never offered for a return the server would refuse.
+ * A slice booked but never sent reads no units out beside a sibling kit slice
+ * that is out, so the drawer never offers a return the server would refuse.
  *
  * @see {@link file://./../../../app/routes/_layout+/bookings.$bookingId.overview.checkin-assets.tsx}
  */
@@ -147,12 +146,12 @@ type DrawerPayload = {
     bookingAssetId: string;
     logged?: number;
     remaining?: number;
-    unitsOut?: number;
   }>;
   qtyRemainingByBookingAssetId: Record<
     string,
-    { remaining: number; unitsOut: number }
+    { remaining: number; out: number }
   >;
+  qtyRemainingByAssetId: Record<string, { out: number }>;
 };
 
 /** Runs the loader against the given booking with no sessions recorded. */
@@ -193,9 +192,14 @@ async function slicePassedToDrawer(sent: number, returned: number) {
     bookingWithSlice({ checkedOutQuantity: sent })
   );
 
-  return response.expectedAssets.find(
-    (asset) => asset.bookingAssetId === "ba-boards"
-  );
+  return {
+    ...response.expectedAssets.find(
+      (asset) => asset.bookingAssetId === "ba-boards"
+    ),
+    out: response.qtyRemainingByBookingAssetId["ba-boards"]?.out,
+    /** The pool's units out, summed over its slices (one here). */
+    assetOut: response.qtyRemainingByAssetId["boards"]?.out,
+  };
 }
 
 describe("checkin-assets loader", () => {
@@ -204,7 +208,8 @@ describe("checkin-assets loader", () => {
     expect(await slicePassedToDrawer(6, 3)).toMatchObject({
       logged: 0,
       remaining: 3,
-      unitsOut: 3,
+      out: 3,
+      assetOut: 3,
     });
   });
 
@@ -212,7 +217,26 @@ describe("checkin-assets loader", () => {
     expect(await slicePassedToDrawer(3, 2)).toMatchObject({
       logged: 2,
       remaining: 1,
-      unitsOut: 1,
+      out: 1,
+      assetOut: 1,
+    });
+  });
+
+  it("offers only the units that went out when the slice was partly checked out", async () => {
+    // 3 booked, 2 sent: the server refuses a check-in of more than 2. The
+    // slice still has 3 to reconcile, so it stays listed as pending.
+    expect(await slicePassedToDrawer(2, 0)).toMatchObject({
+      remaining: 3,
+      out: 2,
+      assetOut: 2,
+    });
+  });
+
+  it("offers only the units out on a second trip that sent part of the slice", async () => {
+    // Out 3, back 3, out 1 again.
+    expect(await slicePassedToDrawer(4, 3)).toMatchObject({
+      out: 1,
+      assetOut: 1,
     });
   });
 
@@ -220,15 +244,10 @@ describe("checkin-assets loader", () => {
     consumptionLogFindMany.mockResolvedValue([]);
     const payload = await runLoader(bookingWithKitSliceOut());
 
-    const bySlice = new Map(
-      payload.expectedAssets.map((asset) => [asset.bookingAssetId, asset])
-    );
     // Both slices still have units to reconcile, but only the kit's are out.
-    expect(bySlice.get("ba-own")).toMatchObject({ remaining: 4, unitsOut: 0 });
-    expect(bySlice.get("ba-kit")).toMatchObject({ remaining: 3, unitsOut: 3 });
     expect(payload.qtyRemainingByBookingAssetId).toMatchObject({
-      "ba-own": { remaining: 4, unitsOut: 0 },
-      "ba-kit": { remaining: 3, unitsOut: 3 },
+      "ba-own": { remaining: 4, out: 0 },
+      "ba-kit": { remaining: 3, out: 3 },
     });
   });
 });

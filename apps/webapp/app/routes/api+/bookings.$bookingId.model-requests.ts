@@ -127,6 +127,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         quantity,
         organizationId,
         userId,
+        access,
       });
 
       sendNotification({
@@ -149,6 +150,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         assetModelId,
         organizationId,
         userId,
+        access,
       });
 
       sendNotification({
