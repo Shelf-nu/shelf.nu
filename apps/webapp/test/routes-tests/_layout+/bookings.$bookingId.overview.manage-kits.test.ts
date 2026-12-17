@@ -1074,7 +1074,12 @@ describe("manage-kits route validation", () => {
     it("allows the creator to manage their own booking's kits", async () => {
       mockRole(OrganizationRoles.SELF_SERVICE);
       vi.mocked(db.booking.findUniqueOrThrow).mockResolvedValue(
-        ownedBooking({ creatorId: "user123", custodianUserId: null })
+        ownedBooking({
+          creatorId: "user123",
+          custodianUserId: null,
+          // The creator holds their booking through the team-member link.
+          custodianTeamMember: { userId: "user123" },
+        })
       );
 
       const response = await action(
@@ -1172,6 +1177,8 @@ describe("manage-kits loader — Models tab payload", () => {
     // ownership check and the case stays about what the payload carries.
     creatorId: "user123",
     custodianUserId: null,
+    // Held through the caller's team-member link, so they still see it.
+    custodianTeamMember: { userId: "user123" },
     from: new Date("2026-01-01"),
     to: new Date("2026-01-02"),
     bookingAssets: [],
@@ -1779,7 +1786,12 @@ describe("manage-kits loader: ownership gate", () => {
   it("allows the creator to open the picker for their own booking", async () => {
     mockRole(OrganizationRoles.SELF_SERVICE);
     vi.mocked(bookingService.getBooking).mockResolvedValue(
-      bookingWith({ creatorId: "user123", custodianUserId: null })
+      bookingWith({
+        creatorId: "user123",
+        custodianUserId: null,
+        // The creator holds their booking through the team-member link.
+        custodianTeamMember: { userId: "user123" },
+      })
     );
 
     await expect(

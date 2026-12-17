@@ -7,6 +7,7 @@ import {
   ADVANCED_ASSET_FILTER_COOKIE_SUFFIX,
   ALLOWED_FILTER_PATHNAMES,
   cleanParamsForFilterCookie,
+  namesExactRecords,
 } from "~/hooks/search-params";
 import { hasUnknownEnumFilterValue } from "~/modules/asset/enum-filter-values";
 import { advancedFilterFormatSchema } from "~/modules/asset/utils.server";
@@ -325,6 +326,12 @@ export async function getFiltersFromRequest(
   // CASE 1: URL has filters
   // Save them to cookie and return (no redirect needed, URL already has filters)
   if (filters) {
+    // A link to exact records is a visit: it is answered as typed and leaves
+    // the remembered filters untouched.
+    if (namesExactRecords(filters)) {
+      return { filters, serializedCookie: null };
+    }
+
     // Remove pagination, one-off keys and the typed search before saving
     const serializedCookie = await serializeFilterCookieForUrl(
       filterCookie,
@@ -499,11 +506,15 @@ export async function getAdvancedFiltersFromRequest(
       dropParam
     );
     const validatedParamsString = validatedParams.toString();
-    const serializedCookie = await serializeFilterCookieForUrl(
-      advancedAssetFilterCookie,
-      cleanAdvancedParamsForFilterCookie(validatedParamsString),
-      cookieHeader
-    );
+    // A link to exact records is a visit: it is answered as typed and leaves
+    // the remembered filters untouched.
+    const serializedCookie = namesExactRecords(validatedParamsString)
+      ? null
+      : await serializeFilterCookieForUrl(
+          advancedAssetFilterCookie,
+          cleanAdvancedParamsForFilterCookie(validatedParamsString),
+          cookieHeader
+        );
 
     return {
       filters: validatedParamsString,

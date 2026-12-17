@@ -3,7 +3,11 @@ import type { Asset, Booking, User } from "@prisma/client";
 import { DateTime } from "luxon";
 import { redirect } from "react-router";
 import { isOthersDraft } from "~/modules/booking/draft-visibility";
-import { canWriteBooking, isBookingPendingApproval } from "~/utils/bookings";
+import {
+  canWriteBooking,
+  isBookingPendingApproval,
+  restrictedWritableBookingsWhere,
+} from "~/utils/bookings";
 import type { ErrorLabel } from "~/utils/error";
 import { ShelfError } from "~/utils/error";
 import { ALL_SELECTED_KEY } from "~/utils/list";
@@ -16,12 +20,11 @@ const label: ErrorLabel = "Booking";
  *
  * Mirrors `validateBookingOwnership`, the gate the singular write paths
  * use: a caller whose access does not write every booking may only act on
- * bookings they created or hold. Read from `access.bookings.writeAll`, not from
- * booking visibility: the workspace see-toggles show a restricted user every
- * booking but never grant writing them, so scoping a destructive bulk action by
+ * bookings they hold through the user custody link, or created and still see.
+ * Read from `access.bookings.writeAll`, not from booking visibility alone: the
+ * workspace see-toggles show a restricted user every booking but never grant
+ * writing one they did not create, so scoping a destructive bulk action by
  * what the user can SEE would hand them org-wide deletion.
- *
- * Team-member custody links are absent, matching `validateBookingOwnership`.
  *
  * @param access - The caller's access
  * @param userId - The caller
@@ -52,7 +55,7 @@ export function getBookingOwnershipScope({
     });
   }
 
-  return { OR: [{ creatorId: userId }, { custodianUserId: userId }] };
+  return restrictedWritableBookingsWhere({ userId, access });
 }
 
 /**
@@ -90,7 +93,7 @@ export function assertBulkSelectionWithinOwnership({
   }
   throw new ShelfError({
     cause: null,
-    message: `You can only ${action} bookings you created or hold.`,
+    message: `You can only ${action} bookings you hold, or created and can still see.`,
     label,
     status: 403,
     shouldBeCaptured: false,
@@ -1112,6 +1115,30 @@ export async function lockBookingForStatusCheck(
   return rows[0].status;
 }
 
+/** A booking row as the locked write-rule reads return it. */
+type LockedBookingWriteRow = {
+  status: BookingStatus;
+  creatorId: Booking["creatorId"];
+  custodianUserId: Booking["custodianUserId"];
+  /** The user linked to the custodian team member, `null` when none is. */
+  custodianTeamMemberUserId?: string | null;
+};
+
+/**
+ * Shapes a locked row for `canWriteBooking`, which takes the team-member
+ * custody link as a relation.
+ */
+function toWriteRuleBooking(row: LockedBookingWriteRow) {
+  return {
+    status: row.status,
+    creatorId: row.creatorId,
+    custodianUserId: row.custodianUserId,
+    custodianTeamMember: row.custodianTeamMemberUserId
+      ? { userId: row.custodianTeamMemberUserId }
+      : null,
+  };
+}
+
 /**
  * Takes the same row-level lock as {@link lockBookingForStatusCheck}, then
  * returns the booking's status together with its live window.
@@ -1159,15 +1186,18 @@ export async function lockBookingWithWindow(
  * Refuses a write the caller may not make, decided under the booking row lock.
  *
  * Routes check the write rule (`canWriteBooking`: someone else's draft is out
- * of reach for every role, and a member without `bookings.writeAll` must have
- * created the booking or hold it through the user custody link) on a read
- * taken before their write transaction opens. Both halves can change before
- * the write: `revertBookingToDraft` moves RESERVED back to DRAFT, and an edit
- * can hand the booking to another custodian. So a service that writes to a
- * booking a member chose by id re-reads status, creator and custodian here,
- * under `FOR UPDATE`, inside its own transaction, and asks the same rule
- * again. The lock is held until commit, so the answer cannot change before
- * the write lands.
+ * of reach for every role, and a member without `bookings.writeAll` must hold
+ * the booking through the user custody link, or have created it and still see
+ * it) on a read taken before their write transaction opens. Both halves can
+ * change before the write: `revertBookingToDraft` moves RESERVED back to
+ * DRAFT, and an edit can hand the booking to another custodian. So a service
+ * that writes to a booking a member chose by id re-reads status, creator and
+ * both custody links here, under `FOR UPDATE`, inside its own transaction, and
+ * asks the same rule again. The booking row stays locked until commit, so its
+ * status, creator and custodians cannot change before the write lands. The
+ * team member row is read through the join but not locked: unlinking that
+ * member's user in the same instant is not seen, which only matters for a
+ * creator who holds the booking through the team-member link.
  *
  * A missing or cross-org booking is left to the caller's own not-found
  * handling: this only refuses a booking the caller may not write.
@@ -1198,21 +1228,22 @@ export async function assertCanWriteBookingUnderLock(
     access: Pick<RoleAccess, "bookings">;
   }
 ): Promise<void> {
-  // `status`, `creatorId` and `custodianUserId` carry no `@map`, so the Prisma
-  // field names ARE the column names here, checked against the schema per the
-  // raw-SQL rule.
-  const rows = await tx.$queryRaw<
-    {
-      status: BookingStatus;
-      creatorId: Booking["creatorId"];
-      custodianUserId: Booking["custodianUserId"];
-    }[]
-  >`
-    SELECT status, "creatorId", "custodianUserId" FROM "Booking" WHERE id = ${bookingId} AND "organizationId" = ${organizationId} FOR UPDATE
+  // None of these columns carries a `@map`, so the Prisma field names ARE the
+  // column names here, checked against the schema per the raw-SQL rule. The
+  // lock covers the booking row only (`FOR UPDATE OF b`): Postgres refuses a
+  // lock on the nullable side of an outer join.
+  const rows = await tx.$queryRaw<LockedBookingWriteRow[]>`
+    SELECT b.status, b."creatorId", b."custodianUserId", tm."userId" AS "custodianTeamMemberUserId"
+    FROM "Booking" b
+    LEFT JOIN "TeamMember" tm ON tm.id = b."custodianTeamMemberId"
+    WHERE b.id = ${bookingId} AND b."organizationId" = ${organizationId}
+    FOR UPDATE OF b
   `;
 
-  const booking = rows?.[0];
-  if (!booking || canWriteBooking({ booking, userId, access })) {
+  const row = rows?.[0];
+  if (!row) return;
+  const booking = toWriteRuleBooking(row);
+  if (canWriteBooking({ booking, userId, access })) {
     return;
   }
 
@@ -1221,7 +1252,7 @@ export async function assertCanWriteBookingUnderLock(
     title: "Not allowed",
     message: isOthersDraft({ booking, userId })
       ? "This booking is a draft someone else created."
-      : "You can only change bookings you created or hold.",
+      : "You can only change bookings you hold, or created and can still see.",
     additionalData: { bookingId, userId },
     label,
     status: 403,
@@ -1236,7 +1267,7 @@ export async function assertCanWriteBookingUnderLock(
  * The many-booking twin of {@link assertCanWriteBookingUnderLock}: a bulk
  * action scopes its selection by ownership on a read taken before its
  * transaction, and a booking can change hands (or go back to DRAFT) in
- * between. This re-reads status, creator and custodian of every booking under
+ * between. This re-reads status, creator and both custody links of every booking under
  * `FOR UPDATE`, in the same byte order as `lockBookingsForUpdate`, and asks
  * `canWriteBooking` for each. The whole action is refused when one fails, so
  * a partial bulk write never lands on a booking the caller no longer owns.
@@ -1273,22 +1304,24 @@ export async function assertCanWriteBookingsUnderLock(
   if (ids.length === 0) return;
 
   // No `@map` on these columns: the Prisma field names are the column names.
+  // Only the booking rows are locked (`FOR UPDATE OF b`), as in the
+  // single-booking read.
   const rows = await tx.$queryRaw<
-    {
-      id: Booking["id"];
-      status: BookingStatus;
-      creatorId: Booking["creatorId"];
-      custodianUserId: Booking["custodianUserId"];
-    }[]
+    (LockedBookingWriteRow & { id: Booking["id"] })[]
   >`
-    SELECT id, status, "creatorId", "custodianUserId" FROM "Booking"
-    WHERE id IN (${Prisma.join(ids)}) AND "organizationId" = ${organizationId}
-    ORDER BY id COLLATE "C"
-    FOR UPDATE
+    SELECT b.id, b.status, b."creatorId", b."custodianUserId", tm."userId" AS "custodianTeamMemberUserId"
+    FROM "Booking" b
+    LEFT JOIN "TeamMember" tm ON tm.id = b."custodianTeamMemberId"
+    WHERE b.id IN (${Prisma.join(
+      ids
+    )}) AND b."organizationId" = ${organizationId}
+    ORDER BY b.id COLLATE "C"
+    FOR UPDATE OF b
   `;
 
   const refused = (rows ?? []).filter(
-    (booking) => !canWriteBooking({ booking, userId, access })
+    (row) =>
+      !canWriteBooking({ booking: toWriteRuleBooking(row), userId, access })
   );
   if (refused.length === 0) return;
 
@@ -1297,7 +1330,7 @@ export async function assertCanWriteBookingsUnderLock(
     title: "Not allowed",
     message: refused.every((booking) => isOthersDraft({ booking, userId }))
       ? "One of these bookings is a draft someone else created."
-      : "You can only change bookings you created or hold. Refresh the list and try again.",
+      : "You can only change bookings you hold, or created and can still see. Refresh the list and try again.",
     additionalData: { bookingIds: refused.map((b) => b.id), userId },
     label,
     status: 403,

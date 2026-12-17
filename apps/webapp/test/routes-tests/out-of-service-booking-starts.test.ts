@@ -178,7 +178,7 @@ vi.mock("~/utils/scheduler.server", () => ({
 
 const HINTS = { timeZone: "UTC", locale: "en-US" } as never;
 const ADMIN = accessFor([OrganizationRoles.ADMIN]);
-/** A member who may write only the bookings they created or hold. */
+/** A member who may write only the bookings they hold, or created and still see. */
 const BASE = accessFor([OrganizationRoles.BASE]);
 
 const DRILL = "asset-drill";
@@ -840,7 +840,8 @@ describe("a restricted member who no longer holds the booking is refused under t
 
     expect(error).toMatchObject({
       status: 403,
-      message: "You can only change bookings you created or hold.",
+      message:
+        "You can only change bookings you hold, or created and can still see.",
     });
     expect(committedWrites(fake)).toEqual([]);
   });

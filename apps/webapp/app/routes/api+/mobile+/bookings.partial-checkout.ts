@@ -24,6 +24,7 @@ import {
 import { partialCheckoutBooking } from "~/modules/booking/service.server";
 import type { DispatchedSlice } from "~/modules/booking/sources/booking-sources.server";
 import { validateBookingOwnership } from "~/utils/booking-authorization.server";
+import { BOOKING_WRITE_RULE_SELECT } from "~/utils/bookings";
 import { getClientHint, type ClientHint } from "~/utils/client-hints";
 import { makeShelfError } from "~/utils/error";
 import {
@@ -145,7 +146,7 @@ export async function action({ request }: ActionFunctionArgs) {
     // Org-scoped, so a foreign-org id 404s before the ownership check runs.
     const existingBooking = await db.booking.findFirst({
       where: { id: bookingId, organizationId },
-      select: { status: true, creatorId: true, custodianUserId: true },
+      select: BOOKING_WRITE_RULE_SELECT,
     });
 
     if (!existingBooking) {
@@ -157,8 +158,8 @@ export async function action({ request }: ActionFunctionArgs) {
 
     // Cross-user IDOR guard: SELF_SERVICE holds `booking:checkout` in the
     // permission map, so the role gate above passes for ANY booking id in the
-    // organization. They may only check out bookings they created or are
-    // custodian of; `writeAll` skips only that check, and someone else's draft
+    // organization. They may only check out bookings they hold, or
+    // created and still see; `writeAll` skips only that check, and someone else's draft
     // is refused to every role.
     // `partialCheckoutBooking` does not check ownership itself, so without this
     // the route is more permissive than web. Mirrors the guard on

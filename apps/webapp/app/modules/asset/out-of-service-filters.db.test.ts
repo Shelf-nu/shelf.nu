@@ -277,6 +277,7 @@ describe.skipIf(!DATABASE_URL)(
         locationIdsOverride: undefined,
         honorArchivedView: false,
         honorLowStockFilter: true,
+        honorIdFilter: true,
       });
       // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: the select-all where carries archivedAt itself
       const rows = await db.asset.findMany({ where, select: { id: true } });

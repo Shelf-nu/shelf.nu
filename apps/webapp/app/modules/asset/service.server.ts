@@ -6124,6 +6124,7 @@ export async function getPaginatedAndFilterableAssets({
   locationIdsOverride,
   honorArchivedView = false,
   honorLowStockFilter = false,
+  honorIdFilter = false,
 }: {
   request: LoaderFunctionArgs["request"];
   organizationId: Organization["id"];
@@ -6176,6 +6177,12 @@ export async function getPaginatedAndFilterableAssets({
    * never narrows to low-stock items on a param it cannot show.
    */
   honorLowStockFilter?: boolean;
+  /**
+   * Honour the `?id=matchesAny:` filter (see `id-filter.ts`). Off by default:
+   * only the asset index offers "Clear all filters" for it, so a picker or
+   * another list never narrows to ids on a param it cannot clear.
+   */
+  honorIdFilter?: boolean;
 }) {
   const currentFilterParams = new URLSearchParams(filters || "");
   const searchParams = filters
@@ -6264,6 +6271,7 @@ export async function getPaginatedAndFilterableAssets({
           locationIdsOverride,
           honorArchivedView,
           honorLowStockFilter,
+          honorIdFilter,
         }),
         page,
         perPage,

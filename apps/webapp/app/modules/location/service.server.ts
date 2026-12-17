@@ -2199,6 +2199,7 @@ export async function updateLocationAssets({
         locationIdsOverride: undefined,
         honorArchivedView: false,
         honorLowStockFilter: false,
+        honorIdFilter: false,
       });
 
       const allAssets = await db.asset.findMany({

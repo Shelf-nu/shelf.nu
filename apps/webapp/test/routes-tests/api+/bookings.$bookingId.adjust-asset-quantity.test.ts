@@ -46,8 +46,8 @@ const dbMocks = vi.hoisted(() => {
   const queryRaw = vi.fn();
   const tx = {
     // why: the lock's row also answers the write rule, re-read under that
-    // lock: it carries the creator and custodian the route read. The rule
-    // has its own suite.
+    // lock: it carries the creator and both custody links the route read.
+    // The rule has its own suite.
     $queryRaw: vi.fn(async (...args: unknown[]) => {
       const rows = ((await queryRaw(...args)) ?? []) as Array<
         Record<string, unknown>
@@ -56,6 +56,8 @@ const dbMocks = vi.hoisted(() => {
       return rows.map((row) => ({
         creatorId: read?.booking.creatorId ?? null,
         custodianUserId: read?.booking.custodianUserId ?? null,
+        custodianTeamMemberUserId:
+          read?.booking.custodianTeamMember?.userId ?? null,
         ...row,
       }));
     }),
@@ -170,6 +172,8 @@ const requirePermissionMock = vi.mocked(requirePermission);
 function buildBookingAsset(bookingOverrides: {
   creatorId: string | null;
   custodianUserId: string | null;
+  /** The user behind the custodian team member, if any. */
+  custodianTeamMemberUserId?: string | null;
 }) {
   return {
     id: "ba-1",
@@ -187,6 +191,10 @@ function buildBookingAsset(bookingOverrides: {
       // `Booking.from`/`to` are required columns: every booking has dates.
       from: new Date("2026-09-10T09:00:00.000Z"),
       to: new Date("2026-09-12T17:00:00.000Z"),
+      custodianTeamMember:
+        bookingOverrides.custodianTeamMemberUserId === undefined
+          ? null
+          : { userId: bookingOverrides.custodianTeamMemberUserId },
     },
   };
 }
@@ -272,6 +280,8 @@ describe("api/bookings/:bookingId/adjust-asset-quantity — ownership guard", ()
       buildBookingAsset({
         creatorId: "user-current",
         custodianUserId: null,
+        // Held through the team-member link, so the creator still sees it.
+        custodianTeamMemberUserId: "user-current",
       })
     );
 
@@ -543,8 +553,13 @@ describe("api/bookings/:bookingId/adjust-asset-quantity: status rule", () => {
     requirePermissionMock.mockResolvedValue(
       permissionContext({ roles: [OrganizationRoles.SELF_SERVICE] }) as never
     );
+    // The caller created the booking and holds it, so only its status can
+    // refuse the change.
     dbMocks.bookingAssetFindFirst.mockResolvedValue(
-      buildBookingAsset({ creatorId: "user-current", custodianUserId: null })
+      buildBookingAsset({
+        creatorId: "user-current",
+        custodianUserId: "user-current",
+      })
     );
     // The gate reads the LOCKED status, not the outside-tx snapshot.
     dbMocks.queryRaw.mockResolvedValue([{ status: "RESERVED" }]);

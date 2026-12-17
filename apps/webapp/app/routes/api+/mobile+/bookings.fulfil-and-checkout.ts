@@ -118,7 +118,7 @@ export async function action({ request }: ActionFunctionArgs) {
     // Load the booking's reservation window so the full check-out can run its
     // asset-conflict guard (gated on `from && to`, exactly as the plain
     // checkout endpoint does). Org-scoped, so a foreign-org id 404s.
-    // `creatorId`/`custodianUserId` feed the ownership guard below.
+    // `creatorId` and both custody links feed the ownership guard below.
     const existingBooking = await db.booking.findFirst({
       where: { id: bookingId, organizationId },
       select: {
@@ -126,6 +126,7 @@ export async function action({ request }: ActionFunctionArgs) {
         to: true,
         creatorId: true,
         custodianUserId: true,
+        custodianTeamMember: { select: { userId: true } },
         status: true,
       },
     });
@@ -139,8 +140,8 @@ export async function action({ request }: ActionFunctionArgs) {
 
     // Cross-user IDOR guard: SELF_SERVICE/BASE hold `booking:checkout` in the
     // permission map, so the role gate above passes for ANY booking id they
-    // send. They may only fulfil + check out bookings they created or are
-    // custodian of; `writeAll` skips only that check, and someone else's draft
+    // send. They may only fulfil + check out bookings they hold, or
+    // created and still see; `writeAll` skips only that check, and someone else's draft
     // is refused to every role. Web enforces the equivalent via `validateBookingOwnership` in the fulfil-and-checkout
     // loader and action, and `fulfilAndCheckOut` does NOT check ownership
     // itself (unlike the scan-add path, whose guard lives in `processBooking`),
