@@ -359,6 +359,7 @@ import {
   assertBookingIsOpen,
   assertBulkSelectionWithinOwnership,
   createBookingConflictConditions,
+  describeCheckedInCount,
   assertCanWriteBookingUnderLock,
   assertCanWriteBookingsUnderLock,
   lockBookingForStatusCheck,
@@ -9373,6 +9374,11 @@ export async function partialCheckinBooking({
     // Only safe when no qty dispositions are in play, because per-asset qty
     // work needs to run in this function's transaction (so we don't split
     // consumption-log writes across two services).
+    /** Each individual asset in the batch is one unit checked in. */
+    const individualUnitCount = effectiveAssetIds.filter(
+      (assetId) => assetTypeById.get(assetId) !== AssetType.QUANTITY_TRACKED
+    ).length;
+
     if (!hasQuantityDispositions) {
       const [checkinSessions, checkoutSessions] = await Promise.all([
         db.partialBookingCheckin.findMany({
@@ -9427,6 +9433,23 @@ export async function partialCheckinBooking({
         outstandingAssetIds.length > 0 &&
         outstandingAssetIds.every((assetId) => providedAssetIds.has(assetId))
       ) {
+        // Read before the check-in runs: `checkinBooking` returns every unit
+        // still to check in for each quantity-tracked asset in the batch.
+        const unitsToCheckIn = await computeBookingCheckinRemaining(
+          db,
+          id,
+          [...providedAssetIds].filter(
+            (assetId) =>
+              assetTypeById.get(assetId) === AssetType.QUANTITY_TRACKED
+          )
+        );
+        const checkedInUnitCount =
+          individualUnitCount +
+          [...unitsToCheckIn.byAsset.values()].reduce(
+            (sum, units) => sum + units,
+            0
+          );
+
         // No PartialBookingCheckin row: `checkinBooking` handles completion
         // itself, and writes each returned asset's line once it commits.
         const completedBooking = await checkinBooking({
@@ -9446,6 +9469,7 @@ export async function partialCheckinBooking({
         return {
           booking: completedBooking,
           checkedInAssetCount: effectiveAssetIds.length,
+          checkedInUnitCount,
           remainingAssetCount: 0,
           isComplete: true,
         };
@@ -10981,9 +11005,26 @@ export async function partialCheckinBooking({
       context: "partial booking check-in",
     });
 
+    /**
+     * Units this batch brought back: one per individual asset, and every unit
+     * a quantity-tracked slice resolved (returned, consumed, lost or damaged).
+     */
+    const checkedInUnitCount =
+      individualUnitCount +
+      txResult.qtySummaries.reduce(
+        (sum, summary) =>
+          sum +
+          summary.returned +
+          summary.consumed +
+          summary.lost +
+          summary.damaged,
+        0
+      );
+
     return {
       booking: txResult.booking,
       checkedInAssetCount: effectiveAssetIds.length,
+      checkedInUnitCount,
       remainingAssetCount,
       isComplete: txResult.isComplete,
     };
@@ -23288,13 +23329,15 @@ export async function checkinAssets({
     ),
   });
 
-  /** Effective count of assets touched in this session — for toast messaging. */
-  const touchedCount = checkins?.length ?? assetIds?.length ?? 0;
-  const plural = touchedCount === 1 ? "" : "s";
+  /** What the service actually checked in, not what the form listed. */
+  const checkedIn = describeCheckedInCount({
+    assetCount: result.checkedInAssetCount,
+    unitCount: result.checkedInUnitCount,
+  });
 
   const notificationMessage = result.isComplete
-    ? `Successfully checked in ${touchedCount} asset${plural} and completed the booking.`
-    : `Successfully checked in ${touchedCount} asset${plural} from booking.`;
+    ? `Successfully checked in ${checkedIn} and completed the booking.`
+    : `Successfully checked in ${checkedIn} from booking.`;
 
   sendNotification({
     title: result.isComplete ? "Booking completed" : "Assets checked in",
@@ -23307,7 +23350,7 @@ export async function checkinAssets({
   if (returnJson) {
     return payload({
       success: true,
-      message: `Successfully checked in ${touchedCount} asset${plural}`,
+      message: `Successfully checked in ${checkedIn}`,
     });
   }
 

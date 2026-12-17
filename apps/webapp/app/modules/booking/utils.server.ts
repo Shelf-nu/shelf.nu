@@ -389,6 +389,29 @@ export type BookingLifecycleProgress = {
 };
 
 /**
+ * Says how much a check-in brought back, for its success message.
+ *
+ * Counts assets the way the check-out message does (one per individual asset,
+ * one per quantity-tracked slice) and adds the units when they differ, so a
+ * camera and two battery units read "2 assets (3 units)".
+ *
+ * @param args.assetCount - Individual assets plus quantity-tracked slices
+ * @param args.unitCount - One per individual asset plus every pool unit
+ * @returns The count phrase, e.g. "1 asset" or "2 assets (3 units)"
+ */
+export function describeCheckedInCount({
+  assetCount,
+  unitCount,
+}: {
+  assetCount: number;
+  unitCount: number;
+}): string {
+  const assets = `${assetCount} asset${assetCount === 1 ? "" : "s"}`;
+  if (unitCount === assetCount) return assets;
+  return `${assets} (${unitCount} unit${unitCount === 1 ? "" : "s"})`;
+}
+
+/**
  * Compute the four lifecycle buckets (Booked / Partial / Checked out /
  * Returned) for a booking, backing the segmented progress bar on the booking
  * detail page. Every asset (or kit-unit) contributes exactly ONE count to

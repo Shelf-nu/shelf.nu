@@ -12,6 +12,7 @@ import { describe, it, expect } from "vitest";
 import {
   calculateUnitCheckinProgress,
   calculateBookingLifecycleProgress,
+  describeCheckedInCount,
 } from "./utils.server";
 
 // why: pure function, no mocks needed — exercises real bucketing logic.
@@ -957,5 +958,31 @@ describe("calculateBookingLifecycleProgress (quantity-tracked)", () => {
     expect(p.partialCount).toBe(1);
     expect(p.checkedOutCount).toBe(0);
     expect(p.returnedCount).toBe(0);
+  });
+});
+
+describe("describeCheckedInCount", () => {
+  it("names one asset in the singular", () => {
+    expect(describeCheckedInCount({ assetCount: 1, unitCount: 1 })).toBe(
+      "1 asset"
+    );
+  });
+
+  it("names the units of one pool when they differ from the asset count", () => {
+    expect(describeCheckedInCount({ assetCount: 1, unitCount: 2 })).toBe(
+      "1 asset (2 units)"
+    );
+  });
+
+  it("counts an individual asset and a pool together", () => {
+    expect(describeCheckedInCount({ assetCount: 2, unitCount: 3 })).toBe(
+      "2 assets (3 units)"
+    );
+  });
+
+  it("leaves the units out when every asset is one unit", () => {
+    expect(describeCheckedInCount({ assetCount: 3, unitCount: 3 })).toBe(
+      "3 assets"
+    );
   });
 });

@@ -1346,6 +1346,7 @@ describe("partialCheckinBooking", () => {
     expect(result).toEqual({
       booking: bookingWithAssets, // Assets remain in booking with new approach
       checkedInAssetCount: 2,
+      checkedInUnitCount: 2,
       remainingAssetCount: 1, // 3 total - 2 checked in = 1 remaining
       isComplete: false,
     });
@@ -19012,6 +19013,25 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
     expect(partialCheckinEvents()).toEqual([
       [mockQtyAssetId, { method: "selected", surface: "web" }],
     ]);
+  });
+
+  it("reports the units a batch checked in, not just its slices", async () => {
+    expect.assertions(1);
+
+    setupTwoPensSlices();
+
+    const result = await partialCheckinBooking({
+      ...baseParams,
+      checkins: [
+        { assetId: mockQtyAssetId, bookingAssetId: "ba-pens", returned: 5 },
+        { assetId: mockQtyAssetId, bookingAssetId: "ba-pens-kit", returned: 5 },
+      ],
+    });
+
+    expect(result).toMatchObject({
+      checkedInAssetCount: 2,
+      checkedInUnitCount: 10,
+    });
   });
 
   it("says nothing for the asset, and both ways on the activity line, when one slice was ticked and the other scanned", async () => {
