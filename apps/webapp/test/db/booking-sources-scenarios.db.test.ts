@@ -1128,8 +1128,6 @@ describe("booking sources scenarios", () => {
         access: resolveRoleAccess({
           roles: ["ADMIN"],
           workspace: {
-            id: seed.organizationId,
-            auditsEnabled: false,
             managersCanEditAssets: false,
             selfServiceCanSeeBookings: false,
             baseUserCanSeeBookings: false,

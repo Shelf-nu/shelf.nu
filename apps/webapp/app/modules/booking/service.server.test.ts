@@ -22806,7 +22806,7 @@ describe("checkinBooking — qty-tracked auto-default", () => {
               },
             ])
           : prior
-          ? prior(args as never)
+          ? (prior as (input: unknown) => unknown)(args)
           : Promise.resolve([])) as never);
 
       await expect(checkinBooking(baseParams)).rejects.toMatchObject({
