@@ -121,6 +121,49 @@ describe("addBarcodeToItem", () => {
     expect(mockCreate).not.toHaveBeenCalled();
   });
 
+  it("refuses a workspace that cannot be found with a 403", async () => {
+    mockOrgFind.mockResolvedValue(null);
+
+    const result = addBarcodeToItem({
+      ...base,
+      type: BarcodeType.Code39,
+      value: "ABC123",
+      target: assetTarget,
+    });
+
+    await expect(result).rejects.toMatchObject({ status: 403 });
+    expect(mockCreate).not.toHaveBeenCalled();
+  });
+
+  it("answers the missing add-on before a value the type does not allow", async () => {
+    mockOrgFind.mockResolvedValue({ barcodesEnabled: false });
+
+    const result = addBarcodeToItem({
+      ...base,
+      type: BarcodeType.EAN13,
+      value: "not-digits",
+      target: assetTarget,
+    });
+
+    await expect(result).rejects.toMatchObject({ status: 403 });
+    expect(mockArchived).not.toHaveBeenCalled();
+  });
+
+  it("asks the archived check about this asset in the caller's workspace", async () => {
+    await addBarcodeToItem({
+      ...base,
+      type: BarcodeType.Code39,
+      value: "ABC123",
+      target: assetTarget,
+    });
+
+    expect(mockArchived).toHaveBeenCalledWith({
+      assetIds: ["asset-1"],
+      organizationId: "org-1",
+      actorUserId: "user-1",
+    });
+  });
+
   it("refuses an archived asset", async () => {
     mockArchived.mockRejectedValue(
       new ShelfError({

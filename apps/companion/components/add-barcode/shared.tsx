@@ -14,10 +14,16 @@ import { fontSize, borderRadius } from "@/lib/constants";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
 
-/** Readable name of each stored type, for the picker and the result card. */
+/**
+ * Readable name of each stored type, for the picker and the result card.
+ *
+ * MIRROR of the `label` of each entry in `BARCODE_TYPE_OPTIONS`
+ * (`apps/webapp/app/modules/barcode/constants.ts`), the web's type picker:
+ * change both together. Extraction target: `@shelf/barcodes`.
+ */
 export const TYPE_LABELS: Record<BarcodeSymbology, string> = {
-  Code128: "Code128",
-  Code39: "Code39",
+  Code128: "Code 128",
+  Code39: "Code 39",
   DataMatrix: "DataMatrix",
   ExternalQR: "External QR",
   EAN13: "EAN-13",
