@@ -17,14 +17,17 @@ import { Button } from "~/components/shared/button";
 import { resolveAssetIdFilterLink } from "~/modules/asset/id-filter";
 
 /**
- * The icon the app's other links use for "opens elsewhere". No padding or
- * background: it sits inline with the title, so it must not grow into a boxed
- * button.
+ * The icon the app's other links use for "opens elsewhere", small enough to
+ * sit inline with the title.
  */
 const LINK_ICON = <ExternalLinkIcon className="size-3.5" aria-hidden />;
 
-/** The link takes the title's text colour, not the link variant's. */
-const LINK_CLASS_NAME = "text-inherit hover:text-inherit";
+/**
+ * The link takes the title's text colour, not the link variant's, and shows a
+ * background around the icon on hover so it reads as a control.
+ */
+const LINK_CLASS_NAME =
+  "rounded p-1 text-inherit hover:bg-gray-100 hover:text-inherit";
 
 /** What the link does once it is followed; ends every tooltip. */
 const DESTINATION_HINT = "where you can use bulk actions on them.";
