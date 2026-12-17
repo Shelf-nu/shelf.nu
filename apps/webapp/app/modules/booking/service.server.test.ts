@@ -19345,6 +19345,30 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
     expect(result.isComplete).toBe(true);
   });
 
+  it("reports the pool's remaining units when a bare scan completes the booking", async () => {
+    expect.assertions(1);
+
+    // 10 booked, 4 already logged back: the completing batch brings in 6.
+    setupQtyMocks({ logged: 4 });
+    (
+      db.partialBookingCheckin.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValue([]);
+    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([
+      { id: mockQtyAssetId, title: "Pens", status: AssetStatus.CHECKED_OUT },
+    ]);
+
+    const result = await partialCheckinBooking({
+      ...baseParams,
+      assetIds: [mockQtyAssetId],
+    });
+
+    expect(result).toMatchObject({
+      isComplete: true,
+      checkedInAssetCount: 1,
+      checkedInUnitCount: 6,
+    });
+  });
+
   describe("the all-returned shortcut with a quantity asset beside an individual one", () => {
     /**
      * One quantity-tracked slice (pens) and one individual asset on an
