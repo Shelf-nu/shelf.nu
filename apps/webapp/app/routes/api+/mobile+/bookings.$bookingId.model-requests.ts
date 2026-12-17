@@ -117,6 +117,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
         status: true,
         creatorId: true,
         custodianUserId: true,
+        custodianTeamMember: { select: { userId: true } },
       },
     });
 
@@ -132,7 +133,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
     // `booking:update` lets SELF_SERVICE and BASE through the gate above, so
     // the booking write rule narrows them: someone else's draft is out of
     // reach for every role, and a caller who does not write every booking may
-    // only change one they created or hold through the user custody link. The
+    // only change one they hold through the user custody link, or created and still see. The
     // services ask the same rule again under the booking lock.
     if (!canWriteBooking({ booking, userId: user.id, access })) {
       throw new ShelfError({

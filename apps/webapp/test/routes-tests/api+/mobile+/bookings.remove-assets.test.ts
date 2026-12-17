@@ -333,8 +333,8 @@ describe("POST /api/mobile/bookings/remove-assets: someone else's draft", () => 
 
 describe("POST /api/mobile/bookings/remove-assets: whose booking", () => {
   /**
-   * A RESERVED booking, which SELF_SERVICE may remove items from. Extra fields
-   * pass through, so a test can return a relation the route does not select.
+   * A RESERVED booking, which SELF_SERVICE may remove items from. Extra
+   * fields, such as the `custodianTeamMember` link, pass through as given.
    */
   function reservedBooking(links: {
     creatorId: string;
@@ -373,15 +373,38 @@ describe("POST /api/mobile/bookings/remove-assets: whose booking", () => {
     expect(removeAssetsMock).not.toHaveBeenCalled();
   });
 
-  it("lets the booking's creator remove items, as the service does", async () => {
+  it("lets the booking's creator remove items while they see it, as the service does", async () => {
+    // The custody is someone else's, so the creator sees the booking only
+    // through the workspace see-toggle.
+    vi.mocked(getMobileUserContext).mockResolvedValue(
+      mobileUserContext({
+        roles: [OrganizationRoles.SELF_SERVICE],
+        workspace: { selfServiceCanSeeBookings: true },
+      })
+    );
     reservedBooking({
       creatorId: "user-1",
       custodianUserId: "someone-else",
+      custodianTeamMember: { userId: "someone-else" },
     });
 
     await post({ assetIds: ["a1"] });
 
     expect(removeAssetsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses the booking's creator once they no longer see it", async () => {
+    reservedBooking({
+      creatorId: "user-1",
+      custodianUserId: "someone-else",
+      custodianTeamMember: { userId: "someone-else" },
+    });
+
+    const response = await post({ assetIds: ["a1"] });
+
+    assertIsDataWithResponseInit(response);
+    expect(response.init?.status).toBe(403);
+    expect(removeAssetsMock).not.toHaveBeenCalled();
   });
 
   it("lets the custodian on the user link remove items", async () => {

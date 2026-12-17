@@ -21,6 +21,7 @@
 import type { Prisma } from "@prisma/client";
 import { BookingStatus } from "@prisma/client";
 import type { db } from "~/database/db.server";
+import { isBookingCustodian } from "~/utils/booking-authorization.server";
 import {
   describeClashingBookings,
   redactClashingBookings,
@@ -158,8 +159,8 @@ export async function findClashingReservations({
       id: true,
       name: true,
       from: true,
-      creatorId: true,
       custodianUserId: true,
+      custodianTeamMember: { select: { userId: true } },
       bookingAssets: {
         where: sliceClause,
         select: {
@@ -172,13 +173,12 @@ export async function findClashingReservations({
     orderBy: { from: "asc" },
   });
 
-  // The viewer's own bookings, which they may see whatever their role.
+  // The bookings the read rule shows the viewer whatever their role: the ones
+  // they hold on either custody link. Having created one is not enough, the
+  // same as on the bookings list.
   const ownBookingIds = new Set(
     rows
-      .filter(
-        (r) =>
-          r.creatorId === viewer.userId || r.custodianUserId === viewer.userId
-      )
+      .filter((r) => isBookingCustodian({ booking: r, userId: viewer.userId }))
       .map((r) => r.id)
   );
   return redactClashingBookings(

@@ -2756,6 +2756,17 @@ describe("updateBasicBooking", () => {
   });
 
   describe("the self-only custodian rule on the locked row", () => {
+    /**
+     * A self-service editor whose role sees every booking, so they may write
+     * the draft they created for someone else and the custodian rule decides.
+     */
+    const SELF_SERVICE_SEEING_ALL = accessFor(
+      [OrganizationRoles.SELF_SERVICE],
+      {
+        selfServiceCanSeeBookings: true,
+      }
+    );
+
     /** The draft as read before the lock: held by team-member-2 (user-2). */
     const snapshot = {
       id: "booking-1",
@@ -2781,9 +2792,12 @@ describe("updateBasicBooking", () => {
       await expect(
         updateBasicBooking({
           ...mockUpdateBookingParams,
-          access: accessFor([OrganizationRoles.SELF_SERVICE]),
+          access: SELF_SERVICE_SEEING_ALL,
         })
-      ).rejects.toMatchObject({ status: 403 });
+      ).rejects.toMatchObject({
+        status: 403,
+        message: "Self user can assign booking to themselves only.",
+      });
       expect(db.booking.update).not.toHaveBeenCalled();
     });
 
@@ -2799,7 +2813,7 @@ describe("updateBasicBooking", () => {
 
       await updateBasicBooking({
         ...mockUpdateBookingParams,
-        access: accessFor([OrganizationRoles.SELF_SERVICE]),
+        access: SELF_SERVICE_SEEING_ALL,
       });
 
       expect(db.booking.update).toHaveBeenCalledTimes(1);
@@ -13032,7 +13046,15 @@ describe("revertBookingToDraft", () => {
           id: "booking-1",
           status: BookingStatus.RESERVED,
           AND: [
-            { OR: [{ creatorId: "user-1" }, { custodianUserId: "user-1" }] },
+            {
+              OR: [
+                { custodianUserId: "user-1" },
+                {
+                  creatorId: "user-1",
+                  custodianTeamMember: { userId: "user-1" },
+                },
+              ],
+            },
           ],
         },
       })
@@ -14807,7 +14829,7 @@ describe("extendBooking", () => {
     ).resolves.toBeDefined();
   });
 
-  it("should allow self service user who is creator (not custodian) to extend", async () => {
+  it("should allow self service user who is creator (not custodian) and sees the booking to extend", async () => {
     expect.assertions(1);
 
     const mockBooking = {
@@ -14815,6 +14837,7 @@ describe("extendBooking", () => {
       status: BookingStatus.ONGOING,
       creatorId: "user-1", // User is creator
       custodianUserId: "user-2", // But different custodian
+      custodianTeamMember: { userId: "user-2" },
       bookingAssets: [
         {
           asset: { id: "asset-1", status: AssetStatus.CHECKED_OUT },
@@ -14846,7 +14869,11 @@ describe("extendBooking", () => {
         newEndDate: new Date("2025-01-02T17:00:00Z"),
         hints: mockClientHints,
         userId: "user-1",
-        access: accessFor([OrganizationRoles.SELF_SERVICE]),
+        // A creator writes the booking only while they still see it; the
+        // workspace see-toggle keeps it visible without custody.
+        access: accessFor([OrganizationRoles.SELF_SERVICE], {
+          selfServiceCanSeeBookings: true,
+        }),
         roles: [OrganizationRoles.SELF_SERVICE],
       })
     ).resolves.toBeDefined();
@@ -22223,7 +22250,15 @@ describe("bulk ends re-ask the write rule on the locked rows", () => {
         where: expect.objectContaining({
           status: BookingStatus.COMPLETE,
           AND: [
-            { OR: [{ creatorId: "user-1" }, { custodianUserId: "user-1" }] },
+            {
+              OR: [
+                { custodianUserId: "user-1" },
+                {
+                  creatorId: "user-1",
+                  custodianTeamMember: { userId: "user-1" },
+                },
+              ],
+            },
           ],
         }),
       })
@@ -23182,7 +23217,8 @@ describe("addScannedAssetsToBooking", () => {
         })
       ).rejects.toMatchObject({
         status: 403,
-        message: "You can only change bookings you created or hold.",
+        message:
+          "You can only change bookings you hold, or created and can still see.",
       });
     } finally {
       (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValue([
@@ -24757,13 +24793,24 @@ describe("processBooking — checked-out guard for active bookings", () => {
     ownership: {
       creatorId?: string | null;
       custodianUserId?: string | null;
+      /** The custodian team member's user; defaults to the creator. */
+      custodianTeamMemberUserId?: string | null;
     } = {}
   ) {
+    const creatorId = ownership.creatorId ?? "user-1";
     (db.booking.findFirst as ReturnType<typeof vitest.fn>).mockResolvedValue({
       id: "booking-1",
       status,
-      creatorId: ownership.creatorId ?? "user-1",
+      creatorId,
       custodianUserId: ownership.custodianUserId ?? null,
+      // The booking is held through the team-member link, so a creator who
+      // is also that member still sees it with the workspace see-toggle off.
+      custodianTeamMember: {
+        userId:
+          ownership.custodianTeamMemberUserId === undefined
+            ? creatorId
+            : ownership.custodianTeamMemberUserId,
+      },
       bookingAssets: existingAssetIds.map((assetId) => ({
         assetId,
         assetKitId: null,

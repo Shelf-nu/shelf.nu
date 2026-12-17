@@ -303,6 +303,8 @@ describe("scan-assets loader ownership gate", () => {
         status: "DRAFT",
         creatorId: "user-1",
         custodianUserId: null,
+        // The creator holds their draft through the team-member link.
+        custodianTeamMember: { userId: "user-1" },
       }) as unknown as Awaited<ReturnType<typeof getBooking>>
     );
 
