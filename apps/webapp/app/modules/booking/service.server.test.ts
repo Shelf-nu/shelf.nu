@@ -19345,30 +19345,6 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
     expect(result.isComplete).toBe(true);
   });
 
-  it("reports the pool's remaining units when a bare scan completes the booking", async () => {
-    expect.assertions(1);
-
-    // 10 booked, 4 already logged back: the completing batch brings in 6.
-    setupQtyMocks({ logged: 4 });
-    (
-      db.partialBookingCheckin.findMany as ReturnType<typeof vitest.fn>
-    ).mockResolvedValue([]);
-    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([
-      { id: mockQtyAssetId, title: "Pens", status: AssetStatus.CHECKED_OUT },
-    ]);
-
-    const result = await partialCheckinBooking({
-      ...baseParams,
-      assetIds: [mockQtyAssetId],
-    });
-
-    expect(result).toMatchObject({
-      isComplete: true,
-      checkedInAssetCount: 1,
-      checkedInUnitCount: 6,
-    });
-  });
-
   describe("the all-returned shortcut with a quantity asset beside an individual one", () => {
     /**
      * One quantity-tracked slice (pens) and one individual asset on an
@@ -21294,6 +21270,49 @@ describe("checkinBooking — qty-tracked auto-default", () => {
         data: expect.objectContaining({ status: BookingStatus.COMPLETE }),
       })
     );
+  });
+
+  it("counts only the units that left when a bare check-in hands over to the full check-in", async () => {
+    expect.assertions(2);
+
+    // 10 pens booked, 3 sent out. Selecting the pens closes the booking
+    // through the full check-in, which returns the 3 that left and no more.
+    setupCheckinMocks(ConsumptionType.TWO_WAY);
+    const booking = makeBooking(ConsumptionType.TWO_WAY);
+    const partlySent = {
+      ...booking,
+      bookingAssets: booking.bookingAssets.map((slice) => ({
+        ...slice,
+        checkedOutQuantity: 3,
+      })),
+    };
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue(partlySent);
+    // why: the batched check-in read takes the slices as they left.
+    mockCheckinSlices(partlySent.bookingAssets);
+    // why: the asset-type read that sorts the batch into pools and items.
+    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([
+      {
+        id: mockQtyAssetId,
+        title: "Pens",
+        type: AssetType.QUANTITY_TRACKED,
+        status: AssetStatus.CHECKED_OUT,
+      },
+    ]);
+
+    const result = await partialCheckinBooking({
+      ...baseParams,
+      assetIds: [mockQtyAssetId],
+    });
+
+    expect(consumptionLogService.createConsumptionLog).toHaveBeenCalledWith(
+      expect.objectContaining({ category: "RETURN", quantity: 3 })
+    );
+    expect(result).toMatchObject({
+      isComplete: true,
+      checkedInAssetCount: 1,
+      checkedInUnitCount: 3,
+    });
   });
 
   it("logs and uses up nothing for quantity lines that never left", async () => {

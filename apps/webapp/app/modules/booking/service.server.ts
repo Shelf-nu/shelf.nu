@@ -7352,7 +7352,28 @@ async function noteKitUnitsDestroyedAtCheckin({
   }
 }
 
-export async function checkinBooking({
+/**
+ * Checks a booking in. See {@link checkinBookingAndCountUnits}, which this
+ * runs, for the arguments.
+ *
+ * @returns The updated booking
+ */
+export async function checkinBooking(
+  args: Parameters<typeof checkinBookingAndCountUnits>[0]
+) {
+  const { booking } = await checkinBookingAndCountUnits(args);
+  return booking;
+}
+
+/**
+ * Checks a booking in and reports how many quantity-tracked units it
+ * resolved, for callers that say how much came back.
+ *
+ * @returns The updated booking, and every pool unit this check-in returned,
+ * consumed, lost or damaged. A slice resolves only the units it sent out, so
+ * this can be less than the units booked.
+ */
+async function checkinBookingAndCountUnits({
   id,
   organizationId,
   hints,
@@ -8670,7 +8691,18 @@ export async function checkinBooking({
       context: "booking check-in",
     });
 
-    return updatedBooking;
+    return {
+      booking: updatedBooking,
+      qtyUnitsCheckedIn: qtySummariesRef.value.reduce(
+        (sum, summary) =>
+          sum +
+          summary.returned +
+          summary.consumed +
+          summary.lost +
+          summary.damaged,
+        0
+      ),
+    };
   } catch (cause) {
     throw new ShelfError({
       cause,
@@ -9433,43 +9465,27 @@ export async function partialCheckinBooking({
         outstandingAssetIds.length > 0 &&
         outstandingAssetIds.every((assetId) => providedAssetIds.has(assetId))
       ) {
-        // Read before the check-in runs: `checkinBooking` returns every unit
-        // still to check in for each quantity-tracked asset in the batch.
-        const unitsToCheckIn = await computeBookingCheckinRemaining(
-          db,
-          id,
-          [...providedAssetIds].filter(
-            (assetId) =>
-              assetTypeById.get(assetId) === AssetType.QUANTITY_TRACKED
-          )
-        );
-        const checkedInUnitCount =
-          individualUnitCount +
-          [...unitsToCheckIn.byAsset.values()].reduce(
-            (sum, units) => sum + units,
-            0
-          );
-
-        // No PartialBookingCheckin row: `checkinBooking` handles completion
+        // No PartialBookingCheckin row: the full check-in handles completion
         // itself, and writes each returned asset's line once it commits.
-        const completedBooking = await checkinBooking({
-          id,
-          organizationId,
-          hints,
-          intentChoice,
-          userId,
-          specificAssetIds: effectiveAssetIds,
-          // The batch closes the booking through the full check-in, which
-          // writes the events; the rows were still scanned or selected here.
-          provenance,
-          // The asset lines say this batch completed the booking.
-          completesPartialCheckin: true,
-        });
+        const { booking: completedBooking, qtyUnitsCheckedIn } =
+          await checkinBookingAndCountUnits({
+            id,
+            organizationId,
+            hints,
+            intentChoice,
+            userId,
+            specificAssetIds: effectiveAssetIds,
+            // The batch closes the booking through the full check-in, which
+            // writes the events; the rows were still scanned or selected here.
+            provenance,
+            // The asset lines say this batch completed the booking.
+            completesPartialCheckin: true,
+          });
 
         return {
           booking: completedBooking,
           checkedInAssetCount: effectiveAssetIds.length,
-          checkedInUnitCount,
+          checkedInUnitCount: individualUnitCount + qtyUnitsCheckedIn,
           remainingAssetCount: 0,
           isComplete: true,
         };
