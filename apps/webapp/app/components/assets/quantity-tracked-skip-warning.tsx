@@ -2,8 +2,8 @@
  * The warning the asset index's bulk dialogs show for quantity-tracked assets
  * they are about to skip.
  *
- * A bulk action with no unit count per asset (update location, assign custody,
- * add to kit) cannot act on a quantity-tracked asset, so the server skips it
+ * A bulk action with no unit count per asset (update location, assign or
+ * release custody, add to kit) cannot act on a quantity-tracked asset, so the server skips it
  * and moves the rest. The dialog says so before the user confirms.
  *
  * What the dialog knows depends on how the rows were selected. Hand-picked
@@ -17,6 +17,7 @@
  * @see {@link file://./bulk-location-update-dialog.tsx}
  * @see {@link file://./bulk-assign-custody-dialog.tsx}
  * @see {@link file://./bulk-add-to-kit-dialog.tsx}
+ * @see {@link file://./bulk-release-custody-dialog.tsx}
  */
 import type { ListItemData } from "~/components/list/list-item";
 import { quantityTrackedSelectionMessage } from "./quantity-tracked-selection-message";
