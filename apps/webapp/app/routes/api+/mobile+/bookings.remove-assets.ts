@@ -113,6 +113,7 @@ export async function action({ request }: ActionFunctionArgs) {
         from: true,
         to: true,
         custodianUserId: true,
+        custodianTeamMember: { select: { userId: true } },
       },
     });
 

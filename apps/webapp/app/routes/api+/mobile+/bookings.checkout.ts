@@ -83,12 +83,13 @@ export async function action({ request }: ActionFunctionArgs) {
     // foreign-org id 404s.
     const existingBooking = await db.booking.findFirst({
       where: { id: bookingId, organizationId },
-      // creatorId/custodianUserId feed the ownership guard below.
+      // creatorId and both custody links feed the ownership guard below.
       select: {
         from: true,
         to: true,
         creatorId: true,
         custodianUserId: true,
+        custodianTeamMember: { select: { userId: true } },
         status: true,
       },
     });

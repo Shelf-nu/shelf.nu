@@ -429,9 +429,11 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           // of {asset} via {kit} to {booking}"). Cheap scalar pull.
           name: true,
           status: true,
-          // Both custody links, needed by the ownership check below.
+          // The creator and both custody links, needed by the ownership
+          // check below.
           creatorId: true,
           custodianUserId: true,
+          custodianTeamMember: { select: { userId: true } },
           bookingAssets: {
             // `assetKitId` is needed by the kit-add logic below — it
             // checks "is this kit's AssetKit already represented in this

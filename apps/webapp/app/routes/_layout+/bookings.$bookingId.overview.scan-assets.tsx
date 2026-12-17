@@ -32,6 +32,7 @@ import {
   assertCanAddBookingItems,
   validateBookingOwnership,
 } from "~/utils/booking-authorization.server";
+import { BOOKING_WRITE_RULE_SELECT } from "~/utils/bookings";
 import { getClientHint } from "~/utils/client-hints";
 import { sendNotification } from "~/utils/emitter/send-notification.server";
 import { makeShelfError, ShelfError } from "~/utils/error";
@@ -181,7 +182,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
     // re-checks, under a row lock, that the booking is not closed.
     const target = await db.booking.findFirst({
       where: { id: bookingId, organizationId },
-      select: { status: true, creatorId: true, custodianUserId: true },
+      select: BOOKING_WRITE_RULE_SELECT,
     });
     if (!target) {
       throw new ShelfError({

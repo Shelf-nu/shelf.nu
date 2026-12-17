@@ -36,6 +36,22 @@ vitest.mock("~/database/db.server", () => ({
 const ORG = "org-1";
 const ME = "user-me";
 
+/**
+ * The write scope for a restricted role whose workspace hides others'
+ * bookings: held by the user link, or created and held by the team-member link.
+ */
+const MY_WRITABLE = {
+  OR: [
+    { custodianUserId: ME },
+    { creatorId: ME, custodianTeamMember: { userId: ME } },
+  ],
+};
+
+/** The same scope when the workspace lets the role see every booking. */
+const MY_WRITABLE_SEEING_ALL = {
+  OR: [{ custodianUserId: ME }, { creatorId: ME }],
+};
+
 const RESTRICTED = [OrganizationRoles.BASE, OrganizationRoles.SELF_SERVICE];
 const UNRESTRICTED = [OrganizationRoles.ADMIN, OrganizationRoles.OWNER];
 
@@ -66,9 +82,7 @@ describe("getBookingOwnershipScope", () => {
   it.each(RESTRICTED)("restricts %s to their own bookings", (role) => {
     expect(
       getBookingOwnershipScope({ access: accessFor([role]), userId: ME })
-    ).toEqual({
-      OR: [{ creatorId: ME }, { custodianUserId: ME }],
-    });
+    ).toEqual(MY_WRITABLE);
   });
 
   it("fails closed when a restricted role has no user to scope to", () => {
@@ -88,9 +102,7 @@ describe("getBookingOwnershipScope", () => {
         access: accessFor(["AUDITOR" as OrganizationRoles]),
         userId: ME,
       })
-    ).toEqual({
-      OR: [{ creatorId: ME }, { custodianUserId: ME }],
-    });
+    ).toEqual(MY_WRITABLE);
   });
 
   it.each(RESTRICTED)(
@@ -104,7 +116,7 @@ describe("getBookingOwnershipScope", () => {
           }),
           userId: ME,
         })
-      ).toEqual({ OR: [{ creatorId: ME }, { custodianUserId: ME }] });
+      ).toEqual(MY_WRITABLE_SEEING_ALL);
     }
   );
 });
@@ -128,7 +140,7 @@ describe("getBulkBookingsWhereInput: select all", () => {
           AND: [ONLY_MY_DRAFTS, { custodianUserId: ME }],
           status: { in: [BookingStatus.DRAFT] },
         },
-        { OR: [{ creatorId: ME }, { custodianUserId: ME }] },
+        MY_WRITABLE,
       ],
     });
   });
@@ -164,10 +176,7 @@ describe("getBulkBookingsWhereInput: explicit ids", () => {
         userId: ME,
       });
 
-      expect(ownershipBranches(where)).toEqual([
-        { creatorId: ME },
-        { custodianUserId: ME },
-      ]);
+      expect(ownershipBranches(where)).toEqual(MY_WRITABLE.OR);
       expect(JSON.stringify(where)).toContain("someone-elses-booking");
     }
   );
@@ -218,10 +227,7 @@ describe("getBulkBookingsWhereInput: composition", () => {
     });
 
     expect(where).toEqual({
-      AND: [
-        expect.objectContaining({ OR: [expect.anything()] }),
-        { OR: [{ creatorId: ME }, { custodianUserId: ME }] },
-      ],
+      AND: [expect.objectContaining({ OR: [expect.anything()] }), MY_WRITABLE],
     });
   });
 });

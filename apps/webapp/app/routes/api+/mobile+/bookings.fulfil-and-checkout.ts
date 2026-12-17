@@ -111,7 +111,7 @@ export async function action({ request }: ActionFunctionArgs) {
     // Load the booking's reservation window so the full check-out can run its
     // asset-conflict guard (gated on `from && to`, exactly as the plain
     // checkout endpoint does). Org-scoped, so a foreign-org id 404s.
-    // `creatorId`/`custodianUserId` feed the ownership guard below.
+    // `creatorId` and both custody links feed the ownership guard below.
     const existingBooking = await db.booking.findFirst({
       where: { id: bookingId, organizationId },
       select: {
@@ -119,6 +119,7 @@ export async function action({ request }: ActionFunctionArgs) {
         to: true,
         creatorId: true,
         custodianUserId: true,
+        custodianTeamMember: { select: { userId: true } },
         status: true,
       },
     });

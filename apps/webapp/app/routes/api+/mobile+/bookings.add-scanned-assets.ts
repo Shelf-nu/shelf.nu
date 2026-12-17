@@ -169,6 +169,7 @@ export async function action({ request }: ActionFunctionArgs) {
         from: true,
         to: true,
         custodianUserId: true,
+        custodianTeamMember: { select: { userId: true } },
         /**
          * The kit memberships already on the booking, and nothing else. This
          * is the set `buildKitSlicesForBooking` subtracts, so re-scanning a

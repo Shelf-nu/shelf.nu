@@ -15333,6 +15333,7 @@ export async function extendBooking({
           from: true,
           creatorId: true,
           custodianUserId: true,
+          custodianTeamMember: { select: { userId: true } },
           partialCheckins: { select: { assetIds: true } },
         },
       })
@@ -21778,10 +21779,11 @@ export async function getExistingBookingDetails(
       select: {
         id: true,
         status: true,
-        // Needed so callers can enforce per-user ownership (SELF_SERVICE/BASE
-        // may only add to bookings they created or are custodian of).
+        // Needed so callers can enforce the booking write rule
+        // (`validateBookingOwnership`): both custody links and the creator.
         creatorId: true,
         custodianUserId: true,
+        custodianTeamMember: { select: { userId: true } },
         bookingAssets: {
           include: {
             asset: { select: { id: true, title: true } },
@@ -21962,6 +21964,7 @@ export async function processBooking(
         status: bookingInfo.status,
         creatorId: bookingInfo.creatorId,
         custodianUserId: bookingInfo.custodianUserId,
+        custodianTeamMember: bookingInfo.custodianTeamMember,
       },
       userId: auth.userId,
       access: auth.access,

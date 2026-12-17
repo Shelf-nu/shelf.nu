@@ -188,13 +188,18 @@ describe("canSeeBooking", () => {
  * A booking reduced to the two columns both the clause and the gate read.
  */
 /** `creatorId` is required in the schema, so a row always has one. */
-type BookingRow = { creatorId: string; custodianUserId: string | null };
+type BookingRow = {
+  creatorId: string;
+  custodianUserId: string | null;
+  custodianTeamMember: { userId: string | null } | null;
+};
 
 /**
  * Evaluates the clause against a row, the way Postgres would.
  *
  * Deliberately narrow: it understands ONLY the `{ OR: [{ field: value }, …] }`
- * shape {@link bookingWriteScopeClause} emits, and throws on anything else. If
+ * shape {@link bookingWriteScopeClause} emits, where a value is a string or
+ * `custodianTeamMember: { userId }`, and throws on anything else. If
  * the clause grows a construct this cannot evaluate, the equivalence test below
  * fails loudly instead of quietly passing on an unchecked predicate.
  *
@@ -222,10 +227,17 @@ function rowMatches(
 
   return branches.some((branch: Record<string, unknown>) =>
     Object.entries(branch).every(([field, value]) => {
+      if (field === "custodianTeamMember") {
+        const userId = (value as { userId?: unknown } | null)?.userId;
+        if (typeof userId !== "string") {
+          throw new Error(`Unsupported branch: ${JSON.stringify(branch)}`);
+        }
+        return row.custodianTeamMember?.userId === userId;
+      }
       if (typeof value !== "string") {
         throw new Error(`Unsupported branch: ${JSON.stringify(branch)}`);
       }
-      return row[field as keyof BookingRow] === value;
+      return row[field as "creatorId" | "custodianUserId"] === value;
     })
   );
 }
@@ -261,23 +273,55 @@ describe("bookingWriteScopeClause", () => {
   const ROWS: Array<{ label: string; row: BookingRow }> = [
     {
       label: "created and custodied by me",
-      row: { creatorId: ME, custodianUserId: ME },
+      row: { creatorId: ME, custodianUserId: ME, custodianTeamMember: null },
     },
     {
       label: "created by me, custodied by someone else",
-      row: { creatorId: ME, custodianUserId: SOMEONE_ELSE },
+      row: {
+        creatorId: ME,
+        custodianUserId: SOMEONE_ELSE,
+        custodianTeamMember: null,
+      },
+    },
+    {
+      label: "created by me, held only by my team-member link",
+      row: {
+        creatorId: ME,
+        custodianUserId: null,
+        custodianTeamMember: { userId: ME },
+      },
+    },
+    {
+      label: "created by someone else, held only by my team-member link",
+      row: {
+        creatorId: SOMEONE_ELSE,
+        custodianUserId: null,
+        custodianTeamMember: { userId: ME },
+      },
     },
     {
       label: "created by someone else, custodied by me",
-      row: { creatorId: SOMEONE_ELSE, custodianUserId: ME },
+      row: {
+        creatorId: SOMEONE_ELSE,
+        custodianUserId: ME,
+        custodianTeamMember: null,
+      },
     },
     {
       label: "entirely someone else's",
-      row: { creatorId: SOMEONE_ELSE, custodianUserId: SOMEONE_ELSE },
+      row: {
+        creatorId: SOMEONE_ELSE,
+        custodianUserId: SOMEONE_ELSE,
+        custodianTeamMember: null,
+      },
     },
     {
       label: "created by someone else, unassigned",
-      row: { creatorId: SOMEONE_ELSE, custodianUserId: null },
+      row: {
+        creatorId: SOMEONE_ELSE,
+        custodianUserId: null,
+        custodianTeamMember: null,
+      },
     },
   ];
 
@@ -318,7 +362,7 @@ describe("bookingWriteScopeClause", () => {
   );
 
   it.each([OrganizationRoles.SELF_SERVICE, OrganizationRoles.BASE])(
-    "restricts %s to bookings they created or hold, even with the see-toggle on",
+    "restricts %s to bookings they hold or created, with the see-toggle on",
     (role) => {
       expect(
         bookingWriteScopeClause({
@@ -328,7 +372,7 @@ describe("bookingWriteScopeClause", () => {
             baseUserCanSeeBookings: true,
           }),
         })
-      ).toEqual({ OR: [{ creatorId: ME }, { custodianUserId: ME }] });
+      ).toEqual({ OR: [{ custodianUserId: ME }, { creatorId: ME }] });
     }
   );
 
@@ -338,7 +382,12 @@ describe("bookingWriteScopeClause", () => {
         userId: ME,
         access: accessFor(["AUDITOR" as OrganizationRoles]),
       })
-    ).toEqual({ OR: [{ creatorId: ME }, { custodianUserId: ME }] });
+    ).toEqual({
+      OR: [
+        { custodianUserId: ME },
+        { creatorId: ME, custodianTeamMember: { userId: ME } },
+      ],
+    });
   });
 });
 
@@ -347,6 +396,7 @@ describe("validateBookingOwnership", () => {
     ...NOT_A_DRAFT,
     creatorId: SOMEONE_ELSE,
     custodianUserId: SOMEONE_ELSE,
+    custodianTeamMember: null,
   };
 
   it("refuses SELF_SERVICE on someone else's booking even when the workspace lets them see it", () => {
@@ -383,7 +433,12 @@ describe("assertCanDeleteBooking", () => {
     expect(() =>
       assertCanDeleteBooking({
         access: accessFor([OrganizationRoles.SELF_SERVICE]),
-        booking: { ...NOT_A_DRAFT, creatorId: ME, custodianUserId: null },
+        booking: {
+          ...NOT_A_DRAFT,
+          creatorId: ME,
+          custodianUserId: null,
+          custodianTeamMember: { userId: ME },
+        },
         userId: ME,
       })
     ).not.toThrow();
@@ -397,6 +452,7 @@ describe("assertCanDeleteBooking", () => {
           ...NOT_A_DRAFT,
           creatorId: SOMEONE_ELSE,
           custodianUserId: SOMEONE_ELSE,
+          custodianTeamMember: null,
         },
         userId: ME,
       })
@@ -411,6 +467,7 @@ describe("assertCanDeleteBooking", () => {
           ...NOT_A_DRAFT,
           creatorId: SOMEONE_ELSE,
           custodianUserId: null,
+          custodianTeamMember: null,
         },
         userId: ME,
       })
@@ -436,6 +493,7 @@ describe("assertCanDuplicateBooking", () => {
             ...NOT_A_DRAFT,
             creatorId: SOMEONE_ELSE,
             custodianUserId: ME,
+            custodianTeamMember: null,
           },
           userId: ME,
         })
@@ -453,6 +511,7 @@ describe("assertCanDuplicateBooking", () => {
             ...NOT_A_DRAFT,
             creatorId: ME,
             custodianUserId: SOMEONE_ELSE,
+            custodianTeamMember: null,
           },
           userId: ME,
         })
@@ -470,6 +529,7 @@ describe("assertCanDuplicateBooking", () => {
             ...NOT_A_DRAFT,
             creatorId: SOMEONE_ELSE,
             custodianUserId: SOMEONE_ELSE,
+            custodianTeamMember: null,
           },
           userId: ME,
         })
@@ -487,6 +547,7 @@ describe("assertCanDuplicateBooking", () => {
             ...NOT_A_DRAFT,
             creatorId: SOMEONE_ELSE,
             custodianUserId: SOMEONE_ELSE,
+            custodianTeamMember: null,
           },
           userId: ME,
         })

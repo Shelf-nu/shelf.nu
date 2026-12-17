@@ -117,6 +117,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
         status: true,
         creatorId: true,
         custodianUserId: true,
+        custodianTeamMember: { select: { userId: true } },
       },
     });
 
