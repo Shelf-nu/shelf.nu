@@ -99,17 +99,28 @@ const BOOKING_TO = new Date("2026-07-01T17:00:00Z");
 
 /**
  * The row the route's org-scoped lookup returns: the window `checkoutBooking`
- * needs and the two ownership links. Owned by the caller unless a test says
- * otherwise.
+ * needs, the creator and both custody links. Owned by the caller unless a
+ * test says otherwise: by default the caller created it and holds it through
+ * the team-member link, so they still see it with the see-toggle off.
  */
 function bookingRow(
-  owners: { creatorId: string; custodianUserId: string | null } = {
+  owners: {
+    creatorId: string;
+    custodianUserId: string | null;
+    custodianTeamMember?: { userId: string | null } | null;
+  } = {
     creatorId: "user-1",
     custodianUserId: null,
+    custodianTeamMember: { userId: "user-1" },
   }
 ) {
-  // why: the route selects these four columns; a full Booking adds nothing.
-  return { from: BOOKING_FROM, to: BOOKING_TO, ...owners } as never;
+  // why: the route selects only these columns; a full Booking adds nothing.
+  return {
+    from: BOOKING_FROM,
+    to: BOOKING_TO,
+    custodianTeamMember: null,
+    ...owners,
+  } as never;
 }
 
 /** What `checkoutBooking` returns, cut to the fields the route answers with. */

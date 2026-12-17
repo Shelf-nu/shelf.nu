@@ -30,12 +30,13 @@ describe("resolveBookingCustodian", () => {
   it("returns the team member and its linked user", async () => {
     vi.mocked(getTeamMember).mockResolvedValueOnce({
       id: "tm-1",
+      name: "Sam Ree",
       userId: "user-2",
     } as Awaited<ReturnType<typeof getTeamMember>>);
 
     await expect(
       resolveBookingCustodian({ ...args, currentCustodianTeamMemberId: "tm-1" })
-    ).resolves.toEqual({ id: "tm-1", userId: "user-2" });
+    ).resolves.toEqual({ id: "tm-1", name: "Sam Ree", userId: "user-2" });
   });
 
   it("answers 404 without reporting it when the team member is not in the workspace", async () => {

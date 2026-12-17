@@ -284,15 +284,21 @@ describe("canWriteBooking", () => {
     status: "RESERVED",
     creatorId: "user-2",
     custodianUserId: "user-2",
+    custodianTeamMember: null,
   };
 
-  test("a scoped role writes a booking it created or holds by the user link", () => {
+  test("a scoped role writes a booking it holds by the user link, or created and can see", () => {
     for (const roles of [["SELF_SERVICE"], ["BASE"]]) {
       const access = accessOf(roles);
       const label = roles.join("+");
       for (const booking of [
-        { ...theirs, creatorId: "user-1" },
         { ...theirs, custodianUserId: "user-1" },
+        {
+          ...theirs,
+          creatorId: "user-1",
+          custodianUserId: undefined,
+          custodianTeamMember: { userId: "user-1" },
+        },
       ]) {
         assert.equal(
           canWriteBooking({ access, userId: "user-1", booking }),
@@ -309,19 +315,45 @@ describe("canWriteBooking", () => {
   });
 
   test("a custodian held only through the team member link may not write", () => {
-    // The booking detail carries the team member link, but the server's
-    // write rule does not read it: offering the action would 403.
+    // The team member link shows the booking to its holder, but alone it
+    // grants no writing: offering the action would 403.
     assert.equal(
       canWriteBooking({
         access: accessOf(["SELF_SERVICE"]),
         userId: "user-1",
-        booking: { ...theirs, custodianUserId: undefined },
+        booking: {
+          ...theirs,
+          custodianUserId: undefined,
+          custodianTeamMember: { userId: "user-1" },
+        },
       }),
       false
     );
   });
 
-  test("seeing every booking does not widen writing", () => {
+  test("a scoped creator may not write a booking it can no longer see", () => {
+    const created = { ...theirs, creatorId: "user-1" };
+    assert.equal(
+      canWriteBooking({
+        access: accessOf(["SELF_SERVICE"]),
+        userId: "user-1",
+        booking: created,
+      }),
+      false
+    );
+    assert.equal(
+      canWriteBooking({
+        access: accessForOrganization(
+          meOrganization({ selfServiceCanSeeBookings: true })
+        ),
+        userId: "user-1",
+        booking: created,
+      }),
+      true
+    );
+  });
+
+  test("seeing every booking does not let a role write one it did not create", () => {
     const access = accessForOrganization(
       meOrganization({ selfServiceCanSeeBookings: true })
     );

@@ -67,6 +67,7 @@ export async function action({ request }: ActionFunctionArgs) {
         id: true,
         creatorId: true,
         custodianUserId: true,
+        custodianTeamMember: { select: { userId: true } },
         status: true,
       },
     });

@@ -109,17 +109,23 @@ import { ShelfError } from "~/utils/error";
 /**
  * POSTs to the action as a caller holding `roles`. `requireExplicitCheckoutForAdmin`
  * sets the workspace switch the action reads; the decision itself is applied
- * by the service, so this file asserts what the action hands over.
+ * by the service, so this file asserts what the action hands over. The
+ * custodian team member's user defaults to `custodianUserId`; `workspace`
+ * switches on workspace toggles such as the bookings see-toggle.
  */
 function post({
   roles,
   creatorId = "someone-else",
   custodianUserId = "someone-else",
+  custodianTeamMemberUserId = custodianUserId,
+  workspace = {},
   requireExplicitCheckoutForAdmin = false,
 }: {
   roles: OrganizationRoles[];
   creatorId?: string;
-  custodianUserId?: string;
+  custodianUserId?: string | null;
+  custodianTeamMemberUserId?: string | null;
+  workspace?: NonNullable<Parameters<typeof permissionContext>[0]>["workspace"];
   requireExplicitCheckoutForAdmin?: boolean;
 }) {
   fulfilMock.mockResolvedValue({
@@ -129,12 +135,15 @@ function post({
   bookingSettingsMock.mockResolvedValue(
     createBookingSettings({ requireExplicitCheckoutForAdmin })
   );
-  requirePermissionMock.mockResolvedValue(permissionContext({ roles }));
+  requirePermissionMock.mockResolvedValue(
+    permissionContext({ roles, workspace })
+  );
   bookingFindUniqueOrThrow.mockResolvedValue({
     from: new Date("2026-01-01T09:00:00Z"),
     to: new Date("2026-01-02T09:00:00Z"),
     creatorId,
     custodianUserId,
+    custodianTeamMember: { userId: custodianTeamMemberUserId },
   });
 
   return action({
@@ -180,16 +189,29 @@ describe("fulfil-and-checkout action", () => {
     expect(fulfilMock).not.toHaveBeenCalled();
   });
 
-  it("allows a SELF_SERVICE user who CREATED the booking", async () => {
+  it("allows a SELF_SERVICE user who CREATED the booking and still sees it", async () => {
     // Split from the custodian case: setting both fields to the caller tests
     // neither path on its own, so a guard checking only one would still pass.
+    // The custody is someone else's, so the see-toggle keeps it visible.
     await post({
+      roles: [OrganizationRoles.SELF_SERVICE],
+      creatorId: "user-1",
+      custodianUserId: "someone-else",
+      workspace: { selfServiceCanSeeBookings: true },
+    });
+
+    expect(fulfilMock).toHaveBeenCalled();
+  });
+
+  it("refuses a SELF_SERVICE user who CREATED the booking but no longer sees it", async () => {
+    const result = await post({
       roles: [OrganizationRoles.SELF_SERVICE],
       creatorId: "user-1",
       custodianUserId: "someone-else",
     });
 
-    expect(fulfilMock).toHaveBeenCalled();
+    expect((result as unknown as Response).status).toBe(403);
+    expect(fulfilMock).not.toHaveBeenCalled();
   });
 
   it("allows a SELF_SERVICE user who is the CUSTODIAN of the booking", async () => {
@@ -242,9 +264,13 @@ describe("fulfil-and-checkout action", () => {
 
   it("hands the service what a model-pool refusal needs, names hidden from a caller who cannot see every booking", async () => {
     await post({ roles: [OrganizationRoles.ADMIN] });
+    // The creator holds the booking through the team-member link, so they
+    // see it with the workspace toggle off.
     await post({
       roles: [OrganizationRoles.SELF_SERVICE],
       creatorId: "user-1",
+      custodianUserId: null,
+      custodianTeamMemberUserId: "user-1",
     });
 
     // An admin sees every booking, so a refusal may name other members'. A
