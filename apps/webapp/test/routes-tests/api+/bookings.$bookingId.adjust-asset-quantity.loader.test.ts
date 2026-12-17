@@ -70,14 +70,29 @@ const editorMock = vi.mocked(getSourceEditorData);
 const FROM = new Date("2026-12-01T09:00:00.000Z");
 const TO = new Date("2026-12-03T17:00:00.000Z");
 
-function sliceRow(status = "RESERVED", creatorId = "user-current") {
+/**
+ * The caller's standalone slice, on a booking in `status` created by
+ * `creatorId` and held by `custodianUserId`.
+ */
+function sliceRow(
+  status = "RESERVED",
+  creatorId = "user-current",
+  custodianUserId: string | null = null
+) {
   return {
     id: "ba-1",
     assetId: "asset-1",
     sourceKitId: null,
     sourceAllocation: "MANUAL",
     asset: { type: AssetType.QUANTITY_TRACKED },
-    booking: { status, from: FROM, to: TO, creatorId, custodianUserId: null },
+    booking: {
+      status,
+      from: FROM,
+      to: TO,
+      creatorId,
+      custodianUserId,
+      custodianTeamMember: null,
+    },
   };
 }
 
@@ -161,7 +176,11 @@ describe("api/bookings/:bookingId/adjust-asset-quantity loader", () => {
     requirePermissionMock.mockResolvedValue(
       permissionContext({ roles: [OrganizationRoles.SELF_SERVICE] }) as never
     );
-    dbMocks.bookingAssetFindFirst.mockResolvedValue(sliceRow("RESERVED"));
+    // The caller created the booking and holds it, so only its status keeps
+    // the editor closed.
+    dbMocks.bookingAssetFindFirst.mockResolvedValue(
+      sliceRow("RESERVED", "user-current", "user-current")
+    );
 
     const response = (await loader(
       args(URL_WITH_ASSET)
