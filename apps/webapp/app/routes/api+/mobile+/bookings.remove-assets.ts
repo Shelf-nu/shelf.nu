@@ -113,6 +113,7 @@ export async function action({ request }: ActionFunctionArgs) {
         from: true,
         to: true,
         custodianUserId: true,
+        custodianTeamMember: { select: { userId: true } },
       },
     });
 
@@ -130,7 +131,7 @@ export async function action({ request }: ActionFunctionArgs) {
     // The booking write rule, as on web and in `add-scanned-assets`: someone
     // else's draft is out of reach for every role, and a caller who does not
     // write every booking (BASE and SELF_SERVICE both hold `booking:update`)
-    // may only modify one they created or hold through the user custody link.
+    // may only modify one they hold through the user custody link, or created and still see.
     // `removeAssets` asks the same rule again under the booking lock, so the
     // two must stay one predicate: a looser route check only moves the refusal
     // to the service.

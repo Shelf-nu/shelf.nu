@@ -128,8 +128,24 @@ const IN_MY_CUSTODY = {
   OR: [{ custodianUserId: ME }, { custodianTeamMemberId: { in: ["tm-me"] } }],
 };
 
-/** Bookings a restricted role may write: ones it created or holds. */
-const MINE_TO_WRITE = { OR: [{ creatorId: ME }, { custodianUserId: ME }] };
+/**
+ * Bookings a restricted role may write: ones it holds through the user link,
+ * or created and still sees (every booking with the see-toggle on, otherwise
+ * ones it holds through the team-member link).
+ */
+const MINE_TO_WRITE = {
+  OR: [
+    { custodianUserId: ME },
+    { creatorId: ME, custodianTeamMember: { userId: ME } },
+  ],
+};
+const MINE_TO_WRITE_SEEING_ALL = {
+  OR: [{ custodianUserId: ME }, { creatorId: ME }],
+};
+
+/** The write scope for `access`, as the see-toggle decides it. */
+const mineToWrite = (access: RoleAccess) =>
+  access.bookings.seeAll ? MINE_TO_WRITE_SEEING_ALL : MINE_TO_WRITE;
 
 const HIDE_ARCHIVED_AND_CANCELLED = {
   notIn: [BookingStatus.ARCHIVED, BookingStatus.CANCELLED],
@@ -331,7 +347,7 @@ describe.each(LIST_PAGES)("select all matches the list on $name", (page) => {
       "at ?%s, narrowed to the bookings they may write",
       async (qs) => {
         expect(await selectAllWhere(page, qs, access)).toEqual({
-          AND: [await listWhere(page, qs, access), MINE_TO_WRITE],
+          AND: [await listWhere(page, qs, access), mineToWrite(access)],
         });
       }
     );
@@ -489,7 +505,7 @@ describe("select all with no filters", () => {
           AND: [ONLY_MY_DRAFTS],
           status: HIDE_ARCHIVED_AND_CANCELLED,
         },
-        MINE_TO_WRITE,
+        MINE_TO_WRITE_SEEING_ALL,
       ],
     });
   });
@@ -637,7 +653,7 @@ describe.each(Object.keys(BULK_ACTIONS) as Array<keyof typeof BULK_ACTIONS>)(
   (action) => {
     const countMock = vitest.mocked(db.booking.count);
     // BASE with the workspace see-toggle on: the list shows every booking,
-    // but bulk actions reach only the ones the user created or holds.
+    // but bulk actions reach only the ones the user holds, or created and still sees.
     const SEES_ALL_WRITES_OWN = accessFor([OrganizationRoles.BASE], {
       baseUserCanSeeBookings: true,
     });
@@ -666,7 +682,7 @@ describe.each(Object.keys(BULK_ACTIONS) as Array<keyof typeof BULK_ACTIONS>)(
       ).rejects.toMatchObject({
         status: 403,
         message: expect.stringContaining(
-          `You can only ${action} bookings you created or hold`
+          `You can only ${action} bookings you hold, or created and can still see`
         ),
       });
       // Counted on the list's own rows, without the ownership scope.

@@ -343,6 +343,58 @@ describe("filter cookies never keep a typed search", () => {
   });
 });
 
+describe("a link to exact assets is a visit, not a remembered filter", () => {
+  const cookie = SIMPLE_LISTS[0];
+  const settings = { columns: [] } as never;
+  const linked = "http://localhost/assets?id=matchesAny:a1,a2&archived=all";
+
+  it("the simple assets cookie is left as it was", async () => {
+    const remembered = storedValue(
+      await createFilterCookie({ orgId: "org-1", ...cookie }).serialize(
+        "status=AVAILABLE"
+      )
+    );
+
+    const { filters, serializedCookie } = await getFiltersFromRequest(
+      listRequest(linked, [remembered]),
+      "org-1",
+      cookie
+    );
+
+    // The linked list is still answered as typed.
+    expect(new URLSearchParams(filters).get("id")).toBe("matchesAny:a1,a2");
+    expect(serializedCookie).toBeNull();
+  });
+
+  it("the Advanced assets cookie is left as it was", async () => {
+    const { filters, serializedCookie } = await getAdvancedFiltersFromRequest(
+      listRequest(linked),
+      "org-1",
+      settings
+    );
+
+    expect(new URLSearchParams(filters).get("id")).toBe("matchesAny:a1,a2");
+    expect(serializedCookie).toBeUndefined();
+  });
+
+  it("an older cookie that holds an id filter is restored without it", async () => {
+    const stale = storedValue(
+      await createFilterCookie({ orgId: "org-1", ...cookie }).serialize(
+        "id=matchesAny:a1,a2&status=AVAILABLE"
+      )
+    );
+
+    const { filters, redirectNeeded } = await getFiltersFromRequest(
+      listRequest("http://localhost/assets", [stale]),
+      "org-1",
+      cookie
+    );
+
+    expect(redirectNeeded).toBe(true);
+    expect(filters).toBe("status=AVAILABLE");
+  });
+});
+
 describe("the Advanced assets index reads simple-mode filter links", () => {
   const settings = {
     columns: [{ name: "category" }, { name: "tags" }, { name: "custody" }],

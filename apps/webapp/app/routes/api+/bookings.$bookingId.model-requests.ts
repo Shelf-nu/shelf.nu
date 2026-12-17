@@ -26,6 +26,7 @@ import {
   upsertBookingModelRequest,
 } from "~/modules/booking-model-request/service.server";
 import { validateBookingOwnership } from "~/utils/booking-authorization.server";
+import { BOOKING_WRITE_RULE_SELECT } from "~/utils/bookings";
 import { sendNotification } from "~/utils/emitter/send-notification.server";
 import { makeShelfError, notAllowedMethod, ShelfError } from "~/utils/error";
 import {
@@ -92,7 +93,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
      */
     const booking = await db.booking.findFirst({
       where: { id: bookingId, organizationId },
-      select: { status: true, creatorId: true, custodianUserId: true },
+      select: BOOKING_WRITE_RULE_SELECT,
     });
 
     if (!booking) {

@@ -35,8 +35,8 @@ import { enforceUserRateLimit } from "~/utils/rate-limit.server";
  * gate: roles without archive hold it too. It also runs the shared
  * `validateBookingOwnership` guard that the web booking page's action runs:
  * someone else's draft is refused to every role, and a caller whose access does
- * not write every booking must be its creator or custodian. Mobile must never
- * be more permissive.
+ * not write every booking must hold it, or have created it and still see it.
+ * Mobile must never be more permissive.
  *
  * Body: { bookingId: string, discardDraft?: boolean }
  * Query: ?orgId=...
@@ -83,6 +83,7 @@ export async function action({ request }: ActionFunctionArgs) {
         status: true,
         creatorId: true,
         custodianUserId: true,
+        custodianTeamMember: { select: { userId: true } },
       },
     });
 
