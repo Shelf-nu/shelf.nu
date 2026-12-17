@@ -189,6 +189,32 @@ export function overCommittedWindows(
 /* -------------------------------------------------------------------------- */
 
 /**
+ * Resolves the effective `from` timestamp for a reserved row's
+ * {@link AvailabilityInterval} in the peak-concurrent sweep.
+ *
+ * A RESERVED booking occupies the pool from its real `from`. An ONGOING or
+ * OVERDUE booking is already off the shelf, and a check-out ahead of the
+ * planned start keeps that start in the future: its units occupy the pool from
+ * now, not from the stored date. So an in-flight booking's interval starts no
+ * later than the query window's `from`. A missing `from` falls back to the
+ * window's, the conservative reading.
+ *
+ * @param bookingStatus - The reserving booking's status, if known.
+ * @param bookingFrom - The reserving booking's real `from` date, if known.
+ * @param windowFrom - The query window's `from`.
+ * @returns The `from` timestamp to use for this row's interval.
+ */
+export function resolveIntervalFrom(
+  bookingStatus: QtBookingStatus | undefined,
+  bookingFrom: Date | undefined,
+  windowFrom: Date
+): Date {
+  if (!bookingFrom) return windowFrom;
+  const inFlight = bookingStatus === "ONGOING" || bookingStatus === "OVERDUE";
+  return inFlight && bookingFrom > windowFrom ? windowFrom : bookingFrom;
+}
+
+/**
  * Resolves the effective `to` timestamp for a reserved row's
  * {@link AvailabilityInterval} in the peak-concurrent sweep.
  *

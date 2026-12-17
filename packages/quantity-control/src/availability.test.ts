@@ -17,6 +17,7 @@ import {
   overCommittedWindows,
   peakConcurrent,
   RESERVATION_REDUCING_CATEGORIES,
+  resolveIntervalFrom,
   resolveIntervalTo,
 } from "./availability";
 import type { AvailabilityInterval } from "./types";
@@ -108,6 +109,54 @@ test("overCommittedWindows: back-to-back over-committed spans merge", () => {
 
 test("overCommittedWindows: 'at capacity' (== total) is NOT over-committed", () => {
   assert.deepEqual(overCommittedWindows([iv(0, 5, 5)], 5), []);
+});
+
+/* ---------------------------- resolveIntervalFrom ------------------------- */
+
+test("resolveIntervalFrom: a reservation starts at its real `from`", () => {
+  assert.equal(
+    resolveIntervalFrom("RESERVED", day(5), day(2)).getTime(),
+    day(5).getTime()
+  );
+});
+
+test("resolveIntervalFrom: a booking out ahead of its start occupies the window from its start", () => {
+  assert.equal(
+    resolveIntervalFrom("ONGOING", day(5), day(2)).getTime(),
+    day(2).getTime()
+  );
+  assert.equal(
+    resolveIntervalFrom("OVERDUE", day(5), day(2)).getTime(),
+    day(2).getTime()
+  );
+});
+
+test("resolveIntervalFrom: a booking out since before the window keeps its real `from`", () => {
+  assert.equal(
+    resolveIntervalFrom("ONGOING", day(1), day(2)).getTime(),
+    day(1).getTime()
+  );
+});
+
+test("resolveIntervalFrom: falls back to windowFrom when `from` is missing", () => {
+  assert.equal(
+    resolveIntervalFrom("RESERVED", undefined, day(2)).getTime(),
+    day(2).getTime()
+  );
+});
+
+test("an early-departed booking and a reservation before its start add up at their peak", () => {
+  // 10 units. Booking Y has 3 out but keeps its dates (day 5 to 6), and
+  // reservation Z needs 4 on day 3. Over a window from day 2, Y occupies the
+  // pool from day 2, so the peak is 7, not 4.
+  const windowFrom = day(2);
+  const y = {
+    from: resolveIntervalFrom("ONGOING", day(5), windowFrom),
+    to: day(6),
+    qty: 3,
+  };
+  const z = { from: day(3), to: day(4), qty: 4 };
+  assert.equal(peakConcurrent([y, z]), 7);
 });
 
 /* ----------------------------- resolveIntervalTo -------------------------- */
