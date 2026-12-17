@@ -20,6 +20,7 @@
 
 let latestVersion = 0;
 const versionByKit = new Map<string, number>();
+const listenersByKit = new Map<string, Set<() => void>>();
 
 /**
  * Records that a kit was changed by another screen.
@@ -29,6 +30,30 @@ const versionByKit = new Map<string, number>();
 export function markKitChanged(id: string) {
   latestVersion += 1;
   versionByKit.set(id, latestVersion);
+  // A copy, so a listener that unsubscribes while being told is still safe.
+  for (const listener of [...(listenersByKit.get(id) ?? [])]) listener();
+}
+
+/**
+ * Tells a screen when one kit is marked changed, for as long as it stays
+ * subscribed. A focused detail screen needs this: the focus check runs once,
+ * when focus arrives, and a save that finishes after that would be missed.
+ *
+ * @param id - The kit to watch
+ * @param listener - Called after each change to that kit
+ * @returns A function that stops the calls
+ */
+export function subscribeKitChanged(
+  id: string,
+  listener: () => void
+): () => void {
+  const listeners = listenersByKit.get(id) ?? new Set<() => void>();
+  listenersByKit.set(id, listeners);
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) listenersByKit.delete(id);
+  };
 }
 
 /**

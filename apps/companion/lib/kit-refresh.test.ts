@@ -9,7 +9,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { kitChangeVersion, markKitChanged } from "./kit-refresh";
+import {
+  kitChangeVersion,
+  markKitChanged,
+  subscribeKitChanged,
+} from "./kit-refresh";
 
 test("a kit that was never marked has version 0", () => {
   assert.equal(kitChangeVersion("never-marked"), 0);
@@ -32,4 +36,37 @@ test("marking one kit leaves another kit's version alone", () => {
   const other = kitChangeVersion("k3");
   markKitChanged("k4");
   assert.equal(kitChangeVersion("k3"), other);
+});
+
+test("a subscriber is told about each change to its kit and no other", () => {
+  let calls = 0;
+  const unsubscribe = subscribeKitChanged("s1", () => {
+    calls += 1;
+  });
+  markKitChanged("s1");
+  markKitChanged("s2");
+  markKitChanged("s1");
+  unsubscribe();
+  assert.equal(calls, 2);
+});
+
+test("a subscriber sees the new version when it is told", () => {
+  const before = kitChangeVersion("s3");
+  let seen = before;
+  const unsubscribe = subscribeKitChanged("s3", () => {
+    seen = kitChangeVersion("s3");
+  });
+  markKitChanged("s3");
+  unsubscribe();
+  assert.notEqual(seen, before);
+});
+
+test("an unsubscribed listener is not told", () => {
+  let calls = 0;
+  const unsubscribe = subscribeKitChanged("s4", () => {
+    calls += 1;
+  });
+  unsubscribe();
+  markKitChanged("s4");
+  assert.equal(calls, 0);
 });

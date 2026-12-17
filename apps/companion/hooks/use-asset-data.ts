@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { useFocusEffect } from "expo-router";
 import { api, type AssetDetail } from "@/lib/api";
 import { announce } from "@/lib/a11y";
-import { assetChangeVersion } from "@/lib/asset-refresh";
+import { assetChangeVersion, subscribeAssetChanged } from "@/lib/asset-refresh";
 
 interface UseAssetDataReturn {
   asset: AssetDetail | null;
@@ -98,22 +98,32 @@ export function useAssetData(
     fetchAsset().finally(() => setIsLoading(false));
   }, [assetId, fetchAsset, orgId]);
 
-  // Returning to the screen after another screen changed this asset (the
-  // edit form) refetches it in place. Quiet on failure: the asset on screen
-  // stays rather than being swapped for the error state, and the version is
-  // left unseen so the next focus tries again.
+  // While the screen is focused, a change another screen made to this asset
+  // (the edit form, adding a code) refetches it in place. Quiet on failure:
+  // the asset on screen stays rather than being swapped for the error state,
+  // and the version is left unseen so the next focus tries again. The check
+  // runs when focus arrives and again on every change marked while focused,
+  // which covers a save that finishes after the user has already come back.
   useFocusEffect(
     useCallback(() => {
       if (!orgId) return;
-      if (assetChangeVersion(assetId) === seenChangeVersion.current) return;
-      void loadAsset(true);
-      // loadAsset claims its request number before its first await, so this
-      // is the number of the refetch just started.
-      const request = latestRequest.current;
-      // Leaving the screen, or a workspace switch, drops this refetch if it
+      // The number of the quiet refetch this focus started, if any.
+      let quietRequest: number | null = null;
+      const refetchIfChanged = () => {
+        if (assetChangeVersion(assetId) === seenChangeVersion.current) return;
+        void loadAsset(true);
+        // loadAsset claims its request number before its first await.
+        quietRequest = latestRequest.current;
+      };
+      refetchIfChanged();
+      const unsubscribe = subscribeAssetChanged(assetId, refetchIfChanged);
+      // Leaving the screen, or a workspace switch, drops that refetch if it
       // is still the newest request; the version stays unseen for next time.
       return () => {
-        if (latestRequest.current === request) latestRequest.current += 1;
+        unsubscribe();
+        if (quietRequest !== null && latestRequest.current === quietRequest) {
+          latestRequest.current += 1;
+        }
       };
     }, [assetId, orgId, loadAsset])
   );

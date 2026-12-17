@@ -48,7 +48,7 @@ import { LocationPicker } from "@/components/location-picker";
 import { useKitActions } from "@/hooks/use-kit-actions";
 import { userHasPermission } from "@/lib/permissions";
 import { addCodeAccess } from "@/lib/add-barcode";
-import { kitChangeVersion } from "@/lib/kit-refresh";
+import { kitChangeVersion, subscribeKitChanged } from "@/lib/kit-refresh";
 import {
   assetBadgeStatus,
   isArchivedAsset,
@@ -99,33 +99,42 @@ export default function KitDetailScreen() {
   // marks it seen only on success, so a change saved while a request runs,
   // or a refetch that failed, still triggers the next focus refetch.
   const seenChangeVersion = useRef(id ? kitChangeVersion(id) : 0);
+  // Counts the loads started. Only the newest one's answer is applied, so a
+  // slow earlier answer cannot put an older kit back on screen.
+  const latestRequest = useRef(0);
 
   /**
    * Loads the kit.
    *
    * @param mode - `initial` shows the loading state, `refresh` the pull
    *   spinner; both show the error state on failure. `quiet` shows neither
-   *   and, on failure, keeps the kit already on screen.
+   *   and, on failure, keeps the kit already on screen. An answer that a
+   *   newer load has overtaken is dropped, whatever the mode.
    */
   const fetchKit = useCallback(
     async (mode: "initial" | "refresh" | "quiet" = "initial") => {
       if (!id || !currentOrg) return;
+      const request = ++latestRequest.current;
       const version = kitChangeVersion(id);
       if (mode === "initial") setIsLoading(true);
       else if (mode === "refresh") setIsRefreshing(true);
       if (mode !== "quiet") setError(null);
 
       const { data, error: fetchErr } = await api.kit(id, currentOrg.id);
+      // A newer load owns the screen, spinners included.
+      if (request !== latestRequest.current) return;
       if (fetchErr || !data) {
         if (mode !== "quiet") setError(fetchErr || "Failed to load kit");
       } else {
         seenChangeVersion.current = version;
         setKit(data.kit);
+        // Fresh data replaces an error left by an earlier load, in any mode.
+        setError(null);
       }
-      if (mode !== "quiet") {
-        setIsLoading(false);
-        setIsRefreshing(false);
-      }
+      // The newest load ends every spinner: the one it started, and one left
+      // by a load it overtook.
+      setIsLoading(false);
+      setIsRefreshing(false);
     },
     [id, currentOrg]
   );
@@ -134,13 +143,32 @@ export default function KitDetailScreen() {
     fetchKit("initial");
   }, [fetchKit]);
 
-  // Returning to the screen after another screen changed this kit (adding a
-  // code) refetches it in place, quietly: the kit on screen stays if the
-  // refetch fails, and the next focus tries again.
+  // While the screen is focused, a change another screen made to this kit
+  // (adding a code) refetches it in place, quietly: the kit on screen stays
+  // if the refetch fails, and the next focus tries again. The check runs when
+  // focus arrives and again on every change marked while focused, which
+  // covers a save that finishes after the user has already come back.
   useFocusEffect(
     useCallback(() => {
-      if (!id || kitChangeVersion(id) === seenChangeVersion.current) return;
-      void fetchKit("quiet");
+      if (!id) return;
+      // The number of the quiet refetch this focus started, if any.
+      let quietRequest: number | null = null;
+      const refetchIfChanged = () => {
+        if (kitChangeVersion(id) === seenChangeVersion.current) return;
+        void fetchKit("quiet");
+        // fetchKit claims its request number before its first await.
+        quietRequest = latestRequest.current;
+      };
+      refetchIfChanged();
+      const unsubscribe = subscribeKitChanged(id, refetchIfChanged);
+      return () => {
+        unsubscribe();
+        // Leaving drops a quiet refetch that is still the newest load; the
+        // version stays unseen, so the next focus loads again.
+        if (quietRequest !== null && latestRequest.current === quietRequest) {
+          latestRequest.current += 1;
+        }
+      };
     }, [id, fetchKit])
   );
 

@@ -183,6 +183,43 @@ describe("addBarcodeToItem", () => {
     expect(mockCreate).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["a query string", `http://localhost:3000/qr/${QR_SHAPED}?utm_source=x`],
+    ["a fragment", `http://localhost:3000/qr/${QR_SHAPED}#top`],
+    ["a trailing slash", `http://localhost:3000/qr/${QR_SHAPED}/`],
+  ])("refuses a Shelf QR link with %s", async (_label, value) => {
+    mockQrFind.mockResolvedValue({ id: QR_SHAPED });
+
+    const result = addBarcodeToItem({
+      ...base,
+      type: BarcodeType.ExternalQR,
+      value,
+      target: assetTarget,
+    });
+
+    await expect(result).rejects.toMatchObject({
+      status: 400,
+      message: "This is a Shelf QR code. It cannot be added as an extra code.",
+    });
+    expect(mockQrFind).toHaveBeenCalledWith({
+      where: { id: QR_SHAPED },
+      select: { id: true },
+    });
+    expect(mockCreate).not.toHaveBeenCalled();
+  });
+
+  it("accepts a link with a query string that is not a Shelf QR link", async () => {
+    await addBarcodeToItem({
+      ...base,
+      type: BarcodeType.ExternalQR,
+      value: "https://example.com/item/42?ref=label",
+      target: assetTarget,
+    });
+
+    expect(mockQrFind).not.toHaveBeenCalled();
+    expect(mockCreate).toHaveBeenCalledTimes(1);
+  });
+
   it("accepts an external QR shaped like a Shelf QR id that no QR row has", async () => {
     mockQrFind.mockResolvedValue(null);
 

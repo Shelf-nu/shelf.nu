@@ -38,6 +38,8 @@ export type BarcodeTarget = { assetId: string } | { kitId: string };
  * Order: add-on, value rules, archived asset, Shelf QR, write. The target's
  * workspace membership, the per-item limit and the duplicate value are checked
  * by `createBarcode`; a named duplicate is lifted into `message` here.
+ * `createBarcode` also reads the archive state again under its row lock; the
+ * check here answers first, with the reinstate hint the reader's role allows.
  *
  * @param args.type - The barcode type
  * @param args.value - The value as typed or scanned; normalized for the type
@@ -140,11 +142,16 @@ export async function addBarcodeToItem({
  * with a stray space or newline is still recognised. The stored value is
  * left as it is.
  *
+ * A Shelf QR link still opens its QR with a query string, a fragment or a
+ * trailing slash added, so the value is also checked without them.
+ *
  * @param value - The normalized ExternalQR value
  * @throws {ShelfError} 400 when the value is an existing Shelf QR code
  */
 async function assertNotShelfQr(value: string): Promise<void> {
-  const qrId = getShelfQrId(value.trim());
+  const trimmed = value.trim();
+  const qrId =
+    getShelfQrId(trimmed) ?? getShelfQrId(withoutLinkExtras(trimmed));
   if (!qrId) return;
 
   const qr = await db.qr.findUnique({
@@ -183,4 +190,22 @@ function namedDuplicate(
   return typeof entry.message === "string"
     ? { error: cause, message: entry.message }
     : null;
+}
+
+/**
+ * A link without its query string, fragment and trailing slash. `getShelfQrId`
+ * matches the exact link only, which the scanner relies on, so the looser
+ * reading lives here.
+ *
+ * @param value - The trimmed value
+ * @returns The bare link, or the value unchanged when it is not a link
+ */
+function withoutLinkExtras(value: string): string {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return value;
+  }
+  return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
 }

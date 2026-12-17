@@ -2,7 +2,10 @@
  * The "Scan code" tab of the add-code screen: a camera limited to the five
  * symbologies Shelf stores, and a card with what it read.
  *
- * The camera is mounted only while this tab is shown. Frames go through
+ * The camera is mounted only while this tab is shown and its screen is
+ * focused: the screen stays mounted under another tab or a pushed screen, and
+ * a camera left running there would read codes nobody pointed it at. Frames
+ * that arrive while unfocused are dropped as well. Frames go through
  * `useCameraScanHandler`, so the camera keeps one stable `onBarcodeScanned`
  * (checked by `lib/camera-frame-gate.test.ts`).
  *
@@ -24,6 +27,7 @@ import {
   type BarcodeScanningResult,
 } from "expo-camera";
 import * as Haptics from "expo-haptics";
+import { useIsFocused } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { resolveAddBarcodeScan } from "@/lib/add-barcode";
 import { getActiveServer } from "@/lib/server";
@@ -94,9 +98,10 @@ export function ScanCodeTab({
     },
     [dispatch]
   );
+  const isFocused = useIsFocused();
   const handleCameraScan = useCameraScanHandler(
     judgeScan,
-    state.scan !== null || state.submitting
+    !isFocused || state.scan !== null || state.submitting
   );
 
   const scanAgain = () => {
@@ -146,14 +151,16 @@ export function ScanCodeTab({
   return (
     <View style={styles.flex}>
       <View style={styles.cameraBox}>
-        <CameraView
-          style={StyleSheet.absoluteFill}
-          facing="back"
-          barcodeScannerSettings={CAMERA_SETTINGS}
-          // Always a function: the gate drops frames while a result shows.
-          onBarcodeScanned={handleCameraScan}
-          accessibilityLabel="Camera. Point it at the code to add."
-        />
+        {isFocused ? (
+          <CameraView
+            style={StyleSheet.absoluteFill}
+            facing="back"
+            barcodeScannerSettings={CAMERA_SETTINGS}
+            // Always a function: the gate drops frames while a result shows.
+            onBarcodeScanned={handleCameraScan}
+            accessibilityLabel="Camera. Point it at the code to add."
+          />
+        ) : null}
       </View>
 
       <View style={styles.resultCard}>
