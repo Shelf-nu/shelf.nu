@@ -105,12 +105,12 @@ describe("BulkReleaseCustodyDialog", () => {
     ).toBeInTheDocument();
   });
 
-  it("gives the page's count as a floor under select all", async () => {
+  it("gives the loaded rows' count as a floor under select all", async () => {
     await openDialog([allSelected, row("a-1"), row("p-1", "QUANTITY_TRACKED")]);
 
     expect(
       screen.getByText(
-        "Quantity-tracked assets in your selection will be skipped (1 on this page, and any on others). Quantity-tracked assets must have custody released individually."
+        "Quantity-tracked assets in your selection will be skipped (at least 1). Quantity-tracked assets must have custody released individually."
       )
     ).toBeInTheDocument();
   });

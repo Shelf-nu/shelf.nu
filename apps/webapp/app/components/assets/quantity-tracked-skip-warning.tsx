@@ -9,9 +9,9 @@
  *
  * What the dialog knows depends on how the rows were selected. Hand-picked
  * rows are all in memory, so it can give an exact count. With "select all",
- * only the loaded page is in memory and the server expands the selection to
- * every asset the filters match, so the dialog warns in general terms and
- * gives the count it can see. Every route behind these dialogs expands
+ * only the rows loaded when it was ticked are in memory and the server
+ * expands the selection to every asset the filters match, so the dialog warns
+ * in general terms and gives that count as a minimum. Every route behind these dialogs expands
  * "select all" that way; a dialog whose route did not would have to keep the
  * exact count.
  *
