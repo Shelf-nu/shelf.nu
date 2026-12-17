@@ -2539,9 +2539,12 @@ model AssetLocation {
   updatedAt      DateTime     @updatedAt
 
   // The "INDIVIDUAL asset at one location" cap is enforced by the
-  // `enforce_individual_asset_single_location` trigger; the
-  // `sum(quantity) <= Asset.quantity` invariant by the deferred
-  // `enforce_asset_location_sum_within_total` constraint trigger.
+  // `enforce_individual_asset_single_location` trigger. The deferred
+  // `enforce_asset_location_sum_within_total` constraint trigger keeps the
+  // manual rows (`assetKitId IS NULL`) within `Asset.quantity`, checked on
+  // every write that adds manual units. A stock decrease can leave the
+  // manual total above stock; lowering, deleting or moving rows still
+  // commits then, so the operator can bring it back within stock.
   //
   // Uniqueness — split across two partial unique indexes created in
   // the migration SQL (Prisma can't express partial uniques in
