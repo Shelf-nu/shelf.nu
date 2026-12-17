@@ -4340,9 +4340,13 @@ async function checkoutBookingWritesWithinTx(
     await assertOutstandingModelRequestsFit({
       bookingId,
       organizationId,
-      // The unassigned requests stay promised over the stored window; the
-      // units leaving early are measured by the early model guard above.
-      from: plannedFrom ?? from,
+      // The unassigned requests are promised over the window this check-out
+      // stores: from now when it moves the start, otherwise the planned start.
+      // The units leaving early are measured by the early model guard above.
+      from:
+        dataToUpdate.from instanceof Date
+          ? dataToUpdate.from
+          : plannedFrom ?? from,
       to,
       action: "check out booking",
       tx,

@@ -6606,6 +6606,27 @@ describe("checkoutBooking", () => {
       );
     });
 
+    it("measures a draft's unassigned reservations from now when the check-out moves its start", async () => {
+      expect.assertions(1);
+      const now = new Date(futureFromDate.getTime() - 2 * 24 * 60 * 60 * 1000);
+      // why: the adjusted start is the check-out instant
+      vitest.useFakeTimers({ toFake: ["Date"] });
+      vitest.setSystemTime(now);
+      onTestFinished(() => {
+        vitest.useRealTimers();
+      });
+      bookingToCheckOut(BookingStatus.DRAFT, futureFromDate);
+
+      await checkoutBooking({
+        ...mockCheckoutParams,
+        intentChoice: CheckoutIntentEnum["with-adjusted-date"],
+      });
+
+      const { from } = vitest.mocked(assertOutstandingModelRequestsFit).mock
+        .calls[0][0] as { from: Date };
+      expect(from.getTime()).toBeLessThan(futureFromDate.getTime());
+    });
+
     it("locks the models of the departing units when a reservation leaves ahead of its start", async () => {
       expect.assertions(2);
       bookingToCheckOut(BookingStatus.RESERVED, futureFromDate);
