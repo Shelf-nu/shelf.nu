@@ -10,18 +10,18 @@
  * @see {@link file://./../../modules/asset/id-filter.ts}
  * @see {@link file://./../../routes/_layout+/audits.$auditId.overview.tsx}
  */
+import { ExternalLinkIcon } from "@radix-ui/react-icons";
 import { useAtomValue } from "jotai";
-import { SquareArrowOutUpRightIcon } from "lucide-react";
 import { selectedBulkItemsAtom } from "~/atoms/list";
 import { Button } from "~/components/shared/button";
 import { resolveAssetIdFilterLink } from "~/modules/asset/id-filter";
 
 /**
- * An icon the size of the title's text, not a boxed button: the link leaves
- * the page, so it must not compete with the list's own actions.
+ * The icon the app's other links use for "opens elsewhere", in the link
+ * variant's own colours. No padding or background: it sits inline with the
+ * title, so it must not grow into a boxed button.
  */
-const ICON_BUTTON_CLASS_NAME =
-  "rounded p-1 text-gray-500 hover:bg-gray-100 hover:text-gray-900";
+const LINK_ICON = <ExternalLinkIcon className="size-3.5" aria-hidden />;
 
 /** What the link does once it is followed; ends every tooltip. */
 const DESTINATION_HINT = "where you can use bulk actions on them.";
@@ -46,11 +46,10 @@ export function ViewInAssetIndexButton({ assetIds }: { assetIds: string[] }) {
       <Button
         type="button"
         variant="link"
-        className={ICON_BUTTON_CLASS_NAME}
         aria-label="View in asset list"
         disabled={{ title: "View in asset list", reason: link.reason }}
       >
-        <SquareArrowOutUpRightIcon className="size-4" aria-hidden />
+        {LINK_ICON}
       </Button>
     );
   }
@@ -63,14 +62,8 @@ export function ViewInAssetIndexButton({ assetIds }: { assetIds: string[] }) {
     : `${label}: opens the asset list filtered to the assets listed here, ${DESTINATION_HINT} Select rows to view only those.`;
 
   return (
-    <Button
-      to={link.href}
-      variant="link"
-      className={ICON_BUTTON_CLASS_NAME}
-      aria-label={label}
-      tooltip={tooltip}
-    >
-      <SquareArrowOutUpRightIcon className="size-4" aria-hidden />
+    <Button to={link.href} variant="link" aria-label={label} tooltip={tooltip}>
+      {LINK_ICON}
     </Button>
   );
 }
