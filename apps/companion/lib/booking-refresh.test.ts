@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  checkoutSelectionStillOffered,
   BOOKING_FRESH_MS,
   shouldRefetchBookingOnFocus,
 } from "./booking-refresh";
@@ -51,4 +52,45 @@ test("data at or past the freshness window refetches", () => {
 
 test("nothing loaded yet always fetches", () => {
   assert.equal(shouldRefetchBookingOnFocus({ ...quiet, loaded: false }), true);
+});
+
+test("check-out selection stays open while healthy rows can still go out", () => {
+  assert.equal(
+    checkoutSelectionStillOffered({
+      status: "ONGOING",
+      mayCheckOutNow: true,
+      hasUnitsLeftToCheckOut: true,
+    }),
+    true
+  );
+});
+
+test("check-out selection ends when the booking waits for approval again", () => {
+  assert.equal(
+    checkoutSelectionStillOffered({
+      status: "RESERVED",
+      mayCheckOutNow: false,
+      hasUnitsLeftToCheckOut: true,
+    }),
+    false
+  );
+});
+
+test("check-out selection ends when nothing is left or the booking ended", () => {
+  assert.equal(
+    checkoutSelectionStillOffered({
+      status: "ONGOING",
+      mayCheckOutNow: true,
+      hasUnitsLeftToCheckOut: false,
+    }),
+    false
+  );
+  assert.equal(
+    checkoutSelectionStillOffered({
+      status: "COMPLETE",
+      mayCheckOutNow: true,
+      hasUnitsLeftToCheckOut: true,
+    }),
+    false
+  );
 });

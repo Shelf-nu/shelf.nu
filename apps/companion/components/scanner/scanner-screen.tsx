@@ -2518,6 +2518,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
                   error
                 )
               );
+              // The booking screen behind reloads on return.
+              markBookingDirty(bookingId);
               Alert.alert("Error", error);
               return;
             }
@@ -2642,6 +2644,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
           error
         )
       );
+      // The booking screen behind may show rows this refusal just described;
+      // it reloads on return.
+      markBookingDirty(bookingId);
       Alert.alert("Couldn't check out", error);
       return;
     }
@@ -2988,6 +2993,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
           error
         )
       );
+      // The booking screen behind may show rows this refusal just described;
+      // it reloads on return.
+      markBookingDirty(bookingId);
       Alert.alert("Error", error);
       return;
     }

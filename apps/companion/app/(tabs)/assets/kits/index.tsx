@@ -212,13 +212,16 @@ export default function KitsListScreen() {
   // changed since the last load (lib/kit-list-refresh.ts).
   useFocusEffect(
     useCallback(() => {
+      // A search or filter change is loading page 1 already; a quiet reload
+      // would abort it and could keep the previous query's rows on failure.
+      if (latestRequest.isResetPending()) return;
       const pageCount = kitsFocusReloadPages({
         changeVersion: assetChangeVersion(),
         seenVersion: seenAssetVersion.current,
         loadedPages: nextPageRef.current - 1,
       });
       if (pageCount > 0) void fetchKits("quiet", pageCount);
-    }, [fetchKits])
+    }, [fetchKits, latestRequest])
   );
 
   const errorView = listErrorView(error, kits.length);
@@ -461,7 +464,7 @@ const useStyles = createStyles((colors, shadows) => ({
   errorBannerRetry: {
     fontSize: fontSize.sm,
     fontWeight: "600",
-    color: colors.primary,
+    color: colors.primaryText,
   },
   searchContainer: {
     flexDirection: "row",

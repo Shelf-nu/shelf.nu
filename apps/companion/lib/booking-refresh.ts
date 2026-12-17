@@ -85,3 +85,33 @@ export function shouldRefetchBookingOnFocus({
 }): boolean {
   return !loaded || dirty || assetChanged || ageMs >= BOOKING_FRESH_MS;
 }
+
+/**
+ * Whether a reloaded booking still offers check-out selection.
+ *
+ * Selection is the progressive path, so it follows that path's conditions,
+ * not the full check-out's `canCheckout`: an out-of-service member blocks
+ * "Check out all" but the healthy rows can still be picked. The mode ends when
+ * the booking left the active states, waits for approval again, or has nothing
+ * left to go out.
+ *
+ * @param args.status - The booking's status as reloaded
+ * @param args.mayCheckOutNow - The approval view's answer as reloaded
+ * @param args.hasUnitsLeftToCheckOut - Whether any row can still go out
+ * @returns True when check-out selection stays open
+ */
+export function checkoutSelectionStillOffered({
+  status,
+  mayCheckOutNow,
+  hasUnitsLeftToCheckOut,
+}: {
+  status: string;
+  mayCheckOutNow: boolean;
+  hasUnitsLeftToCheckOut: boolean;
+}): boolean {
+  return (
+    ["RESERVED", "ONGOING", "OVERDUE"].includes(status) &&
+    mayCheckOutNow &&
+    hasUnitsLeftToCheckOut
+  );
+}

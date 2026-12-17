@@ -34,6 +34,7 @@ import { TagChip } from "@/components/tag-chip";
 import {
   consumeBookingDirty,
   markBookingsListDirty,
+  checkoutSelectionStillOffered,
   shouldRefetchBookingOnFocus,
 } from "@/lib/booking-refresh";
 import { assetChangeVersion } from "@/lib/asset-refresh";
@@ -365,11 +366,20 @@ function BookingDetailScreen({ id }: { id: string }) {
     setCanQuickCheckout(canOfferQuickCheckout(data));
     setBookingActions(data.bookingActions);
     setSourceQuestions(data.checkoutSourceQuestions ?? []);
-    // A booking that can no longer be checked out (a request pending approval
-    // again, or a status change) leaves check-out selection, whose cancel
-    // toggle the screen no longer shows.
+    // A booking that no longer offers progressive check-out (a request pending
+    // approval again, a status change, nothing left to go out) leaves
+    // check-out selection, whose toggle the screen no longer shows. An
+    // out-of-service row alone does not: keepSelectableSelection drops it.
     const mode =
-      !data.canCheckout && selectModeRef.current === "checkout"
+      selectModeRef.current === "checkout" &&
+      !checkoutSelectionStillOffered({
+        status: data.booking.status,
+        mayCheckOutNow: bookingApprovalView(data.booking).mayCheckOutNow,
+        hasUnitsLeftToCheckOut: hasAssetsLeftToCheckOut(
+          data.booking.assets,
+          new Set(data.checkedInAssetIds)
+        ),
+      })
         ? null
         : selectModeRef.current;
     if (mode !== selectModeRef.current) setSelectMode(mode);
