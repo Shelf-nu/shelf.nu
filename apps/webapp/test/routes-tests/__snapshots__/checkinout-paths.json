@@ -106,13 +106,13 @@
             "CANCELLED": "allowed"
           },
           "creatorNotCustodian": {
-            "DRAFT": "allowed",
-            "RESERVED": "allowed",
-            "ONGOING": "allowed",
-            "OVERDUE": "allowed",
-            "COMPLETE": "allowed",
-            "ARCHIVED": "allowed",
-            "CANCELLED": "allowed"
+            "DRAFT": "denied",
+            "RESERVED": "denied",
+            "ONGOING": "denied",
+            "OVERDUE": "denied",
+            "COMPLETE": "denied",
+            "ARCHIVED": "denied",
+            "CANCELLED": "denied"
           },
           "neither": {
             "DRAFT": "denied",
@@ -682,13 +682,13 @@
             "CANCELLED": "allowed"
           },
           "creatorNotCustodian": {
-            "DRAFT": "allowed",
-            "RESERVED": "allowed",
-            "ONGOING": "allowed",
-            "OVERDUE": "allowed",
-            "COMPLETE": "allowed",
-            "ARCHIVED": "allowed",
-            "CANCELLED": "allowed"
+            "DRAFT": "denied",
+            "RESERVED": "denied",
+            "ONGOING": "denied",
+            "OVERDUE": "denied",
+            "COMPLETE": "denied",
+            "ARCHIVED": "denied",
+            "CANCELLED": "denied"
           },
           "neither": {
             "DRAFT": "denied",
@@ -1258,13 +1258,13 @@
             "CANCELLED": "allowed"
           },
           "creatorNotCustodian": {
-            "DRAFT": "allowed",
-            "RESERVED": "allowed",
-            "ONGOING": "allowed",
-            "OVERDUE": "allowed",
-            "COMPLETE": "allowed",
-            "ARCHIVED": "allowed",
-            "CANCELLED": "allowed"
+            "DRAFT": "denied",
+            "RESERVED": "denied",
+            "ONGOING": "denied",
+            "OVERDUE": "denied",
+            "COMPLETE": "denied",
+            "ARCHIVED": "denied",
+            "CANCELLED": "denied"
           },
           "neither": {
             "DRAFT": "denied",
@@ -1834,13 +1834,13 @@
             "CANCELLED": "allowed"
           },
           "creatorNotCustodian": {
-            "DRAFT": "allowed",
-            "RESERVED": "allowed",
-            "ONGOING": "allowed",
-            "OVERDUE": "allowed",
-            "COMPLETE": "allowed",
-            "ARCHIVED": "allowed",
-            "CANCELLED": "allowed"
+            "DRAFT": "denied",
+            "RESERVED": "denied",
+            "ONGOING": "denied",
+            "OVERDUE": "denied",
+            "COMPLETE": "denied",
+            "ARCHIVED": "denied",
+            "CANCELLED": "denied"
           },
           "neither": {
             "DRAFT": "denied",
@@ -2208,13 +2208,13 @@
             "CANCELLED": "allowed"
           },
           "creatorNotCustodian": {
-            "DRAFT": "allowed",
-            "RESERVED": "allowed",
-            "ONGOING": "allowed",
-            "OVERDUE": "allowed",
-            "COMPLETE": "allowed",
-            "ARCHIVED": "allowed",
-            "CANCELLED": "allowed"
+            "DRAFT": "denied",
+            "RESERVED": "denied",
+            "ONGOING": "denied",
+            "OVERDUE": "denied",
+            "COMPLETE": "denied",
+            "ARCHIVED": "denied",
+            "CANCELLED": "denied"
           },
           "neither": {
             "DRAFT": "denied",
@@ -4079,9 +4079,9 @@
           },
           "creatorNotCustodian": {
             "DRAFT": "denied",
-            "RESERVED": "allowed",
-            "ONGOING": "allowed",
-            "OVERDUE": "allowed",
+            "RESERVED": "denied",
+            "ONGOING": "denied",
+            "OVERDUE": "denied",
             "COMPLETE": "denied",
             "ARCHIVED": "denied",
             "CANCELLED": "denied"
@@ -4452,13 +4452,13 @@
             "CANCELLED": "allowed (requireExplicitCheckout=false)"
           },
           "creatorNotCustodian": {
-            "DRAFT": "allowed (requireExplicitCheckout=false)",
-            "RESERVED": "allowed (requireExplicitCheckout=false)",
-            "ONGOING": "allowed (requireExplicitCheckout=false)",
-            "OVERDUE": "allowed (requireExplicitCheckout=false)",
-            "COMPLETE": "allowed (requireExplicitCheckout=false)",
-            "ARCHIVED": "allowed (requireExplicitCheckout=false)",
-            "CANCELLED": "allowed (requireExplicitCheckout=false)"
+            "DRAFT": "denied",
+            "RESERVED": "denied",
+            "ONGOING": "denied",
+            "OVERDUE": "denied",
+            "COMPLETE": "denied",
+            "ARCHIVED": "denied",
+            "CANCELLED": "denied"
           },
           "neither": {
             "DRAFT": "denied",
@@ -5028,13 +5028,13 @@
             "CANCELLED": "allowed"
           },
           "creatorNotCustodian": {
-            "DRAFT": "allowed",
-            "RESERVED": "allowed",
-            "ONGOING": "allowed",
-            "OVERDUE": "allowed",
-            "COMPLETE": "allowed",
-            "ARCHIVED": "allowed",
-            "CANCELLED": "allowed"
+            "DRAFT": "denied",
+            "RESERVED": "denied",
+            "ONGOING": "denied",
+            "OVERDUE": "denied",
+            "COMPLETE": "denied",
+            "ARCHIVED": "denied",
+            "CANCELLED": "denied"
           },
           "neither": {
             "DRAFT": "denied",
@@ -5604,13 +5604,13 @@
             "CANCELLED": "allowed"
           },
           "creatorNotCustodian": {
-            "DRAFT": "allowed",
-            "RESERVED": "allowed",
-            "ONGOING": "allowed",
-            "OVERDUE": "allowed",
-            "COMPLETE": "allowed",
-            "ARCHIVED": "allowed",
-            "CANCELLED": "allowed"
+            "DRAFT": "denied",
+            "RESERVED": "denied",
+            "ONGOING": "denied",
+            "OVERDUE": "denied",
+            "COMPLETE": "denied",
+            "ARCHIVED": "denied",
+            "CANCELLED": "denied"
           },
           "neither": {
             "DRAFT": "denied",
@@ -6554,13 +6554,13 @@
             "CANCELLED": "allowed"
           },
           "creatorNotCustodian": {
-            "DRAFT": "allowed",
-            "RESERVED": "allowed",
-            "ONGOING": "allowed",
-            "OVERDUE": "allowed",
-            "COMPLETE": "allowed",
-            "ARCHIVED": "allowed",
-            "CANCELLED": "allowed"
+            "DRAFT": "denied",
+            "RESERVED": "denied",
+            "ONGOING": "denied",
+            "OVERDUE": "denied",
+            "COMPLETE": "denied",
+            "ARCHIVED": "denied",
+            "CANCELLED": "denied"
           },
           "neither": {
             "DRAFT": "denied",
@@ -6928,13 +6928,13 @@
             "CANCELLED": "allowed (requireExplicitCheckout=false)"
           },
           "creatorNotCustodian": {
-            "DRAFT": "allowed (requireExplicitCheckout=false)",
-            "RESERVED": "allowed (requireExplicitCheckout=false)",
-            "ONGOING": "allowed (requireExplicitCheckout=false)",
-            "OVERDUE": "allowed (requireExplicitCheckout=false)",
-            "COMPLETE": "allowed (requireExplicitCheckout=false)",
-            "ARCHIVED": "allowed (requireExplicitCheckout=false)",
-            "CANCELLED": "allowed (requireExplicitCheckout=false)"
+            "DRAFT": "denied",
+            "RESERVED": "denied",
+            "ONGOING": "denied",
+            "OVERDUE": "denied",
+            "COMPLETE": "denied",
+            "ARCHIVED": "denied",
+            "CANCELLED": "denied"
           },
           "neither": {
             "DRAFT": "denied",

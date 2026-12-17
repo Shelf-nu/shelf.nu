@@ -120,9 +120,12 @@ describe("POST /api/mobile/bookings/partial-checkout", () => {
     (getMobileUserContext as any).mockResolvedValue(
       mobileUserContext({ roles: [OrganizationRoles.SELF_SERVICE] })
     );
+    // The creator holds it through the team-member link, so they still see
+    // it with the workspace see-toggle off.
     (db.booking.findFirst as any).mockResolvedValue({
       creatorId: "user-1",
       custodianUserId: null,
+      custodianTeamMember: { userId: "user-1" },
     });
   });
 

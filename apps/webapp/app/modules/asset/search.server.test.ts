@@ -62,6 +62,21 @@ describe("assertAssetSearchIdCeiling", () => {
     expect((thrown as ShelfError).status).toBe(400);
     expect((thrown as ShelfError).shouldBeCaptured).toBe(false);
   });
+
+  it("does not report how many assets matched", () => {
+    let thrown: unknown;
+    try {
+      assertAssetSearchIdCeiling(MAX_MATCHED_ASSET_SEARCH_IDS + 123);
+    } catch (error) {
+      thrown = error;
+    }
+
+    // The error's additional data reaches the client, so it carries only
+    // the fixed ceiling: never a count derived from the workspace's assets.
+    expect(JSON.stringify((thrown as ShelfError).additionalData)).not.toContain(
+      String(MAX_MATCHED_ASSET_SEARCH_IDS + 123)
+    );
+  });
 });
 
 describe("buildAssetStatusWhere", () => {

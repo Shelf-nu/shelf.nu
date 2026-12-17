@@ -50,8 +50,8 @@ const dbMocks = vi.hoisted(() => {
         // why: a changed amount moves the booking's version (updatedAt) first.
         booking: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
         // why: the write rule is re-read under that lock with a raw query; it
-        // answers with the creator and custodian the route read, on a booking
-        // that is not a draft. The rule has its own suite.
+        // answers with the creator and both custody links the route read, on
+        // a booking that is not a draft. The rule has its own suite.
         $queryRaw: vi.fn(async () => {
           const read = await bookingAssetFindFirst.mock.results.at(-1)?.value;
           return [
@@ -59,6 +59,8 @@ const dbMocks = vi.hoisted(() => {
               status: "RESERVED",
               creatorId: read?.booking.creatorId ?? null,
               custodianUserId: read?.booking.custodianUserId ?? null,
+              custodianTeamMemberUserId:
+                read?.booking.custodianTeamMember?.userId ?? null,
             },
           ];
         }),
@@ -143,6 +145,8 @@ const requirePermissionMock = vi.mocked(requirePermission);
 function buildBookingAsset(bookingOverrides: {
   creatorId: string | null;
   custodianUserId: string | null;
+  /** The user behind the custodian team member, if any. */
+  custodianTeamMemberUserId?: string | null;
 }) {
   return {
     id: "ba-1",
@@ -157,6 +161,10 @@ function buildBookingAsset(bookingOverrides: {
       name: "Test booking",
       creatorId: bookingOverrides.creatorId,
       custodianUserId: bookingOverrides.custodianUserId,
+      custodianTeamMember:
+        bookingOverrides.custodianTeamMemberUserId === undefined
+          ? null
+          : { userId: bookingOverrides.custodianTeamMemberUserId },
     },
   };
 }
@@ -239,6 +247,8 @@ describe("api/bookings/:bookingId/adjust-asset-quantity — ownership guard", ()
       buildBookingAsset({
         creatorId: "user-current",
         custodianUserId: null,
+        // Held through the team-member link, so the creator still sees it.
+        custodianTeamMemberUserId: "user-current",
       })
     );
 

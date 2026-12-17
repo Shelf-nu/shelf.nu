@@ -127,7 +127,10 @@ import {
   validateBookingOwnership,
 } from "~/utils/booking-authorization.server";
 import { canAssignModelUnits } from "~/utils/booking-model-requests";
-import { calculateTotalValueOfAssets } from "~/utils/bookings";
+import {
+  BOOKING_WRITE_RULE_SELECT,
+  calculateTotalValueOfAssets,
+} from "~/utils/bookings";
 import { checkExhaustiveSwitch } from "~/utils/check-exhaustive-switch";
 import { getClientHint } from "~/utils/client-hints";
 import { DATE_TIME_FORMAT } from "~/utils/constants";
@@ -1703,7 +1706,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       // left to `deleteBooking` to report, so a missing row is not refused here.
       const toDelete = await db.booking.findFirst({
         where: { id, organizationId },
-        select: { status: true, creatorId: true, custodianUserId: true },
+        select: BOOKING_WRITE_RULE_SELECT,
       });
       if (toDelete) {
         assertCanDeleteBooking({ access, booking: toDelete, userId });
@@ -1758,7 +1761,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       [
         db.booking.findFirstOrThrow({
           where: { id, organizationId },
-          // creatorId/custodianUserId feed the ownership guard below;
+          // creatorId and both custody links feed the ownership guard below;
           // custodianTeamMemberId tells save/reserve whether the custodian
           // changes.
           select: {
@@ -1769,6 +1772,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
             creatorId: true,
             custodianUserId: true,
             custodianTeamMemberId: true,
+            custodianTeamMember: { select: { userId: true } },
           },
         }),
         getWorkingHoursForOrganization(organizationId),
