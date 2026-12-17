@@ -591,6 +591,39 @@ describe("calculateBookingLifecycleProgress (quantity-tracked)", () => {
     expect(p.checkinProgressCount).toBe(0);
   });
 
+  it("unit mode: a kit with a pool partly back still offers check-out for a member that never left", () => {
+    // The kit counts once and reads Partial (its batteries are all out, one
+    // back), but its camera never went out, so check-out stays on offer.
+    const p = calculateBookingLifecycleProgress({
+      bookingAssets: [
+        QT("batteries", 2, 2, 1, "KIT"),
+        {
+          id: "camera",
+          kitId: "KIT",
+          status: AssetStatus.AVAILABLE,
+          assetType: AssetType.INDIVIDUAL,
+        },
+      ],
+      checkedInAssetIds: [],
+      checkedOutAssetIds: ["batteries"],
+      bookingStatus: BookingStatus.ONGOING,
+      countKitsAsSingleUnit: true,
+    });
+    expect(p.bookedCount).toBe(0);
+    expect(p.partialCount).toBe(1);
+    expect(p.hasItemsToCheckOut).toBe(true);
+  });
+
+  it("offers no check-out once every asset has gone out", () => {
+    const p = calculateBookingLifecycleProgress({
+      bookingAssets: [QT("batteries", 2, 2, 1)],
+      checkedInAssetIds: [],
+      checkedOutAssetIds: ["batteries"],
+      bookingStatus: BookingStatus.ONGOING,
+    });
+    expect(p.hasItemsToCheckOut).toBe(false);
+  });
+
   it("qty asset quick-checked-out — CHECKED_OUT status with no progressive records → CheckedOut", () => {
     // A quick / all-at-once checkout sets the asset status to CHECKED_OUT but
     // writes NO PartialBookingCheckout rows, so `checkedOutQuantity` stays 0.

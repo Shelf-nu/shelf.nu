@@ -385,6 +385,13 @@ export type BookingLifecycleProgress = {
   checkinProgressPercentage: number;
   hasPartialCheckouts: boolean;
   hasPartialCheckins: boolean;
+  /**
+   * True while any asset, kit members included, still has to go out. Read
+   * this, not `bookedCount`, to decide whether check-out is still on offer: in
+   * unit mode a kit counts once, so a kit that reads Partial can still hold a
+   * member that never left.
+   */
+  hasItemsToCheckOut: boolean;
   countMode: "assets" | "units";
 };
 
@@ -693,6 +700,10 @@ export function calculateBookingLifecycleProgress({
     }
   }
 
+  const hasItemsToCheckOut = bookingAssets.some(
+    (a) => resolveBucket(a) === "booked"
+  );
+
   // `totalUnits` is the number of ITEMS counted (assets in asset mode,
   // standalone assets + distinct kits in unit mode) — NOT a sum of physical
   // unit quantities. Each item contributes exactly one count to one bucket.
@@ -718,6 +729,7 @@ export function calculateBookingLifecycleProgress({
       checkinProgressCount: returned,
       checkinProgressPercentage: pctFinal(returned),
       hasPartialCheckouts: checkoutProgressCount > 0,
+      hasItemsToCheckOut,
       hasPartialCheckins: returned > 0,
       countMode,
     };
@@ -738,6 +750,7 @@ export function calculateBookingLifecycleProgress({
     checkinProgressCount: returned,
     checkinProgressPercentage: pct(returned),
     hasPartialCheckouts: checkoutProgressCount > 0,
+    hasItemsToCheckOut,
     hasPartialCheckins: returned > 0,
     countMode,
   };

@@ -230,7 +230,7 @@ function renderForm({
       custodianUserId: "user-1",
       custodianTeamMember: null,
     },
-    lifecycleProgress: { bookedCount },
+    lifecycleProgress: { bookedCount, hasItemsToCheckOut: bookedCount > 0 },
     checkoutSourceQuestions: [],
     requestVersion: 1,
   });
