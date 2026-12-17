@@ -240,6 +240,27 @@ export function departureStart<T extends Date | null | undefined>(
 }
 
 /**
+ * The stretch a check-out before the planned start takes the assets for ahead
+ * of plan: from the check-out instant to just before the stored start.
+ *
+ * A booking already out outranks reservations inside its planned window (see
+ * {@link outranksReservations}). It has no such claim on this stretch, so a
+ * reservation that starts in it blocks every scan, the first and the later
+ * ones alike.
+ *
+ * @param plannedFrom - The booking's stored start
+ * @param departure - The check-out instant, from {@link departureStart}
+ * @returns The stretch, or `null` when the check-out is not before the start
+ */
+export function earlyDepartureGap(
+  plannedFrom: Date | null | undefined,
+  departure: Date | null | undefined
+): { from: Date; to: Date } | null {
+  if (!plannedFrom || !departure || departure >= plannedFrom) return null;
+  return { from: departure, to: new Date(plannedFrom.getTime() - 1) };
+}
+
+/**
  * The sentence a check-out conflict adds when the check-out comes before the
  * booking's planned start, so the operator knows that bookings before that
  * start count too.

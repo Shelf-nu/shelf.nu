@@ -2,6 +2,7 @@ import { AssetStatus, AssetType, BookingStatus } from "@prisma/client";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import {
   departureStart,
+  earlyDepartureGap,
   earlyCheckoutConflictNote,
   buildAddToActiveBookingBlockerWhere,
   buildPdfAssetRows,
@@ -1597,6 +1598,23 @@ describe("isReservationExpired", () => {
     expect(isReservationExpired(BookingStatus.RESERVED, "not a date")).toBe(
       false
     );
+  });
+});
+
+describe("earlyDepartureGap", () => {
+  const start = new Date("2026-12-16T18:01:00Z");
+
+  it("runs from the check-out to the instant before the planned start", () => {
+    const at = new Date("2026-12-16T14:20:00Z");
+    expect(earlyDepartureGap(start, at)).toEqual({
+      from: at,
+      to: new Date("2026-12-16T18:00:59.999Z"),
+    });
+  });
+
+  it("is null once the booking has started or has no start", () => {
+    expect(earlyDepartureGap(start, start)).toBeNull();
+    expect(earlyDepartureGap(null, start)).toBeNull();
   });
 });
 

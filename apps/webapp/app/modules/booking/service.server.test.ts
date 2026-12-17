@@ -8960,6 +8960,31 @@ describe("fulfilModelRequestsAndCheckout", () => {
     );
   });
 
+  it("measures a scanned extra's model from now when the check-out is before the planned start", async () => {
+    expect.assertions(1);
+    // why: the window the model guard measures starts at the check-out
+    // instant, so the clock has to be fixed for it to be known.
+    const now = new Date(futureFromDate.getTime() - 2 * 24 * 60 * 60 * 1000);
+    vitest.useFakeTimers({ toFake: ["Date"] });
+    vitest.setSystemTime(now);
+    onTestFinished(() => {
+      vitest.useRealTimers();
+    });
+    queueSingleUnitScan();
+
+    await fulfilModelRequestsAndCheckout({
+      ...mockFulfilParams,
+      assetIds: ["dell-1"],
+    });
+
+    expect(assertModelUnitsNotReservedElsewhere).toHaveBeenCalledWith(
+      expect.objectContaining({
+        assets: [expect.objectContaining({ id: "dell-1" })],
+        from: now,
+      })
+    );
+  });
+
   it("writes one check-out line on each unit that leaves", async () => {
     expect.assertions(1);
     queueSingleUnitScan();

@@ -317,6 +317,7 @@ import {
   isBookingEarlyCheckin,
   departureStart,
   earlyCheckoutConflictNote,
+  earlyDepartureGap,
   isBookingEarlyCheckout,
   outranksReservations,
 } from "./helpers";
@@ -11570,14 +11571,17 @@ export async function partialCheckoutBooking({
     }
 
     /**
-     * The first scan of a reservation takes the assets now, so before the
-     * booking's start its guards judge the window from now on. A booking
-     * already out keeps its stored window and the in-flight rule below.
+     * A scan takes the assets now, so while the booking's start is still
+     * ahead its guards judge the window from now on. That holds for a booking
+     * already out too: an earlier scan that kept the start date leaves the
+     * stored window in the future.
      */
-    const scanFrom =
-      bookingFound.status === BookingStatus.RESERVED
-        ? departureStart(bookingFound.from)
-        : bookingFound.from;
+    const scanFrom = departureStart(bookingFound.from);
+    /**
+     * The stretch before the planned start, when this scan is early. The
+     * in-flight rule below does not reach into it.
+     */
+    const earlyGap = earlyDepartureGap(bookingFound.from, scanFrom);
 
     // Validate the SCANNED assets only: reject if any is in custody or is
     // booked/checked-out by another overlapping booking. Mirrors
@@ -11596,9 +11600,10 @@ export async function partialCheckoutBooking({
           }),
           select: {
             booking: {
-              // `name` powers the overridden-reservation note below — a
+              // `name` powers the overridden-reservation note below: a
               // conflict the user can act on has to name the other booking.
-              select: { id: true, status: true, name: true },
+              // `from` tells a reservation before the planned start apart.
+              select: { id: true, status: true, name: true, from: true },
             },
           },
         },
@@ -11634,9 +11639,14 @@ export async function partialCheckoutBooking({
      * check-out (see {@link outranksReservations}). A RESERVED booking checking
      * out still hits the full guard — this only relaxes the ONGOING/OVERDUE
      * direction, and only for reservations: an asset physically CHECKED_OUT on
-     * another in-flight booking is still a hard block.
+     * another in-flight booking is still a hard block. It also covers only the
+     * planned window: a reservation that starts before this booking's stored
+     * start (`earlyGap`) blocks an in-flight booking like any other.
      */
     const inFlight = outranksReservations(bookingFound.status);
+    /** Whether another booking's reservation starts before the planned start. */
+    const startsInEarlyGap = (other: { from: Date | null }) =>
+      earlyGap != null && other.from != null && other.from <= earlyGap.to;
 
     /**
      * Reservations we are overriding by checking out anyway, deduped by booking
@@ -11656,6 +11666,8 @@ export async function partialCheckoutBooking({
         for (const { booking } of asset.bookingAssets) {
           if (booking.id === id) continue;
           if (booking.status !== BookingStatus.RESERVED) continue;
+          // Not overridden: it refuses the scan below.
+          if (startsInEarlyGap(booking)) continue;
           const entry = overriddenReservations.get(booking.id) ?? {
             id: booking.id,
             name: booking.name,
@@ -11668,8 +11680,21 @@ export async function partialCheckoutBooking({
     }
 
     if (bookingFound.from && bookingFound.to) {
-      const conflicted = scannedAssetsWithConflicts.filter((a) =>
-        hasAssetBookingConflicts(a, id, { ignoreReservedConflicts: inFlight })
+      const conflicted = scannedAssetsWithConflicts.filter(
+        (a) =>
+          hasAssetBookingConflicts(a, id, {
+            ignoreReservedConflicts: inFlight,
+          }) ||
+          (inFlight &&
+            hasAssetBookingConflicts(
+              {
+                ...a,
+                bookingAssets: a.bookingAssets.filter((ba) =>
+                  startsInEarlyGap(ba.booking)
+                ),
+              },
+              id
+            ))
       );
       if (conflicted.length > 0) {
         const names = conflicted
@@ -11695,14 +11720,15 @@ export async function partialCheckoutBooking({
     // Every scanned asset, not only the legacy `assetIds` the asset check
     // reads: quantity-tracked members arrive through `checkouts` alone, and a
     // kit made only of those is exactly the case the asset rule exempts.
+    const scannedSlices = bookingFound.bookingAssets
+      .filter((ba) => providedAssetIds.has(ba.asset.id))
+      .map((ba) => ({
+        assetId: ba.asset.id,
+        assetKitId: ba.assetKitId,
+        sourceKitId: ba.sourceKitId,
+      }));
     await assertKitsNotBookedElsewhere({
-      slices: bookingFound.bookingAssets
-        .filter((ba) => providedAssetIds.has(ba.asset.id))
-        .map((ba) => ({
-          assetId: ba.asset.id,
-          assetKitId: ba.assetKitId,
-          sourceKitId: ba.sourceKitId,
-        })),
+      slices: scannedSlices,
       bookingId: id,
       from: scanFrom,
       to: bookingFound.to,
@@ -11711,6 +11737,19 @@ export async function partialCheckoutBooking({
       action: "check out",
       plannedFrom: bookingFound.from,
     });
+    // The in-flight rule stops at the planned start: a kit reserved before it
+    // is refused.
+    if (inFlight && earlyGap) {
+      await assertKitsNotBookedElsewhere({
+        slices: scannedSlices,
+        bookingId: id,
+        from: earlyGap.from,
+        to: earlyGap.to,
+        organizationId,
+        action: "check out",
+        plannedFrom: bookingFound.from,
+      });
+    }
 
     // Defensive: skip assets already checked out for this booking, by record
     // or by slice marker (idempotent re-scan, incl. all-at-once checkouts that
@@ -12024,6 +12063,20 @@ export async function partialCheckoutBooking({
             db: tx,
           }
         );
+        /**
+         * The same read over the stretch before the planned start, for a
+         * booking already out that scans early: reservations there bound it,
+         * while those inside its planned window do not.
+         */
+        const availabilityBeforeStartByAsset =
+          inFlight && earlyGap
+            ? await getAssetAvailabilityBatch(qtyDispositionAssetIds, {
+                organizationId,
+                window: earlyGap,
+                excludeBookingId: id,
+                db: tx,
+              })
+            : null;
 
         // ONE batched committed-remaining read (booking total − Σ prior PBC
         // sessions) for every qty asset. This value is CONSTANT across the
@@ -12585,10 +12638,12 @@ export async function partialCheckoutBooking({
          *
          * A booking already out outranks a reservation (see
          * {@link outranksReservations}), so for it only units physically held
-         * count. A reserved booking does not yet, so other bookings'
-         * reservations over its window count too: the same `bookable` limit
-         * the Check out button's in-tx guard applies to a batch covering the
-         * whole booking, which reaches it through the delegate above.
+         * count, plus the reservations before its planned start when the scan
+         * is early. A reserved booking does not outrank anything yet, so other
+         * bookings' reservations over its window count too: the same
+         * `bookable` limit the Check out button's in-tx guard applies to a
+         * batch covering the whole booking, which reaches it through the
+         * delegate above.
          */
         const standaloneUnitsByAsset = new Map<string, number>();
         for (const ba of bookingFound.bookingAssets) {
@@ -12608,7 +12663,11 @@ export async function partialCheckoutBooking({
           const availability = availabilityBeforeByAsset.get(assetId);
           const physicalFree = availability?.physicalAvailable ?? 0;
           const free = inFlight
-            ? physicalFree
+            ? Math.min(
+                physicalFree,
+                availabilityBeforeStartByAsset?.get(assetId)?.bookable ??
+                  physicalFree
+              )
             : Math.min(physicalFree, availability?.bookable ?? 0);
           if (units > free) {
             // Name the limit that binds: the shelf, or other bookings'
@@ -20718,8 +20777,8 @@ async function addScannedAssetsToBookingWithinTx(
   }: {
     /**
      * For a caller that checks the booking out in the same transaction: the
-     * instant the assets leave (`departureStart`). The asset and kit conflict
-     * checks of the scanned items then judge the window from it to the
+     * instant the assets leave (`departureStart`). The asset, kit and model
+     * guards of the scanned items then judge the window from it to the
      * booking's end. Absent for an ordinary add, which judges the stored
      * window.
      */
@@ -21365,7 +21424,7 @@ async function addScannedAssetsToBookingWithinTx(
     bookingId,
     bookingStatus: scanTargetStatus,
     organizationId,
-    from: bookingWindow?.from,
+    from: departureFrom ?? bookingWindow?.from,
     to: bookingWindow?.to,
     tx,
     hints,

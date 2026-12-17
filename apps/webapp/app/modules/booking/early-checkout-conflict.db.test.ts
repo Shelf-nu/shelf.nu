@@ -15,7 +15,7 @@
  *   EARLY_CHECKOUT_TEST_DATABASE_URL="$DATABASE_URL" \
  *     pnpm webapp:test -- --run app/modules/booking/early-checkout-conflict.db.test.ts
  *
- * @see {@link file://./service.server.ts} `checkoutBooking`
+ * @see {@link file://./service.server.ts} `checkoutBooking`, `partialCheckoutBooking`
  * @see {@link file://./helpers.ts} `isBookingEarlyCheckout`
  */
 
@@ -190,6 +190,42 @@ describe.skipIf(!DATABASE_URL)(
       },
       60_000
     );
+
+    it("refuses a later scan over an earlier reservation, after a first scan that kept the start date", async () => {
+      const { assetId, second } = await backToBack("ZZ Pump two scans");
+      const hoseId = (
+        await db.asset.create({
+          data: { title: "ZZ Hose two scans", userId, organizationId },
+        })
+      ).id;
+      await db.bookingAsset.create({
+        data: { bookingId: second.id, assetId: hoseId },
+      });
+      const scan = (scannedAssetId: string) =>
+        bookings.partialCheckoutBooking({
+          id: second.id,
+          organizationId,
+          assetIds: [scannedAssetId],
+          intentChoice: CheckoutIntentEnum["without-adjusted-date"],
+          hints: HINTS,
+          userId,
+          access: accessFor([OrganizationRoles.ADMIN]),
+        });
+
+      // The hose is free: the booking goes out and keeps its planned start.
+      await scan(hoseId);
+      expect(await stateOf(second.id, hoseId)).toEqual({
+        bookingStatus: BookingStatus.ONGOING,
+        from: second.from,
+        assetStatus: "CHECKED_OUT",
+      });
+
+      await expect(scan(assetId)).rejects.toMatchObject({
+        status: 400,
+        title: "Booking conflict",
+      });
+      expect((await stateOf(second.id, assetId)).assetStatus).toBe("AVAILABLE");
+    }, 60_000);
 
     it("still checks out early when nothing else holds the asset before the start", async () => {
       const assetId = (

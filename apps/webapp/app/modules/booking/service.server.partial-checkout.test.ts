@@ -1715,7 +1715,7 @@ describe("partialCheckoutBooking", () => {
       expect(judgedFrom()).toEqual(now);
     });
 
-    it("judges a booking already out from its stored start, with no early note", async () => {
+    it("judges a booking already out from now too, while its start is still ahead", async () => {
       expect.assertions(2);
       (
         db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
@@ -1729,9 +1729,75 @@ describe("partialCheckoutBooking", () => {
       ).rejects.toMatchObject({
         status: 400,
         message:
-          "Cannot check out. Some assets are already booked or checked out elsewhere: Camera. Remove the conflicted assets and try again.",
+          "Cannot check out. Some assets are already booked or checked out elsewhere: Camera. This check-out is before the booking's planned start: the assets would leave now, so bookings before that start count too. Wait until they are free, or remove the conflicted assets.",
       });
-      expect(judgedFrom()).toEqual(futureFrom);
+      expect(judgedFrom()).toEqual(now);
+    });
+
+    /**
+     * The scanned asset as the conflict read returns it: on the shelf, with
+     * one other reservation over the given dates.
+     */
+    function mockReservedElsewhere(otherFrom: Date, otherTo: Date) {
+      (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([
+        {
+          id: "asset-1",
+          title: "Camera",
+          status: AssetStatus.AVAILABLE,
+          bookingAssets: [
+            {
+              booking: {
+                id: "other-booking",
+                status: BookingStatus.RESERVED,
+                name: "Other Booking",
+                from: otherFrom,
+                to: otherTo,
+              },
+            },
+          ],
+          assetKits: [],
+        },
+      ]);
+    }
+
+    it("refuses a later scan of a booking already out over a reservation that ends before the planned start", async () => {
+      expect.assertions(2);
+      // An earlier scan took another asset and kept the start date, so the
+      // booking is out while its stored window is still two days ahead.
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue({
+        ...reservedBooking,
+        status: BookingStatus.ONGOING,
+      });
+      mockReservedElsewhere(
+        new Date(now.getTime() + 60 * 60 * 1000),
+        new Date(futureFrom.getTime() - 60 * 1000)
+      );
+
+      await expect(
+        partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] })
+      ).rejects.toMatchObject({
+        status: 400,
+        message:
+          "Cannot check out. Some assets are already booked or checked out elsewhere: Camera. This check-out is before the booking's planned start: the assets would leave now, so bookings before that start count too. Wait until they are free, or remove the conflicted assets.",
+      });
+      expect(db.partialBookingCheckout.create).not.toHaveBeenCalled();
+    });
+
+    it("still lets a booking already out take an asset reserved inside its own planned window", async () => {
+      expect.assertions(1);
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue({
+        ...reservedBooking,
+        status: BookingStatus.ONGOING,
+      });
+      mockReservedElsewhere(futureFrom, futureTo);
+
+      await expect(
+        partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] })
+      ).resolves.toBeTruthy();
     });
   });
 
@@ -1771,6 +1837,7 @@ describe("partialCheckoutBooking", () => {
                             id: "other-booking",
                             status: BookingStatus.RESERVED,
                             name: "Forensic Event A",
+                            from: futureFrom,
                           },
                         },
                       ]
@@ -3432,17 +3499,34 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
        * Another booking's slice of Kittington, as the kit conflict lookup reads
        * it. Both implementations are restored when the test ends.
        */
-      function mockKittingtonHeldBy(slice: {
-        checkedOutAt: Date | null;
-        checkedInAt: Date | null;
-        booking: { id: string; status: BookingStatus };
-      }) {
+      function mockKittingtonHeldBy(
+        slice: {
+          checkedOutAt: Date | null;
+          checkedInAt: Date | null;
+          booking: { id: string; status: BookingStatus };
+        },
+        /**
+         * The other booking's dates. With them the lookup returns the slice
+         * only for a window that overlaps them, as the database does; without
+         * them it returns the slice for any window.
+         */
+        heldOver?: { from: Date; to: Date }
+      ) {
         const assetKitFindMany = db.assetKit.findMany as ReturnType<
           typeof vitest.fn
         >;
         const bookingAssetFindMany = db.bookingAsset.findMany as Mock<
           (args?: {
-            where?: { assetKitId?: { in?: string[] } | null };
+            where?: {
+              assetKitId?: { in?: string[] } | null;
+              OR?: {
+                booking?: {
+                  OR?: {
+                    OR?: { from?: { lte?: Date }; to?: { gte?: Date } }[];
+                  }[];
+                };
+              }[];
+            };
           }) => Promise<unknown[]>
         >;
         const priorAssetKit = assetKitFindMany.getMockImplementation();
@@ -3481,18 +3565,26 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
         );
         // why: the other booking's slice is a row in the database; every other
         // pivot read keeps this describe's slice rows.
-        bookingAssetFindMany.mockImplementation(
-          (args?: { where?: { assetKitId?: { in?: string[] } | null } }) => {
-            if (args?.where?.assetKitId?.in) {
-              return Promise.resolve([
-                { assetKitId: "ak-kittington", ...slice },
-              ]);
-            }
-            return priorBookingAsset
-              ? priorBookingAsset(args)
-              : Promise.resolve([]);
+        bookingAssetFindMany.mockImplementation((args) => {
+          if (args?.where?.assetKitId?.in) {
+            // The window the lookup asked for, as
+            // `createBookingConflictConditions` writes it.
+            const asked = args.where.OR?.[0]?.booking?.OR?.[0]?.OR?.[0];
+            const askedFrom = asked?.to?.gte;
+            const askedTo = asked?.from?.lte;
+            const overlaps =
+              !heldOver ||
+              !askedFrom ||
+              !askedTo ||
+              (heldOver.from <= askedTo && heldOver.to >= askedFrom);
+            return Promise.resolve(
+              overlaps ? [{ assetKitId: "ak-kittington", ...slice }] : []
+            );
           }
-        );
+          return priorBookingAsset
+            ? priorBookingAsset(args)
+            : Promise.resolve([]);
+        });
       }
 
       it("refuses a kit another booking has reserved while this booking has not started", async () => {
@@ -3522,11 +3614,14 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
         (
           db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
         ).mockResolvedValue(makeGlovesBooking());
-        mockKittingtonHeldBy({
-          checkedOutAt: null,
-          checkedInAt: null,
-          booking: { id: "booking-other", status: BookingStatus.RESERVED },
-        });
+        mockKittingtonHeldBy(
+          {
+            checkedOutAt: null,
+            checkedInAt: null,
+            booking: { id: "booking-other", status: BookingStatus.RESERVED },
+          },
+          { from: futureFrom, to: futureTo }
+        );
 
         await expect(
           partialCheckoutBooking(takeKitSlice)
@@ -3539,6 +3634,32 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
             }),
           })
         );
+      });
+
+      it("refuses a booking already in flight a kit reserved before its planned start", async () => {
+        expect.assertions(2);
+
+        // The booking is out while its stored start is still ahead, as an
+        // earlier scan that kept the start date leaves it.
+        (
+          db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+        ).mockResolvedValue(makeGlovesBooking());
+        mockKittingtonHeldBy(
+          {
+            checkedOutAt: null,
+            checkedInAt: null,
+            booking: { id: "booking-other", status: BookingStatus.RESERVED },
+          },
+          {
+            from: new Date(futureFrom.getTime() - 2 * 60 * 60 * 1000),
+            to: new Date(futureFrom.getTime() - 60 * 1000),
+          }
+        );
+
+        await expect(partialCheckoutBooking(takeKitSlice)).rejects.toThrow(
+          "Cannot check out. Some kits are already booked or checked out for an overlapping period: Kittington. Please remove them and try again. This check-out is before the booking's planned start: the assets would leave now, so bookings before that start count too. Wait until they are free, or remove the conflicted assets."
+        );
+        expect(db.partialBookingCheckout.create).not.toHaveBeenCalled();
       });
 
       it("refuses a kit another in-flight booking still has out", async () => {
@@ -4023,6 +4144,45 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
       });
 
       expect(checkedOutIncrements()).toEqual([["ba-qty-1", 5]]);
+    });
+
+    it("holds a booking already out to units reserved before its planned start", async () => {
+      expect.assertions(2);
+      // why: the stretch before the planned start runs from the scan instant,
+      // so the clock has to be fixed for its window to be known.
+      const now = new Date(futureFrom.getTime() - 2 * 24 * 60 * 60 * 1000);
+      vitest.useFakeTimers({ toFake: ["Date"] });
+      vitest.setSystemTime(now);
+      onTestFinished(() => {
+        vitest.useRealTimers();
+      });
+
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue({ ...qtyOnlyBooking, status: BookingStatus.ONGOING });
+      // 10 on the shelf over the whole window; 7 of them promised to a
+      // reservation that ends before this booking's planned start.
+      freeStock({ "asset-qty-1": { physical: 10 } });
+      freeStock({ "asset-qty-1": { physical: 10, bookable: 3 } });
+
+      await expect(
+        partialCheckoutBooking({
+          ...baseParams,
+          checkouts: [
+            { assetId: "asset-qty-1", bookingAssetId: "ba-qty-1", quantity: 5 },
+          ],
+        })
+      ).rejects.toThrow(/"Pens": requested 5, only 3 available in this window/);
+
+      expect(getAssetAvailabilityBatch).toHaveBeenLastCalledWith(
+        ["asset-qty-1"],
+        {
+          organizationId: "org-1",
+          window: { from: now, to: new Date(futureFrom.getTime() - 1) },
+          excludeBookingId: "booking-1",
+          db,
+        }
+      );
     });
   });
 
