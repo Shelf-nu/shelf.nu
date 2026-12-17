@@ -1,5 +1,5 @@
 /**
- * The audit list's "View in asset index" button: what it links to with and
+ * The audit list's "View in asset list" icon link: what it links to with and
  * without ticked rows, and when it is unavailable.
  *
  * @see {@link file://./view-in-asset-index-button.tsx}
@@ -44,15 +44,13 @@ describe("ViewInAssetIndexButton", () => {
   it("links to every listed asset when no row is ticked", () => {
     renderButton(["a1", "a2", "a3"]);
 
-    expect(linkedIds("View in asset index")).toBe("matchesAny:a1,a2,a3");
+    expect(linkedIds("View in asset list")).toBe("matchesAny:a1,a2,a3");
   });
 
   it("links to the ticked rows only, and says how many", () => {
     renderButton(["a1", "a2", "a3"], ["a3", "a1"]);
 
-    expect(linkedIds("View 2 selected in asset index")).toBe(
-      "matchesAny:a3,a1"
-    );
+    expect(linkedIds("View 2 selected in asset list")).toBe("matchesAny:a3,a1");
   });
 
   it("is disabled, not a link, when the list holds more assets than one link carries", () => {
@@ -62,7 +60,7 @@ describe("ViewInAssetIndexButton", () => {
 
     expect(screen.queryByRole("link")).toBeNull();
     expect(
-      screen.getByRole("button", { name: /View in asset index/ })
+      screen.getByRole("button", { name: /View in asset list/ })
     ).toHaveAttribute("aria-disabled", "true");
   });
 });

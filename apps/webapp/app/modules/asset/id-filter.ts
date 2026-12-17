@@ -123,8 +123,8 @@ export function resolveAssetIdFilterLink({
       kind: "disabled",
       reason:
         selected.length > 0
-          ? `You selected ${ids.length} assets. Select ${MAX_ASSET_ID_FILTER_IDS} or fewer to view them in the asset index.`
-          : `This list has ${ids.length} assets. Filter it or select ${MAX_ASSET_ID_FILTER_IDS} or fewer to view them in the asset index.`,
+          ? `You selected ${ids.length} assets. Select ${MAX_ASSET_ID_FILTER_IDS} or fewer to view them in the asset list.`
+          : `This list has ${ids.length} assets. Filter it or select ${MAX_ASSET_ID_FILTER_IDS} or fewer to view them in the asset list.`,
     };
   }
 

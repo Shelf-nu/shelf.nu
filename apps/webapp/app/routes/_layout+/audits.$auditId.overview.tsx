@@ -564,14 +564,20 @@ export default function AuditOverview() {
         <List
           ItemComponent={AuditAssetListItem}
           customEmptyStateContent={filterMetadata.emptyState}
-          // Rows are always selectable: a selection narrows "View in asset
-          // index", and on a pending audit it also feeds the bulk remove.
-          bulkActions={
-            <>
-              <ViewInAssetIndexButton assetIds={assetIds} />
-              {canRemoveAssets ? <BulkActionsDropdown /> : null}
-            </>
+          // The title carries the "View in asset list" link. Only with rows
+          // listed: an empty list would show a link with nothing to open.
+          titleContent={
+            assetIds.length > 0 ? (
+              <span className="inline-flex items-center gap-1">
+                Assets
+                <ViewInAssetIndexButton assetIds={assetIds} />
+              </span>
+            ) : undefined
           }
+          // Rows are always selectable: a selection narrows "View in asset
+          // list", and on a pending audit it also feeds the bulk remove. The
+          // empty fragment keeps the checkboxes when there is no bulk menu.
+          bulkActions={canRemoveAssets ? <BulkActionsDropdown /> : <></>}
           // Both controls act on the listed asset ids only; neither resolves
           // "Select all" across pages, so the list must not offer it.
           disableSelectAllItems
