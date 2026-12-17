@@ -34,6 +34,7 @@ import { createStyles } from "@/lib/create-styles";
 import { useTheme } from "@/lib/theme-context";
 import { fontSize, spacing, borderRadius } from "@/lib/constants";
 import { getApiBaseUrl } from "@/lib/api";
+import { NO_ADDON_NOTE } from "@/lib/add-barcode";
 
 // Lazy-loaded, mirroring the QR library: neither renderer belongs in the
 // initial bundle for screens that show no codes.
@@ -146,6 +147,11 @@ interface CodeSectionProps {
   /** Alternative codes on the entity; already add-on gated by the server. */
   barcodes?: { id: string; type: BarcodeSymbology; value: string }[];
   qrCodes?: { id: string }[];
+  /**
+   * The "Add code" entry point. Absent hides the button. `disabled` shows it
+   * greyed out with the add-on note under it, `enabled` makes it tappable.
+   */
+  addCode?: { access: "disabled" | "enabled"; onPress: () => void };
 }
 
 /**
@@ -154,12 +160,16 @@ interface CodeSectionProps {
  * @param props.displayCode - Server-resolved preferred code, or null/absent.
  * @param props.barcodes - The entity's alternative codes.
  * @param props.qrCodes - The entity's Shelf QR (at most one is rendered).
- * @returns The section, or null when the entity carries no code at all.
+ * @param props.addCode - The "Add code" button's state and handler; absent
+ *   hides the button.
+ * @returns The section, or null when the entity carries no code and offers
+ *   no way to add one.
  */
 export const CodeSection = memo(function CodeSection({
   displayCode,
   barcodes,
   qrCodes,
+  addCode,
 }: CodeSectionProps) {
   const styles = useCodeStyles();
   const { colors } = useTheme();
@@ -178,7 +188,43 @@ export const CodeSection = memo(function CodeSection({
     codes.find((c) => c.key === leadKey) ??
     codes[0];
 
-  if (!selected) return null;
+  if (!selected && !addCode) return null;
+
+  const addDisabled = addCode?.access === "disabled";
+  const addCodeButton = addCode ? (
+    <View style={styles.addCodeBlock}>
+      <Pressable
+        onPress={addCode.onPress}
+        disabled={addDisabled}
+        accessibilityRole="button"
+        accessibilityLabel="Add code"
+        accessibilityState={{ disabled: addDisabled }}
+        accessibilityHint={addDisabled ? NO_ADDON_NOTE : undefined}
+        style={({ pressed }) => [
+          styles.addCodeButton,
+          addDisabled && styles.addCodeButtonDisabled,
+          pressed && !addDisabled && styles.addCodeButtonPressed,
+        ]}
+      >
+        <Ionicons name="add" size={18} color={colors.foreground} />
+        <Text style={styles.addCodeText}>Add code</Text>
+      </Pressable>
+      {addDisabled ? (
+        <Text style={styles.codeNoteText}>{NO_ADDON_NOTE}</Text>
+      ) : null}
+    </View>
+  ) : null;
+
+  // An entity with no code at all still offers the button, so its first
+  // code can be added from here.
+  if (!selected) {
+    return (
+      <View style={styles.sectionContainer}>
+        <Text style={styles.sectionTitle}>{title}</Text>
+        {addCodeButton}
+      </View>
+    );
+  }
 
   return (
     <View style={styles.sectionContainer}>
@@ -269,6 +315,8 @@ export const CodeSection = memo(function CodeSection({
           ) : null}
         </View>
       </View>
+
+      {addCodeButton}
     </View>
   );
 });
@@ -363,5 +411,33 @@ const useCodeStyles = createStyles((colors, shadows) => ({
   switcherTextOn: {
     color: colors.primary,
     fontWeight: "600" as const,
+  },
+  addCodeBlock: {
+    marginTop: spacing.md,
+    gap: spacing.sm,
+  },
+  // 44pt minimum height: the smallest comfortable touch target.
+  addCodeButton: {
+    flexDirection: "row" as const,
+    alignItems: "center" as const,
+    justifyContent: "center" as const,
+    gap: spacing.xs,
+    minHeight: 44,
+    paddingHorizontal: spacing.lg,
+    borderRadius: borderRadius.md,
+    borderWidth: 1,
+    borderColor: colors.gray300,
+    backgroundColor: colors.white,
+  },
+  addCodeButtonPressed: {
+    backgroundColor: colors.backgroundTertiary,
+  },
+  addCodeButtonDisabled: {
+    opacity: 0.5,
+  },
+  addCodeText: {
+    fontSize: fontSize.base,
+    fontWeight: "600" as const,
+    color: colors.foreground,
   },
 }));

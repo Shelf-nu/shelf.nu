@@ -11,7 +11,7 @@
  * @see {@link file://../[id].tsx} the asset twin of this screen
  * @see {@link file://../../../../lib/api/kits.ts} data source
  */
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import {
   View,
   Text,
@@ -20,7 +20,7 @@ import {
   ActivityIndicator,
   RefreshControl,
 } from "react-native";
-import { useLocalSearchParams, Stack } from "expo-router";
+import { useLocalSearchParams, useFocusEffect, Stack } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { Image } from "expo-image";
 import { api } from "@/lib/api";
@@ -47,6 +47,8 @@ import { TeamMemberPicker } from "@/components/team-member-picker";
 import { LocationPicker } from "@/components/location-picker";
 import { useKitActions } from "@/hooks/use-kit-actions";
 import { userHasPermission } from "@/lib/permissions";
+import { addCodeAccess } from "@/lib/add-barcode";
+import { kitChangeVersion } from "@/lib/kit-refresh";
 import {
   assetBadgeStatus,
   isArchivedAsset,
@@ -92,21 +94,38 @@ export default function KitDetailScreen() {
   const [showCustodyPicker, setShowCustodyPicker] = useState(false);
   const [showLocationPicker, setShowLocationPicker] = useState(false);
 
+  // The kit-change version (see lib/kit-refresh.ts) this screen's data
+  // reflects. Each load reads the version before its request starts and
+  // marks it seen only on success, so a change saved while a request runs,
+  // or a refetch that failed, still triggers the next focus refetch.
+  const seenChangeVersion = useRef(id ? kitChangeVersion(id) : 0);
+
+  /**
+   * Loads the kit.
+   *
+   * @param mode - `initial` shows the loading state, `refresh` the pull
+   *   spinner; both show the error state on failure. `quiet` shows neither
+   *   and, on failure, keeps the kit already on screen.
+   */
   const fetchKit = useCallback(
-    async (mode: "initial" | "refresh" = "initial") => {
+    async (mode: "initial" | "refresh" | "quiet" = "initial") => {
       if (!id || !currentOrg) return;
+      const version = kitChangeVersion(id);
       if (mode === "initial") setIsLoading(true);
-      else setIsRefreshing(true);
-      setError(null);
+      else if (mode === "refresh") setIsRefreshing(true);
+      if (mode !== "quiet") setError(null);
 
       const { data, error: fetchErr } = await api.kit(id, currentOrg.id);
       if (fetchErr || !data) {
-        setError(fetchErr || "Failed to load kit");
+        if (mode !== "quiet") setError(fetchErr || "Failed to load kit");
       } else {
+        seenChangeVersion.current = version;
         setKit(data.kit);
       }
-      setIsLoading(false);
-      setIsRefreshing(false);
+      if (mode !== "quiet") {
+        setIsLoading(false);
+        setIsRefreshing(false);
+      }
     },
     [id, currentOrg]
   );
@@ -114,6 +133,33 @@ export default function KitDetailScreen() {
   useEffect(() => {
     fetchKit("initial");
   }, [fetchKit]);
+
+  // Returning to the screen after another screen changed this kit (adding a
+  // code) refetches it in place, quietly: the kit on screen stays if the
+  // refetch fails, and the next focus tries again.
+  useFocusEffect(
+    useCallback(() => {
+      if (!id || kitChangeVersion(id) === seenChangeVersion.current) return;
+      void fetchKit("quiet");
+    }, [id, fetchKit])
+  );
+
+  // The code section's "Add code" button, memoized so the memoized
+  // CodeSection keeps one prop object between renders.
+  const addAccess = addCodeAccess({
+    canUpdate,
+    barcodesEnabled: Boolean(currentOrg?.barcodesEnabled),
+  });
+  const addCodeKitId = kit?.id;
+  const addCodeKitName = kit?.name ?? "";
+  const addCode = useMemo(() => {
+    if (addAccess === "hidden" || !addCodeKitId) return undefined;
+    return {
+      access: addAccess,
+      onPress: () =>
+        assetNavigation.openAddBarcode({ kitId: addCodeKitId }, addCodeKitName),
+    };
+  }, [addAccess, addCodeKitId, addCodeKitName, assetNavigation]);
 
   const {
     isActionLoading,
@@ -323,6 +369,7 @@ export default function KitDetailScreen() {
             displayCode={kit.displayCode}
             barcodes={kit.barcodes}
             qrCodes={kit.qrCodes}
+            addCode={addCode}
           />
 
           {/* ── Assets ─────────────────────────────────── */}

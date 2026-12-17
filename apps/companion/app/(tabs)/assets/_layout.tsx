@@ -39,6 +39,9 @@ export default function AssetsLayout() {
       {/* Asset picker for linking a scanned (claimed, unlinked) QR code —
           reached from the scanner's Unclaimed Code / No Asset Linked cards. */}
       <Stack.Screen name="link-qr" options={{ title: "Link QR Code" }} />
+      {/* Adds a barcode or external QR to an asset or kit; opened from the
+          code section of either detail screen. */}
+      <Stack.Screen name="add-barcode" options={{ title: "Add code" }} />
       {/* Kits live in this stack so the segmented Assets|Kits switcher swaps
           lists in place and the tab bar keeps Assets active. */}
       <Stack.Screen name="kits/index" options={{ title: "Kits" }} />
