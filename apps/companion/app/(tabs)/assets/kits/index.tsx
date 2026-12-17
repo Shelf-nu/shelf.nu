@@ -25,12 +25,20 @@ import { Image } from "expo-image";
 import { api } from "@/lib/api";
 import type { KitListItem } from "@/lib/api/types";
 import { useOrg } from "@/lib/org-context";
-import { fontSize, spacing, borderRadius, formatStatus } from "@/lib/constants";
+import {
+  fontSize,
+  spacing,
+  borderRadius,
+  formatStatus,
+  hitSlop,
+} from "@/lib/constants";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
 import { KitStatusBadge } from "@/components/asset-status-badge";
 import { kitOutOfServiceAssets } from "@/lib/out-of-service";
 import { assetChangeVersion } from "@/lib/asset-refresh";
+import { listErrorView } from "@/lib/asset-list-refresh";
+import { kitsFocusReloadPages } from "@/lib/kit-list-refresh";
 import { createLatestRequest } from "@/lib/latest-request";
 import { InventorySegment } from "@/components/kits/inventory-segment";
 
@@ -96,8 +104,22 @@ export default function KitsListScreen() {
     return () => clearTimeout(timer);
   }, [searchInput]);
 
+  /**
+   * Loads the kits.
+   *
+   * - `initial`: page 1 with the full-screen spinner (first load, search or
+   *   filter change). A failure clears the rows: they answered another query.
+   * - `refresh`: page 1 with the pull-to-refresh spinner.
+   * - `quiet`: pages 1 to `pageCount` with no spinner, for a reload on
+   *   return, replacing the rows only when every page answers so the list
+   *   keeps its depth.
+   * - `more`: the next page, appended.
+   *
+   * A failure leaves the rows of a refresh, quiet reload or load-more on
+   * screen; `listErrorView` then shows the error above them.
+   */
   const fetchKits = useCallback(
-    async (mode: "initial" | "refresh" | "more") => {
+    async (mode: "initial" | "refresh" | "quiet" | "more", pageCount = 1) => {
       if (!currentOrg) return;
       if (mode === "initial") setIsLoading(true);
       if (mode === "refresh") setIsRefreshing(true);
@@ -113,23 +135,36 @@ export default function KitsListScreen() {
         mode === "more" ? latestRequest.begin() : latestRequest.beginReset();
       setError(null);
 
-      const page = mode === "more" ? nextPageRef.current : 1;
+      const pages =
+        mode === "more"
+          ? [nextPageRef.current]
+          : Array.from(
+              { length: mode === "quiet" ? pageCount : 1 },
+              (_, i) => i + 1
+            );
       const assetVersion = assetChangeVersion();
       const filter = FILTERS[activeFilter];
-      const { data, error: fetchErr } = await api.kits(
-        currentOrg.id,
-        {
-          search: debouncedSearch || undefined,
-          status: filter.status || undefined,
-          myCustody: filter.myCustody || undefined,
-          page,
-          perPage: PAGE_SIZE,
-        },
-        { signal }
+      const answers = await Promise.all(
+        pages.map((page) =>
+          api.kits(
+            currentOrg.id,
+            {
+              search: debouncedSearch || undefined,
+              status: filter.status || undefined,
+              myCustody: filter.myCustody || undefined,
+              page,
+              perPage: PAGE_SIZE,
+            },
+            { signal }
+          )
+        )
       );
       if (mode !== "more") latestRequest.endReset(signal);
       // Abandoned for a newer load: that load owns the rows and the spinners.
-      if (signal.aborted || (!data && !fetchErr)) {
+      if (
+        signal.aborted ||
+        answers.some((answer) => !answer.data && !answer.error)
+      ) {
         if (mode === "more") {
           isLoadingMoreRef.current = false;
           setIsLoadingMore(false);
@@ -137,14 +172,26 @@ export default function KitsListScreen() {
         return;
       }
 
-      if (fetchErr || !data) {
-        setError(fetchErr || "Failed to load kits");
+      const failed = answers.find((answer) => answer.error || !answer.data);
+      if (failed) {
+        setError(failed.error || "Failed to load kits");
+        if (mode === "initial") setKits([]);
       } else {
-        setKits((prev) =>
-          mode === "more" ? [...prev, ...data.kits] : data.kits
-        );
-        hasMoreRef.current = data.page < data.totalPages;
-        nextPageRef.current = data.page + 1;
+        // Rows can shift between pages while they load; keep the first.
+        const seen = new Set<string>();
+        const loaded: KitListItem[] = [];
+        for (const kit of answers.flatMap(
+          (answer) => answer.data?.kits ?? []
+        )) {
+          if (seen.has(kit.id)) continue;
+          seen.add(kit.id);
+          loaded.push(kit);
+        }
+        setError(null);
+        setKits((prev) => (mode === "more" ? [...prev, ...loaded] : loaded));
+        const last = answers[answers.length - 1].data!;
+        hasMoreRef.current = last.page < last.totalPages;
+        nextPageRef.current = last.page + 1;
         if (mode !== "more") seenAssetVersion.current = assetVersion;
       }
 
@@ -161,13 +208,20 @@ export default function KitsListScreen() {
     fetchKits("initial");
   }, [fetchKits]);
 
-  // Reload on return when an asset changed since the last load.
+  // Reload on return, quietly and at the depth on screen, when an asset
+  // changed since the last load (lib/kit-list-refresh.ts).
   useFocusEffect(
     useCallback(() => {
-      if (assetChangeVersion() === seenAssetVersion.current) return;
-      void fetchKits("refresh");
+      const pageCount = kitsFocusReloadPages({
+        changeVersion: assetChangeVersion(),
+        seenVersion: seenAssetVersion.current,
+        loadedPages: nextPageRef.current - 1,
+      });
+      if (pageCount > 0) void fetchKits("quiet", pageCount);
     }, [fetchKits])
   );
+
+  const errorView = listErrorView(error, kits.length);
 
   const renderKit = useCallback(
     ({ item }: { item: KitListItem }) => {
@@ -288,7 +342,7 @@ export default function KitsListScreen() {
       </ScrollView>
 
       {/* Content */}
-      {error ? (
+      {errorView === "screen" ? (
         <View style={styles.centered}>
           <Ionicons
             name="alert-circle-outline"
@@ -343,6 +397,30 @@ export default function KitsListScreen() {
               tintColor={colors.muted}
             />
           }
+          ListHeaderComponent={
+            errorView === "banner" ? (
+              <View
+                style={styles.errorBanner}
+                accessibilityRole="alert"
+                accessibilityLiveRegion="polite"
+              >
+                <Ionicons
+                  name="alert-circle-outline"
+                  size={18}
+                  color={colors.error}
+                />
+                <Text style={styles.errorBannerText}>{error}</Text>
+                <TouchableOpacity
+                  onPress={() => fetchKits("refresh")}
+                  hitSlop={hitSlop.md}
+                  accessibilityLabel="Retry loading kits"
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.errorBannerRetry}>Retry</Text>
+                </TouchableOpacity>
+              </View>
+            ) : undefined
+          }
           ListFooterComponent={
             isLoadingMore ? (
               <ActivityIndicator
@@ -362,6 +440,28 @@ const useStyles = createStyles((colors, shadows) => ({
   container: {
     flex: 1,
     backgroundColor: colors.background,
+  },
+  errorBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+    marginBottom: spacing.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    borderRadius: borderRadius.md,
+    borderWidth: 1,
+    borderColor: colors.error,
+    backgroundColor: colors.white,
+  },
+  errorBannerText: {
+    flex: 1,
+    fontSize: fontSize.sm,
+    color: colors.foreground,
+  },
+  errorBannerRetry: {
+    fontSize: fontSize.sm,
+    fontWeight: "600",
+    color: colors.primary,
   },
   searchContainer: {
     flexDirection: "row",

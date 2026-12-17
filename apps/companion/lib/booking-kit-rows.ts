@@ -525,6 +525,52 @@ export function selectableKitMembers(
   );
 }
 
+/**
+ * The part of a selection that is still selectable once the booking reloads.
+ *
+ * A reload after an asset changed elsewhere, or after the server refused a
+ * check-out, keeps what the operator picked unless the row can no longer be
+ * acted on: a row gone from the booking, checked out or back already, or taken
+ * out of service. A kit member stays only while its kit header still offers it,
+ * so a kit is never left half picked.
+ *
+ * @param selected - the ids picked before the reload
+ * @param assets - the booking's assets as reloaded
+ * @param selectMode - the mode after the reload
+ * @param checkedInAssetIds - assets checked back in, as reloaded
+ * @returns the ids still picked
+ */
+export function keepSelectableSelection(
+  selected: ReadonlySet<string>,
+  assets: readonly BookingAsset[],
+  selectMode: BookingSelectMode,
+  checkedInAssetIds: readonly string[]
+): Set<string> {
+  const kept = new Set<string>();
+  if (selectMode === null || selected.size === 0) return kept;
+
+  const membersByKitId = new Map<string, BookingAsset[]>();
+  for (const item of assets) {
+    if (!item.kitId) continue;
+    membersByKitId.set(item.kitId, [
+      ...(membersByKitId.get(item.kitId) ?? []),
+      item,
+    ]);
+  }
+  for (const item of assets) {
+    if (!selected.has(item.id)) continue;
+    const stillOffered = item.kitId
+      ? selectableKitMembers(
+          membersByKitId.get(item.kitId) ?? [],
+          selectMode,
+          checkedInAssetIds
+        ).some((member) => member.id === item.id)
+      : isBookingAssetSelectable(item, selectMode, checkedInAssetIds);
+    if (stillOffered) kept.add(item.id);
+  }
+  return kept;
+}
+
 /** How much of a kit's selectable membership is currently picked. */
 export type KitSelectionState = "none" | "some" | "all" | "unselectable";
 

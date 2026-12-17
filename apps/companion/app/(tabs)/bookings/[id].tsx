@@ -5,7 +5,7 @@ import {
   DELETE_CONSEQUENCE_LABELS,
   EXPLICIT_REQUIREMENT_LABELS,
 } from "@shelf/labels";
-import { useState, useCallback, useMemo, useRef } from "react";
+import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import {
   View,
   Text,
@@ -118,6 +118,7 @@ import {
   describeBookingRows,
   describeSelection,
   isBookingAssetSelectable,
+  keepSelectableSelection,
   getBookingAssetState,
   resolveBookingKitBadge,
   resolveKitSelectionState,
@@ -279,6 +280,12 @@ function BookingDetailScreen({ id }: { id: string }) {
     "checkin" | "checkout" | "remove" | null
   >(null);
   const isSelectMode = selectMode !== null;
+  // The mode a reload reads to keep the selection, without making
+  // `fetchBooking` change on every mode switch.
+  const selectModeRef = useRef(selectMode);
+  useEffect(() => {
+    selectModeRef.current = selectMode;
+  }, [selectMode]);
   // Kits open collapsed, as on the website: a booking of several kits should
   // read as a short list of cases, not as every asset inside them. Only the
   // user opens a kit; entering a selection mode leaves them as they are.
@@ -358,14 +365,25 @@ function BookingDetailScreen({ id }: { id: string }) {
     setCanQuickCheckout(canOfferQuickCheckout(data));
     setBookingActions(data.bookingActions);
     setSourceQuestions(data.checkoutSourceQuestions ?? []);
-    // Clear stale selections: checked-in assets are no longer selectable
-    setSelectedAssetIds(new Set());
     // A booking that can no longer be checked out (a request pending approval
     // again, or a status change) leaves check-out selection, whose cancel
     // toggle the screen no longer shows.
-    if (!data.canCheckout) {
-      setSelectMode((mode) => (mode === "checkout" ? null : mode));
-    }
+    const mode =
+      !data.canCheckout && selectModeRef.current === "checkout"
+        ? null
+        : selectModeRef.current;
+    if (mode !== selectModeRef.current) setSelectMode(mode);
+    // Keep what the operator picked, minus rows that can no longer be acted
+    // on, so a reload after a change elsewhere or a refusal does not wipe a
+    // selection in progress.
+    setSelectedAssetIds((prev) =>
+      keepSelectableSelection(
+        prev,
+        data.booking.assets,
+        mode,
+        data.checkedInAssetIds
+      )
+    );
     lastFetchedAt.current = Date.now();
     seenAssetVersion.current = assetVersion;
   }, [id, currentOrg]);
@@ -478,8 +496,10 @@ function BookingDetailScreen({ id }: { id: string }) {
         setIsActioning(false);
       }
       if (err) {
-        // A refusal keeps the source sheet (if any) open with its answers.
+        // A refusal keeps the source sheet (if any) open with its answers. The
+        // reload shows the rows as the server's sentence describes them.
         Alert.alert("Error", err);
+        void fetchBooking();
         return;
       }
       setSourcePrompt(null);
@@ -736,7 +756,12 @@ function BookingDetailScreen({ id }: { id: string }) {
         ]);
       },
       setSubmitting: setIsActioning,
-      showError: (message) => Alert.alert("Error", message),
+      showError: (message) => {
+        Alert.alert("Error", message);
+        // The rows behind the alert show what the refusal describes; the
+        // selection keeps every row still selectable.
+        void fetchBooking();
+      },
     });
   };
 
@@ -843,6 +868,7 @@ function BookingDetailScreen({ id }: { id: string }) {
             setIsActioning(false);
             if (err) {
               Alert.alert("Couldn't reserve", err);
+              void fetchBooking();
               return;
             }
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);

@@ -179,4 +179,26 @@ describe("putting an asset back in service", () => {
     assert.equal(alerts.at(-1)!.message, server.refusal);
     assert.equal(actions.current!.isPuttingBack, false);
   });
+
+  it("an accepted put-back marks the asset changed, reloads it, then confirms", async () => {
+    const actions = renderActions();
+    act(() => actions.current!.handlePutBackInService());
+    const confirm = alerts[0].buttons!.find(
+      (b) => b.text === "Put back in service"
+    )!;
+    await act(async () => {
+      confirm.onPress!();
+      await settle();
+    });
+    assert.deepEqual(log, [
+      "request",
+      "reload (asset marked)",
+      "alert: Asset back in service",
+    ]);
+    assert.equal(
+      alerts.at(-1)!.message,
+      "Its reason and expected-back date are cleared."
+    );
+    assert.equal(actions.current!.isPuttingBack, false);
+  });
 });

@@ -2957,7 +2957,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     // No per-asset quantities: a bare id checks out every remaining unit of a
     // quantity-tracked asset, which is the default the scanner offers. Picking
     // a smaller count is the booking screen's "Select to Check Out" flow.
-    const { data: result, error } = await api
+    const {
+      data: result,
+      error,
+      errorDetails,
+    } = await api
       .partialCheckoutBooking(
         currentOrg.id,
         bookingId,
@@ -2974,7 +2978,16 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       });
 
     if (error) {
-      // The source sheet, if open, stays up with its answers for a retry.
+      // The source sheet, if open, stays up with its answers for a retry. An
+      // out-of-service refusal names its rows: mark those, so the operator
+      // removes them and checks out the rest, as the add and fulfil paths do.
+      setBookingCheckinItems((prev) =>
+        markOutOfServiceRows(
+          prev,
+          outOfServiceIdsFromError(errorDetails),
+          error
+        )
+      );
       Alert.alert("Error", error);
       return;
     }
