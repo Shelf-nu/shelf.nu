@@ -282,6 +282,7 @@ import {
   BOOKING_WITH_ASSETS_INCLUDE,
   BOOKINGS_LIST_ASSETS_INCLUDE,
   bookingStatusFilterWhereParams,
+  BULK_BOOKING_TX_OPTIONS,
 } from "./constants";
 import type {
   ReservationEmailAsset,
@@ -19676,7 +19677,7 @@ export async function bulkDeleteBookings({
         .flat() satisfies Prisma.NoteCreateManyInput[];
 
       await tx.note.createMany({ data: notesData });
-    });
+    }, BULK_BOOKING_TX_OPTIONS);
 
     /** Cancelling scheduler */
     await Promise.all(
@@ -20260,7 +20261,7 @@ export async function bulkCancelBookings({
         })),
         tx
       );
-    });
+    }, BULK_BOOKING_TX_OPTIONS);
 
     /**
      * One status transition note per cancelled booking, written after the
