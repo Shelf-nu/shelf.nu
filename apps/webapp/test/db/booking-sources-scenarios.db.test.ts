@@ -30,6 +30,7 @@ import { sourceKey } from "@shelf/quantity-control";
 import { afterAll, describe, expect, it } from "vitest";
 
 import { db as appDb } from "~/database/db.server";
+import { removeAssets } from "~/modules/booking/service.server";
 import {
   admitWindowChange,
   allocateNewSlices,
@@ -41,12 +42,12 @@ import {
   computeFreeBySource,
   loadPhysicalNow,
 } from "~/modules/booking/sources/capacity.server";
-import { removeAssets } from "~/modules/booking/service.server";
 import {
   detachKitSliceSources,
   seedKitRowsForNewKitSlices,
 } from "~/modules/booking/sources/kit-sources.server";
 import { evacuateLocationsForDelete } from "~/modules/booking/sources/location-delete.server";
+import { resolveRoleAccess } from "~/utils/permissions/role-access";
 
 import type {
   RowRead,
@@ -1122,6 +1123,20 @@ describe("booking sources scenarios", () => {
         lastName: "Test",
         displayName: null,
         userId: seed.userId,
+        // The seeded member is the workspace's admin: the write rule lets it
+        // edit any booking in the workspace.
+        access: resolveRoleAccess({
+          roles: ["ADMIN"],
+          workspace: {
+            id: seed.organizationId,
+            auditsEnabled: false,
+            managersCanEditAssets: false,
+            selfServiceCanSeeBookings: false,
+            baseUserCanSeeBookings: false,
+            selfServiceCanSeeCustody: false,
+            baseUserCanSeeCustody: false,
+          },
+        }),
         kitIds: [seed.kitId],
         kits: [{ id: seed.kitId, name: "Kit" }],
         standaloneAssetIds: [],

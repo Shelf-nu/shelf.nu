@@ -163,15 +163,20 @@ vitest.mock("~/database/db.server", () => {
     db: {
       $transaction: vitest.fn(),
       $executeRaw: vitest.fn().mockResolvedValue(0),
-      // why: the booking lock is a raw `SELECT … FOR UPDATE` that returns the
-      // status it locked, and the window when the caller locks that too.
-      $queryRaw: vitest
-        .fn()
-        .mockImplementation(() =>
-          Promise.resolve([
-            { status: store.lockedStatus, ...(store.lockedWindow ?? {}) },
-          ])
-        ),
+      // why: the booking locks are raw `SELECT … FOR UPDATE` reads: the
+      // status, the window when the caller locks that too, and the creator
+      // and custodian the write rule reads. Every case acts as the booking's
+      // creator, `user-1`.
+      $queryRaw: vitest.fn().mockImplementation(() =>
+        Promise.resolve([
+          {
+            status: store.lockedStatus,
+            creatorId: "user-1",
+            custodianUserId: "user-1",
+            ...(store.lockedWindow ?? {}),
+          },
+        ])
+      ),
       booking: {
         findUniqueOrThrow: vitest.fn(),
         findUnique: vitest.fn(),
@@ -268,6 +273,9 @@ vitest.mock("~/database/db.server", () => {
       userOrganization: {
         findFirst: vitest.fn().mockResolvedValue({ id: "user-org-1" }),
       },
+      // why: a booking edit reads the acting member's date-format settings;
+      // with none stored, the client hints decide.
+      user: { findFirst: vitest.fn().mockResolvedValue(null) },
       partialBookingCheckout: {
         create: vitest.fn().mockResolvedValue({}),
         findMany: vitest.fn().mockResolvedValue([]),
@@ -479,6 +487,19 @@ function bookingLockOrder() {
   return mock.mock.invocationCallOrder[index];
 }
 
+/**
+ * The raw statements other than the write rule's re-read (the one selecting
+ * `"creatorId"`), which every booking write takes under its row lock.
+ */
+function rawQueriesBesidesWriteRule() {
+  return vitest.mocked(db.$queryRaw).mock.calls.filter((call) => {
+    const [strings] = call as unknown as [TemplateStringsArray | string[]];
+    return !(Array.isArray(strings) ? strings.join("?") : "").includes(
+      '"creatorId"'
+    );
+  });
+}
+
 /** The `where` of the pool-slice read, the one filtering on asset type. */
 function poolSliceReads() {
   return vitest
@@ -686,6 +707,8 @@ describe("updateBasicBooking", () => {
     name: "Booking",
     custodianTeamMemberId: "team-1",
     tags: [],
+    userId: "user-1",
+    access: admin,
   };
 
   it("re-allocates a draft's pools for its new dates, in the date write's transaction, after the booking lock", async () => {
@@ -859,6 +882,8 @@ describe("reserveBooking", () => {
     alertsOrgOnReservation: false,
     tags: [],
     actorApprovalSetting: null,
+    userId: "user-1",
+    access: admin,
   };
   const reservedRow = {
     id: BOOKING_ID,
@@ -1067,6 +1092,7 @@ describe("checkoutBooking source admission", () => {
       from,
       to,
       userId: "user-1",
+      access: admin,
       ...extra,
     });
 
@@ -1381,6 +1407,7 @@ describe("updateBookingAssets", () => {
     await updateBookingAssets({
       id: BOOKING_ID,
       organizationId: ORG_ID,
+      userId: "user-1",
       assetIds: ["qt-new"],
       access: admin,
       skipBookingNote: true,
@@ -1400,6 +1427,7 @@ describe("updateBookingAssets", () => {
     await updateBookingAssets({
       id: BOOKING_ID,
       organizationId: ORG_ID,
+      userId: "user-1",
       assetIds: ["ind-1", "ind-2"],
       access: admin,
       skipBookingNote: true,
@@ -1430,6 +1458,7 @@ describe("updateBookingAssets", () => {
       updateBookingAssets({
         id: BOOKING_ID,
         organizationId: ORG_ID,
+        userId: "user-1",
         assetIds: ["qt-old"],
         quantities: { "qt-old": 9 },
         access: admin,
@@ -1814,6 +1843,7 @@ describe("revertBookingToDraft", () => {
       id: BOOKING_ID,
       organizationId: ORG_ID,
       userId: "user-1",
+      access: admin,
       hints,
     });
 
@@ -2086,7 +2116,13 @@ describe("cancelBooking", () => {
       .mocked(tx.booking.update)
       .mockResolvedValue(bookingRow(BookingStatus.CANCELLED, []) as never);
 
-    await cancelBooking({ id: BOOKING_ID, organizationId: ORG_ID, hints });
+    await cancelBooking({
+      id: BOOKING_ID,
+      organizationId: ORG_ID,
+      hints,
+      userId: "user-1",
+      access: admin,
+    });
 
     expect(tx.booking.update).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -2147,6 +2183,7 @@ describe("removeAssets", () => {
       lastName: "User",
       displayName: null,
       userId: "user-1",
+      access: admin,
       kitIds: ["kit-1"],
       kits: [{ id: "kit-1", name: "Kit" }],
       organizationId: ORG_ID,
@@ -2239,6 +2276,7 @@ describe("removeAssets", () => {
       lastName: "User",
       displayName: null,
       userId: "user-1",
+      access: admin,
       standaloneAssetIds: ["qt-1"],
       organizationId: ORG_ID,
     });
@@ -2265,7 +2303,7 @@ describe("removeAssets", () => {
       bookingAssetRows: [kitRow],
       consumptionLogs:
         checkoutSessionsToLogsByAsset(
-          [{ id: untaggedSession.id, ...named }],
+          [{ ...untaggedSession, ...named }],
           () => true
         ).get("qt-1") ?? [],
     });
@@ -2292,8 +2330,8 @@ describe("removeAssets", () => {
     await removeKit();
 
     expect(tx.bookingAsset.deleteMany).toHaveBeenCalledTimes(1);
-    // The booking lock, and nothing else raw.
-    expect(db.$queryRaw).toHaveBeenCalledTimes(1);
+    // The booking lock, and nothing else raw beside the write rule.
+    expect(rawQueriesBesidesWriteRule()).toHaveLength(1);
     // Under the lock, before the read that decides which slices go and
     // whether they are converted.
     expect(bookingLockOrder()).toBeLessThan(
@@ -2330,11 +2368,12 @@ describe("removeAssets", () => {
       lastName: "User",
       displayName: null,
       userId: "user-1",
+      access: admin,
       organizationId: ORG_ID,
     });
 
     expect(tx.bookingAsset.deleteMany).toHaveBeenCalledTimes(1);
-    expect(db.$queryRaw).not.toHaveBeenCalled();
+    expect(rawQueriesBesidesWriteRule()).toHaveLength(0);
     expect(lockEveryAssetForQuantityUpdate).not.toHaveBeenCalled();
     // The version write is the transaction's first statement.
     expect(firstCallOrder(tx.booking.updateMany)).toBeLessThan(
