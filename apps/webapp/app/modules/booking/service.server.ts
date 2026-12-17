@@ -73,6 +73,7 @@ import { lockAssetsForArchiveGuard } from "~/modules/asset/archive-lock.server";
 import {
   ACTIVE_BOOKING_STATUSES,
   assertAssetQuantitiesAvailable,
+  computeCheckedOutByBookingBatch,
   getAssetAvailability,
   getAssetAvailabilityBatch,
   RESERVATION_REDUCING_CATEGORIES,
@@ -11637,11 +11638,13 @@ export async function partialCheckoutBooking({
      * An already-in-flight booking outranks a not-yet-started reservation for
      * the same asset, so overlapping RESERVED bookings do not block THIS
      * check-out (see {@link outranksReservations}). A RESERVED booking checking
-     * out still hits the full guard — this only relaxes the ONGOING/OVERDUE
+     * out still hits the full guard. This only relaxes the ONGOING/OVERDUE
      * direction, and only for reservations: an asset physically CHECKED_OUT on
      * another in-flight booking is still a hard block. It also covers only the
-     * planned window: a reservation that starts before this booking's stored
-     * start (`earlyGap`) blocks an in-flight booking like any other.
+     * planned window: a reservation that starts in the stretch an early scan
+     * takes ahead of the stored start (`earlyGap`) blocks an in-flight booking
+     * like any other. A scan at or after the stored start takes no such
+     * stretch, so the rule covers all it takes.
      */
     const inFlight = outranksReservations(bookingFound.status);
     /** Whether another booking's reservation starts before the planned start. */
@@ -11720,8 +11723,24 @@ export async function partialCheckoutBooking({
     // Every scanned asset, not only the legacy `assetIds` the asset check
     // reads: quantity-tracked members arrive through `checkouts` alone, and a
     // kit made only of those is exactly the case the asset rule exempts.
+    //
+    // A quantity claim tagged with a slice takes units from that slice alone,
+    // so the asset's other kit slices stay behind and their kits need no
+    // check. An untagged claim may reach any slice of its asset.
+    const claimedSliceIds = new Set(
+      dispositions.flatMap((d) => (d.bookingAssetId ? [d.bookingAssetId] : []))
+    );
+    const untaggedClaimAssetIds = new Set(
+      dispositions.filter((d) => !d.bookingAssetId).map((d) => d.assetId)
+    );
     const scannedSlices = bookingFound.bookingAssets
-      .filter((ba) => providedAssetIds.has(ba.asset.id))
+      .filter(
+        (ba) =>
+          providedAssetIds.has(ba.asset.id) &&
+          (ba.asset.type !== AssetType.QUANTITY_TRACKED ||
+            claimedSliceIds.has(ba.id) ||
+            untaggedClaimAssetIds.has(ba.asset.id))
+      )
       .map((ba) => ({
         assetId: ba.asset.id,
         assetKitId: ba.assetKitId,
@@ -12069,13 +12088,28 @@ export async function partialCheckoutBooking({
          * while those inside its planned window do not.
          */
         const availabilityBeforeStartByAsset =
-          inFlight && earlyGap
+          inFlight && earlyGap && bookingFound.from
             ? await getAssetAvailabilityBatch(qtyDispositionAssetIds, {
                 organizationId,
-                window: earlyGap,
+                // The read is half-open, so it ends at the planned start
+                // itself: a reservation starting 1 ms before it still counts.
+                window: { from: earlyGap.from, to: bookingFound.from },
                 excludeBookingId: id,
                 db: tx,
               })
+            : null;
+        /**
+         * Units of each pool this booking already has out on standalone
+         * slices. They occupy the early stretch too, and the read above
+         * leaves this booking out, so the early limit subtracts them.
+         */
+        const standaloneOutHereByAsset =
+          availabilityBeforeStartByAsset != null
+            ? await computeCheckedOutByBookingBatch(
+                tx,
+                qtyDispositionAssetIds,
+                organizationId
+              )
             : null;
 
         // ONE batched committed-remaining read (booking total − Σ prior PBC
@@ -12662,11 +12696,16 @@ export async function partialCheckoutBooking({
         for (const [assetId, units] of standaloneUnitsByAsset) {
           const availability = availabilityBeforeByAsset.get(assetId);
           const physicalFree = availability?.physicalAvailable ?? 0;
+          const earlyBookable =
+            availabilityBeforeStartByAsset?.get(assetId)?.bookable;
           const free = inFlight
             ? Math.min(
                 physicalFree,
-                availabilityBeforeStartByAsset?.get(assetId)?.bookable ??
-                  physicalFree
+                earlyBookable === undefined
+                  ? physicalFree
+                  : earlyBookable -
+                      (standaloneOutHereByAsset?.get(assetId)?.get(id)
+                        ?.standalone ?? 0)
               )
             : Math.min(physicalFree, availability?.bookable ?? 0);
           if (units > free) {
@@ -21431,6 +21470,33 @@ async function addScannedAssetsToBookingWithinTx(
     userId,
     revealOtherBookings,
   });
+  /**
+   * This booking's own requests were promised over its stored window only. A
+   * check-out before it takes the units for the stretch ahead of it too, which
+   * no request of this booking ever measured, so that stretch is measured in
+   * full, the units that fulfil a request included.
+   */
+  if (
+    departureFrom &&
+    bookingWindow?.from &&
+    departureFrom < bookingWindow.from
+  ) {
+    await assertModelUnitsNotReservedElsewhere({
+      assets: fulfilmentCandidates.filter(
+        (meta) => meta.type === AssetType.INDIVIDUAL
+      ),
+      bookingId,
+      bookingStatus: scanTargetStatus,
+      windowChanged: true,
+      organizationId,
+      from: departureFrom,
+      to: bookingWindow.from,
+      tx,
+      hints,
+      userId,
+      revealOtherBookings,
+    });
+  }
 
   const modelRequestIdByAssetId = await fulfilModelRequestsForAssets({
     bookingId,

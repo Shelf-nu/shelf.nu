@@ -8985,6 +8985,39 @@ describe("fulfilModelRequestsAndCheckout", () => {
     );
   });
 
+  it("measures the stretch before the planned start in full, even for a unit that fulfils a request", async () => {
+    expect.assertions(1);
+    // why: the stretch runs from the check-out instant, so the clock has to
+    // be fixed for it to be known.
+    const now = new Date(futureFromDate.getTime() - 2 * 24 * 60 * 60 * 1000);
+    vitest.useFakeTimers({ toFake: ["Date"] });
+    vitest.setSystemTime(now);
+    onTestFinished(() => {
+      vitest.useRealTimers();
+    });
+    queueSingleUnitScan();
+    // why: the stored window, read inside the transaction for the guards
+    (db.booking.findFirst as ReturnType<typeof vitest.fn>).mockResolvedValue({
+      from: futureFromDate,
+      to: futureToDate,
+    });
+
+    await fulfilModelRequestsAndCheckout({
+      ...mockFulfilParams,
+      assetIds: ["dell-1"],
+    });
+
+    // The booking's requests were promised over its stored window only.
+    expect(assertModelUnitsNotReservedElsewhere).toHaveBeenCalledWith(
+      expect.objectContaining({
+        assets: [expect.objectContaining({ id: "dell-1" })],
+        windowChanged: true,
+        from: now,
+        to: futureFromDate,
+      })
+    );
+  });
+
   it("writes one check-out line on each unit that leaves", async () => {
     expect.assertions(1);
     queueSingleUnitScan();
