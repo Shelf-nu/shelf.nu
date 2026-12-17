@@ -38,7 +38,7 @@ import {
   type BarcodeScanningResult,
 } from "expo-camera";
 import * as Haptics from "expo-haptics";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useLocalSearchParams, useNavigation, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { api, type AddBarcodeTarget, type BarcodeSymbology } from "@/lib/api";
 import {
@@ -105,6 +105,10 @@ export default function AddBarcodeScreen() {
  */
 function AddBarcodeContent() {
   const router = useRouter();
+  // Answers "is this screen still the one on top" after the request settles.
+  // The native back gesture and header button stay live during a submit, so
+  // the person may already be back on the detail when the answer arrives.
+  const navigation = useNavigation();
   const { assetId, kitId, name } = useLocalSearchParams<{
     assetId?: string;
     kitId?: string;
@@ -142,6 +146,12 @@ function AddBarcodeContent() {
    * Sends the add. On success marks the record changed, so its detail screen
    * refetches when it regains focus, and goes back to it.
    *
+   * The answer can arrive after the person has left (back gesture or header
+   * button during the request). The record is marked changed either way, but
+   * the screen goes back and shows a failure only while it is still focused:
+   * a `router.back()` from a screen that is already gone pops the detail
+   * below it too, and a gone screen has no state to show an error in.
+   *
    * @param barcodeType - The stored type to add
    * @param value - The normalized value to add
    */
@@ -158,9 +168,11 @@ function AddBarcodeContent() {
         barcodeType,
         value
       );
+      const stillHere = navigation.isFocused();
 
       if (!data) {
         inFlightRef.current = false;
+        if (!stillHere) return;
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
         dispatch({
           type: "submit_failed",
@@ -173,9 +185,9 @@ function AddBarcodeContent() {
       else markKitChanged(target.kitId);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       announce(`Code added to ${name ?? "the record"}`);
-      router.back();
+      if (stillHere) router.back();
     },
-    [target, name, router]
+    [target, name, router, navigation]
   );
 
   if (!target) {
