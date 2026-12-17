@@ -1306,9 +1306,9 @@ export default function AssetDetailScreen() {
             onSend={(content) =>
               api.reportProblem(currentOrg.id, asset.id, content)
             }
+            canReadActivity={canReadActivity}
             // Quiet: a failed reload keeps the asset and the confirmation on
             // screen instead of swapping both for the error state.
-            canReadActivity={canReadActivity}
             onSent={() => void refetchQuietly()}
             onClose={() => setShowReportSheet(false)}
           />
