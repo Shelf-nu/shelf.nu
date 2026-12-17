@@ -1173,11 +1173,11 @@ type AssertModelUnitsNotReservedElsewhereArgs = {
    */
   windowChanged?: boolean;
   /**
-   * The units leave now, ahead of the booking's planned start, and `from` to
-   * `to` is the stretch between. The booking's own request holds nothing
-   * there, so only the units it holds by name are charged, never the request's
-   * unassigned remainder, and they are measured whatever the status is or the
-   * write adds.
+   * `assets` are the booking's units off the shelf ahead of its planned start
+   * (leaving now or already out), and `from` to `to` is the stretch before
+   * that start. Only those units are charged: neither the units it holds for
+   * later nor its request's unassigned remainder take anything there. They are
+   * measured whatever the status is or the write adds.
    */
   departingUnitsOnly?: boolean;
   organizationId: string;
@@ -1504,7 +1504,12 @@ export async function assertModelUnitsNotReservedElsewhere({
       (assetId) => !heldAssetIds.has(assetId)
     ).length;
     const remaining = remainingByModel.get(assetModelId) ?? 0;
-    const named = new Set([...newAssetIds, ...heldAssetIds]);
+    // Before the planned start only the units off the shelf take anything:
+    // the caller names them (leaving now or already out). A unit the booking
+    // holds for later stays on the shelf until then.
+    const named = new Set(
+      departingUnitsOnly ? newAssetIds : [...newAssetIds, ...heldAssetIds]
+    );
     return {
       addedUnits,
       claim: {
@@ -1516,7 +1521,8 @@ export async function assertModelUnitsNotReservedElsewhere({
         // the booking for a unit that was never in the promisable pool. Only
         // units this booking holds can be discounted: a unit it is merely
         // adding is not yet known to be one of them.
-        namedNotInCustody: named.size - (held?.inCustody ?? 0),
+        namedNotInCustody:
+          named.size - (departingUnitsOnly ? 0 : held?.inCustody ?? 0),
         stillToAssign: departingUnitsOnly
           ? 0
           : Math.max(0, remaining - addedUnits),

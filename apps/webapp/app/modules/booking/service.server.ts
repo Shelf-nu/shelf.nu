@@ -12193,6 +12193,19 @@ export async function partialCheckoutBooking({
          * comes before the quantity locks below, which cover a subset of these
          * rows.
          */
+        /**
+         * The units off the shelf before the planned start once this scan
+         * lands: the ones it sends out and the ones an earlier scan sent out.
+         * The early model guard below charges these and nothing else.
+         */
+        const offShelfAssetIds = [
+          ...new Set([
+            ...assetIdsToCheckOut,
+            ...bookingFound.bookingAssets
+              .filter(isSliceOutByMarker)
+              .map((ba) => ba.asset.id),
+          ]),
+        ];
         await lockAndAssertBookingStartIsInService(
           tx,
           {
@@ -12210,7 +12223,7 @@ export async function partialCheckoutBooking({
               lockAssetModelsForReservation(
                 tx,
                 await earlyDepartureModelIds(tx, {
-                  assetIds: assetIdsToCheckOut,
+                  assetIds: offShelfAssetIds,
                   organizationId,
                   departure: scanFrom,
                   plannedFrom: bookingFound.from,
@@ -12222,8 +12235,9 @@ export async function partialCheckoutBooking({
 
         // A scan ahead of the planned start takes its units for the stretch
         // before it, where another booking's model reservation may need them.
+        // The units an earlier scan sent out are off the shelf there too.
         await assertEarlyDepartureLeavesModelReservations(tx, {
-          assetIds: assetIdsToCheckOut,
+          assetIds: offShelfAssetIds,
           bookingId: id,
           bookingStatus: bookingFound.status,
           organizationId,

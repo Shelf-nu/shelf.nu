@@ -5583,6 +5583,16 @@ describe("assertModelUnitsNotReservedElsewhere", () => {
       ).resolves.toBeUndefined();
     });
 
+    it("does not charge units the booking holds by name for later", async () => {
+      // The booking holds three units by name and scans one; the other two
+      // stay on the shelf until the planned start.
+      stageHeldUnits(["asset-scan-0", "asset-later-1", "asset-later-2"]);
+
+      await expect(
+        guard(scanned(1), { departingUnitsOnly: true })
+      ).resolves.toBeUndefined();
+    });
+
     it("refuses when the scanned units themselves exceed what is free before the start", async () => {
       expect.assertions(2);
       stageHeldUnits(["asset-scan-0", "asset-scan-1", "asset-scan-2"]);
