@@ -242,6 +242,43 @@ export function bareQtyScansWithNothingOut({
 }
 
 /**
+ * The asset ids a check-in submits: every checkable asset, except a
+ * quantity-tracked one none of whose slices is activated.
+ *
+ * A pool asset reaches the server only through a slice with units out on
+ * this trip. A kit member or bare scan whose slices have nothing out would
+ * otherwise go as a bare check-in the server refuses, failing the whole
+ * batch. Individual assets are kept as they are.
+ *
+ * @param args.checkableAssetIds - Assets the drawer finds checkable
+ * @param args.activatedQtyBookingAssetIds - From {@link activateCheckinQtySlices}
+ * @param args.expectedAssets - The drawer's expected slices
+ * @returns The checkable ids to submit, in their original order
+ */
+export function checkinAssetIdsToSubmit({
+  checkableAssetIds,
+  activatedQtyBookingAssetIds,
+  expectedAssets,
+}: {
+  checkableAssetIds: ReadonlyArray<string>;
+  activatedQtyBookingAssetIds: ReadonlySet<string>;
+  expectedAssets: ReadonlyArray<BookingExpectedAsset>;
+}): string[] {
+  const qtyAssetIds = new Set<string>();
+  const activatedQtyAssetIds = new Set<string>();
+  for (const slice of expectedAssets) {
+    if (slice.kind !== "QUANTITY_TRACKED") continue;
+    qtyAssetIds.add(slice.id);
+    if (activatedQtyBookingAssetIds.has(slice.bookingAssetId)) {
+      activatedQtyAssetIds.add(slice.id);
+    }
+  }
+  return checkableAssetIds.filter(
+    (id) => !qtyAssetIds.has(id) || activatedQtyAssetIds.has(id)
+  );
+}
+
+/**
  * Units entered for a slice across every input. Includes `returned`, so a
  * one-way slice with only a returned-unused entry counts as non-zero.
  */

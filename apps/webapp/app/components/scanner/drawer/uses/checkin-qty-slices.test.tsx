@@ -7,6 +7,7 @@ import {
   buildCheckinQtyBlockers,
   bareQtyScansWithNothingOut,
   canCheckInSlice,
+  checkinAssetIdsToSubmit,
   pinAssetScanSlices,
 } from "./checkin-qty-slices";
 
@@ -461,5 +462,65 @@ describe("buildCheckinQtyBlockers: qty-nothing-out-on-trip", () => {
       built.blockerConfigs.find((b) => b.id === "qty-nothing-out-on-trip")
         ?.condition
     ).toBe(false);
+  });
+});
+
+describe("checkinAssetIdsToSubmit", () => {
+  it("drops a kit member whose slice has nothing out on this trip", () => {
+    const expected = [
+      slice("ba-a", { id: "tape", kitId: "kit-1", remaining: 3 }),
+      slice("ba-b", { id: "rope", kitId: "kit-1", remaining: 2, unitsOut: 0 }),
+    ];
+    const items: ScanListItems = { "qr-kit": kitScan("kit-1") };
+    const { activated } = activateCheckinQtySlices({
+      items,
+      expectedAssets: expected,
+      sliceIdByScanKey: {},
+      qtyInfoByBookingAssetId: infoOf(expected),
+    });
+
+    expect(
+      checkinAssetIdsToSubmit({
+        checkableAssetIds: ["tape", "rope"],
+        activatedQtyBookingAssetIds: activated,
+        expectedAssets: expected,
+      })
+    ).toEqual(["tape"]);
+  });
+
+  it("drops a bare pool scan with nothing out and keeps individual assets", () => {
+    const expected: BookingExpectedAsset[] = [
+      {
+        kind: "INDIVIDUAL",
+        id: "camera",
+        bookingAssetId: "ba-cam",
+        title: "Camera",
+        alreadyCheckedIn: false,
+      },
+      slice("ba-p", { id: "pencils", remaining: 2, unitsOut: 0 }),
+    ];
+
+    expect(
+      checkinAssetIdsToSubmit({
+        checkableAssetIds: ["camera", "pencils"],
+        activatedQtyBookingAssetIds: new Set(),
+        expectedAssets: expected,
+      })
+    ).toEqual(["camera"]);
+  });
+
+  it("keeps a pool asset when any of its slices is activated", () => {
+    const expected = [
+      slice("ba-own", { id: "pencils", remaining: 2, unitsOut: 0 }),
+      slice("ba-kit", { id: "pencils", kitId: "kit-1", remaining: 3 }),
+    ];
+
+    expect(
+      checkinAssetIdsToSubmit({
+        checkableAssetIds: ["pencils"],
+        activatedQtyBookingAssetIds: new Set(["ba-kit"]),
+        expectedAssets: expected,
+      })
+    ).toEqual(["pencils"]);
   });
 });

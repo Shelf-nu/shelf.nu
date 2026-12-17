@@ -97,6 +97,7 @@ import {
   bareQtyScansWithNothingOut,
   buildCheckinQtyBlockers,
   canCheckInSlice,
+  checkinAssetIdsToSubmit,
   pinAssetScanSlices,
   type SliceIdByScanKey,
 } from "./checkin-qty-slices";
@@ -518,33 +519,13 @@ export default function PartialCheckinDrawer({
 
   /**
    * Bare pool scans that reach no slice: nothing of that asset is out on this
-   * trip. They raise `qty-nothing-out-on-trip` and stay out of the submitted
-   * asset ids, unless a kit or another scan reaches the same asset.
+   * trip. They raise `qty-nothing-out-on-trip`.
    */
   const nothingOutScans = useMemo(
     () =>
       bareQtyScansWithNothingOut({ items, expectedAssets, sliceIdByScanKey }),
     [items, expectedAssets, sliceIdByScanKey]
   );
-  const assetIdsForCheckin = useMemo(() => {
-    if (nothingOutScans.assetIds.length === 0) return checkableAssetIds;
-    const reachedElsewhere = new Set<string>([
-      ...kits.flatMap((kit) => kit.assetKits.map((ak) => ak.asset.id)),
-      ...Object.values(sliceIdByScanKey)
-        .map((sliceId) => assetIdByBookingAssetId.get(sliceId))
-        .filter((id): id is string => Boolean(id)),
-    ]);
-    const dropped = new Set(
-      nothingOutScans.assetIds.filter((id) => !reachedElsewhere.has(id))
-    );
-    return checkableAssetIds.filter((id) => !dropped.has(id));
-  }, [
-    checkableAssetIds,
-    nothingOutScans,
-    kits,
-    sliceIdByScanKey,
-    assetIdByBookingAssetId,
-  ]);
 
   /**
    * Activation set: the `bookingAssetId`s of qty-tracked slices put in play
@@ -566,6 +547,16 @@ export default function PartialCheckinDrawer({
       qrIdByBookingAssetId: qrIdByBaId,
     };
   }, [items, expectedAssets, sliceIdByScanKey, qtyRemainingByBookingAssetId]);
+
+  /**
+   * The asset ids this check-in submits: a pool asset goes only through a
+   * slice with units out on this trip (see {@link checkinAssetIdsToSubmit}).
+   */
+  const assetIdsForCheckin = checkinAssetIdsToSubmit({
+    checkableAssetIds,
+    activatedQtyBookingAssetIds,
+    expectedAssets,
+  });
 
   /**
    * Keep the disposition map in sync with the current activation set:
