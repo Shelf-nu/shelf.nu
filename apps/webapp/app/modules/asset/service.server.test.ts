@@ -7401,6 +7401,40 @@ describe("bulkCheckOutAssets — status guard gates the batch", () => {
     expect(db.custody.createMany).not.toHaveBeenCalled();
   });
 
+  it("re-reads the statuses only after locking the asset rows, scoped to the workspace", async () => {
+    takenUnderLock([
+      { id: "asset-1", title: "Drill", status: "CHECKED_OUT", custody: [] },
+    ]);
+
+    await assignBoth();
+
+    const findMany = vitest.mocked(db.asset.findMany);
+    const reRead = findMany.mock.calls.findIndex(
+      ([args]) =>
+        (args as { where?: { status?: { not?: string } } })?.where?.status
+          ?.not === "AVAILABLE"
+    );
+    const lock = vitest.mocked(lockAssetsForArchiveGuard);
+    expect(lock).toHaveBeenCalledWith(
+      expect.anything(),
+      ["asset-1", "asset-2"],
+      "org-1"
+    );
+    // A read before the lock could see AVAILABLE while a racing assignment
+    // commits, and both would write custody.
+    expect(findMany.mock.invocationCallOrder[reRead]).toBeGreaterThan(
+      lock.mock.invocationCallOrder[0]
+    );
+    expect(findMany.mock.calls[reRead][0]).toMatchObject({
+      where: {
+        id: { in: ["asset-1", "asset-2"] },
+        organizationId: "org-1",
+        archivedAt: null,
+        status: { not: AssetStatus.AVAILABLE },
+      },
+    });
+  });
+
   it("proceeds to write custody when every asset survives the guard", async () => {
     (db.asset.updateMany as ReturnType<typeof vitest.fn>).mockResolvedValue({
       count: 2,
