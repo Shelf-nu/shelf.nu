@@ -22236,6 +22236,40 @@ describe("bulkCancelBookings", () => {
     vitest.clearAllMocks();
   });
 
+  it("runs its transaction with the bulk booking timeout", async () => {
+    expect.assertions(1);
+
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([
+      {
+        id: "bk-canc-tx",
+        name: "Booking",
+        status: BookingStatus.RESERVED,
+        custodianUserId: null,
+        activeSchedulerReference: null,
+        bookingAssets: [],
+        from: new Date("2025-01-01T09:00:00Z"),
+        to: new Date("2025-01-02T17:00:00Z"),
+        organization: { customEmailFooter: null },
+        custodianUser: null,
+        custodianTeamMember: null,
+        _count: { bookingAssets: 0 },
+      },
+    ]);
+
+    await bulkCancelBookings({
+      bookingIds: ["bk-canc-tx"],
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.OWNER]),
+      hints: mockClientHints,
+    });
+
+    expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      timeout: 15_000,
+    });
+  });
+
   it("emits one BOOKING_CANCELLED event per cancelled booking inside the tx", async () => {
     expect.assertions(1);
 
@@ -22644,6 +22678,42 @@ describe("bulkCancelBookings", () => {
 describe("bulkDeleteBookings", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
+  });
+
+  it("runs its transaction with the bulk booking timeout", async () => {
+    expect.assertions(1);
+
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([
+      {
+        id: "bk-del-tx",
+        name: "Booking",
+        status: BookingStatus.RESERVED,
+        creatorId: "user-1",
+        custodianUserId: "user-1",
+        activeSchedulerReference: null,
+        bookingAssets: [],
+        from: new Date("2025-01-01T09:00:00Z"),
+        to: new Date("2025-01-02T17:00:00Z"),
+        organization: { customEmailFooter: null },
+        custodianUser: null,
+        custodianTeamMember: null,
+        _count: { bookingAssets: 0 },
+      },
+    ]);
+
+    await bulkDeleteBookings({
+      bookingIds: ["bk-del-tx"],
+      confirmation: "1",
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.OWNER]),
+      hints: mockClientHints,
+    });
+
+    expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      timeout: 15_000,
+    });
   });
 
   /**
