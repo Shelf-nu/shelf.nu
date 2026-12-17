@@ -191,7 +191,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     /**
      * `booking: update` is held by every role, so it settles nothing about
      * THIS booking: a caller who does not write every booking may only change
-     * one they created or hold. Judged before the status, so a caller with no
+     * one they hold, or created and still see. Judged before the status, so a caller with no
      * claim on the booking does not learn what state it is in.
      */
     validateBookingOwnership({
@@ -459,7 +459,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
     /**
      * `booking: update` is held by every role, so it settles nothing about
      * THIS booking: a caller who does not write every booking may only change
-     * one they created or hold. Judged before the status, so a caller with no
+     * one they hold, or created and still see. Judged before the status, so a caller with no
      * claim on the booking does not learn what state it is in.
      */
     validateBookingOwnership({

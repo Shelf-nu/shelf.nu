@@ -208,7 +208,7 @@ export async function action({ request }: ActionFunctionArgs) {
 
     // The booking write rule, as on web: someone else's draft is out of reach
     // for every role, and a caller who does not write every booking may only
-    // modify one they created or hold. The service asks it again under the
+    // modify one they hold, or created and still see. The service asks it again under the
     // booking lock.
     if (!canWriteBooking({ booking, userId: user.id, access })) {
       throw new ShelfError({

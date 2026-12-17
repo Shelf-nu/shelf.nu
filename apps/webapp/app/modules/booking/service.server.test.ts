@@ -23147,7 +23147,8 @@ describe("addScannedAssetsToBooking", () => {
         })
       ).rejects.toMatchObject({
         status: 403,
-        message: "You can only change bookings you created or hold.",
+        message:
+          "You can only change bookings you hold, or created and can still see.",
       });
     } finally {
       (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValue([

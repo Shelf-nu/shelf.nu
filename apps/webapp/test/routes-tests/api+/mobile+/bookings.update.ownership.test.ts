@@ -2,8 +2,8 @@
  * Who may edit a booking from the companion: `POST /api/mobile/bookings/update`.
  *
  * The route runs the booking write rule (`canWriteBooking`): a caller who does
- * not write every booking may edit one they created or hold through the user
- * custody link. Keeping the booking's current custodian is not an assignment,
+ * not write every booking may edit one they hold through the user custody
+ * link, or created and still see. Keeping the booking's current custodian is not an assignment,
  * so a self-only caller may save a booking they created for someone else; it
  * still may not hand the booking to another member.
  *

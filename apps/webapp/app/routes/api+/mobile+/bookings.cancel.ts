@@ -35,7 +35,7 @@ import { enforceUserRateLimit } from "~/utils/rate-limit.server";
  * UI/permission map deny it). It also runs the shared `validateBookingOwnership`
  * guard that the web booking page's action runs: someone else's draft is
  * refused to every role, and a caller whose access does not write every booking
- * must be its creator or custodian.
+ * must hold it, or have created it and still see it.
  * Mobile must never be more permissive than web.
  *
  * Body: { bookingId: string, cancellationReason?: string (<=500) }

@@ -41,7 +41,7 @@ import { MAX_LIST_ITEMS } from "~/utils/zod";
  *   `action: "save"` + the booking's current status (so active bookings only
  *   validate name/custodian/tags, DRAFTs validate dates too).
  * - The booking write rule (`canWriteBooking`): a caller who does not write
- *   every booking may edit one they created or hold. One whose booking
+ *   every booking may edit one they hold, or created and still see. One whose booking
  *   custodian is fixed to themselves may only assign themselves as custodian;
  *   keeping the booking's current custodian is not an assignment.
  * - Bookings are a TEAM-plan feature (`assertMobileCanUseBookings`).
@@ -120,7 +120,7 @@ export async function action({ request }: ActionFunctionArgs) {
 
     // The booking write rule, as on web: someone else's draft is out of reach
     // for every role, and a caller who does not write every booking may only
-    // edit one they created or hold. The service asks it again under the
+    // edit one they hold, or created and still see. The service asks it again under the
     // booking lock.
     if (!canWriteBooking({ booking: existing, userId: user.id, access })) {
       throw new ShelfError({

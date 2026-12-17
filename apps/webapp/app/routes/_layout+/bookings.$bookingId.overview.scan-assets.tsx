@@ -69,7 +69,7 @@ export const links: LinksFunction = () => [
  * reserved model is labelled as over the reserved count.
  *
  * `booking:update` is a permission every role holds, so past that gate this
- * also proves the caller may write the booking (they created it or hold it,
+ * also proves the caller may write the booking (they hold it, or created it and still see it,
  * unless their access writes every booking), then applies the add-items rule
  * for the caller's role and the booking's status. The action repeats both
  * checks, since a direct POST skips this loader.

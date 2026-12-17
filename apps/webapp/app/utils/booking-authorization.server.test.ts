@@ -537,6 +537,24 @@ describe("assertCanDuplicateBooking", () => {
     }
   );
 
+  it.each([OrganizationRoles.BASE, OrganizationRoles.SELF_SERVICE])(
+    "lets %s duplicate a booking it created and holds through the team-member link",
+    (role) => {
+      expect(() =>
+        assertCanDuplicateBooking({
+          access: accessFor([role]),
+          booking: {
+            ...NOT_A_DRAFT,
+            creatorId: ME,
+            custodianUserId: null,
+            custodianTeamMember: { userId: ME },
+          },
+          userId: ME,
+        })
+      ).not.toThrow();
+    }
+  );
+
   it.each([OrganizationRoles.ADMIN, OrganizationRoles.OWNER])(
     "lets %s duplicate any booking",
     (role) => {

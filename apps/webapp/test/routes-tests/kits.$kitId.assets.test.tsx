@@ -109,7 +109,7 @@ describe("kits.$kitId.assets loader — booking-removal notice gate", () => {
     "never ships booking names to %s, which cannot remove kit assets",
     async (role) => {
       // why: booking names routinely carry customer / project identifiers, and
-      // these roles normally see only bookings they created or hold. The route
+      // these roles normally see only bookings they hold, or created and still see. The route
       // only requires `kit`/`read`, so without this gate `kit: [read]` is
       // enough to enumerate every reserved or checked-out booking holding the
       // kit's assets.

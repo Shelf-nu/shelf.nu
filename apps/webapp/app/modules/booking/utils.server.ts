@@ -93,7 +93,7 @@ export function assertBulkSelectionWithinOwnership({
   }
   throw new ShelfError({
     cause: null,
-    message: `You can only ${action} bookings you created or hold.`,
+    message: `You can only ${action} bookings you hold, or created and can still see.`,
     label,
     status: 403,
     shouldBeCaptured: false,
@@ -1149,10 +1149,12 @@ function toWriteRuleBooking(row: LockedBookingWriteRow) {
  * change before the write: `revertBookingToDraft` moves RESERVED back to
  * DRAFT, and an edit can hand the booking to another custodian. So a service
  * that writes to a booking a member chose by id re-reads status, creator and
- * both custody links here,
- * under `FOR UPDATE`, inside its own transaction, and asks the same rule
- * again. The lock is held until commit, so the answer cannot change before
- * the write lands.
+ * both custody links here, under `FOR UPDATE`, inside its own transaction, and
+ * asks the same rule again. The booking row stays locked until commit, so its
+ * status, creator and custodians cannot change before the write lands. The
+ * team member row is read through the join but not locked: unlinking that
+ * member's user in the same instant is not seen, which only matters for a
+ * creator who holds the booking through the team-member link.
  *
  * A missing or cross-org booking is left to the caller's own not-found
  * handling: this only refuses a booking the caller may not write.
@@ -1207,7 +1209,7 @@ export async function assertCanWriteBookingUnderLock(
     title: "Not allowed",
     message: isOthersDraft({ booking, userId })
       ? "This booking is a draft someone else created."
-      : "You can only change bookings you created or hold.",
+      : "You can only change bookings you hold, or created and can still see.",
     additionalData: { bookingId, userId },
     label,
     status: 403,
@@ -1285,7 +1287,7 @@ export async function assertCanWriteBookingsUnderLock(
     title: "Not allowed",
     message: refused.every((booking) => isOthersDraft({ booking, userId }))
       ? "One of these bookings is a draft someone else created."
-      : "You can only change bookings you created or hold. Refresh the list and try again.",
+      : "You can only change bookings you hold, or created and can still see. Refresh the list and try again.",
     additionalData: { bookingIds: refused.map((b) => b.id), userId },
     label,
     status: 403,

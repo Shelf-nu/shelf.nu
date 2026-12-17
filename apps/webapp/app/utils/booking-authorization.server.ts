@@ -224,7 +224,7 @@ export function validateBookingOwnership({
  * it, so this is what keeps a copy inside the caller's reach. The source must
  * be one the caller may write ({@link validateBookingOwnership}). The copy also
  * keeps the source's custodian, so a caller who may only book for themself must
- * be that custodian: otherwise, as the creator alone, they would mint a booking
+ * be that custodian, on either custody link: otherwise, as the creator alone, they would mint a booking
  * in someone else's custody. Both the web and mobile duplicate routes run it.
  *
  * @param params.booking - The source booking's status, creator and both custody links
@@ -239,7 +239,10 @@ export function assertCanDuplicateBooking({
 }: Omit<ValidateBookingOwnershipParams, "action">): void {
   validateBookingOwnership({ booking, userId, access, action: "duplicate" });
 
-  if (bookingCustodianIsSelf(access) && booking.custodianUserId !== userId) {
+  if (
+    bookingCustodianIsSelf(access) &&
+    !isBookingCustodian({ booking, userId })
+  ) {
     throw new ShelfError({
       cause: null,
       label: "Booking",

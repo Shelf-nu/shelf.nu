@@ -133,8 +133,8 @@ export async function action({ request }: ActionFunctionArgs) {
 
     // Cross-user IDOR guard: SELF_SERVICE/BASE hold `booking:checkout` in the
     // permission map, so the role gate above passes for ANY booking id they
-    // send. They may only fulfil + check out bookings they created or are
-    // custodian of; `writeAll` skips only that check, and someone else's draft
+    // send. They may only fulfil + check out bookings they hold, or
+    // created and still see; `writeAll` skips only that check, and someone else's draft
     // is refused to every role. Web enforces the equivalent via `validateBookingOwnership` in the fulfil-and-checkout
     // loader and action, and `fulfilAndCheckOut` does NOT check ownership
     // itself (unlike the scan-add path, whose guard lives in `processBooking`),

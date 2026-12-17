@@ -86,7 +86,8 @@ describe("assertCanWriteBookingUnderLock", () => {
         assertCanWriteBookingUnderLock(tx, { ...ARGS, access: BASE })
       ).rejects.toMatchObject({
         status: 403,
-        message: "You can only change bookings you created or hold.",
+        message:
+          "You can only change bookings you hold, or created and can still see.",
       });
     });
 
@@ -160,6 +161,8 @@ describe("assertCanWriteBookingUnderLock", () => {
     expect(sql).toContain('"creatorId"');
     expect(sql).toContain('"custodianUserId"');
     expect(sql).toContain('LEFT JOIN "TeamMember"');
+    expect(sql).toContain('tm.id = b."custodianTeamMemberId"');
+    expect(sql).toContain('AS "custodianTeamMemberUserId"');
     expect(sql).toContain('"organizationId"');
     expect(sql).toContain("FOR UPDATE OF b");
     expect(values).toEqual(["booking-1", "org-1"]);
@@ -227,6 +230,8 @@ describe("assertCanWriteBookingsUnderLock", () => {
     const sql = (strings as string[]).join("?");
     expect(sql).toContain('"custodianUserId"');
     expect(sql).toContain('LEFT JOIN "TeamMember"');
+    expect(sql).toContain('tm.id = b."custodianTeamMemberId"');
+    expect(sql).toContain('AS "custodianTeamMemberUserId"');
     expect(sql).toContain('"organizationId"');
     expect(sql).toContain('ORDER BY b.id COLLATE "C"');
     expect(sql).toContain("FOR UPDATE OF b");

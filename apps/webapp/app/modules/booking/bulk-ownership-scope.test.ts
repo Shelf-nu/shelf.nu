@@ -2,7 +2,7 @@
  * Bulk booking actions: ownership scope
  *
  * A caller who may not write every booking (BASE / SELF_SERVICE) may only
- * delete, archive or cancel bookings they created or hold, whether they post
+ * delete, archive or cancel bookings they hold, or created and still see, whether they post
  * explicit ids or "Select all". Both branches of the bulk where-builder are
  * covered here. Which rows "Select all" stands for is covered in
  * `bulk-select-all-matches-list.server.test.ts`.
