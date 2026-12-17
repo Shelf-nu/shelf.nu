@@ -110,6 +110,7 @@ import {
 } from "~/modules/booking/out-of-service-guard.server";
 import {
   assertModelUnitsNotReservedElsewhere,
+  type ModelReservationGuardClient,
   assertOutstandingModelRequestsFit,
   assertReservationBatchWithinLimit,
   claimUnstampedBookingRows,
@@ -2471,6 +2472,66 @@ export async function findKitsBookedElsewhere(
 }
 
 /**
+ * The kits among `slices` that another booking holds against a check-out
+ * leaving at `departure` (see {@link findKitsBookedElsewhere}).
+ *
+ * A booking already out outranks reservations inside its planned window (see
+ * {@link outranksReservations}), but not over the stretch a check-out ahead of
+ * the planned start takes, so that stretch is read a second time without the
+ * in-flight rule. The check-out scanner's blocker and the scan's submit both
+ * read this, so the two cannot disagree.
+ *
+ * @param args.slices - Every slice for the scanner, only the scanned ones for
+ *   the submit
+ * @param args.departure - The check-out instant, from {@link departureStart}
+ * @param args.plannedFrom - The booking's stored start
+ * @param args.inFlight - Whether the booking is already out
+ * @param client - Pass the active `tx` when called inside a transaction
+ * @returns The held kits, each once, with the asset ids this booking took
+ *   from it
+ */
+export async function findKitsBookedElsewhereAtCheckout(
+  {
+    slices,
+    bookingId,
+    departure,
+    plannedFrom,
+    to,
+    inFlight,
+    organizationId,
+  }: Omit<KitsBookedElsewhereArgs, "from" | "ignoreReservedConflicts"> & {
+    departure: Date | null | undefined;
+    plannedFrom: Date | null | undefined;
+    inFlight: boolean;
+  },
+  client: Pick<ExtendedPrismaClient, "assetKit" | "bookingAsset"> = db
+): Promise<(ConflictingKit & { assetIds: string[] })[]> {
+  const heldInWindow = await findKitsBookedElsewhere(
+    {
+      slices,
+      bookingId,
+      from: departure,
+      to,
+      organizationId,
+      ignoreReservedConflicts: inFlight,
+    },
+    client
+  );
+  const gap = inFlight ? earlyDepartureGap(plannedFrom, departure) : null;
+  if (!gap) return heldInWindow;
+
+  const reservedBeforeStart = await findKitsBookedElsewhere(
+    { slices, bookingId, from: gap.from, to: gap.to, organizationId },
+    client
+  );
+  return [
+    ...new Map(
+      [...heldInWindow, ...reservedBeforeStart].map((kit) => [kit.id, kit])
+    ).values(),
+  ];
+}
+
+/**
  * Refuses a booking write when another booking holds one of the kits it
  * involves (see {@link findKitsBookedElsewhere}). Call this beside the asset
  * conflict check, over the same window.
@@ -2494,8 +2555,37 @@ async function assertKitsNotBookedElsewhere(
   },
   client: Pick<ExtendedPrismaClient, "assetKit" | "bookingAsset"> = db
 ) {
-  const { bookingId } = args;
-  const conflicting = await findKitsBookedElsewhere(args, client);
+  refuseKitsBookedElsewhere(await findKitsBookedElsewhere(args, client), {
+    action,
+    bookingId: args.bookingId,
+    from: args.from,
+    plannedFrom,
+  });
+}
+
+/**
+ * Throws the kit refusal for the kits another booking holds, if any.
+ *
+ * @param conflicting - The held kits
+ * @param args.action - Completes "Cannot …" in the message
+ * @param args.from - The start the lookup judged
+ * @param args.plannedFrom - The booking's stored start, for a check-out
+ * @throws {ShelfError} 400 naming the kits
+ */
+function refuseKitsBookedElsewhere(
+  conflicting: ConflictingKit[],
+  {
+    action,
+    bookingId,
+    from,
+    plannedFrom,
+  }: {
+    action: string;
+    bookingId: Booking["id"];
+    from: Date | string | null | undefined;
+    plannedFrom?: Date | null;
+  }
+) {
   if (conflicting.length === 0) return;
 
   const names = conflicting
@@ -2512,7 +2602,7 @@ async function assertKitsNotBookedElsewhere(
     title: "Booking conflict",
     message: `Cannot ${action}. Some kits are already booked or checked out for an overlapping period: ${names}${more}. Please remove them and try again.${earlyCheckoutConflictNote(
       plannedFrom,
-      args.from ? new Date(args.from) : null
+      from ? new Date(from) : null
     )}`,
     additionalData: { bookingId, kitIds: conflicting.map((k) => k.id) },
     shouldBeCaptured: false,
@@ -3773,6 +3863,108 @@ export async function assertRequestApprovedWithinTx(
 }
 
 /**
+ * Refuses a check-out ahead of the booking's planned start that would take a
+ * model unit another booking has reserved by model for the stretch before that
+ * start.
+ *
+ * A model reservation is measured over its own window against the units named
+ * elsewhere over theirs, so a unit booked by name from the planned start onward
+ * still counts as free before it. Checking it out early takes it for that
+ * stretch too. Only the units the booking holds by name are charged: its own
+ * unassigned remainder holds nothing before the start.
+ *
+ * The caller holds the model locks of `assetIds` ({@link earlyDepartureModelIds}),
+ * taken before the asset rows like every booking start, so a reservation cannot
+ * land between this read and the check-out.
+ *
+ * @param tx - The check-out's transaction
+ * @param args.assetIds - The assets that leave in this check-out; only
+ *   INDIVIDUAL units of a model are measured
+ * @param args.departure - The check-out instant, from {@link departureStart}
+ * @param args.plannedFrom - The booking's stored start
+ * @throws {ShelfError} 400 naming every model whose units another booking's
+ *   reservation needs before the start
+ */
+async function assertEarlyDepartureLeavesModelReservations(
+  tx: ModelReservationGuardClient & Pick<ExtendedPrismaClient, "asset">,
+  {
+    assetIds,
+    bookingId,
+    bookingStatus,
+    organizationId,
+    departure,
+    plannedFrom,
+    hints,
+    userId,
+    revealOtherBookings,
+  }: {
+    assetIds: string[];
+    bookingId: string;
+    bookingStatus: BookingStatus;
+    organizationId: string;
+    departure: Date | null | undefined;
+    plannedFrom: Date | null | undefined;
+    hints?: ClientHint;
+    userId?: string;
+    revealOtherBookings?: boolean;
+  }
+): Promise<void> {
+  const gap = earlyDepartureGap(plannedFrom, departure);
+  if (!gap || !plannedFrom || assetIds.length === 0) return;
+  const units = await tx.asset.findMany({
+    // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: these units are on the booking and leaving now; the in-service guard has already judged them
+    where: {
+      id: { in: assetIds },
+      organizationId,
+      type: AssetType.INDIVIDUAL,
+      assetModelId: { not: null },
+    },
+    select: { id: true, title: true, assetModelId: true },
+  });
+  await assertModelUnitsNotReservedElsewhere({
+    assets: units,
+    bookingId,
+    bookingStatus,
+    departingUnitsOnly: true,
+    organizationId,
+    from: gap.from,
+    to: plannedFrom,
+    tx,
+    hints,
+    userId,
+    revealOtherBookings,
+  });
+}
+
+/**
+ * The models whose locks {@link assertEarlyDepartureLeavesModelReservations}
+ * needs, or none when the check-out is not ahead of the planned start.
+ *
+ * @param tx - The check-out's transaction
+ * @param args.assetIds - The assets that leave in this check-out
+ * @param args.departure - The check-out instant, from {@link departureStart}
+ * @param args.plannedFrom - The booking's stored start
+ * @returns The model ids to lock
+ */
+async function earlyDepartureModelIds(
+  tx: Pick<ExtendedPrismaClient, "assetModel">,
+  {
+    assetIds,
+    organizationId,
+    departure,
+    plannedFrom,
+  }: {
+    assetIds: string[];
+    organizationId: string;
+    departure: Date | null | undefined;
+    plannedFrom: Date | null | undefined;
+  }
+): Promise<string[]> {
+  if (!earlyDepartureGap(plannedFrom, departure)) return [];
+  return findAssetModelIdsOfAssets(tx, { assetIds, organizationId });
+}
+
+/**
  * Transaction-body helper shared by {@link checkoutBooking} and
  * {@link fulfilModelRequestsAndCheckout}.
  *
@@ -3820,6 +4012,7 @@ export async function assertRequestApprovedWithinTx(
  * @throws {ShelfError} 400 when an asset about to leave is out of service, or a kit being taken holds an out-of-service member still to go
  * @throws {ShelfError} 400 when any QUANTITY_TRACKED asset lacks sufficient pool availability
  * @throws {ShelfError} 400 when a DRAFT booking's outstanding model reservations no longer fit
+ * @throws {ShelfError} 400 when a check-out ahead of the planned start takes model units another booking reserved before it
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function checkoutBookingWritesWithinTx(
@@ -3955,15 +4148,16 @@ async function checkoutBookingWritesWithinTx(
    * write.
    *
    * The rows are locked first, by the helper every booking start uses: the
-   * kits, then the models a draft's guard further down measures, then the
-   * asset rows, the lock taking an asset out of service takes, so one of the
-   * two waits and reads what the other committed. Every asset on the booking
-   * is locked, not only the departing ones, and so is every current member of
+   * kits, then the models a draft's or an early check-out's guard further down
+   * measures, then the asset rows, the lock taking an asset out of service
+   * takes, so one of the two waits and reads what the other committed. Every
+   * asset on the booking is locked, not only the departing ones, and so is every current member of
    * the kits, a member without a slice here included: the kit guard reads
    * them all. The quantity-tracked and model locks below then re-take rows
    * this transaction already holds and cannot deadlock against another
    * booking start.
    */
+  const earlyGap = earlyDepartureGap(plannedFrom, from);
   await lockAndAssertBookingStartIsInService(
     tx,
     {
@@ -3982,15 +4176,35 @@ async function checkoutBookingWritesWithinTx(
     {
       assetIds: bookingAssetIds,
       lockModels:
-        bookingStatus === BookingStatus.DRAFT
-          ? () =>
+        bookingStatus === BookingStatus.DRAFT || earlyGap
+          ? async () =>
               lockModelsForOutstandingRequests(tx, {
                 bookingId,
                 organizationId,
+                alsoLockAssetModelIds: await earlyDepartureModelIds(tx, {
+                  assetIds: bookingAssetIds,
+                  organizationId,
+                  departure: from,
+                  plannedFrom,
+                }),
               })
           : undefined,
     }
   );
+
+  // Every unit the booking holds by name is charged, the ones an earlier scan
+  // sent out included: they occupy the stretch before the start as well.
+  await assertEarlyDepartureLeavesModelReservations(tx, {
+    assetIds: bookingAssetIds,
+    bookingId,
+    bookingStatus,
+    organizationId,
+    departure: from,
+    plannedFrom,
+    hints,
+    userId: checkedOutById ?? undefined,
+    revealOtherBookings,
+  });
 
   /**
    * Validate quantity availability for QUANTITY_TRACKED assets.
@@ -5044,10 +5258,11 @@ export async function checkoutBooking({
           cause: null,
           label,
           title: "Booking conflict",
-          message: `Cannot check out booking. Some assets are already booked or checked out: ${conflictedAssetNames}${additionalText}.${
-            earlyCheckoutConflictNote(from, conflictFrom) ||
+          message: `Cannot check out booking. Some assets are already booked or checked out: ${conflictedAssetNames}${additionalText}.${earlyCheckoutConflictNote(
+            from,
+            conflictFrom,
             " Please remove conflicted assets and try again."
-          }`,
+          )}`,
           // Expected business-rule conflict shown to the user, a 400, not a
           // server error. Mirrors the reserve path above.
           status: 400,
@@ -5662,10 +5877,11 @@ export async function fulfilModelRequestsAndCheckout({
         throw new ShelfError({
           cause: null,
           label,
-          message: `Cannot check out booking. Some assets are already booked or checked out: ${conflictedAssetNames}${additionalText}.${
-            earlyCheckoutConflictNote(from, conflictFrom) ||
+          message: `Cannot check out booking. Some assets are already booked or checked out: ${conflictedAssetNames}${additionalText}.${earlyCheckoutConflictNote(
+            from,
+            conflictFrom,
             " Please remove conflicted assets and try again."
-          }`,
+          )}`,
           status: 400,
           shouldBeCaptured: false,
         });
@@ -5860,10 +6076,25 @@ export async function fulfilModelRequestsAndCheckout({
               await lockModelsForOutstandingRequests(tx, {
                 bookingId,
                 organizationId,
-                alsoLockAssetModelIds: await findAssetModelIdsOfAssets(tx, {
-                  assetIds: scannedAssetIds,
-                  organizationId,
-                }),
+                alsoLockAssetModelIds: [
+                  ...(await findAssetModelIdsOfAssets(tx, {
+                    assetIds: scannedAssetIds,
+                    organizationId,
+                  })),
+                  // The check-out writer measures every departing unit's
+                  // model when the check-out is ahead of the start.
+                  ...(await earlyDepartureModelIds(tx, {
+                    assetIds: bookingFound.bookingAssets.map(
+                      (ba) => ba.asset.id
+                    ),
+                    organizationId,
+                    departure: departureStart(
+                      bookingFound.from,
+                      conflictFrom ?? undefined
+                    ),
+                    plannedFrom: bookingFound.from,
+                  })),
+                ],
               });
               await tx.$queryRaw`SELECT id FROM "BookingModelRequest" WHERE "bookingId" = ${bookingId} FOR UPDATE`;
             },
@@ -11712,10 +11943,11 @@ export async function partialCheckoutBooking({
           status: 400,
           label,
           title: "Booking conflict",
-          message: `Cannot check out. Some assets are already booked or checked out elsewhere: ${names}${more}.${
-            earlyCheckoutConflictNote(bookingFound.from, scanFrom) ||
+          message: `Cannot check out. Some assets are already booked or checked out elsewhere: ${names}${more}.${earlyCheckoutConflictNote(
+            bookingFound.from,
+            scanFrom,
             " Remove the conflicted assets and try again."
-          }`,
+          )}`,
           shouldBeCaptured: false,
         });
       }
@@ -11747,29 +11979,23 @@ export async function partialCheckoutBooking({
         assetKitId: ba.assetKitId,
         sourceKitId: ba.sourceKitId,
       }));
-    await assertKitsNotBookedElsewhere({
-      slices: scannedSlices,
-      bookingId: id,
-      from: scanFrom,
-      to: bookingFound.to,
-      organizationId,
-      ignoreReservedConflicts: inFlight,
-      action: "check out",
-      plannedFrom: bookingFound.from,
-    });
-    // The in-flight rule stops at the planned start: a kit reserved before it
-    // is refused.
-    if (inFlight && earlyGap) {
-      await assertKitsNotBookedElsewhere({
+    refuseKitsBookedElsewhere(
+      await findKitsBookedElsewhereAtCheckout({
         slices: scannedSlices,
         bookingId: id,
-        from: earlyGap.from,
-        to: earlyGap.to,
-        organizationId,
-        action: "check out",
+        departure: scanFrom,
         plannedFrom: bookingFound.from,
-      });
-    }
+        to: bookingFound.to,
+        inFlight,
+        organizationId,
+      }),
+      {
+        action: "check out",
+        bookingId: id,
+        from: scanFrom,
+        plannedFrom: bookingFound.from,
+      }
+    );
 
     // Defensive: skip assets already checked out for this booking, by record
     // or by slice marker (idempotent re-scan, incl. all-at-once checkouts that
@@ -11978,8 +12204,35 @@ export async function partialCheckoutBooking({
             actorUserId: userId,
             bookingId: id,
           },
-          { kitIds: [...kitIdsBatchMayTake] }
+          {
+            kitIds: [...kitIdsBatchMayTake],
+            lockModels: async () =>
+              lockAssetModelsForReservation(
+                tx,
+                await earlyDepartureModelIds(tx, {
+                  assetIds: assetIdsToCheckOut,
+                  organizationId,
+                  departure: scanFrom,
+                  plannedFrom: bookingFound.from,
+                }),
+                organizationId
+              ),
+          }
         );
+
+        // A scan ahead of the planned start takes its units for the stretch
+        // before it, where another booking's model reservation may need them.
+        await assertEarlyDepartureLeavesModelReservations(tx, {
+          assetIds: assetIdsToCheckOut,
+          bookingId: id,
+          bookingStatus: bookingFound.status,
+          organizationId,
+          departure: scanFrom,
+          plannedFrom: bookingFound.from,
+          hints,
+          userId,
+          revealOtherBookings: access.bookings.seeAll,
+        });
 
         /**
          * Wave B: per-disposition qty-tracked loop. Mirrors the partial-checkin
@@ -21471,34 +21724,6 @@ async function addScannedAssetsToBookingWithinTx(
     userId,
     revealOtherBookings,
   });
-  /**
-   * This booking's own requests were promised over its stored window only. A
-   * check-out before it takes the units for the stretch ahead of it too, which
-   * no request of this booking ever measured, so that stretch is measured in
-   * full, the units that fulfil a request included.
-   */
-  if (
-    departureFrom &&
-    bookingWindow?.from &&
-    departureFrom < bookingWindow.from
-  ) {
-    await assertModelUnitsNotReservedElsewhere({
-      assets: fulfilmentCandidates.filter(
-        (meta) => meta.type === AssetType.INDIVIDUAL
-      ),
-      bookingId,
-      bookingStatus: scanTargetStatus,
-      windowChanged: true,
-      organizationId,
-      from: departureFrom,
-      to: bookingWindow.from,
-      tx,
-      hints,
-      userId,
-      revealOtherBookings,
-    });
-  }
-
   const modelRequestIdByAssetId = await fulfilModelRequestsForAssets({
     bookingId,
     assets: fulfilmentCandidates,

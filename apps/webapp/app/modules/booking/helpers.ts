@@ -267,16 +267,18 @@ export function earlyDepartureGap(
  *
  * @param storedFrom - The booking's stored start
  * @param judgedFrom - The start the conflict guard judged
- * @returns The sentence with a leading space, or "" when the guard judged the
- *   stored start
+ * @param fallback - What to say instead when the guard judged the stored start
+ * @returns The sentence with a leading space, or `fallback` when the guard
+ *   judged the stored start
  */
 export function earlyCheckoutConflictNote(
   storedFrom: Date | null | undefined,
-  judgedFrom: Date | null | undefined
+  judgedFrom: Date | null | undefined,
+  fallback = ""
 ): string {
   return storedFrom && judgedFrom && judgedFrom < storedFrom
     ? " This check-out is before the booking's planned start: the assets would leave now, so bookings before that start count too. Wait until they are free, or remove the conflicted assets."
-    : "";
+    : fallback;
 }
 
 /**

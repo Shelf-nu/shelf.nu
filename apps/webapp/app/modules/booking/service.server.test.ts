@@ -43,6 +43,7 @@ import {
   assertModelUnitsNotReservedElsewhere,
   assertOutstandingModelRequestsFit,
   claimUnstampedBookingRows,
+  findAssetModelIdsOfAssets,
   fulfilModelRequestsForAssets,
   lockAssetModelsForReservation,
   lockModelsForOutstandingRequests,
@@ -6503,10 +6504,17 @@ describe("checkoutBooking", () => {
   });
 
   describe("lock order", () => {
-    /** One in-service asset on a booking of `status`, checked out next. */
-    function bookingToCheckOut(status: BookingStatus) {
+    /**
+     * One in-service asset on a booking of `status`, checked out next. Its
+     * start has passed unless `from` says otherwise.
+     */
+    function bookingToCheckOut(
+      status: BookingStatus,
+      from = new Date(Date.now() - 60 * 60 * 1000)
+    ) {
       const booking = {
         ...mockBookingData,
+        from,
         status,
         bookingAssets: [
           {
@@ -6546,7 +6554,11 @@ describe("checkoutBooking", () => {
 
       expect(lockModelsForOutstandingRequests).toHaveBeenCalledWith(
         expect.anything(),
-        { bookingId: "booking-1", organizationId: "org-1" }
+        {
+          bookingId: "booking-1",
+          organizationId: "org-1",
+          alsoLockAssetModelIds: [],
+        }
       );
       expect(lockAndAssertBookingStartIsInService).toHaveBeenCalledWith(
         expect.anything(),
@@ -6567,6 +6579,32 @@ describe("checkoutBooking", () => {
         { assetIds: ["asset-1"], lockModels: undefined }
       );
       expect(lockModelsForOutstandingRequests).not.toHaveBeenCalled();
+    });
+
+    it("locks the models of the departing units when a reservation leaves ahead of its start", async () => {
+      expect.assertions(2);
+      bookingToCheckOut(BookingStatus.RESERVED, futureFromDate);
+      // why: the unit's model, which the early model guard measures
+      vitest
+        .mocked(findAssetModelIdsOfAssets)
+        .mockResolvedValueOnce(["model-1"]);
+
+      await checkoutBooking(mockCheckoutParams);
+
+      expect(lockModelsForOutstandingRequests).toHaveBeenCalledWith(
+        expect.anything(),
+        {
+          bookingId: "booking-1",
+          organizationId: "org-1",
+          alsoLockAssetModelIds: ["model-1"],
+        }
+      );
+      expect(assertModelUnitsNotReservedElsewhere).toHaveBeenCalledWith(
+        expect.objectContaining({
+          departingUnitsOnly: true,
+          to: futureFromDate,
+        })
+      );
     });
   });
 
@@ -8985,8 +9023,8 @@ describe("fulfilModelRequestsAndCheckout", () => {
     );
   });
 
-  it("measures the stretch before the planned start in full, even for a unit that fulfils a request", async () => {
-    expect.assertions(1);
+  it("measures only the departing units over the stretch before the planned start", async () => {
+    expect.assertions(2);
     // why: the stretch runs from the check-out instant, so the clock has to
     // be fixed for it to be known.
     const now = new Date(futureFromDate.getTime() - 2 * 24 * 60 * 60 * 1000);
@@ -9007,14 +9045,17 @@ describe("fulfilModelRequestsAndCheckout", () => {
       assetIds: ["dell-1"],
     });
 
-    // The booking's requests were promised over its stored window only.
+    // Only the units that leave are charged before the start: the booking's
+    // requests were promised over its stored window only.
     expect(assertModelUnitsNotReservedElsewhere).toHaveBeenCalledWith(
       expect.objectContaining({
-        assets: [expect.objectContaining({ id: "dell-1" })],
-        windowChanged: true,
+        departingUnitsOnly: true,
         from: now,
         to: futureFromDate,
       })
+    );
+    expect(assertModelUnitsNotReservedElsewhere).not.toHaveBeenCalledWith(
+      expect.objectContaining({ windowChanged: true })
     );
   });
 

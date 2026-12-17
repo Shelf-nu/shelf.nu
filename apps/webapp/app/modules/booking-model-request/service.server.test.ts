@@ -5202,6 +5202,7 @@ describe("assertModelUnitsNotReservedElsewhere", () => {
       status = BookingStatus.RESERVED,
       window = { from, to },
       windowChanged = false,
+      departingUnitsOnly = false,
       revealOtherBookings,
       userId,
       hints,
@@ -5209,6 +5210,7 @@ describe("assertModelUnitsNotReservedElsewhere", () => {
       status?: BookingStatus;
       window?: { from: Date | null; to: Date | null };
       windowChanged?: boolean;
+      departingUnitsOnly?: boolean;
       revealOtherBookings?: boolean;
       userId?: string;
       hints?: { locale: string; timeZone: string };
@@ -5219,6 +5221,7 @@ describe("assertModelUnitsNotReservedElsewhere", () => {
       bookingId: BOOKING_ID,
       bookingStatus: status,
       windowChanged,
+      departingUnitsOnly,
       organizationId: ORG_ID,
       from: window.from,
       to: window.to,
@@ -5553,6 +5556,53 @@ describe("assertModelUnitsNotReservedElsewhere", () => {
     await expect(
       guard([NEW_UNIT], { windowChanged: true, window: addedDays })
     ).resolves.toBeUndefined();
+  });
+
+  describe("a check-out before the planned start", () => {
+    /** Units of the model, each scanned at the check-out. */
+    const scanned = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        id: `asset-scan-${index}`,
+        title: `Laptop ${index}`,
+        assetModelId: MODEL_ID,
+      }));
+
+    beforeEach(() => {
+      // Five units; another booking reserves three by model for the stretch
+      // before this booking's start. This booking requests three by model.
+      stagePool({ total: 5, requestedElsewhere: 3 });
+      stageOwnRequest(3);
+    });
+
+    it("lets one scanned unit leave although the request's other two are unassigned", async () => {
+      stageHeldUnits(["asset-scan-0"]);
+
+      await expect(
+        guard(scanned(1), { departingUnitsOnly: true })
+      ).resolves.toBeUndefined();
+    });
+
+    it("refuses when the scanned units themselves exceed what is free before the start", async () => {
+      expect.assertions(2);
+      stageHeldUnits(["asset-scan-0", "asset-scan-1", "asset-scan-2"]);
+
+      const error = await guard(scanned(3), { departingUnitsOnly: true }).catch(
+        (cause) => cause
+      );
+
+      expect(error).toBeInstanceOf(ShelfError);
+      expect(error.message).toContain(
+        '"Dell Latitude 5550": this booking needs 3 units by name, but'
+      );
+    });
+
+    it("still charges the unassigned remainder when the start itself moves to now", async () => {
+      stageHeldUnits(["asset-scan-0"]);
+
+      await expect(
+        guard(scanned(1), { windowChanged: true })
+      ).rejects.toMatchObject({ status: 400 });
+    });
   });
 
   it("does not charge an extension for an out-of-service unit the booking has out", async () => {

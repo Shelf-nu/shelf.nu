@@ -1666,4 +1666,20 @@ describe("earlyCheckoutConflictNote", () => {
   it("adds nothing when the guard judged the stored start", () => {
     expect(earlyCheckoutConflictNote(stored, stored)).toBe("");
   });
+
+  it("says the fallback when the guard judged the stored start", () => {
+    expect(earlyCheckoutConflictNote(stored, stored, " Try again.")).toBe(
+      " Try again."
+    );
+  });
+
+  it("says the early sentence instead of the fallback before the planned start", () => {
+    expect(
+      earlyCheckoutConflictNote(
+        stored,
+        new Date("2026-12-16T14:20:00Z"),
+        " Try again."
+      )
+    ).toMatch(/^ This check-out is before the booking's planned start/);
+  });
 });

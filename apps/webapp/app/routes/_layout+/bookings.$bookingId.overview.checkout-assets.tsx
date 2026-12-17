@@ -24,14 +24,13 @@ import { getCheckoutSourceQuestions } from "~/modules/booking/checkout-source-lo
 import { isOthersDraft } from "~/modules/booking/draft-visibility";
 import {
   departureStart,
-  earlyDepartureGap,
   outranksReservations,
 } from "~/modules/booking/helpers";
 import {
   checkoutAssets,
   computeBookingAssetRemainingToCheckOut,
   computeBookingAssetSliceRemainingToCheckOut,
-  findKitsBookedElsewhere,
+  findKitsBookedElsewhereAtCheckout,
   getBooking,
   getDetailedPartialCheckoutData,
   getPartiallyCheckedInAssetIds,
@@ -390,41 +389,21 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
      * and in-flight rule as `partialCheckoutBooking`, so the two cannot
      * disagree.
      */
-    const kitSlices = booking.bookingAssets.map((ba) => ({
-      assetId: ba.assetId,
-      assetKitId: ba.assetKitId,
-      sourceKitId: ba.sourceKitId,
-    }));
-    const scanFrom = departureStart(booking.from);
-    const inFlight = outranksReservations(booking.status);
-    const earlyGap = earlyDepartureGap(booking.from, scanFrom);
-    const kitsHeldInWindow = await findKitsBookedElsewhere({
-      slices: kitSlices,
-      bookingId: booking.id,
-      from: scanFrom,
-      to: booking.to,
-      organizationId,
-      ignoreReservedConflicts: inFlight,
-    });
-    // The in-flight rule stops at the planned start: a kit reserved before it
-    // blocks an early scan.
-    const kitsReservedBeforeStart =
-      inFlight && earlyGap
-        ? await findKitsBookedElsewhere({
-            slices: kitSlices,
-            bookingId: booking.id,
-            from: earlyGap.from,
-            to: earlyGap.to,
-            organizationId,
-          })
-        : [];
-    const kitsBookedElsewhere = [
-      ...new Map(
-        [...kitsHeldInWindow, ...kitsReservedBeforeStart].map(
-          ({ id, assetIds }) => [id, { id, assetIds }]
-        )
-      ).values(),
-    ];
+    const kitsBookedElsewhere = (
+      await findKitsBookedElsewhereAtCheckout({
+        slices: booking.bookingAssets.map((ba) => ({
+          assetId: ba.assetId,
+          assetKitId: ba.assetKitId,
+          sourceKitId: ba.sourceKitId,
+        })),
+        bookingId: booking.id,
+        departure: departureStart(booking.from),
+        plannedFrom: booking.from,
+        to: booking.to,
+        inFlight: outranksReservations(booking.status),
+        organizationId,
+      })
+    ).map(({ id, assetIds }) => ({ id, assetIds }));
 
     return payload({
       title,

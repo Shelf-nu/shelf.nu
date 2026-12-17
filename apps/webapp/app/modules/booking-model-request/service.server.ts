@@ -1172,6 +1172,14 @@ type AssertModelUnitsNotReservedElsewhereArgs = {
    * again, exactly as for a draft, even though nothing is being added.
    */
   windowChanged?: boolean;
+  /**
+   * The units leave now, ahead of the booking's planned start, and `from` to
+   * `to` is the stretch between. The booking's own request holds nothing
+   * there, so only the units it holds by name are charged, never the request's
+   * unassigned remainder, and they are measured whatever the status is or the
+   * write adds.
+   */
+  departingUnitsOnly?: boolean;
   organizationId: string;
   /**
    * The booking's window. When either end is missing there is nothing to
@@ -1416,7 +1424,9 @@ type ModelClaim = {
  * units beyond its own request is measured, and a write that only fulfils the
  * request is never refused, even on a pool that is already over-committed.
  * When the window changes (`windowChanged`), the pool for the new dates has
- * never seen this booking, so its whole footprint is measured again.
+ * never seen this booking, so its whole footprint is measured again. A
+ * check-out before the planned start (`departingUnitsOnly`) is measured over
+ * the stretch before that start, where only the units leaving count.
  *
  * @throws {ShelfError} 400 (`shouldBeCaptured: false`) naming every model whose
  *   units do not fit, in one message.
@@ -1427,6 +1437,7 @@ export async function assertModelUnitsNotReservedElsewhere({
   bookingId,
   bookingStatus,
   windowChanged = false,
+  departingUnitsOnly = false,
   organizationId,
   from,
   to,
@@ -1506,7 +1517,9 @@ export async function assertModelUnitsNotReservedElsewhere({
         // units this booking holds can be discounted: a unit it is merely
         // adding is not yet known to be one of them.
         namedNotInCustody: named.size - (held?.inCustody ?? 0),
-        stillToAssign: Math.max(0, remaining - addedUnits),
+        stillToAssign: departingUnitsOnly
+          ? 0
+          : Math.max(0, remaining - addedUnits),
       },
     };
   };
@@ -1519,11 +1532,12 @@ export async function assertModelUnitsNotReservedElsewhere({
       heldByModel.get(assetModelId)
     );
     // On an active booking a write that stays within its own request adds no
-    // claim: the units it names were promised to it already. A window change
-    // is measured in full, whatever it adds.
+    // claim: the units it names were promised to it already. A window change,
+    // or a departure ahead of the start, is measured in full, whatever it adds.
     if (
       !isDraft &&
       !windowChanged &&
+      !departingUnitsOnly &&
       addedUnits <= (remainingByModel.get(assetModelId) ?? 0)
     ) {
       continue;

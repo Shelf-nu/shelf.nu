@@ -35,6 +35,7 @@ import {
   computeBookingAssetSliceRemainingToCheckOut,
   getRemainingCheckoutAssetIds,
   getRemainingCheckoutPayload,
+  findKitsBookedElsewhereAtCheckout,
   partialCheckoutBooking,
 } from "./service.server";
 
@@ -130,6 +131,9 @@ vitest.mock("~/database/db.server", () => {
           .mockResolvedValue({ status: BookingStatus.RESERVED }),
         update: vitest.fn().mockResolvedValue({}),
       },
+      // The models of the units a scan ahead of the planned start takes; none
+      // by default, so the early model guard has nothing to measure.
+      assetModel: { findMany: vitest.fn().mockResolvedValue([]) },
       asset: {
         // why: scanned-batch conflict/custody lookup + the in-tx kit-info read both
         // call db.asset.findMany. Default to echoing the requested ids with no
@@ -1739,28 +1743,57 @@ describe("partialCheckoutBooking", () => {
 
     /**
      * The scanned asset as the conflict read returns it: on the shelf, with
-     * one other reservation over the given dates.
+     * one other reservation over the given dates. The reservation comes back
+     * only for a window that overlaps those dates, as the database returns it.
      */
     function mockReservedElsewhere(otherFrom: Date, otherTo: Date) {
-      (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([
-        {
-          id: "asset-1",
-          title: "Camera",
-          status: AssetStatus.AVAILABLE,
-          bookingAssets: [
+      (db.asset.findMany as ReturnType<typeof vitest.fn>).mockImplementation(
+        (args?: {
+          include?: {
+            bookingAssets?: {
+              where?: {
+                booking?: {
+                  OR?: {
+                    OR?: { from?: { lte?: Date }; to?: { gte?: Date } }[];
+                  }[];
+                };
+              };
+            };
+          };
+        }) => {
+          // The window the read asked for, as
+          // `createBookingConflictConditions` writes it.
+          const asked =
+            args?.include?.bookingAssets?.where?.booking?.OR?.[0]?.OR?.[0];
+          const askedFrom = asked?.to?.gte;
+          const askedTo = asked?.from?.lte;
+          const overlaps =
+            !askedFrom ||
+            !askedTo ||
+            (otherFrom <= askedTo && otherTo >= askedFrom);
+          return Promise.resolve([
             {
-              booking: {
-                id: "other-booking",
-                status: BookingStatus.RESERVED,
-                name: "Other Booking",
-                from: otherFrom,
-                to: otherTo,
-              },
+              id: "asset-1",
+              title: "Camera",
+              status: AssetStatus.AVAILABLE,
+              bookingAssets: overlaps
+                ? [
+                    {
+                      booking: {
+                        id: "other-booking",
+                        status: BookingStatus.RESERVED,
+                        name: "Other Booking",
+                        from: otherFrom,
+                        to: otherTo,
+                      },
+                    },
+                  ]
+                : [],
+              assetKits: [],
             },
-          ],
-          assetKits: [],
-        },
-      ]);
+          ]);
+        }
+      );
     }
 
     it("refuses a later scan of a booking already out over a reservation that ends before the planned start", async () => {
@@ -1786,6 +1819,21 @@ describe("partialCheckoutBooking", () => {
           "Cannot check out. Some assets are already booked or checked out elsewhere: Camera. This check-out is before the booking's planned start: the assets would leave now, so bookings before that start count too. Wait until they are free, or remove the conflicted assets.",
       });
       expect(db.partialBookingCheckout.create).not.toHaveBeenCalled();
+    });
+
+    it("lets a reserved booking's early scan take an asset reserved only after its end", async () => {
+      expect.assertions(1);
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue(reservedBooking);
+      mockReservedElsewhere(
+        new Date(futureTo.getTime() + 60 * 60 * 1000),
+        new Date(futureTo.getTime() + 2 * 60 * 60 * 1000)
+      );
+
+      await expect(
+        partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] })
+      ).resolves.toBeTruthy();
     });
 
     it("still lets a booking already out take an asset reserved inside its own planned window", async () => {
@@ -3663,6 +3711,77 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
           "Cannot check out. Some kits are already booked or checked out for an overlapping period: Kittington. Please remove them and try again. This check-out is before the booking's planned start: the assets would leave now, so bookings before that start count too. Wait until they are free, or remove the conflicted assets."
         );
         expect(db.partialBookingCheckout.create).not.toHaveBeenCalled();
+      });
+
+      describe("the check-out kit lookup", () => {
+        const departure = new Date(futureFrom.getTime() - 2 * 60 * 60 * 1000);
+        const kitSlice = {
+          assetId: "asset-gloves",
+          assetKitId: "ak-kittington",
+          sourceKitId: "kit-kittington",
+        };
+
+        /** The windows the kit conflict reads asked for, in order. */
+        function askedWindows() {
+          return (
+            db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+          ).mock.calls
+            .filter(([args]) => args?.where?.assetKitId?.in)
+            .map(([args]) => {
+              const asked = args.where.OR?.[0]?.booking?.OR?.[0]?.OR?.[0];
+              return { from: asked?.to?.gte, to: asked?.from?.lte };
+            });
+        }
+
+        /** Runs the lookup for a booking `inFlight` or not, starting at `plannedFrom`. */
+        function lookUp(inFlight: boolean, plannedFrom = futureFrom) {
+          return findKitsBookedElsewhereAtCheckout({
+            slices: [kitSlice],
+            bookingId: "booking-1",
+            departure,
+            plannedFrom,
+            to: futureTo,
+            inFlight,
+            organizationId: "org-1",
+          });
+        }
+
+        beforeEach(() => {
+          // Held over every window, so both reads find the kit.
+          mockKittingtonHeldBy({
+            checkedOutAt: null,
+            checkedInAt: null,
+            booking: { id: "booking-other", status: BookingStatus.RESERVED },
+          });
+        });
+
+        it("reads a booking already out over its window and over the stretch before the start, and names each kit once", async () => {
+          expect.assertions(2);
+
+          const kits = await lookUp(true);
+
+          expect(askedWindows()).toEqual([
+            { from: departure, to: futureTo },
+            { from: departure, to: new Date(futureFrom.getTime() - 1) },
+          ]);
+          expect(kits.map((kit) => kit.id)).toEqual(["kit-kittington"]);
+        });
+
+        it("reads a reserved booking once, from the check-out instant", async () => {
+          expect.assertions(1);
+
+          await lookUp(false);
+
+          expect(askedWindows()).toEqual([{ from: departure, to: futureTo }]);
+        });
+
+        it("reads a booking already out once when its start has passed", async () => {
+          expect.assertions(1);
+
+          await lookUp(true, departure);
+
+          expect(askedWindows()).toEqual([{ from: departure, to: futureTo }]);
+        });
       });
 
       /** Kittington reserved by another booking just before the planned start. */
