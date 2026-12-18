@@ -5100,9 +5100,9 @@ describe("getAssetsForAuditSession: search", () => {
     mockDb.asset.findMany.mockResolvedValue([]);
   });
 
-  it("searches every comma-separated term and keeps only the audit's assets", async () => {
-    // why: the shared asset search runs as raw SQL; it answers for the whole
-    // workspace, so one match here is an asset outside this audit.
+  it("searches every comma-separated term among the audit's own assets", async () => {
+    // why: the shared asset search runs as raw SQL. One row here is an asset
+    // outside this audit, which the result must still leave out.
     mockDb.$queryRaw.mockResolvedValue([
       { id: "row-220" },
       { id: "row-229" },
@@ -5111,10 +5111,13 @@ describe("getAssetsForAuditSession: search", () => {
 
     await search("220, 229");
 
-    // Both terms reach the shared search as bound values.
     const [query] = mockDb.$queryRaw.mock.calls[0] as [Prisma.Sql];
-    const boundValues = query.values;
-    expect(boundValues).toEqual(expect.arrayContaining(["%220%", "%229%"]));
+    // Both terms reach the shared search as bound values.
+    expect(query.values).toEqual(expect.arrayContaining(["%220%", "%229%"]));
+    // The search is limited to the audit's assets inside the query, so the
+    // match ceiling counts matches in this audit and not in the workspace.
+    expect(query.values).toContainEqual(["row-220", "row-229", "projector"]);
+    expect(query.sql).toContain('"id" = ANY(');
 
     expect(mockDb.asset.findMany.mock.calls[0][0].where).toMatchObject({
       organizationId: "org-1",
