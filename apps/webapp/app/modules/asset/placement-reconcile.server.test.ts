@@ -16,7 +16,7 @@ import type { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
 import {
   assertStockNotBelowManualPlacements,
-  kitReductionLocations,
+  kitPlacementReductions,
   reconcileManualPlacementsForStockDecrease,
   reportAmbiguousPlacementReconcile,
 } from "./placement-reconcile.server";
@@ -560,40 +560,40 @@ function guardTxWith(
   return { tx: { assetLocation: { findMany } }, findMany };
 }
 
-describe("kitReductionLocations", () => {
-  it("maps each kit membership the kit step reduced to its location", () => {
+describe("kitPlacementReductions", () => {
+  it("maps each kit membership the kit step reduced to its location and units", () => {
     expect(
-      kitReductionLocations({
+      kitPlacementReductions({
         outcome: "reduced",
         locationId: "van",
         reducedBy: 1,
         assetKitId: "ak-van",
         alsoReduced: [
-          { locationId: "depot", reducedBy: 1, assetKitId: "ak-depot" },
+          { locationId: "depot", reducedBy: 3, assetKitId: "ak-depot" },
           { locationId: "warehouse", reducedBy: 2 },
         ],
       })
     ).toEqual(
       new Map([
-        ["ak-depot", "depot"],
-        ["ak-van", "van"],
+        ["ak-depot", { locationId: "depot", units: 3 }],
+        ["ak-van", { locationId: "van", units: 1 }],
       ])
     );
   });
 
   it("reads the kit step's reductions on an ambiguous result", () => {
     expect(
-      kitReductionLocations({
+      kitPlacementReductions({
         outcome: "ambiguous",
         deficit: 1,
         locationIds: ["warehouse", "van"],
         alsoReduced: [{ locationId: "van", reducedBy: 1, assetKitId: "ak-1" }],
       })
-    ).toEqual(new Map([["ak-1", "van"]]));
+    ).toEqual(new Map([["ak-1", { locationId: "van", units: 1 }]]));
   });
 
   it("returns nothing when no placement was lowered", () => {
-    expect(kitReductionLocations({ outcome: "within_total" })).toEqual(
+    expect(kitPlacementReductions({ outcome: "within_total" })).toEqual(
       new Map()
     );
   });

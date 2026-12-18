@@ -404,26 +404,36 @@ async function reducePlacementsCoveringKits({
   return reductions;
 }
 
+/** The manual placement the kit step lowered for one kit membership. */
+export type KitPlacementReduction = { locationId: string; units: number };
+
 /**
- * Where the kit step lowered a manual placement for each kit membership, so a
- * check-in can record the units destroyed out of that kit at that location.
+ * Where, and by how much, the kit step lowered a manual placement for each kit
+ * membership, so a check-in can record that many of the units destroyed out
+ * of that kit at that location.
  *
  * @param result - What {@link reconcileManualPlacementsForStockDecrease} returned
- * @returns The location per `AssetKit.id`, for memberships the kit step reduced
+ * @returns The reduction per `AssetKit.id`, for memberships the kit step reduced
  */
-export function kitReductionLocations(
+export function kitPlacementReductions(
   result: PlacementReconcileResult
-): Map<string, string> {
+): Map<string, KitPlacementReduction> {
   const reductions: PlacementReduction[] =
     result.outcome === "within_total" ? [] : [...(result.alsoReduced ?? [])];
   if (result.outcome === "reduced") reductions.push(result);
-  const locations = new Map<string, string>();
+  const byMembership = new Map<string, KitPlacementReduction>();
   for (const reduction of reductions) {
-    if (reduction.assetKitId) {
-      locations.set(reduction.assetKitId, reduction.locationId);
-    }
+    if (!reduction.assetKitId) continue;
+    // The kit step lowers one placement per membership: the one at the kit's
+    // location.
+    byMembership.set(reduction.assetKitId, {
+      locationId: reduction.locationId,
+      units:
+        (byMembership.get(reduction.assetKitId)?.units ?? 0) +
+        reduction.reducedBy,
+    });
   }
-  return locations;
+  return byMembership;
 }
 
 /**

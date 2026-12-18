@@ -78,7 +78,7 @@ import {
   RESERVATION_REDUCING_CATEGORIES,
 } from "~/modules/asset/availability.server";
 import {
-  kitReductionLocations,
+  kitPlacementReductions,
   reconcileManualPlacementsForStockDecrease,
   reportAmbiguousPlacementReconcile,
 } from "~/modules/asset/placement-reconcile.server";
@@ -8155,8 +8155,8 @@ export async function checkinBooking({
                 disposition,
                 bookingId: id,
                 bookingAssetId: dispBookingAssetId,
-                kitLocationId: slice.assetKitId
-                  ? kitReductionLocations(reconcile).get(slice.assetKitId)
+                kitPlacement: slice.assetKitId
+                  ? kitPlacementReductions(reconcile).get(slice.assetKitId)
                   : undefined,
               })
             );
@@ -10048,7 +10048,7 @@ export async function partialCheckinBooking({
             context: "Partial check-in",
             additionalData: { assetId: disp.assetId, bookingId: id },
           });
-          const kitLocations = kitReductionLocations(reconcile);
+          const kitReductions = kitPlacementReductions(reconcile);
 
           /**
            * Written per disposition, with the stock read before it
@@ -10068,8 +10068,8 @@ export async function partialCheckinBooking({
                     disposition: share,
                     bookingId: id,
                     bookingAssetId: share.bookingAssetId,
-                    kitLocationId: share.slice?.assetKitId
-                      ? kitLocations.get(share.slice.assetKitId)
+                    kitPlacement: share.slice?.assetKitId
+                      ? kitReductions.get(share.slice.assetKitId)
                       : undefined,
                   })
                 ),
