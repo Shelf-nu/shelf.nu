@@ -32,6 +32,7 @@ import { InfoTooltip } from "~/components/shared/info-tooltip";
 import { Progress } from "~/components/shared/progress";
 import { useAutoFocus } from "~/hooks/use-auto-focus";
 import { isQuantityTracked } from "~/modules/asset/utils";
+import { unitsLeavingNow } from "~/modules/booking/checkout-source-location";
 import {
   countRemainingCheckoutAssets,
   isAssetCheckoutEligible,
@@ -1291,7 +1292,7 @@ function QuantityCheckoutBlock({
         // Match the check-IN block's box: full width on mobile, fixed
         // 256px right column on desktop with `shrink-0` so inputs
         // don't squish when the title wraps.
-        "w-full rounded-md border border-gray-200 bg-white px-3 py-2 sm:w-64 sm:shrink-0"
+        "w-full whitespace-normal rounded-md border border-gray-200 bg-white px-3 py-2 sm:w-64 sm:shrink-0"
       )}
     >
       <label className="flex items-center justify-between gap-3">
@@ -1330,6 +1331,8 @@ function QuantityCheckoutBlock({
           variant="inline"
           className="mt-2"
           onPick={(value) => pickSource(bookingAssetId, value)}
+          // A source is measured against the units typed for this scan.
+          quantity={unitsLeavingNow(value, info.remaining)}
         />
       ) : null}
     </div>

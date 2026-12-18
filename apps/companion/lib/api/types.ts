@@ -979,6 +979,11 @@ export type CheckoutSourcePlacement = {
   onBooking: number;
   /** Units that location has left to give. */
   left: number;
+  /**
+   * Units this booking can take from there: on hand now, capped by what is
+   * free over the booking's dates. Absent on older servers.
+   */
+  available?: number;
 };
 
 /**
@@ -997,6 +1002,11 @@ export type CheckoutSourceQuestion = {
   placements: CheckoutSourcePlacement[];
   /** Units of the pool that sit at no location. */
   unplaced: number;
+  /**
+   * Unplaced units this booking can take, on the same terms as a
+   * placement's `available`. Absent on older servers.
+   */
+  unplacedAvailable?: number;
   /**
    * The option to pre-select: the server's own answer when nothing is
    * picked. A location id, null for Unplaced, or `AS_PLANNED_SOURCE` for a

@@ -18,9 +18,11 @@
  */
 
 import { AssetType } from "@prisma/client";
+import type { BookingAssetSource } from "@prisma/client";
 import {
   describeBookingSources,
   formatSourceSummary,
+  sourceKey,
 } from "@shelf/quantity-control";
 
 import { db } from "~/database/db.server";
@@ -31,12 +33,14 @@ import {
   custodyFromSource,
   unitsLeftAtSource,
 } from "~/modules/asset/custody-source";
+import { computeFreeBySourceForPools } from "~/modules/booking/sources/capacity.server";
 import { BOOKING_SOURCES_ENABLED } from "~/utils/env";
 import type { ErrorLabel } from "~/utils/error";
 import { ShelfError } from "~/utils/error";
 
 import type {
   CheckoutSourceQuestion,
+  PlannedPendingSource,
   PoolSourceSnapshot,
   SliceSourceDecision,
   SourceLocationSubmission,
@@ -474,9 +478,18 @@ export async function getCheckoutSourceQuestions({
             outQuantity: true,
             releasedQuantity: true,
           },
+          // The order an "as planned" check-out walks the rows in (the
+          // dispatch reads them by id), so `plannedPending` lists the sources
+          // in the order units leave.
+          orderBy: { id: "asc" },
         }),
   ]);
   const convertedSet = new Set(convertedIds);
+  const freeBySource = await loadCheckoutFreeBySource({
+    organizationId,
+    bookingId,
+    assetIds: slices.map((slice) => slice.assetId),
+  });
   /** The converted slices' rows, as one array type whichever branch ran. */
   const sourceRows: Array<(typeof rows)[number]> = rows;
   const locationNames = namesPlan
@@ -534,21 +547,142 @@ export async function getCheckoutSourceQuestions({
             })
           )
         : "";
+    const plannedPending = plannedSummary
+      ? plannedPendingSources(
+          sourceRows.filter((row) => row.bookingAssetId === slice.id),
+          locationNames
+        )
+      : [];
     questions.push({
       sliceId: slice.id,
       assetId: slice.assetId,
       title: snapshot.title,
       unitOfMeasure: snapshot.unitOfMeasure,
       quantity: slice.quantity,
-      placements: snapshot.placements,
+      placements: snapshot.placements.map((placement) => ({
+        ...placement,
+        available: Math.min(
+          placement.left,
+          freeAt(freeBySource, slice.assetId, placement.locationId)
+        ),
+      })),
       unplaced: snapshot.unplaced,
+      unplacedAvailable: Math.min(
+        snapshot.unplacedLeft,
+        freeAt(freeBySource, slice.assetId, null)
+      ),
       defaultLocationId,
       fromAllocation,
-      ...(plannedSummary ? { plannedSummary } : {}),
+      ...(plannedSummary ? { plannedSummary, plannedPending } : {}),
     });
   }
 
   return questions.sort((a, b) => a.title.localeCompare(b.title));
+}
+
+/** Dispatch rank of a row kind: an "as planned" check-out takes them in this order. */
+const DISPATCH_KIND_ORDER: Record<string, number> = {
+  LOCATION: 0,
+  UNPLACED: 1,
+  UNASSIGNED: 2,
+};
+
+/**
+ * A slice's plan as the units still to go out, one entry per source, in the
+ * order an "as planned" check-out takes them: location rows in row order,
+ * then Unplaced, then Needs a location (`dispatchByAllocation`). Sources
+ * with nothing pending are left out.
+ *
+ * @param rows - The slice's LOCATION, UNPLACED and UNASSIGNED rows, by id
+ * @param locationNames - Names for the rows' locations
+ * @returns The pending sources, in dispatch order
+ */
+function plannedPendingSources(
+  rows: Array<
+    Pick<
+      BookingAssetSource,
+      "kind" | "locationId" | "quantity" | "outQuantity" | "releasedQuantity"
+    >
+  >,
+  locationNames: Map<string, string>
+): PlannedPendingSource[] {
+  return rows
+    .filter((row) => row.kind in DISPATCH_KIND_ORDER)
+    .map((row, index) => ({ row, index }))
+    .sort(
+      (a, b) =>
+        DISPATCH_KIND_ORDER[a.row.kind] - DISPATCH_KIND_ORDER[b.row.kind] ||
+        a.index - b.index
+    )
+    .flatMap(({ row }) => {
+      const pending = row.quantity - row.releasedQuantity - row.outQuantity;
+      if (pending <= 0) return [];
+      const [part] = describeBookingSources({
+        rows: [row],
+        locationNames,
+        shortSourceKeys: new Set(),
+      });
+      return part ? [{ label: part.label, pending }] : [];
+    });
+}
+
+/**
+ * Free units at every loose source of the booking's pools over the booking's
+ * dates, this booking's own holds excluded: the figure a check-out from one
+ * location is admitted against. Read-only, outside any lock, so it is a
+ * display figure; the check-out re-checks under its locks.
+ *
+ * @param args.organizationId - Scopes every read
+ * @param args.bookingId - The booking being checked out
+ * @param args.assetIds - The pools on its questions
+ * @returns assetId -> source key -> free units; empty when the booking is
+ *   not found
+ */
+async function loadCheckoutFreeBySource(args: {
+  organizationId: string;
+  bookingId: string;
+  assetIds: string[];
+}): Promise<Map<string, Map<string, number>>> {
+  const booking = await db.booking.findFirst({
+    where: { id: args.bookingId, organizationId: args.organizationId },
+    select: { from: true, to: true },
+  });
+  if (!booking) return new Map();
+  const free = await computeFreeBySourceForPools(db, {
+    organizationId: args.organizationId,
+    assetIds: args.assetIds,
+    window: { from: booking.from, to: booking.to },
+    excludeBookingId: args.bookingId,
+  });
+  return new Map(
+    [...free].map(([assetId, sources]) => [
+      assetId,
+      new Map(sources.map((source) => [sourceKey(source), source.free])),
+    ])
+  );
+}
+
+/**
+ * Free units at one source of a pool, from {@link loadCheckoutFreeBySource}.
+ * A source the read did not cover counts as unlimited, so the figure never
+ * blocks an option on its own: the units on hand still do.
+ *
+ * @param freeBySource - The free units read for the booking
+ * @param assetId - The pool
+ * @param locationId - The location, or null for Unplaced
+ */
+function freeAt(
+  freeBySource: Map<string, Map<string, number>>,
+  assetId: string,
+  locationId: string | null
+): number {
+  const free = freeBySource.get(assetId)?.get(
+    sourceKey({
+      kind: locationId === null ? "UNPLACED" : "LOCATION",
+      locationId,
+    })
+  );
+  return free ?? Number.POSITIVE_INFINITY;
 }
 
 /**

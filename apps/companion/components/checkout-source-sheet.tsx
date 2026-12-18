@@ -151,6 +151,7 @@ export function CheckoutSourceSheet({
                       style={[
                         styles.sourceRow,
                         selected && styles.sourceRowSelected,
+                        option.disabled && styles.sourceRowDisabled,
                       ]}
                       onPress={() => {
                         setAnswers((prev) => ({
@@ -161,10 +162,13 @@ export function CheckoutSourceSheet({
                           new Set(prev).add(question.sliceId)
                         );
                       }}
-                      disabled={isSubmitting}
+                      disabled={isSubmitting || option.disabled}
                       activeOpacity={0.7}
                       accessibilityRole="radio"
-                      accessibilityState={{ selected, disabled: isSubmitting }}
+                      accessibilityState={{
+                        selected,
+                        disabled: isSubmitting || !!option.disabled,
+                      }}
                       accessibilityLabel={checkoutSourceRowA11yLabel(
                         question.title,
                         option
@@ -276,6 +280,9 @@ const useStyles = createStyles((colors) => ({
     borderColor: colors.border,
     borderRadius: borderRadius.md,
     backgroundColor: colors.white,
+  },
+  sourceRowDisabled: {
+    opacity: 0.5,
   },
   sourceRowSelected: {
     borderColor: colors.primary,

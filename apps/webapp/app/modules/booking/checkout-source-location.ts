@@ -190,6 +190,13 @@ export type SourcePlacement = {
    * Drives the default.
    */
   left: number;
+  /**
+   * Units this booking can take from there: the smaller of what is on hand
+   * now (`left`) and what is free there over the booking's dates. Set on a
+   * check-out question only; an option below the slice's quantity is offered
+   * but cannot be picked.
+   */
+  available?: number;
 };
 
 /**
@@ -227,6 +234,12 @@ export type CheckoutSourceQuestion = {
   placements: SourcePlacement[];
   unplaced: number;
   /**
+   * Unplaced units this booking can take: the smaller of what the unplaced
+   * units have on hand now and what is free there over the booking's dates.
+   * Absent from an older server; read as unknown, never as 0.
+   */
+  unplacedAvailable?: number;
+  /**
    * The option to pre-select: the server's answer when nothing is picked. A
    * location id, null for Unplaced, or {@link ALLOCATION_SOURCE_FORM_VALUE}
    * ("as planned") for a slice that dispatches through its source rows.
@@ -251,7 +264,57 @@ export type CheckoutSourceQuestion = {
    * check-out and picks its sources then).
    */
   plannedSummary?: string;
+  /**
+   * The plan's units still to go out, one entry per source in the order an
+   * "as planned" check-out takes them: locations first, then Unplaced, then
+   * Needs a location. Lets a partial check-out name what its typed quantity
+   * takes ({@link plannedDispatchSummary}). Set alongside `plannedSummary`.
+   */
+  plannedPending?: PlannedPendingSource[];
 };
+
+/** One source of a plan with units still to go out. */
+export type PlannedPendingSource = {
+  /** The source's words, as the booking names it ("Demo Warehouse"). */
+  label: string;
+  /** Units planned from here that have not gone out yet. */
+  pending: number;
+};
+
+/**
+ * What an "as planned" check-out of `quantity` units takes, as one line
+ * ("Unplaced 2"): the plan's pending units in dispatch order, as far as the
+ * quantity reaches. Falls back to the whole plan (`plannedSummary`) when no
+ * quantity is given, when the pending list is missing, or when the quantity
+ * is more than the plan has pending (the server then also re-sends released
+ * units, which this list does not name).
+ *
+ * @param question - The pool being asked about
+ * @returns The line, or `undefined` when the question names no plan
+ */
+export function plannedDispatchSummary(
+  question: Pick<
+    CheckoutSourceQuestion,
+    "plannedSummary" | "plannedPending" | "quantity"
+  >
+): string | undefined {
+  const { plannedPending, quantity } = question;
+  if (!plannedPending || quantity === undefined) {
+    return question.plannedSummary;
+  }
+  const totalPending = plannedPending.reduce((sum, p) => sum + p.pending, 0);
+  if (quantity > totalPending) return question.plannedSummary;
+  const taken: string[] = [];
+  let left = quantity;
+  for (const source of plannedPending) {
+    if (left <= 0) break;
+    const units = Math.min(source.pending, left);
+    if (units <= 0) continue;
+    taken.push(`${source.label} ${units}`);
+    left -= units;
+  }
+  return taken.length > 0 ? taken.join(" · ") : question.plannedSummary;
+}
 
 /**
  * Whether a check-out that picks nothing for this question would go out from
@@ -285,16 +348,36 @@ export function sourceUnitLabel(unitOfMeasure: string | null): string {
   return unitOfMeasure?.trim() || "units";
 }
 
+/** One option of a "From location" select. */
+export type CheckoutSourceOption = {
+  /** The form value: a location id, the unplaced sentinel, or "as planned". */
+  value: string;
+  /** The option's words, available units first. */
+  label: string;
+  /** What is away from there ("3 on a booking"), shown under the label. */
+  detail?: string;
+  /** True when the source cannot cover the slice's quantity. */
+  disabled?: boolean;
+};
+
 /**
  * The options a "From location" select offers for one pool: each manual
- * placement as "Camera Room · 60 pcs", with "· 10 in custody" and "· 20 on a
- * booking" when some of those units are out, then "Unplaced · 5 pcs" when the
- * pool has unplaced units. The same words as the location page's row and the
- * custody dialog. A question that defaults to "as planned" lists that option
- * first, naming the plan when the question carries one.
+ * placement, then "Unplaced" when the pool has unplaced units. A question
+ * that defaults to "as planned" lists that option first, naming what that
+ * plan sends out for the question's quantity when the question carries one.
+ *
+ * Each source leads with what this booking can take from there, the same
+ * figure a refusal names: "Demo Studio · 2 of 5 pcs available". A source
+ * that cannot cover the slice's quantity stays listed, so the operator sees
+ * why, but is disabled and says so ("…, not enough for 10"). What is away
+ * ("3 on a booking", "1 in custody") is the option's `detail`.
+ *
+ * A question from a server that sends no availability falls back to the
+ * placed count ("Camera Room · 60 pcs · 20 on a booking"), with nothing
+ * disabled.
  *
  * @param question - The pool being asked about
- * @returns `value` is the form value (a location id, or the unplaced sentinel)
+ * @returns The options, in display order
  */
 export function checkoutSourceOptions(
   question: Pick<
@@ -302,22 +385,67 @@ export function checkoutSourceOptions(
     "placements" | "unplaced" | "unitOfMeasure"
   > &
     Partial<
-      Pick<CheckoutSourceQuestion, "defaultLocationId" | "plannedSummary">
+      Pick<
+        CheckoutSourceQuestion,
+        | "defaultLocationId"
+        | "plannedSummary"
+        | "unplacedAvailable"
+        | "quantity"
+        | "plannedPending"
+      >
     >
-): Array<{ value: string; label: string }> {
+): CheckoutSourceOption[] {
   const unit = sourceUnitLabel(question.unitOfMeasure);
-  const options = question.placements.map((placement) => {
-    let label = `${placement.name} · ${placement.placed} ${unit}`;
-    if (placement.inCustody > 0)
-      label += ` · ${placement.inCustody} in custody`;
-    if (placement.onBooking > 0)
-      label += ` · ${placement.onBooking} on a booking`;
-    return { value: placement.locationId, label };
-  });
+  /** The label and state for a source with `available` of `total` units. */
+  const sourceOption = (
+    name: string,
+    total: number,
+    available: number | undefined,
+    away: string[]
+  ): Omit<CheckoutSourceOption, "value"> => {
+    if (available === undefined) {
+      return {
+        label: [`${name} · ${total} ${unit}`, ...away].join(" · "),
+      };
+    }
+    const short =
+      question.quantity !== undefined && available < question.quantity;
+    return {
+      label:
+        `${name} · ${available} of ${total} ${unit} available` +
+        (short ? `, not enough for ${question.quantity}` : ""),
+      ...(away.length > 0 ? { detail: away.join(" · ") } : {}),
+      ...(short ? { disabled: true } : {}),
+    };
+  };
+
+  const options: CheckoutSourceOption[] = question.placements.map(
+    (placement) => {
+      const away: string[] = [];
+      if (placement.inCustody > 0)
+        away.push(`${placement.inCustody} in custody`);
+      if (placement.onBooking > 0)
+        away.push(`${placement.onBooking} on a booking`);
+      return {
+        value: placement.locationId,
+        ...sourceOption(
+          placement.name,
+          placement.placed,
+          placement.available,
+          away
+        ),
+      };
+    }
+  );
   if (question.unplaced > 0) {
     options.push({
       value: UNPLACED_SOURCE_FORM_VALUE,
-      label: `Unplaced · ${question.unplaced} ${unit}`,
+      ...sourceOption(
+        "Unplaced",
+        question.unplaced,
+        question.unplacedAvailable,
+        []
+      ),
     });
   }
   // A slice that defaults to its plan needs that plan as an option to select,
@@ -325,7 +453,9 @@ export function checkoutSourceOptions(
   if (question.defaultLocationId === ALLOCATION_SOURCE_FORM_VALUE) {
     options.unshift({
       value: ALLOCATION_SOURCE_FORM_VALUE,
-      label: asPlannedLabel(question.plannedSummary),
+      // Names what this check-out takes, so a partial one reads "Unplaced 2",
+      // not the whole plan.
+      label: asPlannedLabel(plannedDispatchSummary(question)),
     });
   }
   return options;
@@ -796,4 +926,20 @@ export function placementSourcesForShares({
     locationId,
     quantity,
   }));
+}
+
+/**
+ * Units a row of a partial check-out sends out now: the typed amount when it is a whole
+ * number of at least 1, else the row's remaining units, so an empty or
+ * half-typed field never marks every source as too small.
+ *
+ * @param typed - The row's quantity field
+ * @param remaining - Units of the slice still to go out
+ */
+export function unitsLeavingNow(
+  typed: string | number,
+  remaining: number
+): number {
+  const n = Number(typed);
+  return Number.isInteger(n) && n >= 1 ? n : remaining;
 }

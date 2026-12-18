@@ -155,3 +155,64 @@ describe("asPlannedHint", () => {
     ).toBeNull();
   });
 });
+
+describe("CheckoutSourceSelect against the units leaving", () => {
+  /** Studio can give 3 for this booking, Camera Room 60. */
+  const question = {
+    ...plannedQuestion,
+    placements: [
+      { ...plannedQuestion.placements[0], available: 60 },
+      { ...plannedQuestion.placements[1], available: 3 },
+    ],
+    unplacedAvailable: 20,
+  };
+
+  it("disables a location that cannot cover the whole slice", () => {
+    render(<CheckoutSourceSelect question={question} fieldKey="ba-1" />);
+    fireEvent.click(getTrigger());
+
+    expect(
+      screen.getByRole("option", {
+        name: "Studio · 3 of 40 units available, not enough for 15",
+      })
+    ).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("measures against the units typed for a partial check-out", () => {
+    render(
+      <CheckoutSourceSelect question={question} fieldKey="ba-1" quantity={2} />
+    );
+    fireEvent.click(getTrigger());
+
+    const studio = screen.getByRole("option", {
+      name: "Studio · 3 of 40 units available",
+    });
+    expect(studio).not.toHaveAttribute("aria-disabled");
+  });
+
+  it('names what "As planned" takes for the units typed', () => {
+    render(
+      <CheckoutSourceSelect
+        question={{
+          ...question,
+          plannedPending: [
+            { label: "Studio", pending: 8 },
+            { label: "Unplaced", pending: 7 },
+          ],
+        }}
+        fieldKey="ba-1"
+        quantity={10}
+      />
+    );
+
+    expect(
+      screen.getByText(
+        "Planned: Studio 8 · Unplaced 7. The 10 going out now: Studio 8 · Unplaced 2. These units go out by that plan; pick a location to take them from it instead."
+      )
+    ).toBeInTheDocument();
+    fireEvent.click(getTrigger());
+    expect(
+      screen.getByRole("option", { name: "As planned: Studio 8 · Unplaced 2" })
+    ).toBeInTheDocument();
+  });
+});

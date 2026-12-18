@@ -29,6 +29,8 @@ import {
   recordCheckoutSourceLocations,
 } from "./checkout-source-location.server";
 import { dispatchUnits } from "./sources/booking-sources.server";
+import { computeFreeBySourceForPools } from "./sources/capacity.server";
+import type * as CapacityModule from "./sources/capacity.server";
 
 // why: the module imports `db` for its read-only loaders. The transaction
 // functions only ever use the client they are handed; the question loader
@@ -40,6 +42,15 @@ vi.mock("~/database/db.server", () => ({ db: {} }));
 // dispatch hands converted slices to.
 vi.mock("./sources/booking-sources.server", () => ({
   dispatchUnits: vi.fn(),
+}));
+
+// why: free units per source over the booking's dates come from the
+// capacity reader, which has its own suite and makes reads this file does not
+// stage. A case that needs figures sets them; the default (no figures) leaves
+// each option bounded by the units on hand.
+vi.mock("./sources/capacity.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof CapacityModule>()),
+  computeFreeBySourceForPools: vi.fn(() => Promise.resolve(new Map())),
 }));
 
 const ORG = "org-1";
@@ -689,6 +700,7 @@ describe("getCheckoutSourceQuestions for slices with planned sources", () => {
       locationId: string | null;
       quantity: number;
       releasedQuantity?: number;
+      outQuantity?: number;
     }>,
     mode: "AUTO" | "LEGACY" = "AUTO"
   ) {
@@ -753,8 +765,64 @@ describe("getCheckoutSourceQuestions for slices with planned sources", () => {
       },
       custody: { findMany: vi.fn(() => resolved([])) },
       consumptionLog: { findMany: vi.fn(() => resolved([])) },
+      booking: {
+        findFirst: vi.fn(() =>
+          resolved({
+            from: new Date("2026-12-18T09:00:00.000Z"),
+            to: new Date("2026-12-18T17:00:00.000Z"),
+          })
+        ),
+      },
     });
   }
+
+  it("offers each source with what this booking can take: on hand now, capped by what is free over its dates", async () => {
+    stageConverted([{ kind: "UNPLACED", locationId: null, quantity: 15 }]);
+    // Studio has 40 on hand but only 12 free over the booking's dates.
+    vi.mocked(computeFreeBySourceForPools).mockResolvedValueOnce(
+      new Map([
+        [
+          "pool-1",
+          [
+            {
+              kind: "LOCATION",
+              locationId: "loc-camera",
+              free: 60,
+              createdOrder: 0,
+            },
+            {
+              kind: "LOCATION",
+              locationId: "loc-studio",
+              free: 12,
+              createdOrder: 1,
+            },
+            { kind: "UNPLACED", locationId: null, free: 20, createdOrder: -1 },
+          ],
+        ],
+      ])
+    );
+
+    const [question] = await getCheckoutSourceQuestions({
+      organizationId: ORG,
+      bookingId: "booking-1",
+    });
+
+    expect(
+      question.placements.map((p) => [p.name, p.left, p.available])
+    ).toEqual([
+      ["Camera Room", 60, 60],
+      ["Studio", 40, 12],
+    ]);
+    expect(question.unplacedAvailable).toBe(20);
+    expect(vi.mocked(computeFreeBySourceForPools)).toHaveBeenCalledWith(
+      db,
+      expect.objectContaining({
+        organizationId: ORG,
+        assetIds: ["pool-1"],
+        excludeBookingId: "booking-1",
+      })
+    );
+  });
 
   it('defaults a split plan to "as planned"', async () => {
     stageConverted([
@@ -788,6 +856,34 @@ describe("getCheckoutSourceQuestions for slices with planned sources", () => {
     });
 
     expect(question.plannedSummary).toBe("Studio 8 · Unplaced 7");
+  });
+
+  it("lists the plan's pending units in the order a check-out takes them", async () => {
+    // Rows arrive by id; Unplaced was planned first, but a check-out takes
+    // location rows before Unplaced, and units already out are not pending.
+    stageConverted([
+      { kind: "UNPLACED", locationId: null, quantity: 7 },
+      {
+        kind: "LOCATION",
+        locationId: "loc-studio",
+        quantity: 8,
+        outQuantity: 3,
+      },
+    ]);
+
+    const [question] = await getCheckoutSourceQuestions({
+      organizationId: ORG,
+      bookingId: "booking-1",
+      withPlannedSummary: true,
+    });
+
+    expect(question.plannedPending).toEqual([
+      { label: "Studio", pending: 5 },
+      { label: "Unplaced", pending: 7 },
+    ]);
+    expect(db.bookingAssetSource.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ orderBy: { id: "asc" } })
+    );
   });
 
   it("names units on Needs a location in the plan", async () => {

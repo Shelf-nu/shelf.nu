@@ -27,6 +27,7 @@ import {
   getMobileUserContext,
 } from "~/modules/api/mobile-auth.server";
 import type * as BookingServiceServer from "~/modules/booking/service.server";
+import type * as CapacityModule from "~/modules/booking/sources/capacity.server";
 
 import { loader } from "~/routes/api+/mobile+/bookings.$bookingId";
 
@@ -135,6 +136,17 @@ vi.mock("~/modules/booking/service.server", async () => {
       .mockResolvedValue({ checkedInAssetIds: [], partialCheckinDetails: {} }),
   };
 });
+
+// why: the free-units read behind each option's "N of T available" walks
+// every overlapping booking's holds, a suite of its own (capacity.server).
+// No figures leaves each option bounded by the units on hand.
+vi.mock(
+  "~/modules/booking/sources/capacity.server",
+  async (importOriginal) => ({
+    ...(await importOriginal<typeof CapacityModule>()),
+    computeFreeBySourceForPools: vi.fn(() => Promise.resolve(new Map())),
+  })
+);
 
 // why: booking settings + permission checks are unrelated to the
 // source-location fields under test - stub them to fixed values.

@@ -51,6 +51,8 @@ export type SourcePickerOption = {
   label: string;
   /** Smaller line under the label, e.g. "4 pcs · 1 in custody". */
   hint?: string;
+  /** Listed but not choosable; the hint says why. */
+  disabled?: boolean;
 };
 
 /**
@@ -207,6 +209,12 @@ export function releaseSourceQuantity(
  * default is "As planned" (a slice with sources planned) lists that row
  * first, with the plan ("Camera Room 6 · Studio 4") as its hint, the same
  * choice the web check-out select offers.
+ *
+ * Each source's hint leads with what this booking can take from there, the
+ * web's words: "2 of 5 pcs available · 3 on a booking". A source that cannot
+ * cover the slice's quantity stays listed but is disabled, and its hint ends
+ * "not enough for 10". From a server that sends no availability the hint is
+ * the placed count and nothing is disabled.
  */
 export function checkoutSourceOptions(
   question: CheckoutSourceQuestion
@@ -219,19 +227,48 @@ export function checkoutSourceOptions(
       ...(question.plannedSummary ? { hint: question.plannedSummary } : {}),
     });
   }
-  const placementRows = question.placements.map((placement) => ({
-    value: placement.locationId,
-    label: placement.name,
-    hint: sourceHint(placement, question.unitOfMeasure),
-  }));
-  rows.push(...placementRows);
+  const unit = question.unitOfMeasure;
+  /** The hint and state for a source holding `total` with `available` free. */
+  const sourceRow = (
+    total: number,
+    available: number | undefined,
+    away: string[],
+    fallbackHint: string
+  ): Pick<SourcePickerOption, "hint" | "disabled"> => {
+    if (available === undefined) return { hint: fallbackHint };
+    const short = available < question.quantity;
+    const totalText = formatQuantity(total, unit) ?? String(total);
+    return {
+      hint: [
+        `${available} of ${totalText} available`,
+        ...away,
+        ...(short ? [`not enough for ${question.quantity}`] : []),
+      ].join(" · "),
+      ...(short ? { disabled: true } : {}),
+    };
+  };
+  for (const placement of question.placements) {
+    rows.push({
+      value: placement.locationId,
+      label: placement.name,
+      ...sourceRow(
+        placement.placed,
+        placement.available,
+        sourceCommitmentParts(placement),
+        sourceHint(placement, unit)
+      ),
+    });
+  }
   if (question.unplaced > 0) {
     rows.push({
       value: UNPLACED_SOURCE,
       label: "Unplaced",
-      hint:
-        formatQuantity(question.unplaced, question.unitOfMeasure) ??
-        String(question.unplaced),
+      ...sourceRow(
+        question.unplaced,
+        question.unplacedAvailable,
+        [],
+        formatQuantity(question.unplaced, unit) ?? String(question.unplaced)
+      ),
     });
   }
   return rows;

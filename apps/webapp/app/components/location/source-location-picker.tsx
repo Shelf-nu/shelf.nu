@@ -11,6 +11,10 @@
  * focus, and Enter or Space picks the focused option. Hovering an option
  * focuses it, so the highlight, the focus and the key that picks always agree.
  *
+ * An option can carry a second line (`detail`) and be `disabled`: it stays in
+ * the list, focusable and read out as unavailable, so the operator learns why
+ * it cannot be chosen, but neither a click nor a key picks it.
+ *
  * @see {@link file://../assets/custody-source-select.tsx}
  * @see {@link file://../booking/checkout-source-select.tsx}
  */
@@ -28,7 +32,14 @@ import { handleActivationKeyPress } from "~/utils/keyboard";
 import { tw } from "~/utils/tw";
 
 /** One choice: the value posted for it and the words shown for it. */
-export type SourceLocationPickerOption = { value: string; label: string };
+export type SourceLocationPickerOption = {
+  value: string;
+  label: string;
+  /** A smaller second line under the label. */
+  detail?: string;
+  /** Listed but not choosable; the label should say why. */
+  disabled?: boolean;
+};
 
 /** Props for {@link SourceLocationPicker}. */
 export type SourceLocationPickerProps = {
@@ -81,7 +92,9 @@ export function SourceLocationPicker({
 
   const selected = options.find((option) => option.value === value) ?? null;
 
-  const choose = (next: string) => {
+  const choose = (option: SourceLocationPickerOption) => {
+    if (option.disabled) return;
+    const next = option.value;
     onChange(next);
     setOpen(false);
     triggerRef.current?.focus();
@@ -146,7 +159,11 @@ export function SourceLocationPicker({
         <PopoverContent
           align="start"
           sideOffset={4}
-          className="z-[999999] max-h-[280px] w-[var(--radix-popover-trigger-width)] overflow-auto rounded-md border border-gray-200 bg-white shadow-md"
+          // At least as wide as the trigger, and ideally 22rem so an option's
+          // "N of T available, not enough for Q" label reads on one or two
+          // lines; never wider than the viewport. Trigger sits in narrow
+          // cells (the scanner drawer), so its width alone is too thin.
+          className="z-[999999] max-h-[280px] w-[max(var(--radix-popover-trigger-width),min(22rem,calc(100vw_-_2rem)))] overflow-auto rounded-md border border-gray-200 bg-white shadow-md"
           onKeyDown={handleKeyDown}
           // A modal dialog around the picker (the check-out confirmation, the
           // custody dialogs) mounts `react-remove-scroll`, which cancels any
@@ -179,22 +196,34 @@ export function SourceLocationPicker({
                   }}
                   role="option"
                   aria-selected={isSelected}
+                  aria-disabled={option.disabled ? true : undefined}
                   tabIndex={0}
                   className={tw(
-                    "cursor-pointer px-4 py-2 text-sm text-gray-700 hover:bg-gray-50",
+                    "px-4 py-2 text-sm",
+                    option.disabled
+                      ? "cursor-not-allowed text-gray-400"
+                      : "cursor-pointer text-gray-700 hover:bg-gray-50",
                     index === highlightedIndex && "bg-gray-50",
                     isSelected && "font-medium"
                   )}
-                  onClick={() => choose(option.value)}
+                  onClick={() => choose(option)}
                   onMouseEnter={() =>
                     itemRefs.current[index]?.focus({ preventScroll: true })
                   }
                   onFocus={() => setHighlightedIndex(index)}
-                  onKeyDown={handleActivationKeyPress(() =>
-                    choose(option.value)
-                  )}
+                  onKeyDown={handleActivationKeyPress(() => choose(option))}
                 >
-                  {option.label}
+                  <span className="block">{option.label}</span>
+                  {option.detail ? (
+                    <span
+                      className={tw(
+                        "block text-xs",
+                        option.disabled ? "text-gray-400" : "text-gray-500"
+                      )}
+                    >
+                      {option.detail}
+                    </span>
+                  ) : null}
                 </li>
               );
             })}

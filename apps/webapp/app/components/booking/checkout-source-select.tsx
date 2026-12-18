@@ -34,6 +34,7 @@ import type { CheckoutSourceQuestion } from "~/modules/booking/checkout-source-l
 import {
   ALLOCATION_SOURCE_FORM_VALUE,
   checkoutSourceOptions,
+  plannedDispatchSummary,
   sourceLocationFieldName,
   sourceUnitLabel,
   UNPLACED_SOURCE_FORM_VALUE,
@@ -74,6 +75,12 @@ type CheckoutSourceSelectProps = {
    * hidden input posts), for a surface whose checks depend on the source.
    */
   onPick?: (value: string) => void;
+  /**
+   * Units leaving in this check-out, when it sends part of the slice (the
+   * scanner drawer, the bulk partial check-out). A source that cannot cover
+   * them is disabled; defaults to the slice's whole quantity.
+   */
+  quantity?: number;
 };
 
 /**
@@ -90,10 +97,14 @@ export function CheckoutSourceSelect({
   variant = "titled",
   className,
   onPick,
+  quantity,
 }: CheckoutSourceSelectProps) {
   const id = useId();
   const hintId = `${id}-hint`;
-  const options = checkoutSourceOptions(question);
+  const options = checkoutSourceOptions({
+    ...question,
+    quantity: quantity ?? question.quantity,
+  });
   /** The pre-selected option: what the server records if nothing is posted. */
   const [value, setValue] = useState(
     question.defaultLocationId ?? UNPLACED_SOURCE_FORM_VALUE
@@ -103,7 +114,9 @@ export function CheckoutSourceSelect({
   const isInline = variant === "inline";
   /** The plan hint describes "As planned" only while it is the live choice. */
   const hint =
-    value === ALLOCATION_SOURCE_FORM_VALUE ? asPlannedHint(question) : null;
+    value === ALLOCATION_SOURCE_FORM_VALUE
+      ? asPlannedHint({ ...question, quantity: quantity ?? question.quantity })
+      : null;
 
   return (
     <div
@@ -165,7 +178,12 @@ export function CheckoutSourceSelect({
       {hint ? (
         <p
           id={hintId}
-          className={tw("text-xs text-gray-600", isInline && "basis-full")}
+          // The scanner drawers render this inside a `Td`, whose
+          // `whitespace-nowrap` would run the hint past its card.
+          className={tw(
+            "whitespace-normal text-xs text-gray-600",
+            isInline && "basis-full"
+          )}
         >
           {hint}
         </p>
@@ -176,17 +194,29 @@ export function CheckoutSourceSelect({
 
 /**
  * The line under a select that pre-selects "As planned": it names the stored
- * plan and says that leaving the option alone sends the units out by it.
- * Nothing for any other default.
+ * plan and says that leaving the option alone sends the units out by it. On a
+ * partial check-out (`quantity` below the plan's pending units) it also names
+ * which of the planned units go out now. Nothing for any other default.
  *
- * @param question - The pool being asked about
+ * @param question - The pool being asked about, `quantity` being the units
+ *   leaving now
  * @returns The hint, or `null`
  */
 export function asPlannedHint(
-  question: Pick<CheckoutSourceQuestion, "defaultLocationId" | "plannedSummary">
+  question: Pick<
+    CheckoutSourceQuestion,
+    "defaultLocationId" | "plannedSummary" | "plannedPending"
+  > &
+    Partial<Pick<CheckoutSourceQuestion, "quantity">>
 ): string | null {
   if (question.defaultLocationId !== ALLOCATION_SOURCE_FORM_VALUE) return null;
-  return question.plannedSummary
-    ? `Planned: ${question.plannedSummary}. These units go out by that plan; pick a location to take them from it instead.`
-    : "Shelf picks the locations with room for these units. Pick a location to take them from it instead.";
+  if (!question.plannedSummary) {
+    return "Shelf picks the locations with room for these units. Pick a location to take them from it instead.";
+  }
+  const now = plannedDispatchSummary(question);
+  const leaving =
+    now && now !== question.plannedSummary
+      ? ` The ${question.quantity} going out now: ${now}.`
+      : "";
+  return `Planned: ${question.plannedSummary}.${leaving} These units go out by that plan; pick a location to take them from it instead.`;
 }

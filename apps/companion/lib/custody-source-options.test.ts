@@ -268,6 +268,46 @@ test("check-out rows list each location, then Unplaced when there are unplaced u
   );
 });
 
+test("check-out rows lead with what the booking can take and disable a source that cannot cover it", () => {
+  const rows = checkoutSourceOptions(
+    question({
+      quantity: 10,
+      unitOfMeasure: "pcs",
+      placements: [
+        {
+          locationId: "wh",
+          name: "Demo Warehouse",
+          placed: 8,
+          inCustody: 0,
+          onBooking: 0,
+          left: 8,
+          available: 8,
+        },
+        {
+          locationId: "st",
+          name: "Demo Studio",
+          placed: 5,
+          inCustody: 0,
+          onBooking: 3,
+          left: 2,
+          available: 2,
+        },
+      ],
+      unplaced: 12,
+      unplacedAvailable: 12,
+    })
+  );
+
+  assert.deepEqual(
+    rows.map((row) => [row.value, row.hint, row.disabled ?? false]),
+    [
+      ["wh", "8 of 8 pcs available · not enough for 10", true],
+      ["st", "2 of 5 pcs available · 3 on a booking · not enough for 10", true],
+      [UNPLACED_SOURCE, "12 of 12 pcs available", false],
+    ]
+  );
+});
+
 test("check-out default follows the server; a null default means Unplaced", () => {
   assert.equal(defaultCheckoutSource(question()), "cam");
   // Every location empty, unplaced units left: the server says null = Unplaced.
