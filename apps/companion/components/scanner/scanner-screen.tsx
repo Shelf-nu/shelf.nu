@@ -2093,6 +2093,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     quantityEditQrId === null &&
     sourcePrompt === null;
 
+  /** Workspace and action: a code typed in one never runs in another. */
+  const hardwareScanScope = `${currentOrg?.id ?? ""}:${action}`;
+
   const hardwareScans = useHardwareScanQueue({
     active: hardwareScanActive,
     canScan: canTakeHardwareScan,
@@ -3386,7 +3389,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         // A cleared result card: take focus back for the next scan.
         reclaimKey={scanResult === null}
         // A code typed before a workspace or action switch never runs after.
-        resetKey={`${currentOrg?.id ?? ""}:${action}`}
+        resetKey={hardwareScanScope}
       />
       {isFocused && !isPaused && (
         <CameraView
@@ -3812,6 +3815,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               // type the label into the units field.
               focusOnOpen={!qtyPrompt.fromHardware}
               onHardwareScan={hardwareScans.push}
+              hardwareScanScope={hardwareScanScope}
               onSubmit={handleQtyPromptSubmit}
               onClose={() => setQtyPrompt(null)}
             />
@@ -3843,6 +3847,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         unitOfMeasure={quantityEditItem?.quantity?.unitOfMeasure}
         confirmLabel="Set"
         onHardwareScan={hardwareScans.push}
+        hardwareScanScope={hardwareScanScope}
         onSubmit={(quantity) => {
           if (quantityEditQrId) setRowQuantity(quantityEditQrId, quantity);
           setQuantityEditQrId(null);

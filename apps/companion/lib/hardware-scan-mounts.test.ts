@@ -55,6 +55,8 @@ describe("hardware scan catchers on the scan screens", () => {
         assert.ok(sheets.length > 0);
         for (const sheet of sheets) {
           assert.match(sheet, /onHardwareScan=\{hardwareScans\.push\}/);
+          // A switch must reach the sheet's catcher too, before it unmounts.
+          assert.match(sheet, /hardwareScanScope=\{/);
         }
       });
     });
@@ -66,6 +68,10 @@ describe("QuantityInputSheet", () => {
 
   it("focuses its field on open only when asked to", () => {
     assert.match(source, /if \(focusOnOpen\) inputRef\.current\?\.focus\(\)/);
+  });
+
+  it("drops a code still settling in the sheet when the scope changes", () => {
+    assert.match(source, /resetKey=\{hardwareScanScope\}/);
   });
 
   it("catches hardware scans inside the sheet when given a queue", () => {

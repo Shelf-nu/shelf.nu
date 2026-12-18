@@ -2088,6 +2088,7 @@ function AuditScannerContent() {
         // type the label into the count field.
         focusOnOpen={!countFromHardware}
         onHardwareScan={hardwareScans.push}
+        hardwareScanScope={currentOrg?.id ?? ""}
         onSubmit={handleCountSubmit}
         onClose={handleCountClose}
       />

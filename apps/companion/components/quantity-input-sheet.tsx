@@ -140,6 +140,12 @@ type Props = {
    */
   onHardwareScan?: (code: string) => void;
   /**
+   * The scan screen's scope (workspace, and action on the Scan tab). When it
+   * changes, a code still being typed into the sheet is dropped, so a code
+   * typed before a switch never runs after it, even if the sheet then closes.
+   */
+  hardwareScanScope?: string;
+  /**
    * Called with the validated quantity when the user confirms, plus the
    * secondary value when a `secondary` field is configured. The caller
    * performs the request with the sheet still open and closes it only once
@@ -181,6 +187,7 @@ export function QuantityInputSheet({
   isSubmitting = false,
   focusOnOpen = true,
   onHardwareScan,
+  hardwareScanScope,
   onSubmit,
   onClose,
 }: Props) {
@@ -321,6 +328,7 @@ export function QuantityInputSheet({
           active={visible && !isSubmitting}
           onCode={onHardwareScan}
           reclaimKey={shownCount}
+          resetKey={hardwareScanScope}
         />
       ) : null}
       <SafeAreaView
