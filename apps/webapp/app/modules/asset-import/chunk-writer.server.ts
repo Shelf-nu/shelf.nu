@@ -5,10 +5,11 @@
  * `ASSET_IMPORT_CHUNK_SIZE` rows) in a single transaction, with one batch
  * statement per table. Each row ends up exactly as `createAsset` would leave
  * it: the asset with its sequential id, a QR code, tags, placement, kit pivot,
- * direct custody (with its `CUSTODY_ASSIGNED` event and, for a pool, its
- * `CHECKOUT` log), custom field values, barcodes, one `ASSET_CREATED` event and,
- * for a placed row, one `ASSET_LOCATION_CHANGED` event from no location plus,
- * after the commit, its line on the location's Activity tab.
+ * a pool's starting stock on the stock ledger, direct custody (with its
+ * `CUSTODY_ASSIGNED` event and, for a pool, its `CHECKOUT` log), custom field
+ * values, barcodes, one `ASSET_CREATED` event and, for a placed row, one
+ * `ASSET_LOCATION_CHANGED` event from no location plus, after the commit, its
+ * line on the location's Activity tab.
  * Kit custody is not written here: the FINALIZE step assigns it per kit.
  *
  * The first statement advances `AssetImport.processedRows` guarded on the
@@ -44,6 +45,8 @@ import { getAssetModelsDefaults } from "~/modules/asset-model/defaults.server";
 import { resolveImportedAssetModel } from "~/modules/asset-model/service.server";
 import { BARCODE_IMPORT_COLUMNS } from "~/modules/barcode/service.server";
 import { normalizeBarcodeValue } from "~/modules/barcode/validation";
+import { emptyStockState } from "~/modules/consumption-log/stock-ledger";
+import { recordStockChanges } from "~/modules/consumption-log/stock-ledger.server";
 import { custodyOnCreateRecords } from "~/modules/custody/custody-on-create";
 import type { AssetLocationMove } from "~/modules/location-note/service.server";
 import {
@@ -945,6 +948,30 @@ export async function writeImportChunk({
               kitId: p.kitId!,
               organizationId,
               quantity: poolQuantity(p),
+            })),
+          });
+        }
+
+        // The stock each quantity-tracked row starts with, where it landed:
+        // the INITIAL ledger rows `createAsset` writes, so the pool's ledger
+        // sums to its live stock from the start.
+        const pools = prepared.filter(
+          (p) => p.type === AssetType.QUANTITY_TRACKED && p.quantity
+        );
+        if (pools.length > 0) {
+          await recordStockChanges(tx, {
+            organizationId,
+            userId,
+            changes: pools.map((p) => ({
+              assetId: p.row.assetId,
+              before: emptyStockState(),
+              events: [
+                {
+                  category: "INITIAL" as const,
+                  change: poolQuantity(p),
+                  locationId: p.locationId ?? null,
+                },
+              ],
             })),
           });
         }
