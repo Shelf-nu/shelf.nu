@@ -126,6 +126,12 @@ type Props = {
    */
   isSubmitting?: boolean;
   /**
+   * Focuses the units field once the sheet is shown (default true). Off when
+   * a scan opened the sheet and a hardware scanner is typing: its next
+   * trigger press would type the label into the units field.
+   */
+  focusOnOpen?: boolean;
+  /**
    * Called with the validated quantity when the user confirms, plus the
    * secondary value when a `secondary` field is configured. The caller
    * performs the request with the sheet still open and closes it only once
@@ -165,6 +171,7 @@ export function QuantityInputSheet({
   confirmLabel,
   destructive,
   isSubmitting = false,
+  focusOnOpen = true,
   onSubmit,
   onClose,
 }: Props) {
@@ -291,7 +298,9 @@ export function QuantityInputSheet({
       // why: imperative focus once the sheet has actually presented — an
       // autoFocus prop fires before the modal animation and misses the
       // keyboard (and jsx-a11y/no-autofocus flags it).
-      onShow={() => inputRef.current?.focus()}
+      onShow={() => {
+        if (focusOnOpen) inputRef.current?.focus();
+      }}
     >
       <SafeAreaView
         style={[styles.container, sheetColumn]}

@@ -39,6 +39,8 @@ import {
   setScanSoundEnabled,
   playScanSound,
 } from "@/lib/scan-sound";
+import { setHardwareScannerEnabled } from "@/lib/hardware-scanner";
+import { useHardwareScannerEnabled } from "@/hooks/use-hardware-scanner";
 import {
   disconnectFromServer,
   getActiveServer,
@@ -78,6 +80,7 @@ export default function SettingsScreen() {
 
   const [startPage, setStartPageState] = useState<StartPage>("assets");
   const [scanSoundOn, setScanSoundOn] = useState(true);
+  const hardwareScannerOn = useHardwareScannerEnabled();
   const [isConnectVisible, setIsConnectVisible] = useState(false);
   const [showWorkspacePicker, setShowWorkspacePicker] = useState(false);
   const [isSwitchingServer, setIsSwitchingServer] = useState(false);
@@ -409,6 +412,39 @@ export default function SettingsScreen() {
               accessibilityRole="switch"
             />
           </View>
+          <View style={styles.separator} />
+          <View style={styles.settingRow}>
+            <View style={styles.settingLeft}>
+              <Ionicons
+                name="barcode-outline"
+                size={20}
+                color={colors.foreground}
+              />
+              <View style={styles.settingText}>
+                <Text style={styles.settingLabel}>Hardware scanner</Text>
+                <Text style={styles.settingHint}>
+                  Scans from a rugged device or Bluetooth scanner land without a
+                  tap. The camera starts paused.
+                </Text>
+              </View>
+            </View>
+            <Switch
+              value={hardwareScannerOn}
+              onValueChange={(value) => {
+                Haptics.selectionAsync();
+                void setHardwareScannerEnabled(value);
+              }}
+              trackColor={{
+                false: colors.borderLight,
+                true: colors.primary + "60",
+              }}
+              thumbColor={
+                hardwareScannerOn ? colors.primary : colors.mutedLight
+              }
+              accessibilityLabel="Toggle hardware scanner mode"
+              accessibilityRole="switch"
+            />
+          </View>
         </View>
       </View>
 
@@ -699,6 +735,10 @@ const useStyles = createStyles((colors, shadows) => ({
     fontSize: fontSize.base,
     color: colors.foreground,
     fontWeight: "500",
+    flexShrink: 1,
+  },
+  // The hint under a label wraps instead of pushing the switch off the card.
+  settingText: {
     flexShrink: 1,
   },
   settingHint: {
