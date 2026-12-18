@@ -1,21 +1,30 @@
 /**
  * Wrong-code limit for the second sign-in step.
  *
- * Five consecutive wrong codes lock code entry for 15 minutes, per user. The
- * counter lives in the database (`MfaCodeLock`), so it holds across browsers,
- * devices and server instances, and it is shared by authenticator codes and
- * backup codes. A correct code clears it.
+ * A user gets exactly 5 code checks per window. The 5th check also sets a
+ * 15 minute lock on code entry, so if that code is wrong the user is locked
+ * and a 6th check is refused. The counter lives in the database
+ * (`MfaCodeLock`), so it holds across browsers, devices and server instances,
+ * and it is shared by authenticator codes and backup codes.
  *
- * This module only counts and reports. Callers check `getCodeLock` before
- * validating a code, call `recordFailedCodeAttempt` after a wrong one and
- * `clearFailedCodeAttempts` after a right one.
+ * Caller contract: the attempt is counted BEFORE the code is verified, never
+ * after. Counting after a slow verification is check-then-act, and a burst of
+ * parallel guesses would all pass the check before the first failure landed.
+ *
+ * 1. `reserveCodeAttempt(userId)`; if `allowed` is false, refuse without
+ *    verifying anything.
+ * 2. Verify the code.
+ * 3. On a correct code call `clearFailedCodeAttempts(userId)` (this also
+ *    removes a lock set by the 5th reservation). On a wrong code do nothing.
+ *
+ * `getCodeLock` is a read-only view for showing "try again at".
  *
  * @see {@link file://./factors.server.ts}
  * @see {@link file://./backup-codes.server.ts}
  */
 import { db } from "~/database/db.server";
 
-/** Consecutive wrong entries that lock code entry. */
+/** Code checks allowed per window; the last one sets the lock. */
 export const MAX_FAILED_CODE_ATTEMPTS = 5;
 
 /** How long a lock lasts, in minutes. */
@@ -24,11 +33,17 @@ export const CODE_LOCK_MINUTES = 15;
 /** The lock state of a user. `lockedUntil` is `null` when not locked. */
 export type CodeLockState = { locked: boolean; lockedUntil: Date | null };
 
-const UNLOCKED: CodeLockState = { locked: false, lockedUntil: null };
+/** The result of reserving a code check. */
+export type CodeAttemptReservation = {
+  /** Whether the caller may verify a code now. */
+  allowed: boolean;
+  /** The lock end when one is set (also on the allowed 5th reservation). */
+  lockedUntil: Date | null;
+};
 
 /**
- * Reads whether code entry is locked for a user. A `lockedUntil` in the past
- * counts as unlocked.
+ * Reads whether code entry is locked for a user, without changing anything.
+ * A `lockedUntil` in the past counts as unlocked.
  *
  * @param userId - The user whose lock is read
  * @param now - The current time (injectable for tests)
@@ -45,36 +60,46 @@ export async function getCodeLock(
   if (row?.lockedUntil && row.lockedUntil > now) {
     return { locked: true, lockedUntil: row.lockedUntil };
   }
-  return UNLOCKED;
+  return { locked: false, lockedUntil: null };
 }
 
 /**
- * Records one wrong code and locks code entry when the limit is reached.
+ * Reserves one code check before the code is verified.
  *
- * Safe under parallel guesses: the increment is one atomic `upsert`, so each
- * request reads a distinct count and no failure is lost. Every statement is a
- * single conditional write; there is no read-then-write window.
+ * Boundary: reservations 1 to 5 are allowed and the 5th also sets the
+ * 15 minute lock; a 6th is refused. Under a parallel burst at most 5
+ * reservations come back allowed in total, because each request reads a
+ * distinct post-increment count from one atomic `upsert` and only counts 1 to
+ * 5 are allowed. A refused reservation never extends the lock.
  *
- * An expired lock starts the count again from the new failure. That reset is
- * a conditional `updateMany` that matches only rows whose `lockedUntil` has
- * passed, and it clears `lockedUntil` in the same write, so it happens once
- * per expired lock. A guesser cannot use it to dodge a lock: an active lock
- * (or a row with no lock yet) never matches, so the count only restarts after
- * the full 15 minutes have been served.
+ * An expired lock restarts the count: a conditional `updateMany` matches only
+ * rows whose `lockedUntil` has passed and clears it, so it runs once per
+ * expired lock and an active lock (or a row without one) never matches. That
+ * reset cannot be used to dodge a lock.
  *
- * @param userId - The user who entered a wrong code
+ * A lock that is already active is detected up front and refused without
+ * incrementing. A request that slips past that read in a race still
+ * increments, lands above 5 and is refused, so the limit does not depend on
+ * the read.
+ *
+ * @param userId - The user about to enter a code
  * @param now - The current time (injectable for tests)
- * @returns The lock state after this failure
+ * @returns Whether the check may proceed, and the lock end if one is set
  */
-export async function recordFailedCodeAttempt(
+export async function reserveCodeAttempt(
   userId: string,
   now: Date = new Date()
-): Promise<CodeLockState> {
+): Promise<CodeAttemptReservation> {
   // Restart the count for a lock that has expired (no-op otherwise).
   await db.mfaCodeLock.updateMany({
     where: { userId, lockedUntil: { lte: now } },
     data: { failedAttempts: 0, lockedUntil: null },
   });
+
+  const existing = await getCodeLock(userId, now);
+  if (existing.locked) {
+    return { allowed: false, lockedUntil: existing.lockedUntil };
+  }
 
   const { failedAttempts } = await db.mfaCodeLock.upsert({
     where: { userId },
@@ -83,26 +108,31 @@ export async function recordFailedCodeAttempt(
     select: { failedAttempts: true },
   });
 
-  if (failedAttempts < MAX_FAILED_CODE_ATTEMPTS) return UNLOCKED;
+  if (failedAttempts < MAX_FAILED_CODE_ATTEMPTS) {
+    return { allowed: true, lockedUntil: null };
+  }
 
+  if (failedAttempts > MAX_FAILED_CODE_ATTEMPTS) {
+    // Lost a race past the limit; report the lock another request set.
+    const lock = await getCodeLock(userId, now);
+    return { allowed: false, lockedUntil: lock.lockedUntil };
+  }
+
+  // The 5th reservation: allowed, and it sets the lock. Only one request
+  // reads exactly 5, so the lock is set once.
   const lockedUntil = new Date(now.getTime() + CODE_LOCK_MINUTES * 60_000);
-  // Set the lock only when none is active, so parallel guesses past the limit
-  // cannot keep pushing an existing lock further out.
-  const { count } = await db.mfaCodeLock.updateMany({
+  await db.mfaCodeLock.updateMany({
     where: {
       userId,
       OR: [{ lockedUntil: null }, { lockedUntil: { lte: now } }],
     },
     data: { lockedUntil },
   });
-  if (count === 1) return { locked: true, lockedUntil };
-
-  // Another request already set the lock; report its end time.
-  return getCodeLock(userId, now);
+  return { allowed: true, lockedUntil };
 }
 
 /**
- * Resets the wrong-code count after a correct code.
+ * Resets the count and removes any lock after a correct code.
  *
  * @param userId - The user whose counter is cleared
  */

@@ -10,11 +10,15 @@
  * user's authenticators after a code is used, sending notices, counting wrong
  * entries and ending sessions are the caller's job.
  *
+ * The hash is keyed with `SESSION_SECRET`, so rotating that secret
+ * invalidates every stored backup code; users must generate a new set.
+ *
  * @see {@link file://./attempts.server.ts} for the wrong-code limit
  */
 import { createHmac, randomInt } from "node:crypto";
 import { db } from "~/database/db.server";
 import { SESSION_SECRET } from "~/utils/env";
+import { ShelfError } from "~/utils/error";
 
 /** Number of codes in one set. */
 export const BACKUP_CODE_COUNT = 10;
@@ -61,24 +65,38 @@ function hashCode(code: string): string {
 
 /**
  * Creates a fresh set of backup codes, replacing any existing set.
- * The old set is deleted and the new one stored in a single transaction, so a
- * user never has two sets or none after a failure.
+ * The old set is deleted and the new one stored in a single `Serializable`
+ * transaction, so a user never has two sets or none: two concurrent
+ * generations cannot both succeed, and the loser fails with a `ShelfError`.
  *
  * @param userId - The user the codes belong to
  * @returns The plain codes (`XXXXX-XXXXX`); this is the only time they exist
- * @throws If the database write fails
+ * @throws {ShelfError} If the write fails, including a serialization conflict
+ * with a concurrent generation
  */
 export async function generateBackupCodes(userId: string): Promise<string[]> {
   const codes = new Set<string>();
   while (codes.size < BACKUP_CODE_COUNT) codes.add(randomCode());
   const plain = [...codes];
 
-  await db.$transaction(async (tx) => {
-    await tx.mfaBackupCode.deleteMany({ where: { userId } });
-    await tx.mfaBackupCode.createMany({
-      data: plain.map((code) => ({ userId, codeHash: hashCode(code) })),
+  try {
+    await db.$transaction(
+      async (tx) => {
+        await tx.mfaBackupCode.deleteMany({ where: { userId } });
+        await tx.mfaBackupCode.createMany({
+          data: plain.map((code) => ({ userId, codeHash: hashCode(code) })),
+        });
+      },
+      { isolationLevel: "Serializable" }
+    );
+  } catch (cause) {
+    throw new ShelfError({
+      cause,
+      message: "Could not create backup codes. Please try again.",
+      additionalData: { userId },
+      label: "Auth",
     });
-  });
+  }
 
   return plain.map(formatCode);
 }

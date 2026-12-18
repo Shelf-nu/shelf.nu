@@ -7,6 +7,7 @@
  * @see {@link file://./backup-codes.server.ts}
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ShelfError } from "~/utils/error";
 import {
   BACKUP_CODE_COUNT,
   clearBackupCodes,
@@ -42,8 +43,10 @@ const dbMocks = vi.hoisted(() => {
     mfaBackupCode: backupCode,
     // The callback form receives a transaction client; the same table serves.
     $transaction: vi.fn(
-      (fn: (tx: { mfaBackupCode: typeof backupCode }) => unknown) =>
-        Promise.resolve(fn({ mfaBackupCode: backupCode }))
+      (
+        fn: (tx: { mfaBackupCode: typeof backupCode }) => unknown,
+        _options?: unknown
+      ) => Promise.resolve(fn({ mfaBackupCode: backupCode }))
     ),
   };
 });
@@ -87,9 +90,17 @@ describe("generateBackupCodes", () => {
     expect(await consumeBackupCode("u1", newCodes[0])).toBe(true);
   });
 
-  it("replaces the set inside one transaction", async () => {
+  it("replaces the set inside one serializable transaction", async () => {
     await generateBackupCodes("u1");
     expect(dbMocks.$transaction).toHaveBeenCalledTimes(1);
+    expect(dbMocks.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      isolationLevel: "Serializable",
+    });
+  });
+
+  it("surfaces a serialization failure as a ShelfError", async () => {
+    dbMocks.$transaction.mockRejectedValueOnce(new Error("P2034"));
+    await expect(generateBackupCodes("u1")).rejects.toBeInstanceOf(ShelfError);
   });
 });
 
