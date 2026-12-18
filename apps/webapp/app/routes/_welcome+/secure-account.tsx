@@ -1,0 +1,97 @@
+/**
+ * Secure account: the optional "Protect your account" step shown once, right
+ * after onboarding, to a signed-in user who has no authenticator app yet.
+ *
+ * It reuses the enrollment flow of the Security tab (`EnrollAuthenticator`),
+ * which posts to that tab's action, so this route has no action of its own.
+ * Skipping, or finishing (including saving the backup codes), continues to
+ * `next`, the page onboarding was heading to. SSO users and users who already
+ * have an authenticator never see it.
+ *
+ * @see {@link file://./onboarding.tsx} the redirect that sends people here
+ * @see {@link file://./../_layout+/account-details.security.tsx} the action the enrollment posts to
+ */
+import { useState } from "react";
+import type { Prisma } from "@prisma/client";
+import type { LoaderFunctionArgs, MetaFunction } from "react-router";
+import { data, redirect, useLoaderData } from "react-router";
+import { EnrollAuthenticator } from "~/components/mfa/enroll-authenticator";
+import { Button } from "~/components/shared/button";
+import { hasVerifiedFactor } from "~/modules/auth/mfa/factors.server";
+import { getUserByID } from "~/modules/user/service.server";
+import { appendToMetaTitle } from "~/utils/append-to-meta-title";
+import { makeShelfError } from "~/utils/error";
+import {
+  error,
+  getCurrentSearchParams,
+  payload,
+  safeRedirect,
+} from "~/utils/http.server";
+
+export const meta: MetaFunction = () => [
+  { title: appendToMetaTitle("Protect your account") },
+];
+
+/**
+ * Sends SSO users and users who already have an authenticator on to `next`;
+ * everyone else gets the page.
+ *
+ * @param args.context - The load context holding the signed-in session
+ * @param args.request - The page request; `next` is the destination afterwards
+ * @returns `{ next }` with `next` already made safe (falls back to `/`), or a redirect to it
+ * @throws The error response when a lookup fails
+ */
+export async function loader({ context, request }: LoaderFunctionArgs) {
+  const { userId } = context.getSession();
+
+  try {
+    const next = safeRedirect(getCurrentSearchParams(request).get("next"), "/");
+
+    const user = await getUserByID(userId, {
+      select: { sso: true } satisfies Prisma.UserSelect,
+    });
+    // An identity provider owns sign-in security for SSO users.
+    if (user.sso) return redirect(next);
+
+    if (await hasVerifiedFactor(userId)) return redirect(next);
+
+    return payload({ next });
+  } catch (cause) {
+    const reason = makeShelfError(cause, { userId });
+    throw data(error(reason), { status: reason.status });
+  }
+}
+
+/** The step's page: the enrollment flow with a way out at every point. */
+export default function SecureAccount() {
+  const { next } = useLoaderData<typeof loader>();
+  const [done, setDone] = useState(false);
+
+  return (
+    <div className="px-6 py-10 md:px-12">
+      <h1 className="mb-2 text-[24px] font-semibold">Protect your account</h1>
+      <p className="mb-6 text-gray-600">
+        Add a second step to your sign-in. It takes about a minute, and you can
+        also do it later from your account settings.
+      </p>
+
+      {done ? (
+        <div className="flex flex-col items-start gap-3">
+          <p className="text-sm text-gray-700">
+            Your account is now protected with an authenticator app.
+          </p>
+          <Button to={next}>Continue</Button>
+        </div>
+      ) : (
+        <>
+          <EnrollAuthenticator onDone={() => setDone(true)} />
+          <div className="mt-6">
+            <Button to={next} variant="secondary">
+              Skip for now
+            </Button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

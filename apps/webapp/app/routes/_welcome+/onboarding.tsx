@@ -34,6 +34,7 @@ import {
   completeSignIn,
   MFA_CHALLENGE_PATH,
 } from "~/modules/auth/mfa/complete-sign-in.server";
+import { hasVerifiedFactor } from "~/modules/auth/mfa/factors.server";
 import {
   getAuthUserById,
   signInWithEmail,
@@ -59,7 +60,11 @@ import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import { getClientIpFromHeaders } from "~/utils/client-ip.server";
 import { setCookie } from "~/utils/cookies.server";
 import { ENABLE_PREMIUM_FEATURES, SMTP_FROM } from "~/utils/env";
-import { isZodValidationError, makeShelfError } from "~/utils/error";
+import {
+  isZodValidationError,
+  makeShelfError,
+  ShelfError,
+} from "~/utils/error";
 import { isFormProcessing } from "~/utils/form";
 import { getValidationErrors } from "~/utils/http";
 import {
@@ -69,6 +74,7 @@ import {
   getCurrentSearchParams,
   parseData,
 } from "~/utils/http.server";
+import { Logger } from "~/utils/logger";
 import { createStripeCustomer } from "~/utils/stripe.server";
 import { tw } from "~/utils/tw";
 import { resolveUserGreetingName } from "~/utils/user";
@@ -526,11 +532,37 @@ export async function action({ context, request }: ActionFunctionArgs) {
       headers.push(...(await clearSignupIntentHeaders()));
     }
 
-    // The cookies above go on this response either way: the code page does
-    // not set them.
-    return redirect(signInPending ? MFA_CHALLENGE_PATH : destination, {
-      headers,
-    });
+    // The cookies above go on this response whichever page follows: neither
+    // the code page nor the optional step sets them.
+    if (signInPending) {
+      return redirect(MFA_CHALLENGE_PATH, { headers });
+    }
+
+    // A fully signed-in, non-SSO user without an authenticator is offered the
+    // optional "Protect your account" step, which sends them on to
+    // `destination` when they finish or skip. A failing factor lookup (Supabase
+    // admin API) never blocks onboarding.
+    const offerSecureAccount =
+      !user.sso &&
+      !(await hasVerifiedFactor(user.id).catch((cause) => {
+        Logger.error(
+          new ShelfError({
+            cause,
+            message: "Failed to check two-factor status after onboarding",
+            additionalData: { userId },
+            label: "Auth",
+          })
+        );
+        // Treated as "has one" so the step is skipped.
+        return true;
+      }));
+
+    return redirect(
+      offerSecureAccount
+        ? `/secure-account?next=${encodeURIComponent(destination)}`
+        : destination,
+      { headers }
+    );
   } catch (cause) {
     const reason = makeShelfError(
       cause,

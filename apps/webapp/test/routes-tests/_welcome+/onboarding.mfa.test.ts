@@ -149,10 +149,55 @@ describe("onboarding action: two-factor authentication", () => {
     const { store, response } = await submitWithPassword();
 
     expect(response.status).toBe(302);
-    expect(response.headers.get("Location")).toBe(TEAM_TRIAL_DESTINATION);
+    // The optional "protect your account" step carries the destination along.
+    expect(response.headers.get("Location")).toBe(
+      `/secure-account?next=${encodeURIComponent(TEAM_TRIAL_DESTINATION)}`
+    );
     expect(store.get(authSessionKey)).toEqual(sessionAfterPassword);
     expect(store.has(pendingAuthSessionKey)).toBe(false);
     expect(createStripeCustomer).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers the optional authenticator step to a non-SSO user without one", async () => {
+    vi.mocked(hasVerifiedFactor).mockResolvedValue(false);
+
+    const { response } = await submitWithPassword();
+
+    expect(response.headers.get("Location")).toBe(
+      `/secure-account?next=${encodeURIComponent(TEAM_TRIAL_DESTINATION)}`
+    );
+    // The same cookies as the plain redirect: the intent cookie is consumed.
+    const intentCookie = response.headers
+      .getSetCookie()
+      .find((value) => value.startsWith("signup-intent="));
+    expect(intentCookie).toContain("Max-Age=0");
+  });
+
+  it("sends an SSO user straight to the destination", async () => {
+    vi.mocked(updateUser).mockResolvedValue({
+      ...USER,
+      sso: true,
+      customerId: null,
+    } as never);
+    vi.mocked(hasVerifiedFactor).mockResolvedValue(false);
+
+    const { response } = await submitWithPassword();
+
+    expect(response.headers.get("Location")).toBe(TEAM_TRIAL_DESTINATION);
+    // Only the sign-in's own check ran; the optional step asked nothing more.
+    expect(hasVerifiedFactor).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not block onboarding when the factor lookup fails", async () => {
+    // The sign-in's own check succeeds; only the optional step's lookup fails.
+    vi.mocked(hasVerifiedFactor)
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new Error("unavailable"));
+
+    const { response } = await submitWithPassword();
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get("Location")).toBe(TEAM_TRIAL_DESTINATION);
   });
 
   it("finishes onboarding once, then sends a user with an authenticator to the code page", async () => {
