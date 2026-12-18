@@ -116,15 +116,28 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
 
     const { organizationId, userOrganizations, access } = permissionResult;
 
-    const [{ session }, assetsData] = await Promise.all([
-      getAuditSessionDetails({
-        // Reads `session` only, so no photo is signed here.
-        refreshExpectedAssetImages: false,
-        id: auditId,
-        organizationId,
-        userOrganizations,
-        request,
-      }),
+    const { session } = await getAuditSessionDetails({
+      // Reads `session` only, so no photo is signed here.
+      refreshExpectedAssetImages: false,
+      id: auditId,
+      organizationId,
+      userOrganizations,
+      request,
+    });
+
+    // Gate before anything else is read: every query below answers about this
+    // audit's contents, including through its errors (the asset search refuses
+    // a term that matches too many of the audit's assets).
+    requireAuditAssigneeForScopedViewer({
+      audit: session,
+      userId,
+      assignedOnly: !access.audits.seeAll,
+      auditId,
+    });
+
+    // The asset list, and the first page of Findings: the list requests the
+    // rest from `/api/audits/:auditId/findings` as it is scrolled.
+    const [assetsData, findingsPage, auditWideFindings] = await Promise.all([
       getAssetsForAuditSession({
         request,
         organizationId,
@@ -134,20 +147,6 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
           userId,
         }),
       }),
-    ]);
-
-    // Gate here, not at the end: this is the earliest point `session` exists,
-    // and every query below is work a caller about to be refused never sees.
-    requireAuditAssigneeForScopedViewer({
-      audit: session,
-      userId,
-      assignedOnly: !access.audits.seeAll,
-      auditId,
-    });
-
-    // The first page of Findings; the list requests the rest from
-    // `/api/audits/:auditId/findings` as it is scrolled.
-    const [findingsPage, auditWideFindings] = await Promise.all([
       getAuditFindingsPage({ auditSessionId: auditId, organizationId }),
       getAuditWideFindings({ auditSessionId: auditId, organizationId }),
     ]);
