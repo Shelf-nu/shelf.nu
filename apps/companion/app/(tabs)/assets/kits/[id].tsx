@@ -14,7 +14,7 @@ import {
   isOutOfService,
   kitsWithOutOfServiceAssetsRefusal,
 } from "@shelf/labels";
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback, useMemo, useRef } from "react";
 import {
   View,
   Text,
@@ -50,6 +50,8 @@ import { LocationPicker } from "@/components/location-picker";
 import { useKitActions } from "@/hooks/use-kit-actions";
 import { showsLoadErrorScreen } from "@/lib/refresh-on-refusal";
 import { userHasPermission } from "@/lib/permissions";
+import { addCodeAccess } from "@/lib/add-barcode";
+import { kitChangeVersion, subscribeKitChanged } from "@/lib/kit-refresh";
 import {
   AssetStatusBadge,
   KitStatusBadge,
@@ -114,15 +116,21 @@ export default function KitDetailScreen() {
   const [showCustodyPicker, setShowCustodyPicker] = useState(false);
   const [showLocationPicker, setShowLocationPicker] = useState(false);
 
+  // The kit-change version (see lib/kit-refresh.ts) this screen's data
+  // reflects. Each load reads the version before its request starts and
+  // marks it seen only on success, so a change saved while a request runs,
+  // or a refetch that failed, still triggers a refetch.
+  const seenChangeVersion = useRef(id ? kitChangeVersion(id) : 0);
   // Number of the newest load. Loads overlap (a focus reload, a pull to
-  // refresh, the refresh after a custody or location change), and they can
-  // answer in any order.
+  // refresh, the refresh after a custody or location change, a refetch after
+  // another screen changed the kit), and they can answer in any order.
   const latestLoadRef = useRef(0);
 
   /**
    * Loads the kit. `initial` swaps the screen for the spinner while it runs,
    * `refresh` shows the pull-to-refresh spinner, and `focus` reloads in place,
-   * so the spinner shows only while no kit is on screen yet.
+   * so the spinner shows only while no kit is on screen yet. A failed load
+   * keeps a kit already on screen (see `showsLoadErrorScreen`).
    *
    * Only the newest load writes its answer, error and spinners, so an older
    * response that arrives late never replaces newer data.
@@ -131,6 +139,7 @@ export default function KitDetailScreen() {
     async (mode: "initial" | "refresh" | "focus" = "initial") => {
       if (!id || !currentOrg) return;
       const load = ++latestLoadRef.current;
+      const version = kitChangeVersion(id);
       if (mode === "initial") setIsLoading(true);
       if (mode === "refresh") setIsRefreshing(true);
       setError(null);
@@ -140,8 +149,11 @@ export default function KitDetailScreen() {
       if (fetchErr || !data) {
         setError(fetchErr || "Failed to load kit");
       } else {
+        seenChangeVersion.current = version;
         setLoadedKit({ key: `${currentOrg.id}:${id}`, kit: data.kit });
       }
+      // The newest load ends every spinner: the one it started, and one left
+      // by a load it overtook.
       setIsLoading(false);
       setIsRefreshing(false);
     },
@@ -152,11 +164,38 @@ export default function KitDetailScreen() {
   // member's asset screen, where the member can be taken out of service or
   // put back, which changes what the kit allows. The first focus is the
   // first load, so no mount effect fetches it twice.
+  //
+  // While the screen stays focused, a change another screen marks on this
+  // kit (adding a code) refetches it in place, which covers a save that
+  // finishes after the user has already come back.
   useFocusEffect(
     useCallback(() => {
-      fetchKit("focus");
-    }, [fetchKit])
+      void fetchKit("focus");
+      if (!id) return;
+      const unsubscribe = subscribeKitChanged(id, () => {
+        if (kitChangeVersion(id) === seenChangeVersion.current) return;
+        void fetchKit("focus");
+      });
+      return unsubscribe;
+    }, [id, fetchKit])
   );
+
+  // The code section's "Add code" button, memoized so the memoized
+  // CodeSection keeps one prop object between renders.
+  const addAccess = addCodeAccess({
+    canUpdate,
+    barcodesEnabled: Boolean(currentOrg?.barcodesEnabled),
+  });
+  const addCodeKitId = kit?.id;
+  const addCodeKitName = kit?.name ?? "";
+  const addCode = useMemo(() => {
+    if (addAccess === "hidden" || !addCodeKitId) return undefined;
+    return {
+      access: addAccess,
+      onPress: () =>
+        assetNavigation.openAddBarcode({ kitId: addCodeKitId }, addCodeKitName),
+    };
+  }, [addAccess, addCodeKitId, addCodeKitName, assetNavigation]);
 
   const {
     isActionLoading,
@@ -374,6 +413,7 @@ export default function KitDetailScreen() {
             displayCode={kit.displayCode}
             barcodes={kit.barcodes}
             qrCodes={kit.qrCodes}
+            addCode={addCode}
           />
 
           {/* ── Assets ─────────────────────────────────── */}

@@ -3,6 +3,7 @@ import type {
   TimeFormatPreference,
   WeekStartPreference,
 } from "@shelf/datetime";
+import type { BarcodeType } from "@shelf/barcodes";
 import type { AuditPhotoCaptureSource } from "@shelf/labels";
 import type { FieldLinkTitles } from "@shelf/links";
 import type {
@@ -323,16 +324,19 @@ export type AssetQuantityBreakdown = {
 };
 
 /**
- * The barcode symbologies Shelf can store on an asset. Mirrors the server's
- * `BarcodeType` enum; `ExternalQR` is a 2D code and renders as a QR, the rest
- * are linear barcodes.
+ * The barcode symbologies Shelf can store on an asset, from `@shelf/barcodes`
+ * (which the webapp checks against its `BarcodeType` enum). `ExternalQR` is a 2D
+ * code and renders as a QR, the rest are linear barcodes.
  */
-export type BarcodeSymbology =
-  | "Code128"
-  | "Code39"
-  | "DataMatrix"
-  | "ExternalQR"
-  | "EAN13";
+export type BarcodeSymbology = BarcodeType;
+
+/** The record an added barcode attaches to: an asset or a kit. */
+export type AddBarcodeTarget = { assetId: string } | { kitId: string };
+
+/** Response of `POST /api/mobile/barcodes/add`: the stored barcode. */
+export type AddBarcodeResponse = {
+  barcode: { id: string; type: BarcodeSymbology; value: string };
+};
 
 /**
  * What a resolved display code turned out to be. Adds the two non-barcode

@@ -361,6 +361,7 @@ All at `/api/mobile/*` — JWT Bearer auth required.
 | `/api/mobile/asset/add-note`           | POST   | Add note to asset                       |
 | `/api/mobile/qr/:qrId`                 | GET    | Resolve QR code to asset                |
 | `/api/mobile/barcode/:value`           | GET    | Resolve barcode to asset                |
+| `/api/mobile/barcodes/add`             | POST   | Add a barcode to an asset or kit        |
 | `/api/mobile/audits`                   | GET    | Audit list                              |
 | `/api/mobile/audits/:auditId`          | GET    | Audit detail with scans                 |
 | `/api/mobile/audits/record-scan`       | POST   | Record audit scan                       |
