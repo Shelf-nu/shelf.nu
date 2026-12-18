@@ -53,11 +53,10 @@ export default function BulkCancelDialog() {
               Cancel
             </Button>
             <Button
+              variant="danger"
               type="submit"
-              variant="primary"
               width="full"
               disabled={disabled}
-              className="border-error-600 bg-error-600 hover:border-error-800 hover:bg-error-800"
             >
               Confirm
             </Button>

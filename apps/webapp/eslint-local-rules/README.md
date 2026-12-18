@@ -369,6 +369,46 @@ The rule does NOT flag:
 7. **Nested callbacks**: an inner function can rebind the parameter name, so its body is not walked
 8. **`app/utils/zod-numeric.ts`**: the helper module coerces on purpose, after its own blank check, so that one file is exempt while every caller stays covered
 
+### `no-hardcoded-colors`
+
+**Purpose**: Keep hand-typed colours out of Tailwind class strings, so every colour follows dark mode.
+
+**Problem**: Colours switch between light and dark mode through the theme tokens in `tailwind.config.ts`, which read CSS variables set on `:root` (light) and `.dark` (dark). An arbitrary colour such as `bg-[#FFF8E1]` skips those variables and renders the same colour in both modes.
+
+**Solution**: Use a theme token (gray, primary, error, warning, success, or the white surface). Printed and emailed surfaces keep fixed colours on purpose and are turned off for this rule in the allowlist override in `.eslintrc`: `app/emails/**`, `app/components/**/*-pdf.tsx` and `app/routes/_layout+/settings.emails.tsx` (its macOS title bar dots).
+
+#### Examples
+
+❌ **Bad**:
+
+```tsx
+<div className="border-[#FFE082] bg-[#FFF8E1]" />
+<div className={tw("hover:text-[rgb(1,2,3)]", "!bg-[#364054]/70")} />
+const PENDING_CLASSES = ["md:bg-[#FFF3E0]"];
+```
+
+✅ **Good**:
+
+```tsx
+<div className="border-warning-200 bg-warning-25" />
+<div className="bg-[rgb(var(--color-gray-700))]" /> // a CSS variable follows the theme
+```
+
+#### When does the rule trigger?
+
+1. The utility takes a colour: `bg`, `text`, `border` (and `border-t/r/b/l/x/y/s/e`), `ring`, `ring-offset`, `outline`, `fill`, `stroke`, `from`, `via`, `to`, `divide`, `decoration`, `accent`, `caret`, `placeholder`, `shadow`
+2. Its arbitrary value starts with `#`, `rgb(`, `rgba(`, `hsl(`, `hsla(`, `hwb(`, `lab(`, `lch(`, `oklab(`, `oklch(`, `color-mix(` or `color(`, or `color:` followed by one of those, and contains no `var(`
+3. Variant prefixes (`hover:`, `md:`, `[&_.x]:`), the `!` marker and an `/opacity` suffix are stripped first
+4. The string sits in a JSX `class`/`className`/`*ClassName` attribute, in the arguments of `tw`, `cn`, `clsx`, `twMerge`, `twJoin`, `cva` or `classNames` (object keys and values included), or in a variable or object property whose name ends in `class`, `classes` or `className`
+
+#### When does the rule skip checking?
+
+1. **CSS variables**: `text-[color:var(--x)]`, `bg-[hsl(var(--sidebar))]`
+2. **Non-colour values**: `w-[210mm]`, `text-[13px]`, `bg-[url(...)]`, `bg-[radial-gradient(...)]`
+3. **Composite shadows**: `shadow-[0_1px_2px_rgba(16,24,40,0.05)]` starts with an offset; a faint black shadow reads the same on both backgrounds. `shadow-[#000]` alone is reported
+4. **Strings passed to any other function**, and strings inside a nested function body
+5. **Inline `style` colours**: not read by this rule, but they skip dark mode too, so use a class instead
+
 ## Development
 
 To add new rules:

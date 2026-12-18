@@ -23,7 +23,6 @@ import {
   AlertDialogTitle,
 } from "~/components/shared/modal";
 import { useDisabled } from "~/hooks/use-disabled";
-import { tw } from "~/utils/tw";
 import { AlertIcon } from "../icons/library";
 
 /** Props for the {@link CancelAuditDialog} component. */
@@ -89,13 +88,7 @@ export function CancelAuditDialog({
 
             <fetcher.Form method="post">
               <input type="hidden" name="intent" value="cancel-audit" />
-              <Button
-                type="submit"
-                className={tw(
-                  "border-error-600 bg-error-600 hover:border-error-800 hover:bg-error-800"
-                )}
-                disabled={disabled}
-              >
+              <Button variant="danger" type="submit" disabled={disabled}>
                 Cancel audit
               </Button>
             </fetcher.Form>

@@ -14,6 +14,7 @@ import {
   Outlet,
   Scripts,
   ScrollRestoration,
+  useFetcher,
   useLoaderData,
   useRouteLoaderData,
 } from "react-router";
@@ -30,6 +31,7 @@ import { TooltipProvider } from "./components/shared/tooltip";
 import { config } from "./config/shelf.config";
 import { db } from "./database/db.server";
 import { useNprogress } from "./hooks/use-nprogress";
+import { useThemeClass } from "./hooks/use-theme-class";
 import { detectAndPersistFormatPrefs } from "./modules/user/format-prefs.server";
 import fontsStylesheetUrl from "./styles/fonts.css?url";
 import globalStylesheetUrl from "./styles/global.css?url";
@@ -60,6 +62,16 @@ import {
 import { useNonce } from "./utils/nonce-provider";
 import { isAdmin } from "./utils/roles.server";
 import { splashScreenLinks } from "./utils/splash-screen-links";
+import {
+  APPEARANCE_FETCHER_KEY,
+  parseThemePreference,
+  serverThemeClass,
+  THEME_ATTRIBUTE,
+  THEME_AUTO_SCRIPT,
+  UPDATE_APPEARANCE_INTENT,
+} from "./utils/theme";
+import { getThemePreference } from "./utils/theme.server";
+import { tw } from "./utils/tw";
 
 export interface RootData {
   env: typeof getBrowserEnv;
@@ -147,6 +159,7 @@ export const loader = async ({ request, context }: LoaderFunctionArgs) => {
 
   return payload({
     env: getBrowserEnv(),
+    theme: await getThemePreference(request),
     maintenanceMode: MAINTENANCE_MODE && !admin,
     requestInfo: {
       hints,
@@ -163,18 +176,32 @@ export const loader = async ({ request, context }: LoaderFunctionArgs) => {
  * we normally opt OUT of per-navigation revalidation to avoid re-querying the
  * user on every client transition.
  *
- * The one exception: when the user SAVES new formatting preferences (the
- * `updateFormatPrefs` intent on the account-details.general action), the
- * snapshot would otherwise stay stale app-wide until a hard reload. For that
- * single mutation we opt back IN so the freshly-saved prefs propagate to every
- * date surface immediately.
+ * Two saves on the account-details.general action opt back IN, because the
+ * loader's snapshot would otherwise stay stale app-wide until a hard reload:
+ * new formatting preferences (`updateFormatPrefs`), so every date surface
+ * picks them up, and a new theme (`updateAppearance`), so the document keeps
+ * the saved choice.
+ *
+ * A theme save that answers with an error status (a refusal, or a save that
+ * got no answer, see `keepAppearanceOnSaveFailure`) changed nothing, so the
+ * root is left alone: asking a server that just failed to answer would most
+ * likely fail too and replace the page with the error screen.
  *
  * @param args.formData - The submitted form data (present for form
  *   submissions); `undefined` for plain GET navigations.
- * @returns `true` only after the format-prefs save, `false` otherwise.
+ * @param args.actionStatus - The HTTP status the action answered with
+ * @returns `true` only after one of those two saves, `false` otherwise.
  */
-export const shouldRevalidate: ShouldRevalidateFunction = ({ formData }) =>
-  formData?.get("intent") === "updateFormatPrefs";
+export const shouldRevalidate: ShouldRevalidateFunction = ({
+  formData,
+  actionStatus,
+}) => {
+  const intent = formData?.get("intent");
+  if (intent === UPDATE_APPEARANCE_INTENT) {
+    return (actionStatus ?? 200) < 400;
+  }
+  return intent === "updateFormatPrefs";
+};
 
 /**
  * Subscribe/snapshot helpers for reading `navigator.cookieEnabled` via
@@ -192,6 +219,13 @@ const getCookieEnabledServerSnapshot = () => true;
 export function Layout({ children }: { children: ReactNode }) {
   const data = useRouteLoaderData<typeof loader>("root");
   const nonce = useNonce();
+  // The pick being saved wins over the saved one, so the page switches the
+  // moment the person clicks instead of after the round trip.
+  const appearanceFetcher = useFetcher({ key: APPEARANCE_FETCHER_KEY });
+  const theme = parseThemePreference(
+    appearanceFetcher.formData?.get("theme") ?? data?.theme
+  );
+  useThemeClass(theme);
   const hasCookies = useSyncExternalStore(
     subscribeCookieEnabled,
     getCookieEnabledSnapshot,
@@ -205,7 +239,14 @@ export function Layout({ children }: { children: ReactNode }) {
   }, []);
 
   return (
-    <html lang="en" className="overflow-hidden">
+    <html
+      lang="en"
+      className={tw("overflow-hidden", serverThemeClass(theme))}
+      {...{ [THEME_ATTRIBUTE]: theme }}
+      // why: under Auto the head script adds `dark` before hydration, which
+      // the server could not render; `useThemeClass` owns the class after.
+      suppressHydrationWarning
+    >
       <head>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width,initial-scale=1" />
@@ -218,6 +259,16 @@ export function Layout({ children }: { children: ReactNode }) {
             the Shelf Companion App Store listing (id6765639874), or "Open" if
             installed. Apple-hosted, zero-maintenance, no CLS, no cookie. */}
         <meta name="apple-itunes-app" content="app-id=6765639874" />
+        {/* why: under the Auto theme only the browser knows whether the
+            system is dark, and the page must not paint light first. A
+            classic inline script in <head> is the one thing that runs before
+            that paint. It is a fixed string with no request data in it. See
+            `utils/theme.ts`. */}
+        <script
+          nonce={nonce}
+          // eslint-disable-next-line react/no-danger
+          dangerouslySetInnerHTML={{ __html: THEME_AUTO_SCRIPT }}
+        />
         {/* why: a classic inline script runs even in browsers that cannot
             execute the module bundle, so they get the "browser out of date"
             screen below instead of a spinner. The inline style keeps that

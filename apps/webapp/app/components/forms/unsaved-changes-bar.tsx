@@ -161,7 +161,7 @@ export function UnsavedChangesBar({
         >
           <div
             ref={barRef}
-            className="motion-reduce:animate-none pointer-events-auto flex w-full items-center justify-between gap-6 bg-gray-900 px-4 py-3 text-white shadow-xl duration-200 animate-in fade-in slide-in-from-bottom-2 md:w-auto md:rounded-xl md:py-2 md:pl-4 md:pr-2 xl:slide-in-from-top-2"
+            className="motion-reduce:animate-none pointer-events-auto flex w-full items-center justify-between gap-6 bg-backdrop-deep px-4 py-3 text-white shadow-xl duration-200 animate-in fade-in slide-in-from-bottom-2 md:w-auto md:rounded-xl md:py-2 md:pl-4 md:pr-2 xl:slide-in-from-top-2"
           >
             <span className="flex items-center gap-2 text-sm font-medium text-white">
               <span

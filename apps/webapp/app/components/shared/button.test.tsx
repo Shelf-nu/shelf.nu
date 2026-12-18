@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
@@ -36,5 +38,49 @@ describe("Button", () => {
     expect(link).not.toHaveClass("border");
     expect(link).toHaveClass("text-primary-700");
     expect(link.className).toMatch(/text-start|items-start|justify-start/);
+  });
+});
+
+describe("destructive buttons on hover", () => {
+  it("the danger variant hovers to the fixed danger fill", () => {
+    render(
+      <Button type="button" variant="danger">
+        Delete
+      </Button>
+    );
+    const button = screen.getByRole("button", { name: "Delete" });
+    expect(button.className).toContain("enabled:hover:bg-danger-hover");
+    expect(button.className).not.toContain("hover:bg-error-800");
+  });
+
+  /** Every source file under app/, tests excluded. */
+  function sourceFiles(dir: string): string[] {
+    return readdirSync(dir).flatMap((name) => {
+      const path = join(dir, name);
+      if (statSync(path).isDirectory()) return sourceFiles(path);
+      return /\.(tsx?|css)$/.test(name) && !/\.test\./.test(name) ? [path] : [];
+    });
+  }
+
+  it("destructive buttons use the danger variant, not hand-copied colour classes", () => {
+    // A hand-copied hover loses to the default variant's own enabled:hover
+    // class, so it never shows: only the variant carries the danger hover.
+    const appDir = join(__dirname, "..", "..");
+    const offenders = sourceFiles(appDir).filter(
+      (path) =>
+        // The variant and the palette entry are where the fill is defined.
+        !path.endsWith(join("shared", "button.tsx")) &&
+        !path.endsWith(join("config", "theme-palette.ts")) &&
+        /danger-hover/.test(readFileSync(path, "utf8"))
+    );
+    expect(offenders).toEqual([]);
+  });
+
+  it("no class hovers a white-label button to error-800, which turns pale in dark mode", () => {
+    const appDir = join(__dirname, "..", "..");
+    const offenders = sourceFiles(appDir).filter((path) =>
+      /hover:!?bg-error-800/.test(readFileSync(path, "utf8"))
+    );
+    expect(offenders).toEqual([]);
   });
 });

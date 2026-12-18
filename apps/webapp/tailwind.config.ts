@@ -1,5 +1,11 @@
 import type { Config } from "tailwindcss";
-import colors from "tailwindcss/colors";
+import plugin from "tailwindcss/plugin";
+import {
+  buildTailwindColors,
+  buildBadgeTailwindColors,
+  buildThemeVariables,
+  tokenColor,
+} from "./app/config/theme-palette";
 
 export default {
   content: [
@@ -89,78 +95,29 @@ export default {
       fontFamily: {
         inter: ["Inter", "sans-serif"],
       },
+      // Every colour reads a CSS variable defined by the theme plugin below,
+      // so `.dark` on <html> switches the whole app. Values live in
+      // app/config/theme-palette.ts. `white` and `black` stay fixed here:
+      // only `bg-white` (a surface) and `text-black` (ink) switch, through
+      // `backgroundColor` and `textColor` below, so white labels on coloured
+      // buttons and black overlays keep their colour in both themes.
       colors: {
         white: "#ffffff",
         black: "#000000",
-        muted: colors.gray[200],
-        gray: {
-          25: "#FCFCFD",
-          50: "#F9FAFB",
-          100: "#F2F4F7",
-          200: "#EAECF0",
-          300: "#D0D5DD",
-          400: "#98A2B3",
-          500: "#667085",
-          600: "#475467",
-          700: "#344054",
-          800: "#1D2939",
-          900: "#101828",
+        ...buildTailwindColors(),
+        canvas: tokenColor("canvas"),
+        surface: tokenColor("surface"),
+        ink: tokenColor("ink"),
+        "logo-ink": tokenColor("logo-ink"),
+        danger: {
+          hover: tokenColor("danger-hover"),
         },
-        primary: {
-          DEFAULT: "#EF6820",
-          25: "#FEFAF5",
-          50: "#FEF6EE",
-          100: "#FDEAD7",
-          200: "#F9DBAF",
-          300: "#F7B27A",
-          400: "#F38744",
-          500: "#EF6820",
-          600: "#EF6820",
-          700: "#EF6820",
-          800: "#932F19",
-          900: "#772917",
-        },
-        error: {
-          25: "#FFFBFA",
-          50: "#FEF3F2",
-          100: "#FEE4E2",
-          200: "#FECDCA",
-          300: "#FDA29B",
-          400: "#F97066",
-          500: "#F04438",
-          600: "#D92D20",
-          700: "#B42318",
-          800: "#912018",
-          900: "#7A271A",
-        },
-        warning: {
-          25: "#FFFCF5",
-          50: "#FFFAEB",
-          100: "#FEF0C7",
-          200: "#FEDF89",
-          300: "#FEC84B",
-          400: "#FDB022",
-          500: "#F79009",
-          600: "#DC6803",
-          700: "#B54708",
-          800: "#93370D",
-          900: "#7A2E0E",
-        },
-        success: {
-          25: "#F6FEF9",
-          50: "#ECFDF3",
-          100: "#D1FADF",
-          200: "#A6F4C5",
-          300: "#6CE9A6",
-          400: "#32D583",
-          500: "#12B76A",
-          600: "#039855",
-          700: "#027A48",
-          800: "#05603A",
-          900: "#054F31",
-        },
+        // Badge pairs from app/utils/badge-colors.ts, as classes:
+        // bg-badge-orange-bg, text-badge-orange-text.
+        badge: buildBadgeTailwindColors(),
+        muted: tokenColor("muted"),
         ring: {
-          DEFAULT: "#EAF2FF",
+          DEFAULT: tokenColor("ring"),
         },
         tremor: {
           brand: {
@@ -222,7 +179,7 @@ export default {
           },
         },
         sidebar: {
-          DEFAULT: "var(--sidebar-background)",
+          DEFAULT: tokenColor("surface"),
           foreground: "hsl(var(--sidebar-foreground))",
           primary: "hsl(var(--sidebar-primary))",
           "primary-foreground": "hsl(var(--sidebar-primary-foreground))",
@@ -232,14 +189,36 @@ export default {
         },
       },
 
+      backgroundColor: {
+        white: tokenColor("surface"),
+        // For the few fills that are white in both themes: switch knobs,
+        // paper previews, QR code backgrounds.
+        "always-white": "#ffffff",
+        // Dim layers behind menus and modals, the few dark chips with white
+        // labels (image remove buttons, the unsaved-changes bar) and the
+        // scanner's camera surface: dark in both themes. Light values equal
+        // gray-700, gray-900 and slate-800.
+        backdrop: { DEFAULT: "#344054", deep: "#101828", slate: "#1e293b" },
+      },
+      textColor: {
+        black: tokenColor("ink"),
+      },
+      // White outlines separate stacked avatars and focus rings from the
+      // surface they sit on, so they follow the surface too.
+      borderColor: {
+        white: tokenColor("surface"),
+      },
+      ringOffsetColor: {
+        white: tokenColor("surface"),
+      },
       boxShadow: {
-        DEFAULT: "0px 1px 2px rgba(16, 24, 40, 0.05)",
-        sm: "0px 1px 3px rgba(16, 24, 40, 0.1), 0px 1px 2px rgba(16, 24, 40, 0.06)",
-        md: "0px 4px 8px -2px rgba(16, 24, 40, 0.1), 0px 2px 4px -2px rgba(16, 24, 40, 0.06)",
-        lg: "0px 12px 16px -4px rgba(16, 24, 40, 0.08), 0px 4px 6px -2px rgba(16, 24, 40, 0.03)",
-        xl: "0px 20px 24px -4px rgba(16, 24, 40, 0.08), 0px 8px 8px -4px rgba(16, 24, 40, 0.03)",
-        "2xl": "0px 24px 48px -12px rgba(16, 24, 40, 0.18)",
-        "3xl": "0px 32px 64px -12px rgba(16, 24, 40, 0.14)",
+        DEFAULT: "0px 1px 2px rgb(var(--color-shadow) / 0.05)",
+        sm: "0px 1px 3px rgb(var(--color-shadow) / 0.1), 0px 1px 2px rgb(var(--color-shadow) / 0.06)",
+        md: "0px 4px 8px -2px rgb(var(--color-shadow) / 0.1), 0px 2px 4px -2px rgb(var(--color-shadow) / 0.06)",
+        lg: "0px 12px 16px -4px rgb(var(--color-shadow) / 0.08), 0px 4px 6px -2px rgb(var(--color-shadow) / 0.03)",
+        xl: "0px 20px 24px -4px rgb(var(--color-shadow) / 0.08), 0px 8px 8px -4px rgb(var(--color-shadow) / 0.03)",
+        "2xl": "0px 24px 48px -12px rgb(var(--color-shadow) / 0.18)",
+        "3xl": "0px 32px 64px -12px rgb(var(--color-shadow) / 0.14)",
         "tremor-input": "0 1px 2px 0 rgb(0 0 0 / 0.05)",
         "tremor-card":
           "0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1)",
@@ -356,8 +335,59 @@ export default {
     },
   ],
   plugins: [
+    // Defines the colour variables every token above reads: light on :root,
+    // dark on .dark. The .dark rule comes last so it wins on <html>.
+    // .theme-light and .pdf-wrapper (every printed document's root) restate
+    // the light set, so printed, labelled and emailed previews stay light
+    // inside a dark page without any change to the markup they print.
+    plugin(({ addBase }) => {
+      addBase({
+        ":root, .theme-light, .pdf-wrapper": {
+          ...buildThemeVariables("light"),
+          colorScheme: "light",
+        },
+        ".dark": {
+          ...buildThemeVariables("dark"),
+          colorScheme: "dark",
+        },
+        // Text colour is inherited already computed, so a light preview
+        // inside a dark page must restate the body text colour too.
+        ".theme-light, .pdf-wrapper": {
+          color: "rgb(var(--color-gray-900))",
+        },
+      });
+    }),
     require("@tailwindcss/typography"),
     require("@tailwindcss/forms"),
+    // @tailwindcss/forms paints fields and checkboxes a fixed white. These
+    // rules use the same selectors, so they come later and win, and they
+    // sit in the base layer, so any bg-* utility on a field still wins.
+    plugin(({ addBase }) => {
+      addBase({
+        [[
+          "[type='text']",
+          "input:where(:not([type]))",
+          "[type='email']",
+          "[type='url']",
+          "[type='password']",
+          "[type='number']",
+          "[type='date']",
+          "[type='datetime-local']",
+          "[type='month']",
+          "[type='search']",
+          "[type='tel']",
+          "[type='time']",
+          "[type='week']",
+          "[multiple]",
+          "textarea",
+          "select",
+          "[type='checkbox']",
+          "[type='radio']",
+        ].join(", ")]: {
+          backgroundColor: "rgb(var(--color-surface))",
+        },
+      });
+    }),
     require("@tailwindcss/aspect-ratio"),
     require("tailwind-scrollbar"),
     require("tailwindcss-animate"),

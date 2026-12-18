@@ -162,7 +162,7 @@ export default function BulkListItemCheckbox({
       <div>
         <FakeCheckbox
           className={tw(
-            "overflow-visible text-white",
+            "overflow-visible text-surface",
             checked ? "text-primary" : "",
             disabled ? "text-gray-200" : ""
           )}

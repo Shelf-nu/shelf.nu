@@ -242,7 +242,13 @@ describe("ListAssetContent", () => {
 
     const icon = badgeWrapper?.querySelector("svg");
     expect(icon).not.toBeNull();
-    expect(icon).toHaveStyle({ color: BADGE_COLORS.gray.text });
+    // The badge colours are theme variables, which happy-dom cannot resolve,
+    // so the inline style is read as written.
+    expect(icon?.getAttribute("style")).toMatch(
+      new RegExp(
+        `(^|;)\\s*color:\\s*${BADGE_COLORS.gray.text.replace(/[()]/g, "\\$&")}`
+      )
+    );
 
     expect(assetStatusBadgeMock).not.toHaveBeenCalled();
   });

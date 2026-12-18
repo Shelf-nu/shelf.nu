@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import type {
   ActionFunctionArgs,
+  ClientActionFunctionArgs,
   LoaderFunctionArgs,
   MetaFunction,
 } from "react-router";
@@ -8,6 +9,10 @@ import { data, redirect, useLoaderData } from "react-router";
 
 import { z } from "zod";
 import { Card } from "~/components/shared/card";
+import {
+  AppearanceForm,
+  AppearanceFormSchema,
+} from "~/components/user/appearance-form";
 import { createChangeEmailSchema } from "~/components/user/change-email";
 import {
   UserDetailsForm,
@@ -46,6 +51,7 @@ import {
 import type { UpdateUserPayload } from "~/modules/user/types";
 import type { UpdateUserContactPayload } from "~/modules/user-contact/service.server";
 import { updateUserContact } from "~/modules/user-contact/service.server";
+import { keepAppearanceOnSaveFailure } from "~/utils/appearance-save-failure";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import { checkExhaustiveSwitch } from "~/utils/check-exhaustive-switch";
 import { getClientIpFromHeaders } from "~/utils/client-ip.server";
@@ -60,6 +66,7 @@ import {
 } from "~/utils/permissions/permission.data";
 import { requirePermission } from "~/utils/roles.server";
 import { getConfiguredSSODomains } from "~/utils/sso.server";
+import { serializeThemePreference } from "~/utils/theme.server";
 
 // First we define our intent schema
 const IntentSchema = z.object({
@@ -72,6 +79,7 @@ const IntentSchema = z.object({
     "verifyEmailChange",
     "updateUserContact",
     "updateFormatPrefs",
+    "updateAppearance",
   ]),
 });
 
@@ -91,6 +99,10 @@ const ActionSchemas = {
 
   updateFormatPrefs: FormatPrefsFormSchema.extend({
     type: z.literal("updateFormatPrefs"),
+  }),
+
+  updateAppearance: AppearanceFormSchema.extend({
+    type: z.literal("updateAppearance"),
   }),
 
   updateUserContact: UserContactDetailsFormSchema.extend({
@@ -150,6 +162,17 @@ export async function action({ context, request }: ActionFunctionArgs) {
     );
 
     switch (intent) {
+      case "updateAppearance": {
+        if (parsedData.type !== "updateAppearance")
+          throw new Error("Invalid payload type");
+
+        // A browser preference, kept in a cookie rather than on the user.
+        return data(payload({ success: true }), {
+          headers: {
+            "Set-Cookie": await serializeThemePreference(parsedData.theme),
+          },
+        });
+      }
       case "resetPassword": {
         if (parsedData.type !== "resetPassword")
           throw new Error("Invalid payload type");
@@ -292,18 +315,11 @@ export async function action({ context, request }: ActionFunctionArgs) {
         /**
          * Both addresses come from the SESSION, never from the form.
          *
-         * `parsedData.email` is submitted by the client and was used verbatim
-         * as the `to:` of the confirmation email, with only `z.string()`
-         * validation. Any authenticated user could therefore make Shelf send
-         * a Shelf-branded email, from Shelf's sending domain, to an address of
-         * their choosing — a spam relay that borrows our deliverability
-         * reputation. The form field was never a security control; the session
-         * already knows who is asking.
-         *
-         * The admin notification takes the session address too: it previously
-         * reported whatever email the client claimed, so the one place a human
-         * reviews these requests could be shown an address the account does
-         * not own.
+         * The submitted `email` field is client input. Sending the
+         * confirmation to it would let any signed-in user make Shelf email an
+         * address of their choosing from Shelf's sending domain. The admin
+         * notification uses the session address too, so the request a person
+         * reviews always names the address the account really owns.
          */
         sendEmail({
           to: ADMIN_EMAIL || `"Shelf" <updates@emails.shelf.nu>`,
@@ -478,6 +494,18 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
 }
 
+/**
+ * Keeps the Appearance card on screen when a theme save gets no answer (see
+ * `keepAppearanceOnSaveFailure`). Every other form on this page goes
+ * straight to the server action.
+ */
+export function clientAction({
+  request,
+  serverAction,
+}: ClientActionFunctionArgs) {
+  return keepAppearanceOnSaveFailure({ request, serverAction });
+}
+
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const authSession = context.getSession();
   const { userId } = authSession;
@@ -516,6 +544,7 @@ export default function UserPage() {
       {user.sso ? <DisplayNameForm user={user} /> : null}
       <UserContactDetailsForm user={user} />
       <LanguageRegionForm user={user} />
+      <AppearanceForm />
       {!user.sso && (
         <>
           <Card className="my-0">

@@ -97,8 +97,8 @@ export default function DeleteKit({ kit, trigger }: DeleteKitProps) {
             <Form id={formId} method="delete" action={`/kits/${kit.id}`}>
               <input type="hidden" value="delete" name="intent" />
               <Button
+                variant="danger"
                 type="submit"
-                className="border-error-600 bg-error-600 hover:border-error-800 hover:bg-error-800"
                 disabled={disabled || !confirm.isConfirmed}
               >
                 {disabled ? "Deleting..." : "Delete"}

@@ -1,6 +1,7 @@
 /* eslint-disable no-console */
 import { describe, it, expect } from "vitest";
-import { BADGE_COLORS } from "./badge-colors";
+import { BADGE_PALETTE } from "./badge-colors";
+import type { BadgeColorName, BadgeColorScheme } from "./badge-colors";
 import {
   getContrastRatio,
   meetsWCAG_AA,
@@ -11,6 +12,11 @@ import {
   getAccessibleTextColor,
   darkenColor,
 } from "./color-contrast";
+
+/** The light hex value of every badge pair, as the light theme draws it. */
+const BADGE_COLORS = Object.fromEntries(
+  Object.entries(BADGE_PALETTE).map(([name, pair]) => [name, pair.light])
+) as Record<BadgeColorName, BadgeColorScheme>;
 
 describe("Color Contrast Utilities", () => {
   describe("hexToRgb", () => {
@@ -142,6 +148,21 @@ describe("Color Contrast Utilities", () => {
             )}:1 — badge text needs 4.5:1. Darken \`text\`, not \`bg\`.`
           ).toBeGreaterThanOrEqual(4.5);
           expect(meetsWCAG_AA(text, bg)).toBe(true);
+        }
+      );
+    });
+
+    describe("Every badge pair in the dark theme", () => {
+      it.each(Object.entries(BADGE_PALETTE))(
+        "%s meets WCAG AA for normal text",
+        (name, { dark }) => {
+          const ratio = getContrastRatio(dark.text, dark.bg);
+          expect(
+            ratio,
+            `BADGE_PALETTE.${name}.dark is ${ratio.toFixed(
+              2
+            )}:1; badge text needs 4.5:1.`
+          ).toBeGreaterThanOrEqual(4.5);
         }
       );
     });
