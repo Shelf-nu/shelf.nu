@@ -701,6 +701,27 @@ describe("drainScanQueue", () => {
     assert.equal(waiting[0].mayBeFirst, false);
   });
 
+  it("keeps the mark when the server answers without the scan's row", async () => {
+    const run = await replay({
+      queue: [
+        queued({ foundQuantity: 1, queuedAt: 1 }),
+        queued({
+          foundQuantity: 2,
+          queuedAt: 2,
+          recount: true,
+          mayBeFirst: true,
+        }),
+      ],
+      answers: [
+        { data: { auditAssetId: null, foundQuantity: null } },
+        { error: "Server error" },
+      ],
+    });
+
+    const waiting = [...run.refs.queue.current, ...run.refs.failed.current];
+    assert.equal(waiting[0].mayBeFirst, true);
+  });
+
   it("carries the first scan into a newer count waiting in the failed list", async () => {
     const run = await replay({
       queue: [queued({ foundQuantity: 8, queuedAt: 1 })],

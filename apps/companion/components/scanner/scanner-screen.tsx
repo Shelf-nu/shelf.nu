@@ -616,6 +616,12 @@ function ScannerContent({ booking }: ScannerScreenProps) {
 
   /** Numbers the booking reads: only the newest one's answer is applied. */
   const bookingReadSeqRef = useRef(0);
+  /**
+   * Pools whose counted send got no answer it could trust: until a booking
+   * read succeeds, the units they have left are unknown, so a scan of one is
+   * refused rather than counted against the old numbers.
+   */
+  const unconfirmedPoolsRef = useRef(new Set<string>());
   const fetchBookingCtx = useCallback(() => {
     if (!isBookingMode || !bookingId || !currentOrg) return;
     const originOrgId = currentOrg.id;
@@ -624,6 +630,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       // A failed fetch leaves the previous context in place, and an older
       // read that answers late must not replace a newer one's counts.
       if (!data || seq !== bookingReadSeqRef.current) return;
+      unconfirmedPoolsRef.current.clear();
       applyBookingCtx(data, originOrgId);
     });
   }, [isBookingMode, bookingId, currentOrg, applyBookingCtx]);
@@ -1965,6 +1972,21 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             return;
           }
 
+          // A pool whose last send may have gone through waits for the
+          // booking to be read again before it counts.
+          if (unconfirmedPoolsRef.current.has(asset.id)) {
+            fetchBookingCtx();
+            flashFrame("error");
+            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+            setScanResult({
+              type: "error",
+              title: asset.title,
+              message: "Checking the booking. Scan again in a moment.",
+            });
+            finalizeScan();
+            return;
+          }
+
           // CHECK-OUT mode has its own gates: the booking's own row carries
           // the quantity counts a scanned QR does not, so eligibility is
           // decided there rather than on the asset's global status alone.
@@ -2448,6 +2470,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   };
 
   const handleBatchSubmit = () => {
+    if (refuseWhileScanning()) return;
     // The drawer disables submit while blockers exist; this guard is
     // belt-and-braces so a clean list is an invariant of every perform* call.
     if (scannedItems.length === 0 || blockers.length > 0) return;
@@ -2475,6 +2498,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
           // The list as it is now: a repeat scan may have counted another
           // unit while the confirm was open.
           onPress: () =>
+            !refuseWhileScanning() &&
             void runCustodySubmit(
               "release_custody",
               planCustodySubmit(
@@ -2530,6 +2554,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         // The list as it is now: a repeat scan may have counted another unit
         // while the confirm was open.
         onPress: () =>
+          !refuseWhileScanning() &&
           void runCustodySubmit(
             "assign_custody",
             planCustodySubmit("assign_custody", latestScannedItemsRef.current),
@@ -3218,6 +3243,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     const counted = new Set(
       sent.filter((i) => i.scanCount !== undefined).map((i) => i.targetId)
     );
+    counted.forEach((id) => unconfirmedPoolsRef.current.add(id));
     fetchBookingCtx();
     // The booking screen the operator checks next must read it again too,
     // past its freshness window; a check-out may also have changed its status
@@ -3338,6 +3364,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
                 bookedAssets,
               };
             });
+            // Units left on a counted pool are sized by the server: a read
+            // that landed around this send could already include it.
+            if (sent.some((item) => item.scanCount !== undefined)) {
+              fetchBookingCtx();
+            }
             const msg = describeBatchResult({
               direction: "checkin",
               counts: batch,

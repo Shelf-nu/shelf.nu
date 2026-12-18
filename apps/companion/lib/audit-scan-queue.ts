@@ -512,9 +512,12 @@ export async function drainScanQueue<
 
     if (data) {
       queue.current.shift();
-      // The server has this asset's scan now: no waiting count for it can be
-      // its only record any more.
-      for (const list of [queue.current, failed.current]) {
+      // The server has this asset's scan now (it answered with its row): no
+      // waiting count for it can be its only record any more. An answer with
+      // no row (the scan was removed) settles nothing.
+      for (const list of data.auditAssetId
+        ? [queue.current, failed.current]
+        : []) {
         list.forEach((other, index) => {
           if (other.mayBeFirst && sameAsset(other, entry)) {
             list[index] = { ...other, mayBeFirst: false };
