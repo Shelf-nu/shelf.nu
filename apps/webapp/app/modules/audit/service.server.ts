@@ -2983,8 +2983,11 @@ export async function getAuditScans({
  * assets, completion, edits and comments), so they run one at a time per
  * audit, always in the same order: no two of them can deadlock, and each reads
  * what the one before it committed. Completion therefore records every scan,
- * recount and added asset that committed before it, and a later one finds the
- * audit completed.
+ * recount and added asset that committed before it. A later recount, scan
+ * removal, asset change or edit re-checks the status under this lock and
+ * writes nothing. A later scan does not: `recordAuditScan` refuses only archived
+ * audits, so a scan that waited on a completion still writes to the
+ * completed audit's rows and counters.
  *
  * NO KEY UPDATE, like the audit edit, so a row inserted for this audit by
  * another transaction (its foreign-key check) does not wait on it.
@@ -3142,8 +3145,8 @@ export async function completeAuditSession({
   try {
     const result = await db.$transaction(async (tx) => {
       // Before any read: every scan, recount and added asset that committed
-      // first is in the rows read below, and a later one waits and then finds
-      // the audit completed (see lockAuditSession).
+      // first is in the rows read below. A later one waits for this
+      // transaction (see lockAuditSession for which of them are then refused).
       await lockAuditSession(tx, { auditSessionId: sessionId, organizationId });
       // Verify session exists and belongs to organization
       const session = await tx.auditSession.findUnique({
