@@ -64,6 +64,85 @@ describe("takeCompleteScans", () => {
   });
 });
 
+describe("createKeystrokeCollector", () => {
+  /** A collector wired to a fake field, with no settle wait. */
+  function collectorRig() {
+    const codes: string[] = [];
+    let clears = 0;
+    const collector = hw.createKeystrokeCollector({
+      onCode: (code) => codes.push(code),
+      clearField: () => {
+        clears += 1;
+      },
+      settleMs: 5,
+    });
+    return { collector, codes, clears: () => clears };
+  }
+
+  const settled = () => new Promise<void>((resolve) => setTimeout(resolve, 20));
+
+  it("takes the whole code when Enter arrives before its last characters", async () => {
+    const rig = collectorRig();
+    rig.collector.change("http://localhost:3584/q");
+    rig.collector.submit();
+    rig.collector.change("http://localhost:3584/qr/abc123");
+    await settled();
+    assert.deepEqual(rig.codes, ["http://localhost:3584/qr/abc123"]);
+    assert.equal(rig.clears(), 1);
+  });
+
+  it("reads the next code after clearing the field, with no change event", async () => {
+    const rig = collectorRig();
+    rig.collector.change("FIRST");
+    rig.collector.submit();
+    await settled();
+
+    rig.collector.change("SECOND");
+    rig.collector.submit();
+    await settled();
+    assert.deepEqual(rig.codes, ["FIRST", "SECOND"]);
+    assert.equal(rig.clears(), 2);
+  });
+
+  it("takes a code ended by a typed line break without waiting", () => {
+    const rig = collectorRig();
+    rig.collector.change("SAM-0042\nSAM-00");
+    assert.deepEqual(rig.codes, ["SAM-0042"]);
+
+    rig.collector.change("43\n");
+    assert.deepEqual(rig.codes, ["SAM-0042", "SAM-0043"]);
+  });
+
+  it("drops text that waits too long for an Enter", async () => {
+    const codes: string[] = [];
+    let clears = 0;
+    const collector = hw.createKeystrokeCollector({
+      onCode: (code) => codes.push(code),
+      clearField: () => {
+        clears += 1;
+      },
+      settleMs: 5,
+      staleMs: 10,
+    });
+    collector.change("qr/e2e");
+    await settled();
+    assert.equal(clears, 1);
+
+    collector.change("SAM-0042");
+    collector.submit();
+    await new Promise<void>((resolve) => setTimeout(resolve, 8));
+    assert.deepEqual(codes, ["SAM-0042"]);
+  });
+
+  it("sends nothing for an Enter on an empty field", async () => {
+    const rig = collectorRig();
+    rig.collector.submit();
+    await settled();
+    assert.deepEqual(rig.codes, []);
+    assert.equal(rig.clears(), 0);
+  });
+});
+
 describe("createHardwareScanQueue", () => {
   /** A queue with no settle pause and a fast retry, for tests. */
   function queueFor(

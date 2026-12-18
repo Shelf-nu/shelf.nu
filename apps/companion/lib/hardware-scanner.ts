@@ -105,6 +105,117 @@ export function takeCompleteScans(text: string): {
   };
 }
 
+/**
+ * How long the field must stay unchanged after Enter before its text is taken
+ * as one code. On Android the keyboard app commits typed characters on its
+ * own schedule, while Enter goes straight to the field, so Enter can arrive
+ * before the last characters of the same scan.
+ */
+export const KEYSTROKE_SETTLE_MS = 200;
+
+/**
+ * Text left in the field this long with no Enter is dropped. Only a scanner
+ * types into the hidden field, and it finishes a code well within this time;
+ * a stray tail must not become the start of the next code.
+ */
+export const KEYSTROKE_STALE_MS = 1_500;
+
+export type KeystrokeCollector = {
+  /** The field's text changed (`onChangeText`). */
+  change: (fieldText: string) => void;
+  /** Enter was pressed (`onSubmitEditing`). */
+  submit: () => void;
+  /** Cancels a pending submit (on unmount). */
+  dispose: () => void;
+};
+
+/**
+ * Turns what a keyboard-wedge scanner types into whole codes.
+ *
+ * A code ends at Enter or at a line break typed into the text. After Enter
+ * the collector waits until the field has been quiet for `settleMs`, then
+ * takes the whole text and clears the field. Clearing from JS fires no change
+ * event, so the collector resets its own copy of the text. Text that waits
+ * `staleMs` with no Enter is dropped.
+ *
+ * @param onCode - Receives each finished code, trimmed and non-empty.
+ * @param clearField - Empties the field.
+ * @param settleMs - The quiet time after Enter.
+ * @param staleMs - How long text may wait for an Enter.
+ */
+export function createKeystrokeCollector({
+  onCode,
+  clearField,
+  settleMs = KEYSTROKE_SETTLE_MS,
+  staleMs = KEYSTROKE_STALE_MS,
+}: {
+  onCode: (code: string) => void;
+  clearField: () => void;
+  settleMs?: number;
+  staleMs?: number;
+}): KeystrokeCollector {
+  /** Text typed after a line break, kept when the field was cleared. */
+  let carry = "";
+  /** The field's text as last reported. */
+  let field = "";
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let staleTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearStale() {
+    if (staleTimer) clearTimeout(staleTimer);
+    staleTimer = null;
+  }
+
+  function dropStale() {
+    staleTimer = null;
+    if (timer) return;
+    carry = "";
+    emptyField();
+  }
+
+  function emptyField() {
+    if (field !== "") clearField();
+    field = "";
+  }
+
+  function finish() {
+    timer = null;
+    clearStale();
+    const code = (carry + field).trim();
+    carry = "";
+    emptyField();
+    if (code) onCode(code);
+  }
+
+  function restartTimer() {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(finish, settleMs);
+  }
+
+  return {
+    change(fieldText) {
+      field = fieldText;
+      const { scans, rest } = takeCompleteScans(carry + field);
+      if (scans.length > 0) {
+        carry = rest;
+        emptyField();
+        scans.forEach(onCode);
+      }
+      if (timer) restartTimer();
+      clearStale();
+      if (carry + field !== "") staleTimer = setTimeout(dropStale, staleMs);
+    },
+    submit() {
+      restartTimer();
+    },
+    dispose() {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      clearStale();
+    },
+  };
+}
+
 export type HardwareScanQueue = {
   /** Adds a typed code. Blank codes and double sends are dropped. */
   push: (raw: string) => void;

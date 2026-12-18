@@ -5,9 +5,10 @@
  * Rugged Android handhelds and Bluetooth barcode scanners type each code as
  * keyboard input and press Enter. Several of them insert the text into the
  * focused field instead of sending key events, so a key listener is not
- * enough: this is a real, focused text field. It is invisible, never opens
- * the on-screen keyboard, and hands each code to the screen's own scan
- * handler, the same one the camera and the "Enter code" field use.
+ * enough: this is a real, focused text field. It is invisible, does not ask
+ * for the on-screen keyboard when it takes focus, and hands each code to the
+ * screen's own scan handler, the same one the camera and the "Enter code"
+ * field use.
  *
  * Mount it outside the camera and the result card, so a paused camera or a
  * card on screen never unmounts it. While `active` is false (a sheet is open,
@@ -29,7 +30,7 @@ import {
 import {
   createFocusKeeper,
   createHardwareScanQueue,
-  takeCompleteScans,
+  createKeystrokeCollector,
 } from "@/lib/hardware-scanner";
 
 /**
@@ -71,8 +72,6 @@ export function HardwareScanInput({ active, canScan, onScan }: Props) {
   useLayoutEffect(() => {
     latest.current = { canScan, onScan };
   }, [canScan, onScan]);
-  /** Text typed after the last line break, waiting for the rest of its code. */
-  const partialRef = useRef("");
 
   const [queue] = useState(() =>
     createHardwareScanQueue({
@@ -80,17 +79,17 @@ export function HardwareScanInput({ active, canScan, onScan }: Props) {
       canSubmit: () => activeRef.current && latest.current.canScan(),
     })
   );
+  const [collector] = useState(() =>
+    createKeystrokeCollector({
+      onCode: queue.push,
+      clearField: () => inputRef.current?.clear(),
+    })
+  );
   const [keeper] = useState(() =>
     createFocusKeeper({
       focus: () => {
         const input = inputRef.current;
-        if (!input || input.isFocused()) return;
-        // A keyboard left open by a field that just closed stays open when
-        // focus moves here; this field never opens one of its own. Only
-        // called while this field is not focused: dismiss blurs the focused
-        // field, and that blur would schedule another reclaim.
-        Keyboard.dismiss();
-        input.focus();
+        if (input && !input.isFocused()) input.focus();
       },
       blur: () => inputRef.current?.blur(),
       otherInputFocused: () => {
@@ -121,33 +120,23 @@ export function HardwareScanInput({ active, canScan, onScan }: Props) {
       keyboard.remove();
       keeper.setActive(false);
       keeper.dispose();
+      collector.dispose();
       queue.dispose();
     };
-  }, [keeper, queue]);
+  }, [keeper, queue, collector]);
 
   return (
     <TextInput
       ref={inputRef}
       testID="hardware-scan-input"
       style={styles.hidden}
-      // The scanner is the keyboard; the on-screen one must stay closed.
+      // The scanner is the keyboard: taking focus does not open the
+      // on-screen one.
       showSoftInputOnFocus={false}
       // Enter submits and the field keeps focus for the next scan.
       submitBehavior="submit"
-      onSubmitEditing={(event) => {
-        queue.push(partialRef.current + event.nativeEvent.text);
-        partialRef.current = "";
-        inputRef.current?.clear();
-      }}
-      onChangeText={(text) => {
-        const { scans, rest } = takeCompleteScans(partialRef.current + text);
-        if (scans.length === 0) return;
-        scans.forEach(queue.push);
-        // The field is cleared, so the start of the next code is kept here
-        // and put in front of what is typed after it.
-        partialRef.current = rest;
-        inputRef.current?.clear();
-      }}
+      onSubmitEditing={collector.submit}
+      onChangeText={collector.change}
       onBlur={keeper.reclaim}
       autoCapitalize="none"
       autoCorrect={false}
@@ -157,7 +146,7 @@ export function HardwareScanInput({ active, canScan, onScan }: Props) {
       caretHidden
       contextMenuHidden
       disableFullscreenUI
-      accessible={false}
+      // Hidden from screen readers.
       importantForAccessibility="no-hide-descendants"
       accessibilityElementsHidden
     />
