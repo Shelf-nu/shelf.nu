@@ -69,7 +69,9 @@ describe.skipIf(!DATABASE_URL)("kit-packed pool stock (real database)", () => {
   let userId = "";
   let organizationId = "";
   let teamMemberId = "";
-  const loc = { warehouse: "", van: "" };
+  // Created in this order, so Depot's id sorts before Van's: the ledger
+  // planner walks locations by id when an event names none.
+  const loc = { warehouse: "", depot: "", van: "" };
 
   beforeAll(async () => {
     // The test environment points Prisma at a placeholder; the client is
@@ -165,24 +167,45 @@ describe.skipIf(!DATABASE_URL)("kit-packed pool stock (real database)", () => {
       userId,
       placements: manual,
     });
-    const kit = await kits.createKit({
+    const kitId = await packKit({
       name: `${title} kit`,
+      poolId: pool.id,
+      units: inKit,
+      locationId: kitLocationId,
+    });
+    return { poolId: pool.id, kitId };
+  }
+
+  /** A new kit at `locationId` holding `units` of the pool, through the kit service. */
+  async function packKit({
+    name,
+    poolId,
+    units,
+    locationId,
+  }: {
+    name: string;
+    poolId: string;
+    units: number;
+    locationId: string;
+  }) {
+    const kit = await kits.createKit({
+      name,
       description: null,
       createdById: userId,
       organizationId,
       categoryId: null,
-      locationId: kitLocationId,
+      locationId,
     });
     await kits.updateKitAssets({
       kitId: kit.id,
       organizationId,
       userId,
-      assetIds: [pool.id],
-      assetQuantities: { [pool.id]: inKit },
+      assetIds: [poolId],
+      assetQuantities: { [poolId]: units },
       request: request(),
       addOnly: true,
     });
-    return { poolId: pool.id, kitId: kit.id };
+    return kit.id;
   }
 
   /** The units a new audit of `locationIds` expects of the pool. */
@@ -333,13 +356,16 @@ describe.skipIf(!DATABASE_URL)("kit-packed pool stock (real database)", () => {
    * service. Returns the pool's slice on it, or null when the kit holds none
    * of the pool.
    */
-  async function checkedOutKitBooking(kitId: string, poolId: string) {
+  async function checkedOutKitBooking(
+    kitId: string | string[],
+    poolId: string
+  ) {
     const window = {
       from: new Date(Date.now() + 5 * 60_000),
       to: new Date(Date.now() + 86_400_000),
     };
     const kitSlices = await bookings.buildKitSlicesForBooking({
-      kitIds: [kitId],
+      kitIds: Array.isArray(kitId) ? kitId : [kitId],
       organizationId,
     });
     const created = await bookings.createBooking({
@@ -516,6 +542,98 @@ describe.skipIf(!DATABASE_URL)("kit-packed pool stock (real database)", () => {
       kitPlaced: [[loc.van, 1]],
     });
     expect(await overviewInLocations(poolId)).toBe(9);
+    await expectLedgerMatchesLive(poolId);
+  }, 60_000);
+
+  it("records the units used up out of each kit at that kit's location", async () => {
+    // Hand placements Warehouse 6, Van 2, Depot 2 on a pool of 10, and two
+    // kits of 2 at Van and Depot. One booking takes both kits; at check-in
+    // the Van kit uses one filter up and the Depot kit loses one.
+    const { poolId, kitId: vanKitId } = await packedPool({
+      title: "Filter two kits",
+      quantity: 10,
+      manual: [
+        { locationId: loc.warehouse, quantity: 6 },
+        { locationId: loc.van, quantity: 2 },
+        { locationId: loc.depot, quantity: 2 },
+      ],
+      inKit: 2,
+      kitLocationId: loc.van,
+    });
+    const depotKitId = await packKit({
+      name: "Filter two kits depot kit",
+      poolId,
+      units: 2,
+      locationId: loc.depot,
+    });
+    const { bookingId } = await checkedOutKitBooking(
+      [vanKitId, depotKitId],
+      poolId
+    );
+    const [slices, memberships] = await Promise.all([
+      db.bookingAsset.findMany({
+        where: { bookingId, assetId: poolId },
+        select: { id: true, assetKitId: true },
+      }),
+      db.assetKit.findMany({
+        where: { assetId: poolId, organizationId },
+        select: { id: true, kitId: true },
+      }),
+    ]);
+    const sliceOf = (kitId: string) => {
+      const membership = memberships.find((m) => m.kitId === kitId);
+      return slices.find((s) => s.assetKitId === membership?.id)!.id;
+    };
+    const vanSliceId = sliceOf(vanKitId);
+    const depotSliceId = sliceOf(depotKitId);
+
+    await bookings.checkinBooking({
+      id: bookingId,
+      organizationId,
+      userId,
+      hints,
+      checkins: [
+        {
+          assetId: poolId,
+          bookingAssetId: vanSliceId,
+          consumed: 1,
+          returned: 1,
+        },
+        {
+          assetId: poolId,
+          bookingAssetId: depotSliceId,
+          lost: 1,
+          returned: 1,
+        },
+      ],
+    });
+
+    const rows = await db.consumptionLog.findMany({
+      where: { assetId: poolId, category: { in: ["CONSUME", "LOSS"] } },
+      select: {
+        category: true,
+        stockChange: true,
+        locationId: true,
+        bookingAssetId: true,
+      },
+    });
+    expect(rows).toHaveLength(2);
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        {
+          category: "CONSUME",
+          stockChange: -1,
+          locationId: loc.van,
+          bookingAssetId: vanSliceId,
+        },
+        {
+          category: "LOSS",
+          stockChange: -1,
+          locationId: loc.depot,
+          bookingAssetId: depotSliceId,
+        },
+      ])
+    );
     await expectLedgerMatchesLive(poolId);
   }, 60_000);
 

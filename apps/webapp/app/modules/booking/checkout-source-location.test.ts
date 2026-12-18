@@ -344,6 +344,42 @@ describe("checkinStockEvents", () => {
     ]);
   });
 
+  it("tries a kit slice's units first where the reconcile lowered a placement for its kit", () => {
+    expect(
+      checkinStockEvents({
+        slice: {
+          assetKitId: "ak-1",
+          sourceKitId: null,
+          sourceLocationId: null,
+        },
+        disposition: { lost: 1 },
+        bookingId: "b-1",
+        bookingAssetId: "ba-1",
+        kitLocationId: "loc-van",
+      })
+    ).toEqual([
+      {
+        category: "LOSS",
+        change: -1,
+        locationId: "loc-van",
+        bookingId: "b-1",
+        bookingAssetId: "ba-1",
+      },
+    ]);
+  });
+
+  it("ignores a kit location for a slice that is not a kit's", () => {
+    expect(
+      checkinStockEvents({
+        slice: { assetKitId: null, sourceKitId: null, sourceLocationId: null },
+        disposition: { lost: 1 },
+        bookingId: "b-1",
+        bookingAssetId: "ba-1",
+        kitLocationId: "loc-van",
+      })[0].locationId
+    ).toBeNull();
+  });
+
   it("names no place for a kit slice, detached kit residue or a slice with no source", () => {
     for (const slice of [
       {

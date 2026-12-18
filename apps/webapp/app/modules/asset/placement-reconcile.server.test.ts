@@ -16,6 +16,7 @@ import type { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
 import {
   assertStockNotBelowManualPlacements,
+  kitReductionLocations,
   reconcileManualPlacementsForStockDecrease,
   reportAmbiguousPlacementReconcile,
 } from "./placement-reconcile.server";
@@ -339,6 +340,7 @@ describe("reconcileManualPlacementsForStockDecrease with kit units", () => {
       outcome: "reduced",
       locationId: "van",
       reducedBy: 1,
+      assetKitId: "ak-1",
     });
     expect(update).toHaveBeenCalledTimes(1);
     expect(update).toHaveBeenCalledWith({
@@ -388,10 +390,47 @@ describe("reconcileManualPlacementsForStockDecrease with kit units", () => {
       outcome: "reduced",
       locationId: "van",
       reducedBy: 1,
+      assetKitId: "ak-1",
     });
     expect(update).toHaveBeenCalledWith({
       where: { id: "van" },
       data: { quantity: 1 },
+    });
+  });
+
+  it("reports every placement the kit step lowered for several kits", async () => {
+    // Pool 10: Warehouse 6, Van 2 and Depot 2 by hand, 2-unit kits at Van and
+    // Depot. One unit used up out of each kit: both kits' locations lose one.
+    const { tx } = txWithRows([
+      { id: "wh", locationId: "warehouse", assetKitId: null, quantity: 6 },
+      { id: "van", locationId: "van", assetKitId: null, quantity: 2 },
+      { id: "depot", locationId: "depot", assetKitId: null, quantity: 2 },
+      { id: "kit-van", locationId: "van", assetKitId: "ak-van", quantity: 2 },
+      {
+        id: "kit-depot",
+        locationId: "depot",
+        assetKitId: "ak-depot",
+        quantity: 2,
+      },
+    ]);
+
+    const result = await reconcileManualPlacementsForStockDecrease({
+      assetId: "asset-1",
+      newTotal: 8,
+      tx,
+      previousTotal: 10,
+      kitSlices: [
+        { assetKitId: "ak-van", quantity: 1 },
+        { assetKitId: "ak-depot", quantity: 1 },
+      ],
+    });
+
+    expect(result).toEqual({
+      outcome: "reduced",
+      locationId: "depot",
+      reducedBy: 1,
+      assetKitId: "ak-depot",
+      alsoReduced: [{ locationId: "van", reducedBy: 1, assetKitId: "ak-van" }],
     });
   });
 
@@ -447,7 +486,7 @@ describe("reconcileManualPlacementsForStockDecrease bounds on the kit step", () 
       outcome: "ambiguous",
       deficit: 1,
       locationIds: ["warehouse", "van"],
-      alsoReduced: [{ locationId: "van", reducedBy: 1 }],
+      alsoReduced: [{ locationId: "van", reducedBy: 1, assetKitId: "ak-1" }],
     });
   });
 
@@ -476,7 +515,7 @@ describe("reconcileManualPlacementsForStockDecrease bounds on the kit step", () 
       outcome: "reduced",
       locationId: "van",
       reducedBy: 1,
-      alsoReduced: [{ locationId: "van", reducedBy: 1 }],
+      alsoReduced: [{ locationId: "van", reducedBy: 1, assetKitId: "ak-1" }],
     });
   });
 
@@ -520,6 +559,45 @@ function guardTxWith(
   const findMany = vi.fn().mockResolvedValue(placements);
   return { tx: { assetLocation: { findMany } }, findMany };
 }
+
+describe("kitReductionLocations", () => {
+  it("maps each kit membership the kit step reduced to its location", () => {
+    expect(
+      kitReductionLocations({
+        outcome: "reduced",
+        locationId: "van",
+        reducedBy: 1,
+        assetKitId: "ak-van",
+        alsoReduced: [
+          { locationId: "depot", reducedBy: 1, assetKitId: "ak-depot" },
+          { locationId: "warehouse", reducedBy: 2 },
+        ],
+      })
+    ).toEqual(
+      new Map([
+        ["ak-depot", "depot"],
+        ["ak-van", "van"],
+      ])
+    );
+  });
+
+  it("reads the kit step's reductions on an ambiguous result", () => {
+    expect(
+      kitReductionLocations({
+        outcome: "ambiguous",
+        deficit: 1,
+        locationIds: ["warehouse", "van"],
+        alsoReduced: [{ locationId: "van", reducedBy: 1, assetKitId: "ak-1" }],
+      })
+    ).toEqual(new Map([["ak-1", "van"]]));
+  });
+
+  it("returns nothing when no placement was lowered", () => {
+    expect(kitReductionLocations({ outcome: "within_total" })).toEqual(
+      new Map()
+    );
+  });
+});
 
 describe("assertStockNotBelowManualPlacements", () => {
   const baseArgs = {

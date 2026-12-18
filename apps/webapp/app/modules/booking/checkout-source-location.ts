@@ -441,14 +441,17 @@ export function checkinPlacementSources({
 /**
  * The stock ledger events of one check-in disposition: the units consumed,
  * lost and damaged left the pool, each on its own row, tried first at the
- * place {@link checkinPlacementSources} takes them from: the slice's manual
- * source, or the unplaced units. Returned units
- * change no stock and are logged as a RETURN on their own.
+ * place the placement reconcile takes them from: the slice's manual source,
+ * the manual placement at its kit's location (`kitLocationId`), or the
+ * unplaced units. Returned units change no stock and are logged as a RETURN
+ * on their own.
  *
  * @param args.slice - The slice being checked in, or `null` when unknown
  * @param args.disposition - The units consumed, lost and damaged
  * @param args.bookingId - The booking
  * @param args.bookingAssetId - The slice the rows are attributed to
+ * @param args.kitLocationId - For a kit slice, the location whose manual
+ *   placement the reconcile lowered for this kit (see `kitReductionLocations`)
  * @returns One event per non-zero category
  */
 export function checkinStockEvents({
@@ -456,6 +459,7 @@ export function checkinStockEvents({
   disposition,
   bookingId,
   bookingAssetId,
+  kitLocationId,
 }: {
   slice: Pick<
     CheckinSourceSlice,
@@ -464,9 +468,14 @@ export function checkinStockEvents({
   disposition: { consumed?: number; lost?: number; damaged?: number };
   bookingId: string;
   bookingAssetId: string | null;
+  kitLocationId?: string;
 }): StockEvent[] {
   const locationId =
-    slice && isManualSourceSlice(slice) ? slice.sourceLocationId : null;
+    slice && isManualSourceSlice(slice)
+      ? slice.sourceLocationId
+      : slice?.assetKitId
+      ? kitLocationId ?? null
+      : null;
   const legs = [
     ["CONSUME", disposition.consumed ?? 0],
     ["LOSS", disposition.lost ?? 0],

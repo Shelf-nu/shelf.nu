@@ -63,6 +63,11 @@ export type PlacementReconcileTxClient = {
 export type PlacementReduction = {
   locationId: string;
   reducedBy: number;
+  /**
+   * The kit membership (`AssetKit.id`) whose destroyed units this reduction
+   * took off, when the kit step made it.
+   */
+  assetKitId?: string;
 };
 
 /** What {@link reconcileManualPlacementsForStockDecrease} did, for the caller's audit trail. */
@@ -226,8 +231,14 @@ export async function reconcileManualPlacementsForStockDecrease({
    * combination too.
    */
   if (placements.length === 0 || placedSum <= newTotal) {
-    const last = kitReductions.at(-1) ?? sourceReductions.at(-1);
-    return last ? { outcome: "reduced", ...last } : { outcome: "within_total" };
+    const last = earlier.at(-1);
+    if (!last) return { outcome: "within_total" };
+    const before = earlier.slice(0, -1);
+    return {
+      outcome: "reduced",
+      ...last,
+      ...(before.length > 0 ? { alsoReduced: before } : {}),
+    };
   }
 
   const deficit = placedSum - newTotal;
@@ -383,10 +394,36 @@ async function reducePlacementsCoveringKits({
     await lowerPlacement({ row, by: reducedBy, tx });
     row.quantity -= reducedBy;
     excess -= reducedBy;
-    reductions.push({ locationId: row.locationId, reducedBy });
+    reductions.push({
+      locationId: row.locationId,
+      reducedBy,
+      assetKitId: slice.assetKitId,
+    });
   }
 
   return reductions;
+}
+
+/**
+ * Where the kit step lowered a manual placement for each kit membership, so a
+ * check-in can record the units destroyed out of that kit at that location.
+ *
+ * @param result - What {@link reconcileManualPlacementsForStockDecrease} returned
+ * @returns The location per `AssetKit.id`, for memberships the kit step reduced
+ */
+export function kitReductionLocations(
+  result: PlacementReconcileResult
+): Map<string, string> {
+  const reductions: PlacementReduction[] =
+    result.outcome === "within_total" ? [] : [...(result.alsoReduced ?? [])];
+  if (result.outcome === "reduced") reductions.push(result);
+  const locations = new Map<string, string>();
+  for (const reduction of reductions) {
+    if (reduction.assetKitId) {
+      locations.set(reduction.assetKitId, reduction.locationId);
+    }
+  }
+  return locations;
 }
 
 /**
