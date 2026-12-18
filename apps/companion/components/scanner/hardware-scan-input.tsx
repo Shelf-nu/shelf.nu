@@ -11,8 +11,8 @@
  *
  * Mount it outside the camera and the result card, so a paused camera or a
  * card on screen never unmounts it. While `active` is false (a sheet is open,
- * manual entry is open, the screen is not in front) it lets go of focus and
- * holds any code already typed until it is active again.
+ * manual entry is open, the screen is not in front) it lets go of focus. Codes
+ * already typed wait until the screen is active and `canScan` says yes.
  *
  * @see {@link file://./../../lib/hardware-scanner.ts}
  * @see {@link file://./scanner-screen.tsx}
@@ -43,6 +43,12 @@ type Props = {
   /** True while the screen wants hardware scans. */
   active: boolean;
   /**
+   * True when the screen can take a scan now: no lookup holds its processing
+   * lock and nothing the last scan started is still opening. Read on every
+   * attempt, so it must read refs, not state.
+   */
+  canScan: () => boolean;
+  /**
    * The screen's scan handler. The next code waits until the returned
    * promise settles.
    */
@@ -55,19 +61,37 @@ type Props = {
  * @param props - See {@link Props}.
  * @returns A 1x1 invisible text field.
  */
-export function HardwareScanInput({ active, onScan }: Props) {
+export function HardwareScanInput({ active, canScan, onScan }: Props) {
   const inputRef = useRef<TextInputInstance>(null);
-  const onScanRef = useRef(onScan);
+  // Written during render: a sheet that a scan opened turns `active` off in
+  // the very next render, before any effect runs, and the queue must see it.
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const latest = useRef({ canScan, onScan });
   useLayoutEffect(() => {
-    onScanRef.current = onScan;
-  }, [onScan]);
+    latest.current = { canScan, onScan };
+  }, [canScan, onScan]);
+  /** Text typed after the last line break, waiting for the rest of its code. */
+  const partialRef = useRef("");
 
   const [queue] = useState(() =>
-    createHardwareScanQueue({ submit: (code) => onScanRef.current(code) })
+    createHardwareScanQueue({
+      submit: (code) => latest.current.onScan(code),
+      canSubmit: () => activeRef.current && latest.current.canScan(),
+    })
   );
   const [keeper] = useState(() =>
     createFocusKeeper({
-      focus: () => inputRef.current?.focus(),
+      focus: () => {
+        const input = inputRef.current;
+        if (!input || input.isFocused()) return;
+        // A keyboard left open by a field that just closed stays open when
+        // focus moves here; this field never opens one of its own. Only
+        // called while this field is not focused: dismiss blurs the focused
+        // field, and that blur would schedule another reclaim.
+        Keyboard.dismiss();
+        input.focus();
+      },
       blur: () => inputRef.current?.blur(),
       otherInputFocused: () => {
         const focused = TextInput.State.currentlyFocusedInput();
@@ -81,8 +105,8 @@ export function HardwareScanInput({ active, onScan }: Props) {
   );
 
   useEffect(() => {
-    queue.setReady(active);
     keeper.setActive(active);
+    if (active) queue.wake();
   }, [active, queue, keeper]);
 
   useEffect(() => {
@@ -97,8 +121,9 @@ export function HardwareScanInput({ active, onScan }: Props) {
       keyboard.remove();
       keeper.setActive(false);
       keeper.dispose();
+      queue.dispose();
     };
-  }, [keeper]);
+  }, [keeper, queue]);
 
   return (
     <TextInput
@@ -110,13 +135,17 @@ export function HardwareScanInput({ active, onScan }: Props) {
       // Enter submits and the field keeps focus for the next scan.
       submitBehavior="submit"
       onSubmitEditing={(event) => {
-        queue.push(event.nativeEvent.text);
+        queue.push(partialRef.current + event.nativeEvent.text);
+        partialRef.current = "";
         inputRef.current?.clear();
       }}
       onChangeText={(text) => {
-        const { scans } = takeCompleteScans(text);
+        const { scans, rest } = takeCompleteScans(partialRef.current + text);
         if (scans.length === 0) return;
         scans.forEach(queue.push);
+        // The field is cleared, so the start of the next code is kept here
+        // and put in front of what is typed after it.
+        partialRef.current = rest;
         inputRef.current?.clear();
       }}
       onBlur={keeper.reclaim}

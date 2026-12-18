@@ -108,46 +108,79 @@ export function takeCompleteScans(text: string): {
 export type HardwareScanQueue = {
   /** Adds a typed code. Blank codes and double sends are dropped. */
   push: (raw: string) => void;
-  /** While not ready (a sheet is open, the screen is hidden), codes wait. */
-  setReady: (ready: boolean) => void;
+  /** Tries to send waiting codes now, e.g. when a sheet has closed. */
+  wake: () => void;
+  /** Drops waiting codes and stops retrying (on unmount). */
+  dispose: () => void;
 };
+
+/** How long the queue waits after a scan before sending the next code. */
+export const HARDWARE_SETTLE_MS = 50;
+/** How often a waiting code checks again whether the screen is free. */
+export const HARDWARE_RETRY_MS = 200;
 
 /**
  * Hands typed codes to `submit` one at a time, in order.
  *
  * A trigger press is a single event: unlike the camera, the scanner does not
  * keep reading the label until the app is free. So a code typed while the
- * previous lookup runs waits for it instead of being refused by the screen's
- * processing lock.
+ * screen is busy (a lookup running, a sheet the last scan opened) waits
+ * instead of being refused by the screen's processing lock.
  *
- * @param submit - The screen's scan handler. The next code is sent once the
- *   returned promise settles.
+ * After each scan the queue pauses briefly, so a sheet that scan opens is on
+ * screen, and `canSubmit` says no, before the next code is considered. While
+ * `canSubmit` says no, it checks again every `retryMs`.
+ *
+ * @param submit - The screen's scan handler.
+ * @param canSubmit - True when the screen can take a scan now.
  * @param now - Clock, for tests.
+ * @param settleMs - The pause after each scan.
+ * @param retryMs - The interval between checks while the screen is busy.
  */
 export function createHardwareScanQueue({
   submit,
+  canSubmit,
   now = Date.now,
+  settleMs = HARDWARE_SETTLE_MS,
+  retryMs = HARDWARE_RETRY_MS,
 }: {
   submit: (code: string) => unknown;
+  canSubmit: () => boolean;
   now?: () => number;
+  settleMs?: number;
+  retryMs?: number;
 }): HardwareScanQueue {
   const pending: string[] = [];
-  let ready = false;
   let draining = false;
+  let retry: ReturnType<typeof setTimeout> | null = null;
   let last: { code: string; at: number } | null = null;
+
+  const pause = () =>
+    new Promise<void>((resolve) => setTimeout(resolve, settleMs));
 
   async function drain() {
     if (draining) return;
     draining = true;
-    while (ready && pending.length > 0) {
-      const code = pending.shift() as string;
-      try {
-        await submit(code);
-      } catch {
-        // The screen reports its own failures; the queue only moves on.
+    try {
+      while (pending.length > 0) {
+        if (!canSubmit()) {
+          retry ??= setTimeout(() => {
+            retry = null;
+            void drain();
+          }, retryMs);
+          return;
+        }
+        const code = pending.shift() as string;
+        try {
+          await submit(code);
+        } catch {
+          // The screen reports its own failures; the queue only moves on.
+        }
+        await pause();
       }
+    } finally {
+      draining = false;
     }
-    draining = false;
   }
 
   return {
@@ -162,9 +195,13 @@ export function createHardwareScanQueue({
       pending.push(code);
       void drain();
     },
-    setReady(next) {
-      ready = next;
-      if (ready) void drain();
+    wake() {
+      void drain();
+    },
+    dispose() {
+      pending.length = 0;
+      if (retry) clearTimeout(retry);
+      retry = null;
     },
   };
 }

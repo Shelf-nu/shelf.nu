@@ -1251,6 +1251,15 @@ function AuditScannerContent() {
   const handleCameraScan = useCameraScanHandler(handleBarCodeScanned, false);
 
   /**
+   * Whether a hardware scan may start now: no lookup holds the lock (a count
+   * sheet keeps it until it closes) and the Resume prompt is answered.
+   */
+  const canTakeHardwareScan = useCallback(
+    () => !isProcessingRef.current && !recoveryPendingRef.current,
+    [recoveryPendingRef]
+  );
+
+  /**
    * A hardware scan. Each trigger press is deliberate, so the camera's
    * same-code memory is cleared first: pressing the trigger on the same label
    * again gets an answer instead of silence.
@@ -2005,6 +2014,7 @@ function AuditScannerContent() {
       {hardwareScanner && (
         <HardwareScanInput
           active={hardwareScanActive}
+          canScan={canTakeHardwareScan}
           onScan={handleHardwareScan}
         />
       )}

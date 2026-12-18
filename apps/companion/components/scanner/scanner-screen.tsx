@@ -2019,6 +2019,18 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   );
 
   /**
+   * True while the units sheet for a scanned quantity asset is being prepared:
+   * the scan has released the processing lock, but the sheet is not open yet.
+   */
+  const qtyPromptLookupRef = useRef(false);
+
+  /** Whether a hardware scan may start now (see HardwareScanInput). */
+  const canTakeHardwareScan = useCallback(
+    () => !isProcessingRef.current && !qtyPromptLookupRef.current,
+    [isProcessingRef]
+  );
+
+  /**
    * A hardware scan. Each trigger press is deliberate, so the camera's
    * same-code memory is cleared first: pressing the trigger on the same label
    * again gets an answer instead of silence. Double sends are dropped by the
@@ -2332,11 +2344,12 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   ) => {
     if (!currentOrg || !bookingId) return;
     const originOrgId = currentOrg.id;
-    const { data } = await api.bookingAssetAvailability(
-      currentOrg.id,
-      bookingId,
-      [item.targetId]
-    );
+    qtyPromptLookupRef.current = true;
+    const { data } = await api
+      .bookingAssetAvailability(currentOrg.id, bookingId, [item.targetId])
+      .finally(() => {
+        qtyPromptLookupRef.current = false;
+      });
     // The workspace changed while this was in flight: the asset belongs to
     // the one that was open, so it must not reach the new one's list.
     if (activeOrgIdRef.current !== originOrgId) return;
@@ -3308,6 +3321,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       {hardwareScanner && (
         <HardwareScanInput
           active={hardwareScanActive}
+          canScan={canTakeHardwareScan}
           onScan={handleHardwareScan}
         />
       )}

@@ -65,116 +65,153 @@ describe("takeCompleteScans", () => {
 });
 
 describe("createHardwareScanQueue", () => {
+  /** A queue with no settle pause and a fast retry, for tests. */
+  function queueFor(
+    submit: (code: string) => unknown,
+    canSubmit: () => boolean = () => true,
+    now?: () => number
+  ) {
+    return hw.createHardwareScanQueue({
+      submit,
+      canSubmit,
+      now,
+      settleMs: 0,
+      retryMs: 5,
+    });
+  }
+
+  /** Waits long enough for the settle pause and a retry. */
+  const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 20));
+
   it("sends codes typed during a lookup after it, in order", async () => {
     const handler = slowHandler();
-    const queue = hw.createHardwareScanQueue({ submit: handler.submit });
-    queue.setReady(true);
+    const queue = queueFor(handler.submit);
 
     queue.push("A");
     queue.push("B");
     queue.push("C");
-    await settle();
+    await tick();
     assert.deepEqual(handler.calls, ["A"]);
 
     await handler.finishNext();
+    await tick();
     assert.deepEqual(handler.calls, ["A", "B"]);
     await handler.finishNext();
+    await tick();
     assert.deepEqual(handler.calls, ["A", "B", "C"]);
   });
 
-  it("holds codes while not ready and sends them once ready", async () => {
+  it("holds the next code while the last scan's sheet is open", async () => {
+    // The lookup for A ends with a sheet open, the way a quantity asset's
+    // count sheet opens: the screen only turns busy after A settles.
+    let sheetOpen = false;
     const calls: string[] = [];
-    const queue = hw.createHardwareScanQueue({
-      submit: (code) => calls.push(code),
-    });
+    const queue = queueFor(
+      (code) => {
+        calls.push(code);
+        if (code === "A") sheetOpen = true;
+      },
+      () => !sheetOpen
+    );
 
-    queue.push("A");
-    await settle();
-    assert.deepEqual(calls, []);
-
-    queue.setReady(true);
-    await settle();
-    assert.deepEqual(calls, ["A"]);
-  });
-
-  it("stops sending when it stops being ready mid-queue", async () => {
-    const handler = slowHandler();
-    const queue = hw.createHardwareScanQueue({ submit: handler.submit });
-    queue.setReady(true);
     queue.push("A");
     queue.push("B");
-    await settle();
+    await tick();
+    assert.deepEqual(calls, ["A"]);
 
-    // The scan of A opened a sheet.
-    queue.setReady(false);
-    await handler.finishNext();
-    assert.deepEqual(handler.calls, ["A"]);
+    sheetOpen = false;
+    await tick();
+    assert.deepEqual(calls, ["A", "B"]);
+  });
 
-    queue.setReady(true);
-    await settle();
-    assert.deepEqual(handler.calls, ["A", "B"]);
+  it("waits while the screen is busy and sends once it is free", async () => {
+    let busy = true;
+    const calls: string[] = [];
+    const queue = queueFor(
+      (code) => calls.push(code),
+      () => !busy
+    );
+
+    queue.push("A");
+    await tick();
+    assert.deepEqual(calls, []);
+
+    busy = false;
+    queue.wake();
+    await tick();
+    assert.deepEqual(calls, ["A"]);
   });
 
   it("drops the same code sent twice within the repeat window", async () => {
     let clock = 1_000;
     const calls: string[] = [];
-    const queue = hw.createHardwareScanQueue({
-      submit: (code) => calls.push(code),
-      now: () => clock,
-    });
-    queue.setReady(true);
+    const queue = queueFor(
+      (code) => calls.push(code),
+      undefined,
+      () => clock
+    );
 
     queue.push("A");
     clock += hw.HARDWARE_REPEAT_MS - 1;
     queue.push("A");
-    await settle();
+    await tick();
     assert.deepEqual(calls, ["A"]);
   });
 
   it("sends the same code again on a second trigger press", async () => {
     let clock = 1_000;
     const calls: string[] = [];
-    const queue = hw.createHardwareScanQueue({
-      submit: (code) => calls.push(code),
-      now: () => clock,
-    });
-    queue.setReady(true);
+    const queue = queueFor(
+      (code) => calls.push(code),
+      undefined,
+      () => clock
+    );
 
     queue.push("A");
     clock += hw.HARDWARE_REPEAT_MS;
     queue.push("A");
-    await settle();
+    await tick();
     assert.deepEqual(calls, ["A", "A"]);
   });
 
   it("trims codes and ignores blank ones", async () => {
     const calls: string[] = [];
-    const queue = hw.createHardwareScanQueue({
-      submit: (code) => calls.push(code),
-    });
-    queue.setReady(true);
+    const queue = queueFor((code) => calls.push(code));
 
     queue.push("   ");
     queue.push("  SAM-0042 ");
-    await settle();
+    await tick();
     assert.deepEqual(calls, ["SAM-0042"]);
   });
 
   it("moves on to the next code when a lookup throws", async () => {
     const calls: string[] = [];
-    const queue = hw.createHardwareScanQueue({
-      submit: (code) => {
-        calls.push(code);
-        if (code === "A") return Promise.reject(new Error("offline"));
-        return undefined;
-      },
+    const queue = queueFor((code) => {
+      calls.push(code);
+      if (code === "A") return Promise.reject(new Error("offline"));
+      return undefined;
     });
-    queue.setReady(true);
 
     queue.push("A");
     queue.push("B");
-    await settle();
+    await tick();
     assert.deepEqual(calls, ["A", "B"]);
+  });
+
+  it("drops waiting codes once disposed", async () => {
+    let busy = true;
+    const calls: string[] = [];
+    const queue = queueFor(
+      (code) => calls.push(code),
+      () => !busy
+    );
+
+    queue.push("A");
+    queue.dispose();
+    busy = false;
+    queue.wake();
+    await tick();
+    assert.deepEqual(calls, []);
   });
 });
 

@@ -14,6 +14,7 @@ import { useDeepLinkHandler } from "@/lib/deep-links";
 import { useQuickActions } from "@/lib/quick-actions";
 import { getStartPage, getStartPageRoute } from "@/lib/start-page";
 import { preloadScanSound } from "@/lib/scan-sound";
+import { loadHardwareScannerPreference } from "@/lib/hardware-scanner";
 import { initSentry, trackServerTag } from "@/lib/sentry";
 import {
   hydrateActiveServer,
@@ -56,6 +57,9 @@ if (__DEV__) {
 
 // Pre-load scan sound so first scan is instant (no init delay)
 preloadScanSound();
+// Known before a scan screen mounts, so hardware scanner mode opens with the
+// camera already paused.
+void loadHardwareScannerPreference();
 
 function RootLayoutNav() {
   const { session, isLoading } = useAuth();
