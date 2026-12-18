@@ -15,6 +15,11 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+  MAX_FILTER_LIST_VALUES,
+  MAX_FILTER_VALUES_PER_REQUEST,
+} from "~/modules/asset/filter-param";
+
 // why: the shim reads `COOKIE_DOMAIN` per call, so a getter lets each test set
 // the deployment shape without re-importing the module under test.
 const envMock = vi.hoisted(() => ({ COOKIE_DOMAIN: undefined as unknown }));
@@ -480,6 +485,57 @@ describe("the Advanced assets index reads simple-mode filter links", () => {
     expect(params).toEqual(
       new URLSearchParams("tags=contains:tag-1&custody=is:tm-1")
     );
+  });
+});
+
+describe("the Advanced assets cookie never keeps a filter list the query refuses", () => {
+  const settings = { columns: [{ name: "tags" }, { name: "type" }] } as never;
+
+  /** The filters the cookie holds after answering `query`. */
+  const savedAfter = async (query: string) => {
+    const { serializedCookie } = await getAdvancedFiltersFromRequest(
+      listRequest(`http://localhost/assets?${query}`),
+      "org-1",
+      settings
+    );
+    return new URLSearchParams(
+      await createAdvancedAssetFilterCookie("org-1").parse(
+        storedValue(serializedCookie as string)
+      )
+    );
+  };
+
+  /** A comma-separated list of `count` values. */
+  const values = (count: number) =>
+    Array.from({ length: count }, (_, index) => `t${index}`).join(",");
+
+  it("saves only the filters within the per-filter limit", async () => {
+    // Restoring the long list would put its 400 back on every visit to the
+    // list, with no page left to clear it from.
+    const saved = await savedAfter(
+      `tags=containsAny:${values(
+        MAX_FILTER_LIST_VALUES + 1
+      )}&type=is:INDIVIDUAL`
+    );
+
+    expect(saved).toEqual(new URLSearchParams("type=is:INDIVIDUAL"));
+  });
+
+  it("saves nothing when the filters together pass the request limit", async () => {
+    const repeats = MAX_FILTER_VALUES_PER_REQUEST / MAX_FILTER_LIST_VALUES + 1;
+    const query = Array.from(
+      { length: repeats },
+      () => `tags=containsAny:${values(MAX_FILTER_LIST_VALUES)}`
+    ).join("&");
+
+    const { serializedCookie } = await getAdvancedFiltersFromRequest(
+      listRequest(`http://localhost/assets?${query}`),
+      "org-1",
+      settings
+    );
+
+    // With no filters worth keeping and none saved before, no cookie is set.
+    expect(serializedCookie).toBeFalsy();
   });
 });
 

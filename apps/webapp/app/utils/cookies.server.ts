@@ -10,6 +10,12 @@ import {
   namesExactRecords,
 } from "~/hooks/search-params";
 import { hasUnknownEnumFilterValue } from "~/modules/asset/enum-filter-values";
+import {
+  countFilterValues,
+  MAX_FILTER_LIST_VALUES,
+  MAX_FILTER_VALUES_PER_REQUEST,
+  splitFilterParam,
+} from "~/modules/asset/filter-param";
 import { advancedFilterFormatSchema } from "~/modules/asset/utils.server";
 import type { Column } from "~/modules/asset-index-settings/helpers";
 import { COOKIE_DOMAIN } from "./env";
@@ -454,9 +460,11 @@ function normalizeAdvancedFilterParams(
 
 /**
  * The Advanced filters worth remembering: the cookie-clean params without any
- * enum filter the query rejects (e.g. `status=is:ARCHIVED`). The URL that
- * carries such a filter still reaches the query and gets its explaining 400;
- * only the cookie forgets it, so it is never restored onto a plain `/assets`.
+ * filter the query rejects, which is an unknown enum value (e.g.
+ * `status=is:ARCHIVED`) or a list over the value limits (see
+ * `MAX_FILTER_LIST_VALUES`). The URL that carries such a filter still reaches
+ * the query and gets its explaining 400; only the cookie forgets it, so it is
+ * never restored onto a plain `/assets`.
  *
  * @param params - Normalized Advanced filter params
  * @returns The params string to store or restore
@@ -464,10 +472,19 @@ function normalizeAdvancedFilterParams(
 function cleanAdvancedParamsForFilterCookie(params: string): string {
   const searchParams = new URLSearchParams(cleanParamsForFilterCookie(params));
   const remembered = new URLSearchParams();
+  let totalValues = 0;
   searchParams.forEach((value, key) => {
-    if (!hasUnknownEnumFilterValue(key, value)) remembered.append(key, value);
+    if (hasUnknownEnumFilterValue(key, value)) return;
+    const [operator, filterValue] = splitFilterParam(value);
+    const count = countFilterValues(operator, filterValue);
+    if (count > MAX_FILTER_LIST_VALUES) return;
+    totalValues += count;
+    remembered.append(key, value);
   });
-  return remembered.toString();
+  // Together over the request limit, no subset is the view the person built.
+  return totalValues > MAX_FILTER_VALUES_PER_REQUEST
+    ? ""
+    : remembered.toString();
 }
 
 /**
