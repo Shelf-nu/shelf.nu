@@ -31,6 +31,7 @@ import { getPeakReservedUnitsByAsset } from "~/modules/asset/availability-primit
 import {
   assertBarcodeCountWithinLimit,
   assertBarcodeIdsBelongToItem,
+  assertBarcodesAreNotShelfQr,
   assertBarcodeValuesValid,
   explainBarcodeValueConflict,
   releaseUnattachedBarcodes,
@@ -2186,6 +2187,9 @@ export async function createKit({
 }) {
   // Before the try: its catch rewrites errors into a generic message.
   assertBarcodeCountWithinLimit({ barcodes: barcodes ?? [], item: "new" });
+  if (barcodes && barcodes.length > 0) {
+    await assertBarcodesAreNotShelfQr(barcodes);
+  }
 
   try {
     /** User connection data */

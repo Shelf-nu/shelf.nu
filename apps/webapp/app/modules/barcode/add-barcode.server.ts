@@ -18,10 +18,13 @@ import { db } from "~/database/db.server";
 import { ShelfError, VALIDATION_ERROR } from "~/utils/error";
 import type { ErrorLabel } from "~/utils/error";
 import { assertAssetsAreNotArchived } from "~/utils/org-validation.server";
-import { getShelfQrId } from "~/utils/qr-code";
 import { canUseBarcodes } from "~/utils/subscription.server";
 
 import { createBarcode } from "./service.server";
+import {
+  SHELF_QR_AS_EXTRA_CODE_MESSAGE,
+  getShelfQrCandidateId,
+} from "./shelf-qr.server";
 import { normalizeBarcodeValue, validateBarcodeValue } from "./validation";
 
 const label: ErrorLabel = "Barcode";
@@ -149,9 +152,7 @@ export async function addBarcodeToItem({
  * @throws {ShelfError} 400 when the value is an existing Shelf QR code
  */
 async function assertNotShelfQr(value: string): Promise<void> {
-  const trimmed = value.trim();
-  const qrId =
-    getShelfQrId(trimmed) ?? getShelfQrId(withoutLinkExtras(trimmed));
+  const qrId = getShelfQrCandidateId(value);
   if (!qrId) return;
 
   const qr = await db.qr.findUnique({
@@ -162,7 +163,7 @@ async function assertNotShelfQr(value: string): Promise<void> {
   if (qr) {
     throw new ShelfError({
       cause: null,
-      message: "This is a Shelf QR code. It cannot be added as an extra code.",
+      message: SHELF_QR_AS_EXTRA_CODE_MESSAGE,
       status: 400,
       shouldBeCaptured: false,
       label,
@@ -190,22 +191,4 @@ function namedDuplicate(
   return typeof entry.message === "string"
     ? { error: cause, message: entry.message }
     : null;
-}
-
-/**
- * A link without its query string, fragment and trailing slash. `getShelfQrId`
- * matches the exact link only, which the scanner relies on, so the looser
- * reading lives here.
- *
- * @param value - The trimmed value
- * @returns The bare link, or the value unchanged when it is not a link
- */
-function withoutLinkExtras(value: string): string {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    return value;
-  }
-  return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
 }
