@@ -22,6 +22,7 @@ import { config } from "~/config/shelf.config";
 import { useSearchParams } from "~/hooks/search-params";
 import { useAutoFocus } from "~/hooks/use-auto-focus";
 import { ContinueWithEmailForm } from "~/modules/auth/components/continue-with-email-form";
+import { completeSignIn } from "~/modules/auth/mfa/complete-sign-in.server";
 import {
   INVALID_CREDENTIALS_MESSAGE,
   signInWithEmail,
@@ -164,10 +165,16 @@ export async function action({ context, request }: ActionFunctionArgs) {
           request,
         });
 
-        // Set the auth session and redirect to the role's landing page
-        context.setSession(authSession);
+        // A full session, or a pending sign-in when the account still owes
+        // its authenticator code. Either way the cookies below go on this
+        // response: the code page does not set them.
+        const { destination } = await completeSignIn({
+          context,
+          authSession,
+          redirectTo: safeRedirect(redirectTo || "/"),
+        });
 
-        return redirect(safeRedirect(redirectTo || "/"), {
+        return redirect(destination, {
           headers: [
             ...(await expireListPreferenceCookies(request, {
               event: "sign-in",

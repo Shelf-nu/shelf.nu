@@ -66,6 +66,11 @@ vi.mock("~/modules/organization/context.server", () => ({
 }));
 // why: importing the otp route transitively loads ~/database/db.server, whose
 // module-level connect rejects in a DB-less test env.
+// why: the factor lookup calls the Supabase admin API. These accounts have no
+// authenticator, so a correct code signs them straight in.
+vi.mock("~/modules/auth/mfa/factors.server", () => ({
+  hasVerifiedFactor: vi.fn().mockResolvedValue(false),
+}));
 vi.mock("~/database/db.server", () => ({ db: {} }));
 
 const createDataMock = vi.hoisted(() => {
@@ -107,6 +112,7 @@ describe("otp action with signup disabled", () => {
       userId: USER_ID,
       email: USER_EMAIL,
       refreshToken: "refresh-1",
+      accessToken: "access-1",
     } as never);
     vi.mocked(generateUniqueUsername).mockResolvedValue("new-person");
     vi.mocked(createUser).mockResolvedValue({ id: USER_ID } as never);

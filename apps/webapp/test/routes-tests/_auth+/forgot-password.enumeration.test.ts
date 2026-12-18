@@ -77,6 +77,15 @@ vi.mock("~/database/db.server", () => ({
   db: { user: { findMany: mockUserFindMany } },
 }));
 
+// why: the factor lookup calls the Supabase admin API. The account in the
+// two-factor case has an authenticator, so a reset that ever signed the
+// person in would show up as a session or a pending sign-in.
+vi.mock("~/modules/auth/mfa/factors.server", () => ({
+  hasVerifiedFactor: vi.fn().mockResolvedValue(true),
+}));
+
+import { sessionContext } from "@helpers/session-context";
+import { authSessionKey, pendingAuthSessionKey } from "@server/session";
 import { updateAccountPassword } from "~/modules/auth/service.server";
 import { action } from "~/routes/_auth+/forgot-password";
 import { ShelfError } from "~/utils/error";
@@ -453,5 +462,48 @@ describe("forgot-password confirm step", () => {
     );
     expect(res.location).toBe("/login?password_reset=true");
     expect(mockSignOut).not.toHaveBeenCalled();
+  });
+});
+
+describe("forgot-password confirm step with two-factor authentication", () => {
+  it("sets the password and ends without any session for an account with an authenticator", async () => {
+    vi.clearAllMocks();
+    mockVerifyOtp.mockResolvedValue({
+      data: {
+        user: { id: "user-1" },
+        session: { access_token: "recovery-token" },
+      },
+      error: null,
+    });
+    mockGetLegacyLoginDecisionForUser.mockResolvedValue({ allowed: true });
+    const { store, context } = sessionContext();
+
+    const result = await action({
+      request: new Request("https://app.shelf.nu/forgot-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          intent: "confirm-otp",
+          email: "test@example.com",
+          otp: "123456",
+          password: "new-password-1",
+          confirmPassword: "new-password-1",
+        }).toString(),
+      }),
+      params: {},
+      context,
+    } as unknown as Parameters<typeof action>[0]);
+
+    // The password is set through `updateAccountPassword`, an admin API
+    // call that Supabase's "aal2 required" rule does not apply to.
+    expect(updateAccountPassword).toHaveBeenCalledWith(
+      "user-1",
+      "new-password-1",
+      "recovery-token"
+    );
+    expect(observable(result).location).toBe("/login?password_reset=true");
+    // The person signs in again from the login page, where the code is asked.
+    expect(store.has(authSessionKey)).toBe(false);
+    expect(store.has(pendingAuthSessionKey)).toBe(false);
   });
 });

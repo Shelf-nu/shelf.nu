@@ -106,6 +106,25 @@ describe("completeSignIn", () => {
     expect(pending?.createdAt).toBeGreaterThanOrEqual(before);
   });
 
+  it("drops a full session already in the browser when it parks a pending sign-in", async () => {
+    vi.mocked(hasVerifiedFactor).mockResolvedValue(true);
+    const { store, context } = contextOverFakeSession();
+    // Someone else is already signed in on this browser.
+    const otherUser = { ...authSession(passwordToken), userId: "user-2" };
+    store.set(authSessionKey, otherUser);
+    const auth = authSession(passwordToken);
+
+    const result = await completeSignIn({
+      context,
+      authSession: auth,
+      redirectTo: "/assets",
+    });
+
+    expect(result.pending).toBe(true);
+    expect(store.has(authSessionKey)).toBe(false);
+    expect(context.getPendingSession()?.auth).toEqual(auth);
+  });
+
   it("signs a SAML sign-in straight in even when the user has an authenticator", async () => {
     vi.mocked(hasVerifiedFactor).mockResolvedValue(true);
     const { store, context } = contextOverFakeSession();

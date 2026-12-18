@@ -62,6 +62,7 @@ import {
   payload,
   safeRedirect,
 } from "~/utils/http.server";
+import { Logger } from "~/utils/logger";
 
 /** Where a visitor goes when the pending sign-in is missing or stale. */
 const EXPIRED_REDIRECT = "/login?mfa_expired=true";
@@ -83,6 +84,14 @@ const BackupCodeSchema = z.object({
   backupCode: z.string().trim().min(1, "Enter one of your backup codes."),
 });
 
+/**
+ * Shows the code page for a fresh pending sign-in.
+ *
+ * @param args.context - The load context holding the pending slot
+ * @returns The page data: the pending user's email and the code-entry lock,
+ *   or a redirect home for a signed-in visitor and to login when there is no
+ *   fresh pending sign-in
+ */
 export async function loader({ context }: LoaderFunctionArgs) {
   if (context.isAuthenticated) {
     return redirect("/");
@@ -117,6 +126,16 @@ function rejectedCode(message: string) {
   });
 }
 
+/**
+ * Handles the three intents of the code page: `verify-code`,
+ * `use-backup-code` and `cancel` (see the file JSDoc).
+ *
+ * @param args.context - The load context holding the pending slot
+ * @param args.request - The form POST
+ * @returns A redirect once the visitor is signed in, sent back to login or
+ *   has cancelled; otherwise the error, with `lockedUntil` while code entry
+ *   is locked
+ */
 export async function action({ context, request }: ActionFunctionArgs) {
   /**
    * The end of the code-entry lock, when one is in force after this request:
@@ -219,8 +238,19 @@ export async function action({ context, request }: ActionFunctionArgs) {
           });
         }
 
-        await clearBackupCodes(userId);
-        await clearFailedCodeAttempts(userId);
+        // Two-factor authentication is off from here on, and every session of
+        // the user has ended. The clean-up below is best effort: a failure is
+        // logged and the visitor still goes back to log in.
+        await runBestEffort(
+          () => clearBackupCodes(userId),
+          "Could not delete the remaining backup codes after a backup code turned two-factor authentication off",
+          userId
+        );
+        await runBestEffort(
+          () => clearFailedCodeAttempts(userId),
+          "Could not reset the wrong-code counter after a backup code turned two-factor authentication off",
+          userId
+        );
         void sendMfaChangedEmail({ userId, change: "backup-code-used" });
         context.clearPendingSession();
         return redirect("/login?mfa_reset=true");
@@ -238,6 +268,33 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
 }
 
+/**
+ * Runs a clean-up step whose failure must not stop the request: the failure
+ * is logged and the request carries on.
+ *
+ * @param step - The clean-up to run
+ * @param message - What failed, for the log
+ * @param userId - The user the clean-up was for
+ */
+async function runBestEffort(
+  step: () => Promise<unknown>,
+  message: string,
+  userId: string
+) {
+  try {
+    await step();
+  } catch (cause) {
+    Logger.error(
+      new ShelfError({
+        cause,
+        message,
+        additionalData: { userId },
+        label: "Auth",
+      })
+    );
+  }
+}
+
 /** A 429 answer for a code entered while code entry is locked. */
 function lockedError() {
   return new ShelfError({
@@ -249,6 +306,7 @@ function lockedError() {
   });
 }
 
+/** Sets the page title from the loader's title. */
 export const meta: MetaFunction<typeof loader> = ({ data }) => [
   { title: data ? appendToMetaTitle(data.title) : "" },
 ];

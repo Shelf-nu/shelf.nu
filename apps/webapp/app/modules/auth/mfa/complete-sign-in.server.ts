@@ -35,6 +35,7 @@ export type CompleteSignInResult = {
  * so the factor lookup is skipped for it. Otherwise the user's factors are
  * looked up; if that lookup fails the error propagates and no session of
  * either kind is set, so an outage never lets a sign-in skip its code.
+ * Parking a sign-in also ends any full session the browser already holds.
  *
  * @param args.context - The request's load context
  * @param args.authSession - The session Supabase issued to the server for this sign-in
@@ -71,6 +72,11 @@ export async function completeSignIn({
     return { destination: redirectTo, pending: false };
   }
 
+  // A browser holds one identity at a time: a full session already in the
+  // cookie (perhaps another user's) is dropped before this sign-in is parked.
+  // `destroySession` clears both slots, so it runs before the pending slot is
+  // written.
+  context.destroySession();
   context.setPendingSession({
     auth: authSession,
     redirectTo,

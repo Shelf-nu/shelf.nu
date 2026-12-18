@@ -31,6 +31,10 @@ import { config } from "~/config/shelf.config";
 import { sendEmail } from "~/emails/mail.server";
 import { onboardingEmailText } from "~/emails/onboarding-email";
 import {
+  completeSignIn,
+  MFA_CHALLENGE_PATH,
+} from "~/modules/auth/mfa/complete-sign-in.server";
+import {
   getAuthUserById,
   signInWithEmail,
 } from "~/modules/auth/service.server";
@@ -137,10 +141,7 @@ function createOnboardingSchema({
       timeline: optionalTrimmedField,
     })
     .superRefine(
-      (
-        { password, confirmPassword, jobTitle, teamSize, companyName },
-        ctx
-      ) => {
+      ({ password, confirmPassword, jobTitle, teamSize, companyName }, ctx) => {
         if (password !== confirmPassword) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
@@ -451,6 +452,24 @@ export async function action({ context, request }: ActionFunctionArgs) {
       });
     }
 
+    const redirectViaInvite = Boolean(
+      verifiedOrganizationId || user.createdWithInvite
+    );
+
+    /** Where the person goes once onboarding is done and they are signed in. */
+    const destination = resolveOnboardingDestination({
+      redirectViaInvite,
+      signupIntent,
+      premiumFeaturesEnabled: ENABLE_PREMIUM_FEATURES,
+    });
+
+    /**
+     * Set when the re-login below still owes an authenticator code: the rest
+     * of onboarding runs as usual, then the browser goes to the code page,
+     * which sends the person on to `destination` once the code is accepted.
+     */
+    let signInPending = false;
+
     /**
      * When setting password as part of onboarding, the session gets destroyed as part of the normal password reset flow.
      * In this case, we need to create a new session for the user.
@@ -458,13 +477,17 @@ export async function action({ context, request }: ActionFunctionArgs) {
      */
     if (user && !metadata.userSignedUpWithPassword) {
       //making sure new session is created.
-      const authSession = await signInWithEmail(
-        user.email,
-        password as string,
-        { clientIp: getClientIpFromHeaders(request.headers) }
-      );
-      if (authSession) {
-        context.setSession(authSession);
+      const newSession = await signInWithEmail(user.email, password as string, {
+        clientIp: getClientIpFromHeaders(request.headers),
+      });
+      if (newSession) {
+        // A first-factor sign-in like any other: a user with an
+        // authenticator gets a pending sign-in, not a full session.
+        ({ pending: signInPending } = await completeSignIn({
+          context,
+          authSession: newSession,
+          redirectTo: destination,
+        }));
       }
     }
 
@@ -491,10 +514,6 @@ export async function action({ context, request }: ActionFunctionArgs) {
       });
     }
 
-    const redirectViaInvite = Boolean(
-      verifiedOrganizationId || user.createdWithInvite
-    );
-
     const headers = [];
 
     if (verifiedOrganizationId) {
@@ -507,14 +526,11 @@ export async function action({ context, request }: ActionFunctionArgs) {
       headers.push(...(await clearSignupIntentHeaders()));
     }
 
-    return redirect(
-      resolveOnboardingDestination({
-        redirectViaInvite,
-        signupIntent,
-        premiumFeaturesEnabled: ENABLE_PREMIUM_FEATURES,
-      }),
-      { headers }
-    );
+    // The cookies above go on this response either way: the code page does
+    // not set them.
+    return redirect(signInPending ? MFA_CHALLENGE_PATH : destination, {
+      headers,
+    });
   } catch (cause) {
     const reason = makeShelfError(
       cause,

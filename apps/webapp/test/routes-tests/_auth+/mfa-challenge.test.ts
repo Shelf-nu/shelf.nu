@@ -38,6 +38,7 @@ import {
 import { sendMfaChangedEmail } from "~/modules/auth/mfa/notify.server";
 import { action, loader } from "~/routes/_auth+/mfa-challenge";
 import { ShelfError } from "~/utils/error";
+import { Logger } from "~/utils/logger";
 
 // why: code checks are Supabase MFA calls and the full reset is an admin API
 // call; each test sets how they answer.
@@ -449,6 +450,34 @@ describe("mfa-challenge action: use-backup-code", () => {
     // The pending sign-in stays so another backup code can be tried.
     expect(store.has(pendingAuthSessionKey)).toBe(true);
   });
+
+  it.each([
+    ["clearing the remaining backup codes", () => clearBackupCodes],
+    ["resetting the wrong-code counter", () => clearFailedCodeAttempts],
+  ] as const)(
+    "still lands on login when %s fails after two-factor was turned off",
+    async (_step, failingStep) => {
+      vi.mocked(consumeBackupCode).mockResolvedValue(true);
+      vi.mocked(removeAllFactors).mockResolvedValue(undefined);
+      vi.mocked(failingStep()).mockRejectedValueOnce(
+        new Error("database down")
+      );
+      // why: the failure is reported through the logger; the test checks it
+      // is reported, without writing a log line.
+      const logged = vi.spyOn(Logger, "error").mockImplementation(() => {});
+      const { context, store } = contextWith({ pending: pendingSignIn() });
+
+      const result = await post(context, {
+        intent: "use-backup-code",
+        backupCode: "abcd-efgh",
+      });
+
+      expect(redirectTarget(result)).toBe("/login?mfa_reset=true");
+      expect(store.has(pendingAuthSessionKey)).toBe(false);
+      expect(logged).toHaveBeenCalled();
+      logged.mockRestore();
+    }
+  );
 });
 
 describe("mfa-challenge action: cancel", () => {

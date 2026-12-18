@@ -107,6 +107,13 @@ vi.mock("~/modules/auth/service.server", async (importOriginal) => ({
   refreshAccessToken: vi.fn(),
 }));
 
+// why: the factor lookup calls the Supabase admin API. The member in the
+// email-change case has an authenticator, so a refresh that were ever treated
+// as a new sign-in would show up as a pending sign-in.
+vi.mock("~/modules/auth/mfa/factors.server", () => ({
+  hasVerifiedFactor: vi.fn().mockResolvedValue(true),
+}));
+
 describe("account-details.general action — updateFormatPrefs", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -374,6 +381,77 @@ describe("account-details.general action: verifyEmailChange visitor address", ()
     });
     expect(refreshAccessToken).toHaveBeenCalledWith("refresh-token", {
       clientIp: VISITOR_IP,
+    });
+  });
+});
+
+describe("account-details.general action: verifyEmailChange with two-factor authentication", () => {
+  it("keeps the member signed in with the refreshed session, without asking for a code", async () => {
+    const { sessionContext, unsignedToken } = await import(
+      "@helpers/session-context"
+    );
+    const { authSessionKey, pendingAuthSessionKey } = await import(
+      "@server/session"
+    );
+    const { hasVerifiedFactor } = await import(
+      "~/modules/auth/mfa/factors.server"
+    );
+    vi.mocked(rolesServer.requirePermission).mockResolvedValue({} as never);
+    vi.mocked(assertEmailChangeAllowed).mockResolvedValue(undefined);
+    vi.mocked(userService.getUserByID).mockResolvedValue({
+      id: "user-1",
+    } as never);
+    mockVerifyOtp.mockResolvedValue({ data: {}, error: null });
+    mockSignOut.mockResolvedValue({ error: null });
+    const aal2Token = unsignedToken({
+      aal: "aal2",
+      amr: [
+        { method: "totp", timestamp: 2 },
+        { method: "password", timestamp: 1 },
+      ],
+    });
+    const signedIn = {
+      accessToken: aal2Token,
+      refreshToken: "refresh-token",
+      userId: "user-1",
+      email: "member@example.com",
+      expiresIn: 3600,
+      expiresAt: 9999999999,
+    };
+    // Refreshing the same Supabase session keeps its assurance level.
+    const refreshed = {
+      ...signedIn,
+      refreshToken: "refreshed-token",
+      email: "member@personal.com",
+    };
+    vi.mocked(refreshAccessToken).mockResolvedValue(refreshed);
+    const { store, context } = sessionContext({ signedIn });
+
+    await action(
+      createActionArgs({
+        request: new Request("http://localhost/account-details/general", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({
+            intent: "verifyEmailChange",
+            type: "verifyEmailChange",
+            email: "member@personal.com",
+            otp: "123456",
+          }).toString(),
+        }),
+        context,
+      })
+    );
+
+    expect(store.get(authSessionKey)).toEqual(refreshed);
+    expect(store.has(pendingAuthSessionKey)).toBe(false);
+    expect(hasVerifiedFactor).not.toHaveBeenCalled();
+    // The new address is written through the admin API, which Supabase's
+    // "aal2 required" rule does not apply to.
+    expect(userService.updateUserEmail).toHaveBeenCalledWith({
+      userId: "user-1",
+      currentEmail: "member@example.com",
+      newEmail: "member@personal.com",
     });
   });
 });
