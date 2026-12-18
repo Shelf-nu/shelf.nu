@@ -25,6 +25,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   AppState,
   Keyboard,
+  Platform,
   StyleSheet,
   TextInput,
   type TextInputInstance,
@@ -108,11 +109,12 @@ type CatcherProps = {
 /**
  * Renders the hidden field that catches hardware scans.
  *
- * While `active`, it keeps focus: on mount, after a blur, when the app comes
- * back to the foreground, when another field's keyboard closes and when
- * `reclaimKey` changes. It never takes focus from a field the user is typing
- * in. When `active` turns false it lets go of focus, so a key typed while
- * another screen or sheet is in front does not land here.
+ * While `active` and the app is in front, it keeps focus: on mount, after a
+ * blur, when the app comes back to the foreground, when another field's
+ * keyboard closes and when `reclaimKey` changes. It never takes focus from a
+ * field the user is typing in. When `active` turns false it lets go of focus,
+ * so a key typed while another screen or sheet is in front does not land
+ * here.
  *
  * @param props - See {@link CatcherProps}.
  * @returns A 1x1 invisible text field.
@@ -156,24 +158,52 @@ export function HardwareScanCatcher({
     })
   );
 
+  // While the app is not in front the field lets go of focus. Android shows
+  // the on-screen keyboard for a focused text field when its window comes
+  // back from the background, whatever `showSoftInputOnFocus` says; with no
+  // field focused at that moment there is nothing to show it for, and the
+  // field takes focus back right after. Scan screens mount in the
+  // foreground, and `AppState.currentState` can still read "unknown" or an
+  // old value then, so this starts true and follows the change events.
+  const [appActive, setAppActive] = useState(true);
+
   useEffect(() => {
-    keeper.setActive(active);
-  }, [active, keeper]);
+    keeper.setActive(active && appActive);
+  }, [active, appActive, keeper]);
 
   useEffect(() => {
     keeper.reclaim();
   }, [reclaimKey, keeper]);
 
   useEffect(() => {
-    // Back from the background, or another field's keyboard just closed:
-    // the field may have lost focus without a blur reaching it.
     const appState = AppState.addEventListener("change", (next) => {
-      if (next === "active") keeper.reclaim();
+      setAppActive(next === "active");
     });
-    const keyboard = Keyboard.addListener("keyboardDidHide", keeper.reclaim);
+    // Another field's keyboard just closed: the field may have lost focus
+    // without a blur reaching it.
+    const keyboardHide = Keyboard.addListener(
+      "keyboardDidHide",
+      keeper.reclaim
+    );
+    // Android can still show the on-screen keyboard for this field: when the
+    // window comes back from the background it shows it for whatever field
+    // is focused ("forward navigation"), and on a slow device that lands
+    // after the field took focus back. A blur hides it; the field then takes
+    // focus back programmatically, which never asks for a keyboard. At most
+    // once a second, so a keyboard that keeps coming back cannot loop.
+    let lastRelease = 0;
+    const keyboardShow = Keyboard.addListener("keyboardDidShow", () => {
+      if (Platform.OS !== "android") return;
+      const input = inputRef.current;
+      const now = Date.now();
+      if (!input?.isFocused() || now - lastRelease < 1_000) return;
+      lastRelease = now;
+      input.blur();
+    });
     return () => {
       appState.remove();
-      keyboard.remove();
+      keyboardHide.remove();
+      keyboardShow.remove();
       keeper.setActive(false);
       keeper.dispose();
       collector.dispose();

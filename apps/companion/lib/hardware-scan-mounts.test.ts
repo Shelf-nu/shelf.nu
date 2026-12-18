@@ -80,8 +80,18 @@ describe("HardwareScanCatcher", () => {
     assert.match(source, /submitBehavior="submit"/);
   });
 
-  it("takes focus back on foreground and when another keyboard closes", () => {
-    assert.match(source, /AppState\.addEventListener\("change"/);
-    assert.match(source, /Keyboard\.addListener\("keyboardDidHide"/);
+  it("lets go of focus while the app is in the background", () => {
+    // A focused field gets the on-screen keyboard when the app returns.
+    assert.match(source, /setAppActive\(next === "active"\)/);
+    assert.match(source, /keeper\.setActive\(active && appActive\)/);
+  });
+
+  it("releases the field when Android shows a keyboard for it anyway", () => {
+    assert.match(source, /Keyboard\.addListener\(\s*"keyboardDidShow"/);
+    assert.match(source, /now - lastRelease < 1_000/);
+  });
+
+  it("takes focus back when another field's keyboard closes", () => {
+    assert.match(source, /Keyboard\.addListener\(\s*"keyboardDidHide"/);
   });
 });
