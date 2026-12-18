@@ -111,6 +111,34 @@ describe("unitsPlacedOnce", () => {
     ).toBe(10);
   });
 
+  it("counts separate locations so they add up to the count of both together", () => {
+    // Pool 10: A and B each hold 4 by hand and a 2-unit kit. 12 units are
+    // claimed, 2 of them twice: A and B hold 10 between them, whether one
+    // audit counts both or one audit counts each.
+    const placements = [
+      manual("a", 4),
+      kit("a", 2),
+      manual("b", 4),
+      kit("b", 2),
+    ];
+    const count = (ids: string[]) =>
+      unitsPlacedOnce({ placements, pool: 10, locationIds: new Set(ids) });
+
+    expect(count(["a", "b"])).toBe(10);
+    expect(count(["a"]) + count(["b"])).toBe(10);
+  });
+
+  it("keeps hand placements over the pool beside a kit at the same location", () => {
+    // Pool 10: 12 by hand at Van and a 2-unit kit there. The kit's units are
+    // among the 12; the over-placed 12 stays for the warning.
+    expect(
+      unitsPlacedOnce({
+        placements: [manual("van", 12), kit("van", 2)],
+        pool: 10,
+      })
+    ).toBe(12);
+  });
+
   it("keeps hand placements that outrun the pool, for the over-placed warning", () => {
     expect(
       unitsPlacedOnce({

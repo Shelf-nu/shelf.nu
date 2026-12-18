@@ -172,4 +172,16 @@ describe("buildQuantityData", () => {
     expect(quantityData.inLocations).toBe(8);
     expect(quantityData.inLocationsManual).toBe(6);
   });
+
+  it("counts a placement with no quantity as none", () => {
+    const quantityData = buildQuantityData({
+      availability: makeAvailability({ total: 10 }),
+      placements: [
+        { locationId: "warehouse", assetKitId: null, quantity: null },
+      ],
+    });
+
+    expect(quantityData.inLocations).toBe(0);
+    expect(quantityData.inLocationsManual).toBe(0);
+  });
 });

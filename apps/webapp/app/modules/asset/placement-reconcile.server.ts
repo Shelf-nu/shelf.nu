@@ -171,7 +171,12 @@ type KitSlicesArgs =
  * @param kitSlices - Destroyed units per kit membership (`AssetKit.id`) they
  *   left through
  * @param previousTotal - `Asset.quantity` before the decrease; required with
- *   `kitSlices`
+ *   `kitSlices`. A caller that reconciles one check-in in several calls
+ *   passes the total from before the check-in, with
+ *   `manualUnitsRemovedEarlier`.
+ * @param manualUnitsRemovedEarlier - Manual units earlier calls of the same
+ *   check-in already took off (see {@link manualUnitsReduced}), so the kit
+ *   step recovers the manual sum from before the check-in. Defaults to 0.
  * @returns What was done, for the caller to record
  */
 export async function reconcileManualPlacementsForStockDecrease({
@@ -181,11 +186,13 @@ export async function reconcileManualPlacementsForStockDecrease({
   sources = [],
   kitSlices = [],
   previousTotal,
+  manualUnitsRemovedEarlier = 0,
 }: {
   assetId: string;
   newTotal: number;
   tx: PlacementReconcileTxClient;
   sources?: Array<{ locationId: string; quantity: number }>;
+  manualUnitsRemovedEarlier?: number;
 } & KitSlicesArgs): Promise<PlacementReconcileResult> {
   const sourceReductions = await reduceSourcePlacements({
     assetId,
@@ -200,10 +207,12 @@ export async function reconcileManualPlacementsForStockDecrease({
           previousTotal,
           newTotal,
           kitSlices,
-          unitsAlreadyRemoved: sourceReductions.reduce(
-            (sum, reduction) => sum + reduction.reducedBy,
-            0
-          ),
+          unitsAlreadyRemoved:
+            manualUnitsRemovedEarlier +
+            sourceReductions.reduce(
+              (sum, reduction) => sum + reduction.reducedBy,
+              0
+            ),
           tx,
         });
   const earlier = [...sourceReductions, ...kitReductions];
@@ -406,6 +415,19 @@ async function reducePlacementsCoveringKits({
 
 /** The manual placement the kit step lowered for one kit membership. */
 export type KitPlacementReduction = { locationId: string; units: number };
+
+/**
+ * How many manual units a reconcile took off, over every step.
+ *
+ * @param result - What {@link reconcileManualPlacementsForStockDecrease} returned
+ * @returns The units removed from manual placements
+ */
+export function manualUnitsReduced(result: PlacementReconcileResult): number {
+  const reductions: PlacementReduction[] =
+    result.outcome === "within_total" ? [] : [...(result.alsoReduced ?? [])];
+  if (result.outcome === "reduced") reductions.push(result);
+  return reductions.reduce((sum, reduction) => sum + reduction.reducedBy, 0);
+}
 
 /**
  * Where, and by how much, the kit step lowered a manual placement for each kit

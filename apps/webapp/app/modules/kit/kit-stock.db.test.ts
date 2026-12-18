@@ -637,6 +637,51 @@ describe.skipIf(!DATABASE_URL)("kit-packed pool stock (real database)", () => {
     await expectLedgerMatchesLive(poolId);
   }, 60_000);
 
+  it("shrinks the kit and its location while the hand placements are already over the pool", async () => {
+    // Hand placements Warehouse 9 and Van 3 on a pool of 10, the way such
+    // drift arises: placed on a pool of 12, then the pool lowered without
+    // touching them. A kit of 2 sits at Van. Nothing ties Van's hand units to
+    // the kit, so they stay; the check-in still commits and the kit loses
+    // the used-up unit.
+    const { poolId, kitId } = await packedPool({
+      title: "Filter over-placed",
+      quantity: 12,
+      manual: [
+        { locationId: loc.warehouse, quantity: 9 },
+        { locationId: loc.van, quantity: 3 },
+      ],
+      inKit: 2,
+      kitLocationId: loc.van,
+    });
+    await db.asset.update({
+      where: { id: poolId, organizationId },
+      data: { quantity: 10 },
+    });
+    const { bookingId, sliceId } = await checkedOutPoolSlice(kitId, poolId);
+
+    await bookings.checkinBooking({
+      id: bookingId,
+      organizationId,
+      userId,
+      hints,
+      checkins: [
+        { assetId: poolId, bookingAssetId: sliceId, consumed: 1, returned: 1 },
+      ],
+    });
+
+    expect(await stockShape(poolId, kitId)).toEqual({
+      total: 9,
+      manual: { [loc.warehouse]: 9, [loc.van]: 3 },
+      inKit: 1,
+      kitPlaced: [[loc.van, 1]],
+    });
+    const booking = await db.booking.findUniqueOrThrow({
+      where: { id: bookingId, organizationId },
+      select: { status: true },
+    });
+    expect(booking.status).toBe("COMPLETE");
+  }, 60_000);
+
   it("leaves the hand placements alone when they do not cover the kit", async () => {
     // 6 by hand at Warehouse, 2 in a kit at Van: using a kit unit up leaves
     // Warehouse's 6 standing and shrinks only the kit.

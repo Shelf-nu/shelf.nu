@@ -38,12 +38,19 @@ export type PlacedUnitsInput = {
  * placement and a kit at the same location counted once.
  *
  * A kit's units are always counted at the kit's location: the kit is where
- * its contents are. At each counted location the manual and kit units are
- * the same units up to the smaller of the two; across the counted locations
- * no more than the pool's overlap is taken off, so a kit whose units no
- * manual placement covers adds to the count. Manual and kit units at
- * different locations are never taken as the same units: no data says
- * which manual placement a kit's units came from.
+ * its contents are. At each location the manual and kit units are the same
+ * units up to the smaller of the two, and no more than the pool's overlap is
+ * taken off in all, so a kit whose units no manual placement covers adds to
+ * the count. Manual and kit units at different locations are never taken as
+ * the same units: no data says which manual placement a kit's units came
+ * from.
+ *
+ * The overlap is spent once over every location of the pool, in location id
+ * order, before the counted locations are picked. Counts of separate
+ * locations then add up to the count of those locations together, so audits
+ * of each location expect every placed unit between them. Nothing records
+ * which location's shared units are the overlap; the order keeps the choice
+ * the same on every read.
  *
  * The result never exceeds the pool, except when the manual placements
  * alone exceed it, which callers show as over-placed.
@@ -58,27 +65,28 @@ export function unitsPlacedOnce({
 }: PlacedUnitsInput): number {
   let manualTotal = 0;
   let kitTotal = 0;
-  const here = new Map<string, { manual: number; kit: number }>();
+  const byLocation = new Map<string, { manual: number; kit: number }>();
   for (const row of placements) {
     if (row.assetKitId === null) manualTotal += row.quantity;
     else kitTotal += row.quantity;
-    if (locationIds && !locationIds.has(row.locationId)) continue;
-    const units = here.get(row.locationId) ?? { manual: 0, kit: 0 };
+    const units = byLocation.get(row.locationId) ?? { manual: 0, kit: 0 };
     if (row.assetKitId === null) units.manual += row.quantity;
     else units.kit += row.quantity;
-    here.set(row.locationId, units);
+    byLocation.set(row.locationId, units);
   }
 
+  let unspentOverlap = Math.max(0, manualTotal + kitTotal - pool);
+  let counted = 0;
   let manualHere = 0;
-  let kitHere = 0;
-  let claimedTwiceHere = 0;
-  for (const units of here.values()) {
+  const inIdOrder = [...byLocation].sort(([a], [b]) =>
+    a < b ? -1 : a > b ? 1 : 0
+  );
+  for (const [locationId, units] of inIdOrder) {
+    const claimedTwice = Math.min(unspentOverlap, units.manual, units.kit);
+    unspentOverlap -= claimedTwice;
+    if (locationIds && !locationIds.has(locationId)) continue;
+    counted += units.manual + units.kit - claimedTwice;
     manualHere += units.manual;
-    kitHere += units.kit;
-    claimedTwiceHere += Math.min(units.manual, units.kit);
   }
-
-  const overlap = Math.max(0, manualTotal + kitTotal - pool);
-  const counted = manualHere + kitHere - Math.min(overlap, claimedTwiceHere);
   return Math.min(counted, Math.max(pool, manualHere));
 }
