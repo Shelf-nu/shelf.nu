@@ -14,7 +14,11 @@ import {
   getUnknownEnumFilterValues,
 } from "./enum-filter-values";
 import type { EnumFilterName } from "./enum-filter-values";
-import { countFilterListValues, MAX_FILTER_LIST_VALUES } from "./filter-param";
+import {
+  countFilterValues,
+  MAX_FILTER_LIST_VALUES,
+  MAX_FILTER_VALUES_PER_REQUEST,
+} from "./filter-param";
 import { parseFilters } from "./filter-parsing";
 import { LAST_AUDIT_DATE_COLUMN } from "./last-audit-date-access";
 import { bookableListScopeSql } from "./list-scope.server";
@@ -3737,31 +3741,59 @@ export function buildAdvancedAssetsQuery({
 }
 
 /**
- * Refuses a list filter (`matchesAny`, `containsAny`) that names more values
- * than {@link MAX_FILTER_LIST_VALUES}. Each value becomes its own predicate or
- * bound parameter, so an unbounded list is an unbounded statement.
+ * Refuses filters that name too many values: one list filter over
+ * {@link MAX_FILTER_LIST_VALUES}, or all the filters of the request together
+ * over {@link MAX_FILTER_VALUES_PER_REQUEST}. Each value becomes its own
+ * predicate or bound parameter, and a URL may repeat a parameter, so both
+ * bounds are needed to bound the statement.
  *
  * @param filters - The parsed filters of one request
- * @throws {ShelfError} 400 naming the first filter over the cap
+ * @throws {ShelfError} 400 when either cap is exceeded
  */
 function assertFilterListSizes(filters: Filter[]): void {
+  let total = 0;
+
   for (const filter of filters) {
-    const count = countFilterListValues(filter.operator, filter.value);
+    const count = countFilterValues(filter.operator, filter.value);
+    total += count;
+
     if (count > MAX_FILTER_LIST_VALUES) {
-      throw new ShelfError({
-        cause: null,
-        title: "Too many filter values",
-        message: `A filter lists ${count} values. It can list at most ${MAX_FILTER_LIST_VALUES}. Shorten the list and try again.`,
-        additionalData: {
-          filter: filter.name,
-          ceiling: MAX_FILTER_LIST_VALUES,
-        },
-        label: "Assets",
-        status: 400,
-        shouldBeCaptured: false,
-      });
+      throw tooManyFilterValues(
+        `A filter lists ${count} values. It can list at most ${MAX_FILTER_LIST_VALUES}. Shorten the list and try again.`,
+        { filter: filter.name, ceiling: MAX_FILTER_LIST_VALUES }
+      );
     }
   }
+
+  if (total > MAX_FILTER_VALUES_PER_REQUEST) {
+    throw tooManyFilterValues(
+      `These filters list ${total} values together. A view can list at most ${MAX_FILTER_VALUES_PER_REQUEST}. Remove some filters and try again.`,
+      { ceiling: MAX_FILTER_VALUES_PER_REQUEST }
+    );
+  }
+}
+
+/**
+ * The 400 for a filter set over one of the value caps. A user-input error, so
+ * it is not captured.
+ *
+ * @param message - What the reader is told
+ * @param additionalData - The cap that was exceeded, and the filter if one
+ * @returns The error to throw
+ */
+function tooManyFilterValues(
+  message: string,
+  additionalData: { filter?: string; ceiling: number }
+): ShelfError {
+  return new ShelfError({
+    cause: null,
+    title: "Too many filter values",
+    message,
+    additionalData,
+    label: "Assets",
+    status: 400,
+    shouldBeCaptured: false,
+  });
 }
 
 /**
@@ -3778,7 +3810,8 @@ function assertFilterListSizes(filters: Filter[]): void {
  *   filters; omit to skip the expansion
  * @returns The parsed filters
  * @throws {ShelfError} 400 when a list filter names more values than
- *   {@link MAX_FILTER_LIST_VALUES}
+ *   {@link MAX_FILTER_LIST_VALUES}, or the filters together name more than
+ *   {@link MAX_FILTER_VALUES_PER_REQUEST}
  */
 export async function parseFiltersWithHierarchy(
   filtersString: string,

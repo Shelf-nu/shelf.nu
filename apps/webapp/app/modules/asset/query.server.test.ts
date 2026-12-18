@@ -3,7 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 import { locationDescendantsMock } from "@mocks/location-descendants";
 import type { Filter } from "~/components/assets/assets-index/advanced-filters/schema";
 import { ShelfError } from "~/utils/error";
-import { MAX_FILTER_LIST_VALUES } from "./filter-param";
+import {
+  MAX_FILTER_LIST_VALUES,
+  MAX_FILTER_VALUES_PER_REQUEST,
+} from "./filter-param";
 import { parseFilters } from "./filter-parsing";
 import {
   assetQueryFragment,
@@ -2584,6 +2587,8 @@ describe("parseFiltersWithHierarchy - list filter size", () => {
   const columns = [
     { name: "id", visible: true, position: 0 },
     { name: "description", visible: true, position: 1 },
+    { name: "tags", visible: true, position: 2 },
+    { name: "status", visible: true, position: 3 },
   ] as Column[];
 
   /** A comma-separated list of `count` distinct values. */
@@ -2602,6 +2607,9 @@ describe("parseFiltersWithHierarchy - list filter size", () => {
   it.each([
     ["id", "matchesAny"],
     ["description", "containsAny"],
+    ["tags", "containsAll"],
+    ["tags", "excludeAny"],
+    ["status", "in"],
   ])(
     "refuses a %s %s filter that lists more values than allowed",
     async (field, operator) => {
@@ -2613,6 +2621,19 @@ describe("parseFiltersWithHierarchy - list filter size", () => {
       ).rejects.toMatchObject({ status: 400, shouldBeCaptured: false });
     }
   );
+
+  it("refuses a request that repeats a filter past the total allowed", async () => {
+    // Each repeat is within the per-filter cap; together they are not.
+    const repeats = MAX_FILTER_VALUES_PER_REQUEST / MAX_FILTER_LIST_VALUES + 1;
+    const query = Array.from(
+      { length: repeats },
+      () => `id=matchesAny:${values(MAX_FILTER_LIST_VALUES)}`
+    ).join("&");
+
+    await expect(
+      parseFiltersWithHierarchy(query, columns)
+    ).rejects.toMatchObject({ status: 400, shouldBeCaptured: false });
+  });
 
   it("does not count commas inside a single-value filter", async () => {
     // `contains` takes one value, commas and all; only the list operators

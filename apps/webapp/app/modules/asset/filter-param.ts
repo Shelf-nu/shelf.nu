@@ -37,7 +37,7 @@ export function splitFilterParam(
 }
 
 /**
- * Most values one list filter (`matchesAny`, `containsAny`) may name.
+ * Most values one list filter may name.
  *
  * Each value becomes its own predicate or bound parameter in the query, and
  * the whole list travels in the URL. The cap keeps both far below what a
@@ -47,20 +47,38 @@ export function splitFilterParam(
  */
 export const MAX_FILTER_LIST_VALUES = 100;
 
-/** Operators whose value is a comma-separated list of values. */
-const LIST_VALUE_OPERATORS = new Set(["matchesAny", "containsAny"]);
+/**
+ * Most values all the filters of one request may name together, a single-value
+ * filter counting as one. A URL can repeat a parameter, so a per-filter cap
+ * alone bounds nothing. Set well above {@link MAX_FILTER_LIST_VALUES} so a
+ * full id list still leaves room for the other filters of a real view.
+ */
+export const MAX_FILTER_VALUES_PER_REQUEST = 500;
 
 /**
- * How many values a filter lists, for the operators that take a list.
+ * Operators whose value is a list: comma-separated in the URL, or already an
+ * array once parsed (`in`). It must name every operator the query builder
+ * splits, or that operator's list is unbounded.
+ */
+const LIST_VALUE_OPERATORS = new Set([
+  "matchesAny",
+  "containsAny",
+  "containsAll",
+  "excludeAny",
+  "in",
+  "inDates",
+]);
+
+/**
+ * How many values a filter names.
  *
  * @param operator - The filter operator, e.g. `matchesAny`
- * @param value - The filter's value after the operator separator
- * @returns The number of comma-separated values, or `0` for an operator that
- *   takes a single value (where a comma is part of the value)
+ * @param value - The filter's parsed value
+ * @returns The number of values for a list operator, or `1` for an operator
+ *   that takes a single value (where a comma is part of the value)
  */
-export function countFilterListValues(operator: string, value: unknown) {
-  if (!LIST_VALUE_OPERATORS.has(operator) || typeof value !== "string") {
-    return 0;
-  }
-  return value.split(",").length;
+export function countFilterValues(operator: string, value: unknown): number {
+  if (!LIST_VALUE_OPERATORS.has(operator)) return 1;
+  if (Array.isArray(value)) return value.length;
+  return typeof value === "string" ? value.split(",").length : 1;
 }
