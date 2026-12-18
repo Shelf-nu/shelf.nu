@@ -927,9 +927,10 @@ export function placementSourcesForShares({
 }
 
 /**
- * Units a row of a partial check-out sends out now: the typed amount when it is a whole
- * number of at least 1, else the row's remaining units, so an empty or
- * half-typed field never marks every source as too small.
+ * Units a row of a partial check-out sends out now: the typed amount when it
+ * is a whole number of at least 1, capped at the row's remaining units (the
+ * cap the submitted payload applies too), else the remaining units, so an
+ * empty or half-typed field never marks every source as too small.
  *
  * @param typed - The row's quantity field
  * @param remaining - Units of the slice still to go out
@@ -939,5 +940,5 @@ export function unitsLeavingNow(
   remaining: number
 ): number {
   const n = Number(typed);
-  return Number.isInteger(n) && n >= 1 ? n : remaining;
+  return Number.isInteger(n) && n >= 1 ? Math.min(n, remaining) : remaining;
 }

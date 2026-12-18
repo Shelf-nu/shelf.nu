@@ -1331,6 +1331,7 @@ function QuantityCheckoutBlock({
           variant="inline"
           className="mt-2"
           onPick={(value) => pickSource(bookingAssetId, value)}
+          onPickCleared={() => clearSourcePick(bookingAssetId)}
           // A source is measured against the units typed for this scan.
           quantity={unitsLeavingNow(value, info.remaining)}
         />

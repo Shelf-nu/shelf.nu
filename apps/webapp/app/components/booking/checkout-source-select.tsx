@@ -77,6 +77,13 @@ type CheckoutSourceSelectProps = {
    */
   onPick?: (value: string) => void;
   /**
+   * Called when a pick is dropped because its source can no longer cover the
+   * units leaving: nothing is posted for the slice any more, so a surface
+   * keeping its own copy of the pick (the scanner drawer's blockers) must
+   * forget it too.
+   */
+  onPickCleared?: () => void;
+  /**
    * Units leaving in this check-out, when it sends part of the slice (the
    * scanner drawer, the bulk partial check-out). A source that cannot cover
    * them is disabled; defaults to the slice's whole quantity.
@@ -98,6 +105,7 @@ export function CheckoutSourceSelect({
   variant = "titled",
   className,
   onPick,
+  onPickCleared,
   quantity,
 }: CheckoutSourceSelectProps) {
   const id = useId();
@@ -123,7 +131,8 @@ export function CheckoutSourceSelect({
     if (!pickNoLongerFits) return;
     setValue(defaultValue);
     setPicked(false);
-  }, [pickNoLongerFits, defaultValue]);
+    onPickCleared?.();
+  }, [pickNoLongerFits, defaultValue, onPickCleared]);
   const isInline = variant === "inline";
   /** The plan hint describes "As planned" only while it is the live choice. */
   const hint =

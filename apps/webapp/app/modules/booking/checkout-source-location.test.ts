@@ -947,6 +947,10 @@ describe("unitsLeavingNow", () => {
     expect(unitsLeavingNow(3, 4)).toBe(3);
   });
 
+  it("caps the typed amount at the remaining units, as the submitted payload does", () => {
+    expect(unitsLeavingNow("13", 12)).toBe(12);
+  });
+
   it("falls back to the remaining units while the field is empty or half typed", () => {
     expect(unitsLeavingNow("", 4)).toBe(4);
     expect(unitsLeavingNow("0", 4)).toBe(4);

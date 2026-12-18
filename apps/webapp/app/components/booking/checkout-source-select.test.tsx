@@ -7,7 +7,7 @@
  */
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ALLOCATION_SOURCE_FORM_VALUE } from "~/modules/booking/checkout-source-location";
 import { asPlannedHint, CheckoutSourceSelect } from "./checkout-source-select";
 
@@ -191,20 +191,34 @@ describe("CheckoutSourceSelect against the units leaving", () => {
   });
 
   it("drops a pick back to the default once it cannot cover the units typed", () => {
+    const onPickCleared = vi.fn();
     const { container, rerender } = render(
-      <CheckoutSourceSelect question={question} fieldKey="ba-1" quantity={2} />
+      <CheckoutSourceSelect
+        question={question}
+        fieldKey="ba-1"
+        quantity={2}
+        onPickCleared={onPickCleared}
+      />
     );
     fireEvent.click(getTrigger());
     fireEvent.click(screen.getByRole("option", { name: /^Studio/ }));
     expect(getPostedInput(container)).toHaveValue("loc-studio");
+    expect(onPickCleared).not.toHaveBeenCalled();
 
     // Studio gives 3: raising the units to 10 makes the pick a refusal.
     rerender(
-      <CheckoutSourceSelect question={question} fieldKey="ba-1" quantity={10} />
+      <CheckoutSourceSelect
+        question={question}
+        fieldKey="ba-1"
+        quantity={10}
+        onPickCleared={onPickCleared}
+      />
     );
 
     expect(getPostedInput(container)).toBeNull();
     expect(getTrigger()).toHaveTextContent(/As planned/);
+    // The drawer's copy of the pick is dropped with it.
+    expect(onPickCleared).toHaveBeenCalledTimes(1);
   });
 
   it('names what "As planned" takes for the units typed', () => {
