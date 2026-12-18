@@ -291,7 +291,9 @@ export default function ListAssetContent({
 
   /**
    * This row's moves from its slice's own markers, which every check-out and
-   * check-in path writes. `undefined` when the markers do not answer for the
+   * check-in path writes; the check-out takes a later progressive session
+   * that names the slice, which dates a trip the marker does not (see
+   * `buildSliceAttribution`). `undefined` when the markers do not answer for the
    * slice (it never moved and is its asset's only slice on the booking, or
    * the surface does not load them); the row then reads the progressive
    * session records, which are keyed by asset.

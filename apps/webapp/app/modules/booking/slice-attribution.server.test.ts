@@ -10,10 +10,11 @@ import { getBookingSliceAttribution } from "./slice-attribution.server";
 
 // @vitest-environment node
 
-// why: the reader's two queries are its whole contact with the database
+// why: the reader's three queries are its whole contact with the database
 vi.mock("~/database/db.server", () => ({
   db: {
     bookingAsset: { findMany: vi.fn() },
+    partialBookingCheckout: { findMany: vi.fn() },
     user: { findMany: vi.fn() },
   },
 }));
@@ -33,6 +34,10 @@ describe("getBookingSliceAttribution", () => {
   beforeEach(() => {
     vi.mocked(db.bookingAsset.findMany).mockReset();
     vi.mocked(db.user.findMany).mockReset();
+    // why: no progressive check-out session unless a test adds one
+    vi.mocked(db.partialBookingCheckout.findMany)
+      .mockReset()
+      .mockResolvedValue([] as never);
   });
 
   it("reads the slices inside the caller's workspace and folds in the users they name", async () => {
@@ -67,6 +72,58 @@ describe("getBookingSliceAttribution", () => {
     });
     expect(vi.mocked(db.user.findMany).mock.calls[0][0]).toMatchObject({
       where: { id: { in: ["user-former"] } },
+      select: {
+        id: true,
+        displayName: true,
+        firstName: true,
+        lastName: true,
+        profilePicture: true,
+      },
+    });
+  });
+
+  it("dates the check-out from a later session in the caller's workspace, naming its user", async () => {
+    const laterAt = new Date("2026-12-02T10:00:00.000Z");
+    const secondOperator = { ...formerMember, id: "user-second" };
+    vi.mocked(db.bookingAsset.findMany).mockResolvedValue([
+      {
+        id: "ba-pens",
+        assetId: "asset-pens",
+        checkedOutAt: outAt,
+        checkedOutById: "user-former",
+        checkedInAt: null,
+        checkedInById: null,
+      },
+    ] as never);
+    vi.mocked(db.partialBookingCheckout.findMany).mockResolvedValue([
+      {
+        assetIds: ["asset-pens"],
+        bookingAssetIds: ["ba-pens"],
+        checkoutTimestamp: laterAt,
+        checkedOutById: "user-second",
+      },
+    ] as never);
+    vi.mocked(db.user.findMany).mockResolvedValue([
+      formerMember,
+      secondOperator,
+    ] as never);
+
+    const attribution = await getBookingSliceAttribution({
+      bookingId: "booking-1",
+      organizationId: "org-1",
+    });
+
+    expect(attribution.slices["ba-pens"].checkedOut).toEqual({
+      at: laterAt,
+      byId: "user-second",
+    });
+    expect(
+      vi.mocked(db.partialBookingCheckout.findMany).mock.calls[0][0]
+    ).toMatchObject({
+      where: { bookingId: "booking-1", booking: { organizationId: "org-1" } },
+    });
+    expect(vi.mocked(db.user.findMany).mock.calls[0][0]).toMatchObject({
+      where: { id: { in: ["user-former", "user-second"] } },
     });
   });
 

@@ -85,13 +85,27 @@ const items = [
   },
 ];
 
-/** Renders the column for a booking with no progressive session records. */
-function renderColumn(sliceAttribution: unknown) {
+/**
+ * Renders the column for a booking, by default COMPLETE with no progressive
+ * session records.
+ */
+function renderColumn(
+  sliceAttribution: unknown,
+  {
+    status = "COMPLETE",
+    hasPartialCheckins = false,
+    checkedOutAssetIds = [] as string[],
+  }: {
+    status?: string;
+    hasPartialCheckins?: boolean;
+    checkedOutAssetIds?: string[];
+  } = {}
+) {
   mockUseLoaderData.mockReturnValue({
     userId: "user-viewer",
     booking: {
       id: "booking-1",
-      status: "COMPLETE",
+      status,
       from: "2026-12-01T09:00:00.000Z",
       to: "2026-12-03T17:00:00.000Z",
       custodianUser: null,
@@ -99,9 +113,9 @@ function renderColumn(sliceAttribution: unknown) {
     },
     items,
     partialCheckinDetails: {},
-    partialCheckinProgress: { hasPartialCheckins: false },
+    partialCheckinProgress: { hasPartialCheckins },
     partialCheckoutDetails: {},
-    checkedOutAssetIds: [],
+    checkedOutAssetIds,
     sliceAttribution,
     modelShortfalls: [],
   });
@@ -147,6 +161,34 @@ describe("BookingAssetsColumn attribution columns", () => {
 
     expect(screen.getByText(/Checked out on/)).toBeInTheDocument();
     expect(screen.queryByText(/Checked in on/)).not.toBeInTheDocument();
+  });
+
+  it("shows neither on a DRAFT booking, even when its slices carry markers", () => {
+    renderColumn(
+      {
+        slices: {
+          "ba-camera": {
+            checkedOut: { at: "2026-12-01T09:00:00.000Z", byId: "user-out" },
+            checkedIn: { at: "2026-12-03T17:30:00.000Z", byId: "user-in" },
+          },
+        },
+        users: {},
+      },
+      { status: "DRAFT" }
+    );
+
+    expect(screen.queryByText(/Checked out on/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Checked in on/)).not.toBeInTheDocument();
+  });
+
+  it("shows both from the session records alone when no slice has an entry", () => {
+    renderColumn(
+      { slices: {}, users: {} },
+      { hasPartialCheckins: true, checkedOutAssetIds: ["asset-camera"] }
+    );
+
+    expect(screen.getByText(/Checked out on/)).toBeInTheDocument();
+    expect(screen.getByText(/Checked in on/)).toBeInTheDocument();
   });
 
   it("hides both when neither a marker nor a session record says anything moved", () => {

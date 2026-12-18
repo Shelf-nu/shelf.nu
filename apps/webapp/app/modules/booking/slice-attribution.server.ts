@@ -16,8 +16,8 @@ import {
 import type { BookingSliceAttribution } from "./slice-attribution";
 
 /**
- * Reads the booking's slices, scoped to the workspace, and the users their
- * markers name. The users are looked up by the ids those slices recorded and
+ * Reads the booking's slices and progressive check-out sessions, scoped to
+ * the workspace, and the users they name. The users are looked up by the ids those slices recorded and
  * not by current membership, so someone who has since left the workspace is
  * still named on the moves they made.
  *
@@ -44,7 +44,23 @@ export async function getBookingSliceAttribution({
       checkedInById: true,
     },
   });
-  const userIds = sliceAttributionUserIds(slices);
+  const checkoutSessions = (
+    await db.partialBookingCheckout.findMany({
+      where: { bookingId, booking: { organizationId } },
+      select: {
+        assetIds: true,
+        bookingAssetIds: true,
+        checkoutTimestamp: true,
+        checkedOutById: true,
+      },
+    })
+  ).map((session) => ({
+    assetIds: session.assetIds,
+    bookingAssetIds: session.bookingAssetIds,
+    at: session.checkoutTimestamp,
+    byId: session.checkedOutById,
+  }));
+  const userIds = sliceAttributionUserIds(slices, checkoutSessions);
   const users =
     userIds.length > 0
       ? await db.user.findMany({
@@ -52,5 +68,5 @@ export async function getBookingSliceAttribution({
           select: { id: true, ...USER_NAME_SELECT, profilePicture: true },
         })
       : [];
-  return buildSliceAttribution(slices, users);
+  return buildSliceAttribution(slices, users, checkoutSessions);
 }

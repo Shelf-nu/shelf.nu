@@ -95,12 +95,138 @@ describe("buildSliceAttribution", () => {
   });
 });
 
+describe("buildSliceAttribution: markers that are not recorded moves", () => {
+  /** Filled by the migration from `Booking.updatedAt`, with no user. */
+  const backfilledSlice = {
+    id: "ba-backfilled",
+    assetId: "asset-lamp",
+    checkedOutAt: outAt,
+    checkedOutById: null,
+    checkedInAt: inAt,
+    checkedInById: null,
+  };
+
+  it("builds no move from a marker that names no user, so the slice falls back to the session records", () => {
+    const attribution = buildSliceAttribution([backfilledSlice], []);
+
+    expect(attribution.slices).toEqual({});
+    expect(hasCheckedInSlice(attribution)).toBe(false);
+    expect(hasCheckedOutSlice(attribution)).toBe(false);
+  });
+
+  it("builds no check-in from a check-in marker older than the slice's check-out marker", () => {
+    const sentOutAgain = {
+      ...returnedSlice,
+      checkedInAt: outAt,
+      checkedOutAt: inAt,
+      checkedInById: "user-out",
+    };
+
+    const attribution = buildSliceAttribution([sentOutAgain], [operator]);
+
+    expect(attribution.slices["ba-returned"]).toEqual({
+      checkedOut: { at: inAt, byId: "user-out" },
+      checkedIn: null,
+    });
+    expect(hasCheckedInSlice(attribution)).toBe(false);
+  });
+});
+
+describe("buildSliceAttribution: check-out sessions", () => {
+  const laterAt = new Date("2026-12-05T08:00:00.000Z");
+  const earlierAt = new Date("2026-11-30T08:00:00.000Z");
+
+  it("dates the check-out from a later session that names the slice", () => {
+    const attribution = buildSliceAttribution(
+      [outSlice],
+      [operator],
+      [
+        {
+          bookingAssetIds: ["ba-out"],
+          assetIds: ["asset-tripod"],
+          at: laterAt,
+          byId: "user-second",
+        },
+      ]
+    );
+
+    expect(attribution.slices["ba-out"].checkedOut).toEqual({
+      at: laterAt,
+      byId: "user-second",
+    });
+  });
+
+  it("keeps the marker over an earlier session, and over a session for another slice", () => {
+    const attribution = buildSliceAttribution(
+      [outSlice],
+      [operator],
+      [
+        {
+          bookingAssetIds: ["ba-out"],
+          assetIds: ["asset-tripod"],
+          at: earlierAt,
+          byId: "user-second",
+        },
+        {
+          bookingAssetIds: ["ba-other"],
+          assetIds: ["asset-tripod"],
+          at: laterAt,
+          byId: "user-second",
+        },
+      ]
+    );
+
+    expect(attribution.slices["ba-out"].checkedOut).toEqual({
+      at: outAt,
+      byId: "user-out",
+    });
+  });
+
+  it("reads a session without slice ids only for an asset with one slice on the booking", () => {
+    const legacySession = {
+      bookingAssetIds: [],
+      assetIds: ["asset-tripod"],
+      at: laterAt,
+      byId: "user-second",
+    };
+    const kitSlice = { ...outSlice, id: "ba-kit" };
+
+    expect(
+      buildSliceAttribution([outSlice], [], [legacySession]).slices["ba-out"]
+        .checkedOut
+    ).toEqual({ at: laterAt, byId: "user-second" });
+    expect(
+      buildSliceAttribution([outSlice, kitSlice], [], [legacySession]).slices[
+        "ba-out"
+      ].checkedOut
+    ).toEqual({ at: outAt, byId: "user-out" });
+  });
+
+  it("names each session user once for the user query", () => {
+    expect(
+      sliceAttributionUserIds(
+        [outSlice],
+        [
+          {
+            bookingAssetIds: ["ba-out"],
+            assetIds: ["asset-tripod"],
+            at: laterAt,
+            byId: "user-second",
+          },
+        ]
+      )
+    ).toEqual(["user-out", "user-second"]);
+  });
+});
+
 describe("resolveSliceRowAttribution", () => {
   const attribution = buildSliceAttribution(
     [returnedSlice, untouchedSlice],
     [operator]
   );
 
+  // A deleted user's id stays on the marker, so the move is kept and only its
+  // user resolves to null.
   it("resolves each move's user, null for one that no longer exists", () => {
     expect(resolveSliceRowAttribution(attribution, "ba-returned")).toEqual({
       checkedOut: { at: outAt, by: operator },

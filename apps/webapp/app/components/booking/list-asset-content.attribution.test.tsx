@@ -13,6 +13,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { accessFor } from "@helpers/role-access";
 
+import { buildSliceAttribution } from "~/modules/booking/slice-attribution";
 import type { AssetWithBooking } from "~/routes/_layout+/bookings.$bookingId.overview.manage-assets";
 import ListAssetContent from "./list-asset-content";
 
@@ -207,8 +208,10 @@ describe("ListAssetContent attribution cells", () => {
   });
 
   it("does not show an earlier session check-in beside a new check-out", () => {
-    // Checked in by a progressive batch, then sent out again: the re-checkout
-    // stamped a new check-out and cleared the check-in marker.
+    // Checked in by a progressive batch, then sent out again with the header
+    // Check out button, which stamps a new check-out marker and clears the
+    // check-in marker. (A progressive re-checkout keeps the first marker; its
+    // session dates the new trip, see the test below.)
     mockUseLoaderData.mockReturnValue({
       booking: { id: "booking-3", status: "ONGOING", custodianUser: null },
       sliceAttribution: {
@@ -265,6 +268,59 @@ describe("ListAssetContent attribution cells", () => {
     expect(row.queryByText("Liv Out")).not.toBeInTheDocument();
   });
 
+  it("names the later session's user and time for a slice scanned out again", () => {
+    // User A scanned the camera's slice out; it came back; user B scanned the
+    // same slice out again. Progressive check-out keeps A's first marker, and
+    // B's session dates the trip that is out now.
+    const attribution = buildSliceAttribution(
+      [
+        {
+          id: "ba-camera",
+          assetId: "asset-camera",
+          checkedOutAt: new Date("2026-12-01T09:00:00.000Z"),
+          checkedOutById: "user-out",
+          checkedInAt: null,
+          checkedInById: null,
+        },
+      ],
+      [checkedOutBy, checkedInBy],
+      [
+        {
+          bookingAssetIds: ["ba-camera"],
+          assetIds: ["asset-camera"],
+          at: new Date("2026-12-01T09:00:00.000Z"),
+          byId: "user-out",
+        },
+        {
+          bookingAssetIds: ["ba-camera"],
+          assetIds: ["asset-camera"],
+          at: new Date("2026-12-05T10:00:00.000Z"),
+          byId: "user-in",
+        },
+      ]
+    );
+    mockUseLoaderData.mockReturnValue({
+      booking: { id: "booking-8", status: "ONGOING", custodianUser: null },
+      // As the loader serializes it: dates arrive as ISO strings.
+      sliceAttribution: JSON.parse(JSON.stringify(attribution)),
+    });
+
+    const row = renderRow({
+      partialCheckoutDetails: {
+        "asset-camera": {
+          checkoutDate: "2026-12-01T09:00:00.000Z",
+          checkedOutBy,
+        },
+      },
+    });
+
+    expect(row.getByText("2026-12-05T10:00:00.000Z")).toBeInTheDocument();
+    expect(row.getByText("Van In")).toBeInTheDocument();
+    expect(row.queryByText("Liv Out")).not.toBeInTheDocument();
+  });
+
+  // A deleted user's id stays on the marker, so the move is still dated; a
+  // backfilled marker carries no id and builds no move at all.
   it("dates a move whose user no longer exists and names no one, not the session's user", () => {
     mockUseLoaderData.mockReturnValue({
       booking: { id: "booking-5", status: "ONGOING", custodianUser: null },

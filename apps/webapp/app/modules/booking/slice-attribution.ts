@@ -9,6 +9,16 @@
  * rows (`PartialBookingCheckout` / `PartialBookingCheckin`) exist only for the
  * progressive batches, so they cannot attribute the other paths.
  *
+ * A marker counts as a move only when it names who made it. The migration that
+ * added the markers filled them for older bookings from `Booking.updatedAt`
+ * with no user, so a marker without a user is a placeholder, not a recorded
+ * move; such a slice falls back to the session records.
+ *
+ * Progressive check-out keeps a slice's first departure marker when it sends
+ * the slice out again, and its `PartialBookingCheckout` session dates the new
+ * trip. The check-out cell therefore takes the later of the marker and the
+ * newest session naming the slice.
+ *
  * The payload names each user once in `users` and each slice's moves by user
  * id, so a large booking does not repeat a name and avatar on every slice.
  * This module stays pure so the booking page's rows and their tests share it.
@@ -17,6 +27,7 @@
  * @see {@link file://./../../components/booking/list-asset-content.tsx} the row that renders it
  */
 import type { UserNameFields } from "~/utils/user";
+import { isSliceOutByMarker } from "./slice-return";
 
 /** The person named in an attribution cell, as the user badge renders them. */
 export type SliceAttributionUser = UserNameFields & {
@@ -60,6 +71,16 @@ export type SliceMarkers = {
   checkedInById: string | null;
 };
 
+/** One progressive check-out session, as the attribution reads it. */
+export type CheckoutSessionMove = {
+  /** The slices the session sent out; empty on sessions that predate the column. */
+  bookingAssetIds: string[];
+  /** The assets the session sent out. */
+  assetIds: string[];
+  at: Date;
+  byId: string;
+};
+
 /** A move ready to render: the user resolved, `null` when they no longer exist. */
 export type SliceMoment = {
   at: Date | string;
@@ -73,17 +94,26 @@ export type SliceRowAttribution = {
 };
 
 /**
- * The distinct user ids the slices' markers name, for the caller's user query.
+ * The distinct user ids the slices' markers and the check-out sessions name,
+ * for the caller's user query.
  *
  * @param slices - The booking's slices with their marker columns
- * @returns Every non-null `checkedOutById` / `checkedInById`, once each
+ * @param checkoutSessions - The booking's progressive check-out sessions
+ * @returns Every non-null `checkedOutById` / `checkedInById` and session user, once each
  */
-export function sliceAttributionUserIds(slices: SliceMarkers[]): string[] {
+export function sliceAttributionUserIds(
+  slices: SliceMarkers[],
+  checkoutSessions: CheckoutSessionMove[] = []
+): string[] {
   return [
     ...new Set(
-      slices
-        .flatMap((slice) => [slice.checkedOutById, slice.checkedInById])
-        .filter((id): id is string => id !== null)
+      [
+        ...slices.flatMap((slice) => [
+          slice.checkedOutById,
+          slice.checkedInById,
+        ]),
+        ...checkoutSessions.map((session) => session.byId),
+      ].filter((id): id is string => id !== null)
     ),
   ];
 }
@@ -91,16 +121,22 @@ export function sliceAttributionUserIds(slices: SliceMarkers[]): string[] {
 /**
  * Pairs the slices' markers with the users they name.
  *
- * A move is set only when its timestamp is: a marker user id without a
- * timestamp does not describe a move.
+ * A move is set only when its marker has both a timestamp and a user: a
+ * timestamp without a user is a backfilled placeholder. A check-in marker
+ * older than the slice's check-out marker answers an earlier trip, so the
+ * slice is still out ({@link isSliceOutByMarker}) and has no check-in. A
+ * check-out session newer than the check-out marker names the slice's current
+ * trip and replaces it.
  *
  * @param slices - The booking's slices with their marker columns
  * @param users - The users named by {@link sliceAttributionUserIds}
+ * @param checkoutSessions - The booking's progressive check-out sessions
  * @returns The booking's attribution, see {@link BookingSliceAttribution}
  */
 export function buildSliceAttribution(
   slices: SliceMarkers[],
-  users: SliceAttributionUser[]
+  users: SliceAttributionUser[],
+  checkoutSessions: CheckoutSessionMove[] = []
 ): BookingSliceAttribution {
   const sliceCountByAssetId = new Map<string, number>();
   for (const slice of slices) {
@@ -110,12 +146,37 @@ export function buildSliceAttribution(
     );
   }
   const move = (at: Date | null, byId: string | null): SliceMove | null =>
-    at ? { at, byId } : null;
+    at && byId ? { at, byId } : null;
+
+  /**
+   * The newest session that sent this slice out. A session that names its
+   * slices answers by slice id; an older one names only assets, which says
+   * which slice it means only when the asset has one slice on the booking.
+   */
+  const latestSessionFor = (slice: SliceMarkers): SliceMove | null => {
+    const isSoleSlice = (sliceCountByAssetId.get(slice.assetId) ?? 0) === 1;
+    let latest: CheckoutSessionMove | null = null;
+    for (const session of checkoutSessions) {
+      const namesSlice =
+        session.bookingAssetIds.length > 0
+          ? session.bookingAssetIds.includes(slice.id)
+          : isSoleSlice && session.assetIds.includes(slice.assetId);
+      if (namesSlice && (!latest || session.at > latest.at)) {
+        latest = session;
+      }
+    }
+    return latest ? { at: latest.at, byId: latest.byId } : null;
+  };
 
   const entries: Record<string, SliceMoves> = {};
   for (const slice of slices) {
-    const checkedOut = move(slice.checkedOutAt, slice.checkedOutById);
-    const checkedIn = move(slice.checkedInAt, slice.checkedInById);
+    const markedOut = move(slice.checkedOutAt, slice.checkedOutById);
+    const session = markedOut ? latestSessionFor(slice) : null;
+    const checkedOut =
+      markedOut && session && session.at > markedOut.at ? session : markedOut;
+    const checkedIn = isSliceOutByMarker(slice)
+      ? null
+      : move(slice.checkedInAt, slice.checkedInById);
     const sharesItsAsset = (sliceCountByAssetId.get(slice.assetId) ?? 0) > 1;
     if (checkedOut || checkedIn || sharesItsAsset) {
       entries[slice.id] = { checkedOut, checkedIn };
