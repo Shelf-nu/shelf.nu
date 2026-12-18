@@ -98,18 +98,27 @@ export async function findExistingShelfQrIds(
  * Shelf QR code, attaching the refusal message to each offending barcode field.
  *
  * @param barcodes - Submitted barcodes in form order
+ * @param options - Optional indexes to skip (for unchanged saved rows during edit)
  * @throws {ShelfError} 400 with field errors under `barcodes[i].value`
  */
 export async function assertBarcodesAreNotShelfQr(
-  barcodes: { type?: BarcodeType | null; value?: string | null }[]
+  barcodes: { type?: BarcodeType | null; value?: string | null }[],
+  options?: { skipIndexes?: ReadonlySet<number> }
 ): Promise<void> {
-  const existingShelfQrIds = await findExistingShelfQrIds(barcodes);
+  const skipIndexes = options?.skipIndexes;
+  const toCheck = skipIndexes
+    ? barcodes.filter((_, index) => !skipIndexes.has(index))
+    : barcodes;
+  const existingShelfQrIds = await findExistingShelfQrIds(toCheck);
   if (existingShelfQrIds.size === 0) {
     return;
   }
 
   const validationErrors: ValidationError<any> = {};
   for (let i = 0; i < barcodes.length; i++) {
+    if (skipIndexes?.has(i)) {
+      continue;
+    }
     const barcode = barcodes[i];
     if (
       barcode.type !== BarcodeType.ExternalQR ||

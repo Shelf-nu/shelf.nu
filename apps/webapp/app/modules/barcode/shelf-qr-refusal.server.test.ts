@@ -16,6 +16,7 @@ import { ShelfError, VALIDATION_ERROR } from "~/utils/error";
 import {
   createBarcodes,
   parseBarcodesFromImportData,
+  updateBarcode,
   updateBarcodes,
   validateBarcodeUniqueness,
 } from "./service.server";
@@ -42,6 +43,7 @@ vi.mock("~/database/db.server", () => ({
       createMany: vi.fn().mockResolvedValue({}),
       update: vi.fn().mockResolvedValue({}),
       deleteMany: vi.fn().mockResolvedValue({}),
+      findFirst: vi.fn().mockResolvedValue(null),
       findMany: vi.fn().mockResolvedValue([]),
     },
   },
@@ -51,7 +53,9 @@ const mockTransaction = vi.mocked(db.$transaction);
 const mockAssetFindMany = vi.mocked(db.asset.findMany);
 const mockKitFindMany = vi.mocked(db.kit.findMany);
 const mockQrFindMany = vi.mocked(db.qr.findMany);
+const mockBarcodeFindFirst = vi.mocked(db.barcode.findFirst);
 const mockBarcodeFindMany = vi.mocked(db.barcode.findMany);
+const mockBarcodeUpdate = vi.mocked(db.barcode.update);
 const mockBarcodeCreateMany = vi.mocked(db.barcode.createMany);
 const mockBarcodeCreate = vi.mocked(db.barcode.create);
 
@@ -85,6 +89,7 @@ beforeEach(() => {
     where: { id: { in: string[] } };
   }) => Promise.resolve(where.id.in.map((id) => ({ id })))) as never);
   mockQrFindMany.mockResolvedValue([] as never);
+  mockBarcodeFindFirst.mockResolvedValue(null as never);
   mockBarcodeFindMany.mockResolvedValue([] as never);
 });
 
@@ -150,6 +155,95 @@ describe("refusing Shelf QR codes as ExternalQR barcodes", () => {
       ).resolves.toBeUndefined();
 
       expect(mockQrFindMany).not.toHaveBeenCalled();
+    });
+
+    it("allows an unchanged saved Shelf QR barcode when editing an asset or kit", async () => {
+      const savedValue = `http://localhost:3000/qr/${QR_ID}`;
+      mockQrFindMany.mockResolvedValue([{ id: QR_ID }] as never);
+      mockBarcodeFindMany.mockResolvedValue([
+        {
+          id: "bc-1",
+          type: BarcodeType.ExternalQR,
+          value: savedValue,
+          assetId: "asset-1",
+          kitId: null,
+          asset: { title: "Camera" },
+          kit: null,
+        },
+      ] as never);
+
+      await expect(
+        validateBarcodeUniqueness(
+          [{ id: "bc-1", type: BarcodeType.ExternalQR, value: savedValue }],
+          "org-1",
+          "asset-1",
+          "asset"
+        )
+      ).resolves.toBeUndefined();
+
+      expect(mockQrFindMany).not.toHaveBeenCalled();
+    });
+
+    it("still refuses an existing barcode row edited into a Shelf QR", async () => {
+      const shelfQrValue = `http://localhost:3000/qr/${QR_ID}`;
+      mockQrFindMany.mockResolvedValue([{ id: QR_ID }] as never);
+      mockBarcodeFindMany.mockResolvedValue([
+        {
+          id: "bc-1",
+          type: BarcodeType.Code128,
+          value: "OLD-CODE",
+          assetId: "asset-1",
+          kitId: null,
+          asset: { title: "Camera" },
+          kit: null,
+        },
+      ] as never);
+
+      const err = await validateBarcodeUniqueness(
+        [{ id: "bc-1", type: BarcodeType.ExternalQR, value: shelfQrValue }],
+        "org-1",
+        "asset-1",
+        "asset"
+      ).catch((cause) => cause);
+
+      expect(err).toBeInstanceOf(ShelfError);
+      expect(err.status).toBe(400);
+      expect(err.additionalData?.[VALIDATION_ERROR]).toEqual({
+        "barcodes[0].value": { message: EXPECTED_MESSAGE },
+      });
+    });
+
+    it("still refuses a new Shelf QR row alongside an unchanged saved one", async () => {
+      const savedValue = `http://localhost:3000/qr/${QR_ID}`;
+      const newQrId = "cm4xyz9876";
+      const newValue = `http://localhost:3000/qr/${newQrId}`;
+      mockQrFindMany.mockResolvedValue([{ id: newQrId }] as never);
+      mockBarcodeFindMany.mockResolvedValue([
+        {
+          id: "bc-1",
+          type: BarcodeType.ExternalQR,
+          value: savedValue,
+          kitId: "kit-1",
+          assetId: null,
+          asset: null,
+          kit: { name: "Lighting Kit" },
+        },
+      ] as never);
+
+      const err = await validateBarcodeUniqueness(
+        [
+          { id: "bc-1", type: BarcodeType.ExternalQR, value: savedValue },
+          { type: BarcodeType.ExternalQR, value: newValue },
+        ],
+        "org-1",
+        "kit-1",
+        "kit"
+      ).catch((cause) => cause);
+
+      expect(err).toBeInstanceOf(ShelfError);
+      expect(err.additionalData?.[VALIDATION_ERROR]).toEqual({
+        "barcodes[1].value": { message: EXPECTED_MESSAGE },
+      });
     });
   });
 
@@ -234,6 +328,134 @@ describe("refusing Shelf QR codes as ExternalQR barcodes", () => {
       ).resolves.toBeUndefined();
 
       expect(mockBarcodeCreate).toHaveBeenCalledTimes(1);
+    });
+
+    it("allows an unchanged saved Shelf QR barcode during an unrelated edit", async () => {
+      const savedValue = `http://localhost:3000/qr/${QR_ID}`;
+      mockQrFindMany.mockResolvedValue([{ id: QR_ID }] as never);
+      mockBarcodeFindMany.mockResolvedValue([
+        {
+          id: "bc-1",
+          type: BarcodeType.ExternalQR,
+          value: savedValue,
+          assetId: "asset-1",
+        },
+      ] as never);
+
+      await expect(
+        updateBarcodes({
+          barcodes: [
+            { id: "bc-1", type: BarcodeType.ExternalQR, value: savedValue },
+          ],
+          organizationId: "org-1",
+          userId: "user-1",
+          assetId: "asset-1",
+        })
+      ).resolves.toBeUndefined();
+
+      expect(mockQrFindMany).not.toHaveBeenCalled();
+    });
+
+    it("refuses a new Shelf QR row at its original index alongside an unchanged saved row", async () => {
+      const savedValue = `http://localhost:3000/qr/${QR_ID}`;
+      const newQrId = "cm4xyz9876";
+      const newValue = `http://localhost:3000/qr/${newQrId}`;
+      mockQrFindMany.mockResolvedValue([{ id: newQrId }] as never);
+      mockBarcodeFindMany.mockResolvedValue([
+        {
+          id: "bc-1",
+          type: BarcodeType.ExternalQR,
+          value: savedValue,
+          assetId: "asset-1",
+        },
+      ] as never);
+
+      const err = await updateBarcodes({
+        barcodes: [
+          { id: "bc-1", type: BarcodeType.ExternalQR, value: savedValue },
+          { type: BarcodeType.ExternalQR, value: newValue },
+        ],
+        organizationId: "org-1",
+        userId: "user-1",
+        assetId: "asset-1",
+      }).catch((cause) => cause);
+
+      expect(err).toBeInstanceOf(ShelfError);
+      expect(err.additionalData?.[VALIDATION_ERROR]).toEqual({
+        "barcodes[1].value": { message: EXPECTED_MESSAGE },
+      });
+      expect(mockBarcodeCreate).not.toHaveBeenCalled();
+    });
+
+    it("refuses an existing barcode row changed into a Shelf QR", async () => {
+      const shelfQrValue = `http://localhost:3000/qr/${QR_ID}`;
+      mockQrFindMany.mockResolvedValue([{ id: QR_ID }] as never);
+      mockBarcodeFindMany.mockResolvedValue([
+        {
+          id: "bc-1",
+          type: BarcodeType.Code128,
+          value: "OLD-CODE",
+          assetId: "asset-1",
+        },
+      ] as never);
+
+      const err = await updateBarcodes({
+        barcodes: [
+          { id: "bc-1", type: BarcodeType.ExternalQR, value: shelfQrValue },
+        ],
+        organizationId: "org-1",
+        userId: "user-1",
+        assetId: "asset-1",
+      }).catch((cause) => cause);
+
+      expect(err).toBeInstanceOf(ShelfError);
+      expect(err.additionalData?.[VALIDATION_ERROR]).toEqual({
+        "barcodes[0].value": { message: EXPECTED_MESSAGE },
+      });
+    });
+  });
+
+  describe("updateBarcode", () => {
+    it("allows saving an unchanged Shelf QR row", async () => {
+      const savedValue = `http://localhost:3000/qr/${QR_ID}`;
+      mockQrFindMany.mockResolvedValue([{ id: QR_ID }] as never);
+      mockBarcodeFindFirst.mockResolvedValue({
+        type: BarcodeType.ExternalQR,
+        value: savedValue,
+      } as never);
+
+      await expect(
+        updateBarcode({
+          id: "bc-1",
+          type: BarcodeType.ExternalQR,
+          value: savedValue,
+          organizationId: "org-1",
+        })
+      ).resolves.toBeDefined();
+
+      expect(mockQrFindMany).not.toHaveBeenCalled();
+      expect(mockBarcodeUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    it("refuses changing a barcode into a Shelf QR", async () => {
+      const shelfQrValue = `http://localhost:3000/qr/${QR_ID}`;
+      mockQrFindMany.mockResolvedValue([{ id: QR_ID }] as never);
+      mockBarcodeFindFirst.mockResolvedValue({
+        type: BarcodeType.Code128,
+        value: "OLD-CODE",
+      } as never);
+
+      const err = await updateBarcode({
+        id: "bc-1",
+        type: BarcodeType.ExternalQR,
+        value: shelfQrValue,
+        organizationId: "org-1",
+      }).catch((cause) => cause);
+
+      expect(err).toBeInstanceOf(ShelfError);
+      expect(err.status).toBe(400);
+      expect(err.message).toBe(EXPECTED_MESSAGE);
+      expect(mockBarcodeUpdate).not.toHaveBeenCalled();
     });
   });
 

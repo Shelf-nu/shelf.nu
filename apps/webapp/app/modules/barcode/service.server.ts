@@ -414,7 +414,20 @@ export async function updateBarcode({
         });
       }
 
-      await assertBarcodesAreNotShelfQr([{ type, value: normalizedValue }]);
+      if (
+        type === BarcodeType.ExternalQR &&
+        getShelfQrCandidateId(normalizedValue) !== null
+      ) {
+        const existing = await db.barcode.findFirst({
+          where: { id, organizationId },
+          select: { type: true, value: true },
+        });
+        const isUnchangedSavedRow =
+          existing?.type === type && existing.value === normalizedValue;
+        if (!isUnchangedSavedRow) {
+          await assertBarcodesAreNotShelfQr([{ type, value: normalizedValue }]);
+        }
+      }
     }
 
     const updateArgs = { where: { id, organizationId }, data: updateData };
@@ -699,7 +712,7 @@ export async function replaceBarcodes({
  * @throws {ShelfError} 400 with one field error per conflicting barcode
  */
 export async function validateBarcodeUniqueness(
-  barcodes: { type: BarcodeType; value: string }[],
+  barcodes: { id?: string; type: BarcodeType; value: string }[],
   organizationId: Organization["id"],
   currentItemId?: string,
   relationshipType?: "asset" | "kit"
@@ -764,12 +777,41 @@ export async function validateBarcodeUniqueness(
     }
   });
 
-  const existingShelfQrIds = await findExistingShelfQrIds(barcodes);
+  const unchangedIndexes = new Set<number>();
+  if (isEditing) {
+    const currentItemBarcodesById = new Map(
+      existingBarcodes
+        .filter((barcode) =>
+          relationshipType === "asset"
+            ? barcode.assetId === currentItemId
+            : barcode.kitId === currentItemId
+        )
+        .map((barcode) => [barcode.id, barcode])
+    );
+    for (let i = 0; i < barcodes.length; i++) {
+      const barcode = barcodes[i];
+      if (!barcode.id) {
+        continue;
+      }
+      const saved = currentItemBarcodesById.get(barcode.id);
+      if (
+        saved !== undefined &&
+        saved.type === barcode.type &&
+        saved.value === normalizeBarcodeValue(barcode.type, barcode.value)
+      ) {
+        unchangedIndexes.add(i);
+      }
+    }
+  }
+
+  const existingShelfQrIds = await findExistingShelfQrIds(
+    barcodes.filter((_, index) => !unchangedIndexes.has(index))
+  );
 
   // Check each submitted barcode against Shelf QRs and the holder map
   for (let i = 0; i < barcodes.length; i++) {
     const barcode = barcodes[i];
-    if (barcode.type === BarcodeType.ExternalQR) {
+    if (!unchangedIndexes.has(i) && barcode.type === BarcodeType.ExternalQR) {
       const shelfQrId = getShelfQrCandidateId(barcode.value);
       if (shelfQrId && existingShelfQrIds.has(shelfQrId)) {
         validationErrors[`barcodes[${i}].value`] = {
@@ -1081,7 +1123,6 @@ export async function updateBarcodes({
   const client = tx ?? db;
   try {
     assertBarcodeValuesValid(barcodes, organizationId);
-    await assertBarcodesAreNotShelfQr(barcodes);
 
     // Let Prisma handle unique constraint violations for performance
 
@@ -1098,6 +1139,26 @@ export async function updateBarcodes({
       barcodes,
       new Set(existingBarcodes.map((barcode) => barcode.id))
     );
+
+    const heldById = new Map(existingBarcodes.map((b) => [b.id, b]));
+    const unchangedIndexes = new Set<number>();
+    for (let i = 0; i < barcodes.length; i++) {
+      const barcode = barcodes[i];
+      if (!barcode.id) {
+        continue;
+      }
+      const held = heldById.get(barcode.id);
+      if (
+        held !== undefined &&
+        held.type === barcode.type &&
+        held.value === normalizeBarcodeValue(barcode.type, barcode.value)
+      ) {
+        unchangedIndexes.add(i);
+      }
+    }
+    await assertBarcodesAreNotShelfQr(barcodes, {
+      skipIndexes: unchangedIndexes,
+    });
 
     // Separate barcodes into updates and creates
     const barcodesToUpdate = barcodes.filter((barcode) => barcode.id);
