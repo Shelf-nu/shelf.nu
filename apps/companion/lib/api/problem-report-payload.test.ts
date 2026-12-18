@@ -11,11 +11,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { isUnconfirmedReport } from "../problem-report";
 import { extractErrorDetails } from "./error-details";
 import {
   readReportProblemAnswer,
   reportProblemBody,
   reportProblemResult,
+  withReportDeadline,
 } from "./problem-report-payload";
 
 /** The samples as parsed JSON, with no type claimed. */
@@ -95,4 +97,22 @@ test("a refusal is read by the app's error reader and keeps its message and stat
       status: 429,
     }
   );
+});
+
+test("a send with no answer by the deadline settles as unconfirmed", async () => {
+  const never = new Promise<{ data: unknown; error: string | null }>(() => {});
+
+  const answer = await withReportDeadline(never, 5);
+
+  assert.deepEqual(answer, { data: null, error: null });
+  assert.equal(isUnconfirmedReport(reportProblemResult(answer)), true);
+});
+
+test("an answer before the deadline passes through", async () => {
+  const answer = await withReportDeadline(
+    Promise.resolve({ data: { emailed: true }, error: null }),
+    1000
+  );
+
+  assert.deepEqual(answer, { data: { emailed: true }, error: null });
 });

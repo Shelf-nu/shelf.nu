@@ -112,3 +112,33 @@ export function reportProblemResult(answer: {
         status: answer.status,
       };
 }
+
+/**
+ * How long the sheet waits for a report's answer, session check included.
+ * `apiFetch` times the request out after 20 s, but only once the session is
+ * read; a session read that stalls would otherwise hold the sheet in its
+ * sending state, where it cannot be closed.
+ */
+export const REPORT_SEND_DEADLINE_MS = 30_000;
+
+/**
+ * Settles with `answer` when it arrives before the deadline, else with no
+ * answer at all, which reads as an unconfirmed send: the request may still go
+ * out and save the report.
+ *
+ * @param answer - What `apiFetch` will return
+ * @param deadlineMs - How long to wait
+ * @returns The answer, or `{ data: null, error: null }` once the deadline passes
+ */
+export function withReportDeadline<
+  T extends { data: unknown; error: string | null },
+>(
+  answer: Promise<T>,
+  deadlineMs: number = REPORT_SEND_DEADLINE_MS
+): Promise<T | { data: null; error: null }> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<{ data: null; error: null }>((resolve) => {
+    timer = setTimeout(() => resolve({ data: null, error: null }), deadlineMs);
+  });
+  return Promise.race([answer, deadline]).finally(() => clearTimeout(timer));
+}

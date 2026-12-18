@@ -16,6 +16,7 @@ import { cachedApiFetch, invalidateResponseCache } from "./cache";
 import {
   reportProblemBody,
   reportProblemResult,
+  withReportDeadline,
   type ReportProblemResult,
 } from "./problem-report-payload";
 import type {
@@ -198,16 +199,17 @@ export const assetMutationsApi = {
     content: string
   ): Promise<ReportProblemResult> =>
     reportProblemResult(
-      await apiFetch<unknown>(
-        `/api/mobile/asset/report-problem?orgId=${orgId}`,
-        {
+      // why: a bounded wait, session check included, so the sheet always
+      // leaves its sending state; past it the send reads as unconfirmed.
+      await withReportDeadline(
+        apiFetch<unknown>(`/api/mobile/asset/report-problem?orgId=${orgId}`, {
           method: "POST",
           body: JSON.stringify(reportProblemBody(assetId, content)),
           // why: not retried. Each call saves a report and emails people, so a
           // request that timed out after the server had already written it
           // would leave two.
           retry: false,
-        }
+        })
       )
     ),
 
