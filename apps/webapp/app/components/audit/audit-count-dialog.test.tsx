@@ -30,10 +30,25 @@ const prompt: AuditCountPrompt = {
   mode: "first",
 };
 
-/** The scan page: a scan box, and the dialog the scan route mounts. */
-function ScanPage() {
+/** A second pool, scanned while the first one's count is open. */
+const queuedPrompt: AuditCountPrompt = {
+  ...prompt,
+  assetId: "asset-tape",
+  qrId: "qr-tape",
+  assetTitle: "Tape",
+};
+
+/**
+ * The scan page: a scan box, and the dialog the scan route mounts. With
+ * `queue`, saving the first count opens the next one straight away, the way
+ * the route hands on to the next quantity scan waiting for its count.
+ */
+function ScanPage({ queue = false }: { queue?: boolean }) {
   const setPrompt = useSetAtom(auditCountPromptAtom);
-  const close = () => setPrompt(null);
+  const close = () =>
+    setPrompt((open) =>
+      queue && open?.assetId === prompt.assetId ? queuedPrompt : null
+    );
 
   useEffect(() => {
     document.querySelector<HTMLInputElement>('[name="code"]')?.focus();
@@ -41,17 +56,17 @@ function ScanPage() {
 
   return (
     <>
-      <input name="code" aria-label="Scan box" />
+      <input name="code" aria-label="Scan box" className="scanner-mode-input" />
       <AuditCountDialog onSave={close} onCancel={close} />
     </>
   );
 }
 
-function renderScanPage() {
+function renderScanPage({ queue = false }: { queue?: boolean } = {}) {
   const store = createStore();
   render(
     <Provider store={store}>
-      <ScanPage />
+      <ScanPage queue={queue} />
     </Provider>
   );
   return store;
@@ -87,6 +102,31 @@ describe("AuditCountDialog focus", () => {
     await userEvent
       .setup()
       .click(screen.getByRole("button", { name: "Discard scan" }));
+
+    await waitFor(() => expect(store.get(auditCountPromptAtom)).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(scanBox));
+  });
+
+  it("gives focus back to the scan box after a queued count is saved", async () => {
+    const store = renderScanPage({ queue: true });
+    const scanBox = screen.getByLabelText("Scan box");
+    const user = userEvent.setup();
+
+    act(() => store.set(auditCountPromptAtom, prompt));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByLabelText("Units found"))
+    );
+
+    // Saving the first count opens the next one in its place.
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(store.get(auditCountPromptAtom)?.assetId).toBe("asset-tape")
+    );
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByLabelText("Units found"))
+    );
+
+    await user.keyboard("{Enter}");
 
     await waitFor(() => expect(store.get(auditCountPromptAtom)).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(scanBox));

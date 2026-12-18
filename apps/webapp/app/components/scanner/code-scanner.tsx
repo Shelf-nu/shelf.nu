@@ -308,40 +308,38 @@ export const CodeScanner = ({
                 handheld with a scanner (keyboard input) needs Scanner mode
                 too. Below md the tabs show only their icons to fit the row;
                 the label stays for screen readers. */}
-            {!forceMode && (
-              <div className="shrink-0">
-                <Tabs
-                  value={mode}
-                  onValueChange={(mode) => handleModeChange(mode as Mode)}
-                >
-                  <TabsList>
-                    <TabsTrigger
-                      value="scanner"
-                      disabled={isLoading || paused}
-                      title="Scanner"
-                      className="min-w-0 px-2 md:min-w-[100px] md:px-2.5"
-                    >
-                      <ScanQrCode className="size-5 md:mr-2" />
-                      <span className="sr-only md:not-sr-only">Scanner</span>
-                    </TabsTrigger>
-                    <TabsTrigger
-                      value="camera"
-                      disabled={isLoading || paused}
-                      title="Camera"
-                      className="min-w-0 px-2 md:min-w-[100px] md:px-2.5"
-                    >
-                      <CameraIcon className="size-5 md:mr-2" />
-                      <span className="sr-only md:not-sr-only">Camera</span>
-                    </TabsTrigger>
-                  </TabsList>
-                  {/* Empty TabsContent elements required for ARIA compliance.
+            <div className="shrink-0">
+              <Tabs
+                value={mode}
+                onValueChange={(mode) => handleModeChange(mode as Mode)}
+              >
+                <TabsList>
+                  <TabsTrigger
+                    value="scanner"
+                    disabled={isLoading || paused}
+                    title="Scanner"
+                    className="min-w-0 px-2 md:min-w-[100px] md:px-2.5"
+                  >
+                    <ScanQrCode className="size-5 md:mr-2" />
+                    <span className="sr-only md:not-sr-only">Scanner</span>
+                  </TabsTrigger>
+                  <TabsTrigger
+                    value="camera"
+                    disabled={isLoading || paused}
+                    title="Camera"
+                    className="min-w-0 px-2 md:min-w-[100px] md:px-2.5"
+                  >
+                    <CameraIcon className="size-5 md:mr-2" />
+                    <span className="sr-only md:not-sr-only">Camera</span>
+                  </TabsTrigger>
+                </TabsList>
+                {/* Empty TabsContent elements required for ARIA compliance.
                       The aria-controls attribute on tab triggers must reference valid DOM IDs.
                       Actual scanner/camera UI is rendered separately below based on mode state. */}
-                  <TabsContent value="scanner" className="hidden" />
-                  <TabsContent value="camera" className="hidden" />
-                </Tabs>
-              </div>
-            )}
+                <TabsContent value="scanner" className="hidden" />
+                <TabsContent value="camera" className="hidden" />
+              </Tabs>
+            </div>
           </div>
         )}
 

@@ -77,6 +77,26 @@ export function AuditCountDialog({ onSave, onCancel }: AuditCountDialogProps) {
   );
 }
 
+/**
+ * Where focus goes when a count dialog closes: what had focus when it opened,
+ * or else the scanner's text field. The fallback matters when prompts queue:
+ * the next dialog opens as the previous one unmounts, while focus sits on the
+ * page body, so the element it captured is the body or a field already gone.
+ *
+ * @param opener - `document.activeElement` read when the dialog opened
+ * @returns The element to focus, or `null` when there is none (camera mode)
+ */
+function focusTargetAfterCount(opener: Element | null): HTMLElement | null {
+  if (
+    opener instanceof HTMLElement &&
+    opener !== document.body &&
+    opener.isConnected
+  ) {
+    return opener;
+  }
+  return document.querySelector<HTMLInputElement>(".scanner-mode-input");
+}
+
 /** Props for {@link AuditCountDialogContent}. */
 type AuditCountDialogContentProps = AuditCountDialogProps & {
   assetTitle: string;
@@ -139,15 +159,10 @@ function AuditCountDialogContent({
         // page body on close and a barcode scanner's next code would go
         // nowhere. Give focus back to what had it when the dialog opened.
         onCloseAutoFocus={(event) => {
-          if (
-            !(returnFocusTo instanceof HTMLElement) ||
-            returnFocusTo === document.body ||
-            !returnFocusTo.isConnected
-          ) {
-            return;
-          }
+          const target = focusTargetAfterCount(returnFocusTo);
+          if (!target) return;
           event.preventDefault();
-          returnFocusTo.focus({ preventScroll: true });
+          target.focus({ preventScroll: true });
         }}
       >
         <AlertDialogHeader>
