@@ -17,12 +17,18 @@
  * 3. On a correct code call `clearFailedCodeAttempts(userId)` (this also
  *    removes a lock set by the 5th reservation). On a wrong code do nothing.
  *
- * `getCodeLock` is a read-only view for showing "try again at".
+ * A reservation is ONE SQL statement that decides allowed or refused, counts
+ * and sets the lock together. There is no window between counting and locking,
+ * so no write can be lost in between and leave a row that counts 5 without a
+ * lock. The database clock (`now()`) decides every lock check inside that
+ * statement, so server instances with skewed clocks agree. `getCodeLock` is a
+ * read-only view for showing "try again at" and compares with the app clock.
  *
  * @see {@link file://./factors.server.ts}
  * @see {@link file://./backup-codes.server.ts}
  */
 import { db } from "~/database/db.server";
+import { ShelfError } from "~/utils/error";
 
 /** Code checks allowed per window; the last one sets the lock. */
 export const MAX_FAILED_CODE_ATTEMPTS = 5;
@@ -34,16 +40,29 @@ export const CODE_LOCK_MINUTES = 15;
 export type CodeLockState = { locked: boolean; lockedUntil: Date | null };
 
 /** The result of reserving a code check. */
-export type CodeAttemptReservation = {
-  /** Whether the caller may verify a code now. */
-  allowed: boolean;
-  /** The lock end when one is set (also on the allowed 5th reservation). */
-  lockedUntil: Date | null;
-};
+export type CodeAttemptReservation =
+  | {
+      /** The caller may verify a code now. */
+      allowed: true;
+      /** The lock end, set only by the allowed 5th reservation. */
+      lockedUntil: Date | null;
+    }
+  | {
+      /** The caller must refuse without verifying. */
+      allowed: false;
+      /** When code entry opens again; always set on a refusal. */
+      lockedUntil: Date;
+    };
+
+/** A row returned by the reservation statement. */
+type ReservedRow = { failedAttempts: number; lockedUntil: Date | null };
+
+/** How often a refusal is re-evaluated when its lock vanishes in between. */
+const MAX_RESERVE_TRIES = 3;
 
 /**
  * Reads whether code entry is locked for a user, without changing anything.
- * A `lockedUntil` in the past counts as unlocked.
+ * A `lockedUntil` in the past (by the app clock) counts as unlocked.
  *
  * @param userId - The user whose lock is read
  * @param now - The current time (injectable for tests)
@@ -68,67 +87,90 @@ export async function getCodeLock(
  *
  * Boundary: reservations 1 to 5 are allowed and the 5th also sets the
  * 15 minute lock; a 6th is refused. Under a parallel burst at most 5
- * reservations come back allowed in total, because each request reads a
- * distinct post-increment count from one atomic `upsert` and only counts 1 to
- * 5 are allowed. A refused reservation never extends the lock.
+ * reservations come back allowed in total. A refusal never changes the count
+ * or the lock, and always carries the lock end.
  *
- * An expired lock restarts the count: a conditional `updateMany` matches only
- * rows whose `lockedUntil` has passed and clears it, so it runs once per
- * expired lock and an active lock (or a row without one) never matches. That
- * reset cannot be used to dodge a lock.
- *
- * A lock that is already active is detected up front and refused without
- * incrementing. A request that slips past that read in a race still
- * increments, lands above 5 and is refused, so the limit does not depend on
- * the read.
+ * It is one atomic upsert (see the comment above the SQL). Fails closed: a
+ * database error throws and never returns `allowed: true`.
  *
  * @param userId - The user about to enter a code
- * @param now - The current time (injectable for tests)
- * @returns Whether the check may proceed, and the lock end if one is set
+ * @returns Whether the check may proceed, and the lock end when one is set
+ * @throws {ShelfError} If the database cannot decide; treat as refused
  */
 export async function reserveCodeAttempt(
-  userId: string,
-  now: Date = new Date()
+  userId: string
 ): Promise<CodeAttemptReservation> {
-  // Restart the count for a lock that has expired (no-op otherwise).
-  await db.mfaCodeLock.updateMany({
-    where: { userId, lockedUntil: { lte: now } },
-    data: { failedAttempts: 0, lockedUntil: null },
-  });
+  try {
+    for (let attempt = 0; attempt < MAX_RESERVE_TRIES; attempt++) {
+      // One statement decides everything from the row as it was before it.
+      // Timestamps are `timestamp(3)` without zone holding UTC (Prisma), so
+      // the database clock is taken in UTC: `timezone('UTC', now())`.
+      //
+      // - No row: insert with count 1.
+      // - Row with an active lock (`lockedUntil > now`): the `WHERE` of the
+      //   `DO UPDATE` excludes it, nothing is written and no row returns.
+      //   That zero-row result is the refusal.
+      // - Otherwise the effective previous count is 0 when a lock existed
+      //   (it has expired) or when the stored count is already at the limit
+      //   with no lock (a state to repair), else the stored count. The new
+      //   count is that plus one. Reaching the limit sets the lock in the
+      //   same write, so no state can count the limit without a lock.
+      // `updatedAt` is set here because Prisma's `@updatedAt` does not apply
+      // to raw SQL.
+      const rows = await db.$queryRaw<ReservedRow[]>`
+        INSERT INTO "MfaCodeLock" ("userId", "failedAttempts", "lockedUntil", "updatedAt")
+        VALUES (${userId}, 1, NULL, timezone('UTC', now()))
+        ON CONFLICT ("userId") DO UPDATE SET
+          "failedAttempts" = (
+            CASE
+              WHEN "MfaCodeLock"."lockedUntil" IS NOT NULL
+                OR "MfaCodeLock"."failedAttempts" >= ${MAX_FAILED_CODE_ATTEMPTS}::int
+              THEN 0
+              ELSE "MfaCodeLock"."failedAttempts"
+            END
+          ) + 1,
+          "lockedUntil" = CASE
+            WHEN (
+              CASE
+                WHEN "MfaCodeLock"."lockedUntil" IS NOT NULL
+                  OR "MfaCodeLock"."failedAttempts" >= ${MAX_FAILED_CODE_ATTEMPTS}::int
+                THEN 0
+                ELSE "MfaCodeLock"."failedAttempts"
+              END
+            ) + 1 >= ${MAX_FAILED_CODE_ATTEMPTS}::int
+            THEN timezone('UTC', now()) + make_interval(mins => ${CODE_LOCK_MINUTES}::int)
+            ELSE NULL
+          END,
+          "updatedAt" = timezone('UTC', now())
+        WHERE "MfaCodeLock"."lockedUntil" IS NULL
+          OR "MfaCodeLock"."lockedUntil" <= timezone('UTC', now())
+        RETURNING "failedAttempts", "lockedUntil"
+      `;
 
-  const existing = await getCodeLock(userId, now);
-  if (existing.locked) {
-    return { allowed: false, lockedUntil: existing.lockedUntil };
+      if (rows.length > 0) {
+        return { allowed: true, lockedUntil: rows[0].lockedUntil };
+      }
+
+      // Refused: read the lock end for display only.
+      const lock = await db.mfaCodeLock.findUnique({
+        where: { userId },
+        select: { lockedUntil: true },
+      });
+      if (lock?.lockedUntil) {
+        return { allowed: false, lockedUntil: lock.lockedUntil };
+      }
+      // The lock was cleared or expired between the two statements: decide
+      // again.
+    }
+    throw new Error("Lock state kept changing during the reservation");
+  } catch (cause) {
+    throw new ShelfError({
+      cause,
+      message: "Could not check the sign-in code limit. Please try again.",
+      additionalData: { userId },
+      label: "Auth",
+    });
   }
-
-  const { failedAttempts } = await db.mfaCodeLock.upsert({
-    where: { userId },
-    create: { userId, failedAttempts: 1 },
-    update: { failedAttempts: { increment: 1 } },
-    select: { failedAttempts: true },
-  });
-
-  if (failedAttempts < MAX_FAILED_CODE_ATTEMPTS) {
-    return { allowed: true, lockedUntil: null };
-  }
-
-  if (failedAttempts > MAX_FAILED_CODE_ATTEMPTS) {
-    // Lost a race past the limit; report the lock another request set.
-    const lock = await getCodeLock(userId, now);
-    return { allowed: false, lockedUntil: lock.lockedUntil };
-  }
-
-  // The 5th reservation: allowed, and it sets the lock. Only one request
-  // reads exactly 5, so the lock is set once.
-  const lockedUntil = new Date(now.getTime() + CODE_LOCK_MINUTES * 60_000);
-  await db.mfaCodeLock.updateMany({
-    where: {
-      userId,
-      OR: [{ lockedUntil: null }, { lockedUntil: { lte: now } }],
-    },
-    data: { lockedUntil },
-  });
-  return { allowed: true, lockedUntil };
 }
 
 /**
