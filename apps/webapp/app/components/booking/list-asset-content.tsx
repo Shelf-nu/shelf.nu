@@ -312,7 +312,9 @@ export default function ListAssetContent({
   // every asset was checked out.
   const hasProgressiveCheckout = Object.keys(partialCheckoutDetails).length > 0;
   const wasCheckedOut = sliceRow
-    ? Boolean(sliceRow.checkedOut || sliceRow.checkedIn)
+    ? Boolean(
+        sliceRow.checkedOut || sliceRow.checkedIn || sliceRow.unrecordedCheckout
+      )
     : !hasProgressiveCheckout || Boolean(checkoutDetails);
 
   const isPartiallyCheckedIn =

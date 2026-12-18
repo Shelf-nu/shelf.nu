@@ -46,6 +46,11 @@ export type SliceMove = {
 export type SliceMoves = {
   checkedOut: SliceMove | null;
   checkedIn: SliceMove | null;
+  /**
+   * Set when the slice's check-out marker has a time but names no one (a
+   * backfilled placeholder): it went out, though no move says who or when.
+   */
+  unrecordedCheckout?: true;
 };
 
 /** Who moved a booking's slices, and the users they name. */
@@ -95,6 +100,8 @@ export type SliceMoment = {
 export type SliceRowAttribution = {
   checkedOut: SliceMoment | null;
   checkedIn: SliceMoment | null;
+  /** See {@link SliceMoves.unrecordedCheckout}. */
+  unrecordedCheckout?: true;
 };
 
 /**
@@ -130,7 +137,9 @@ export function sliceAttributionUserIds(
  * older than the slice's check-out marker answers an earlier trip, so the
  * slice is still out ({@link isSliceOutByMarker}) and has no check-in. A
  * check-out session newer than the check-out marker names the slice's current
- * trip and replaces it.
+ * trip and replaces it; with only a placeholder marker, the latest session
+ * naming the slice is the check-out. A placeholder with no session marks the
+ * slice `unrecordedCheckout`: it went out, with no move to show.
  *
  * @param slices - The booking's slices with their marker columns
  * @param users - The users named by {@link sliceAttributionUserIds}
@@ -180,15 +189,26 @@ export function buildSliceAttribution(
   const entries: Record<string, SliceMoves> = {};
   for (const slice of slices) {
     const markedOut = move(slice.checkedOutAt, slice.checkedOutById);
-    const session = markedOut ? latestSessionFor(slice) : null;
-    const checkedOut =
-      markedOut && session && session.at > markedOut.at ? session : markedOut;
+    // A session dates a trip the marker does not: a later one replaces the
+    // marker, and one is the only move a placeholder marker leaves.
+    const session = latestSessionFor(slice);
+    const checkedOut = markedOut
+      ? session && session.at > markedOut.at
+        ? session
+        : markedOut
+      : session;
+    const unrecordedCheckout =
+      slice.checkedOutAt !== null && !markedOut && !session;
     const checkedIn = isSliceOutByMarker(slice)
       ? null
       : move(slice.checkedInAt, slice.checkedInById);
     const sharesItsAsset = (sliceCountByAssetId.get(slice.assetId) ?? 0) > 1;
     if (checkedOut || checkedIn || sharesItsAsset) {
-      entries[slice.id] = { checkedOut, checkedIn };
+      entries[slice.id] = {
+        checkedOut,
+        checkedIn,
+        ...(unrecordedCheckout ? { unrecordedCheckout: true as const } : {}),
+      };
     }
   }
   return {
@@ -222,6 +242,7 @@ export function resolveSliceRowAttribution(
   return {
     checkedOut: moment(moves.checkedOut),
     checkedIn: moment(moves.checkedIn),
+    ...(moves.unrecordedCheckout ? { unrecordedCheckout: true as const } : {}),
   };
 }
 

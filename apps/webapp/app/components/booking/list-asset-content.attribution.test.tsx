@@ -379,6 +379,28 @@ describe("ListAssetContent attribution cells", () => {
     expect(row.getByText("Returned")).toBeInTheDocument();
   });
 
+  it("reads Returned on a finished booking for a slice whose check-out marker is a placeholder", () => {
+    // Sent out with the header button before the markers existed: the marker
+    // has a time and no user, and no session names the slice.
+    mockUseLoaderData.mockReturnValue({
+      booking: { id: "booking-9", status: "COMPLETE", custodianUser: null },
+      sliceAttribution: {
+        slices: {
+          "ba-camera": {
+            checkedOut: null,
+            checkedIn: null,
+            unrecordedCheckout: true,
+          },
+        },
+        users,
+      },
+    });
+
+    const row = renderRow();
+
+    expect(row.getByText("Returned")).toBeInTheDocument();
+  });
+
   it("gives a never-sent slice of a multi-slice asset neither the asset's session record nor Returned", () => {
     // The camera's standalone slice went out; this kit slice of the same
     // camera never did. The session record is keyed by the asset and cannot

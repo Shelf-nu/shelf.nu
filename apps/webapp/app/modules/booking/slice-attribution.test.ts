@@ -114,6 +114,49 @@ describe("buildSliceAttribution: markers that are not recorded moves", () => {
     expect(hasCheckedOutSlice(attribution)).toBe(false);
   });
 
+  it("dates the check-out from the slice's session when its marker is a placeholder", () => {
+    const sessionAt = new Date("2026-11-28T08:00:00.000Z");
+    const attribution = buildSliceAttribution(
+      [{ ...backfilledSlice, checkedInById: "user-out" }],
+      [operator],
+      [
+        {
+          bookingAssetIds: [],
+          assetIds: ["asset-lamp"],
+          at: sessionAt,
+          byId: "user-out",
+        },
+      ]
+    );
+
+    expect(attribution.slices["ba-backfilled"]).toEqual({
+      checkedOut: { at: sessionAt, byId: "user-out" },
+      checkedIn: { at: inAt, byId: "user-out" },
+    });
+  });
+
+  it("marks a slice that went out with only a placeholder marker, for the Returned badge", () => {
+    // Two slices of one pool, both sent out with the header button before
+    // the markers existed: placeholders, no sessions.
+    const standalone = {
+      ...backfilledSlice,
+      id: "ba-pool",
+      assetId: "asset-pool",
+    };
+    const kitSlice = { ...standalone, id: "ba-pool-kit" };
+
+    const attribution = buildSliceAttribution([standalone, kitSlice], []);
+
+    expect(attribution.slices["ba-pool"]).toEqual({
+      checkedOut: null,
+      checkedIn: null,
+      unrecordedCheckout: true,
+    });
+    expect(
+      resolveSliceRowAttribution(attribution, "ba-pool-kit")
+    ).toMatchObject({ unrecordedCheckout: true });
+  });
+
   it("builds no check-in from a check-in marker older than the slice's check-out marker", () => {
     const sentOutAgain = {
       ...returnedSlice,
