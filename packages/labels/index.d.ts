@@ -375,7 +375,8 @@ export type AssetDisplayState =
  * Small labelled chips drawn beside a status badge: `OUT_OF_SERVICE` beside a
  * held asset that is out of service, `NOT_BOOKABLE` for `availableToBook =
  * false` (not drawn when the asset is out of service), and
- * `KIT_HAS_OUT_OF_SERVICE_ASSET` for a kit with an out-of-service member.
+ * `KIT_HAS_OUT_OF_SERVICE_ASSET` beside a held kit with an out-of-service
+ * member (see {@link kitDisplayState}).
  */
 export declare const ASSET_CHIP_LABELS: {
   readonly OUT_OF_SERVICE: "Out of service";
@@ -424,6 +425,47 @@ export declare function assetDisplayState(asset: {
   archivedAt?: Date | string | null;
   outOfServiceAt?: Date | string | null;
 }): AssetDisplayState;
+
+/** The states a kit's status badge can show. */
+export type KitDisplayStateKey =
+  | "OUT_OF_SERVICE"
+  | keyof typeof KIT_STATUS_LABELS;
+
+/**
+ * What {@link kitDisplayState} returns. The "Has out-of-service asset" chip
+ * can only sit beside a status that says someone holds the kit.
+ */
+export type KitDisplayState =
+  | {
+      state: "OUT_OF_SERVICE";
+      label: (typeof ASSET_DISPLAY_STATE_LABELS)["OUT_OF_SERVICE"];
+      outOfServiceChip: false;
+    }
+  | {
+      state: "AVAILABLE";
+      label: (typeof KIT_STATUS_LABELS)["AVAILABLE"];
+      outOfServiceChip: false;
+    }
+  | {
+      state: "IN_CUSTODY" | "CHECKED_OUT" | "PARTIALLY_CHECKED_IN";
+      label: string;
+      outOfServiceChip: boolean;
+    };
+
+/**
+ * Which state a kit's status badge shows. An available kit with an
+ * out-of-service member reads "Out of service"; a kit in custody, checked out
+ * or partly checked in keeps its status and gets `outOfServiceChip: true`;
+ * otherwise the status.
+ *
+ * @param kit.status - the kit's status in the surface's context
+ * @param kit.outOfServiceMemberCount - members out of service, archived ones
+ *   left out
+ */
+export declare function kitDisplayState(kit: {
+  status: keyof typeof KIT_STATUS_LABELS;
+  outOfServiceMemberCount: number;
+}): KitDisplayState;
 
 /**
  * The expected-back date (`Asset.outOfServiceUntil`, a calendar date Prisma

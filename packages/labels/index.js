@@ -620,8 +620,9 @@ export const ASSET_DISPLAY_STATE_LABELS = Object.freeze({
  * - `NOT_BOOKABLE`: an asset whose "Available for bookings" switch
  *   (`availableToBook`) is off. Not drawn for an asset that is out of service,
  *   whose state already says it cannot be used.
- * - `KIT_HAS_OUT_OF_SERVICE_ASSET`: a kit with at least one member out of
- *   service. A kit has no out-of-service state of its own.
+ * - `KIT_HAS_OUT_OF_SERVICE_ASSET`: beside a held kit's status when at least
+ *   one member is out of service ({@link kitDisplayState} returns
+ *   `outOfServiceChip: true`). A kit has no out-of-service column of its own.
  */
 export const ASSET_CHIP_LABELS = Object.freeze({
   OUT_OF_SERVICE: ASSET_DISPLAY_STATE_LABELS.OUT_OF_SERVICE,
@@ -709,6 +710,48 @@ export function assetDisplayState(asset) {
   return {
     state: asset.status,
     label: ASSET_DISPLAY_STATE_LABELS[asset.status],
+    outOfServiceChip: outOfService,
+  };
+}
+
+/**
+ * Which state a kit's status badge shows, and whether the "Has out-of-service
+ * asset" chip sits beside it. The kit form of {@link assetDisplayState}: a kit
+ * has no out-of-service column, so the state comes from its members.
+ *
+ * - An available kit with an out-of-service member reads "Out of service": it
+ *   cannot be booked, checked out or given custody, so the badge never calls it
+ *   available.
+ * - A kit in custody, checked out or partly checked in keeps its status, so the
+ *   badge still says that someone holds it, and `outOfServiceChip` is true.
+ * - Otherwise the status itself.
+ *
+ * Pass only members that are not archived: an archived member never blocks the
+ * kit.
+ *
+ * @param {{
+ *   status: "AVAILABLE" | "IN_CUSTODY" | "CHECKED_OUT" | "PARTIALLY_CHECKED_IN",
+ *   outOfServiceMemberCount: number,
+ * }} kit - the kit's status in the surface's context (`PARTIALLY_CHECKED_IN`
+ *   only inside a booking) and how many of its members are out of service
+ * @returns {{
+ *   state: "OUT_OF_SERVICE" | "AVAILABLE" | "IN_CUSTODY" | "CHECKED_OUT" | "PARTIALLY_CHECKED_IN",
+ *   label: string,
+ *   outOfServiceChip: boolean,
+ * }}
+ */
+export function kitDisplayState({ status, outOfServiceMemberCount }) {
+  const outOfService = outOfServiceMemberCount > 0;
+  if (outOfService && status === "AVAILABLE") {
+    return {
+      state: "OUT_OF_SERVICE",
+      label: ASSET_DISPLAY_STATE_LABELS.OUT_OF_SERVICE,
+      outOfServiceChip: false,
+    };
+  }
+  return {
+    state: status,
+    label: KIT_STATUS_LABELS[status],
     outOfServiceChip: outOfService,
   };
 }

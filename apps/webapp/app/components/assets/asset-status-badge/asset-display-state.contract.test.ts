@@ -16,7 +16,7 @@
  * @see {@link file://./asset-status-badge.tsx}
  */
 
-import { AssetStatus } from "@prisma/client";
+import { AssetStatus, KitStatus } from "@prisma/client";
 import {
   ASSET_CHIP_LABELS,
   OUT_OF_SERVICE_ACTION_LABELS,
@@ -25,11 +25,13 @@ import {
   OUT_OF_SERVICE_REFUSAL_REASON,
   assetDisplayState,
   isOutOfService,
+  kitDisplayState,
   kitsWithOutOfServiceAssetsRefusal,
   outOfServiceAssetsRefusal,
   outOfServiceIsOverdue,
   toOutOfServiceDateString,
   type AssetDisplayState,
+  type KitDisplayState,
 } from "@shelf/labels";
 import { describe, expect, expectTypeOf, it } from "vitest";
 
@@ -82,6 +84,39 @@ describe("assetDisplayState declarations", () => {
     expect(
       Object.values(AssetStatus).map((status) =>
         assetDisplayState({ status, outOfServiceAt })
+      )
+    ).toEqual([
+      {
+        state: "OUT_OF_SERVICE",
+        label: "Out of service",
+        outOfServiceChip: false,
+      },
+      { state: "IN_CUSTODY", label: "In custody", outOfServiceChip: true },
+      { state: "CHECKED_OUT", label: "Checked out", outOfServiceChip: true },
+    ]);
+  });
+});
+
+describe("kitDisplayState declarations", () => {
+  it("take every kit status the badge is drawn for", () => {
+    expectTypeOf<KitStatus | "PARTIALLY_CHECKED_IN">().toMatchTypeOf<
+      Parameters<typeof kitDisplayState>[0]["status"]
+    >();
+  });
+
+  it("only allow the chip beside a status that says someone holds the kit", () => {
+    expectTypeOf<
+      Extract<
+        KitDisplayState,
+        { state: "OUT_OF_SERVICE" | "AVAILABLE" }
+      >["outOfServiceChip"]
+    >().toEqualTypeOf<false>();
+  });
+
+  it("return what the declarations promise for every Prisma kit status", () => {
+    expect(
+      Object.values(KitStatus).map((status) =>
+        kitDisplayState({ status, outOfServiceMemberCount: 1 })
       )
     ).toEqual([
       {
