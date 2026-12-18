@@ -23,6 +23,7 @@ import {
   assertAssetsBelongToOrg,
   assertKitsBelongToOrg,
 } from "~/utils/org-validation.server";
+import { assertAssetsAreNotArchived } from "~/utils/org-validation.server";
 import { MAX_BARCODES_PER_ITEM } from "./constants";
 import { validateBarcodeValue, normalizeBarcodeValue } from "./validation";
 import type { CreateAssetFromContentImportPayload } from "../asset/types";
@@ -174,7 +175,8 @@ async function lockBarcodeTarget(
  * Create a single barcode
  *
  * @throws {ShelfError} 400 when the target asset or kit is not in
- *   `organizationId`, or already holds {@link MAX_BARCODES_PER_ITEM} barcodes
+ *   `organizationId`, the asset is archived, the item already holds
+ *   {@link MAX_BARCODES_PER_ITEM} barcodes, or the value is already in use
  */
 export async function createBarcode({
   type,
@@ -204,6 +206,15 @@ export async function createBarcode({
       // The item's row is locked first, so two adds to one item count and
       // insert one after the other and cannot both pass the ceiling.
       await lockBarcodeTarget(tx, { assetId, kitId, organizationId });
+
+      // Archived assets are frozen. Read under the row lock, so an archive
+      // that commits while this add is waiting is still refused.
+      if (assetId) {
+        await assertAssetsAreNotArchived(
+          { assetIds: [assetId], organizationId },
+          tx
+        );
+      }
 
       // The same ceiling the asset and kit forms apply when they add barcodes.
       const heldCount = await tx.barcode.count({
@@ -262,6 +273,7 @@ export async function createBarcode({
     }
 
     throw maybeUniqueConstraintViolation(cause, "Barcode", {
+      ...valueConflictStatus(cause),
       additionalData: { type, value, organizationId, userId, assetId, kitId },
     });
   }
@@ -346,6 +358,7 @@ export async function createBarcodes({
     }
 
     throw maybeUniqueConstraintViolation(cause, "Barcode", {
+      ...valueConflictStatus(cause),
       additionalData: { barcodes, organizationId, userId, assetId, kitId },
     });
   }
@@ -426,6 +439,7 @@ export async function updateBarcode({
     }
 
     throw maybeUniqueConstraintViolation(cause, "Barcode", {
+      ...valueConflictStatus(cause),
       additionalData: { id, type, value, organizationId, assetId, kitId },
     });
   }
@@ -925,6 +939,18 @@ export async function assertBarcodeIdsBelongToItem({
     select: { id: true },
   });
   assertBarcodeIdsAreHeld(barcodes, new Set(held.map((barcode) => barcode.id)));
+}
+
+/**
+ * The status for an error about to be reported as a unique-constraint
+ * violation. A value already in use is the caller's mistake (400) even when
+ * the item holding it can no longer be named; anything else keeps the default.
+ *
+ * @param cause - The error caught from the write
+ * @returns `{ status: 400 }` for a barcode value conflict, otherwise nothing
+ */
+function valueConflictStatus(cause: unknown): { status?: 400 } {
+  return isBarcodeValueConflict(cause) ? { status: 400 } : {};
 }
 
 /** Whether an error is Prisma's unique-constraint error on a barcode value. */

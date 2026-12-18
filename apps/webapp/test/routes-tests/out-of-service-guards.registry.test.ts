@@ -122,6 +122,8 @@ const CLASSIFIED: Record<string, Classification> = {
     "blocks",
   "modules/booking/service.server.ts#assertBookingDeparturesAreInService":
     "blocks",
+  "modules/barcode/add-barcode.server.ts#addBarcodeToItem": { allowed: EDIT },
+  "modules/barcode/service.server.ts#createBarcode": { allowed: EDIT },
   "modules/booking/service.server.ts#checkoutBooking": "blocks",
   "modules/booking/service.server.ts#checkoutBookingWritesWithinTx": "blocks",
   "modules/booking/service.server.ts#createBooking": "blocks",
