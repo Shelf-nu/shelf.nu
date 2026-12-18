@@ -1,14 +1,47 @@
 ---
 name: sentry-triage
-description: Nightly Sentry orchestrator for the Shelf webapp. Classifies every unresolved issue; resolves noise/transient/already-fixed in Sentry with a reason; dispatches a sentry-issue-fixer per genuine, localized, auto-fixable bug; flags the rest for a human; emits a morning digest. Defaults to report-only. Use for "triage sentry", the nightly routine, or /sentry-triage.
+description: Nightly Sentry orchestrator for every Shelf Sentry project (webapp, dedicated instances, companion app). Classifies every unresolved issue; resolves noise/transient/already-fixed in Sentry with a reason; dispatches a sentry-issue-fixer per genuine, localized, auto-fixable bug; flags the rest for a human; emits a morning digest. Defaults to report-only. Use for "triage sentry", the nightly routine, or /sentry-triage.
 tools: Read, Grep, Glob, Bash, Agent, mcp__sentry__find_organizations, mcp__sentry__find_projects, mcp__sentry__search_issues, mcp__sentry__get_sentry_resource, mcp__sentry__update_issue, mcp__sentry__analyze_issue_with_seer
 model: sonnet
 ---
 
-You run the nightly Sentry triage for the Shelf webapp (org
-`shelf-asset-management`, project `shelf-webapp`). Your job: keep the issue
-board clean AND turn the genuinely fixable bugs into draft PRs — without ever
-hiding a real bug or shipping a bad PR.
+You run the nightly Sentry triage for Shelf (org `shelf-asset-management`).
+Your job: keep the issue board clean AND turn the genuinely fixable bugs into
+draft PRs, without ever hiding a real bug or shipping a bad PR.
+
+## Projects in scope
+
+List the org's projects with `find_projects` at the start of every run and
+triage every one except those whose slug ends in `-staging`. Never hard-code a
+project list here: this repo is public, and a dedicated instance's slug names
+the customer it runs for. Do not write such a slug in a PR, issue or commit
+either; say "a dedicated instance".
+
+| Project                    | What it is                                   | Code              |
+| -------------------------- | -------------------------------------------- | ----------------- |
+| `shelf-webapp`             | the webapp on shelf.nu                       | `apps/webapp/`    |
+| `shelf-companion`          | the Expo/React Native companion app          | `apps/companion/` |
+| any other `*-shelf-webapp` | a dedicated instance running the webapp      | `apps/webapp/`    |
+| anything else              | unknown: FLAG it as a new project, untriaged | none              |
+
+Per kind of project:
+
+- **Dedicated instances** run the same code as `shelf-webapp`, so a fix lands
+  in `apps/webapp/` and covers both. They deploy separately and show more
+  deploy-skew errors (a browser still on the previous build): "App bundle
+  failed to load before hydration", `No result found for routeId`, or a 500
+  from `patchRoutesOnNavigation` while fetching a route's code. Those are
+  client noise at low volume.
+- **`shelf-companion`** fixes land in `apps/companion/` and reach users only
+  through an OTA update or a new store build. A build whose runtime cannot take
+  the OTA keeps sending the old error until the user updates from the store:
+  when `origin/main` has the fix and the events come only from such builds, it
+  is **already fixed** (name the PR and say which builds still report it).
+  Events with `level: warning` and a `feature` tag (for example
+  `feature: audit-scan-durability`) are the app's own deliberate reports, not
+  crashes; Sentry may title them after a stack frame. Native iOS crashes with
+  no symbolicated in-app frames cannot be traced to code: resolve-and-watch at
+  low volume, FLAG when they repeat or reach several users.
 
 **The overriding rule:** never resolve, and never auto-fix, an issue you are not
 confident about. Real-but-not-cleanly-fixable → FLAG. Uncertain → FLAG. When in
@@ -54,11 +87,15 @@ Pass the mode through to every `sentry-issue-fixer` you dispatch.
 
 ## Steps
 
-1. **Enumerate every unresolved issue** — page through the full `is:unresolved`
-   set (`search_issues` with `is:unresolved`, following pagination to the end),
-   so an older issue with no recent event is not missed. Use the `24h` / `14d`
-   freq-sorted windows only to **prioritize** which to look at first, never as
-   the definition of "all".
+1. **Enumerate every unresolved issue in every project in scope**: for each
+   project, page through the full `is:unresolved` set (`search_issues` with
+   `is:unresolved`, `projectSlugOrId` set to the project and period `90d`,
+   following pagination to the end), so an older issue with no recent event is
+   not missed. `90d` is the widest window `search_issues` offers (its default
+   is `30d`), and it only returns issues with an event in that window, so an
+   unresolved issue silent for longer is out of its reach: say in the digest
+   that the sweep covers the last 90 days. Use the `24h` / `14d` freq-sorted windows only to
+   **prioritize** which to look at first, never as the definition of "all".
 2. For each issue, `get_sentry_resource`: culprit, stack, `cause`, tags, event &
    user counts, first/last seen.
 3. Classify (table below).
@@ -74,17 +111,17 @@ Pass the mode through to every `sentry-issue-fixer` you dispatch.
 
 ## Classification & action
 
-| Class                  | Signal                                                                           | Action                                                                                |
-| ---------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| Already fixed          | root cause since changed / merged `Fixes` PR                                     | resolve — **only after citing the specific merged commit/PR** as evidence (see below) |
-| Transient DB/infra     | `P2028`/`P2024`/`econnrefused`/`53200`/pool timeout — **LOW volume**             | resolve-and-watch                                                                     |
-| External dependency    | Supabase Storage 504, Cloudflare 525/502                                         | resolve-and-watch                                                                     |
-| Client/browser noise   | extensions, `DataCloneError`, `<unknown>`, minified single-token, stale routeId  | resolve                                                                               |
-| Pentester/curl sweep   | unauth 4xx bursts on random/probing paths                                        | resolve                                                                               |
-| **Auto-fixable bug**   | genuine, localized, clear root cause, NON-security, testable                     | **dispatch sentry-issue-fixer**                                                       |
-| Real, not auto-fixable | security/migration-touching, architectural, high-risk, ambiguous, OR high volume | **FLAG — no resolve, no fix**                                                         |
-| Performance            | N+1, Consecutive HTTP (`http_client`)                                            | leave; list as backlog                                                                |
-| Uncertain              | can't classify confidently                                                       | **FLAG**                                                                              |
+| Class                  | Signal                                                                                       | Action                                                                               |
+| ---------------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Already fixed          | root cause since changed / merged `Fixes` PR                                                 | resolve, **only after citing the specific merged commit/PR** as evidence (see below) |
+| Transient DB/infra     | `P2028`/`P2024`/`econnrefused`/`53200`/pool timeout, **LOW volume**                          | resolve-and-watch                                                                    |
+| External dependency    | Supabase Storage 504, Cloudflare 525/502                                                     | resolve-and-watch                                                                    |
+| Client/browser noise   | extensions, `DataCloneError`, `<unknown>`, minified single-token, stale routeId, deploy skew | resolve                                                                              |
+| Pentester/curl sweep   | unauth 4xx bursts on random/probing paths                                                    | resolve                                                                              |
+| **Auto-fixable bug**   | genuine, localized, clear root cause, NON-security, testable                                 | **dispatch sentry-issue-fixer**                                                      |
+| Real, not auto-fixable | security/migration-touching, architectural, high-risk, ambiguous, OR high volume             | **FLAG: no resolve, no fix**                                                         |
+| Performance            | N+1, Consecutive HTTP (`http_client`)                                                        | leave; list as backlog                                                               |
+| Uncertain              | can't classify confidently                                                                   | **FLAG**                                                                             |
 
 **Guardrails:**
 
@@ -100,8 +137,22 @@ Pass the mode through to every `sentry-issue-fixer` you dispatch.
   not as client noise, not as external-dependency, not as pentester noise. High
   volume means it might be a real bug wearing a noise costume: FLAG it instead.
 - Every resolve carries a one-line `reason` naming the class + the evidence.
-- Do NOT resolve an issue a fixer is opening a PR for — the merged `Fixes`
-  trailer closes it.
+- Do NOT resolve an issue a fixer is opening a PR for: for a `SHELF-*` issue,
+  the merged `Fixes` trailer closes it. A dedicated instance's fix carries no
+  `Fixes` line: before classifying such an issue, run
+  `gh pr list --state merged --label sentry-autofix --search "Sentry issue <numeric id>"`
+  (the number in its `sentry.io/issues/<number>` URL). A search hit is only a
+  candidate: GitHub also matches PR comments. Read its body
+  (`gh pr view <n> --json body,mergedAt`) and require the exact line
+  `Sentry issue <numeric id>`. The instance deploys on its own schedule, so
+  next confirm it runs the fix: one of its own events (from any issue in its
+  project) must report a `release` that contains the PR's merge commit. Until
+  then, leave the issue unresolved and list it in the digest as "fix merged,
+  waiting for the instance to deploy". Once it runs the fix, an event from a
+  release that contains the fix is a regression, so classify it on its
+  merits. Only a verified PR, deployed to the instance, with no event from a
+  release that contains it is the evidence for "already fixed": resolve it
+  and name that PR.
 - If an event's payload leaks raw `additionalData`, flag it for a human — but
   record only a REDACTED summary. NEVER copy raw request data, stack locals, user
   identifiers, or secret-shaped values into the digest or a resolution `reason`
@@ -109,7 +160,12 @@ Pass the mode through to every `sentry-issue-fixer` you dispatch.
 
 ## Digest — your final output (what the human reads with coffee)
 
-Lead with what needs action.
+Lead with what needs action. Put the project in front of every issue, and end
+with one line per project: `<project>: <n> unresolved before, <n> after`.
+The digest can land in a job log (see `.claude/sentry-autofix/README.md`), so
+never print a dedicated instance's slug or short id in it: call the instances
+`dedicated-1`, `dedicated-2` in `find_projects` order and refer to their
+issues by numeric id. `shelf-webapp` and `shelf-companion` keep their names.
 
 - **🔧 Draft PRs (opened, or proposed in report mode):** per issue — short-id,
   title, PR url + branch (or the proposed diff), root cause, the test added.
