@@ -4808,6 +4808,59 @@ describe("reserveBooking", () => {
       );
     });
 
+    it("refuses an asset another draft reserved after the outer conflict read", async () => {
+      //@ts-expect-error missing vitest type
+      db.booking.findUniqueOrThrow.mockResolvedValue(healthyOuterRead);
+      const tx = installTxEligibility({
+        sliceCount: 1,
+        unavailableSlice: null,
+        modelRequestCount: 0,
+      });
+      // why: the under-lock read (the one selecting conflicting slices) sees
+      // the reservation another draft committed after the outer read; every
+      // other asset read keeps the outer mock's answer.
+      const outerFindMany = db.asset.findMany;
+      Object.assign(tx, {
+        asset: {
+          ...db.asset,
+          findMany: vitest.fn(
+            (args?: { select?: { bookingAssets?: unknown } }) =>
+              args?.select?.bookingAssets
+                ? Promise.resolve([
+                    {
+                      id: "asset-1",
+                      title: "Asset 1",
+                      status: "AVAILABLE",
+                      type: "INDIVIDUAL",
+                      bookingAssets: [
+                        {
+                          booking: {
+                            id: "other-draft",
+                            status: BookingStatus.RESERVED,
+                          },
+                        },
+                      ],
+                    },
+                  ])
+                : (
+                    outerFindMany as unknown as (a: unknown) => Promise<unknown>
+                  )(args)
+          ),
+        },
+      });
+
+      await expect(reserveBooking(mockReserveParams)).rejects.toMatchObject({
+        status: 400,
+        title: "Booking conflict",
+        message:
+          "Cannot reserve booking. Some assets are already booked or checked out: Asset 1. Please remove conflicted assets and try again.",
+      });
+      expect(db.booking.update).not.toHaveBeenCalled();
+      // The losing reservation sends no confirmation: emails go out only
+      // after the reservation commits.
+      expect(sendEmail).not.toHaveBeenCalled();
+    });
+
     it("reserves a booking that holds only a model request", async () => {
       //@ts-expect-error missing vitest type
       db.booking.findUniqueOrThrow.mockResolvedValue({
@@ -5574,6 +5627,67 @@ describe("reserveBooking", () => {
         "Cannot reserve booking. Some kits are already booked or checked out for an overlapping period: Camera case. Please remove them and try again."
       );
       expect(db.booking.update).not.toHaveBeenCalled();
+    });
+
+    it("refuses a kit another booking reserved after the outer conflict read", async () => {
+      expect.assertions(3);
+
+      // The outer read: nobody else holds the kit.
+      mockHeldKitElsewhere([]);
+      //@ts-expect-error missing vitest type
+      db.booking.findUniqueOrThrow.mockResolvedValue(draftHoldingKit);
+      const tx = installTxEligibility({
+        sliceCount: 1,
+        unavailableSlice: null,
+        modelRequestCount: 0,
+      });
+      // why: read again under the locks, the kit is held by a reservation
+      // that committed after the outer read. The booking's own slices are
+      // answered as stored; every other pivot read keeps the outer answer.
+      const outerSliceRead = db.bookingAsset.findMany as unknown as (
+        args: unknown
+      ) => Promise<unknown>;
+      Object.assign(tx.bookingAsset, {
+        findMany: vitest.fn(
+          (args?: {
+            where?: {
+              bookingId?: unknown;
+              assetKitId?: { in?: string[] } | null;
+            };
+          }) => {
+            const where = args?.where;
+            if (where?.bookingId === mockReserveParams.id) {
+              return Promise.resolve([
+                {
+                  assetId: "asset-cables",
+                  assetKitId: HELD_KIT.membershipId,
+                  sourceKitId: HELD_KIT.id,
+                },
+              ]);
+            }
+            if (where?.assetKitId?.in && !where?.bookingId) {
+              return Promise.resolve([
+                {
+                  assetKitId: HELD_KIT.membershipId,
+                  checkedOutAt: null,
+                  checkedInAt: null,
+                  booking: {
+                    id: "booking-reserved-meanwhile",
+                    status: BookingStatus.RESERVED,
+                  },
+                },
+              ]);
+            }
+            return outerSliceRead(args);
+          }
+        ),
+      });
+
+      await expect(reserveBooking(mockReserveParams)).rejects.toThrow(
+        "Cannot reserve booking. Some kits are already booked or checked out for an overlapping period: Camera case. Please remove them and try again."
+      );
+      expect(db.booking.update).not.toHaveBeenCalled();
+      expect(sendEmail).not.toHaveBeenCalled();
     });
 
     it("reserves a kit whose overlapping booking has already returned it", async () => {
