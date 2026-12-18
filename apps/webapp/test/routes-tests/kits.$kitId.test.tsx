@@ -1,6 +1,10 @@
 /**
- * Route action tests for `kits.$kitId.tsx` — focused on the `removeAsset`
- * intent. Verifies the discriminator-aware custody cleanup that:
+ * Route action tests for `kits.$kitId.tsx`.
+ *
+ * The `add-barcode` intent hands the add to `addBarcodeToItem` and passes its
+ * refusal text and status through to the form.
+ *
+ * The `removeAsset` intent runs the discriminator-aware custody cleanup that:
  *
  * 1. Filters the per-asset Custody deletion by `kitCustodyId` so
  *    operator-assigned custody on the same asset is preserved.
@@ -21,9 +25,11 @@ import {
   preserveKitDrivenPlacements,
   removeKitSlicesFromPlanningBookings,
 } from "~/modules/kit/service.server";
+import { addBarcodeToItem } from "~/modules/barcode/add-barcode.server";
 import { createNote } from "~/modules/note/service.server";
 import { requirePermission } from "~/utils/roles.server";
 import { getUserByID } from "~/modules/user/service.server";
+import { ShelfError } from "~/utils/error";
 
 const dbMocks = vi.hoisted(() => ({
   kit: { update: vi.fn() },
@@ -102,6 +108,12 @@ vi.mock("~/modules/barcode/service.server", () => ({
   createBarcode: vi.fn(),
 }));
 
+// why: the helper reads the workspace and writes the barcode; its own rules
+// are tested in add-barcode.server.test.ts. Here only the hand-off matters.
+vi.mock("~/modules/barcode/add-barcode.server", () => ({
+  addBarcodeToItem: vi.fn(),
+}));
+
 vi.mock("~/modules/qr/utils.server", () => ({
   generateQrObj: vi.fn(),
 }));
@@ -145,6 +157,9 @@ vi.mock("~/utils/http.server", () => ({
     const result: Record<string, unknown> = {};
     if (formData.get("intent")) result.intent = formData.get("intent");
     if (formData.get("assetId")) result.assetId = formData.get("assetId");
+    for (const field of ["barcodeType", "barcodeValue"]) {
+      if (formData.get(field)) result[field] = formData.get(field);
+    }
     return result;
   }),
   getParams: vi.fn().mockImplementation((params: any) => ({
@@ -170,6 +185,7 @@ vi.mock("react-router", async () => {
 
 const requirePermissionMock = vi.mocked(requirePermission);
 const getUserByIDMock = vi.mocked(getUserByID);
+const addBarcodeToItemMock = vi.mocked(addBarcodeToItem);
 
 function createActionArgs(
   request: Request,
@@ -223,6 +239,54 @@ beforeEach(() => {
       asset: { type: "INDIVIDUAL", unitOfMeasure: null },
     },
   ]);
+});
+
+function buildAddBarcodeRequest(): Request {
+  const formData = new FormData();
+  formData.set("intent", "add-barcode");
+  formData.set("barcodeType", "Code128");
+  formData.set("barcodeValue", "zz-test-1");
+  return new Request("https://example.com/kits/kit-123", {
+    method: "POST",
+    body: formData,
+  });
+}
+
+describe("kits/$kitId add-barcode action", () => {
+  it("adds the barcode to this kit through the shared helper", async () => {
+    addBarcodeToItemMock.mockResolvedValue({ id: "barcode-1" } as any);
+
+    const response = await action(createActionArgs(buildAddBarcodeRequest()));
+
+    expect(addBarcodeToItemMock).toHaveBeenCalledWith({
+      type: "Code128",
+      value: "zz-test-1",
+      organizationId: "org-1",
+      userId: "user-123",
+      target: { kitId: "kit-123" },
+    });
+    expect(response).toEqual({ success: true });
+  });
+
+  it("passes the helper's refusal text and status to the form", async () => {
+    addBarcodeToItemMock.mockRejectedValue(
+      new ShelfError({
+        cause: null,
+        message: "Adding barcodes needs the Alternative Barcodes add-on.",
+        status: 403,
+        label: "Barcode",
+      })
+    );
+
+    const response = (await action(
+      createActionArgs(buildAddBarcodeRequest())
+    )) as unknown as Response;
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      error: "Adding barcodes needs the Alternative Barcodes add-on.",
+    });
+  });
 });
 
 describe("kits/$kitId removeAsset action", () => {
