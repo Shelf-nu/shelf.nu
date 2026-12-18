@@ -63,6 +63,41 @@ describe("hardware scan catchers on the scan screens", () => {
   }
 });
 
+describe("booking submits on the scan screen", () => {
+  const source = read("components/scanner/scanner-screen.tsx");
+
+  it("refuses every booking submit while a scan is still looked up", () => {
+    for (const handler of [
+      "handleBookingAdd",
+      "handleBookingFulfil",
+      "handleBookingCheckin",
+      "handleBookingCheckout",
+      "submitBookingFulfil",
+      "submitBookingCheckout",
+    ]) {
+      const start = source.indexOf(`const ${handler} = `);
+      assert.ok(start >= 0, handler);
+      const head = source.slice(start, start + 600);
+      assert.match(head, /refuseWhileScanning\(\)/, handler);
+    }
+  });
+
+  it("stays on the scanner while scanner codes are still waiting", () => {
+    // Every finished flow leaves through leaveAfterSubmit
+    // (booking-scan-route.test.ts), so the check lives there.
+    const start = source.indexOf("const leaveAfterSubmit = ");
+    const body = source.slice(start, source.indexOf("};", start));
+    assert.match(body, /if \(hardwareBacklogRef\.current\(\) > 0\)/);
+    assert.ok(
+      body.indexOf("hardwareBacklogRef") < body.indexOf("returnToBooking")
+    );
+    assert.match(
+      source,
+      /hardwareBacklogRef\.current = hardwareScans\.backlog/
+    );
+  });
+});
+
 describe("QuantityInputSheet", () => {
   const source = read("components/quantity-input-sheet.tsx");
 

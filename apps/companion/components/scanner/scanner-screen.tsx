@@ -458,8 +458,17 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    * set here, synchronously: the effect above only follows state after a
    * commit, which can land after the next frame's back, and then the guard
    * would ask to discard scans that are already on the booking.
+   *
+   * Scanner codes typed during the send may still be waiting: then the
+   * scanner stays, with the booking refreshed, so they are looked up here
+   * instead of being dropped with the screen.
    */
+  const hardwareBacklogRef = useRef<() => number>(() => 0);
   const leaveAfterSubmit = () => {
+    if (hardwareBacklogRef.current() > 0) {
+      fetchBookingCtx();
+      return;
+    }
     bookingLeaveRef.current = BOOKING_SCAN_SENT;
     returnToBooking(navigation);
   };
@@ -2108,6 +2117,30 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     hardwareScans.clear();
   }, [currentOrg?.id, action, hardwareScans]);
 
+  /**
+   * Refuses a booking submit while a scan is still being looked up. The
+   * request takes the list as it is now; the lookup would add its row after,
+   * and the success OK clears the list, so that row would be dropped unsent.
+   * Checked when the drawer's submit is tapped and again when it is confirmed.
+   *
+   * @returns True when the submit must not start.
+   */
+  const refuseWhileScanning = () => {
+    if (!isProcessingRef.current && !qtyPromptLookupRef.current) return false;
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+    Alert.alert(
+      "Still reading a scan",
+      "Wait for the last scan to finish, then try again."
+    );
+    return true;
+  };
+
+  // leaveAfterSubmit (above) reads the queue through this ref: the queue is
+  // created after it.
+  useEffect(() => {
+    hardwareBacklogRef.current = hardwareScans.backlog;
+  }, [hardwareScans]);
+
   // ── Batch Actions ──────────────────────────────────
 
   const removeItem = (qrId: string) => {
@@ -2496,6 +2529,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
 
   /** Submit the scan-to-add list: assets + kits join the booking. */
   const handleBookingAdd = () => {
+    if (refuseWhileScanning()) return;
     if (
       !bookingId ||
       !currentOrg ||
@@ -2527,6 +2561,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         {
           text: "Add",
           onPress: async () => {
+            if (refuseWhileScanning()) return;
             setIsBookingSubmitting(true);
             // Units per quantity-tracked asset; anything absent books one.
             const quantities = Object.fromEntries(
@@ -2631,6 +2666,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   ) => {
     if (!bookingId || !currentOrg) return;
     if (bookingSubmitLock.current) return;
+    if (refuseWhileScanning()) return;
     bookingSubmitLock.current = true;
 
     setIsBookingSubmitting(true);
@@ -2712,6 +2748,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    * operator confirms that first, against the reservations as they stand now.
    */
   const handleBookingFulfil = async () => {
+    if (refuseWhileScanning()) return;
     if (
       !bookingId ||
       !currentOrg ||
@@ -2870,6 +2907,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   );
 
   const handleBookingCheckin = () => {
+    if (refuseWhileScanning()) return;
     if (!bookingId || !currentOrg || bookingCheckinItems.length === 0) return;
 
     // Counted now, from the list: the request carries member asset ids, so the
@@ -2887,6 +2925,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         {
           text: "Check In",
           onPress: async () => {
+            if (refuseWhileScanning()) return;
             setIsBookingSubmitting(true);
             const assetIds = bookingCheckinItems.map((i) => i.targetId);
             const timeZone = (() => {
@@ -2974,6 +3013,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   ) => {
     if (!bookingId || !currentOrg || assetIds.length === 0) return;
     if (bookingSubmitLock.current) return;
+    if (refuseWhileScanning()) return;
     bookingSubmitLock.current = true;
 
     setIsBookingSubmitting(true);
@@ -3080,6 +3120,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   };
 
   const handleBookingCheckout = async () => {
+    if (refuseWhileScanning()) return;
     if (!bookingId || !currentOrg || bookingCheckinItems.length === 0) return;
 
     // Counted now, from the list: the request carries member asset ids, so the
