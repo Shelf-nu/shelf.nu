@@ -181,7 +181,7 @@ function AddBarcodeContent() {
         if (stillHere) {
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
         } else {
-          const alert = addFailedAfterLeavingAlert(name, message);
+          const alert = addFailedAfterLeavingAlert(name, message, status);
           Alert.alert(alert.title, alert.body);
         }
         dispatch({ type: "submit_failed", message });

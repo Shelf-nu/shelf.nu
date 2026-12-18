@@ -221,19 +221,34 @@ export function addBarcodeErrorText(
  * the add-code screen. The screen's own error line is no longer visible
  * there, so the alert names the record the code was meant for.
  *
+ * Only an answer from the server proves the code was refused. A request
+ * with no answer (a timeout, a dropped connection, an unreadable response)
+ * may still have been stored, so that alert says the result is unknown and
+ * sends the person to the record instead of to a second attempt, which
+ * would be refused as a duplicate.
+ *
  * @param name - The asset's or kit's name; empty when it has none
  * @param message - The failure text, from {@link addBarcodeErrorText}
+ * @param status - HTTP status from `apiFetch`; absent when there was no answer
  * @returns The alert's title and body
  */
 export function addFailedAfterLeavingAlert(
   name: string | undefined,
-  message: string
+  message: string,
+  status: number | undefined
 ): { title: string; body: string } {
+  // `||`, not `??`: the detail screens pass an empty name when the record
+  // has no title.
+  const record = name || "the record";
+  if (status === undefined) {
+    return {
+      title: "Could not confirm the code",
+      body: `Shelf could not confirm the code was added to ${record}. Check it before adding the code again. ${message}`,
+    };
+  }
   return {
     title: "Code not added",
-    // `||`, not `??`: the detail screens pass an empty name when the record
-    // has no title.
-    body: `The code was not added to ${name || "the record"}. ${message}`,
+    body: `The code was not added to ${record}. ${message}`,
   };
 }
 

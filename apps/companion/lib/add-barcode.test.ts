@@ -183,17 +183,30 @@ test("noAddonNote points everyone but the owner at the owner", () => {
   );
 });
 
-test("addFailedAfterLeavingAlert names the record and keeps the failure text", () => {
+test("addFailedAfterLeavingAlert says not added only when the server refused", () => {
+  const used = 'This barcode value is already used by "ZZ Test Kit"';
+  assert.deepEqual(addFailedAfterLeavingAlert("ZZ Test Camera", used, 400), {
+    title: "Code not added",
+    body: `The code was not added to ZZ Test Camera. ${used}`,
+  });
+  assert.equal(
+    addFailedAfterLeavingAlert("", used, 400).body,
+    `The code was not added to the record. ${used}`
+  );
+});
+
+test("addFailedAfterLeavingAlert does not claim a result when no answer came back", () => {
+  const timedOut = "Request timed out. Check your connection.";
   assert.deepEqual(
-    addFailedAfterLeavingAlert("ZZ Test Camera", "Request timed out."),
+    addFailedAfterLeavingAlert("ZZ Test Camera", timedOut, undefined),
     {
-      title: "Code not added",
-      body: "The code was not added to ZZ Test Camera. Request timed out.",
+      title: "Could not confirm the code",
+      body: `Shelf could not confirm the code was added to ZZ Test Camera. Check it before adding the code again. ${timedOut}`,
     }
   );
   assert.equal(
-    addFailedAfterLeavingAlert("", "Request timed out.").body,
-    "The code was not added to the record. Request timed out."
+    addFailedAfterLeavingAlert("", timedOut, undefined).body,
+    `Shelf could not confirm the code was added to the record. Check it before adding the code again. ${timedOut}`
   );
 });
 
