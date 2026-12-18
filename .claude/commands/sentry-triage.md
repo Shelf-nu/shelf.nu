@@ -3,8 +3,8 @@ description: Nightly Sentry triage — classify the board, propose or open teste
 argument-hint: "[active]"
 ---
 
-Run the Sentry triage for the Shelf webapp (org `shelf-asset-management`,
-project `shelf-webapp`) by following the workflow in
+Run the Sentry triage for Shelf (org `shelf-asset-management`, every project
+except `*-staging`, as `.claude/agents/sentry-triage.md` describes) by following the workflow in
 `.claude/agents/sentry-triage.md` **yourself, in this conversation** — do not
 dispatch `sentry-triage` as a subagent. Dispatch `sentry-issue-fixer` agents
 directly (as first-level subagents) for auto-fixable bugs.

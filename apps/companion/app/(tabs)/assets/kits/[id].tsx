@@ -11,7 +11,7 @@
  * @see {@link file://../[id].tsx} the asset twin of this screen
  * @see {@link file://../../../../lib/api/kits.ts} data source
  */
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import {
   View,
   Text,
@@ -20,7 +20,7 @@ import {
   ActivityIndicator,
   RefreshControl,
 } from "react-native";
-import { useLocalSearchParams, Stack } from "expo-router";
+import { useLocalSearchParams, useFocusEffect, Stack } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { Image } from "expo-image";
 import { api } from "@/lib/api";
@@ -47,6 +47,8 @@ import { TeamMemberPicker } from "@/components/team-member-picker";
 import { LocationPicker } from "@/components/location-picker";
 import { useKitActions } from "@/hooks/use-kit-actions";
 import { userHasPermission } from "@/lib/permissions";
+import { addCodeAccess } from "@/lib/add-barcode";
+import { kitChangeVersion, subscribeKitChanged } from "@/lib/kit-refresh";
 import {
   assetBadgeStatus,
   isArchivedAsset,
@@ -92,19 +94,52 @@ export default function KitDetailScreen() {
   const [showCustodyPicker, setShowCustodyPicker] = useState(false);
   const [showLocationPicker, setShowLocationPicker] = useState(false);
 
+  // The kit-change version (see lib/kit-refresh.ts) this screen's data
+  // reflects. Each load reads the version before its request starts and
+  // marks it seen only on success, so a change saved while a request runs,
+  // or a refetch that failed, still triggers the next focus refetch.
+  const seenChangeVersion = useRef(id ? kitChangeVersion(id) : 0);
+  // Counts the loads started. Only the newest one's answer is applied, so a
+  // slow earlier answer cannot put an older kit back on screen.
+  const latestRequest = useRef(0);
+  // Whether a kit is on screen. A quiet failure may only stay quiet when
+  // there is something to keep showing.
+  const hasKit = useRef(false);
+
+  /**
+   * Loads the kit.
+   *
+   * @param mode - `initial` shows the loading state, `refresh` the pull
+   *   spinner; both show the error state on failure. `quiet` shows neither
+   *   and, on failure, keeps the kit already on screen; with no kit loaded
+   *   yet it shows the error state like the others. An answer that a
+   *   newer load has overtaken is dropped, whatever the mode.
+   */
   const fetchKit = useCallback(
-    async (mode: "initial" | "refresh" = "initial") => {
+    async (mode: "initial" | "refresh" | "quiet" = "initial") => {
       if (!id || !currentOrg) return;
+      const request = ++latestRequest.current;
+      const version = kitChangeVersion(id);
       if (mode === "initial") setIsLoading(true);
-      else setIsRefreshing(true);
-      setError(null);
+      else if (mode === "refresh") setIsRefreshing(true);
+      if (mode !== "quiet") setError(null);
 
       const { data, error: fetchErr } = await api.kit(id, currentOrg.id);
+      // A newer load owns the screen, spinners included.
+      if (request !== latestRequest.current) return;
       if (fetchErr || !data) {
-        setError(fetchErr || "Failed to load kit");
+        if (mode !== "quiet" || !hasKit.current) {
+          setError(fetchErr || "Failed to load kit");
+        }
       } else {
+        seenChangeVersion.current = version;
+        hasKit.current = true;
         setKit(data.kit);
+        // Fresh data replaces an error left by an earlier load, in any mode.
+        setError(null);
       }
+      // The newest load ends every spinner: the one it started, and one left
+      // by a load it overtook.
       setIsLoading(false);
       setIsRefreshing(false);
     },
@@ -114,6 +149,52 @@ export default function KitDetailScreen() {
   useEffect(() => {
     fetchKit("initial");
   }, [fetchKit]);
+
+  // While the screen is focused, a change another screen made to this kit
+  // (adding a code) refetches it in place, quietly: the kit on screen stays
+  // if the refetch fails, and the next focus tries again. The check runs when
+  // focus arrives and again on every change marked while focused, which
+  // covers a save that finishes after the user has already come back.
+  useFocusEffect(
+    useCallback(() => {
+      if (!id) return;
+      // The number of the quiet refetch this focus started, if any.
+      let quietRequest: number | null = null;
+      const refetchIfChanged = () => {
+        if (kitChangeVersion(id) === seenChangeVersion.current) return;
+        void fetchKit("quiet");
+        // fetchKit claims its request number before its first await.
+        quietRequest = latestRequest.current;
+      };
+      refetchIfChanged();
+      const unsubscribe = subscribeKitChanged(id, refetchIfChanged);
+      return () => {
+        unsubscribe();
+        // Leaving drops a quiet refetch that is still the newest load; the
+        // version stays unseen, so the next focus loads again.
+        if (quietRequest !== null && latestRequest.current === quietRequest) {
+          latestRequest.current += 1;
+        }
+      };
+    }, [id, fetchKit])
+  );
+
+  // The code section's "Add code" button, memoized so the memoized
+  // CodeSection keeps one prop object between renders.
+  const addAccess = addCodeAccess({
+    canUpdate,
+    barcodesEnabled: Boolean(currentOrg?.barcodesEnabled),
+  });
+  const addCodeKitId = kit?.id;
+  const addCodeKitName = kit?.name ?? "";
+  const addCode = useMemo(() => {
+    if (addAccess === "hidden" || !addCodeKitId) return undefined;
+    return {
+      access: addAccess,
+      onPress: () =>
+        assetNavigation.openAddBarcode({ kitId: addCodeKitId }, addCodeKitName),
+    };
+  }, [addAccess, addCodeKitId, addCodeKitName, assetNavigation]);
 
   const {
     isActionLoading,
@@ -323,6 +404,7 @@ export default function KitDetailScreen() {
             displayCode={kit.displayCode}
             barcodes={kit.barcodes}
             qrCodes={kit.qrCodes}
+            addCode={addCode}
           />
 
           {/* ── Assets ─────────────────────────────────── */}

@@ -1523,8 +1523,8 @@ export async function getAssetsForAuditSession({
     };
 
     // Search through the shared asset search (comma means "any of these",
-    // across every source the asset index searches), then keep the matches
-    // that are part of this audit.
+    // across every source the asset index searches), limited to this audit's
+    // assets so a broad term is only weighed against the audit.
     if (search) {
       const terms = splitAssetSearchTerms(search);
       const matchingIds =
@@ -1534,6 +1534,7 @@ export async function getAssetsForAuditSession({
                 organizationId,
                 terms,
                 custodySearchScope,
+                withinAssetIds: assetIds,
               })
             )
           : // Typed input with no searchable term (whitespace, bare commas)
