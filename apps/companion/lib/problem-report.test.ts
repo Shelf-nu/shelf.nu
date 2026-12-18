@@ -6,14 +6,18 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { reportProblemResult } from "./api/problem-report-payload";
 import {
   EMPTY_REPORT_FORM,
   PROBLEM_REPORT_AUDIENCE,
+  REPORT_SERVER_NEEDS_UPDATE,
+  mayCloseReportSheet,
   problemReportTextError,
   isUnconfirmedReport,
   reportFailureMessage,
   reportFormReducer,
   reportProblemEntry,
+  startReportSend,
   type ReportFormState,
 } from "./problem-report";
 
@@ -208,7 +212,7 @@ test("a send with no readable answer never claims the report failed", () => {
       error: "Request timed out. Check your connection.",
       canReadActivity: true,
     }),
-    "Shelf did not confirm the report. Check your connection, then look at the asset's activity before sending again."
+    "Shelf did not confirm the report. Check your connection, then pull to refresh and look at the asset's activity before sending again."
   );
 });
 
@@ -226,7 +230,7 @@ test("a server or gateway error reads as unconfirmed, not refused", () => {
       status: 504,
       canReadActivity: true,
     }),
-    "Shelf did not confirm the report. Check your connection, then look at the asset's activity before sending again."
+    "Shelf did not confirm the report. Check your connection, then pull to refresh and look at the asset's activity before sending again."
   );
   assert.equal(
     reportFailureMessage({ error: "  ", status: 500, canReadActivity: false }),
@@ -256,4 +260,93 @@ test("only a send with no answer or a 5xx may have saved a report", () => {
   assert.equal(isUnconfirmedReport({ status: 400 }), false);
   assert.equal(isUnconfirmedReport({ status: 403 }), false);
   assert.equal(isUnconfirmedReport({ status: 429 }), false);
+});
+
+test("a send that never left the phone shows its own reason, not unconfirmed", () => {
+  // What apiFetch returns when the session fails its checks before the
+  // request: no status, and the request was never made.
+  const preflight = reportProblemResult({
+    data: null,
+    error: "Session expired. Please sign in again.",
+    notSent: true,
+  });
+
+  assert.equal(isUnconfirmedReport(preflight), false);
+  assert.equal(
+    reportFailureMessage({ ...preflight, canReadActivity: true }),
+    "Session expired. Please sign in again."
+  );
+});
+
+test("a timeout, offline, an unreadable 2xx and a 5xx stay unconfirmed", () => {
+  const answers = [
+    { data: null, error: "Request timed out. Check your connection." },
+    { data: null, error: "Network error. Check your connection." },
+    { data: { emailedRenamed: true }, error: null },
+    { data: null, error: "Server error (502)", status: 502 },
+  ];
+
+  for (const answer of answers) {
+    assert.equal(isUnconfirmedReport(reportProblemResult(answer)), true);
+  }
+});
+
+test("a server without the report route asks for an update", () => {
+  const missing = reportProblemResult({
+    data: null,
+    error: "Server error (404)",
+    status: 404,
+  });
+  const notAllowed = reportProblemResult({
+    data: null,
+    error: "Request failed (405)",
+    status: 405,
+  });
+
+  assert.equal(
+    reportFailureMessage({ ...missing, canReadActivity: true }),
+    REPORT_SERVER_NEEDS_UPDATE
+  );
+  assert.equal(
+    reportFailureMessage({ ...notAllowed, canReadActivity: false }),
+    REPORT_SERVER_NEEDS_UPDATE
+  );
+});
+
+test("the route's own 404 keeps its message", () => {
+  const refused = reportProblemResult({
+    data: null,
+    error: "Asset not found",
+    status: 404,
+    errorDetails: { message: "Asset not found" },
+  });
+
+  assert.equal(
+    reportFailureMessage({ ...refused, canReadActivity: true }),
+    "Asset not found"
+  );
+});
+
+test("the sheet closes in every phase but sending", () => {
+  assert.equal(mayCloseReportSheet(editing("Broken hinge")), true);
+  assert.equal(mayCloseReportSheet(sent(true)), true);
+  assert.equal(mayCloseReportSheet(sending("Broken hinge")), false);
+});
+
+test("Send is ignored while a send is on its way, even before the form re-renders", () => {
+  assert.deepEqual(startReportSend(editing("The hinge is broken"), true), {
+    kind: "ignored",
+  });
+});
+
+test("Send moves valid text to sending and holds text the server would refuse", () => {
+  assert.deepEqual(startReportSend(editing("The hinge is broken"), false), {
+    kind: "send",
+    form: sending("The hinge is broken"),
+    text: "The hinge is broken",
+  });
+
+  const held = startReportSend(editing("x"), false);
+  assert.equal(held.kind, "held");
+  assert.equal(held.kind === "held" && held.form.phase, "editing");
 });

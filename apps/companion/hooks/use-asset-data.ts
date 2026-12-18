@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { useFocusEffect } from "expo-router";
 import { api, type AssetDetail } from "@/lib/api";
 import { announce } from "@/lib/a11y";
+import { claimAssetLoad } from "@/lib/asset-load-claim";
 import { assetChangeVersion } from "@/lib/asset-refresh";
 
 interface UseAssetDataReturn {
@@ -62,9 +63,8 @@ export function useAssetData(
   const seenChangeVersion = useRef(assetChangeVersion(assetId));
 
   // The workspace the screen shows now. A load started from a closure made
-  // for an earlier workspace (a report that finishes after a switch) checks
-  // it and stops before taking a request number, so it can neither cancel
-  // the current workspace's load nor write the other workspace's asset.
+  // for an earlier workspace stops before taking a request number (see
+  // claimAssetLoad).
   const currentOrgId = useRef(orgId);
   useEffect(() => {
     currentOrgId.current = orgId;
@@ -79,8 +79,12 @@ export function useAssetData(
    */
   const loadAsset = useCallback(
     async (quiet: boolean) => {
-      if (!orgId || orgId !== currentOrgId.current) return;
-      const request = ++latestRequest.current;
+      const request = claimAssetLoad({
+        loadOrgId: orgId,
+        currentOrgId: currentOrgId.current,
+        latestRequest,
+      });
+      if (request === null || !orgId) return;
       const version = assetChangeVersion(assetId);
       const { data, error: fetchErr } = await api.asset(assetId, orgId);
       if (request !== latestRequest.current) return;

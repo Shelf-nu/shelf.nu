@@ -264,6 +264,10 @@ export type ApiFetchOptions = RequestInit & { retry?: boolean };
  * - On any HTTP error, `status` carries the response status, so a caller can
  *   tell "the server refused" (404 for a route an older server lacks) from
  *   "no answer", where `status` is absent.
+ * - `notSent` is set when the request was never made: the session failed its
+ *   checks before the first attempt (server mismatch, expired session, the
+ *   account changed during the token read). A caller can then show `error`
+ *   rather than treat the call as one that may have landed.
  * - Detects 401/session-expired and notifies global auth listeners.
  * - Enforces a request timeout to avoid hanging on slow networks.
  * - Its automatic retry never crosses an account change: a retry after the
@@ -281,6 +285,7 @@ export async function apiFetch<T>(
   error: string | null;
   errorDetails?: ApiErrorDetails | null;
   status?: number;
+  notSent?: true;
 }> {
   // A retry belongs to the account that made the first attempt.
   if (_retryCount > 0 && accountGeneration.current() !== _generation) {
@@ -302,7 +307,13 @@ export async function apiFetch<T>(
     chainAbort(controller, options.signal);
 
     const target = await resolveRequestTarget();
-    if (!target.ok) return target.result;
+    // Before the first attempt nothing has been sent. On a retry the first
+    // attempt was, and may have landed, so the flag stays off.
+    if (!target.ok) {
+      return _retryCount === 0
+        ? { ...target.result, notSent: true }
+        : target.result;
+    }
     const { accessToken } = target;
 
     const url = `${target.baseUrl}${path}`;

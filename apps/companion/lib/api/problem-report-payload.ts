@@ -27,6 +27,13 @@ export type ReportProblemResult = {
    * timeout) and on a 2xx answer, whose status `apiFetch` does not pass on.
    */
   status?: number;
+  /** True when no request was made: the session failed its checks first. */
+  notSent?: boolean;
+  /**
+   * True when the server answered 404 or 405 without the route's own error
+   * body: a server too old to have the report route.
+   */
+  serverLacksRoute?: boolean;
 };
 
 /**
@@ -65,15 +72,36 @@ export function readReportProblemAnswer(
  * answer it could not read.
  *
  * @param answer - What `apiFetch` returned
- * @returns The typed answer, or an error with the answer's status
+ * @returns The typed answer, or an error with the answer's status, marked
+ *   `notSent` when no request was made and `serverLacksRoute` when the server
+ *   has no report route
  */
 export function reportProblemResult(answer: {
   data: unknown;
   error: string | null;
   status?: number;
+  errorDetails?: unknown;
+  notSent?: boolean;
 }): ReportProblemResult {
+  if (answer.notSent) {
+    return {
+      data: null,
+      error: answer.error ?? PROBLEM_REPORT_MESSAGES.FAILED,
+      notSent: true,
+    };
+  }
   if (answer.error !== null) {
-    return { data: null, error: answer.error, status: answer.status };
+    // The route answers its own refusals, a 404 for an asset the member
+    // cannot open included, with an error body. A 404 or 405 without one
+    // comes from a server that does not have the route.
+    const serverLacksRoute =
+      (answer.status === 404 || answer.status === 405) && !answer.errorDetails;
+    return {
+      data: null,
+      error: answer.error,
+      status: answer.status,
+      ...(serverLacksRoute ? { serverLacksRoute: true } : {}),
+    };
   }
   const data = readReportProblemAnswer(answer.data);
   return data

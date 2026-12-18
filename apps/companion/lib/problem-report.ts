@@ -168,7 +168,7 @@ export function reportProblemEntry({
  */
 const REPORT_UNCONFIRMED_MESSAGES = {
   withActivity:
-    "Shelf did not confirm the report. Check your connection, then look at the asset's activity before sending again.",
+    "Shelf did not confirm the report. Check your connection, then pull to refresh and look at the asset's activity before sending again.",
   withoutActivity:
     "Shelf did not confirm the report. Check your connection, then ask a workspace administrator whether it arrived before sending again.",
 } as const;
@@ -180,43 +180,109 @@ const REPORT_UNCONFIRMED_MESSAGES = {
  * the report, so it counts like no answer at all. A 4xx is a refusal (the
  * hourly cap, a Personal workspace): nothing was saved.
  *
+ * A send that never left the phone (`notSent`: the session failed its checks
+ * before the request) saved nothing either.
+ *
  * @param result.status - The HTTP status of the answer. Undefined when no
  *   readable answer arrived: offline, a timeout, or a success body the app
  *   could not read
- * @returns true without a status or with a 5xx
+ * @param result.notSent - True when no request was made
+ * @returns true for a sent request with no status or with a 5xx
  */
-export function isUnconfirmedReport({ status }: { status?: number }): boolean {
+export function isUnconfirmedReport({
+  status,
+  notSent,
+}: {
+  status?: number;
+  notSent?: boolean;
+}): boolean {
+  if (notSent) return false;
   return status === undefined || status >= 500;
 }
+
+/** Said when the server is too old to take reports from the app. */
+export const REPORT_SERVER_NEEDS_UPDATE =
+  "This Shelf server needs an update before the app can send reports. Ask your administrator, or report the issue from the website.";
 
 /**
  * The sentence for a report that was not saved, or may not have been.
  *
- * An unconfirmed send ({@link isUnconfirmedReport}) asks the member to check
- * before sending again. A refusal shows the server's message.
+ * A server without the report route asks for an update. An unconfirmed send
+ * ({@link isUnconfirmedReport}) asks the member to check before sending
+ * again. A refusal, or a send that never left the phone, shows its message.
  *
  * @param result.error - The call's error
  * @param result.status - The HTTP status of the answer. Undefined when no
  *   readable answer arrived: offline, a timeout, or a success body the app
  *   could not read
+ * @param result.notSent - True when no request was made
+ * @param result.serverLacksRoute - True when the server has no report route
  * @param result.canReadActivity - Whether the member may read the asset's
  *   activity (`note: read`), where a saved report shows up
- * @returns An unconfirmed sentence without a status or with a 5xx; otherwise
- *   the server's message, or `FAILED` when it is blank
+ * @returns The update sentence for a server without the route; an
+ *   unconfirmed sentence for a sent request without a status or with a 5xx;
+ *   otherwise the error, or `FAILED` when it is blank
  */
 export function reportFailureMessage({
   error,
   status,
+  notSent,
+  serverLacksRoute,
   canReadActivity,
 }: {
   error: string | null;
   status?: number;
+  notSent?: boolean;
+  serverLacksRoute?: boolean;
   canReadActivity: boolean;
 }): string {
-  if (isUnconfirmedReport({ status })) {
+  if (serverLacksRoute) return REPORT_SERVER_NEEDS_UPDATE;
+  if (isUnconfirmedReport({ status, notSent })) {
     return canReadActivity
       ? REPORT_UNCONFIRMED_MESSAGES.withActivity
       : REPORT_UNCONFIRMED_MESSAGES.withoutActivity;
   }
   return error?.trim() ? error : PROBLEM_REPORT_MESSAGES.FAILED;
+}
+
+/**
+ * Whether the report sheet may close. It stays open while a report is on its
+ * way, so the answer always has a sheet to land on.
+ *
+ * @param form - The form now
+ * @returns false while sending
+ */
+export function mayCloseReportSheet(form: ReportFormState): boolean {
+  return form.phase !== "sending";
+}
+
+/** What a tap on Send does. */
+export type ReportSendStart =
+  /** Ignored: a send is already on its way. */
+  | { kind: "ignored" }
+  /** The form shows an error, or is not editing; nothing is sent. */
+  | { kind: "held"; form: ReportFormState }
+  /** Send this text; the form moves to sending. */
+  | { kind: "send"; form: ReportFormState; text: string };
+
+/**
+ * Decides what a tap on Send does. `sendLocked` is the sheet's lock, held
+ * from Send until the answer settles: two taps in one tick both read the
+ * form before it re-renders, so the form's phase alone cannot stop the
+ * second.
+ *
+ * @param form - The form as the tap found it
+ * @param sendLocked - Whether a send is already on its way
+ * @returns Ignored while locked; held with the form the tap produced when it
+ *   does not reach sending; else send with the text
+ */
+export function startReportSend(
+  form: ReportFormState,
+  sendLocked: boolean
+): ReportSendStart {
+  if (sendLocked) return { kind: "ignored" };
+  const next = reportFormReducer(form, { type: "submitted" });
+  return next.phase === "sending"
+    ? { kind: "send", form: next, text: next.text }
+    : { kind: "held", form: next };
 }

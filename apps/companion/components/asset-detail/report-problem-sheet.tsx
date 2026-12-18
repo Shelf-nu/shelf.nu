@@ -45,8 +45,10 @@ import { createStyles } from "@/lib/create-styles";
 import {
   EMPTY_REPORT_FORM,
   PROBLEM_REPORT_AUDIENCE,
+  mayCloseReportSheet,
   reportFailureMessage,
   reportFormReducer,
+  startReportSend,
 } from "@/lib/problem-report";
 import { useTheme } from "@/lib/theme-context";
 import { useSheetColumnStyle } from "@/lib/use-content-gutter";
@@ -121,24 +123,26 @@ export function ReportProblemSheet({
 
   /** Closes the sheet, except while a report is on its way. */
   const requestClose = () => {
-    if (isSending) return;
+    if (!mayCloseReportSheet(form)) return;
     onClose();
   };
 
   const send = async () => {
-    if (sendLock.current) return;
-    // The reducer is pure, so this is the state the dispatch below produces.
-    const next = reportFormReducer(form, { type: "submitted" });
+    const start = startReportSend(form, sendLock.current);
+    if (start.kind === "ignored") return;
+    // The reducer is pure, so `start.form` is the state this dispatch produces.
     dispatch({ type: "submitted" });
-    if (next.phase !== "sending") {
-      if (next.phase === "editing" && next.error) announceOnIos(next.error);
+    if (start.kind === "held") {
+      if (start.form.phase === "editing" && start.form.error) {
+        announceOnIos(start.form.error);
+      }
       return;
     }
 
     sendLock.current = true;
     let result: ReportProblemResult;
     try {
-      result = await onSend(next.text);
+      result = await onSend(start.text);
     } catch {
       // Nothing says whether the report was saved, so it reads like a send
       // that got no answer.
