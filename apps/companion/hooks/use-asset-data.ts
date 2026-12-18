@@ -74,6 +74,10 @@ export function useAssetData(
   // for an earlier workspace stops before taking a request number (see
   // claimAssetLoad).
   const currentOrgId = useRef(orgId);
+  // why: declared above the load effects on purpose. React runs passive
+  // effects in declaration order, so the ref holds the new workspace before
+  // any load for it asks; moved below them, every load after a workspace
+  // switch would be refused.
   useEffect(() => {
     currentOrgId.current = orgId;
   }, [orgId]);

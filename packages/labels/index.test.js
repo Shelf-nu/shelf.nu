@@ -1345,6 +1345,6 @@ test("problem report wording carries no dashes", () => {
   ];
   assert.equal(sentences.length, 13);
   for (const text of sentences) {
-    assert.doesNotMatch(text, /[–—]/);
+    assert.doesNotMatch(text, /[\u2013\u2014]/);
   }
 });
