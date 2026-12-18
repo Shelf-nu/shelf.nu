@@ -3989,10 +3989,16 @@ function ScannerContent({ booking }: ScannerScreenProps) {
                 isBookingFulfilMode ? undefined : editBookingItemCount
               }
               title={
-                isBookingAddMode
+                isBookingFulfilMode
                   ? `${bookingCheckinItems.length} unit${
                       bookingCheckinItems.length > 1 ? "s" : ""
                     } scanned`
+                  : // A quantity row holds several units, so the list names
+                  // its rows as items.
+                  isBookingAddMode
+                  ? `${bookingCheckinItems.length} item${
+                      bookingCheckinItems.length > 1 ? "s" : ""
+                    } to add`
                   : isBookingCheckoutMode
                   ? `${describeBatch(bookingBatchCounts)} to check out`
                   : `${describeBatch(bookingBatchCounts)} to check in`
