@@ -183,6 +183,8 @@ describe("applyCountPadKey", () => {
   it("clears and deletes", () => {
     assert.equal(press("3", ["clear"]), "");
     assert.equal(press("3", ["1", "2", "back"]), "1");
+    assert.equal(press("12", ["back"]), "1");
+    assert.equal(press("12", ["back", "5"]), "15");
   });
 
   it("drops leading zeros", () => {

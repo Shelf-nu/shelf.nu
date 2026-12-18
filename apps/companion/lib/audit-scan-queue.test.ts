@@ -297,22 +297,39 @@ describe("countSheetDefault", () => {
 });
 
 describe("carryFirstScan", () => {
-  it("makes a recount a first scan when it replaces an unsent first scan", () => {
-    const first = entry({ foundQuantity: 5, queuedAt: 1 });
-    const recount = entry({ foundQuantity: 9, queuedAt: 2, recount: true });
-    assert.equal(carryFirstScan(recount, [first]).recount, false);
+  it("marks a recount that replaces an unsent first scan, and still replays it", () => {
+    const first = entry({ foundQuantity: 1, queuedAt: 1 });
+    const recount = entry({ foundQuantity: 2, queuedAt: 2, recount: true });
+    const carried = carryFirstScan(recount, [first]);
+    assert.equal(carried.mayBeFirst, true);
+    assert.equal(carried.recount, true);
+    // The server stored the first scan, the app closed before count 2 went.
+    assert.deepEqual(entriesToResync([carried], [], new Set(["pool-1"])), [
+      carried,
+    ]);
+  });
+
+  it("passes the mark on to the next count", () => {
+    const carried = entry({
+      foundQuantity: 2,
+      queuedAt: 2,
+      recount: true,
+      mayBeFirst: true,
+    });
+    const next = entry({ foundQuantity: 3, queuedAt: 3, recount: true });
+    assert.equal(carryFirstScan(next, [carried]).mayBeFirst, true);
   });
 
   it("keeps a recount that replaces only older recounts", () => {
     const older = entry({ foundQuantity: 5, queuedAt: 1, recount: true });
     const recount = entry({ foundQuantity: 9, queuedAt: 2, recount: true });
-    assert.equal(carryFirstScan(recount, [older]).recount, true);
+    assert.equal(carryFirstScan(recount, [older]).mayBeFirst, undefined);
   });
 
   it("ignores entries for other assets", () => {
     const other = entry({ assetId: "camera-1", foundQuantity: 1 });
     const recount = entry({ foundQuantity: 9, queuedAt: 2, recount: true });
-    assert.equal(carryFirstScan(recount, [other]).recount, true);
+    assert.equal(carryFirstScan(recount, [other]).mayBeFirst, undefined);
   });
 });
 
@@ -623,7 +640,7 @@ describe("drainScanQueue", () => {
     assert.equal(run.refs.items.current[0].foundQuantity, 10);
   });
 
-  it("makes the newer count a first scan when the dropped one never reached the server", async () => {
+  it("marks the newer count when the dropped first scan never reached the server", async () => {
     const run = await replay({
       queue: [
         queued({ foundQuantity: 8, queuedAt: 1 }),
@@ -635,7 +652,8 @@ describe("drainScanQueue", () => {
       ],
     });
 
-    assert.equal(run.sent[1].recount, false);
+    assert.equal(run.sent[1].mayBeFirst, true);
+    assert.equal(run.sent[1].recount, true);
   });
 
   it("carries the first scan into a newer count waiting in the failed list", async () => {
@@ -647,7 +665,7 @@ describe("drainScanQueue", () => {
 
     assert.equal(run.refs.queue.current.length, 0);
     assert.equal(run.refs.failed.current.length, 1);
-    assert.equal(run.refs.failed.current[0].recount, false);
+    assert.equal(run.refs.failed.current[0].mayBeFirst, true);
     assert.equal(run.refs.failed.current[0].foundQuantity, 10);
   });
 

@@ -239,7 +239,8 @@ export const COUNT_PAD_MAX_DIGITS = 10;
  *
  * The pad opens on the row's current count. The first digit pressed starts a
  * new number in its place (`replace`), so tapping 1 then 0 on a pad showing 3
- * reads 10, not 310. Later digits append. Leading zeros are dropped, and the
+ * reads 10, not 310. Later digits append. Delete always removes the last
+ * digit, so 12 then delete reads 1. Leading zeros are dropped, and the
  * number stops growing at {@link COUNT_PAD_MAX_DIGITS} digits. Whether the
  * number fits the row's limit is the sheet's check, as for a typed number.
  *
@@ -254,7 +255,7 @@ export function applyCountPadKey(
   replace: boolean
 ): string {
   if (key === "clear") return "";
-  if (key === "back") return replace ? "" : value.slice(0, -1);
+  if (key === "back") return value.slice(0, -1);
   const next = `${replace ? "" : value}${key}`.replace(/^0+(?=\d)/, "");
   return next.length > COUNT_PAD_MAX_DIGITS ? value : next;
 }

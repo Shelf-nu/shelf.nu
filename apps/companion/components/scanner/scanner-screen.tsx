@@ -3274,6 +3274,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
 
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
             playScanSound();
+            // A booking read still in flight predates this check-in: its
+            // answer must not restore the counts from before it.
+            bookingReadSeqRef.current += 1;
             // Keep the scan-time gates honest for follow-up scans: the
             // assets just submitted are now checked in, but the fetched
             // context predates the submit.
@@ -3402,6 +3405,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     // submitted are now out, and the booking may have left RESERVED, but the
     // fetched context predates the submit.
     const submittedIds = new Set(sent.map((item) => item.targetId));
+    // A booking read still in flight predates this check-out: its answer
+    // must not restore the counts from before it.
+    bookingReadSeqRef.current += 1;
     setBookingCtx((prev) => {
       if (!prev) return prev;
       const bookedAssets = rowsAfterCountedSubmit(

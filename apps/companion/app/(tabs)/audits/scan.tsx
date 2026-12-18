@@ -1546,9 +1546,10 @@ function AuditScannerContent() {
     // anyway (acknowledging those assets will be marked missing).
     const failedCount = failedQueueRef.current.length;
     // A failed recount only loses the correction: the scan itself is saved and
-    // keeps its last saved count. Say so instead of "marked as missing".
+    // keeps its last saved count. Say so instead of "marked as missing". A
+    // recount that replaced an unconfirmed first scan may not be saved at all.
     const failedRecounts = failedQueueRef.current.filter(
-      (entry) => entry.recount
+      (entry) => entry.recount && !entry.mayBeFirst
     ).length;
     if (failedCount > 0) {
       // Highest-signal case: the worker is completing an audit that has scans

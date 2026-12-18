@@ -30,6 +30,12 @@ export type CountedQueueEntry = {
   queuedAt?: number;
   /** True for a recount of a scan already recorded. */
   recount?: boolean;
+  /**
+   * True when the count replaced a first scan the server may not have yet,
+   * so a failure may mean the asset was never recorded. Only the failure
+   * report reads it; a recount with it still replays after a crash.
+   */
+  mayBeFirst?: boolean;
 };
 
 function sameAsset(a: CountedQueueEntry, b: CountedQueueEntry): boolean {
@@ -64,10 +70,10 @@ export function dropSupersededCounts<T extends CountedQueueEntry>(
 
 /**
  * The entry to queue in place of `replaced`: when any of them was a first
- * scan (not a recount), the server may not have the scan yet, so the newest
- * count must be sent as a first scan too. Otherwise a lost first scan would
- * be reported, if it failed, as a lost count correction while the server
- * never recorded the asset.
+ * scan (not a recount), or itself replaced one, the server may not have the
+ * scan yet, so the newest count is marked `mayBeFirst`. A failure is then
+ * reported as a scan that may not be recorded, not as a lost correction. The
+ * entry keeps its `recount` mark, so crash recovery still replays it.
  *
  * @param entry - the newer entry for the asset
  * @param replaced - the older counted entries for the same asset it replaces
@@ -77,9 +83,12 @@ export function carryFirstScan<T extends CountedQueueEntry>(
   replaced: readonly CountedQueueEntry[]
 ): T {
   const replacesFirstScan = replaced.some(
-    (old) => isCounted(old) && sameAsset(old, entry) && old.recount !== true
+    (old) =>
+      isCounted(old) &&
+      sameAsset(old, entry) &&
+      (old.recount !== true || old.mayBeFirst === true)
   );
-  return replacesFirstScan ? { ...entry, recount: false } : entry;
+  return replacesFirstScan ? { ...entry, mayBeFirst: true } : entry;
 }
 
 /**

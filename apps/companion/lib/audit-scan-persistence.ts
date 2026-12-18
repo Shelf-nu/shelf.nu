@@ -43,6 +43,8 @@ type ScanQueueEntry = {
   queuedAt?: number;
   /** True for a recount of a scan already recorded. */
   recount?: boolean;
+  /** True when the count replaced a first scan the server may not have. */
+  mayBeFirst?: boolean;
 };
 
 /** A persisted draft, as stored under {@link storageKey}. */
@@ -277,6 +279,7 @@ function isQueueEntry(item: unknown): boolean {
     // server refuse the scan on every retry.
     isOptionalCount(entry.foundQuantity) &&
     (entry.recount === undefined || typeof entry.recount === "boolean") &&
+    (entry.mayBeFirst === undefined || typeof entry.mayBeFirst === "boolean") &&
     isOptionalNumber(entry.queuedAt) &&
     isOptionalNumber(entry.retryCount)
   );

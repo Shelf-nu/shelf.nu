@@ -90,6 +90,11 @@ export type ScanQueueEntry = {
    * not sent again.
    */
   recount?: boolean;
+  /**
+   * True when the count replaced a first scan the server may not have yet:
+   * a failure may mean the asset was never recorded. See `carryFirstScan`.
+   */
+  mayBeFirst?: boolean;
   retryCount?: number;
 };
 
