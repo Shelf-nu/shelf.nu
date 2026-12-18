@@ -3136,8 +3136,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   /**
    * A counted check-out or check-in got no answer: it may have gone through.
    * A counted row sends a number of units, so sending it again could move
-   * them twice; it leaves the list, and the booking is read again so the next
-   * scans count against what is really left. Rows sent as bare ids stay:
+   * them twice; it leaves the list, and the booking is read again (here and
+   * on the booking screen) so the next scans count against what is left. Rows sent as bare ids stay:
    * a bare id moves every remaining unit, so a second send moves nothing more.
    *
    * @param flow - The words for the message.
@@ -3151,6 +3151,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       sent.filter((i) => i.scanCount !== undefined).map((i) => i.targetId)
     );
     fetchBookingCtx();
+    // The booking screen the operator checks next must read it again too,
+    // past its freshness window; a check-out may also have changed its status
+    // in the bookings list.
+    if (bookingId) markBookingDirty(bookingId);
+    if (flow === "check-out") markBookingsListDirty();
     if (counted.size === 0) {
       Alert.alert(
         "No answer",
