@@ -157,12 +157,26 @@ test("every camera keeps one stable onBarcodeScanned", () => {
 test("the main scanner holds frames while a count pad or a View choice card is up", () => {
   const scanner = appScreens().find(([file]) => file === MAIN_SCANNER);
   assert.ok(scanner, "the main scanner must be found");
-  const { gateCalls } = cameraSites(scanner[1]);
-  assert.deepEqual(gateCalls, [
-    [
-      "handleCameraFrame",
-      "quantityEditQrId !== null || bookingCountEditId !== null || " +
-        'Boolean( scanResult && !scanResult.replaceable && action === "view" && !isBookingMode )',
-    ],
+  const source = scanner[1];
+  // The frame callback decides itself, after the presence memory has seen
+  // the frame, so the gate drops nothing.
+  assert.deepEqual(cameraSites(source).gateCalls, [
+    ["handleCameraFrame", "false"],
   ]);
+  const held = source
+    .slice(
+      source.indexOf("const cameraHeld ="),
+      source.indexOf("const handleCameraFrame")
+    )
+    .replace(/\s+/g, " ");
+  assert.match(held, /quantityEditQrId !== null/);
+  assert.match(held, /bookingCountEditId !== null/);
+  assert.match(
+    held,
+    /scanResult && !scanResult\.replaceable && action === "view" && !isBookingMode/
+  );
+  assert.match(
+    source,
+    /isStillInView\(event\.data, Date\.now\(\)\)\) return;\s+if \(cameraHeld\) return;/
+  );
 });

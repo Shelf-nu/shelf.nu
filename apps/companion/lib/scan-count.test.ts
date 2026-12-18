@@ -189,7 +189,10 @@ describe("applyCountPadKey", () => {
     assert.equal(press("3", ["0", "0", "7"]), "7");
   });
 
-  it("stops at six digits", () => {
-    assert.equal(press("", ["9", "9", "9", "9", "9", "9", "9"]), "999999");
+  it("takes the audit's ten-digit bound and stops there", () => {
+    const keys = Array.from("21474836479") as Parameters<
+      typeof applyCountPadKey
+    >[1][];
+    assert.equal(press("", keys), "2147483647");
   });
 });

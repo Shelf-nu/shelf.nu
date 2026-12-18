@@ -227,8 +227,12 @@ export type CountPadKey =
   | "clear"
   | "back";
 
-/** The longest number the count pad takes. */
-export const COUNT_PAD_MAX_DIGITS = 6;
+/**
+ * The longest number the count pad takes: enough for the audit's bound
+ * (`MAX_AUDIT_COUNT`, ten digits). A number above a row's limit shows the
+ * sheet's limit message, as a typed one does.
+ */
+export const COUNT_PAD_MAX_DIGITS = 10;
 
 /**
  * The count pad's text after one key press.

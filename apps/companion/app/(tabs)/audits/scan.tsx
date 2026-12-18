@@ -1315,25 +1315,26 @@ function AuditScannerContent() {
   );
 
   /**
-   * The camera's frame callback. A label still in view since the camera took
+   * The camera's frame callback. A label still in view since the screen took
    * it is the same scan, so a pool held in front of the camera counts once
-   * (see createCameraPresenceGate). Frames wait while the count pad is open;
-   * the handler's processing lock drops frames during a lookup.
+   * (see createCameraPresenceGate). Every frame reaches that memory, also
+   * while the count pad holds the camera, so a label kept in view while the
+   * pad is open does not count again when it closes. The handler's processing
+   * lock drops frames during a lookup.
    */
+  const countPadOpen = countRequest !== null;
   const handleCameraFrame = useCallback(
     (event: { data: string }) => {
       if (cameraPresence.isStillInView(event.data, Date.now())) return;
+      if (countPadOpen) return;
       // The label left the view and came back: a new scan, so the cooldown's
       // same-code memory must not drop it.
       if (lastScanRef.current === event.data) lastScanRef.current = "";
       return handleBarCodeScanned(event);
     },
-    [cameraPresence, handleBarCodeScanned, lastScanRef]
+    [cameraPresence, countPadOpen, handleBarCodeScanned, lastScanRef]
   );
-  const handleCameraScan = useCameraScanHandler(
-    handleCameraFrame,
-    countRequest !== null
-  );
+  const handleCameraScan = useCameraScanHandler(handleCameraFrame, false);
 
   /**
    * Whether a hardware scan may start now: no lookup holds the lock and the

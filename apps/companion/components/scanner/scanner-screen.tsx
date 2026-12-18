@@ -683,6 +683,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     isProcessingRef,
     scanResult,
     setScanResult,
+    expireResult,
     frameHighlight,
     flashFrame,
     isPaused,
@@ -831,7 +832,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       playScanSound();
       announce(`${title}, ${message}`);
       setScanResult({ type: "success", title, message });
-      setTimeout(() => setScanResult(null), 1200);
+      expireResult(1200);
       return;
     }
     const message = scanLimitMessage(step.max, unitOfMeasure);
@@ -839,7 +840,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
     announce(`${title}, ${message}`);
     setScanResult({ type: "duplicate", title, message });
-    setTimeout(() => setScanResult(null), 1800);
+    expireResult(1800);
   };
 
   /**
@@ -1473,7 +1474,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
                 } (${bookingCheckinItems.length + eligible.length} items)`,
               });
 
-              setTimeout(() => setScanResult(null), 1200);
+              expireResult(1200);
               finalizeScan();
               return;
             }
@@ -1551,7 +1552,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               } (${bookingCheckinItems.length + eligible.length} items)`,
             });
 
-            setTimeout(() => setScanResult(null), 1200);
+            expireResult(1200);
             finalizeScan();
             return;
           }
@@ -1617,7 +1618,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               } items)`,
             });
 
-            setTimeout(() => setScanResult(null), 1200);
+            expireResult(1200);
             finalizeScan();
             return;
           }
@@ -1695,7 +1696,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             message: `Added to list (${scannedItems.length + 1} items)`,
           });
 
-          setTimeout(() => setScanResult(null), 1200);
+          expireResult(1200);
           finalizeScan();
           return;
         }
@@ -1912,7 +1913,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
                   isBookingFulfilMode ? "booking_fulfil" : "booking_add"
                 ),
               });
-              setTimeout(() => setScanResult(null), 1800);
+              expireResult(1800);
               finalizeScan();
               return;
             }
@@ -1927,7 +1928,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               } items)`,
             });
 
-            setTimeout(() => setScanResult(null), 1200);
+            expireResult(1200);
             finalizeScan();
             return;
           }
@@ -1996,7 +1997,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               } items)`,
             });
 
-            setTimeout(() => setScanResult(null), 1200);
+            expireResult(1200);
             finalizeScan();
             return;
           }
@@ -2082,7 +2083,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             } items)`,
           });
 
-          setTimeout(() => setScanResult(null), 1200);
+          expireResult(1200);
           finalizeScan();
           return;
         }
@@ -2203,7 +2204,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             title: asset.title,
             message: archivedScanNote(action as BatchScanAction),
           });
-          setTimeout(() => setScanResult(null), 1800);
+          expireResult(1800);
           finalizeScan();
           return;
         }
@@ -2225,9 +2226,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
           message: `Added to list (${scannedItems.length + 1} items)`,
         });
 
-        setTimeout(() => {
-          setScanResult(null);
-        }, 1200);
+        expireResult(1200);
 
         finalizeScan();
       } catch (err) {
@@ -2269,34 +2268,42 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   );
 
   /**
-   * The camera's frame callback. A label still in view since the camera took
-   * it is the same scan (see createCameraPresenceGate). A View-mode card that
-   * asks for a choice (claim, link, switch workspace) holds the camera until
-   * it is dismissed; the item card does not, and the next scan replaces it.
-   * A running lookup is already refused by the handler's processing lock.
+   * True while camera scans wait: a count pad is open over the camera, or a
+   * View-mode card asks for a choice (claim, link, switch workspace) until it
+   * is dismissed. The item card does not hold the camera; the next scan
+   * replaces it.
+   */
+  const cameraHeld =
+    quantityEditQrId !== null ||
+    bookingCountEditId !== null ||
+    Boolean(
+      scanResult &&
+        !scanResult.replaceable &&
+        action === "view" &&
+        !isBookingMode
+    );
+
+  /**
+   * The camera's frame callback. A label still in view since the screen took
+   * it is the same scan (see createCameraPresenceGate). Every frame reaches
+   * that memory, held or not, so a label kept in view while a pad is open
+   * does not count again when it closes. A running lookup is refused by the
+   * handler's processing lock.
    */
   const handleCameraFrame = useCallback(
     (event: { data: string }) => {
       if (cameraPresence.isStillInView(event.data, Date.now())) return;
+      if (cameraHeld) return;
       // The label left the view and came back: a new scan, so the cooldown's
       // same-code memory must not drop it.
       if (lastScanRef.current === event.data) lastScanRef.current = "";
       return handleBarCodeScanned(event);
     },
-    [cameraPresence, handleBarCodeScanned, lastScanRef]
+    [cameraPresence, cameraHeld, handleBarCodeScanned, lastScanRef]
   );
-  const handleCameraScan = useCameraScanHandler(
-    handleCameraFrame,
-    // A count pad open over the camera holds it too.
-    quantityEditQrId !== null ||
-      bookingCountEditId !== null ||
-      Boolean(
-        scanResult &&
-          !scanResult.replaceable &&
-          action === "view" &&
-          !isBookingMode
-      )
-  );
+  // Frames are never dropped before handleCameraFrame: it decides itself, so
+  // the presence memory sees every one.
+  const handleCameraScan = useCameraScanHandler(handleCameraFrame, false);
 
   /**
    * True from a booking result dialog until its OK: that tap clears the list,
@@ -3126,6 +3133,40 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     [bookingCtx, bookingCheckinItems, isBookingCheckoutMode]
   );
 
+  /**
+   * A counted check-out or check-in got no answer: it may have gone through.
+   * A counted row sends a number of units, so sending it again could move
+   * them twice; it leaves the list, and the booking is read again so the next
+   * scans count against what is really left. Rows sent as bare ids stay:
+   * a bare id moves every remaining unit, so a second send moves nothing more.
+   *
+   * @param flow - The words for the message.
+   * @param sent - The list that was sent.
+   */
+  const dropCountedRowsAfterNoAnswer = (
+    flow: "check-out" | "check-in",
+    sent: ScannedItem[]
+  ) => {
+    const counted = new Set(
+      sent.filter((i) => i.scanCount !== undefined).map((i) => i.targetId)
+    );
+    fetchBookingCtx();
+    if (counted.size === 0) {
+      Alert.alert(
+        "No answer",
+        `The ${flow} may have gone through. Check the booking before you send it again.`
+      );
+      return;
+    }
+    setBookingCheckinItems((prev) =>
+      prev.filter((i) => !counted.has(i.targetId))
+    );
+    Alert.alert(
+      "No answer",
+      `The ${flow} may have gone through. Counted items left the list so they cannot be sent twice: check the booking, then scan any that did not go.`
+    );
+  };
+
   const handleBookingCheckin = () => {
     if (refuseWhileScanning()) return;
     if (!bookingId || !currentOrg || bookingCheckinItems.length === 0) return;
@@ -3165,7 +3206,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               }
             })();
 
-            const { data: result, error } = await api.partialCheckinBooking(
+            const {
+              data: result,
+              error,
+              status,
+            } = await api.partialCheckinBooking(
               currentOrg.id,
               bookingId,
               assetIds,
@@ -3177,6 +3222,10 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             setIsBookingSubmitting(false);
 
             if (error) {
+              if (status === undefined) {
+                dropCountedRowsAfterNoAnswer("check-in", sent);
+                return;
+              }
               Alert.alert("Error", error);
               return;
             }
@@ -3263,7 +3312,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       }
     })();
 
-    const { data: result, error } = await api
+    const {
+      data: result,
+      error,
+      status,
+    } = await api
       .partialCheckoutBooking(
         currentOrg.id,
         bookingId,
@@ -3280,6 +3333,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       });
 
     if (error) {
+      if (status === undefined) {
+        setSourcePrompt(null);
+        dropCountedRowsAfterNoAnswer("check-out", sent);
+        return;
+      }
       // The source sheet, if open, stays up with its answers for a retry.
       Alert.alert("Error", error);
       return;

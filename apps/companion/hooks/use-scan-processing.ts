@@ -20,7 +20,34 @@ export function useScanProcessing({ resetTimer }: UseScanProcessingParams) {
   const isProcessingRef = useRef(false);
 
   // Scan result display
-  const [scanResult, setScanResult] = useState<ScanResult>(null);
+  const [scanResult, setScanResultState] = useState<ScanResult>(null);
+  /** The pending expiry of the card on screen, if it has one. */
+  const resultExpiryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  /**
+   * Shows a result card, or none. A new card cancels the expiry of the one it
+   * replaces, so a short-lived card's timer never clears the card after it
+   * (a View card with Open stays until it is dismissed or replaced).
+   */
+  const setScanResult = useCallback((result: ScanResult) => {
+    if (resultExpiryTimer.current) clearTimeout(resultExpiryTimer.current);
+    resultExpiryTimer.current = null;
+    setScanResultState(result);
+  }, []);
+
+  /**
+   * Clears the card on screen after `ms`, unless another card replaces it
+   * first.
+   *
+   * @param ms - How long the card stays.
+   */
+  const expireResult = useCallback((ms: number) => {
+    if (resultExpiryTimer.current) clearTimeout(resultExpiryTimer.current);
+    resultExpiryTimer.current = setTimeout(() => {
+      resultExpiryTimer.current = null;
+      setScanResultState(null);
+    }, ms);
+  }, []);
 
   // Frame highlight flash
   const [frameHighlight, setFrameHighlight] = useState<FrameHighlight>(null);
@@ -39,6 +66,7 @@ export function useScanProcessing({ resetTimer }: UseScanProcessingParams) {
     return () => {
       if (frameHighlightTimer.current)
         clearTimeout(frameHighlightTimer.current);
+      if (resultExpiryTimer.current) clearTimeout(resultExpiryTimer.current);
     };
   }, []);
 
@@ -71,7 +99,7 @@ export function useScanProcessing({ resetTimer }: UseScanProcessingParams) {
   /** Dismiss the scan result card */
   const dismissResult = useCallback(() => {
     setScanResult(null);
-  }, []);
+  }, [setScanResult]);
 
   return {
     isProcessing,
@@ -79,6 +107,7 @@ export function useScanProcessing({ resetTimer }: UseScanProcessingParams) {
     isProcessingRef,
     scanResult,
     setScanResult,
+    expireResult,
     frameHighlight,
     flashFrame,
     isPaused,
