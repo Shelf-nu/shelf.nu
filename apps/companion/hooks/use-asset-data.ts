@@ -3,7 +3,7 @@ import { useFocusEffect } from "expo-router";
 import { api, type AssetDetail } from "@/lib/api";
 import { announce } from "@/lib/a11y";
 import { claimAssetLoad } from "@/lib/asset-load-claim";
-import { assetChangeVersion } from "@/lib/asset-refresh";
+import { assetChangeVersion, subscribeAssetChanged } from "@/lib/asset-refresh";
 
 interface UseAssetDataReturn {
   asset: AssetDetail | null;
@@ -57,6 +57,14 @@ export function useAssetData(
   // never replaces a newer one.
   const latestRequest = useRef(0);
 
+  // Whether an asset is on screen. A quiet failure may only stay quiet when
+  // there is something to keep showing. It follows the `asset` state rather
+  // than the loads, because callers also set the asset through `setAsset`.
+  const hasAsset = useRef(false);
+  useEffect(() => {
+    hasAsset.current = asset !== null;
+  }, [asset]);
+
   // The asset-change version this screen's data reflects (see
   // lib/asset-refresh.ts). Read before each fetch starts, so a change saved
   // while a request is in flight still triggers the next focus refetch.
@@ -75,7 +83,8 @@ export function useAssetData(
    * Every successful load marks the change version it started at as seen.
    *
    * @param quiet - On failure, keep the asset on screen instead of switching
-   *   to the error state
+   *   to the error state. With no asset loaded yet there is nothing to keep,
+   *   so the error state shows anyway.
    */
   const loadAsset = useCallback(
     async (quiet: boolean) => {
@@ -91,7 +100,7 @@ export function useAssetData(
       // Request cancelled (navigation): ignore
       if (!data && !fetchErr) return;
       if (fetchErr || !data) {
-        if (quiet) return;
+        if (quiet && hasAsset.current) return;
         setError(fetchErr || "Failed to load asset details");
         setAsset(null);
       } else {
@@ -118,22 +127,32 @@ export function useAssetData(
     fetchAsset().finally(() => setIsLoading(false));
   }, [assetId, fetchAsset, orgId]);
 
-  // Returning to the screen after another screen changed this asset (the
-  // edit form) refetches it in place. Quiet on failure: the asset on screen
-  // stays rather than being swapped for the error state, and the version is
-  // left unseen so the next focus tries again.
+  // While the screen is focused, a change another screen made to this asset
+  // (the edit form, adding a code) refetches it in place. Quiet on failure:
+  // the asset on screen stays rather than being swapped for the error state,
+  // and the version is left unseen so the next focus tries again. The check
+  // runs when focus arrives and again on every change marked while focused,
+  // which covers a save that finishes after the user has already come back.
   useFocusEffect(
     useCallback(() => {
       if (!orgId) return;
-      if (assetChangeVersion(assetId) === seenChangeVersion.current) return;
-      void loadAsset(true);
-      // loadAsset claims its request number before its first await, so this
-      // is the number of the refetch just started.
-      const request = latestRequest.current;
-      // Leaving the screen, or a workspace switch, drops this refetch if it
+      // The number of the quiet refetch this focus started, if any.
+      let quietRequest: number | null = null;
+      const refetchIfChanged = () => {
+        if (assetChangeVersion(assetId) === seenChangeVersion.current) return;
+        void loadAsset(true);
+        // loadAsset claims its request number before its first await.
+        quietRequest = latestRequest.current;
+      };
+      refetchIfChanged();
+      const unsubscribe = subscribeAssetChanged(assetId, refetchIfChanged);
+      // Leaving the screen, or a workspace switch, drops that refetch if it
       // is still the newest request; the version stays unseen for next time.
       return () => {
-        if (latestRequest.current === request) latestRequest.current += 1;
+        unsubscribe();
+        if (quietRequest !== null && latestRequest.current === quietRequest) {
+          latestRequest.current += 1;
+        }
       };
     }, [assetId, orgId, loadAsset])
   );

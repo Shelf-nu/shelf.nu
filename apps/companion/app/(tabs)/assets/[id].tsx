@@ -74,6 +74,7 @@ import { ReportProblemSheet } from "@/components/asset-detail/report-problem-she
 import { isUnconfirmedReport, reportProblemEntry } from "@/lib/problem-report";
 import { NotesSection } from "@/components/asset-detail/notes-section";
 import { CodeSection } from "@/components/shared/code-section";
+import { addCodeAccess } from "@/lib/add-barcode";
 import { CustomFieldsSection } from "@/components/asset-detail/custom-fields-section";
 import { AssetBookingsSection } from "@/components/asset-detail/asset-bookings-section";
 import { InfoRow } from "@/components/shared/info-row";
@@ -529,6 +530,28 @@ export default function AssetDetailScreen() {
       ]);
     }
   };
+
+  // The code section's "Add code" button. Same rule as `canUpdateLiveAsset`
+  // below (update permission on an asset that is not archived), computed
+  // here because a hook cannot follow the early returns. Memoized so the
+  // memoized CodeSection keeps one prop object between renders.
+  const addCodeAssetId = asset?.id;
+  const addCodeAssetName = asset?.title ?? "";
+  const addAccess = addCodeAccess({
+    canUpdate: !!asset && canUpdateAsset && !isArchivedAsset(asset),
+    barcodesEnabled: Boolean(currentOrg?.barcodesEnabled),
+  });
+  const addCode = useMemo(() => {
+    if (addAccess === "hidden" || !addCodeAssetId) return undefined;
+    return {
+      access: addAccess,
+      onPress: () =>
+        assetNavigation.openAddBarcode(
+          { assetId: addCodeAssetId },
+          addCodeAssetName
+        ),
+    };
+  }, [addAccess, addCodeAssetId, addCodeAssetName, assetNavigation]);
 
   // ── Render ──────────────────────────────────────────
 
@@ -1200,6 +1223,7 @@ export default function AssetDetailScreen() {
             displayCode={asset.displayCode}
             barcodes={asset.barcodes}
             qrCodes={asset.qrCodes}
+            addCode={addCode}
           />
 
           {/* ── Custom Fields ──────────────────────────── */}

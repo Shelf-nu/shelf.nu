@@ -2,6 +2,7 @@ import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { useRouter } from "expo-router";
 import { pushIntoTab } from "./navigation";
 import {
+  addBarcodeHref,
   assetDetailHref,
   assetEditHref,
   kitDetailHref,
@@ -48,8 +49,8 @@ export function AssetHostStackProvider({
  * stack each call pushes the Audits-mounted route instead, so nothing lands
  * on the Assets tab's stack.
  *
- * @returns `openAsset`, `openEdit` and `openKit`, stable while the stack and
- *   router are
+ * @returns `openAsset`, `openEdit`, `openKit` and `openAddBarcode`, stable
+ *   while the stack and router are
  */
 export function useAssetScreenNavigation() {
   const stack = useContext(AssetHostStackContext);
@@ -86,6 +87,18 @@ export function useAssetScreenNavigation() {
        */
       openKit: (kitId: string) => {
         router.push(kitDetailHref(stack, kitId));
+      },
+      /**
+       * Opens the add-code screen for an asset or a kit.
+       *
+       * @param target - The asset or the kit to add a code to
+       * @param name - The record's name, shown in the screen's heading
+       */
+      openAddBarcode: (
+        target: { assetId: string } | { kitId: string },
+        name: string
+      ) => {
+        router.push(addBarcodeHref(stack, target, name));
       },
     }),
     [stack, router]

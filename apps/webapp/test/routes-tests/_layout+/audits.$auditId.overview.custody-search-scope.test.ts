@@ -5,7 +5,8 @@
  * The audit's asset list searches through the shared asset search, which also
  * matches a custodian's name. The loader hands it the viewer's own custody
  * reach, so a member who sees only their own custody cannot find an asset by
- * someone else's name.
+ * someone else's name. The list is read only after the assignment gate, so a
+ * member refused the audit learns nothing from how its asset search answers.
  *
  * @see {@link file://./../../../app/routes/_layout+/audits.$auditId.overview.tsx}
  */
@@ -24,6 +25,7 @@ vi.mock("~/utils/roles.server", () => ({
 
 const mocks = vi.hoisted(() => ({
   getAssetsForAuditSession: vi.fn(),
+  requireAuditAssigneeForScopedViewer: vi.fn(),
 }));
 // why: the audit reads hit the database. The asset list is the sink under
 // test; the session only has to exist for the loader to finish.
@@ -32,7 +34,6 @@ vi.mock("~/modules/audit/service.server", () => ({
   getAuditSessionDetails: vi.fn().mockResolvedValue({
     session: { name: "ZZ Test audit", createdById: "user-1", status: "ACTIVE" },
   }),
-  requireAuditAssigneeForScopedViewer: vi.fn(),
   requireAuditAssignee: vi.fn(),
 }));
 // why: the findings queries hit the database and are not what is tested here.
@@ -81,5 +82,24 @@ describe("audit overview loader: custody search scope", () => {
     const args = await loadAs(OrganizationRoles.BASE, "user-2");
 
     expect(args.custodySearchScope).toEqual({ userId: "user-2" });
+  });
+});
+
+describe("audit overview loader: assignment gate", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.getAssetsForAuditSession.mockResolvedValue({ items: [] });
+  });
+
+  it("does not read the audit's assets for a member the audit refuses", async () => {
+    mocks.requireAuditAssigneeForScopedViewer.mockImplementationOnce(() => {
+      throw new Error("not assigned");
+    });
+
+    await expect(
+      loadAs(OrganizationRoles.BASE, "user-2")
+    ).rejects.toBeDefined();
+
+    expect(mocks.getAssetsForAuditSession).not.toHaveBeenCalled();
   });
 });

@@ -1,0 +1,23 @@
+{
+  "name": "@shelf/barcodes",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Pure, dependency-free barcode value rules (types, length limits, validation, normalization, warnings) shared by the webapp and the companion app so both accept the same barcode values.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --import tsx --test"
+  },
+  "devDependencies": {
+    "@shelf/typescript-config": "workspace:*",
+    "@types/node": "^24.19.2",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.2"
+  }
+}
