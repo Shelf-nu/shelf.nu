@@ -99,6 +99,11 @@ const CALLERS: Record<string, CallerEntry> = {
     assetLock: "lockAssetRowsForQuantityUpdate",
     bookingLock: "lockForKitSliceRemoval",
   },
+  "modules/asset-import/chunk-writer.server.ts#writeImportChunk": {
+    writesBookingDispositions: false,
+    lock: "none needed: the imported assets are created in the same transaction (INITIAL stock)",
+    mustCall: [],
+  },
   "modules/asset/service.server.ts#createAsset": {
     writesBookingDispositions: false,
     lock: "none needed: the asset is created in the same transaction (INITIAL stock)",
@@ -181,14 +186,19 @@ const DIRECT_LOG_WRITE = /\.consumptionLog\s*\.\s*create(?:Many)?\s*\(/;
 
 /**
  * The only files that write `ConsumptionLog` rows through the client: the two
- * writers themselves, and the booking service's slice naming before a slice
+ * writers themselves, the booking service's slice naming before a slice
  * is removed (`nameUntaggedRecordsBeforeRemoval`). That one writes no new
  * movement: it splits an existing log into parts that keep its time, author
  * and totals. It runs under the removal's booking lock and only for LEGACY
- * groups, whose logs carry no shares to split with them. Every other path
- * goes through the two writers, so the inventory above sees it.
+ * groups, whose logs carry no shares to split with them. Asset create and
+ * the import chunk writer also write directly: the custody check-out log of
+ * an asset created in someone's custody (`custodyOnCreateRecords`), which
+ * names no booking. Every other path goes through the two writers, so the
+ * inventory above sees it.
  */
 const DIRECT_LOG_WRITERS = [
+  "modules/asset-import/chunk-writer.server.ts",
+  "modules/asset/service.server.ts",
   "modules/booking/service.server.ts",
   "modules/consumption-log/service.server.ts",
   "modules/consumption-log/stock-ledger.server.ts",
