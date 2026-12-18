@@ -75,10 +75,13 @@ const dbMocks = vi.hoisted(() => ({
 vi.mock("~/database/db.server", () => {
   const db = {
     asset: {
-      // why: the fake ignores `where`, so the out-of-service guard's read is
-      // answered apart: none of these fixtures is out of service.
-      findMany: (args?: { where?: { outOfServiceAt?: unknown } }) =>
-        args?.where?.outOfServiceAt
+      // why: the fake ignores `where`, so two guard reads are answered apart:
+      // none of these fixtures is out of service, and none stopped being
+      // AVAILABLE before the row lock (`status: { not: AVAILABLE }`).
+      findMany: (args?: {
+        where?: { outOfServiceAt?: unknown; status?: unknown };
+      }) =>
+        args?.where?.outOfServiceAt || args?.where?.status
           ? Promise.resolve([])
           : dbMocks.assetFindMany(args),
       updateMany: dbMocks.assetUpdateMany,
