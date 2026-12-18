@@ -118,6 +118,7 @@ export default {
           { text: "Select All Pattern", link: "/select-all-pattern" },
           { text: "Utility Hooks", link: "/hooks" },
           { text: "Roles & Permissions", link: "/roles-and-permissions" },
+          { text: "Out of Service", link: "/out-of-service" },
           {
             text: "Scanner Drawer Development",
             link: "/scanner-drawer-development",
