@@ -141,10 +141,15 @@ Pass the mode through to every `sentry-issue-fixer` you dispatch.
   (the number in its `sentry.io/issues/<number>` URL). A search hit is only a
   candidate: GitHub also matches PR comments. Read its body
   (`gh pr view <n> --json body,mergedAt`) and require the exact line
-  `Sentry issue <numeric id>`. Then compare the issue's last event with the
-  release that shipped the PR: an event after that release is a regression,
-  so classify it on its merits instead. Only a verified PR with no later
-  event is the evidence for "already fixed": resolve it and name that PR.
+  `Sentry issue <numeric id>`. The instance deploys on its own schedule, so
+  next confirm it runs the fix: one of its own events (from any issue in its
+  project) must report a `release` that contains the PR's merge commit. Until
+  then, leave the issue unresolved and list it in the digest as "fix merged,
+  waiting for the instance to deploy". Once it runs the fix, an event from a
+  release that contains the fix is a regression, so classify it on its
+  merits. Only a verified PR, deployed to the instance, with no event from a
+  release that contains it is the evidence for "already fixed": resolve it
+  and name that PR.
 - If an event's payload leaks raw `additionalData`, flag it for a human — but
   record only a REDACTED summary. NEVER copy raw request data, stack locals, user
   identifiers, or secret-shaped values into the digest or a resolution `reason`
