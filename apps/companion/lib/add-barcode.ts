@@ -39,9 +39,18 @@ export function addCodeAccess(args: {
   return args.barcodesEnabled ? "enabled" : "disabled";
 }
 
-/** Note shown beside a disabled add-code entry point. */
-export const NO_ADDON_NOTE =
-  "Needs the Alternative Barcodes add-on. Ask your workspace owner.";
+/**
+ * Note shown beside a disabled add-code entry point.
+ *
+ * @param ownsWorkspace - Whether the member owns the workspace. Only the
+ *   owner can turn the add-on on, so everyone else is pointed at the owner.
+ * @returns The note for that member
+ */
+export function noAddonNote(ownsWorkspace: boolean): string {
+  return ownsWorkspace
+    ? "Needs the Alternative Barcodes add-on. Turn it on in Shelf on the web."
+    : "Needs the Alternative Barcodes add-on. Ask your workspace owner.";
+}
 
 /**
  * Message for a value that cannot be added because it is a Shelf QR link.
@@ -205,6 +214,27 @@ export function addBarcodeErrorText(
 ): string {
   if (status === 404) return UNSUPPORTED_SERVER_ERROR;
   return error || GENERIC_ADD_ERROR;
+}
+
+/**
+ * Title and body of the alert for an add that failed after the person left
+ * the add-code screen. The screen's own error line is no longer visible
+ * there, so the alert names the record the code was meant for.
+ *
+ * @param name - The asset's or kit's name; empty when it has none
+ * @param message - The failure text, from {@link addBarcodeErrorText}
+ * @returns The alert's title and body
+ */
+export function addFailedAfterLeavingAlert(
+  name: string | undefined,
+  message: string
+): { title: string; body: string } {
+  return {
+    title: "Code not added",
+    // `||`, not `??`: the detail screens pass an empty name when the record
+    // has no title.
+    body: `The code was not added to ${name || "the record"}. ${message}`,
+  };
 }
 
 /** State of the add-code screen. */

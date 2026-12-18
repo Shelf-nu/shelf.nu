@@ -17,6 +17,8 @@ import {
   addBarcodeErrorText,
   addBarcodeReducer,
   addCodeAccess,
+  addFailedAfterLeavingAlert,
+  noAddonNote,
   barcodeTypeFromCamera,
   checkTypedCode,
   initialAddBarcodeState,
@@ -167,6 +169,31 @@ test("addBarcodeErrorText explains a 404, passes server text and falls back", ()
   assert.equal(
     addBarcodeErrorText(undefined, null),
     "Could not add the code. Try again."
+  );
+});
+
+test("noAddonNote points everyone but the owner at the owner", () => {
+  assert.equal(
+    noAddonNote(false),
+    "Needs the Alternative Barcodes add-on. Ask your workspace owner."
+  );
+  assert.equal(
+    noAddonNote(true),
+    "Needs the Alternative Barcodes add-on. Turn it on in Shelf on the web."
+  );
+});
+
+test("addFailedAfterLeavingAlert names the record and keeps the failure text", () => {
+  assert.deepEqual(
+    addFailedAfterLeavingAlert("ZZ Test Camera", "Request timed out."),
+    {
+      title: "Code not added",
+      body: "The code was not added to ZZ Test Camera. Request timed out.",
+    }
+  );
+  assert.equal(
+    addFailedAfterLeavingAlert("", "Request timed out.").body,
+    "The code was not added to the record. Request timed out."
   );
 });
 

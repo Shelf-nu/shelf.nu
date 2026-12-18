@@ -21,6 +21,7 @@ import { checkTypedCode } from "@/lib/add-barcode";
 import { fontSize, spacing, borderRadius } from "@/lib/constants";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
+import { useKeyboardVisible } from "@/hooks/use-keyboard-visible";
 import { AddButton, TYPE_LABELS, type AddBarcodeTabProps } from "./shared";
 
 /** Props of {@link InputCodeTab}. */
@@ -44,6 +45,10 @@ export function InputCodeTab({
 }: InputCodeTabProps) {
   const styles = useStyles();
   const { colors } = useTheme();
+  // The bar's deep bottom padding clears the home indicator. With the
+  // keyboard up the bar sits on the keyboard, and that padding would only
+  // push the buttons up over the value field.
+  const keyboardVisible = useKeyboardVisible();
 
   // Checked as the person types, with the same rules the server applies.
   const check = useMemo(
@@ -149,7 +154,12 @@ export function InputCodeTab({
         {submitError}
       </ScrollView>
 
-      <View style={styles.bottomBar}>
+      <View
+        style={[
+          styles.bottomBar,
+          keyboardVisible && styles.bottomBarOnKeyboard,
+        ]}
+      >
         <TouchableOpacity
           style={[
             styles.cancelButton,
@@ -250,6 +260,9 @@ const useStyles = createStyles((colors, shadows) => ({
     borderTopWidth: 1,
     borderTopColor: colors.border,
     gap: spacing.md,
+  },
+  bottomBarOnKeyboard: {
+    paddingBottom: spacing.md,
     ...shadows.lg,
   },
   cancelButton: {

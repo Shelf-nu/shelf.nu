@@ -34,7 +34,8 @@ import { createStyles } from "@/lib/create-styles";
 import { useTheme } from "@/lib/theme-context";
 import { fontSize, spacing, borderRadius } from "@/lib/constants";
 import { getApiBaseUrl } from "@/lib/api";
-import { NO_ADDON_NOTE } from "@/lib/add-barcode";
+import { noAddonNote } from "@/lib/add-barcode";
+import { useRoleAccess } from "@/hooks/use-role-access";
 
 // Lazy-loaded, mirroring the QR library: neither renderer belongs in the
 // initial bundle for screens that show no codes.
@@ -173,6 +174,7 @@ export const CodeSection = memo(function CodeSection({
 }: CodeSectionProps) {
   const styles = useCodeStyles();
   const { colors } = useTheme();
+  const { ownsWorkspace } = useRoleAccess();
 
   // Every decision about WHICH code shows and how the section is worded lives
   // in `buildCodeSelection`, which is pure and unit-tested; this component only
@@ -191,6 +193,9 @@ export const CodeSection = memo(function CodeSection({
   if (!selected && !addCode) return null;
 
   const addDisabled = addCode?.access === "disabled";
+  // The owner is the one who can turn the add-on on, so their note does not
+  // send them to "the owner".
+  const addDisabledNote = noAddonNote(ownsWorkspace);
   const addCodeButton = addCode ? (
     <View style={styles.addCodeBlock}>
       <Pressable
@@ -199,7 +204,7 @@ export const CodeSection = memo(function CodeSection({
         accessibilityRole="button"
         accessibilityLabel="Add code"
         accessibilityState={{ disabled: addDisabled }}
-        accessibilityHint={addDisabled ? NO_ADDON_NOTE : undefined}
+        accessibilityHint={addDisabled ? addDisabledNote : undefined}
         style={({ pressed }) => [
           styles.addCodeButton,
           addDisabled && styles.addCodeButtonDisabled,
@@ -210,7 +215,7 @@ export const CodeSection = memo(function CodeSection({
         <Text style={styles.addCodeText}>Add code</Text>
       </Pressable>
       {addDisabled ? (
-        <Text style={styles.codeNoteText}>{NO_ADDON_NOTE}</Text>
+        <Text style={styles.codeNoteText}>{addDisabledNote}</Text>
       ) : null}
     </View>
   ) : null;

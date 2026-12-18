@@ -69,8 +69,6 @@ export async function action({ request }: ActionFunctionArgs) {
     userId = user.id;
     const organizationId = await requireOrganizationAccess(request, user.id);
 
-    await enforceUserRateLimit(user.id, "write");
-
     // Parsed before the permission check: the target decides the entity.
     const { barcodeType, barcodeValue, assetId, kitId } = await parseMobileBody(
       AddBarcodeSchema,
@@ -98,6 +96,10 @@ export async function action({ request }: ActionFunctionArgs) {
         action: PermissionAction.update,
       });
     }
+
+    // After the permission check, so a request that was never allowed does
+    // not use up the member's write budget.
+    await enforceUserRateLimit(user.id, "write");
 
     // The helper scopes the asset or kit to `organizationId` itself.
     const barcode = await addBarcodeToItem({

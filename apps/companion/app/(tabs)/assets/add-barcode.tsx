@@ -22,8 +22,16 @@
  * @see {@link file://./../../../components/add-barcode/input-code-tab.tsx} input tab
  * @see {@link file://./../../../components/add-barcode/scan-code-tab.tsx} scan tab
  */
-import { useCallback, useMemo, useReducer, useRef, useState } from "react";
 import {
+  useCallback,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type ComponentRef,
+} from "react";
+import {
+  Alert,
   View,
   Text,
   TouchableOpacity,
@@ -42,6 +50,7 @@ import { api, type AddBarcodeTarget, type BarcodeSymbology } from "@/lib/api";
 import {
   addBarcodeErrorText,
   addBarcodeReducer,
+  addFailedAfterLeavingAlert,
   initialAddBarcodeState,
   type AddBarcodeAction,
   type AddBarcodeState,
@@ -108,6 +117,20 @@ function AddBarcodeContent() {
   const [openedInOrgId] = useState(() => currentOrg?.id);
   const originOrgId = openedInOrgId ?? currentOrg?.id;
 
+  // How far the screen's top edge sits below the top of the window (status
+  // bar plus navigation header), which is the offset KeyboardAvoidingView
+  // needs to line the content up with the keyboard. Read from the heading
+  // block, the first thing on the screen. Measured, because the
+  // header's height differs between devices; the starting value fits a
+  // phone with a notch until the first layout reports the real one.
+  const containerRef = useRef<ComponentRef<typeof View>>(null);
+  const [keyboardOffset, setKeyboardOffset] = useState(100);
+  const measureKeyboardOffset = useCallback(() => {
+    containerRef.current?.measureInWindow((_x: number, y: number) => {
+      if (Number.isFinite(y) && y > 0) setKeyboardOffset(y);
+    });
+  }, []);
+
   // Guards the request itself: two taps can land before the reducer's
   // `submitting` reaches this closure. Stays set after a success, because
   // the screen is leaving.
@@ -132,6 +155,8 @@ function AddBarcodeContent() {
    * Only the haptic and `router.back()` wait for focus: a `router.back()`
    * from a screen that is not on top pops whatever is. A success while not
    * focused dispatches `submitted`, and the focus effect above goes back.
+   * A failure while not focused has no visible error line to land in, so it
+   * is also shown as an alert over whatever screen the person is on.
    *
    * @param barcodeType - The stored type to add
    * @param value - The normalized value to add
@@ -152,13 +177,14 @@ function AddBarcodeContent() {
 
       if (!data) {
         inFlightRef.current = false;
+        const message = addBarcodeErrorText(status, error);
         if (stillHere) {
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        } else {
+          const alert = addFailedAfterLeavingAlert(name, message);
+          Alert.alert(alert.title, alert.body);
         }
-        dispatch({
-          type: "submit_failed",
-          message: addBarcodeErrorText(status, error),
-        });
+        dispatch({ type: "submit_failed", message });
         return;
       }
 
@@ -196,9 +222,13 @@ function AddBarcodeContent() {
     <KeyboardAvoidingView
       style={styles.container}
       behavior={Platform.OS === "ios" ? "padding" : "height"}
-      keyboardVerticalOffset={100}
+      keyboardVerticalOffset={keyboardOffset}
     >
-      <View style={styles.header}>
+      <View
+        ref={containerRef}
+        onLayout={measureKeyboardOffset}
+        style={styles.header}
+      >
         <Text style={styles.heading} accessibilityRole="header">
           Add code to &quot;{name || ""}&quot;
         </Text>

@@ -25,6 +25,7 @@ import {
 } from "~/utils/permissions/permission.data";
 
 import { action } from "~/routes/api+/mobile+/barcodes.add";
+import { enforceUserRateLimit } from "~/utils/rate-limit.server";
 
 // why: token auth, workspace access and the permission lookup need Supabase
 // and the database; this file pins what the route asks of them.
@@ -210,6 +211,40 @@ describe("POST /api/mobile/barcodes/add", () => {
 
     expect(response.init?.status).toBe(403);
     expect(addBarcodeToItem).not.toHaveBeenCalled();
+  });
+
+  it("counts an add against the write budget only once it is allowed", async () => {
+    vi.mocked(requireMobilePermission).mockRejectedValueOnce(
+      new ShelfError({
+        cause: null,
+        message: "You do not have permission",
+        label: "Permission",
+        status: 403,
+      })
+    );
+    await post({ barcodeType: "Code128", barcodeValue: "ABC", assetId: "a1" });
+    expect(enforceUserRateLimit).not.toHaveBeenCalled();
+
+    // An invalid body never reaches the permission check either.
+    await post({ barcodeType: "Code128", barcodeValue: "ABC" });
+    expect(enforceUserRateLimit).not.toHaveBeenCalled();
+
+    vi.mocked(addBarcodeToItem).mockResolvedValueOnce({
+      id: "b1",
+      type: "Code128",
+      value: "ABC-1234",
+      organizationId: "org-1",
+      assetId: "a1",
+      kitId: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    await post({
+      barcodeType: "Code128",
+      barcodeValue: "ABC-1234",
+      assetId: "a1",
+    });
+    expect(enforceUserRateLimit).toHaveBeenCalledWith("user-1", "write");
   });
 
   it("answers a failed sign-in check with 401 and never adds", async () => {
