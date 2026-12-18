@@ -1174,12 +1174,13 @@ describe("a reservation judges what the booking holds when it locks it", () => {
     expect(committedWrites(fake)).toEqual([]);
   });
 
-  it("fulfil-and-check-out locks a slice added after its read in its first asset pass", async () => {
+  it("fulfil-and-check-out locks a slice added after its read in its first asset pass, then refuses it", async () => {
     // The fulfil reads the reservation empty (its `findUniqueOrThrow`); the
     // drill is added before its transaction locks the booking. The
     // departures are read under the booking lock, so the drill's row is
-    // locked with the others, in the one sorted pass, before anything is
-    // written.
+    // locked with the others, in the one sorted pass. The guards before the
+    // transaction never judged the drill, so the check-out is then refused
+    // with nothing written.
     resetBookingWorld(fake, {
       status: "RESERVED",
       assets: [drill(false), saw],
@@ -1218,7 +1219,12 @@ describe("a reservation judges what the booking holds when it locks it", () => {
       })
     );
 
-    expect(error).toBeNull();
+    expect(error).toMatchObject({
+      status: 400,
+      message:
+        "The booking changed while you were checking it out. Reload it and try again.",
+    });
+    expect(committedWrites(fake)).toEqual([]);
     const firstAssetLock = fake.log.find(
       (call, index) =>
         call.model === "$raw" &&

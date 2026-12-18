@@ -26,6 +26,7 @@ import { useRoleAccess } from "~/hooks/use-role-access";
 import { useTrackedFormRef } from "~/hooks/use-unsaved-changes";
 import { useWorkingHours } from "~/hooks/use-working-hours";
 import { isReservationExpired } from "~/modules/booking/helpers";
+import { hasItemsToCheckOut as bookingHasItemsToCheckOut } from "~/modules/booking/items-to-check-out";
 import { outOfServiceBookingReason } from "~/modules/booking/unavailable-assets";
 import type { UnavailableAssetRow } from "~/modules/booking/unavailable-assets";
 import type {
@@ -256,6 +257,7 @@ function EditBookingFormInner({
     currentOrganization,
     booking: loaderBooking,
     lifecycleProgress,
+    itemsLeftToCheckOut,
     checkoutSourceQuestions,
     requestVersion,
   } = useLoaderData<BookingPageLoaderData>();
@@ -272,10 +274,13 @@ function EditBookingFormInner({
     loaderBooking.modelRequests
   ).length;
 
-  // Progressive checkout is only offered while there are still items that
-  // haven't been checked out yet (the Booked bucket). Once everything has been
-  // checked out, hide the "Scan to check out" entry point.
-  const hasItemsToCheckOut = (lifecycleProgress?.bookedCount ?? 0) > 0;
+  // Progressive checkout is only offered while something is still to go out:
+  // an item that has not left at all, or what "Check out remaining" would
+  // still send (the bookings list's rule). Otherwise hide the actions.
+  const hasItemsToCheckOut = bookingHasItemsToCheckOut({
+    bookedCount: lifecycleProgress?.bookedCount ?? 0,
+    itemsLeftToCheckOut,
+  });
 
   /**
    * Approval: while a reservation request is pending, the checkout controls

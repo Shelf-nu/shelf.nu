@@ -20,6 +20,11 @@ import {
 } from "~/modules/asset/custody-source.server";
 import { ASSET_MODEL_IMAGE_SELECT } from "~/modules/asset/image-select";
 import { ASSET_SORTING_OPTIONS } from "~/modules/asset/sort-options";
+import {
+  bookingsChangedDuringDelete,
+  evacuateLocationsForDelete,
+  isLocationSourceFkViolation,
+} from "~/modules/booking/sources/location-delete.server";
 import { lockAssetsForQuantityUpdate } from "~/modules/consumption-log/quantity-lock.server";
 import {
   readStockStates,
@@ -1099,14 +1104,18 @@ export async function assertLocationDeleteConfirmed({
 /**
  * Deletes a location, its legacy `Image` row, and its stored image files.
  *
- * The location and its `Image` row are deleted in one transaction. The image
- * and thumbnail files are removed after it commits, see
- * {@link safeRemoveImageFilesOfLocations}.
+ * Booking source rows at the location are moved away first, in the same
+ * transaction ({@link evacuateLocationsForDelete}): a location with source
+ * rows cannot be deleted. The location and its `Image` row are deleted in
+ * that transaction too. The image and thumbnail files are removed after it
+ * commits, see {@link safeRemoveImageFilesOfLocations}.
  *
  * @param id - ID of the location to delete
  * @param organizationId - Organization the location must belong to
  * @returns The deleted location
- * @throws {ShelfError} When the database delete fails
+ * @throws {ShelfError} 409 when bookings at the location changed mid-delete,
+ *   including a source row added after the evacuation (retry), or when the
+ *   database delete fails
  */
 export async function deleteLocation({
   id,
@@ -1118,6 +1127,11 @@ export async function deleteLocation({
      * location is gone. Its URLs cannot be read back after the row is deleted.
      */
     const location = await db.$transaction(async (tx) => {
+      await evacuateLocationsForDelete(tx, {
+        organizationId,
+        locationIds: [id],
+      });
+
       const deleted = await tx.location.delete({
         where: { id, organizationId },
       });
@@ -1135,6 +1149,17 @@ export async function deleteLocation({
 
     return location;
   } catch (cause) {
+    // A source row added at the location after the evacuation makes the
+    // delete hit its foreign key: the same mid-delete change, so a retry.
+    if (isLocationSourceFkViolation(cause)) {
+      throw bookingsChangedDuringDelete(
+        { organizationId, locationIds: [id] },
+        cause
+      );
+    }
+    // A mid-delete booking change (409) keeps its own message.
+    rethrowIfClientError(cause);
+
     throw new ShelfError({
       cause,
       message: "Something went wrong while deleting the location",
@@ -1444,7 +1469,8 @@ export async function createLocationsIfNotExists({
  * @param locationIds - IDs to delete, or `ALL_SELECTED_KEY` for every location
  *   in the organization
  * @param organizationId - Organization the locations must belong to
- * @throws {ShelfError} When the database delete fails
+ * @throws {ShelfError} 409 when bookings at the locations changed mid-delete
+ *   (retry), or when the database delete fails
  */
 export async function bulkDeleteLocations({
   locationIds,
@@ -1486,6 +1512,16 @@ export async function bulkDeleteLocations({
     });
 
     await db.$transaction(async (tx) => {
+      /**
+       * Booking source rows at these locations move away first: a location
+       * with source rows cannot be deleted. Every row at every location is
+       * planned together, so each target is written once.
+       */
+      await evacuateLocationsForDelete(tx, {
+        organizationId,
+        locationIds: locations.map((location) => location.id),
+      });
+
       /** Deleting all locations */
       await tx.location.deleteMany({
         // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: ids come from `locations` fetched above with `organizationId` in the where clause, so they are already org-proven before this delete
@@ -1516,7 +1552,13 @@ export async function bulkDeleteLocations({
      */
     void safeRemoveImageFilesOfLocations(locations);
   } catch (cause) {
-    // A refused confirmation carries the count to type in its additionalData.
+    // A source row added at a location after the evacuation makes the delete
+    // hit its foreign key: bookings changed mid-delete, so a retry.
+    if (isLocationSourceFkViolation(cause)) {
+      throw bookingsChangedDuringDelete({ organizationId, locationIds }, cause);
+    }
+    // A refused confirmation carries the count to type in its additionalData,
+    // and a mid-delete booking change (409) keeps its own message.
     rethrowIfClientError(cause);
 
     throw new ShelfError({
@@ -2478,7 +2520,8 @@ export async function updateLocationAssets({
       );
       const custodyBefore = await loadCustodySourcesForAssets(
         tx,
-        lockedPools.map((pool) => ({ id: pool.id, total: pool.quantity ?? 0 }))
+        lockedPools.map((pool) => ({ id: pool.id, total: pool.quantity ?? 0 })),
+        { organizationId }
       );
       /** The pools' stock before the writes, for the ledger's MOVE rows. */
       const stockBefore = await readStockStates(tx, {
@@ -2638,6 +2681,7 @@ export async function updateLocationAssets({
        */
       rehomes.push(
         ...(await rehomeCustodyForPlacementChanges(tx, {
+          organizationId,
           before: custodyBefore,
           totals: poolTotals,
           destinationFor: (assetId) =>

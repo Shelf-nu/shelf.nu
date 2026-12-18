@@ -205,6 +205,7 @@ function renderForm({
   outOfServiceAssets = [],
   unavailableAssets = [],
   bookedCount = 0,
+  itemsLeftToCheckOut = false,
   modelRequests = [],
 }: {
   status: BookingStatus;
@@ -212,6 +213,7 @@ function renderForm({
   outOfServiceAssets?: UnavailableAssetRow[];
   unavailableAssets?: UnavailableAssetRow[];
   bookedCount?: number;
+  itemsLeftToCheckOut?: boolean;
   modelRequests?: (typeof OUTSTANDING_MODEL_REQUEST)[];
 }) {
   const from = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
@@ -231,6 +233,7 @@ function renderForm({
       custodianTeamMember: null,
     },
     lifecycleProgress: { bookedCount },
+    itemsLeftToCheckOut,
     checkoutSourceQuestions: [],
     requestVersion: 1,
   });
@@ -362,6 +365,29 @@ describe("EditBookingForm: out-of-service assets", () => {
     expect(
       screen.getByTestId("check-out-remaining-reason")
     ).toBeEmptyDOMElement();
+  });
+
+  it("offers Check out remaining on an ongoing booking with nothing Booked while units are still to go", () => {
+    // A pool sent out in part sits in Partial, not Booked: the server rule
+    // (the bookings list's) decides whether anything is left to send.
+    renderForm({
+      status: BookingStatus.ONGOING,
+      bookedCount: 0,
+      itemsLeftToCheckOut: true,
+    });
+    expect(
+      screen.getByTestId("check-out-remaining-reason")
+    ).toBeInTheDocument();
+    cleanup();
+
+    renderForm({
+      status: BookingStatus.ONGOING,
+      bookedCount: 0,
+      itemsLeftToCheckOut: false,
+    });
+    expect(
+      screen.queryByTestId("check-out-remaining-reason")
+    ).not.toBeInTheDocument();
   });
 
   describe("a reservation with model units still to assign, which checks out through the fulfil scanner", () => {
