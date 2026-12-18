@@ -2,14 +2,15 @@
  * Tests for the Supabase MFA service: which factors count as verified, what a
  * code check returns (the new session, `null` for a wrong or expired code, a
  * thrown error for anything else), that enrollment first clears abandoned
- * factors, and that the visitor IP reaches every session-carrying client.
+ * factors through the user's own session, that a full reset ends every
+ * session of the user, and that the visitor IP reaches every session-carrying
+ * client.
  *
  * @see {@link file://./factors.server.ts}
  */
 import { AuthApiError } from "@supabase/supabase-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  discardUnverifiedFactors,
   hasVerifiedFactor,
   listVerifiedFactors,
   removeAllFactors,
@@ -27,8 +28,15 @@ const supabaseMocks = vi.hoisted(() => ({
     enroll: vi.fn(),
     challengeAndVerify: vi.fn(),
     unenroll: vi.fn(),
+    listFactors: vi.fn(),
   },
 }));
+
+// why: ending every session of a user is raw SQL against GoTrue's auth
+// schema; the spy records the call (and its bound user id) instead of running
+// it. `endAllSessionsForUser` itself stays real.
+const dbMocks = vi.hoisted(() => ({ $executeRaw: vi.fn() }));
+vi.mock("~/database/db.server", () => ({ db: dbMocks }));
 
 // why: the session-carrying client restores a session over the network; the
 // tests control the (possibly rotated) Supabase session it hands back.
@@ -140,7 +148,24 @@ beforeEach(() => {
     data: { id: "factor-1" },
     error: null,
   });
+  supabaseMocks.userMfa.listFactors.mockResolvedValue({
+    data: { all: [], totp: [], phone: [], webauthn: [] },
+    error: null,
+  });
+  dbMocks.$executeRaw.mockResolvedValue(2);
 });
+
+/**
+ * Whether `endAllSessionsForUser` ran for the user: its SQL binds the user id.
+ *
+ * @param userId - The user whose sessions should have been ended
+ * @returns `true` when the raw delete ran with that user id bound
+ */
+function sessionsEndedFor(userId: string) {
+  return dbMocks.$executeRaw.mock.calls.some((call: unknown[]) =>
+    call.slice(1).includes(userId)
+  );
+}
 
 describe("listVerifiedFactors", () => {
   it("keeps only verified authenticator-app factors", async () => {
@@ -292,7 +317,6 @@ describe("verifyAnyFactorCode", () => {
 
     const result = await verifyAnyFactorCode({
       authSession: AUTH_SESSION,
-      userId: USER_ID,
       code: "123456",
       clientIp: CLIENT_IP,
     });
@@ -317,7 +341,6 @@ describe("verifyAnyFactorCode", () => {
     await expect(
       verifyAnyFactorCode({
         authSession: AUTH_SESSION,
-        userId: USER_ID,
         code: "000000",
       })
     ).resolves.toBeNull();
@@ -332,7 +355,6 @@ describe("verifyAnyFactorCode", () => {
     await expect(
       verifyAnyFactorCode({
         authSession: AUTH_SESSION,
-        userId: USER_ID,
         code: "000000",
       })
     ).resolves.toBeNull();
@@ -341,13 +363,16 @@ describe("verifyAnyFactorCode", () => {
 });
 
 describe("startEnrollment", () => {
-  it("discards abandoned factors first, then returns the SVG, secret and session", async () => {
-    supabaseMocks.adminMfa.listFactors.mockResolvedValue({
+  it("discards abandoned factors through the session, then returns the SVG, secret and session", async () => {
+    supabaseMocks.userMfa.listFactors.mockResolvedValue({
       data: {
-        factors: [
+        all: [
           factor({ id: "kept" }),
           factor({ id: "abandoned", status: "unverified" }),
         ],
+        totp: [factor({ id: "kept" })],
+        phone: [],
+        webauthn: [],
       },
       error: null,
     });
@@ -365,14 +390,15 @@ describe("startEnrollment", () => {
       secret: "SECRET",
       authSession: { ...AUTH_SESSION, accessToken: "access-rotated" },
     });
-    expect(supabaseMocks.adminMfa.deleteFactor).toHaveBeenCalledTimes(1);
-    expect(supabaseMocks.adminMfa.deleteFactor).toHaveBeenCalledWith({
-      id: "abandoned",
-      userId: USER_ID,
+    expect(supabaseMocks.userMfa.unenroll).toHaveBeenCalledTimes(1);
+    expect(supabaseMocks.userMfa.unenroll).toHaveBeenCalledWith({
+      factorId: "abandoned",
     });
     expect(
-      supabaseMocks.adminMfa.deleteFactor.mock.invocationCallOrder[0]
+      supabaseMocks.userMfa.unenroll.mock.invocationCallOrder[0]
     ).toBeLessThan(supabaseMocks.userMfa.enroll.mock.invocationCallOrder[0]);
+    expect(supabaseMocks.adminMfa.deleteFactor).not.toHaveBeenCalled();
+    expect(sessionsEndedFor(USER_ID)).toBe(false);
     expect(supabaseMocks.userMfa.enroll).toHaveBeenCalledWith({
       factorType: "totp",
       friendlyName: "Work phone",
@@ -380,6 +406,27 @@ describe("startEnrollment", () => {
     expect(getSupabaseForSession).toHaveBeenCalledWith(AUTH_SESSION, {
       clientIp: CLIENT_IP,
     });
+  });
+
+  it("does not enroll when an abandoned factor cannot be discarded", async () => {
+    supabaseMocks.userMfa.listFactors.mockResolvedValue({
+      data: {
+        all: [factor({ id: "abandoned", status: "unverified" })],
+        totp: [],
+        phone: [],
+        webauthn: [],
+      },
+      error: null,
+    });
+    supabaseMocks.userMfa.unenroll.mockResolvedValue({
+      data: null,
+      error: new AuthApiError("boom", 500, "unexpected_failure"),
+    });
+
+    await expect(
+      startEnrollment({ authSession: AUTH_SESSION, friendlyName: "Phone" })
+    ).rejects.toMatchObject({ name: "ShelfError", label: "Auth" });
+    expect(supabaseMocks.userMfa.enroll).not.toHaveBeenCalled();
   });
 
   it("throws a ShelfError when Supabase refuses the enrollment", async () => {
@@ -426,7 +473,7 @@ describe("removeFactor", () => {
 });
 
 describe("removeAllFactors", () => {
-  it("deletes every factor of the user, verified or not", async () => {
+  it("deletes every factor of the user, verified or not, then ends all their sessions", async () => {
     supabaseMocks.adminMfa.listFactors.mockResolvedValue({
       data: {
         factors: [
@@ -447,10 +494,34 @@ describe("removeAllFactors", () => {
       id: "b",
       userId: USER_ID,
     });
+    expect(sessionsEndedFor(USER_ID)).toBe(true);
+    expect(
+      supabaseMocks.adminMfa.deleteFactor.mock.invocationCallOrder[1]
+    ).toBeLessThan(dbMocks.$executeRaw.mock.invocationCallOrder[0]);
   });
 
-  it("throws a ShelfError when a delete fails", async () => {
-    supabaseMocks.adminMfa.deleteFactor.mockResolvedValue({
+  it("still ends all sessions, then throws, when a delete fails partway", async () => {
+    supabaseMocks.adminMfa.listFactors.mockResolvedValue({
+      data: { factors: [factor({ id: "a" }), factor({ id: "b" })] },
+      error: null,
+    });
+    supabaseMocks.adminMfa.deleteFactor
+      .mockResolvedValueOnce({ data: { id: "a" }, error: null })
+      .mockResolvedValueOnce({
+        data: null,
+        error: new AuthApiError("boom", 500, "unexpected_failure"),
+      });
+
+    await expect(removeAllFactors(USER_ID)).rejects.toMatchObject({
+      name: "ShelfError",
+      label: "Auth",
+      additionalData: { factorId: "b" },
+    });
+    expect(sessionsEndedFor(USER_ID)).toBe(true);
+  });
+
+  it("still ends all sessions, then throws, when the factors cannot be listed", async () => {
+    supabaseMocks.adminMfa.listFactors.mockResolvedValue({
       data: null,
       error: new AuthApiError("boom", 500, "unexpected_failure"),
     });
@@ -459,27 +530,15 @@ describe("removeAllFactors", () => {
       name: "ShelfError",
       label: "Auth",
     });
+    expect(sessionsEndedFor(USER_ID)).toBe(true);
   });
-});
 
-describe("discardUnverifiedFactors", () => {
-  it("deletes only unverified factors", async () => {
-    supabaseMocks.adminMfa.listFactors.mockResolvedValue({
-      data: {
-        factors: [
-          factor({ id: "a" }),
-          factor({ id: "b", status: "unverified" }),
-        ],
-      },
-      error: null,
-    });
+  it("throws when the sessions cannot be ended", async () => {
+    dbMocks.$executeRaw.mockRejectedValue(new Error("db down"));
 
-    await discardUnverifiedFactors(USER_ID);
-
-    expect(supabaseMocks.adminMfa.deleteFactor).toHaveBeenCalledTimes(1);
-    expect(supabaseMocks.adminMfa.deleteFactor).toHaveBeenCalledWith({
-      id: "b",
-      userId: USER_ID,
+    await expect(removeAllFactors(USER_ID)).rejects.toMatchObject({
+      name: "ShelfError",
+      message: "Something went wrong while logging out the user.",
     });
   });
 });

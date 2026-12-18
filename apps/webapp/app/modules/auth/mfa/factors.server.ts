@@ -6,10 +6,10 @@
  * `auth.mfa.*` or `auth.admin.mfa.*`.
  *
  * Two kinds of client are used:
- * - the admin client (`getSupabaseAdmin`) for reads and removals by user id,
- *   which need no session of the user;
+ * - the admin client (`getSupabaseAdmin`) for reads by user id and for the
+ *   full reset (`removeAllFactors`), which need no session of the user;
  * - a session-carrying client (`getSupabaseForSession`) for enroll, verify and
- *   unenroll. `auth.mfa.*` reads the access token from the client's own stored
+ *   unenroll, including discarding abandoned enrollments. `auth.mfa.*` reads the access token from the client's own stored
  *   session, so a global `Authorization` header is not enough: the user's
  *   session has to be restored on a per-request client.
  *
@@ -35,7 +35,9 @@ import {
 import type { SupabaseAuthSession } from "~/integrations/supabase/types";
 import type { AdditionalData, ErrorLabel } from "~/utils/error";
 import { ShelfError } from "~/utils/error";
+import { Logger } from "~/utils/logger";
 import { mapAuthSession } from "../mappers.server";
+import { endAllSessionsForUser } from "../service.server";
 
 const label: ErrorLabel = "Auth";
 
@@ -138,8 +140,7 @@ async function listAllFactors(userId: string): Promise<Factor[]> {
 }
 
 /**
- * Deletes factors of a user through the admin API. Supabase ends every
- * session of the user when one of their factors is deleted this way.
+ * Deletes factors of a user through the admin API.
  *
  * @param userId - The user the factors belong to
  * @param factorIds - The factors to delete
@@ -200,9 +201,37 @@ export async function hasVerifiedFactor(userId: string): Promise<boolean> {
   return factors.length > 0;
 }
 
+/** The session-carrying client `getSupabaseForSession` builds. */
+type SessionClient = Awaited<
+  ReturnType<typeof getSupabaseForSession>
+>["client"];
+
 /**
- * Starts adding an authenticator app. Abandoned enrollments are discarded
- * first, because an unverified factor keeps its friendly name taken.
+ * Unenrolls the session user's unverified TOTP factors. Removing an unverified
+ * factor needs no `aal2` session, and it ends no session.
+ *
+ * @param client - A client holding the user's session
+ * @throws The Supabase error, for the caller to wrap
+ */
+async function discardAbandonedEnrollments(client: SessionClient) {
+  const { data, error } = await client.auth.mfa.listFactors();
+  if (error) throw error;
+
+  const abandoned = data.all.filter(
+    (factor) => factor.factor_type === "totp" && factor.status === "unverified"
+  );
+  for (const factor of abandoned) {
+    const { error: unenrollError } = await client.auth.mfa.unenroll({
+      factorId: factor.id,
+    });
+    if (unenrollError) throw unenrollError;
+  }
+}
+
+/**
+ * Starts adding an authenticator app. The user's abandoned enrollments
+ * (unverified TOTP factors) are discarded first, through the user's own
+ * session, because an unverified factor keeps its friendly name taken.
  *
  * Adding a second factor needs an `aal2` session; Supabase refuses otherwise.
  *
@@ -226,10 +255,11 @@ export async function startEnrollment({
   secret: string;
   authSession: AuthSession;
 }> {
-  await discardUnverifiedFactors(authSession.userId);
   const session = await openSession(authSession, clientIp);
 
   try {
+    await discardAbandonedEnrollments(session.client);
+
     const { data, error } = await session.client.auth.mfa.enroll({
       factorType: "totp",
       friendlyName,
@@ -265,7 +295,7 @@ export async function startEnrollment({
  * @throws {ShelfError} For any other failure
  */
 async function verifyOnClient(
-  client: Awaited<ReturnType<typeof getSupabaseForSession>>["client"],
+  client: SessionClient,
   factorId: string,
   code: string,
   userId: string
@@ -336,8 +366,8 @@ export async function verifyFactorCode({
  * One client is used for every attempt: restoring the session again could
  * refresh it a second time with a refresh token that is already spent.
  *
- * @param args.authSession - The user's current session
- * @param args.userId - The user whose factors are tried
+ * @param args.authSession - The user's current session; its user's factors
+ *   are tried
  * @param args.code - The 6-digit code
  * @param args.clientIp - The visitor's IP
  * @returns The new session from the first factor that accepts the code, or
@@ -346,14 +376,13 @@ export async function verifyFactorCode({
  */
 export async function verifyAnyFactorCode({
   authSession,
-  userId,
   code,
   clientIp,
 }: {
   authSession: AuthSession;
-  userId: string;
   code: string;
 } & ClientIpOption): Promise<AuthSession | null> {
+  const { userId } = authSession;
   const factors = await listVerifiedFactors(userId);
   if (factors.length === 0) return null;
 
@@ -399,35 +428,39 @@ export async function removeFactor({
 }
 
 /**
- * Removes every factor of a user, verified or not, through the admin API. Used
- * for a backup-code sign-in and for a staff reset. Supabase ends all of the
- * user's sessions when it deletes a factor this way, so the user is signed out
- * everywhere.
+ * Removes every factor of a user, verified or not, through the admin API, and
+ * then ends every session of the user on every device. Used for a backup-code
+ * sign-in and for a staff reset.
+ *
+ * Sessions are ended even when listing or deleting the factors fails partway:
+ * a factor that is still there may be the one an attacker holds, so no
+ * session that passed it may survive. The removal failure is then thrown (a
+ * failure to end the sessions is logged, so the removal failure is the one the
+ * caller sees). When the removal succeeds, a failure to end the sessions is
+ * thrown.
  *
  * @param userId - The user whose factors are removed
- * @throws {ShelfError} If Supabase fails
+ * @throws {ShelfError} If a factor could not be listed or removed, or the
+ *   sessions could not be ended
  */
 export async function removeAllFactors(userId: string): Promise<void> {
-  const factors = await listAllFactors(userId);
-  await deleteFactors(
-    userId,
-    factors.map((factor) => factor.id)
-  );
-}
+  let removalFailure: unknown = null;
+  try {
+    const factors = await listAllFactors(userId);
+    await deleteFactors(
+      userId,
+      factors.map((factor) => factor.id)
+    );
+  } catch (cause) {
+    removalFailure = cause;
+  }
 
-/**
- * Removes a user's unverified factors (enrollments that were started and
- * never confirmed with a code), through the admin API.
- *
- * @param userId - The user whose abandoned enrollments are removed
- * @throws {ShelfError} If Supabase fails
- */
-export async function discardUnverifiedFactors(userId: string): Promise<void> {
-  const factors = await listAllFactors(userId);
-  await deleteFactors(
-    userId,
-    factors
-      .filter((factor) => factor.status === "unverified")
-      .map((factor) => factor.id)
-  );
+  try {
+    await endAllSessionsForUser(userId);
+  } catch (cause) {
+    if (!removalFailure) throw cause;
+    Logger.error(cause);
+  }
+
+  if (removalFailure) throw removalFailure;
 }
