@@ -24,6 +24,7 @@ import {
   Prisma,
   TagUseFor,
 } from "@prisma/client";
+import type { ITXClientDenyList } from "@prisma/client/runtime/library";
 import { withPrismaRetry } from "@shelf/database";
 import {
   archivedAssetsRefusal,
@@ -38,6 +39,7 @@ import type {
   SortingDirection,
   SortingOptions,
 } from "~/components/list/filters/sort-by";
+import type { ExtendedPrismaClient } from "~/database/db.server";
 import { db } from "~/database/db.server";
 import { LONG_TRANSACTION_OPTIONS } from "~/database/transaction-options.server";
 import { getSupabaseAdmin } from "~/integrations/supabase/client";
@@ -110,7 +112,11 @@ import {
   assertNoKitDerivedCustody,
   assertNotKitMembers,
 } from "~/modules/custody/service.server";
-import { getPrimaryCustody, hasCustody } from "~/modules/custody/utils";
+import {
+  getPrimaryCustody,
+  hasCustody,
+  holderNameForViewer,
+} from "~/modules/custody/utils";
 import {
   createCustomFieldsIfNotExists,
   getActiveCustomFields,
@@ -6117,6 +6123,7 @@ export async function getPaginatedAndFilterableAssets({
   locationIdsOverride,
   honorArchivedView = false,
   honorLowStockFilter = false,
+  honorIdFilter = false,
 }: {
   request: LoaderFunctionArgs["request"];
   organizationId: Organization["id"];
@@ -6169,6 +6176,12 @@ export async function getPaginatedAndFilterableAssets({
    * never narrows to low-stock items on a param it cannot show.
    */
   honorLowStockFilter?: boolean;
+  /**
+   * Honour the `?id=matchesAny:` filter (see `id-filter.ts`). Off by default:
+   * only the asset index offers "Clear all filters" for it, so a picker or
+   * another list never narrows to ids on a param it cannot clear.
+   */
+  honorIdFilter?: boolean;
 }) {
   const currentFilterParams = new URLSearchParams(filters || "");
   const searchParams = filters
@@ -6257,6 +6270,7 @@ export async function getPaginatedAndFilterableAssets({
           locationIdsOverride,
           honorArchivedView,
           honorLowStockFilter,
+          honorIdFilter,
         }),
         page,
         perPage,
@@ -7737,6 +7751,91 @@ export async function bulkDeleteAssets({
 }
 
 /**
+ * Refuses a custody assignment when any of its assets stopped being AVAILABLE.
+ *
+ * Call it inside the assignment's transaction, after the asset rows are
+ * locked (`lockAssetsForArchiveGuard`), so the statuses it reads cannot change
+ * before the custody write. The message names each asset and what took it:
+ * the new custodian when the caller may see everyone's custody or holds it
+ * themselves, "another team member" otherwise.
+ *
+ * @param tx - The assignment's transaction client, holding the row locks
+ * @param args.assetIds - Individually tracked assets about to be assigned
+ * @param args.organizationId - The caller's organization
+ * @param args.userId - The caller, to name their own custody to them
+ * @param args.custodySearchScope - Whose custody the caller may see
+ * @throws {ShelfError} 409 naming the assets that were taken, with
+ *   `additionalData.assetIds` listing them
+ */
+async function assertStillAvailableForCustody(
+  tx: Omit<ExtendedPrismaClient, ITXClientDenyList>,
+  {
+    assetIds,
+    organizationId,
+    userId,
+    custodySearchScope,
+  }: {
+    assetIds: Asset["id"][];
+    organizationId: Asset["organizationId"];
+    userId: User["id"];
+    custodySearchScope: CustodySearchScope;
+  }
+) {
+  const taken = await tx.asset.findMany({
+    where: {
+      id: { in: assetIds },
+      organizationId,
+      archivedAt: null,
+      status: { not: AssetStatus.AVAILABLE },
+    },
+    select: {
+      id: true,
+      title: true,
+      status: true,
+      custody: {
+        select: {
+          custodian: {
+            select: {
+              name: true,
+              user: { select: { id: true, ...USER_NAME_SELECT } },
+            },
+          },
+        },
+      },
+    },
+    orderBy: { title: "asc" },
+  });
+  if (taken.length === 0) return;
+
+  const whatTook = (asset: (typeof taken)[number]) => {
+    if (asset.status === AssetStatus.CHECKED_OUT) {
+      return `"${asset.title}" was checked out on a booking`;
+    }
+    return `"${asset.title}" was assigned to ${holderNameForViewer({
+      custodian: asset.custody[0]?.custodian,
+      viewerUserId: userId,
+      canSeeAllCustody: custodySearchScope === "all",
+    })}`;
+  };
+
+  throw new ShelfError({
+    cause: null,
+    title: "Asset no longer available",
+    message: `${taken
+      .map(whatTook)
+      .join(
+        "; "
+      )} while this action was in progress. No custody was assigned. Remove ${
+      taken.length === 1 ? "it" : "them"
+    } from the list and try again.`,
+    additionalData: { userId, assetIds: taken.map((asset) => asset.id) },
+    label: "Assets",
+    status: 409,
+    shouldBeCaptured: false,
+  });
+}
+
+/**
  * Assigns custody of multiple assets to a team member.
  *
  * Sets each asset's status to IN_CUSTODY, creates custody records linking
@@ -7755,6 +7854,9 @@ export async function bulkDeleteAssets({
  *   if any selected asset is not AVAILABLE, or 400 if any selected
  *   individually tracked asset belongs to a kit, is archived or is out of
  *   service (`additionalData.reason` "out-of-service", naming the assets)
+ * @throws {ShelfError} 409 when an asset stopped being AVAILABLE between the
+ *   status read and the row lock (another assignment or a checkout committed
+ *   first). Nothing is written; `additionalData.assetIds` names those assets.
  */
 export async function bulkCheckOutAssets({
   userId,
@@ -7984,6 +8086,18 @@ export async function bulkCheckOutAssets({
       // the mobile bulk route and the mobile single-asset route.
       await assertNotKitMembers(tx, assetIdsToCustody, organizationId);
 
+      // The `assetsNotAvailable` check above read the statuses before this
+      // transaction took the row locks, so another assignment or a checkout
+      // may have committed since. Re-read under the locks; the stale-custody
+      // cleanup below must only ever see an asset that is still AVAILABLE,
+      // or it would delete the custody row another request just granted.
+      await assertStillAvailableForCustody(tx, {
+        assetIds: assetIdsToCustody,
+        organizationId,
+        userId,
+        custodySearchScope,
+      });
+
       /** Clean up any stale custody records that may exist despite AVAILABLE status.
        * This prevents P2002 unique constraint violations when a previous
        * release/checkin updated status but failed to delete the custody row.
@@ -8001,21 +8115,14 @@ export async function bulkCheckOutAssets({
       await assertNoKitDerivedCustody(tx, assetIdsToCustody, organizationId);
 
       /**
-       * Updating status of assets to IN_CUSTODY — BEFORE the custody rows.
+       * Updating status of assets to IN_CUSTODY, before the custody rows.
        *
-       * Routed through the shared guard so it cannot disturb `CHECKED_OUT`.
-       * The `assetsNotAvailable` pre-check above already rejects checked-out
-       * assets, but that read happens OUTSIDE this transaction — a checkout
-       * committing in between would be silently overwritten. Guarding the
-       * write closes that window and keeps every custody-driven status write
-       * uniform.
-       *
-       * It runs FIRST because its return count gates everything after it. The
-       * guard skipping a row is not a no-op we can absorb: writing the custody
-       * row, note and CUSTODY_ASSIGNED event anyway would assert in the audit
-       * trail that custody was granted over an asset that is physically out on
-       * a booking. A shortfall means the world moved under the pre-check, so
-       * the whole batch rolls back rather than half-applying.
+       * Routed through the shared guard so it cannot disturb `CHECKED_OUT`,
+       * like every custody-driven status write. The under-lock re-check above
+       * has already refused any asset that is no longer AVAILABLE, so the
+       * count below is a backstop: if it ever falls short, writing the custody
+       * row, note and CUSTODY_ASSIGNED event anyway would record a grant over
+       * an asset that is out on a booking, so the whole batch rolls back.
        *
        * @see {@link file://./custody-status.server.ts}
        */
@@ -8026,11 +8133,9 @@ export async function bulkCheckOutAssets({
         AssetStatus.IN_CUSTODY
       );
 
-      // This is the RACE path only — the common case is caught by the
-      // `assetsNotAvailable` pre-check, which names the offending assets and
-      // reads better. 409 rather than the ShelfError default of 500: the world
-      // moved under a valid request, which is the client's cue to refresh, not
-      // a server fault worth capturing.
+      // Backstop for the guard above. 409 rather than the ShelfError default
+      // of 500: the world moved under a valid request, which is the client's
+      // cue to refresh, not a server fault worth capturing.
       if (statusUpdatedCount !== assetIdsToCustody.length) {
         throw new ShelfError({
           cause: null,
@@ -8092,6 +8197,10 @@ export async function bulkCheckOutAssets({
 
     return { success: true, skippedQuantityTracked };
   } catch (cause) {
+    // A refusal of the selection (4xx) reaches the caller as thrown, so its
+    // `additionalData` (for a 409, the assets that were taken) survives.
+    rethrowIfClientError(cause);
+
     const message =
       cause instanceof ShelfError
         ? cause.message

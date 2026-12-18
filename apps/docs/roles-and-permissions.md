@@ -38,7 +38,20 @@ a comparison decides for the roles it names and guesses for the rest.
 
 Settings → Bookings has four switches: _Self service can see bookings_,
 _Base can see bookings_, _Self service can see custody_, _Base can see custody_.
-Each widens what one role may **see**. None widens what it may **change**.
+Each widens what one role may **see**. None lets a role change a booking it
+did not create or hold.
+
+## Who may change a booking
+
+Roles with `bookings.writeAll` change every booking (except someone else's
+draft, below). Everyone else changes a booking they hold through the user
+custody link, or one they created and can still see: their role sees every
+booking (the toggle above is on), or they hold it through the team-member
+link. Writing never reaches a booking the read rule (`canSeeBooking`) hides.
+`canWriteBooking` in `@shelf/permissions` is the rule, and
+`restrictedWritableBookingsWhere` (`app/utils/bookings.ts`) its query form for
+pickers and bulk actions. Callers load the fields it reads with
+`BOOKING_WRITE_RULE_SELECT`, which includes the team-member link.
 
 ## Draft bookings
 

@@ -592,14 +592,21 @@ describe("POST /api/mobile/bookings/add-scanned-assets: who may add", () => {
       from: new Date("2026-01-01T00:00:00.000Z"),
       to: new Date("2026-01-02T00:00:00.000Z"),
       custodianUserId,
+      // The custodian holds it through both links.
+      custodianTeamMember: { userId: custodianUserId },
       bookingAssets: [],
     } as never);
   }
 
   /** Posts one scanned asset as a caller holding `roles`. */
-  function postAs(roles: OrganizationRoles[]) {
+  function postAs(
+    roles: OrganizationRoles[],
+    workspace?: NonNullable<
+      Parameters<typeof mobileUserContext>[0]
+    >["workspace"]
+  ) {
     vi.mocked(getMobileUserContext).mockResolvedValue(
-      mobileUserContext({ roles })
+      mobileUserContext({ roles, workspace })
     );
     assetsExist(["asset-9"]);
     return post({ assetIds: ["asset-9"] });
@@ -623,12 +630,26 @@ describe("POST /api/mobile/bookings/add-scanned-assets: who may add", () => {
     expect(addScannedAssetsToBookingMock).not.toHaveBeenCalled();
   });
 
-  it("lets SELF_SERVICE add to a draft it created for someone else, as on web", async () => {
+  it("lets SELF_SERVICE add to a draft it created for someone else while it sees it, as on web", async () => {
     bookingIs("DRAFT", "someone-else");
 
-    await postAs([OrganizationRoles.SELF_SERVICE]);
+    // The creator writes the booking while they still see it: here through
+    // the workspace see-toggle, since the custody is someone else's.
+    await postAs([OrganizationRoles.SELF_SERVICE], {
+      selfServiceCanSeeBookings: true,
+    });
 
     expect(addScannedAssetsToBookingMock).toHaveBeenCalled();
+  });
+
+  it("refuses SELF_SERVICE a draft it created for someone else once it no longer sees it", async () => {
+    bookingIs("DRAFT", "someone-else");
+
+    const response = await postAs([OrganizationRoles.SELF_SERVICE]);
+
+    assertIsDataWithResponseInit(response);
+    expect(response.init?.status).toBe(403);
+    expect(addScannedAssetsToBookingMock).not.toHaveBeenCalled();
   });
 
   it("refuses SELF_SERVICE on its own booking once it is reserved", async () => {
