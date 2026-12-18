@@ -76,6 +76,8 @@ test("booking_fulfil keeps the rules that are not about kit membership", () => {
 const EXPECTED_ASSIGN_IDS = [
   "asset-archived",
   "kit-only-archived",
+  "asset-out-of-service",
+  "kit-has-out-of-service-assets",
   "qty-nothing-free",
   "asset-in-custody",
   "asset-checked-out",
@@ -180,6 +182,8 @@ test("healthy rows raise no custody blocker", () => {
 const ASSIGN_CASES: Record<string, BlockableItem> = {
   "asset-archived": asset({ archived: true }),
   "kit-only-archived": kit({ assetCount: 0, archivedAssetCount: 2 }),
+  "asset-out-of-service": asset({ outOfService: true }),
+  "kit-has-out-of-service-assets": kit({ hasOutOfServiceAssets: true }),
   "qty-nothing-free": quantityRow({
     quantityFacts: quantityFacts({ assignable: 0 }),
   }),
@@ -338,8 +342,13 @@ test("the booking modes block an archived row before the booking has loaded", ()
   assert.deepEqual(blockerKeysFor("booking_add"), [
     "asset-archived",
     "kit-only-archived",
+    "asset-out-of-service",
+    "kit-has-out-of-service-assets",
   ]);
-  assert.deepEqual(blockerKeysFor("booking_fulfil"), ["asset-archived"]);
+  assert.deepEqual(blockerKeysFor("booking_fulfil"), [
+    "asset-archived",
+    "asset-out-of-service",
+  ]);
   for (const action of ["booking_add", "booking_fulfil"] as const) {
     assert.deepEqual(
       computeBlockers(action, [archived]).map((g) => [g.key, g.qrIds]),
@@ -519,6 +528,7 @@ test("a scanned kit's row carries the counts and flags the kit blockers read", (
     archivedAssetCount: 2,
     hasAssetsInCustody: false,
     hasUnavailableAssets: false,
+    hasOutOfServiceAssets: false,
   });
   // Spread into a row, it raises the blocker end to end.
   assert.deepEqual(idsFor("assign_custody", [kit(facts)]), [
@@ -579,4 +589,205 @@ test("booking_fulfil still blocks a quantity-tracked asset the booking holds", (
       (g) => g.key === "asset-already-in-booking"
     )
   );
+});
+
+// ── Out-of-service assets ─────────────────────────────
+//
+// Nothing new may start on an out-of-service asset: no custody, no booking.
+// Anything already running may end, so release and update location never
+// raise it. Like an archived row, an out-of-service row raises its own blocker
+// and nothing else where it is refused.
+
+/** The booking-mode ids, pinned so a new blocker needs a new case. */
+const EXPECTED_BOOKING_ADD_IDS = [
+  "asset-archived",
+  "kit-only-archived",
+  "asset-out-of-service",
+  "kit-has-out-of-service-assets",
+  "asset-already-in-booking",
+  "asset-part-of-kit",
+  "asset-not-bookable",
+  "kit-has-unavailable-assets",
+];
+
+const EXPECTED_BOOKING_FULFIL_IDS = [
+  "asset-archived",
+  "asset-out-of-service",
+  "asset-already-in-booking",
+  "asset-not-bookable",
+  "kit-has-unavailable-assets",
+];
+
+test("adding to a reserved booking can raise exactly the pinned blockers", () => {
+  assert.deepEqual(
+    blockerKeysFor("booking_add", ctx),
+    EXPECTED_BOOKING_ADD_IDS
+  );
+});
+
+test("fulfilling a reserved booking can raise exactly the pinned blockers", () => {
+  assert.deepEqual(
+    blockerKeysFor("booking_fulfil", ctx),
+    EXPECTED_BOOKING_FULFIL_IDS
+  );
+});
+
+test("an out-of-service asset is flagged where it is refused, with the consequence named", () => {
+  const broken = asset({ outOfService: true, title: "Drone" });
+  const expected = {
+    assign_custody: "1 asset is out of service and can't be put in custody.",
+    booking_add: "1 asset is out of service and can't be booked.",
+    booking_fulfil: "1 asset is out of service and can't be booked.",
+  } as const;
+  for (const [action, message] of Object.entries(expected)) {
+    assert.deepEqual(
+      computeBlockers(action as keyof typeof expected, [broken], ctx).map(
+        (g) => [g.key, g.qrIds, g.message]
+      ),
+      [["asset-out-of-service", ["qr-a"], message]],
+      action
+    );
+  }
+});
+
+test("the booking modes flag an out-of-service row before the booking has loaded", () => {
+  const broken = asset({ outOfService: true });
+  for (const action of ["booking_add", "booking_fulfil"] as const) {
+    assert.deepEqual(
+      computeBlockers(action, [broken]).map((g) => g.key),
+      ["asset-out-of-service"],
+      action
+    );
+  }
+});
+
+test("an out-of-service row raises no other blocker where it is refused", () => {
+  // In custody, in a kit and not bookable: the one thing to do is remove it.
+  const broken = asset({
+    outOfService: true,
+    status: "IN_CUSTODY",
+    kitId: "kit-9",
+    availableToBook: false,
+  });
+  assert.deepEqual(idsFor("assign_custody", [broken]), [
+    "asset-out-of-service",
+  ]);
+  assert.deepEqual(
+    computeBlockers("booking_add", [broken], {
+      bookingStatus: "ONGOING",
+      bookedAssetIds: new Set(["asset-a"]),
+    }).map((g) => g.key),
+    ["asset-out-of-service"]
+  );
+});
+
+test("an out-of-service asset in custody can still be released and moved", () => {
+  const held = asset({ outOfService: true, status: "IN_CUSTODY" });
+  assert.deepEqual(blockerKeysFor("release_custody"), EXPECTED_RELEASE_IDS);
+  assert.deepEqual(idsFor("release_custody", [held]), []);
+  assert.deepEqual(computeBlockers("update_location", [held]), []);
+});
+
+test("an archived out-of-service row reads as archived only", () => {
+  const both = asset({ archived: true, outOfService: true });
+  assert.deepEqual(idsFor("assign_custody", [both]), ["asset-archived"]);
+  assert.deepEqual(
+    computeBlockers("booking_fulfil", [both], ctx).map((g) => g.key),
+    ["asset-archived"]
+  );
+});
+
+test("only the out-of-service rows are flagged; the rest stay clean", () => {
+  const broken = asset({
+    qrId: "qr-broken",
+    targetId: "asset-broken",
+    outOfService: true,
+  });
+  const fine = asset({ qrId: "qr-fine", targetId: "asset-fine" });
+  assert.deepEqual(
+    computeBlockers("assign_custody", [broken, fine]).map((g) => [
+      g.key,
+      g.qrIds,
+    ]),
+    [["asset-out-of-service", ["qr-broken"]]]
+  );
+});
+
+test("a row from a server without the state reads as in service", () => {
+  assert.deepEqual(
+    idsFor("assign_custody", [asset({ outOfService: undefined })]),
+    []
+  );
+});
+
+test("a kit holding an out-of-service asset is refused for custody and adding, not for release or a move", () => {
+  const broken = kit({ hasOutOfServiceAssets: true });
+  assert.deepEqual(
+    computeBlockers("assign_custody", [broken]).map((g) => [g.key, g.message]),
+    [
+      [
+        "kit-has-out-of-service-assets",
+        "1 kit is holding assets that are out of service, so it can't be put in custody.",
+      ],
+    ]
+  );
+  assert.deepEqual(
+    computeBlockers(
+      "booking_add",
+      [broken, { ...broken, qrId: "qr-k2" }],
+      ctx
+    ).map((g) => [g.key, g.message]),
+    [
+      [
+        "kit-has-out-of-service-assets",
+        "2 kits are holding assets that are out of service, so they can't be booked.",
+      ],
+    ]
+  );
+  assert.deepEqual(
+    computeBlockers("release_custody", [{ ...broken, status: "IN_CUSTODY" }]),
+    []
+  );
+  assert.deepEqual(computeBlockers("update_location", [broken]), []);
+});
+
+test("a scanned kit's out-of-service members set its flag", () => {
+  // `outOfServiceAssets` as `shapeMobileKitResponse` sends it: active members
+  // only, each with its title and dates.
+  const facts = kitBlockerFacts({
+    id: "kit-k",
+    name: "Camera kit",
+    status: "AVAILABLE",
+    image: null,
+    _count: { assets: 2 },
+    assets: [
+      { id: "a1", status: "AVAILABLE", availableToBook: true },
+      { id: "a2", status: "AVAILABLE", availableToBook: true },
+    ],
+    outOfServiceAssets: [
+      {
+        id: "a2",
+        title: "Drone",
+        outOfServiceAt: "2026-11-30T09:15:00.000Z",
+        outOfServiceReason: "Cracked propeller",
+        outOfServiceUntil: "2026-12-15",
+      },
+    ],
+  });
+  assert.equal(facts.hasOutOfServiceAssets, true);
+  assert.deepEqual(idsFor("assign_custody", [kit(facts)]), [
+    "kit-has-out-of-service-assets",
+  ]);
+});
+
+test("a scanned kit from a server without the state reads as having none", () => {
+  const facts = kitBlockerFacts({
+    id: "kit-k",
+    name: "Camera kit",
+    status: "AVAILABLE",
+    image: null,
+    _count: { assets: 1 },
+    assets: [{ id: "a1", status: "AVAILABLE", availableToBook: true }],
+  });
+  assert.equal(facts.hasOutOfServiceAssets, false);
 });

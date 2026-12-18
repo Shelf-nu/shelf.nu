@@ -27,8 +27,10 @@ import {
   describeSelection,
   getBookingAssetState,
   isBookingAssetSelectable,
+  keepSelectableSelection,
   resolveBookingKitBadge,
   resolveKitSelectionState,
+  selectableKitMembers,
   splitRemovalSelection,
   unitsStillOut,
   type BookingRow,
@@ -1471,5 +1473,143 @@ test("names what moved without the server's answer on whether anything is left",
       assets: { sent: 3, moved: 1 },
     }),
     "1 asset checked out. 2 were already checked out."
+  );
+});
+
+// ── Out of service ──────────────────────────────────────
+//
+// Nothing new may start on an out-of-service asset, so check-out never offers
+// one still to go out, and a kit holding one is held back whole. Check-in and
+// removal are unchanged: anything already running may end. The rows carry
+// `outOfServiceAt` as the booking detail sends it.
+
+const OUT_AT = "2026-11-30T09:15:00.000Z";
+
+test("check-out never offers an out-of-service asset still to go out", () => {
+  const broken = asset({ id: "a1", outOfServiceAt: OUT_AT });
+  assert.equal(isBookingAssetSelectable(broken, "checkout", []), false);
+  // It can still be removed from the booking.
+  assert.equal(isBookingAssetSelectable(broken, "remove", []), true);
+});
+
+test("check-in still offers an out-of-service asset that is out", () => {
+  const out = asset({
+    id: "a1",
+    status: "CHECKED_OUT",
+    outOfServiceAt: OUT_AT,
+  });
+  assert.equal(isBookingAssetSelectable(out, "checkin", []), true);
+});
+
+test("a row from a server without the state is offered as before", () => {
+  assert.equal(
+    isBookingAssetSelectable(asset({ id: "a1" }), "checkout", []),
+    true
+  );
+});
+
+test("a kit with an out-of-service member still to go out cannot be picked for check-out", () => {
+  const members = [
+    inKit("m1", "kit-1", "Camera Kit"),
+    { ...inKit("m2", "kit-1", "Camera Kit"), outOfServiceAt: OUT_AT },
+  ];
+  assert.deepEqual(selectableKitMembers(members, "checkout", []), []);
+  assert.equal(
+    resolveKitSelectionState({
+      members,
+      selectMode: "checkout",
+      selectedAssetIds: new Set(),
+      checkedInAssetIds: [],
+    }),
+    "unselectable"
+  );
+  // Removing the kit, or checking in what went out, is unaffected.
+  assert.deepEqual(
+    selectableKitMembers(members, "remove", []).map((member) => member.id),
+    ["m1", "m2"]
+  );
+});
+
+test("a kit whose out-of-service member is already out still offers the rest", () => {
+  const members = [
+    inKit("m1", "kit-1", "Camera Kit"),
+    {
+      ...inKit("m2", "kit-1", "Camera Kit"),
+      status: "CHECKED_OUT",
+      outOfServiceAt: OUT_AT,
+      checkedOutOnBooking: true,
+    },
+  ];
+  assert.deepEqual(
+    selectableKitMembers(members, "checkout", []).map((member) => member.id),
+    ["m1"]
+  );
+});
+
+test("a kit whose out-of-service member is out on another booking cannot be picked for check-out", () => {
+  // Checked out elsewhere, so `status` says CHECKED_OUT, but this booking has
+  // not sent it out: it is still to go out here.
+  const members = [
+    inKit("m1", "kit-1", "Camera Kit"),
+    {
+      ...inKit("m2", "kit-1", "Camera Kit"),
+      status: "CHECKED_OUT",
+      outOfServiceAt: OUT_AT,
+      checkedOutOnBooking: false,
+    },
+  ];
+  assert.deepEqual(selectableKitMembers(members, "checkout", []), []);
+});
+
+// ---------------------------------------------------------------------------
+// Keeping a selection across a reload
+// ---------------------------------------------------------------------------
+
+test("a reload keeps the picked rows that can still be checked out", () => {
+  const kept = keepSelectableSelection(
+    new Set(["a1", "a2"]),
+    [asset({ id: "a1" }), asset({ id: "a2" }), asset({ id: "a3" })],
+    "checkout",
+    []
+  );
+  assert.deepEqual([...kept], ["a1", "a2"]);
+});
+
+test("a reload drops a picked row taken out of service, gone out, or removed", () => {
+  const kept = keepSelectableSelection(
+    new Set(["a1", "a2", "a3", "gone"]),
+    [
+      asset({ id: "a1" }),
+      asset({ id: "a2", outOfServiceAt: "2026-12-17T09:00:00.000Z" }),
+      asset({ id: "a3", status: "CHECKED_OUT" }),
+    ],
+    "checkout",
+    []
+  );
+  assert.deepEqual([...kept], ["a1"]);
+});
+
+test("a reload drops a whole kit once one of its members is out of service", () => {
+  const kept = keepSelectableSelection(
+    new Set(["m1", "m2", "a1"]),
+    [
+      inKit("m1", "kit-1", "Camera Kit"),
+      {
+        ...inKit("m2", "kit-1", "Camera Kit"),
+        outOfServiceAt: "2026-12-17T09:00:00.000Z",
+      },
+      asset({ id: "a1" }),
+    ],
+    "checkout",
+    []
+  );
+  assert.deepEqual([...kept], ["a1"]);
+});
+
+test("a reload that leaves selection mode keeps nothing", () => {
+  assert.equal(
+    keepSelectableSelection(new Set(["a1"]), [asset({ id: "a1" })], null, [])
+      .size,
+    0
   );
 });

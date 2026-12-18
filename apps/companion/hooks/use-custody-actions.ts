@@ -3,11 +3,20 @@ import { Alert } from "react-native";
 import * as Haptics from "expo-haptics";
 import { api, type AssetDetail, type TeamMember } from "@/lib/api";
 import { useSheetSubmit } from "@/hooks/use-sheet-submit";
+import { sendThenReload } from "@/lib/refresh-on-refusal";
+import { markAssetChanged } from "@/lib/asset-refresh";
 
 interface UseCustodyActionsParams {
   asset: AssetDetail | null;
   currentOrg: { id: string } | null;
   fetchAsset: () => Promise<void>;
+  /**
+   * Reloads the asset without swapping the screen for an error state when the
+   * reload fails. Runs after an assign whether the server accepted or refused
+   * it: a refusal usually means the asset changed elsewhere (taken out of
+   * service on the web, given to someone else), and the screen must show that.
+   */
+  reloadAsset: () => Promise<void>;
   /**
    * The member may only take custody for themselves
    * (`access.custody.assign === "self"`), so the confirm says "Take" rather
@@ -68,6 +77,7 @@ export function useCustodyActions({
   asset,
   currentOrg,
   fetchAsset,
+  reloadAsset,
   isSelfService = false,
 }: UseCustodyActionsParams): UseCustodyActionsReturn {
   const [isActionLoading, setIsActionLoading] = useState(false);
@@ -76,16 +86,22 @@ export function useCustodyActions({
     if (!currentOrg || !asset) return;
     setIsActionLoading(true);
     try {
-      const { error: err } = await api.assignCustody(
-        currentOrg.id,
-        asset.id,
-        custodianId
-      );
-      if (err) Alert.alert("Error", err);
-      else {
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-        await fetchAsset();
-      }
+      const err = await sendThenReload({
+        request: async () => {
+          const response = await api.assignCustody(
+            currentOrg.id,
+            asset.id,
+            custodianId
+          );
+          // Marked before the quiet reload: if that reload fails, the next
+          // focus of this screen (and the list) still reads the asset again.
+          markAssetChanged(asset.id);
+          return response;
+        },
+        reload: reloadAsset,
+        onRefused: (message) => Alert.alert("Error", message),
+      });
+      if (!err) Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     } catch {
       Alert.alert("Error", "Something went wrong");
     } finally {

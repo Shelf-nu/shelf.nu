@@ -7,7 +7,7 @@
  * @see {@link file://../index.tsx} the asset twin of this screen
  * @see {@link file://../../../../lib/api/kits.ts} data source
  */
-import { ASSET_STATUS_LABELS } from "@shelf/labels";
+import { ASSET_CHIP_LABELS, ASSET_STATUS_LABELS } from "@shelf/labels";
 import { useState, useCallback, useEffect, useRef } from "react";
 import {
   View,
@@ -19,15 +19,27 @@ import {
   RefreshControl,
   ScrollView,
 } from "react-native";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { Image } from "expo-image";
 import { api } from "@/lib/api";
 import type { KitListItem } from "@/lib/api/types";
 import { useOrg } from "@/lib/org-context";
-import { fontSize, spacing, borderRadius, formatStatus } from "@/lib/constants";
+import {
+  fontSize,
+  spacing,
+  borderRadius,
+  formatStatus,
+  hitSlop,
+} from "@/lib/constants";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
+import { KitStatusBadge } from "@/components/asset-status-badge";
+import { kitOutOfServiceAssets } from "@/lib/out-of-service";
+import { assetChangeVersion } from "@/lib/asset-refresh";
+import { listErrorView } from "@/lib/asset-list-refresh";
+import { kitsFocusReloadPages } from "@/lib/kit-list-refresh";
+import { createLatestRequest } from "@/lib/latest-request";
 import { InventorySegment } from "@/components/kits/inventory-segment";
 
 const PAGE_SIZE = 20;
@@ -39,9 +51,8 @@ const FILTERS: KitFilter[] = [
   // why: sentence case to match the @shelf/labels chips below. Not a status,
   // so it has no package entry.
   { label: "My custody", status: "", myCustody: true },
-  // why: read from @shelf/labels, not hand-typed. These chips said "In Custody"
-  // and "Checked Out" while the badge on every row below them rendered
-  // formatStatus() — "In custody" and "Checked out". Same screen, two spellings.
+  // why: read from @shelf/labels, not hand-typed, so a chip spells a status
+  // exactly as the status badge on the rows below does (formatStatus).
   { label: ASSET_STATUS_LABELS.AVAILABLE, status: "AVAILABLE" },
   { label: ASSET_STATUS_LABELS.IN_CUSTODY, status: "IN_CUSTODY" },
   { label: ASSET_STATUS_LABELS.CHECKED_OUT, status: "CHECKED_OUT" },
@@ -59,7 +70,7 @@ const kitKeyExtractor = (item: KitListItem) => item.id;
 export default function KitsListScreen() {
   const router = useRouter();
   const { currentOrg } = useOrg();
-  const { colors, statusBadge } = useTheme();
+  const { colors } = useTheme();
   const styles = useStyles();
 
   const [kits, setKits] = useState<KitListItem[]>([]);
@@ -76,6 +87,18 @@ export default function KitsListScreen() {
   // the check is always current inside fetchKits without putting the value in
   // the callback's deps (which would re-create it mid-pagination).
   const isLoadingMoreRef = useRef(false);
+  // Only the newest load answers. A reload (focus, pull, search, filter or a
+  // workspace switch) abandons whatever is in flight, so a late page or an
+  // answer about the workspace being left never lands on the new rows.
+  const latestRequest = useRef(createLatestRequest()).current;
+  // The asset change version the loaded kits reflect (see
+  // lib/asset-refresh.ts). A kit's "Has out-of-service asset" chip follows
+  // its members, so a member taken out of service or put back elsewhere
+  // reloads the list when it comes back into view. Recorded only once a load
+  // succeeds, so a failed reload is retried on the next focus.
+  const seenAssetVersion = useRef(assetChangeVersion());
+  // True while an `initial` load (first load, search or filter change) runs.
+  const queryLoadPending = useRef(false);
 
   // Debounce search input
   useEffect(() => {
@@ -83,36 +106,99 @@ export default function KitsListScreen() {
     return () => clearTimeout(timer);
   }, [searchInput]);
 
+  /**
+   * Loads the kits.
+   *
+   * - `initial`: page 1 with the full-screen spinner (first load, search or
+   *   filter change). A failure clears the rows: they answered another query.
+   * - `refresh`: page 1 with the pull-to-refresh spinner.
+   * - `quiet`: pages 1 to `pageCount` with no spinner, for a reload on
+   *   return, replacing the rows only when every page answers so the list
+   *   keeps its depth.
+   * - `more`: the next page, appended.
+   *
+   * A failure leaves the rows of a refresh, quiet reload or load-more on
+   * screen; `listErrorView` then shows the error above them.
+   */
   const fetchKits = useCallback(
-    async (mode: "initial" | "refresh" | "more") => {
+    async (mode: "initial" | "refresh" | "quiet" | "more", pageCount = 1) => {
       if (!currentOrg) return;
       if (mode === "initial") setIsLoading(true);
       if (mode === "refresh") setIsRefreshing(true);
       if (mode === "more") {
         if (!hasMoreRef.current || isLoadingMoreRef.current) return;
+        // A page fetched while a reload is on its way would belong to the
+        // rows being replaced.
+        if (latestRequest.isResetPending()) return;
         isLoadingMoreRef.current = true;
         setIsLoadingMore(true);
       }
+      const signal =
+        mode === "more" ? latestRequest.begin() : latestRequest.beginReset();
+      if (mode === "initial") queryLoadPending.current = true;
       setError(null);
 
-      const page = mode === "more" ? nextPageRef.current : 1;
+      const pages =
+        mode === "more"
+          ? [nextPageRef.current]
+          : Array.from(
+              { length: mode === "quiet" ? pageCount : 1 },
+              (_, i) => i + 1
+            );
+      const assetVersion = assetChangeVersion();
       const filter = FILTERS[activeFilter];
-      const { data, error: fetchErr } = await api.kits(currentOrg.id, {
-        search: debouncedSearch || undefined,
-        status: filter.status || undefined,
-        myCustody: filter.myCustody || undefined,
-        page,
-        perPage: PAGE_SIZE,
-      });
+      const answers = await Promise.all(
+        pages.map((page) =>
+          api.kits(
+            currentOrg.id,
+            {
+              search: debouncedSearch || undefined,
+              status: filter.status || undefined,
+              myCustody: filter.myCustody || undefined,
+              page,
+              perPage: PAGE_SIZE,
+            },
+            { signal }
+          )
+        )
+      );
+      if (mode !== "more") latestRequest.endReset(signal);
+      // Any page-1 load that answers loads the current query, so a pull that
+      // replaced the query load ends the wait too.
+      if (mode !== "more" && !signal.aborted) queryLoadPending.current = false;
+      // Abandoned for a newer load: that load owns the rows and the spinners.
+      if (
+        signal.aborted ||
+        answers.some((answer) => !answer.data && !answer.error)
+      ) {
+        if (mode === "more") {
+          isLoadingMoreRef.current = false;
+          setIsLoadingMore(false);
+        }
+        return;
+      }
 
-      if (fetchErr || !data) {
-        setError(fetchErr || "Failed to load kits");
+      const failed = answers.find((answer) => answer.error || !answer.data);
+      if (failed) {
+        setError(failed.error || "Failed to load kits");
+        if (mode === "initial") setKits([]);
       } else {
-        setKits((prev) =>
-          mode === "more" ? [...prev, ...data.kits] : data.kits
-        );
-        hasMoreRef.current = data.page < data.totalPages;
-        nextPageRef.current = data.page + 1;
+        // Rows can shift between pages while they load; keep the first.
+        const seen = new Set<string>();
+        const loaded: KitListItem[] = [];
+        for (const kit of answers.flatMap(
+          (answer) => answer.data?.kits ?? []
+        )) {
+          if (seen.has(kit.id)) continue;
+          seen.add(kit.id);
+          loaded.push(kit);
+        }
+        setError(null);
+        setKits((prev) => (mode === "more" ? [...prev, ...loaded] : loaded));
+        const last = answers[answers.length - 1].data!;
+        hasMoreRef.current = last.page < last.totalPages;
+        nextPageRef.current = last.page + 1;
+        if (mode !== "more") seenAssetVersion.current = assetVersion;
       }
 
       setIsLoading(false);
@@ -120,7 +206,7 @@ export default function KitsListScreen() {
       setIsLoadingMore(false);
       isLoadingMoreRef.current = false;
     },
-    [currentOrg, debouncedSearch, activeFilter]
+    [currentOrg, debouncedSearch, activeFilter, latestRequest]
   );
 
   // Initial load + reload on search/filter change
@@ -128,18 +214,38 @@ export default function KitsListScreen() {
     fetchKits("initial");
   }, [fetchKits]);
 
+  // Reload on return, quietly and at the depth on screen, when an asset
+  // changed since the last load (lib/kit-list-refresh.ts).
+  useFocusEffect(
+    useCallback(() => {
+      // A search or filter change is loading page 1 already; a quiet reload
+      // would abort it and could keep the previous query's rows on failure. A
+      // pending pull-to-refresh or quiet reload is the same query, so the
+      // newer reload replaces it.
+      if (queryLoadPending.current) return;
+      const pageCount = kitsFocusReloadPages({
+        changeVersion: assetChangeVersion(),
+        seenVersion: seenAssetVersion.current,
+        loadedPages: nextPageRef.current - 1,
+      });
+      if (pageCount > 0) void fetchKits("quiet", pageCount);
+    }, [fetchKits])
+  );
+
+  const errorView = listErrorView(error, kits.length);
+
   const renderKit = useCallback(
     ({ item }: { item: KitListItem }) => {
-      const badge = statusBadge[item.status] ?? {
-        bg: colors.backgroundTertiary,
-        text: colors.muted,
-      };
       return (
         <TouchableOpacity
           style={styles.row}
           onPress={() => router.push(`/(tabs)/assets/kits/${item.id}`)}
           activeOpacity={0.7}
-          accessibilityLabel={`View kit ${item.name}`}
+          accessibilityLabel={`View kit ${item.name}${
+            kitOutOfServiceAssets(item).length > 0
+              ? `, ${ASSET_CHIP_LABELS.KIT_HAS_OUT_OF_SERVICE_ASSET.toLowerCase()}`
+              : ""
+          }`}
           accessibilityRole="button"
         >
           {item.image ? (
@@ -177,16 +283,15 @@ export default function KitsListScreen() {
               ) : null}
             </View>
           </View>
-          <View style={[styles.statusBadge, { backgroundColor: badge.bg }]}>
-            <View style={[styles.statusDot, { backgroundColor: badge.text }]} />
-            <Text style={[styles.statusText, { color: badge.text }]}>
-              {formatStatus(item.status)}
-            </Text>
-          </View>
+          <KitStatusBadge
+            variant="kitList"
+            kit={item}
+            outOfServiceAssets={kitOutOfServiceAssets(item)}
+          />
         </TouchableOpacity>
       );
     },
-    [statusBadge, colors, styles, router]
+    [colors, styles, router]
   );
 
   return (
@@ -248,7 +353,7 @@ export default function KitsListScreen() {
       </ScrollView>
 
       {/* Content */}
-      {error ? (
+      {errorView === "screen" ? (
         <View style={styles.centered}>
           <Ionicons
             name="alert-circle-outline"
@@ -303,6 +408,30 @@ export default function KitsListScreen() {
               tintColor={colors.muted}
             />
           }
+          ListHeaderComponent={
+            errorView === "banner" ? (
+              <View
+                style={styles.errorBanner}
+                accessibilityRole="alert"
+                accessibilityLiveRegion="polite"
+              >
+                <Ionicons
+                  name="alert-circle-outline"
+                  size={18}
+                  color={colors.error}
+                />
+                <Text style={styles.errorBannerText}>{error}</Text>
+                <TouchableOpacity
+                  onPress={() => fetchKits("refresh")}
+                  hitSlop={hitSlop.md}
+                  accessibilityLabel="Retry loading kits"
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.errorBannerRetry}>Retry</Text>
+                </TouchableOpacity>
+              </View>
+            ) : undefined
+          }
           ListFooterComponent={
             isLoadingMore ? (
               <ActivityIndicator
@@ -322,6 +451,28 @@ const useStyles = createStyles((colors, shadows) => ({
   container: {
     flex: 1,
     backgroundColor: colors.background,
+  },
+  errorBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+    marginBottom: spacing.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    borderRadius: borderRadius.md,
+    borderWidth: 1,
+    borderColor: colors.error,
+    backgroundColor: colors.white,
+  },
+  errorBannerText: {
+    flex: 1,
+    fontSize: fontSize.sm,
+    color: colors.foreground,
+  },
+  errorBannerRetry: {
+    fontSize: fontSize.sm,
+    fontWeight: "600",
+    color: colors.primaryText,
   },
   searchContainer: {
     flexDirection: "row",
@@ -418,23 +569,6 @@ const useStyles = createStyles((colors, shadows) => ({
   rowLocation: {
     fontSize: fontSize.xs,
     color: colors.mutedLight,
-  },
-  statusBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: 4,
-    borderRadius: borderRadius.pill,
-  },
-  statusDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  statusText: {
-    fontSize: fontSize.xs,
-    fontWeight: "600",
   },
   centered: {
     flex: 1,

@@ -1,0 +1,36 @@
+appId: com.shelf.companion.carlos
+name: "Out of service - self service member"
+tags:
+  - out-of-service
+  - roles
+
+---
+# Test: a Self service member sees why an asset is out of service, cannot take
+# custody of it, and is offered neither out-of-service action.
+#
+# Two steps around a state change, like the archived stale flows: run
+# 01-owner.yaml's steps/take-out.yaml as the owner first (or take the asset
+# out of service on the web), then this flow, then steps/put-back.yaml as the
+# owner.
+#
+#   maestro test --env-file env/test.env flows/out-of-service/03-self-service.yaml
+
+- runFlow: ../../shared/login-self-service.yaml
+- tapOn:
+    text: "Quick Actions"
+- runFlow: ../../shared/switch-to-team-ws.yaml
+
+- openLink: "shelf://assets/${SHELF_TEST_OOS_ASSET_ID}"
+- extendedWaitUntil:
+    visible:
+      id: "out-of-service-card"
+    timeout: 20000
+- assertVisible: "Out of service"
+- assertVisible:
+    text: "Take custody of asset"
+    enabled: false
+- assertVisible:
+    id: "assign-out-of-service-reason"
+- assertNotVisible: "Put asset back in service"
+- assertNotVisible: "More actions"
+- takeScreenshot: out-of-service-self-service-asset
