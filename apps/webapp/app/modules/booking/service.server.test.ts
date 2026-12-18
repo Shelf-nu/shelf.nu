@@ -19736,7 +19736,11 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
         ],
       })
     ).rejects.toThrow("Only 1 remaining on this booking");
-    expect(vitest.mocked(recordStockChanges)).toHaveBeenCalledTimes(1);
+    // The first slice's 2 were taken before the second was refused.
+    expect(db.asset.update).toHaveBeenCalledWith({
+      where: { id: mockQtyAssetId },
+      data: { quantity: { decrement: 2 } },
+    });
   });
 
   it("starts each disposition of an asset from the pool the one before it left", async () => {
@@ -28593,6 +28597,41 @@ describe("partialCheckinBooking: units destroyed out of a kit slice leave the ki
 
       expect(handPlacements(placements)).toEqual({
         "loc-warehouse": 8,
+        "loc-van": 1,
+      });
+      expect(recordedStockEvents()).toEqual(
+        expect.arrayContaining(expectedLedgerRows)
+      );
+    });
+
+    it("a partial check-in keeps a kit's claim for a later disposition of the same pool", async () => {
+      expect.assertions(2);
+
+      // Warehouse 7 and Van 2 by hand on a pool of 10 (1 unplaced), a kit of
+      // 2 at Van. The kit's unit comes first: on its own the stock still
+      // covers the hand placements. The loose unit after it does not, and
+      // the kit's unit is the one Van's hand units claimed.
+      arrange([looseSlice, kitSlice, fillerSlice]);
+      const placements = installStatefulPlacements([
+        { id: "al-warehouse", locationId: "loc-warehouse", quantity: 7 },
+        { id: "al-van", locationId: "loc-van", quantity: 2 },
+        {
+          id: "al-kit-van",
+          locationId: "loc-van",
+          quantity: 2,
+          assetKitId: "ak-kit-a",
+        },
+      ]);
+
+      await partialCheckinBooking(
+        params([
+          { assetId: "asset-pool", bookingAssetId: "ba-kit", consumed: 1 },
+          { assetId: "asset-pool", bookingAssetId: "ba-loose", lost: 1 },
+        ])
+      );
+
+      expect(handPlacements(placements)).toEqual({
+        "loc-warehouse": 7,
         "loc-van": 1,
       });
       expect(recordedStockEvents()).toEqual(

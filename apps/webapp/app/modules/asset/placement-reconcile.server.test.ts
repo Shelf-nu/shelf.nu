@@ -17,7 +17,6 @@ import { Logger } from "~/utils/logger";
 import {
   assertStockNotBelowManualPlacements,
   kitPlacementReductions,
-  manualUnitsReduced,
   reconcileManualPlacementsForStockDecrease,
   reportAmbiguousPlacementReconcile,
 } from "./placement-reconcile.server";
@@ -606,75 +605,6 @@ describe("reconcileManualPlacementsForStockDecrease bounds on the kit step", () 
       data: { quantity: 8 },
     });
     expect(result).toMatchObject({ outcome: "ambiguous", deficit: 2 });
-  });
-
-  it("measures a later call of one check-in against the stock the check-in found", async () => {
-    // Pool 10: Warehouse 8 and Van 2 by hand, a 2-unit kit at Van. An earlier
-    // call of the same check-in used up a loose unit and ended ambiguous, so
-    // the hand placements still read 10 against a total of 9. The kit unit
-    // used up now still comes off Van.
-    const { tx, update } = txWithRows([
-      { id: "wh", locationId: "warehouse", assetKitId: null, quantity: 8 },
-      { id: "van", locationId: "van", assetKitId: null, quantity: 2 },
-      { id: "kit-van", locationId: "van", assetKitId: "ak-1", quantity: 2 },
-    ]);
-
-    await reconcileManualPlacementsForStockDecrease({
-      assetId: "asset-1",
-      previousTotal: 10,
-      manualUnitsRemovedEarlier: 0,
-      newTotal: 8,
-      tx,
-      kitSlices: [{ assetKitId: "ak-1", quantity: 1 }],
-    });
-
-    expect(update).toHaveBeenCalledWith({
-      where: { id: "van" },
-      data: { quantity: 1 },
-    });
-  });
-
-  it("leaves the kit's location alone when units an earlier call took show the hand placements were already over", async () => {
-    // As above, but an earlier call took 1 unit off Warehouse (9 to 8) from
-    // hand placements that were 1 over the pool: drift, not the kit's units.
-    const { tx, update } = txWithRows([
-      { id: "wh", locationId: "warehouse", assetKitId: null, quantity: 8 },
-      { id: "van", locationId: "van", assetKitId: null, quantity: 2 },
-      { id: "kit-van", locationId: "van", assetKitId: "ak-1", quantity: 2 },
-    ]);
-
-    await reconcileManualPlacementsForStockDecrease({
-      assetId: "asset-1",
-      previousTotal: 10,
-      manualUnitsRemovedEarlier: 1,
-      newTotal: 8,
-      tx,
-      kitSlices: [{ assetKitId: "ak-1", quantity: 1 }],
-    });
-
-    expect(update).not.toHaveBeenCalled();
-  });
-});
-
-describe("manualUnitsReduced", () => {
-  it("adds every step's reductions, and is 0 when nothing was lowered", () => {
-    expect(manualUnitsReduced({ outcome: "within_total" })).toBe(0);
-    expect(
-      manualUnitsReduced({
-        outcome: "reduced",
-        locationId: "warehouse",
-        reducedBy: 1,
-        alsoReduced: [{ locationId: "van", reducedBy: 2, assetKitId: "ak-1" }],
-      })
-    ).toBe(3);
-    expect(
-      manualUnitsReduced({
-        outcome: "ambiguous",
-        deficit: 1,
-        locationIds: ["warehouse", "van"],
-        alsoReduced: [{ locationId: "van", reducedBy: 1 }],
-      })
-    ).toBe(1);
   });
 });
 

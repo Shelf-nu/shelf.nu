@@ -79,7 +79,6 @@ import {
 } from "~/modules/asset/availability.server";
 import {
   kitPlacementReductions,
-  manualUnitsReduced,
   reconcileManualPlacementsForStockDecrease,
   reportAmbiguousPlacementReconcile,
 } from "~/modules/asset/placement-reconcile.server";
@@ -9595,17 +9594,25 @@ export async function partialCheckinBooking({
       const qtySummaries: QtyDispositionSummary[] = [];
 
       /**
-       * Each pool's total before this check-in's first decrement, and the
-       * manual units its reconciles have taken off so far. The drawer sends
-       * one disposition per slice, so a pool can be reconciled more than
-       * once; each reconcile measures the kit step against the pool as the
-       * check-in found it, or an earlier slice that ended ambiguous would
-       * leave a later kit slice's units on the hand placement at the kit's
-       * location.
+       * Each pool's destroyed units over all of this check-in's dispositions,
+       * reconciled once after the loop, and its ledger events. The drawer
+       * sends one disposition per slice; reconciling each on its own would
+       * let one that ends ambiguous, or a kit claim the stock still covered,
+       * leave a kit's units on the hand placement at the kit's location. The
+       * full check-in gathers its slices the same way.
        */
-      const placementBaselineByAssetId = new Map<
+      const placementDropsByAssetId = new Map<
         string,
-        { previousTotal: number; manualUnitsRemoved: number }
+        {
+          stockBefore: StockChangeInput["before"];
+          previousTotal: number;
+          newTotal: number;
+          sources: Array<{ locationId: string; quantity: number }>;
+          kitSlices: Array<{ assetKitId: string; quantity: number }>;
+          events: Array<
+            Omit<Parameters<typeof checkinStockEvents>[0], "kitPlacement">
+          >;
+        }
       >();
       const fullyReconciledQtyAssetIds: string[] = [];
 
@@ -9917,9 +9924,9 @@ export async function partialCheckinBooking({
         const poolDecrement =
           (disp.consumed ?? 0) + (disp.lost ?? 0) + (disp.damaged ?? 0);
 
-        /** The pool's stock before this disposition's write, for the ledger. */
+        /** The pool's stock before this check-in's first write, for the ledger. */
         const stockBefore =
-          poolDecrement > 0
+          poolDecrement > 0 && !placementDropsByAssetId.has(disp.assetId)
             ? await readStockState(tx, {
                 assetId: disp.assetId,
                 organizationId,
@@ -10085,72 +10092,36 @@ export async function partialCheckinBooking({
           });
 
           /**
-           * Same reconcile as the full check-in path above: destroyed units
-           * lower the total the location-axis invariant is measured against,
-           * so bring the placement sum back inside it within this tx.
+           * Gather the drop for the pool's one reconcile after the loop:
+           * destroyed units lower the total the location-axis invariant is
+           * measured against, so the placement sum is brought back inside it
+           * within this tx.
            */
-          const baseline = placementBaselineByAssetId.get(disp.assetId) ?? {
+          const drop = placementDropsByAssetId.get(disp.assetId) ?? {
+            stockBefore: stockBefore!,
             previousTotal: beforeQuantity,
-            manualUnitsRemoved: 0,
+            newTotal: beforeQuantity,
+            sources: [],
+            kitSlices: [],
+            events: [],
           };
-          const reconcile = await reconcileManualPlacementsForStockDecrease({
-            assetId: disp.assetId,
-            previousTotal: baseline.previousTotal,
-            manualUnitsRemovedEarlier: baseline.manualUnitsRemoved,
-            newTotal: beforeQuantity - poolDecrement,
-            tx,
-            sources: placementSources,
-            kitSlices: shares.flatMap((share) =>
-              share.slice?.assetKitId
-                ? [
-                    {
-                      assetKitId: share.slice.assetKitId,
-                      quantity: share.consumed + share.lost + share.damaged,
-                    },
-                  ]
-                : []
-            ),
-          });
-
-          placementBaselineByAssetId.set(disp.assetId, {
-            previousTotal: baseline.previousTotal,
-            manualUnitsRemoved:
-              baseline.manualUnitsRemoved + manualUnitsReduced(reconcile),
-          });
-
-          reportAmbiguousPlacementReconcile({
-            result: reconcile,
-            context: "Partial check-in",
-            additionalData: { assetId: disp.assetId, bookingId: id },
-          });
-          const kitReductions = kitPlacementReductions(reconcile);
-
-          /**
-           * Written per disposition, with the stock read before it
-           * (`stockBefore`), so each change is recorded against the stock it
-           * started from.
-           */
-          await recordStockChanges(tx, {
-            organizationId,
-            userId,
-            changes: [
-              {
-                assetId: disp.assetId,
-                before: stockBefore,
-                events: shares.flatMap((share) =>
-                  checkinStockEvents({
-                    slice: share.slice,
-                    disposition: share,
-                    bookingId: id,
-                    bookingAssetId: share.bookingAssetId,
-                    kitPlacement: share.slice?.assetKitId
-                      ? kitReductions.get(share.slice.assetKitId)
-                      : undefined,
-                  })
-                ),
-              },
-            ],
-          });
+          drop.newTotal -= poolDecrement;
+          drop.sources.push(...placementSources);
+          for (const share of shares) {
+            if (share.slice?.assetKitId) {
+              drop.kitSlices.push({
+                assetKitId: share.slice.assetKitId,
+                quantity: share.consumed + share.lost + share.damaged,
+              });
+            }
+            drop.events.push({
+              slice: share.slice,
+              disposition: share,
+              bookingId: id,
+              bookingAssetId: share.bookingAssetId,
+            });
+          }
+          placementDropsByAssetId.set(disp.assetId, drop);
         }
 
         const pendingAfter = remaining - claimed;
@@ -10174,6 +10145,46 @@ export async function partialCheckinBooking({
           lost: disp.lost ?? 0,
           damaged: disp.damaged ?? 0,
           pendingAfter,
+        });
+      }
+
+      /**
+       * One reconcile per pool over every disposition's drop, then its ledger
+       * rows, recorded against the stock the check-in found and landing where
+       * the reconcile took the units.
+       */
+      for (const [assetId, drop] of placementDropsByAssetId) {
+        const reconcile = await reconcileManualPlacementsForStockDecrease({
+          assetId,
+          previousTotal: drop.previousTotal,
+          newTotal: drop.newTotal,
+          tx,
+          sources: drop.sources,
+          kitSlices: drop.kitSlices,
+        });
+        reportAmbiguousPlacementReconcile({
+          result: reconcile,
+          context: "Partial check-in",
+          additionalData: { assetId, bookingId: id },
+        });
+        const kitReductions = kitPlacementReductions(reconcile);
+        await recordStockChanges(tx, {
+          organizationId,
+          userId,
+          changes: [
+            {
+              assetId,
+              before: drop.stockBefore,
+              events: drop.events.flatMap((event) =>
+                checkinStockEvents({
+                  ...event,
+                  kitPlacement: event.slice?.assetKitId
+                    ? kitReductions.get(event.slice.assetKitId)
+                    : undefined,
+                })
+              ),
+            },
+          ],
         });
       }
 
