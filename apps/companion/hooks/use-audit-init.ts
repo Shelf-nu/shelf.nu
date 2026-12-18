@@ -65,6 +65,11 @@ export type ScannedItem = {
    * an individual asset. `foundQuantity` is null on a scan made by a build
    * that did not ask for a count.
    */
+  /**
+   * The code this device scanned for the row, sent again with a count set on
+   * the pad. Absent on rows restored from the server.
+   */
+  codeId?: string;
   expectedQuantity?: number | null;
   foundQuantity?: number | null;
   unitOfMeasure?: string | null;

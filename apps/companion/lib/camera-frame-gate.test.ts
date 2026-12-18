@@ -154,14 +154,15 @@ test("every camera keeps one stable onBarcodeScanned", () => {
   }
 });
 
-test("the main scanner ignores frames while a View result card is up", () => {
+test("the main scanner holds frames while a count pad or a View choice card is up", () => {
   const scanner = appScreens().find(([file]) => file === MAIN_SCANNER);
   assert.ok(scanner, "the main scanner must be found");
   const { gateCalls } = cameraSites(scanner[1]);
   assert.deepEqual(gateCalls, [
     [
-      "handleBarCodeScanned",
-      'Boolean(scanResult && action === "view" && !isBookingMode)',
+      "handleCameraFrame",
+      "quantityEditQrId !== null || bookingCountEditId !== null || " +
+        'Boolean( scanResult && !scanResult.replaceable && action === "view" && !isBookingMode )',
     ],
   ]);
 });

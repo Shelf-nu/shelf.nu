@@ -59,6 +59,12 @@ describe("hardware scan catchers on the scan screens", () => {
           assert.match(sheet, /hardwareScanScope=\{/);
         }
       });
+
+      it("sets every count with the pad, never a text field", () => {
+        for (const sheet of quantitySheets(source)) {
+          assert.match(sheet, /entry="pad"/);
+        }
+      });
     });
   }
 });
@@ -108,8 +114,11 @@ describe("booking submits on the scan screen", () => {
 describe("QuantityInputSheet", () => {
   const source = read("components/quantity-input-sheet.tsx");
 
-  it("focuses its field on open only when asked to", () => {
-    assert.match(source, /if \(focusOnOpen\) inputRef\.current\?\.focus\(\)/);
+  it("focuses its field on open only when asked to, and never on the pad", () => {
+    assert.match(
+      source,
+      /if \(focusOnOpen && !isPad\) inputRef\.current\?\.focus\(\)/
+    );
   });
 
   it("drops a code still settling in the sheet when the scope changes", () => {
