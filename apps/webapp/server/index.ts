@@ -9,7 +9,6 @@ import { createHonoServer } from "react-router-hono-server/node";
 import { getSession, session } from "remix-hono/session";
 import { SENTRY_TUNNEL_PATH } from "~/utils/constants";
 import { initEnv, warnAboutLegacySupabaseKey } from "~/utils/env";
-import { ShelfError } from "~/utils/error";
 import { runWithTabId } from "~/utils/tab-id.server";
 
 import { BUILD_VERSION_PATH, buildVersion } from "./build-version";
@@ -32,8 +31,8 @@ import { appLoaderRateLimit, CONTACT_OWNER_LIMITED_KEY } from "./rate-limit";
 import { runWithRequestCache } from "./request-cache.server";
 import { normalizeRequestPath } from "./request-path";
 import { securityHeaders } from "./security-headers";
-import { authSessionKey, createSessionStorage } from "./session";
-import type { FlashData, SessionData } from "./session";
+import { buildSessionContext, createSessionStorage } from "./session";
+import type { FlashData, PendingAuthSession, SessionData } from "./session";
 import { serverTiming } from "./timing.server";
 
 type ServerEnv = {
@@ -55,30 +54,7 @@ export const getLoadContext: HonoServerOptions<ServerEnv>["getLoadContext"] = (
     // Exemple: on navigate, check if the app version is the same as the one in the build assets and if not, display a toast to the user to refresh the page
     // Prevent the user to use an old version of the client side code (it is only downloaded on document request)
     appVersion: mode === "production" ? build.assets.version : "dev",
-    isAuthenticated: session.has(authSessionKey),
-    // we could ensure that session.get() match a specific shape
-    // let's trust our system for now
-    getSession: () => {
-      const auth = session.get(authSessionKey);
-
-      if (!auth) {
-        throw new ShelfError({
-          cause: null,
-          message:
-            "There is no session here. This should not happen because if you require it, this route should be mark as protected and catch by the protect middleware.",
-          status: 403,
-          label: "Dev error",
-        });
-      }
-
-      return auth;
-    },
-    setSession: (auth: any) => {
-      session.set(authSessionKey, auth);
-    },
-    destroySession: () => {
-      session.unset(authSessionKey);
-    },
+    ...buildSessionContext(session),
     errorMessage: session.get("errorMessage") || null,
     contactOwnerRateLimited: c.get(CONTACT_OWNER_LIMITED_KEY) === true,
   } satisfies AppLoadContext;
@@ -275,6 +251,7 @@ export default createHonoServer<ServerEnv>({
           "/forgot-password",
           "/join",
           "/login",
+          "/mfa-challenge", // Second step of sign-in; guarded by the pending slot, not the auth slot
           "/sso-login",
           "/oauth/callback",
           "/oauth/callback/mobile", // Native-app SSO callback (web-delegated)
@@ -352,6 +329,18 @@ declare module "react-router" {
      * It will then be automatically handled by the session middleware
      */
     destroySession(): void;
+    /**
+     * Park a sign-in that passed the first factor but owes its authenticator
+     * code. Grants no access.
+     */
+    setPendingSession(pending: PendingAuthSession): void;
+    /**
+     * The pending sign-in, or `null` when absent or older than 10 minutes
+     * (a stale slot is cleared).
+     */
+    getPendingSession(): PendingAuthSession | null;
+    /** Clear the pending sign-in slot. */
+    clearPendingSession(): void;
     /**
      * The flash error message related to session
      */
