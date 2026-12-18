@@ -117,7 +117,7 @@ export function isSupersededCount(
  * recount: a first scan that reached the server before the crash would
  * otherwise be replayed as a recount and could overwrite a count corrected
  * since, on this device or another. Of several counts for one asset only the
- * newest is kept.
+ * newest is kept, marked `mayBeFirst` when it outlives a first scan.
  *
  * @param pending - the live queue as saved
  * @param failed - entries that exhausted their retries
@@ -131,7 +131,14 @@ export function entriesToResync<T extends CountedQueueEntry>(
   const candidates = [...failed, ...pending].filter(
     (entry) => !serverScannedIds.has(entry.assetId) || entry.recount === true
   );
-  return candidates.filter((entry) => !isSupersededCount(entry, candidates));
+  const dropped = candidates.filter((entry) =>
+    isSupersededCount(entry, candidates)
+  );
+  // A newer count that outlives an unsent first scan may be the asset's only
+  // record: it carries that, as when the queue itself replaced the scan.
+  return candidates
+    .filter((entry) => !dropped.includes(entry))
+    .map((entry) => carryFirstScan(entry, dropped));
 }
 
 /**

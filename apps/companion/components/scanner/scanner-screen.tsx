@@ -2280,12 +2280,22 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   );
 
   /**
+   * True from a booking result dialog until its OK: that tap clears the list,
+   * so a scan taken in between would be added and then lost.
+   */
+  const ackPendingRef = useRef(false);
+
+  /**
    * True while camera scans wait: a count pad is open over the camera, or a
    * View-mode card asks for a choice (claim, link, switch workspace) until it
    * is dismissed. The item card does not hold the camera; the next scan
    * replaces it.
    */
   const cameraHeld =
+    // A list being sent: a unit counted now would not be in the request, and
+    // the success OK clears the list.
+    isSubmitting ||
+    isBookingSubmitting ||
     quantityEditQrId !== null ||
     bookingPadOpen ||
     sourcePrompt !== null ||
@@ -2306,7 +2316,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   const handleCameraFrame = useCallback(
     (event: { data: string }) => {
       if (cameraPresence.isStillInView(event.data, Date.now())) return;
-      if (cameraHeld) return;
+      // From a send's result dialog until its OK, which clears the list.
+      if (cameraHeld || ackPendingRef.current) return;
       // The label left the view and came back: a new scan, so the cooldown's
       // same-code memory must not drop it.
       if (lastScanRef.current === event.data) lastScanRef.current = "";
@@ -2317,12 +2328,6 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   // Frames are never dropped before handleCameraFrame: it decides itself, so
   // the presence memory sees every one.
   const handleCameraScan = useCameraScanHandler(handleCameraFrame, false);
-
-  /**
-   * True from a booking result dialog until its OK: that tap clears the list,
-   * so a hardware scan taken in between would be added and then lost.
-   */
-  const ackPendingRef = useRef(false);
 
   /**
    * True while a batch or booking request is being sent: a scan added now

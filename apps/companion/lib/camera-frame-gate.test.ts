@@ -170,6 +170,7 @@ test("the main scanner holds frames while a count pad or a View choice card is u
     )
     .replace(/\s+/g, " ");
   assert.match(held, /quantityEditQrId !== null/);
+  assert.match(held, /isBookingSubmitting/);
   assert.match(held, /bookingPadOpen/);
   assert.match(held, /sourcePrompt !== null/);
   assert.match(
@@ -178,6 +179,6 @@ test("the main scanner holds frames while a count pad or a View choice card is u
   );
   assert.match(
     source,
-    /isStillInView\(event\.data, Date\.now\(\)\)\) return;\s+if \(cameraHeld\) return;/
+    /isStillInView\(event\.data, Date\.now\(\)\)\) return;[\s\S]{0,120}if \(cameraHeld \|\| ackPendingRef\.current\) return;/
   );
 });

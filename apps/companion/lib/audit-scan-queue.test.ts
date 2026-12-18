@@ -309,6 +309,15 @@ describe("carryFirstScan", () => {
     ]);
   });
 
+  it("marks the newer count when recovery drops an unsent first scan", () => {
+    const first = entry({ foundQuantity: 1, queuedAt: 1 });
+    const second = entry({ foundQuantity: 2, queuedAt: 2, recount: true });
+    const [kept, ...rest] = entriesToResync([first, second], [], new Set());
+    assert.equal(rest.length, 0);
+    assert.equal(kept.foundQuantity, 2);
+    assert.equal(kept.mayBeFirst, true);
+  });
+
   it("passes the mark on to the next count", () => {
     const carried = entry({
       foundQuantity: 2,
