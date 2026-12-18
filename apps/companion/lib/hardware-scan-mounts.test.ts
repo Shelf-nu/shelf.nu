@@ -1,0 +1,87 @@
+/**
+ * Source checks for where hardware scans are caught. The screens cannot be
+ * mounted under Node's test runner, so this reads their source: each scan
+ * screen mounts one catcher, sends hardware scans through its own scan
+ * handler marked as hardware, and hands its queue to every units or count
+ * sheet a scan can open, so a trigger press never types into those fields.
+ *
+ * @see {@link file://./hardware-scanner.ts}
+ * @see {@link file://../components/scanner/hardware-scan-catcher.tsx}
+ */
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { describe, it } from "node:test";
+
+/** Reads a companion source file by its path from the app root. */
+function read(relativePath: string): string {
+  return readFileSync(path.resolve(__dirname, "..", relativePath), "utf8");
+}
+
+/** Every `<QuantityInputSheet ... />` element in a file, as text. */
+function quantitySheets(source: string): string[] {
+  return source.match(/<QuantityInputSheet\b[\s\S]*?\/>/g) ?? [];
+}
+
+const SCREENS = [
+  "components/scanner/scanner-screen.tsx",
+  "app/(tabs)/audits/scan.tsx",
+];
+
+describe("hardware scan catchers on the scan screens", () => {
+  for (const file of SCREENS) {
+    describe(file, () => {
+      const source = read(file);
+
+      it("mounts one catcher fed by the screen's queue", () => {
+        assert.equal(source.match(/<HardwareScanCatcher\b/g)?.length, 1);
+        assert.match(source, /onCode=\{hardwareScans\.push\}/);
+        assert.match(source, /useHardwareScanQueue\(/);
+      });
+
+      it("sends hardware scans through the scan handler marked as hardware", () => {
+        assert.match(
+          source,
+          /handleBarCodeScanned\(\{ data: code, source: "hardware" \}\)/
+        );
+      });
+
+      it("hands the queue to every units or count sheet", () => {
+        const sheets = quantitySheets(source);
+        assert.ok(sheets.length > 0);
+        for (const sheet of sheets) {
+          assert.match(sheet, /onHardwareScan=\{hardwareScans\.push\}/);
+        }
+      });
+    });
+  }
+});
+
+describe("QuantityInputSheet", () => {
+  const source = read("components/quantity-input-sheet.tsx");
+
+  it("focuses its field on open only when asked to", () => {
+    assert.match(source, /if \(focusOnOpen\) inputRef\.current\?\.focus\(\)/);
+  });
+
+  it("catches hardware scans inside the sheet when given a queue", () => {
+    assert.match(
+      source,
+      /<HardwareScanCatcher\b[\s\S]*?onCode=\{onHardwareScan\}/
+    );
+  });
+});
+
+describe("HardwareScanCatcher", () => {
+  const source = read("components/scanner/hardware-scan-catcher.tsx");
+
+  it("never opens the on-screen keyboard and keeps focus after Enter", () => {
+    assert.match(source, /showSoftInputOnFocus=\{false\}/);
+    assert.match(source, /submitBehavior="submit"/);
+  });
+
+  it("takes focus back on foreground and when another keyboard closes", () => {
+    assert.match(source, /AppState\.addEventListener\("change"/);
+    assert.match(source, /Keyboard\.addListener\("keyboardDidHide"/);
+  });
+});
