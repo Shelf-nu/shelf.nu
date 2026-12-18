@@ -35,3 +35,32 @@ export function splitFilterParam(
     ? [raw, undefined]
     : [raw.slice(0, separator), raw.slice(separator + 1)];
 }
+
+/**
+ * Most values one list filter (`matchesAny`, `containsAny`) may name.
+ *
+ * Each value becomes its own predicate or bound parameter in the query, and
+ * the whole list travels in the URL. The cap keeps both far below what a
+ * database statement, a browser or a proxy refuses. Both index modes enforce
+ * it on the server: the simple index for its `id` filter, the advanced index
+ * for every list filter.
+ */
+export const MAX_FILTER_LIST_VALUES = 100;
+
+/** Operators whose value is a comma-separated list of values. */
+const LIST_VALUE_OPERATORS = new Set(["matchesAny", "containsAny"]);
+
+/**
+ * How many values a filter lists, for the operators that take a list.
+ *
+ * @param operator - The filter operator, e.g. `matchesAny`
+ * @param value - The filter's value after the operator separator
+ * @returns The number of comma-separated values, or `0` for an operator that
+ *   takes a single value (where a comma is part of the value)
+ */
+export function countFilterListValues(operator: string, value: unknown) {
+  if (!LIST_VALUE_OPERATORS.has(operator) || typeof value !== "string") {
+    return 0;
+  }
+  return value.split(",").length;
+}

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { locationDescendantsMock } from "@mocks/location-descendants";
 import type { Filter } from "~/components/assets/assets-index/advanced-filters/schema";
 import { ShelfError } from "~/utils/error";
+import { MAX_FILTER_LIST_VALUES } from "./filter-param";
 import { parseFilters } from "./filter-parsing";
 import {
   assetQueryFragment,
@@ -12,11 +13,13 @@ import {
   buildAdvancedAssetsQuery,
   generateCustomFieldSelect,
   generateWhereClause,
+  parseFiltersWithHierarchy,
   parseSortingOptions,
   POOL_AGGREGATE_JOIN,
   POOL_AVAILABLE_EXPR,
   POOL_STOCK_STATUS_EXPR,
 } from "./query.server";
+import type { Column } from "../asset-index-settings/helpers";
 
 // why: mocking location descendants to avoid database queries during tests
 vi.mock("~/modules/location/descendants.server", () => locationDescendantsMock);
@@ -2574,5 +2577,51 @@ describe("POOL_STOCK_STATUS_EXPR", () => {
     expect(sql).toContain(
       `WHEN a."minQuantity" IS NOT NULL AND ${freeNow} <= a."minQuantity" THEN 'LOW'`
     );
+  });
+});
+
+describe("parseFiltersWithHierarchy - list filter size", () => {
+  const columns = [
+    { name: "id", visible: true, position: 0 },
+    { name: "description", visible: true, position: 1 },
+  ] as Column[];
+
+  /** A comma-separated list of `count` distinct values. */
+  const values = (count: number) =>
+    Array.from({ length: count }, (_, index) => `v${index}`).join(",");
+
+  it("accepts a list filter holding exactly the most values allowed", async () => {
+    const filters = await parseFiltersWithHierarchy(
+      `id=matchesAny:${values(MAX_FILTER_LIST_VALUES)}`,
+      columns
+    );
+
+    expect(filters).toHaveLength(1);
+  });
+
+  it.each([
+    ["id", "matchesAny"],
+    ["description", "containsAny"],
+  ])(
+    "refuses a %s %s filter that lists more values than allowed",
+    async (field, operator) => {
+      await expect(
+        parseFiltersWithHierarchy(
+          `${field}=${operator}:${values(MAX_FILTER_LIST_VALUES + 1)}`,
+          columns
+        )
+      ).rejects.toMatchObject({ status: 400, shouldBeCaptured: false });
+    }
+  );
+
+  it("does not count commas inside a single-value filter", async () => {
+    // `contains` takes one value, commas and all; only the list operators
+    // split on them.
+    const filters = await parseFiltersWithHierarchy(
+      `description=contains:${values(MAX_FILTER_LIST_VALUES + 1)}`,
+      columns
+    );
+
+    expect(filters).toHaveLength(1);
   });
 });

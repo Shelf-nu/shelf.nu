@@ -14,6 +14,7 @@ import {
   getUnknownEnumFilterValues,
 } from "./enum-filter-values";
 import type { EnumFilterName } from "./enum-filter-values";
+import { countFilterListValues, MAX_FILTER_LIST_VALUES } from "./filter-param";
 import { parseFilters } from "./filter-parsing";
 import { LAST_AUDIT_DATE_COLUMN } from "./last-audit-date-access";
 import { bookableListScopeSql } from "./list-scope.server";
@@ -3735,12 +3736,57 @@ export function buildAdvancedAssetsQuery({
     `;
 }
 
+/**
+ * Refuses a list filter (`matchesAny`, `containsAny`) that names more values
+ * than {@link MAX_FILTER_LIST_VALUES}. Each value becomes its own predicate or
+ * bound parameter, so an unbounded list is an unbounded statement.
+ *
+ * @param filters - The parsed filters of one request
+ * @throws {ShelfError} 400 naming the first filter over the cap
+ */
+function assertFilterListSizes(filters: Filter[]): void {
+  for (const filter of filters) {
+    const count = countFilterListValues(filter.operator, filter.value);
+    if (count > MAX_FILTER_LIST_VALUES) {
+      throw new ShelfError({
+        cause: null,
+        title: "Too many filter values",
+        message: `A filter lists ${count} values. It can list at most ${MAX_FILTER_LIST_VALUES}. Shorten the list and try again.`,
+        additionalData: {
+          filter: filter.name,
+          ceiling: MAX_FILTER_LIST_VALUES,
+        },
+        label: "Assets",
+        status: 400,
+        shouldBeCaptured: false,
+      });
+    }
+  }
+}
+
+/**
+ * Parses the advanced index's filter parameters into `Filter` objects and
+ * expands location filters to cover their descendants.
+ *
+ * Every server reading of advanced filters goes through here (the index, its
+ * select-all bulk operations, the selected-values lookup), which makes it the
+ * one place the list filter cap is enforced.
+ *
+ * @param filtersString - URL query string with the filter parameters
+ * @param columns - The column definitions filters are matched against
+ * @param organizationId - Workspace whose location tree expands hierarchy
+ *   filters; omit to skip the expansion
+ * @returns The parsed filters
+ * @throws {ShelfError} 400 when a list filter names more values than
+ *   {@link MAX_FILTER_LIST_VALUES}
+ */
 export async function parseFiltersWithHierarchy(
   filtersString: string,
   columns: Column[],
   organizationId?: string
 ): Promise<Filter[]> {
   const parsed = parseFilters(filtersString, columns);
+  assertFilterListSizes(parsed);
   if (!organizationId) return parsed;
   return expandLocationHierarchyFilters({ filters: parsed, organizationId });
 }

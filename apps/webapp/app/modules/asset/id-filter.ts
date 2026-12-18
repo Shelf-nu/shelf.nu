@@ -19,16 +19,15 @@
  * @see {@link file://./query.server.ts} `addStringFilter` (advanced mode)
  * @see {@link file://./../../components/audit/view-in-asset-index-button.tsx}
  */
-import { splitFilterParam } from "./filter-param";
+import { MAX_FILTER_LIST_VALUES, splitFilterParam } from "./filter-param";
 
 /**
- * Most assets one id filter may name. The ids travel in the URL, so the cap
- * keeps a link far below the length a browser or proxy refuses. The simple
- * index also refuses a longer list on the server (`readAssetIdFilter` in
- * `list-where.server.ts`): each id is one bound query parameter. The advanced
- * index reads `id` as an ordinary column filter and applies no cap of its own.
+ * Most assets one id filter may name: the cap every list filter shares (see
+ * {@link MAX_FILTER_LIST_VALUES}). The ids travel in the URL, so it also
+ * bounds how long a "view these assets" link can get. Both index modes refuse
+ * a longer list on the server.
  */
-export const MAX_ASSET_ID_FILTER_IDS = 100;
+export const MAX_ASSET_ID_FILTER_IDS = MAX_FILTER_LIST_VALUES;
 
 /** Operators the simple index reads on `id`: both name whole ids. */
 const ID_FILTER_OPERATORS = new Set(["is", "matchesAny"]);
