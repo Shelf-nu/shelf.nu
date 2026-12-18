@@ -293,10 +293,8 @@ export type PlannedPendingSource = {
  * @returns The line, or `undefined` when the question names no plan
  */
 export function plannedDispatchSummary(
-  question: Pick<
-    CheckoutSourceQuestion,
-    "plannedSummary" | "plannedPending" | "quantity"
-  >
+  question: Pick<CheckoutSourceQuestion, "plannedSummary" | "plannedPending"> &
+    Partial<Pick<CheckoutSourceQuestion, "quantity">>
 ): string | undefined {
   const { plannedPending, quantity } = question;
   if (!plannedPending || quantity === undefined) {

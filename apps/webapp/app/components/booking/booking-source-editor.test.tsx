@@ -66,7 +66,7 @@ function editorData(
 
 function renderEditor(overrides: Partial<BookingSourceEditorProps> = {}) {
   const editor = overrides.editor ?? editorData();
-  const props: BookingSourceEditorProps = {
+  const props: Omit<BookingSourceEditorProps, "check"> = {
     editor,
     values: Object.fromEntries(
       editor.rows.map((r) => [r.key, String(r.pending)])
@@ -301,7 +301,7 @@ describe("useSourceSplit", () => {
     );
 
     expect(result.current.values["LOCATION:loc-1"]).toBe("8");
-    act(() => result.current.change("LOCATION:loc-1", "1"));
+    act(() => result.current.change("LOCATION:loc-1", "1", 15));
     expect(result.current.edited).toBe(true);
 
     const second = editorData({ mode: "MANUAL" });
@@ -318,7 +318,7 @@ describe("useSourceSplit", () => {
 
     act(() => result.current.setError("Wrong total"));
     expect(result.current.error).toBe("Wrong total");
-    act(() => result.current.change("UNPLACED:", "2"));
+    act(() => result.current.change("UNPLACED:", "2", 15));
     expect(result.current.error).toBeNull();
   });
 });

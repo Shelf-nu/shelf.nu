@@ -1083,9 +1083,9 @@ describe("ListAssetContent", () => {
         location: { id: "loc-b", name: "Primary Shelf", _count: {} },
       } as unknown as AssetWithBooking);
 
-      expect(
-        screen.getByText("Demo Warehouse 8 · Unplaced 7")
-      ).toBeInTheDocument();
+      // Two sources: one line each.
+      expect(screen.getByText("Demo Warehouse 8")).toBeInTheDocument();
+      expect(screen.getByText("Unplaced 7")).toBeInTheDocument();
       expect(screen.queryByText("Primary Shelf")).not.toBeInTheDocument();
     });
 
@@ -1162,9 +1162,9 @@ describe("ListAssetContent", () => {
         bookingAssetId: "ba-1",
       } as unknown as AssetWithBooking);
 
-      expect(
-        screen.getByText("Demo Warehouse 8 · Unplaced 7")
-      ).toBeInTheDocument();
+      // Two sources: one line each.
+      expect(screen.getByText("Demo Warehouse 8")).toBeInTheDocument();
+      expect(screen.getByText("Unplaced 7")).toBeInTheDocument();
       expect(screen.queryByText(/^from /)).not.toBeInTheDocument();
     });
 

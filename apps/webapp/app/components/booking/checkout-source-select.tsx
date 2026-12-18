@@ -53,6 +53,7 @@ type CheckoutSourceSelectProps = {
     | "unplaced"
     | "defaultLocationId"
     | "plannedSummary"
+    | "plannedPending"
   >;
   /**
    * What the answer is keyed by: the slice id (`BookingAsset.id`) when the

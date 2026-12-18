@@ -416,8 +416,10 @@ export async function getCheckoutSourceQuestions({
   /**
    * Whether to name each converted slice's plan (`plannedSummary`). Only the
    * surfaces that render the select (the check-out dialogs, the scanner
-   * drawer, fulfil-and-check-out) ask for it; guards and bulk paths that
-   * only test for questions skip the source row and location name reads.
+   * drawer, fulfil-and-check-out, the phone's booking read) ask for it, and
+   * it also turns on the free-units read behind each option's "N of T
+   * available". Guards and bulk paths that only test for questions skip the
+   * source row, location name and capacity reads.
    */
   withPlannedSummary?: boolean;
 }): Promise<CheckoutSourceQuestion[]> {
@@ -485,11 +487,28 @@ export async function getCheckoutSourceQuestions({
         }),
   ]);
   const convertedSet = new Set(convertedIds);
-  const freeBySource = await loadCheckoutFreeBySource({
-    organizationId,
-    bookingId,
-    assetIds: slices.map((slice) => slice.assetId),
-  });
+  // What each option can give ("2 of 5 pcs available") is read only for the
+  // surfaces that render the options (`withPlannedSummary`), and only for the
+  // pools they ask about: guards and bulk paths that test for questions skip
+  // the capacity reads entirely.
+  const askedAssetIds = [
+    ...new Set(
+      slices
+        .filter((slice) => {
+          const snapshot = snapshots.get(slice.assetId);
+          return snapshot !== undefined && poolAsksForSource(snapshot);
+        })
+        .map((slice) => slice.assetId)
+    ),
+  ];
+  const freeBySource =
+    withPlannedSummary && askedAssetIds.length > 0
+      ? await loadCheckoutFreeBySource({
+          organizationId,
+          bookingId,
+          assetIds: askedAssetIds,
+        })
+      : new Map<string, Map<string, number>>();
   /** The converted slices' rows, as one array type whichever branch ran. */
   const sourceRows: Array<(typeof rows)[number]> = rows;
   const locationNames = namesPlan

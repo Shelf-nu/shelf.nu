@@ -805,6 +805,7 @@ describe("getCheckoutSourceQuestions for slices with planned sources", () => {
     const [question] = await getCheckoutSourceQuestions({
       organizationId: ORG,
       bookingId: "booking-1",
+      withPlannedSummary: true,
     });
 
     expect(
@@ -822,6 +823,18 @@ describe("getCheckoutSourceQuestions for slices with planned sources", () => {
         excludeBookingId: "booking-1",
       })
     );
+  });
+
+  it("skips the free-units read for a caller that only tests for questions", async () => {
+    stageConverted([]);
+
+    const questions = await getCheckoutSourceQuestions({
+      organizationId: ORG,
+      bookingId: "booking-1",
+    });
+
+    expect(questions).toHaveLength(1);
+    expect(vi.mocked(computeFreeBySourceForPools)).not.toHaveBeenCalled();
   });
 
   it('defaults a split plan to "as planned"', async () => {

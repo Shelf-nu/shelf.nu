@@ -36,6 +36,7 @@ import {
   getMobileUserContext,
 } from "~/modules/api/mobile-auth.server";
 import type * as BookingServiceServer from "~/modules/booking/service.server";
+import type * as CapacityModule from "~/modules/booking/sources/capacity.server";
 import {
   computeBookingAssetRemaining,
   computeBookingAssetRemainingToCheckOut,
@@ -136,6 +137,17 @@ vi.mock("~/modules/booking/service.server", async () => {
 // why: fixed booking settings isolate quantity eligibility from the
 // explicit-check-in policy and from kit counting, neither of which is under
 // test here.
+// why: the free-units read behind each check-out option's "N of T
+// available" walks every overlapping booking's holds, a suite of its own
+// (capacity.server). No figures leaves each option bounded by units on hand.
+vi.mock(
+  "~/modules/booking/sources/capacity.server",
+  async (importOriginal) => ({
+    ...(await importOriginal<typeof CapacityModule>()),
+    computeFreeBySourceForPools: vi.fn(() => Promise.resolve(new Map())),
+  })
+);
+
 vi.mock("~/modules/booking-settings/service.server", () => ({
   getBookingSettingsForOrganization: vi.fn().mockResolvedValue({
     requireExplicitCheckinForAdmin: false,
