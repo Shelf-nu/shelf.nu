@@ -131,6 +131,11 @@ model User {
   pushTokens             PushToken[]
   notificationPreference NotificationPreference?
 
+  // Multi-factor authentication: unused backup codes and the wrong-code lock.
+  // The authenticators themselves live in Supabase Auth (`auth.mfa_factors`).
+  mfaBackupCodes MfaBackupCode[]
+  mfaCodeLock    MfaCodeLock?
+
   // Updates feature
   createdUpdates Update[]
   updateReads    UserUpdateRead[]
@@ -2382,6 +2387,40 @@ model NotificationPreference {
   bookings          Boolean @default(true)
   audits            Boolean @default(true)
   stockAndReminders Boolean @default(true)
+
+  updatedAt DateTime @updatedAt
+}
+
+/// One unused backup code of a user, for signing in after losing every
+/// authenticator. Only a keyed hash is stored: the plain code is shown once.
+/// A row is deleted when its code is used, never marked used, and using one
+/// deletes the whole set.
+/// @see apps/webapp/app/modules/auth/mfa/backup-codes.server.ts
+model MfaBackupCode {
+  id String @id @default(cuid())
+
+  codeHash String
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  userId String
+
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+/// A user's consecutive wrong second-factor entries (authenticator codes and
+/// backup codes share the count) and the lock they caused. A missing row
+/// means no wrong entries.
+/// @see apps/webapp/app/modules/auth/mfa/attempts.server.ts
+model MfaCodeLock {
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  userId String @id
+
+  failedAttempts Int @default(0)
+
+  // While this is in the future, no code is checked for the user.
+  lockedUntil DateTime?
 
   updatedAt DateTime @updatedAt
 }
