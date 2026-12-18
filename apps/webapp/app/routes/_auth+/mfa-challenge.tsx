@@ -1,0 +1,378 @@
+/**
+ * The authenticator-code step of sign-in.
+ *
+ * A visitor lands here after the first factor when their account has an
+ * authenticator app. The sign-in waits in the pending slot of the cookie
+ * session (see `completeSignIn`), which grants no access, for at most 10
+ * minutes. The user, their email and the tokens all come from that slot,
+ * never from the form or the URL.
+ *
+ * - `verify-code`: a 6-digit authenticator code. A correct code gives an
+ *   `aal2` session whose NEW tokens replace the pending ones.
+ * - `use-backup-code`: a single-use backup code. A correct one turns
+ *   two-factor authentication off (every authenticator, every remaining code,
+ *   every session) and sends the visitor back to log in and set it up again.
+ * - `cancel`: drops the pending sign-in and goes back to `/login`.
+ *
+ * Both code intents share the wrong-code limit: an attempt is reserved before
+ * the code is checked, and a refused reservation is answered 429 without
+ * checking anything.
+ *
+ * @see {@link file://./../../modules/auth/mfa/complete-sign-in.server.ts}
+ * @see {@link file://./../../modules/auth/mfa/attempts.server.ts}
+ */
+import { useState } from "react";
+import type {
+  ActionFunctionArgs,
+  LoaderFunctionArgs,
+  MetaFunction,
+} from "react-router";
+import { data, redirect, useActionData, useLoaderData } from "react-router";
+import { useZorm } from "react-zorm";
+import { z } from "zod";
+import { Form } from "~/components/custom-form";
+import Input from "~/components/forms/input";
+import { ShelfOTP } from "~/components/forms/otp-input";
+import { Button } from "~/components/shared/button";
+import { DateS } from "~/components/shared/date";
+import { useAutoFocus } from "~/hooks/use-auto-focus";
+import { useDisabled } from "~/hooks/use-disabled";
+import {
+  clearFailedCodeAttempts,
+  getCodeLock,
+  reserveCodeAttempt,
+} from "~/modules/auth/mfa/attempts.server";
+import {
+  clearBackupCodes,
+  consumeBackupCode,
+} from "~/modules/auth/mfa/backup-codes.server";
+import {
+  removeAllFactors,
+  verifyAnyFactorCode,
+} from "~/modules/auth/mfa/factors.server";
+import { sendMfaChangedEmail } from "~/modules/auth/mfa/notify.server";
+import { appendToMetaTitle } from "~/utils/append-to-meta-title";
+import { getClientIpFromHeaders } from "~/utils/client-ip.server";
+import { ShelfError, makeShelfError, notAllowedMethod } from "~/utils/error";
+import { getValidationErrors } from "~/utils/http";
+import {
+  error,
+  getActionMethod,
+  parseData,
+  payload,
+  safeRedirect,
+} from "~/utils/http.server";
+
+/** Where a visitor goes when the pending sign-in is missing or stale. */
+const EXPIRED_REDIRECT = "/login?mfa_expired=true";
+
+const IntentSchema = z.object({
+  intent: z.enum(["verify-code", "use-backup-code", "cancel"]),
+});
+
+const VerifyCodeSchema = z.object({
+  intent: z.literal("verify-code"),
+  code: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/, "Enter the 6-digit code from your authenticator app."),
+});
+
+const BackupCodeSchema = z.object({
+  intent: z.literal("use-backup-code"),
+  backupCode: z.string().trim().min(1, "Enter one of your backup codes."),
+});
+
+export async function loader({ context }: LoaderFunctionArgs) {
+  if (context.isAuthenticated) {
+    return redirect("/");
+  }
+
+  const pending = context.getPendingSession();
+  if (!pending) {
+    return redirect(EXPIRED_REDIRECT);
+  }
+
+  const lock = await getCodeLock(pending.auth.userId);
+
+  return payload({
+    title: "Two-factor authentication",
+    subHeading: "Enter the 6-digit code from your authenticator app.",
+    email: pending.auth.email,
+    lock: {
+      locked: lock.locked,
+      lockedUntil: lock.lockedUntil?.toISOString() ?? null,
+    },
+  });
+}
+
+/** A 400 answer for a code that was checked and not accepted. */
+function rejectedCode(message: string) {
+  return new ShelfError({
+    cause: null,
+    message,
+    label: "Auth",
+    shouldBeCaptured: false,
+    status: 400,
+  });
+}
+
+export async function action({ context, request }: ActionFunctionArgs) {
+  /**
+   * The end of the code-entry lock, when one is in force after this request:
+   * set on a refused reservation and on the attempt that used up the limit.
+   */
+  let lockedUntil: string | null = null;
+
+  try {
+    const method = getActionMethod(request);
+
+    switch (method) {
+      case "POST": {
+        let formData: FormData;
+        try {
+          formData = await request.formData();
+        } catch (cause) {
+          throw new ShelfError({
+            cause,
+            message: "Invalid request body",
+            label: "Request validation",
+            shouldBeCaptured: false,
+            status: 400,
+          });
+        }
+
+        const { intent } = parseData(formData, IntentSchema, {
+          shouldBeCaptured: false,
+        });
+
+        if (intent === "cancel") {
+          context.clearPendingSession();
+          return redirect("/login");
+        }
+
+        const pending = context.getPendingSession();
+        if (!pending) {
+          return redirect(EXPIRED_REDIRECT);
+        }
+        // The only identity this page acts on is the pending sign-in's.
+        const { userId } = pending.auth;
+
+        if (intent === "verify-code") {
+          const { code } = parseData(formData, VerifyCodeSchema, {
+            shouldBeCaptured: false,
+          });
+
+          const reservation = await reserveCodeAttempt(userId);
+          lockedUntil = reservation.lockedUntil?.toISOString() ?? null;
+          if (!reservation.allowed) {
+            throw lockedError();
+          }
+
+          const aal2Session = await verifyAnyFactorCode({
+            authSession: pending.auth,
+            code,
+            clientIp: getClientIpFromHeaders(request.headers),
+          });
+          if (!aal2Session) {
+            throw rejectedCode(
+              "That code is not valid. Check your authenticator app and try again."
+            );
+          }
+
+          await clearFailedCodeAttempts(userId);
+          // The tokens Supabase issued for the verified code replace the
+          // pending ones; this also clears the pending slot.
+          context.setSession(aal2Session);
+          return redirect(safeRedirect(pending.redirectTo, "/"));
+        }
+
+        const { backupCode } = parseData(formData, BackupCodeSchema, {
+          shouldBeCaptured: false,
+        });
+
+        const reservation = await reserveCodeAttempt(userId);
+        lockedUntil = reservation.lockedUntil?.toISOString() ?? null;
+        if (!reservation.allowed) {
+          throw lockedError();
+        }
+
+        const consumed = await consumeBackupCode(userId, backupCode);
+        if (!consumed) {
+          throw rejectedCode("That backup code is not valid.");
+        }
+
+        try {
+          // Also ends every session of the user, the pending one included.
+          await removeAllFactors(userId);
+        } catch (cause) {
+          // The code was correct, so it does not count against the limit.
+          // The pending slot stays so another backup code can be tried.
+          lockedUntil = null;
+          await clearFailedCodeAttempts(userId);
+          throw new ShelfError({
+            cause,
+            message:
+              "We could not turn off two-factor authentication. Try another backup code or contact support.",
+            label: "Auth",
+            status: 500,
+          });
+        }
+
+        await clearBackupCodes(userId);
+        await clearFailedCodeAttempts(userId);
+        void sendMfaChangedEmail({ userId, change: "backup-code-used" });
+        context.clearPendingSession();
+        return redirect("/login?mfa_reset=true");
+      }
+    }
+
+    throw notAllowedMethod(method);
+  } catch (cause) {
+    const reason = makeShelfError(cause);
+    // No notification: the visitor is not signed in yet.
+    return data(
+      { ...error(reason, false), lockedUntil },
+      { status: reason.status }
+    );
+  }
+}
+
+/** A 429 answer for a code entered while code entry is locked. */
+function lockedError() {
+  return new ShelfError({
+    cause: null,
+    message: "Too many wrong codes.",
+    label: "Auth",
+    shouldBeCaptured: false,
+    status: 429,
+  });
+}
+
+export const meta: MetaFunction<typeof loader> = ({ data }) => [
+  { title: data ? appendToMetaTitle(data.title) : "" },
+];
+
+/**
+ * The code page: the authenticator code form, a switch to the backup code
+ * form, and a way back to login.
+ */
+export default function MfaChallengePage() {
+  const { email, lock } = useLoaderData<typeof loader>();
+  const actionData = useActionData<typeof action>();
+  const [useBackupCode, setUseBackupCode] = useState(false);
+  const disabled = useDisabled();
+
+  const codeZo = useZorm("mfaCodeForm", VerifyCodeSchema);
+  const backupZo = useZorm("mfaBackupCodeForm", BackupCodeSchema);
+  const codeInputRef = useAutoFocus<HTMLInputElement>({
+    when: !useBackupCode,
+  });
+  const backupInputRef = useAutoFocus<HTMLInputElement>({
+    when: useBackupCode,
+  });
+
+  const lockedUntil =
+    actionData?.lockedUntil ?? (lock.locked ? lock.lockedUntil : null);
+  const isLocked = Boolean(lockedUntil && new Date(lockedUntil) > new Date());
+
+  const serverError = actionData?.error ?? null;
+  const codeErrors = getValidationErrors<typeof VerifyCodeSchema>(serverError);
+  const backupErrors =
+    getValidationErrors<typeof BackupCodeSchema>(serverError);
+  /** The action's message when it is not a field validation error. */
+  const actionMessage =
+    serverError && !codeErrors && !backupErrors && !isLocked
+      ? serverError.message
+      : undefined;
+
+  return (
+    <div className="flex flex-col gap-6">
+      <p className="text-center text-sm text-gray-600">
+        Signing in as <span className="font-semibold">{email}</span>
+      </p>
+
+      {isLocked && lockedUntil ? (
+        <div role="alert" className="text-center text-sm text-error-600">
+          Too many wrong codes. Try again at{" "}
+          <DateS date={lockedUntil} onlyTime />.
+        </div>
+      ) : null}
+
+      {useBackupCode ? (
+        <Form
+          ref={backupZo.ref}
+          method="post"
+          replace
+          className="flex flex-col gap-5"
+        >
+          <input type="hidden" name="intent" value="use-backup-code" />
+          <Input
+            ref={backupInputRef}
+            label="Backup code"
+            name={backupZo.fields.backupCode()}
+            autoComplete="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            required
+            disabled={disabled || isLocked}
+            inputClassName="w-full"
+            error={
+              backupErrors?.backupCode?.message ||
+              backupZo.errors.backupCode()?.message ||
+              actionMessage
+            }
+          />
+          <p className="text-sm text-gray-600">
+            Using a backup code turns off two-factor authentication. You will
+            sign in again and can set it up again.
+          </p>
+          <Button type="submit" disabled={disabled || isLocked}>
+            {disabled ? "Checking..." : "Use backup code"}
+          </Button>
+        </Form>
+      ) : (
+        <Form
+          ref={codeZo.ref}
+          method="post"
+          replace
+          className="flex flex-col gap-5"
+        >
+          <input type="hidden" name="intent" value="verify-code" />
+          <ShelfOTP
+            name={codeZo.fields.code()}
+            inputRef={codeInputRef}
+            disabled={disabled || isLocked}
+            error={
+              codeErrors?.code?.message ||
+              codeZo.errors.code()?.message ||
+              actionMessage
+            }
+          />
+          <Button type="submit" disabled={disabled || isLocked}>
+            {disabled ? "Checking..." : "Verify"}
+          </Button>
+        </Form>
+      )}
+
+      <div className="flex flex-col items-center gap-3 text-sm">
+        <Button
+          type="button"
+          variant="link"
+          onClick={() => setUseBackupCode((current) => !current)}
+        >
+          {useBackupCode
+            ? "Use your authenticator app instead"
+            : "Use a backup code instead"}
+        </Button>
+
+        <Form method="post" replace>
+          <input type="hidden" name="intent" value="cancel" />
+          <Button type="submit" variant="link" disabled={disabled}>
+            Back to login
+          </Button>
+        </Form>
+      </div>
+    </div>
+  );
+}

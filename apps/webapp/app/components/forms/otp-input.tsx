@@ -67,18 +67,48 @@ const InputOTPSeparator = React.forwardRef<
 ));
 InputOTPSeparator.displayName = "InputOTPSeparator";
 
+/**
+ * Six-slot one-time code field with its label and error text.
+ *
+ * The underlying input defaults to `inputMode="numeric"` and
+ * `autoComplete="one-time-code"`, so phones offer the digit keypad and the
+ * code from the message.
+ *
+ * @param props.error - Error text shown under the field
+ * @param props.onComplete - Called with the code once all six slots are filled
+ * @param props.name - The form field name; `otp` unless given
+ * @param props.inputRef - Ref to the underlying input, for focusing it
+ * @param props.disabled - Disables the field
+ */
 function ShelfOTP({
   error,
   onComplete,
+  name = "otp",
+  inputRef,
+  disabled,
 }: {
   error?: string;
   onComplete?: (otp: string) => void;
+  name?: string;
+  inputRef?: React.Ref<HTMLInputElement>;
+  disabled?: boolean;
 }) {
+  const errorId = React.useId();
   return (
     <div>
-      <label className={tw("relative flex flex-col")} htmlFor={"otp"}>
+      <label className={tw("relative flex flex-col")} htmlFor={name}>
         <InnerLabel required>Code</InnerLabel>
-        <InputOTP maxLength={6} name="otp" required onComplete={onComplete}>
+        <InputOTP
+          ref={inputRef}
+          id={name}
+          maxLength={6}
+          name={name}
+          required
+          disabled={disabled}
+          onComplete={onComplete}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? errorId : undefined}
+        >
           <InputOTPGroup className="w-full">
             <InputOTPSlot index={0} />
             <InputOTPSlot index={1} />
@@ -89,7 +119,9 @@ function ShelfOTP({
           </InputOTPGroup>
         </InputOTP>
       </label>
-      <div className="!mt-1  text-sm text-error-500">{error}</div>
+      <div id={errorId} className="!mt-1  text-sm text-error-500">
+        {error}
+      </div>
     </div>
   );
 }

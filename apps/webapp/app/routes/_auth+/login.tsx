@@ -209,6 +209,10 @@ export default function IndexLoginForm() {
    * logged them out, or the session expired or was revoked.
    */
   const loggedOut = searchParams.get("logged_out");
+  /** Set by `/mfa-challenge` when the pending sign-in is missing or older than 10 minutes. */
+  const mfaExpired = searchParams.get("mfa_expired");
+  /** Set by `/mfa-challenge` after a backup code turned two-factor authentication off. */
+  const mfaReset = searchParams.get("mfa_reset");
   const data = useActionData<typeof action>();
   const ssoDomainHint = Boolean(
     data && "ssoDomainHint" in data && data.ssoDomainHint
@@ -246,6 +250,19 @@ export default function IndexLoginForm() {
       {loggedOut && !ssoRequired ? (
         <div role="status" className="mb-8 text-center text-warning-700">
           You have been logged out. Please log back in again.
+        </div>
+      ) : null}
+
+      {mfaExpired ? (
+        <div role="status" className="mb-8 text-center text-warning-700">
+          Your sign-in timed out. Sign in again to continue.
+        </div>
+      ) : null}
+
+      {mfaReset ? (
+        <div role="status" className="mb-8 text-center text-success-600">
+          Two-factor authentication was turned off with a backup code. Sign in
+          and set it up again.
         </div>
       ) : null}
       <Form ref={zo.ref} method="post" replace className="flex flex-col gap-5">
