@@ -12,6 +12,7 @@ import type { ComponentProps } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { summarizeAudit } from "~/modules/audit/quantity";
 import CompleteAuditDialog from "./complete-audit-dialog";
 
 // why: the notice reads the route's action data and the dialog its submission
@@ -37,15 +38,14 @@ vi.mock("~/components/audit/audit-image-upload-box", () => ({
   AuditImageUploadSection: () => null,
 }));
 
-const STATS = {
-  expectedCount: 3,
-  foundCount: 2,
-  missingCount: 1,
-  unexpectedCount: 0,
-};
+const RESULT = summarizeAudit({
+  isAuditCompleted: true,
+  lines: { expected: 3, found: 2, missing: 1, unexpected: 0 },
+  rows: [],
+});
 
 function openDialog() {
-  render(<CompleteAuditDialog auditName="ZZ Test Audit" stats={STATS} />);
+  render(<CompleteAuditDialog auditName="ZZ Test Audit" result={RESULT} />);
   fireEvent.click(screen.getByRole("button", { name: "Complete Audit" }));
   return screen.getByRole("alertdialog");
 }
@@ -84,7 +84,7 @@ describe("CompleteAuditDialog", () => {
     render(
       <CompleteAuditDialog
         auditName="ZZ Test Audit"
-        stats={STATS}
+        result={RESULT}
         intentInActionUrl
       />
     );
@@ -108,6 +108,32 @@ describe("CompleteAuditDialog", () => {
     expect(dialog.querySelector("form")?.hasAttribute("action")).toBe(false);
   });
 
+  it("reads a pool not scanned yet as short, as completing will record it", () => {
+    mockActionData.mockReturnValue(undefined);
+    render(
+      <CompleteAuditDialog
+        auditName="ZZ Test Audit"
+        result={summarizeAudit({
+          isAuditCompleted: true,
+          lines: { expected: 1, found: 0, missing: 1, unexpected: 0 },
+          rows: [
+            {
+              expected: true,
+              status: "PENDING",
+              expectedQuantity: 2,
+              foundQuantity: null,
+            },
+          ],
+        })}
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Complete Audit" }));
+
+    expect(screen.getByRole("alertdialog").textContent).toContain(
+      "Units: 0 of 2 found, 2 short."
+    );
+  });
+
   /**
    * The drawer can disable completion while the dialog is already open (a
    * scan removal was refused, so the list is stale). The open dialog's own
@@ -116,7 +142,7 @@ describe("CompleteAuditDialog", () => {
   it("disables its submit when completion is disabled while it is open", () => {
     mockActionData.mockReturnValue(undefined);
     const { rerender } = render(
-      <CompleteAuditDialog auditName="ZZ Test Audit" stats={STATS} />
+      <CompleteAuditDialog auditName="ZZ Test Audit" result={RESULT} />
     );
     fireEvent.click(screen.getByRole("button", { name: "Complete Audit" }));
     const dialog = screen.getByRole("alertdialog");
@@ -129,7 +155,7 @@ describe("CompleteAuditDialog", () => {
     rerender(
       <CompleteAuditDialog
         auditName="ZZ Test Audit"
-        stats={STATS}
+        result={RESULT}
         disabled
         disabledReason="Reload to see the audit as it is."
       />

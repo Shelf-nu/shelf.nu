@@ -23,6 +23,9 @@ import type * as noteService from "~/modules/note/service.server";
 const { mockDb } = vitest.hoisted(() => ({
   mockDb: {
     $transaction: vitest.fn(),
+    // why: the removal locks the audit's session row first; the lock only
+    // needs to resolve.
+    $queryRaw: vitest.fn().mockResolvedValue([]),
     auditSession: {
       findUnique: vitest.fn(),
       // why: the counter write is guarded on the audit still being pending and

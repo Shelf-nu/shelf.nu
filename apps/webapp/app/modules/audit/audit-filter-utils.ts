@@ -1,16 +1,64 @@
 import type { AuditAssetStatus } from "@prisma/client";
 import {
   AUDIT_ASSET_STATUS_LABELS,
+  AUDIT_RESULT_LABELS,
   auditAssetStatusLabel,
   type AuditAssetStatusLabel,
 } from "@shelf/labels";
 
+/**
+ * The overview's list filters (`?auditStatus=`). FOUND lists every expected
+ * line located, at any count, as the audits list's Found count does. The
+ * overview's statistics split those lines, and each split has its own filter:
+ * FULLY_FOUND, COUNTED_SHORT and NOT_COUNTED (see `locatedLineKind`).
+ */
 export type AuditFilterType =
   | "ALL"
   | "EXPECTED"
   | "FOUND"
+  | "FULLY_FOUND"
+  | "COUNTED_SHORT"
+  | "NOT_COUNTED"
   | "MISSING"
   | "UNEXPECTED";
+
+/** Every {@link AuditFilterType}, for validating `?auditStatus=`. */
+export const AUDIT_FILTER_TYPES: [AuditFilterType, ...AuditFilterType[]] = [
+  "ALL",
+  "EXPECTED",
+  "FOUND",
+  "FULLY_FOUND",
+  "COUNTED_SHORT",
+  "NOT_COUNTED",
+  "MISSING",
+  "UNEXPECTED",
+];
+
+/**
+ * The overview's status filter options, URL value to the words the user
+ * reads, in the order of the statistics cards. Every card's filter is here,
+ * so the control always names the list on screen. FOUND, every located line
+ * at any count, reads "Found (any count)" beside the fully found "Found".
+ *
+ * MISSING is completion-aware, as its card is: an expected asset is only
+ * missing once the audit is completed. Keys stay the enum names so existing
+ * filtered links keep working.
+ *
+ * @param isAuditCompleted - whether the audit is completed
+ */
+export function auditStatusFilterOptions(
+  isAuditCompleted: boolean
+): Record<Exclude<AuditFilterType, "ALL">, string> {
+  return {
+    EXPECTED: "Expected",
+    FULLY_FOUND: AUDIT_ASSET_STATUS_LABELS.FOUND,
+    COUNTED_SHORT: AUDIT_RESULT_LABELS.countedShort,
+    NOT_COUNTED: AUDIT_RESULT_LABELS.notCounted,
+    FOUND: `${AUDIT_ASSET_STATUS_LABELS.FOUND} (any count)`,
+    MISSING: auditAssetStatusLabel("PENDING", isAuditCompleted),
+    UNEXPECTED: AUDIT_ASSET_STATUS_LABELS.UNEXPECTED,
+  };
+}
 
 interface EmptyStateContent {
   title: string;
@@ -38,10 +86,31 @@ const FILTER_METADATA: Record<AuditFilterType, AuditFilterMetadata> = {
     },
   },
   FOUND: {
-    label: "Found Assets",
+    label: "Found Assets (any count)",
     emptyState: {
       title: "No found assets",
       text: "No assets have been scanned yet. Start scanning to see found assets here.",
+    },
+  },
+  FULLY_FOUND: {
+    label: "Found Assets",
+    emptyState: {
+      title: "No assets found in full",
+      text: "No expected asset has been found with every unit counted yet.",
+    },
+  },
+  COUNTED_SHORT: {
+    label: `${AUDIT_RESULT_LABELS.countedShort} Assets`,
+    emptyState: {
+      title: "Nothing counted short",
+      text: "No located asset was counted below what was expected.",
+    },
+  },
+  NOT_COUNTED: {
+    label: `${AUDIT_RESULT_LABELS.notCounted} Assets`,
+    emptyState: {
+      title: "Nothing left to count",
+      text: "Every located quantity-tracked asset has a count.",
     },
   },
   MISSING: {

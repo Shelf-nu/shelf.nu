@@ -14,7 +14,7 @@ import { permissionContext } from "@helpers/role-access";
 
 import {
   getAuditSessionDetails,
-  getAuditUnitTotals,
+  getAuditResult,
 } from "~/modules/audit/service.server";
 import { db } from "~/database/db.server";
 import { loader } from "~/routes/_layout+/audits.$auditId";
@@ -37,9 +37,8 @@ vi.mock("~/modules/audit/service.server", () => ({
   deleteAuditSession: vi.fn(),
   requireAuditAssignee: vi.fn(),
   getAuditSessionDetails: vi.fn(),
-  // why: the units line of the Complete Audit dialog is a database read; this
-  // audit has no quantity-tracked rows
-  getAuditUnitTotals: vi.fn(async () => null),
+  // why: the result shown by the Complete Audit dialog is a database read
+  getAuditResult: vi.fn(),
 }));
 
 // why: the route imports completeAuditWithImages for an action intent; stub
@@ -127,36 +126,42 @@ describe("audits.$auditId loader", () => {
   });
 });
 
-describe("audits.$auditId loader, unit totals", () => {
+describe("audits.$auditId loader, audit result", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(getAuditSessionDetails).mockResolvedValue({
-      session: SESSION,
+      session: { ...SESSION, expectedAssetCount: 1, foundAssetCount: 1 },
     } as unknown as Awaited<ReturnType<typeof getAuditSessionDetails>>);
   });
 
-  it("hands the audit's unit totals to the page (the header dialog and the overview read them)", async () => {
-    const totals = {
-      quantityRows: 1,
-      expectedUnits: 14,
-      foundUnits: 8,
-      uncountedRows: 0,
-      unexpectedRows: 0,
-      unexpectedUnits: 0,
-      unexpectedUncountedRows: 0,
+  it("hands the audit's result to the page (the header dialog and the overview read it)", async () => {
+    const result = {
+      expected: 1,
+      located: 1,
+      found: 0,
+      countedShort: 1,
+      notCounted: 0,
+      missing: 0,
+      unexpected: 0,
+      units: null,
+      unitsAtCompletion: null,
     };
-    vi.mocked(getAuditUnitTotals).mockResolvedValue(totals);
+    vi.mocked(getAuditResult).mockResolvedValue(result);
 
     const r = await load(["ADMIN"]);
 
     expect(r.status).toBe(200);
-    expect(getAuditUnitTotals).toHaveBeenCalledWith("audit-1");
-    expect(r.data).toMatchObject({ unitTotals: totals });
+    // The result reads the audit's completion state with its rows, in one
+    // snapshot, so the loader passes only the organization.
+    expect(getAuditResult).toHaveBeenCalledWith("audit-1", {
+      organizationId: expect.any(String),
+    });
+    expect(r.data).toMatchObject({ auditResult: result });
   });
 
-  it("does not read the totals for a caller refused the audit", async () => {
+  it("does not read the result for a caller refused the audit", async () => {
     expect((await load(["BASE"])).status).toBe(403);
-    expect(getAuditUnitTotals).not.toHaveBeenCalled();
+    expect(getAuditResult).not.toHaveBeenCalled();
   });
 });
 
