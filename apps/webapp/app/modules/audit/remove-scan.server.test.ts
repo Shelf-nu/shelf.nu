@@ -28,6 +28,9 @@ vi.mock("~/database/db.server", () => ({
     $transaction: vi
       .fn()
       .mockImplementation((cb: (tx: unknown) => unknown) => cb(db)),
+    // why: the removal locks the audit's session row first; the lock only
+    // needs to resolve.
+    $queryRaw: vi.fn().mockResolvedValue([]),
     auditSession: {
       findFirst: vi.fn(),
       updateMany: vi.fn(),
@@ -125,6 +128,25 @@ describe("removeAuditScan", () => {
       missingAssetCount: 2,
       unexpectedAssetCount: 1,
     });
+  });
+
+  it("locks the audit before it reads the audit or the scan", async () => {
+    vi.mocked(db.auditScan.findFirst).mockResolvedValue({
+      id: "scan-1",
+      auditAsset: { id: "aa-1", expected: true },
+    } as never);
+
+    await removeAuditScan(ARGS);
+
+    // Session row first, as every audit write takes it, so a removal and a
+    // recount or completion never wait on each other in opposite orders.
+    const queryRaw = vi.mocked(db.$queryRaw);
+    expect(
+      String((queryRaw.mock.calls[0][0] as unknown as string[]).join(""))
+    ).toMatch(/FROM "AuditSession"\s+WHERE id = .* FOR NO KEY UPDATE/s);
+    expect(queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(db.auditSession.findFirst).mock.invocationCallOrder[0]
+    );
   });
 
   it("deletes an unexpected asset's row along with the scan", async () => {

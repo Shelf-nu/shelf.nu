@@ -973,6 +973,36 @@ describe("audit service", () => {
       mockDb.auditSession.updateMany.mockResolvedValue({ count: 1 });
     });
 
+    it("locks the audit before writing its rows", async () => {
+      mockDb.auditSession.findUnique.mockResolvedValue({
+        id: "audit-1",
+        name: "Test Audit",
+        status: "PENDING",
+      });
+      mockDb.auditAsset.findMany.mockResolvedValue([]);
+      // why: the org guard reads the assets; this one belongs to the org.
+      mockDb.asset.findMany.mockResolvedValueOnce([{ id: "asset-1" }]);
+
+      await addAssetsToAudit({
+        auditId: "audit-1",
+        assetIds: ["asset-1"],
+        organizationId: "org-1",
+        userId: "user-1",
+      });
+
+      // Session row first, as completion takes it: a completion in flight
+      // either finishes first (then the pending guard refuses this) or waits.
+      const lockIndex = mockDb.$queryRaw.mock.calls.findIndex((call) =>
+        /FROM "AuditSession"\s+WHERE id = .* FOR NO KEY UPDATE/s.test(
+          call[0].join("")
+        )
+      );
+      expect(lockIndex).toBeGreaterThanOrEqual(0);
+      expect(mockDb.$queryRaw.mock.invocationCallOrder[lockIndex]).toBeLessThan(
+        mockDb.auditAsset.createMany.mock.invocationCallOrder[0]
+      );
+    });
+
     it("adds new assets to pending audit", async () => {
       mockDb.auditSession.findUnique.mockResolvedValue({
         id: "audit-1",
@@ -4859,7 +4889,7 @@ describe("audit unit counts on quantity-tracked assets", () => {
     expect(recordEvent).not.toHaveBeenCalled();
   });
 
-  it("locks the row a recount corrects before reading the audit's status", async () => {
+  it("locks the audit before a recount reads the audit's status", async () => {
     mockDb.auditScan.findFirst.mockResolvedValue({
       id: "scan-1",
       auditAssetId: "audit-asset-pool",
@@ -4877,7 +4907,9 @@ describe("audit unit counts on quantity-tracked assets", () => {
     await recordAuditScan({ ...scanInput, foundQuantity: 9 });
 
     const lockIndex = mockDb.$queryRaw.mock.calls.findIndex((call) =>
-      /FROM "AuditAsset"\s+WHERE id = .* FOR UPDATE/s.test(call[0].join(""))
+      /FROM "AuditSession"\s+WHERE id = .* FOR NO KEY UPDATE/s.test(
+        call[0].join("")
+      )
     );
     expect(lockIndex).toBeGreaterThanOrEqual(0);
     // The recount's own read of the audit's status is the last one made.
@@ -6109,23 +6141,18 @@ describe("completeAuditSession, result", () => {
         data: expect.objectContaining({ missingAssetCount: 0 }),
       })
     );
-    // The audit's rows are locked before completion writes or reads them, so
-    // a recount cannot land between its read of the rows and its commit.
+    // The audit's session row is locked before completion reads anything,
+    // as every audit write takes it first, so a scan, recount or added asset
+    // either commits before the rows are read or waits for completion.
     const lockIndex = mockDb.$queryRaw.mock.calls.findIndex((call) =>
-      /FROM "AuditAsset" WHERE "auditSessionId" = .* FOR UPDATE/s.test(
+      /FROM "AuditSession"\s+WHERE id = .* FOR NO KEY UPDATE/s.test(
         call[0].join("")
       )
     );
     expect(lockIndex).toBeGreaterThanOrEqual(0);
     expect(mockDb.$queryRaw.mock.invocationCallOrder[lockIndex]).toBeLessThan(
-      mockDb.auditAsset.updateMany.mock.invocationCallOrder[0]
+      mockDb.auditSession.findUnique.mock.invocationCallOrder[0]
     );
-    // Rows before the session row, as every audit write takes them.
-    expect(
-      mockDb.$queryRaw.mock.calls.some((call) =>
-        call[0].join("").includes('FROM "AuditSession"')
-      )
-    ).toBe(false);
   });
 });
 
