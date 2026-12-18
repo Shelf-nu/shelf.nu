@@ -681,6 +681,27 @@ describe("describeAuditCompletion", () => {
 });
 
 describe("describeDrawerUnits", () => {
+  it("names a row not on the list without a count instead of reading it as 0", () => {
+    const onlyUncounted = totalAuditUnits(
+      [{ expected: false, expectedQuantity: 5, foundQuantity: null }],
+      { isAuditCompleted: false }
+    )!;
+    expect(describeDrawerUnits(onlyUncounted)).toBe(
+      "Units counted: 1 not on the list without a count"
+    );
+
+    const both = totalAuditUnits(
+      [
+        { expected: false, expectedQuantity: 5, foundQuantity: 3 },
+        { expected: false, expectedQuantity: 2, foundQuantity: null },
+      ],
+      { isAuditCompleted: false }
+    )!;
+    expect(describeDrawerUnits(both)).toBe(
+      "Units counted: 3 not on the list • 1 not on the list without a count"
+    );
+  });
+
   it("shows a shortfall that a row counted over hides in the total", () => {
     // Two 2-unit pools counted at 0 and 4: 4 of 4 in total, 2 short.
     const totals = totalAuditUnits(

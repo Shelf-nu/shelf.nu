@@ -4859,7 +4859,7 @@ describe("audit unit counts on quantity-tracked assets", () => {
     expect(recordEvent).not.toHaveBeenCalled();
   });
 
-  it("takes the audit row lock before reading what a recount corrects", async () => {
+  it("locks the row a recount corrects before reading the audit's status", async () => {
     mockDb.auditScan.findFirst.mockResolvedValue({
       id: "scan-1",
       auditAssetId: "audit-asset-pool",
@@ -4877,11 +4877,12 @@ describe("audit unit counts on quantity-tracked assets", () => {
     await recordAuditScan({ ...scanInput, foundQuantity: 9 });
 
     const lockIndex = mockDb.$queryRaw.mock.calls.findIndex((call) =>
-      /"AuditSession" WHERE id = .* FOR UPDATE/s.test(call[0].join(""))
+      /FROM "AuditAsset"\s+WHERE id = .* FOR UPDATE/s.test(call[0].join(""))
     );
     expect(lockIndex).toBeGreaterThanOrEqual(0);
+    // The recount's own read of the audit's status is the last one made.
     expect(mockDb.$queryRaw.mock.invocationCallOrder[lockIndex]).toBeLessThan(
-      mockDb.auditAsset.findFirst.mock.invocationCallOrder[0]
+      mockDb.auditSession.findFirst.mock.invocationCallOrder.at(-1)!
     );
   });
 
@@ -6108,15 +6109,23 @@ describe("completeAuditSession, result", () => {
         data: expect.objectContaining({ missingAssetCount: 0 }),
       })
     );
-    // The audit row is locked before completion reads anything, so a recount
-    // cannot land between its read of the rows and its commit.
-    const lockCall = mockDb.$queryRaw.mock.invocationCallOrder[0];
-    expect(String(mockDb.$queryRaw.mock.calls[0][0].join(""))).toMatch(
-      /FROM "AuditSession" WHERE id = .* FOR UPDATE/s
+    // The audit's rows are locked before completion writes or reads them, so
+    // a recount cannot land between its read of the rows and its commit.
+    const lockIndex = mockDb.$queryRaw.mock.calls.findIndex((call) =>
+      /FROM "AuditAsset" WHERE "auditSessionId" = .* FOR UPDATE/s.test(
+        call[0].join("")
+      )
     );
-    expect(lockCall).toBeLessThan(
-      mockDb.auditSession.findUnique.mock.invocationCallOrder[0]
+    expect(lockIndex).toBeGreaterThanOrEqual(0);
+    expect(mockDb.$queryRaw.mock.invocationCallOrder[lockIndex]).toBeLessThan(
+      mockDb.auditAsset.updateMany.mock.invocationCallOrder[0]
     );
+    // Rows before the session row, as every audit write takes them.
+    expect(
+      mockDb.$queryRaw.mock.calls.some((call) =>
+        call[0].join("").includes('FROM "AuditSession"')
+      )
+    ).toBe(false);
   });
 });
 

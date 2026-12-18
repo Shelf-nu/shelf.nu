@@ -88,6 +88,13 @@ type AuditDrawerProps = {
    * without a count reads (see `totalAuditUnits`).
    */
   isAuditCompleted?: boolean;
+  /**
+   * The audit's saved result (`getAuditResult`, from the audit layout's
+   * loader, which revalidates after every scan, recount and removal). The
+   * Complete Audit dialog shows it: it is what completing records, other
+   * auditors' scans included.
+   */
+  savedResult?: AuditResult;
   pendingScanCount?: number;
   isLoading?: boolean;
   defaultExpanded?: boolean;
@@ -313,6 +320,7 @@ export default function AuditDrawer({
   contextName,
   expectedAssets,
   isAuditCompleted = false,
+  savedResult,
   pendingScanCount = 0,
   isLoading,
   defaultExpanded,
@@ -446,11 +454,12 @@ export default function AuditDrawer({
     [drawerScans, expectedAssets, auditCounts, isAuditCompleted]
   );
 
-  // What completing the audit would record: every saved row, another
-  // auditor's scans saved since the drawer loaded included. The Complete Audit
-  // dialog shows this; the title keeps the drawer's own progress.
+  // What completing the audit would record, for the Complete Audit dialog:
+  // the saved result when the page has it, else the drawer's rows with those
+  // saved FOUND elsewhere. The title keeps the drawer's own progress.
   const completionResult = useMemo(
     () =>
+      savedResult ??
       auditDrawerResult({
         expectedAssets,
         scans: drawerScans,
@@ -458,7 +467,7 @@ export default function AuditDrawer({
         isAuditCompleted,
         auditWide: true,
       }),
-    [drawerScans, expectedAssets, auditCounts, isAuditCompleted]
+    [savedResult, drawerScans, expectedAssets, auditCounts, isAuditCompleted]
   );
 
   const stats: AuditDrawerStats = useMemo(
@@ -652,10 +661,14 @@ export default function AuditDrawer({
   // completion: completing first would print the previous count. So does a
   // refused removal: the list may be out of date, and the completion would
   // confirm its totals. A reload clears it.
+  // Also while a scan or a removal is still being saved: the dialog shows the
+  // saved result, which does not hold it yet.
   const shouldDisableSubmit =
     hasBlockers ||
     !auditSession ||
     removeRefusal !== null ||
+    pendingScanCount > 0 ||
+    removeScanFetcher.state !== "idle" ||
     hasUnsavedCounts(auditCounts, scannedAssetIds);
 
   return (

@@ -2389,8 +2389,21 @@ async function updateAuditScanCount({
   prefetchedAsset: { id: string; title: string };
 }): Promise<RecordAuditScanResult> {
   return db.$transaction(async (tx) => {
-    // Waits for a completion in flight, which then reads as not live below.
-    await lockAuditSessionRow(tx, session.id);
+    // Lock the row first: a completion in flight holds it, and once it
+    // commits the status read below sees the audit completed.
+    if (auditAssetId) {
+      await tx.$queryRaw`
+        SELECT id FROM "AuditAsset"
+        WHERE id = ${auditAssetId} AND "auditSessionId" = ${session.id}
+        FOR UPDATE
+      `;
+    } else {
+      await tx.$queryRaw`
+        SELECT id FROM "AuditAsset"
+        WHERE "auditSessionId" = ${session.id} AND "assetId" = ${assetId}
+        FOR UPDATE
+      `;
+    }
     const [liveSession, row] = await Promise.all([
       tx.auditSession.findFirst({
         where: {
@@ -2969,20 +2982,22 @@ export async function getAuditScans({
 }
 
 /**
- * Takes the audit's row lock for the rest of the transaction. Completion and
- * recounts both take it first, so a recount either commits before completion
- * reads the rows, or waits and then finds the audit completed: the result
- * completion records never misses a count saved while it ran.
+ * Locks every row of an audit for the rest of the transaction, in id order.
+ * Completion takes it before it reads the rows, and a recount locks its one
+ * row before it reads the audit's status, so a recount either commits before
+ * completion reads the rows or waits and then finds the audit completed. Rows
+ * before the session row, the order every audit write takes them.
  *
- * @param tx - the caller's transaction, which holds the lock until it ends
- * @param auditSessionId - the audit to lock
+ * @param tx - the caller's transaction, which holds the locks until it ends
+ * @param auditSessionId - the audit whose rows to lock
  */
-async function lockAuditSessionRow(
+async function lockAuditRows(
   tx: Omit<ExtendedPrismaClient, ITXClientDenyList>,
   auditSessionId: string
 ): Promise<void> {
   await tx.$queryRaw`
-    SELECT id FROM "AuditSession" WHERE id = ${auditSessionId} FOR UPDATE
+    SELECT id FROM "AuditAsset" WHERE "auditSessionId" = ${auditSessionId}
+    ORDER BY id FOR UPDATE
   `;
 }
 
@@ -3120,9 +3135,6 @@ export async function completeAuditSession({
 }): Promise<void> {
   try {
     const result = await db.$transaction(async (tx) => {
-      // Before any read: a recount saved while completion runs must either
-      // land first or find the audit completed (see lockAuditSessionRow).
-      await lockAuditSessionRow(tx, sessionId);
       // Verify session exists and belongs to organization
       const session = await tx.auditSession.findUnique({
         where: { id: sessionId, organizationId },
@@ -3159,6 +3171,11 @@ export async function completeAuditSession({
           label,
         });
       }
+
+      // Before the rows are written or read: a recount saved while completion
+      // runs either lands first or finds the audit completed (see
+      // lockAuditRows).
+      await lockAuditRows(tx, sessionId);
 
       await fillMissingExpectedQuantities({
         auditSessionId: sessionId,

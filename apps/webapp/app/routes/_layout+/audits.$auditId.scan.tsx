@@ -9,7 +9,13 @@ import type {
   ShouldRevalidateFunctionArgs,
   ClientActionFunctionArgs,
 } from "react-router";
-import { data, redirect, useFetcher, useLoaderData } from "react-router";
+import {
+  data,
+  redirect,
+  useFetcher,
+  useLoaderData,
+  useRouteLoaderData,
+} from "react-router";
 import { z } from "zod";
 
 import { showNotificationAtom } from "~/atoms/notifications";
@@ -51,6 +57,7 @@ import {
   requireAuditAssigneeForScopedViewer,
   removeAuditScan,
 } from "~/modules/audit/service.server";
+import type { loader as auditLayoutLoader } from "~/routes/_layout+/audits.$auditId";
 import scannerCss from "~/styles/scanner.css?url";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import { makeShelfError, ShelfError } from "~/utils/error";
@@ -279,6 +286,11 @@ export const ErrorBoundary = () => <ErrorContent />;
 export default function AuditSessionRoute() {
   const { session, expectedAssets, existingScans } =
     useLoaderData<typeof loader>();
+  // The audit's saved result, from the audit layout's loader, for the
+  // drawer's Complete Audit dialog.
+  const savedResult = useRouteLoaderData<typeof auditLayoutLoader>(
+    "routes/_layout+/audits.$auditId"
+  )?.auditResult;
   const scanPersistFetcher = useFetcher({ key: "audit-scan-persist" });
 
   const addItem = useSetAtom(addScannedItemAtom);
@@ -616,6 +628,7 @@ export default function AuditSessionRoute() {
         contextName={contextName}
         expectedAssets={expectedItems}
         isAuditCompleted={isAuditCompleted(session)}
+        savedResult={savedResult}
         pendingScanCount={pendingScanCount}
         portalContainer={
           typeof document !== "undefined" ? document.body : undefined

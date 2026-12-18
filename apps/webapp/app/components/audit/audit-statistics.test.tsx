@@ -87,6 +87,8 @@ describe("auditOverviewResult", () => {
 
 describe("AuditStatistics", () => {
   it("makes every card a button that applies the filter listing its rows", () => {
+    // why: the route applies the filter to the URL; the spy records which
+    // filter each card asks for, which is what this case checks.
     const onSelectFilter = vi.fn();
     render(
       <AuditStatistics
@@ -133,6 +135,7 @@ describe("AuditStatistics", () => {
         result={POOL_SHORT}
         isAuditCompleted={false}
         currentFilter="COUNTED_SHORT"
+        // why: no card is clicked in this case; the prop is required.
         onSelectFilter={vi.fn()}
       />
     );
@@ -152,6 +155,7 @@ describe("AuditStatistics", () => {
         result={POOL_SHORT}
         isAuditCompleted={false}
         currentFilter={null}
+        // why: no card is clicked in this case; the prop is required.
         onSelectFilter={vi.fn()}
       />
     );

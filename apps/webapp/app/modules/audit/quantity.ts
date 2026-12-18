@@ -259,7 +259,7 @@ export function describeAuditUnits(totals: AuditUnitTotals): string {
 /**
  * The units line under the scan drawer's title, shorter than
  * {@link describeAuditUnits}: "Units counted: 4/4 • 2 short • 1 not counted
- * • 5 not on the list". The shortfall is row by row, so it shows even when a
+ * • 5 not on the list • 1 not on the list without a count". The shortfall is row by row, so it shows even when a
  * row counted above expectation brings the total up to what was expected.
  */
 export function describeDrawerUnits(totals: AuditUnitTotals): string {
@@ -271,8 +271,15 @@ export function describeDrawerUnits(totals: AuditUnitTotals): string {
   if (totals.uncountedRows > 0) {
     parts.push(`${totals.uncountedRows} not counted`);
   }
-  if (totals.unexpectedRows > 0) {
+  // Rows not on the list: their counted units, and apart, the rows without a
+  // count, so a missing count never reads as a counted 0.
+  if (totals.unexpectedRows > totals.unexpectedUncountedRows) {
     parts.push(`${totals.unexpectedUnits} not on the list`);
+  }
+  if (totals.unexpectedUncountedRows > 0) {
+    parts.push(
+      `${totals.unexpectedUncountedRows} not on the list without a count`
+    );
   }
   return `Units counted: ${parts.join(" • ")}`;
 }
