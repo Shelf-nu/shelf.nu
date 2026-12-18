@@ -56,8 +56,9 @@ type CompleteAuditDialogProps = {
   intentInActionUrl?: boolean;
   /**
    * What the audit holds right now, from `summarizeAudit`, for the summary in
-   * the confirmation. Lines not located yet read as Missing: completing the
-   * audit is what makes them so.
+   * the confirmation. Lines not located yet read as Missing, and their units
+   * as short (`unitsAtCompletion`): completing the audit is what makes them
+   * so.
    */
   result: AuditResult;
 };
@@ -158,9 +159,9 @@ export default function CompleteAuditDialog({
                     )
                   )}
                 </div>
-                {result.units ? (
+                {result.unitsAtCompletion ? (
                   <p className="mt-3 text-sm text-gray-600">
-                    {describeAuditUnits(result.units)}
+                    {describeAuditUnits(result.unitsAtCompletion)}
                   </p>
                 ) : null}
               </div>

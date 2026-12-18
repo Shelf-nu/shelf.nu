@@ -5675,21 +5675,18 @@ describe("audit unit counts: surplus and location scope", () => {
 });
 
 describe("getAuditResult", () => {
-  const LINES = { expected: 4, found: 3, missing: 1, unexpected: 1 };
-
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it("reads only the quantity rows of the audit", async () => {
+  it("reads the line counts and the split from one query of the audit's rows", async () => {
     mockDb.auditAsset.findMany.mockResolvedValue([]);
 
-    await getAuditResult("audit-1", LINES);
+    await getAuditResult("audit-1");
 
     expect(mockDb.auditAsset.findMany).toHaveBeenCalledTimes(1);
     expect(mockDb.auditAsset.findMany).toHaveBeenCalledWith({
-      // without this filter individual assets would join the units line
-      where: { auditSessionId: "audit-1", expectedQuantity: { not: null } },
+      where: { auditSessionId: "audit-1" },
       select: {
         expected: true,
         status: true,
@@ -5701,6 +5698,13 @@ describe("getAuditResult", () => {
 
   it("splits the located lines into found, counted short and not counted", async () => {
     mockDb.auditAsset.findMany.mockResolvedValue([
+      // an individual asset located
+      {
+        expected: true,
+        status: "FOUND",
+        expectedQuantity: null,
+        foundQuantity: null,
+      },
       // counted in full, counted short, located without a count
       {
         expected: true,
@@ -5736,35 +5740,95 @@ describe("getAuditResult", () => {
       },
     ]);
 
-    expect(await getAuditResult("audit-1", LINES)).toEqual({
-      expected: 4,
-      located: 3,
-      found: 1,
+    const units = {
+      quantityRows: 4,
+      expectedUnits: 35,
+      foundUnits: 18,
+      shortUnits: 11,
+      uncountedRows: 1,
+      unexpectedRows: 1,
+      unexpectedUnits: 3,
+      unexpectedUncountedRows: 0,
+    };
+    expect(await getAuditResult("audit-1")).toEqual({
+      expected: 5,
+      located: 4,
+      found: 2,
       countedShort: 1,
       notCounted: 1,
       missing: 1,
       unexpected: 1,
-      units: {
-        quantityRows: 4,
-        expectedUnits: 35,
-        foundUnits: 18,
-        shortUnits: 11,
-        uncountedRows: 1,
-        unexpectedRows: 1,
-        unexpectedUnits: 3,
-        unexpectedUncountedRows: 0,
+      units,
+      unitsAtCompletion: units,
+    });
+  });
+
+  it("counts a pool just counted at zero once, as counted short", async () => {
+    // why: the line counts used to come from the session's counters, read
+    // apart from the rows; a scan saved between the two reads counted this
+    // line as both missing and counted short.
+    mockDb.auditAsset.findMany.mockResolvedValue([
+      {
+        expected: true,
+        status: "FOUND",
+        expectedQuantity: 2,
+        foundQuantity: 0,
       },
+    ]);
+
+    expect(await getAuditResult("audit-1")).toMatchObject({
+      expected: 1,
+      located: 1,
+      found: 0,
+      countedShort: 1,
+      missing: 0,
+    });
+  });
+
+  it("reads a pool not scanned yet as short once the audit completes", async () => {
+    mockDb.auditAsset.findMany.mockResolvedValue([
+      {
+        expected: true,
+        status: "PENDING",
+        expectedQuantity: 2,
+        foundQuantity: null,
+      },
+    ]);
+
+    const result = await getAuditResult("audit-1");
+
+    expect(result.units).toMatchObject({ shortUnits: 0, uncountedRows: 1 });
+    expect(result.unitsAtCompletion).toMatchObject({
+      foundUnits: 0,
+      shortUnits: 2,
+      uncountedRows: 0,
     });
   });
 
   it("has no unit totals for an audit of individual assets only", async () => {
-    mockDb.auditAsset.findMany.mockResolvedValue([]);
+    const individual = (expected: boolean, status: string) => ({
+      expected,
+      status,
+      expectedQuantity: null,
+      foundQuantity: null,
+    });
+    mockDb.auditAsset.findMany.mockResolvedValue([
+      individual(true, "FOUND"),
+      individual(true, "FOUND"),
+      individual(true, "FOUND"),
+      individual(true, "PENDING"),
+      individual(false, "UNEXPECTED"),
+    ]);
 
-    expect(await getAuditResult("audit-1", LINES)).toMatchObject({
+    expect(await getAuditResult("audit-1")).toMatchObject({
+      expected: 4,
       found: 3,
+      missing: 1,
+      unexpected: 1,
       countedShort: 0,
       notCounted: 0,
       units: null,
+      unitsAtCompletion: null,
     });
   });
 });

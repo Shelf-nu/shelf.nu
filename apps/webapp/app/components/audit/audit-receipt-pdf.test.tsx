@@ -125,6 +125,7 @@ function pdfMetaWith({
         ...asset,
       },
     ],
+    lineCounts: { expected: 1, found: 1, missing: 0, unexpected: 0 },
     assetIdToCodeImageMap: codeImage ? { "asset-1": codeImage } : {},
     assetIdToDisplayCodeMap: displayCode ? { "asset-1": displayCode } : {},
     generalImages: [],
@@ -607,16 +608,10 @@ describe("audit receipt PDF: unit counts", () => {
   });
 
   it("prints a pool counted at zero as counted short, not as found", () => {
-    // One expected 2-unit pool, scanned and counted at 0: the session counts
-    // the line as found.
+    // One expected 2-unit pool, scanned and counted at 0: the row is FOUND,
+    // so the line counts hold it as located.
     const pdfMeta = pdfMetaWith({ displayCode: SAM_CODE });
-    pdfMeta.session = {
-      ...pdfMeta.session,
-      expectedAssetCount: 1,
-      foundAssetCount: 1,
-      missingAssetCount: 0,
-      unexpectedAssetCount: 0,
-    };
+    pdfMeta.lineCounts = { expected: 1, found: 1, missing: 0, unexpected: 0 };
     pdfMeta.assets = [
       {
         ...pdfMeta.assets[0],

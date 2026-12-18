@@ -144,18 +144,14 @@ describe("audits.$auditId loader, audit result", () => {
       missing: 0,
       unexpected: 0,
       units: null,
+      unitsAtCompletion: null,
     };
     vi.mocked(getAuditResult).mockResolvedValue(result);
 
     const r = await load(["ADMIN"]);
 
     expect(r.status).toBe(200);
-    expect(getAuditResult).toHaveBeenCalledWith("audit-1", {
-      expected: 1,
-      found: 1,
-      missing: 0,
-      unexpected: 0,
-    });
+    expect(getAuditResult).toHaveBeenCalledWith("audit-1");
     expect(r.data).toMatchObject({ auditResult: result });
   });
 

@@ -291,7 +291,44 @@ export type AuditResult = {
   unexpected: number;
   /** Unit totals, or null when the audit holds no quantity-tracked rows. */
   units: AuditUnitTotals | null;
+  /**
+   * {@link units} as completing the audit now would leave them: expected rows
+   * still PENDING turn MISSING, so their units read as short instead of not
+   * counted. The Complete Audit dialog shows these.
+   */
+  unitsAtCompletion: AuditUnitTotals | null;
 };
+
+/**
+ * An audit's line counts from its rows, so they and the split of the located
+ * lines come from one read. Mirrors how the session's counters are kept: an
+ * expected row is located when FOUND and not located otherwise (PENDING, or
+ * MISSING after a removed scan or once complete), and a row the audit did not
+ * expect is unexpected.
+ *
+ * @param rows - every row of the audit
+ * @returns the line counts
+ */
+export function auditLineCountsFromRows(
+  rows: ReadonlyArray<Pick<AuditResultRow, "expected" | "status">>
+): AuditLineCounts {
+  const lines: AuditLineCounts = {
+    expected: 0,
+    found: 0,
+    missing: 0,
+    unexpected: 0,
+  };
+  for (const row of rows) {
+    if (!row.expected) {
+      lines.unexpected += 1;
+      continue;
+    }
+    lines.expected += 1;
+    if (row.status === "FOUND") lines.found += 1;
+    else lines.missing += 1;
+  }
+  return lines;
+}
 
 /**
  * The result of an audit from its line counts and its rows.
@@ -334,6 +371,13 @@ export function summarizeAudit({
     missing: lines.missing,
     unexpected: lines.unexpected,
     units: totalAuditUnits(rows),
+    unitsAtCompletion: totalAuditUnits(
+      rows.map((row) =>
+        row.expected && row.status === "PENDING"
+          ? { ...row, status: "MISSING" }
+          : row
+      )
+    ),
   };
 }
 
@@ -411,7 +455,7 @@ export function auditResultFigures(
  */
 function foundPercentage(result: AuditResult): number {
   return result.expected > 0
-    ? Math.floor((result.found / result.expected) * 100)
+    ? Math.floor((result.found * 100) / result.expected)
     : 0;
 }
 

@@ -80,8 +80,9 @@ import {
   createAssetScanRemovedNote,
   createAuditCountUpdatedNote,
 } from "./helpers.server";
-import type { AuditLineCounts, AuditResult, AuditUnitScope } from "./quantity";
+import type { AuditResult, AuditUnitScope } from "./quantity";
 import {
+  auditLineCountsFromRows,
   auditUnitScope,
   expectedQuantityFor,
   MAX_AUDIT_FOUND_QUANTITY,
@@ -2490,21 +2491,21 @@ async function updateAuditScanCount({
  * belongs to the caller's organization (for example through
  * `getAuditSessionDetails`).
  *
- * Reads the quantity-tracked rows only: an individual asset's row adds
- * nothing the line counts do not already say.
+ * Reads the line counts and the split from the audit's rows in one query, not
+ * from the session's counters, so both describe the same moment.
  *
  * @param auditSessionId - the audit, already org-checked by the caller
- * @param lines - the audit's line counts, from the session's counters
  * @param client - pass the active `tx` to read inside a transaction
  * @returns the result every audit surface reports
  */
 export async function getAuditResult(
   auditSessionId: string,
-  lines: AuditLineCounts,
   client: Pick<ExtendedPrismaClient, "auditAsset"> = db
 ): Promise<AuditResult> {
+  // One read for the line counts and the split, so a scan saved between two
+  // reads cannot count one line twice.
   const rows = await client.auditAsset.findMany({
-    where: { auditSessionId, expectedQuantity: { not: null } },
+    where: { auditSessionId },
     select: {
       expected: true,
       status: true,
@@ -2512,7 +2513,7 @@ export async function getAuditResult(
       foundQuantity: true,
     },
   });
-  return summarizeAudit({ lines, rows });
+  return summarizeAudit({ lines: auditLineCountsFromRows(rows), rows });
 }
 
 /** Arguments for {@link removeAuditScan}. */
@@ -3129,16 +3130,7 @@ export async function completeAuditSession({
 
       // Read after the unscanned rows turned MISSING above, so every expected
       // row is either located or missing.
-      const result = await getAuditResult(
-        sessionId,
-        {
-          expected: expectedCount,
-          found: foundCount,
-          missing: missingCount,
-          unexpected: unexpectedCount,
-        },
-        tx
-      );
+      const result = await getAuditResult(sessionId, tx);
 
       // Create automatic completion note with stats and optional user message
       await createAuditCompletedNote({

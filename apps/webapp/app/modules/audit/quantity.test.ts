@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  auditLineCountsFromRows,
   auditResultFigures,
   describeAuditCompletion,
   describeAuditUnits,
@@ -288,6 +289,19 @@ const POOL_COUNTED_ZERO = {
   ],
 };
 
+describe("auditLineCountsFromRows", () => {
+  it("counts expected, located, not located and unexpected rows", () => {
+    expect(
+      auditLineCountsFromRows([
+        { expected: true, status: "FOUND" },
+        { expected: true, status: "PENDING" },
+        { expected: true, status: "MISSING" },
+        { expected: false, status: "UNEXPECTED" },
+      ])
+    ).toEqual({ expected: 3, found: 1, missing: 2, unexpected: 1 });
+  });
+});
+
 describe("summarizeAudit", () => {
   it("does not count a pool counted at zero as found", () => {
     const result = summarizeAudit(POOL_COUNTED_ZERO);
@@ -363,6 +377,7 @@ describe("summarizeAudit", () => {
       missing: 1,
       unexpected: 1,
       units: null,
+      unitsAtCompletion: null,
     });
   });
 
@@ -471,5 +486,17 @@ describe("describeAuditCompletion", () => {
         })
       )
     ).toContain("(**99%**)");
+  });
+
+  it("keeps an exact share exact", () => {
+    // why: (29 / 50) * 100 is 57.99999999999999 in floating point.
+    expect(
+      describeAuditCompletion(
+        summarizeAudit({
+          lines: { expected: 50, found: 29, missing: 21, unexpected: 0 },
+          rows: [],
+        })
+      )
+    ).toContain("(**58%**)");
   });
 });

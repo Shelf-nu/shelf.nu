@@ -107,6 +107,31 @@ describe("CompleteAuditDialog", () => {
     expect(dialog.querySelector("form")?.hasAttribute("action")).toBe(false);
   });
 
+  it("reads a pool not scanned yet as short, as completing will record it", () => {
+    mockActionData.mockReturnValue(undefined);
+    render(
+      <CompleteAuditDialog
+        auditName="ZZ Test Audit"
+        result={summarizeAudit({
+          lines: { expected: 1, found: 0, missing: 1, unexpected: 0 },
+          rows: [
+            {
+              expected: true,
+              status: "PENDING",
+              expectedQuantity: 2,
+              foundQuantity: null,
+            },
+          ],
+        })}
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Complete Audit" }));
+
+    expect(screen.getByRole("alertdialog").textContent).toContain(
+      "Units: 0 of 2 found, 2 short."
+    );
+  });
+
   /**
    * The drawer can disable completion while the dialog is already open (a
    * scan removal was refused, so the list is stale). The open dialog's own

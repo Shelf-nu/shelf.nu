@@ -225,6 +225,7 @@ export const AuditPDFContent = ({
     session,
     organization,
     assets,
+    lineCounts,
     assetIdToCodeImageMap,
     assetIdToDisplayCodeMap,
     generalImages,
@@ -245,15 +246,11 @@ export const AuditPDFContent = ({
   // once the audit is complete.
   const auditIsCompleted = isAuditCompleted(session);
 
-  // The statistics: the session's line counts, with the located lines split
-  // by what was counted on each quantity-tracked row.
+  // The statistics: the audit's line counts, with the located lines split by
+  // what was counted on each quantity-tracked row, both from one read of the
+  // rows.
   const result = summarizeAudit({
-    lines: {
-      expected: session.expectedAssetCount,
-      found: session.foundAssetCount ?? 0,
-      missing: session.missingAssetCount ?? 0,
-      unexpected: session.unexpectedAssetCount ?? 0,
-    },
+    lines: lineCounts,
     rows: assets.map((asset) => ({
       expected: asset.auditData.expected,
       status: asset.auditData.auditStatus,

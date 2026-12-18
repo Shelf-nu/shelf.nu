@@ -300,12 +300,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     // roster is read for them alone and is an empty list for everyone else.
     const [scanCount, auditResult, teamMembers] = await Promise.all([
       db.auditScan.count({ where: { auditSessionId: auditId } }),
-      getAuditResult(auditId, {
-        expected: session.expectedAssetCount,
-        found: session.foundAssetCount,
-        missing: session.missingAssetCount,
-        unexpected: session.unexpectedAssetCount,
-      }),
+      getAuditResult(auditId),
       access.policy.audits.manageOthers
         ? db.teamMember.findMany({
             where: {
