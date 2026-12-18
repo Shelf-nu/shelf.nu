@@ -281,6 +281,29 @@ describe("buildSliceAttribution: check-out sessions", () => {
     ).toEqual({ at: outAt, byId: "user-out" });
   });
 
+  it("drops a check-in older than the later session that dates the check-out", () => {
+    // Out at outAt, back at inAt, scanned out again at laterAt: the check-in
+    // answers the first trip, so the row shows the new trip and no check-in.
+    const attribution = buildSliceAttribution(
+      [returnedSlice],
+      [operator],
+      [
+        {
+          bookingAssetIds: ["ba-returned"],
+          assetIds: ["asset-camera"],
+          at: laterAt,
+          byId: "user-second",
+        },
+      ]
+    );
+
+    expect(attribution.slices["ba-returned"]).toEqual({
+      checkedOut: { at: laterAt, byId: "user-second" },
+      checkedIn: null,
+    });
+    expect(hasCheckedInSlice(attribution)).toBe(false);
+  });
+
   it("names each session user once for the user query", () => {
     expect(
       sliceAttributionUserIds(

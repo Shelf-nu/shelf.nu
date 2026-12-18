@@ -382,18 +382,28 @@ describe("ListAssetContent attribution cells", () => {
   it("reads Returned on a finished booking for a slice whose check-out marker is a placeholder", () => {
     // Sent out with the header button before the markers existed: the marker
     // has a time and no user, and no session names the slice.
+    // The camera fills two slices of the booking (loose and in a kit), so the
+    // asset-keyed session records cannot answer for this one.
+    const placeholder = {
+      assetId: "asset-camera",
+      checkedOutAt: new Date("2026-11-20T08:00:00.000Z"),
+      checkedOutById: null,
+      checkedInAt: null,
+      checkedInById: null,
+    };
     mockUseLoaderData.mockReturnValue({
       booking: { id: "booking-9", status: "COMPLETE", custodianUser: null },
-      sliceAttribution: {
-        slices: {
-          "ba-camera": {
-            checkedOut: null,
-            checkedIn: null,
-            unrecordedCheckout: true,
-          },
-        },
-        users,
-      },
+      sliceAttribution: JSON.parse(
+        JSON.stringify(
+          buildSliceAttribution(
+            [
+              { ...placeholder, id: "ba-camera" },
+              { ...placeholder, id: "ba-camera-kit" },
+            ],
+            []
+          )
+        )
+      ),
     });
 
     const row = renderRow();

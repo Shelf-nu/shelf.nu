@@ -48,7 +48,8 @@ export type SliceMoves = {
   checkedIn: SliceMove | null;
   /**
    * Set when the slice's check-out marker has a time but names no one (a
-   * backfilled placeholder): it went out, though no move says who or when.
+   * backfilled placeholder) and no session dates it: it went out, though no
+   * move says who or when. Only on slices that have an entry.
    */
   unrecordedCheckout?: true;
 };
@@ -138,8 +139,10 @@ export function sliceAttributionUserIds(
  * slice is still out ({@link isSliceOutByMarker}) and has no check-in. A
  * check-out session newer than the check-out marker names the slice's current
  * trip and replaces it; with only a placeholder marker, the latest session
- * naming the slice is the check-out. A placeholder with no session marks the
- * slice `unrecordedCheckout`: it went out, with no move to show.
+ * naming the slice is the check-out. A slice with an entry whose placeholder
+ * has no session is marked `unrecordedCheckout`: it went out, with no move to
+ * show. A slice with no entry (its asset's only slice, no recorded move)
+ * leaves both cells and the Returned badge to the session records.
  *
  * @param slices - The booking's slices with their marker columns
  * @param users - The users named by {@link sliceAttributionUserIds}
@@ -199,9 +202,15 @@ export function buildSliceAttribution(
       : session;
     const unrecordedCheckout =
       slice.checkedOutAt !== null && !markedOut && !session;
-    const checkedIn = isSliceOutByMarker(slice)
+    // A check-in older than the departure the row shows answers an earlier
+    // trip, whether that departure is the marker or a later session.
+    const recordedIn = isSliceOutByMarker(slice)
       ? null
       : move(slice.checkedInAt, slice.checkedInById);
+    const checkedIn =
+      recordedIn && (!checkedOut || recordedIn.at >= checkedOut.at)
+        ? recordedIn
+        : null;
     const sharesItsAsset = (sliceCountByAssetId.get(slice.assetId) ?? 0) > 1;
     if (checkedOut || checkedIn || sharesItsAsset) {
       entries[slice.id] = {
