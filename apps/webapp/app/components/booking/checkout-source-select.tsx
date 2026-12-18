@@ -27,7 +27,7 @@
  *
  * @see {@link file://../../modules/booking/checkout-source-location.ts} the rule and the option labels
  */
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 
 import { SourceLocationPicker } from "~/components/location/source-location-picker";
 import type { CheckoutSourceQuestion } from "~/modules/booking/checkout-source-location";
@@ -106,12 +106,24 @@ export function CheckoutSourceSelect({
     ...question,
     quantity: quantity ?? question.quantity,
   });
-  /** The pre-selected option: what the server records if nothing is posted. */
-  const [value, setValue] = useState(
-    question.defaultLocationId ?? UNPLACED_SOURCE_FORM_VALUE
-  );
+  /** What the server records when nothing is posted. */
+  const defaultValue = question.defaultLocationId ?? UNPLACED_SOURCE_FORM_VALUE;
+  /** The pre-selected option, then the operator's pick. */
+  const [value, setValue] = useState(defaultValue);
   /** Whether the operator picked an answer: only then is it posted. */
   const [picked, setPicked] = useState(false);
+  /**
+   * True when the picked source can no longer cover the units leaving (the
+   * quantity was raised after the pick). The pick is then dropped back to
+   * the default rather than posted as an answer the server refuses.
+   */
+  const pickNoLongerFits =
+    picked && options.some((o) => o.value === value && o.disabled);
+  useEffect(() => {
+    if (!pickNoLongerFits) return;
+    setValue(defaultValue);
+    setPicked(false);
+  }, [pickNoLongerFits, defaultValue]);
   const isInline = variant === "inline";
   /** The plan hint describes "As planned" only while it is the live choice. */
   const hint =

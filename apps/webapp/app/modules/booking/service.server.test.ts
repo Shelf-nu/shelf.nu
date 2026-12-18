@@ -10261,7 +10261,7 @@ describe("fulfilModelRequestsAndCheckout", () => {
 
     const updateCall = findStatusUpdateCall();
     // "Don't Adjust Date" must leave the original `from` + `originalFrom`
-    // untouched — the booking window is preserved even though checkout
+    // untouched: the booking window is preserved even though checkout
     // happened early.
     expect(updateCall?.data?.originalFrom).toBeUndefined();
     expect(updateCall?.data?.from).toBeUndefined();
@@ -22608,7 +22608,7 @@ describe("checkinBooking — qty-tracked auto-default", () => {
       consumptionLogService.createConsumptionLog as ReturnType<typeof vitest.fn>
     ).mock.calls.map((c) => c[0]);
 
-    // Exactly two RETURN logs — one per slice.
+    // Exactly two RETURN logs: one per slice.
     const returnLogs = logCalls.filter((l) => l.category === "RETURN");
     expect(returnLogs).toHaveLength(2);
 

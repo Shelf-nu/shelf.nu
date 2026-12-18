@@ -190,6 +190,23 @@ describe("CheckoutSourceSelect against the units leaving", () => {
     expect(studio).not.toHaveAttribute("aria-disabled");
   });
 
+  it("drops a pick back to the default once it cannot cover the units typed", () => {
+    const { container, rerender } = render(
+      <CheckoutSourceSelect question={question} fieldKey="ba-1" quantity={2} />
+    );
+    fireEvent.click(getTrigger());
+    fireEvent.click(screen.getByRole("option", { name: /^Studio/ }));
+    expect(getPostedInput(container)).toHaveValue("loc-studio");
+
+    // Studio gives 3: raising the units to 10 makes the pick a refusal.
+    rerender(
+      <CheckoutSourceSelect question={question} fieldKey="ba-1" quantity={10} />
+    );
+
+    expect(getPostedInput(container)).toBeNull();
+    expect(getTrigger()).toHaveTextContent(/As planned/);
+  });
+
   it('names what "As planned" takes for the units typed', () => {
     render(
       <CheckoutSourceSelect

@@ -153,14 +153,26 @@ export type PartialCheckoutBlockers = {
 export type PickedSourceQuestion = Pick<
   CheckoutSourceQuestion,
   "sliceId" | "assetId" | "quantity" | "placements" | "unplaced"
->;
+> &
+  Partial<Pick<CheckoutSourceQuestion, "unplacedAvailable">>;
+
+/** Units a picked source can give: its available figure, else its count. */
+function pickRoom(question: PickedSourceQuestion, pick: string): number {
+  if (pick === UNPLACED_SOURCE_FORM_VALUE) {
+    return question.unplacedAvailable ?? question.unplaced;
+  }
+  const placement = question.placements.find((p) => p.locationId === pick);
+  return placement ? placement.available ?? placement.left : 0;
+}
 
 /**
  * The assets whose operator-picked source can supply their slice's units.
  *
  * A pick counts when it names a concrete source ("As planned" is the plan
- * itself, so it does not) that holds at least the units the slice sends out:
- * a location with that many units left, or "Unplaced" with that many units.
+ * itself, so it does not) that can give at least the units the slice sends
+ * out: the figure its option shows as available (units on hand, capped by
+ * what is free over the booking), or, from a server that sends no such
+ * figure, a location's units left and Unplaced's units.
  * Questions without a pick are skipped.
  *
  * @param questions - The booking's check-out source questions
@@ -175,11 +187,9 @@ export function assetIdsWithPickedSource(
   for (const question of questions) {
     const pick = picks[question.sliceId];
     if (pick === undefined || pick === ALLOCATION_SOURCE_FORM_VALUE) continue;
-    const room =
-      pick === UNPLACED_SOURCE_FORM_VALUE
-        ? question.unplaced
-        : question.placements.find((p) => p.locationId === pick)?.left ?? 0;
-    if (room >= question.quantity) assetIds.add(question.assetId);
+    if (pickRoom(question, pick) >= question.quantity) {
+      assetIds.add(question.assetId);
+    }
   }
   return assetIds;
 }

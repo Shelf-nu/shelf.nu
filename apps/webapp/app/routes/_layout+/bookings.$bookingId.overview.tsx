@@ -52,6 +52,7 @@ import {
 } from "~/modules/booking/checkout-source-location.server";
 import { sendBookingUpdatedEmail } from "~/modules/booking/email-helpers";
 import { isExtendableStatus } from "~/modules/booking/extend-eligibility";
+import { getBookingIdsWithItemsToCheckOut } from "~/modules/booking/list-flags.server";
 import {
   loadNextReservations,
   NO_NEXT_RESERVATIONS,
@@ -1351,19 +1352,29 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     // Always use teamMembersForForm from getTeamMemberForForm - it handles all cases correctly
     const teamMembersForForm = teamMembersForFormData.teamMembers;
 
-    const checkoutSourceQuestions = (
-      [
-        BookingStatus.RESERVED,
-        BookingStatus.ONGOING,
-        BookingStatus.OVERDUE,
-      ] as BookingStatus[]
-    ).includes(booking.status)
-      ? await getCheckoutSourceQuestions({
-          organizationId,
-          bookingId: booking.id,
-          withPlannedSummary: true,
-        })
-      : [];
+    const [checkoutSourceQuestions, itemsLeftToCheckOut] = await Promise.all([
+      (
+        [
+          BookingStatus.RESERVED,
+          BookingStatus.ONGOING,
+          BookingStatus.OVERDUE,
+        ] as BookingStatus[]
+      ).includes(booking.status)
+        ? getCheckoutSourceQuestions({
+            organizationId,
+            bookingId: booking.id,
+            withPlannedSummary: true,
+          })
+        : Promise.resolve([]),
+      // Whether "Check out remaining" on an underway booking would send
+      // anything, by the same rule as the bookings list and the action.
+      isActiveBooking
+        ? getBookingIdsWithItemsToCheckOut({
+            bookingIds: [booking.id],
+            organizationId,
+          }).then((ids) => ids.has(booking.id))
+        : Promise.resolve(false),
+    ]);
 
     // Only a request still waiting for a decision needs the version.
     const requestVersion =
@@ -1460,6 +1471,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         lifecycleProgress,
         checkedOutAssetIds,
         remainingToCheckOutByAsset,
+        itemsLeftToCheckOut,
         /**
          * Pools on this booking that sit at two or more locations and have
          * not gone out yet: the check-out dialogs render one "From location"

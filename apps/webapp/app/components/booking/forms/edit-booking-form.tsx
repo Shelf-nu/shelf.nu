@@ -257,7 +257,7 @@ function EditBookingFormInner({
     currentOrganization,
     booking: loaderBooking,
     lifecycleProgress,
-    remainingToCheckOutByAsset,
+    itemsLeftToCheckOut,
     checkoutSourceQuestions,
     requestVersion,
   } = useLoaderData<BookingPageLoaderData>();
@@ -275,12 +275,11 @@ function EditBookingFormInner({
   ).length;
 
   // Progressive checkout is only offered while something is still to go out:
-  // an item that has not left at all, or a pool with units left after a
-  // partial check-out. Once everything is out, hide the check-out actions.
+  // an item that has not left at all, or what "Check out remaining" would
+  // still send (the bookings list's rule). Otherwise hide the actions.
   const hasItemsToCheckOut = bookingHasItemsToCheckOut({
     bookedCount: lifecycleProgress?.bookedCount ?? 0,
-    bookingAssets: loaderBooking.bookingAssets,
-    remainingToCheckOutByAsset,
+    itemsLeftToCheckOut,
   });
 
   /**

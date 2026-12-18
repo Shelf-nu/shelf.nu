@@ -611,6 +611,26 @@ describe("assetIdsWithPickedSource", () => {
     ).toEqual(new Set());
   });
 
+  it("measures a pick by what its option shows as available", () => {
+    // Warehouse has 8 on hand but only 3 free over the booking; Unplaced
+    // has 6 but 5 are held elsewhere.
+    const withAvailability: PickedSourceQuestion = {
+      ...question,
+      placements: [{ ...question.placements[0], available: 3 }],
+      unplacedAvailable: 1,
+    };
+    expect(
+      assetIdsWithPickedSource([withAvailability], {
+        "ba-pens": "loc-warehouse",
+      })
+    ).toEqual(new Set());
+    expect(
+      assetIdsWithPickedSource([withAvailability], {
+        "ba-pens": UNPLACED_SOURCE_FORM_VALUE,
+      })
+    ).toEqual(new Set());
+  });
+
   it("skips As planned, which is the short plan itself", () => {
     expect(
       assetIdsWithPickedSource([question], {
