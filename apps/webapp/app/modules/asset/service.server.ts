@@ -108,6 +108,7 @@ import {
   createCategoriesIfNotExists,
   getCategory,
 } from "~/modules/category/service.server";
+import { custodyOnCreateRecords } from "~/modules/custody/custody-on-create";
 import {
   assertNoKitDerivedCustody,
   assertNotKitMembers,
@@ -1572,6 +1573,36 @@ export async function createAsset({
           },
           tx
         );
+
+        // A custodian given at creation gets the records an assignment
+        // writes: the CUSTODY_ASSIGNED event and, for a quantity-tracked
+        // asset, the CHECKOUT log of the units handed out.
+        if (custodian && !hasKit) {
+          const custodianMember = await tx.teamMember.findFirst({
+            where: { id: custodian, organizationId },
+            select: { userId: true },
+          });
+          const isPool = type === AssetType.QUANTITY_TRACKED;
+          const { events, checkoutLogs } = custodyOnCreateRecords({
+            organizationId,
+            userId,
+            custodies: [
+              {
+                assetId: created.id,
+                type: type ?? AssetType.INDIVIDUAL,
+                teamMemberId: custodian,
+                targetUserId: custodianMember?.userId,
+                // The same units and source as the nested custody create.
+                quantity: isPool && quantity ? quantity : 1,
+                locationId: isPool && locationId ? locationId : null,
+              },
+            ],
+          });
+          await recordEvents(events, tx);
+          if (checkoutLogs.length > 0) {
+            await tx.consumptionLog.createMany({ data: checkoutLogs });
+          }
+        }
 
         // The first placement, in the same shape as a move from nowhere, so
         // the Activity Summary shows where the asset arrived.
