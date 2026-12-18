@@ -88,11 +88,14 @@ describe("booking submits on the scan screen", () => {
     }
   });
 
-  it("counts every units sheet still being prepared", () => {
-    // Two camera scans can each prepare a sheet; the first to finish must not
-    // reopen submits or scanner input while the second is still pending.
-    assert.match(source, /qtyPromptLookupsRef\.current \+= 1/);
-    assert.match(source, /qtyPromptLookupsRef\.current -= 1/);
+  it("reads a quantity row's booking units under the scan lock", () => {
+    // The lookup keeps the scan lock until the row is added, so submits and
+    // scanner input wait for it, and a second scan of the same asset counts
+    // on the row instead of starting a second lookup.
+    assert.match(
+      source,
+      /await addBookingQuantityRow\([^)]*\);\s+finalizeScan\(\);/
+    );
   });
 
   it("stays on the scanner while scanner codes are still waiting", () => {
