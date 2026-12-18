@@ -1,0 +1,433 @@
+/**
+ * Supabase MFA service
+ *
+ * The one module that calls Supabase Auth's MFA API: list, enroll, verify and
+ * remove authenticator-app (TOTP) factors. Nothing else in the app calls
+ * `auth.mfa.*` or `auth.admin.mfa.*`.
+ *
+ * Two kinds of client are used:
+ * - the admin client (`getSupabaseAdmin`) for reads and removals by user id,
+ *   which need no session of the user;
+ * - a session-carrying client (`getSupabaseForSession`) for enroll, verify and
+ *   unenroll. `auth.mfa.*` reads the access token from the client's own stored
+ *   session, so a global `Authorization` header is not enough: the user's
+ *   session has to be restored on a per-request client.
+ *
+ * Restoring a session can refresh it when its access token has expired, which
+ * rotates both tokens. Every function that restores a session therefore hands
+ * back the session the caller must store from then on, and a successful code
+ * check always returns the new token pair Supabase issues for the `aal2`
+ * session (the old refresh token stops working).
+ *
+ * Every user-scoped call forwards the visitor IP, so Supabase's per-IP limits
+ * count the visitor and not this server.
+ *
+ * @see {@link file://./../../../integrations/supabase/client.ts}
+ * @see {@link file://./assurance.server.ts} for how a session's strength is read
+ */
+import type { Factor } from "@supabase/supabase-js";
+import { isAuthApiError, isAuthError } from "@supabase/supabase-js";
+import type { AuthSession } from "@server/session";
+import {
+  getSupabaseAdmin,
+  getSupabaseForSession,
+} from "~/integrations/supabase/client";
+import type { SupabaseAuthSession } from "~/integrations/supabase/types";
+import type { AdditionalData, ErrorLabel } from "~/utils/error";
+import { ShelfError } from "~/utils/error";
+import { mapAuthSession } from "../mappers.server";
+
+const label: ErrorLabel = "Auth";
+
+/**
+ * Supabase error codes that mean "this code is not accepted": a wrong code, or
+ * a challenge that expired before the code arrived. Both are the visitor's
+ * mistake and are answered as a wrong code; anything else is a failure.
+ */
+const REJECTED_CODE_ERRORS = new Set([
+  "mfa_verification_failed",
+  "mfa_challenge_expired",
+]);
+
+/**
+ * The prefix the client library puts before the SVG markup of an enrollment QR
+ * code. The service returns the bare SVG; the UI encodes it into an image URL.
+ */
+const QR_CODE_DATA_URL_PREFIX = "data:image/svg+xml;utf-8,";
+
+/** A verified authenticator-app factor, as the app shows it. */
+export type MfaFactor = {
+  /** Supabase factor id */
+  id: string;
+  /** The name the user gave the authenticator, if any */
+  friendlyName: string | null;
+  /** When the factor was enrolled (ISO 8601) */
+  createdAt: string;
+};
+
+/** The visitor IP option every user-scoped call takes. */
+type ClientIpOption = {
+  /** The visitor's IP, from `getClientIpFromHeaders` */
+  clientIp?: string | null;
+};
+
+/**
+ * Wraps a Supabase failure in a `ShelfError`. A rate-limit answer (HTTP 429)
+ * is expected under load and is not sent to Sentry.
+ *
+ * @param cause - What Supabase returned or threw
+ * @param message - The message shown to the user
+ * @param additionalData - Context for the logs
+ * @returns The error to throw
+ */
+function mfaError(
+  cause: unknown,
+  message: string,
+  additionalData: AdditionalData
+) {
+  const isRateLimitError =
+    isAuthApiError(cause) &&
+    (cause.status === 429 || cause.code === "over_request_rate_limit");
+
+  return new ShelfError({
+    cause,
+    message,
+    additionalData,
+    label,
+    shouldBeCaptured: !isRateLimitError,
+  });
+}
+
+/**
+ * Restores the user's session on a per-request client and maps the session it
+ * holds (the input one, or a refreshed one) to the shape the cookie stores.
+ *
+ * @param authSession - The user's current session
+ * @param clientIp - The visitor's IP
+ * @returns The client and the session the caller must store from now on
+ * @throws {ShelfError} If Supabase refuses the session
+ */
+async function openSession(authSession: AuthSession, clientIp?: string | null) {
+  const { client, session } = await getSupabaseForSession(authSession, {
+    clientIp,
+  });
+  return { client, authSession: mapAuthSession(session) };
+}
+
+/**
+ * Lists every factor of a user, whatever its type or status.
+ *
+ * @param userId - The user's id (Shelf and Supabase Auth share it)
+ * @returns The factors as Supabase returns them
+ * @throws {ShelfError} If Supabase fails
+ */
+async function listAllFactors(userId: string): Promise<Factor[]> {
+  try {
+    const { data, error } = await getSupabaseAdmin().auth.admin.mfa.listFactors(
+      { userId }
+    );
+    if (error) throw error;
+    return data.factors;
+  } catch (cause) {
+    throw mfaError(
+      cause,
+      "Something went wrong while loading your two-factor authentication settings. Please try again.",
+      { userId }
+    );
+  }
+}
+
+/**
+ * Deletes factors of a user through the admin API. Supabase ends every
+ * session of the user when one of their factors is deleted this way.
+ *
+ * @param userId - The user the factors belong to
+ * @param factorIds - The factors to delete
+ * @throws {ShelfError} If a deletion fails
+ */
+async function deleteFactors(userId: string, factorIds: string[]) {
+  const admin = getSupabaseAdmin();
+  for (const id of factorIds) {
+    try {
+      const { error } = await admin.auth.admin.mfa.deleteFactor({
+        id,
+        userId,
+      });
+      if (error) throw error;
+    } catch (cause) {
+      throw mfaError(
+        cause,
+        "Something went wrong while removing an authenticator. Please try again.",
+        { userId, factorId: id }
+      );
+    }
+  }
+}
+
+/**
+ * Lists a user's verified authenticator-app factors. Unverified factors
+ * (abandoned enrollments) and other factor types are left out.
+ *
+ * @param userId - The user's id
+ * @returns The verified TOTP factors
+ * @throws {ShelfError} If Supabase fails
+ */
+export async function listVerifiedFactors(
+  userId: string
+): Promise<MfaFactor[]> {
+  const factors = await listAllFactors(userId);
+  return factors
+    .filter(
+      (factor) => factor.factor_type === "totp" && factor.status === "verified"
+    )
+    .map((factor) => ({
+      id: factor.id,
+      friendlyName: factor.friendly_name ?? null,
+      createdAt: factor.created_at,
+    }));
+}
+
+/**
+ * Whether a user has at least one verified authenticator app, which means
+ * their sign-ins need a second step.
+ *
+ * @param userId - The user's id
+ * @returns `true` when a verified TOTP factor exists
+ * @throws {ShelfError} If Supabase fails
+ */
+export async function hasVerifiedFactor(userId: string): Promise<boolean> {
+  const factors = await listVerifiedFactors(userId);
+  return factors.length > 0;
+}
+
+/**
+ * Starts adding an authenticator app. Abandoned enrollments are discarded
+ * first, because an unverified factor keeps its friendly name taken.
+ *
+ * Adding a second factor needs an `aal2` session; Supabase refuses otherwise.
+ *
+ * @param args.authSession - The user's current session
+ * @param args.friendlyName - The name the user gives the authenticator
+ * @param args.clientIp - The visitor's IP
+ * @returns The new (unverified) factor id, the QR code as bare SVG markup, the
+ *   secret for manual entry, and the session the caller must store
+ * @throws {ShelfError} If Supabase refuses the session or the enrollment
+ */
+export async function startEnrollment({
+  authSession,
+  friendlyName,
+  clientIp,
+}: {
+  authSession: AuthSession;
+  friendlyName: string;
+} & ClientIpOption): Promise<{
+  factorId: string;
+  qrCodeSvg: string;
+  secret: string;
+  authSession: AuthSession;
+}> {
+  await discardUnverifiedFactors(authSession.userId);
+  const session = await openSession(authSession, clientIp);
+
+  try {
+    const { data, error } = await session.client.auth.mfa.enroll({
+      factorType: "totp",
+      friendlyName,
+    });
+    if (error) throw error;
+
+    const qrCode = data.totp.qr_code;
+    return {
+      factorId: data.id,
+      qrCodeSvg: qrCode.startsWith(QR_CODE_DATA_URL_PREFIX)
+        ? qrCode.slice(QR_CODE_DATA_URL_PREFIX.length)
+        : qrCode,
+      secret: data.totp.secret,
+      authSession: session.authSession,
+    };
+  } catch (cause) {
+    throw mfaError(
+      cause,
+      "Something went wrong while adding the authenticator. Please try again.",
+      { userId: authSession.userId }
+    );
+  }
+}
+
+/**
+ * Checks a code on a client that already holds the user's session.
+ *
+ * @param client - The session-carrying client
+ * @param factorId - The factor the code belongs to
+ * @param code - The 6-digit code
+ * @param userId - For the logs
+ * @returns The new `aal2` session, or `null` for a wrong or expired code
+ * @throws {ShelfError} For any other failure
+ */
+async function verifyOnClient(
+  client: Awaited<ReturnType<typeof getSupabaseForSession>>["client"],
+  factorId: string,
+  code: string,
+  userId: string
+): Promise<AuthSession | null> {
+  try {
+    const { data, error } = await client.auth.mfa.challengeAndVerify({
+      factorId,
+      code,
+    });
+    if (error) throw error;
+
+    // The verify response carries `expires_in` but no `expires_at`; the
+    // cookie needs the absolute time to know when to refresh.
+    const session: SupabaseAuthSession = {
+      ...data,
+      expires_at: Math.round(Date.now() / 1000) + data.expires_in,
+    };
+    return mapAuthSession(session);
+  } catch (cause) {
+    if (
+      isAuthError(cause) &&
+      cause.code &&
+      REJECTED_CODE_ERRORS.has(cause.code)
+    ) {
+      return null;
+    }
+    if (cause instanceof ShelfError) throw cause;
+    throw mfaError(
+      cause,
+      "Something went wrong while checking your code. Please try again.",
+      { userId, factorId }
+    );
+  }
+}
+
+/**
+ * Checks a code against one factor. On success Supabase upgrades the session
+ * to `aal2` and issues a new token pair; the old refresh token stops working,
+ * so the returned session must replace the stored one in the same request.
+ *
+ * Also used to finish an enrollment: the first right code verifies the factor.
+ *
+ * @param args.authSession - The user's current session
+ * @param args.factorId - The factor the code belongs to
+ * @param args.code - The 6-digit code
+ * @param args.clientIp - The visitor's IP
+ * @returns The new session, or `null` for a wrong or expired code
+ * @throws {ShelfError} For any other failure
+ */
+export async function verifyFactorCode({
+  authSession,
+  factorId,
+  code,
+  clientIp,
+}: {
+  authSession: AuthSession;
+  factorId: string;
+  code: string;
+} & ClientIpOption): Promise<AuthSession | null> {
+  const { client } = await openSession(authSession, clientIp);
+  return verifyOnClient(client, factorId, code, authSession.userId);
+}
+
+/**
+ * Checks a code against each of the user's verified factors in turn, for the
+ * sign-in step where the user does not say which authenticator they used.
+ *
+ * One client is used for every attempt: restoring the session again could
+ * refresh it a second time with a refresh token that is already spent.
+ *
+ * @param args.authSession - The user's current session
+ * @param args.userId - The user whose factors are tried
+ * @param args.code - The 6-digit code
+ * @param args.clientIp - The visitor's IP
+ * @returns The new session from the first factor that accepts the code, or
+ *   `null` when none does (or the user has no verified factor)
+ * @throws {ShelfError} For any failure other than a rejected code
+ */
+export async function verifyAnyFactorCode({
+  authSession,
+  userId,
+  code,
+  clientIp,
+}: {
+  authSession: AuthSession;
+  userId: string;
+  code: string;
+} & ClientIpOption): Promise<AuthSession | null> {
+  const factors = await listVerifiedFactors(userId);
+  if (factors.length === 0) return null;
+
+  const { client } = await openSession(authSession, clientIp);
+  for (const factor of factors) {
+    const verified = await verifyOnClient(client, factor.id, code, userId);
+    if (verified) return verified;
+  }
+  return null;
+}
+
+/**
+ * Removes one of the user's own authenticators through their session.
+ * Supabase requires an `aal2` session to remove a verified factor.
+ *
+ * @param args.authSession - The user's current session
+ * @param args.factorId - The factor to remove
+ * @param args.clientIp - The visitor's IP
+ * @returns The session the caller must store from now on
+ * @throws {ShelfError} If Supabase refuses the session or the removal
+ */
+export async function removeFactor({
+  authSession,
+  factorId,
+  clientIp,
+}: {
+  authSession: AuthSession;
+  factorId: string;
+} & ClientIpOption): Promise<AuthSession> {
+  const session = await openSession(authSession, clientIp);
+
+  try {
+    const { error } = await session.client.auth.mfa.unenroll({ factorId });
+    if (error) throw error;
+    return session.authSession;
+  } catch (cause) {
+    throw mfaError(
+      cause,
+      "Something went wrong while removing the authenticator. Please try again.",
+      { userId: authSession.userId, factorId }
+    );
+  }
+}
+
+/**
+ * Removes every factor of a user, verified or not, through the admin API. Used
+ * for a backup-code sign-in and for a staff reset. Supabase ends all of the
+ * user's sessions when it deletes a factor this way, so the user is signed out
+ * everywhere.
+ *
+ * @param userId - The user whose factors are removed
+ * @throws {ShelfError} If Supabase fails
+ */
+export async function removeAllFactors(userId: string): Promise<void> {
+  const factors = await listAllFactors(userId);
+  await deleteFactors(
+    userId,
+    factors.map((factor) => factor.id)
+  );
+}
+
+/**
+ * Removes a user's unverified factors (enrollments that were started and
+ * never confirmed with a code), through the admin API.
+ *
+ * @param userId - The user whose abandoned enrollments are removed
+ * @throws {ShelfError} If Supabase fails
+ */
+export async function discardUnverifiedFactors(userId: string): Promise<void> {
+  const factors = await listAllFactors(userId);
+  await deleteFactors(
+    userId,
+    factors
+      .filter((factor) => factor.status === "unverified")
+      .map((factor) => factor.id)
+  );
+}
