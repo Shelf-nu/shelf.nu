@@ -597,7 +597,7 @@ export function outranksReservations(status: string): boolean {
  * multiple bookings can reserve from the same asset as long as the total
  * reserved quantity does not exceed the available quantity. The actual
  * quantity availability check is performed at the service layer via
- * `computeBookingAvailableQuantity()`.
+ * `assertAssetQuantitiesAvailable`.
  *
  * Used by both isAssetAlreadyBooked and kit-related functions.
  *
