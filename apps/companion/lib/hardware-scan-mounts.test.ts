@@ -39,6 +39,10 @@ describe("hardware scan catchers on the scan screens", () => {
         assert.match(source, /useHardwareScanQueue\(/);
       });
 
+      it("drops typed text on a workspace switch", () => {
+        assert.match(source, /resetKey=\{/);
+      });
+
       it("sends hardware scans through the scan handler marked as hardware", () => {
         assert.match(
           source,
@@ -83,7 +87,14 @@ describe("HardwareScanCatcher", () => {
   it("lets go of focus while the app is in the background", () => {
     // A focused field gets the on-screen keyboard when the app returns.
     assert.match(source, /setAppActive\(next === "active"\)/);
-    assert.match(source, /keeper\.setActive\(active && appActive\)/);
+    assert.match(source, /const holdsFocus = active && appActive;/);
+    assert.match(source, /keeper\.setActive\(holdsFocus\)/);
+  });
+
+  it("hands over a finished code when keys stop arriving", () => {
+    // A sheet closing or the screen going inactive must not lose a code
+    // whose Enter already arrived.
+    assert.match(source, /if \(!holdsFocus\) collector\.flush\(\);/);
   });
 
   it("releases the field when Android shows a keyboard for it anyway", () => {

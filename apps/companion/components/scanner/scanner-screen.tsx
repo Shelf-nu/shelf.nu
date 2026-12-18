@@ -620,7 +620,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   const [devScanVisible, setDevScanVisible] = useState(false);
 
   // Cooldown (shared hook)
-  const { startCooldown, lastScanRef } = useScanCooldown();
+  const {
+    startCooldown,
+    lastScanRef,
+    cleanup: cancelCooldown,
+  } = useScanCooldown();
 
   // Scan processing state (extracted hook) -- created first so
   // its setIsPaused can be referenced by the inactivity callback.
@@ -2066,10 +2070,13 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    */
   const handleHardwareScan = useCallback(
     (code: string) => {
+      // The camera's cooldown timer would otherwise clear this scan's code
+      // mid-lookup and let a camera frame of the same label straight in.
+      cancelCooldown();
       lastScanRef.current = "";
       return handleBarCodeScanned({ data: code, source: "hardware" });
     },
-    [handleBarCodeScanned, lastScanRef]
+    [handleBarCodeScanned, lastScanRef, cancelCooldown]
   );
 
   /**
@@ -3378,6 +3385,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         onCode={hardwareScans.push}
         // A cleared result card: take focus back for the next scan.
         reclaimKey={scanResult === null}
+        // A code typed before a workspace or action switch never runs after.
+        resetKey={`${currentOrg?.id ?? ""}:${action}`}
       />
       {isFocused && !isPaused && (
         <CameraView

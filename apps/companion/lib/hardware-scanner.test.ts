@@ -86,6 +86,58 @@ describe("createKeystrokeCollector", () => {
     assert.equal(rig.clears(), 2);
   });
 
+  it("keeps two scans apart when the second arrives inside the settle time", async () => {
+    const rig = collectorRig();
+    rig.collector.change("FIRST");
+    rig.collector.submit();
+    rig.collector.change("FIRSTSECOND");
+    rig.collector.submit();
+    await settled();
+    assert.deepEqual(rig.codes, ["FIRST", "SECOND"]);
+  });
+
+  it("hands over a code on flush without waiting for the settle time", () => {
+    const codes: string[] = [];
+    const rig = hw.createKeystrokeCollector({
+      onCode: (code) => codes.push(code),
+      clearField: () => {},
+      settleMs: 10_000,
+    });
+    rig.change("ABC-1");
+    rig.flush();
+    assert.deepEqual(codes, []);
+    rig.submit();
+    rig.flush();
+    assert.deepEqual(codes, ["ABC-1"]);
+  });
+
+  it("hands over a code whose Enter arrived when disposed", () => {
+    const codes: string[] = [];
+    const collector = hw.createKeystrokeCollector({
+      onCode: (code) => codes.push(code),
+      clearField: () => {},
+      settleMs: 10_000,
+    });
+    collector.change("ABC-1");
+    collector.submit();
+    collector.dispose();
+    assert.deepEqual(codes, ["ABC-1"]);
+  });
+
+  it("drops a code still settling on reset", async () => {
+    const rig = collectorRig();
+    rig.collector.change("OLD");
+    rig.collector.submit();
+    rig.collector.reset();
+    await settled();
+    assert.deepEqual(rig.codes, []);
+
+    rig.collector.change("NEW");
+    rig.collector.submit();
+    await settled();
+    assert.deepEqual(rig.codes, ["NEW"]);
+  });
+
   it("takes a code ended by a typed line break without waiting", () => {
     const rig = collectorRig();
     rig.collector.change("SAM-0042\nSAM-00");

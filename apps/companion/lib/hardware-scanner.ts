@@ -71,7 +71,15 @@ export type KeystrokeCollector = {
   change: (fieldText: string) => void;
   /** Enter was pressed (`onSubmitEditing`). */
   submit: () => void;
-  /** Cancels a pending submit (on unmount). */
+  /**
+   * Hands over a code whose Enter has arrived without waiting for the
+   * settle time: the field is about to stop receiving keys (a sheet closes,
+   * the screen goes inactive), so late characters can no longer arrive.
+   */
+  flush: () => void;
+  /** Drops everything typed so far (workspace or action switch). */
+  reset: () => void;
+  /** Hands over a code whose Enter has arrived, then stops (on unmount). */
   dispose: () => void;
 };
 
@@ -83,6 +91,10 @@ export type KeystrokeCollector = {
  * takes the whole text and clears the field. Clearing from JS fires no change
  * event, so the collector resets its own copy of the text. Text that waits
  * `staleMs` with no Enter is dropped.
+ *
+ * A second Enter inside the settle time ends a second code: the text is split
+ * where each earlier Enter arrived, and characters that arrive after the last
+ * Enter belong to the last code.
  *
  * @param onCode - Receives each finished code, trimmed and non-empty.
  * @param clearField - Empties the field.
@@ -104,6 +116,11 @@ export function createKeystrokeCollector({
   let carry = "";
   /** The field's text as last reported. */
   let field = "";
+  /**
+   * Where each Enter arrived in `carry + field`, while a settle wait runs.
+   * Every mark but the last splits two codes.
+   */
+  let marks: number[] = [];
   let timer: ReturnType<typeof setTimeout> | null = null;
   let staleTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -125,12 +142,18 @@ export function createKeystrokeCollector({
   }
 
   function finish() {
+    if (timer) clearTimeout(timer);
     timer = null;
     clearStale();
-    const code = (carry + field).trim();
+    const text = carry + field;
+    const bounds = [0, ...marks.slice(0, -1), text.length];
+    marks = [];
     carry = "";
     emptyField();
-    if (code) onCode(code);
+    for (let i = 0; i < bounds.length - 1; i++) {
+      const code = text.slice(bounds[i], bounds[i + 1]).trim();
+      if (code) onCode(code);
+    }
   }
 
   function restartTimer() {
@@ -143,7 +166,10 @@ export function createKeystrokeCollector({
       field = fieldText;
       const { scans, rest } = takeCompleteScans(carry + field);
       if (scans.length > 0) {
+        // Line breaks ended these codes; earlier Enter positions no longer
+        // point into the text that is left.
         carry = rest;
+        marks = [];
         emptyField();
         scans.forEach(onCode);
       }
@@ -152,11 +178,22 @@ export function createKeystrokeCollector({
       if (carry + field !== "") staleTimer = setTimeout(dropStale, staleMs);
     },
     submit() {
+      marks.push((carry + field).length);
       restartTimer();
     },
-    dispose() {
+    flush() {
+      if (timer) finish();
+    },
+    reset() {
       if (timer) clearTimeout(timer);
       timer = null;
+      clearStale();
+      marks = [];
+      carry = "";
+      emptyField();
+    },
+    dispose() {
+      if (timer) finish();
       clearStale();
     },
   };

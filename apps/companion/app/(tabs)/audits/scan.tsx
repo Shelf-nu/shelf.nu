@@ -193,7 +193,11 @@ function AuditScannerContent() {
 
   // ── Cooldown (shared hook) ───────────────────────────
 
-  const { startCooldown, lastScanRef } = useScanCooldown();
+  const {
+    startCooldown,
+    lastScanRef,
+    cleanup: cancelCooldown,
+  } = useScanCooldown();
 
   // Dev-mode scan injection (stripped from production builds)
   const [devScanInput, setDevScanInput] = useState("");
@@ -1274,10 +1278,13 @@ function AuditScannerContent() {
    */
   const handleHardwareScan = useCallback(
     (code: string) => {
+      // The camera's cooldown timer would otherwise clear this scan's code
+      // mid-lookup and let a camera frame of the same label straight in.
+      cancelCooldown();
       lastScanRef.current = "";
       return handleBarCodeScanned({ data: code, source: "hardware" });
     },
-    [handleBarCodeScanned, lastScanRef]
+    [handleBarCodeScanned, lastScanRef, cancelCooldown]
   );
 
   /**
@@ -2034,6 +2041,8 @@ function AuditScannerContent() {
       <HardwareScanCatcher
         active={hardwareScanActive}
         onCode={hardwareScans.push}
+        // A code typed in another workspace never runs in this one.
+        resetKey={currentOrg?.id ?? ""}
       />
       {/* One element tree in both layouts, so switching between them
           restyles the camera instead of remounting it. */}

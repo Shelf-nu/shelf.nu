@@ -102,6 +102,11 @@ type CatcherProps = {
    * result card cleared).
    */
   reclaimKey?: unknown;
+  /**
+   * Any value; when it changes, text typed so far is dropped (workspace or
+   * action switch), so a code started before the switch never runs after it.
+   */
+  resetKey?: unknown;
   /** Test id, for e2e flows. */
   testID?: string;
 };
@@ -123,6 +128,7 @@ export function HardwareScanCatcher({
   active,
   onCode,
   reclaimKey,
+  resetKey,
   testID = "hardware-scan-catcher",
 }: CatcherProps) {
   const inputRef = useRef<TextInputInstance>(null);
@@ -168,8 +174,19 @@ export function HardwareScanCatcher({
   const [appActive, setAppActive] = useState(true);
 
   useEffect(() => {
-    keeper.setActive(active && appActive);
-  }, [active, appActive, keeper]);
+    const holdsFocus = active && appActive;
+    // Keys stop arriving here: a code whose Enter already arrived goes on now
+    // rather than after the settle time, so it is counted and kept.
+    if (!holdsFocus) collector.flush();
+    keeper.setActive(holdsFocus);
+  }, [active, appActive, keeper, collector]);
+
+  const seenResetKey = useRef(resetKey);
+  useEffect(() => {
+    if (Object.is(resetKey, seenResetKey.current)) return;
+    seenResetKey.current = resetKey;
+    collector.reset();
+  }, [resetKey, collector]);
 
   useEffect(() => {
     keeper.reclaim();
