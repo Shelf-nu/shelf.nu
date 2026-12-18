@@ -239,6 +239,12 @@ export type AssetWithBooking = Asset & {
    */
   checkedOutQuantity?: number | null;
   /**
+   * The `BookingAsset` slice this row renders. Set by the booking-overview
+   * loader, where one asset can fill several rows; absent on surfaces that
+   * don't project it.
+   */
+  bookingAssetId?: string | null;
+  /**
    * True when this row is detached kit residue: the booking slice was created
    * as part of a kit (`BookingAsset.sourceKitId`) but its membership row is
    * gone (`assetKitId IS NULL`, `ON DELETE SET NULL`). The row still renders
