@@ -3750,7 +3750,11 @@ function assertFilterListSizes(filters: Filter[]): void {
 
   for (const filter of filters) {
     const count = countFilterValues(filter.operator, filter.value, {
-      optionList: filter.fieldType === "OPTION",
+      // Both, never the field type alone: only a custom field is routed to
+      // the builder that reads JSON. A fixed column carrying a stray OPTION
+      // type is still split on commas, and must be counted that way.
+      optionList:
+        filter.type === "customField" && filter.fieldType === "OPTION",
     });
     total += count;
 

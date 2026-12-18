@@ -476,7 +476,10 @@ function cleanAdvancedParamsForFilterCookie(
   columns: Column[]
 ): string {
   const optionColumns = new Set<string>(
-    columns.filter((col) => col.cfType === "OPTION").map((col) => col.name)
+    columns
+      // A custom field column only: the query reads JSON for those alone.
+      .filter((col) => col.name.startsWith("cf_") && col.cfType === "OPTION")
+      .map((col) => col.name)
   );
   const searchParams = new URLSearchParams(cleanParamsForFilterCookie(params));
   const remembered = new URLSearchParams();

@@ -2678,6 +2678,28 @@ describe("parseFiltersWithHierarchy - list filter size", () => {
     expect(filters).toHaveLength(1);
   });
 
+  it("counts a fixed column by its commas even when it carries an OPTION type", async () => {
+    // Column settings are stored per user and can carry any type; only a
+    // custom field's list is read as JSON by the query.
+    const oneElement = JSON.stringify([values(MAX_FILTER_LIST_VALUES + 1)]);
+
+    await expect(
+      parseFiltersWithHierarchy(
+        new URLSearchParams({
+          description: `containsAny:${oneElement}`,
+        }).toString(),
+        [
+          {
+            name: "description",
+            visible: true,
+            position: 0,
+            cfType: CustomFieldType.OPTION,
+          },
+        ] as Column[]
+      )
+    ).rejects.toMatchObject({ status: 400 });
+  });
+
   it("still counts a JSON-looking list on a text field by its commas", async () => {
     // The query splits a text list on commas, so JSON brackets bound nothing.
     const oneElement = JSON.stringify([values(MAX_FILTER_LIST_VALUES + 1)]);
