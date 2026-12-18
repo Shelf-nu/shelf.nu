@@ -344,6 +344,77 @@ describe("checkinStockEvents", () => {
     ]);
   });
 
+  it("tries a kit slice's units first where the reconcile lowered a placement for its kit", () => {
+    expect(
+      checkinStockEvents({
+        slice: {
+          assetKitId: "ak-1",
+          sourceKitId: null,
+          sourceLocationId: null,
+        },
+        disposition: { lost: 1 },
+        bookingId: "b-1",
+        bookingAssetId: "ba-1",
+        kitPlacement: { locationId: "loc-van", units: 1 },
+      })
+    ).toEqual([
+      {
+        category: "LOSS",
+        change: -1,
+        locationId: "loc-van",
+        bookingId: "b-1",
+        bookingAssetId: "ba-1",
+      },
+    ]);
+  });
+
+  it("tries only the units the reconcile lowered at the kit's location there", () => {
+    // 2 consumed and 3 lost out of the kit, and the reconcile lowered the
+    // placement at Van by 4: in category order, 2 consumed and 2 lost at Van,
+    // 1 lost unplaced.
+    expect(
+      checkinStockEvents({
+        slice: {
+          assetKitId: "ak-1",
+          sourceKitId: null,
+          sourceLocationId: null,
+        },
+        disposition: { consumed: 2, lost: 3 },
+        bookingId: "b-1",
+        bookingAssetId: "ba-1",
+        kitPlacement: { locationId: "loc-van", units: 4 },
+      }).map(({ category, change, locationId }) => ({
+        category,
+        change,
+        locationId,
+      }))
+    ).toEqual([
+      { category: "CONSUME", change: -2, locationId: "loc-van" },
+      { category: "LOSS", change: -2, locationId: "loc-van" },
+      { category: "LOSS", change: -1, locationId: null },
+    ]);
+  });
+
+  it("ignores a kit placement for a slice that is not a kit's", () => {
+    expect(
+      checkinStockEvents({
+        slice: { assetKitId: null, sourceKitId: null, sourceLocationId: null },
+        disposition: { lost: 1 },
+        bookingId: "b-1",
+        bookingAssetId: "ba-1",
+        kitPlacement: { locationId: "loc-van", units: 1 },
+      })
+    ).toEqual([
+      {
+        category: "LOSS",
+        change: -1,
+        locationId: null,
+        bookingId: "b-1",
+        bookingAssetId: "ba-1",
+      },
+    ]);
+  });
+
   it("names no place for a kit slice, detached kit residue or a slice with no source", () => {
     for (const slice of [
       {

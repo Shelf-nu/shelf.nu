@@ -441,21 +441,31 @@ export function checkinPlacementSources({
 /**
  * The stock ledger events of one check-in disposition: the units consumed,
  * lost and damaged left the pool, each on its own row, tried first at the
- * place {@link checkinPlacementSources} takes them from: the slice's manual
- * source, or the unplaced units. Returned units
- * change no stock and are logged as a RETURN on their own.
+ * place the placement reconcile takes them from: the slice's manual source,
+ * the manual placement it lowered at the kit's location (`kitPlacement`), or
+ * the unplaced units. Returned units change no stock and are logged as a
+ * RETURN on their own.
+ *
+ * For a kit slice, only the units the reconcile took off the placement at the
+ * kit's location are tried there, in category order; the rest are tried at
+ * the unplaced units, so a category is split into two events when it spans
+ * both.
  *
  * @param args.slice - The slice being checked in, or `null` when unknown
  * @param args.disposition - The units consumed, lost and damaged
  * @param args.bookingId - The booking
  * @param args.bookingAssetId - The slice the rows are attributed to
- * @returns One event per non-zero category
+ * @param args.kitPlacement - For a kit slice, the manual placement the
+ *   reconcile lowered for its kit and by how much (see `kitPlacementReductions`)
+ * @returns One event per non-zero category, or two when a kit slice's
+ *   category is split
  */
 export function checkinStockEvents({
   slice,
   disposition,
   bookingId,
   bookingAssetId,
+  kitPlacement,
 }: {
   slice: Pick<
     CheckinSourceSlice,
@@ -464,23 +474,38 @@ export function checkinStockEvents({
   disposition: { consumed?: number; lost?: number; damaged?: number };
   bookingId: string;
   bookingAssetId: string | null;
+  kitPlacement?: { locationId: string; units: number };
 }): StockEvent[] {
-  const locationId =
+  const manualSource =
     slice && isManualSourceSlice(slice) ? slice.sourceLocationId : null;
+  let atKitLocation =
+    slice?.assetKitId && kitPlacement ? kitPlacement.units : 0;
   const legs = [
     ["CONSUME", disposition.consumed ?? 0],
     ["LOSS", disposition.lost ?? 0],
     ["DAMAGE", disposition.damaged ?? 0],
   ] as const;
-  return legs
-    .filter(([, units]) => units > 0)
-    .map(([category, units]) => ({
-      category,
-      change: -units,
-      locationId,
-      bookingId,
-      bookingAssetId,
-    }));
+  const events: StockEvent[] = [];
+  for (const [category, units] of legs) {
+    if (units <= 0) continue;
+    const here = Math.min(units, atKitLocation);
+    atKitLocation -= here;
+    const parts: Array<[string | null, number]> = [
+      [kitPlacement?.locationId ?? null, here],
+      [manualSource, units - here],
+    ];
+    for (const [locationId, change] of parts) {
+      if (change <= 0) continue;
+      events.push({
+        category,
+        change: -change,
+        locationId,
+        bookingId,
+        bookingAssetId,
+      });
+    }
+  }
+  return events;
 }
 
 /**

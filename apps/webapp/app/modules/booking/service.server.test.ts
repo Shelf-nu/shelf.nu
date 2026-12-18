@@ -444,27 +444,37 @@ vitest.mock("~/modules/kit/service.server", () => ({
 
 /**
  * Placement rows that behave like the table for the reconcile: reads honour
- * the `locationId` filter and see earlier updates, so a test can assert the
- * end state of every location after a check-in.
+ * the `locationId` and `assetKitId` filters and see earlier updates, so a test
+ * can assert the end state of every location after a check-in. A row without
+ * `assetKitId` is a manual placement; one with it is a kit's.
  *
- * @param rows - The pool's manual placements
+ * @param rows - The pool's placements
  * @returns The live rows, for assertions
  */
 function installStatefulPlacements(
-  rows: Array<{ id: string; locationId: string; quantity: number }>
+  rows: Array<{
+    id: string;
+    locationId: string;
+    quantity: number;
+    assetKitId?: string | null;
+  }>
 ) {
   const live = rows.map((row) => ({ ...row }));
   (
     db.assetLocation.findMany as ReturnType<typeof vitest.fn>
-  ).mockImplementation((args?: { where?: { locationId?: string } }) =>
-    Promise.resolve(
-      live
-        .filter(
-          (row) =>
-            !args?.where?.locationId || row.locationId === args.where.locationId
-        )
-        .map((row) => ({ ...row }))
-    )
+  ).mockImplementation(
+    (args?: { where?: { locationId?: string; assetKitId?: string | null } }) =>
+      Promise.resolve(
+        live
+          .filter(
+            (row) =>
+              (!args?.where?.locationId ||
+                row.locationId === args.where.locationId) &&
+              (args?.where?.assetKitId === undefined ||
+                (row.assetKitId ?? null) === args.where.assetKitId)
+          )
+          .map(({ id, locationId, quantity }) => ({ id, locationId, quantity }))
+      )
   );
   (db.assetLocation.update as ReturnType<typeof vitest.fn>).mockImplementation(
     (args: { where: { id: string }; data: { quantity: number } }) => {
@@ -19726,7 +19736,11 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
         ],
       })
     ).rejects.toThrow("Only 1 remaining on this booking");
-    expect(vitest.mocked(recordStockChanges)).toHaveBeenCalledTimes(1);
+    // The first slice's 2 were taken before the second was refused.
+    expect(db.asset.update).toHaveBeenCalledWith({
+      where: { id: mockQtyAssetId },
+      data: { quantity: { decrement: 2 } },
+    });
   });
 
   it("starts each disposition of an asset from the pool the one before it left", async () => {
@@ -28460,6 +28474,227 @@ describe("partialCheckinBooking: units destroyed out of a kit slice leave the ki
         where: expect.objectContaining({ assetId: "asset-pool" }),
       })
     );
+  });
+
+  /**
+   * A pool of 10 placed by hand as Warehouse 8 and Van 2, with a kit's 2 units
+   * at Van. The hand placements claim the kit's units, so a unit used up out
+   * of the kit comes off the hand placement at Van.
+   */
+  describe("the hand placement at the kit's location, on both check-in paths", () => {
+    let poolQuantity = 10;
+
+    beforeEach(() => {
+      poolQuantity = 10;
+      // why: each lock reads the pool as the check-in's earlier decrements
+      // left it, the way the row lock reads the committed-in-tx value.
+      (
+        quantityLock.lockAssetForQuantityUpdate as ReturnType<typeof vitest.fn>
+      ).mockImplementation(() =>
+        Promise.resolve({
+          id: "asset-pool",
+          title: "Batteries",
+          quantity: poolQuantity,
+          type: AssetType.QUANTITY_TRACKED,
+          unitOfMeasure: null,
+          consumptionType: ConsumptionType.ONE_WAY,
+        })
+      );
+      // why: the decrement the check-in writes is what the next lock reads.
+      (db.asset.update as ReturnType<typeof vitest.fn>).mockImplementation(
+        (args: { data?: { quantity?: { decrement?: number } } }) => {
+          poolQuantity -= args.data?.quantity?.decrement ?? 0;
+          return Promise.resolve({});
+        }
+      );
+      onTestFinished(() => {
+        (
+          quantityLock.lockAssetForQuantityUpdate as ReturnType<
+            typeof vitest.fn
+          >
+        ).mockReset();
+      });
+    });
+
+    function placeKitAtVan() {
+      return installStatefulPlacements([
+        { id: "al-warehouse", locationId: "loc-warehouse", quantity: 8 },
+        { id: "al-van", locationId: "loc-van", quantity: 2 },
+        {
+          id: "al-kit-van",
+          locationId: "loc-van",
+          quantity: 2,
+          assetKitId: "ak-kit-a",
+        },
+      ]);
+    }
+
+    /** The hand placements after the check-in, by location. */
+    const handPlacements = (live: ReturnType<typeof placeKitAtVan>) =>
+      Object.fromEntries(
+        live
+          .filter((row) => !row.assetKitId)
+          .map((row) => [row.locationId, row.quantity])
+      );
+
+    const looseSlice = poolSlice("ba-loose", null, 3);
+    const kitSlice = poolSlice("ba-kit", "kit-a", 2);
+
+    /** One unit lost from the loose slice, one used up out of the kit. */
+    const oneFromEach: CheckinDispositionInput[] = [
+      { assetId: "asset-pool", bookingAssetId: "ba-loose", lost: 1 },
+      { assetId: "asset-pool", bookingAssetId: "ba-kit", consumed: 1 },
+    ];
+
+    /** The ledger rows: the kit's unit at Van, the loose unit unplaced. */
+    const expectedLedgerRows = [
+      expect.objectContaining({
+        category: "LOSS",
+        change: -1,
+        locationId: null,
+        bookingAssetId: "ba-loose",
+      }),
+      expect.objectContaining({
+        category: "CONSUME",
+        change: -1,
+        locationId: "loc-van",
+        bookingAssetId: "ba-kit",
+      }),
+    ];
+
+    // The loop runs a pool's loose slice before its kit slices whatever
+    // order the booking lists them in; both listings must give one result.
+    it.each([
+      ["loose slice listed first", [looseSlice, kitSlice]],
+      ["kit slice listed first", [kitSlice, looseSlice]],
+    ])(
+      "a full check-in (%s) takes the kit's unit off the hand placement at Van",
+      async (_order, slices) => {
+        expect.assertions(2);
+
+        arrange(slices);
+        const placements = placeKitAtVan();
+
+        await checkinBooking(params(oneFromEach));
+
+        expect(handPlacements(placements)).toEqual({
+          "loc-warehouse": 8,
+          "loc-van": 1,
+        });
+        expect(recordedStockEvents()).toEqual(
+          expect.arrayContaining(expectedLedgerRows)
+        );
+      }
+    );
+
+    it("a partial check-in of the same units, one disposition per slice, leaves the same placements and rows", async () => {
+      expect.assertions(2);
+
+      arrange([looseSlice, kitSlice, fillerSlice]);
+      const placements = placeKitAtVan();
+
+      await partialCheckinBooking(params(oneFromEach));
+
+      expect(handPlacements(placements)).toEqual({
+        "loc-warehouse": 8,
+        "loc-van": 1,
+      });
+      expect(recordedStockEvents()).toEqual(
+        expect.arrayContaining(expectedLedgerRows)
+      );
+    });
+
+    it("a partial check-in keeps a kit's claim for a later disposition of the same pool", async () => {
+      expect.assertions(2);
+
+      // Warehouse 7 and Van 2 by hand on a pool of 10 (1 unplaced), a kit of
+      // 2 at Van. The kit's unit comes first: on its own the stock still
+      // covers the hand placements. The loose unit after it does not, and
+      // the kit's unit is the one Van's hand units claimed.
+      arrange([looseSlice, kitSlice, fillerSlice]);
+      const placements = installStatefulPlacements([
+        { id: "al-warehouse", locationId: "loc-warehouse", quantity: 7 },
+        { id: "al-van", locationId: "loc-van", quantity: 2 },
+        {
+          id: "al-kit-van",
+          locationId: "loc-van",
+          quantity: 2,
+          assetKitId: "ak-kit-a",
+        },
+      ]);
+
+      await partialCheckinBooking(
+        params([
+          { assetId: "asset-pool", bookingAssetId: "ba-kit", consumed: 1 },
+          { assetId: "asset-pool", bookingAssetId: "ba-loose", lost: 1 },
+        ])
+      );
+
+      expect(handPlacements(placements)).toEqual({
+        "loc-warehouse": 7,
+        "loc-van": 1,
+      });
+      expect(recordedStockEvents()).toEqual(
+        expect.arrayContaining(expectedLedgerRows)
+      );
+    });
+
+    it("a partial check-in that names no slice takes each kit share off the hand placement at its own kit's location", async () => {
+      expect.assertions(2);
+
+      // Two kits of one unit each, at Van and Studio; one untagged disposition
+      // uses up both units, one share per kit.
+      arrange([
+        poolSlice("ba-kit-a", "kit-a", 1),
+        poolSlice("ba-kit-b", "kit-b", 1),
+        fillerSlice,
+      ]);
+      const placements = installStatefulPlacements([
+        { id: "al-warehouse", locationId: "loc-warehouse", quantity: 6 },
+        { id: "al-van", locationId: "loc-van", quantity: 2 },
+        { id: "al-studio", locationId: "loc-studio", quantity: 2 },
+        {
+          id: "al-kit-a",
+          locationId: "loc-van",
+          quantity: 1,
+          assetKitId: "ak-kit-a",
+        },
+        {
+          id: "al-kit-b",
+          locationId: "loc-studio",
+          quantity: 1,
+          assetKitId: "ak-kit-b",
+        },
+      ]);
+
+      await partialCheckinBooking(
+        params([{ assetId: "asset-pool", consumed: 2 }])
+      );
+
+      expect(
+        Object.fromEntries(
+          placements
+            .filter((row) => !row.assetKitId)
+            .map((row) => [row.locationId, row.quantity])
+        )
+      ).toEqual({ "loc-warehouse": 6, "loc-van": 1, "loc-studio": 1 });
+      expect(recordedStockEvents()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            category: "CONSUME",
+            change: -1,
+            locationId: "loc-van",
+            bookingAssetId: "ba-kit-a",
+          }),
+          expect.objectContaining({
+            category: "CONSUME",
+            change: -1,
+            locationId: "loc-studio",
+            bookingAssetId: "ba-kit-b",
+          }),
+        ])
+      );
+    });
   });
 });
 

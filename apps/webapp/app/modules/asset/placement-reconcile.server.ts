@@ -59,31 +59,64 @@ export type PlacementReconcileTxClient = {
   };
 };
 
+/** Units taken off one manual placement. */
+export type PlacementReduction = {
+  locationId: string;
+  reducedBy: number;
+  /**
+   * The kit membership (`AssetKit.id`) whose destroyed units this reduction
+   * took off, when the kit step made it.
+   */
+  assetKitId?: string;
+};
+
 /** What {@link reconcileManualPlacementsForStockDecrease} did, for the caller's audit trail. */
 export type PlacementReconcileResult =
   | {
       /** Placement sum already fitted under the new total. Nothing written. */
       outcome: "within_total";
     }
-  | {
-      /** Exactly one manual placement existed, so the source was unambiguous. */
+  | ({
+      /**
+       * One placement was lowered: a recorded source, the placement at a
+       * kit's location, or the only manual placement.
+       */
       outcome: "reduced";
-      locationId: string;
-      /** Units removed from that placement. */
-      reducedBy: number;
-    }
+      /**
+       * Reductions made by the recorded-source and kit steps before the only
+       * placement was lowered. Present only when there were any.
+       */
+      alsoReduced?: PlacementReduction[];
+    } & PlacementReduction)
   | {
       /**
        * Several manual placements and no residual left, so which location lost
-       * the units is genuinely unknown. Deliberately NOT guessed — see the
-       * module note below.
+       * the units is genuinely unknown. Deliberately not guessed, see
+       * {@link reconcileManualPlacementsForStockDecrease}.
        */
       outcome: "ambiguous";
       /** How far the placement sum still exceeds the total. */
       deficit: number;
       /** The placements in contention, for the caller's message / telemetry. */
       locationIds: string[];
+      /**
+       * Reductions the recorded-source and kit steps made before the excess
+       * was found ambiguous. Present only when there were any.
+       */
+      alsoReduced?: PlacementReduction[];
     };
+
+/** Destroyed units per kit membership (`AssetKit.id`) they left through. */
+export type DestroyedKitUnits = { assetKitId: string; quantity: number };
+
+/**
+ * The kit slices a stock decrease destroyed units out of, with the total
+ * before the decrease. Both or neither: the kit step only runs when the
+ * manual placements fitted `previousTotal`.
+ */
+type KitSlicesArgs =
+  | { kitSlices?: undefined; previousTotal?: undefined }
+  | { kitSlices: DestroyedKitUnits[]; previousTotal: number };
 
 /**
  * Bring the manual placement sum back within `newTotal` after stock has been
@@ -117,11 +150,28 @@ export type PlacementReconcileResult =
  * that location. Units with no recorded source are not listed and fall to
  * the rules above, so the unplaced remainder absorbs them first.
  *
+ * ## Units destroyed out of a kit
+ *
+ * A kit's units are not a manual placement's, so destroying them takes
+ * nothing off one while the manual placements still fit the new total. They
+ * stop fitting only when the manual placements also claim the kit's units
+ * (the two axes are bounded separately, so both can claim the same units).
+ * A manual placement at the kit's location then describes the destroyed
+ * units, and `kitSlices` lets it lose them, never more than the excess nor
+ * more than the kit's placement holds, before the rules above are
+ * considered. This holds only when the manual placements fitted
+ * `previousTotal`: manual placements already over the total are drift no
+ * data ties to the kit, and stay with the ambiguous rule.
+ *
  * @param assetId - Asset whose placements to reconcile
  * @param newTotal - `Asset.quantity` as it will be AFTER the decrease
  * @param tx - Active transaction client; the reconcile must commit atomically
  *   with the stock decrease that motivated it
  * @param sources - Destroyed units per recorded source location
+ * @param kitSlices - Destroyed units per kit membership (`AssetKit.id`) they
+ *   left through
+ * @param previousTotal - `Asset.quantity` before the decrease; required with
+ *   `kitSlices`
  * @returns What was done, for the caller to record
  */
 export async function reconcileManualPlacementsForStockDecrease({
@@ -129,13 +179,35 @@ export async function reconcileManualPlacementsForStockDecrease({
   newTotal,
   tx,
   sources = [],
+  kitSlices = [],
+  previousTotal,
 }: {
   assetId: string;
   newTotal: number;
   tx: PlacementReconcileTxClient;
   sources?: Array<{ locationId: string; quantity: number }>;
-}): Promise<PlacementReconcileResult> {
-  const sourceReduced = await reduceSourcePlacements({ assetId, sources, tx });
+} & KitSlicesArgs): Promise<PlacementReconcileResult> {
+  const sourceReductions = await reduceSourcePlacements({
+    assetId,
+    sources,
+    tx,
+  });
+  const kitReductions =
+    previousTotal === undefined
+      ? []
+      : await reducePlacementsCoveringKits({
+          assetId,
+          previousTotal,
+          newTotal,
+          kitSlices,
+          unitsAlreadyRemoved: sourceReductions.reduce(
+            (sum, reduction) => sum + reduction.reducedBy,
+            0
+          ),
+          tx,
+        });
+  const earlier = [...sourceReductions, ...kitReductions];
+  const alsoReduced = earlier.length > 0 ? { alsoReduced: earlier } : {};
 
   const placements = await tx.assetLocation.findMany({
     where: { assetId, assetKitId: null },
@@ -159,7 +231,14 @@ export async function reconcileManualPlacementsForStockDecrease({
    * combination too.
    */
   if (placements.length === 0 || placedSum <= newTotal) {
-    return sourceReduced ?? { outcome: "within_total" };
+    const last = earlier.at(-1);
+    if (!last) return { outcome: "within_total" };
+    const before = earlier.slice(0, -1);
+    return {
+      outcome: "reduced",
+      ...last,
+      ...(before.length > 0 ? { alsoReduced: before } : {}),
+    };
   }
 
   const deficit = placedSum - newTotal;
@@ -169,6 +248,7 @@ export async function reconcileManualPlacementsForStockDecrease({
       outcome: "ambiguous",
       deficit,
       locationIds: placements.map((placement) => placement.locationId),
+      ...alsoReduced,
     };
   }
 
@@ -202,7 +282,12 @@ export async function reconcileManualPlacementsForStockDecrease({
     });
   }
 
-  return { outcome: "reduced", locationId: only.locationId, reducedBy };
+  return {
+    outcome: "reduced",
+    locationId: only.locationId,
+    reducedBy,
+    ...alsoReduced,
+  };
 }
 
 /**
@@ -211,7 +296,7 @@ export async function reconcileManualPlacementsForStockDecrease({
  * already emptied (moved away after the custody was recorded) takes no more
  * than it has, and the rest falls to the generic reconcile.
  *
- * @returns The last reduction made, or null when nothing was written
+ * @returns The reductions made, in order
  */
 async function reduceSourcePlacements({
   assetId,
@@ -221,8 +306,8 @@ async function reduceSourcePlacements({
   assetId: string;
   sources: Array<{ locationId: string; quantity: number }>;
   tx: PlacementReconcileTxClient;
-}): Promise<PlacementReconcileResult | null> {
-  let last: PlacementReconcileResult | null = null;
+}): Promise<PlacementReduction[]> {
+  const reductions: PlacementReduction[] = [];
 
   for (const source of sources) {
     if (source.quantity <= 0) continue;
@@ -234,23 +319,147 @@ async function reduceSourcePlacements({
     if (!row) continue;
 
     const reducedBy = Math.min(source.quantity, row.quantity);
-    const remaining = row.quantity - reducedBy;
+    await lowerPlacement({ row, by: reducedBy, tx });
 
-    if (remaining === 0) {
-      // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: `row.id` comes from the asset-scoped findMany above, and every caller holds the org-verified `lockAssetForQuantityUpdate` lock on that asset
-      await tx.assetLocation.delete({ where: { id: row.id } });
-    } else {
-      await tx.assetLocation.update({
-        // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: same provenance as the delete above
-        where: { id: row.id },
-        data: { quantity: remaining },
-      });
-    }
-
-    last = { outcome: "reduced", locationId: row.locationId, reducedBy };
+    reductions.push({ locationId: row.locationId, reducedBy });
   }
 
-  return last;
+  return reductions;
+}
+
+/**
+ * Lowers the manual placement at each kit's location by the units destroyed
+ * out of that kit, while the manual placements exceed `newTotal`: only then
+ * do they claim the kit's units (see
+ * {@link reconcileManualPlacementsForStockDecrease}). Never by more than the
+ * excess, the units destroyed out of the kit, or the kit's placement there.
+ * Lowers nothing when the manual placements exceeded `previousTotal` before
+ * the decrease, or for a kit with no location or no manual placement at it.
+ *
+ * @param unitsAlreadyRemoved - Units the recorded-source step took off the
+ *   manual placements in this decrease, to recover their sum before it
+ * @returns The reductions made, in order
+ */
+async function reducePlacementsCoveringKits({
+  assetId,
+  previousTotal,
+  newTotal,
+  kitSlices,
+  unitsAlreadyRemoved,
+  tx,
+}: {
+  assetId: string;
+  previousTotal: number;
+  newTotal: number;
+  kitSlices: DestroyedKitUnits[];
+  unitsAlreadyRemoved: number;
+  tx: PlacementReconcileTxClient;
+}): Promise<PlacementReduction[]> {
+  if (!kitSlices.some((slice) => slice.quantity > 0)) return [];
+
+  const manual = await tx.assetLocation.findMany({
+    where: { assetId, assetKitId: null },
+    select: { id: true, locationId: true, quantity: true },
+  });
+  const manualSum = manual.reduce(
+    (sum, placement) => sum + placement.quantity,
+    0
+  );
+  if (manualSum + unitsAlreadyRemoved > previousTotal) return [];
+
+  let excess = manualSum - newTotal;
+  const reductions: PlacementReduction[] = [];
+
+  for (const slice of kitSlices) {
+    if (excess <= 0) break;
+    if (slice.quantity <= 0) continue;
+
+    const [kitRow] = await tx.assetLocation.findMany({
+      where: { assetId, assetKitId: slice.assetKitId },
+      select: { id: true, locationId: true, quantity: true },
+    });
+    if (!kitRow) continue;
+    const row = manual.find(
+      (placement) => placement.locationId === kitRow.locationId
+    );
+    if (!row || row.quantity <= 0) continue;
+
+    const reducedBy = Math.min(
+      slice.quantity,
+      excess,
+      row.quantity,
+      kitRow.quantity
+    );
+    if (reducedBy <= 0) continue;
+    await lowerPlacement({ row, by: reducedBy, tx });
+    row.quantity -= reducedBy;
+    excess -= reducedBy;
+    reductions.push({
+      locationId: row.locationId,
+      reducedBy,
+      assetKitId: slice.assetKitId,
+    });
+  }
+
+  return reductions;
+}
+
+/** The manual placement the kit step lowered for one kit membership. */
+export type KitPlacementReduction = { locationId: string; units: number };
+
+/**
+ * Where, and by how much, the kit step lowered a manual placement for each kit
+ * membership, so a check-in can record that many of the units destroyed out
+ * of that kit at that location.
+ *
+ * @param result - What {@link reconcileManualPlacementsForStockDecrease} returned
+ * @returns The reduction per `AssetKit.id`, for memberships the kit step reduced
+ */
+export function kitPlacementReductions(
+  result: PlacementReconcileResult
+): Map<string, KitPlacementReduction> {
+  const reductions: PlacementReduction[] =
+    result.outcome === "within_total" ? [] : [...(result.alsoReduced ?? [])];
+  if (result.outcome === "reduced") reductions.push(result);
+  const byMembership = new Map<string, KitPlacementReduction>();
+  for (const reduction of reductions) {
+    if (!reduction.assetKitId) continue;
+    // The kit step lowers one placement per membership: the one at the kit's
+    // location.
+    byMembership.set(reduction.assetKitId, {
+      locationId: reduction.locationId,
+      units:
+        (byMembership.get(reduction.assetKitId)?.units ?? 0) +
+        reduction.reducedBy,
+    });
+  }
+  return byMembership;
+}
+
+/**
+ * Lowers one manual placement by `by` units, deleting the row when it reaches
+ * zero: placement lists treat a row's existence as "the asset is here".
+ */
+async function lowerPlacement({
+  row,
+  by,
+  tx,
+}: {
+  row: { id: string; quantity: number };
+  by: number;
+  tx: PlacementReconcileTxClient;
+}): Promise<void> {
+  const remaining = row.quantity - by;
+  if (remaining === 0) {
+    // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: `row.id` comes from an asset-scoped findMany, and every caller holds the org-verified `lockAssetForQuantityUpdate` lock on that asset
+    await tx.assetLocation.delete({ where: { id: row.id } });
+  } else {
+    await tx.assetLocation.update({
+      // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: same provenance as the delete above
+      where: { id: row.id },
+      data: { quantity: remaining },
+    });
+  }
 }
 
 /**
@@ -295,6 +504,7 @@ export function reportAmbiguousPlacementReconcile({
         ...additionalData,
         deficit: result.deficit,
         locationIds: result.locationIds,
+        alsoReduced: result.alsoReduced,
       },
       label,
       shouldBeCaptured: false,
