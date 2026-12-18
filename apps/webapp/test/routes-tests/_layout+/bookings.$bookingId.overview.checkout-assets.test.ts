@@ -55,7 +55,7 @@ vi.mock("~/modules/booking/service.server", () => ({
   computeBookingAssetSliceRemainingToCheckOut: vi.fn(),
   getDetailedPartialCheckoutData: vi.fn(),
   getPartiallyCheckedInAssetIds: vi.fn(),
-  findKitsBookedElsewhere: findKitsBookedElsewhereMock,
+  findKitsBookedElsewhereAtCheckout: findKitsBookedElsewhereMock,
   // why: the pending-request refusal has its own suite; not pending here.
   assertRequestMayBeCheckedOut: vi.fn().mockResolvedValue(undefined),
 }));
@@ -191,7 +191,7 @@ describe("checkout-assets loader: kits another booking holds", () => {
   const TO = new Date("2099-01-02T09:00:00Z");
 
   /** Loads the page for a booking in `status` holding one kit slice. */
-  async function load(status: string) {
+  async function load(status: string, from = FROM) {
     requirePermissionMock.mockResolvedValue(
       permissionContext({ roles: [OrganizationRoles.ADMIN] })
     );
@@ -201,7 +201,7 @@ describe("checkout-assets loader: kits another booking holds", () => {
       status,
       creatorId: CALLER,
       custodianUserId: CALLER,
-      from: FROM,
+      from,
       to: TO,
       bookingAssets: [],
     });
@@ -229,16 +229,17 @@ describe("checkout-assets loader: kits another booking holds", () => {
   it("hands the drawer the held kits and their assets, judged over the booking's window", async () => {
     const result = await load("RESERVED");
 
-    expect(findKitsBookedElsewhereMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        bookingId: "booking-1",
-        from: FROM,
-        to: TO,
-        organizationId: expect.any(String),
-        // A reserved booking has taken nothing yet, so a reservation conflicts.
-        ignoreReservedConflicts: false,
-      })
-    );
+    expect(findKitsBookedElsewhereMock).toHaveBeenCalledWith({
+      slices: [],
+      bookingId: "booking-1",
+      // The start has passed, so the check-out leaves at it.
+      departure: FROM,
+      plannedFrom: FROM,
+      to: TO,
+      // A reserved booking has taken nothing yet, so a reservation conflicts.
+      inFlight: false,
+      organizationId: expect.any(String),
+    });
     expect(result.kitsBookedElsewhere).toEqual([
       { id: "kit-1", assetIds: ["asset-1"] },
     ]);
@@ -248,7 +249,46 @@ describe("checkout-assets loader: kits another booking holds", () => {
     await load("ONGOING");
 
     expect(findKitsBookedElsewhereMock).toHaveBeenCalledWith(
-      expect.objectContaining({ ignoreReservedConflicts: true })
+      expect.objectContaining({ inFlight: true })
     );
+  });
+
+  describe("before a start that is still ahead", () => {
+    const NOW = new Date("2098-12-30T09:00:00Z");
+    const START = new Date("2099-01-01T09:00:00Z");
+
+    beforeEach(() => {
+      // why: the check-out leaves at the current instant, so the clock is fixed
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(NOW);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("judges a reserved booking's kits from now", async () => {
+      await load("RESERVED", START);
+
+      expect(findKitsBookedElsewhereMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          departure: NOW,
+          plannedFrom: START,
+          inFlight: false,
+        })
+      );
+    });
+
+    it("judges a booking already out from now, with its planned start, so the stretch before it is read too", async () => {
+      await load("ONGOING", START);
+
+      expect(findKitsBookedElsewhereMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          departure: NOW,
+          plannedFrom: START,
+          inFlight: true,
+        })
+      );
+    });
   });
 });

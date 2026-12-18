@@ -217,6 +217,71 @@ export function isBookingEarlyCheckout(from: Date): boolean {
 }
 
 /**
+ * When a check-out takes the booking's assets: now, if the booking's start is
+ * still ahead, otherwise the stored start.
+ *
+ * The assets leave the shelf when they are checked out, whether or not the
+ * operator moves the booking's start date to now. So every guard of a
+ * check-out that takes a hold judges the window from this instant to the
+ * booking's end: a reservation of the same asset between now and the planned
+ * start is a conflict, even though it does not overlap the stored dates. This
+ * is not the 15 minute "early check-out" rule ({@link isBookingEarlyCheckout}),
+ * which only decides whether to offer moving the start date.
+ *
+ * @param from - The booking's stored start
+ * @param now - The check-out instant
+ * @returns `now` when `from` is later, otherwise `from` unchanged
+ */
+export function departureStart<T extends Date | null | undefined>(
+  from: T,
+  now: Date = new Date()
+): T | Date {
+  return from && from > now ? now : from;
+}
+
+/**
+ * The stretch a check-out before the planned start takes the assets for ahead
+ * of plan: from the check-out instant to just before the stored start.
+ *
+ * A booking already out outranks reservations inside its planned window (see
+ * {@link outranksReservations}). It has no such claim on this stretch, so a
+ * reservation that starts in it blocks every scan, the first and the later
+ * ones alike.
+ *
+ * @param plannedFrom - The booking's stored start
+ * @param departure - The check-out instant, from {@link departureStart}
+ * @returns The stretch, or `null` when the check-out is not before the start
+ */
+export function earlyDepartureGap(
+  plannedFrom: Date | null | undefined,
+  departure: Date | null | undefined
+): { from: Date; to: Date } | null {
+  if (!plannedFrom || !departure || departure >= plannedFrom) return null;
+  return { from: departure, to: new Date(plannedFrom.getTime() - 1) };
+}
+
+/**
+ * The sentence a check-out conflict adds when the check-out comes before the
+ * booking's planned start, so the operator knows that bookings before that
+ * start count too.
+ *
+ * @param storedFrom - The booking's stored start
+ * @param judgedFrom - The start the conflict guard judged
+ * @param fallback - What to say instead when the guard judged the stored start
+ * @returns The sentence with a leading space, or `fallback` when the guard
+ *   judged the stored start
+ */
+export function earlyCheckoutConflictNote(
+  storedFrom: Date | null | undefined,
+  judgedFrom: Date | null | undefined,
+  fallback = ""
+): string {
+  return storedFrom && judgedFrom && judgedFrom < storedFrom
+    ? " This check-out is before the booking's planned start: the assets would leave now, so bookings before that start count too. Wait until they are free, or remove the conflicted assets."
+    : fallback;
+}
+
+/**
  * Decide whether a checkout should show the early-checkout "adjust start date"
  * prompt. This is ONLY appropriate for the first checkout that transitions the
  * booking RESERVED → ONGOING: adjusting the start date once the booking has

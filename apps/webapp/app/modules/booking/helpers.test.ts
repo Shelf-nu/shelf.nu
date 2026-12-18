@@ -1,6 +1,9 @@
 import { AssetStatus, AssetType, BookingStatus } from "@prisma/client";
-import { describe, it, expect } from "vitest";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import {
+  departureStart,
+  earlyDepartureGap,
+  earlyCheckoutConflictNote,
   buildAddToActiveBookingBlockerWhere,
   buildPdfAssetRows,
   buildPdfBookingAssetSlices,
@@ -1595,5 +1598,88 @@ describe("isReservationExpired", () => {
     expect(isReservationExpired(BookingStatus.RESERVED, "not a date")).toBe(
       false
     );
+  });
+});
+
+describe("earlyDepartureGap", () => {
+  const start = new Date("2026-12-16T18:01:00Z");
+
+  it("runs from the check-out to the instant before the planned start", () => {
+    const at = new Date("2026-12-16T14:20:00Z");
+    expect(earlyDepartureGap(start, at)).toEqual({
+      from: at,
+      to: new Date("2026-12-16T18:00:59.999Z"),
+    });
+  });
+
+  it("is null once the booking has started or has no start", () => {
+    expect(earlyDepartureGap(start, start)).toBeNull();
+    expect(earlyDepartureGap(null, start)).toBeNull();
+  });
+});
+
+describe("departureStart", () => {
+  const NOW = new Date("2026-12-16T14:20:00Z");
+  // why: whether a check-out is early depends on the clock.
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("is now for a booking that starts later", () => {
+    expect(departureStart(new Date("2026-12-16T18:01:00Z"))).toEqual(NOW);
+  });
+
+  it("is now within the 15 minute buffer too: the assets still leave now", () => {
+    expect(departureStart(new Date("2026-12-16T14:30:00Z"))).toEqual(NOW);
+  });
+
+  it("takes the check-out instant it is given", () => {
+    const at = new Date("2026-12-16T12:00:00Z");
+    expect(departureStart(new Date("2026-12-16T18:01:00Z"), at)).toBe(at);
+  });
+
+  it("is the stored start once the booking has started", () => {
+    const from = new Date("2026-12-16T09:00:00Z");
+    expect(departureStart(from)).toBe(from);
+  });
+
+  it("passes a missing start through", () => {
+    expect(departureStart(null)).toBeNull();
+  });
+});
+
+describe("earlyCheckoutConflictNote", () => {
+  const stored = new Date("2026-12-16T18:01:00Z");
+
+  it("explains a clash before the planned start", () => {
+    expect(
+      earlyCheckoutConflictNote(stored, new Date("2026-12-16T14:20:00Z"))
+    ).toBe(
+      " This check-out is before the booking's planned start: the assets would leave now, so bookings before that start count too. Wait until they are free, or remove the conflicted assets."
+    );
+  });
+
+  it("adds nothing when the guard judged the stored start", () => {
+    expect(earlyCheckoutConflictNote(stored, stored)).toBe("");
+  });
+
+  it("says the fallback when the guard judged the stored start", () => {
+    expect(earlyCheckoutConflictNote(stored, stored, " Try again.")).toBe(
+      " Try again."
+    );
+  });
+
+  it("says the early sentence instead of the fallback before the planned start", () => {
+    expect(
+      earlyCheckoutConflictNote(
+        stored,
+        new Date("2026-12-16T14:20:00Z"),
+        " Try again."
+      )
+    ).toMatch(/^ This check-out is before the booking's planned start/);
   });
 });
