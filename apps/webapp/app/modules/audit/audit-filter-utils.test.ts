@@ -377,3 +377,14 @@ describe("AUDIT_UNASSIGNED_LABELS (shared with the companion app)", () => {
     expect(AUDIT_UNASSIGNED_LABELS.DETAIL).toMatch(/\.$/);
   });
 });
+
+describe("getAuditFilterMetadata, the split of the located lines", () => {
+  it.each([
+    ["FULLY_FOUND", "Found Assets"],
+    ["COUNTED_SHORT", "Counted short Assets"],
+    ["NOT_COUNTED", "Not counted Assets"],
+  ] as const)("heads the %s list as %s", (filter, label) => {
+    expect(getAuditFilterMetadata(filter).label).toBe(label);
+    expect(getAuditFilterMetadata(filter).emptyState.title).toBeTruthy();
+  });
+});

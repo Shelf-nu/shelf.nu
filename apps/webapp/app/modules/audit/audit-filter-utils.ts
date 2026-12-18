@@ -1,16 +1,38 @@
 import type { AuditAssetStatus } from "@prisma/client";
 import {
   AUDIT_ASSET_STATUS_LABELS,
+  AUDIT_RESULT_LABELS,
   auditAssetStatusLabel,
   type AuditAssetStatusLabel,
 } from "@shelf/labels";
 
+/**
+ * The overview's list filters (`?auditStatus=`). FOUND lists every expected
+ * line located, at any count, as the audits list's Found count does. The
+ * overview's statistics split those lines, and each split has its own filter:
+ * FULLY_FOUND, COUNTED_SHORT and NOT_COUNTED (see `locatedLineKind`).
+ */
 export type AuditFilterType =
   | "ALL"
   | "EXPECTED"
   | "FOUND"
+  | "FULLY_FOUND"
+  | "COUNTED_SHORT"
+  | "NOT_COUNTED"
   | "MISSING"
   | "UNEXPECTED";
+
+/** Every {@link AuditFilterType}, for validating `?auditStatus=`. */
+export const AUDIT_FILTER_TYPES: [AuditFilterType, ...AuditFilterType[]] = [
+  "ALL",
+  "EXPECTED",
+  "FOUND",
+  "FULLY_FOUND",
+  "COUNTED_SHORT",
+  "NOT_COUNTED",
+  "MISSING",
+  "UNEXPECTED",
+];
 
 interface EmptyStateContent {
   title: string;
@@ -42,6 +64,27 @@ const FILTER_METADATA: Record<AuditFilterType, AuditFilterMetadata> = {
     emptyState: {
       title: "No found assets",
       text: "No assets have been scanned yet. Start scanning to see found assets here.",
+    },
+  },
+  FULLY_FOUND: {
+    label: "Found Assets",
+    emptyState: {
+      title: "No assets found in full",
+      text: "No expected asset has been found with every unit counted yet.",
+    },
+  },
+  COUNTED_SHORT: {
+    label: `${AUDIT_RESULT_LABELS.countedShort} Assets`,
+    emptyState: {
+      title: "Nothing counted short",
+      text: "No located asset was counted below what was expected.",
+    },
+  },
+  NOT_COUNTED: {
+    label: `${AUDIT_RESULT_LABELS.notCounted} Assets`,
+    emptyState: {
+      title: "Nothing left to count",
+      text: "Every located quantity-tracked asset has a count.",
     },
   },
   MISSING: {

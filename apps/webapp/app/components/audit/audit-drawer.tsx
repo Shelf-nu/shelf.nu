@@ -50,12 +50,8 @@ import { Button } from "~/components/shared/button";
 import { Progress } from "~/components/shared/progress";
 import { Spinner } from "~/components/shared/spinner";
 import type { AuditResult } from "~/modules/audit/quantity";
-import { summarizeAudit } from "~/modules/audit/quantity";
+import { auditDrawerResult } from "~/modules/audit/quantity";
 import type { AssetFromQr } from "~/routes/api+/get-scanned-item.$qrId";
-import {
-  countDeletedExpectedScans,
-  resolveScannedExpectedness,
-} from "~/utils/audit-scan-expectedness";
 import { tw } from "~/utils/tw";
 
 const AuditSchema = z.object({
@@ -84,6 +80,11 @@ type AuditDrawerProps = {
   contextLabel: string;
   contextName: string;
   expectedAssets: AuditScannedItem[];
+  /**
+   * Whether the audit is completed, which decides how a row left MISSING
+   * without a count reads (see `totalAuditUnits`).
+   */
+  isAuditCompleted?: boolean;
   pendingScanCount?: number;
   isLoading?: boolean;
   defaultExpanded?: boolean;
@@ -316,6 +317,7 @@ export default function AuditDrawer({
   contextLabel,
   contextName,
   expectedAssets,
+  isAuditCompleted = false,
   pendingScanCount = 0,
   isLoading,
   defaultExpanded,
@@ -410,31 +412,7 @@ export default function AuditDrawer({
     [expectedAssets]
   );
 
-  const scannedAssets = useMemo(
-    () =>
-      Object.values(items)
-        .filter((item) => !!item && item.data && item.type === "asset")
-        .map((item) => {
-          const assetData = item!.data as ScannedAssetData;
-          const wasExpected = resolveScannedExpectedness({
-            assetId: assetData.id,
-            assetDeleted: assetData.assetDeleted,
-            isExpected: assetData.isExpected,
-            expectedAssetIds,
-          });
-          return {
-            id: assetData.id,
-            name: assetData.title,
-            type: "asset" as const,
-            auditStatus: wasExpected
-              ? ("found" as const)
-              : ("unexpected" as const),
-          } satisfies AuditScannedItem;
-        }),
-    [items, expectedAssetIds]
-  );
-
-  // Get IDs of scanned assets for quick lookup
+  // Ids of the live (not deleted) scanned assets, for quick lookup.
   const scannedAssetIds = useMemo(
     () =>
       new Set(
@@ -445,96 +423,37 @@ export default function AuditDrawer({
     [items]
   );
 
-  // A deleted asset the audit expected is gone from `expectedAssets` — its
-  // AuditAsset row was cascaded away — but it is still counted as found above,
-  // and the session's own expectedAssetCount still counts it. Leaving it out of
-  // the expected total is what makes the drawer read "1 of 0 found".
-  const deletedExpectedCount = useMemo(
+  // What the audit holds right now: the drawer's scans and expected list,
+  // counted by the same rules as the audit's saved rows, so the drawer and
+  // the overview report the same lines.
+  const result = useMemo(
     () =>
-      countDeletedExpectedScans(
-        Object.values(items).map((item) =>
-          item && item.type === "asset"
-            ? (item.data as ScannedAssetData | undefined)
-            : undefined
-        )
-      ),
-    [items]
-  );
-
-  const foundAssets = scannedAssets.filter(
-    (asset) => asset.auditStatus === "found"
-  );
-  const unexpectedAssets = scannedAssets.filter(
-    (asset) => asset.auditStatus === "unexpected"
-  );
-  const missingAssets = expectedAssets.filter(
-    (asset) => !foundAssets.some((found) => found.id === asset.id)
+      auditDrawerResult({
+        expectedAssets,
+        scans: Object.values(items)
+          .filter((item) => !!item && item.data && item.type === "asset")
+          .map((item) => {
+            const assetData = item!.data as ScannedAssetData;
+            return {
+              assetId: assetData.id,
+              assetDeleted: assetData.assetDeleted,
+              isExpected: assetData.isExpected,
+            };
+          }),
+        auditCounts,
+        isAuditCompleted,
+      }),
+    [items, expectedAssets, auditCounts, isAuditCompleted]
   );
 
   const stats: AuditDrawerStats = useMemo(
     () => ({
-      totalExpected: expectedAssets.length + deletedExpectedCount,
-      foundCount: foundAssets.length,
-      missingCount: missingAssets.length,
-      unexpectedCount: unexpectedAssets.length,
+      totalExpected: result.expected,
+      foundCount: result.located,
+      missingCount: result.missing,
+      unexpectedCount: result.unexpected,
     }),
-    [
-      expectedAssets.length,
-      deletedExpectedCount,
-      foundAssets.length,
-      missingAssets.length,
-      unexpectedAssets.length,
-    ]
-  );
-
-  // What the audit holds right now: the live line counts, split by what was
-  // counted on each quantity-tracked row. A row counts as found only once
-  // scanned here, so a count left from a removed scan is ignored.
-  const result = useMemo(
-    () =>
-      summarizeAudit({
-        lines: {
-          expected: stats.totalExpected,
-          found: stats.foundCount,
-          missing: stats.missingCount,
-          unexpected: stats.unexpectedCount,
-        },
-        rows: [
-          ...expectedAssets.map((asset) => {
-            // A row scanned here, or saved by another auditor (the loader's
-            // FOUND), carries its count; a removed scan's count is ignored.
-            const counted =
-              scannedAssetIds.has(asset.id) || asset.rowStatus === "FOUND";
-            // Only a row in the drawer's scans is among `lines.found`, so
-            // only such a row may be split into counted short or not counted.
-            const located = scannedAssetIds.has(asset.id);
-            return {
-              expected: true,
-              // A finished audit's unscanned row counts 0 found, not "not
-              // counted".
-              status: located
-                ? "FOUND"
-                : asset.rowStatus === "FOUND"
-                ? null
-                : asset.rowStatus,
-              expectedQuantity: auditCounts[asset.id]?.expectedQuantity ?? null,
-              foundQuantity: counted
-                ? auditCounts[asset.id]?.foundQuantity ?? null
-                : null,
-            };
-          }),
-          // Scanned pools that are not on the list, as the overview and the
-          // receipt count them.
-          ...[...scannedAssetIds]
-            .filter((assetId) => !expectedAssetIds.has(assetId))
-            .map((assetId) => ({
-              expected: false,
-              expectedQuantity: auditCounts[assetId]?.expectedQuantity ?? null,
-              foundQuantity: auditCounts[assetId]?.foundQuantity ?? null,
-            })),
-        ],
-      }),
-    [stats, expectedAssets, expectedAssetIds, auditCounts, scannedAssetIds]
+    [result]
   );
 
   /** Opens the count dialog to correct a scanned quantity-tracked row. */

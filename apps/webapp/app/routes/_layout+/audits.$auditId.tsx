@@ -1,4 +1,5 @@
 import { AuditStatus } from "@prisma/client";
+import { isAuditCompleted } from "@shelf/labels";
 import { DateTime } from "luxon";
 import type {
   ActionFunctionArgs,
@@ -300,7 +301,9 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     // roster is read for them alone and is an empty list for everyone else.
     const [scanCount, auditResult, teamMembers] = await Promise.all([
       db.auditScan.count({ where: { auditSessionId: auditId } }),
-      getAuditResult(auditId),
+      getAuditResult(auditId, {
+        isAuditCompleted: isAuditCompleted(session),
+      }),
       access.policy.audits.manageOthers
         ? db.teamMember.findMany({
             where: {

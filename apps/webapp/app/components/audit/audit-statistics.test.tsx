@@ -1,0 +1,163 @@
+/**
+ * Tests for the statistics row of an audit's overview: the fallback used when
+ * the audit layout has no result, and each card being a button that opens the
+ * list it counts.
+ *
+ * @see {@link file://./audit-statistics.tsx}
+ */
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+
+import { summarizeAudit } from "~/modules/audit/quantity";
+import {
+  AuditStatistics,
+  auditOverviewResult,
+  STAT_FILTERS,
+} from "./audit-statistics";
+
+/** The session's counters of an audit expecting 3 lines, 2 located. */
+const COUNTERS = {
+  expectedAssetCount: 3,
+  foundAssetCount: 2,
+  missingAssetCount: 1,
+  unexpectedAssetCount: 1,
+};
+
+/** An audit whose one 14-unit pool was counted at 8, beside a laptop found. */
+const POOL_SHORT = summarizeAudit({
+  lines: { expected: 2, found: 2, missing: 0, unexpected: 0 },
+  rows: [
+    {
+      expected: true,
+      status: "FOUND",
+      expectedQuantity: null,
+      foundQuantity: null,
+    },
+    { expected: true, status: "FOUND", expectedQuantity: 14, foundQuantity: 8 },
+  ],
+  isAuditCompleted: false,
+});
+
+describe("auditOverviewResult", () => {
+  it("shows the layout's result when there is one", () => {
+    expect(
+      auditOverviewResult({
+        layoutResult: POOL_SHORT,
+        counts: COUNTERS,
+        isAuditCompleted: false,
+      })
+    ).toBe(POOL_SHORT);
+  });
+
+  it("falls back to the session's counters, every located line found and no units", () => {
+    expect(
+      auditOverviewResult({
+        layoutResult: undefined,
+        counts: COUNTERS,
+        isAuditCompleted: false,
+      })
+    ).toEqual({
+      expected: 3,
+      located: 2,
+      found: 2,
+      countedShort: 0,
+      notCounted: 0,
+      missing: 1,
+      unexpected: 1,
+      units: null,
+      unitsAtCompletion: null,
+    });
+  });
+
+  it("reads a counter the session has not set as 0", () => {
+    expect(
+      auditOverviewResult({
+        layoutResult: null,
+        counts: {
+          expectedAssetCount: null,
+          foundAssetCount: null,
+          missingAssetCount: null,
+          unexpectedAssetCount: null,
+        },
+        isAuditCompleted: true,
+      })
+    ).toMatchObject({ expected: 0, found: 0, missing: 0, unexpected: 0 });
+  });
+});
+
+describe("AuditStatistics", () => {
+  it("makes every card a button that applies the filter listing its rows", () => {
+    const onSelectFilter = vi.fn();
+    render(
+      <AuditStatistics
+        result={POOL_SHORT}
+        isAuditCompleted={false}
+        currentFilter={null}
+        onSelectFilter={onSelectFilter}
+      />
+    );
+
+    const cards = screen.getAllByRole("button");
+    expect(cards.map((card) => card.textContent)).toEqual([
+      "Expected2",
+      "Found1",
+      "Counted short1",
+      "Not scanned0",
+      "Unexpected0",
+    ]);
+
+    fireEvent.click(screen.getByRole("button", { name: /Found/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Counted short/ }));
+    expect(onSelectFilter.mock.calls).toEqual([
+      ["FULLY_FOUND"],
+      ["COUNTED_SHORT"],
+    ]);
+  });
+
+  it("gives every figure a filter", () => {
+    expect(Object.keys(STAT_FILTERS).sort()).toEqual(
+      [
+        "countedShort",
+        "expected",
+        "found",
+        "missing",
+        "notCounted",
+        "unexpected",
+      ].sort()
+    );
+  });
+
+  it("marks the card of the filter in the URL as pressed", () => {
+    render(
+      <AuditStatistics
+        result={POOL_SHORT}
+        isAuditCompleted={false}
+        currentFilter="COUNTED_SHORT"
+        onSelectFilter={vi.fn()}
+      />
+    );
+
+    expect(
+      screen.getByRole("button", { name: /Counted short/ })
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: /Expected/ })).toHaveAttribute(
+      "aria-pressed",
+      "false"
+    );
+  });
+
+  it("prints the units line under the cards when the audit has units", () => {
+    const { container } = render(
+      <AuditStatistics
+        result={POOL_SHORT}
+        isAuditCompleted={false}
+        currentFilter={null}
+        onSelectFilter={vi.fn()}
+      />
+    );
+
+    expect(
+      within(container).getByText("Units: 8 of 14 found, 6 short.")
+    ).toBeInTheDocument();
+  });
+});

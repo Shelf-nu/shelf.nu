@@ -27,6 +27,7 @@ import {
   ASSET_BOOKING_PSEUDO_STATUS_LABELS,
   ASSET_STATUS_LABELS,
   AUDIT_ASSET_STATUS_LABELS,
+  AUDIT_RESULT_LABELS,
   AUDIT_ASSET_STATUS_TONES,
   AUDIT_DELETED_ASSET_LABELS,
   AUDIT_STATUS_LABELS,
@@ -112,6 +113,13 @@ test("AUDIT_ASSET_STATUS_LABELS covers the AuditAssetStatus enum", () => {
     "MISSING",
     "UNEXPECTED",
   ]);
+});
+
+test("AUDIT_RESULT_LABELS names the two splits of a located line", () => {
+  assert.deepEqual(AUDIT_RESULT_LABELS, {
+    countedShort: "Counted short",
+    notCounted: "Not counted",
+  });
 });
 
 test("KIT_STATUS_LABELS covers the KitStatus enum", () => {

@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  auditDrawerResult,
   auditLineCountsFromRows,
   auditResultFigures,
   describeAuditCompletion,
@@ -41,19 +42,23 @@ describe("expectedQuantityFor", () => {
 describe("totalAuditUnits", () => {
   it("returns null when the audit holds no quantity rows", () => {
     expect(
-      totalAuditUnits([
-        { expected: true, expectedQuantity: null, foundQuantity: null },
-      ])
+      totalAuditUnits(
+        [{ expected: true, expectedQuantity: null, foundQuantity: null }],
+        { isAuditCompleted: true }
+      )
     ).toBeNull();
   });
 
   it("sums expected rows and counts the uncounted ones", () => {
     expect(
-      totalAuditUnits([
-        { expected: true, expectedQuantity: 14, foundQuantity: 8 },
-        { expected: true, expectedQuantity: 6, foundQuantity: null },
-        { expected: true, expectedQuantity: null, foundQuantity: null },
-      ])
+      totalAuditUnits(
+        [
+          { expected: true, expectedQuantity: 14, foundQuantity: 8 },
+          { expected: true, expectedQuantity: 6, foundQuantity: null },
+          { expected: true, expectedQuantity: null, foundQuantity: null },
+        ],
+        { isAuditCompleted: true }
+      )
     ).toEqual({
       quantityRows: 2,
       expectedUnits: 20,
@@ -68,10 +73,13 @@ describe("totalAuditUnits", () => {
 
   it("totals units the audit never expected apart from the comparison", () => {
     expect(
-      totalAuditUnits([
-        { expected: true, expectedQuantity: 14, foundQuantity: 14 },
-        { expected: false, expectedQuantity: 5, foundQuantity: 5 },
-      ])
+      totalAuditUnits(
+        [
+          { expected: true, expectedQuantity: 14, foundQuantity: 14 },
+          { expected: false, expectedQuantity: 5, foundQuantity: 5 },
+        ],
+        { isAuditCompleted: true }
+      )
     ).toEqual({
       quantityRows: 1,
       expectedUnits: 14,
@@ -86,28 +94,48 @@ describe("totalAuditUnits", () => {
 
   it("reports an audit whose only pool was not on the list", () => {
     expect(
-      totalAuditUnits([
-        { expected: false, expectedQuantity: 0, foundQuantity: 5 },
-      ])
+      totalAuditUnits(
+        [{ expected: false, expectedQuantity: 0, foundQuantity: 5 }],
+        { isAuditCompleted: true }
+      )
     ).toMatchObject({ quantityRows: 0, unexpectedRows: 1, unexpectedUnits: 5 });
+  });
+
+  it("leaves a MISSING row without a count uncounted while the audit is open", () => {
+    expect(
+      totalAuditUnits(
+        [
+          {
+            expected: true,
+            status: "MISSING",
+            expectedQuantity: 14,
+            foundQuantity: null,
+          },
+        ],
+        { isAuditCompleted: false }
+      )
+    ).toMatchObject({ foundUnits: 0, shortUnits: 0, uncountedRows: 1 });
   });
 
   it("counts a MISSING row as zero found, not as uncounted", () => {
     expect(
-      totalAuditUnits([
-        {
-          expected: true,
-          status: "MISSING",
-          expectedQuantity: 14,
-          foundQuantity: null,
-        },
-        {
-          expected: true,
-          status: "FOUND",
-          expectedQuantity: 14,
-          foundQuantity: 8,
-        },
-      ])
+      totalAuditUnits(
+        [
+          {
+            expected: true,
+            status: "MISSING",
+            expectedQuantity: 14,
+            foundQuantity: null,
+          },
+          {
+            expected: true,
+            status: "FOUND",
+            expectedQuantity: 14,
+            foundQuantity: 8,
+          },
+        ],
+        { isAuditCompleted: true }
+      )
     ).toEqual({
       quantityRows: 2,
       expectedUnits: 28,
@@ -187,9 +215,10 @@ describe("describeAuditUnits", () => {
 
 describe("unlisted pools without a count", () => {
   it("counts them as not counted, not as zero units", () => {
-    const totals = totalAuditUnits([
-      { expected: false, expectedQuantity: 14, foundQuantity: null },
-    ]);
+    const totals = totalAuditUnits(
+      [{ expected: false, expectedQuantity: 14, foundQuantity: null }],
+      { isAuditCompleted: true }
+    );
     expect(totals).toMatchObject({
       unexpectedRows: 1,
       unexpectedUnits: 0,
@@ -278,6 +307,7 @@ describe("auditRowHeading", () => {
  * saved a count of 0, so the session counts the line as found.
  */
 const POOL_COUNTED_ZERO = {
+  isAuditCompleted: false,
   lines: { expected: 1, found: 1, missing: 0, unexpected: 0 },
   rows: [
     {
@@ -299,6 +329,121 @@ describe("auditLineCountsFromRows", () => {
         { expected: false, status: "UNEXPECTED" },
       ])
     ).toEqual({ expected: 3, found: 1, missing: 2, unexpected: 1 });
+  });
+});
+
+describe("auditLineCountsFromRows, deleted assets", () => {
+  it("counts a deleted asset's scan by whether the audit expected it", () => {
+    expect(
+      auditLineCountsFromRows(
+        [{ expected: true, status: "PENDING" }],
+        [{ wasExpected: true }, { wasExpected: false }, { wasExpected: null }]
+      )
+    ).toEqual({ expected: 2, found: 1, missing: 1, unexpected: 2 });
+  });
+});
+
+describe("auditDrawerResult", () => {
+  /** A 14-unit pool the audit expects, as the drawer's count atom holds it. */
+  const pool = (foundQuantity: number | null) => ({
+    "pool-1": { expectedQuantity: 14, foundQuantity },
+  });
+
+  it("splits a pool scanned and counted short out of the found lines", () => {
+    const result = auditDrawerResult({
+      expectedAssets: [{ id: "pool-1", rowStatus: "FOUND" }, { id: "laptop" }],
+      scans: [{ assetId: "pool-1" }, { assetId: "laptop" }],
+      auditCounts: pool(8),
+      isAuditCompleted: false,
+    });
+
+    expect(result).toMatchObject({
+      expected: 2,
+      located: 2,
+      found: 1,
+      countedShort: 1,
+      notCounted: 0,
+      missing: 0,
+      unexpected: 0,
+    });
+    expect(result.units).toMatchObject({ foundUnits: 8, shortUnits: 6 });
+  });
+
+  it("keeps a row another auditor saved as found out of the located lines, with its count", () => {
+    // Saved FOUND after this drawer loaded its scans: not scanned here.
+    const result = auditDrawerResult({
+      expectedAssets: [{ id: "pool-1", rowStatus: "FOUND" }],
+      scans: [],
+      auditCounts: pool(10),
+      isAuditCompleted: false,
+    });
+
+    expect(result).toMatchObject({
+      expected: 1,
+      located: 0,
+      found: 0,
+      countedShort: 0,
+      missing: 1,
+    });
+    expect(result.units).toMatchObject({ foundUnits: 10, shortUnits: 4 });
+    expect(result.unitsAtCompletion).toMatchObject({
+      foundUnits: 10,
+      shortUnits: 4,
+    });
+  });
+
+  it("ignores the stale count of a removed scan while the audit is open", () => {
+    // Removing the scan left the row MISSING; the count atom still holds 8.
+    const result = auditDrawerResult({
+      expectedAssets: [{ id: "pool-1", rowStatus: "MISSING" }],
+      scans: [],
+      auditCounts: pool(8),
+      isAuditCompleted: false,
+    });
+
+    expect(result).toMatchObject({ located: 0, countedShort: 0, missing: 1 });
+    expect(result.units).toMatchObject({
+      foundUnits: 0,
+      shortUnits: 0,
+      uncountedRows: 1,
+    });
+    expect(result.unitsAtCompletion).toMatchObject({
+      foundUnits: 0,
+      shortUnits: 14,
+    });
+  });
+
+  it("totals a scanned pool not on the list apart, as unexpected", () => {
+    const result = auditDrawerResult({
+      expectedAssets: [],
+      scans: [{ assetId: "pool-1" }],
+      auditCounts: pool(5),
+      isAuditCompleted: false,
+    });
+
+    expect(result).toMatchObject({ expected: 0, found: 0, unexpected: 1 });
+    expect(result.units).toMatchObject({
+      quantityRows: 0,
+      unexpectedRows: 1,
+      unexpectedUnits: 5,
+    });
+  });
+
+  it("counts a scanned asset deleted since as an expected line found", () => {
+    const result = auditDrawerResult({
+      expectedAssets: [{ id: "laptop", rowStatus: "PENDING" }],
+      scans: [{ assetId: "", assetDeleted: true, isExpected: true }],
+      auditCounts: {},
+      isAuditCompleted: false,
+    });
+
+    expect(result).toMatchObject({
+      expected: 2,
+      located: 1,
+      found: 1,
+      missing: 1,
+      unexpected: 0,
+    });
   });
 });
 
@@ -324,6 +469,7 @@ describe("summarizeAudit", () => {
 
   it("keeps a located pool with no count apart from one counted at zero", () => {
     const result = summarizeAudit({
+      isAuditCompleted: true,
       lines: { expected: 1, found: 1, missing: 0, unexpected: 0 },
       rows: [
         {
@@ -341,6 +487,7 @@ describe("summarizeAudit", () => {
 
   it("counts a pool counted at or above what was expected as found", () => {
     const result = summarizeAudit({
+      isAuditCompleted: true,
       lines: { expected: 2, found: 2, missing: 0, unexpected: 0 },
       rows: [
         {
@@ -365,6 +512,7 @@ describe("summarizeAudit", () => {
   it("takes individual assets from the line counts alone", () => {
     expect(
       summarizeAudit({
+        isAuditCompleted: true,
         lines: { expected: 3, found: 2, missing: 1, unexpected: 1 },
         rows: [],
       })
@@ -383,6 +531,7 @@ describe("summarizeAudit", () => {
 
   it("counts every unit of a pool never found as short", () => {
     const result = summarizeAudit({
+      isAuditCompleted: true,
       lines: { expected: 1, found: 0, missing: 1, unexpected: 0 },
       rows: [
         {
@@ -398,8 +547,37 @@ describe("summarizeAudit", () => {
     expect(result.units).toMatchObject({ foundUnits: 0, shortUnits: 4 });
   });
 
+  it("leaves a pool whose scan was removed uncounted while the audit is open", () => {
+    // Removing a scan turns the expected row MISSING with no count while the
+    // audit is still open; nobody has counted the pool yet.
+    const result = summarizeAudit({
+      lines: { expected: 1, found: 0, missing: 1, unexpected: 0 },
+      rows: [
+        {
+          expected: true,
+          status: "MISSING",
+          expectedQuantity: 14,
+          foundQuantity: null,
+        },
+      ],
+      isAuditCompleted: false,
+    });
+
+    expect(result.units).toMatchObject({
+      foundUnits: 0,
+      shortUnits: 0,
+      uncountedRows: 1,
+    });
+    expect(result.unitsAtCompletion).toMatchObject({
+      foundUnits: 0,
+      shortUnits: 14,
+      uncountedRows: 0,
+    });
+  });
+
   it("leaves a pool that was not on the list out of the found lines", () => {
     const result = summarizeAudit({
+      isAuditCompleted: true,
       lines: { expected: 0, found: 0, missing: 0, unexpected: 1 },
       rows: [
         {
@@ -443,6 +621,7 @@ describe("auditResultFigures", () => {
     expect(
       auditResultFigures(
         summarizeAudit({
+          isAuditCompleted: true,
           lines: { expected: 3, found: 1, missing: 2, unexpected: 0 },
           rows: [],
         }),
@@ -468,6 +647,7 @@ describe("describeAuditCompletion", () => {
     expect(
       describeAuditCompletion(
         summarizeAudit({
+          isAuditCompleted: true,
           lines: { expected: 30, found: 27, missing: 3, unexpected: 2 },
           rows: [],
         })
@@ -481,6 +661,7 @@ describe("describeAuditCompletion", () => {
     expect(
       describeAuditCompletion(
         summarizeAudit({
+          isAuditCompleted: true,
           lines: { expected: 200, found: 199, missing: 1, unexpected: 0 },
           rows: [],
         })
@@ -493,6 +674,7 @@ describe("describeAuditCompletion", () => {
     expect(
       describeAuditCompletion(
         summarizeAudit({
+          isAuditCompleted: true,
           lines: { expected: 50, found: 29, missing: 21, unexpected: 0 },
           rows: [],
         })

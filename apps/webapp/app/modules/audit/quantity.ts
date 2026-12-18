@@ -29,10 +29,12 @@
 import type { AssetType } from "@prisma/client";
 import {
   AUDIT_ASSET_STATUS_LABELS,
+  AUDIT_RESULT_LABELS,
   auditAssetStatusLabel,
 } from "@shelf/labels";
 import { MAX_AUDIT_COUNT } from "@shelf/quantity-control";
 import { isQuantityTracked } from "~/modules/asset/utils";
+import { resolveScannedExpectedness } from "~/utils/audit-scan-expectedness";
 
 /**
  * Largest count the server stores for one row: the Postgres INTEGER ceiling,
@@ -138,12 +140,17 @@ export type AuditUnitTotals = {
   /** Sum of counted units over expected rows; a MISSING row adds 0. */
   foundUnits: number;
   /**
-   * Units below expectation, row by row, over expected rows that have a count
-   * or are MISSING. A row counted above expectation does not offset another
-   * row's shortfall, and a row not counted yet adds nothing.
+   * Units below expectation, row by row, over expected rows that have a count,
+   * and over MISSING rows once the audit is completed. A row counted above
+   * expectation does not offset another row's shortfall, and a row not counted
+   * yet adds nothing.
    */
   shortUnits: number;
-  /** Expected quantity rows still without a count (not scanned yet, or scanned by a build that did not ask). */
+  /**
+   * Expected quantity rows still without a count: not scanned yet, scanned by
+   * a build that did not ask, or, while the audit is open, MISSING after a
+   * removed scan.
+   */
   uncountedRows: number;
   /** Rows of quantity-tracked assets the audit did not expect. */
   unexpectedRows: number;
@@ -157,17 +164,23 @@ export type AuditUnitTotals = {
  * Totals the unit counts of an audit's rows. Expected rows make the
  * expected-versus-found comparison; units counted on rows the audit never
  * expected are totalled apart, so they are reported without being compared
- * with anything. A MISSING row (the audit completed without it) counts as
- * zero found, not as uncounted.
+ * with anything.
+ *
+ * A MISSING row without a count reads by the audit's state. Once the audit is
+ * completed it was never found, so all its units are short. While the audit is
+ * open it is a row whose scan was removed (`removeAuditScan`), which nobody
+ * has counted yet, so it is uncounted like a row not scanned.
  *
  * @param rows - every row of the audit, with its `expected` flag and status
+ * @param options.isAuditCompleted - whether the audit is completed
  * @returns the totals, or null when the audit holds no quantity rows (surfaces
  *   then show nothing extra)
  */
 export function totalAuditUnits(
   rows: ReadonlyArray<
     AuditRowQuantity & { expected: boolean; status?: string | null }
-  >
+  >,
+  { isAuditCompleted }: { isAuditCompleted: boolean }
 ): AuditUnitTotals | null {
   const totals: AuditUnitTotals = {
     quantityRows: 0,
@@ -197,7 +210,7 @@ export function totalAuditUnits(
     if (row.foundQuantity !== null && row.foundQuantity !== undefined) {
       totals.foundUnits += row.foundQuantity;
       totals.shortUnits += Math.max(0, expectedUnits - row.foundQuantity);
-    } else if (row.status === "MISSING") {
+    } else if (row.status === "MISSING" && isAuditCompleted) {
       totals.shortUnits += expectedUnits;
     } else {
       totals.uncountedRows += 1;
@@ -293,24 +306,37 @@ export type AuditResult = {
   units: AuditUnitTotals | null;
   /**
    * {@link units} as completing the audit now would leave them: expected rows
-   * still PENDING turn MISSING, so their units read as short instead of not
-   * counted. The Complete Audit dialog shows these.
+   * without a count that are not located (PENDING, or MISSING after a removed
+   * scan) read as missing, so their units are short instead of not counted.
+   * The Complete Audit dialog shows these.
    */
   unitsAtCompletion: AuditUnitTotals | null;
 };
 
 /**
+ * A scan whose asset was deleted. Deleting an asset removes its audit row but
+ * keeps the scan, with `wasExpected` recording whether the audit expected it.
+ */
+export type AuditDeletedScan = { wasExpected: boolean | null | undefined };
+
+/**
  * An audit's line counts from its rows, so they and the split of the located
- * lines come from one read. Mirrors how the session's counters are kept: an
- * expected row is located when FOUND and not located otherwise (PENDING, or
- * MISSING after a removed scan or once complete), and a row the audit did not
- * expect is unexpected.
+ * lines come from one read. An expected row is located when FOUND and not
+ * located otherwise (PENDING, or MISSING after a removed scan or once
+ * complete), and a row the audit did not expect is unexpected.
+ *
+ * A scan whose asset was deleted has no row left, and still counts: as an
+ * expected line located when the audit expected the asset, as an unexpected
+ * line otherwise. The scan drawer and the session's counters count it the
+ * same way, so every surface reports the same lines.
  *
  * @param rows - every row of the audit
+ * @param deletedScans - the audit's scans whose asset was deleted
  * @returns the line counts
  */
 export function auditLineCountsFromRows(
-  rows: ReadonlyArray<Pick<AuditResultRow, "expected" | "status">>
+  rows: ReadonlyArray<Pick<AuditResultRow, "expected" | "status">>,
+  deletedScans: ReadonlyArray<AuditDeletedScan> = []
 ): AuditLineCounts {
   const lines: AuditLineCounts = {
     expected: 0,
@@ -327,7 +353,37 @@ export function auditLineCountsFromRows(
     if (row.status === "FOUND") lines.found += 1;
     else lines.missing += 1;
   }
+  for (const scan of deletedScans) {
+    if (scan.wasExpected === true) {
+      lines.expected += 1;
+      lines.found += 1;
+    } else {
+      lines.unexpected += 1;
+    }
+  }
   return lines;
+}
+
+/** How an expected line the audit located reads in its result. */
+export type AuditLocatedLineKind = "found" | "countedShort" | "notCounted";
+
+/**
+ * How an expected, located (FOUND) row reads: an individual asset, or a pool
+ * counted at or above what was expected, is found; a pool counted below it,
+ * a count of 0 included, is counted short; a pool without a count is not
+ * counted. {@link summarizeAudit} and the overview's list filters both read
+ * this, so a figure and the list it opens hold the same rows.
+ *
+ * @param row - the row's counts; its status must already be FOUND
+ */
+export function locatedLineKind(row: AuditRowQuantity): AuditLocatedLineKind {
+  if (!isQuantityAuditRow(row)) return "found";
+  if (row.foundQuantity === null || row.foundQuantity === undefined) {
+    return "notCounted";
+  }
+  return row.foundQuantity < (row.expectedQuantity ?? 0)
+    ? "countedShort"
+    : "found";
 }
 
 /**
@@ -340,26 +396,26 @@ export function auditLineCountsFromRows(
  *
  * @param args.lines - the audit's line counts
  * @param args.rows - the audit's rows, or at least its quantity-tracked rows
+ * @param args.isAuditCompleted - whether the audit is completed, which decides
+ *   how a MISSING row without a count reads (see {@link totalAuditUnits})
  * @returns the result every audit surface reports
  */
 export function summarizeAudit({
   lines,
   rows,
+  isAuditCompleted,
 }: {
   lines: AuditLineCounts;
   rows: ReadonlyArray<AuditResultRow>;
+  isAuditCompleted: boolean;
 }): AuditResult {
   let countedShort = 0;
   let notCounted = 0;
   for (const row of rows) {
-    if (!row.expected || row.status !== "FOUND" || !isQuantityAuditRow(row)) {
-      continue;
-    }
-    if (row.foundQuantity === null || row.foundQuantity === undefined) {
-      notCounted += 1;
-    } else if (row.foundQuantity < (row.expectedQuantity ?? 0)) {
-      countedShort += 1;
-    }
+    if (!row.expected || row.status !== "FOUND") continue;
+    const kind = locatedLineKind(row);
+    if (kind === "countedShort") countedShort += 1;
+    else if (kind === "notCounted") notCounted += 1;
   }
 
   return {
@@ -370,22 +426,122 @@ export function summarizeAudit({
     notCounted,
     missing: lines.missing,
     unexpected: lines.unexpected,
-    units: totalAuditUnits(rows),
+    units: totalAuditUnits(rows, { isAuditCompleted }),
     unitsAtCompletion: totalAuditUnits(
       rows.map((row) =>
         row.expected && row.status === "PENDING"
           ? { ...row, status: "MISSING" }
           : row
-      )
+      ),
+      { isAuditCompleted: true }
     ),
   };
 }
 
-/** Labels an audit's result adds to the asset status labels. */
-export const AUDIT_RESULT_LABELS = {
-  countedShort: "Counted short",
-  notCounted: "Not counted",
-} as const;
+/** An expected asset in the scan drawer, with its row's saved status. */
+export type AuditDrawerExpectedAsset = {
+  id: string;
+  /** The row's status when the drawer loaded: PENDING, FOUND or MISSING. */
+  rowStatus?: string | null;
+};
+
+/** A scan in the scan drawer, saved or still being saved. */
+export type AuditDrawerScan = {
+  /** The scanned asset's id; empty once the asset is deleted. */
+  assetId: string;
+  /** True when the asset behind this scan has been deleted. */
+  assetDeleted?: boolean;
+  /** For a deleted asset: whether the audit expected it. */
+  isExpected?: boolean;
+};
+
+/**
+ * The scan drawer's live result: its scans and expected list turned into
+ * audit rows, then counted by the same rules as the audit's saved rows
+ * ({@link auditLineCountsFromRows}, {@link summarizeAudit}), so the drawer
+ * reads like the overview.
+ *
+ * - An expected asset scanned in the drawer is located, with its count.
+ * - An expected asset not scanned in the drawer is not located, whatever its
+ *   saved status: a count left from a removed scan, or saved by another
+ *   auditor (FOUND), is not among the drawer's located lines.
+ * - A scanned asset not on the list is unexpected, with its count.
+ * - A scan whose asset was deleted counts by its `isExpected` snapshot
+ *   (`resolveScannedExpectedness`, which the rows' badges read too).
+ *
+ * @param args.expectedAssets - the audit's expected assets
+ * @param args.scans - the drawer's scans
+ * @param args.auditCounts - counts of the quantity-tracked assets, by asset id
+ * @param args.isAuditCompleted - whether the audit is completed
+ * @returns the result the drawer's title and Complete Audit dialog show
+ */
+export function auditDrawerResult({
+  expectedAssets,
+  scans,
+  auditCounts,
+  isAuditCompleted,
+}: {
+  expectedAssets: ReadonlyArray<AuditDrawerExpectedAsset>;
+  scans: ReadonlyArray<AuditDrawerScan>;
+  auditCounts: Readonly<Record<string, AuditRowQuantity | undefined>>;
+  isAuditCompleted: boolean;
+}): AuditResult {
+  const expectedIds = new Set(expectedAssets.map((asset) => asset.id));
+  const scannedIds = new Set(
+    scans
+      .filter((scan) => !scan.assetDeleted && scan.assetId)
+      .map((scan) => scan.assetId)
+  );
+  const deletedScans = scans
+    .filter((scan) => scan.assetDeleted)
+    .map((scan) => ({
+      wasExpected: resolveScannedExpectedness({
+        assetId: scan.assetId,
+        assetDeleted: scan.assetDeleted,
+        isExpected: scan.isExpected,
+        expectedAssetIds: expectedIds,
+      }),
+    }));
+
+  const rows: AuditResultRow[] = [
+    ...expectedAssets.map((asset) => {
+      const located = scannedIds.has(asset.id);
+      // A row saved FOUND by another auditor after the drawer loaded is not
+      // among the drawer's located lines, but its count is real; a count
+      // left on any other unscanned row is from a removed scan.
+      const savedElsewhere = !located && asset.rowStatus === "FOUND";
+      return {
+        expected: true,
+        // No status for a row saved elsewhere: it is neither located here
+        // nor turned missing by completing the audit.
+        status: located
+          ? "FOUND"
+          : savedElsewhere
+          ? null
+          : asset.rowStatus ?? "PENDING",
+        expectedQuantity: auditCounts[asset.id]?.expectedQuantity ?? null,
+        foundQuantity:
+          located || savedElsewhere
+            ? auditCounts[asset.id]?.foundQuantity ?? null
+            : null,
+      };
+    }),
+    ...[...scannedIds]
+      .filter((assetId) => !expectedIds.has(assetId))
+      .map((assetId) => ({
+        expected: false,
+        status: "UNEXPECTED",
+        expectedQuantity: auditCounts[assetId]?.expectedQuantity ?? null,
+        foundQuantity: auditCounts[assetId]?.foundQuantity ?? null,
+      })),
+  ];
+
+  return summarizeAudit({
+    lines: auditLineCountsFromRows(rows, deletedScans),
+    rows,
+    isAuditCompleted,
+  });
+}
 
 /** One figure of an audit's statistics, such as "Found 3". */
 export type AuditResultFigure = {

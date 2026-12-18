@@ -67,11 +67,6 @@ const ASSET_TABLE_COLUMNS_WITH_QUANTITY = [
 ] as const;
 
 /**
- * Lets a badge in a narrow table cell wrap its words instead of running past
- * the cell's edge. The badges size to their text by default. The slimmer
- * padding keeps a common label such as "Uncategorized" on one line.
- */
-/**
  * Grid columns of the statistics row by how many figures it prints: four,
  * plus Counted short and Not counted when the audit has any.
  */
@@ -81,6 +76,11 @@ const STATISTICS_GRID_COLUMNS: Record<number, string> = {
   6: "grid-cols-6",
 };
 
+/**
+ * Lets a badge in a narrow table cell wrap its words instead of running past
+ * the cell's edge. The badges size to their text by default. The slimmer
+ * padding keeps a common label such as "Uncategorized" on one line.
+ */
 const WRAPPING_BADGE_CLASS =
   "w-auto max-w-full px-1.5 [overflow-wrap:anywhere]";
 
@@ -257,6 +257,7 @@ export const AuditPDFContent = ({
       expectedQuantity: asset.auditData.expectedQuantity,
       foundQuantity: asset.auditData.foundQuantity,
     })),
+    isAuditCompleted: auditIsCompleted,
   });
   const figures = auditResultFigures(result, {
     isAuditCompleted: auditIsCompleted,

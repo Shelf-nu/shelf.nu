@@ -413,6 +413,104 @@ describe("audit receipt — the printed asset code", () => {
   });
 });
 
+describe("audit receipt, its line counts", () => {
+  const mockOf = (fn: unknown) => fn as ReturnType<typeof vi.fn>;
+
+  /** A printable asset row; the code columns are not under test here. */
+  const assetRow = (id: string) => ({
+    id,
+    title: id,
+    thumbnailImage: null,
+    sequentialId: null,
+    preferredBarcodeId: null,
+    qrCodes: [],
+    barcodes: [],
+    category: null,
+    assetLocations: [],
+  });
+
+  it("counts its lines from the rows it returns, not the session's counters", async () => {
+    vi.clearAllMocks();
+    // why: the audit under test, with counters that disagree with its rows
+    // (they still count a line whose row is gone).
+    mockOf(db.auditSession.findUnique).mockResolvedValue({
+      ...SESSION,
+      expectedAssetCount: 10,
+      foundAssetCount: 7,
+      missingAssetCount: 3,
+      unexpectedAssetCount: 4,
+    });
+    // why: the audit's rows: one found, one not scanned, one unexpected.
+    mockOf(db.auditAsset.findMany).mockResolvedValue([
+      {
+        assetId: "found",
+        expected: true,
+        status: "FOUND",
+        expectedQuantity: null,
+        foundQuantity: null,
+      },
+      {
+        assetId: "pending",
+        expected: true,
+        status: "PENDING",
+        expectedQuantity: null,
+        foundQuantity: null,
+      },
+      {
+        assetId: "extra",
+        expected: false,
+        status: "UNEXPECTED",
+        expectedQuantity: null,
+        foundQuantity: null,
+      },
+    ]);
+    // why: the receipt's photo and note sections, empty here.
+    mockOf(db.auditImage.findMany).mockResolvedValue([]);
+    mockOf(db.auditNote.findMany).mockResolvedValue([]);
+    // why: the printed assets behind those rows.
+    mockOf(db.asset.findMany).mockResolvedValue(
+      ["found", "pending", "extra"].map(assetRow)
+    );
+    // why: the workspace's print settings; no code pictures keeps the case
+    // about counts.
+    mockOf(db.organization.findUnique).mockResolvedValue({
+      id: "org-1",
+      name: "Org",
+      imageId: null,
+      currency: "USD",
+      updatedAt: new Date("2026-01-01T00:00:00.000Z"),
+      qrIdDisplayPreference: "QR_ID",
+      barcodesEnabled: false,
+      showQrCodesOnPdfs: false,
+    });
+
+    const result = await fetchAllAuditPdfRelatedData(
+      "audit-1",
+      "org-1",
+      "user-1",
+      false,
+      new Request("http://localhost/x")
+    );
+
+    const expectedRows = result.assets.filter((a) => a.auditData.expected);
+    expect(result.assets).toHaveLength(3);
+    expect(result.lineCounts).toEqual({
+      expected: expectedRows.length,
+      found: expectedRows.filter((a) => a.auditData.auditStatus === "FOUND")
+        .length,
+      missing: expectedRows.filter((a) => a.auditData.auditStatus !== "FOUND")
+        .length,
+      unexpected: result.assets.filter((a) => !a.auditData.expected).length,
+    });
+    expect(result.lineCounts).toEqual({
+      expected: 2,
+      found: 1,
+      missing: 1,
+      unexpected: 1,
+    });
+  });
+});
+
 describe("audit receipt — refusals keep their status", () => {
   /**
    * The fetcher refuses two ways on purpose: the audit does not exist, or the

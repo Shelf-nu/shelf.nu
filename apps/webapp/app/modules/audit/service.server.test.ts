@@ -35,7 +35,7 @@ import {
   createAuditResumedNote,
   createAuditStartedNote,
 } from "./helpers.server";
-import { MAX_AUDIT_FOUND_QUANTITY } from "./quantity";
+import { auditDrawerResult, MAX_AUDIT_FOUND_QUANTITY } from "./quantity";
 import {
   createAuditSession,
   scheduleNextAuditJob,
@@ -5074,6 +5074,76 @@ describe("getAssetsForAuditSession: unit counts", () => {
   });
 });
 
+describe("getAssetsForAuditSession: the split of the located lines", () => {
+  /** A located expected row, with the counts it was saved with. */
+  const located = (
+    assetId: string,
+    expectedQuantity: number | null,
+    foundQuantity: number | null
+  ) => ({
+    id: `audit-asset-${assetId}`,
+    assetId,
+    expected: true,
+    status: "FOUND",
+    expectedQuantity,
+    foundQuantity,
+    _count: { notes: 0, images: 0 },
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    // The located rows: an individual asset, a pool counted in full, one
+    // counted short and one without a count.
+    mockDb.auditAsset.findMany.mockResolvedValue([
+      located("camera", null, null),
+      located("full", 6, 6),
+      located("short", 14, 8),
+      located("uncounted", 4, null),
+    ]);
+    mockDb.asset.findMany.mockImplementation(
+      ({ where }: { where: { id: { in: string[] } } }) =>
+        Promise.resolve(
+          where.id.in.map((id) => ({
+            id,
+            title: id,
+            unitOfMeasure: null,
+            assetLocations: [],
+            custody: [],
+          }))
+        )
+    );
+  });
+
+  /** The asset ids the overview lists under a filter. */
+  async function listed(auditStatus: string) {
+    const result = await getAssetsForAuditSession({
+      request: new Request(
+        `http://localhost/audits/audit-1/overview?auditStatus=${auditStatus}`
+      ),
+      organizationId: "org-1",
+      auditSessionId: "audit-1",
+      custodySearchScope: "all",
+    });
+    return result.items.map((item) => item.id).sort();
+  }
+
+  it.each([
+    ["FULLY_FOUND", ["camera", "full"]],
+    ["COUNTED_SHORT", ["short"]],
+    ["NOT_COUNTED", ["uncounted"]],
+    ["FOUND", ["camera", "full", "short", "uncounted"]],
+  ])(
+    "lists under %s the rows its statistics card counts",
+    async (filter, ids) => {
+      expect(await listed(filter)).toEqual(ids);
+      expect(mockDb.auditAsset.findMany.mock.calls[0][0].where).toMatchObject({
+        auditSessionId: "audit-1",
+        status: "FOUND",
+      });
+    }
+  );
+});
+
 describe("getAssetsForAuditSession: search", () => {
   /** One audit row per asset id, as the audit-asset lookup returns them. */
   const auditRows = (...assetIds: string[]) =>
@@ -5680,12 +5750,50 @@ describe("audit unit counts: surplus and location scope", () => {
 describe("getAuditResult", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockDb.auditScan.findMany.mockResolvedValue([]);
+  });
+
+  it("counts a scanned asset deleted since as the scan drawer does", async () => {
+    // An audit expecting two assets: one not scanned yet, one scanned and
+    // then deleted, which took its row and left its scan.
+    mockDb.auditAsset.findMany.mockResolvedValue([
+      {
+        expected: true,
+        status: "PENDING",
+        expectedQuantity: null,
+        foundQuantity: null,
+      },
+    ]);
+    mockDb.auditScan.findMany.mockResolvedValue([{ wasExpected: true }]);
+
+    const result = await getAuditResult("audit-1", {
+      isAuditCompleted: false,
+    });
+    const drawer = auditDrawerResult({
+      expectedAssets: [{ id: "laptop", rowStatus: "PENDING" }],
+      scans: [{ assetId: "", assetDeleted: true, isExpected: true }],
+      auditCounts: {},
+      isAuditCompleted: false,
+    });
+
+    expect(result).toMatchObject({
+      expected: 2,
+      located: 1,
+      found: 1,
+      missing: 1,
+    });
+    expect(result).toEqual(drawer);
+    expect(mockDb.auditScan.findMany).toHaveBeenCalledWith({
+      where: { auditSessionId: "audit-1", assetId: null },
+      select: { wasExpected: true },
+    });
   });
 
   it("reads the line counts and the split from one query of the audit's rows", async () => {
+    mockDb.auditScan.findMany.mockResolvedValue([]);
     mockDb.auditAsset.findMany.mockResolvedValue([]);
 
-    await getAuditResult("audit-1");
+    await getAuditResult("audit-1", { isAuditCompleted: false });
 
     expect(mockDb.auditAsset.findMany).toHaveBeenCalledTimes(1);
     expect(mockDb.auditAsset.findMany).toHaveBeenCalledWith({
@@ -5753,23 +5861,24 @@ describe("getAuditResult", () => {
       unexpectedUnits: 3,
       unexpectedUncountedRows: 0,
     };
-    expect(await getAuditResult("audit-1")).toEqual({
-      expected: 5,
-      located: 4,
-      found: 2,
-      countedShort: 1,
-      notCounted: 1,
-      missing: 1,
-      unexpected: 1,
-      units,
-      unitsAtCompletion: units,
-    });
+    expect(await getAuditResult("audit-1", { isAuditCompleted: true })).toEqual(
+      {
+        expected: 5,
+        located: 4,
+        found: 2,
+        countedShort: 1,
+        notCounted: 1,
+        missing: 1,
+        unexpected: 1,
+        units,
+        unitsAtCompletion: units,
+      }
+    );
   });
 
   it("counts a pool just counted at zero once, as counted short", async () => {
-    // why: the line counts used to come from the session's counters, read
-    // apart from the rows; a scan saved between the two reads counted this
-    // line as both missing and counted short.
+    // why: the line counts and the split come from one read of the rows, so a
+    // pool counted at 0 is one counted-short line, never also a missing one.
     mockDb.auditAsset.findMany.mockResolvedValue([
       {
         expected: true,
@@ -5779,7 +5888,9 @@ describe("getAuditResult", () => {
       },
     ]);
 
-    expect(await getAuditResult("audit-1")).toMatchObject({
+    expect(
+      await getAuditResult("audit-1", { isAuditCompleted: false })
+    ).toMatchObject({
       expected: 1,
       located: 1,
       found: 0,
@@ -5798,7 +5909,9 @@ describe("getAuditResult", () => {
       },
     ]);
 
-    const result = await getAuditResult("audit-1");
+    const result = await getAuditResult("audit-1", {
+      isAuditCompleted: false,
+    });
 
     expect(result.units).toMatchObject({ shortUnits: 0, uncountedRows: 1 });
     expect(result.unitsAtCompletion).toMatchObject({
@@ -5823,7 +5936,9 @@ describe("getAuditResult", () => {
       individual(false, "UNEXPECTED"),
     ]);
 
-    expect(await getAuditResult("audit-1")).toMatchObject({
+    expect(
+      await getAuditResult("audit-1", { isAuditCompleted: false })
+    ).toMatchObject({
       expected: 4,
       found: 3,
       missing: 1,

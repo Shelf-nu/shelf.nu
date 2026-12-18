@@ -39,6 +39,7 @@ vi.mock("~/components/audit/audit-image-upload-box", () => ({
 }));
 
 const RESULT = summarizeAudit({
+  isAuditCompleted: true,
   lines: { expected: 3, found: 2, missing: 1, unexpected: 0 },
   rows: [],
 });
@@ -113,6 +114,7 @@ describe("CompleteAuditDialog", () => {
       <CompleteAuditDialog
         auditName="ZZ Test Audit"
         result={summarizeAudit({
+          isAuditCompleted: true,
           lines: { expected: 1, found: 0, missing: 1, unexpected: 0 },
           rows: [
             {

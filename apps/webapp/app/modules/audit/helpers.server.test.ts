@@ -38,6 +38,7 @@ function resultOfLines(
   unexpected: number
 ) {
   return summarizeAudit({
+    isAuditCompleted: true,
     lines: { expected, found, missing, unexpected },
     rows: [],
   });
@@ -655,6 +656,7 @@ describe("audit helpers", () => {
         auditSessionId: "audit-2",
         userId: "user-2",
         result: summarizeAudit({
+          isAuditCompleted: true,
           lines: { expected: 1, found: 1, missing: 0, unexpected: 0 },
           rows: [
             {

@@ -59,6 +59,7 @@ import { removePublicFile } from "~/utils/storage.server";
 import type { UserNameFields } from "~/utils/user";
 import { resolveUserDisplayName } from "~/utils/user";
 
+import { AUDIT_FILTER_TYPES } from "./audit-filter-utils";
 import type { AuditFilterType } from "./audit-filter-utils";
 import { AUDIT_SORTING_OPTIONS } from "./constants";
 import {
@@ -80,11 +81,16 @@ import {
   createAssetScanRemovedNote,
   createAuditCountUpdatedNote,
 } from "./helpers.server";
-import type { AuditResult, AuditUnitScope } from "./quantity";
+import type {
+  AuditLocatedLineKind,
+  AuditResult,
+  AuditUnitScope,
+} from "./quantity";
 import {
   auditLineCountsFromRows,
   auditUnitScope,
   expectedQuantityFor,
+  locatedLineKind,
   MAX_AUDIT_FOUND_QUANTITY,
   scopedExpectedUnits,
   summarizeAudit,
@@ -1345,6 +1351,15 @@ async function cancelAuditReminders(auditId: string, organizationId: string) {
   }
 }
 
+/** The overview filters that list one split of the located lines. */
+const LOCATED_KIND_BY_FILTER: Partial<
+  Record<AuditFilterType, AuditLocatedLineKind>
+> = {
+  FULLY_FOUND: "found",
+  COUNTED_SHORT: "countedShort",
+  NOT_COUNTED: "notCounted",
+};
+
 /**
  * The assets of an audit session, filtered by the request's audit status
  * (`?auditStatus=`) and search (`?s=`). Returned as one page: the audit
@@ -1376,17 +1391,8 @@ export async function getAssetsForAuditSession({
   const search = searchParams.get("s") || null;
 
   // Validate audit status with Zod schema
-  // Extract all possible filter values from AuditFilterType
-  const filterValues: [AuditFilterType, ...AuditFilterType[]] = [
-    "ALL",
-    "EXPECTED",
-    "FOUND",
-    "MISSING",
-    "UNEXPECTED",
-  ];
-
   const auditStatusSchema = z.object({
-    auditStatus: z.enum(filterValues).optional(),
+    auditStatus: z.enum(AUDIT_FILTER_TYPES).optional(),
   });
 
   const { auditStatus } = auditStatusSchema.parse({
@@ -1410,6 +1416,14 @@ export async function getAssetsForAuditSession({
           // Assets that were found (scanned)
           auditAssetWhere.status = AuditAssetStatus.FOUND;
           break;
+        case "FULLY_FOUND":
+        case "COUNTED_SHORT":
+        case "NOT_COUNTED":
+          // Located expected lines; split by their counts below, since the
+          // split compares two columns of one row.
+          auditAssetWhere.expected = true;
+          auditAssetWhere.status = AuditAssetStatus.FOUND;
+          break;
         case "MISSING":
           // Assets that are expected but not found
           // During active audits, unscanned assets have PENDING status;
@@ -1429,8 +1443,11 @@ export async function getAssetsForAuditSession({
     // If auditStatus is "ALL" or not provided, no filter is applied
     // This shows all assets (expected + unexpected)
 
+    // The split of the located lines each of those filters keeps.
+    const locatedKind = LOCATED_KIND_BY_FILTER[auditStatus ?? "ALL"];
+
     // Get the filtered audit assets
-    const auditAssets = await db.auditAsset.findMany({
+    const matchingAuditAssets = await db.auditAsset.findMany({
       where: auditAssetWhere,
       select: {
         id: true,
@@ -1456,6 +1473,12 @@ export async function getAssetsForAuditSession({
         },
       },
     });
+
+    const auditAssets = locatedKind
+      ? matchingAuditAssets.filter(
+          (row) => locatedLineKind(row) === locatedKind
+        )
+      : matchingAuditAssets;
 
     const assetIds = auditAssets.map((aa) => aa.assetId);
 
@@ -2492,29 +2515,42 @@ async function updateAuditScanCount({
  * belongs to the caller's organization (for example through
  * `getAuditSessionDetails`).
  *
- * Reads the line counts and the split from the audit's rows in one query, not
- * from the session's counters, so both describe the same moment.
+ * The line counts and the split come from one read of the audit's rows, so
+ * both describe the same moment. Scans whose asset was deleted add the lines
+ * their rows no longer hold, counted as the scan drawer counts them
+ * (`auditLineCountsFromRows`).
  *
  * @param auditSessionId - the audit, already org-checked by the caller
+ * @param options.isAuditCompleted - whether the audit is completed
  * @param client - pass the active `tx` to read inside a transaction
  * @returns the result every audit surface reports
  */
 export async function getAuditResult(
   auditSessionId: string,
-  client: Pick<ExtendedPrismaClient, "auditAsset"> = db
+  { isAuditCompleted }: { isAuditCompleted: boolean },
+  client: Pick<ExtendedPrismaClient, "auditAsset" | "auditScan"> = db
 ): Promise<AuditResult> {
-  // One read for the line counts and the split, so a scan saved between two
-  // reads cannot count one line twice.
-  const rows = await client.auditAsset.findMany({
-    where: { auditSessionId },
-    select: {
-      expected: true,
-      status: true,
-      expectedQuantity: true,
-      foundQuantity: true,
-    },
+  const [rows, deletedScans] = await Promise.all([
+    client.auditAsset.findMany({
+      where: { auditSessionId },
+      select: {
+        expected: true,
+        status: true,
+        expectedQuantity: true,
+        foundQuantity: true,
+      },
+    }),
+    // A null asset marks a deleted asset: `AuditScan.asset` is SetNull.
+    client.auditScan.findMany({
+      where: { auditSessionId, assetId: null },
+      select: { wasExpected: true },
+    }),
+  ]);
+  return summarizeAudit({
+    lines: auditLineCountsFromRows(rows, deletedScans),
+    rows,
+    isAuditCompleted,
   });
-  return summarizeAudit({ lines: auditLineCountsFromRows(rows), rows });
 }
 
 /** Arguments for {@link removeAuditScan}. */
@@ -3131,7 +3167,11 @@ export async function completeAuditSession({
 
       // Read after the unscanned rows turned MISSING above, so every expected
       // row is either located or missing.
-      const result = await getAuditResult(sessionId, tx);
+      const result = await getAuditResult(
+        sessionId,
+        { isAuditCompleted: true },
+        tx
+      );
 
       // Create automatic completion note with stats and optional user message
       await createAuditCompletedNote({

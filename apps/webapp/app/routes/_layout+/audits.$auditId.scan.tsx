@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
+import { isAuditCompleted } from "@shelf/labels";
 import { useSetAtom, useAtomValue, useStore } from "jotai";
 import type {
   LoaderFunctionArgs,
@@ -614,6 +615,7 @@ export default function AuditSessionRoute() {
         contextLabel={contextLabel}
         contextName={contextName}
         expectedAssets={expectedItems}
+        isAuditCompleted={isAuditCompleted(session)}
         pendingScanCount={pendingScanCount}
         portalContainer={
           typeof document !== "undefined" ? document.body : undefined

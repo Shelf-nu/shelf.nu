@@ -264,6 +264,7 @@ describe("sendAuditCompletedEmail", () => {
       completedAt: new Date("2026-11-04T09:00:00Z"),
       wasOverdue: false,
       result: summarizeAudit({
+        isAuditCompleted: true,
         lines: { expected: 1, found: 1, missing: 0, unexpected: 0 },
         rows: [
           {
