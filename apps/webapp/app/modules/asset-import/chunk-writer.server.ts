@@ -5,10 +5,11 @@
  * `ASSET_IMPORT_CHUNK_SIZE` rows) in a single transaction, with one batch
  * statement per table. Each row ends up exactly as `createAsset` would leave
  * it: the asset with its sequential id, a QR code, tags, placement, kit pivot,
- * a pool's starting stock on the stock ledger, direct custody (with its `CUSTODY_ASSIGNED` event and, for a pool, its
- * `CHECKOUT` log), custom field values, barcodes, one `ASSET_CREATED` event and,
- * for a placed row, one `ASSET_LOCATION_CHANGED` event from no location plus,
- * after the commit, its line on the location's Activity tab.
+ * a pool's starting stock on the stock ledger, direct custody (with its
+ * `CUSTODY_ASSIGNED` event and, for a pool, its `CHECKOUT` log), custom field
+ * values, barcodes, one `ASSET_CREATED` event and, for a placed row, one
+ * `ASSET_LOCATION_CHANGED` event from no location plus, after the commit, its
+ * line on the location's Activity tab.
  * Kit custody is not written here: the FINALIZE step assigns it per kit.
  *
  * The first statement advances `AssetImport.processedRows` guarded on the
