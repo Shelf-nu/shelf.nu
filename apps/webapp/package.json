@@ -66,6 +66,7 @@
     "@react-router/serve": "7.18.5",
     "@remix-run/form-data-parser": "^0.14.0",
     "@sentry/react-router": "^10.76.2",
+    "@shelf/barcodes": "workspace:*",
     "@shelf/database": "workspace:*",
     "@shelf/datetime": "workspace:*",
     "@shelf/labels": "workspace:*",

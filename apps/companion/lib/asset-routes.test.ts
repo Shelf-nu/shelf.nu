@@ -18,6 +18,7 @@ import { test } from "node:test";
 
 import {
   ASSET_SCREEN_ROUTES,
+  addBarcodeHref,
   assetDetailHref,
   assetEditHref,
   kitDetailHref,
@@ -61,6 +62,28 @@ test("the Assets tab keeps the routes it always used", () => {
   assert.deepEqual(kitDetailHref("assets", "kit-1"), {
     pathname: "/(tabs)/assets/kits/[id]",
     params: { id: "kit-1" },
+  });
+});
+
+test("add code opened from an audit's asset or kit stays in the Audits stack", () => {
+  assert.deepEqual(addBarcodeHref("audits", { assetId: "asset-1" }, "Camera"), {
+    pathname: "/(tabs)/audits/asset/add-barcode",
+    params: { assetId: "asset-1", name: "Camera" },
+  });
+  assert.deepEqual(addBarcodeHref("audits", { kitId: "kit-1" }, "Kit A"), {
+    pathname: "/(tabs)/audits/asset/add-barcode",
+    params: { kitId: "kit-1", name: "Kit A" },
+  });
+});
+
+test("add code opened in the Assets tab stays in the Assets tab", () => {
+  assert.deepEqual(addBarcodeHref("assets", { assetId: "asset-1" }, "Camera"), {
+    pathname: "/(tabs)/assets/add-barcode",
+    params: { assetId: "asset-1", name: "Camera" },
+  });
+  assert.deepEqual(addBarcodeHref("assets", { kitId: "kit-1" }, "Kit A"), {
+    pathname: "/(tabs)/assets/add-barcode",
+    params: { kitId: "kit-1", name: "Kit A" },
   });
 });
 

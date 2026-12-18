@@ -186,3 +186,22 @@ describe("isUnroutableSegment", () => {
     }
   });
 });
+
+describe("mobilePaths.addBarcode", () => {
+  it("builds the add route with the workspace in the query", () => {
+    const url = new URL(mobilePaths.addBarcode("org1"), "https://x.test");
+    assert.equal(url.pathname, "/api/mobile/barcodes/add");
+    assert.deepEqual(url.searchParams.getAll("orgId"), ["org1"]);
+  });
+
+  it("keeps a reshaping org id inside the orgId param", () => {
+    const url = new URL(
+      mobilePaths.addBarcode("org1&orgId=other/../x#y"),
+      "https://x.test"
+    );
+    assert.equal(url.pathname, "/api/mobile/barcodes/add");
+    assert.deepEqual(url.searchParams.getAll("orgId"), [
+      "org1&orgId=other/../x#y",
+    ]);
+  });
+});

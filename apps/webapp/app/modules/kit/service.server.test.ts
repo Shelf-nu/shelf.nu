@@ -2076,6 +2076,150 @@ describe("bulkRemoveAssetsFromKits", () => {
     );
   });
 
+  it("releases a kit custody assigned before the removal took its locks", async () => {
+    // The kit's custody changes after the removal resolved its selection and
+    // while it takes its locks (the mocked asset lock, the last one). A
+    // concurrent assignment that commits before the locks are held must be
+    // seen by the read that drives the release.
+    let custodyAssigned = false;
+    vitest.mocked(lockAssetsForArchiveGuard).mockImplementationOnce(() => {
+      custodyAssigned = true;
+      return Promise.resolve();
+    });
+    const assetFindMany = db.asset.findMany as ReturnType<typeof vitest.fn>;
+    const priorAssetFindMany = assetFindMany.getMockImplementation();
+    onTestFinished(() => {
+      assetFindMany.mockImplementation(
+        priorAssetFindMany ?? (() => Promise.resolve([]))
+      );
+    });
+    assetFindMany.mockImplementation(() =>
+      Promise.resolve([
+        {
+          id: "asset-1",
+          title: "Asset 1",
+          assetKits: [
+            {
+              kit: {
+                id: "kit-1",
+                name: "Kit 1",
+                custody: custodyAssigned ? { id: "kit-custody-1" } : null,
+              },
+            },
+          ],
+          custody: custodyAssigned
+            ? [
+                {
+                  id: "custody-1",
+                  teamMemberId: "tm-1",
+                  kitCustodyId: "kit-custody-1",
+                  custodian: {
+                    id: "tm-1",
+                    name: "Custodian",
+                    user: { id: "user-2", firstName: "C", lastName: "U" },
+                  },
+                },
+              ]
+            : [],
+        },
+      ])
+    );
+
+    await bulkRemoveAssetsFromKits({
+      lastAuditDateAccess: "hidden",
+      bookableScope: null,
+      assetIds: ["asset-1"],
+      organizationId: "org-1",
+      userId: "user-1",
+      request: new Request("http://test.com"),
+      currentSearchParams: null,
+      // @ts-expect-error settings shape not relevant
+      settings: {},
+    });
+
+    expect(db.custody.deleteMany).toHaveBeenCalledWith({
+      where: { id: { in: ["custody-1"] } },
+    });
+    expect(recordEvents).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          action: "CUSTODY_RELEASED",
+          assetId: "asset-1",
+          kitId: "kit-1",
+        }),
+      ],
+      expect.anything()
+    );
+  });
+
+  it("writes no custody release for a kit custody released before the locks", async () => {
+    // The kit's custody ends while the removal takes its locks: the read under
+    // the locks finds no custody, so nothing is released and nobody is named
+    // in a release note or event.
+    let custodyReleased = false;
+    vitest.mocked(lockAssetsForArchiveGuard).mockImplementationOnce(() => {
+      custodyReleased = true;
+      return Promise.resolve();
+    });
+    const assetFindMany = db.asset.findMany as ReturnType<typeof vitest.fn>;
+    const priorAssetFindMany = assetFindMany.getMockImplementation();
+    onTestFinished(() => {
+      assetFindMany.mockImplementation(
+        priorAssetFindMany ?? (() => Promise.resolve([]))
+      );
+    });
+    assetFindMany.mockImplementation(() =>
+      Promise.resolve([
+        {
+          id: "asset-1",
+          title: "Asset 1",
+          assetKits: [
+            {
+              kit: {
+                id: "kit-1",
+                name: "Kit 1",
+                custody: custodyReleased ? null : { id: "kit-custody-1" },
+              },
+            },
+          ],
+          custody: custodyReleased
+            ? []
+            : [
+                {
+                  id: "custody-1",
+                  teamMemberId: "tm-1",
+                  kitCustodyId: "kit-custody-1",
+                  custodian: {
+                    id: "tm-1",
+                    name: "Custodian",
+                    user: { id: "user-2", firstName: "C", lastName: "U" },
+                  },
+                },
+              ],
+        },
+      ])
+    );
+
+    await bulkRemoveAssetsFromKits({
+      lastAuditDateAccess: "hidden",
+      bookableScope: null,
+      assetIds: ["asset-1"],
+      organizationId: "org-1",
+      userId: "user-1",
+      request: new Request("http://test.com"),
+      currentSearchParams: null,
+      // @ts-expect-error settings shape not relevant
+      settings: {},
+    });
+
+    const recorded = (recordEvents as ReturnType<typeof vitest.fn>).mock.calls
+      .flatMap(([events]) => events as Array<{ action: string }>)
+      .map((event) => event.action);
+    expect(recorded).not.toContain("CUSTODY_RELEASED");
+    expect(recorded).toContain("ASSET_KIT_CHANGED");
+    expect(db.custody.deleteMany).not.toHaveBeenCalled();
+  });
+
   describe("a quantity-tracked asset in two kits that are both in custody", () => {
     const custodian = (id: string, userId: string) => ({
       id,
@@ -2253,9 +2397,10 @@ describe("bulkRemoveAssetsFromKits", () => {
 
   /**
    * The custody release, notes, events and count all come from the
-   * memberships read before the transaction. A membership that changed since
-   * would be removed without them, or reported though it is not removed, and
-   * a retry would reuse the same read: the removal is refused instead.
+   * memberships read under the locks. A membership that differs from the rows
+   * being deleted would be removed without them, or reported though it is not
+   * removed, so the removal is refused instead, and reported: it means a
+   * write skipped the locks.
    */
   it.each([
     [
@@ -2292,6 +2437,7 @@ describe("bulkRemoveAssetsFromKits", () => {
         })
       ).rejects.toMatchObject({
         status: 400,
+        shouldBeCaptured: true,
         message:
           "A kit changed while this was being saved. Please refresh the page and try again.",
       });

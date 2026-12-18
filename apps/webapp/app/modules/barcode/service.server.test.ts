@@ -32,6 +32,8 @@ vitest.mock("~/database/db.server", () => ({
     // every requested id is found, i.e. it belongs to the caller's workspace.
     asset: {
       findMany: vitest.fn(),
+      // How many of the requested assets are archived; none by default.
+      count: vitest.fn().mockResolvedValue(0),
     },
     kit: {
       findMany: vitest.fn(),
@@ -114,6 +116,49 @@ describe("createBarcode", () => {
     expect(error.status).toBe(400);
     expect(error.title).toBe("Too many barcodes");
     expect(db.barcode.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses an asset found archived once its row is locked", async () => {
+    //@ts-expect-error missing vitest type
+    db.asset.count.mockResolvedValueOnce(1);
+    //@ts-expect-error missing vitest type
+    db.asset.findMany.mockImplementation(({ where }) =>
+      Promise.resolve(
+        where.archivedAt
+          ? [{ id: "asset-1", title: "ZZ Test Drill" }]
+          : where.id.in.map((id: string) => ({ id }))
+      )
+    );
+
+    const error = await createBarcode(mockCreateParams).catch((e) => e);
+
+    expect(error).toBeInstanceOf(ShelfError);
+    expect(error.status).toBe(400);
+    expect(db.barcode.create).not.toHaveBeenCalled();
+    // The archive state is read after the lock, on the same transaction.
+    const lockOrder = (db.$queryRaw as ReturnType<typeof vitest.fn>).mock
+      .invocationCallOrder[0];
+    const archivedOrder = (db.asset.count as ReturnType<typeof vitest.fn>).mock
+      .invocationCallOrder[0];
+    expect(lockOrder).toBeLessThan(archivedOrder);
+  });
+
+  it("answers 400 for a value conflict whose holder can no longer be named", async () => {
+    const constraintError = new Error("Unique constraint failed");
+    //@ts-expect-error adding Prisma error properties
+    constraintError.code = "P2002";
+    //@ts-expect-error adding Prisma error properties
+    constraintError.meta = { target: ["value"] };
+    //@ts-expect-error missing vitest type
+    db.barcode.create.mockRejectedValueOnce(constraintError);
+    // The row that held the value is gone by the time it is looked up.
+    //@ts-expect-error missing vitest type
+    db.barcode.findMany.mockResolvedValueOnce([]);
+
+    const error = await createBarcode(mockCreateParams).catch((e) => e);
+
+    expect(error).toBeInstanceOf(ShelfError);
+    expect(error.status).toBe(400);
   });
 
   it("refuses to attach a barcode to an asset outside the caller's workspace", async () => {

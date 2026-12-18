@@ -14,6 +14,11 @@ import {
   getUnknownEnumFilterValues,
 } from "./enum-filter-values";
 import type { EnumFilterName } from "./enum-filter-values";
+import {
+  countFilterValues,
+  MAX_FILTER_LIST_VALUES,
+  MAX_FILTER_VALUES_PER_REQUEST,
+} from "./filter-param";
 import { parseFilters } from "./filter-parsing";
 import { LAST_AUDIT_DATE_COLUMN } from "./last-audit-date-access";
 import { bookableListScopeSql } from "./list-scope.server";
@@ -893,15 +898,11 @@ function addEnumFilter(whereClause: Prisma.Sql, filter: Filter): Prisma.Sql {
             return Prisma.sql`${whereClause} AND NOT EXISTS (SELECT 1 FROM public."AssetLocation" al WHERE al."assetId" = a.id)`;
           }
 
-          const locationIdsArray = Prisma.join(
-            locationIds.map((id) => Prisma.sql`${id}`),
-            ", "
-          );
           return Prisma.sql`${whereClause} AND (
             NOT EXISTS (SELECT 1 FROM public."AssetLocation" al WHERE al."assetId" = a.id)
             OR EXISTS (
               SELECT 1 FROM public."AssetLocation" al
-              WHERE al."assetId" = a.id AND al."locationId" = ANY(ARRAY[${locationIdsArray}]::text[])
+              WHERE al."assetId" = a.id AND al."locationId" = ANY(${locationIds}::text[])
             )
           )`;
         }
@@ -915,13 +916,12 @@ function addEnumFilter(whereClause: Prisma.Sql, filter: Filter): Prisma.Sql {
           return Prisma.sql`${whereClause} AND 1=0`;
         }
 
-        const locationIdsArray = Prisma.join(
-          values.map((id) => Prisma.sql`${id}`),
-          ", "
-        );
+        // One bound array, not one parameter per id: a `withinHierarchy`
+        // filter expands to every descendant of a location, and that list is
+        // as long as the workspace's location tree is deep and wide.
         return Prisma.sql`${whereClause} AND EXISTS (
           SELECT 1 FROM public."AssetLocation" al
-          WHERE al."assetId" = a.id AND al."locationId" = ANY(ARRAY[${locationIdsArray}]::text[])
+          WHERE al."assetId" = a.id AND al."locationId" = ANY(${values}::text[])
         )`;
       }
 
@@ -3750,12 +3750,92 @@ export function buildAdvancedAssetsQuery({
     `;
 }
 
+/**
+ * Refuses filters that name too many values: one list filter over
+ * {@link MAX_FILTER_LIST_VALUES}, or all the filters of the request together
+ * over {@link MAX_FILTER_VALUES_PER_REQUEST}. Each value becomes its own
+ * predicate or bound parameter, and a URL may repeat a parameter, so both
+ * bounds are needed to bound the statement.
+ *
+ * @param filters - The parsed filters of one request
+ * @throws {ShelfError} 400 when either cap is exceeded
+ */
+function assertFilterListSizes(filters: Filter[]): void {
+  let total = 0;
+
+  for (const filter of filters) {
+    const count = countFilterValues(filter.operator, filter.value, {
+      // Both, never the field type alone: only a custom field is routed to
+      // the builder that reads JSON. A fixed column carrying a stray OPTION
+      // type is still split on commas, and must be counted that way.
+      optionList:
+        filter.type === "customField" && filter.fieldType === "OPTION",
+    });
+    total += count;
+
+    if (count > MAX_FILTER_LIST_VALUES) {
+      throw tooManyFilterValues(
+        `A filter lists ${count} values. It can list at most ${MAX_FILTER_LIST_VALUES}. Shorten the list and try again.`,
+        { filter: filter.name, ceiling: MAX_FILTER_LIST_VALUES }
+      );
+    }
+  }
+
+  if (total > MAX_FILTER_VALUES_PER_REQUEST) {
+    throw tooManyFilterValues(
+      `These filters list ${total} values together. A view can list at most ${MAX_FILTER_VALUES_PER_REQUEST}. Remove some filters and try again.`,
+      { ceiling: MAX_FILTER_VALUES_PER_REQUEST }
+    );
+  }
+}
+
+/**
+ * The 400 for a filter set over one of the value caps. A user-input error, so
+ * it is not captured.
+ *
+ * @param message - What the reader is told
+ * @param additionalData - The cap that was exceeded, and the filter if one
+ * @returns The error to throw
+ */
+function tooManyFilterValues(
+  message: string,
+  additionalData: { filter?: string; ceiling: number }
+): ShelfError {
+  return new ShelfError({
+    cause: null,
+    title: "Too many filter values",
+    message,
+    additionalData,
+    label: "Assets",
+    status: 400,
+    shouldBeCaptured: false,
+  });
+}
+
+/**
+ * Parses the advanced index's filter parameters into `Filter` objects and
+ * expands location filters to cover their descendants.
+ *
+ * Every server reading of advanced filters goes through here (the index, its
+ * select-all bulk operations, the selected-values lookup), which makes it the
+ * one place the list filter cap is enforced.
+ *
+ * @param filtersString - URL query string with the filter parameters
+ * @param columns - The column definitions filters are matched against
+ * @param organizationId - Workspace whose location tree expands hierarchy
+ *   filters; omit to skip the expansion
+ * @returns The parsed filters
+ * @throws {ShelfError} 400 when a list filter names more values than
+ *   {@link MAX_FILTER_LIST_VALUES}, or the filters together name more than
+ *   {@link MAX_FILTER_VALUES_PER_REQUEST}
+ */
 export async function parseFiltersWithHierarchy(
   filtersString: string,
   columns: Column[],
   organizationId?: string
 ): Promise<Filter[]> {
   const parsed = parseFilters(filtersString, columns);
+  assertFilterListSizes(parsed);
   if (!organizationId) return parsed;
   return expandLocationHierarchyFilters({ filters: parsed, organizationId });
 }
