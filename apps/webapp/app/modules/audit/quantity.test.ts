@@ -7,6 +7,7 @@
 import { describe, expect, it } from "vitest";
 import {
   auditDrawerResult,
+  describeDrawerUnits,
   auditLineCountsFromRows,
   auditResultFigures,
   describeAuditCompletion,
@@ -332,17 +333,6 @@ describe("auditLineCountsFromRows", () => {
   });
 });
 
-describe("auditLineCountsFromRows, deleted assets", () => {
-  it("counts a deleted asset's scan by whether the audit expected it", () => {
-    expect(
-      auditLineCountsFromRows(
-        [{ expected: true, status: "PENDING" }],
-        [{ wasExpected: true }, { wasExpected: false }, { wasExpected: null }]
-      )
-    ).toEqual({ expected: 2, found: 1, missing: 1, unexpected: 2 });
-  });
-});
-
 describe("auditDrawerResult", () => {
   /** A 14-unit pool the audit expects, as the drawer's count atom holds it. */
   const pool = (foundQuantity: number | null) => ({
@@ -369,24 +359,31 @@ describe("auditDrawerResult", () => {
     expect(result.units).toMatchObject({ foundUnits: 8, shortUnits: 6 });
   });
 
-  it("keeps a row another auditor saved as found out of the located lines, with its count", () => {
+  it("locates a row another auditor saved as found only for the audit-wide result", () => {
     // Saved FOUND after this drawer loaded its scans: not scanned here.
-    const result = auditDrawerResult({
+    const args = {
       expectedAssets: [{ id: "pool-1", rowStatus: "FOUND" }],
       scans: [],
       auditCounts: pool(10),
       isAuditCompleted: false,
-    });
+    };
 
-    expect(result).toMatchObject({
+    // The drawer's own progress: not scanned here, its count not shown.
+    const local = auditDrawerResult(args);
+    expect(local).toMatchObject({ expected: 1, located: 0, missing: 1 });
+    expect(local.units).toMatchObject({ foundUnits: 0, uncountedRows: 1 });
+
+    // What completing would record: counted short at 10 of 14, as on the
+    // overview, not missing.
+    const auditWide = auditDrawerResult({ ...args, auditWide: true });
+    expect(auditWide).toMatchObject({
       expected: 1,
-      located: 0,
+      located: 1,
       found: 0,
-      countedShort: 0,
-      missing: 1,
+      countedShort: 1,
+      missing: 0,
     });
-    expect(result.units).toMatchObject({ foundUnits: 10, shortUnits: 4 });
-    expect(result.unitsAtCompletion).toMatchObject({
+    expect(auditWide.unitsAtCompletion).toMatchObject({
       foundUnits: 10,
       shortUnits: 4,
     });
@@ -429,18 +426,18 @@ describe("auditDrawerResult", () => {
     });
   });
 
-  it("counts a scanned asset deleted since as an expected line found", () => {
+  it("leaves a scanned asset deleted since out of every count, as its row is gone", () => {
     const result = auditDrawerResult({
       expectedAssets: [{ id: "laptop", rowStatus: "PENDING" }],
-      scans: [{ assetId: "", assetDeleted: true, isExpected: true }],
+      scans: [{ assetId: "", assetDeleted: true }],
       auditCounts: {},
       isAuditCompleted: false,
     });
 
     expect(result).toMatchObject({
-      expected: 2,
-      located: 1,
-      found: 1,
+      expected: 1,
+      located: 0,
+      found: 0,
       missing: 1,
       unexpected: 0,
     });
@@ -680,5 +677,65 @@ describe("describeAuditCompletion", () => {
         })
       )
     ).toContain("(**58%**)");
+  });
+});
+
+describe("describeDrawerUnits", () => {
+  it("shows a shortfall that a row counted over hides in the total", () => {
+    // Two 2-unit pools counted at 0 and 4: 4 of 4 in total, 2 short.
+    const totals = totalAuditUnits(
+      [
+        {
+          expected: true,
+          status: "FOUND",
+          expectedQuantity: 2,
+          foundQuantity: 0,
+        },
+        {
+          expected: true,
+          status: "FOUND",
+          expectedQuantity: 2,
+          foundQuantity: 4,
+        },
+      ],
+      { isAuditCompleted: false }
+    )!;
+
+    expect(describeDrawerUnits(totals)).toBe("Units counted: 4/4 • 2 short");
+  });
+
+  it("names rows not counted and units not on the list", () => {
+    const totals = totalAuditUnits(
+      [
+        {
+          expected: true,
+          status: "PENDING",
+          expectedQuantity: 6,
+          foundQuantity: null,
+        },
+        {
+          expected: false,
+          status: "UNEXPECTED",
+          expectedQuantity: 5,
+          foundQuantity: 5,
+        },
+      ],
+      { isAuditCompleted: false }
+    )!;
+
+    expect(describeDrawerUnits(totals)).toBe(
+      "Units counted: 0/6 • 1 not counted • 5 not on the list"
+    );
+  });
+
+  it("words an audit whose only pool was not on the list", () => {
+    const totals = totalAuditUnits(
+      [{ expected: false, expectedQuantity: 5, foundQuantity: 3 }],
+      { isAuditCompleted: false }
+    )!;
+
+    expect(describeDrawerUnits(totals)).toBe(
+      "Units counted: 3 not on the list"
+    );
   });
 });

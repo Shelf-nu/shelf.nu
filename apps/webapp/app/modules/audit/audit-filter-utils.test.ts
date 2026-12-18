@@ -5,12 +5,14 @@ import {
   isAuditCompleted,
 } from "@shelf/labels";
 import { describe, expect, it } from "vitest";
+import { STAT_FILTERS } from "~/components/audit/audit-statistics";
 
 import {
   rolesWhere,
   type OrganizationRole,
 } from "~/utils/permissions/role-access";
 import {
+  auditStatusFilterOptions,
   getAuditFilterMetadata,
   getAuditStatusLabel,
   type AuditFilterType,
@@ -46,7 +48,7 @@ describe("audit filter utils", () => {
       const metadata = getAuditFilterMetadata("FOUND");
 
       expect(metadata).toEqual({
-        label: "Found Assets",
+        label: "Found Assets (any count)",
         emptyState: {
           title: "No found assets",
           text: "No assets have been scanned yet. Start scanning to see found assets here.",
@@ -327,7 +329,7 @@ describe("getAuditFilterMetadata — MISSING heading follows the audit state", (
   it("leaves the other filters alone in both states", () => {
     for (const completed of [false, true]) {
       expect(getAuditFilterMetadata("FOUND", completed).label).toBe(
-        "Found Assets"
+        "Found Assets (any count)"
       );
       expect(getAuditFilterMetadata("EXPECTED", completed).label).toBe(
         "Expected Assets"
@@ -386,5 +388,26 @@ describe("getAuditFilterMetadata, the split of the located lines", () => {
   ] as const)("heads the %s list as %s", (filter, label) => {
     expect(getAuditFilterMetadata(filter).label).toBe(label);
     expect(getAuditFilterMetadata(filter).emptyState.title).toBeTruthy();
+  });
+});
+
+describe("auditStatusFilterOptions", () => {
+  it("offers every statistics card's filter, so the control names the list on screen", () => {
+    expect(auditStatusFilterOptions(false)).toEqual({
+      EXPECTED: "Expected",
+      FULLY_FOUND: "Found",
+      COUNTED_SHORT: "Counted short",
+      NOT_COUNTED: "Not counted",
+      FOUND: "Found (any count)",
+      MISSING: "Not scanned",
+      UNEXPECTED: "Unexpected",
+    });
+    for (const filter of Object.values(STAT_FILTERS)) {
+      expect(Object.keys(auditStatusFilterOptions(false))).toContain(filter);
+    }
+  });
+
+  it("names unlocated lines Missing once the audit is completed", () => {
+    expect(auditStatusFilterOptions(true).MISSING).toBe("Missing");
   });
 });

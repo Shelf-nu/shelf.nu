@@ -9,7 +9,7 @@ import type {
 } from "@prisma/client";
 import type { UserOrganization } from "@prisma/client";
 import type { ITXClientDenyList } from "@prisma/client/runtime/library";
-import { deleteConfirmationMatches } from "@shelf/labels";
+import { deleteConfirmationMatches, isAuditCompleted } from "@shelf/labels";
 import chunk from "lodash/chunk";
 import { z } from "zod";
 
@@ -2389,6 +2389,8 @@ async function updateAuditScanCount({
   prefetchedAsset: { id: string; title: string };
 }): Promise<RecordAuditScanResult> {
   return db.$transaction(async (tx) => {
+    // Waits for a completion in flight, which then reads as not live below.
+    await lockAuditSessionRow(tx, session.id);
     const [liveSession, row] = await Promise.all([
       tx.auditSession.findFirst({
         where: {
@@ -2507,6 +2509,14 @@ async function updateAuditScanCount({
   });
 }
 
+/** The columns of an audit row that {@link getAuditResult} reads. */
+const AUDIT_RESULT_ROW_SELECT = {
+  expected: true,
+  status: true,
+  expectedQuantity: true,
+  foundQuantity: true,
+} satisfies Prisma.AuditAssetSelect;
+
 /**
  * The result of an audit: its line counts split into fully found, counted
  * short and not counted, with the unit totals of its quantity-tracked rows.
@@ -2515,41 +2525,65 @@ async function updateAuditScanCount({
  * belongs to the caller's organization (for example through
  * `getAuditSessionDetails`).
  *
- * The line counts and the split come from one read of the audit's rows, so
- * both describe the same moment. Scans whose asset was deleted add the lines
- * their rows no longer hold, counted as the scan drawer counts them
- * (`auditLineCountsFromRows`).
+ * The line counts and the split come from one read of the audit's rows, the
+ * audit's record (see `auditLineCountsFromRows`). Whether the audit is
+ * completed decides how a MISSING row without a count reads, so without
+ * `isAuditCompleted` the rows and the audit's `completedAt` are read in one
+ * snapshot: an audit completed in between cannot pair its MISSING rows with
+ * an open state.
  *
  * @param auditSessionId - the audit, already org-checked by the caller
- * @param options.isAuditCompleted - whether the audit is completed
- * @param client - pass the active `tx` to read inside a transaction
+ * @param options.isAuditCompleted - the completion state, when the caller
+ *   decides it (completion passes true from inside its transaction)
+ * @param options.client - the active `tx`; requires `isAuditCompleted`
+ * @param options.organizationId - the caller's organization, which scopes the
+ *   read of the completion state
  * @returns the result every audit surface reports
  */
 export async function getAuditResult(
   auditSessionId: string,
-  { isAuditCompleted }: { isAuditCompleted: boolean },
-  client: Pick<ExtendedPrismaClient, "auditAsset" | "auditScan"> = db
+  options:
+    | {
+        isAuditCompleted?: undefined;
+        client?: undefined;
+        /** Scopes the read of the audit's completion state. */
+        organizationId: string;
+      }
+    | {
+        isAuditCompleted: boolean;
+        client?: Pick<ExtendedPrismaClient, "auditAsset">;
+      }
 ): Promise<AuditResult> {
-  const [rows, deletedScans] = await Promise.all([
-    client.auditAsset.findMany({
+  if (options.isAuditCompleted !== undefined) {
+    const rows = await (options.client ?? db).auditAsset.findMany({
       where: { auditSessionId },
-      select: {
-        expected: true,
-        status: true,
-        expectedQuantity: true,
-        foundQuantity: true,
-      },
-    }),
-    // A null asset marks a deleted asset: `AuditScan.asset` is SetNull.
-    client.auditScan.findMany({
-      where: { auditSessionId, assetId: null },
-      select: { wasExpected: true },
-    }),
-  ]);
+      select: AUDIT_RESULT_ROW_SELECT,
+    });
+    return summarizeAudit({
+      lines: auditLineCountsFromRows(rows),
+      rows,
+      isAuditCompleted: options.isAuditCompleted,
+    });
+  }
+
+  const [session, rows] = await db.$transaction(
+    [
+      db.auditSession.findFirst({
+        where: { id: auditSessionId, organizationId: options.organizationId },
+        select: { completedAt: true },
+      }),
+      db.auditAsset.findMany({
+        where: { auditSessionId },
+        select: AUDIT_RESULT_ROW_SELECT,
+      }),
+    ],
+    // One snapshot for both reads; READ COMMITTED would read each apart.
+    { isolationLevel: "RepeatableRead" }
+  );
   return summarizeAudit({
-    lines: auditLineCountsFromRows(rows, deletedScans),
+    lines: auditLineCountsFromRows(rows),
     rows,
-    isAuditCompleted,
+    isAuditCompleted: isAuditCompleted(session),
   });
 }
 
@@ -2935,6 +2969,24 @@ export async function getAuditScans({
 }
 
 /**
+ * Takes the audit's row lock for the rest of the transaction. Completion and
+ * recounts both take it first, so a recount either commits before completion
+ * reads the rows, or waits and then finds the audit completed: the result
+ * completion records never misses a count saved while it ran.
+ *
+ * @param tx - the caller's transaction, which holds the lock until it ends
+ * @param auditSessionId - the audit to lock
+ */
+async function lockAuditSessionRow(
+  tx: Omit<ExtendedPrismaClient, ITXClientDenyList>,
+  auditSessionId: string
+): Promise<void> {
+  await tx.$queryRaw`
+    SELECT id FROM "AuditSession" WHERE id = ${auditSessionId} FOR UPDATE
+  `;
+}
+
+/**
  * Writes to an audit session only while it is still in one of `allowedStatuses`.
  *
  * A status read earlier in the same transaction does not hold: under READ
@@ -3068,6 +3120,9 @@ export async function completeAuditSession({
 }): Promise<void> {
   try {
     const result = await db.$transaction(async (tx) => {
+      // Before any read: a recount saved while completion runs must either
+      // land first or find the audit completed (see lockAuditSessionRow).
+      await lockAuditSessionRow(tx, sessionId);
       // Verify session exists and belongs to organization
       const session = await tx.auditSession.findUnique({
         where: { id: sessionId, organizationId },
@@ -3126,11 +3181,10 @@ export async function completeAuditSession({
       // Read after the unscanned rows turned MISSING above, so every expected
       // line is either located or missing. The note, the email, the event
       // and the session's missing count all report this one result.
-      const result = await getAuditResult(
-        sessionId,
-        { isAuditCompleted: true },
-        tx
-      );
+      const result = await getAuditResult(sessionId, {
+        isAuditCompleted: true,
+        client: tx,
+      });
 
       // Update session to completed — only if it is still open, so a cancel or
       // archive that landed since the check above is not overwritten.

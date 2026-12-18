@@ -34,6 +34,32 @@ export const AUDIT_FILTER_TYPES: [AuditFilterType, ...AuditFilterType[]] = [
   "UNEXPECTED",
 ];
 
+/**
+ * The overview's status filter options, URL value to the words the user
+ * reads, in the order of the statistics cards. Every card's filter is here,
+ * so the control always names the list on screen. FOUND, every located line
+ * at any count, reads "Found (any count)" beside the fully found "Found".
+ *
+ * MISSING is completion-aware, as its card is: an expected asset is only
+ * missing once the audit is completed. Keys stay the enum names so existing
+ * filtered links keep working.
+ *
+ * @param isAuditCompleted - whether the audit is completed
+ */
+export function auditStatusFilterOptions(
+  isAuditCompleted: boolean
+): Record<Exclude<AuditFilterType, "ALL">, string> {
+  return {
+    EXPECTED: "Expected",
+    FULLY_FOUND: AUDIT_ASSET_STATUS_LABELS.FOUND,
+    COUNTED_SHORT: AUDIT_RESULT_LABELS.countedShort,
+    NOT_COUNTED: AUDIT_RESULT_LABELS.notCounted,
+    FOUND: `${AUDIT_ASSET_STATUS_LABELS.FOUND} (any count)`,
+    MISSING: auditAssetStatusLabel("PENDING", isAuditCompleted),
+    UNEXPECTED: AUDIT_ASSET_STATUS_LABELS.UNEXPECTED,
+  };
+}
+
 interface EmptyStateContent {
   title: string;
   text: string;
@@ -60,7 +86,7 @@ const FILTER_METADATA: Record<AuditFilterType, AuditFilterMetadata> = {
     },
   },
   FOUND: {
-    label: "Found Assets",
+    label: "Found Assets (any count)",
     emptyState: {
       title: "No found assets",
       text: "No assets have been scanned yet. Start scanning to see found assets here.",

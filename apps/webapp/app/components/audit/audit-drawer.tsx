@@ -50,7 +50,10 @@ import { Button } from "~/components/shared/button";
 import { Progress } from "~/components/shared/progress";
 import { Spinner } from "~/components/shared/spinner";
 import type { AuditResult } from "~/modules/audit/quantity";
-import { auditDrawerResult } from "~/modules/audit/quantity";
+import {
+  auditDrawerResult,
+  describeDrawerUnits,
+} from "~/modules/audit/quantity";
 import type { AssetFromQr } from "~/routes/api+/get-scanned-item.$qrId";
 import { tw } from "~/utils/tw";
 
@@ -184,15 +187,7 @@ function AuditDrawerTitle({
       </span>
       {units ? (
         <span className="block text-xs text-gray-500">
-          Units counted:{" "}
-          {units.quantityRows > 0
-            ? `${units.foundUnits}/${units.expectedUnits}`
-            : null}
-          {units.uncountedRows > 0 && ` • ${units.uncountedRows} not counted`}
-          {units.unexpectedRows > 0 &&
-            `${units.quantityRows > 0 ? " • " : ""}${
-              units.unexpectedUnits
-            } not on the list`}
+          {describeDrawerUnits(units)}
         </span>
       ) : null}
       {pendingScanCount > 0 ? (
@@ -426,24 +421,44 @@ export default function AuditDrawer({
   // What the audit holds right now: the drawer's scans and expected list,
   // counted by the same rules as the audit's saved rows, so the drawer and
   // the overview report the same lines.
+  const drawerScans = useMemo(
+    () =>
+      Object.values(items)
+        .filter((item) => !!item && item.data && item.type === "asset")
+        .map((item) => {
+          const assetData = item!.data as ScannedAssetData;
+          return {
+            assetId: assetData.id,
+            assetDeleted: assetData.assetDeleted,
+          };
+        }),
+    [items]
+  );
+
   const result = useMemo(
     () =>
       auditDrawerResult({
         expectedAssets,
-        scans: Object.values(items)
-          .filter((item) => !!item && item.data && item.type === "asset")
-          .map((item) => {
-            const assetData = item!.data as ScannedAssetData;
-            return {
-              assetId: assetData.id,
-              assetDeleted: assetData.assetDeleted,
-              isExpected: assetData.isExpected,
-            };
-          }),
+        scans: drawerScans,
         auditCounts,
         isAuditCompleted,
       }),
-    [items, expectedAssets, auditCounts, isAuditCompleted]
+    [drawerScans, expectedAssets, auditCounts, isAuditCompleted]
+  );
+
+  // What completing the audit would record: every saved row, another
+  // auditor's scans saved since the drawer loaded included. The Complete Audit
+  // dialog shows this; the title keeps the drawer's own progress.
+  const completionResult = useMemo(
+    () =>
+      auditDrawerResult({
+        expectedAssets,
+        scans: drawerScans,
+        auditCounts,
+        isAuditCompleted,
+        auditWide: true,
+      }),
+    [drawerScans, expectedAssets, auditCounts, isAuditCompleted]
   );
 
   const stats: AuditDrawerStats = useMemo(
@@ -697,7 +712,7 @@ export default function AuditDrawer({
             }
             auditName={auditSession?.name || ""}
             portalContainer={portalContainer}
-            result={result}
+            result={completionResult}
             expanded={expanded}
           />
         </>

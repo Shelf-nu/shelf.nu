@@ -1,10 +1,5 @@
 import { useMemo } from "react";
-import {
-  AUDIT_ASSET_STATUS_LABELS,
-  AUDIT_UNASSIGNED_LABELS,
-  auditAssetStatusLabel,
-  isAuditCompleted,
-} from "@shelf/labels";
+import { AUDIT_UNASSIGNED_LABELS, isAuditCompleted } from "@shelf/labels";
 import type {
   ActionFunctionArgs,
   LoaderFunctionArgs,
@@ -42,7 +37,10 @@ import { db } from "~/database/db.server";
 import { useSearchParams } from "~/hooks/search-params";
 import { useOrganizationRoles } from "~/hooks/use-organization-roles";
 import { custodySearchScopeFor } from "~/modules/asset/search-union.server";
-import { getAuditFilterMetadata } from "~/modules/audit/audit-filter-utils";
+import {
+  auditStatusFilterOptions,
+  getAuditFilterMetadata,
+} from "~/modules/audit/audit-filter-utils";
 import type { AuditFilterType } from "~/modules/audit/audit-filter-utils";
 import { completeAuditWithImages } from "~/modules/audit/complete-audit-with-images.server";
 import {
@@ -72,22 +70,6 @@ import { requirePermission } from "~/utils/roles.server";
 import { resolveUserDisplayName } from "~/utils/user";
 
 const label = "Audit";
-
-/**
- * Audit-status filter options: URL value -> the words the user reads.
- *
- * MISSING is completion-aware for the same reason the statistics tile is —
- * an expected asset is only "missing" once the audit is closed. Keys stay the
- * enum names so existing filtered links keep working.
- */
-function buildAuditStatusItems(auditIsCompleted: boolean) {
-  return {
-    EXPECTED: "Expected",
-    FOUND: AUDIT_ASSET_STATUS_LABELS.FOUND,
-    MISSING: auditAssetStatusLabel("PENDING", auditIsCompleted),
-    UNEXPECTED: AUDIT_ASSET_STATUS_LABELS.UNEXPECTED,
-  };
-}
 
 export const meta: MetaFunction<typeof loader> = ({ data }) => [
   { title: data ? appendToMetaTitle(data.header.title) : "Audit Overview" },
@@ -531,7 +513,7 @@ export default function AuditOverview() {
           slots={{
             "left-of-search": (
               <AuditStatusFilter
-                statusOptions={buildAuditStatusItems(auditIsCompleted)}
+                statusOptions={auditStatusFilterOptions(auditIsCompleted)}
               />
             ),
           }}

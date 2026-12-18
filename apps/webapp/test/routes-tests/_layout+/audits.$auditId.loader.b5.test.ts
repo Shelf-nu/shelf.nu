@@ -151,25 +151,12 @@ describe("audits.$auditId loader, audit result", () => {
     const r = await load(["ADMIN"]);
 
     expect(r.status).toBe(200);
+    // The result reads the audit's completion state with its rows, in one
+    // snapshot, so the loader passes only the organization.
     expect(getAuditResult).toHaveBeenCalledWith("audit-1", {
-      isAuditCompleted: false,
+      organizationId: expect.any(String),
     });
     expect(r.data).toMatchObject({ auditResult: result });
-  });
-
-  it("tells the result whether the audit is completed", async () => {
-    vi.mocked(getAuditSessionDetails).mockResolvedValue({
-      session: {
-        ...SESSION,
-        status: "COMPLETED",
-        completedAt: new Date("2026-12-01T10:00:00.000Z"),
-      },
-    } as unknown as Awaited<ReturnType<typeof getAuditSessionDetails>>);
-
-    expect((await load(["ADMIN"])).status).toBe(200);
-    expect(getAuditResult).toHaveBeenCalledWith("audit-1", {
-      isAuditCompleted: true,
-    });
   });
 
   it("does not read the result for a caller refused the audit", async () => {
