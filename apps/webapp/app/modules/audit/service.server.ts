@@ -3123,34 +3123,14 @@ export async function completeAuditSession({
         },
       });
 
-      // Get all counts for completion note
-      const [expectedCount, foundCount, missingCount, unexpectedCount] =
-        await Promise.all([
-          tx.auditAsset.count({
-            where: {
-              auditSessionId: sessionId,
-              expected: true,
-            },
-          }),
-          tx.auditAsset.count({
-            where: {
-              auditSessionId: sessionId,
-              status: "FOUND",
-            },
-          }),
-          tx.auditAsset.count({
-            where: {
-              auditSessionId: sessionId,
-              status: "MISSING",
-            },
-          }),
-          tx.auditAsset.count({
-            where: {
-              auditSessionId: sessionId,
-              expected: false,
-            },
-          }),
-        ]);
+      // Read after the unscanned rows turned MISSING above, so every expected
+      // line is either located or missing. The note, the email, the event
+      // and the session's missing count all report this one result.
+      const result = await getAuditResult(
+        sessionId,
+        { isAuditCompleted: true },
+        tx
+      );
 
       // Update session to completed — only if it is still open, so a cancel or
       // archive that landed since the check above is not overwritten.
@@ -3161,17 +3141,9 @@ export async function completeAuditSession({
         data: {
           status: AuditStatus.COMPLETED,
           completedAt: new Date(),
-          missingAssetCount: missingCount,
+          missingAssetCount: result.missing,
         },
       });
-
-      // Read after the unscanned rows turned MISSING above, so every expected
-      // row is either located or missing.
-      const result = await getAuditResult(
-        sessionId,
-        { isAuditCompleted: true },
-        tx
-      );
 
       // Create automatic completion note with stats and optional user message
       await createAuditCompletedNote({
@@ -3192,11 +3164,13 @@ export async function completeAuditSession({
           entityType: "AUDIT",
           entityId: sessionId,
           auditSessionId: sessionId,
+          // `foundCount` is every expected line located, at any count, as
+          // the session's `foundAssetCount` counts it.
           meta: {
-            expectedCount,
-            foundCount,
-            missingCount,
-            unexpectedCount,
+            expectedCount: result.expected,
+            foundCount: result.located,
+            missingCount: result.missing,
+            unexpectedCount: result.unexpected,
           },
         },
         tx

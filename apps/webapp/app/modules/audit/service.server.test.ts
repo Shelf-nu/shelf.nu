@@ -5956,7 +5956,7 @@ describe("completeAuditSession, result", () => {
     vi.clearAllMocks();
   });
 
-  it("writes the note and the email from one result, with a pool counted at zero not found", async () => {
+  it("writes the note, the email and the event from one result, with a pool counted at zero not found", async () => {
     mockDb.auditSession.findUnique.mockResolvedValue({
       id: "audit-1",
       status: "ACTIVE",
@@ -5964,12 +5964,8 @@ describe("completeAuditSession, result", () => {
     });
     mockDb.auditSession.updateMany.mockResolvedValue({ count: 1 });
     mockDb.auditAsset.updateMany.mockResolvedValue({ count: 0 });
-    // expected, FOUND, MISSING, unexpected
-    mockDb.auditAsset.count
-      .mockResolvedValueOnce(1)
-      .mockResolvedValueOnce(1)
-      .mockResolvedValueOnce(0)
-      .mockResolvedValueOnce(0);
+    // A scanned asset deleted since: its row is gone, its scan stays.
+    mockDb.auditScan.findMany.mockResolvedValue([{ wasExpected: true }]);
     mockDb.auditAsset.findMany
       // no pool row lacks its expected units
       .mockResolvedValueOnce([])
@@ -6003,8 +5999,8 @@ describe("completeAuditSession, result", () => {
     });
 
     const result = expect.objectContaining({
-      expected: 1,
-      found: 0,
+      expected: 2,
+      found: 1,
       countedShort: 1,
       missing: 0,
       units: expect.objectContaining({ foundUnits: 0, shortUnits: 2 }),
@@ -6014,6 +6010,25 @@ describe("completeAuditSession, result", () => {
     );
     expect(sendAuditCompletedEmail).toHaveBeenCalledWith(
       expect.objectContaining({ result })
+    );
+    // The event reports the same lines as the note, the deleted asset's
+    // included.
+    expect(recordEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "AUDIT_COMPLETED",
+        meta: {
+          expectedCount: 2,
+          foundCount: 2,
+          missingCount: 0,
+          unexpectedCount: 0,
+        },
+      }),
+      expect.anything()
+    );
+    expect(mockDb.auditSession.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ missingAssetCount: 0 }),
+      })
     );
   });
 });
