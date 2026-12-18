@@ -8,7 +8,7 @@ import type {
   LoaderFunctionArgs,
   MetaFunction,
 } from "react-router";
-import { data, redirect } from "react-router";
+import { data, redirect, useLoaderData } from "react-router";
 import { dynamicTitleAtom } from "~/atoms/dynamic-title-atom";
 import Header from "~/components/layout/header";
 import type { HeaderData } from "~/components/layout/header/types";
@@ -26,6 +26,11 @@ import {
   setSelectedOrganizationIdCookie,
 } from "~/modules/organization/context.server";
 import { createOrganization } from "~/modules/organization/service.server";
+import type { WorkspaceUpgradeOffer } from "~/modules/organization/workspace-upgrade";
+import {
+  getWorkspaceUpgradePlan,
+  upgradePersonalWorkspaceToTeam,
+} from "~/modules/organization/workspace-upgrade.server";
 import {
   adminUserUrl,
   adminWorkspaceUrl,
@@ -42,7 +47,10 @@ import { isMaxFileSizeError } from "~/utils/form-data-parse-errors.server";
 import { assertIsPost, payload, error, parseData } from "~/utils/http.server";
 import { Logger } from "~/utils/logger";
 import { getOrCreateCustomerId } from "~/utils/stripe.server";
-import { assertUserCanCreateMoreOrganizations } from "~/utils/subscription.server";
+import {
+  assertUserCanCreateMoreOrganizations,
+  premiumIsEnabled,
+} from "~/utils/subscription.server";
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const authSession = context.getSession();
@@ -60,10 +68,23 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       title: `New workspace`,
     };
 
+    // Offered only when the Personal workspace holds assets worth keeping;
+    // the action decides again from the database when the form is posted.
+    const plan = await getWorkspaceUpgradePlan(userId);
+    const upgradeOffer: WorkspaceUpgradeOffer | null =
+      plan.kind === "convert"
+        ? {
+            assetCount: plan.assetCount,
+            currency: plan.currency,
+            locksWhenPlanEnds: premiumIsEnabled,
+          }
+        : null;
+
     return payload({
       header,
       currentOrganizationId: organizationId,
       curriences: Object.keys(Currency),
+      upgradeOffer,
     });
   } catch (cause) {
     const reason = makeShelfError(cause, { userId });
@@ -85,7 +106,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
     await assertUserCanCreateMoreOrganizations(userId);
 
     /** Here we need to clone the request as we need 2 different streams:
-     * 1. Access form data for creating asset
+     * 1. Access form data for the workspace fields
      * 2. Access form data via upload handler to be able to upload the file
      *
      * This solution is based on : https://github.com/remix-run/remix/issues/3971#issuecomment-1222127635
@@ -98,8 +119,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
       additionalData: { userId },
     });
 
-    const { name, currency } = payload;
-    /** This checks if tags are passed and build the  */
+    const { name, currency, mode } = payload;
 
     let formDataFile: FormData;
     try {
@@ -143,12 +163,20 @@ export async function action({ context, request }: ActionFunctionArgs) {
       });
     }
 
-    const newOrg = await createOrganization({
-      name,
-      userId: authSession.userId,
-      image: file || null,
-      currency,
-    });
+    const newOrg =
+      mode === "convert"
+        ? await upgradePersonalWorkspaceToTeam({
+            name,
+            userId: authSession.userId,
+            image: file || null,
+            currency,
+          })
+        : await createOrganization({
+            name,
+            userId: authSession.userId,
+            image: file || null,
+            currency,
+          });
 
     // An invoice-billed subscription the user holds without a workspace goes
     // to this one, with its add-ons, when it is the only Team workspace it
@@ -296,10 +324,16 @@ export async function action({ context, request }: ActionFunctionArgs) {
 
     const addonLinkFailed = auditLinkFailed || barcodeLinkFailed;
 
+    const converted = mode === "convert";
+
     sendNotification({
-      title: "Workspace created",
+      title: converted ? "Team workspace ready" : "Workspace created",
       message: addonLinkFailed
-        ? "Your workspace was created, but we couldn't activate some add-ons. An admin will contact you shortly to resolve this."
+        ? `Your workspace ${
+            converted ? "is now your Team workspace" : "was created"
+          }, but we couldn't activate some add-ons. An admin will contact you shortly to resolve this.`
+        : converted
+        ? "Your Personal workspace is now your Team workspace. Your assets and QR codes are unchanged."
         : "Your workspace has been created successfully",
       icon: addonLinkFailed
         ? { name: "trash", variant: "error" }
@@ -312,7 +346,6 @@ export async function action({ context, request }: ActionFunctionArgs) {
     });
   } catch (cause) {
     const reason = makeShelfError(cause, { userId });
-    // File size errors are now handled in the validation above
     return data(error(reason), { status: reason.status });
   }
 }
@@ -323,6 +356,7 @@ export const handle = {
 
 export default function NewWorkspace() {
   const title = useAtomValue(dynamicTitleAtom);
+  const { upgradeOffer } = useLoaderData<typeof loader>();
 
   return (
     <div>
@@ -330,7 +364,12 @@ export default function NewWorkspace() {
       <div>
         <SuccessfulSubscriptionModal />
 
-        <WorkspaceForm />
+        {/* The form starts from the Personal workspace's currency, so keeping
+            the existing workspace does not relabel its asset values. */}
+        <WorkspaceForm
+          upgradeOffer={upgradeOffer}
+          currency={upgradeOffer?.currency}
+        />
       </div>
     </div>
   );

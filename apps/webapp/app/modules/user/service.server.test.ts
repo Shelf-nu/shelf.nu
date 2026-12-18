@@ -699,6 +699,59 @@ describe(createUser.name, () => {
     );
   });
 
+  it("gives the new user a Personal workspace they own, listing them as its owner", async () => {
+    await createUser({
+      email: USER_EMAIL,
+      userId: USER_ID,
+      username,
+      firstName: "ZZ Ada",
+      lastName: "Tester",
+    });
+
+    const { data } = vi.mocked(db.user.create).mock.calls[0][0];
+    expect(data.organizations).toEqual({
+      create: [
+        {
+          name: "Personal",
+          hasSequentialIdsMigrated: true,
+          categories: {
+            create: defaultUserCategories.map((c) => ({
+              ...c,
+              userId: USER_ID,
+            })),
+          },
+          members: {
+            create: {
+              name: "ZZ Ada Tester (Owner)",
+              user: { connect: { id: USER_ID } },
+            },
+          },
+          assetIndexSettings: {
+            create: {
+              mode: AssetIndexMode.ADVANCED,
+              columns: defaultColumnsForWorkspace({ hasQuantityAssets: false }),
+              user: { connect: { id: USER_ID } },
+            },
+          },
+        },
+      ],
+    });
+    expect(db.userOrganization.upsert).toHaveBeenCalledWith({
+      where: {
+        userId_organizationId: {
+          userId: USER_ID,
+          organizationId: ORGANIZATION_ID,
+        },
+      },
+      create: {
+        userId: USER_ID,
+        organizationId: ORGANIZATION_ID,
+        roles: [OrganizationRoles.OWNER],
+      },
+      update: { roles: { push: [OrganizationRoles.OWNER] } },
+    });
+  });
+
   it("omits the pref columns when no formatPrefs passed (resolver backfills at read)", async () => {
     await createUser({ email: USER_EMAIL, userId: USER_ID, username });
 
