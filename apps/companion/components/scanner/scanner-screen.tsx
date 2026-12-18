@@ -2047,10 +2047,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   const ackPendingRef = useRef(false);
 
   /**
-   * True while the units sheet for a scanned quantity asset is being prepared:
-   * the scan has released the processing lock, but the sheet is not open yet.
+   * How many units sheets for scanned quantity assets are being prepared: the
+   * scan has released the processing lock, but its sheet is not open yet. A
+   * count, because two camera scans can each start one.
    */
-  const qtyPromptLookupRef = useRef(false);
+  const qtyPromptLookupsRef = useRef(0);
 
   /**
    * True while a batch or booking request is being sent: a scan added now
@@ -2065,7 +2066,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   const canTakeHardwareScan = useCallback(
     () =>
       !isProcessingRef.current &&
-      !qtyPromptLookupRef.current &&
+      qtyPromptLookupsRef.current === 0 &&
       !ackPendingRef.current &&
       !sendingRef.current,
     [isProcessingRef]
@@ -2126,7 +2127,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    * @returns True when the submit must not start.
    */
   const refuseWhileScanning = () => {
-    if (!isProcessingRef.current && !qtyPromptLookupRef.current) return false;
+    if (!isProcessingRef.current && qtyPromptLookupsRef.current === 0) {
+      return false;
+    }
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
     Alert.alert(
       "Still reading a scan",
@@ -2442,11 +2445,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   ) => {
     if (!currentOrg || !bookingId) return;
     const originOrgId = currentOrg.id;
-    qtyPromptLookupRef.current = true;
+    qtyPromptLookupsRef.current += 1;
     const { data } = await api
       .bookingAssetAvailability(currentOrg.id, bookingId, [item.targetId])
       .finally(() => {
-        qtyPromptLookupRef.current = false;
+        qtyPromptLookupsRef.current -= 1;
       });
     // The workspace changed while this was in flight: the asset belongs to
     // the one that was open, so it must not reach the new one's list.

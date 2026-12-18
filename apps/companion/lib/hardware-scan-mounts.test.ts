@@ -82,6 +82,13 @@ describe("booking submits on the scan screen", () => {
     }
   });
 
+  it("counts every units sheet still being prepared", () => {
+    // Two camera scans can each prepare a sheet; the first to finish must not
+    // reopen submits or scanner input while the second is still pending.
+    assert.match(source, /qtyPromptLookupsRef\.current \+= 1/);
+    assert.match(source, /qtyPromptLookupsRef\.current -= 1/);
+  });
+
   it("stays on the scanner while scanner codes are still waiting", () => {
     // Every finished flow leaves through leaveAfterSubmit
     // (booking-scan-route.test.ts), so the check lives there.
