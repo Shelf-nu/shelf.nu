@@ -1,6 +1,7 @@
 import { AssetStatus, type Prisma } from "@prisma/client";
 
 import { ShelfError } from "~/utils/error";
+import { getShelfQrId } from "~/utils/qr-code";
 import {
   OUT_OF_SERVICE_STATUS_FILTER,
   type AssetStatusFilterValue,
@@ -54,16 +55,22 @@ export const MAX_ASSET_SEARCH_TERMS = 10;
  * commas (comma = "match any of these"), trim each term, drop empties —
  * capped at {@link MAX_ASSET_SEARCH_TERMS} terms as a query-cost guard.
  *
+ * A term that is a Shelf label link (`<app>/qr/<id>` or the shortener link)
+ * becomes its QR id, so a barcode scanner that types a scanned label into a
+ * search box finds the asset: the search matches `Qr.id`, never the link.
+ * The link is read before lowercasing because {@link getShelfQrId} matches
+ * the app origin exactly.
+ *
  * @param search - Raw search string from the request
  * @returns Normalized terms; empty array when nothing searchable remains
  */
 export function splitAssetSearchTerms(search: string): string[] {
   return search
-    .toLowerCase()
     .trim()
     .split(",")
     .map((term) => term.trim())
     .filter(Boolean)
+    .map((term) => (getShelfQrId(term) ?? term).toLowerCase())
     .slice(0, MAX_ASSET_SEARCH_TERMS);
 }
 

@@ -5,7 +5,8 @@
  * `assertAssetSearchIdCeiling` (the bind-param ceiling guard), both consumed by
  * the web `getAssets` fetcher and the mobile assets endpoint — a change here
  * shifts search behaviour on every id-materializing surface at once. Pure
- * module — no mocks needed.
+ * module, no mocks needed (the test env's `SERVER_URL` is
+ * `http://localhost:3000`, the origin a label link points at).
  *
  * @see {@link file://./search.server.ts}
  */
@@ -31,6 +32,23 @@ describe("splitAssetSearchTerms", () => {
     expect(splitAssetSearchTerms("")).toEqual([]);
     expect(splitAssetSearchTerms("   ")).toEqual([]);
     expect(splitAssetSearchTerms(" , , ")).toEqual([]);
+  });
+
+  // why: a keyboard barcode scanner types the whole label link into the
+  // search box; the search matches `Qr.id`, so the link must become its id.
+  it("turns a scanned Shelf label link into its QR id", () => {
+    expect(
+      splitAssetSearchTerms("http://localhost:3000/qr/abc1234567")
+    ).toEqual(["abc1234567"]);
+    expect(
+      splitAssetSearchTerms(" http://localhost:3000/qr/abc1234567 , Tripod")
+    ).toEqual(["abc1234567", "tripod"]);
+  });
+
+  it("keeps links that are not Shelf labels as typed (lowercased)", () => {
+    expect(splitAssetSearchTerms("https://Example.com/qr/abc1234567")).toEqual([
+      "https://example.com/qr/abc1234567",
+    ]);
   });
 
   it("caps the number of honored terms as a query-cost guard", () => {

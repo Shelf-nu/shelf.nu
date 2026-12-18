@@ -1,5 +1,7 @@
 import { forwardRef } from "react";
 import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router";
 import {
   afterEach,
   beforeAll,
@@ -251,5 +253,67 @@ describe("CodeScanner", () => {
 
     expect(enumerateDevicesMock).toHaveBeenCalled();
     expect(screen.queryByText(/Camera error/i)).not.toBeInTheDocument();
+  });
+
+  /**
+   * A phone or a rugged handheld with a built-in scanner types codes like a
+   * keyboard, so it needs Scanner mode as much as a laptop does.
+   */
+  describe("mode switch at phone width", () => {
+    const originalWidth = window.innerWidth;
+
+    beforeEach(() => {
+      window.localStorage.clear();
+      // why: the switch and the default mode follow the window width
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        value: 375,
+      });
+    });
+
+    afterEach(() => {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        value: originalWidth,
+      });
+      window.localStorage.clear();
+    });
+
+    function renderScanner() {
+      const Scanner = CodeScanner!;
+      return render(
+        <MemoryRouter>
+          <Scanner
+            onCodeDetectionSuccess={() => {}}
+            paused={false}
+            setPaused={() => {}}
+            scanMessage=""
+            errorMessage=""
+          />
+        </MemoryRouter>
+      );
+    }
+
+    it("offers Scanner mode and remembers the pick for the next scan page", async () => {
+      const { unmount } = renderScanner();
+
+      // A phone opens on the camera, with the switch next to it.
+      await waitFor(() => expect(webcamMockProps.current).toBeTruthy());
+      act(() => webcamMockProps.current?.onUserMedia?.());
+      const scannerTab = screen.getByRole("tab", { name: "Scanner" });
+
+      await userEvent.setup().click(scannerTab);
+
+      expect(screen.getByRole("textbox")).toHaveAttribute("name", "code");
+      unmount();
+
+      // The next scan page opens in Scanner mode without asking again.
+      renderScanner();
+      expect(screen.getByRole("textbox")).toHaveAttribute("name", "code");
+      expect(screen.getByRole("tab", { name: "Scanner" })).toHaveAttribute(
+        "aria-selected",
+        "true"
+      );
+    });
   });
 });

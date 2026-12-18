@@ -18,6 +18,9 @@
  * State lives in `auditCountPromptAtom`; the scan route owns what happens on
  * save and cancel, because it owns the persistence refs.
  *
+ * On close, focus goes back to what had it when the dialog opened (the scan
+ * box after a scan), so a keyboard barcode scanner can go on scanning.
+ *
  * @see {@link file://./../../routes/_layout+/audits.$auditId.scan.tsx}
  * @see {@link file://./../../modules/audit/quantity.ts}
  */
@@ -103,6 +106,12 @@ function AuditCountDialogContent({
     foundQuantity,
   });
   const [value, setValue] = useState(initial === null ? "" : String(initial));
+  // What had focus when the dialog opened: the scan box after a scan, or the
+  // row's "Edit count" button. Read during the first render, before the
+  // dialog moves focus to its own field.
+  const [returnFocusTo] = useState(() =>
+    typeof document === "undefined" ? null : document.activeElement
+  );
   const inputRef = useAutoFocus<HTMLInputElement>();
   const unit = unitOfMeasure && unitOfMeasure !== "units" ? unitOfMeasure : "";
   const parsed = value.trim() === "" ? null : Number(value);
@@ -125,7 +134,22 @@ function AuditCountDialogContent({
         if (!open) onCancel();
       }}
     >
-      <AlertDialogContent>
+      <AlertDialogContent
+        // why: this dialog has no trigger, so Radix would hand focus to the
+        // page body on close and a barcode scanner's next code would go
+        // nowhere. Give focus back to what had it when the dialog opened.
+        onCloseAutoFocus={(event) => {
+          if (
+            !(returnFocusTo instanceof HTMLElement) ||
+            returnFocusTo === document.body ||
+            !returnFocusTo.isConnected
+          ) {
+            return;
+          }
+          event.preventDefault();
+          returnFocusTo.focus({ preventScroll: true });
+        }}
+      >
         <AlertDialogHeader>
           <AlertDialogTitle>
             {mode === "recount" ? "Update count" : "How many did you find?"}
