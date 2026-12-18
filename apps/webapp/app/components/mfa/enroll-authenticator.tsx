@@ -39,6 +39,11 @@ import {
 type EnrollAuthenticatorProps = {
   /** The action that handles the enrollment intents */
   action?: string;
+  /**
+   * Whether the user already has an authenticator. Adding another one then
+   * needs a current code from an existing one.
+   */
+  hasAuthenticator?: boolean;
   /** Called once the authenticator is added (and any backup codes saved) */
   onDone: () => void;
   /** Called when the user leaves the flow before finishing; no button without it */
@@ -52,6 +57,7 @@ type EnrollAuthenticatorProps = {
  */
 export function EnrollAuthenticator({
   action = SECURITY_ACTION_PATH,
+  hasAuthenticator = false,
   onDone,
   onCancel,
 }: EnrollAuthenticatorProps) {
@@ -98,7 +104,12 @@ export function EnrollAuthenticator({
   }
 
   return (
-    <NameStep action={action} fetcher={startFetcher} onCancel={onCancel} />
+    <NameStep
+      action={action}
+      fetcher={startFetcher}
+      hasAuthenticator={hasAuthenticator}
+      onCancel={onCancel}
+    />
   );
 }
 
@@ -110,28 +121,47 @@ type SecurityFetcher = ReturnType<typeof useFetcher<SecurityActionData>>;
  *
  * @param props.action - Where the form posts
  * @param props.fetcher - The fetcher that starts the enrollment
+ * @param props.hasAuthenticator - Whether to ask for a current code first
  * @param props.onCancel - Leaves the flow, if offered
  */
 function NameStep({
   action,
   fetcher,
+  hasAuthenticator,
   onCancel,
 }: {
   action: string;
   fetcher: SecurityFetcher;
+  hasAuthenticator: boolean;
   onCancel?: () => void;
 }) {
   const zo = useZorm("mfaStartEnrollment", StartEnrollmentSchema);
   const disabled = useDisabled(fetcher);
   const helperId = useId();
-  const nameRef = useAutoFocus<HTMLInputElement>();
+  const currentCodeHelperId = useId();
+  const currentCodeId = useId();
+  // The first field gets focus: the current code when it is asked for.
+  const currentCodeRef = useAutoFocus<HTMLInputElement>({
+    when: hasAuthenticator,
+  });
+  const nameRef = useAutoFocus<HTMLInputElement>({ when: !hasAuthenticator });
   const serverError = fetcher.data?.error ?? null;
+  const lockedUntil = fetcher.data?.lockedUntil;
+  const isLocked = isCodeEntryLocked(lockedUntil);
   const validationErrors =
     getValidationErrors<typeof StartEnrollmentSchema>(serverError);
+  /** The action's message when it is not a field validation error. */
+  const actionMessage =
+    serverError && !validationErrors && !isLocked
+      ? serverError.message
+      : undefined;
+  const currentCodeError = hasAuthenticator
+    ? validationErrors?.currentCode?.message || actionMessage
+    : undefined;
   const nameError =
     validationErrors?.friendlyName?.message ||
     zo.errors.friendlyName()?.message ||
-    (serverError && !validationErrors ? serverError.message : undefined);
+    (hasAuthenticator ? undefined : actionMessage);
 
   return (
     <fetcher.Form
@@ -142,6 +172,28 @@ function NameStep({
     >
       <input type="hidden" name="intent" value="start-enrollment" />
       <CompanionVersionNote />
+      {hasAuthenticator ? (
+        <div>
+          <Input
+            ref={currentCodeRef}
+            id={currentCodeId}
+            label="Current code"
+            name={zo.fields.currentCode()}
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            maxLength={6}
+            required
+            disabled={disabled || isLocked}
+            aria-describedby={currentCodeHelperId}
+            error={currentCodeError}
+          />
+          <p id={currentCodeHelperId} className="mt-1 text-sm text-gray-600">
+            Enter a code from an authenticator you already use. This confirms it
+            is you.
+          </p>
+          <CodeLockNotice lockedUntil={lockedUntil} />
+        </div>
+      ) : null}
       <div>
         <Input
           ref={nameRef}
@@ -160,7 +212,7 @@ function NameStep({
         </p>
       </div>
       <div className="flex gap-2">
-        <Button type="submit" disabled={disabled}>
+        <Button type="submit" disabled={disabled || isLocked}>
           {disabled ? "Starting..." : "Continue"}
         </Button>
         {onCancel ? (

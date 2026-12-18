@@ -9,9 +9,10 @@
  *
  * Action intents (all Zod-validated, all acting on the session's user only):
  * - `start-enrollment`: names a new authenticator and returns its QR code and
- *   secret. The name must not be used by another of the user's authenticators.
+ *   secret. The name must not be used by another of the user's authenticators,
+ *   and a user who already has one must enter a current code from it.
  * - `confirm-enrollment`: checks the first code from the new authenticator.
- *   The first authenticator a user adds also creates their backup codes.
+ *   A user with no backup codes left also gets a new set.
  * - `remove-authenticator`: removes one of the user's own authenticators after
  *   a code from any of them. Removing the last one deletes the backup codes.
  * - `regenerate-backup-codes`: replaces the backup codes after a code.
@@ -42,6 +43,7 @@ import { BackupCodesSummary } from "~/components/mfa/backup-codes-summary";
 import { EnrollAuthenticator } from "~/components/mfa/enroll-authenticator";
 import {
   ConfirmEnrollmentSchema,
+  CURRENT_CODE_REQUIRED_MESSAGE,
   RegenerateBackupCodesSchema,
   RemoveAuthenticatorSchema,
   StartEnrollmentSchema,
@@ -165,7 +167,11 @@ function lockedError() {
 }
 
 /**
- * Adds the "name already used" check to the name step.
+ * Adds the per-user rules to the name step: the name must not be used by
+ * another of the user's authenticators, and a user who already has an
+ * authenticator must enter a current code from it. Without that code, a
+ * stolen session could add the attacker's own app and then use its codes to
+ * remove the user's authenticators.
  *
  * @param factors - The user's verified authenticators
  * @returns The name-step schema for this user
@@ -174,13 +180,37 @@ function startEnrollmentSchemaFor(factors: MfaFactor[]) {
   const taken = new Set(
     factors.map((factor) => (factor.friendlyName ?? "").trim().toLowerCase())
   );
-  return StartEnrollmentSchema.refine(
-    ({ friendlyName }) => !taken.has(friendlyName.toLowerCase()),
-    {
-      message: "You already have an authenticator with this name.",
-      path: ["friendlyName"],
+  const needsCurrentCode = factors.length > 0;
+  return StartEnrollmentSchema.superRefine(
+    ({ friendlyName, currentCode }, ctx) => {
+      if (taken.has(friendlyName.toLowerCase())) {
+        ctx.addIssue({
+          code: "custom",
+          message: "You already have an authenticator with this name.",
+          path: ["friendlyName"],
+        });
+      }
+      if (needsCurrentCode && !/^\d{6}$/.test(currentCode ?? "")) {
+        ctx.addIssue({
+          code: "custom",
+          message: CURRENT_CODE_REQUIRED_MESSAGE,
+          path: ["currentCode"],
+        });
+      }
     }
   );
+}
+
+/** A not-found answer for a factor id the action will not act on. */
+function factorNotFound(factorId: string) {
+  return new ShelfError({
+    cause: null,
+    message: "This authenticator could not be found.",
+    additionalData: { factorId },
+    label: "Auth",
+    shouldBeCaptured: false,
+    status: 404,
+  });
 }
 
 /**
@@ -211,6 +241,30 @@ export async function action({ context, request }: ActionFunctionArgs) {
     if (!reservation.allowed) {
       throw lockedError();
     }
+  }
+
+  /**
+   * Checks a code against the user's verified authenticators under the
+   * wrong-code limit, and stores the new session Supabase issues for it.
+   *
+   * @param code - The 6-digit code
+   * @returns The new session, for any call that follows in this request
+   * @throws {ShelfError} 429 while code entry is locked, 400 for a wrong code
+   */
+  async function verifyCurrentCode(code: string) {
+    await reserveAttempt();
+    const verified = await verifyAnyFactorCode({
+      authSession,
+      code,
+      clientIp: getClientIpFromHeaders(request.headers),
+    });
+    if (!verified) {
+      throw rejectedCode();
+    }
+    context.setSession(verified);
+    lockedUntil = null;
+    await clearFailedCodeAttempts(userId);
+    return verified;
   }
 
   try {
@@ -258,14 +312,22 @@ export async function action({ context, request }: ActionFunctionArgs) {
     switch (intent) {
       case "start-enrollment": {
         const factors = await listVerifiedFactors(userId);
-        const { friendlyName } = parseData(
+        const { friendlyName, currentCode } = parseData(
           formData,
           startEnrollmentSchemaFor(factors),
           { shouldBeCaptured: false }
         );
 
+        // Checked before any unverified factor exists, so only one of the
+        // user's existing authenticators can satisfy it. The schema already
+        // requires the code for this user.
+        const sessionForEnrollment =
+          factors.length > 0
+            ? await verifyCurrentCode(currentCode ?? "")
+            : authSession;
+
         const enrollment = await startEnrollment({
-          authSession,
+          authSession: sessionForEnrollment,
           friendlyName,
           clientIp,
         });
@@ -286,8 +348,11 @@ export async function action({ context, request }: ActionFunctionArgs) {
           { shouldBeCaptured: false }
         );
 
-        // Decided before the code turns the new factor into a verified one.
-        const isFirstFactor = (await listVerifiedFactors(userId)).length === 0;
+        // Only a factor that is still being added can be confirmed.
+        const factors = await listVerifiedFactors(userId);
+        if (factors.some((factor) => factor.id === factorId)) {
+          throw factorNotFound(factorId);
+        }
 
         await reserveAttempt();
         // A factor id that is not the user's simply fails here: Supabase only
@@ -305,10 +370,12 @@ export async function action({ context, request }: ActionFunctionArgs) {
         lockedUntil = null;
         await clearFailedCodeAttempts(userId);
 
-        // A user adding another authenticator keeps their existing codes.
-        const backupCodes = isFirstFactor
-          ? await generateBackupCodes(userId)
-          : undefined;
+        // A user who still has backup codes keeps them; one with none (a
+        // first authenticator, or every code used up) gets a new set.
+        const backupCodes =
+          (await countBackupCodes(userId)) === 0
+            ? await generateBackupCodes(userId)
+            : undefined;
 
         void sendMfaChangedEmail({ userId, change: "authenticator-added" });
         return payload({ confirmed: true, backupCodes });
@@ -323,28 +390,10 @@ export async function action({ context, request }: ActionFunctionArgs) {
 
         const factors = await listVerifiedFactors(userId);
         if (!factors.some((factor) => factor.id === factorId)) {
-          throw new ShelfError({
-            cause: null,
-            message: "This authenticator could not be found.",
-            additionalData: { factorId },
-            label: "Auth",
-            shouldBeCaptured: false,
-            status: 404,
-          });
+          throw factorNotFound(factorId);
         }
 
-        await reserveAttempt();
-        const verified = await verifyAnyFactorCode({
-          authSession,
-          code,
-          clientIp,
-        });
-        if (!verified) {
-          throw rejectedCode();
-        }
-        context.setSession(verified);
-        lockedUntil = null;
-        await clearFailedCodeAttempts(userId);
+        const verified = await verifyCurrentCode(code);
 
         // Removing a verified factor needs the aal2 session the code produced.
         const afterRemoval = await removeFactor({
@@ -381,20 +430,13 @@ export async function action({ context, request }: ActionFunctionArgs) {
           });
         }
 
-        await reserveAttempt();
-        const verified = await verifyAnyFactorCode({
-          authSession,
-          code,
-          clientIp,
-        });
-        if (!verified) {
-          throw rejectedCode();
-        }
-        context.setSession(verified);
-        lockedUntil = null;
-        await clearFailedCodeAttempts(userId);
+        await verifyCurrentCode(code);
 
         const backupCodes = await generateBackupCodes(userId);
+        void sendMfaChangedEmail({
+          userId,
+          change: "backup-codes-regenerated",
+        });
         return payload({ backupCodes });
       }
 
@@ -448,6 +490,7 @@ export default function SecurityPage() {
 
         {isEnrolling ? (
           <EnrollAuthenticator
+            hasAuthenticator={hasFactors}
             onDone={() => setIsEnrolling(false)}
             onCancel={() => setIsEnrolling(false)}
           />

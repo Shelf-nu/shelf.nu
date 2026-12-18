@@ -32,9 +32,14 @@ export const authenticatorCodeField = z
   .trim()
   .regex(/^\d{6}$/, "Enter the 6-digit code from your authenticator app.");
 
+/** The message for a missing or malformed current code. */
+export const CURRENT_CODE_REQUIRED_MESSAGE =
+  "Enter a code from one of your authenticator apps.";
+
 /**
  * The name step of adding an authenticator. The server also checks that the
- * name is not used by another of the user's authenticators.
+ * name is not used by another of the user's authenticators, and requires
+ * `currentCode` from a user who already has one.
  */
 export const StartEnrollmentSchema = z.object({
   intent: z.literal("start-enrollment"),
@@ -46,6 +51,12 @@ export const StartEnrollmentSchema = z.object({
       FRIENDLY_NAME_MAX_LENGTH,
       `Use ${FRIENDLY_NAME_MAX_LENGTH} characters or fewer.`
     ),
+  /**
+   * A code from one of the user's existing authenticators. The server
+   * requires it (6 digits) when the user already has one, and ignores it
+   * otherwise.
+   */
+  currentCode: z.string().trim().optional(),
 });
 
 /** The code step that finishes adding an authenticator. */

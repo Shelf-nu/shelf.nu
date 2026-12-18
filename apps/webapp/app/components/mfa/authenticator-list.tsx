@@ -108,6 +108,7 @@ function RemoveAuthenticatorDialog({
   const zo = useZorm(`mfaRemove-${factor.id}`, RemoveAuthenticatorSchema);
   const codeRef = useAutoFocus<HTMLInputElement>({ when: open });
   const codeId = useId();
+  const descriptionId = useId();
   const name = authenticatorName(factor);
 
   useEffect(() => {
@@ -144,9 +145,13 @@ function RemoveAuthenticatorDialog({
           <input type="hidden" name="factorId" value={factor.id} />
           <AlertDialogHeader>
             <AlertDialogTitle>Remove {name}?</AlertDialogTitle>
+            {/* The inner id leaves Radix's own description id in place for
+                the dialog, and lets the code field point at the same text. */}
             <AlertDialogDescription>
-              Enter a code from one of your authenticator apps to confirm.
-              {isLast ? " This turns two-factor authentication off." : null}
+              <span id={descriptionId}>
+                Enter a code from one of your authenticator apps to confirm.
+                {isLast ? " This turns two-factor authentication off." : null}
+              </span>
             </AlertDialogDescription>
           </AlertDialogHeader>
           <Input
@@ -159,6 +164,7 @@ function RemoveAuthenticatorDialog({
             maxLength={6}
             required
             disabled={disabled || isLocked}
+            aria-describedby={descriptionId}
             error={codeError}
           />
           <CodeLockNotice lockedUntil={lockedUntil} />

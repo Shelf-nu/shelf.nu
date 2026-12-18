@@ -1,7 +1,7 @@
 /**
  * Security email sent when a user's two-factor authentication setup changes:
- * an authenticator app added or removed, a backup code used to sign in, or a
- * reset by Shelf support. Follows the layout of the audit trial welcome email.
+ * an authenticator app added or removed, new backup codes generated, a backup
+ * code used to sign in, or a reset by Shelf support. Follows the layout of the audit trial welcome email.
  *
  * The template and the HTML and text renderers live here. Looking up the
  * recipient and sending live in the server module.
@@ -25,6 +25,7 @@ import { styles } from "./styles";
 export type MfaChange =
   | "authenticator-added"
   | "authenticator-removed"
+  | "backup-codes-regenerated"
   | "backup-code-used"
   | "reset-by-support";
 
@@ -41,6 +42,11 @@ export const MFA_CHANGE_COPY: Record<
   "authenticator-removed": {
     subject: "An authenticator app was removed from your account",
     paragraph: "An authenticator app was removed from your account.",
+  },
+  "backup-codes-regenerated": {
+    subject: "New backup codes were generated for your account",
+    paragraph:
+      "New backup codes were generated for your account. Your old backup codes no longer work.",
   },
   "backup-code-used": {
     subject: "A backup code was used to sign in to your account",

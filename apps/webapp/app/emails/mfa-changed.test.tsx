@@ -48,6 +48,12 @@ const CASES: Array<{ change: MfaChange; subject: string; sentence: string }> = [
     sentence: "An authenticator app was removed from your account.",
   },
   {
+    change: "backup-codes-regenerated",
+    subject: "New backup codes were generated for your account",
+    sentence:
+      "New backup codes were generated for your account. Your old backup codes no longer work.",
+  },
+  {
     change: "backup-code-used",
     subject: "A backup code was used to sign in to your account",
     sentence:

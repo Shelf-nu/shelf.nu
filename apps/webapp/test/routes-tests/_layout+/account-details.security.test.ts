@@ -261,6 +261,9 @@ describe("account-details.security action: start-enrollment", () => {
       friendlyName: "  Phone  ",
     });
 
+    // No authenticator yet: no current code is asked for or checked.
+    expect(reserveCodeAttempt).not.toHaveBeenCalled();
+    expect(verifyAnyFactorCode).not.toHaveBeenCalled();
     expect(startEnrollment).toHaveBeenCalledWith({
       authSession: signedIn,
       friendlyName: "Phone",
@@ -280,6 +283,7 @@ describe("account-details.security action: start-enrollment", () => {
     const { result } = await post({
       intent: "start-enrollment",
       friendlyName: "phone",
+      currentCode: "123456",
     });
 
     const { status, body } = read(result);
@@ -289,6 +293,92 @@ describe("account-details.security action: start-enrollment", () => {
       | undefined;
     expect(validation?.friendlyName?.message).toMatch(/already/i);
     expect(startEnrollment).not.toHaveBeenCalled();
+  });
+
+  it("asks a user who has an authenticator for a current code, without counting an attempt", async () => {
+    vi.mocked(listVerifiedFactors).mockResolvedValue([phone]);
+
+    for (const fields of [
+      { intent: "start-enrollment", friendlyName: "Tablet" },
+      { intent: "start-enrollment", friendlyName: "Tablet", currentCode: "12" },
+    ]) {
+      const { result } = await post(fields);
+      const { status, body } = read(result);
+      expect(status).toBe(400);
+      const validation = body.error?.additionalData?.["validationErrors"] as
+        | Record<string, { message: string }>
+        | undefined;
+      expect(validation?.currentCode?.message).toBe(
+        "Enter a code from one of your authenticator apps."
+      );
+    }
+    expect(reserveCodeAttempt).not.toHaveBeenCalled();
+    expect(verifyAnyFactorCode).not.toHaveBeenCalled();
+    expect(startEnrollment).not.toHaveBeenCalled();
+  });
+
+  it("starts nothing for a wrong current code", async () => {
+    vi.mocked(listVerifiedFactors).mockResolvedValue([phone]);
+    vi.mocked(verifyAnyFactorCode).mockResolvedValue(null);
+
+    const { result, store } = await post({
+      intent: "start-enrollment",
+      friendlyName: "Tablet",
+      currentCode: "000000",
+    });
+
+    expect(read(result).status).toBe(400);
+    expect(reserveCodeAttempt).toHaveBeenCalledWith(USER_ID);
+    expect(startEnrollment).not.toHaveBeenCalled();
+    expect(store.get(authSessionKey)).toEqual(signedIn);
+  });
+
+  it("refuses with 429 while code entry is locked, without checking the current code", async () => {
+    vi.mocked(listVerifiedFactors).mockResolvedValue([phone]);
+    vi.mocked(reserveCodeAttempt).mockResolvedValue({
+      allowed: false,
+      lockedUntil: new Date("2026-12-18T12:15:00.000Z"),
+    });
+
+    const { result } = await post({
+      intent: "start-enrollment",
+      friendlyName: "Tablet",
+      currentCode: "123456",
+    });
+
+    expect(read(result).status).toBe(429);
+    expect(verifyAnyFactorCode).not.toHaveBeenCalled();
+    expect(startEnrollment).not.toHaveBeenCalled();
+  });
+
+  it("starts the enrollment with the new session from a right current code", async () => {
+    vi.mocked(listVerifiedFactors).mockResolvedValue([phone]);
+    vi.mocked(verifyAnyFactorCode).mockResolvedValue(verifiedSession);
+    vi.mocked(startEnrollment).mockResolvedValue({
+      factorId: "factor-new",
+      qrCodeSvg: "<svg></svg>",
+      secret: "SECRET",
+      authSession: verifiedSession,
+    });
+
+    const { store } = await post({
+      intent: "start-enrollment",
+      friendlyName: "Tablet",
+      currentCode: "123456",
+    });
+
+    expect(verifyAnyFactorCode).toHaveBeenCalledWith({
+      authSession: signedIn,
+      code: "123456",
+      clientIp: VISITOR_IP,
+    });
+    expect(clearFailedCodeAttempts).toHaveBeenCalledWith(USER_ID);
+    expect(startEnrollment).toHaveBeenCalledWith({
+      authSession: verifiedSession,
+      friendlyName: "Tablet",
+      clientIp: VISITOR_IP,
+    });
+    expect(store.get(authSessionKey)).toEqual(verifiedSession);
   });
 
   it("refuses an empty name and one longer than 40 characters", async () => {
@@ -304,8 +394,9 @@ describe("account-details.security action: start-enrollment", () => {
 });
 
 describe("account-details.security action: confirm-enrollment", () => {
-  it("stores the new session and returns 10 backup codes for the first authenticator", async () => {
+  it("stores the new session and returns 10 backup codes to a user without backup codes", async () => {
     vi.mocked(listVerifiedFactors).mockResolvedValue([]);
+    vi.mocked(countBackupCodes).mockResolvedValue(0);
     vi.mocked(verifyFactorCode).mockResolvedValue(verifiedSession);
 
     const { result, store } = await post({
@@ -330,8 +421,9 @@ describe("account-details.security action: confirm-enrollment", () => {
     });
   });
 
-  it("keeps the existing backup codes when the user adds another authenticator", async () => {
+  it("keeps the existing backup codes of a user who still has some", async () => {
     vi.mocked(listVerifiedFactors).mockResolvedValue([phone]);
+    vi.mocked(countBackupCodes).mockResolvedValue(7);
     vi.mocked(verifyFactorCode).mockResolvedValue(verifiedSession);
 
     const { result, store } = await post({
@@ -343,6 +435,36 @@ describe("account-details.security action: confirm-enrollment", () => {
     expect(store.get(authSessionKey)).toEqual(verifiedSession);
     expect(generateBackupCodes).not.toHaveBeenCalled();
     expect(read(result).body.backupCodes).toBeUndefined();
+  });
+
+  it("gives a new set to a user who has an authenticator but no codes left", async () => {
+    vi.mocked(listVerifiedFactors).mockResolvedValue([phone]);
+    vi.mocked(countBackupCodes).mockResolvedValue(0);
+    vi.mocked(verifyFactorCode).mockResolvedValue(verifiedSession);
+
+    const { result } = await post({
+      intent: "confirm-enrollment",
+      factorId: "factor-new",
+      code: "123456",
+    });
+
+    expect(generateBackupCodes).toHaveBeenCalledWith(USER_ID);
+    expect(read(result).body.backupCodes).toEqual(TEN_CODES);
+  });
+
+  it("refuses a factor that is already verified, without counting an attempt", async () => {
+    vi.mocked(listVerifiedFactors).mockResolvedValue([phone]);
+
+    const { result } = await post({
+      intent: "confirm-enrollment",
+      factorId: phone.id,
+      code: "123456",
+    });
+
+    expect(read(result).status).toBe(404);
+    expect(reserveCodeAttempt).not.toHaveBeenCalled();
+    expect(verifyFactorCode).not.toHaveBeenCalled();
+    expect(sendMfaChangedEmail).not.toHaveBeenCalled();
   });
 
   it("answers a wrong code with an error and changes nothing", async () => {
@@ -427,6 +549,24 @@ describe("account-details.security action: remove-authenticator", () => {
     expect(sendMfaChangedEmail).not.toHaveBeenCalled();
   });
 
+  it("refuses with 429 while code entry is locked, without checking the code", async () => {
+    vi.mocked(listVerifiedFactors).mockResolvedValue([phone]);
+    vi.mocked(reserveCodeAttempt).mockResolvedValue({
+      allowed: false,
+      lockedUntil: new Date("2026-12-18T12:15:00.000Z"),
+    });
+
+    const { result } = await post({
+      intent: "remove-authenticator",
+      factorId: phone.id,
+      code: "123456",
+    });
+
+    expect(read(result).status).toBe(429);
+    expect(verifyAnyFactorCode).not.toHaveBeenCalled();
+    expect(removeFactor).not.toHaveBeenCalled();
+  });
+
   it("removes the last authenticator with the new session and clears the backup codes", async () => {
     vi.mocked(listVerifiedFactors)
       .mockResolvedValueOnce([phone])
@@ -493,6 +633,27 @@ describe("account-details.security action: regenerate-backup-codes", () => {
     expect(store.get(authSessionKey)).toEqual(verifiedSession);
     expect(clearFailedCodeAttempts).toHaveBeenCalledWith(USER_ID);
     expect(read(result).body.backupCodes).toEqual(TEN_CODES);
+    expect(sendMfaChangedEmail).toHaveBeenCalledWith({
+      userId: USER_ID,
+      change: "backup-codes-regenerated",
+    });
+  });
+
+  it("refuses with 429 while code entry is locked, without checking the code", async () => {
+    vi.mocked(listVerifiedFactors).mockResolvedValue([phone]);
+    vi.mocked(reserveCodeAttempt).mockResolvedValue({
+      allowed: false,
+      lockedUntil: new Date("2026-12-18T12:15:00.000Z"),
+    });
+
+    const { result } = await post({
+      intent: "regenerate-backup-codes",
+      code: "123456",
+    });
+
+    expect(read(result).status).toBe(429);
+    expect(verifyAnyFactorCode).not.toHaveBeenCalled();
+    expect(generateBackupCodes).not.toHaveBeenCalled();
   });
 
   it("creates nothing for a wrong code", async () => {
@@ -507,6 +668,7 @@ describe("account-details.security action: regenerate-backup-codes", () => {
     expect(read(result).status).toBe(400);
     expect(generateBackupCodes).not.toHaveBeenCalled();
     expect(clearFailedCodeAttempts).not.toHaveBeenCalled();
+    expect(sendMfaChangedEmail).not.toHaveBeenCalled();
   });
 
   it("refuses a user without an authenticator, without counting an attempt", async () => {
