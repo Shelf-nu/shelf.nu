@@ -52,15 +52,15 @@ export function BookingLifecycleProgress({ progress }: { progress: Progress }) {
     checkoutProgressCount,
     checkinProgressCount,
     countMode,
-    hasItemsToCheckOut,
   } = progress;
 
   if (totalUnits === 0) return null;
 
-  // Still checking out while anything is left to send. `bookedCount` alone
-  // misses a kit counted as one item that reads Partial with a member still
-  // on the shelf.
-  const isCheckoutPhase = hasItemsToCheckOut;
+  // The headline follows the bar's own buckets, so its phase and count always
+  // describe the segments beside it. Whether check-out is still offered is a
+  // separate question (`hasItemsToCheckOut`): with kits counted as one item, a
+  // Partial kit can still hold a member to send.
+  const isCheckoutPhase = bookedCount > 0;
   const headlineLabel = isCheckoutPhase
     ? "Check-out progress"
     : "Check-in progress";

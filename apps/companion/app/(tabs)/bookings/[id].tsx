@@ -2095,12 +2095,12 @@ function BookingDetailScreen({ id }: { id: string }) {
               <View style={styles.progressCard}>
                 <View style={styles.progressLabelRow}>
                   <Text style={styles.progressTitle}>
-                    {lp.hasItemsToCheckOut ?? lp.bookedCount > 0
+                    {lp.bookedCount > 0
                       ? "Check-out progress"
                       : "Check-in progress"}
                   </Text>
                   <Text style={styles.progressCount}>
-                    {lp.hasItemsToCheckOut ?? lp.bookedCount > 0
+                    {lp.bookedCount > 0
                       ? lp.checkoutProgressCount
                       : lp.checkinProgressCount}{" "}
                     / {lp.totalUnits}
