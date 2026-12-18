@@ -1004,6 +1004,26 @@ describe("generateWhereClause - special filter values", () => {
       expect(sql).toContain("1=0");
     });
 
+    it("binds a location's whole sub-tree as one array, however many locations it holds", () => {
+      // A `withinHierarchy` filter expands to every descendant id. One bound
+      // array keeps the statement the same size for a tree of any depth.
+      const descendantIds = Array.from(
+        { length: 2000 },
+        (_, index) => `loc-${index}`
+      );
+      const filter: Filter = {
+        name: "location",
+        type: "enum",
+        operator: "containsAny",
+        value: descendantIds,
+      };
+
+      const result = generateWhereClause(orgId, null, [filter]);
+
+      expect(result.values).toContainEqual(descendantIds);
+      expect(result.values.length).toBeLessThan(10);
+    });
+
     it("handles containsAny with an empty string (no location ids) without throwing", () => {
       const filter: Filter = {
         name: "location",

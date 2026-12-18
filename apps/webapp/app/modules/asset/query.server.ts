@@ -898,15 +898,11 @@ function addEnumFilter(whereClause: Prisma.Sql, filter: Filter): Prisma.Sql {
             return Prisma.sql`${whereClause} AND NOT EXISTS (SELECT 1 FROM public."AssetLocation" al WHERE al."assetId" = a.id)`;
           }
 
-          const locationIdsArray = Prisma.join(
-            locationIds.map((id) => Prisma.sql`${id}`),
-            ", "
-          );
           return Prisma.sql`${whereClause} AND (
             NOT EXISTS (SELECT 1 FROM public."AssetLocation" al WHERE al."assetId" = a.id)
             OR EXISTS (
               SELECT 1 FROM public."AssetLocation" al
-              WHERE al."assetId" = a.id AND al."locationId" = ANY(ARRAY[${locationIdsArray}]::text[])
+              WHERE al."assetId" = a.id AND al."locationId" = ANY(${locationIds}::text[])
             )
           )`;
         }
@@ -920,13 +916,12 @@ function addEnumFilter(whereClause: Prisma.Sql, filter: Filter): Prisma.Sql {
           return Prisma.sql`${whereClause} AND 1=0`;
         }
 
-        const locationIdsArray = Prisma.join(
-          values.map((id) => Prisma.sql`${id}`),
-          ", "
-        );
+        // One bound array, not one parameter per id: a `withinHierarchy`
+        // filter expands to every descendant of a location, and that list is
+        // as long as the workspace's location tree is deep and wide.
         return Prisma.sql`${whereClause} AND EXISTS (
           SELECT 1 FROM public."AssetLocation" al
-          WHERE al."assetId" = a.id AND al."locationId" = ANY(ARRAY[${locationIdsArray}]::text[])
+          WHERE al."assetId" = a.id AND al."locationId" = ANY(${values}::text[])
         )`;
       }
 
