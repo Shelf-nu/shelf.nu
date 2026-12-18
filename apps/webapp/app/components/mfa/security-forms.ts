@@ -1,0 +1,123 @@
+/**
+ * Shared pieces of the two-factor authentication settings forms.
+ *
+ * The Security tab (`/account-details/security`) and the components that post
+ * to it agree here on the form schemas, the action URL and the shape of the
+ * action's answers. Everything in this file is safe to import in the browser.
+ *
+ * @see {@link file://./../../routes/_layout+/account-details.security.tsx}
+ * @see {@link file://./enroll-authenticator.tsx}
+ */
+import { z } from "zod";
+import type { DataOrErrorResponse } from "~/utils/http.server";
+
+/** The route whose action handles every two-factor settings intent. */
+export const SECURITY_ACTION_PATH = "/account-details/security";
+
+/**
+ * The companion app version that can sign in with two-factor authentication.
+ *
+ * why: hard-coded from `runtimeVersion` in apps/companion/app.json, the first
+ * release that supports the second sign-in step. The webapp cannot read the
+ * companion's config at build time, so update this when that version changes.
+ */
+export const MFA_COMPANION_MIN_VERSION = "1.8.0";
+
+/** The longest name an authenticator may have. */
+export const FRIENDLY_NAME_MAX_LENGTH = 40;
+
+/** A 6-digit authenticator code, as typed. */
+export const authenticatorCodeField = z
+  .string()
+  .trim()
+  .regex(/^\d{6}$/, "Enter the 6-digit code from your authenticator app.");
+
+/**
+ * The name step of adding an authenticator. The server also checks that the
+ * name is not used by another of the user's authenticators.
+ */
+export const StartEnrollmentSchema = z.object({
+  intent: z.literal("start-enrollment"),
+  friendlyName: z
+    .string()
+    .trim()
+    .min(1, "Enter a name for this authenticator.")
+    .max(
+      FRIENDLY_NAME_MAX_LENGTH,
+      `Use ${FRIENDLY_NAME_MAX_LENGTH} characters or fewer.`
+    ),
+});
+
+/** The code step that finishes adding an authenticator. */
+export const ConfirmEnrollmentSchema = z.object({
+  intent: z.literal("confirm-enrollment"),
+  factorId: z.string().min(1),
+  code: authenticatorCodeField,
+});
+
+/** Removing one of the user's authenticators, confirmed with a code. */
+export const RemoveAuthenticatorSchema = z.object({
+  intent: z.literal("remove-authenticator"),
+  factorId: z.string().min(1),
+  code: authenticatorCodeField,
+});
+
+/** Replacing the user's backup codes, confirmed with a code. */
+export const RegenerateBackupCodesSchema = z.object({
+  intent: z.literal("regenerate-backup-codes"),
+  code: authenticatorCodeField,
+});
+
+/** The error part of every answer from the Security action. */
+export type SecurityActionError = {
+  /** What went wrong, with field errors in `additionalData` for bad input */
+  error: DataOrErrorResponse["error"];
+  /** The end of the code-entry lock (ISO 8601), when one is in force */
+  lockedUntil?: string | null;
+};
+
+/**
+ * Every answer the Security action gives. Only the fields of the intent that
+ * was posted are present; `backupCodes` appears only in the answer that
+ * created them.
+ */
+export type SecurityActionData = SecurityActionError & {
+  /** start-enrollment: the new, unverified factor */
+  factorId?: string;
+  /** start-enrollment: the QR code as bare SVG markup */
+  qrCodeSvg?: string;
+  /** start-enrollment: the secret for typing in by hand */
+  secret?: string;
+  /** confirm-enrollment: the authenticator was added */
+  confirmed?: boolean;
+  /** remove-authenticator: the authenticator was removed */
+  removed?: boolean;
+  /** confirm-enrollment (first authenticator) and regenerate-backup-codes */
+  backupCodes?: string[];
+};
+
+/**
+ * Builds an image URL for the enrollment QR code from its bare SVG markup.
+ * The markup is URI-encoded into a `data:` URL so it is shown as an image and
+ * never parsed as part of the page.
+ *
+ * @param svg - The SVG markup Supabase returned
+ * @returns A `data:image/svg+xml` URL
+ */
+export function qrCodeImageSrc(svg: string): string {
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+/**
+ * Whether a code-entry lock from the action is still in force.
+ *
+ * @param lockedUntil - The lock end the action returned, if any
+ * @param now - The current time
+ * @returns `true` while the lock has not ended
+ */
+export function isCodeEntryLocked(
+  lockedUntil: string | null | undefined,
+  now: Date = new Date()
+): boolean {
+  return Boolean(lockedUntil && new Date(lockedUntil) > now);
+}

@@ -1,0 +1,524 @@
+// @vitest-environment node
+/**
+ * The Security tab of account settings (`/account-details/security`).
+ *
+ * A signed-in user adds, lists and removes their own authenticator apps and
+ * manages their backup codes. The tests pin who may use the page (never an
+ * SSO user), that every code check goes through the wrong-code limit before
+ * the code is checked, that the tokens Supabase issues for a correct code
+ * replace the stored ones, that a factor id from the form is only acted on
+ * when it is one of the user's own, and that backup codes are created only
+ * with the first authenticator and cleared with the last one.
+ *
+ * @see {@link file://./../../../app/routes/_layout+/account-details.security.tsx}
+ */
+import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { sessionContext } from "@helpers/session-context";
+import type { AuthSession } from "@server/session";
+import { authSessionKey } from "@server/session";
+import {
+  clearFailedCodeAttempts,
+  getCodeLock,
+  reserveCodeAttempt,
+} from "~/modules/auth/mfa/attempts.server";
+import {
+  clearBackupCodes,
+  countBackupCodes,
+  generateBackupCodes,
+} from "~/modules/auth/mfa/backup-codes.server";
+import type { MfaFactor } from "~/modules/auth/mfa/factors.server";
+import {
+  listVerifiedFactors,
+  removeFactor,
+  startEnrollment,
+  verifyAnyFactorCode,
+  verifyFactorCode,
+} from "~/modules/auth/mfa/factors.server";
+import { sendMfaChangedEmail } from "~/modules/auth/mfa/notify.server";
+import { getUserByID } from "~/modules/user/service.server";
+import { action, loader } from "~/routes/_layout+/account-details.security";
+
+// why: the factor calls are Supabase MFA network calls; each test sets how
+// Supabase answers.
+vi.mock("~/modules/auth/mfa/factors.server", () => ({
+  listVerifiedFactors: vi.fn(),
+  startEnrollment: vi.fn(),
+  verifyFactorCode: vi.fn(),
+  verifyAnyFactorCode: vi.fn(),
+  removeFactor: vi.fn(),
+}));
+
+// why: the wrong-code counter lives in the database; each test sets whether
+// a check is allowed.
+vi.mock("~/modules/auth/mfa/attempts.server", () => ({
+  reserveCodeAttempt: vi.fn(),
+  clearFailedCodeAttempts: vi.fn(),
+  getCodeLock: vi.fn(),
+}));
+
+// why: backup codes live in the database.
+vi.mock("~/modules/auth/mfa/backup-codes.server", () => ({
+  generateBackupCodes: vi.fn(),
+  countBackupCodes: vi.fn(),
+  clearBackupCodes: vi.fn(),
+}));
+
+// why: the security email sends mail; the tests only check it is asked for.
+vi.mock("~/modules/auth/mfa/notify.server", () => ({
+  sendMfaChangedEmail: vi.fn(),
+}));
+
+// why: whether the user signs in with SSO is read from the database.
+vi.mock("~/modules/user/service.server", () => ({
+  getUserByID: vi.fn(),
+}));
+
+// why: the permission check reads the user's workspace roles from the
+// database; it is the same check the other account tabs make.
+vi.mock("~/utils/roles.server", () => ({
+  requirePermission: vi.fn().mockResolvedValue({}),
+}));
+
+// why: importing the route loads ~/database/db.server, whose module-level
+// connect rejects in a DB-less env. Every database access is mocked above.
+vi.mock("~/database/db.server", () => ({ db: {} }));
+
+const USER_ID = "user-1";
+const VISITOR_IP = "203.0.113.7";
+
+const signedIn: AuthSession = {
+  accessToken: "signed-in-access",
+  refreshToken: "signed-in-refresh",
+  userId: USER_ID,
+  email: "test@example.com",
+  expiresIn: 3600,
+  expiresAt: 9999999999,
+};
+
+/** The new session Supabase issues for a correct code. */
+const verifiedSession: AuthSession = {
+  ...signedIn,
+  accessToken: "verified-access",
+  refreshToken: "verified-refresh",
+};
+
+/** The session handed back after a removal. */
+const afterRemovalSession: AuthSession = {
+  ...signedIn,
+  accessToken: "after-removal-access",
+  refreshToken: "after-removal-refresh",
+};
+
+const phone: MfaFactor = {
+  id: "factor-phone",
+  friendlyName: "Phone",
+  createdAt: "2026-12-01T10:00:00.000Z",
+};
+
+const tablet: MfaFactor = {
+  id: "factor-tablet",
+  friendlyName: "Tablet",
+  createdAt: "2026-12-02T10:00:00.000Z",
+};
+
+const TEN_CODES = Array.from({ length: 10 }, (_, i) => `AAAA${i}-BBBB${i}`);
+
+/** Runs the loader for a signed-in user. */
+function load() {
+  const { context } = sessionContext({ signedIn });
+  return loader({
+    request: new Request("https://app.shelf.nu/account-details/security"),
+    context,
+    params: {},
+  } as LoaderFunctionArgs);
+}
+
+/** POSTs the given fields to the action as the signed-in user. */
+async function post(fields: Record<string, string>) {
+  const { context, store } = sessionContext({ signedIn });
+  const result = await action({
+    request: new Request("https://app.shelf.nu/account-details/security", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "X-Forwarded-For": VISITOR_IP,
+      },
+      body: new URLSearchParams(fields),
+    }),
+    context,
+    params: {},
+  } as ActionFunctionArgs);
+  return { result, store };
+}
+
+/** The status and body of an action result, `data()` or a plain payload. */
+function read(result: unknown) {
+  if (result && typeof result === "object" && "init" in result) {
+    const value = result as {
+      init: { status?: number } | null;
+      data: Record<string, unknown> & {
+        error: {
+          message: string;
+          additionalData?: Record<string, unknown>;
+        } | null;
+      };
+    };
+    return { status: value.init?.status ?? 200, body: value.data };
+  }
+  return {
+    status: 200,
+    body: result as Record<string, unknown> & { error: null },
+  };
+}
+
+/** The redirect target of a response, or `null` when it is not a redirect. */
+function redirectTarget(result: unknown): string | null {
+  if (result instanceof Response && result.status >= 300) {
+    return result.headers.get("Location");
+  }
+  return null;
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  // why: a self-hosted instance with one proxy in front, so the proxy's
+  // X-Forwarded-For entry names the visitor whose IP Supabase must see.
+  vi.stubEnv("FLY_APP_NAME", "");
+  vi.stubEnv("TRUSTED_PROXY_HOPS", "1");
+  vi.mocked(getUserByID).mockResolvedValue({ sso: false } as never);
+  vi.mocked(reserveCodeAttempt).mockResolvedValue({
+    allowed: true,
+    lockedUntil: null,
+  });
+  vi.mocked(getCodeLock).mockResolvedValue({
+    locked: false,
+    lockedUntil: null,
+  });
+  vi.mocked(countBackupCodes).mockResolvedValue(0);
+  vi.mocked(listVerifiedFactors).mockResolvedValue([]);
+  vi.mocked(generateBackupCodes).mockResolvedValue(TEN_CODES);
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+describe("account-details.security loader", () => {
+  it("sends an SSO user to the general tab", async () => {
+    vi.mocked(getUserByID).mockResolvedValue({ sso: true } as never);
+
+    expect(redirectTarget(await load())).toBe("/account-details/general");
+    expect(listVerifiedFactors).not.toHaveBeenCalled();
+  });
+
+  it("lists the user's authenticators and how many backup codes are left", async () => {
+    vi.mocked(listVerifiedFactors).mockResolvedValue([phone]);
+    vi.mocked(countBackupCodes).mockResolvedValue(7);
+
+    const result = (await load()) as {
+      factors: MfaFactor[];
+      backupCodesRemaining: number;
+    };
+
+    expect(listVerifiedFactors).toHaveBeenCalledWith(USER_ID);
+    expect(result.factors).toEqual([phone]);
+    expect(result.backupCodesRemaining).toBe(7);
+    // The codes themselves never leave the server outside the action that
+    // created them.
+    expect(JSON.stringify(result)).not.toContain("AAAA");
+  });
+});
+
+describe("account-details.security action: who may use it", () => {
+  it("refuses an SSO user who posts directly", async () => {
+    vi.mocked(getUserByID).mockResolvedValue({ sso: true } as never);
+
+    const { result } = await post({
+      intent: "start-enrollment",
+      friendlyName: "Phone",
+    });
+
+    const { status, body } = read(result);
+    expect(status).toBe(403);
+    expect(body.error?.message).toBeTruthy();
+    expect(startEnrollment).not.toHaveBeenCalled();
+  });
+});
+
+describe("account-details.security action: start-enrollment", () => {
+  it("starts an enrollment, stores the session Supabase hands back and returns the QR code", async () => {
+    const rotated = { ...signedIn, accessToken: "rotated-access" };
+    vi.mocked(startEnrollment).mockResolvedValue({
+      factorId: "factor-new",
+      qrCodeSvg: "<svg></svg>",
+      secret: "SECRET",
+      authSession: rotated,
+    });
+
+    const { result, store } = await post({
+      intent: "start-enrollment",
+      friendlyName: "  Phone  ",
+    });
+
+    expect(startEnrollment).toHaveBeenCalledWith({
+      authSession: signedIn,
+      friendlyName: "Phone",
+      clientIp: VISITOR_IP,
+    });
+    expect(store.get(authSessionKey)).toEqual(rotated);
+    expect(read(result).body).toMatchObject({
+      factorId: "factor-new",
+      qrCodeSvg: "<svg></svg>",
+      secret: "SECRET",
+    });
+  });
+
+  it("refuses a name already used by one of the user's authenticators", async () => {
+    vi.mocked(listVerifiedFactors).mockResolvedValue([phone]);
+
+    const { result } = await post({
+      intent: "start-enrollment",
+      friendlyName: "phone",
+    });
+
+    const { status, body } = read(result);
+    expect(status).toBe(400);
+    const validation = body.error?.additionalData?.["validationErrors"] as
+      | Record<string, { message: string }>
+      | undefined;
+    expect(validation?.friendlyName?.message).toMatch(/already/i);
+    expect(startEnrollment).not.toHaveBeenCalled();
+  });
+
+  it("refuses an empty name and one longer than 40 characters", async () => {
+    for (const friendlyName of ["   ", "x".repeat(41)]) {
+      const { result } = await post({
+        intent: "start-enrollment",
+        friendlyName,
+      });
+      expect(read(result).status).toBe(400);
+    }
+    expect(startEnrollment).not.toHaveBeenCalled();
+  });
+});
+
+describe("account-details.security action: confirm-enrollment", () => {
+  it("stores the new session and returns 10 backup codes for the first authenticator", async () => {
+    vi.mocked(listVerifiedFactors).mockResolvedValue([]);
+    vi.mocked(verifyFactorCode).mockResolvedValue(verifiedSession);
+
+    const { result, store } = await post({
+      intent: "confirm-enrollment",
+      factorId: "factor-new",
+      code: "123456",
+    });
+
+    expect(verifyFactorCode).toHaveBeenCalledWith({
+      authSession: signedIn,
+      factorId: "factor-new",
+      code: "123456",
+      clientIp: VISITOR_IP,
+    });
+    expect(store.get(authSessionKey)).toEqual(verifiedSession);
+    expect(clearFailedCodeAttempts).toHaveBeenCalledWith(USER_ID);
+    expect(generateBackupCodes).toHaveBeenCalledWith(USER_ID);
+    expect(read(result).body.backupCodes).toEqual(TEN_CODES);
+    expect(sendMfaChangedEmail).toHaveBeenCalledWith({
+      userId: USER_ID,
+      change: "authenticator-added",
+    });
+  });
+
+  it("keeps the existing backup codes when the user adds another authenticator", async () => {
+    vi.mocked(listVerifiedFactors).mockResolvedValue([phone]);
+    vi.mocked(verifyFactorCode).mockResolvedValue(verifiedSession);
+
+    const { result, store } = await post({
+      intent: "confirm-enrollment",
+      factorId: "factor-new",
+      code: "123456",
+    });
+
+    expect(store.get(authSessionKey)).toEqual(verifiedSession);
+    expect(generateBackupCodes).not.toHaveBeenCalled();
+    expect(read(result).body.backupCodes).toBeUndefined();
+  });
+
+  it("answers a wrong code with an error and changes nothing", async () => {
+    vi.mocked(verifyFactorCode).mockResolvedValue(null);
+
+    const { result, store } = await post({
+      intent: "confirm-enrollment",
+      factorId: "factor-new",
+      code: "000000",
+    });
+
+    expect(read(result).status).toBe(400);
+    expect(store.get(authSessionKey)).toEqual(signedIn);
+    expect(reserveCodeAttempt).toHaveBeenCalledWith(USER_ID);
+    expect(clearFailedCodeAttempts).not.toHaveBeenCalled();
+    expect(generateBackupCodes).not.toHaveBeenCalled();
+    expect(sendMfaChangedEmail).not.toHaveBeenCalled();
+  });
+
+  it("refuses with 429 while code entry is locked, without checking the code", async () => {
+    const lockedUntil = new Date("2026-12-18T12:15:00.000Z");
+    vi.mocked(reserveCodeAttempt).mockResolvedValue({
+      allowed: false,
+      lockedUntil,
+    });
+
+    const { result } = await post({
+      intent: "confirm-enrollment",
+      factorId: "factor-new",
+      code: "123456",
+    });
+
+    const { status, body } = read(result);
+    expect(status).toBe(429);
+    expect(body.lockedUntil).toBe(lockedUntil.toISOString());
+    expect(verifyFactorCode).not.toHaveBeenCalled();
+  });
+
+  it("refuses a code that is not 6 digits without counting it", async () => {
+    const { result } = await post({
+      intent: "confirm-enrollment",
+      factorId: "factor-new",
+      code: "12ab",
+    });
+
+    expect(read(result).status).toBe(400);
+    expect(reserveCodeAttempt).not.toHaveBeenCalled();
+  });
+});
+
+describe("account-details.security action: remove-authenticator", () => {
+  it("refuses a factor that is not one of the user's, without checking the code", async () => {
+    vi.mocked(listVerifiedFactors).mockResolvedValue([phone]);
+
+    const { result } = await post({
+      intent: "remove-authenticator",
+      factorId: "someone-elses-factor",
+      code: "123456",
+    });
+
+    expect(read(result).status).toBe(404);
+    expect(reserveCodeAttempt).not.toHaveBeenCalled();
+    expect(verifyAnyFactorCode).not.toHaveBeenCalled();
+    expect(removeFactor).not.toHaveBeenCalled();
+  });
+
+  it("changes nothing for a wrong code", async () => {
+    vi.mocked(listVerifiedFactors).mockResolvedValue([phone]);
+    vi.mocked(verifyAnyFactorCode).mockResolvedValue(null);
+
+    const { result, store } = await post({
+      intent: "remove-authenticator",
+      factorId: phone.id,
+      code: "000000",
+    });
+
+    expect(read(result).status).toBe(400);
+    expect(reserveCodeAttempt).toHaveBeenCalledWith(USER_ID);
+    expect(removeFactor).not.toHaveBeenCalled();
+    expect(clearBackupCodes).not.toHaveBeenCalled();
+    expect(store.get(authSessionKey)).toEqual(signedIn);
+    expect(sendMfaChangedEmail).not.toHaveBeenCalled();
+  });
+
+  it("removes the last authenticator with the new session and clears the backup codes", async () => {
+    vi.mocked(listVerifiedFactors)
+      .mockResolvedValueOnce([phone])
+      .mockResolvedValueOnce([]);
+    vi.mocked(verifyAnyFactorCode).mockResolvedValue(verifiedSession);
+    vi.mocked(removeFactor).mockResolvedValue(afterRemovalSession);
+
+    const { result, store } = await post({
+      intent: "remove-authenticator",
+      factorId: phone.id,
+      code: "123456",
+    });
+
+    expect(read(result).status).toBe(200);
+    expect(verifyAnyFactorCode).toHaveBeenCalledWith({
+      authSession: signedIn,
+      code: "123456",
+      clientIp: VISITOR_IP,
+    });
+    expect(clearFailedCodeAttempts).toHaveBeenCalledWith(USER_ID);
+    // Removing a verified factor needs the aal2 session the code produced.
+    expect(removeFactor).toHaveBeenCalledWith({
+      authSession: verifiedSession,
+      factorId: phone.id,
+      clientIp: VISITOR_IP,
+    });
+    expect(store.get(authSessionKey)).toEqual(afterRemovalSession);
+    expect(clearBackupCodes).toHaveBeenCalledWith(USER_ID);
+    expect(sendMfaChangedEmail).toHaveBeenCalledWith({
+      userId: USER_ID,
+      change: "authenticator-removed",
+    });
+  });
+
+  it("keeps the backup codes while another authenticator remains", async () => {
+    vi.mocked(listVerifiedFactors)
+      .mockResolvedValueOnce([phone, tablet])
+      .mockResolvedValueOnce([tablet]);
+    vi.mocked(verifyAnyFactorCode).mockResolvedValue(verifiedSession);
+    vi.mocked(removeFactor).mockResolvedValue(afterRemovalSession);
+
+    await post({
+      intent: "remove-authenticator",
+      factorId: phone.id,
+      code: "123456",
+    });
+
+    expect(removeFactor).toHaveBeenCalled();
+    expect(clearBackupCodes).not.toHaveBeenCalled();
+  });
+});
+
+describe("account-details.security action: regenerate-backup-codes", () => {
+  it("returns a new set for a correct code and stores the new session", async () => {
+    vi.mocked(listVerifiedFactors).mockResolvedValue([phone]);
+    vi.mocked(verifyAnyFactorCode).mockResolvedValue(verifiedSession);
+
+    const { result, store } = await post({
+      intent: "regenerate-backup-codes",
+      code: "123456",
+    });
+
+    expect(reserveCodeAttempt).toHaveBeenCalledWith(USER_ID);
+    expect(store.get(authSessionKey)).toEqual(verifiedSession);
+    expect(clearFailedCodeAttempts).toHaveBeenCalledWith(USER_ID);
+    expect(read(result).body.backupCodes).toEqual(TEN_CODES);
+  });
+
+  it("creates nothing for a wrong code", async () => {
+    vi.mocked(listVerifiedFactors).mockResolvedValue([phone]);
+    vi.mocked(verifyAnyFactorCode).mockResolvedValue(null);
+
+    const { result } = await post({
+      intent: "regenerate-backup-codes",
+      code: "000000",
+    });
+
+    expect(read(result).status).toBe(400);
+    expect(generateBackupCodes).not.toHaveBeenCalled();
+    expect(clearFailedCodeAttempts).not.toHaveBeenCalled();
+  });
+
+  it("refuses a user without an authenticator, without counting an attempt", async () => {
+    vi.mocked(listVerifiedFactors).mockResolvedValue([]);
+
+    const { result } = await post({
+      intent: "regenerate-backup-codes",
+      code: "123456",
+    });
+
+    expect(read(result).status).toBe(400);
+    expect(reserveCodeAttempt).not.toHaveBeenCalled();
+    expect(generateBackupCodes).not.toHaveBeenCalled();
+  });
+});

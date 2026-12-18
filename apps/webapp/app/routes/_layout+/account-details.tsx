@@ -56,9 +56,16 @@ export default function AccountDetailsPage() {
     { to: "notifications", content: "Notifications" },
   ];
 
-  const enablePremium = useRouteLoaderData<typeof layoutLoader>(
+  const layoutData = useRouteLoaderData<typeof layoutLoader>(
     "routes/_layout+/_layout"
-  )?.enablePremium;
+  );
+  const enablePremium = layoutData?.enablePremium;
+
+  // SSO users get sign-in security from their identity provider, so they
+  // have no Security tab (the route also sends them away).
+  if (layoutData?.user && !layoutData.user.sso) {
+    items.push({ to: "security", content: "Security" });
+  }
 
   if (enablePremium) {
     items.push({ to: "subscription", content: "Subscription" });
