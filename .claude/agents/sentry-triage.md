@@ -138,8 +138,13 @@ Pass the mode through to every `sentry-issue-fixer` you dispatch.
   the merged `Fixes` trailer closes it. A dedicated instance's fix carries no
   `Fixes` line: before classifying such an issue, run
   `gh pr list --state merged --label sentry-autofix --search "Sentry issue <numeric id>"`
-  (the number in its `sentry.io/issues/<number>` URL). A match is the
-  evidence for "already fixed": resolve it and name that PR.
+  (the number in its `sentry.io/issues/<number>` URL). A search hit is only a
+  candidate: GitHub also matches PR comments. Read its body
+  (`gh pr view <n> --json body,mergedAt`) and require the exact line
+  `Sentry issue <numeric id>`. Then compare the issue's last event with the
+  release that shipped the PR: an event after that release is a regression,
+  so classify it on its merits instead. Only a verified PR with no later
+  event is the evidence for "already fixed": resolve it and name that PR.
 - If an event's payload leaks raw `additionalData`, flag it for a human — but
   record only a REDACTED summary. NEVER copy raw request data, stack locals, user
   identifiers, or secret-shaped values into the digest or a resolution `reason`
@@ -147,9 +152,12 @@ Pass the mode through to every `sentry-issue-fixer` you dispatch.
 
 ## Digest — your final output (what the human reads with coffee)
 
-Lead with what needs action. Put the project in front of every issue id, and
-end with one line per project: `<project>: <n> unresolved before, <n> after`.
-The digest stays in this conversation, so project slugs are fine here.
+Lead with what needs action. Put the project in front of every issue, and end
+with one line per project: `<project>: <n> unresolved before, <n> after`.
+The digest can land in a job log (see `.claude/sentry-autofix/README.md`), so
+never print a dedicated instance's slug or short id in it: call the instances
+`dedicated-1`, `dedicated-2` in `find_projects` order and refer to their
+issues by numeric id. `shelf-webapp` and `shelf-companion` keep their names.
 
 - **🔧 Draft PRs (opened, or proposed in report mode):** per issue — short-id,
   title, PR url + branch (or the proposed diff), root cause, the test added.
