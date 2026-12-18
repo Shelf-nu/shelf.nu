@@ -2714,6 +2714,25 @@ describe("parseFiltersWithHierarchy - list filter size", () => {
     ).rejects.toMatchObject({ status: 400 });
   });
 
+  it("counts an empty OPTION list as a filter toward the request total", async () => {
+    // `[]` names no value, but each such filter is still a subquery to build.
+    const query = Array.from(
+      { length: MAX_FILTER_VALUES_PER_REQUEST + 1 },
+      () => "cf_colour=containsAny:[]"
+    ).join("&");
+
+    await expect(
+      parseFiltersWithHierarchy(query, [
+        {
+          name: "cf_colour",
+          visible: true,
+          position: 0,
+          cfType: CustomFieldType.OPTION,
+        },
+      ] as Column[])
+    ).rejects.toMatchObject({ status: 400 });
+  });
+
   it("does not count commas inside a single-value filter", async () => {
     // `contains` takes one value, commas and all; only the list operators
     // split on them.

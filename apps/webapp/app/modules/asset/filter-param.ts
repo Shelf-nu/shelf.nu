@@ -78,8 +78,8 @@ const LIST_VALUE_OPERATORS = new Set([
  *   list arrives as a JSON array so an option's own commas survive. Only for
  *   that field type: every other list is split on commas by the query, so
  *   reading it as JSON would count one value where the query runs many.
- * @returns The number of values for a list operator, or `1` for an operator
- *   that takes a single value (where a comma is part of the value)
+ * @returns The number of values for a list operator, at least `1`, or `1` for
+ *   an operator that takes a single value (where a comma is part of the value)
  */
 export function countFilterValues(
   operator: string,
@@ -87,13 +87,15 @@ export function countFilterValues(
   { optionList = false }: { optionList?: boolean } = {}
 ): number {
   if (!LIST_VALUE_OPERATORS.has(operator)) return 1;
-  if (Array.isArray(value)) return value.length;
+  // Never below one: an empty list is still a filter the query has to build,
+  // so it must count toward the request total.
+  if (Array.isArray(value)) return Math.max(value.length, 1);
   if (typeof value !== "string") return 1;
 
   if (optionList) {
     try {
       const parsed: unknown = JSON.parse(value);
-      if (Array.isArray(parsed)) return parsed.length;
+      if (Array.isArray(parsed)) return Math.max(parsed.length, 1);
     } catch {
       // Not JSON: the query falls back to a comma split, and so does this.
     }
