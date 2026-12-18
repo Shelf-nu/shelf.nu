@@ -60,6 +60,7 @@ import { Logger } from "~/utils/logger";
 import { createSignedUrl, parseFileFormData } from "~/utils/storage.server";
 import { resolveAssetIdsForBulkOperation } from "./bulk-operations-helper.server";
 import { bookableListScopeWhere } from "./list-scope.server";
+import type { CustodySearchScope } from "./search-union.server";
 import {
   ASSET_SEARCH_CEILING_MESSAGE,
   MAX_MATCHED_ASSET_SEARCH_IDS,
@@ -5435,12 +5436,21 @@ const ASSET_INDEX_SETTINGS: AssetIndexSettings = {
  */
 /**
  * A fake `asset.findMany` that answers with `rows`, except the out-of-service
- * guard's read (`where.outOfServiceAt`), which finds nothing: the fake ignores
- * `where`, and no fixture that uses this is out of service.
+ * guard's read (`where.outOfServiceAt`), which finds nothing: no fixture that
+ * uses this is out of service. A `where.status.not` filter is applied, so the
+ * under-lock availability re-check sees the fixtures' own statuses; every
+ * other part of `where` is ignored.
  */
-function assetRowsInService(rows: unknown[]) {
-  return (args?: { where?: { outOfServiceAt?: unknown } }) =>
-    Promise.resolve(args?.where?.outOfServiceAt ? [] : rows);
+function assetRowsInService<Row extends { status?: string }>(rows: Row[]) {
+  return (args?: {
+    where?: { outOfServiceAt?: unknown; status?: { not?: string } };
+  }) => {
+    if (args?.where?.outOfServiceAt) return Promise.resolve([]);
+    const excluded = args?.where?.status?.not;
+    return Promise.resolve(
+      excluded ? rows.filter((row) => row.status !== excluded) : rows
+    );
+  };
 }
 
 describe("bulk custody — refusals of the selection answer 400", () => {
@@ -7249,6 +7259,180 @@ describe("bulkCheckOutAssets — status guard gates the batch", () => {
 
     expect((caught as ShelfError).status).toBe(409);
     expect((caught as ShelfError).shouldBeCaptured).toBe(false);
+  });
+
+  it("refuses the batch when an asset was assigned to someone else before the lock", async () => {
+    takenUnderLock([
+      {
+        id: "asset-1",
+        title: "Drill",
+        status: "IN_CUSTODY",
+        custody: [{ custodian: { name: "ZZ First Borrower", user: null } }],
+      },
+    ]);
+
+    const caught = await assignBoth();
+
+    expect(caught).toBeInstanceOf(ShelfError);
+    expect((caught as ShelfError).status).toBe(409);
+    expect((caught as ShelfError).message).toBe(
+      '"Drill" was assigned to ZZ First Borrower while this action was in progress. No custody was assigned. Remove it from the list and try again.'
+    );
+    // Only the taken asset is named, not the whole selection.
+    expect((caught as ShelfError).additionalData?.assetIds).toEqual([
+      "asset-1",
+    ]);
+    // The stale-custody cleanup would delete the holder's row: never reached.
+    expect(db.custody.deleteMany).not.toHaveBeenCalled();
+    expect(db.custody.createMany).not.toHaveBeenCalled();
+  });
+
+  /**
+   * Answers the under-lock re-read (`status: { not: AVAILABLE }`) with
+   * `taken`, and every other asset read with both assets AVAILABLE, the way
+   * Postgres does once a racing write has committed after the pre-check.
+   */
+  function takenUnderLock(taken: unknown[]) {
+    const inService = assetRowsInService([
+      {
+        id: "asset-1",
+        title: "Drill",
+        status: "AVAILABLE",
+        type: "INDIVIDUAL",
+      },
+      { id: "asset-2", title: "Saw", status: "AVAILABLE", type: "INDIVIDUAL" },
+    ]);
+    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockImplementation(
+      (args?: { where?: { status?: { not?: string } } }) =>
+        args?.where?.status?.not === "AVAILABLE"
+          ? Promise.resolve(taken)
+          : inService(args)
+    );
+  }
+
+  /** Runs a two-asset assignment and returns the refusal it must throw. */
+  function assignBoth(custodySearchScope: CustodySearchScope = "all") {
+    return bulkCheckOutAssets({
+      custodySearchScope,
+      lastAuditDateAccess: "hidden",
+      bookableScope: null,
+      allowedTeamMemberIds: "all" as const,
+      userId: "user-current",
+      assetIds: ["asset-1", "asset-2"],
+      custodianId: "tm-1",
+      custodianName: "Custodian",
+      organizationId: "org-1",
+      settings: ASSET_INDEX_SETTINGS,
+      custodyAssign: "anyone",
+    }).then(
+      () => {
+        throw new Error("expected the assignment to be refused");
+      },
+      (err: unknown) => err as ShelfError
+    );
+  }
+
+  it("does not name another member's custody to a caller who sees only their own", async () => {
+    takenUnderLock([
+      {
+        id: "asset-1",
+        title: "Drill",
+        status: "IN_CUSTODY",
+        custody: [
+          {
+            custodian: {
+              name: "ZZ First Borrower",
+              user: { id: "user-other", firstName: "ZZ", lastName: "First" },
+            },
+          },
+        ],
+      },
+    ]);
+
+    const caught = await assignBoth({ userId: "user-current" });
+
+    expect(caught.message).toBe(
+      '"Drill" was assigned to another team member while this action was in progress. No custody was assigned. Remove it from the list and try again.'
+    );
+  });
+
+  it("names the caller's own custody to a caller who sees only their own", async () => {
+    takenUnderLock([
+      {
+        id: "asset-1",
+        title: "Drill",
+        status: "IN_CUSTODY",
+        custody: [
+          {
+            custodian: {
+              name: "ZZ Me",
+              user: { id: "user-current", firstName: "ZZ", lastName: "Me" },
+            },
+          },
+        ],
+      },
+    ]);
+
+    const caught = await assignBoth({ userId: "user-current" });
+
+    expect(caught.message).toBe(
+      '"Drill" was assigned to ZZ Me while this action was in progress. No custody was assigned. Remove it from the list and try again.'
+    );
+  });
+
+  it("names every taken asset, a checkout included, in one refusal", async () => {
+    takenUnderLock([
+      { id: "asset-1", title: "Drill", status: "CHECKED_OUT", custody: [] },
+      {
+        id: "asset-2",
+        title: "Saw",
+        status: "IN_CUSTODY",
+        custody: [{ custodian: { name: "ZZ First Borrower", user: null } }],
+      },
+    ]);
+
+    const caught = await assignBoth();
+
+    expect(caught.status).toBe(409);
+    expect(caught.message).toBe(
+      '"Drill" was checked out on a booking; "Saw" was assigned to ZZ First Borrower while this action was in progress. No custody was assigned. Remove them from the list and try again.'
+    );
+    expect(caught.additionalData?.assetIds).toEqual(["asset-1", "asset-2"]);
+    expect(db.custody.createMany).not.toHaveBeenCalled();
+  });
+
+  it("re-reads the statuses only after locking the asset rows, scoped to the workspace", async () => {
+    takenUnderLock([
+      { id: "asset-1", title: "Drill", status: "CHECKED_OUT", custody: [] },
+    ]);
+
+    await assignBoth();
+
+    const findMany = vitest.mocked(db.asset.findMany);
+    const reRead = findMany.mock.calls.findIndex(
+      ([args]) =>
+        (args as { where?: { status?: { not?: string } } })?.where?.status
+          ?.not === "AVAILABLE"
+    );
+    const lock = vitest.mocked(lockAssetsForArchiveGuard);
+    expect(lock).toHaveBeenCalledWith(
+      expect.anything(),
+      ["asset-1", "asset-2"],
+      "org-1"
+    );
+    // A read before the lock could see AVAILABLE while a racing assignment
+    // commits, and both would write custody.
+    expect(findMany.mock.invocationCallOrder[reRead]).toBeGreaterThan(
+      lock.mock.invocationCallOrder[0]
+    );
+    expect(findMany.mock.calls[reRead][0]).toMatchObject({
+      where: {
+        id: { in: ["asset-1", "asset-2"] },
+        organizationId: "org-1",
+        archivedAt: null,
+        status: { not: AssetStatus.AVAILABLE },
+      },
+    });
   });
 
   it("proceeds to write custody when every asset survives the guard", async () => {
