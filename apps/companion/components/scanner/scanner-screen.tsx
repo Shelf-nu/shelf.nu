@@ -606,12 +606,16 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     []
   );
 
+  /** Numbers the booking reads: only the newest one's answer is applied. */
+  const bookingReadSeqRef = useRef(0);
   const fetchBookingCtx = useCallback(() => {
     if (!isBookingMode || !bookingId || !currentOrg) return;
     const originOrgId = currentOrg.id;
+    const seq = ++bookingReadSeqRef.current;
     api.booking(bookingId, currentOrg.id).then(({ data }) => {
-      // A failed fetch leaves the previous context in place.
-      if (!data) return;
+      // A failed fetch leaves the previous context in place, and an older
+      // read that answers late must not replace a newer one's counts.
+      if (!data || seq !== bookingReadSeqRef.current) return;
       applyBookingCtx(data, originOrgId);
     });
   }, [isBookingMode, bookingId, currentOrg, applyBookingCtx]);
@@ -2707,9 +2711,21 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     // the one that was open, so it must not reach the new one's list.
     if (activeOrgIdRef.current !== originOrgId) return;
     const facts = data?.availability?.[0];
-    const held = facts?.bookedQuantity ?? undefined;
+    // The number sent replaces what the booking holds, so without the
+    // booking's own count a scan could lower it. Ask for another scan.
+    if (!facts) {
+      flashFrame("error");
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+      setScanResult({
+        type: "error",
+        title: item.title,
+        message: "Couldn't read this booking's units. Scan again.",
+      });
+      return;
+    }
+    const held = facts.bookedQuantity ?? undefined;
     const cap = bookingQuantityCap({
-      available: facts?.bookable,
+      available: facts.bookable,
       booked: held,
       pool: poolQuantity,
     });
@@ -3133,7 +3149,18 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   );
 
   /**
-   * A counted check-out or check-in got no answer: it may have gone through.
+   * Whether a failed send may still have moved units: no answer at all, or a
+   * server error, which can come after the write (a 4xx is a refusal before
+   * anything moves).
+   *
+   * @param status - The response status, absent when nothing answered.
+   */
+  const isUncertainFailure = (status: number | undefined) =>
+    status === undefined || status >= 500;
+
+  /**
+   * A counted check-out or check-in got no answer it can trust: it may have
+   * gone through.
    * A counted row sends a number of units, so sending it again could move
    * them twice; it leaves the list, and the booking is read again (here and
    * on the booking screen) so the next scans count against what is left. Rows sent as bare ids stay:
@@ -3192,7 +3219,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
           onPress: async () => {
             if (refuseWhileScanning()) return;
             setIsBookingSubmitting(true);
-            const sent = bookingCheckinItems;
+            // The list as it is now: a repeat scan may have counted another
+            // unit since the confirm opened.
+            const sent = latestBookingItemsRef.current;
             const allIds = sent.map((i) => i.targetId);
             // Counted pools send their units; everything else a bare id.
             const { assetIds, checkins } = bookingCountRequest(
@@ -3226,7 +3255,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             setIsBookingSubmitting(false);
 
             if (error) {
-              if (status === undefined) {
+              if (isUncertainFailure(status)) {
                 dropCountedRowsAfterNoAnswer("check-in", sent);
                 return;
               }
@@ -3239,22 +3268,31 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             // Keep the scan-time gates honest for follow-up scans: the
             // assets just submitted are now checked in, but the fetched
             // context predates the submit.
-            setBookingCtx((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    checkedInAssetIds: new Set([
-                      ...prev.checkedInAssetIds,
-                      ...allIds,
-                    ]),
-                    bookedAssets: rowsAfterCountedSubmit(
-                      "checkin",
-                      prev.bookedAssets,
-                      sent
-                    ),
-                  }
-                : prev
-            );
+            setBookingCtx((prev) => {
+              if (!prev) return prev;
+              const bookedAssets = rowsAfterCountedSubmit(
+                "checkin",
+                prev.bookedAssets,
+                sent
+              );
+              // A pool with units still out is not checked in: a kit scan
+              // must still offer it.
+              const fullyIn = allIds.filter(
+                (id) =>
+                  (bookingScanCap(
+                    "checkin",
+                    bookedAssets.find((a) => a.id === id)
+                  ) ?? 0) === 0
+              );
+              return {
+                ...prev,
+                checkedInAssetIds: new Set([
+                  ...prev.checkedInAssetIds,
+                  ...fullyIn,
+                ]),
+                bookedAssets,
+              };
+            });
             const msg = describeBatchResult({
               direction: "checkin",
               counts: batch,
@@ -3294,9 +3332,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    */
   const submitBookingCheckout = async (
     batch: SelectionCounts,
-    sent: ScannedItem[],
     sourceLocations?: Record<string, string | null>
   ) => {
+    // The list as it is now: a repeat scan may have counted another unit
+    // while the booking was read or the confirm was open.
+    const sent = latestBookingItemsRef.current;
     if (!bookingId || !currentOrg || sent.length === 0) return;
     const { assetIds, checkouts } = bookingCountRequest(
       "checkout",
@@ -3337,7 +3377,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       });
 
     if (error) {
-      if (status === undefined) {
+      if (isUncertainFailure(status)) {
         setSourcePrompt(null);
         dropCountedRowsAfterNoAnswer("check-out", sent);
         return;
@@ -3362,22 +3402,15 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         prev.bookedAssets,
         sent
       );
-      // A pool with nothing left to go out has had its question answered,
-      // and the next batch must not ask it again. A counted pool with units
-      // left keeps its question until the refetch below sizes it again.
-      const nothingLeft = new Set(
-        bookedAssets
-          .filter(
-            (a) => submittedIds.has(a.id) && (a.remainingToCheckOut ?? 0) <= 0
-          )
-          .map((a) => a.id)
-      );
+      // A question belongs to a slice that has not gone out yet. This send
+      // took every sent pool's slice out, so its question is answered, units
+      // left or not, and the next batch must not ask it again.
       return {
         ...prev,
         bookingStatus: result?.booking.status ?? prev.bookingStatus,
         bookedAssets,
         checkoutSourceQuestions: prev.checkoutSourceQuestions.filter(
-          (question) => !nothingLeft.has(question.assetId)
+          (question) => !submittedIds.has(question.assetId)
         ),
       };
     });
@@ -3469,7 +3502,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     ]);
     const send = () =>
       askSourcesThen(questions, (sourceLocations) =>
-        submitBookingCheckout(batch, sent, sourceLocations)
+        submitBookingCheckout(batch, sourceLocations)
       );
 
     if (unassignedConfirm) {
