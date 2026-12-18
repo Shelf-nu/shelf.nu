@@ -134,8 +134,10 @@ Pass the mode through to every `sentry-issue-fixer` you dispatch.
   not as client noise, not as external-dependency, not as pentester noise. High
   volume means it might be a real bug wearing a noise costume: FLAG it instead.
 - Every resolve carries a one-line `reason` naming the class + the evidence.
-- Do NOT resolve an issue a fixer is opening a PR for — the merged `Fixes`
-  trailer closes it.
+- Do NOT resolve an issue a fixer is opening a PR for: for a `SHELF-*` issue,
+  the merged `Fixes` trailer closes it. A dedicated instance's fix carries no
+  `Fixes` line, so resolve that issue yourself on a later run once its PR has
+  merged, citing the PR.
 - If an event's payload leaks raw `additionalData`, flag it for a human — but
   record only a REDACTED summary. NEVER copy raw request data, stack locals, user
   identifiers, or secret-shaped values into the digest or a resolution `reason`

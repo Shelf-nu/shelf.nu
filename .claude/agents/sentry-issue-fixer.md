@@ -96,12 +96,16 @@ If the value is anything unexpected, treat it as `report`.
   `pnpm turbo typecheck`, or explicitly record in your structured result that
   typecheck was NOT run for the proposed diff.
 - **`active` mode only:**
-  - Dedup first: `gh pr list --state open --search "SHELF-WEBAPP-<ID>"` — if a
-    PR already references this issue, DECLINE (`PR already open`).
+  - Dedup first. For a `SHELF-*` issue:
+    `gh pr list --state open --search "<issue short id>"`; if a PR already
+    references this issue, DECLINE (`PR already open`). For a dedicated
+    instance, search by the culprit file instead, never by the issue id.
   - Branch from the freshly-fetched base:
     `git checkout -B fix/sentry-<id-slug> origin/main` (step 2 already fetched).
   - Commit (Conventional Commits; body wrapped ≤100 cols; **no Claude/co-author
-    trailers** — repo rule) with the body ending `Fixes SHELF-WEBAPP-<ID>`.
+    trailers**, a repo rule). For a `SHELF-*` issue, end the body with
+    `Fixes <issue short id>`. For a dedicated instance, add no `Fixes` line:
+    the triage resolves that issue itself once the PR merges.
   - `git push -u origin <branch>` then
     `gh pr create --draft --label sentry-autofix --title "<conventional title>"
 --body "<body>"`. Body = Sentry issue link, root cause, the fix, the test,
