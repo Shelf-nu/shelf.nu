@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { useFocusEffect } from "expo-router";
 import { api, type AssetDetail } from "@/lib/api";
 import { announce } from "@/lib/a11y";
+import { claimAssetLoad } from "@/lib/asset-load-claim";
 import { assetChangeVersion, subscribeAssetChanged } from "@/lib/asset-refresh";
 
 interface UseAssetDataReturn {
@@ -13,6 +14,12 @@ interface UseAssetDataReturn {
   setError: React.Dispatch<React.SetStateAction<string | null>>;
   setIsLoading: React.Dispatch<React.SetStateAction<boolean>>;
   fetchAsset: () => Promise<void>;
+  /**
+   * Reloads the asset and, on failure, keeps the one on screen instead of
+   * switching to the error state. For a reload after a change whose own
+   * confirmation is still showing.
+   */
+  refetchQuietly: () => Promise<void>;
   onRefresh: () => Promise<void>;
 }
 
@@ -63,6 +70,18 @@ export function useAssetData(
   // while a request is in flight still triggers the next focus refetch.
   const seenChangeVersion = useRef(assetChangeVersion(assetId));
 
+  // The workspace the screen shows now. A load started from a closure made
+  // for an earlier workspace stops before taking a request number (see
+  // claimAssetLoad).
+  const currentOrgId = useRef(orgId);
+  // why: declared above the load effects on purpose. React runs passive
+  // effects in declaration order, so the ref holds the new workspace before
+  // any load for it asks; moved below them, every load after a workspace
+  // switch would be refused.
+  useEffect(() => {
+    currentOrgId.current = orgId;
+  }, [orgId]);
+
   /**
    * Loads the asset and applies the answer if it is still the newest request.
    * Every successful load marks the change version it started at as seen.
@@ -73,8 +92,12 @@ export function useAssetData(
    */
   const loadAsset = useCallback(
     async (quiet: boolean) => {
-      if (!orgId) return;
-      const request = ++latestRequest.current;
+      const request = claimAssetLoad({
+        loadOrgId: orgId,
+        currentOrgId: currentOrgId.current,
+        latestRequest,
+      });
+      if (request === null || !orgId) return;
       const version = assetChangeVersion(assetId);
       const { data, error: fetchErr } = await api.asset(assetId, orgId);
       if (request !== latestRequest.current) return;
@@ -94,6 +117,7 @@ export function useAssetData(
   );
 
   const fetchAsset = useCallback(() => loadAsset(false), [loadAsset]);
+  const refetchQuietly = useCallback(() => loadAsset(true), [loadAsset]);
 
   useEffect(() => {
     // why: when orgId is briefly undefined (org context still hydrating)
@@ -153,6 +177,7 @@ export function useAssetData(
     setError,
     setIsLoading,
     fetchAsset,
+    refetchQuietly,
     onRefresh,
   };
 }
