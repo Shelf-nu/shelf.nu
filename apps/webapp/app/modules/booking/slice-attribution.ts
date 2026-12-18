@@ -73,7 +73,11 @@ export type SliceMarkers = {
 
 /** One progressive check-out session, as the attribution reads it. */
 export type CheckoutSessionMove = {
-  /** The slices the session sent out; empty on sessions that predate the column. */
+  /**
+   * The slice each entry of `assetIds` went out on, by position. An entry
+   * that named no slice holds `""`; sessions that predate the column hold
+   * none at all.
+   */
   bookingAssetIds: string[];
   /** The assets the session sent out. */
   assetIds: string[];
@@ -149,18 +153,23 @@ export function buildSliceAttribution(
     at && byId ? { at, byId } : null;
 
   /**
-   * The newest session that sent this slice out. A session that names its
-   * slices answers by slice id; an older one names only assets, which says
-   * which slice it means only when the asset has one slice on the booking.
+   * The newest session that sent this slice out. An entry tagged with a slice
+   * answers by slice id; an entry with no tag (`""`, or a session that
+   * predates the column) names only the asset, which says which slice it
+   * means only when the asset has one slice on the booking.
    */
   const latestSessionFor = (slice: SliceMarkers): SliceMove | null => {
     const isSoleSlice = (sliceCountByAssetId.get(slice.assetId) ?? 0) === 1;
     let latest: CheckoutSessionMove | null = null;
     for (const session of checkoutSessions) {
       const namesSlice =
-        session.bookingAssetIds.length > 0
-          ? session.bookingAssetIds.includes(slice.id)
-          : isSoleSlice && session.assetIds.includes(slice.assetId);
+        session.bookingAssetIds.includes(slice.id) ||
+        session.assetIds.some(
+          (assetId, index) =>
+            assetId === slice.assetId &&
+            !session.bookingAssetIds[index] &&
+            isSoleSlice
+        );
       if (namesSlice && (!latest || session.at > latest.at)) {
         latest = session;
       }

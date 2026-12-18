@@ -202,6 +202,42 @@ describe("buildSliceAttribution: check-out sessions", () => {
     ).toEqual({ at: outAt, byId: "user-out" });
   });
 
+  it("reads an entry that names no slice (an empty tag) only for an asset with one slice", () => {
+    const untaggedSession = {
+      bookingAssetIds: [""],
+      assetIds: ["asset-tripod"],
+      at: laterAt,
+      byId: "user-second",
+    };
+    const kitSlice = { ...outSlice, id: "ba-kit" };
+
+    expect(
+      buildSliceAttribution([outSlice], [], [untaggedSession]).slices["ba-out"]
+        .checkedOut
+    ).toEqual({ at: laterAt, byId: "user-second" });
+    expect(
+      buildSliceAttribution([outSlice, kitSlice], [], [untaggedSession]).slices[
+        "ba-out"
+      ].checkedOut
+    ).toEqual({ at: outAt, byId: "user-out" });
+  });
+
+  it("matches a tag to its own asset entry in a session of several", () => {
+    // The tripod's entry is tagged with another slice; the light's entry has
+    // no tag. Only the tag decides for the tripod.
+    const session = {
+      bookingAssetIds: ["ba-other", ""],
+      assetIds: ["asset-tripod", "asset-light"],
+      at: laterAt,
+      byId: "user-second",
+    };
+
+    expect(
+      buildSliceAttribution([outSlice], [], [session]).slices["ba-out"]
+        .checkedOut
+    ).toEqual({ at: outAt, byId: "user-out" });
+  });
+
   it("names each session user once for the user query", () => {
     expect(
       sliceAttributionUserIds(
