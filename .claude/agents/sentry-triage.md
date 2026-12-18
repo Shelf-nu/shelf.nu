@@ -91,7 +91,10 @@ Pass the mode through to every `sentry-issue-fixer` you dispatch.
    project, page through the full `is:unresolved` set (`search_issues` with
    `is:unresolved`, `projectSlugOrId` set to the project and period `90d`,
    following pagination to the end), so an older issue with no recent event is
-   not missed. Use the `24h` / `14d` freq-sorted windows only to
+   not missed. `90d` is the widest window `search_issues` offers (its default
+   is `30d`), and it only returns issues with an event in that window, so an
+   unresolved issue silent for longer is out of its reach: say in the digest
+   that the sweep covers the last 90 days. Use the `24h` / `14d` freq-sorted windows only to
    **prioritize** which to look at first, never as the definition of "all".
 2. For each issue, `get_sentry_resource`: culprit, stack, `cause`, tags, event &
    user counts, first/last seen.
