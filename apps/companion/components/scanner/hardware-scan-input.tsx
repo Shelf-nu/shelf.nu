@@ -54,6 +54,11 @@ type Props = {
    * promise settles.
    */
   onScan: (code: string) => unknown;
+  /**
+   * Filled with a function that counts the codes not looked up yet, for
+   * screens that must not finish while scans are still coming in.
+   */
+  backlogRef?: { current: () => number };
 };
 
 /**
@@ -62,7 +67,12 @@ type Props = {
  * @param props - See {@link Props}.
  * @returns A 1x1 invisible text field.
  */
-export function HardwareScanInput({ active, canScan, onScan }: Props) {
+export function HardwareScanInput({
+  active,
+  canScan,
+  onScan,
+  backlogRef,
+}: Props) {
   const inputRef = useRef<TextInputInstance>(null);
   // Written during render: a sheet that a scan opened turns `active` off in
   // the very next render, before any effect runs, and the queue must see it.
@@ -79,6 +89,14 @@ export function HardwareScanInput({ active, canScan, onScan }: Props) {
       canSubmit: () => activeRef.current && latest.current.canScan(),
     })
   );
+  useEffect(() => {
+    if (!backlogRef) return;
+    backlogRef.current = queue.backlog;
+    return () => {
+      backlogRef.current = () => 0;
+    };
+  }, [backlogRef, queue]);
+
   const [collector] = useState(() =>
     createKeystrokeCollector({
       onCode: queue.push,

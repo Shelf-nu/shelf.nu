@@ -21,6 +21,8 @@ const PREFERENCE_KEY = "shelf_hardware_scanner_enabled";
 
 let enabled = false;
 let loading: Promise<boolean> | null = null;
+/** Bumped by every explicit choice, so an older read cannot overwrite it. */
+let generation = 0;
 const listeners = new Set<() => void>();
 
 function notify() {
@@ -33,10 +35,13 @@ function notify() {
  * @returns Whether hardware scanner mode is on.
  */
 export function loadHardwareScannerPreference(): Promise<boolean> {
+  const readGeneration = generation;
   loading ??= AsyncStorage.getItem(PREFERENCE_KEY)
     .then((stored) => stored === "true")
     .catch(() => false)
     .then((stored) => {
+      // The user chose while the read was in flight: their choice stands.
+      if (readGeneration !== generation) return enabled;
       enabled = stored;
       notify();
       return enabled;
@@ -50,6 +55,7 @@ export function loadHardwareScannerPreference(): Promise<boolean> {
  * @param next - The new value.
  */
 export async function setHardwareScannerEnabled(next: boolean): Promise<void> {
+  generation += 1;
   enabled = next;
   // A load still in flight must not overwrite the user's choice.
   loading = Promise.resolve(next);
@@ -223,6 +229,8 @@ export type HardwareScanQueue = {
   wake: () => void;
   /** Drops waiting codes and stops retrying (on unmount). */
   dispose: () => void;
+  /** Codes waiting or being looked up right now. */
+  backlog: () => number;
 };
 
 /** How long the queue waits after a scan before sending the next code. */
@@ -263,6 +271,7 @@ export function createHardwareScanQueue({
 }): HardwareScanQueue {
   const pending: string[] = [];
   let draining = false;
+  let submitting = false;
   let retry: ReturnType<typeof setTimeout> | null = null;
   let last: { code: string; at: number } | null = null;
 
@@ -282,10 +291,13 @@ export function createHardwareScanQueue({
           return;
         }
         const code = pending.shift() as string;
+        submitting = true;
         try {
           await submit(code);
         } catch {
           // The screen reports its own failures; the queue only moves on.
+        } finally {
+          submitting = false;
         }
         await pause();
       }
@@ -313,6 +325,9 @@ export function createHardwareScanQueue({
       pending.length = 0;
       if (retry) clearTimeout(retry);
       retry = null;
+    },
+    backlog() {
+      return pending.length + (submitting ? 1 : 0);
     },
   };
 }

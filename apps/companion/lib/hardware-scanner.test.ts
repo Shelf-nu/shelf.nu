@@ -10,11 +10,20 @@ import { before, beforeEach, describe, it, mock } from "node:test";
 
 /** What the fake AsyncStorage holds. */
 const store = new Map<string, string>();
+/** Releases a held read; null when reads answer at once. */
+let releaseRead: (() => void) | null = null;
+let holdReads = false;
 
 // why: AsyncStorage is a native module; a Map stands in for the device store.
 mock.module("@react-native-async-storage/async-storage", {
   defaultExport: {
-    getItem: (key: string) => Promise.resolve(store.get(key) ?? null),
+    getItem: (key: string) => {
+      const value = store.get(key) ?? null;
+      if (!holdReads) return Promise.resolve(value);
+      return new Promise<string | null>((resolve) => {
+        releaseRead = () => resolve(value);
+      });
+    },
     setItem: (key: string, value: string) => {
       store.set(key, value);
       return Promise.resolve();
@@ -277,6 +286,22 @@ describe("createHardwareScanQueue", () => {
     assert.deepEqual(calls, ["A", "B"]);
   });
 
+  it("counts codes waiting and the one being looked up", async () => {
+    const handler = slowHandler();
+    const queue = queueFor(handler.submit);
+    queue.push("A");
+    queue.push("B");
+    await tick();
+    assert.equal(queue.backlog(), 2);
+
+    await handler.finishNext();
+    await tick();
+    assert.equal(queue.backlog(), 1);
+    await handler.finishNext();
+    await tick();
+    assert.equal(queue.backlog(), 0);
+  });
+
   it("drops waiting codes once disposed", async () => {
     let busy = true;
     const calls: string[] = [];
@@ -387,8 +412,26 @@ describe("hardware scanner preference", () => {
     store.clear();
   });
 
-  it("is off until turned on, and stores the choice", async () => {
-    assert.equal(await hw.loadHardwareScannerPreference(), false);
+  // Runs first: the module's one stored read is still to come.
+  it("keeps a choice made while the stored value is still being read", async () => {
+    // Off until the stored value says otherwise.
+    assert.equal(hw.isHardwareScannerEnabled(), false);
+
+    store.set("shelf_hardware_scanner_enabled", "false");
+    holdReads = true;
+    const read = hw.loadHardwareScannerPreference();
+    holdReads = false;
+
+    await hw.setHardwareScannerEnabled(true);
+    releaseRead?.();
+    await read;
+
+    assert.equal(hw.isHardwareScannerEnabled(), true);
+    assert.equal(store.get("shelf_hardware_scanner_enabled"), "true");
+  });
+
+  it("stores each choice and tells subscribers", async () => {
+    await hw.setHardwareScannerEnabled(false);
     assert.equal(hw.isHardwareScannerEnabled(), false);
 
     const seen: boolean[] = [];
@@ -399,7 +442,6 @@ describe("hardware scanner preference", () => {
     unsubscribe();
 
     assert.deepEqual(seen, [true]);
-    assert.equal(hw.isHardwareScannerEnabled(), true);
     assert.equal(store.get("shelf_hardware_scanner_enabled"), "true");
     assert.equal(await hw.loadHardwareScannerPreference(), true);
 
