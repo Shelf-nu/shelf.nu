@@ -170,7 +170,8 @@ test("the main scanner holds frames while a count pad or a View choice card is u
     )
     .replace(/\s+/g, " ");
   assert.match(held, /quantityEditQrId !== null/);
-  assert.match(held, /bookingCountEditId !== null/);
+  assert.match(held, /bookingPadOpen/);
+  assert.match(held, /sourcePrompt !== null/);
   assert.match(
     held,
     /scanResult && !scanResult\.replaceable && action === "view" && !isBookingMode/

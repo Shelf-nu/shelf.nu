@@ -509,6 +509,14 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   const [bookingCountEditId, setBookingCountEditId] = useState<string | null>(
     null
   );
+  /**
+   * The count pad is open only while its row is in the list: a send that
+   * removes the row unmounts the pad, and a leftover id must not keep holding
+   * the camera and the scanner.
+   */
+  const bookingPadOpen =
+    bookingCountEditId !== null &&
+    bookingCheckinItems.some((item) => item.targetId === bookingCountEditId);
   // Synchronous twin of `isBookingSubmitting` for the check-out sends: a
   // second tap on the source sheet's Confirm lands before the state re-render
   // disables it, and the check-out must not go out twice.
@@ -2279,7 +2287,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    */
   const cameraHeld =
     quantityEditQrId !== null ||
-    bookingCountEditId !== null ||
+    bookingPadOpen ||
+    sourcePrompt !== null ||
     Boolean(
       scanResult &&
         !scanResult.replaceable &&
@@ -2358,7 +2367,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     !devScanVisible &&
     !showCustodyPicker &&
     !showLocationPicker &&
-    bookingCountEditId === null &&
+    !bookingPadOpen &&
     quantityEditQrId === null &&
     sourcePrompt === null;
 
@@ -3332,11 +3341,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    */
   const submitBookingCheckout = async (
     batch: SelectionCounts,
+    sent: ScannedItem[],
     sourceLocations?: Record<string, string | null>
   ) => {
-    // The list as it is now: a repeat scan may have counted another unit
-    // while the booking was read or the confirm was open.
-    const sent = latestBookingItemsRef.current;
     if (!bookingId || !currentOrg || sent.length === 0) return;
     const { assetIds, checkouts } = bookingCountRequest(
       "checkout",
@@ -3490,20 +3497,24 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     // A counted pool sends the units scanned; a bare id sends every unit it
     // still has to go out. A pool kept at two or more locations is asked
     // where they come from after the confirm and before the send.
-    const sent = bookingCheckinItems;
-    const { assetIds, checkouts } = bookingCountRequest(
-      "checkout",
-      sent,
-      bookingCtx?.bookedAssets ?? []
-    );
-    const questions = questionsForCheckouts(allQuestions, [
-      ...assetIds.map((assetId) => ({ assetId })),
-      ...checkouts,
-    ]);
-    const send = () =>
-      askSourcesThen(questions, (sourceLocations) =>
-        submitBookingCheckout(batch, sourceLocations)
+    // The questions and the request come from one list, taken when the
+    // operator confirms: a repeat scan during the booking read or the confirm
+    // is in both. Scans wait while the source sheet is open.
+    const send = () => {
+      const sent = latestBookingItemsRef.current;
+      const { assetIds, checkouts } = bookingCountRequest(
+        "checkout",
+        sent,
+        bookingCtx?.bookedAssets ?? []
       );
+      const questions = questionsForCheckouts(allQuestions, [
+        ...assetIds.map((assetId) => ({ assetId })),
+        ...checkouts,
+      ]);
+      askSourcesThen(questions, (sourceLocations) =>
+        submitBookingCheckout(batch, sent, sourceLocations)
+      );
+    };
 
     if (unassignedConfirm) {
       Alert.alert(unassignedConfirm.title, unassignedConfirm.message, [
