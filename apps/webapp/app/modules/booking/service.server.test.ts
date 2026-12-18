@@ -63,6 +63,7 @@ import {
 } from "~/modules/kit/service.server";
 import * as noteService from "~/modules/note/service.server";
 import { sendPush } from "~/modules/push/service.server";
+import { sendNotification } from "~/utils/emitter/send-notification.server";
 import { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
 import { wrapBookingStatusForNote } from "~/utils/markdoc-wrappers";
@@ -95,6 +96,7 @@ import {
   getBookingFlags,
   fulfilModelRequestsAndCheckout,
   checkinBooking,
+  checkinAssets,
   archiveBooking,
   cancelBooking,
   deleteBooking,
@@ -646,6 +648,12 @@ vitest.mock("~/modules/activity-event/service.server", () => ({
 // low-stock.server.test.ts).
 vitest.mock("~/modules/consumption-log/low-stock.server", () => ({
   checkAndNotifyLowStock: vitest.fn().mockResolvedValue(undefined),
+}));
+
+// why: the toast goes out over the server's event emitter; the check-in tests
+// read the message the action builds, not its delivery
+vitest.mock("~/utils/emitter/send-notification.server", () => ({
+  sendNotification: vitest.fn(),
 }));
 
 // why: preventing actual email sending during tests
@@ -19028,8 +19036,9 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
       ],
     });
 
+    // One asset across its two slices, and the 10 units they brought back.
     expect(result).toMatchObject({
-      checkedInAssetCount: 2,
+      checkedInAssetCount: 1,
       checkedInUnitCount: 10,
     });
   });
@@ -21286,6 +21295,7 @@ describe("checkinBooking — qty-tracked auto-default", () => {
         checkedOutQuantity: 3,
       })),
     };
+    // why: the booking the check-in reads holds the pens with 3 of 10 sent.
     //@ts-expect-error missing vitest type
     db.booking.findUniqueOrThrow.mockResolvedValue(partlySent);
     // why: the batched check-in read takes the slices as they left.
@@ -21324,11 +21334,11 @@ describe("checkinBooking — qty-tracked auto-default", () => {
     });
   });
 
-  it("counts the camera and the pens the full check-in brought back when a bare check-in hands over", async () => {
-    expect.assertions(1);
-
-    // 10 pens booked and sent, and a camera. A batch naming both closes the
-    // booking through the full check-in.
+  /**
+   * 10 pens booked and sent, and a camera, both still out. A batch naming
+   * both closes the booking through the full check-in.
+   */
+  function setupCameraAndPens() {
     setupCheckinMocks(ConsumptionType.TWO_WAY);
     const booking = makeBooking(ConsumptionType.TWO_WAY);
     const withCamera = {
@@ -21358,6 +21368,7 @@ describe("checkinBooking — qty-tracked auto-default", () => {
         },
       ],
     };
+    // why: the booking the check-in reads holds a camera beside the pens.
     //@ts-expect-error missing vitest type
     db.booking.findUniqueOrThrow.mockResolvedValue(withCamera);
     // why: the batched check-in read takes the slices as they left.
@@ -21386,6 +21397,47 @@ describe("checkinBooking — qty-tracked auto-default", () => {
         status: AssetStatus.CHECKED_OUT,
       },
     ]);
+  }
+
+  /**
+   * Makes the completion check read the pens as still out after this batch:
+   * their slice left with the booking and no units are logged back on it.
+   */
+  function keepPensOutAfterTheBatch() {
+    const findMany = db.bookingAsset.findMany as ReturnType<typeof vitest.fn>;
+    const previous = findMany.getMockImplementation() as
+      | ((args: unknown) => Promise<unknown>)
+      | undefined;
+    // why: the completion check reads every slice of the booking by
+    // `bookingId` alone; the other reads keep the answers they had.
+    findMany.mockImplementation(
+      (args: { where?: { bookingId?: unknown; assetId?: unknown } }) => {
+        if (
+          typeof args?.where?.bookingId === "string" &&
+          args.where.assetId === undefined
+        ) {
+          return Promise.resolve([
+            {
+              id: "ba-pens-standalone",
+              assetId: mockQtyAssetId,
+              quantity: 10,
+              assetKitId: null,
+              checkedOutAt: new Date("2026-01-01T10:00:00.000Z"),
+              checkedInAt: null,
+              checkedOutQuantity: 10,
+              asset: { id: mockQtyAssetId, type: AssetType.QUANTITY_TRACKED },
+            },
+          ]);
+        }
+        return previous ? previous(args) : Promise.resolve([]);
+      }
+    );
+  }
+
+  it("counts the camera and the pens the full check-in brought back when a bare check-in hands over", async () => {
+    expect.assertions(1);
+
+    setupCameraAndPens();
 
     // The camera is named twice, once by its slice and once without one.
     const result = await partialCheckinBooking({
@@ -21397,10 +21449,123 @@ describe("checkinBooking — qty-tracked auto-default", () => {
       assetIds: [mockQtyAssetId],
     });
 
-    // One camera and 10 pens came back.
+    // One camera and 10 pens came back: two assets, the camera once.
     expect(result).toMatchObject({
       isComplete: true,
+      checkedInAssetCount: 2,
       checkedInUnitCount: 11,
+    });
+  });
+
+  it("counts an item and the pool units of a batch that leaves pens outstanding", async () => {
+    expect.assertions(1);
+
+    setupCameraAndPens();
+    keepPensOutAfterTheBatch();
+
+    // The camera and 5 of the 10 pens come back; 5 pens are still out.
+    const result = await partialCheckinBooking({
+      ...baseParams,
+      checkins: [
+        { assetId: "asset-camera", bookingAssetId: "ba-camera" },
+        {
+          assetId: mockQtyAssetId,
+          bookingAssetId: "ba-pens-standalone",
+          returned: 5,
+        },
+      ],
+    });
+
+    expect(result).toMatchObject({
+      isComplete: false,
+      checkedInAssetCount: 2,
+      checkedInUnitCount: 6,
+    });
+  });
+
+  describe("checkinAssets: the messages name what the service checked in", () => {
+    /** The action's request; only its headers are read, for client hints. */
+    const request = new Request("https://example.com/bookings/booking-c1");
+    const authSession = {
+      userId: "user-1",
+      email: "zz-test@example.com",
+      accessToken: "test-access-token",
+      refreshToken: "test-refresh-token",
+      expiresIn: 3600,
+      expiresAt: 0,
+    };
+
+    /**
+     * Submits the check-in form with the given fields and reads the toast the
+     * action sent and the message it returned.
+     */
+    async function submit(fields: Record<string, string>) {
+      const formData = new FormData();
+      for (const [key, value] of Object.entries(fields)) {
+        formData.append(key, value);
+      }
+      formData.append("returnJson", "true");
+
+      const response = await checkinAssets({
+        formData,
+        request,
+        bookingId: mockBookingId,
+        organizationId: "org-1",
+        userId: "user-1",
+        authSession,
+        provenance: { surface: "web", method: "selected" },
+      });
+
+      const toast = (sendNotification as ReturnType<typeof vitest.fn>).mock
+        .calls[0]?.[0] as { message: string } | undefined;
+      return {
+        toast: toast?.message,
+        returned: (response as { message?: string }).message,
+      };
+    }
+
+    it("counts assets and units when the batch completes the booking", async () => {
+      expect.assertions(2);
+
+      setupCameraAndPens();
+
+      // The form lists the camera twice and the pens once; the service
+      // brings back one camera and 10 pens.
+      const { toast, returned } = await submit({
+        checkins: JSON.stringify([
+          { assetId: "asset-camera", bookingAssetId: "ba-camera" },
+          { assetId: "asset-camera" },
+        ]),
+        "assetIds[0]": mockQtyAssetId,
+      });
+
+      expect(toast).toBe(
+        "Successfully checked in 2 assets (11 units) and completed the booking."
+      );
+      expect(returned).toBe("Successfully checked in 2 assets (11 units)");
+    });
+
+    it("counts assets and units when the batch leaves something out", async () => {
+      expect.assertions(2);
+
+      setupCameraAndPens();
+      keepPensOutAfterTheBatch();
+
+      const { toast, returned } = await submit({
+        checkins: JSON.stringify([
+          { assetId: "asset-camera", bookingAssetId: "ba-camera" },
+          {
+            assetId: mockQtyAssetId,
+            bookingAssetId: "ba-pens-standalone",
+            returned: 5,
+          },
+        ]),
+      });
+
+      expect(toast).toBe(
+        "Successfully checked in 2 assets (6 units) from booking."
+      );
+      expect(returned).toBe("Successfully checked in 2 assets (6 units)");
     });
   });
 

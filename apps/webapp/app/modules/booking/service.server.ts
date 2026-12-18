@@ -7369,8 +7369,9 @@ export async function checkinBooking(
  * Checks a booking in and reports what it brought back, for callers that say
  * how much came back.
  *
- * @returns The updated booking; the individual assets this check-in brought
- * back, each once; and every pool unit it returned, consumed, lost or damaged.
+ * @returns The updated booking; the assets this check-in brought back, each
+ * once (items, and pools that resolved at least one unit); the individual
+ * assets among them; and every pool unit it returned, consumed, lost or damaged.
  * A slice resolves only the units it sent out, so the pool count can be less
  * than the units booked.
  */
@@ -8692,20 +8693,25 @@ async function checkinBookingAndCountUnits({
       context: "booking check-in",
     });
 
+    /** The individual assets this check-in brought back, each once. */
+    const individualAssetIdsCheckedIn = new Set(
+      checkedInBookingAssets
+        .filter((ba) => ba.asset.type === AssetType.INDIVIDUAL)
+        .map((ba) => ba.asset.id)
+    );
+    /** The pools that resolved at least one unit here. */
+    const qtySummariesWithUnits = qtySummariesRef.value.filter(
+      (summary) => sumDisposition(summary) > 0
+    );
+
     return {
       booking: updatedBooking,
-      individualAssetsCheckedIn: new Set(
-        checkedInBookingAssets
-          .filter((ba) => ba.asset.type === AssetType.INDIVIDUAL)
-          .map((ba) => ba.asset.id)
-      ).size,
-      qtyUnitsCheckedIn: qtySummariesRef.value.reduce(
-        (sum, summary) =>
-          sum +
-          summary.returned +
-          summary.consumed +
-          summary.lost +
-          summary.damaged,
+      assetsCheckedIn:
+        individualAssetIdsCheckedIn.size +
+        new Set(qtySummariesWithUnits.map((summary) => summary.assetId)).size,
+      individualAssetsCheckedIn: individualAssetIdsCheckedIn.size,
+      qtyUnitsCheckedIn: qtySummariesWithUnits.reduce(
+        (sum, summary) => sum + sumDisposition(summary),
         0
       ),
     };
@@ -9388,6 +9394,16 @@ export async function partialCheckinBooking({
       });
     }
 
+    /**
+     * The assets this batch names, each once. A pool can arrive once per slice
+     * it returns on, and an item once by its slice and once without one.
+     */
+    const batchAssetIds = new Set(effectiveAssetIds);
+    /** Each individual asset in the batch is one unit checked in. */
+    const individualUnitCount = [...batchAssetIds].filter(
+      (assetId) => assetTypeById.get(assetId) !== AssetType.QUANTITY_TRACKED
+    ).length;
+
     // Early exit: if this batch returns every asset still out on THIS booking,
     // run a complete check-in instead of recording another partial one.
     //
@@ -9412,11 +9428,6 @@ export async function partialCheckinBooking({
     // Only safe when no qty dispositions are in play, because per-asset qty
     // work needs to run in this function's transaction (so we don't split
     // consumption-log writes across two services).
-    /** Each individual asset in the batch is one unit checked in. */
-    const individualUnitCount = effectiveAssetIds.filter(
-      (assetId) => assetTypeById.get(assetId) !== AssetType.QUANTITY_TRACKED
-    ).length;
-
     if (!hasQuantityDispositions) {
       const [checkinSessions, checkoutSessions] = await Promise.all([
         db.partialBookingCheckin.findMany({
@@ -9475,6 +9486,7 @@ export async function partialCheckinBooking({
         // itself, and writes each returned asset's line once it commits.
         const {
           booking: completedBooking,
+          assetsCheckedIn,
           individualAssetsCheckedIn,
           qtyUnitsCheckedIn,
         } = await checkinBookingAndCountUnits({
@@ -9491,9 +9503,11 @@ export async function partialCheckinBooking({
           completesPartialCheckin: true,
         });
 
+        // Both counts come from what the full check-in brought back: an item
+        // the batch names that never left is in neither.
         return {
           booking: completedBooking,
-          checkedInAssetCount: effectiveAssetIds.length,
+          checkedInAssetCount: assetsCheckedIn,
           checkedInUnitCount: individualAssetsCheckedIn + qtyUnitsCheckedIn,
           remainingAssetCount: 0,
           isComplete: true,
@@ -11037,18 +11051,13 @@ export async function partialCheckinBooking({
     const checkedInUnitCount =
       individualUnitCount +
       txResult.qtySummaries.reduce(
-        (sum, summary) =>
-          sum +
-          summary.returned +
-          summary.consumed +
-          summary.lost +
-          summary.damaged,
+        (sum, summary) => sum + sumDisposition(summary),
         0
       );
 
     return {
       booking: txResult.booking,
-      checkedInAssetCount: effectiveAssetIds.length,
+      checkedInAssetCount: batchAssetIds.size,
       checkedInUnitCount,
       remainingAssetCount,
       isComplete: txResult.isComplete,
