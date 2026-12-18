@@ -148,6 +148,8 @@ import { CONTROL_ROW_GAP, SCAN_FRAME_SIZE } from "@/lib/scanner-geometry";
 import { useScannerGestures } from "@/hooks/use-scanner-gestures";
 import { useScanProcessing } from "@/hooks/use-scan-processing";
 import { useCameraScanHandler } from "@/hooks/use-camera-scan-handler";
+import { useHardwareScannerEnabled } from "@/hooks/use-hardware-scanner";
+import { HardwareScanInput } from "@/components/scanner/hardware-scan-input";
 import { ScanFrame } from "@/components/scanner/scan-frame";
 import { ScanResultCard } from "@/components/scanner/scan-result-card";
 import type { IoniconName } from "@/components/scanner/scan-result-card";
@@ -649,6 +651,16 @@ function ScannerContent({ booking }: ScannerScreenProps) {
 
   // Wire up the ref so inactivity timeout can call setIsPaused
   setIsPausedRef.current = scanProcessing.setIsPaused;
+
+  // Hardware scanner mode starts with the camera paused: the scanner is the
+  // input, and a camera aimed at the same label would read it a second time.
+  // A tap on the paused overlay still brings the camera back.
+  const hardwareScanner = useHardwareScannerEnabled();
+  const [pausedForHardware, setPausedForHardware] = useState(false);
+  if (hardwareScanner !== pausedForHardware) {
+    setPausedForHardware(hardwareScanner);
+    scanProcessing.setIsPaused(hardwareScanner);
+  }
 
   // Inactivity auto-pause (shared hook)
   const { resetTimer: resetInactivityTimer } = useInactivityTimer({
@@ -2006,6 +2018,20 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     Boolean(scanResult && action === "view" && !isBookingMode)
   );
 
+  /**
+   * A hardware scan. Each trigger press is deliberate, so the camera's
+   * same-code memory is cleared first: pressing the trigger on the same label
+   * again gets an answer instead of silence. Double sends are dropped by the
+   * input's queue.
+   */
+  const handleHardwareScan = useCallback(
+    (code: string) => {
+      lastScanRef.current = "";
+      return handleBarCodeScanned({ data: code });
+    },
+    [handleBarCodeScanned, lastScanRef]
+  );
+
   // ── Batch Actions ──────────────────────────────────
 
   const removeItem = (qrId: string) => {
@@ -3267,8 +3293,24 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     </View>
   );
 
+  /** Hardware scans are taken while nothing else is asking for input. */
+  const hardwareScanActive =
+    isFocused &&
+    !devScanVisible &&
+    !showCustodyPicker &&
+    !showLocationPicker &&
+    qtyPrompt === null &&
+    quantityEditQrId === null &&
+    sourcePrompt === null;
+
   return (
     <View style={styles.container}>
+      {hardwareScanner && (
+        <HardwareScanInput
+          active={hardwareScanActive}
+          onScan={handleHardwareScan}
+        />
+      )}
       {isFocused && !isPaused && (
         <CameraView
           style={StyleSheet.absoluteFill}
@@ -3290,7 +3332,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
           style={styles.pausedOverlay}
           onPress={togglePause}
           activeOpacity={0.9}
-          accessibilityLabel="Camera paused. Tap to resume scanning"
+          accessibilityLabel={
+            hardwareScanner
+              ? "Ready for your scanner. Tap to use the camera"
+              : "Camera paused. Tap to resume scanning"
+          }
           accessibilityRole="button"
         >
           <Ionicons
@@ -3298,9 +3344,13 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             size={64}
             color="rgba(255,255,255,0.8)"
           />
-          <Text style={styles.pausedTitle}>Camera Paused</Text>
+          <Text style={styles.pausedTitle}>
+            {hardwareScanner ? "Ready for your scanner" : "Camera Paused"}
+          </Text>
           <Text style={styles.pausedSubtitle}>
-            Tap anywhere to resume scanning
+            {hardwareScanner
+              ? "Tap anywhere to use the camera"
+              : "Tap anywhere to resume scanning"}
           </Text>
         </TouchableOpacity>
       )}
@@ -3689,6 +3739,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               }
               unitOfMeasure={qtyPrompt.item.unitOfMeasure ?? null}
               confirmLabel={qtyPrompt.editing ? "Update" : "Add"}
+              // With a hardware scanner, the next trigger press must not
+              // type the label into the units field.
+              focusOnOpen={qtyPrompt.editing || !hardwareScanner}
               onSubmit={handleQtyPromptSubmit}
               onClose={() => setQtyPrompt(null)}
             />

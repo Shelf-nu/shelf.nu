@@ -58,6 +58,8 @@ import { endScan, tryBeginScan } from "@/lib/scan-lock";
 import { useAuditInit } from "@/hooks/use-audit-init";
 import { useScanQueue } from "@/hooks/use-scan-queue";
 import { useCameraScanHandler } from "@/hooks/use-camera-scan-handler";
+import { useHardwareScannerEnabled } from "@/hooks/use-hardware-scanner";
+import { HardwareScanInput } from "@/components/scanner/hardware-scan-input";
 import {
   useToastNotification,
   type ScanResult,
@@ -166,6 +168,15 @@ function AuditScannerContent() {
   const [torchEnabled, setTorchEnabled] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
+
+  // Hardware scanner mode starts with the camera paused: the scanner is the
+  // input, and a camera aimed at the same label would read it a second time.
+  const hardwareScanner = useHardwareScannerEnabled();
+  const [pausedForHardware, setPausedForHardware] = useState(false);
+  if (hardwareScanner !== pausedForHardware) {
+    setPausedForHardware(hardwareScanner);
+    setIsPaused(hardwareScanner);
+  }
   const isProcessingRef = useRef(false);
 
   // The count sheet for a quantity-tracked asset: open on its first scan
@@ -1239,6 +1250,19 @@ function AuditScannerContent() {
   /** The camera's frame callback; the handler's processing lock drops frames during a lookup. */
   const handleCameraScan = useCameraScanHandler(handleBarCodeScanned, false);
 
+  /**
+   * A hardware scan. Each trigger press is deliberate, so the camera's
+   * same-code memory is cleared first: pressing the trigger on the same label
+   * again gets an answer instead of silence.
+   */
+  const handleHardwareScan = useCallback(
+    (code: string) => {
+      lastScanRef.current = "";
+      return handleBarCodeScanned({ data: code });
+    },
+    [handleBarCodeScanned, lastScanRef]
+  );
+
   // ── Complete audit ───────────────────────────────────
 
   // Performs the actual completion request + cleanup. Extracted so it can be
@@ -1620,7 +1644,11 @@ function AuditScannerContent() {
           style={styles.pausedOverlay}
           onPress={togglePause}
           activeOpacity={0.9}
-          accessibilityLabel="Camera paused. Tap to resume"
+          accessibilityLabel={
+            hardwareScanner
+              ? "Ready for your scanner. Tap to use the camera"
+              : "Camera paused. Tap to resume"
+          }
           accessibilityRole="button"
         >
           <Ionicons
@@ -1628,8 +1656,12 @@ function AuditScannerContent() {
             size={64}
             color="rgba(255,255,255,0.8)"
           />
-          <Text style={styles.pausedTitle}>Camera Paused</Text>
-          <Text style={styles.pausedSubtitle}>Tap to resume</Text>
+          <Text style={styles.pausedTitle}>
+            {hardwareScanner ? "Ready for your scanner" : "Camera Paused"}
+          </Text>
+          <Text style={styles.pausedSubtitle}>
+            {hardwareScanner ? "Tap to use the camera" : "Tap to resume"}
+          </Text>
         </TouchableOpacity>
       )}
 
@@ -1957,11 +1989,25 @@ function AuditScannerContent() {
     </View>
   );
 
+  /** Hardware scans are taken while nothing else is asking for input. */
+  const hardwareScanActive =
+    isFocused &&
+    !devScanVisible &&
+    countRequest === null &&
+    !showCompleteSheet &&
+    !evidenceModalVisible;
+
   return (
     <View
       style={[styles.container, sideBySide && styles.containerBeside]}
       onLayout={onScreenLayout}
     >
+      {hardwareScanner && (
+        <HardwareScanInput
+          active={hardwareScanActive}
+          onScan={handleHardwareScan}
+        />
+      )}
       {/* One element tree in both layouts, so switching between them
           restyles the camera instead of remounting it. */}
       <View
@@ -2002,6 +2048,9 @@ function AuditScannerContent() {
         defaultValue={countRequest ? countSheetDefault(countRequest) : null}
         unitOfMeasure={countRequest?.unitOfMeasure}
         confirmLabel={countRequest?.mode === "recount" ? "Update" : "Record"}
+        // A scan opened the sheet: with a hardware scanner, the next trigger
+        // press must not type the label into the count field.
+        focusOnOpen={!hardwareScanner}
         onSubmit={handleCountSubmit}
         onClose={handleCountClose}
       />
