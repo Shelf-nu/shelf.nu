@@ -90,25 +90,31 @@ If the value is anything unexpected, treat it as `report`.
   status/`shouldBeCaptured` for user-input validation).
 - **Validate** (targeted). Webapp: `pnpm --filter @shelf/webapp test -- --run <file>`
   and `pnpm exec eslint <files>`. Companion: `pnpm --filter @shelf/companion test`
-  and `pnpm exec eslint <files>`. In **active** mode the commit hook runs the
+  and `pnpm --filter @shelf/companion exec eslint <paths under apps/companion/>`
+  (its flat config lives in `apps/companion/`, which a root `eslint` run does
+  not find). In **active** mode the commit hook runs the
   full typecheck, so don't run a standalone one (it's heavy). In **report** mode
   there is no commit and thus no hook typecheck — so either run
   `pnpm turbo typecheck`, or explicitly record in your structured result that
   typecheck was NOT run for the proposed diff.
 - **`active` mode only:**
-  - Dedup first. For a `SHELF-*` issue:
-    `gh pr list --state open --search "<issue short id>"`; if a PR already
-    references this issue, DECLINE (`PR already open`). For a dedicated
-    instance, search by the culprit file instead, never by the issue id.
+  - Dedup first: `gh pr list --state open --label sentry-autofix --search
+"<key>"`, where the key is the issue short id for a `SHELF-*` issue and,
+    for a dedicated instance, its numeric Sentry issue id (the number in its
+    `sentry.io/issues/<number>` URL, which carries no customer name). If a PR
+    already has the key, DECLINE (`PR already open`).
   - Branch from the freshly-fetched base:
     `git checkout -B fix/sentry-<id-slug> origin/main` (step 2 already fetched).
   - Commit (Conventional Commits; body wrapped ≤100 cols; **no Claude/co-author
     trailers**, a repo rule). For a `SHELF-*` issue, end the body with
     `Fixes <issue short id>`. For a dedicated instance, add no `Fixes` line:
-    the triage resolves that issue itself once the PR merges.
+    the triage resolves that issue itself once the PR merges, and finds the PR
+    by the `Sentry issue <numeric id>` line in its body.
   - `git push -u origin <branch>` then
     `gh pr create --draft --label sentry-autofix --title "<conventional title>"
---body "<body>"`. Body = Sentry issue link, root cause, the fix, the test,
+--body "<body>"`. Body = the Sentry issue link (`SHELF-*` issues) or the
+    line `Sentry issue <numeric id>` (dedicated instances), root cause, the
+    fix, the test,
     and a final line: `🤖 Autonomous fix from Sentry triage — review carefully.`
   - One PR per issue. Never merge. Never push to `main`. Never widen scope.
 

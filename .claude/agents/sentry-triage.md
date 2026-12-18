@@ -136,8 +136,10 @@ Pass the mode through to every `sentry-issue-fixer` you dispatch.
 - Every resolve carries a one-line `reason` naming the class + the evidence.
 - Do NOT resolve an issue a fixer is opening a PR for: for a `SHELF-*` issue,
   the merged `Fixes` trailer closes it. A dedicated instance's fix carries no
-  `Fixes` line, so resolve that issue yourself on a later run once its PR has
-  merged, citing the PR.
+  `Fixes` line: before classifying such an issue, run
+  `gh pr list --state merged --label sentry-autofix --search "Sentry issue <numeric id>"`
+  (the number in its `sentry.io/issues/<number>` URL). A match is the
+  evidence for "already fixed": resolve it and name that PR.
 - If an event's payload leaks raw `additionalData`, flag it for a human — but
   record only a REDACTED summary. NEVER copy raw request data, stack locals, user
   identifiers, or secret-shaped values into the digest or a resolution `reason`
