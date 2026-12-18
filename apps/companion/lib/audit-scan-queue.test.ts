@@ -15,6 +15,7 @@ import {
   countExpectation,
   countSheetDefault,
   countWasRefused,
+  countedScanToast,
   countFieldsFromScan,
   countTargetFor,
   drainScanQueue,
@@ -452,6 +453,37 @@ describe("recountAnswerToast", () => {
     assert.equal(
       recountAnswerToast({ ...pending, isExpected: false }, 12)?.subtitle,
       "Count updated · 12"
+    );
+  });
+
+  it("stays quiet when a scan's own count was stored as sent", () => {
+    assert.equal(recountAnswerToast({ ...pending, fromScan: true }, 12), null);
+  });
+
+  it("still reports a scan's count the audit did not keep", () => {
+    assert.equal(
+      recountAnswerToast({ ...pending, fromScan: true }, 11)?.subtitle,
+      "Count not saved: the audit kept 11"
+    );
+  });
+});
+
+describe("countedScanToast", () => {
+  it("names the expected units for a listed pool", () => {
+    assert.equal(
+      countedScanToast(8, { isExpected: true, expectedQuantity: 10 }),
+      "Counted 8 of 10"
+    );
+  });
+
+  it("leaves them out when nothing is expected or the pool is unlisted", () => {
+    assert.equal(
+      countedScanToast(3, { isExpected: true, expectedQuantity: 0 }),
+      "Counted 3"
+    );
+    assert.equal(
+      countedScanToast(3, { isExpected: false, expectedQuantity: 50 }),
+      "Counted 3"
     );
   });
 });

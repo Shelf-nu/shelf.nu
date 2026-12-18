@@ -231,7 +231,7 @@ export const countSheetDefault = countPromptDefault;
 
 /** What a scan of an asset in an audit leads to. */
 export type AuditScanDecision =
-  /** A listed quantity-tracked asset scanned again: correct its count. */
+  /** A quantity-tracked asset scanned again: its count goes up by 1. */
   | {
       kind: "recount";
       expectedQuantity: number;
@@ -239,7 +239,7 @@ export type AuditScanDecision =
       isExpected: boolean;
       unitOfMeasure: string | null;
     }
-  /** A quantity-tracked asset scanned for the first time: ask for a count. */
+  /** A quantity-tracked asset scanned for the first time: it counts 1. */
   | {
       kind: "first";
       expectedQuantity: number;
@@ -305,6 +305,22 @@ export function auditScanDecision({
 }
 
 /**
+ * The toast line for a counted scan: "Counted 8 of 10" for an asset on the
+ * list with units expected, "Counted 8" otherwise (nothing to fall short of).
+ *
+ * @param foundQuantity - The count after the scan.
+ * @param prompt - Whether the asset is on the list, and its expected units.
+ */
+export function countedScanToast(
+  foundQuantity: number,
+  prompt: { isExpected: boolean; expectedQuantity: number }
+): string {
+  return countExpectation(prompt) === "expected"
+    ? `Counted ${foundQuantity} of ${prompt.expectedQuantity}`
+    : `Counted ${foundQuantity}`;
+}
+
+/**
  * The queue entry for a recount: marked `recount` so crash recovery replays it
  * even though the server already has the scan (see `entriesToResync`).
  */
@@ -321,10 +337,15 @@ export function recountQueueEntry(args: {
 /** A recount the auditor confirmed, waiting for the server's answer. */
 export type PendingRecount = {
   assetTitle: string;
-  /** The count the auditor typed. */
+  /** The count the auditor typed, or the count a repeat scan made. */
   entered: number;
   expectedQuantity: number;
   isExpected: boolean;
+  /**
+   * True when a repeat scan made the count: the scan already said
+   * "Counted 8 of 10", so only a count the server did not keep is reported.
+   */
+  fromScan?: boolean;
 };
 
 /**
@@ -343,6 +364,7 @@ export function recountAnswerToast(
 ): { type: "found" | "error"; title: string; subtitle: string } | null {
   if (storedCount === undefined) return null;
   const title = pending.assetTitle;
+  if (storedCount === pending.entered && pending.fromScan) return null;
   if (storedCount === pending.entered) {
     return {
       type: "found",
