@@ -14,7 +14,7 @@ import {
   isStandalonePoolSlice,
   selectPoolSourceCell,
 } from "~/modules/booking/sources/pool-source-cell";
-import { BookingSourceCell } from "./booking-source-cell";
+import { BookingSourceCell, splitSourceLines } from "./booking-source-cell";
 
 // why: LocationBadge needs the `_layout` route loader (roles) and the location
 // tree API, neither mounted here; a double that records the location it was
@@ -126,14 +126,37 @@ describe("BookingSourceCell", () => {
     expect(screen.getByText("Unplaced")).toBeInTheDocument();
   });
 
-  it("renders a split as one wrapping summary line", () => {
+  it("puts two sources on a line each, never wrapping", () => {
     render(<BookingSourceCell cell={{ parts: [WAREHOUSE, UNPLACED] }} />);
 
+    // The full summary stays the button's name, whatever the lines show.
     const trigger = screen.getByRole("button", {
       name: "Demo Warehouse 8 · Unplaced 7",
     });
     expect(trigger).toHaveAttribute("type", "button");
-    expect(trigger.className).toMatch(/whitespace-normal/);
+    const lines = [...trigger.children].map((line) => line.textContent);
+    expect(lines).toEqual(["Demo Warehouse 8", "Unplaced 7"]);
+    for (const text of trigger.querySelectorAll("span.truncate")) {
+      expect(text.className).toMatch(/whitespace-nowrap/);
+    }
+  });
+
+  it("folds three or more sources into the first one and +N more", () => {
+    const studio = part({
+      key: "LOCATION:loc-b",
+      locationId: "loc-b",
+      label: "Demo Studio",
+      planned: 4,
+    });
+    render(
+      <BookingSourceCell cell={{ parts: [studio, WAREHOUSE, UNPLACED] }} />
+    );
+
+    const trigger = screen.getByRole("button", {
+      name: "Demo Studio 4 · Demo Warehouse 8 · Unplaced 7",
+    });
+    const lines = [...trigger.children].map((line) => line.textContent);
+    expect(lines).toEqual(["Demo Studio 4", "+2 more"]);
   });
 
   it("lists planned and out units per source in the split tooltip", async () => {
@@ -162,15 +185,39 @@ describe("BookingSourceCell", () => {
     expect(trigger.getAttribute("aria-describedby")).toBe(tooltip.id);
   });
 
-  it("flags a short source by name", () => {
+  it("flags a short source on its own line and names it for screen readers", () => {
     render(
       <BookingSourceCell
         cell={{ parts: [{ ...WAREHOUSE, short: true }, UNPLACED] }}
       />
     );
 
-    expect(screen.getByText("Short at Demo Warehouse")).toBeInTheDocument();
-    expect(screen.queryByText("Short at Unplaced")).not.toBeInTheDocument();
+    const trigger = screen.getByRole("button", {
+      name: "Demo Warehouse 8 · Unplaced 7. Short at Demo Warehouse",
+    });
+    const lines = [...trigger.children].map((line) => line.textContent);
+    expect(lines).toEqual(["Demo Warehouse 8Short", "Unplaced 7"]);
+    // No third line: the warning sits on the short source's line.
+    expect(
+      screen.queryByText("Short at Demo Warehouse")
+    ).not.toBeInTheDocument();
+  });
+
+  it("flags the +N more line when a folded source is short", () => {
+    const studio = part({
+      key: "LOCATION:loc-b",
+      locationId: "loc-b",
+      label: "Demo Studio",
+      planned: 4,
+    });
+    expect(
+      splitSourceLines([studio, WAREHOUSE, { ...UNPLACED, short: true }]).map(
+        (line) => [line.text, line.short]
+      )
+    ).toEqual([
+      ["Demo Studio 4", false],
+      ["+2 more", true],
+    ]);
   });
 
   it("flags a short single source too", () => {

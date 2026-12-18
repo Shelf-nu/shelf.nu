@@ -758,9 +758,11 @@ function standaloneSlice(ctx: CallContext, sliceId: string) {
  * cannot move them. For a slice with nothing out or returned this is its
  * whole quantity.
  *
- * An active booking's change is admitted: at every source that gains units,
- * the booking's whole remaining reservation must fit the free units over the
- * window. A draft is not admitted (it holds nothing).
+ * The change is admitted on a draft and an active booking alike: at every
+ * source that gains units, the booking's whole remaining reservation must
+ * fit the free units over the window. A draft holds nothing yet, but a split
+ * typed by hand that does not fit is a mistake now, and would only be
+ * refused later at reserve.
  *
  * @param tx - The caller's transaction; the caller holds the booking lock
  * @param args.sliceId - The slice
@@ -860,29 +862,22 @@ export async function setManualSources(
   }
   slice.mode = "MANUAL";
 
-  if (!ctx.isDraft) {
-    const after = ownHoldBySource(group);
-    const otherHolds = ownHoldBySource(group, slice.id);
-    const refused: RefusalEntry[] = [];
-    for (const s of group.free) {
-      const key = sourceKey(s);
-      const held = after.get(key) ?? 0;
-      if (held > (before.get(key) ?? 0) && held > s.free) {
-        refused.push({
-          kind: s.kind,
-          locationId: s.locationId,
-          free: s.free - (otherHolds.get(key) ?? 0),
-        });
-      }
+  const after = ownHoldBySource(group);
+  const otherHolds = ownHoldBySource(group, slice.id);
+  const refused: RefusalEntry[] = [];
+  for (const s of group.free) {
+    const key = sourceKey(s);
+    const held = after.get(key) ?? 0;
+    if (held > (before.get(key) ?? 0) && held > s.free) {
+      refused.push({
+        kind: s.kind,
+        locationId: s.locationId,
+        free: s.free - (otherHolds.get(key) ?? 0),
+      });
     }
-    if (refused.length > 0) {
-      throw await buildSourceRefusal(
-        tx,
-        args.organizationId,
-        group.key,
-        refused
-      );
-    }
+  }
+  if (refused.length > 0) {
+    throw await buildSourceRefusal(tx, args.organizationId, group.key, refused);
   }
 
   reallocateConflictingAutoSlices(ctx.session, new Set([slice.id]));

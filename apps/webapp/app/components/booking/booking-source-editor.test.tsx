@@ -15,7 +15,10 @@ import {
 } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import type { SourceEditorData } from "~/modules/booking/sources/source-editor";
+import {
+  checkSplit,
+  type SourceEditorData,
+} from "~/modules/booking/sources/source-editor";
 import {
   BookingSourceEditor,
   useSourceSplit,
@@ -75,9 +78,19 @@ function renderEditor(overrides: Partial<BookingSourceEditorProps> = {}) {
     error: null,
     disabled: false,
     unitLabel: "units",
+    unplacedTo: null,
     ...overrides,
   };
-  render(<BookingSourceEditor {...props} />);
+  // The live check is the real one, fed the props this case renders.
+  const check =
+    overrides.check ??
+    checkSplit({
+      editor,
+      values: props.values,
+      required: props.required,
+      unitLabel: props.unitLabel,
+    });
+  render(<BookingSourceEditor {...props} check={check} />);
   return props;
 }
 
@@ -115,7 +128,9 @@ describe("BookingSourceEditor", () => {
 
     expect(
       screen.getByText(/Free counts loose units only/i).textContent
-    ).toMatch(/include the units this booking already plans from each place/i);
+    ).toMatch(
+      /include the units this booking already plans from each location/i
+    );
   });
 
   it("reports each change with the source key", () => {
@@ -201,7 +216,39 @@ describe("BookingSourceEditor", () => {
       },
     });
 
-    expect(screen.getByText("11 of 15 units placed")).toBeInTheDocument();
+    // 11 typed against 15 needed: the gap is named live, in red.
+    expect(
+      screen.getByText("4 units still to assign: the sources must add up to 15")
+    ).toBeInTheDocument();
+  });
+
+  it("shows the running total once the edited split adds up", () => {
+    renderEditor({
+      edited: true,
+      values: {
+        "LOCATION:loc-1": "10",
+        "LOCATION:loc-2": "0",
+        "UNPLACED:": "5",
+      },
+    });
+
+    expect(screen.getByText("15 of 15 units placed")).toBeInTheDocument();
+  });
+
+  it("says when Unplaced was moved to keep the total", () => {
+    renderEditor({
+      edited: true,
+      unplacedTo: 5,
+      values: {
+        "LOCATION:loc-1": "10",
+        "LOCATION:loc-2": "0",
+        "UNPLACED:": "5",
+      },
+    });
+
+    expect(
+      screen.getByText("Unplaced set to 5 to keep 15 units.")
+    ).toBeInTheDocument();
   });
 });
 

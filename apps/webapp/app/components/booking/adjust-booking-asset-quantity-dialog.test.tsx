@@ -26,6 +26,7 @@
 import type React from "react";
 import type { ReactNode } from "react";
 import { render, screen, fireEvent } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { accessFor } from "@helpers/role-access";
@@ -432,7 +433,10 @@ describe("AdjustBookingAssetQuantityDialog", () => {
   });
 
   describe("From section", () => {
-    /** A RESERVED slice of 15: 8 at the warehouse, 7 unplaced. */
+    /**
+     * A RESERVED slice of 15: 8 at the warehouse, 7 unplaced, with 20 free
+     * at each, so a split is only refused when a test means it to be.
+     */
     function editorData(
       overrides: Partial<SourceEditorData> = {}
     ): SourceEditorData {
@@ -446,7 +450,7 @@ describe("AdjustBookingAssetQuantityDialog", () => {
             label: "Demo Warehouse",
             pending: 8,
             out: 0,
-            free: 10,
+            free: 20,
           },
           {
             key: "UNPLACED:",
@@ -454,7 +458,7 @@ describe("AdjustBookingAssetQuantityDialog", () => {
             label: "Unplaced",
             pending: 7,
             out: 0,
-            free: 9,
+            free: 20,
           },
         ],
         unassignedPending: 0,
@@ -545,8 +549,8 @@ describe("AdjustBookingAssetQuantityDialog", () => {
 
       expect(screen.getByLabelText("Demo Warehouse")).toHaveValue(8);
       expect(screen.getByLabelText("Unplaced")).toHaveValue(7);
-      expect(screen.getByText("10 free")).toBeInTheDocument();
-      expect(screen.getByText("9 free")).toBeInTheDocument();
+      // Both sources have 20 free in this fixture.
+      expect(screen.getAllByText("20 free")).toHaveLength(2);
       expect(
         screen.getByText(/Free counts loose units only/i)
       ).toBeInTheDocument();
@@ -592,18 +596,98 @@ describe("AdjustBookingAssetQuantityDialog", () => {
       });
     });
 
-    it("refuses a split that does not add up to the quantity, before sending", () => {
+    it("names the gap as the split is typed and keeps Save off until it adds up", () => {
       const editor = editorData();
       render(dialog(editor));
 
+      // Editing Unplaced itself never rebalances, so the gap stays.
       fireEvent.change(screen.getByLabelText("Unplaced"), {
         target: { value: "1" },
       });
-      fireEvent.click(screen.getByRole("button", { name: /^Save$/ }));
 
+      expect(
+        screen.getByText(
+          "6 units still to assign: the sources must add up to 15"
+        )
+      ).toBeInTheDocument();
+      const save = screen.getByRole("button", { name: /^Save$/ });
+      expect(save).toBeDisabled();
+      fireEvent.click(save);
       expect(mockSubmit).not.toHaveBeenCalled();
-      expect(screen.getByRole("alert")).toHaveTextContent(
-        "The sources must add up to 15 units."
+    });
+
+    it("moves Unplaced when a location changes, so the split keeps adding up", () => {
+      const editor = editorData();
+      render(dialog(editor));
+
+      fireEvent.change(screen.getByLabelText("Demo Warehouse"), {
+        target: { value: "10" },
+      });
+
+      expect(screen.getByLabelText("Unplaced")).toHaveValue(5);
+      expect(
+        screen.getByText("Unplaced set to 5 to keep 15 units.")
+      ).toBeInTheDocument();
+      expect(screen.getByText("15 of 15 units placed")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /^Save$/ })).toBeEnabled();
+    });
+
+    it("blocks a location raised past its free units, under that location", () => {
+      const editor = editorData({
+        rows: [
+          {
+            key: "LOCATION:loc-2",
+            locationId: "loc-2",
+            label: "Demo Studio",
+            pending: 0,
+            out: 0,
+            free: 2,
+          },
+          {
+            key: "LOCATION:loc-1",
+            locationId: "loc-1",
+            label: "Demo Warehouse",
+            pending: 8,
+            out: 0,
+            free: 20,
+          },
+          {
+            key: "UNPLACED:",
+            locationId: null,
+            label: "Unplaced",
+            pending: 7,
+            out: 0,
+            free: 20,
+          },
+        ],
+      });
+      render(dialog(editor));
+
+      fireEvent.change(screen.getByLabelText("Demo Studio"), {
+        target: { value: "4" },
+      });
+
+      // Unplaced took the difference, so only the Studio is wrong.
+      expect(screen.getByLabelText("Unplaced")).toHaveValue(3);
+      expect(screen.getByText("Only 2 free")).toBeInTheDocument();
+      expect(screen.getByLabelText("Demo Studio")).toHaveAttribute(
+        "aria-invalid",
+        "true"
+      );
+      expect(screen.getByRole("button", { name: /^Save$/ })).toBeDisabled();
+    });
+
+    it("explains the mode in a tooltip that keyboard users can reach", async () => {
+      const editor = editorData();
+      render(dialog(editor));
+
+      const trigger = screen.getByRole("button", {
+        name: /Chosen automatically/,
+      });
+      expect(trigger).toHaveAttribute("type", "button");
+      await userEvent.hover(trigger);
+      expect((await screen.findByRole("tooltip")).textContent).toMatch(
+        /Unplaced first if it has enough/
       );
     });
 
@@ -687,7 +771,7 @@ describe("AdjustBookingAssetQuantityDialog", () => {
             label: "Demo Warehouse",
             pending: 6,
             out: 2,
-            free: 10,
+            free: 20,
           },
           {
             key: "UNPLACED:",
@@ -695,7 +779,7 @@ describe("AdjustBookingAssetQuantityDialog", () => {
             label: "Unplaced",
             pending: 7,
             out: 0,
-            free: 9,
+            free: 20,
           },
         ],
       });

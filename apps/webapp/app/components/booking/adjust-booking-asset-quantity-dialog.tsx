@@ -45,6 +45,7 @@ import { useFetcherOutcomeSinceOpen } from "~/hooks/use-fetcher-error-since-open
 import { useRoleAccess } from "~/hooks/use-role-access";
 import {
   isSplitLocked,
+  checkSplit,
   requiredPending,
   resolveManualSources,
   type SourceEditorData,
@@ -243,6 +244,25 @@ export function AdjustBookingAssetQuantityDialog({
   const quantityDelta = Number.isInteger(draftNumber)
     ? draftNumber - currentQuantity
     : 0;
+  /** Units the From inputs must add up to after this quantity change. */
+  const required = sourceEditor
+    ? requiredPending(sourceEditor, quantityDelta)
+    : 0;
+  /** The typed split, checked as it is typed. */
+  const splitCheck = sourceEditor
+    ? checkSplit({
+        editor: sourceEditor,
+        values: split.values,
+        required,
+        unitLabel,
+      })
+    : null;
+  /** True while a hand-typed split that would be sent cannot be saved. */
+  const splitBlocksSave =
+    !!sourceEditor &&
+    split.edited &&
+    !isSplitLocked(sourceEditor) &&
+    !!splitCheck?.blocking;
 
   // A refusal of a request that carried sources is shown under From, where
   // the operator is looking; anything else stays on the quantity field.
@@ -363,9 +383,16 @@ export function AdjustBookingAssetQuantityDialog({
               required
               defaultValue={currentQuantity}
               error={quantityError || quantityServerError || undefined}
-              onChange={(event) =>
-                dispatch({ type: "type", value: event.target.value })
-              }
+              onChange={(event) => {
+                dispatch({ type: "type", value: event.target.value });
+                // Keep a hand-typed split adding up to the new quantity.
+                const next = Number(event.target.value);
+                if (sourceEditor && Number.isInteger(next)) {
+                  split.rebalance(
+                    requiredPending(sourceEditor, next - currentQuantity)
+                  );
+                }
+              }}
             />
             {maxQuantity != null ? (
               totalQuantity != null ? (
@@ -422,9 +449,18 @@ export function AdjustBookingAssetQuantityDialog({
                 editor={sourceEditor}
                 values={split.values}
                 edited={split.edited}
-                onChange={split.change}
+                onChange={(key, value) => split.change(key, value, required)}
                 onAuto={() => handleSubmit(true)}
-                required={requiredPending(sourceEditor, quantityDelta)}
+                required={required}
+                check={
+                  splitCheck ?? {
+                    rows: {},
+                    total: null,
+                    typed: 0,
+                    blocking: false,
+                  }
+                }
+                unplacedTo={split.unplacedTo}
                 error={split.error || sourcesServerError}
                 disabled={disabled}
                 unitLabel={unitLabel}
@@ -444,7 +480,7 @@ export function AdjustBookingAssetQuantityDialog({
             type="button"
             variant="primary"
             onClick={() => handleSubmit()}
-            disabled={disabled}
+            disabled={disabled || splitBlocksSave}
           >
             {isSubmitting ? "Saving..." : "Save"}
           </Button>

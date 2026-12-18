@@ -1267,13 +1267,36 @@ describe("setManualSources", () => {
     );
   });
 
-  it("does not admit a draft's split: a draft holds nothing", async () => {
+  it("refuses a draft's split past a source's free units, as on a reserved booking", async () => {
     seedSlice();
 
-    await choose([{ locationId: "loc-a", quantity: 5 }], "DRAFT");
+    const error = await refusal(
+      choose([{ locationId: "loc-a", quantity: 5 }], "DRAFT")
+    );
+
+    expect(error.message).toBe(
+      "Not enough units at Demo Warehouse (3 free) for these dates."
+    );
+    expect(h.writes).toHaveLength(0);
+  });
+
+  it("writes a draft's split that fits", async () => {
+    seedSlice();
+
+    await choose(
+      [
+        { locationId: null, quantity: 2 },
+        { locationId: "loc-a", quantity: 3 },
+      ],
+      "DRAFT"
+    );
 
     expect(writtenPlan().upsertRows).toContainEqual(
-      expect.objectContaining({ kind: "LOCATION", quantity: 5 })
+      expect.objectContaining({
+        kind: "LOCATION",
+        locationId: "loc-a",
+        quantity: 3,
+      })
     );
   });
 });
