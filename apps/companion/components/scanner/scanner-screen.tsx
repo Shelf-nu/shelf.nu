@@ -2382,9 +2382,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    * @returns True when the submit must not start.
    */
   const refuseWhileScanning = () => {
-    if (!isProcessingRef.current && qtyPromptLookupsRef.current === 0) {
-      return false;
-    }
+    // A quantity row's availability lookup holds the scan lock too.
+    if (!isProcessingRef.current) return false;
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
     Alert.alert(
       "Still reading a scan",
