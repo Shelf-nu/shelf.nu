@@ -221,11 +221,12 @@ export function addBarcodeErrorText(
  * the add-code screen. The screen's own error line is no longer visible
  * there, so the alert names the record the code was meant for.
  *
- * Only an answer from the server proves the code was refused. A request
- * with no answer (a timeout, a dropped connection, an unreadable response)
- * may still have been stored, so that alert says the result is unknown and
- * sends the person to the record instead of to a second attempt, which
- * would be refused as a duplicate.
+ * Only a refusal from the route (a 4xx answer) proves the code was not
+ * added. A request with no answer (a timeout, a dropped connection, an
+ * unreadable response), a 408, or a server or proxy error (5xx) may still
+ * have been stored, so that alert says the result is unknown and sends the
+ * person to the record instead of to a second attempt, which would be
+ * refused as a duplicate.
  *
  * @param name - The asset's or kit's name; empty when it has none
  * @param message - The failure text, from {@link addBarcodeErrorText}
@@ -240,7 +241,9 @@ export function addFailedAfterLeavingAlert(
   // `||`, not `??`: the detail screens pass an empty name when the record
   // has no title.
   const record = name || "the record";
-  if (status === undefined) {
+  const refused =
+    status !== undefined && status >= 400 && status < 500 && status !== 408;
+  if (!refused) {
     return {
       title: "Could not confirm the code",
       body: `Shelf could not confirm the code was added to ${record}. Check it before adding the code again. ${message}`,

@@ -193,6 +193,24 @@ test("addFailedAfterLeavingAlert says not added only when the server refused", (
     addFailedAfterLeavingAlert("", used, 400).body,
     `The code was not added to the record. ${used}`
   );
+  assert.equal(
+    addFailedAfterLeavingAlert("ZZ Test Camera", "Not found", 404).title,
+    "Code not added"
+  );
+});
+
+test("addFailedAfterLeavingAlert treats a timeout status and server errors as unknown", () => {
+  for (const status of [408, 500, 502, 504]) {
+    assert.equal(
+      addFailedAfterLeavingAlert(
+        "ZZ Test Camera",
+        `Server error (${status})`,
+        status
+      ).title,
+      "Could not confirm the code",
+      `status ${status}`
+    );
+  }
 });
 
 test("addFailedAfterLeavingAlert does not claim a result when no answer came back", () => {
