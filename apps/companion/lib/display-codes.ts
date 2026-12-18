@@ -21,17 +21,15 @@
  * @see {@link file://./../../webapp/app/modules/barcode/display.ts} `resolveDisplayCode`
  */
 
+import type { BarcodeType } from "@shelf/barcodes";
+
 /**
- * The barcode symbologies Shelf stores. Declared here rather than imported so
- * this module stays free of the app's aliased type barrel; `lib/api/types.ts`
- * holds the identical union that the API payloads are typed with.
+ * The barcode symbologies Shelf stores, from `@shelf/barcodes`. Imported from
+ * the package rather than the app's aliased type barrel so this module stays
+ * free of `@/` imports; `lib/api/types.ts` aliases the same type for the API
+ * payloads.
  */
-export type BarcodeSymbology =
-  | "Code128"
-  | "Code39"
-  | "DataMatrix"
-  | "ExternalQR"
-  | "EAN13";
+export type BarcodeSymbology = BarcodeType;
 
 /** The server-resolved code, narrowed to the fields this selection reads. */
 export type DisplayCodeInput = {
