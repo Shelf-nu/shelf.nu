@@ -128,9 +128,16 @@ export function entriesToResync<T extends CountedQueueEntry>(
   failed: readonly T[],
   serverScannedIds: ReadonlySet<string>
 ): T[] {
-  const candidates = [...failed, ...pending].filter(
-    (entry) => !serverScannedIds.has(entry.assetId) || entry.recount === true
-  );
+  const candidates = [...failed, ...pending]
+    .filter(
+      (entry) => !serverScannedIds.has(entry.assetId) || entry.recount === true
+    )
+    // The server has the asset's scan: a count for it is not the only record.
+    .map((entry) =>
+      entry.mayBeFirst && serverScannedIds.has(entry.assetId)
+        ? { ...entry, mayBeFirst: false }
+        : entry
+    );
   const dropped = candidates.filter((entry) =>
     isSupersededCount(entry, candidates)
   );
@@ -505,6 +512,15 @@ export async function drainScanQueue<
 
     if (data) {
       queue.current.shift();
+      // The server has this asset's scan now: no waiting count for it can be
+      // its only record any more.
+      for (const list of [queue.current, failed.current]) {
+        list.forEach((other, index) => {
+          if (other.mayBeFirst && sameAsset(other, entry)) {
+            list[index] = { ...other, mayBeFirst: false };
+          }
+        });
+      }
       // The count the server stored, unless a newer count for this asset is
       // still queued and will settle the row itself.
       const storedCount = storedCountFor(

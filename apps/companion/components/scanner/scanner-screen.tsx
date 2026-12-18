@@ -2472,8 +2472,17 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         {
           text: confirm.confirmLabel,
           style: "destructive",
+          // The list as it is now: a repeat scan may have counted another
+          // unit while the confirm was open.
           onPress: () =>
-            void runCustodySubmit("release_custody", plan, audience),
+            void runCustodySubmit(
+              "release_custody",
+              planCustodySubmit(
+                "release_custody",
+                latestScannedItemsRef.current
+              ),
+              audience
+            ),
         },
       ]);
     } else if (action === "update_location") {
@@ -2518,8 +2527,15 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       { text: "Cancel", style: "cancel" },
       {
         text: confirm.confirmLabel,
+        // The list as it is now: a repeat scan may have counted another unit
+        // while the confirm was open.
         onPress: () =>
-          void runCustodySubmit("assign_custody", plan, audience, member.id),
+          void runCustodySubmit(
+            "assign_custody",
+            planCustodySubmit("assign_custody", latestScannedItemsRef.current),
+            audience,
+            member.id
+          ),
       },
     ]);
   };
@@ -2728,6 +2744,18 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     // The number sent replaces what the booking holds, so without the
     // booking's own count a scan could lower it. Ask for another scan.
     if (!facts) {
+      flashFrame("error");
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+      setScanResult({
+        type: "error",
+        title: item.title,
+        message: "Couldn't read this booking's units. Scan again.",
+      });
+      return;
+    }
+    // Absent (an older server): what the booking holds is unknown, so the
+    // total cannot be set. Null means it holds none.
+    if (facts.bookedQuantity === undefined) {
       flashFrame("error");
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
       setScanResult({
@@ -3685,6 +3713,15 @@ function ScannerContent({ booking }: ScannerScreenProps) {
 
   /** Submits the typed code through the camera's resolution pipeline. */
   const submitManualCode = () => {
+    // A list is being sent, or its result waits for OK: a typed code waits too,
+    // as camera and scanner scans do.
+    if (sendingRef.current || ackPendingRef.current) {
+      Alert.alert(
+        "Sending",
+        "Wait for the list to finish sending, then enter the code."
+      );
+      return;
+    }
     if (devScanInput.trim()) {
       handleBarCodeScanned({ data: devScanInput.trim() });
       setDevScanInput("");

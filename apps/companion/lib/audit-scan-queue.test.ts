@@ -303,9 +303,10 @@ describe("carryFirstScan", () => {
     const carried = carryFirstScan(recount, [first]);
     assert.equal(carried.mayBeFirst, true);
     assert.equal(carried.recount, true);
-    // The server stored the first scan, the app closed before count 2 went.
+    // The server stored the first scan, the app closed before count 2 went:
+    // count 2 is still sent, and is no longer the asset's only record.
     assert.deepEqual(entriesToResync([carried], [], new Set(["pool-1"])), [
-      carried,
+      { ...carried, mayBeFirst: false },
     ]);
   });
 
@@ -316,6 +317,18 @@ describe("carryFirstScan", () => {
     assert.equal(rest.length, 0);
     assert.equal(kept.foundQuantity, 2);
     assert.equal(kept.mayBeFirst, true);
+  });
+
+  it("clears the mark on recovery when the server has the scan", () => {
+    const carried = entry({
+      foundQuantity: 2,
+      queuedAt: 2,
+      recount: true,
+      mayBeFirst: true,
+    });
+    const [kept] = entriesToResync([carried], [], new Set(["pool-1"]));
+    assert.equal(kept.mayBeFirst, false);
+    assert.equal(kept.foundQuantity, 2);
   });
 
   it("passes the mark on to the next count", () => {
@@ -663,6 +676,29 @@ describe("drainScanQueue", () => {
 
     assert.equal(run.sent[1].mayBeFirst, true);
     assert.equal(run.sent[1].recount, true);
+  });
+
+  it("clears the mark on a waiting count once the first scan is recorded", async () => {
+    const run = await replay({
+      queue: [
+        queued({ foundQuantity: 1, queuedAt: 1 }),
+        queued({
+          foundQuantity: 2,
+          queuedAt: 2,
+          recount: true,
+          mayBeFirst: true,
+        }),
+      ],
+      answers: [
+        { data: { auditAssetId: "row-pool", foundQuantity: 1 } },
+        { error: "Server error" },
+      ],
+    });
+
+    const waiting = [...run.refs.queue.current, ...run.refs.failed.current];
+    assert.equal(waiting.length, 1);
+    assert.equal(waiting[0].foundQuantity, 2);
+    assert.equal(waiting[0].mayBeFirst, false);
   });
 
   it("carries the first scan into a newer count waiting in the failed list", async () => {
