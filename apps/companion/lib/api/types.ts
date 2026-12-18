@@ -1233,6 +1233,11 @@ export type BookingDetail = {
     hasPartialCheckouts: boolean;
     hasPartialCheckins: boolean;
     countMode: "assets" | "units";
+    /**
+     * Whether anything is still left to check out. Absent from an older
+     * server; read `bookedCount > 0` then.
+     */
+    hasItemsToCheckOut?: boolean;
   } | null;
 };
 

@@ -21337,6 +21337,8 @@ describe("checkinBooking — qty-tracked auto-default", () => {
   /**
    * 10 pens booked and sent, and a camera, both still out. A batch naming
    * both closes the booking through the full check-in.
+   *
+   * @returns The booking the check-in reads
    */
   function setupCameraAndPens() {
     setupCheckinMocks(ConsumptionType.TWO_WAY);
@@ -21397,6 +21399,7 @@ describe("checkinBooking — qty-tracked auto-default", () => {
         status: AssetStatus.CHECKED_OUT,
       },
     ]);
+    return withCamera;
   }
 
   /**
@@ -21454,6 +21457,50 @@ describe("checkinBooking — qty-tracked auto-default", () => {
       isComplete: true,
       checkedInAssetCount: 2,
       checkedInUnitCount: 11,
+    });
+  });
+
+  it("leaves out of both counts a named item that another live booking still holds when a bare check-in hands over", async () => {
+    expect.assertions(1);
+
+    // The camera is also out on another ongoing booking, so the full
+    // check-in leaves it alone and brings back only the pens.
+    const withCamera = setupCameraAndPens();
+    const heldElsewhere = {
+      ...withCamera,
+      bookingAssets: withCamera.bookingAssets.map((slice) =>
+        slice.assetId === "asset-camera"
+          ? {
+              ...slice,
+              asset: {
+                ...slice.asset,
+                bookingAssets: [
+                  ...slice.asset.bookingAssets,
+                  {
+                    booking: {
+                      id: "booking-other",
+                      status: BookingStatus.ONGOING,
+                    },
+                  },
+                ],
+              },
+            }
+          : slice
+      ),
+    };
+    // why: the booking the check-in reads, with the camera held elsewhere.
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue(heldElsewhere);
+
+    const result = await partialCheckinBooking({
+      ...baseParams,
+      assetIds: ["asset-camera", mockQtyAssetId],
+    });
+
+    expect(result).toMatchObject({
+      isComplete: true,
+      checkedInAssetCount: 1,
+      checkedInUnitCount: 10,
     });
   });
 

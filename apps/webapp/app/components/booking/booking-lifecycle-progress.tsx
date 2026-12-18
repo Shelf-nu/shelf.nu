@@ -52,11 +52,15 @@ export function BookingLifecycleProgress({ progress }: { progress: Progress }) {
     checkoutProgressCount,
     checkinProgressCount,
     countMode,
+    hasItemsToCheckOut,
   } = progress;
 
   if (totalUnits === 0) return null;
 
-  const isCheckoutPhase = bookedCount > 0;
+  // Still checking out while anything is left to send. `bookedCount` alone
+  // misses a kit counted as one item that reads Partial with a member still
+  // on the shelf.
+  const isCheckoutPhase = hasItemsToCheckOut;
   const headlineLabel = isCheckoutPhase
     ? "Check-out progress"
     : "Check-in progress";
@@ -82,7 +86,7 @@ export function BookingLifecycleProgress({ progress }: { progress: Progress }) {
                 )}
                 <p>
                   Partial means a quantity-tracked asset has some, but not all,
-                  units out.
+                  units out, or some, but not all, units back.
                 </p>
               </>
             }

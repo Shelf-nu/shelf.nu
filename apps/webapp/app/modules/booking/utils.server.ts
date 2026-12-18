@@ -398,11 +398,11 @@ export type BookingLifecycleProgress = {
 /**
  * Says how much a check-in brought back, for its success message.
  *
- * Counts assets the way the check-out message does (one per individual asset,
- * one per quantity-tracked slice) and adds the units when they differ, so a
- * camera and two battery units read "2 assets (3 units)".
+ * Counts each asset once (each individual asset and each pool, however many
+ * slices it returned on) and adds the units when they differ, so a camera and
+ * two battery units read "2 assets (3 units)".
  *
- * @param args.assetCount - Individual assets plus quantity-tracked slices
+ * @param args.assetCount - Distinct assets checked in, each pool once
  * @param args.unitCount - One per individual asset plus every pool unit
  * @returns The count phrase, e.g. "1 asset" or "2 assets (3 units)"
  */
@@ -567,8 +567,9 @@ export function calculateBookingLifecycleProgress({
    *
    * - B = bookedQuantity, C = checkedOutQuantity, D = dispositionedQuantity
    * - Returned:    D >= B (every booked unit accounted for as returned/etc.)
-   * - CheckedOut:  C >= B AND D < B  (every unit out, none returned yet)
-   * - Partial:     0 < C < B  OR  0 < D < B  (mid-flight)
+   * - CheckedOut:  C >= B AND D === 0  (every unit out, none back yet)
+   * - Partial:     0 < C < B  OR  0 < D < B  (mid-flight: some units out, or
+   *                some back, including every unit out with some back)
    * - Booked:      everything else (nothing out, nothing returned)
    *
    * At COMPLETE/ARCHIVED the row is judged against its dispatched units, not
