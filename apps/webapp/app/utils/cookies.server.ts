@@ -467,16 +467,26 @@ function normalizeAdvancedFilterParams(
  * never restored onto a plain `/assets`.
  *
  * @param params - Normalized Advanced filter params
+ * @param columns - The index's columns, which say which filters are on an
+ *   OPTION custom field (their lists are counted as the query reads them)
  * @returns The params string to store or restore
  */
-function cleanAdvancedParamsForFilterCookie(params: string): string {
+function cleanAdvancedParamsForFilterCookie(
+  params: string,
+  columns: Column[]
+): string {
+  const optionColumns = new Set<string>(
+    columns.filter((col) => col.cfType === "OPTION").map((col) => col.name)
+  );
   const searchParams = new URLSearchParams(cleanParamsForFilterCookie(params));
   const remembered = new URLSearchParams();
   let totalValues = 0;
   searchParams.forEach((value, key) => {
     if (hasUnknownEnumFilterValue(key, value)) return;
     const [operator, filterValue] = splitFilterParam(value);
-    const count = countFilterValues(operator, filterValue);
+    const count = countFilterValues(operator, filterValue, {
+      optionList: optionColumns.has(key),
+    });
     if (count > MAX_FILTER_LIST_VALUES) return;
     totalValues += count;
     remembered.append(key, value);
@@ -529,7 +539,10 @@ export async function getAdvancedFiltersFromRequest(
       ? null
       : await serializeFilterCookieForUrl(
           advancedAssetFilterCookie,
-          cleanAdvancedParamsForFilterCookie(validatedParamsString),
+          cleanAdvancedParamsForFilterCookie(
+            validatedParamsString,
+            settings.columns as Column[]
+          ),
           cookieHeader
         );
 
@@ -555,7 +568,8 @@ export async function getAdvancedFiltersFromRequest(
       );
       const validatedParamsString = validatedParams.toString();
       const cleanedFilters = cleanAdvancedParamsForFilterCookie(
-        validatedParamsString
+        validatedParamsString,
+        settings.columns as Column[]
       );
 
       return {

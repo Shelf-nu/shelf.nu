@@ -1,4 +1,4 @@
-import { Prisma } from "@prisma/client";
+import { CustomFieldType, Prisma } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
 import { locationDescendantsMock } from "@mocks/location-descendants";
 import type { Filter } from "~/components/assets/assets-index/advanced-filters/schema";
@@ -2653,6 +2653,43 @@ describe("parseFiltersWithHierarchy - list filter size", () => {
     await expect(
       parseFiltersWithHierarchy(query, columns)
     ).rejects.toMatchObject({ status: 400, shouldBeCaptured: false });
+  });
+
+  it("counts an OPTION list by its options, commas inside an option included", async () => {
+    // An OPTION list arrives as a JSON array so an option's text survives.
+    const options = Array.from(
+      { length: MAX_FILTER_LIST_VALUES },
+      (_, index) => `Red, size ${index}`
+    );
+    const filters = await parseFiltersWithHierarchy(
+      new URLSearchParams({
+        cf_colour: `containsAny:${JSON.stringify(options)}`,
+      }).toString(),
+      [
+        {
+          name: "cf_colour",
+          visible: true,
+          position: 0,
+          cfType: CustomFieldType.OPTION,
+        },
+      ] as Column[]
+    );
+
+    expect(filters).toHaveLength(1);
+  });
+
+  it("still counts a JSON-looking list on a text field by its commas", async () => {
+    // The query splits a text list on commas, so JSON brackets bound nothing.
+    const oneElement = JSON.stringify([values(MAX_FILTER_LIST_VALUES + 1)]);
+
+    await expect(
+      parseFiltersWithHierarchy(
+        new URLSearchParams({
+          description: `containsAny:${oneElement}`,
+        }).toString(),
+        columns
+      )
+    ).rejects.toMatchObject({ status: 400 });
   });
 
   it("does not count commas inside a single-value filter", async () => {

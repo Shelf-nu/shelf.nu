@@ -521,6 +521,29 @@ describe("the Advanced assets cookie never keeps a filter list the query refuses
     expect(saved).toEqual(new URLSearchParams("type=is:INDIVIDUAL"));
   });
 
+  it("keeps an OPTION list at the limit whose options hold commas", async () => {
+    const options = Array.from(
+      { length: MAX_FILTER_LIST_VALUES },
+      (_, index) => `Red, size ${index}`
+    );
+    const query = new URLSearchParams({
+      cf_colour: `containsAny:${JSON.stringify(options)}`,
+    }).toString();
+
+    const { serializedCookie } = await getAdvancedFiltersFromRequest(
+      listRequest(`http://localhost/assets?${query}`),
+      "org-1",
+      { columns: [{ name: "cf_colour", cfType: "OPTION" }] } as never
+    );
+
+    const saved = new URLSearchParams(
+      await createAdvancedAssetFilterCookie("org-1").parse(
+        storedValue(serializedCookie as string)
+      )
+    );
+    expect(saved.get("cf_colour")).toContain("Red, size 0");
+  });
+
   it("saves nothing when the filters together pass the request limit", async () => {
     const repeats = MAX_FILTER_VALUES_PER_REQUEST / MAX_FILTER_LIST_VALUES + 1;
     const query = Array.from(

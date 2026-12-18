@@ -3749,7 +3749,9 @@ function assertFilterListSizes(filters: Filter[]): void {
   let total = 0;
 
   for (const filter of filters) {
-    const count = countFilterValues(filter.operator, filter.value);
+    const count = countFilterValues(filter.operator, filter.value, {
+      optionList: filter.fieldType === "OPTION",
+    });
     total += count;
 
     if (count > MAX_FILTER_LIST_VALUES) {
