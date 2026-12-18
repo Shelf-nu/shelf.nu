@@ -148,6 +148,11 @@ import { CONTROL_ROW_GAP, SCAN_FRAME_SIZE } from "@/lib/scanner-geometry";
 import { useScannerGestures } from "@/hooks/use-scanner-gestures";
 import { useScanProcessing } from "@/hooks/use-scan-processing";
 import { useCameraScanHandler } from "@/hooks/use-camera-scan-handler";
+import {
+  HardwareScanCatcher,
+  useHardwareScanQueue,
+} from "@/components/scanner/hardware-scan-catcher";
+import type { ScanSource } from "@/lib/hardware-scanner";
 import { ScanFrame } from "@/components/scanner/scan-frame";
 import { ScanResultCard } from "@/components/scanner/scan-result-card";
 import type { IoniconName } from "@/components/scanner/scan-result-card";
@@ -453,8 +458,17 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    * set here, synchronously: the effect above only follows state after a
    * commit, which can land after the next frame's back, and then the guard
    * would ask to discard scans that are already on the booking.
+   *
+   * Scanner codes typed during the send may still be waiting: then the
+   * scanner stays, with the booking refreshed, so they are looked up here
+   * instead of being dropped with the screen.
    */
+  const hardwareBacklogRef = useRef<() => number>(() => 0);
   const leaveAfterSubmit = () => {
+    if (hardwareBacklogRef.current() > 0) {
+      fetchBookingCtx();
+      return;
+    }
     bookingLeaveRef.current = BOOKING_SCAN_SENT;
     returnToBooking(navigation);
   };
@@ -467,6 +481,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     item: ScannedItem;
     max: number;
     editing: boolean;
+    /**
+     * A hardware scan opened the sheet (first scan or re-scan): its units
+     * field is not focused, so the next trigger press cannot type into it.
+     */
+    fromHardware: boolean;
   } | null>(null);
   // Synchronous twin of `isBookingSubmitting` for the check-out sends: a
   // second tap on the source sheet's Confirm lands before the state re-render
@@ -610,7 +629,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   const [devScanVisible, setDevScanVisible] = useState(false);
 
   // Cooldown (shared hook)
-  const { startCooldown, lastScanRef } = useScanCooldown();
+  const {
+    startCooldown,
+    lastScanRef,
+    cleanup: cancelCooldown,
+  } = useScanCooldown();
 
   // Scan processing state (extracted hook) -- created first so
   // its setIsPaused can be referenced by the inactivity callback.
@@ -863,7 +886,13 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   // ── Scan Handler ────────────────────────────────────
 
   const handleBarCodeScanned = useCallback(
-    async ({ data }: { data: string }) => {
+    async ({
+      data,
+      source = "camera",
+    }: {
+      data: string;
+      source?: ScanSource;
+    }) => {
       if (!tryBeginScan(isProcessingRef, lastScanRef, data)) return;
 
       setIsProcessing(true);
@@ -1641,6 +1670,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
                   existingItem.bookingQuantity ??
                   1,
                 editing: true,
+                fromHardware: source === "hardware",
               });
               finalizeScan();
               return;
@@ -1690,7 +1720,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               !newItem.archived
             ) {
               finalizeScan();
-              void promptQuantityForScan(newItem, asset.quantity ?? null);
+              void promptQuantityForScan(
+                newItem,
+                asset.quantity ?? null,
+                source === "hardware"
+              );
               return;
             }
             setBookingCheckinItems((prev) => [newItem, ...prev]);
@@ -2006,6 +2040,110 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     Boolean(scanResult && action === "view" && !isBookingMode)
   );
 
+  /**
+   * True from a booking result dialog until its OK: that tap clears the list,
+   * so a hardware scan taken in between would be added and then lost.
+   */
+  const ackPendingRef = useRef(false);
+
+  /**
+   * How many units sheets for scanned quantity assets are being prepared: the
+   * scan has released the processing lock, but its sheet is not open yet. A
+   * count, because two camera scans can each start one.
+   */
+  const qtyPromptLookupsRef = useRef(0);
+
+  /**
+   * True while a batch or booking request is being sent: a scan added now
+   * would not be in the request, so hardware scans wait for it to finish.
+   */
+  const sendingRef = useRef(false);
+  useEffect(() => {
+    sendingRef.current = isSubmitting || isBookingSubmitting;
+  }, [isSubmitting, isBookingSubmitting]);
+
+  /** Whether a hardware scan may start now (see useHardwareScanQueue). */
+  const canTakeHardwareScan = useCallback(
+    () =>
+      !isProcessingRef.current &&
+      qtyPromptLookupsRef.current === 0 &&
+      !ackPendingRef.current &&
+      !sendingRef.current,
+    [isProcessingRef]
+  );
+
+  /**
+   * A hardware scan. Each trigger press is deliberate, so the camera's
+   * same-code memory is cleared first: pressing the trigger on the same label
+   * again gets an answer instead of silence. The queue drops the same code
+   * sent twice within HARDWARE_REPEAT_MS (one press the scanner sent twice).
+   */
+  const handleHardwareScan = useCallback(
+    (code: string) => {
+      // The camera's cooldown timer would otherwise clear this scan's code
+      // mid-lookup and let a camera frame of the same label straight in.
+      cancelCooldown();
+      lastScanRef.current = "";
+      return handleBarCodeScanned({ data: code, source: "hardware" });
+    },
+    [handleBarCodeScanned, lastScanRef, cancelCooldown]
+  );
+
+  /**
+   * The screen catches hardware scans while nothing else is asking for input.
+   * The units sheet catches them itself while it is open; pickers and the
+   * check-out source sheet are typed in or tapped, so scans wait.
+   */
+  const hardwareScanActive =
+    isFocused &&
+    !devScanVisible &&
+    !showCustodyPicker &&
+    !showLocationPicker &&
+    qtyPrompt === null &&
+    quantityEditQrId === null &&
+    sourcePrompt === null;
+
+  /** Workspace and action: a code typed in one never runs in another. */
+  const hardwareScanScope = `${currentOrg?.id ?? ""}:${action}`;
+
+  const hardwareScans = useHardwareScanQueue({
+    active: hardwareScanActive,
+    canScan: canTakeHardwareScan,
+    onScan: handleHardwareScan,
+  });
+
+  // A waiting code belongs to the workspace and action it was typed in: a
+  // switch drops it instead of replaying it elsewhere.
+  useEffect(() => {
+    hardwareScans.clear();
+  }, [currentOrg?.id, action, hardwareScans]);
+
+  /**
+   * Refuses a booking submit while a scan is still being looked up. The
+   * request takes the list as it is now; the lookup would add its row after,
+   * and the success OK clears the list, so that row would be dropped unsent.
+   * Checked when the drawer's submit is tapped and again when it is confirmed.
+   *
+   * @returns True when the submit must not start.
+   */
+  const refuseWhileScanning = () => {
+    if (!isProcessingRef.current && qtyPromptLookupsRef.current === 0) {
+      return false;
+    }
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+    Alert.alert(
+      "Still reading a scan",
+      "Wait for the last scan to finish, then try again."
+    );
+    return true;
+  };
+
+  // leaveAfterSubmit (above) reads the queue through this ref: the queue is
+  // created after it.
+  useEffect(() => {
+    hardwareBacklogRef.current = hardwareScans.backlog;
+  }, [hardwareScans]);
+
   // ── Batch Actions ──────────────────────────────────
 
   const removeItem = (qrId: string) => {
@@ -2302,15 +2440,17 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    */
   const promptQuantityForScan = async (
     item: ScannedItem,
-    poolQuantity: number | null
+    poolQuantity: number | null,
+    fromHardware: boolean
   ) => {
     if (!currentOrg || !bookingId) return;
     const originOrgId = currentOrg.id;
-    const { data } = await api.bookingAssetAvailability(
-      currentOrg.id,
-      bookingId,
-      [item.targetId]
-    );
+    qtyPromptLookupsRef.current += 1;
+    const { data } = await api
+      .bookingAssetAvailability(currentOrg.id, bookingId, [item.targetId])
+      .finally(() => {
+        qtyPromptLookupsRef.current -= 1;
+      });
     // The workspace changed while this was in flight: the asset belongs to
     // the one that was open, so it must not reach the new one's list.
     if (activeOrgIdRef.current !== originOrgId) return;
@@ -2335,6 +2475,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       item: { ...item, bookingQuantityMax: cap, bookingQuantityHeld: held },
       max: cap,
       editing: false,
+      fromHardware,
     });
   };
 
@@ -2374,6 +2515,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       item,
       max: item.bookingQuantityMax ?? item.bookingQuantity ?? 1,
       editing: true,
+      fromHardware: false,
     });
   };
 
@@ -2390,6 +2532,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
 
   /** Submit the scan-to-add list: assets + kits join the booking. */
   const handleBookingAdd = () => {
+    if (refuseWhileScanning()) return;
     if (
       !bookingId ||
       !currentOrg ||
@@ -2421,6 +2564,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         {
           text: "Add",
           onPress: async () => {
+            if (refuseWhileScanning()) return;
             setIsBookingSubmitting(true);
             // Units per quantity-tracked asset; anything absent books one.
             const quantities = Object.fromEntries(
@@ -2453,6 +2597,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             const leftOutNote = archivedLeftOutNote(
               data?.archivedKitMembersLeftOut
             );
+            ackPendingRef.current = true;
             Alert.alert(
               "Done",
               `Added ${count} item${count === 1 ? "" : "s"} to "${
@@ -2462,6 +2607,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
                 {
                   text: "OK",
                   onPress: () => {
+                    ackPendingRef.current = false;
                     setBookingCheckinItems([]);
                     lastScanRef.current = "";
                     // The dirty flag forces the detail to refetch past its
@@ -2523,6 +2669,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   ) => {
     if (!bookingId || !currentOrg) return;
     if (bookingSubmitLock.current) return;
+    if (refuseWhileScanning()) return;
     bookingSubmitLock.current = true;
 
     setIsBookingSubmitting(true);
@@ -2578,10 +2725,12 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       remaining: data?.remainingCount ?? 0,
       bookingName: bookingName || "",
     });
+    ackPendingRef.current = true;
     Alert.alert("Checked out", message, [
       {
         text: "OK",
         onPress: () => {
+          ackPendingRef.current = false;
           setBookingCheckinItems([]);
           lastScanRef.current = "";
           markBookingDirty(bookingId);
@@ -2602,6 +2751,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    * operator confirms that first, against the reservations as they stand now.
    */
   const handleBookingFulfil = async () => {
+    if (refuseWhileScanning()) return;
     if (
       !bookingId ||
       !currentOrg ||
@@ -2760,6 +2910,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   );
 
   const handleBookingCheckin = () => {
+    if (refuseWhileScanning()) return;
     if (!bookingId || !currentOrg || bookingCheckinItems.length === 0) return;
 
     // Counted now, from the list: the request carries member asset ids, so the
@@ -2777,6 +2928,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         {
           text: "Check In",
           onPress: async () => {
+            if (refuseWhileScanning()) return;
             setIsBookingSubmitting(true);
             const assetIds = bookingCheckinItems.map((i) => i.targetId);
             const timeZone = (() => {
@@ -2827,10 +2979,12 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               isComplete: result?.isComplete,
               bookingName,
             });
+            ackPendingRef.current = true;
             Alert.alert("Checked In", msg, [
               {
                 text: "OK",
                 onPress: () => {
+                  ackPendingRef.current = false;
                   setBookingCheckinItems([]);
                   lastScanRef.current = "";
                   // The check-in mutated the booking — flag the detail to
@@ -2862,6 +3016,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   ) => {
     if (!bookingId || !currentOrg || assetIds.length === 0) return;
     if (bookingSubmitLock.current) return;
+    if (refuseWhileScanning()) return;
     bookingSubmitLock.current = true;
 
     setIsBookingSubmitting(true);
@@ -2933,6 +3088,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     // The batch is named as the drawer and its confirm named it; only the
     // server can say whether anything is left to check out, and whether it
     // skipped an asset another check-out already took.
+    ackPendingRef.current = true;
     Alert.alert(
       "Checked Out",
       describeBatchResult({
@@ -2949,6 +3105,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         {
           text: "OK",
           onPress: () => {
+            ackPendingRef.current = false;
             setBookingCheckinItems([]);
             lastScanRef.current = "";
             markBookingDirty(bookingId);
@@ -2966,6 +3123,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   };
 
   const handleBookingCheckout = async () => {
+    if (refuseWhileScanning()) return;
     if (!bookingId || !currentOrg || bookingCheckinItems.length === 0) return;
 
     // Counted now, from the list: the request carries member asset ids, so the
@@ -3269,6 +3427,14 @@ function ScannerContent({ booking }: ScannerScreenProps) {
 
   return (
     <View style={styles.container}>
+      <HardwareScanCatcher
+        active={hardwareScanActive}
+        onCode={hardwareScans.push}
+        // A cleared result card: take focus back for the next scan.
+        reclaimKey={scanResult === null}
+        // A code typed before a workspace or action switch never runs after.
+        resetKey={hardwareScanScope}
+      />
       {isFocused && !isPaused && (
         <CameraView
           style={StyleSheet.absoluteFill}
@@ -3689,6 +3855,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               }
               unitOfMeasure={qtyPrompt.item.unitOfMeasure ?? null}
               confirmLabel={qtyPrompt.editing ? "Update" : "Add"}
+              // A hardware scan opened it: the next trigger press must not
+              // type the label into the units field.
+              focusOnOpen={!qtyPrompt.fromHardware}
+              onHardwareScan={hardwareScans.push}
+              hardwareScanScope={hardwareScanScope}
               onSubmit={handleQtyPromptSubmit}
               onClose={() => setQtyPrompt(null)}
             />
@@ -3719,6 +3890,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         defaultValue={quantityEditItem?.quantity?.value}
         unitOfMeasure={quantityEditItem?.quantity?.unitOfMeasure}
         confirmLabel="Set"
+        onHardwareScan={hardwareScans.push}
+        hardwareScanScope={hardwareScanScope}
         onSubmit={(quantity) => {
           if (quantityEditQrId) setRowQuantity(quantityEditQrId, quantity);
           setQuantityEditQrId(null);
