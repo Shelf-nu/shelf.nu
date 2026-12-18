@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "~/database/db.server";
 import { recordEvents } from "~/modules/activity-event/service.server";
 import { getAssetModelsDefaults } from "~/modules/asset-model/defaults.server";
+import { recordStockChanges } from "~/modules/consumption-log/stock-ledger.server";
 import type * as LocationNoteService from "~/modules/location-note/service.server";
 import { createAssetLocationMoveNotes } from "~/modules/location-note/service.server";
 import { ShelfError } from "~/utils/error";
@@ -65,6 +66,13 @@ vi.mock("~/modules/location-note/service.server", async (importOriginal) => ({
 // user fakes on the transaction client.
 vi.mock("~/modules/activity-event/service.server", () => ({
   recordEvents: vi.fn(),
+}));
+
+// why: the stock ledger re-reads each pool with raw SQL the fake client
+// cannot answer, and has its own suites (`stock-ledger.*.test.ts`); here only
+// the stock changes the writer hands over matter.
+vi.mock("~/modules/consumption-log/stock-ledger.server", () => ({
+  recordStockChanges: vi.fn(),
 }));
 
 // why: reading a model's defaults has its own suite; here only how the writer
@@ -457,6 +465,59 @@ describe("writeImportChunk", () => {
       .mocked(recordEvents)
       .mock.calls.flatMap(([events]) => events.map((e) => e.action));
     expect(actions).toEqual(["ASSET_CREATED", "CUSTODY_ASSIGNED"]);
+  });
+
+  it("records each quantity-tracked row's starting stock where it landed", async () => {
+    tx.assetImport.updateMany.mockResolvedValue({ count: 1 });
+    await writeImportChunk(
+      args({
+        rows: [
+          row("q1", {
+            type: "QUANTITY_TRACKED",
+            quantity: "40",
+            consumptionType: "TWO_WAY",
+            location: "Store",
+          }),
+          row("q2", {
+            type: "QUANTITY_TRACKED",
+            quantity: "5",
+            consumptionType: "ONE_WAY",
+          }),
+          row("i1", { location: "Store" }),
+        ],
+      })
+    );
+
+    // Individual assets have no stock ledger; each pool starts with its
+    // quantity at its location, or among the unplaced units.
+    expect(recordStockChanges).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(recordStockChanges).mock.calls[0]).toEqual([
+      tx,
+      {
+        organizationId: "org",
+        userId: "user",
+        changes: [
+          {
+            assetId: "q1",
+            before: { total: 0, placed: new Map(), ledgerStartedAt: null },
+            events: [
+              { category: "INITIAL", change: 40, locationId: "loc-store" },
+            ],
+          },
+          {
+            assetId: "q2",
+            before: { total: 0, placed: new Map(), ledgerStartedAt: null },
+            events: [{ category: "INITIAL", change: 5, locationId: null }],
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("records no stock for a chunk with no quantity-tracked row", async () => {
+    tx.assetImport.updateMany.mockResolvedValue({ count: 1 });
+    await writeImportChunk(args({ rows: [row("i1", { location: "Store" })] }));
+    expect(recordStockChanges).not.toHaveBeenCalled();
   });
 
   it("individual rows are placed with one unit and custody has no source", async () => {
