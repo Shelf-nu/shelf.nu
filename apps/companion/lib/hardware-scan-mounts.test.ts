@@ -59,6 +59,12 @@ describe("hardware scan catchers on the scan screens", () => {
           assert.match(sheet, /hardwareScanScope=\{/);
         }
       });
+
+      it("sets every count with the pad, never a text field", () => {
+        for (const sheet of quantitySheets(source)) {
+          assert.match(sheet, /entry="pad"/);
+        }
+      });
     });
   }
 });
@@ -82,11 +88,14 @@ describe("booking submits on the scan screen", () => {
     }
   });
 
-  it("counts every units sheet still being prepared", () => {
-    // Two camera scans can each prepare a sheet; the first to finish must not
-    // reopen submits or scanner input while the second is still pending.
-    assert.match(source, /qtyPromptLookupsRef\.current \+= 1/);
-    assert.match(source, /qtyPromptLookupsRef\.current -= 1/);
+  it("reads a quantity row's booking units under the scan lock", () => {
+    // The lookup keeps the scan lock until the row is added, so submits and
+    // scanner input wait for it, and a second scan of the same asset counts
+    // on the row instead of starting a second lookup.
+    assert.match(
+      source,
+      /await addBookingQuantityRow\([^)]*\);\s+finalizeScan\(\);/
+    );
   });
 
   it("stays on the scanner while scanner codes are still waiting", () => {
@@ -108,8 +117,11 @@ describe("booking submits on the scan screen", () => {
 describe("QuantityInputSheet", () => {
   const source = read("components/quantity-input-sheet.tsx");
 
-  it("focuses its field on open only when asked to", () => {
-    assert.match(source, /if \(focusOnOpen\) inputRef\.current\?\.focus\(\)/);
+  it("focuses its field on open only when asked to, and never on the pad", () => {
+    assert.match(
+      source,
+      /if \(focusOnOpen && !isPad\) inputRef\.current\?\.focus\(\)/
+    );
   });
 
   it("drops a code still settling in the sheet when the scope changes", () => {

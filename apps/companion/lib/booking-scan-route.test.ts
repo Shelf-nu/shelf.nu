@@ -298,8 +298,14 @@ test("finished flows go back only through leaveAfterSubmit", () => {
   }
 
   // Every handler that records a finished flow (it marks the booking for a
-  // refetch) goes back, when it does, through leaveAfterSubmit.
-  const finished = callsTo(source, "markBookingDirty");
+  // refetch) goes back, when it does, through leaveAfterSubmit. A send that
+  // got no answer also marks the booking, so the operator can check it, and
+  // stays on the scanner on purpose: it is the one handler that does not go
+  // back.
+  const STAYS_ON_THE_SCANNER = ["dropCountedRowsAfterNoAnswer"];
+  const finished = callsTo(source, "markBookingDirty").filter(
+    (call) => !STAYS_ON_THE_SCANNER.includes(enclosingConst(call) ?? "")
+  );
   assert.ok(finished.length > 0, "the finished flows must be found");
   for (const call of finished) {
     let handler: ts.Node | undefined = call.parent;

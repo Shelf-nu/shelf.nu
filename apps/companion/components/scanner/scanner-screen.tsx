@@ -8,7 +8,14 @@
  *
  * @see {@link file://../../lib/booking-scan-route.ts} the booking scanner route
  */
-import { useState, useCallback, useRef, useMemo, useEffect } from "react";
+import {
+  useState,
+  useCallback,
+  useRef,
+  useMemo,
+  useEffect,
+  useLayoutEffect,
+} from "react";
 import {
   View,
   Text,
@@ -115,6 +122,21 @@ import {
   type ScanQuantityFacts,
 } from "@/lib/custody-scan-quantities";
 import { formatQuantity } from "@/lib/quantity-format";
+import {
+  countAfterScan,
+  countedScanMessage,
+  createCameraPresenceGate,
+  NOT_IN_WORKSPACE_MESSAGE,
+  scanLimitMessage,
+  withReadValue,
+  type ScanCountStep,
+} from "@/lib/scan-count";
+import {
+  bookingCountRequest,
+  bookingScanCap,
+  quantityCheckinBlocker,
+  rowsAfterCountedSubmit,
+} from "@/lib/booking-scan-counts";
 import { markBookingDirty, markBookingsListDirty } from "@/lib/booking-refresh";
 import {
   countBookingBatch,
@@ -159,10 +181,7 @@ import type { IoniconName } from "@/components/scanner/scan-result-card";
 import { ActionPills, ModeDots } from "@/components/scanner/action-pills";
 import { ActionPillsCoachmark } from "@/components/scanner/action-pills-coachmark";
 import { BatchDrawer } from "@/components/scanner/batch-drawer";
-import {
-  bookingQuantityCap,
-  bookingQuantityDefault,
-} from "@/lib/booking-quantity";
+import { bookingQuantityCap } from "@/lib/booking-quantity";
 
 // ── Action Types ────────────────────────────────────────
 
@@ -274,6 +293,14 @@ type ScannedItem = {
    */
   bookingQuantityHeld?: number;
   unitOfMeasure?: string | null;
+  /**
+   * Booking check-out and check-in, quantity-tracked assets: the units this
+   * row moves, 1 per scan, and the most the booking can move for it. Absent
+   * on a row that is not counted (an INDIVIDUAL asset, or a server that sends
+   * no unit counters), which sends a bare id.
+   */
+  scanCount?: number;
+  scanCountMax?: number;
 };
 
 /** The custody mode for an action, or null for the other scanner actions. */
@@ -335,6 +362,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   // RESERVED, ONGOING and OVERDUE bookings, so an operator can keep taking the
   // rest after a first batch has flipped the booking to ONGOING.
   const isBookingCheckoutMode = isBookingMode && bookingAction === "checkout";
+  // Scan-to-check-in: every booking flow that neither adds nor checks out.
+  const isBookingCheckinMode =
+    isBookingMode && !isBookingAddMode && !isBookingCheckoutMode;
 
   // Filter scanner actions based on the user's role in the current org
   const availableActions = useMemo(
@@ -473,20 +503,20 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     returnToBooking(navigation);
   };
   /**
-   * The quantity sheet for a scanned quantity-tracked asset. `editing` means
-   * the row is already in the list and the amount is being changed (a
-   * re-scan or a tap on the drawer chip); otherwise confirming adds the row.
+   * The booking list row (by targetId) whose count pad is open, or null. It
+   * opens only from a tap on the row's count: scans count without a sheet.
    */
-  const [qtyPrompt, setQtyPrompt] = useState<{
-    item: ScannedItem;
-    max: number;
-    editing: boolean;
-    /**
-     * A hardware scan opened the sheet (first scan or re-scan): its units
-     * field is not focused, so the next trigger press cannot type into it.
-     */
-    fromHardware: boolean;
-  } | null>(null);
+  const [bookingCountEditId, setBookingCountEditId] = useState<string | null>(
+    null
+  );
+  /**
+   * The count pad is open only while its row is in the list: a send that
+   * removes the row unmounts the pad, and a leftover id must not keep holding
+   * the camera and the scanner.
+   */
+  const bookingPadOpen =
+    bookingCountEditId !== null &&
+    bookingCheckinItems.some((item) => item.targetId === bookingCountEditId);
   // Synchronous twin of `isBookingSubmitting` for the check-out sends: a
   // second tap on the source sheet's Confirm lands before the state re-render
   // disables it, and the check-out must not go out twice.
@@ -584,12 +614,23 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     []
   );
 
+  /** Numbers the booking reads: only the newest one's answer is applied. */
+  const bookingReadSeqRef = useRef(0);
+  /**
+   * Pools whose counted send got no answer it could trust: until a booking
+   * read succeeds, the units they have left are unknown, so a scan of one is
+   * refused rather than counted against the old numbers.
+   */
+  const unconfirmedPoolsRef = useRef(new Set<string>());
   const fetchBookingCtx = useCallback(() => {
     if (!isBookingMode || !bookingId || !currentOrg) return;
     const originOrgId = currentOrg.id;
+    const seq = ++bookingReadSeqRef.current;
     api.booking(bookingId, currentOrg.id).then(({ data }) => {
-      // A failed fetch leaves the previous context in place.
-      if (!data) return;
+      // A failed fetch leaves the previous context in place, and an older
+      // read that answers late must not replace a newer one's counts.
+      if (!data || seq !== bookingReadSeqRef.current) return;
+      unconfirmedPoolsRef.current.clear();
       applyBookingCtx(data, originOrgId);
     });
   }, [isBookingMode, bookingId, currentOrg, applyBookingCtx]);
@@ -661,6 +702,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     isProcessingRef,
     scanResult,
     setScanResult,
+    expireResult,
     frameHighlight,
     flashFrame,
     isPaused,
@@ -722,8 +764,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     // The booking belongs to the workspace that was open. Its refetch bails
     // on failure, so without this a stale context would survive the switch.
     setBookingCtx(null);
-    // A quantity sheet open for the previous workspace's asset closes with it.
-    setQtyPrompt(null);
+    // A count pad open for the previous workspace's asset closes with it.
+    setBookingCountEditId(null);
     // Also invalidates any in-flight claim continuation: claimQrAndProceed
     // compares its originating org against this ref after its awaits and
     // drops the follow-up navigation when they differ (the claim itself may
@@ -785,6 +827,139 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     endScan(isProcessingRef);
     setIsProcessing(false);
     startCooldown();
+  };
+
+  /**
+   * The camera's "same label, still in view" memory: a label held in front of
+   * the camera counts once, and counts again only after it left the view.
+   */
+  const [cameraPresence] = useState(() => createCameraPresenceGate());
+
+  /**
+   * Shows what one more scan of a counted row did: its new count with the
+   * +1, or the limit it has reached. The caller updates the row.
+   */
+  const showCountStep = (
+    title: string,
+    step: ScanCountStep,
+    unitOfMeasure: string | null | undefined
+  ) => {
+    if (step.kind === "counted") {
+      const message = countedScanMessage(step.value, unitOfMeasure);
+      flashFrame("success");
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      playScanSound();
+      announce(`${title}, ${message}`);
+      setScanResult({ type: "success", title, message });
+      expireResult(1200);
+      return;
+    }
+    const message = scanLimitMessage(step.max, unitOfMeasure);
+    flashFrame("duplicate");
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+    announce(`${title}, ${message}`);
+    setScanResult({ type: "duplicate", title, message });
+    expireResult(1800);
+  };
+
+  /**
+   * The two lists as last written. A repeat scan counts from these, not from
+   * the scan handler's render: the next scan can start before the screen has
+   * rendered the previous count, and counting from the render would write
+   * the same +1 twice. A count writes its row here at once; the effects below
+   * bring them back in line with state after every render.
+   */
+  const latestScannedItemsRef = useRef(scannedItems);
+  const latestBookingItemsRef = useRef(bookingCheckinItems);
+  useLayoutEffect(() => {
+    latestScannedItemsRef.current = scannedItems;
+  }, [scannedItems]);
+  useLayoutEffect(() => {
+    latestBookingItemsRef.current = bookingCheckinItems;
+  }, [bookingCheckinItems]);
+
+  /**
+   * Whether a custody batch row counts its units by scan: a quantity row with
+   * units to move. A row with none raises its blocker and is "Already
+   * scanned" like any other.
+   */
+  const isCountedCustodyRow = (row: ScannedItem) => {
+    const mode = custodyModeOf(action);
+    return (
+      mode !== null &&
+      row.type === "asset" &&
+      row.quantityFacts !== undefined &&
+      unitsFor(mode, row.quantityFacts) > 0
+    );
+  };
+
+  /** One more scan of a quantity row already in the custody batch. */
+  const countCustodyRepeat = (scanned: ScannedItem) => {
+    const mode = custodyModeOf(action);
+    const row =
+      latestScannedItemsRef.current.find((i) => i.qrId === scanned.qrId) ??
+      scanned;
+    const facts = row.quantityFacts;
+    if (!mode || !facts) return;
+    const step = countAfterScan(
+      chosenQuantity(mode, facts, row.chosenQuantity),
+      unitsFor(mode, facts)
+    );
+    if (step.kind === "counted") {
+      latestScannedItemsRef.current = latestScannedItemsRef.current.map((i) =>
+        i.qrId === row.qrId ? { ...i, chosenQuantity: step.value } : i
+      );
+      setRowQuantity(row.qrId, step.value);
+    }
+    showCountStep(row.title, step, facts.unitOfMeasure);
+  };
+
+  /**
+   * Whether a booking list row counts its units by scan: a quantity row
+   * being added, or a counted row on a check-out or check-in.
+   */
+  const isCountedBookingRow = (row: ScannedItem) =>
+    isBookingQuantityMode
+      ? row.assetType === "QUANTITY_TRACKED" && row.bookingQuantity != null
+      : (isBookingCheckoutMode || isBookingCheckinMode) &&
+        row.scanCount !== undefined;
+
+  /** Sets a booking list row's units: from a scan or the count pad. */
+  const setBookingRowCount = (targetId: string, value: number) => {
+    setBookingCheckinItems((prev) =>
+      prev.map((item) =>
+        item.targetId !== targetId
+          ? item
+          : isBookingQuantityMode
+          ? { ...item, bookingQuantity: value, submitError: undefined }
+          : { ...item, scanCount: value, submitError: undefined }
+      )
+    );
+  };
+
+  /** One more scan of a counted row already in the booking list. */
+  const countBookingRepeat = (scanned: ScannedItem) => {
+    const row =
+      latestBookingItemsRef.current.find(
+        (i) => i.targetId === scanned.targetId
+      ) ?? scanned;
+    const step = isBookingQuantityMode
+      ? countAfterScan(
+          row.bookingQuantity,
+          row.bookingQuantityMax ?? row.bookingQuantity ?? 0
+        )
+      : countAfterScan(row.scanCount, row.scanCountMax ?? row.scanCount ?? 0);
+    if (step.kind === "counted") {
+      latestBookingItemsRef.current = latestBookingItemsRef.current.map((i) =>
+        i.targetId !== row.targetId
+          ? i
+          : isBookingQuantityMode
+          ? { ...i, bookingQuantity: step.value }
+          : { ...i, scanCount: step.value }
+      );
+      setBookingRowCount(row.targetId, step.value);
+    }
+    showCountStep(row.title, step, row.unitOfMeasure);
   };
 
   /**
@@ -886,14 +1061,13 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   // ── Scan Handler ────────────────────────────────────
 
   const handleBarCodeScanned = useCallback(
-    async ({
-      data,
-      source = "camera",
-    }: {
-      data: string;
-      source?: ScanSource;
-    }) => {
+    // `source` tells camera and hardware scans apart for the callers; every
+    // scan is handled the same way here.
+    async ({ data }: { data: string; source?: ScanSource }) => {
       if (!tryBeginScan(isProcessingRef, lastScanRef, data)) return;
+      // Any source: a label a trigger press counted must not be counted
+      // again by the camera that also sees it.
+      cameraPresence.take(data, Date.now());
 
       setIsProcessing(true);
       setScanResult(null);
@@ -953,14 +1127,17 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         // kit-linked QRs (see the !asset branch below for the full rationale).
         let kitId: string | null = null;
 
-        // Early batch dedup by code id (saves a network call)
-        if (
-          isBatchAction(action) &&
-          isAlreadyScannedQr(
-            plan,
-            scannedItems.map((item) => item.qrId)
-          )
-        ) {
+        // Early batch dedup by code id (saves a network call). A counted
+        // quantity row takes the scan as one more unit instead.
+        const repeatRow = isBatchAction(action)
+          ? scannedItems.find((item) => isAlreadyScannedQr(plan, [item.qrId]))
+          : undefined;
+        if (repeatRow && isCountedCustodyRow(repeatRow)) {
+          countCustodyRepeat(repeatRow);
+          finalizeScan();
+          return;
+        }
+        if (repeatRow) {
           flashFrame("duplicate");
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
           setScanResult({
@@ -1018,7 +1195,10 @@ function ScannerContent({ booking }: ScannerScreenProps) {
           setScanResult({
             type: feedback.tone,
             title: feedback.title,
-            message: feedback.message,
+            message:
+              feedback.tone === "not_found"
+                ? withReadValue(data, feedback.message)
+                : feedback.message,
           });
           finalizeScan();
           return;
@@ -1029,7 +1209,12 @@ function ScannerContent({ booking }: ScannerScreenProps) {
 
         if (outcome.kind === "qr") {
           // ── Shelf QR / SAM path ──
-          const { data: qrData, error, errorDetails } = outcome.answer;
+          const {
+            data: qrData,
+            error,
+            errorDetails,
+            status: qrStatus,
+          } = outcome.answer;
 
           if (error || !qrData) {
             flashFrame("error");
@@ -1111,6 +1296,13 @@ function ScannerContent({ booking }: ScannerScreenProps) {
                 title: inactive.title,
                 message: inactive.message,
               });
+            } else if (qrStatus === 404) {
+              announce("Not found");
+              setScanResult({
+                type: "not_found",
+                title: "Not found",
+                message: withReadValue(data, NOT_IN_WORKSPACE_MESSAGE),
+              });
             } else {
               setScanResult({
                 type: "error",
@@ -1149,12 +1341,19 @@ function ScannerContent({ booking }: ScannerScreenProps) {
                 message: inactive.message,
               });
             } else {
-              announce("Code not recognized");
+              announce("Not found");
               setScanResult({
                 type: "not_found",
-                title: "Code Not Recognized",
-                message:
-                  barcodeError || "This code was not found in your workspace.",
+                title: "Not found",
+                // A barcode lookup that answered with no asset is a code no
+                // workspace of this person has; any other failure keeps the
+                // server's reason after the value read.
+                message: withReadValue(
+                  data,
+                  barcodeError && outcome.answer.status !== 404
+                    ? barcodeError
+                    : NOT_IN_WORKSPACE_MESSAGE
+                ),
               });
             }
             finalizeScan();
@@ -1294,7 +1493,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
                 } (${bookingCheckinItems.length + eligible.length} items)`,
               });
 
-              setTimeout(() => setScanResult(null), 1200);
+              expireResult(1200);
               finalizeScan();
               return;
             }
@@ -1372,7 +1571,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               } (${bookingCheckinItems.length + eligible.length} items)`,
             });
 
-            setTimeout(() => setScanResult(null), 1200);
+            expireResult(1200);
             finalizeScan();
             return;
           }
@@ -1438,7 +1637,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               } items)`,
             });
 
-            setTimeout(() => setScanResult(null), 1200);
+            expireResult(1200);
             finalizeScan();
             return;
           }
@@ -1448,26 +1647,32 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
             playScanSound();
             announce("Kit scanned successfully");
+            const kitDetailId = kit.id;
+            // The card stays on the scanner; Open goes to the kit, and the
+            // next scan replaces the card.
             setScanResult({
               type: "success",
               title: kit.name,
-              message: `Kit • ${kit._count.assets} asset${
+              message: `Kit \u00b7 ${kit._count.assets} asset${
                 kit._count.assets === 1 ? "" : "s"
               }`,
+              replaceable: true,
+              action: {
+                label: "Open",
+                icon: "open-outline",
+                onPress: () => {
+                  // Cross-surface nav must go through pushIntoTab so the
+                  // Assets stack (which hosts the kits screens) is rooted and
+                  // "back" works.
+                  pushIntoTab(
+                    "/(tabs)/assets",
+                    `/(tabs)/assets/kits/${kitDetailId}`
+                  );
+                  dismissResult();
+                },
+              },
             });
-
-            const kitDetailId = kit.id;
-            setTimeout(() => {
-              // Cross-surface nav must go through pushIntoTab so the Assets
-              // stack (which hosts the kits screens) is rooted and "back"
-              // works.
-              pushIntoTab(
-                "/(tabs)/assets",
-                `/(tabs)/assets/kits/${kitDetailId}`
-              );
-              setScanResult(null);
-              finalizeScan();
-            }, 950);
+            finalizeScan();
             return;
           }
 
@@ -1510,7 +1715,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             message: `Added to list (${scannedItems.length + 1} items)`,
           });
 
-          setTimeout(() => setScanResult(null), 1200);
+          expireResult(1200);
           finalizeScan();
           return;
         }
@@ -1657,21 +1862,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             (item) => item.targetId === asset.id
           );
           if (existingItem) {
-            // A quantity-tracked asset books ONE number, so scanning it again
-            // is not another unit — reopen the amount instead of refusing.
-            if (
-              isBookingQuantityMode &&
-              existingItem.assetType === "QUANTITY_TRACKED"
-            ) {
-              setQtyPrompt({
-                item: existingItem,
-                max:
-                  existingItem.bookingQuantityMax ??
-                  existingItem.bookingQuantity ??
-                  1,
-                editing: true,
-                fromHardware: source === "hardware",
-              });
+            // A counted row takes the scan as one more unit.
+            if (isCountedBookingRow(existingItem)) {
+              countBookingRepeat(existingItem);
               finalizeScan();
               return;
             }
@@ -1709,22 +1902,19 @@ function ScannerContent({ booking }: ScannerScreenProps) {
           // ADD mode: no scan-time eligibility gate — the blockers handle
           // ineligible items with one-tap fixes (web parity).
           if (isBookingAddMode) {
-            // Quantity-tracked: ask how many, capped at what this booking's
-            // window still has free (web parity: the scan drawer's per-row
-            // quantity input, capped at `pickerMeta.maxAllowed`). The row joins
-            // the list only when the sheet is confirmed. An archived one skips
-            // the sheet and joins flagged, like any archived scan.
+            // Quantity-tracked: joins with one more unit than the booking
+            // holds, capped at what this booking's window still has free (web
+            // parity: the scan drawer's per-row quantity input, capped at
+            // `pickerMeta.maxAllowed`). An archived one joins flagged, like
+            // any archived scan. The lookup keeps the scan lock, so a second
+            // scan of the same asset waits and then counts on this row.
             if (
               isBookingQuantityMode &&
               newItem.assetType === "QUANTITY_TRACKED" &&
               !newItem.archived
             ) {
+              await addBookingQuantityRow(newItem, asset.quantity ?? null);
               finalizeScan();
-              void promptQuantityForScan(
-                newItem,
-                asset.quantity ?? null,
-                source === "hardware"
-              );
               return;
             }
             setBookingCheckinItems((prev) => [newItem, ...prev]);
@@ -1742,7 +1932,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
                   isBookingFulfilMode ? "booking_fulfil" : "booking_add"
                 ),
               });
-              setTimeout(() => setScanResult(null), 1800);
+              expireResult(1800);
               finalizeScan();
               return;
             }
@@ -1757,7 +1947,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               } items)`,
             });
 
-            setTimeout(() => setScanResult(null), 1200);
+            expireResult(1200);
             finalizeScan();
             return;
           }
@@ -1782,6 +1972,21 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             return;
           }
 
+          // A pool whose last send may have gone through waits for the
+          // booking to be read again before it counts.
+          if (unconfirmedPoolsRef.current.has(asset.id)) {
+            fetchBookingCtx();
+            flashFrame("error");
+            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+            setScanResult({
+              type: "error",
+              title: asset.title,
+              message: "Checking the booking. Scan again in a moment.",
+            });
+            finalizeScan();
+            return;
+          }
+
           // CHECK-OUT mode has its own gates: the booking's own row carries
           // the quantity counts a scanned QR does not, so eligibility is
           // decided there rather than on the asset's global status alone.
@@ -1797,16 +2002,22 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               return;
             }
 
+            // A pool counts 1 unit per scan, up to what is left to go out.
             const row = bookingCtx.bookedAssets.find((a) => a.id === asset.id);
-            // Submitting a bare id takes every remaining unit, so name the
-            // count that implies.
-            const unitSuffix =
-              row?.type === "QUANTITY_TRACKED" &&
-              typeof row.remainingToCheckOut === "number"
-                ? ` — all ${row.remainingToCheckOut} ${
-                    row.unitOfMeasure ?? "units"
-                  }`
-                : "";
+            const cap = bookingScanCap("checkout", row);
+            if (cap !== null) {
+              setBookingCheckinItems((prev) => [
+                { ...newItem, scanCount: 1, scanCountMax: cap },
+                ...prev,
+              ]);
+              showCountStep(
+                asset.title,
+                { kind: "counted", value: 1 },
+                newItem.unitOfMeasure
+              );
+              finalizeScan();
+              return;
+            }
 
             setBookingCheckinItems((prev) => [newItem, ...prev]);
             flashFrame("success");
@@ -1817,10 +2028,10 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               title: asset.title,
               message: `Added to check-out (${
                 bookingCheckinItems.length + 1
-              } items)${unitSuffix}`,
+              } items)`,
             });
 
-            setTimeout(() => setScanResult(null), 1200);
+            expireResult(1200);
             finalizeScan();
             return;
           }
@@ -1833,6 +2044,37 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               title: "Not in This Booking",
               message: `"${asset.title}" is not part of this booking.`,
             });
+            finalizeScan();
+            return;
+          }
+
+          // A pool is judged by the units this booking has out, and counts
+          // 1 unit per scan up to them. Its status and the checked-in set
+          // are whole-asset facts that say nothing about this booking's units.
+          const checkinRow = bookingCtx.bookedAssets.find(
+            (a) => a.id === asset.id
+          );
+          const checkinCap = bookingScanCap("checkin", checkinRow);
+          if (checkinCap !== null) {
+            const blocker = quantityCheckinBlocker(asset, checkinRow);
+            if (blocker) {
+              flashFrame("error");
+              Haptics.notificationAsync(
+                Haptics.NotificationFeedbackType.Warning
+              );
+              setScanResult({ type: "error", ...blocker });
+              finalizeScan();
+              return;
+            }
+            setBookingCheckinItems((prev) => [
+              { ...newItem, scanCount: 1, scanCountMax: checkinCap },
+              ...prev,
+            ]);
+            showCountStep(
+              asset.title,
+              { kind: "counted", value: 1 },
+              newItem.unitOfMeasure
+            );
             finalizeScan();
             return;
           }
@@ -1875,20 +2117,17 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             } items)`,
           });
 
-          setTimeout(() => setScanResult(null), 1200);
+          expireResult(1200);
           finalizeScan();
           return;
         }
 
-        // ── VIEW mode: navigate to detail ──
+        // ── VIEW mode: a result card with Open, staying on the scanner ──
         if (action === "view") {
-          // why: the shared helper, not a local ternary. This hand-typed
-          // "In Custody" and fell back to `status.replace(/_/g, " ")`, which
-          // only swaps underscores — so a CHECKED_OUT asset flashed
-          // "CHECKED OUT" here and then "Checked out" on the detail screen it
-          // navigates to 950ms later.
-          // An archived asset reads "Archived", as on the screen it opens.
+          // The shared status helper, so the card reads as the item screen
+          // does. An archived asset reads "Archived".
           const statusLabel = formatStatus(assetBadgeStatus(asset));
+          const assetDetailId = asset.id;
 
           flashFrame("success");
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -1897,25 +2136,42 @@ function ScannerContent({ booking }: ScannerScreenProps) {
           setScanResult({
             type: "success",
             title: asset.title,
-            message: `${asset.category?.name || "Asset"} \u2022 ${statusLabel}`,
+            message: [
+              asset.category?.name || "Asset",
+              statusLabel,
+              asset.location?.name,
+            ]
+              .filter(Boolean)
+              .join(" \u00b7 "),
+            replaceable: true,
+            action: {
+              label: "Open",
+              icon: "open-outline",
+              onPress: () => {
+                // Cross-surface nav must go through pushIntoTab so the Assets
+                // tab is rooted at its list and "back" works (navigation.ts).
+                pushIntoTab(
+                  "/(tabs)/assets",
+                  `/(tabs)/assets/${assetDetailId}`
+                );
+                dismissResult();
+              },
+            },
           });
-
-          setTimeout(() => {
-            // Cross-surface nav must go through pushIntoTab so the Assets
-            // tab is rooted at its list and "back" works (see navigation.ts).
-            pushIntoTab("/(tabs)/assets", `/(tabs)/assets/${asset.id}`);
-            setScanResult(null);
-            finalizeScan();
-          }, 950);
+          finalizeScan();
           return;
         }
 
         // ── BATCH mode: add to list ──
-        if (
-          scannedItems.some(
-            (item) => item.type === "asset" && item.targetId === asset!.id
-          )
-        ) {
+        const existingBatchRow = scannedItems.find(
+          (item) => item.type === "asset" && item.targetId === asset!.id
+        );
+        if (existingBatchRow && isCountedCustodyRow(existingBatchRow)) {
+          countCustodyRepeat(existingBatchRow);
+          finalizeScan();
+          return;
+        }
+        if (existingBatchRow) {
           flashFrame("duplicate");
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
           setScanResult({
@@ -1961,6 +2217,14 @@ function ScannerContent({ booking }: ScannerScreenProps) {
           archived: isArchivedAsset(asset),
           assetType: asset.type,
           quantityFacts,
+          // A quantity row starts at 1 unit; each repeat scan adds 1. A row
+          // with nothing to move keeps no count and raises its blocker.
+          chosenQuantity:
+            custodyMode &&
+            quantityFacts &&
+            unitsFor(custodyMode, quantityFacts) > 0
+              ? 1
+              : undefined,
         };
 
         setScannedItems((prev) => [newItem, ...prev]);
@@ -1974,7 +2238,16 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             title: asset.title,
             message: archivedScanNote(action as BatchScanAction),
           });
-          setTimeout(() => setScanResult(null), 1800);
+          expireResult(1800);
+          finalizeScan();
+          return;
+        }
+        if (newItem.chosenQuantity !== undefined) {
+          showCountStep(
+            asset.title,
+            { kind: "counted", value: newItem.chosenQuantity },
+            quantityFacts?.unitOfMeasure
+          );
           finalizeScan();
           return;
         }
@@ -1987,9 +2260,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
           message: `Added to list (${scannedItems.length + 1} items)`,
         });
 
-        setTimeout(() => {
-          setScanResult(null);
-        }, 1200);
+        expireResult(1200);
 
         finalizeScan();
       } catch (err) {
@@ -2031,27 +2302,54 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   );
 
   /**
-   * The camera's frame callback. A View-mode result card holds the camera
-   * until it is dismissed, so frames are dropped while one is up; a running
-   * lookup is already refused by the handler's processing lock.
-   */
-  const handleCameraScan = useCameraScanHandler(
-    handleBarCodeScanned,
-    Boolean(scanResult && action === "view" && !isBookingMode)
-  );
-
-  /**
    * True from a booking result dialog until its OK: that tap clears the list,
-   * so a hardware scan taken in between would be added and then lost.
+   * so a scan taken in between would be added and then lost.
    */
   const ackPendingRef = useRef(false);
 
   /**
-   * How many units sheets for scanned quantity assets are being prepared: the
-   * scan has released the processing lock, but its sheet is not open yet. A
-   * count, because two camera scans can each start one.
+   * True while camera scans wait: a count pad is open over the camera, or a
+   * View-mode card asks for a choice (claim, link, switch workspace) until it
+   * is dismissed. The item card does not hold the camera; the next scan
+   * replaces it.
    */
-  const qtyPromptLookupsRef = useRef(0);
+  const cameraHeld =
+    // A list being sent: a unit counted now would not be in the request, and
+    // the success OK clears the list.
+    isSubmitting ||
+    isBookingSubmitting ||
+    quantityEditQrId !== null ||
+    bookingPadOpen ||
+    sourcePrompt !== null ||
+    Boolean(
+      scanResult &&
+        !scanResult.replaceable &&
+        action === "view" &&
+        !isBookingMode
+    );
+
+  /**
+   * The camera's frame callback. A label still in view since the screen took
+   * it is the same scan (see createCameraPresenceGate). Every frame reaches
+   * that memory, held or not, so a label kept in view while a pad is open
+   * does not count again when it closes. A running lookup is refused by the
+   * handler's processing lock.
+   */
+  const handleCameraFrame = useCallback(
+    (event: { data: string }) => {
+      if (cameraPresence.isStillInView(event.data, Date.now())) return;
+      // From a send's result dialog until its OK, which clears the list.
+      if (cameraHeld || ackPendingRef.current) return;
+      // The label left the view and came back: a new scan, so the cooldown's
+      // same-code memory must not drop it.
+      if (lastScanRef.current === event.data) lastScanRef.current = "";
+      return handleBarCodeScanned(event);
+    },
+    [cameraPresence, cameraHeld, handleBarCodeScanned, lastScanRef]
+  );
+  // Frames are never dropped before handleCameraFrame: it decides itself, so
+  // the presence memory sees every one.
+  const handleCameraScan = useCameraScanHandler(handleCameraFrame, false);
 
   /**
    * True while a batch or booking request is being sent: a scan added now
@@ -2065,10 +2363,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   /** Whether a hardware scan may start now (see useHardwareScanQueue). */
   const canTakeHardwareScan = useCallback(
     () =>
-      !isProcessingRef.current &&
-      qtyPromptLookupsRef.current === 0 &&
-      !ackPendingRef.current &&
-      !sendingRef.current,
+      !isProcessingRef.current && !ackPendingRef.current && !sendingRef.current,
     [isProcessingRef]
   );
 
@@ -2091,7 +2386,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
 
   /**
    * The screen catches hardware scans while nothing else is asking for input.
-   * The units sheet catches them itself while it is open; pickers and the
+   * The count pads catch them themselves while open; pickers and the
    * check-out source sheet are typed in or tapped, so scans wait.
    */
   const hardwareScanActive =
@@ -2099,7 +2394,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     !devScanVisible &&
     !showCustodyPicker &&
     !showLocationPicker &&
-    qtyPrompt === null &&
+    !bookingPadOpen &&
     quantityEditQrId === null &&
     sourcePrompt === null;
 
@@ -2127,9 +2422,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    * @returns True when the submit must not start.
    */
   const refuseWhileScanning = () => {
-    if (!isProcessingRef.current && qtyPromptLookupsRef.current === 0) {
-      return false;
-    }
+    // A quantity row's availability lookup holds the scan lock too.
+    if (!isProcessingRef.current) return false;
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
     Alert.alert(
       "Still reading a scan",
@@ -2176,6 +2470,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   };
 
   const handleBatchSubmit = () => {
+    if (refuseWhileScanning()) return;
     // The drawer disables submit while blockers exist; this guard is
     // belt-and-braces so a clean list is an invariant of every perform* call.
     if (scannedItems.length === 0 || blockers.length > 0) return;
@@ -2200,8 +2495,18 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         {
           text: confirm.confirmLabel,
           style: "destructive",
+          // The list as it is now: a repeat scan may have counted another
+          // unit while the confirm was open.
           onPress: () =>
-            void runCustodySubmit("release_custody", plan, audience),
+            !refuseWhileScanning() &&
+            void runCustodySubmit(
+              "release_custody",
+              planCustodySubmit(
+                "release_custody",
+                latestScannedItemsRef.current
+              ),
+              audience
+            ),
         },
       ]);
     } else if (action === "update_location") {
@@ -2246,8 +2551,16 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       { text: "Cancel", style: "cancel" },
       {
         text: confirm.confirmLabel,
+        // The list as it is now: a repeat scan may have counted another unit
+        // while the confirm was open.
         onPress: () =>
-          void runCustodySubmit("assign_custody", plan, audience, member.id),
+          !refuseWhileScanning() &&
+          void runCustodySubmit(
+            "assign_custody",
+            planCustodySubmit("assign_custody", latestScannedItemsRef.current),
+            audience,
+            member.id
+          ),
       },
     ]);
   };
@@ -2432,32 +2745,54 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   // ── Booking Check-in Actions ────────────────────────
 
   /**
-   * Open the quantity sheet for a freshly scanned quantity-tracked asset.
-   * The cap comes from the server so the sheet cannot offer units the add
-   * call would refuse; the pool size is the fallback for an older server.
-   * The number chosen becomes the booking's total for the asset, so an asset
-   * the booking already holds opens on what it holds.
+   * Adds a freshly scanned quantity-tracked asset to the booking add list with
+   * one unit more than the booking holds. The cap comes from the server so
+   * the row cannot ask for units the add call would refuse; the pool size is
+   * the fallback for an older server. The number becomes the booking's total
+   * for the asset, so an asset the booking already holds counts on from it.
    */
-  const promptQuantityForScan = async (
+  const addBookingQuantityRow = async (
     item: ScannedItem,
-    poolQuantity: number | null,
-    fromHardware: boolean
+    poolQuantity: number | null
   ) => {
     if (!currentOrg || !bookingId) return;
     const originOrgId = currentOrg.id;
-    qtyPromptLookupsRef.current += 1;
-    const { data } = await api
-      .bookingAssetAvailability(currentOrg.id, bookingId, [item.targetId])
-      .finally(() => {
-        qtyPromptLookupsRef.current -= 1;
-      });
+    const { data } = await api.bookingAssetAvailability(
+      currentOrg.id,
+      bookingId,
+      [item.targetId]
+    );
     // The workspace changed while this was in flight: the asset belongs to
     // the one that was open, so it must not reach the new one's list.
     if (activeOrgIdRef.current !== originOrgId) return;
     const facts = data?.availability?.[0];
-    const held = facts?.bookedQuantity ?? undefined;
+    // The number sent replaces what the booking holds, so without the
+    // booking's own count a scan could lower it. Ask for another scan.
+    if (!facts) {
+      flashFrame("error");
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+      setScanResult({
+        type: "error",
+        title: item.title,
+        message: "Couldn't read this booking's units. Scan again.",
+      });
+      return;
+    }
+    // Absent (an older server): what the booking holds is unknown, so the
+    // total cannot be set. Null means it holds none.
+    if (facts.bookedQuantity === undefined) {
+      flashFrame("error");
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+      setScanResult({
+        type: "error",
+        title: item.title,
+        message: "Couldn't read this booking's units. Scan again.",
+      });
+      return;
+    }
+    const held = facts.bookedQuantity ?? undefined;
     const cap = bookingQuantityCap({
-      available: facts?.bookable,
+      available: facts.bookable,
       booked: held,
       pool: poolQuantity,
     });
@@ -2471,52 +2806,23 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       });
       return;
     }
-    setQtyPrompt({
-      item: { ...item, bookingQuantityMax: cap, bookingQuantityHeld: held },
-      max: cap,
-      editing: false,
-      fromHardware,
-    });
+    const step = countAfterScan(held, cap);
+    setBookingCheckinItems((prev) => [
+      {
+        ...item,
+        bookingQuantity: step.value,
+        bookingQuantityMax: cap,
+        bookingQuantityHeld: held,
+      },
+      ...prev,
+    ]);
+    showCountStep(item.title, step, item.unitOfMeasure);
   };
 
-  /** Confirm from the quantity sheet: add the row, or change its amount. */
-  const handleQtyPromptSubmit = (quantity: number) => {
-    if (!qtyPrompt) return;
-    const { item, editing } = qtyPrompt;
-    setQtyPrompt(null);
-    if (editing) {
-      setBookingCheckinItems((prev) =>
-        prev.map((i) =>
-          i.targetId === item.targetId ? { ...i, bookingQuantity: quantity } : i
-        )
-      );
-      return;
-    }
-    const added: ScannedItem = { ...item, bookingQuantity: quantity };
-    setBookingCheckinItems((prev) => [added, ...prev]);
-    flashFrame("success");
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    playScanSound();
-    setScanResult({
-      type: "success",
-      title: item.title,
-      message: item.bookingQuantityHeld
-        ? `Booking will hold ${quantity} ${item.unitOfMeasure || "units"}`
-        : `Added ${quantity} ${item.unitOfMeasure || "units"} to list`,
-    });
-    setTimeout(() => setScanResult(null), 1200);
-  };
-
-  /** Drawer chip tap: reopen the sheet for a row already in the list. */
-  const editBookingItemQuantity = (targetId: string) => {
+  /** Drawer chip tap: open the count pad for a counted row. */
+  const editBookingItemCount = (targetId: string) => {
     const item = bookingCheckinItems.find((i) => i.targetId === targetId);
-    if (item?.assetType !== "QUANTITY_TRACKED") return;
-    setQtyPrompt({
-      item,
-      max: item.bookingQuantityMax ?? item.bookingQuantity ?? 1,
-      editing: true,
-      fromHardware: false,
-    });
+    if (item && isCountedBookingRow(item)) setBookingCountEditId(targetId);
   };
 
   const removeBookingItem = (targetId: string) => {
@@ -2909,6 +3215,57 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     [bookingCtx, bookingCheckinItems, isBookingCheckoutMode]
   );
 
+  /**
+   * Whether a failed send may still have moved units: no answer at all, or a
+   * server error, which can come after the write (a 4xx is a refusal before
+   * anything moves).
+   *
+   * @param status - The response status, absent when nothing answered.
+   */
+  const isUncertainFailure = (status: number | undefined) =>
+    status === undefined || status >= 500;
+
+  /**
+   * A counted check-out or check-in got no answer it can trust: it may have
+   * gone through.
+   * A counted row sends a number of units, so sending it again could move
+   * them twice; it leaves the list, and the booking is read again (here and
+   * on the booking screen) so the next scans count against what is left. Rows sent as bare ids stay:
+   * a bare id moves every remaining unit, so a second send moves nothing more.
+   *
+   * @param flow - The words for the message.
+   * @param sent - The list that was sent.
+   */
+  const dropCountedRowsAfterNoAnswer = (
+    flow: "check-out" | "check-in",
+    sent: ScannedItem[]
+  ) => {
+    const counted = new Set(
+      sent.filter((i) => i.scanCount !== undefined).map((i) => i.targetId)
+    );
+    counted.forEach((id) => unconfirmedPoolsRef.current.add(id));
+    fetchBookingCtx();
+    // The booking screen the operator checks next must read it again too,
+    // past its freshness window; a check-out may also have changed its status
+    // in the bookings list.
+    if (bookingId) markBookingDirty(bookingId);
+    if (flow === "check-out") markBookingsListDirty();
+    if (counted.size === 0) {
+      Alert.alert(
+        "No answer",
+        `The ${flow} may have gone through. Check the booking before you send it again.`
+      );
+      return;
+    }
+    setBookingCheckinItems((prev) =>
+      prev.filter((i) => !counted.has(i.targetId))
+    );
+    Alert.alert(
+      "No answer",
+      `The ${flow} may have gone through. Counted items left the list so they cannot be sent twice: check the booking, then scan any that did not go.`
+    );
+  };
+
   const handleBookingCheckin = () => {
     if (refuseWhileScanning()) return;
     if (!bookingId || !currentOrg || bookingCheckinItems.length === 0) return;
@@ -2930,7 +3287,16 @@ function ScannerContent({ booking }: ScannerScreenProps) {
           onPress: async () => {
             if (refuseWhileScanning()) return;
             setIsBookingSubmitting(true);
-            const assetIds = bookingCheckinItems.map((i) => i.targetId);
+            // The list as it is now: a repeat scan may have counted another
+            // unit since the confirm opened.
+            const sent = latestBookingItemsRef.current;
+            const allIds = sent.map((i) => i.targetId);
+            // Counted pools send their units; everything else a bare id.
+            const { assetIds, checkins } = bookingCountRequest(
+              "checkin",
+              sent,
+              bookingCtx?.bookedAssets ?? []
+            );
             const timeZone = (() => {
               try {
                 return (
@@ -2941,38 +3307,68 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               }
             })();
 
-            const { data: result, error } = await api.partialCheckinBooking(
+            const {
+              data: result,
+              error,
+              status,
+            } = await api.partialCheckinBooking(
               currentOrg.id,
               bookingId,
               assetIds,
               timeZone,
-              undefined,
+              checkins.length > 0 ? checkins : undefined,
               // Every row here was scanned.
               BOOKING_METHOD.scanned
             );
             setIsBookingSubmitting(false);
 
             if (error) {
+              if (isUncertainFailure(status)) {
+                dropCountedRowsAfterNoAnswer("check-in", sent);
+                return;
+              }
               Alert.alert("Error", error);
               return;
             }
 
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
             playScanSound();
+            // A booking read still in flight predates this check-in: its
+            // answer must not restore the counts from before it.
+            bookingReadSeqRef.current += 1;
             // Keep the scan-time gates honest for follow-up scans: the
             // assets just submitted are now checked in, but the fetched
             // context predates the submit.
-            setBookingCtx((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    checkedInAssetIds: new Set([
-                      ...prev.checkedInAssetIds,
-                      ...assetIds,
-                    ]),
-                  }
-                : prev
-            );
+            setBookingCtx((prev) => {
+              if (!prev) return prev;
+              const bookedAssets = rowsAfterCountedSubmit(
+                "checkin",
+                prev.bookedAssets,
+                sent
+              );
+              // A pool with units still out is not checked in: a kit scan
+              // must still offer it.
+              const fullyIn = allIds.filter(
+                (id) =>
+                  (bookingScanCap(
+                    "checkin",
+                    bookedAssets.find((a) => a.id === id)
+                  ) ?? 0) === 0
+              );
+              return {
+                ...prev,
+                checkedInAssetIds: new Set([
+                  ...prev.checkedInAssetIds,
+                  ...fullyIn,
+                ]),
+                bookedAssets,
+              };
+            });
+            // Units left on a counted pool are sized by the server: a read
+            // that landed around this send could already include it.
+            if (sent.some((item) => item.scanCount !== undefined)) {
+              fetchBookingCtx();
+            }
             const msg = describeBatchResult({
               direction: "checkin",
               counts: batch,
@@ -3006,15 +3402,21 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    * @param batch What the drawer and its confirm named, counted from the list
    *   before the submit: the request carries member asset ids, so the server's
    *   reply cannot tell a scanned kit from its assets.
-   * @param assetIds The scanned asset ids, as the confirm named them.
+   * @param sent The scan list as the confirm named it: counted pools send
+   *   their units, every other row a bare id.
    * @param sourceLocations The source sheet's answers, when it asked.
    */
   const submitBookingCheckout = async (
     batch: SelectionCounts,
-    assetIds: string[],
+    sent: ScannedItem[],
     sourceLocations?: Record<string, string | null>
   ) => {
-    if (!bookingId || !currentOrg || assetIds.length === 0) return;
+    if (!bookingId || !currentOrg || sent.length === 0) return;
+    const { assetIds, checkouts } = bookingCountRequest(
+      "checkout",
+      sent,
+      bookingCtx?.bookedAssets ?? []
+    );
     if (bookingSubmitLock.current) return;
     if (refuseWhileScanning()) return;
     bookingSubmitLock.current = true;
@@ -3028,16 +3430,17 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       }
     })();
 
-    // No per-asset quantities: a bare id checks out every remaining unit of a
-    // quantity-tracked asset, which is the default the scanner offers. Picking
-    // a smaller count is the booking screen's "Select to Check Out" flow.
-    const { data: result, error } = await api
+    const {
+      data: result,
+      error,
+      status,
+    } = await api
       .partialCheckoutBooking(
         currentOrg.id,
         bookingId,
         assetIds,
         timeZone,
-        undefined,
+        checkouts.length > 0 ? checkouts : undefined,
         sourceLocations,
         // Every row here was scanned.
         BOOKING_METHOD.scanned
@@ -3048,6 +3451,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       });
 
     if (error) {
+      if (isUncertainFailure(status)) {
+        setSourcePrompt(null);
+        dropCountedRowsAfterNoAnswer("check-out", sent);
+        return;
+      }
       // The source sheet, if open, stays up with its answers for a retry.
       Alert.alert("Error", error);
       return;
@@ -3060,31 +3468,31 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     // Keep the scan-time gates honest for follow-up scans: the assets just
     // submitted are now out, and the booking may have left RESERVED, but the
     // fetched context predates the submit.
-    const submittedIds = new Set(assetIds);
-    setBookingCtx((prev) =>
-      prev
-        ? {
-            ...prev,
-            bookingStatus: result?.booking.status ?? prev.bookingStatus,
-            bookedAssets: prev.bookedAssets.map((a) =>
-              submittedIds.has(a.id)
-                ? {
-                    ...a,
-                    status: "CHECKED_OUT",
-                    ...(a.type === "QUANTITY_TRACKED"
-                      ? { remainingToCheckOut: 0 }
-                      : {}),
-                  }
-                : a
-            ),
-            // A bare id sends every remaining unit, so these pools' questions
-            // are answered and must not be asked again by the next batch.
-            checkoutSourceQuestions: prev.checkoutSourceQuestions.filter(
-              (question) => !submittedIds.has(question.assetId)
-            ),
-          }
-        : prev
-    );
+    const submittedIds = new Set(sent.map((item) => item.targetId));
+    // A booking read still in flight predates this check-out: its answer
+    // must not restore the counts from before it.
+    bookingReadSeqRef.current += 1;
+    setBookingCtx((prev) => {
+      if (!prev) return prev;
+      const bookedAssets = rowsAfterCountedSubmit(
+        "checkout",
+        prev.bookedAssets,
+        sent
+      );
+      // A question belongs to a slice that has not gone out yet. This send
+      // took every sent pool's slice out, so its question is answered, units
+      // left or not, and the next batch must not ask it again.
+      return {
+        ...prev,
+        bookingStatus: result?.booking.status ?? prev.bookingStatus,
+        bookedAssets,
+        checkoutSourceQuestions: prev.checkoutSourceQuestions.filter(
+          (question) => !submittedIds.has(question.assetId)
+        ),
+      };
+    });
+    // Units left on a counted pool are sized by the server, not here.
+    if (sent.some((item) => item.scanCount !== undefined)) fetchBookingCtx();
     // The batch is named as the drawer and its confirm named it; only the
     // server can say whether anything is left to check out, and whether it
     // skipped an asset another check-out already took.
@@ -3156,18 +3564,27 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       );
     }
 
-    // Bare ids: each scanned pool sends every unit it still has to go out, so
-    // a pool kept at two or more locations is asked where they come from
-    // after the confirm and before the send.
-    const assetIds = bookingCheckinItems.map((i) => i.targetId);
-    const questions = questionsForCheckouts(
-      allQuestions,
-      assetIds.map((assetId) => ({ assetId }))
-    );
-    const send = () =>
-      askSourcesThen(questions, (sourceLocations) =>
-        submitBookingCheckout(batch, assetIds, sourceLocations)
+    // A counted pool sends the units scanned; a bare id sends every unit it
+    // still has to go out. A pool kept at two or more locations is asked
+    // where they come from after the confirm and before the send.
+    // The questions and the request come from one list, taken when the
+    // operator confirms: a repeat scan during the booking read or the confirm
+    // is in both. Scans wait while the source sheet is open.
+    const send = () => {
+      const sent = latestBookingItemsRef.current;
+      const { assetIds, checkouts } = bookingCountRequest(
+        "checkout",
+        sent,
+        bookingCtx?.bookedAssets ?? []
       );
+      const questions = questionsForCheckouts(allQuestions, [
+        ...assetIds.map((assetId) => ({ assetId })),
+        ...checkouts,
+      ]);
+      askSourcesThen(questions, (sourceLocations) =>
+        submitBookingCheckout(batch, sent, sourceLocations)
+      );
+    };
 
     if (unassignedConfirm) {
       Alert.alert(unassignedConfirm.title, unassignedConfirm.message, [
@@ -3275,9 +3692,20 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             max: item.bookingQuantityMax ?? item.bookingQuantity,
             unitOfMeasure: item.unitOfMeasure ?? null,
           }
+        : !isBookingQuantityMode && item.scanCount !== undefined
+        ? {
+            value: item.scanCount,
+            max: item.scanCountMax ?? item.scanCount,
+            unitOfMeasure: item.unitOfMeasure ?? null,
+          }
         : undefined,
     error: item.submitError,
   }));
+  // The booking row whose count pad is open, with its cap and current value.
+  const bookingCountEditItem = bookingCountEditId
+    ? bookingDrawerItems.find((item) => item.targetId === bookingCountEditId) ??
+      null
+    : null;
 
   // Instruction text
   const instructionMap: Record<ScannerAction, string> = {
@@ -3316,6 +3744,15 @@ function ScannerContent({ booking }: ScannerScreenProps) {
 
   /** Submits the typed code through the camera's resolution pipeline. */
   const submitManualCode = () => {
+    // A list is being sent, or its result waits for OK: a typed code waits too,
+    // as camera and scanner scans do.
+    if (sendingRef.current || ackPendingRef.current) {
+      Alert.alert(
+        "Sending",
+        "Wait for the list to finish sending, then enter the code."
+      );
+      return;
+    }
     if (devScanInput.trim()) {
       handleBarCodeScanned({ data: devScanInput.trim() });
       setDevScanInput("");
@@ -3734,13 +4171,19 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               items={bookingDrawerItems}
               keyField="targetId"
               onEditQuantity={
-                isBookingQuantityMode ? editBookingItemQuantity : undefined
+                isBookingFulfilMode ? undefined : editBookingItemCount
               }
               title={
-                isBookingAddMode
+                isBookingFulfilMode
                   ? `${bookingCheckinItems.length} unit${
                       bookingCheckinItems.length > 1 ? "s" : ""
                     } scanned`
+                  : // A quantity row holds several units, so the list names
+                  // its rows as items.
+                  isBookingAddMode
+                  ? `${bookingCheckinItems.length} item${
+                      bookingCheckinItems.length > 1 ? "s" : ""
+                    } to add`
                   : isBookingCheckoutMode
                   ? `${describeBatch(bookingBatchCounts)} to check out`
                   : `${describeBatch(bookingBatchCounts)} to check in`
@@ -3823,45 +4266,42 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             onClose={() => setShowLocationPicker(false)}
           />
 
-          {/* Quantity sheet for a quantity-tracked asset scanned into a booking */}
-          {qtyPrompt && (
+          {/* Count pad for a counted booking row, opened from its count. */}
+          {bookingCountEditItem?.quantity && (
             <QuantityInputSheet
-              key={`${qtyPrompt.item.targetId}-${
-                qtyPrompt.editing ? "edit" : "add"
-              }`}
+              key={bookingCountEditItem.targetId}
               visible
-              // The number is the booking's new total, so an asset it already
-              // holds opens on that amount and says so.
+              entry="pad"
               title={
-                qtyPrompt.item.bookingQuantityHeld
+                isBookingCheckoutMode
+                  ? "Units to check out"
+                  : isBookingCheckinMode
+                  ? "Units to check in"
+                  : bookingCountEditItem.bookingQuantityHeld
                   ? "Units on this booking"
-                  : qtyPrompt.editing
-                  ? "Change quantity"
-                  : "How many to book?"
+                  : "Units to book"
               }
-              subtitle={`${qtyPrompt.item.title} · ${
-                qtyPrompt.item.bookingQuantityHeld
-                  ? `${qtyPrompt.item.bookingQuantityHeld} booked now, up to `
-                  : ""
-              }${qtyPrompt.max} ${
-                qtyPrompt.item.unitOfMeasure || "units"
-              } available`}
-              max={qtyPrompt.max}
-              defaultValue={
-                qtyPrompt.item.bookingQuantity ??
-                bookingQuantityDefault({
-                  booked: qtyPrompt.item.bookingQuantityHeld,
-                })
-              }
-              unitOfMeasure={qtyPrompt.item.unitOfMeasure ?? null}
-              confirmLabel={qtyPrompt.editing ? "Update" : "Add"}
-              // A hardware scan opened it: the next trigger press must not
-              // type the label into the units field.
-              focusOnOpen={!qtyPrompt.fromHardware}
+              // The number is the booking's new total, so an asset it already
+              // holds says what it holds now.
+              subtitle={`${bookingCountEditItem.title} \u00b7 ${
+                bookingCountEditItem.bookingQuantityHeld
+                  ? `${bookingCountEditItem.bookingQuantityHeld} booked now, up to `
+                  : "up to "
+              }${formatQuantity(
+                bookingCountEditItem.quantity.max,
+                bookingCountEditItem.quantity.unitOfMeasure || "units"
+              )}`}
+              max={bookingCountEditItem.quantity.max}
+              defaultValue={bookingCountEditItem.quantity.value}
+              unitOfMeasure={bookingCountEditItem.quantity.unitOfMeasure}
+              confirmLabel="Done"
               onHardwareScan={hardwareScans.push}
               hardwareScanScope={hardwareScanScope}
-              onSubmit={handleQtyPromptSubmit}
-              onClose={() => setQtyPrompt(null)}
+              onSubmit={(quantity) => {
+                setBookingRowCount(bookingCountEditItem.targetId, quantity);
+                setBookingCountEditId(null);
+              }}
+              onClose={() => setBookingCountEditId(null)}
             />
           )}
         </>
@@ -3889,7 +4329,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         max={quantityEditItem?.quantity?.max ?? 1}
         defaultValue={quantityEditItem?.quantity?.value}
         unitOfMeasure={quantityEditItem?.quantity?.unitOfMeasure}
-        confirmLabel="Set"
+        entry="pad"
+        confirmLabel="Done"
         onHardwareScan={hardwareScans.push}
         hardwareScanScope={hardwareScanScope}
         onSubmit={(quantity) => {

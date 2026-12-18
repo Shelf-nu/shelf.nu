@@ -65,6 +65,11 @@ export type ScannedItem = {
    * an individual asset. `foundQuantity` is null on a scan made by a build
    * that did not ask for a count.
    */
+  /**
+   * The code this device scanned for the row, sent again with a count set on
+   * the pad. Absent on rows restored from the server.
+   */
+  codeId?: string;
   expectedQuantity?: number | null;
   foundQuantity?: number | null;
   unitOfMeasure?: string | null;
@@ -85,6 +90,11 @@ export type ScanQueueEntry = {
    * not sent again.
    */
   recount?: boolean;
+  /**
+   * True when the count replaced a first scan the server may not have yet:
+   * a failure may mean the asset was never recorded. See `carryFirstScan`.
+   */
+  mayBeFirst?: boolean;
   retryCount?: number;
 };
 

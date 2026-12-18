@@ -15,6 +15,7 @@ import {
   countExpectation,
   countSheetDefault,
   countWasRefused,
+  countedScanToast,
   countFieldsFromScan,
   countTargetFor,
   drainScanQueue,
@@ -296,22 +297,61 @@ describe("countSheetDefault", () => {
 });
 
 describe("carryFirstScan", () => {
-  it("makes a recount a first scan when it replaces an unsent first scan", () => {
-    const first = entry({ foundQuantity: 5, queuedAt: 1 });
-    const recount = entry({ foundQuantity: 9, queuedAt: 2, recount: true });
-    assert.equal(carryFirstScan(recount, [first]).recount, false);
+  it("marks a recount that replaces an unsent first scan, and still replays it", () => {
+    const first = entry({ foundQuantity: 1, queuedAt: 1 });
+    const recount = entry({ foundQuantity: 2, queuedAt: 2, recount: true });
+    const carried = carryFirstScan(recount, [first]);
+    assert.equal(carried.mayBeFirst, true);
+    assert.equal(carried.recount, true);
+    // The server stored the first scan, the app closed before count 2 went:
+    // count 2 is still sent, and is no longer the asset's only record.
+    assert.deepEqual(entriesToResync([carried], [], new Set(["pool-1"])), [
+      { ...carried, mayBeFirst: false },
+    ]);
+  });
+
+  it("marks the newer count when recovery drops an unsent first scan", () => {
+    const first = entry({ foundQuantity: 1, queuedAt: 1 });
+    const second = entry({ foundQuantity: 2, queuedAt: 2, recount: true });
+    const [kept, ...rest] = entriesToResync([first, second], [], new Set());
+    assert.equal(rest.length, 0);
+    assert.equal(kept.foundQuantity, 2);
+    assert.equal(kept.mayBeFirst, true);
+  });
+
+  it("clears the mark on recovery when the server has the scan", () => {
+    const carried = entry({
+      foundQuantity: 2,
+      queuedAt: 2,
+      recount: true,
+      mayBeFirst: true,
+    });
+    const [kept] = entriesToResync([carried], [], new Set(["pool-1"]));
+    assert.equal(kept.mayBeFirst, false);
+    assert.equal(kept.foundQuantity, 2);
+  });
+
+  it("passes the mark on to the next count", () => {
+    const carried = entry({
+      foundQuantity: 2,
+      queuedAt: 2,
+      recount: true,
+      mayBeFirst: true,
+    });
+    const next = entry({ foundQuantity: 3, queuedAt: 3, recount: true });
+    assert.equal(carryFirstScan(next, [carried]).mayBeFirst, true);
   });
 
   it("keeps a recount that replaces only older recounts", () => {
     const older = entry({ foundQuantity: 5, queuedAt: 1, recount: true });
     const recount = entry({ foundQuantity: 9, queuedAt: 2, recount: true });
-    assert.equal(carryFirstScan(recount, [older]).recount, true);
+    assert.equal(carryFirstScan(recount, [older]).mayBeFirst, undefined);
   });
 
   it("ignores entries for other assets", () => {
     const other = entry({ assetId: "camera-1", foundQuantity: 1 });
     const recount = entry({ foundQuantity: 9, queuedAt: 2, recount: true });
-    assert.equal(carryFirstScan(recount, [other]).recount, true);
+    assert.equal(carryFirstScan(recount, [other]).mayBeFirst, undefined);
   });
 });
 
@@ -454,6 +494,37 @@ describe("recountAnswerToast", () => {
       "Count updated · 12"
     );
   });
+
+  it("stays quiet when a scan's own count was stored as sent", () => {
+    assert.equal(recountAnswerToast({ ...pending, fromScan: true }, 12), null);
+  });
+
+  it("still reports a scan's count the audit did not keep", () => {
+    assert.equal(
+      recountAnswerToast({ ...pending, fromScan: true }, 11)?.subtitle,
+      "Count not saved: the audit kept 11"
+    );
+  });
+});
+
+describe("countedScanToast", () => {
+  it("names the expected units for a listed pool", () => {
+    assert.equal(
+      countedScanToast(8, { isExpected: true, expectedQuantity: 10 }),
+      "Counted 8 of 10"
+    );
+  });
+
+  it("leaves them out when nothing is expected or the pool is unlisted", () => {
+    assert.equal(
+      countedScanToast(3, { isExpected: true, expectedQuantity: 0 }),
+      "Counted 3"
+    );
+    assert.equal(
+      countedScanToast(3, { isExpected: false, expectedQuantity: 50 }),
+      "Counted 3"
+    );
+  });
 });
 
 describe("drainScanQueue", () => {
@@ -591,7 +662,7 @@ describe("drainScanQueue", () => {
     assert.equal(run.refs.items.current[0].foundQuantity, 10);
   });
 
-  it("makes the newer count a first scan when the dropped one never reached the server", async () => {
+  it("marks the newer count when the dropped first scan never reached the server", async () => {
     const run = await replay({
       queue: [
         queued({ foundQuantity: 8, queuedAt: 1 }),
@@ -603,7 +674,52 @@ describe("drainScanQueue", () => {
       ],
     });
 
-    assert.equal(run.sent[1].recount, false);
+    assert.equal(run.sent[1].mayBeFirst, true);
+    assert.equal(run.sent[1].recount, true);
+  });
+
+  it("clears the mark on a waiting count once the first scan is recorded", async () => {
+    const run = await replay({
+      queue: [
+        queued({ foundQuantity: 1, queuedAt: 1 }),
+        queued({
+          foundQuantity: 2,
+          queuedAt: 2,
+          recount: true,
+          mayBeFirst: true,
+        }),
+      ],
+      answers: [
+        { data: { auditAssetId: "row-pool", foundQuantity: 1 } },
+        { error: "Server error" },
+      ],
+    });
+
+    const waiting = [...run.refs.queue.current, ...run.refs.failed.current];
+    assert.equal(waiting.length, 1);
+    assert.equal(waiting[0].foundQuantity, 2);
+    assert.equal(waiting[0].mayBeFirst, false);
+  });
+
+  it("keeps the mark when the server answers without the scan's row", async () => {
+    const run = await replay({
+      queue: [
+        queued({ foundQuantity: 1, queuedAt: 1 }),
+        queued({
+          foundQuantity: 2,
+          queuedAt: 2,
+          recount: true,
+          mayBeFirst: true,
+        }),
+      ],
+      answers: [
+        { data: { auditAssetId: null, foundQuantity: null } },
+        { error: "Server error" },
+      ],
+    });
+
+    const waiting = [...run.refs.queue.current, ...run.refs.failed.current];
+    assert.equal(waiting[0].mayBeFirst, true);
   });
 
   it("carries the first scan into a newer count waiting in the failed list", async () => {
@@ -615,7 +731,7 @@ describe("drainScanQueue", () => {
 
     assert.equal(run.refs.queue.current.length, 0);
     assert.equal(run.refs.failed.current.length, 1);
-    assert.equal(run.refs.failed.current[0].recount, false);
+    assert.equal(run.refs.failed.current[0].mayBeFirst, true);
     assert.equal(run.refs.failed.current[0].foundQuantity, 10);
   });
 

@@ -246,8 +246,11 @@ export function BatchDrawer({
                   testID={`batch-quantity-${item[keyField]}`}
                   style={styles.quantityChip}
                   onPress={() => onEditQuantity(item[keyField])}
+                  // The list is being sent: its counts are fixed until then.
+                  disabled={isSubmitting}
                   hitSlop={hitSlop.md}
                   accessibilityRole="button"
+                  accessibilityState={{ disabled: isSubmitting }}
                   accessibilityLabel={`Units for ${item.title}: ${
                     item.quantity.value
                   } of ${maxLabel(item.quantity)}`}

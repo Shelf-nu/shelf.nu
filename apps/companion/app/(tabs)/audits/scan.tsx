@@ -79,11 +79,18 @@ import {
 } from "@/components/audit/segmented-control";
 import { CompleteAuditSheet } from "@/components/audit/complete-audit-sheet";
 import { QuantityInputSheet } from "@/components/quantity-input-sheet";
+import {
+  countAfterScan,
+  createCameraPresenceGate,
+  NOT_IN_WORKSPACE_MESSAGE,
+  withReadValue,
+} from "@/lib/scan-count";
 import type { PendingRecount } from "@/lib/audit-scan-queue";
 import {
   auditScanDecision,
   countExpectation,
   countSheetDefault,
+  countedScanToast,
   recountAnswerToast,
   recountQueueEntry,
   MAX_AUDIT_COUNT,
@@ -94,16 +101,15 @@ import type { ScannedItem } from "@/hooks/use-audit-init";
 
 // ── Main Export ──────────────────────────────────────────
 
-/** The count the sheet is asking for. See `countRequest` in the screen. */
+/** The count the pad is changing. See `countRequest` in the screen. */
 type AuditCountRequest = {
-  mode: "first" | "recount";
   assetId: string;
   assetTitle: string;
   /** The scanned code, sent with the recorded scan. */
   codeId: string;
   isExpected: boolean;
   expectedQuantity: number;
-  /** The count already recorded; null on a first scan. */
+  /** The count already recorded; null when the server has none. */
   foundQuantity: number | null;
   unitOfMeasure: string | null;
 };
@@ -173,23 +179,18 @@ function AuditScannerContent() {
   const [isProcessing, setIsProcessing] = useState(false);
   const isProcessingRef = useRef(false);
 
-  // The count sheet for a quantity-tracked asset: open on its first scan
-  // ("first", the scan is recorded on confirm) and on a re-scan ("recount",
-  // the count is replaced). Scanning stays paused while it is open.
+  // The count pad for a counted row, opened by a tap on its count. Scans
+  // count without it: 1 on the first scan, +1 on each repeat. Scanning waits
+  // while it is open.
   const [countRequest, setCountRequest] = useState<AuditCountRequest | null>(
     null
   );
-  // A hardware scan opened the count sheet: its field is not focused, so the
-  // scanner's next trigger press cannot type a label into the count.
-  const [countFromHardware, setCountFromHardware] = useState(false);
-  // What the open sheet can promise: a target only when units are expected.
+  // The camera's "same label, still in view" memory (see handleCameraScan).
+  const [cameraPresence] = useState(() => createCameraPresenceGate());
+  // What the open pad can promise: a target only when units are expected.
   const countExpectationValue = countRequest
     ? countExpectation(countRequest)
     : null;
-  // Records the first scan once its count is confirmed.
-  const pendingCommitRef = useRef<((foundQuantity: number) => void) | null>(
-    null
-  );
 
   // ── Cooldown (shared hook) ───────────────────────────
 
@@ -307,6 +308,11 @@ function AuditScannerContent() {
       const recountToast = pending
         ? recountAnswerToast(pending, storedCount)
         : null;
+      // A scan's own count stored as sent has nothing more to say.
+      if (pending && !recountToast && storedCount !== undefined) {
+        pendingRecountsRef.current.delete(assetId);
+        return;
+      }
       if (pending && recountToast) {
         pendingRecountsRef.current.delete(assetId);
         Haptics.notificationAsync(
@@ -842,6 +848,7 @@ function AuditScannerContent() {
               // no such record; its location fills in on the next audit load.
               const newItem: ScannedItem = {
                 assetId: asset.id,
+                codeId,
                 name: asset.title,
                 isExpected,
                 scannedAt: new Date().toISOString(),
@@ -873,7 +880,10 @@ function AuditScannerContent() {
                   "found",
                   asset.title,
                   count
-                    ? `Counted ${count.foundQuantity} of ${count.expectedQuantity} · ${newFound}/${expectedTotal}`
+                    ? `${countedScanToast(count.foundQuantity, {
+                        isExpected,
+                        expectedQuantity: count.expectedQuantity,
+                      })} · ${newFound}/${expectedTotal}`
                     : `Found · ${newFound}/${expectedTotal}`
                 );
               } else {
@@ -929,22 +939,19 @@ function AuditScannerContent() {
     ]
   );
 
-  /** Confirmed count: record the first scan, or send the recount. */
-  const handleCountSubmit = useCallback(
-    (foundQuantity: number) => {
-      const request = countRequest;
-      if (!request || !auditId) return;
-      setCountRequest(null);
-
-      if (request.mode === "first") {
-        const commit = pendingCommitRef.current;
-        pendingCommitRef.current = null;
-        commit?.(foundQuantity);
-        return;
-      }
-
-      // The server replaces the count of a scan it already has. The row shows
-      // the new count only once the queue has taken it.
+  /**
+   * Sends a new count for an asset already scanned. The server replaces the
+   * count it has; the row shows the new count once the queue has taken it.
+   *
+   * @param request - The asset and what is known about its count.
+   * @param foundQuantity - The new count.
+   * @param fromScan - True when a repeat scan made the count: the scan says
+   *   "Counted 8 of 10" now, and only a count the server did not keep is
+   *   reported later. A count set on the pad waits for the server's answer.
+   */
+  const sendRecount = useCallback(
+    (request: AuditCountRequest, foundQuantity: number, fromScan: boolean) => {
+      if (!auditId) return;
       const queued = queueThenRecord(
         enqueueScan,
         recountQueueEntry({
@@ -975,54 +982,86 @@ function AuditScannerContent() {
           },
         }
       );
-      if (!queued) {
-        finalizeScan();
-        return;
-      }
-      // The result toast waits for the server's answer (handleScanSynced).
+      if (!queued) return;
       pendingRecountsRef.current.set(request.assetId, {
         assetTitle: request.assetTitle,
         entered: foundQuantity,
         expectedQuantity: request.expectedQuantity,
         isExpected: request.isExpected,
+        fromScan,
       });
+      if (fromScan) {
+        flashFrame("found");
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        playScanSound();
+        const line = countedScanToast(foundQuantity, request);
+        announce(`${request.assetTitle}, ${line}`);
+        showToast("found", request.assetTitle, line);
+        return;
+      }
+      // The result toast waits for the server's answer (handleScanSynced).
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-      showToast("duplicate", request.assetTitle, "Saving count…");
-      finalizeScan();
+      showToast("duplicate", request.assetTitle, "Saving count\u2026");
     },
     [
-      countRequest,
       auditId,
-      setScannedItems,
-      scannedItemsRef,
       enqueueScan,
       showToast,
-      finalizeScan,
+      flashFrame,
+      setScannedItems,
+      scannedItemsRef,
     ]
   );
 
-  /** Sheet closed without a count: a first scan is dropped, a recount kept. */
-  const handleCountClose = useCallback(() => {
-    pendingCommitRef.current = null;
-    setCountRequest(null);
-    finalizeScan();
-  }, [finalizeScan]);
+  /** The count pad's Done: send the count the auditor set. */
+  const handleCountSubmit = useCallback(
+    (foundQuantity: number) => {
+      const request = countRequest;
+      setCountRequest(null);
+      if (request) sendRecount(request, foundQuantity, false);
+    },
+    [countRequest, sendRecount]
+  );
+
+  /**
+   * A tap on a row's count opens the pad on it. The code sent with the new
+   * count is only stored by the server when it has no scan of the asset yet,
+   * so it is the code this device scanned, or a queued scan's; a row restored
+   * from the server, which has its scan, sends its asset id.
+   */
+  const handleCountPress = useCallback(
+    (item: ScannedItem) => {
+      if (typeof item.expectedQuantity !== "number" || !item.assetId) return;
+      const queued = [...scanQueueRef.current, ...failedQueueRef.current].find(
+        (entry) => entry.assetId === item.assetId
+      );
+      setCountRequest({
+        assetId: item.assetId,
+        assetTitle: item.name?.trim() || "Untitled asset",
+        codeId: item.codeId ?? queued?.qrId ?? item.assetId,
+        isExpected: item.isExpected,
+        expectedQuantity: item.expectedQuantity,
+        foundQuantity: item.foundQuantity ?? null,
+        unitOfMeasure: item.unitOfMeasure ?? null,
+      });
+    },
+    [scanQueueRef, failedQueueRef]
+  );
 
   // ── Barcode scan handler ─────────────────────────────
 
   const handleBarCodeScanned = useCallback(
-    async ({
-      data,
-      source = "camera",
-    }: {
-      data: string;
-      source?: ScanSource;
-    }) => {
+    // `source` tells camera and hardware scans apart for the callers; every
+    // scan is handled the same way here.
+    async ({ data }: { data: string; source?: ScanSource }) => {
       if (!auditId || !currentOrg) return;
       // The camera keeps running behind the Resume prompt; scans wait for the
       // answer (see commitScan).
       if (recoveryPendingRef.current) return;
       if (!tryBeginScan(isProcessingRef, lastScanRef, data)) return;
+      // Any source: a label a trigger press counted must not be counted
+      // again by the camera that also sees it.
+      cameraPresence.take(data, Date.now());
 
       setIsProcessing(true);
       resetInactivityTimer();
@@ -1094,11 +1133,19 @@ function AuditScannerContent() {
             const inactive = isWorkspaceInactiveRefusal(errorDetails)
               ? workspaceInactiveScanResult(error)
               : null;
+            const notFound = !inactive && outcome.answer.status === 404;
             showToast(
               "error",
-              inactive?.title ?? (error ? "Lookup Failed" : "No Asset Linked"),
+              inactive?.title ??
+                (notFound
+                  ? "Not found"
+                  : error
+                  ? "Lookup Failed"
+                  : "No Asset Linked"),
               inactive?.message ??
-                (error || "This QR code is not linked to any asset.")
+                (notFound
+                  ? withReadValue(data, NOT_IN_WORKSPACE_MESSAGE)
+                  : error || "This QR code is not linked to any asset.")
             );
             finalizeScan();
             return;
@@ -1122,12 +1169,19 @@ function AuditScannerContent() {
             const inactive = isWorkspaceInactiveRefusal(barcodeErrorDetails)
               ? workspaceInactiveScanResult(barcodeError)
               : null;
+            const notFound = !inactive && outcome.answer.status === 404;
             showToast(
               "error",
               inactive?.title ??
-                (barcodeError ? "Lookup Failed" : "No Asset Linked"),
+                (notFound
+                  ? "Not found"
+                  : barcodeError
+                  ? "Lookup Failed"
+                  : "No Asset Linked"),
               inactive?.message ??
-                (barcodeError || "This barcode is not linked to any asset.")
+                (notFound
+                  ? withReadValue(data, NOT_IN_WORKSPACE_MESSAGE)
+                  : barcodeError || "This barcode is not linked to any asset.")
             );
             finalizeScan();
             return;
@@ -1173,19 +1227,34 @@ function AuditScannerContent() {
         });
 
         if (decision.kind === "recount") {
-          // Scanning a quantity-tracked asset again corrects its count. The
-          // camera stays paused until the sheet closes (finalizeScan).
-          setCountFromHardware(source === "hardware");
-          setCountRequest({
-            mode: "recount",
-            assetId: asset.id,
-            assetTitle: asset.title,
-            codeId,
-            isExpected: decision.isExpected,
-            expectedQuantity: decision.expectedQuantity,
-            foundQuantity: decision.foundQuantity,
-            unitOfMeasure: decision.unitOfMeasure,
-          });
+          // Scanning a quantity-tracked asset again counts one more unit.
+          const step = countAfterScan(
+            decision.foundQuantity ?? 0,
+            MAX_AUDIT_COUNT
+          );
+          if (step.kind === "counted") {
+            sendRecount(
+              {
+                assetId: asset.id,
+                assetTitle: asset.title,
+                codeId,
+                isExpected: decision.isExpected,
+                expectedQuantity: decision.expectedQuantity,
+                foundQuantity: decision.foundQuantity,
+                unitOfMeasure: decision.unitOfMeasure,
+              },
+              step.value,
+              true
+            );
+          } else {
+            flashFrame("duplicate");
+            showToast(
+              "duplicate",
+              asset.title,
+              countedScanToast(step.value, decision)
+            );
+          }
+          finalizeScan();
           return;
         }
 
@@ -1198,28 +1267,15 @@ function AuditScannerContent() {
         }
 
         if (decision.kind === "first") {
-          // Ask for the count first; the scan is recorded on confirm and
-          // dropped if the sheet is closed.
+          // The first scan of a quantity-tracked asset counts 1 unit.
           const { expectedQuantity, isExpected, unitOfMeasure } = decision;
-          setCountFromHardware(source === "hardware");
-          setCountRequest({
-            mode: "first",
-            assetId: asset.id,
-            assetTitle: asset.title,
+          commitScan({
+            asset,
             codeId,
             isExpected,
-            expectedQuantity,
-            foundQuantity: null,
-            unitOfMeasure,
+            expectedRecord,
+            count: { expectedQuantity, foundQuantity: 1, unitOfMeasure },
           });
-          pendingCommitRef.current = (foundQuantity: number) =>
-            commitScan({
-              asset,
-              codeId,
-              isExpected,
-              expectedRecord,
-              count: { expectedQuantity, foundQuantity, unitOfMeasure },
-            });
           return;
         }
 
@@ -1252,16 +1308,37 @@ function AuditScannerContent() {
       expectedAssetIdsRef,
       scannedItemsRef,
       commitScan,
+      sendRecount,
       lastScanRef,
+      cameraPresence,
     ]
   );
 
-  /** The camera's frame callback; the handler's processing lock drops frames during a lookup. */
-  const handleCameraScan = useCameraScanHandler(handleBarCodeScanned, false);
+  /**
+   * The camera's frame callback. A label still in view since the screen took
+   * it is the same scan, so a pool held in front of the camera counts once
+   * (see createCameraPresenceGate). Every frame reaches that memory, also
+   * while the count pad holds the camera, so a label kept in view while the
+   * pad is open does not count again when it closes. The handler's processing
+   * lock drops frames during a lookup.
+   */
+  const countPadOpen = countRequest !== null;
+  const handleCameraFrame = useCallback(
+    (event: { data: string }) => {
+      if (cameraPresence.isStillInView(event.data, Date.now())) return;
+      if (countPadOpen) return;
+      // The label left the view and came back: a new scan, so the cooldown's
+      // same-code memory must not drop it.
+      if (lastScanRef.current === event.data) lastScanRef.current = "";
+      return handleBarCodeScanned(event);
+    },
+    [cameraPresence, countPadOpen, handleBarCodeScanned, lastScanRef]
+  );
+  const handleCameraScan = useCameraScanHandler(handleCameraFrame, false);
 
   /**
-   * Whether a hardware scan may start now: no lookup holds the lock (a count
-   * sheet keeps it until it closes) and the Resume prompt is answered.
+   * Whether a hardware scan may start now: no lookup holds the lock and the
+   * Resume prompt is answered.
    */
   const canTakeHardwareScan = useCallback(
     () =>
@@ -1469,9 +1546,10 @@ function AuditScannerContent() {
     // anyway (acknowledging those assets will be marked missing).
     const failedCount = failedQueueRef.current.length;
     // A failed recount only loses the correction: the scan itself is saved and
-    // keeps its last saved count. Say so instead of "marked as missing".
+    // keeps its last saved count. Say so instead of "marked as missing". A
+    // recount that replaced an unconfirmed first scan may not be saved at all.
     const failedRecounts = failedQueueRef.current.filter(
-      (entry) => entry.recount
+      (entry) => entry.recount && !entry.mayBeFirst
     ).length;
     if (failedCount > 0) {
       // Highest-signal case: the worker is completing an audit that has scans
@@ -2008,6 +2086,7 @@ function AuditScannerContent() {
           <ScannedItemsList
             items={visibleScannedItems}
             onItemPress={handleItemPress}
+            onCountPress={handleCountPress}
           />
         ) : (
           <RemainingAssetsList items={remainingAssets} />
@@ -2056,9 +2135,8 @@ function AuditScannerContent() {
 
       <QuantityInputSheet
         visible={countRequest !== null}
-        title={
-          countRequest?.mode === "recount" ? "Update count" : "Count units"
-        }
+        entry="pad"
+        title="Count units"
         subtitle={
           countRequest
             ? `${countRequest.assetTitle} · ${
@@ -2083,14 +2161,11 @@ function AuditScannerContent() {
         placeholder="Units found"
         defaultValue={countRequest ? countSheetDefault(countRequest) : null}
         unitOfMeasure={countRequest?.unitOfMeasure}
-        confirmLabel={countRequest?.mode === "recount" ? "Update" : "Record"}
-        // A hardware scan opened the sheet: the next trigger press must not
-        // type the label into the count field.
-        focusOnOpen={!countFromHardware}
+        confirmLabel="Done"
         onHardwareScan={hardwareScans.push}
         hardwareScanScope={currentOrg?.id ?? ""}
         onSubmit={handleCountSubmit}
-        onClose={handleCountClose}
+        onClose={() => setCountRequest(null)}
       />
 
       <CompleteAuditSheet
