@@ -475,14 +475,14 @@ export function markOutOfServiceRows<T extends MarkableRow>(
 export function flagOutOfServiceRefusal<T extends MarkableRow>(
   row: T,
   refused: { assetIds: ReadonlySet<string>; kitIds: ReadonlySet<string> }
-): T {
+): T & { outOfService: boolean; hasOutOfServiceAssets: boolean } {
   return {
     ...row,
     outOfService:
-      row.outOfService ||
+      row.outOfService === true ||
       (row.type === "asset" && refused.assetIds.has(row.targetId)),
     hasOutOfServiceAssets:
-      row.hasOutOfServiceAssets ||
+      row.hasOutOfServiceAssets === true ||
       (row.type === "kit" && refused.kitIds.has(row.targetId)),
   };
 }
