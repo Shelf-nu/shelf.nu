@@ -91,13 +91,16 @@ export function useAssetData(
    *   so the error state shows anyway.
    */
   const loadAsset = useCallback(
-    async (quiet: boolean) => {
+    async (quiet: boolean, onClaimed?: (request: number) => void) => {
       const request = claimAssetLoad({
         loadOrgId: orgId,
         currentOrgId: currentOrgId.current,
         latestRequest,
       });
       if (request === null || !orgId) return;
+      // Synchronous, before the first await: the caller learns the number
+      // this load took, and nothing when the load was refused.
+      onClaimed?.(request);
       const version = assetChangeVersion(assetId);
       const { data, error: fetchErr } = await api.asset(assetId, orgId);
       if (request !== latestRequest.current) return;
@@ -144,9 +147,11 @@ export function useAssetData(
       let quietRequest: number | null = null;
       const refetchIfChanged = () => {
         if (assetChangeVersion(assetId) === seenChangeVersion.current) return;
-        void loadAsset(true);
-        // loadAsset claims its request number before its first await.
-        quietRequest = latestRequest.current;
+        // The number this refetch took, if any: a refused load (made for an
+        // earlier workspace) takes none, so the cleanup cannot cancel another.
+        void loadAsset(true, (request) => {
+          quietRequest = request;
+        });
       };
       refetchIfChanged();
       const unsubscribe = subscribeAssetChanged(assetId, refetchIfChanged);
