@@ -48,7 +48,7 @@ import { KitActions } from "@/components/kit-detail/kit-actions";
 import { TeamMemberPicker } from "@/components/team-member-picker";
 import { LocationPicker } from "@/components/location-picker";
 import { useKitActions } from "@/hooks/use-kit-actions";
-import { showsLoadErrorScreen } from "@/lib/refresh-on-refusal";
+import { loadErrorPlacement } from "@/lib/refresh-on-refusal";
 import { userHasPermission } from "@/lib/permissions";
 import { addCodeAccess } from "@/lib/add-barcode";
 import { kitChangeVersion, subscribeKitChanged } from "@/lib/kit-refresh";
@@ -130,7 +130,7 @@ export default function KitDetailScreen() {
    * Loads the kit. `initial` swaps the screen for the spinner while it runs,
    * `refresh` shows the pull-to-refresh spinner, and `focus` reloads in place,
    * so the spinner shows only while no kit is on screen yet. A failed load
-   * keeps a kit already on screen (see `showsLoadErrorScreen`).
+   * keeps a kit already on screen (see `loadErrorPlacement`).
    *
    * Only the newest load writes its answer, error and spinners, so an older
    * response that arrives late never replaces newer data.
@@ -244,11 +244,29 @@ export default function KitDetailScreen() {
         })
       : undefined);
 
+  // A failed reload keeps the kit on screen with the error in a banner over
+  // it; the full error view is only for a kit that never loaded.
+  const errorPlacement = loadErrorPlacement(error, kit !== null);
+
   return (
     <View style={styles.container}>
       <Stack.Screen options={{ title: kit?.name ?? "Kit Details" }} />
 
-      {showsLoadErrorScreen(error, kit !== null) ? (
+      {errorPlacement === "banner" ? (
+        <View style={styles.reloadErrorBanner} testID="kit-reload-error">
+          <Text style={styles.reloadErrorText}>{error}</Text>
+          <TouchableOpacity
+            onPress={() => fetchKit("refresh")}
+            accessibilityLabel="Retry loading kit"
+            accessibilityRole="button"
+            hitSlop={8}
+          >
+            <Text style={styles.reloadErrorRetry}>Retry</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
+
+      {errorPlacement === "screen" ? (
         <View style={styles.centered}>
           <Ionicons
             name="alert-circle-outline"
@@ -580,6 +598,24 @@ function KitMemberRow({
 }
 
 const useStyles = createStyles((colors, shadows) => ({
+  reloadErrorBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm,
+    backgroundColor: colors.warningBg,
+  },
+  reloadErrorText: {
+    flex: 1,
+    fontSize: fontSize.sm,
+    color: colors.warningText,
+  },
+  reloadErrorRetry: {
+    fontSize: fontSize.sm,
+    fontWeight: "600",
+    color: colors.warningText,
+  },
   container: {
     flex: 1,
     backgroundColor: colors.backgroundSecondary,

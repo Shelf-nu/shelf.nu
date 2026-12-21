@@ -511,6 +511,31 @@ describe("scan lists", () => {
       rows
     );
   });
+
+  test("a healthy asset row whose kit the server refused carries the sentence, without reading out of service", () => {
+    const rows = [
+      { type: "asset" as const, targetId: "m1", kitId: "k1" },
+      { type: "asset" as const, targetId: "m9", kitId: "k9" },
+      { type: "asset" as const, targetId: "a1", kitId: null },
+    ];
+    assert.deepEqual(
+      markOutOfServiceRows(
+        rows,
+        { assetIds: [], kitIds: ["k1"] },
+        "Kit held back."
+      ),
+      [
+        {
+          type: "asset",
+          targetId: "m1",
+          kitId: "k1",
+          submitError: "Kit held back.",
+        },
+        { type: "asset", targetId: "m9", kitId: "k9" },
+        { type: "asset", targetId: "a1", kitId: null },
+      ]
+    );
+  });
 });
 
 describe("bookings", () => {

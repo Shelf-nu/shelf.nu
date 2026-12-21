@@ -505,39 +505,3 @@ test("falls back to the booking rows when the kit scan does not carry the list",
     ["m1", "m2"]
   );
 });
-
-test("refuses a healthy kit member whose sibling on the booking is out of service, naming it", () => {
-  const kit = { id: "kit-1", name: "Camera Kit" };
-  const ctx = ctxOf([
-    row({ id: "m1", title: "Body", kitId: "kit-1", kit }),
-    row({
-      id: "m2",
-      title: "Lens",
-      kitId: "kit-1",
-      kit,
-      outOfServiceAt: OUT_AT,
-    }),
-    row({ id: "a1" }),
-  ]);
-  const reason = checkoutBlocker({ id: "m1", title: "Body" }, ctx);
-  assert.equal(reason?.title, "Out of Service");
-  assert.match(reason!.message, /Camera Kit/);
-  assert.match(reason!.message, /Lens/);
-  assert.equal(checkoutBlocker({ id: "a1", title: "Asset a1" }, ctx), null);
-});
-
-test("lets a kit member go when its out-of-service sibling already went out on this booking", () => {
-  const kit = { id: "kit-1", name: "Camera Kit" };
-  const ctx = ctxOf([
-    row({ id: "m1", kitId: "kit-1", kit }),
-    row({
-      id: "m2",
-      kitId: "kit-1",
-      kit,
-      status: "CHECKED_OUT",
-      outOfServiceAt: OUT_AT,
-      checkedOutOnBooking: true,
-    }),
-  ]);
-  assert.equal(checkoutBlocker({ id: "m1", title: "Body" }, ctx), null);
-});

@@ -416,6 +416,8 @@ type MarkableRow = {
   type: "asset" | "kit";
   /** Asset id for an asset row, kit id for a kit row. */
   targetId: string;
+  /** The kit an asset row belongs to, if any. */
+  kitId?: string | null;
   outOfService?: boolean;
   hasOutOfServiceAssets?: boolean;
   submitError?: string;
@@ -424,8 +426,10 @@ type MarkableRow = {
 /**
  * Marks the rows an out-of-service refusal named: an asset row reads "Out of
  * service" and raises its blocker, a kit row raises the kit blocker, and both
- * carry the server's sentence word for word. The server refused the whole
- * request only on their account, so every other row loses any error an
+ * carry the server's sentence word for word. A healthy asset row whose kit
+ * the server refused (a kit goes out whole) carries the sentence too, so the
+ * operator sees which scanned rows the kit holds back. The server refused the
+ * whole request only on their account, so every other row loses any error an
  * earlier submit left on it.
  *
  * @param rows - The scan list
@@ -449,6 +453,9 @@ export function markOutOfServiceRows<T extends MarkableRow>(
     }
     if (row.type === "kit" && kitIds.has(row.targetId)) {
       return { ...row, hasOutOfServiceAssets: true, submitError: message };
+    }
+    if (row.type === "asset" && row.kitId && kitIds.has(row.kitId)) {
+      return { ...row, submitError: message };
     }
     return row.submitError ? { ...row, submitError: undefined } : row;
   });
