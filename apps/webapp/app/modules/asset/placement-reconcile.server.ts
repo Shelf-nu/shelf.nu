@@ -201,10 +201,7 @@ export async function reconcileManualPlacementsForStockDecrease({
           previousTotal,
           newTotal,
           kitSlices,
-          unitsAlreadyRemoved: sourceReductions.reduce(
-            (sum, reduction) => sum + reduction.reducedBy,
-            0
-          ),
+          removedBySource: sourceReductions,
           tx,
         });
   const earlier = [...sourceReductions, ...kitReductions];
@@ -342,8 +339,8 @@ async function reduceSourcePlacements({
  * A membership named more than once is merged first, so each is capped once
  * by its kit's placement.
  *
- * @param unitsAlreadyRemoved - Units the recorded-source step took off the
- *   manual placements in this decrease, to recover their sum before it
+ * @param removedBySource - What the recorded-source step took off the manual
+ *   placements in this decrease, to recover them as they were before it
  * @returns The reductions made, in order
  */
 async function reducePlacementsCoveringKits({
@@ -351,17 +348,21 @@ async function reducePlacementsCoveringKits({
   previousTotal,
   newTotal,
   kitSlices,
-  unitsAlreadyRemoved,
+  removedBySource,
   tx,
 }: {
   assetId: string;
   previousTotal: number;
   newTotal: number;
   kitSlices: DestroyedKitUnits[];
-  unitsAlreadyRemoved: number;
+  removedBySource: PlacementReduction[];
   tx: PlacementReconcileTxClient;
 }): Promise<PlacementReduction[]> {
   if (!kitSlices.some((slice) => slice.quantity > 0)) return [];
+  const unitsAlreadyRemoved = removedBySource.reduce(
+    (sum, reduction) => sum + reduction.reducedBy,
+    0
+  );
 
   const manual = await tx.assetLocation.findMany({
     where: { assetId, assetKitId: null },
@@ -383,16 +384,23 @@ async function reducePlacementsCoveringKits({
     manualSum + unitsAlreadyRemoved + kitUnits - previousTotal
   );
   /**
-   * The units each location's hand placements share with its kits, as the
-   * audit snapshot and overview count them: a kit's units come off the hand
-   * placement at its location only as far as that location holds overlap.
+   * The units each location's hand placements shared with its kits before
+   * the decrease, as the audit snapshot and overview count them: the hand
+   * placements as they were (the recorded-source step's units added back)
+   * against `previousTotal`. A kit's units come off the hand placement at its
+   * location only as far as that location held overlap.
    */
   const sharedAt = overlapByLocation(
     [
       ...manual.map((row) => ({ ...row, assetKitId: null })),
+      ...removedBySource.map((reduction) => ({
+        locationId: reduction.locationId,
+        quantity: reduction.reducedBy,
+        assetKitId: null,
+      })),
       ...kitRows.map((row) => ({ ...row, assetKitId: "kit" })),
     ],
-    previousTotal - unitsAlreadyRemoved
+    previousTotal
   );
   const sharedLeft = new Map(
     [...sharedAt].map(([locationId, units]) => [locationId, units.claimedTwice])
@@ -407,19 +415,38 @@ async function reducePlacementsCoveringKits({
     );
   }
 
+  /**
+   * Each membership with its kit's placement, in the allocation's own order
+   * (location id, then membership id), so the excess is shared out the same
+   * way whatever order the check-in named the kits in.
+   */
+  const memberships: Array<{
+    slice: DestroyedKitUnits;
+    kitRow: { id: string; locationId: string; quantity: number };
+  }> = [];
+  for (const [assetKitId, quantity] of byMembership) {
+    if (quantity <= 0) continue;
+    const [kitRow] = await tx.assetLocation.findMany({
+      where: { assetId, assetKitId },
+      select: { id: true, locationId: true, quantity: true },
+    });
+    if (kitRow) memberships.push({ slice: { assetKitId, quantity }, kitRow });
+  }
+  memberships.sort((a, b) =>
+    a.kitRow.locationId !== b.kitRow.locationId
+      ? a.kitRow.locationId < b.kitRow.locationId
+        ? -1
+        : 1
+      : a.slice.assetKitId < b.slice.assetKitId
+      ? -1
+      : 1
+  );
+
   let excess = Math.min(manualSum - newTotal, overlap);
   const reductions: PlacementReduction[] = [];
 
-  for (const [assetKitId, quantity] of byMembership) {
-    const slice = { assetKitId, quantity };
+  for (const { slice, kitRow } of memberships) {
     if (excess <= 0) break;
-    if (slice.quantity <= 0) continue;
-
-    const [kitRow] = await tx.assetLocation.findMany({
-      where: { assetId, assetKitId: slice.assetKitId },
-      select: { id: true, locationId: true, quantity: true },
-    });
-    if (!kitRow) continue;
     const row = manual.find(
       (placement) => placement.locationId === kitRow.locationId
     );

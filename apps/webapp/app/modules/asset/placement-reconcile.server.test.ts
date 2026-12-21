@@ -430,12 +430,15 @@ describe("reconcileManualPlacementsForStockDecrease with kit units", () => {
       ],
     });
 
+    // The kits run in location id order: Depot's, then Van's.
     expect(result).toEqual({
       outcome: "reduced",
-      locationId: "depot",
+      locationId: "van",
       reducedBy: 1,
-      assetKitId: "ak-depot",
-      alsoReduced: [{ locationId: "van", reducedBy: 1, assetKitId: "ak-van" }],
+      assetKitId: "ak-van",
+      alsoReduced: [
+        { locationId: "depot", reducedBy: 1, assetKitId: "ak-depot" },
+      ],
     });
   });
 
@@ -606,6 +609,64 @@ describe("reconcileManualPlacementsForStockDecrease bounds on the kit step", () 
       deficit: 1,
       locationIds: ["a", "b"],
     });
+  });
+
+  it("caps each kit's location by the overlap it held before the recorded-source step", async () => {
+    // Pool 10: A 3 and Z 5 by hand (2 unplaced), 4-unit kits at A and Z. The
+    // count shares 3 at A and 3 at Z. A loose unit from A is lost (A 3 to 2),
+    // two loose units with no source are lost, and kit Z uses up 4. Z's hand
+    // placement loses no more than the 3 the count tied to its kit.
+    const { tx, update } = txWithRows([
+      { id: "a", locationId: "a", assetKitId: null, quantity: 3 },
+      { id: "z", locationId: "z", assetKitId: null, quantity: 5 },
+      { id: "kit-a", locationId: "a", assetKitId: "ak-a", quantity: 4 },
+      { id: "kit-z", locationId: "z", assetKitId: "ak-z", quantity: 4 },
+    ]);
+
+    await reconcileManualPlacementsForStockDecrease({
+      assetId: "asset-1",
+      previousTotal: 10,
+      newTotal: 3,
+      tx,
+      sources: [{ locationId: "a", quantity: 1 }],
+      kitSlices: [{ assetKitId: "ak-z", quantity: 4 }],
+    });
+
+    expect(update).toHaveBeenCalledWith({
+      where: { id: "z" },
+      data: { quantity: 2 },
+    });
+    expect(update).not.toHaveBeenCalledWith({
+      where: { id: "z" },
+      data: { quantity: 1 },
+    });
+  });
+
+  it("gives the same result whatever order the check-in names the kits in", async () => {
+    // Pool 10: A 3 and B 6 by hand, 2-unit kits at A and B; the count shares
+    // 2 at A and 1 at B. One unit is used up out of each kit, which leaves an
+    // excess of 1 by hand: it comes off A, the first location by id, in
+    // either order.
+    const run = async (order: Array<"ak-a" | "ak-b">) => {
+      const { tx, update } = txWithRows([
+        { id: "a", locationId: "a", assetKitId: null, quantity: 3 },
+        { id: "b", locationId: "b", assetKitId: null, quantity: 6 },
+        { id: "kit-a", locationId: "a", assetKitId: "ak-a", quantity: 2 },
+        { id: "kit-b", locationId: "b", assetKitId: "ak-b", quantity: 2 },
+      ]);
+      await reconcileManualPlacementsForStockDecrease({
+        assetId: "asset-1",
+        previousTotal: 10,
+        newTotal: 8,
+        tx,
+        kitSlices: order.map((assetKitId) => ({ assetKitId, quantity: 1 })),
+      });
+      return update.mock.calls;
+    };
+
+    const expected = [[{ where: { id: "a" }, data: { quantity: 2 } }]];
+    expect(await run(["ak-a", "ak-b"])).toEqual(expected);
+    expect(await run(["ak-b", "ak-a"])).toEqual(expected);
   });
 
   it("caps a kit named twice once by its placement", async () => {
