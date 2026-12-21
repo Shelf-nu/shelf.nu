@@ -134,8 +134,14 @@ export function useServiceActions({
     return null;
   };
 
+  // Held while a put-back runs, so confirming it again from the More menu
+  // sends nothing. A ref, since state cannot block a second tap in the same
+  // tick.
+  const putBackLock = useRef(false);
+
   const performPutBackInService = async () => {
-    if (!currentOrg || !asset) return;
+    if (!currentOrg || !asset || putBackLock.current) return;
+    putBackLock.current = true;
     setIsPuttingBack(true);
     const err = await sendThenReload({
       request: async () => {
@@ -147,6 +153,7 @@ export function useServiceActions({
       onRefused: (message) =>
         Alert.alert("Couldn't put it back in service", message),
     });
+    putBackLock.current = false;
     setIsPuttingBack(false);
     if (err) return;
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);

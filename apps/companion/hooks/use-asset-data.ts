@@ -69,6 +69,10 @@ export function useAssetData(
   // while a request is in flight still triggers the next focus refetch.
   const seenChangeVersion = useRef(assetChangeVersion(assetId));
 
+  // The workspace selected now, read by loads that close over an older one.
+  const currentOrgIdRef = useRef(orgId);
+  currentOrgIdRef.current = orgId;
+
   /**
    * Loads the asset and applies the answer if it is still the newest request.
    * Every successful load marks the change version it started at as seen.
@@ -79,11 +83,14 @@ export function useAssetData(
    */
   const loadAsset = useCallback(
     async (quiet: boolean) => {
-      if (!orgId) return;
+      // A reload kept by an action that started in another workspace (a
+      // put-back finishing after a switch) neither starts nor applies.
+      if (!orgId || orgId !== currentOrgIdRef.current) return;
       const request = ++latestRequest.current;
       const version = assetChangeVersion(assetId);
       const { data, error: fetchErr } = await api.asset(assetId, orgId);
       if (request !== latestRequest.current) return;
+      if (orgId !== currentOrgIdRef.current) return;
       // Request cancelled (navigation): ignore
       if (!data && !fetchErr) return;
       if (fetchErr || !data) {

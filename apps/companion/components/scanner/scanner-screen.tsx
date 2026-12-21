@@ -25,6 +25,8 @@ import * as Haptics from "expo-haptics";
 import { useRouter, useIsFocused, useNavigation } from "expo-router";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { Ionicons } from "@expo/vector-icons";
+import { markAssetChanged } from "@/lib/asset-refresh";
+import { markKitChanged } from "@/lib/kit-refresh";
 import { api, getApiBaseUrl } from "@/lib/api";
 import { BOOKING_METHOD } from "@/lib/booking-method";
 import { useDiscardGuard } from "@/hooks/use-discard-guard";
@@ -2223,6 +2225,10 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     );
     const outOfServiceAssetSet = new Set(outOfServiceAssets.assetIds);
     const outOfServiceKitSet = new Set(outOfServiceKits.kitIds);
+    // A refusal means those assets or kits changed elsewhere (taken out of
+    // service): screens that show them reload on return.
+    for (const assetId of outOfServiceAssetSet) markAssetChanged(assetId);
+    for (const kitId of outOfServiceKitSet) markKitChanged(kitId);
 
     const summary = summarizeCustodySubmit(
       mode,

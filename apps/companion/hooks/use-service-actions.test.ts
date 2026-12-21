@@ -254,6 +254,24 @@ describe("putting an asset back in service", () => {
     assert.equal(actions.current!.isPuttingBack, false);
   });
 
+  it("a second confirm while a put-back runs sends nothing", async () => {
+    const actions = renderActions();
+    act(() => actions.current!.handlePutBackInService());
+    act(() => actions.current!.handlePutBackInService());
+    const confirms = alerts
+      .filter((alert) => alert.buttons)
+      .map(
+        (alert) => alert.buttons!.find((b) => b.text === "Put back in service")!
+      );
+    await act(async () => {
+      confirms[0].onPress!();
+      confirms[1].onPress!();
+      await settle();
+    });
+    assert.equal(log.filter((entry) => entry === "request").length, 1);
+    assert.equal(actions.current!.isPuttingBack, false);
+  });
+
   it("an accepted put-back marks the asset changed, reloads it, then confirms", async () => {
     const actions = renderActions();
     act(() => actions.current!.handlePutBackInService());

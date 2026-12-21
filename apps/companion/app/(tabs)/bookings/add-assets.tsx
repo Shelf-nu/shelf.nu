@@ -546,11 +546,13 @@ export default function AddBookingAssetsScreen() {
       const qtyTracked = isQuantityTracked(item);
       const bookedQty = qtyTracked ? quantities[item.id] : undefined;
       const unit = item.unitOfMeasure || "units";
-      // Out of service: shown with its reason, never selectable.
-      const outOfService = !selected && isOutOfService(item);
+      // Out of service: shown with its reason, selected or not, and never
+      // selectable. A row picked before it went out of service stays
+      // deselectable, and Add then gets the server's refusal naming it.
+      const outOfService = isOutOfService(item);
       // Nothing free for these dates and none held: shown, never selectable.
       const noneFree = qtyTracked && !selected && qtyCap(item) <= 0;
-      const unavailable = outOfService || noneFree;
+      const unavailable = !selected && (outOfService || noneFree);
       return (
         <TouchableOpacity
           style={[
@@ -578,9 +580,11 @@ export default function AddBookingAssetsScreen() {
               : ""
           }${
             selected
-              ? bookedQty
-                ? `, selected, ${bookedQty} ${unit}, tap to deselect`
-                : ", selected"
+              ? `${
+                  bookedQty
+                    ? `, selected, ${bookedQty} ${unit}, tap to deselect`
+                    : ", selected"
+                }${outOfService ? ", out of service" : ""}`
               : outOfService
               ? `, out of service${
                   item.outOfServiceReason ? `: ${item.outOfServiceReason}` : ""
@@ -684,7 +688,9 @@ export default function AddBookingAssetsScreen() {
       const outOfServiceTitles = kitOutOfServiceAssets(item).map(
         (member) => member.title
       );
-      const blocked = !selected && outOfServiceTitles.length > 0;
+      // Shown selected or not; only an unselected kit is held back from a tap.
+      const hasOutOfService = outOfServiceTitles.length > 0;
+      const blocked = !selected && hasOutOfService;
       return (
         <TouchableOpacity
           style={[
@@ -697,7 +703,7 @@ export default function AddBookingAssetsScreen() {
           accessibilityRole="button"
           accessibilityState={{ selected, disabled: blocked }}
           accessibilityLabel={`Kit ${item.name}${selected ? ", selected" : ""}${
-            blocked
+            hasOutOfService
               ? `, ${ASSET_CHIP_LABELS.KIT_HAS_OUT_OF_SERVICE_ASSET.toLowerCase()}: ${outOfServiceTitles.join(
                   ", "
                 )}, cannot be booked`
@@ -717,7 +723,7 @@ export default function AddBookingAssetsScreen() {
           <View style={[styles.thumb, styles.thumbPlaceholder]}>
             <Ionicons name="albums-outline" size={18} color={colors.gray300} />
           </View>
-          {blocked ? (
+          {hasOutOfService ? (
             // The meta line names the members, so the row says it once and
             // keeps the full width for their names.
             <View style={styles.assetInfo}>
