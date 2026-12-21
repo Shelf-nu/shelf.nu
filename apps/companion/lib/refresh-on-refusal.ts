@@ -84,3 +84,52 @@ export function loadErrorPlacement(
   if (error === null) return "none";
   return showsLoadErrorScreen(error, loaded) ? "screen" : "banner";
 }
+
+/** A detail record on screen, and the workspace it was loaded in. */
+type HeldRecord = {
+  /** Whether a record is held at all. */
+  hasRecord: boolean;
+  /** The workspace the held record was loaded in, or null. */
+  recordOrgId: string | null;
+  /** The workspace now selected, or null while none is. */
+  currentOrgId: string | null | undefined;
+};
+
+/**
+ * Whether the held record counts as loaded in the workspace now selected.
+ * After a workspace switch a record from the other workspace does not, so a
+ * focus reload always runs and nothing from that workspace is shown.
+ *
+ * @param args - The held record and the workspaces
+ * @returns True when a record of the current workspace is held
+ */
+export function recordLoadedHere({
+  hasRecord,
+  recordOrgId,
+  currentOrgId,
+}: HeldRecord): boolean {
+  return hasRecord && currentOrgId != null && recordOrgId === currentOrgId;
+}
+
+/** What a detail screen draws: see {@link detailScreenView}. */
+export type DetailScreenView = "skeleton" | "screen" | "banner" | "content";
+
+/**
+ * What a detail screen draws for its held record and last load error:
+ * - no record: the full error view (`screen`), with Retry;
+ * - a record of another workspace: the skeleton while its reload runs, the
+ *   full error view once that reload fails;
+ * - a record of this workspace: the record, with the error in a banner over
+ *   it when the last reload failed.
+ *
+ * @param args - The held record, the workspaces and the last load error
+ * @returns The view to draw
+ */
+export function detailScreenView({
+  error,
+  ...held
+}: HeldRecord & { error: string | null }): DetailScreenView {
+  if (!held.hasRecord) return "screen";
+  if (!recordLoadedHere(held)) return error === null ? "skeleton" : "screen";
+  return error === null ? "content" : "banner";
+}

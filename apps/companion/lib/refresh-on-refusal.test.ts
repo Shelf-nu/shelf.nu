@@ -14,7 +14,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  detailScreenView,
   loadErrorPlacement,
+  recordLoadedHere,
   sendThenReload,
   showsLoadErrorScreen,
 } from "./refresh-on-refusal";
@@ -94,4 +96,45 @@ test("a failed first load shows the full error view", () => {
 test("no error shows nothing", () => {
   assert.equal(loadErrorPlacement(null, true), "none");
   assert.equal(loadErrorPlacement(null, false), "none");
+});
+
+// ---------------------------------------------------------------------------
+// A held record and a workspace switch
+// ---------------------------------------------------------------------------
+
+const here = { hasRecord: true, recordOrgId: "org-a", currentOrgId: "org-a" };
+const other = { hasRecord: true, recordOrgId: "org-a", currentOrgId: "org-b" };
+
+test("a record of this workspace with a failed reload shows a banner", () => {
+  assert.equal(detailScreenView({ ...here, error: "Offline" }), "banner");
+});
+
+test("a record of another workspace with a failed reload shows the full error view", () => {
+  assert.equal(detailScreenView({ ...other, error: "Not found" }), "screen");
+});
+
+test("a record of another workspace waiting on its reload shows the skeleton", () => {
+  assert.equal(detailScreenView({ ...other, error: null }), "skeleton");
+});
+
+test("a record of this workspace with no error shows the record", () => {
+  assert.equal(detailScreenView({ ...here, error: null }), "content");
+});
+
+test("no record shows the full error view", () => {
+  assert.equal(
+    detailScreenView({
+      hasRecord: false,
+      recordOrgId: null,
+      currentOrgId: "org-a",
+      error: null,
+    }),
+    "screen"
+  );
+});
+
+test("a record of another workspace does not count as loaded for the focus reload", () => {
+  assert.equal(recordLoadedHere(other), false);
+  assert.equal(recordLoadedHere(here), true);
+  assert.equal(recordLoadedHere({ ...here, currentOrgId: undefined }), false);
 });

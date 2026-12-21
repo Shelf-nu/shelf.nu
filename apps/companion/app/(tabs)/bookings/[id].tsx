@@ -72,7 +72,7 @@ import {
   canWriteBooking,
 } from "@/lib/role-access";
 import { useRoleAccess } from "@/hooks/use-role-access";
-import { loadErrorPlacement } from "@/lib/refresh-on-refusal";
+import { detailScreenView, recordLoadedHere } from "@/lib/refresh-on-refusal";
 import { fontSize, spacing, borderRadius, formatStatus } from "@/lib/constants";
 import { FORM_MAX_WIDTH } from "@/lib/content-column";
 import { useDateFormatter } from "@/lib/use-date-formatter";
@@ -496,22 +496,31 @@ function BookingDetailScreen({ id }: { id: string }) {
     return data?.booking.modelRequests ?? null;
   }, [id, currentOrg]);
 
+  // Whether the booking held is one of the workspace now selected. After a
+  // workspace switch it is not, so the focus reload always runs and the
+  // screen shows nothing from the other workspace (lib/refresh-on-refusal.ts).
+  const heldBooking = {
+    hasRecord: booking !== null,
+    recordOrgId: bookingOrgId,
+    currentOrgId: currentOrg?.id,
+  };
+  const bookingLoadedHere = recordLoadedHere(heldBooking);
+
   // Stale-while-revalidate on focus. The rules (dirty flag, asset changed
   // elsewhere, age) live in lib/booking-refresh.ts.
   useFocusEffect(
     useCallback(() => {
       const refetch = shouldRefetchBookingOnFocus({
-        // A booking loaded in another workspace counts as not loaded, so a
-        // workspace switch always reloads it.
-        loaded: booking !== null && bookingOrgId === currentOrg?.id,
+        loaded: bookingLoadedHere,
         dirty: consumeBookingDirty(id),
         ageMs: Date.now() - lastFetchedAt.current,
         assetChanged: assetChangeVersion() !== seenAssetVersion.current,
       });
       if (!refetch) return;
-      setIsLoading(!booking); // show skeleton only on first load
+      // The skeleton shows only while no booking of this workspace is held.
+      setIsLoading(!bookingLoadedHere);
       fetchBooking().finally(() => setIsLoading(false));
-    }, [fetchBooking, booking, bookingOrgId, currentOrg?.id, id])
+    }, [fetchBooking, bookingLoadedHere, id])
   );
 
   // True while a push to the booking scanner is in flight, so a second fast
@@ -1914,17 +1923,13 @@ function BookingDetailScreen({ id }: { id: string }) {
   }
 
   // A failed reload keeps a loaded booking (and its selection) on screen, with
-  // the error in a banner over it; the full error view is only for a booking
-  // that never loaded.
-  const bookingInWorkspace =
-    booking !== null && bookingOrgId === currentOrg?.id;
-  const errorPlacement = loadErrorPlacement(error, bookingInWorkspace);
-  // Switched workspace, reload still on its way: nothing from the other
-  // workspace is shown meanwhile.
-  if (booking && !bookingInWorkspace && errorPlacement === "none") {
+  // the error in a banner over it; a booking of another workspace is never
+  // shown (lib/refresh-on-refusal.ts, `detailScreenView`).
+  const screenView = detailScreenView({ ...heldBooking, error });
+  if (screenView === "skeleton") {
     return <BookingDetailSkeleton />;
   }
-  if (errorPlacement === "screen" || !booking || !bookingInWorkspace) {
+  if (screenView === "screen" || !booking) {
     return (
       <View style={styles.centered}>
         <Ionicons name="alert-circle-outline" size={48} color={colors.error} />
@@ -2154,7 +2159,7 @@ function BookingDetailScreen({ id }: { id: string }) {
         </View>
       )}
 
-      {errorPlacement === "banner" ? (
+      {screenView === "banner" ? (
         <View style={styles.reloadErrorBanner} testID="booking-reload-error">
           <Text style={styles.reloadErrorText}>{error}</Text>
           <TouchableOpacity
