@@ -90,6 +90,7 @@ import {
 import { isOutOfService } from "@shelf/labels";
 import {
   assetStateWords,
+  flagOutOfServiceRefusal,
   markOutOfServiceRows,
   outOfServiceIdsFromError,
   outOfServiceScanNote,
@@ -2253,19 +2254,18 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     setScannedItems((prev) =>
       prev
         .filter((item) => !succeeded.has(item.qrId))
-        .map((item) => ({
-          ...item,
-          submitError: summary.rowErrors[item.qrId],
-          archived:
-            item.archived ||
-            (item.type === "asset" && archivedSet.has(item.targetId)),
-          outOfService:
-            item.outOfService ||
-            (item.type === "asset" && outOfServiceAssetSet.has(item.targetId)),
-          hasOutOfServiceAssets:
-            item.hasOutOfServiceAssets ||
-            (item.type === "kit" && outOfServiceKitSet.has(item.targetId)),
-        }))
+        .map((item) =>
+          flagOutOfServiceRefusal(
+            {
+              ...item,
+              submitError: summary.rowErrors[item.qrId],
+              archived:
+                item.archived ||
+                (item.type === "asset" && archivedSet.has(item.targetId)),
+            },
+            { assetIds: outOfServiceAssetSet, kitIds: outOfServiceKitSet }
+          )
+        )
     );
     lastScanRef.current = "";
   };

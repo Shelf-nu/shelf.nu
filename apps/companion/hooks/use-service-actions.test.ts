@@ -64,7 +64,18 @@ mock.module(lib("api.ts"), {
         log.push("request");
         return server.refusal
           ? { data: null, error: server.refusal }
-          : { data: { modelReservationsShort: [] }, error: null };
+          : {
+              data: {
+                asset: {
+                  id: "asset_1",
+                  outOfServiceAt: "2026-12-21T09:00:00.000Z",
+                  outOfServiceReason: "Leg clamp broken",
+                  outOfServiceUntil: null,
+                },
+                modelReservationsShort: 2,
+              },
+              error: null,
+            };
       },
       putBackInService: async () => {
         log.push("request");
@@ -163,6 +174,10 @@ describe("taking an asset out of service", () => {
       "reload (asset marked)",
       "alert: Asset out of service",
     ]);
+    assert.equal(
+      alerts.at(-1)!.message,
+      "Nothing new can start on it until it is put back in service. 2 model reservations are now short of units."
+    );
     assert.equal(actions.current!.isTakeOutSheetClosing, false);
   });
 

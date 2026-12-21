@@ -25,6 +25,7 @@ import {
   auditRowStateWord,
   bookingOutOfServiceRefusal,
   bookingsHoldingAssetSentence,
+  flagOutOfServiceRefusal,
   fullCheckoutButton,
   kitOutOfServiceAssets,
   listCarriesOutOfService,
@@ -601,6 +602,26 @@ describe("bookings", () => {
     );
   });
 
+  test("two kits of one name read as one kit, as on the web", () => {
+    const message = bookingOutOfServiceRefusal({
+      assets: [
+        row("m1", "Light", {
+          outOfServiceAt: OUT_AT,
+          kit: { id: "k1", name: "Field kit" },
+        }),
+        row("m2", "Stand", {
+          outOfServiceAt: OUT_AT,
+          kit: { id: "k2", name: "Field kit" },
+        }),
+      ],
+      action: "checkout",
+      canPutBack: true,
+    });
+    assert.equal(message?.match(/Field kit/g)?.length, 1);
+    assert.match(message!, /Light/);
+    assert.match(message!, /Stand/);
+  });
+
   test("Reserve on a draft names an asset checked out on another booking", () => {
     assert.equal(
       bookingOutOfServiceRefusal({
@@ -811,6 +832,10 @@ describe("fullCheckoutButton", () => {
     );
   });
 
+  test("a booking the server refuses for another reason shows nothing", () => {
+    assert.equal(fullCheckoutButton({ ...base, canCheckout: false }), "hidden");
+  });
+
   test("only a RESERVED booking offers it", () => {
     assert.equal(fullCheckoutButton({ ...base, status: "ONGOING" }), "hidden");
   });
@@ -823,6 +848,54 @@ describe("fullCheckoutButton", () => {
         outOfServiceReason: "Held back.",
       }),
       "hidden"
+    );
+  });
+});
+
+describe("flagOutOfServiceRefusal", () => {
+  const refused = {
+    assetIds: new Set(["a1"]),
+    kitIds: new Set(["k1"]),
+  };
+
+  test("flags a refused asset row and a refused kit row, keeping their errors", () => {
+    assert.deepEqual(
+      flagOutOfServiceRefusal(
+        { type: "asset", targetId: "a1", submitError: "Refused." },
+        refused
+      ),
+      {
+        type: "asset",
+        targetId: "a1",
+        submitError: "Refused.",
+        outOfService: true,
+        hasOutOfServiceAssets: false,
+      }
+    );
+    assert.equal(
+      flagOutOfServiceRefusal({ type: "kit", targetId: "k1" }, refused)
+        .hasOutOfServiceAssets,
+      true
+    );
+  });
+
+  test("leaves other rows unflagged and keeps a flag a row already had", () => {
+    const other = flagOutOfServiceRefusal(
+      { type: "asset", targetId: "a2" },
+      refused
+    );
+    assert.equal(other.outOfService, false);
+    assert.equal(
+      flagOutOfServiceRefusal(
+        { type: "asset", targetId: "a2", outOfService: true },
+        refused
+      ).outOfService,
+      true
+    );
+    assert.equal(
+      flagOutOfServiceRefusal({ type: "kit", targetId: "a1" }, refused)
+        .hasOutOfServiceAssets,
+      false
     );
   });
 });

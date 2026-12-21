@@ -455,6 +455,32 @@ export function markOutOfServiceRows<T extends MarkableRow>(
 }
 
 /**
+ * Flags one scan-list row the server refused as out of service, keeping any
+ * flag it already carried: an asset row reads "Out of service" and raises its
+ * blocker, a kit row raises the kit blocker. Unlike
+ * {@link markOutOfServiceRows} it leaves the row's error alone, for a submit
+ * (custody) that sets each row's error from its own per-row answers.
+ *
+ * @param row - A row left on the scan list after the submit
+ * @param refused - The asset and kit ids the server refused as out of service
+ * @returns The row with its out-of-service flags set
+ */
+export function flagOutOfServiceRefusal<T extends MarkableRow>(
+  row: T,
+  refused: { assetIds: ReadonlySet<string>; kitIds: ReadonlySet<string> }
+): T {
+  return {
+    ...row,
+    outOfService:
+      row.outOfService ||
+      (row.type === "asset" && refused.assetIds.has(row.targetId)),
+    hasOutOfServiceAssets:
+      row.hasOutOfServiceAssets ||
+      (row.type === "kit" && refused.kitIds.has(row.targetId)),
+  };
+}
+
+/**
  * Whether an out-of-service booking row holds its booking back: this booking
  * has not sent it out yet, so reserving or checking it out would start
  * something new on it. A row this booking already sent out, back or not, is
@@ -498,6 +524,11 @@ type BookingRowFacts = {
  * members are named under their kit, since a kit is booked and removed whole.
  * The words are the server's refusal for the same request.
  *
+ * MIRROR of `outOfServiceBookingReason` in
+ * `apps/webapp/app/modules/booking/unavailable-assets.ts`: same sentences,
+ * and kits grouped by name as there, so two kits of one name read as one on
+ * both surfaces.
+ *
  * @param args.assets - The booking's rows
  * @param args.action - "reserve" or "checkout"
  * @param args.canPutBack - Whether the member holds `asset: out-of-service`
@@ -522,12 +553,12 @@ export function bookingOutOfServiceRefusal({
   >();
   for (const row of blocking) {
     if (!row.kit) continue;
-    const kit = kits.get(row.kit.id) ?? {
+    const kit = kits.get(row.kit.name) ?? {
       name: row.kit.name,
       outOfServiceTitles: [],
     };
     kit.outOfServiceTitles.push(row.title);
-    kits.set(row.kit.id, kit);
+    kits.set(row.kit.name, kit);
   }
 
   const sentences: string[] = [];
