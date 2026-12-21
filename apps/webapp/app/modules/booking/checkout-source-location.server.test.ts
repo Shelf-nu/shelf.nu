@@ -11,7 +11,7 @@
  */
 
 import { AssetType } from "@prisma/client";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { db } from "~/database/db.server";
 import { ShelfError } from "~/utils/error";
@@ -776,7 +776,16 @@ describe("getCheckoutSourceQuestions for slices with planned sources", () => {
     });
   }
 
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("offers each source with what this booking can take: on hand now, capped by what is free over its dates", async () => {
+    // why: the free read measures from now on, so the clock decides it
+    vi.useFakeTimers({
+      toFake: ["Date"],
+      now: new Date("2026-12-18T08:00:00.000Z"),
+    });
     stageConverted([{ kind: "UNPLACED", locationId: null, quantity: 15 }]);
     // Studio has 40 on hand but only 12 free over the booking's dates.
     vi.mocked(computeFreeBySourceForPools).mockResolvedValueOnce(
@@ -823,6 +832,54 @@ describe("getCheckoutSourceQuestions for slices with planned sources", () => {
         excludeBookingId: "booking-1",
       })
     );
+  });
+
+  it("measures what is free over the rest of a started booking's window, not the part already past", async () => {
+    // why: the free read measures from now on, so the clock decides it
+    vi.useFakeTimers({
+      toFake: ["Date"],
+      now: new Date("2026-12-18T13:00:00.000Z"),
+    });
+    stageConverted([{ kind: "UNPLACED", locationId: null, quantity: 15 }]);
+
+    await getCheckoutSourceQuestions({
+      organizationId: ORG,
+      bookingId: "booking-1",
+      withPlannedSummary: true,
+    });
+
+    expect(vi.mocked(computeFreeBySourceForPools)).toHaveBeenCalledWith(
+      db,
+      expect.objectContaining({
+        window: {
+          from: new Date("2026-12-18T13:00:00.000Z"),
+          to: new Date("2026-12-18T17:00:00.000Z"),
+        },
+      })
+    );
+  });
+
+  it("caps an overdue booking's sources by the units on hand only, as the check-out does", async () => {
+    // why: the free read measures from now on, so the clock decides it
+    vi.useFakeTimers({
+      toFake: ["Date"],
+      now: new Date("2026-12-19T09:00:00.000Z"),
+    });
+    stageConverted([{ kind: "UNPLACED", locationId: null, quantity: 15 }]);
+
+    const [question] = await getCheckoutSourceQuestions({
+      organizationId: ORG,
+      bookingId: "booking-1",
+      withPlannedSummary: true,
+    });
+
+    expect(vi.mocked(computeFreeBySourceForPools)).not.toHaveBeenCalled();
+    expect(
+      question.placements.map((p) => [p.name, p.left, p.available])
+    ).toEqual([
+      ["Camera Room", 60, 60],
+      ["Studio", 40, 40],
+    ]);
   });
 
   it("skips the free-units read for a caller that only tests for questions", async () => {

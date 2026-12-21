@@ -32,7 +32,7 @@
  * convert seeds shares on another booking under the asset lock alone.
  *
  * @see {@link file://./settlement.ts}
- * @see {@link file://../service.server.ts} `checkinBooking`, `partialCheckinBooking`
+ * @see {@link file://../service.server.ts} `checkinBookingAndCountUnits`, `partialCheckinBooking`
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
@@ -79,7 +79,7 @@ const BOOKING_WRITER_CALLS = [
  * keyed `path#function` (path relative to `app/`).
  */
 const CALLERS: Record<string, CallerEntry> = {
-  "modules/booking/service.server.ts#checkinBooking": {
+  "modules/booking/service.server.ts#checkinBookingAndCountUnits": {
     writesBookingDispositions: true,
     lock: "booking lock (lockForKitSliceRemoval, with the planning bookings its destroyed kit units can shrink), then lockEveryAssetForQuantityUpdate over the booking's quantity-tracked assets in one sorted statement, before openSettlement and every read that decides what comes back",
     mustCall: [

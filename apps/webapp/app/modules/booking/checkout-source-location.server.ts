@@ -59,6 +59,7 @@ import { dispatchUnits } from "./sources/booking-sources.server";
 import type { DispatchedSlice } from "./sources/booking-sources.server";
 import { loadUnitsOutBySource } from "./sources/capacity.server";
 import type { BookingSourcesTx } from "./sources/conversion.server";
+import { shortageWindow } from "./sources/shortage-window";
 
 const label: ErrorLabel = "Booking";
 
@@ -646,16 +647,20 @@ function plannedPendingSources(
 }
 
 /**
- * Free units at every loose source of the booking's pools over the booking's
- * dates, this booking's own holds excluded: the figure a check-out from one
- * location is admitted against. Read-only, outside any lock, so it is a
- * display figure; the check-out re-checks under its locks.
+ * Free units at every loose source of the booking's pools over the rest of
+ * the booking's window, this booking's own holds excluded: the figure a
+ * check-out from one location is admitted against. Measured over
+ * `shortageWindow`, the window `dispatchUnits` admits against, so an option
+ * is disabled exactly when the check-out would refuse it. Once the window is
+ * over no competing hold counts, the read is skipped, and only the units on
+ * hand cap an option. Read-only, outside any lock, so it is a display figure;
+ * the check-out re-checks under its locks.
  *
  * @param args.organizationId - Scopes every read
  * @param args.bookingId - The booking being checked out
  * @param args.assetIds - The pools on its questions
  * @returns assetId -> source key -> free units; empty when the booking is
- *   not found
+ *   not found or its window is over
  */
 async function loadCheckoutFreeBySource(args: {
   organizationId: string;
@@ -667,10 +672,12 @@ async function loadCheckoutFreeBySource(args: {
     select: { from: true, to: true },
   });
   if (!booking) return new Map();
+  const { window, over } = shortageWindow(booking, new Date());
+  if (over) return new Map();
   const free = await computeFreeBySourceForPools(db, {
     organizationId: args.organizationId,
     assetIds: args.assetIds,
-    window: { from: booking.from, to: booking.to },
+    window,
     excludeBookingId: args.bookingId,
   });
   return new Map(
