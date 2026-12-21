@@ -485,7 +485,7 @@ describe("a scan the server refuses for good", () => {
   function completionHold(
     scannedItems: ScanListItems,
     refs: ReturnType<typeof makeRefs>,
-    refusedAssetIds: ReadonlySet<string>
+    refusedAssetIds: ReadonlyMap<string, string>
   ) {
     const pendingScanCount = countScansToSave(
       scannedItems,
@@ -522,9 +522,7 @@ describe("a scan the server refuses for good", () => {
     );
     expect(fetcher.submit).toHaveBeenCalledTimes(1);
     // While it is on its way, the button is held and says so.
-    expect(
-      completionHold(camera, refs, result.current.refusedAssetIds)
-    ).toEqual({
+    expect(completionHold(camera, refs, result.current.refusedScans)).toEqual({
       pendingScanCount: 1,
       reason: "Saving 1 scan. You can complete the audit once it is saved.",
     });
@@ -536,9 +534,7 @@ describe("a scan the server refuses for good", () => {
     rerender();
 
     expect(onScanRefused).toHaveBeenCalledWith(["camera-1"], "Asset not found");
-    expect(
-      completionHold(camera, refs, result.current.refusedAssetIds)
-    ).toEqual({
+    expect(completionHold(camera, refs, result.current.refusedScans)).toEqual({
       pendingScanCount: 0,
       reason: null,
     });
@@ -552,6 +548,39 @@ describe("a scan the server refuses for good", () => {
     scannedItems = {};
     rerender();
     scannedItems = camera;
+    fetcher = makeFetcher();
+    rerender();
+    expect(fetcher.submit).toHaveBeenCalledTimes(1);
+  });
+
+  it("is not taken for the refused one when its row is removed and scanned again mid-request", () => {
+    const refs = makeRefs();
+    let fetcher = makeFetcher();
+    let scannedItems = camera;
+
+    const { rerender } = renderHook(() =>
+      useAuditScanPersistence({
+        auditSession,
+        scannedItems,
+        expectedAssets: [],
+        scanPersistFetcher: fetcher,
+        ...refs,
+      })
+    );
+    fetcher = makeFetcher({
+      state: "idle",
+      data: { error: { message: "Asset not found" }, refused: true },
+    });
+    rerender();
+
+    // Another request is in flight while the row goes and comes back.
+    fetcher = makeFetcher({ state: "submitting" });
+    scannedItems = {};
+    rerender();
+    scannedItems = camera;
+    rerender();
+    expect(fetcher.submit).not.toHaveBeenCalled();
+
     fetcher = makeFetcher();
     rerender();
     expect(fetcher.submit).toHaveBeenCalledTimes(1);
@@ -586,8 +615,87 @@ describe("a scan the server refuses for good", () => {
     expect(fetcher.submit).toHaveBeenCalledTimes(1);
     expect(refs.pendingPersistsRef.current.has("camera-1")).toBe(true);
     expect(
-      completionHold(camera, refs, result.current.refusedAssetIds)
-        .pendingScanCount
+      completionHold(camera, refs, result.current.refusedScans).pendingScanCount
     ).toBe(1);
+  });
+});
+
+describe("an answer applies only to the scan it belongs to", () => {
+  const twoScans: ScanListItems = {
+    "qr-a": {
+      data: { id: "asset-a", title: "Camera A" } as unknown as AssetFromQr,
+      type: "asset",
+    },
+    "qr-b": {
+      data: { id: "asset-b", title: "Camera B" } as unknown as AssetFromQr,
+      type: "asset",
+    },
+  };
+
+  /** The asset ids each submit of this fetcher sent, in order. */
+  function sentAssetIds(fetcher: FetcherWithComponents<unknown>) {
+    return (fetcher.submit as ReturnType<typeof vi.fn>).mock.calls.map(
+      ([form]) => (form as FormData).get("assetId")
+    );
+  }
+
+  it("refuses only the scan whose request was refused; the next stays pending", () => {
+    const refs = makeRefs();
+    const onScanRefused = vi.fn();
+    let fetcher = makeFetcher();
+
+    const { result, rerender } = renderHook(() =>
+      useAuditScanPersistence({
+        auditSession,
+        scannedItems: twoScans,
+        expectedAssets: [],
+        scanPersistFetcher: fetcher,
+        ...refs,
+        onScanRefused,
+      })
+    );
+    expect(sentAssetIds(fetcher)).toEqual(["asset-a"]);
+
+    // A's answer: refused. B is sent only after it is handled.
+    fetcher = makeFetcher({
+      state: "idle",
+      data: { error: { message: "Asset not found" }, refused: true },
+    });
+    rerender();
+
+    expect(onScanRefused).toHaveBeenCalledTimes(1);
+    expect(onScanRefused).toHaveBeenCalledWith(["asset-a"], "Asset not found");
+    expect(result.current.refusedScans.has("asset-b")).toBe(false);
+    expect(sentAssetIds(fetcher)).toEqual(["asset-b"]);
+    expect(refs.pendingPersistsRef.current.has("asset-b")).toBe(true);
+    // B is still on its way, so it still holds Complete audit.
+    expect(
+      countScansToSave(
+        twoScans,
+        {},
+        refs.persistedItemsRef.current,
+        result.current.refusedScans
+      )
+    ).toBe(1);
+  });
+
+  it("marks only the answered scan saved", () => {
+    const refs = makeRefs();
+    let fetcher = makeFetcher();
+
+    const { rerender } = renderHook(() =>
+      useAuditScanPersistence({
+        auditSession,
+        scannedItems: twoScans,
+        expectedAssets: [],
+        scanPersistFetcher: fetcher,
+        ...refs,
+      })
+    );
+    fetcher = makeFetcher({ state: "idle", data: { success: true } });
+    rerender();
+
+    expect([...refs.persistedItemsRef.current]).toEqual(["asset-a"]);
+    expect(sentAssetIds(fetcher)).toEqual(["asset-b"]);
   });
 });

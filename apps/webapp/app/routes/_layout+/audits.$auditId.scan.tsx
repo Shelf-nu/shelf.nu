@@ -36,6 +36,7 @@ import {
   cancelDiscardsScan,
   countScansToSave,
   nextFirstCountPrompt,
+  refusedRecountMessage,
   recountPromptFor,
 } from "~/components/audit/audit-count-flow";
 import AuditDrawer from "~/components/audit/audit-drawer";
@@ -420,10 +421,23 @@ export default function AuditSessionRoute() {
   /**
    * The server refused these scans for good (the asset is gone, no permission
    * any more, the audit archived): they stop holding "Complete audit", and the
-   * auditor is told why.
+   * auditor is told why. Each row turns into an error row with the reason,
+   * so it no longer reads as a saved scan and can be removed.
    */
   const handleScanRefused = useCallback(
-    (_assetIds: string[], message: string) => {
+    (assetIds: string[], message: string) => {
+      const items = store.get(scannedItemsAtom);
+      store.set(
+        scannedItemsAtom,
+        Object.fromEntries(
+          Object.entries(items).map(([qrId, item]) => [
+            qrId,
+            item?.data && assetIds.includes(item.data.id)
+              ? { ...item, error: `Not saved: ${message}` }
+              : item,
+          ])
+        )
+      );
       showNotification({
         title: "Scan not saved",
         message,
@@ -431,7 +445,7 @@ export default function AuditSessionRoute() {
         senderId: null,
       });
     },
-    [showNotification]
+    [store, showNotification]
   );
 
   /** The server refused a scan for want of a count: ask for one. */
@@ -469,7 +483,7 @@ export default function AuditSessionRoute() {
   );
 
   // Persist scans to database as they are resolved
-  const { refusedAssetIds } = useAuditScanPersistence({
+  const { refusedScans } = useAuditScanPersistence({
     auditSession,
     scannedItems,
     expectedAssets: expectedItems,
@@ -511,6 +525,18 @@ export default function AuditSessionRoute() {
     (foundQuantity: number) => {
       const prompt = store.get(auditCountPromptAtom);
       if (!prompt) return;
+      // A refused scan is not sent again, so its count could never be saved.
+      const refusal = refusedRecountMessage(prompt.assetId, refusedScans);
+      if (refusal) {
+        showNotification({
+          title: "Count not saved",
+          message: refusal,
+          icon: { name: "x", variant: "error" },
+          senderId: null,
+        });
+        setCountPrompt(null);
+        return;
+      }
       mergeAuditCounts({
         [prompt.assetId]: {
           expectedQuantity: prompt.expectedQuantity,
@@ -523,7 +549,7 @@ export default function AuditSessionRoute() {
       persistedItemsRef.current.delete(prompt.assetId);
       setCountPrompt(null);
     },
-    [store, mergeAuditCounts, setCountPrompt]
+    [store, mergeAuditCounts, setCountPrompt, refusedScans, showNotification]
   );
 
   /** Closing a first count discards the scan; a recount keeps the old count. */
@@ -541,7 +567,7 @@ export default function AuditSessionRoute() {
     scannedItems,
     auditCounts,
     persistedItemsRef.current,
-    refusedAssetIds
+    refusedScans
   );
 
   const scopeMeta =

@@ -78,7 +78,7 @@ export function countScansToSave(
   scannedItems: ScanListItems,
   auditCounts: Record<string, AuditCount>,
   savedAssetIds: ReadonlySet<string>,
-  refusedAssetIds: ReadonlySet<string> = new Set()
+  refusedAssetIds: Pick<ReadonlySet<string>, "has"> = new Set()
 ): number {
   return Object.values(scannedItems).filter((item) => {
     if (!item?.data?.id || item.error) return false;
@@ -238,4 +238,42 @@ export function completeAuditDisabledReason({
     return "Saving a count. You can complete the audit once it is saved.";
   }
   return null;
+}
+
+/**
+ * What to tell the auditor who saves a recount on a row whose scan the server
+ * refused for good, or null when the scan was not refused. A refused scan is
+ * not sent again, so the recount would never be saved and would hold
+ * "Complete audit" for good; the auditor retries by removing the row and
+ * scanning the code again.
+ *
+ * @param assetId - the asset being recounted
+ * @param refusedScans - refused scans by asset id, with the server's message
+ */
+export function refusedRecountMessage(
+  assetId: string,
+  refusedScans: ReadonlyMap<string, string>
+): string | null {
+  const reason = refusedScans.get(assetId);
+  if (reason === undefined) return null;
+  return `${reason} This scan was not saved, so its count cannot be. Remove the row and scan the code again to retry.`;
+}
+
+/**
+ * The asset scans on the scanner's list that the audit holds or is saving:
+ * every resolved asset row except one with an error. A scan the server
+ * refused for good keeps its asset data (to show what was scanned) but
+ * carries an error, so it counts nowhere and its asset reads as pending.
+ *
+ * @param scannedItems - the scanned list, keyed by code
+ * @returns one entry per such row, with whether its asset was deleted
+ */
+export function scansOnList(
+  scannedItems: ScanListItems
+): { assetId: string; assetDeleted?: boolean }[] {
+  return Object.values(scannedItems).flatMap((item) => {
+    if (!item?.data || item.type !== "asset" || item.error) return [];
+    const asset = item.data as { id: string; assetDeleted?: boolean };
+    return [{ assetId: asset.id, assetDeleted: asset.assetDeleted }];
+  });
 }

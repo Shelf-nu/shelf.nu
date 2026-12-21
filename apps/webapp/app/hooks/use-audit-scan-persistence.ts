@@ -85,11 +85,12 @@ type UseAuditScanPersistenceProps = {
 /** What the persistence hook reports back to the drawer. */
 export type AuditScanPersistence = {
   /**
-   * Assets on the list whose scan the server refused with a final answer.
-   * They are not sent again and are not waiting to be saved. Removing the row
-   * clears the entry, so scanning the code again sends it again.
+   * Assets on the list whose scan the server refused with a final answer,
+   * with the server's message. They are not sent again and are not waiting
+   * to be saved. Removing the row clears the entry, so scanning the code
+   * again sends it again.
    */
-  refusedAssetIds: ReadonlySet<string>;
+  refusedScans: ReadonlyMap<string, string>;
 };
 
 /**
@@ -131,15 +132,22 @@ export function useAuditScanPersistence({
   const sentCountsRef = useRef(new Map<string, number | null>());
   const latestCountsRef = useRef(auditCounts);
   latestCountsRef.current = auditCounts;
-  // Assets whose scan the server refused with a final answer (see
-  // `refusedAssetIds`).
-  const refusedRef = useRef(new Set<string>());
+  // Assets whose scan the server refused with a final answer, with its
+  // message (see `refusedScans`).
+  const refusedRef = useRef(new Map<string, string>());
+  // The last response the result effect handled. Until it has handled the
+  // current one, nothing new is submitted: the answer belongs to the scan in
+  // `pendingPersistsRef`, and a scan submitted first would take it.
+  const consumedDataRef = useRef<unknown>(undefined);
   // Bumped after we mutate `persistedItemsRef` or `refusedRef` so the
   // consuming component re-renders and any derived value (e.g.
   // pendingScanCount, read during render) reflects the new membership. Refs
   // alone don't trigger renders, so "Saving scans: N remaining" would not
   // move when the fetcher resolves.
-  const [, bumpPersistedVersion] = useReducer((n: number) => n + 1, 0);
+  const [persistedVersion, bumpPersistedVersion] = useReducer(
+    (n: number) => n + 1,
+    0
+  );
   /**
    * Monitor scanned items and persist new ones to the database.
    *
@@ -152,22 +160,33 @@ export function useAuditScanPersistence({
       return;
     }
 
-    // Only submit when fetcher is idle to avoid aborting in-flight requests
-    if (scanPersistFetcher.state !== "idle") {
-      return;
-    }
-
-    const expectedAssetIds = new Set(expectedAssets.map((asset) => asset.id));
-
-    // A refused scan whose row was removed may be scanned again.
+    // A refused scan whose row was removed may be scanned again. Checked
+    // whatever the fetcher is doing, so a row removed and scanned again while
+    // a request is in flight is not still taken for the refused one.
     const listedAssetIds = new Set(
       Object.values(scannedItems).flatMap((item) =>
         item?.data?.id ? [item.data.id] : []
       )
     );
-    refusedRef.current.forEach((assetId) => {
+    refusedRef.current.forEach((_message, assetId) => {
       if (!listedAssetIds.has(assetId)) refusedRef.current.delete(assetId);
     });
+
+    // Only submit when fetcher is idle to avoid aborting in-flight requests
+    if (scanPersistFetcher.state !== "idle") {
+      return;
+    }
+
+    // An answer not handled yet belongs to the scan that is pending: wait for
+    // the result effect, which re-runs this one when it is done.
+    if (
+      scanPersistFetcher.data &&
+      scanPersistFetcher.data !== consumedDataRef.current
+    ) {
+      return;
+    }
+
+    const expectedAssetIds = new Set(expectedAssets.map((asset) => asset.id));
 
     // Find the first un-persisted, resolved item and submit it
     for (const [qrId, item] of Object.entries(scannedItems)) {
@@ -238,6 +257,7 @@ export function useAuditScanPersistence({
     pendingPersistsRef,
     isRestoringRef,
     auditCounts,
+    persistedVersion,
   ]);
 
   /**
@@ -245,7 +265,12 @@ export function useAuditScanPersistence({
    * When the fetcher completes successfully, move assets from pending to persisted.
    */
   useEffect(() => {
-    if (scanPersistFetcher.state === "idle" && scanPersistFetcher.data) {
+    if (
+      scanPersistFetcher.state === "idle" &&
+      scanPersistFetcher.data &&
+      scanPersistFetcher.data !== consumedDataRef.current
+    ) {
+      consumedDataRef.current = scanPersistFetcher.data;
       const data = scanPersistFetcher.data as
         | {
             success?: boolean;
@@ -312,7 +337,7 @@ export function useAuditScanPersistence({
             (assetId) => !refusedCounts.includes(assetId)
           );
           pendingPersistsRef.current.forEach((_qrId, assetId) => {
-            refusedRef.current.add(assetId);
+            refusedRef.current.set(assetId, message);
           });
           if (refusedCounts.length > 0) {
             onCountFailed?.(refusedCounts, message);
@@ -322,6 +347,12 @@ export function useAuditScanPersistence({
           }
         }
         // Clear pending: a transient failure is retried, a refused scan is not
+        pendingPersistsRef.current.clear();
+        sentCountsRef.current.clear();
+        bumpPersistedVersion();
+      } else {
+        // An answer of no known shape: treat it as transient, so the queue
+        // moves on and the scan is sent again.
         pendingPersistsRef.current.clear();
         sentCountsRef.current.clear();
         bumpPersistedVersion();
@@ -338,5 +369,5 @@ export function useAuditScanPersistence({
     onScanRefused,
   ]);
 
-  return { refusedAssetIds: refusedRef.current };
+  return { refusedScans: refusedRef.current };
 }

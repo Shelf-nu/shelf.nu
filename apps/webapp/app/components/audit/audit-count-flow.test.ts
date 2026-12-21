@@ -21,6 +21,8 @@ import {
   isWaitingForCount,
   nextFirstCountPrompt,
   recountPromptFor,
+  refusedRecountMessage,
+  scansOnList,
 } from "./audit-count-flow";
 
 /** A resolved asset scan as the scanner lists it. */
@@ -259,5 +261,49 @@ describe("completeAuditDisabledReason", () => {
     expect(
       completeAuditDisabledReason({ ...idle, hasUnsavedCount: true })
     ).toBe("Saving a count. You can complete the audit once it is saved.");
+  });
+});
+
+describe("refusedRecountMessage", () => {
+  it("tells the auditor how to retry a refused scan's recount", () => {
+    expect(
+      refusedRecountMessage(
+        "pool-1",
+        new Map([["pool-1", "Archived audits are read-only."]])
+      )
+    ).toBe(
+      "Archived audits are read-only. This scan was not saved, so its count cannot be. Remove the row and scan the code again to retry."
+    );
+  });
+
+  it("lets a recount through when the scan was not refused", () => {
+    expect(refusedRecountMessage("pool-1", new Map())).toBeNull();
+  });
+});
+
+describe("scansOnList", () => {
+  it("leaves out a refused scan's error row, kits and unresolved codes", () => {
+    const items = {
+      "qr-saved": {
+        data: { id: "asset-1", title: "Camera" },
+        type: "asset",
+      },
+      "qr-refused": {
+        data: { id: "asset-2", title: "Drill" },
+        type: "asset",
+        error: "Not saved: Asset not found",
+      },
+      "qr-deleted": {
+        data: { id: "asset-3", title: "Laptop", assetDeleted: true },
+        type: "asset",
+      },
+      "qr-kit": { data: { id: "kit-1", name: "Kit" }, type: "kit" },
+      "qr-pending": { codeType: "qr" },
+    } as unknown as ScanListItems;
+
+    expect(scansOnList(items)).toEqual([
+      { assetId: "asset-1", assetDeleted: undefined },
+      { assetId: "asset-3", assetDeleted: true },
+    ]);
   });
 });

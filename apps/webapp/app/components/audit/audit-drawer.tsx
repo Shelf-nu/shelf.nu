@@ -30,6 +30,7 @@ import {
   completeAuditDisabledReason,
   hasUnsavedCounts,
   recountPromptFor,
+  scansOnList,
 } from "~/components/audit/audit-count-flow";
 import {
   getPendingAuditAssets,
@@ -55,7 +56,6 @@ import {
   auditDrawerResult,
   describeDrawerUnits,
 } from "~/modules/audit/quantity";
-import type { AssetFromQr } from "~/routes/api+/get-scanned-item.$qrId";
 import { tw } from "~/utils/tw";
 
 const AuditSchema = z.object({
@@ -302,20 +302,6 @@ function AuditDrawerEmptyState({
  * @param props.emptyStateContent - Overrides the default empty-state render.
  * @returns The audit scan drawer.
  */
-/**
- * A scanned asset as the drawer reads it.
- *
- * `AssetFromQr` describes an asset fetched live by the scanner. A row restored
- * from an audit's saved scans carries two extra facts that no live scan has —
- * whether the asset has since been deleted, and the expectedness the server
- * resolved from the scan's own snapshot — and a deleted row is the one case
- * where the expected list cannot answer for it.
- */
-type ScannedAssetData = AssetFromQr & {
-  assetDeleted?: boolean;
-  isExpected?: boolean;
-};
-
 export default function AuditDrawer({
   contextLabel,
   contextName,
@@ -416,32 +402,14 @@ export default function AuditDrawer({
     [expectedAssets]
   );
 
-  // Ids of the live (not deleted) scanned assets, for quick lookup.
-  const scannedAssetIds = useMemo(
-    () =>
-      new Set(
-        Object.values(items)
-          .filter((item) => !!item && item.data && item.type === "asset")
-          .map((item) => (item!.data as AssetFromQr).id)
-      ),
-    [items]
-  );
+  // The scans the audit holds or is saving (`scansOnList`): a row with an
+  // error, such as a scan the server refused, counts nowhere.
+  const drawerScans = useMemo(() => scansOnList(items), [items]);
 
-  // What the audit holds right now: the drawer's scans and expected list,
-  // counted by the same rules as the audit's saved rows, so the drawer and
-  // the overview report the same lines.
-  const drawerScans = useMemo(
-    () =>
-      Object.values(items)
-        .filter((item) => !!item && item.data && item.type === "asset")
-        .map((item) => {
-          const assetData = item!.data as ScannedAssetData;
-          return {
-            assetId: assetData.id,
-            assetDeleted: assetData.assetDeleted,
-          };
-        }),
-    [items]
+  // Ids of the scanned assets, for quick lookup.
+  const scannedAssetIds = useMemo(
+    () => new Set(drawerScans.map((scan) => scan.assetId)),
+    [drawerScans]
   );
 
   const result = useMemo(
@@ -563,10 +531,12 @@ export default function AuditDrawer({
   const handleRemove = useCallback(
     (qrId: string) => {
       const scannedItem = items[qrId];
+      // A row with an error was never saved: it leaves the list only.
       if (
         auditSession &&
         scannedItem?.type === "asset" &&
-        scannedItem.data?.id
+        scannedItem.data?.id &&
+        !scannedItem.error
       ) {
         const formData = new FormData();
         formData.append("intent", "remove-scan");
