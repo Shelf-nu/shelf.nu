@@ -15,6 +15,7 @@ import {
 } from "~/components/shared/tabs";
 import { useAutoFocus } from "~/hooks/use-auto-focus";
 import { useViewportHeight } from "~/hooks/use-viewport-height";
+import { readStorage, writeStorage } from "~/utils/browser-storage";
 import { parseSequentialId } from "~/utils/sequential-id";
 import { tw } from "~/utils/tw";
 import { CameraSelector } from "./camera-selector";
@@ -151,23 +152,8 @@ const SCANNER_MODE_STORAGE_KEY = "shelf.scannerMode";
  * built-in scanner picks Scanner once and keeps it on every scan page.
  */
 function readSavedMode(): Mode | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const saved = window.localStorage.getItem(SCANNER_MODE_STORAGE_KEY);
-    return saved === "camera" || saved === "scanner" ? saved : null;
-  } catch {
-    // Storage can be blocked (private mode, site settings): fall back to the default.
-    return null;
-  }
-}
-
-/** Remembers the mode the user picked. Best effort: storage can be blocked. */
-function saveMode(mode: Mode) {
-  try {
-    window.localStorage.setItem(SCANNER_MODE_STORAGE_KEY, mode);
-  } catch {
-    // Nothing to do: the choice just is not remembered.
-  }
+  const saved = readStorage(SCANNER_MODE_STORAGE_KEY);
+  return saved === "camera" || saved === "scanner" ? saved : null;
 }
 
 export const CodeScanner = ({
@@ -212,7 +198,7 @@ export const CodeScanner = ({
   const handleModeChange = (mode: Mode) => {
     // Don't allow mode changes if forceMode is set
     if (forceMode) return;
-    saveMode(mode);
+    writeStorage(SCANNER_MODE_STORAGE_KEY, mode);
 
     if (mode === "camera") {
       setIsLoading(true);
