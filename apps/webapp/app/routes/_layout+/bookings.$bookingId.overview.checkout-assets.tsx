@@ -33,6 +33,7 @@ import {
   getPartiallyCheckedInAssetIds,
   assertRequestMayBeCheckedOut,
 } from "~/modules/booking/service.server";
+import { assetIdsWithDepartedSlice } from "~/modules/booking/slice-attribution";
 import { getSliceSourceSummaries } from "~/modules/booking/sources/booking-sources.server";
 import { shortPoolAssetIds } from "~/modules/booking/sources/short-pools";
 import scannerCss from "~/styles/scanner.css?url";
@@ -156,17 +157,26 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     // Always fetch partial check-out data for scanner validation. We need this
     // to detect blockers for already-checked-out assets/kits and to feed the
     // drawer's asset-scoped "remaining to check out" count.
-    const { checkedOutAssetIds } = await getDetailedPartialCheckoutData({
+    const checkoutRecords = await getDetailedPartialCheckoutData({
       bookingId: booking.id,
       organizationId,
     });
+    // Session records name assets and outlive the slices they sent out: an
+    // asset removed from the booking and added back has a slice that never
+    // left, so its old records must not block its scan.
+    const departedAssetIds = assetIdsWithDepartedSlice(booking.bookingAssets);
+    const checkedOutAssetIds = checkoutRecords.checkedOutAssetIds.filter(
+      (assetId) => departedAssetIds.has(assetId)
+    );
 
     // Assets fully checked in via partial check-in are DONE for this booking:
     // they are left out of the "remaining to check out" count and of checkout
     // eligibility, so 16 booked with 2 returned reads /14. A pool sent out
     // again after a full return has units to check in, so it is not on this
     // list and its units can still go out, gated by `remainingToCheckOutByAsset`.
-    const checkedInAssetIds = await getPartiallyCheckedInAssetIds(booking.id);
+    const checkedInAssetIds = (
+      await getPartiallyCheckedInAssetIds(booking.id)
+    ).filter((assetId) => departedAssetIds.has(assetId));
 
     // Per-asset remaining-to-checkout for QUANTITY_TRACKED assets on this
     // booking. Folds across all slices (kit + standalone) so the drawer can

@@ -349,6 +349,7 @@ import {
   requestGrowthRefusal,
 } from "./request-change.server";
 import { readBookingRequestVersion } from "./request-version.server";
+import { assetIdsWithDepartedSlice } from "./slice-attribution";
 import { resolveSliceKitIds } from "./slice-kit-attribution";
 import {
   isSliceOutByMarker,
@@ -12743,7 +12744,20 @@ export async function partialCheckoutBooking({
       bookingId: id,
       organizationId,
     });
-    const recordedAssetIdSet = new Set(alreadyCheckedOutAssetIds);
+    // A session names an asset, not a slice, and outlives the slice it sent
+    // out: an asset removed from the booking and added back has a slice that
+    // never left. Only an asset with a departed slice here keeps its records.
+    const departedAssetIds = assetIdsWithDepartedSlice(
+      bookingFound.bookingAssets.map((ba) => ({
+        assetId: ba.asset.id,
+        checkedOutAt: ba.checkedOutAt,
+      }))
+    );
+    const recordedAssetIdSet = new Set(
+      alreadyCheckedOutAssetIds.filter((assetId) =>
+        departedAssetIds.has(assetId)
+      )
+    );
     // An asset is out on THIS booking when its sessions say so or every one of
     // its slices here carries the checkout marker, which the all-at-once
     // checkout stamps without writing a session. Never `Asset.status`: it is

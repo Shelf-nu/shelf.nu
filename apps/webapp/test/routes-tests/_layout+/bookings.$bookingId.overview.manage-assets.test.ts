@@ -248,6 +248,9 @@ describe("manage-assets route validation", () => {
     });
     vi.mocked(noteService.createNotes).mockResolvedValue({ count: 0 });
     vi.mocked(bookingService.removeAssets).mockResolvedValue({} as any);
+    // why: the removal guard reads the slices a save would remove; none is out
+    // unless a test stages one.
+    vi.mocked(db.bookingAsset.findMany).mockResolvedValue([]);
   });
 
   describe("validation scope - only newly added assets", () => {
@@ -828,6 +831,86 @@ describe("manage-assets route validation", () => {
         }),
         organizationId: "org123",
       });
+    });
+
+    it("refuses to remove a slice that is checked out, and writes nothing", async () => {
+      vi.mocked(httpServer.parseData).mockReturnValue({
+        assetIds: ["asset1", "asset3"], // asset3 added, asset2 unticked
+        removedAssetIds: ["asset2"],
+        redirectTo: null,
+      });
+      // asset2 left this morning and has not come back.
+      vi.mocked(db.bookingAsset.findMany).mockResolvedValue([
+        {
+          checkedOutAt: new Date("2026-12-21T07:27:00Z"),
+          checkedInAt: null,
+          asset: { title: "ZZ Camera" },
+        },
+      ] as any);
+
+      const { action: actionFunction } = await import(
+        "~/routes/_layout+/bookings.$bookingId.overview.manage-assets"
+      );
+
+      const response = await actionFunction(
+        createActionArgs({
+          context: mockContext,
+          request: mockRequest,
+          params: mockParams,
+        })
+      );
+
+      assertIsDataWithResponseInit(response);
+      expect(response.init?.status).toBe(400);
+      expect(JSON.stringify(response.data)).toContain(
+        '\\"ZZ Camera\\" is checked out on this booking'
+      );
+      // Only the standalone slices of the unticked assets are read.
+      expect(db.bookingAsset.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            bookingId: "booking123",
+            booking: { organizationId: "org123" },
+            OR: [{ assetId: { in: ["asset2"] }, assetKitId: null }],
+          }),
+        })
+      );
+      expect(bookingService.removeAssets).not.toHaveBeenCalled();
+      expect(bookingService.updateBookingAssets).not.toHaveBeenCalled();
+    });
+
+    it("removes a slice that went out and came back", async () => {
+      vi.mocked(httpServer.parseData).mockReturnValue({
+        assetIds: ["asset1"],
+        removedAssetIds: ["asset2"],
+        redirectTo: null,
+      });
+      vi.mocked(db.bookingAsset.findMany).mockResolvedValue([
+        {
+          checkedOutAt: new Date("2026-12-21T07:27:00Z"),
+          checkedInAt: new Date("2026-12-21T09:00:00Z"),
+          asset: { title: "ZZ Camera" },
+        },
+      ] as any);
+      vi.mocked(db.asset.findMany).mockResolvedValue([]);
+
+      const { action: actionFunction } = await import(
+        "~/routes/_layout+/bookings.$bookingId.overview.manage-assets"
+      );
+
+      await actionFunction(
+        createActionArgs({
+          context: mockContext,
+          request: mockRequest,
+          params: mockParams,
+        })
+      );
+
+      expect(bookingService.removeAssets).toHaveBeenCalledWith(
+        expect.objectContaining({
+          booking: { id: "booking123", assetIds: ["asset2"] },
+        })
+      );
     });
 
     it("should not update booking when no new assets are added", async () => {

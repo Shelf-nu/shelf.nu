@@ -1914,12 +1914,18 @@ describe("partialCheckoutBooking", () => {
     // covered by a dedicated test in the qty-tracked describe block — see
     // "rejects re-scan of a QUANTITY_TRACKED asset when remaining === 0".
     // A QT asset with units still left to claim must be acceptable for top-off.
+    // asset-1 (INDIVIDUAL, implicit quantity = 1) was already checked out for
+    // this booking in a prior session, which stamped its slice's marker.
     (
       db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
-    ).mockResolvedValue(reservedBooking);
-
-    // asset-1 (INDIVIDUAL, implicit quantity = 1) was already checked out for
-    // this booking in a prior session.
+    ).mockResolvedValue({
+      ...reservedBooking,
+      bookingAssets: reservedBooking.bookingAssets.map((ba) =>
+        ba.asset.id === "asset-1"
+          ? { ...ba, checkedOutAt: new Date("2026-10-01T09:00:00Z") }
+          : ba
+      ),
+    });
     (
       db.partialBookingCheckout.findMany as ReturnType<typeof vitest.fn>
     ).mockResolvedValue([{ assetIds: ["asset-1"] }]);
@@ -1934,6 +1940,25 @@ describe("partialCheckoutBooking", () => {
     ).rejects.toThrow("already checked out for this booking");
 
     expect(db.partialBookingCheckout.create).not.toHaveBeenCalled();
+  });
+
+  it("checks out an INDIVIDUAL asset whose old session names it but whose slice never left (removed and added back)", async () => {
+    // The asset was checked out, removed from the booking and added back: the
+    // new slice has no marker, while the old session still names the asset.
+    (
+      db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+    ).mockResolvedValue(reservedBooking);
+    (
+      db.partialBookingCheckout.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValue([{ assetIds: ["asset-1"] }]);
+
+    await partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] });
+
+    expect(db.partialBookingCheckout.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ assetIds: ["asset-1"] }),
+      })
+    );
   });
 
   it("rejects re-scanning an INDIVIDUAL asset the all-at-once checkout sent out (marker, no session)", async () => {

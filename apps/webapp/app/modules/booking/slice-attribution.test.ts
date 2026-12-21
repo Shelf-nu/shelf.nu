@@ -5,7 +5,9 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  assetIdsWithDepartedSlice,
   buildSliceAttribution,
+  keepSessionRecordsOfDepartedAssets,
   hasCheckedInSlice,
   hasCheckedOutSlice,
   resolveSliceRowAttribution,
@@ -368,5 +370,34 @@ describe("hasCheckedOutSlice and hasCheckedInSlice", () => {
       hasCheckedOutSlice(untouched),
       hasCheckedInSlice(untouched),
     ]).toEqual([false, false]);
+  });
+});
+
+describe("session records of an asset removed and added back", () => {
+  const session = {
+    bookingAssetIds: [""],
+    assetIds: ["asset-light"],
+    at: outAt,
+    byId: "user-out",
+  };
+
+  it("does not date a re-added slice that never left from an older untagged session", () => {
+    const attribution = buildSliceAttribution(
+      [untouchedSlice],
+      [operator],
+      [session]
+    );
+    expect(attribution.slices["ba-untouched"]).toBeUndefined();
+  });
+
+  it("keeps session records only for assets with a departed slice", () => {
+    const departed = assetIdsWithDepartedSlice([untouchedSlice, outSlice]);
+    expect(
+      keepSessionRecordsOfDepartedAssets({
+        departed,
+        assetIds: ["asset-light", "asset-tripod"],
+        details: { "asset-light": 1, "asset-tripod": 2 },
+      })
+    ).toEqual({ assetIds: ["asset-tripod"], details: { "asset-tripod": 2 } });
   });
 });

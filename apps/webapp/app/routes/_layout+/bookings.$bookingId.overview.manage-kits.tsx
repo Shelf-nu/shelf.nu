@@ -54,6 +54,7 @@ import { isQuantityTracked } from "~/modules/asset/utils";
 import { resolveDisplayCode } from "~/modules/barcode/display";
 import { ASSET_OUT_OF_SERVICE_SELECT } from "~/modules/booking/constants";
 import { sendBookingUpdatedEmail } from "~/modules/booking/email-helpers";
+import { assertPickerRemovalKeepsOutSlices } from "~/modules/booking/picker-removal-guard.server";
 import {
   buildKitSlicesForBooking,
   countArchivedKitMembers,
@@ -483,6 +484,13 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         shouldBeCaptured: false,
       });
     }
+
+    // Refused before any write, so a refused save adds nothing either.
+    await assertPickerRemovalKeepsOutSlices({
+      bookingId,
+      organizationId,
+      kitIds: removedKitIds,
+    });
 
     const user = await getUserByID(userId, {
       select: {

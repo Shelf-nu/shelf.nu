@@ -168,10 +168,15 @@ export function buildSliceAttribution(
    * The newest session that sent this slice out. An entry tagged with a slice
    * answers by slice id; an entry with no tag (`""`, or a session that
    * predates the column) names only the asset, which says which slice it
-   * means only when the asset has one slice on the booking.
+   * means only when the asset has one slice on the booking, and only when
+   * that slice has left: every slice a session sent out carries a departure
+   * marker.
    */
   const latestSessionFor = (slice: SliceMarkers): SliceMove | null => {
     const isSoleSlice = (sliceCountByAssetId.get(slice.assetId) ?? 0) === 1;
+    // A slice that never left has no trip for an asset-keyed entry to date:
+    // such an entry describes an earlier slice of the asset, removed since.
+    const takesUntaggedEntries = isSoleSlice && slice.checkedOutAt !== null;
     let latest: CheckoutSessionMove | null = null;
     for (const session of checkoutSessions) {
       const namesSlice =
@@ -180,7 +185,7 @@ export function buildSliceAttribution(
           (assetId, index) =>
             assetId === slice.assetId &&
             !session.bookingAssetIds[index] &&
-            isSoleSlice
+            takesUntaggedEntries
         );
       if (namesSlice && (!latest || session.at > latest.at)) {
         latest = session;
@@ -281,4 +286,52 @@ export function hasCheckedInSlice(
   return Object.values(attribution.slices).some(
     (slice) => slice.checkedIn !== null
   );
+}
+
+/**
+ * Assets with at least one slice on the booking that has left
+ * (`checkedOutAt` set).
+ *
+ * The session records (`PartialBookingCheckout` / `PartialBookingCheckin`)
+ * name assets, not slices, and outlive the slices they describe: an asset
+ * removed from a booking and added back gets a new slice that never left, while
+ * the old sessions still name it. Every slice a session sent out carries a
+ * departure marker, so a session entry for an asset none of whose slices left
+ * describes a slice that is gone, and is read as nothing.
+ *
+ * @param slices - Every slice of the booking, kit-driven ones included
+ * @returns The ids of assets whose session records still describe a slice
+ */
+export function assetIdsWithDepartedSlice(
+  slices: Array<{ assetId: string; checkedOutAt: Date | string | null }>
+): Set<string> {
+  return new Set(
+    slices.filter((slice) => slice.checkedOutAt).map((slice) => slice.assetId)
+  );
+}
+
+/**
+ * Keeps the session-derived asset ids and per-asset details whose asset has a
+ * departed slice on the booking (see {@link assetIdsWithDepartedSlice}).
+ *
+ * @param args.departed - From {@link assetIdsWithDepartedSlice}
+ * @param args.assetIds - Asset ids read from the session records
+ * @param args.details - Per-asset session details keyed by asset id
+ * @returns Both inputs, narrowed to departed assets
+ */
+export function keepSessionRecordsOfDepartedAssets<T>({
+  departed,
+  assetIds,
+  details,
+}: {
+  departed: ReadonlySet<string>;
+  assetIds: string[];
+  details: Record<string, T>;
+}): { assetIds: string[]; details: Record<string, T> } {
+  return {
+    assetIds: assetIds.filter((assetId) => departed.has(assetId)),
+    details: Object.fromEntries(
+      Object.entries(details).filter(([assetId]) => departed.has(assetId))
+    ),
+  };
 }

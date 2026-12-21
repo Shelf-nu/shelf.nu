@@ -97,6 +97,7 @@ import { getPrimaryLocation, isQuantityTracked } from "~/modules/asset/utils";
 import { resolveDisplayCode } from "~/modules/barcode/display";
 import { sendBookingUpdatedEmail } from "~/modules/booking/email-helpers";
 import { buildAddToActiveBookingBlockerWhere } from "~/modules/booking/helpers";
+import { assertPickerRemovalKeepsOutSlices } from "~/modules/booking/picker-removal-guard.server";
 import {
   getBooking,
   getKitIdsByBookingSlices,
@@ -943,6 +944,13 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         shouldBeCaptured: false,
       });
     }
+    // Refused before any write, so a refused save adds nothing either.
+    await assertPickerRemovalKeepsOutSlices({
+      bookingId,
+      organizationId,
+      assetIds: removedAssetIds,
+    });
+
     // Get existing asset IDs from the booking
     const existingAssetIds = booking.bookingAssets.map((ba) => ba.assetId);
 
