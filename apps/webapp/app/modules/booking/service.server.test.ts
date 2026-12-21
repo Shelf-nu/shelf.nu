@@ -28562,11 +28562,11 @@ describe("partialCheckinBooking: units destroyed out of a kit slice leave the ki
       expect(changes).toHaveLength(1);
       expect(changes[0].before).toMatchObject({ total: 10, read: 1 });
       const byKey = (row: {
-        bookingAssetId: string | null;
+        bookingAssetId?: string | null;
         category: string;
       }) => `${row.bookingAssetId}:${row.category}`;
       const sorted = <
-        T extends { bookingAssetId: string | null; category: string },
+        T extends { bookingAssetId?: string | null; category: string },
       >(
         list: T[]
       ) => [...list].sort((a, b) => byKey(a).localeCompare(byKey(b)));
