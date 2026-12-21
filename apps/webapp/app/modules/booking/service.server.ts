@@ -1691,10 +1691,7 @@ export async function createBooking({
             tx
           );
           kitIdByAssetKitId = await assertAssetKitsBelongToOrg(
-            {
-              assetKitIds: slices.map((s) => s.assetKitId),
-              organizationId: booking.organizationId,
-            },
+            { kitSlices: slices, organizationId: booking.organizationId },
             tx
           );
         }
@@ -14854,7 +14851,7 @@ export async function updateBookingAssets({
       // is the ONLY source we accept for `sourceKitId` below: `slice.kitId`
       // is request input and that column's FK accepts any org's kit.
       const kitIdByAssetKitId = await assertAssetKitsBelongToOrg(
-        { assetKitIds: slices.map((s) => s.assetKitId), organizationId },
+        { kitSlices: slices, organizationId },
         tx
       );
 
@@ -22467,7 +22464,7 @@ async function addScannedAssetsToBookingWithinTx(
     // slices with no assetKitId, so the guard must too, or a non-kit slice
     // would surface a confusing "Invalid kits" 400.
     {
-      assetKitIds: kitSlices.map((s) => s.assetKitId).filter(Boolean),
+      kitSlices: kitSlices.filter((s) => Boolean(s.assetKitId)),
       organizationId,
     },
     tx

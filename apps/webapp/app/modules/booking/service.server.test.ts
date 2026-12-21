@@ -249,14 +249,17 @@ vitest.mock("~/database/db.server", () => ({
     },
     assetKit: {
       // why: assertAssetKitsBelongToOrg (kit-slice cross-org guard) calls
-      // db.assetKit.findMany({ where:{ id:{ in }, organizationId },
+      // db.assetKit.findMany({ where:{ organizationId, OR: pairs },
       // select:{ id, kitId }}) and returns an `assetKitId -> kitId` map that
       // the booking write paths use as the ONLY source for
       // `BookingAsset.sourceKitId`. Echo the requested ids with a derived
       // kitId so the guard passes for happy-path tests; tests that assert a
       // specific sourceKitId override per-case.
       findMany: vitest.fn().mockImplementation((args?: any) => {
-        const ids = args?.where?.id?.in;
+        // The guard asks by (membership, asset) pairs; other reads by ids.
+        const ids =
+          args?.where?.id?.in ??
+          args?.where?.OR?.map((pair: { id: string }) => pair.id);
         return Promise.resolve(
           Array.isArray(ids)
             ? ids.map((id: string) => ({ id, kitId: `kit-of-${id}` }))
@@ -4528,6 +4531,19 @@ function archivedAssetRows(rows: { id: string; title: string }[]) {
   });
 }
 
+/** The `where` of an `assetKit.findMany` read by membership id. */
+type KitMembershipLookup = {
+  where?: { id?: { in?: string[] }; OR?: { id: string }[] };
+};
+
+/**
+ * The membership ids an `assetKit.findMany` asks for: a plain read by
+ * `id: { in }`, or the org guard's read by (membership, asset) pairs.
+ */
+function membershipIdsAsked(args?: KitMembershipLookup): string[] {
+  return args?.where?.id?.in ?? args?.where?.OR?.map((pair) => pair.id) ?? [];
+}
+
 /**
  * For the archived-kit-member scan tests: the membership org guard echoes the
  * scanned memberships, and the archived count finds `member-archived` among
@@ -4535,11 +4551,10 @@ function archivedAssetRows(rows: { id: string; title: string }[]) {
  */
 function stubArchivedKitMemberScan() {
   const memberships = restoreMockImplementationAfterTest(db.assetKit.findMany);
-  memberships.fn.mockImplementation(
-    (args?: { where?: { id?: { in?: string[] } } }) =>
-      Promise.resolve(
-        (args?.where?.id?.in ?? []).map((id) => ({ id, kitId: "kit-1" }))
-      )
+  memberships.fn.mockImplementation((args?: KitMembershipLookup) =>
+    Promise.resolve(
+      membershipIdsAsked(args).map((id) => ({ id, kitId: "kit-1" }))
+    )
   );
   const counts = restoreMockImplementationAfterTest(db.asset.count);
   counts.fn.mockImplementation(
@@ -4914,9 +4929,9 @@ function mockHeldKitElsewhere(
   // why: the kit's memberships live in the database; the lookup under test
   // only needs them resolvable by kit id and by membership id.
   assetKit.fn.mockImplementation(
-    (args?: {
-      where?: { id?: { in?: string[] }; kitId?: { in?: string[] } };
-    }) => {
+    (
+      args?: KitMembershipLookup & { where?: { kitId?: { in?: string[] } } }
+    ) => {
       const kitIds = args?.where?.kitId?.in;
       if (kitIds) {
         return Promise.resolve(
@@ -4932,7 +4947,7 @@ function mockHeldKitElsewhere(
         );
       }
       return Promise.resolve(
-        (args?.where?.id?.in ?? []).map((id) => ({
+        membershipIdsAsked(args).map((id) => ({
           id,
           kitId: HELD_KIT.id,
           quantity: 1,
@@ -28369,9 +28384,9 @@ describe("model reservation guard — write paths", () => {
     // the kit slices in these fixtures pass `assertAssetKitsBelongToOrg`.
     (db.assetKit.findMany as ReturnType<typeof vitest.fn>).mockReset();
     (db.assetKit.findMany as ReturnType<typeof vitest.fn>).mockImplementation(
-      (args?: { where?: { id?: { in?: string[] } } }) =>
+      (args?: KitMembershipLookup) =>
         Promise.resolve(
-          (args?.where?.id?.in ?? []).map((id) => ({
+          membershipIdsAsked(args).map((id) => ({
             id,
             kitId: `kit-of-${id}`,
           }))

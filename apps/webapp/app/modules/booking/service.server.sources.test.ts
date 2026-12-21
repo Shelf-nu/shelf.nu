@@ -252,14 +252,21 @@ vitest.mock("~/database/db.server", () => {
       assetKit: {
         findMany: vitest
           .fn()
-          .mockImplementation((args: { where?: { id?: { in?: string[] } } }) =>
-            Promise.resolve(
-              echoIds(args).map((row) => ({
-                ...row,
-                kitId: "kit-1",
-                quantity: 2,
-              }))
-            )
+          // The org guard asks by (membership, asset) pairs.
+          .mockImplementation(
+            (args: {
+              where?: { id?: { in?: string[] }; OR?: { id: string }[] };
+            }) =>
+              Promise.resolve(
+                (args?.where?.OR
+                  ? args.where.OR.map(({ id }) => ({ id }))
+                  : echoIds(args)
+                ).map((row) => ({
+                  ...row,
+                  kitId: "kit-1",
+                  quantity: 2,
+                }))
+              )
           ),
       },
       kit: {

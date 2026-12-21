@@ -140,9 +140,10 @@ export type OrgValidationTxClient = {
   };
   assetKit: {
     // `kitId` rides along so `assertAssetKitsBelongToOrg` can hand callers an
-    // org-proven `assetKitId -> kitId` map without a second round-trip.
+    // org-proven `assetKitId -> kitId` map without a second round-trip. The
+    // `OR` form asks for each (membership, asset) pair a kit slice names.
     findMany: (args: {
-      where: { id: { in: string[] }; organizationId: string };
+      where: { organizationId: string; OR: { id: string; assetId: string }[] };
       select: { id: true; kitId: true };
     }) => Promise<{ id: string; kitId: string }[]>;
   };
@@ -494,6 +495,11 @@ export async function userCanPutAssetsBackInService({
  * could attach Org B's `AssetKit.id` to their own booking row (cross-org
  * reference). Dedupes first; a no-op for an empty list.
  *
+ * Each slice's `assetId` must be the membership's own asset: a slice is one
+ * asset's units inside one kit, and nothing in the schema ties
+ * `BookingAsset.assetId` to `AssetKit.assetId`, so a mismatched pair would
+ * book one asset while drawing on another asset's kit slice.
+ *
  * Also RETURNS the org-proven `assetKitId -> kitId` mapping the same query
  * already had to load. Booking write paths persist that kit id to
  * `BookingAsset.sourceKitId`, a column whose FK accepts any `Kit` row in any
@@ -503,36 +509,53 @@ export async function userCanPutAssetsBackInService({
  * schema's stated invariant that `sourceKitId` AGREES with `assetKitId`,
  * which no separate lookup could guarantee.
  *
- * @param params.assetKitIds - AssetKit IDs sourced from request/form input
+ * @param params.kitSlices - The kit slices from request/form input: each
+ *   slice's asset id and the `AssetKit` id it claims to come from
  * @param params.organizationId - The caller's (validated) organization ID
  * @param tx - Optional Prisma transaction client; defaults to the global `db`
  * @returns Map of `AssetKit.id` → owning `Kit.id`, one entry per validated ID
  *   (empty for an empty input list)
- * @throws {ShelfError} 400 if any ID is missing or belongs to another org
+ * @throws {ShelfError} 400 if any ID is missing or belongs to another org, or
+ *   if a slice's asset is not the membership's asset
  */
 export async function assertAssetKitsBelongToOrg(
   {
-    assetKitIds,
+    kitSlices,
     organizationId,
-  }: { assetKitIds: string[]; organizationId: string },
+  }: {
+    kitSlices: ReadonlyArray<{ assetId: string; assetKitId: string }>;
+    organizationId: string;
+  },
   tx?: OrgValidationTxClient
 ): Promise<Map<string, string>> {
-  if (assetKitIds.length === 0) return new Map();
+  if (kitSlices.length === 0) return new Map();
 
   const client = tx ?? db;
-  const uniqueIds = [...new Set(assetKitIds)];
+  // One entry per distinct (membership, asset) pair. A membership row has one
+  // asset, so it can satisfy at most one pair: two slices naming the same
+  // membership with different assets leave one pair unmatched.
+  const pairs = [
+    ...new Map(
+      kitSlices.map((s) => [
+        `${s.assetKitId}\u0000${s.assetId}`,
+        { id: s.assetKitId, assetId: s.assetId },
+      ])
+    ).values(),
+  ];
 
   const found = await client.assetKit.findMany({
-    where: { id: { in: uniqueIds }, organizationId },
+    where: { organizationId, OR: pairs },
     select: { id: true, kitId: true },
   });
 
-  if (found.length !== uniqueIds.length) {
+  // A pair with no row is a membership in another workspace, one that does
+  // not exist, or one that belongs to a different asset than the slice.
+  if (found.length !== pairs.length) {
     throw new ShelfError({
       cause: null,
       title: "Invalid asset kits",
       message:
-        "Some of the selected kit memberships do not exist in your workspace. Please reload and try again.",
+        "Some of the selected kit memberships do not exist in your workspace or belong to a different asset. Please reload and try again.",
       label,
       status: 400,
       shouldBeCaptured: false,
@@ -540,8 +563,9 @@ export async function assertAssetKitsBelongToOrg(
     });
   }
 
-  // Every requested id is present (the count check above proves it), so the
-  // map is total over `uniqueIds` — callers can treat a miss as impossible.
+  // Every requested pair matched (the count check above proves it), so the
+  // map is total over the slices' memberships: callers can treat a miss as
+  // impossible.
   return new Map(found.map((ak) => [ak.id, ak.kitId]));
 }
 

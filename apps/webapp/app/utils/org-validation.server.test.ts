@@ -147,7 +147,7 @@ describe("assertAssetKitsBelongToOrg", () => {
   it("is a no-op for an empty list (no query issued)", async () => {
     const tx = txWith({});
     await expect(
-      assertAssetKitsBelongToOrg({ assetKitIds: [], organizationId: ORG }, tx)
+      assertAssetKitsBelongToOrg({ kitSlices: [], organizationId: ORG }, tx)
     ).resolves.toEqual(new Map());
     expect(tx.assetKit.findMany).not.toHaveBeenCalled();
   });
@@ -164,7 +164,13 @@ describe("assertAssetKitsBelongToOrg", () => {
 
     await expect(
       assertAssetKitsBelongToOrg(
-        { assetKitIds: ["ak1", "ak2"], organizationId: ORG },
+        {
+          kitSlices: [
+            { assetId: "a1", assetKitId: "ak1" },
+            { assetId: "a2", assetKitId: "ak2" },
+          ],
+          organizationId: ORG,
+        },
         tx
       )
     ).resolves.toEqual(
@@ -175,7 +181,13 @@ describe("assertAssetKitsBelongToOrg", () => {
     );
 
     expect(tx.assetKit.findMany).toHaveBeenCalledWith({
-      where: { id: { in: ["ak1", "ak2"] }, organizationId: ORG },
+      where: {
+        organizationId: ORG,
+        OR: [
+          { id: "ak1", assetId: "a1" },
+          { id: "ak2", assetId: "a2" },
+        ],
+      },
       select: { id: true, kitId: true },
     });
   });
@@ -195,7 +207,13 @@ describe("assertAssetKitsBelongToOrg", () => {
     });
 
     const map = await assertAssetKitsBelongToOrg(
-      { assetKitIds: ["ak1", "ak2"], organizationId: ORG },
+      {
+        kitSlices: [
+          { assetId: "a1", assetKitId: "ak1" },
+          { assetId: "a2", assetKitId: "ak2" },
+        ],
+        organizationId: ORG,
+      },
       tx
     );
 
@@ -214,13 +232,19 @@ describe("assertAssetKitsBelongToOrg", () => {
 
     await expect(
       assertAssetKitsBelongToOrg(
-        { assetKitIds: ["ak1", "ak1"], organizationId: ORG },
+        {
+          kitSlices: [
+            { assetId: "a1", assetKitId: "ak1" },
+            { assetId: "a1", assetKitId: "ak1" },
+          ],
+          organizationId: ORG,
+        },
         tx
       )
     ).resolves.toEqual(new Map([["ak1", "kit-1"]]));
 
     expect(tx.assetKit.findMany).toHaveBeenCalledWith({
-      where: { id: { in: ["ak1"] }, organizationId: ORG },
+      where: { organizationId: ORG, OR: [{ id: "ak1", assetId: "a1" }] },
       select: { id: true, kitId: true },
     });
   });
@@ -236,7 +260,60 @@ describe("assertAssetKitsBelongToOrg", () => {
     });
 
     const err = await assertAssetKitsBelongToOrg(
-      { assetKitIds: ["ak1", "ak2"], organizationId: ORG },
+      {
+        kitSlices: [
+          { assetId: "a1", assetKitId: "ak1" },
+          { assetId: "a2", assetKitId: "ak2" },
+        ],
+        organizationId: ORG,
+      },
+      tx
+    ).catch((e) => e);
+
+    expect(err).toBeInstanceOf(ShelfError);
+    expect(err.status).toBe(400);
+  });
+
+  it("rejects with a 400 when a slice names another asset's kit membership", async () => {
+    // ak1 is asset a1's membership, so the pair (ak1, a2) matches no row.
+    const tx = txWith({
+      assetKit: { findMany: vitest.fn().mockResolvedValue([]) },
+    });
+
+    const err = await assertAssetKitsBelongToOrg(
+      {
+        kitSlices: [{ assetId: "a2", assetKitId: "ak1" }],
+        organizationId: ORG,
+      },
+      tx
+    ).catch((e) => e);
+
+    expect(err).toBeInstanceOf(ShelfError);
+    expect(err.status).toBe(400);
+    expect(tx.assetKit.findMany).toHaveBeenCalledWith({
+      where: { organizationId: ORG, OR: [{ id: "ak1", assetId: "a2" }] },
+      select: { id: true, kitId: true },
+    });
+  });
+
+  it("rejects one membership named for two different assets", async () => {
+    // The row matches only its own asset's pair, leaving the other unmatched.
+    const tx = txWith({
+      assetKit: {
+        findMany: vitest
+          .fn()
+          .mockResolvedValue([{ id: "ak1", kitId: "kit-1" }]),
+      },
+    });
+
+    const err = await assertAssetKitsBelongToOrg(
+      {
+        kitSlices: [
+          { assetId: "a1", assetKitId: "ak1" },
+          { assetId: "a2", assetKitId: "ak1" },
+        ],
+        organizationId: ORG,
+      },
       tx
     ).catch((e) => e);
 
