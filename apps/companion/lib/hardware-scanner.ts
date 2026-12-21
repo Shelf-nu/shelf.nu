@@ -66,6 +66,7 @@ export const KEYSTROKE_SETTLE_MS = 200;
  */
 export const KEYSTROKE_STALE_MS = 1_500;
 
+/** What createKeystrokeCollector returns: the hidden field's event handlers. */
 export type KeystrokeCollector = {
   /** The field's text changed (`onChangeText`). */
   change: (fieldText: string) => void;
@@ -199,6 +200,7 @@ export function createKeystrokeCollector({
   };
 }
 
+/** What createHardwareScanQueue returns: where catchers hand over codes. */
 export type HardwareScanQueue = {
   /** Adds a typed code. Blank codes and double sends are dropped. */
   push: (raw: string) => void;
@@ -327,6 +329,7 @@ export function createHardwareScanQueue({
 
 // ── Focus keeper ────────────────────────────────────────
 
+/** What createFocusKeeper returns: the hidden field's focus decisions. */
 export type FocusKeeper = {
   /** The screen wants scans (focused, no sheet, manual entry closed). */
   setActive: (active: boolean) => void;

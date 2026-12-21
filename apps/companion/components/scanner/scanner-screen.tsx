@@ -8,7 +8,14 @@
  *
  * @see {@link file://../../lib/booking-scan-route.ts} the booking scanner route
  */
-import { useState, useCallback, useRef, useMemo, useEffect } from "react";
+import {
+  useState,
+  useCallback,
+  useRef,
+  useMemo,
+  useEffect,
+  useLayoutEffect,
+} from "react";
 import {
   View,
   Text,
@@ -276,6 +283,9 @@ type ScannedItem = {
   unitOfMeasure?: string | null;
 };
 
+/** How a booking read ended, for callers that wait on it. */
+type BookingReadResult = "applied" | "superseded" | "failed";
+
 /** The custody mode for an action, or null for the other scanner actions. */
 function custodyModeOf(action: ScannerAction): CustodyScanMode | null {
   return action === "assign_custody" || action === "release_custody"
@@ -453,18 +463,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     // list just before it goes back, possibly before the guard's update lands.
     ...bookingLeaveGuard,
   });
-  /**
-   * Returns to the booking after a flow sent its scans. The guard's ref is
-   * set here, synchronously: the effect above only follows state after a
-   * commit, which can land after the next frame's back, and then the guard
-   * would ask to discard scans that are already on the booking.
-   *
-   * Scanner codes typed during the send may still be waiting: then the
-   * scanner stays and refreshes the booking, and the codes wait until the
-   * refreshed booking is applied, so they are judged against what the send
-   * changed. If the refresh fails they are dropped with a message: judged
-   * against the old booking they could add rows the send already took.
-   */
+  /** The screen's hardware scan queue, for leaveAfterSubmit (created later). */
   const hardwareQueueRef = useRef<HardwareScanQueue | null>(null);
   /** True from a post-send refresh until its booking is applied. */
   const bookingRefreshPendingRef = useRef(false);
@@ -484,6 +483,18 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     },
     []
   );
+  /**
+   * Returns to the booking after a flow sent its scans. The guard's ref is
+   * set here, synchronously: the effect above only follows state after a
+   * commit, which can land after the next frame's back, and then the guard
+   * would ask to discard scans that are already on the booking.
+   *
+   * Scanner codes typed during the send may still be waiting: then the
+   * scanner stays and refreshes the booking, and the codes wait until the
+   * refreshed booking is applied, so they are judged against what the send
+   * changed. If the refresh fails the operator tries again or goes back to
+   * the booking; the waiting codes are never judged against the old booking.
+   */
   const leaveAfterSubmit = () => {
     const queue = hardwareQueueRef.current;
     if (queue && queue.backlog() > 0) {
@@ -504,13 +515,21 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       postSendBookingAppliedRef.current = false;
       setRefreshingBooking(true);
       const originOrgId = activeOrgIdRef.current;
-      void fetchBookingCtx().then((applied) => {
+      void fetchBookingCtx().then((result) => {
         // The scanner closed meanwhile: its queue is gone and a message would
         // land on another screen.
         if (!scannerMountedRef.current) return;
         setRefreshingBooking(false);
-        if (applied) {
+        if (result === "applied") {
+          // The effect on bookingCtx lifts the hold in the commit that
+          // applies this booking.
           postSendBookingAppliedRef.current = true;
+          return;
+        }
+        if (result === "superseded") {
+          // A read issued after the send owns the context (applied or about
+          // to be): nothing older can come back, so the hold lifts now.
+          bookingRefreshPendingRef.current = false;
           return;
         }
         // A workspace switch already emptied the queue and the list; the new
@@ -632,6 +651,12 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   // remounts on a booking change (see the keyed default export), so this
   // closure and its state setter belong to a single booking's mount.
   /**
+   * Numbers every booking read. Only the newest read's answer replaces the
+   * booking context: an older read (the screen's first one, say) resolving
+   * after a newer one would put an older booking back.
+   */
+  const bookingReadSeqRef = useRef(0);
+  /**
    * Store a booking payload as this screen's scan-time context.
    *
    * Shared by the mount fetch and by the read the fulfil submit makes, so one
@@ -641,12 +666,6 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    * @param originOrgId The workspace the request was made for: a response that
    *   outlived its workspace must not replace the current context.
    */
-  /**
-   * Numbers every booking read. Only the newest read's answer replaces the
-   * booking context: an older read (the screen's first one, say) resolving
-   * after a newer one would put an older booking back.
-   */
-  const bookingReadSeqRef = useRef(0);
   const applyBookingCtx = useCallback(
     (data: BookingDetailResponse, originOrgId: string) => {
       if (activeOrgIdRef.current !== originOrgId) return;
@@ -669,28 +688,29 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   /**
    * Reads the booking and applies it.
    *
-   * @returns Whether a fresh booking was applied (false when not in booking
-   *   mode, on a failed read, or when the workspace changed meanwhile).
+   * @returns "applied" when this read replaced the booking context,
+   *   "superseded" when a read issued after it owns the context, "failed"
+   *   when not in booking mode, on a failed read, or when the workspace
+   *   changed meanwhile.
    */
-  const fetchBookingCtx = useCallback((): Promise<boolean> => {
+  const fetchBookingCtx = useCallback((): Promise<BookingReadResult> => {
     if (!isBookingMode || !bookingId || !currentOrg) {
-      return Promise.resolve(false);
+      return Promise.resolve("failed");
     }
     const originOrgId = currentOrg.id;
     const read = ++bookingReadSeqRef.current;
     return api.booking(bookingId, currentOrg.id).then(
       ({ data }) => {
         // A failed fetch leaves the previous context in place.
-        if (!data) return false;
-        if (activeOrgIdRef.current !== originOrgId) return false;
-        // A read issued later owns the context: this answer is older. It
-        // still counts as applied for the caller, since that later read
-        // carries what this one would have.
-        if (read !== bookingReadSeqRef.current) return true;
+        if (!data) return "failed";
+        if (activeOrgIdRef.current !== originOrgId) return "failed";
+        // A read issued later owns the context: this answer is older and is
+        // not applied; the later read carries what this one would have.
+        if (read !== bookingReadSeqRef.current) return "superseded";
         applyBookingCtx(data, originOrgId);
-        return true;
+        return "applied";
       },
-      () => false
+      () => "failed"
     );
   }, [isBookingMode, bookingId, currentOrg, applyBookingCtx]);
 
@@ -997,6 +1017,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       data: string;
       source?: ScanSource;
     }) => {
+      // During the post-send refresh the booking in hand is the one from
+      // before the send, so camera frames are dropped until it is applied.
+      if (bookingRefreshPendingRef.current) return;
       if (!tryBeginScan(isProcessingRef, lastScanRef, data)) return;
 
       setIsProcessing(true);
@@ -1767,6 +1790,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               isBookingQuantityMode &&
               existingItem.assetType === "QUANTITY_TRACKED"
             ) {
+              qtyPromptOpeningRef.current = true;
               setQtyPrompt({
                 item: existingItem,
                 max:
@@ -2156,13 +2180,24 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    * count, because two camera scans can each start one.
    */
   const qtyPromptLookupsRef = useRef(0);
+  /**
+   * True from a scan's setQtyPrompt until that render commits: the lookup
+   * counter and the processing lock are already released then, but the
+   * screen does not yet know a sheet is opening.
+   */
+  const qtyPromptOpeningRef = useRef(false);
+  useLayoutEffect(() => {
+    qtyPromptOpeningRef.current = false;
+  }, [qtyPrompt]);
 
   /**
    * True while a batch or booking request is being sent: a scan added now
    * would not be in the request, so hardware scans wait for it to finish.
    */
   const sendingRef = useRef(false);
-  useEffect(() => {
+  // A layout effect: it runs in the commit that starts the send, before any
+  // timer, so a waiting scanner code cannot start in between.
+  useLayoutEffect(() => {
     sendingRef.current = isSubmitting || isBookingSubmitting;
   }, [isSubmitting, isBookingSubmitting]);
 
@@ -2171,6 +2206,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     () =>
       !isProcessingRef.current &&
       qtyPromptLookupsRef.current === 0 &&
+      !qtyPromptOpeningRef.current &&
       !ackPendingRef.current &&
       !sendingRef.current &&
       !bookingRefreshPendingRef.current,
@@ -2592,6 +2628,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       });
       return;
     }
+    qtyPromptOpeningRef.current = true;
     setQtyPrompt({
       item: { ...item, bookingQuantityMax: cap, bookingQuantityHeld: held },
       max: cap,

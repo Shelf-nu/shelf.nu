@@ -63,8 +63,103 @@ describe("hardware scan catchers on the scan screens", () => {
   }
 });
 
+describe("sheets a hardware scan opens", () => {
+  it("leave the units field unfocused on the booking scanner", () => {
+    const source = read("components/scanner/scanner-screen.tsx");
+    assert.match(source, /focusOnOpen=\{!qtyPrompt\.fromHardware\}/);
+    assert.match(source, /fromHardware: source === "hardware"/);
+    assert.match(
+      source,
+      /promptQuantityForScan\(\s*newItem,\s*asset\.quantity \?\? null,\s*source === "hardware"\s*\)/
+    );
+  });
+
+  it("leave the count field unfocused on the audit scanner", () => {
+    const source = read("app/(tabs)/audits/scan.tsx");
+    assert.match(source, /focusOnOpen=\{!countFromHardware\}/);
+    assert.equal(
+      source.match(/setCountFromHardware\(source === "hardware"\);/g)?.length,
+      2
+    );
+  });
+});
+
+describe("audit completion", () => {
+  const source = read("app/(tabs)/audits/scan.tsx");
+
+  it("counts scanner codes not looked up yet in both completion guards", () => {
+    assert.match(source, /const hardwarePending = hardwareScans\.backlog\(\);/);
+    assert.match(
+      source,
+      /scanQueueRef\.current\.length > 0 \|\| hardwarePending > 0/
+    );
+    assert.match(
+      source,
+      /const pendingCount =\s*scanQueueRef\.current\.length \+ hardwareScans\.backlog\(\);/
+    );
+  });
+});
+
+describe("waiting codes and switches", () => {
+  it("are cleared on a workspace or action switch", () => {
+    const scan = read("components/scanner/scanner-screen.tsx");
+    assert.match(
+      scan,
+      /hardwareScans\.clear\(\);\s*\}, \[currentOrg\?\.id, action, hardwareScans\]\);/
+    );
+    assert.match(scan, /resetKey=\{hardwareScanScope\}/);
+    assert.match(
+      scan,
+      /const hardwareScanScope = `\$\{currentOrg\?\.id \?\? ""\}:\$\{action\}`;/
+    );
+    const audit = read("app/(tabs)/audits/scan.tsx");
+    assert.match(
+      audit,
+      /hardwareScans\.clear\(\);\s*\}, \[currentOrg\?\.id, hardwareScans\]\);/
+    );
+  });
+});
+
 describe("booking submits on the scan screen", () => {
   const source = read("components/scanner/scanner-screen.tsx");
+
+  it("holds scanner codes while a send or its result dialog is open", () => {
+    const start = source.indexOf("const canTakeHardwareScan = useCallback(");
+    const predicate = source.slice(start, start + 600);
+    for (const guard of [
+      "!isProcessingRef.current",
+      "qtyPromptLookupsRef.current === 0",
+      "!qtyPromptOpeningRef.current",
+      "!ackPendingRef.current",
+      "!sendingRef.current",
+      "!bookingRefreshPendingRef.current",
+    ]) {
+      assert.ok(predicate.includes(guard), guard);
+    }
+    // Each booking result dialog sets the hold before it shows and its OK
+    // releases it: four dialogs, four pairs.
+    assert.equal(source.match(/ackPendingRef\.current = true;/g)?.length, 4);
+    assert.equal(source.match(/ackPendingRef\.current = false;/g)?.length, 4);
+    // The send hold is set in the commit that starts the send.
+    assert.match(
+      source,
+      /useLayoutEffect\(\(\) => \{\s*sendingRef\.current = isSubmitting \|\| isBookingSubmitting;/
+    );
+  });
+
+  it("drops camera frames while the post-send refresh is pending", () => {
+    assert.match(
+      source,
+      /if \(bookingRefreshPendingRef\.current\) return;\s*if \(!tryBeginScan/
+    );
+  });
+
+  it("lifts the post-send hold when a later read owns the booking", () => {
+    assert.match(
+      source,
+      /if \(result === "superseded"\) \{[\s\S]{0,200}bookingRefreshPendingRef\.current = false;/
+    );
+  });
 
   it("refuses every booking submit while a scan is still looked up", () => {
     for (const handler of [
@@ -123,7 +218,7 @@ describe("booking submits on the scan screen", () => {
     assert.equal(source.match(/= \+\+bookingReadSeqRef\.current;/g)?.length, 3);
     assert.match(
       source,
-      /if \(read !== bookingReadSeqRef\.current\) return true;/
+      /if \(read !== bookingReadSeqRef\.current\) return "superseded";/
     );
     assert.equal(
       source.match(/if \(freshRead === bookingReadSeqRef\.current\) \{/g)
