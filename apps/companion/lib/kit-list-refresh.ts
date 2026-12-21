@@ -163,3 +163,25 @@ export function mayLoadMoreKits({
 }): boolean {
   return hasMore && !loadingMore && !resetPending && !failedSinceDrag;
 }
+
+/** What happened to the kits list, as {@link nextMoreFailed} reads it. */
+export type KitListEvent =
+  | "more-failed"
+  | "load-succeeded"
+  | "reload-started"
+  | "drag"
+  | "retry";
+
+/**
+ * Whether the last failure of the kits list was a next page, after an event.
+ * Only a failed load-more sets it, so the banner's Retry loads the next page
+ * then. Everything else clears it: a success, the operator dragging the list
+ * or tapping Retry, and a reload starting (its own failure then decides what
+ * Retry redoes, so Retry reloads page 1 instead of fetching a next page).
+ *
+ * @param event - What happened
+ * @returns Whether a next page is the failure to retry
+ */
+export function nextMoreFailed(event: KitListEvent): boolean {
+  return event === "more-failed";
+}

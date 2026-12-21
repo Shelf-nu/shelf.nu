@@ -14,6 +14,7 @@ import {
   kitsFocusReloadPages,
   mayLoadMoreKits,
   mergeKitPages,
+  nextMoreFailed,
   type KitPageAnswer,
 } from "./kit-list-refresh";
 
@@ -202,4 +203,30 @@ test("no next page, a page on its way, or a pending reload loads nothing", () =>
   assert.equal(mayLoadMoreKits({ ...ready, hasMore: false }), false);
   assert.equal(mayLoadMoreKits({ ...ready, loadingMore: true }), false);
   assert.equal(mayLoadMoreKits({ ...ready, resetPending: true }), false);
+});
+
+// ---------------------------------------------------------------------------
+// What the banner's Retry redoes
+// ---------------------------------------------------------------------------
+
+test("only a failed next page makes Retry load the next page", () => {
+  assert.equal(nextMoreFailed("more-failed"), true);
+});
+
+test("a reload starting, a success, a drag or a Retry clears it", () => {
+  for (const event of [
+    "reload-started",
+    "load-succeeded",
+    "drag",
+    "retry",
+  ] as const) {
+    assert.equal(nextMoreFailed(event), false, event);
+  }
+});
+
+test("a failed load-more then a failed reload leaves Retry redoing the reload", () => {
+  let moreFailed = nextMoreFailed("more-failed");
+  moreFailed = nextMoreFailed("reload-started");
+  // The reload fails: a failure of anything but `more` leaves the flag as is.
+  assert.equal(moreFailed, false);
 });

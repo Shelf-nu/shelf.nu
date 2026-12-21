@@ -43,6 +43,7 @@ import {
   kitsFocusReloadPages,
   mayLoadMoreKits,
   mergeKitPages,
+  nextMoreFailed,
   type KitListLoadMode,
 } from "@/lib/kit-list-refresh";
 import { createLatestRequest } from "@/lib/latest-request";
@@ -161,7 +162,10 @@ export default function KitsListScreen() {
       // A load-more keeps the banner of a failed page up until a load
       // succeeds; clearing it here would change the content height and fire
       // the end-reached callback again.
-      if (mode !== "more") setError(null);
+      if (mode !== "more") {
+        setError(null);
+        moreFailedRef.current = nextMoreFailed("reload-started");
+      }
 
       const pages =
         mode === "more"
@@ -216,8 +220,11 @@ export default function KitsListScreen() {
       setError(outcome.error);
       nextPageRef.current = outcome.cursor.nextPage;
       hasMoreRef.current = outcome.cursor.hasMore;
-      if (outcome.error === null) moreFailedRef.current = false;
-      else if (mode === "more") moreFailedRef.current = true;
+      if (outcome.error === null) {
+        moreFailedRef.current = nextMoreFailed("load-succeeded");
+      } else if (mode === "more") {
+        moreFailedRef.current = nextMoreFailed("more-failed");
+      }
       if (outcome.fresh) seenAssetVersion.current = assetVersion;
 
       setIsLoading(false);
@@ -234,7 +241,7 @@ export default function KitsListScreen() {
    */
   const retry = useCallback(() => {
     if (moreFailedRef.current) {
-      moreFailedRef.current = false;
+      moreFailedRef.current = nextMoreFailed("retry");
       void fetchKits("more");
     } else {
       void fetchKits("refresh");
@@ -434,7 +441,7 @@ export default function KitsListScreen() {
           onEndReached={() => fetchKits("more")}
           // A drag is the operator asking again after a failed page.
           onScrollBeginDrag={() => {
-            moreFailedRef.current = false;
+            moreFailedRef.current = nextMoreFailed("drag");
           }}
           onEndReachedThreshold={0.5}
           refreshControl={
