@@ -105,30 +105,30 @@ const WRONG_CODE: FakeAuthError = {
 };
 
 describe("needsMfaCode", () => {
-  it("is true for a password-only session of a person with an authenticator", async () => {
+  it("is owed for a password-only session of a person with an authenticator", async () => {
     assurance("aal1", "aal2");
-    assert.equal(await mfa.needsMfaCode(), true);
+    assert.equal(await mfa.needsMfaCode(), "owed");
   });
 
-  it("is false once the code was entered", async () => {
+  it("is not owed once the code was entered", async () => {
     assurance("aal2", "aal2");
-    assert.equal(await mfa.needsMfaCode(), false);
+    assert.equal(await mfa.needsMfaCode(), "not-owed");
   });
 
-  it("is false for a person without an authenticator", async () => {
+  it("is not owed for a person without an authenticator", async () => {
     assurance("aal1", "aal1");
-    assert.equal(await mfa.needsMfaCode(), false);
+    assert.equal(await mfa.needsMfaCode(), "not-owed");
   });
 
-  it("is false when Supabase answers with an error, so a failed lookup never locks anyone out", async () => {
+  it("is unknown when Supabase answers with an error", async () => {
     fake.assurance = { data: null, error: { message: "boom", status: 500 } };
-    assert.equal(await mfa.needsMfaCode(), false);
+    assert.equal(await mfa.needsMfaCode(), "unknown");
   });
 
-  it("is false when the lookup throws", async () => {
+  it("is unknown when the lookup throws", async () => {
     fake.assurance = () =>
       Promise.reject(new TypeError("Network request failed"));
-    assert.equal(await mfa.needsMfaCode(), false);
+    assert.equal(await mfa.needsMfaCode(), "unknown");
   });
 
   it("reads the stored session by default", async () => {
@@ -139,37 +139,39 @@ describe("needsMfaCode", () => {
 
   it("asks the server about the person's authenticators when asked for a fresh answer", async () => {
     assurance("aal1", "aal2");
-    assert.equal(await mfa.needsMfaCode({ fresh: true }), true);
+    assert.equal(await mfa.needsMfaCode({ fresh: true }), "owed");
     assert.deepEqual(fake.assuranceJwts, ["token-aal1"]);
   });
 
-  it("is false on a fresh lookup with no session", async () => {
+  it("is not owed on a fresh lookup with no session", async () => {
     fake.session = null;
     assurance("aal1", "aal2");
-    assert.equal(await mfa.needsMfaCode({ fresh: true }), false);
+    assert.equal(await mfa.needsMfaCode({ fresh: true }), "not-owed");
     assert.deepEqual(fake.assuranceJwts, []);
   });
 });
 
 describe("secondStepOwed", () => {
-  it("is false without a session", async () => {
+  it("is not owed without a session", async () => {
     assurance("aal1", "aal2");
-    assert.equal(await mfa.secondStepOwed(null), false);
+    assert.equal(await mfa.secondStepOwed(null), "not-owed");
     assert.deepEqual(fake.assuranceJwts, []);
   });
 
   it("never asks an SSO session for a code, without looking it up", async () => {
     assurance("aal1", "aal2");
     const session = { user: { is_sso_user: true } };
-    assert.equal(await mfa.secondStepOwed(session), false);
+    assert.equal(await mfa.secondStepOwed(session), "not-owed");
     assert.deepEqual(fake.assuranceJwts, []);
   });
 
   it("follows needsMfaCode for any other session", async () => {
     assurance("aal1", "aal2");
-    assert.equal(await mfa.secondStepOwed({ user: {} }), true);
+    assert.equal(await mfa.secondStepOwed({ user: {} }), "owed");
     assurance("aal2", "aal2");
-    assert.equal(await mfa.secondStepOwed({ user: {} }), false);
+    assert.equal(await mfa.secondStepOwed({ user: {} }), "not-owed");
+    fake.assurance = { data: null, error: { message: "boom", status: 500 } };
+    assert.equal(await mfa.secondStepOwed({ user: {} }), "unknown");
   });
 
   it("passes a fresh lookup through", async () => {

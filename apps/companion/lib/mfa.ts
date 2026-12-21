@@ -10,8 +10,8 @@
  * The app learns that a code is owed from its own Supabase session
  * ({@link needsMfaCode}), never from an API error body: most mobile routes
  * answer a refusal with a message only. The server stays the gate; this module
- * only decides what to show, so a lookup that fails reads as "no code owed"
- * and the server's refusal then brings the question back.
+ * only decides what to show, so a lookup that fails answers "unknown" and the
+ * auth context decides what that means for the screen.
  *
  * Authenticators are added and removed on the web only. The app checks codes
  * and nothing more.
@@ -55,6 +55,12 @@ type AuthErrorLike = { status?: number; code?: string };
 /** The parts of a Supabase session this module reads. */
 type SessionLike = { user: { is_sso_user?: boolean } };
 
+/**
+ * The answer to "does this session owe the code": yes, no, or the lookup
+ * failed and could not tell.
+ */
+export type MfaCodeAnswer = "owed" | "not-owed" | "unknown";
+
 /** Options for {@link needsMfaCode}. */
 type NeedsMfaCodeOptions = {
   /**
@@ -71,16 +77,17 @@ type NeedsMfaCodeOptions = {
  * Supabase reports a password-only session (`aal1`) for a person who has a
  * verified authenticator (`aal2` reachable).
  *
- * Never throws. An error from Supabase reads as `false`: the server refuses a
- * session that owes a code anyway, and the app must not lock anyone out over
- * a lookup that failed.
+ * Never throws. An error from Supabase answers `"unknown"`, so the caller can
+ * tell a failed lookup from a session that owes nothing. The server refuses a
+ * session that owes a code anyway.
  *
  * @param options - `fresh` to ask the server instead of the stored session
- * @returns `true` when the code screen should show
+ * @returns `"owed"` when the code screen should show, `"not-owed"` when it
+ *   should not, `"unknown"` when the lookup failed
  */
 export async function needsMfaCode(
   options: NeedsMfaCodeOptions = {}
-): Promise<boolean> {
+): Promise<MfaCodeAnswer> {
   try {
     const auth = getSupabase().auth;
     let jwt: string | undefined;
@@ -88,19 +95,21 @@ export async function needsMfaCode(
       const {
         data: { session },
       } = await auth.getSession();
-      if (!session) return false;
+      if (!session) return "not-owed";
       jwt = session.access_token;
     }
 
     const { data, error } = await auth.mfa.getAuthenticatorAssuranceLevel(jwt);
     if (error || !data) {
       if (__DEV__) console.warn("[MFA] Assurance level lookup failed:", error);
-      return false;
+      return "unknown";
     }
-    return data.currentLevel === "aal1" && data.nextLevel === "aal2";
+    return data.currentLevel === "aal1" && data.nextLevel === "aal2"
+      ? "owed"
+      : "not-owed";
   } catch (cause) {
     if (__DEV__) console.warn("[MFA] Assurance level lookup failed:", cause);
-    return false;
+    return "unknown";
   }
 }
 
@@ -113,14 +122,15 @@ export async function needsMfaCode(
  *
  * @param session - The session to judge, or `null` when signed out
  * @param options - Passed to {@link needsMfaCode}
- * @returns `true` when the code screen should show
+ * @returns The answer of {@link needsMfaCode}; `"not-owed"` without a session
+ *   and for an SSO session
  */
 export async function secondStepOwed(
   session: SessionLike | null,
   options: NeedsMfaCodeOptions = {}
-): Promise<boolean> {
-  if (!session) return false;
-  if (session.user.is_sso_user === true) return false;
+): Promise<MfaCodeAnswer> {
+  if (!session) return "not-owed";
+  if (session.user.is_sso_user === true) return "not-owed";
   return needsMfaCode(options);
 }
 

@@ -65,6 +65,15 @@ const fake = {
   assuranceJwts: [] as (string | undefined)[],
   /** The session the next password sign-in produces, or an error. */
   nextSignIn: null as FakeSession | null,
+  /** Makes every assurance lookup answer with an error. */
+  assuranceFails: false,
+  /**
+   * Holds every assurance lookup until the test releases it. The answer is
+   * worked out when the lookup starts, from the session stored at that time.
+   */
+  holdAssurance: false,
+  /** Releases each held lookup, in the order they started. */
+  heldAssurance: [] as (() => void)[],
 };
 
 /** Emits an auth event as supabase-js does, storing its session first. */
@@ -105,23 +114,37 @@ mock.module(pathToFileURL(join(__dirname, "supabase.ts")).href, {
         mfa: {
           getAuthenticatorAssuranceLevel: async (jwt?: string) => {
             fake.assuranceJwts.push(jwt);
-            const current = fake.stored;
-            if (!current) {
+            const answer = (() => {
+              if (fake.assuranceFails) {
+                return {
+                  data: null,
+                  error: { message: "Network request failed" },
+                };
+              }
+              const current = fake.stored;
+              if (!current) {
+                return {
+                  data: { currentLevel: null, nextLevel: null },
+                  error: null,
+                };
+              }
+              const hasFactor = jwt
+                ? fake.serverHasFactor
+                : current.user.factors.length > 0;
               return {
-                data: { currentLevel: null, nextLevel: null },
+                data: {
+                  currentLevel: current.aal,
+                  nextLevel: hasFactor ? "aal2" : current.aal,
+                },
                 error: null,
               };
+            })();
+            if (fake.holdAssurance) {
+              await new Promise<void>((release) =>
+                fake.heldAssurance.push(release)
+              );
             }
-            const hasFactor = jwt
-              ? fake.serverHasFactor
-              : current.user.factors.length > 0;
-            return {
-              data: {
-                currentLevel: current.aal,
-                nextLevel: hasFactor ? "aal2" : current.aal,
-              },
-              error: null,
-            };
+            return answer;
           },
         },
       },
@@ -166,6 +189,9 @@ beforeEach(() => {
   fake.listener = null;
   fake.assuranceJwts = [];
   fake.nextSignIn = null;
+  fake.assuranceFails = false;
+  fake.holdAssurance = false;
+  fake.heldAssurance = [];
 });
 
 /** Renders the provider and returns a handle to what it provides. */
@@ -173,8 +199,14 @@ async function renderProvider() {
   const latest: {
     current: ReturnType<typeof authContext.useAuth> | null;
   } = { current: null };
+  /** Every state the provider rendered, oldest first. */
+  const history: { isLoading: boolean; mfaPending: boolean }[] = [];
   function Probe() {
     latest.current = authContext.useAuth();
+    history.push({
+      isLoading: latest.current.isLoading,
+      mfaPending: latest.current.mfaPending,
+    });
     return null;
   }
   let renderer!: ReturnType<typeof create>;
@@ -187,6 +219,7 @@ async function renderProvider() {
   await act(async () => {});
   return {
     auth: () => latest.current!,
+    history,
     unmount: () => act(() => renderer.unmount()),
   };
 }
@@ -337,5 +370,70 @@ describe("AuthProvider and a refused request", () => {
 
     assert.equal(mounted.auth().mfaPending, false);
     assert.equal(mounted.auth().session?.user.id, "test-user");
+  });
+});
+
+describe("AuthProvider re-checks for the same person", () => {
+  it("keeps the code owed when a re-check cannot reach an answer", async () => {
+    fake.stored = session("aal1", { factors: 1 });
+    mounted = await renderProvider();
+    assert.equal(mounted.auth().mfaPending, true);
+    fake.assuranceFails = true;
+
+    await act(async () => {
+      forbidden.notifyForbidden("/api/mobile/me");
+    });
+
+    assert.equal(mounted.auth().mfaPending, true);
+    assert.equal(mounted.auth().session, null);
+  });
+
+  it("lets a person's first session through when its check cannot reach an answer", async () => {
+    fake.stored = session("aal1", { factors: 1 });
+    fake.assuranceFails = true;
+
+    mounted = await renderProvider();
+
+    assert.equal(mounted.auth().mfaPending, false);
+    assert.equal(mounted.auth().session?.user.id, "test-user");
+  });
+
+  it("drops the answer of a check that a newer one overtook", async () => {
+    fake.stored = session("aal1", { factors: 1 });
+    mounted = await renderProvider();
+    assert.equal(mounted.auth().mfaPending, true);
+    fake.holdAssurance = true;
+
+    await act(async () => {
+      // The older check starts on the password-only session and would answer
+      // "owed"; the newer one starts after the code was verified.
+      emit("TOKEN_REFRESHED", session("aal1", { factors: 1 }));
+      emit("MFA_CHALLENGE_VERIFIED", session("aal2", { factors: 1 }));
+    });
+    const [older, newer] = fake.heldAssurance;
+    await act(async () => newer());
+    await act(async () => older());
+
+    assert.equal(mounted.auth().mfaPending, false);
+    assert.equal(mounted.auth().session?.access_token, "token-aal2");
+  });
+
+  it("stays owed through a token refresh without showing the loading state", async () => {
+    fake.stored = session("aal1", { factors: 1 });
+    mounted = await renderProvider();
+    assert.equal(mounted.auth().mfaPending, true);
+    fake.holdAssurance = true;
+    const rendersBefore = mounted.history.length;
+
+    await act(async () => {
+      emit("TOKEN_REFRESHED", session("aal1", { factors: 1 }));
+    });
+    await act(async () => fake.heldAssurance[0]());
+
+    const during = mounted.history.slice(rendersBefore);
+    assert.ok(during.length > 0);
+    for (const state of during) {
+      assert.deepEqual(state, { isLoading: false, mfaPending: true });
+    }
   });
 });

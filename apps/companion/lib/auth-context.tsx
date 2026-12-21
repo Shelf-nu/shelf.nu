@@ -104,7 +104,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   /** The Supabase session, whatever its second step. Never handed out raw. */
   const [session, setSession] = useState<Session | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [secondStep, setSecondStep] = useState<SecondStep>("done");
+  const [secondStep, setSecondStepState] = useState<SecondStep>("done");
+  /** The second step as last set, readable inside a running check. */
+  const secondStepRef = useRef<SecondStep>("done");
+  const setSecondStep = useCallback((next: SecondStep) => {
+    secondStepRef.current = next;
+    setSecondStepState(next);
+  }, []);
   /** Numbers each second-step check, so only the latest one lands. */
   const secondStepChecksRef = useRef(0);
   /** The user the second step was last decided for. */
@@ -121,6 +127,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    * token refresh, the code just verified) keeps its current state while the
    * check runs, so the app does not flicker. The answer of a check that a
    * newer one overtook is dropped.
+   *
+   * A lookup that cannot tell lets a person's first session through (the
+   * server still refuses it if a code is owed), but never lifts a code that
+   * is already owed for the same person.
    *
    * @param next - The session to decide for, or null when signed out
    * @param options.fresh - Ask the server for the person's authenticators
@@ -142,13 +152,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         secondStepUserRef.current = userId;
         setSecondStep("checking");
       }
-      const owed = await secondStepOwed(next, options);
+      const answer = await secondStepOwed(next, options);
+      const owed =
+        answer === "owed" ||
+        (answer === "unknown" && secondStepRef.current === "owed");
       if (check === secondStepChecksRef.current) {
         setSecondStep(owed ? "owed" : "done");
       }
       return owed;
     },
-    []
+    [setSecondStep]
   );
   /** Counts sign-ins, so a sign-out can tell whether one happened meanwhile. */
   const signInsRef = useRef(0);

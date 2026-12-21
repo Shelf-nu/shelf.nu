@@ -45,6 +45,14 @@ import ShelfWordmark from "@/components/brand/shelf-wordmark";
 const COMPLETE_CODE = /^\d{6}$/;
 
 /**
+ * How long the screen stays busy after an accepted code, waiting for the auth
+ * context to move on. The move reads the stored session and normally lands
+ * well within this; if the code is still owed afterwards, the buttons come
+ * back so the person can try again or sign out.
+ */
+const VERIFY_SETTLE_MS = 5_000;
+
+/**
  * Asks for the 6-digit code from the person's authenticator app.
  *
  * @returns The code screen
@@ -59,6 +67,8 @@ export default function MfaScreen() {
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
+  /** Set when a code was accepted, until the screen leaves or gives up waiting. */
+  const [codeAccepted, setCodeAccepted] = useState(false);
   /** Immediate lock for the web link: state cannot block a same-tick retap. */
   const webPendingRef = useRef(false);
 
@@ -67,6 +77,18 @@ export default function MfaScreen() {
   useEffect(() => {
     codeRef.current?.focus();
   }, []);
+
+  // After an accepted code the root layout normally leaves this screen. When
+  // it is still here once the wait is over, the code is still owed, so the
+  // buttons are given back. Leaving the screen cancels the wait.
+  useEffect(() => {
+    if (!codeAccepted) return;
+    const timer = setTimeout(() => {
+      setCodeAccepted(false);
+      setIsSubmitting(false);
+    }, VERIFY_SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [codeAccepted]);
 
   const busy = isSubmitting || isSigningOut;
   const canVerify = COMPLETE_CODE.test(code.trim()) && !busy;
@@ -83,7 +105,9 @@ export default function MfaScreen() {
       return;
     }
     // Success: the auth context follows the raised session and the root
-    // layout leaves this screen. The button stays busy until then.
+    // layout leaves this screen. The button stays busy until then, or until
+    // the wait above gives up.
+    setCodeAccepted(true);
   };
 
   /**
