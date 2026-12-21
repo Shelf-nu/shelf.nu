@@ -450,6 +450,54 @@ describe("booking source contract", () => {
     }
   });
 
+  it("check 2 LEGACY kit slice next to a converted standalone slice of the same asset fails", async () => {
+    // The group is converted only through its standalone slice, and the LEGACY
+    // slice is the kit one, so this pins the kit half of check 2's lookup.
+    const result = await commitAndExpect(async (tx) => {
+      const pool = await seedPool(tx);
+      const [locationId] = pool.locationIds;
+      const kit = await tx.kit.create({
+        data: {
+          name: "Kit A",
+          organizationId: pool.organizationId,
+          createdById: pool.userId,
+        },
+        select: { id: true },
+      });
+      const assetKit = await tx.assetKit.create({
+        data: {
+          assetId: pool.assetId,
+          kitId: kit.id,
+          organizationId: pool.organizationId,
+          quantity: 3,
+        },
+        select: { id: true },
+      });
+      const booking = await seedBooking(tx, {
+        organizationId: pool.organizationId,
+        userId: pool.userId,
+        status: "RESERVED",
+        from: FROM,
+        to: TO,
+        slices: [
+          { assetId: pool.assetId, quantity: 2 },
+          { assetId: pool.assetId, quantity: 3, assetKitId: assetKit.id },
+        ],
+      });
+      const standaloneSliceId = firstSlice(booking.sliceIds);
+      // A valid AUTO slice: one LOCATION row planning both units.
+      await convertSlice(tx, standaloneSliceId, "AUTO");
+      await insertSource(tx, {
+        organizationId: pool.organizationId,
+        sliceId: standaloneSliceId,
+        kind: "LOCATION",
+        locationId,
+        quantity: 2,
+      });
+    });
+    expectCheckFailure(result, 2);
+  });
+
   it("check 2 LEGACY standalone slice next to a KIT slice of the same asset fails", async () => {
     // The group is converted only through its kit slice, so this pins the kit
     // half of the converted-group lookup.
