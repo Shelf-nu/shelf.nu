@@ -346,9 +346,10 @@ describe("useAuditScanPersistence", () => {
     expect(lastSubmit?.[0].get("foundQuantity")).toBe("6");
   });
 
-  it("reports counts the server refused to save, with its message", () => {
+  it("reports a refused first scan with a count as a refused scan, with its message", () => {
     const refs = makeRefs();
     const onCountFailed = vi.fn();
+    const onScanRefused = vi.fn();
     const counts = {
       "pool-1": {
         expectedQuantity: 14,
@@ -374,6 +375,7 @@ describe("useAuditScanPersistence", () => {
         ...refs,
         auditCounts: counts,
         onCountFailed,
+        onScanRefused,
       })
     );
     fetcher = makeFetcher({
@@ -382,10 +384,13 @@ describe("useAuditScanPersistence", () => {
     });
     rerender();
 
-    expect(onCountFailed).toHaveBeenCalledWith(
+    // Never saved, so it is a refused scan (an error row), not a refused
+    // recount: the row must not keep reading as located.
+    expect(onScanRefused).toHaveBeenCalledWith(
       ["pool-1"],
       "This audit is archived."
     );
+    expect(onCountFailed).not.toHaveBeenCalled();
   });
 
   it("keeps a count pending through a transient server failure", () => {

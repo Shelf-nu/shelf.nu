@@ -245,6 +245,29 @@ it("the location scanner marks a kits failure after its assets saved", () => {
  * audit-remove-scan.test.ts;
  * this pins that the drawer reads the removal's answer and shows the notice.
  */
+/**
+ * A scan or recount the server refuses for good: the route turns the scan's
+ * row into an error row and puts back a refused recount's stored count. The
+ * state changes are tested in audit-count-flow.test.ts; this pins that the
+ * route applies them.
+ */
+it("the audit scanner applies a refused scan or recount to its rows", () => {
+  const route = readFileSync(
+    path.resolve(
+      __dirname,
+      "../../app/routes/_layout+/audits.$auditId.scan.tsx"
+    ),
+    "utf8"
+  );
+  expect(route).toMatch(
+    /markScansRefused\(store\.get\(scannedItemsAtom\), assetIds, message\)/
+  );
+  expect(route).toMatch(
+    /countsAfterRefusal\(\s*store\.get\(auditCountsAtom\),\s*assetIds,\s*storedCountsRef\.current/
+  );
+  expect(route).toMatch(/onScanRefused: handleScanRefused/);
+});
+
 it("the audit scanner says when a removal was refused", () => {
   const drawer = readFileSync(
     path.resolve(__dirname, "../../app/components/audit/audit-drawer.tsx"),
@@ -257,6 +280,9 @@ it("the audit scanner says when a removal was refused", () => {
   expect(drawer).toMatch(/completeAuditDisabledReason\(\{\s*removeRefusal,/);
   expect(drawer).toMatch(/waitReason !== null;/);
   expect(drawer).toMatch(/disabledReason=\{waitReason\}/);
+  // A row with an error was never saved: removing it touches the list only,
+  // so the documented retry (remove it, scan again) needs no server answer.
+  expect(drawer).toMatch(/scannedItem\.data\?\.id &&\s*!scannedItem\.error/);
   // Shown only on the audit whose removal was refused, read once, and
   // cleared when the audit changes.
   expect(drawer).toMatch(

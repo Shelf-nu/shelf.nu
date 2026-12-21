@@ -1027,6 +1027,11 @@ describe("audit service", () => {
       expect(mockDb.$queryRaw.mock.invocationCallOrder[lockIndex]).toBeLessThan(
         mockDb.auditAsset.createMany.mock.invocationCallOrder[0]
       );
+      // Waiting for that lock counts toward the chunk's timeout.
+      expect(mockDb.$transaction).toHaveBeenCalledWith(
+        expect.any(Function),
+        AUDIT_LOCK_TRANSACTION_OPTIONS
+      );
     });
 
     it("adds new assets to pending audit", async () => {
@@ -3410,6 +3415,39 @@ describe("audit service", () => {
       expect(mockDb.auditAsset.updateMany).not.toHaveBeenCalled();
     });
 
+    it("still records a scan when the locked row reads COMPLETED", async () => {
+      // Only archived audits refuse scans; a scan that waited on a completion
+      // is recorded, as before the lock (a product call, not this guard's).
+      mockDb.asset.findUnique.mockResolvedValue({
+        id: "asset-1",
+        title: "Valid camera",
+        organizationId: "org-1",
+      });
+      mockDb.$queryRaw.mockImplementation((strings: TemplateStringsArray) =>
+        Promise.resolve(
+          strings.join("").includes('FROM "AuditSession"')
+            ? [{ id: "audit-1", status: AuditStatus.COMPLETED }]
+            : []
+        )
+      );
+      mockDb.auditScan.create.mockResolvedValue({ id: "scan-1" });
+      mockDb.auditAsset.findUnique.mockResolvedValue({
+        id: "audit-asset-1",
+        expected: true,
+        status: "MISSING",
+      });
+      mockDb.auditAsset.updateMany.mockResolvedValue({ count: 1 });
+      mockDb.auditSession.update.mockResolvedValue({
+        foundAssetCount: 1,
+        unexpectedAssetCount: 0,
+      });
+
+      const result = await recordAuditScan(scanInput);
+
+      expect(result).toMatchObject({ status: "recorded" });
+      expect(mockDb.auditScan.create).toHaveBeenCalled();
+    });
+
     it("refuses the scan when the audit is gone by the time the lock is granted", async () => {
       mockDb.asset.findUnique.mockResolvedValue({
         id: "asset-1",
@@ -3605,6 +3643,11 @@ describe("audit service", () => {
       ].flatMap((write) => write.mock.invocationCallOrder);
       expect(firstWrites.length).toBeGreaterThan(0);
       expect(lockOrder).toBeLessThan(Math.min(...firstWrites));
+      // Waiting for that lock counts toward the scan's timeout.
+      expect(mockDb.$transaction).toHaveBeenCalledWith(
+        expect.any(Function),
+        AUDIT_LOCK_TRANSACTION_OPTIONS
+      );
     });
 
     it("keeps the original startedAt when a started audit is scanned again", async () => {
@@ -4213,9 +4256,10 @@ describe("audit status guards", () => {
       id: "audit-1",
       status: "ACTIVE",
     });
-    // why: marking unscanned assets missing and counting them precede the write.
+    // why: marking unscanned assets missing and reading the rows for the
+    // result precede the write.
     mockDb.auditAsset.updateMany.mockResolvedValue({ count: 0 });
-    mockDb.auditAsset.count.mockResolvedValue(0);
+    mockDb.auditAsset.findMany.mockResolvedValue([]);
 
     await expect(
       completeAuditSession({
@@ -4260,7 +4304,6 @@ describe("audit status guards", () => {
       },
     ]);
     mockDb.auditAsset.updateMany.mockResolvedValue({ count: 0 });
-    mockDb.auditAsset.count.mockResolvedValue(0);
 
     await expect(
       completeAuditSession({
@@ -5053,6 +5096,11 @@ describe("audit unit counts on quantity-tracked assets", () => {
     // The recount's own read of the audit's status is the last one made.
     expect(mockDb.$queryRaw.mock.invocationCallOrder[lockIndex]).toBeLessThan(
       mockDb.auditSession.findFirst.mock.invocationCallOrder.at(-1)!
+    );
+    // Waiting for that lock counts toward the recount's timeout.
+    expect(mockDb.$transaction).toHaveBeenLastCalledWith(
+      expect.any(Function),
+      AUDIT_LOCK_TRANSACTION_OPTIONS
     );
   });
 

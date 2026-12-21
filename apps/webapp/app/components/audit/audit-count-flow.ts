@@ -277,3 +277,58 @@ export function scansOnList(
     return [{ assetId: asset.id, assetDeleted: asset.assetDeleted }];
   });
 }
+
+/**
+ * The scanned list after the server refused these scans for good: each of
+ * their rows keeps its asset (to show what was scanned) and carries the
+ * refusal as its error, so it counts nowhere and can be removed.
+ *
+ * @param scannedItems - the scanned list, keyed by code
+ * @param assetIds - the assets whose scan was refused
+ * @param message - the server's message
+ */
+export function markScansRefused(
+  scannedItems: ScanListItems,
+  assetIds: readonly string[],
+  message: string
+): ScanListItems {
+  return Object.fromEntries(
+    Object.entries(scannedItems).map(([qrId, item]) => [
+      qrId,
+      item?.data && assetIds.includes(item.data.id)
+        ? { ...item, error: `Not saved: ${message}` }
+        : item,
+    ])
+  );
+}
+
+/**
+ * The count entries to merge after the server refused these counts for good:
+ * each stops reading as unsaved, and a refused recount of a saved scan gets
+ * back the count the audit still holds.
+ *
+ * @param auditCounts - the counts by asset id
+ * @param assetIds - the assets whose count was refused
+ * @param storedCounts - the stored count of each saved scan being recounted
+ */
+export function countsAfterRefusal(
+  auditCounts: Record<string, AuditCount>,
+  assetIds: readonly string[],
+  storedCounts: ReadonlyMap<string, number | null>
+): Record<string, AuditCount> {
+  return Object.fromEntries(
+    assetIds
+      .filter((assetId) => auditCounts[assetId])
+      .map((assetId) => {
+        const stored = storedCounts.get(assetId);
+        return [
+          assetId,
+          {
+            ...auditCounts[assetId],
+            ...(stored !== undefined ? { foundQuantity: stored } : {}),
+            unsaved: false,
+          },
+        ];
+      })
+  );
+}

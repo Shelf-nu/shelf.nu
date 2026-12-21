@@ -1912,11 +1912,10 @@ export async function recordAuditScan(
 
       // Activate a PENDING audit on its first scan.
       //
-      // Gated on the pre-transaction snapshot so an already-ACTIVE audit —
-      // i.e. every scan after the first — issues no session-status writes at
+      // Gated on the pre-transaction snapshot so an already-ACTIVE audit
+      // (every scan after the first) issues no session-status writes at
       // all. Ungated, both updates below match zero rows on every one of
-      // them, so auditing several hundred assets paid two wasted round-trips
-      // per scan inside this 15s transaction.
+      // them: two wasted round-trips per scan inside this transaction.
       //
       // The concurrency case the claim exists for is *both* scanners seeing
       // PENDING in their own snapshot, so gating on the snapshot does not
@@ -1932,13 +1931,11 @@ export async function recordAuditScan(
         //
         // Scoping the update to `status: PENDING` also stops a scan in
         // flight from resurrecting an audit someone cancelled or completed a
-        // moment earlier — an unconditional update would have overwritten
-        // that.
+        // moment earlier, which an unconditional update would overwrite.
         //
         // `startedAt` is stamped only by this claim, so an audit that returns
-        // to PENDING and is scanned again keeps the moment it truly began.
-        // Production data showed one audit carrying three "started the audit"
-        // entries, with both surfaces reporting only the latest as "Started".
+        // to PENDING and is scanned again keeps the moment it truly began,
+        // and records one "started the audit" entry, not one per return.
         const firstStartClaim = await tx.auditSession.updateMany({
           where: {
             id: auditSessionId,
@@ -1963,7 +1960,7 @@ export async function recordAuditScan(
             prefetchedUser: scannerUser,
           });
 
-          // Activity event — AUDIT_STARTED.
+          // Activity event: AUDIT_STARTED.
           await recordEvent(
             {
               organizationId,
@@ -1995,8 +1992,8 @@ export async function recordAuditScan(
           // AUDIT_STARTED, which stays reserved for the genuine first start
           // so reports can still count how many audits ever began.
           //
-          // Guarded on the claim so the scanner that lost this race — the
-          // audit was flipped to ACTIVE a moment ago by someone else — does
+          // Guarded on the claim so the scanner that lost this race (the
+          // audit was flipped to ACTIVE a moment ago by someone else) does
           // not add a duplicate entry.
           if (resumeClaim.count === 1) {
             await createAuditResumedNote({
@@ -2035,7 +2032,7 @@ export async function recordAuditScan(
           // Snapshot what was scanned, so this row still means something
           // once the asset is gone. `scannedAsset` is the org-verified
           // fetch above, so this is the title as it stood at scan time.
-          // `wasExpected` is not known yet — it is derived from the audit's
+          // `wasExpected` is not known yet: it is derived from the audit's
           // own rows below and written with `auditAssetId` in the same
           // transaction.
           assetTitle: scannedAsset.title,
@@ -2048,11 +2045,9 @@ export async function recordAuditScan(
       // A scanning device sends the flag from the expected list it cached at
       // audit start, and that copy goes stale: an admin can remove an asset
       // from a still-PENDING audit (`removeAssetFromAudit`) after the device
-      // loaded it. Trusting the flag then matched zero rows on the
-      // expected-asset update, so the scan got no AuditAsset row at all —
-      // notes and photos could never attach to it — while the session counts
-      // still moved, driving `missingAssetCount` negative and reporting a
-      // found asset that is no longer part of the audit.
+      // loaded it. A stale flag would match no row on the expected-asset
+      // update, leaving the scan without an AuditAsset row (so notes and
+      // photos could not attach) while the session counts still moved.
       //
       // AuditAsset is unique on (auditSessionId, assetId), so that one row is
       // the authority on whether this asset belongs to the audit.
@@ -2077,18 +2072,17 @@ export async function recordAuditScan(
       let insertedUnexpectedRow = false;
 
       if (!auditAssetRow) {
-        // The asset is not part of the audit yet — add it as unexpected,
+        // The asset is not part of the audit yet: add it as unexpected,
         // idempotently.
         //
         // The read above and this write are not atomic, and the
         // duplicate-scan short-circuit runs OUTSIDE the transaction, so the
         // row can appear in between: another scanner recording the same
         // unexpected asset, or an admin adding it to the still-PENDING audit
-        // as expected (`addAssetsToAudit`). A plain `create` then raises
-        // Prisma P2002 on the (auditSessionId, assetId) unique — which
-        // neither `isLikeShelfError` nor `isAuditAssetFkViolation` (P2003
-        // only) recognises, so it surfaced as a captured 500 and rolled the
-        // whole scan back.
+        // as expected (`addAssetsToAudit`). A plain `create` would then raise
+        // Prisma P2002 on the (auditSessionId, assetId) unique, which neither
+        // `isLikeShelfError` nor `isAuditAssetFkViolation` (P2003 only)
+        // recognises, and roll the whole scan back as a 500.
         //
         // `skipDuplicates` compiles to ON CONFLICT DO NOTHING, which does not
         // abort the transaction, and its `count` is exactly the "did WE
@@ -2185,7 +2179,7 @@ export async function recordAuditScan(
           storedExpected = stored?.expectedQuantity ?? expectedQuantity;
         }
       } else {
-        // An unexpected row already exists for this asset — its scan was
+        // An unexpected row already exists for this asset: its scan was
         // removed but the row survived, or a concurrent scanner just inserted
         // it. The unique constraint rules out a second row, so reuse this one
         // and refresh its scan metadata.

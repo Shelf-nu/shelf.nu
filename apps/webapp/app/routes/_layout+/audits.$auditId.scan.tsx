@@ -35,6 +35,8 @@ import { AuditCountDialog } from "~/components/audit/audit-count-dialog";
 import {
   cancelDiscardsScan,
   countScansToSave,
+  countsAfterRefusal,
+  markScansRefused,
   nextFirstCountPrompt,
   refusedRecountMessage,
   recountPromptFor,
@@ -404,26 +406,15 @@ export default function AuditSessionRoute() {
    */
   const handleCountFailed = useCallback(
     (assetIds: string[], message: string) => {
-      const counts = store.get(auditCountsAtom);
+      // A refused recount of a saved scan puts back the stored count.
       mergeAuditCounts(
-        Object.fromEntries(
-          assetIds
-            .filter((assetId) => counts[assetId])
-            .map((assetId) => {
-              // A refused recount of a saved scan puts back the stored count.
-              const stored = storedCountsRef.current.get(assetId);
-              storedCountsRef.current.delete(assetId);
-              return [
-                assetId,
-                {
-                  ...counts[assetId],
-                  ...(stored !== undefined ? { foundQuantity: stored } : {}),
-                  unsaved: false,
-                },
-              ];
-            })
+        countsAfterRefusal(
+          store.get(auditCountsAtom),
+          assetIds,
+          storedCountsRef.current
         )
       );
+      assetIds.forEach((assetId) => storedCountsRef.current.delete(assetId));
       showNotification({
         title: "Count not saved",
         message,
@@ -442,17 +433,9 @@ export default function AuditSessionRoute() {
    */
   const handleScanRefused = useCallback(
     (assetIds: string[], message: string) => {
-      const items = store.get(scannedItemsAtom);
       store.set(
         scannedItemsAtom,
-        Object.fromEntries(
-          Object.entries(items).map(([qrId, item]) => [
-            qrId,
-            item?.data && assetIds.includes(item.data.id)
-              ? { ...item, error: `Not saved: ${message}` }
-              : item,
-          ])
-        )
+        markScansRefused(store.get(scannedItemsAtom), assetIds, message)
       );
       showNotification({
         title: "Scan not saved",

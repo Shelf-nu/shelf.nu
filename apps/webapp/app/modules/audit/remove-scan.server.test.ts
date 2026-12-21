@@ -18,7 +18,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { db } from "~/database/db.server";
 import { recordEvent } from "~/modules/activity-event/service.server";
-import { removeAuditScan } from "~/modules/audit/service.server";
+import {
+  AUDIT_LOCK_TRANSACTION_OPTIONS,
+  removeAuditScan,
+} from "~/modules/audit/service.server";
 
 // why: the subject is the branch logic and the recompute; the database is the
 // boundary being asserted against, so it is the one thing mocked. $transaction
@@ -146,6 +149,10 @@ describe("removeAuditScan", () => {
     ).toMatch(/FROM "AuditSession"\s+WHERE id = .* FOR NO KEY UPDATE/s);
     expect(queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(db.auditSession.findFirst).mock.invocationCallOrder[0]
+    ); // Waiting for that lock counts toward the removal's timeout.
+    expect(db.$transaction).toHaveBeenCalledWith(
+      expect.any(Function),
+      AUDIT_LOCK_TRANSACTION_OPTIONS
     );
   });
 

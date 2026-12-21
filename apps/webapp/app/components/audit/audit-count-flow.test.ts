@@ -17,8 +17,10 @@ import {
   completeAuditDisabledReason,
   countExpectation,
   countScansToSave,
+  countsAfterRefusal,
   hasUnsavedCounts,
   isWaitingForCount,
+  markScansRefused,
   nextFirstCountPrompt,
   recountPromptFor,
   refusedRecountMessage,
@@ -305,5 +307,50 @@ describe("scansOnList", () => {
       { assetId: "asset-1", assetDeleted: undefined },
       { assetId: "asset-3", assetDeleted: true },
     ]);
+  });
+});
+
+describe("markScansRefused", () => {
+  it("turns only the refused scans' rows into error rows, keeping the asset", () => {
+    const items = {
+      "qr-a": { data: { id: "asset-a" }, type: "asset" },
+      "qr-b": { data: { id: "asset-b" }, type: "asset" },
+    } as unknown as ScanListItems;
+
+    expect(markScansRefused(items, ["asset-a"], "Asset not found")).toEqual({
+      "qr-a": {
+        data: { id: "asset-a" },
+        type: "asset",
+        error: "Not saved: Asset not found",
+      },
+      "qr-b": { data: { id: "asset-b" }, type: "asset" },
+    });
+  });
+});
+
+describe("countsAfterRefusal", () => {
+  const entered = {
+    expectedQuantity: 14,
+    foundQuantity: 5,
+    unitOfMeasure: "pcs",
+    unsaved: true,
+  };
+
+  it("puts back a saved scan's stored count", () => {
+    expect(
+      countsAfterRefusal(
+        { "pool-1": entered },
+        ["pool-1"],
+        new Map([["pool-1", 8]])
+      )
+    ).toEqual({ "pool-1": { ...entered, foundQuantity: 8, unsaved: false } });
+  });
+
+  it("keeps an unsaved first count but stops it holding completion", () => {
+    expect(
+      countsAfterRefusal({ "pool-1": entered }, ["pool-1"], new Map())
+    ).toEqual({
+      "pool-1": { ...entered, unsaved: false },
+    });
   });
 });

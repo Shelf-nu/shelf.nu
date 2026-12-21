@@ -63,13 +63,13 @@ type UseAuditScanPersistenceProps = {
     refused: boolean
   ) => void;
   /**
-   * Called when the server refuses a save that carried counts with a final
-   * answer (no permission any more, the audit archived: the response says
-   * `refused`), with the assets whose count it refused and the server's
-   * message. The caller stops treating those counts as about to be saved, so
-   * a refusal that keeps repeating cannot hold "Complete audit". A transient
-   * failure (a 5xx) does not call it: the count is retried and still holds
-   * completion until it is saved.
+   * Called when the server refuses for good (no permission any more, the
+   * audit archived: the response says `refused`) a recount of a scan the
+   * audit already holds (see `resendSaved`), with those assets and the
+   * server's message. The scan stays saved; the caller stops treating the new
+   * count as about to be saved. A refused scan that was never saved goes to
+   * `onScanRefused` instead, with or without a count. A transient failure (a
+   * 5xx) calls neither: it is retried and still holds completion.
    */
   onCountFailed?: (assetIds: string[], message: string) => void;
   /**
@@ -331,9 +331,6 @@ export function useAuditScanPersistence({
       } else if ("error" in data && data.error) {
         // eslint-disable-next-line no-console
         console.error("Failed to persist scan:", data.error);
-        const refusedCounts = [...sentCountsRef.current]
-          .filter(([, sent]) => sent !== null && sent !== undefined)
-          .map(([assetId]) => assetId);
         const isFinalRefusal = (data as { refused?: unknown }).refused === true;
         if (isFinalRefusal) {
           const refusal = (data as { error?: { message?: unknown } | null })
@@ -342,22 +339,23 @@ export function useAuditScanPersistence({
             typeof refusal?.message === "string"
               ? refusal.message
               : "The server refused it.";
-          const refusedScans = [...pendingPersistsRef.current.keys()].filter(
-            (assetId) =>
-              !refusedCounts.includes(assetId) &&
-              !resendingSavedRef.current.has(assetId)
-          );
+          // A recount of a scan the audit holds: the scan stays saved, only
+          // its new count was refused. Anything else was never saved: a
+          // refused scan, whether or not it carried a first count.
+          const refusedRecounts: string[] = [];
+          const refusedScans: string[] = [];
           pendingPersistsRef.current.forEach((_qrId, assetId) => {
             if (resendingSavedRef.current.has(assetId)) {
-              // The audit still holds this scan; only its recount was refused.
               resendingSavedRef.current.delete(assetId);
               persistedItemsRef.current.add(assetId);
+              refusedRecounts.push(assetId);
             } else {
               refusedRef.current.set(assetId, message);
+              refusedScans.push(assetId);
             }
           });
-          if (refusedCounts.length > 0) {
-            onCountFailed?.(refusedCounts, message);
+          if (refusedRecounts.length > 0) {
+            onCountFailed?.(refusedRecounts, message);
           }
           if (refusedScans.length > 0) {
             onScanRefused?.(refusedScans, message);
