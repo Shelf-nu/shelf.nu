@@ -25,7 +25,7 @@ import userEvent from "@testing-library/user-event";
 import { Provider } from "jotai";
 import { createStore } from "jotai/vanilla";
 import { useLoaderData, useRouteLoaderData } from "react-router";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   type BookingExpectedAsset,
@@ -976,18 +976,6 @@ describe("PartialCheckoutDrawer", () => {
     });
   });
 
-  /* ---- pending-items-list contract (mirrors check-in tests) ----- */
-
-  /**
-   * Mirror of `partial-checkin-drawer.test.tsx` test "exposes 'Check in
-   * without scanning' only on pending qty-tracked rows".
-   *
-   * The pending-list renderer surfaces a quick-action button on each
-   * QUANTITY_TRACKED pending row (no physical barcode → can't be
-   * scanned) but NEVER on INDIVIDUAL rows (each is a discrete physical
-   * object that must be physically confirmed). Already-checked-out
-   * individuals are dropped from the pending bucket entirely.
-   */
   /**
    * A keyboard barcode scanner types into whatever has focus. A scanned
    * pool's row must leave focus in the scan box, or the next scan lands in
@@ -1001,9 +989,17 @@ describe("PartialCheckoutDrawer", () => {
       });
     }
 
+    /** The stand-in scan box a test added, removed even when it fails. */
+    let scanBox: HTMLInputElement | null = null;
+
+    afterEach(() => {
+      scanBox?.remove();
+      scanBox = null;
+    });
+
     /** Stands in for the scanner's text field, focused like after a scan. */
     function focusScanBox() {
-      const scanBox = document.createElement("input");
+      scanBox = document.createElement("input");
       scanBox.setAttribute("aria-label", "Scan box");
       document.body.appendChild(scanBox);
       scanBox.focus();
@@ -1019,14 +1015,13 @@ describe("PartialCheckoutDrawer", () => {
         unitOfMeasure: "pcs",
       };
       useLoaderDataMock.mockReturnValue(makeLoaderData([battery]));
-      const scanBox = focusScanBox();
+      const focusedScanBox = focusScanBox();
 
       renderDrawer(seedStore({ "qr-qty-focus": scannedAsset(battery) }));
       await nextFrame();
 
       expect(screen.getByLabelText(/check out quantity/i)).toBeInTheDocument();
-      expect(document.activeElement).toBe(scanBox);
-      scanBox.remove();
+      expect(document.activeElement).toBe(focusedScanBox);
     });
 
     it("focuses the quantity of a row checked out without scanning", async () => {
@@ -1054,6 +1049,18 @@ describe("PartialCheckoutDrawer", () => {
     });
   });
 
+  /* ---- pending-items-list contract (mirrors check-in tests) ----- */
+
+  /**
+   * Mirror of `partial-checkin-drawer.test.tsx` test "exposes 'Check in
+   * without scanning' only on pending qty-tracked rows".
+   *
+   * The pending-list renderer surfaces a quick-action button on each
+   * QUANTITY_TRACKED pending row (no physical barcode → can't be
+   * scanned) but NEVER on INDIVIDUAL rows (each is a discrete physical
+   * object that must be physically confirmed). Already-checked-out
+   * individuals are dropped from the pending bucket entirely.
+   */
   it("exposes 'Check out without scanning' only on pending qty-tracked rows", () => {
     const assets: BookingExpectedAsset[] = [
       individualExpected({ id: "asset-ind-1", title: "Camera body" }),
