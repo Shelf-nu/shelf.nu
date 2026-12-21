@@ -33,6 +33,7 @@ import * as Haptics from "expo-haptics";
 import { useRouter, useIsFocused, useNavigation } from "expo-router";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { Ionicons } from "@expo/vector-icons";
+import { StatusBar } from "expo-status-bar";
 import { api, getApiBaseUrl } from "@/lib/api";
 import { BOOKING_METHOD } from "@/lib/booking-method";
 import { useDiscardGuard } from "@/hooks/use-discard-guard";
@@ -4295,6 +4296,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       />
       {/* The scanner view replaces the camera: a plain dark backdrop. */}
       {scannerView && <View style={styles.scannerBackdrop} />}
+      {/* Light status bar icons on the dark backdrop, while this tab shows. */}
+      {scannerView && isFocused && <StatusBar style="light" />}
       {isFocused && !isPaused && !scannerView && (
         <CameraView
           style={StyleSheet.absoluteFill}
@@ -4557,9 +4560,10 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         </View>
       )}
 
-      {/* One-time offer of scanner mode, under the camera controls. It makes
-          way for a lookup or a result card, which use the same space. */}
-      {scannerModeOffer && isFocused && !scanStatus && (
+      {/* One-time offer of scanner mode, under the camera controls, over the
+          top of the frame. With a drawer open the lookup and the result card
+          move up into that space, so it makes way for them then. */}
+      {scannerModeOffer && isFocused && !(scanStatus && drawerHeight > 0) && (
         <View
           style={[
             styles.scannerModeBanner,

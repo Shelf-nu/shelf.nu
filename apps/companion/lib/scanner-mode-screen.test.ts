@@ -57,6 +57,20 @@ describe("scanner mode on the Scan tab", () => {
     );
   });
 
+  it("keeps the offer beside a View card, making way only when a drawer lifts the card", () => {
+    assert.match(
+      source,
+      /scannerModeOffer && isFocused && !\(scanStatus && drawerHeight > 0\)/
+    );
+  });
+
+  it("lightens the status bar on the dark scanner view", () => {
+    assert.match(
+      source,
+      /scannerView && isFocused && <StatusBar style="light" \/>/
+    );
+  });
+
   it("never auto-pauses in the scanner view", () => {
     assert.match(source, /isFocused: isFocused && !scannerView,/);
   });
