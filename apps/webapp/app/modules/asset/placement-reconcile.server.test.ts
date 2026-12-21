@@ -580,6 +580,12 @@ describe("reconcileManualPlacementsForStockDecrease bounds on the kit step", () 
       kitSlices: [{ assetKitId: "ak-1", quantity: 2 }],
     });
 
+    // No overlap means nothing the kits can explain: no membership is looked
+    // up inside the asset lock.
+    const membershipLookups = tx.assetLocation.findMany.mock.calls.filter(
+      ([args]) => typeof args?.where?.assetKitId === "string"
+    );
+    expect(membershipLookups).toEqual([]);
     expect(update).not.toHaveBeenCalled();
     expect(destroy).not.toHaveBeenCalled();
     expect(result).toEqual({
@@ -706,6 +712,69 @@ describe("reconcileManualPlacementsForStockDecrease bounds on the kit step", () 
       data: { quantity: 1 },
     });
     expect(destroy).not.toHaveBeenCalled();
+  });
+
+  it("caps a kit named twice by its own placement beside another kit at its location", async () => {
+    // Pool 10: Van 6 and Warehouse 4 by hand, a 2-unit and a 3-unit kit at
+    // Van (overlap 5, all at Van). One check-in names the 2-unit kit twice,
+    // 2 units each. Van's shared units would cover all 4, but the kit holds
+    // only 2, so Van loses 2 and the rest is reported.
+    const { tx, update, destroy } = txWithRows([
+      { id: "wh", locationId: "warehouse", assetKitId: null, quantity: 4 },
+      { id: "van", locationId: "van", assetKitId: null, quantity: 6 },
+      { id: "kit-small", locationId: "van", assetKitId: "ak-1", quantity: 2 },
+      { id: "kit-large", locationId: "van", assetKitId: "ak-2", quantity: 3 },
+    ]);
+
+    await reconcileManualPlacementsForStockDecrease({
+      assetId: "asset-1",
+      previousTotal: 10,
+      newTotal: 6,
+      tx,
+      kitSlices: [
+        { assetKitId: "ak-1", quantity: 2 },
+        { assetKitId: "ak-1", quantity: 2 },
+      ],
+    });
+
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledWith({
+      where: { id: "van" },
+      data: { quantity: 4 },
+    });
+    expect(destroy).not.toHaveBeenCalled();
+  });
+
+  it("credits the first membership by id when two kits share a location", async () => {
+    // Pool 10: Van 5 and Warehouse 4 by hand, two 2-unit kits at Van. One
+    // unit is used up out of each, named second kit first, which leaves an
+    // excess of 1 by hand: it is credited to the first membership by id.
+    const { tx, update } = txWithRows([
+      { id: "wh", locationId: "warehouse", assetKitId: null, quantity: 4 },
+      { id: "van", locationId: "van", assetKitId: null, quantity: 5 },
+      { id: "kit-1", locationId: "van", assetKitId: "ak-1", quantity: 2 },
+      { id: "kit-2", locationId: "van", assetKitId: "ak-2", quantity: 2 },
+    ]);
+
+    const result = await reconcileManualPlacementsForStockDecrease({
+      assetId: "asset-1",
+      previousTotal: 10,
+      newTotal: 8,
+      tx,
+      kitSlices: [
+        { assetKitId: "ak-2", quantity: 1 },
+        { assetKitId: "ak-1", quantity: 1 },
+      ],
+    });
+
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledWith({
+      where: { id: "van" },
+      data: { quantity: 4 },
+    });
+    expect(kitPlacementReductions(result)).toEqual(
+      new Map([["ak-1", { locationId: "van", units: 1 }]])
+    );
   });
 
   it("lowers the kit's location by no more than its hand placement holds", async () => {

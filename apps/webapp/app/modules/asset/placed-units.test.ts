@@ -151,20 +151,20 @@ describe("unitsPlacedOnce", () => {
   });
 
   it("spends the overlap in location id order, whatever order the rows come in", () => {
-    // Pool 8: A holds 4 by hand and a 2-unit kit, B 1 by hand and a 5-unit
-    // kit. 12 claims, 4 claimed twice. A (first by id) takes 2 of the
-    // overlap, B the 1 its hand unit allows; rows arrive with B first.
+    // Pool 6: A and B each hold 2 by hand and a 2-unit kit. 8 claims, 2
+    // claimed twice, and either location could hold both. A (first by id)
+    // takes them, so B counts all 4 of its units; rows arrive with B first.
     const placements = [
-      manual("b", 1),
-      kit("b", 5),
-      manual("a", 4),
+      manual("b", 2),
+      kit("b", 2),
+      manual("a", 2),
       kit("a", 2),
     ];
     const count = (id: string) =>
-      unitsPlacedOnce({ placements, pool: 8, locationIds: new Set([id]) });
+      unitsPlacedOnce({ placements, pool: 6, locationIds: new Set([id]) });
 
-    expect(count("a")).toBe(4);
-    expect(count("b")).toBe(5);
+    expect(count("a")).toBe(2);
+    expect(count("b")).toBe(4);
   });
 
   it("counts a kit with no hand placement at its location apart from hand placements that cover the pool", () => {
