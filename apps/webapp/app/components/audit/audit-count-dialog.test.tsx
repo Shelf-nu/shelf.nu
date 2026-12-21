@@ -217,9 +217,11 @@ describe("AuditCountDialog focus", () => {
     await userEvent.setup().keyboard("{Enter}");
 
     await waitFor(() => expect(store.get(auditCountPromptAtom)).toBeNull());
+    // Radix runs its close-focus step in a setTimeout after unmount: let it
+    // run before asserting where focus ended.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
     expect(screen.queryByLabelText("Units found")).not.toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Edit count" })
-    ).not.toHaveFocus();
+    expect(document.activeElement).toBe(document.body);
   });
 });
