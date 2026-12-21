@@ -353,6 +353,29 @@ describe("CodeScanner", () => {
       await waitFor(() => expect(webcamMockProps.current).toBeTruthy());
     });
 
+    it("keeps a forced mode over the saved pick, and saves nothing", async () => {
+      window.localStorage.setItem("shelf.scannerMode", "scanner");
+      const Scanner = CodeScanner!;
+
+      const { container } = render(
+        <MemoryRouter>
+          <Scanner
+            onCodeDetectionSuccess={() => {}}
+            paused={false}
+            setPaused={() => {}}
+            scanMessage=""
+            errorMessage=""
+            forceMode="camera"
+          />
+        </MemoryRouter>
+      );
+
+      expect(renderedMode(container)).toBe("camera");
+      expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+      await waitFor(() => expect(webcamMockProps.current).toBeTruthy());
+      expect(window.localStorage.getItem("shelf.scannerMode")).toBe("scanner");
+    });
+
     it("falls back to the width default when storage throws", () => {
       // why: a private window or blocked site data makes storage throw
       vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {

@@ -204,4 +204,22 @@ describe("AuditCountDialog focus", () => {
       await waitFor(() => expect(document.activeElement).toBe(editCount));
     });
   });
+
+  it("leaves focus alone in camera mode when nothing had focus at open", async () => {
+    const store = renderScanPage({ scanBox: false });
+    (document.activeElement as HTMLElement | null)?.blur();
+
+    act(() => store.set(auditCountPromptAtom, prompt));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByLabelText("Units found"))
+    );
+
+    await userEvent.setup().keyboard("{Enter}");
+
+    await waitFor(() => expect(store.get(auditCountPromptAtom)).toBeNull());
+    expect(screen.queryByLabelText("Units found")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Edit count" })
+    ).not.toHaveFocus();
+  });
 });
