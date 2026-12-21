@@ -159,15 +159,6 @@ const LIFECYCLE_COLORS = {
 } as const;
 
 /**
- * The booking detail route.
- *
- * A link or navigate to another booking while this one is on top of the stack
- * reuses this route with a new `id`, and the screen below holds data,
- * selections and open sheets for one booking. Keying it by `id` gives every
- * booking its own instance, so nothing from the previous one carries over and
- * a reply still in flight for it lands nowhere.
- */
-/**
  * The facts the shared booking write rule (`canWriteBooking`) reads from a
  * booking.
  *
@@ -185,6 +176,15 @@ function writeFactsOf(booking: BookingDetail) {
   };
 }
 
+/**
+ * The booking detail route.
+ *
+ * A link or navigate to another booking while this one is on top of the stack
+ * reuses this route with a new `id`, and the screen below holds data,
+ * selections and open sheets for one booking. Keying it by `id` gives every
+ * booking its own instance, so nothing from the previous one carries over and
+ * a reply still in flight for it lands nowhere.
+ */
 export default function BookingDetailRoute() {
   const { id } = useLocalSearchParams<{ id: string }>();
   return <BookingDetailScreen key={id} id={id} />;
