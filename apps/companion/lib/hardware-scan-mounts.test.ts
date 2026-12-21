@@ -118,6 +118,27 @@ describe("booking submits on the scan screen", () => {
     assert.match(source, /\{ cancelable: false \}/);
   });
 
+  it("applies only the newest booking read", () => {
+    // Every read takes a number; an older answer never replaces a newer one.
+    assert.equal(source.match(/= \+\+bookingReadSeqRef\.current;/g)?.length, 3);
+    assert.match(
+      source,
+      /if \(read !== bookingReadSeqRef\.current\) return true;/
+    );
+    assert.equal(
+      source.match(/if \(freshRead === bookingReadSeqRef\.current\) \{/g)
+        ?.length,
+      2
+    );
+  });
+
+  it("drops the post-send hold on a workspace switch", () => {
+    const start = source.indexOf("activeOrgIdRef.current = currentOrg?.id;");
+    const effect = source.slice(start - 1200, start);
+    assert.match(effect, /bookingRefreshPendingRef\.current = false;/);
+    assert.match(effect, /postSendBookingAppliedRef\.current = false;/);
+  });
+
   it("never leaves the scanner open on the pre-send booking", () => {
     // A failed refresh offers only a retry (the same refresh again) or going
     // back; it does not drop the waiting codes and reopen scanning.
@@ -173,6 +194,12 @@ describe("HardwareScanCatcher", () => {
   it("releases the field when Android shows a keyboard for it anyway", () => {
     assert.match(source, /Keyboard\.addListener\(\s*"keyboardDidShow"/);
     assert.match(source, /now - lastRelease < 1_000/);
+  });
+
+  it("reopens the input connection after releasing an unwanted keyboard", () => {
+    // Android can refocus the field natively without a connection; a JS
+    // blur and focus afterwards opens a fresh one.
+    assert.match(source, /field\.blur\(\);\s*field\.focus\(\);/);
   });
 
   it("takes focus back when another field's keyboard closes", () => {

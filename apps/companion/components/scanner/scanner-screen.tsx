@@ -641,6 +641,12 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    * @param originOrgId The workspace the request was made for: a response that
    *   outlived its workspace must not replace the current context.
    */
+  /**
+   * Numbers every booking read. Only the newest read's answer replaces the
+   * booking context: an older read (the screen's first one, say) resolving
+   * after a newer one would put an older booking back.
+   */
+  const bookingReadSeqRef = useRef(0);
   const applyBookingCtx = useCallback(
     (data: BookingDetailResponse, originOrgId: string) => {
       if (activeOrgIdRef.current !== originOrgId) return;
@@ -671,11 +677,16 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       return Promise.resolve(false);
     }
     const originOrgId = currentOrg.id;
+    const read = ++bookingReadSeqRef.current;
     return api.booking(bookingId, currentOrg.id).then(
       ({ data }) => {
         // A failed fetch leaves the previous context in place.
         if (!data) return false;
         if (activeOrgIdRef.current !== originOrgId) return false;
+        // A read issued later owns the context: this answer is older. It
+        // still counts as applied for the caller, since that later read
+        // carries what this one would have.
+        if (read !== bookingReadSeqRef.current) return true;
         applyBookingCtx(data, originOrgId);
         return true;
       },
@@ -813,6 +824,10 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     setBookingCtx(null);
     // A quantity sheet open for the previous workspace's asset closes with it.
     setQtyPrompt(null);
+    // A post-send hold belongs to the previous workspace's booking.
+    bookingRefreshPendingRef.current = false;
+    postSendBookingAppliedRef.current = false;
+    setRefreshingBooking(false);
     // Also invalidates any in-flight claim continuation: claimQrAndProceed
     // compares its originating org against this ref after its awaits and
     // drops the follow-up navigation when they differ (the claim itself may
@@ -2906,6 +2921,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
      * the snapshot, and the response also refreshes what is on screen.
      */
     setIsBookingSubmitting(true);
+    const freshRead = ++bookingReadSeqRef.current;
     const { data: fresh } = await api.booking(bookingId, currentOrg.id);
     setIsBookingSubmitting(false);
 
@@ -2915,7 +2931,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         bookingCheckinItems,
         toOutstandingReservations(fresh.booking.modelRequests)
       );
-      applyBookingCtx(fresh, currentOrg.id);
+      if (freshRead === bookingReadSeqRef.current) {
+        applyBookingCtx(fresh, currentOrg.id);
+      }
     }
 
     // The "From location" questions this check-out reaches, mirroring the web
@@ -3249,10 +3267,13 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     let allQuestions = bookingCtx?.checkoutSourceQuestions ?? [];
     if (bookingCtx?.bookingStatus === "RESERVED") {
       setIsBookingSubmitting(true);
+      const freshRead = ++bookingReadSeqRef.current;
       const { data: fresh } = await api.booking(bookingId, currentOrg.id);
       setIsBookingSubmitting(false);
       if (fresh) {
-        applyBookingCtx(fresh, currentOrg.id);
+        if (freshRead === bookingReadSeqRef.current) {
+          applyBookingCtx(fresh, currentOrg.id);
+        }
         allQuestions = fresh.checkoutSourceQuestions ?? [];
       }
       unassignedConfirm = unassignedCheckoutConfirm(

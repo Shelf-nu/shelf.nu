@@ -179,8 +179,10 @@ export function HardwareScanCatcher({
   // old value then, so this starts true and follows the change events.
   const [appActive, setAppActive] = useState(true);
 
+  const holdsFocusRef = useRef(false);
   useEffect(() => {
     const holdsFocus = active && appActive;
+    holdsFocusRef.current = holdsFocus;
     // Keys stop arriving here: a code whose Enter already arrived goes on now
     // rather than after the settle time, so it is counted and kept.
     if (!holdsFocus) collector.flush();
@@ -222,6 +224,20 @@ export function HardwareScanCatcher({
       if (!input?.isFocused() || now - lastRelease < 1_000) return;
       lastRelease = now;
       input.blur();
+      // Android can give the field its focus back natively right after the
+      // blur, without a new input connection: React Native then reports it
+      // focused, the reclaim does nothing, and keys go nowhere. A blur and
+      // focus from JS once things settle opens a fresh connection.
+      setTimeout(() => {
+        const field = inputRef.current;
+        if (!field || !holdsFocusRef.current) return;
+        if (TextInput.State.currentlyFocusedInput() !== field) {
+          keeper.reclaim();
+          return;
+        }
+        field.blur();
+        field.focus();
+      }, RECLAIM_DELAY_MS);
     });
     return () => {
       appState.remove();
