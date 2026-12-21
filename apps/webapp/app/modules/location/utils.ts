@@ -40,32 +40,37 @@ type AssetPlacement = {
  * at Van, Van holds 2. The rule needs the asset's rows at every location,
  * because rows elsewhere decide how many units the two share here.
  *
- * An asset with no stock recorded has nothing to measure shared units
- * against, so its rows at the location are added up as they are. That is 1
- * for an INDIVIDUAL asset, which has one row of 1.
+ * An INDIVIDUAL asset is one item, so it counts 1 wherever it is placed,
+ * whatever quantity its row carries. A quantity-tracked pool with no stock
+ * recorded has nothing to measure shared units against, so its rows at the
+ * location are added up as they are.
  *
  * The distribution report and the location's asset list read this function.
  * `getLocationTotalValuation` applies the same rule in SQL; keep the two in
  * step (`test/db/location-valuation.db.test.ts` compares them).
  *
+ * @param args.tracksQuantity - True for a QUANTITY_TRACKED asset, false for an INDIVIDUAL one
  * @param args.stock - `Asset.quantity`; null for INDIVIDUAL assets and for a pool with no quantity recorded
  * @param args.placements - Every placement row of the asset, at any location
  * @param args.locationId - The location to count
  * @returns The units at that location, never more than the stock
  */
 export function getUnitsAtLocation({
+  tracksQuantity,
   stock,
   placements,
   locationId,
 }: {
+  tracksQuantity: boolean;
   stock: number | null;
   placements: AssetPlacement[];
   locationId: string;
 }): number {
-  if (stock === null) {
-    return placements
+  if (!tracksQuantity || stock === null) {
+    const placedHere = placements
       .filter((row) => row.locationId === locationId)
       .reduce((sum, row) => sum + (row.quantity ?? 0), 0);
+    return tracksQuantity ? placedHere : Math.min(1, placedHere);
   }
   return Math.min(
     stock,

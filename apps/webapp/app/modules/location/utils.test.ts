@@ -19,6 +19,7 @@ describe("getUnitsAtLocation", () => {
   it("returns the units of a single placement", () => {
     expect(
       getUnitsAtLocation({
+        tracksQuantity: true,
         stock: 143,
         placements: [manual("van", 99)],
         locationId: "van",
@@ -29,6 +30,7 @@ describe("getUnitsAtLocation", () => {
   it("adds a hand placement and a kit slice that fit within the stock", () => {
     expect(
       getUnitsAtLocation({
+        tracksQuantity: true,
         stock: 100,
         placements: [manual("van", 60), kit("van", 30)],
         locationId: "van",
@@ -46,10 +48,20 @@ describe("getUnitsAtLocation", () => {
     ];
 
     expect(
-      getUnitsAtLocation({ stock: 10, placements, locationId: "van" })
+      getUnitsAtLocation({
+        tracksQuantity: true,
+        stock: 10,
+        placements,
+        locationId: "van",
+      })
     ).toBe(2);
     expect(
-      getUnitsAtLocation({ stock: 10, placements, locationId: "warehouse" })
+      getUnitsAtLocation({
+        tracksQuantity: true,
+        stock: 10,
+        placements,
+        locationId: "warehouse",
+      })
     ).toBe(8);
   });
 
@@ -58,6 +70,7 @@ describe("getUnitsAtLocation", () => {
     // on 10 units: one unit is shared, so Van holds 6.
     expect(
       getUnitsAtLocation({
+        tracksQuantity: true,
         stock: 10,
         placements: [manual("van", 5), manual("warehouse", 4), kit("van", 2)],
         locationId: "van",
@@ -70,6 +83,7 @@ describe("getUnitsAtLocation", () => {
     // the same physical units.
     expect(
       getUnitsAtLocation({
+        tracksQuantity: true,
         stock: 100,
         placements: [manual("van", 100), kit("van", 50)],
         locationId: "van",
@@ -80,6 +94,7 @@ describe("getUnitsAtLocation", () => {
   it("stops at the stock when the hand placements alone pass it", () => {
     expect(
       getUnitsAtLocation({
+        tracksQuantity: true,
         stock: 10,
         placements: [manual("van", 12)],
         locationId: "van",
@@ -90,8 +105,20 @@ describe("getUnitsAtLocation", () => {
   it("counts an INDIVIDUAL asset (no stock) as one unit", () => {
     expect(
       getUnitsAtLocation({
+        tracksQuantity: false,
         stock: null,
         placements: [manual("van", 1)],
+        locationId: "van",
+      })
+    ).toBe(1);
+  });
+
+  it("counts an INDIVIDUAL asset as one unit whatever quantity its row carries", () => {
+    expect(
+      getUnitsAtLocation({
+        tracksQuantity: false,
+        stock: null,
+        placements: [manual("van", 50)],
         locationId: "van",
       })
     ).toBe(1);
@@ -101,6 +128,7 @@ describe("getUnitsAtLocation", () => {
     // Nothing to measure shared units against, and not one unit either.
     expect(
       getUnitsAtLocation({
+        tracksQuantity: true,
         stock: null,
         placements: [manual("van", 20), kit("van", 5), manual("warehouse", 3)],
         locationId: "van",
@@ -111,6 +139,7 @@ describe("getUnitsAtLocation", () => {
   it("returns 0 when nothing is placed at the location", () => {
     expect(
       getUnitsAtLocation({
+        tracksQuantity: true,
         stock: 10,
         placements: [manual("warehouse", 4)],
         locationId: "van",

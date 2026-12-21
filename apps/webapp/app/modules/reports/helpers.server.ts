@@ -13,7 +13,7 @@
  */
 
 import type { ActivityAction, BookingStatus, Currency } from "@prisma/client";
-import { AssetStatus, Prisma } from "@prisma/client";
+import { AssetStatus, AssetType, Prisma } from "@prisma/client";
 import {
   ASSET_DISPLAY_STATE_LABELS,
   toOutOfServiceDateString,
@@ -3326,6 +3326,8 @@ export type DistributionAsset = {
   /** Set while the asset is out of service; decides its status bucket. */
   outOfServiceAt: Date | null;
   valuation: number | null;
+  /** Decides how the asset's units at a location are counted. */
+  type: AssetType;
   quantity: number | null;
   assetLocations: {
     quantity: number;
@@ -3356,6 +3358,7 @@ async function fetchDistributionAssets(
       status: true,
       outOfServiceAt: true,
       valuation: true,
+      type: true,
       quantity: true,
       assetLocations: {
         select: {
@@ -3474,6 +3477,7 @@ function computeDistributionByLocation(
     );
     for (const [locationId, name] of locationNames) {
       const units = getUnitsAtLocation({
+        tracksQuantity: asset.type === AssetType.QUANTITY_TRACKED,
         stock: asset.quantity,
         placements,
         locationId,

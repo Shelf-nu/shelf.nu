@@ -102,7 +102,11 @@ describe("getLocationTotalValuation", () => {
     // Only this location's units are valued, never more than the stock.
     expect(sql).toMatch(/WHERE shared\."locationId" = \?/);
     expect(sql).toMatch(/LEAST\(\s+a\.quantity,/);
-    // No stock recorded: the rows here as they are.
+    // One item is one unit, whatever quantity its row carries.
+    expect(sql).toContain(
+      `WHEN a."type" = 'INDIVIDUAL' THEN LEAST(1, shared.manual + shared.kit)`
+    );
+    // No stock recorded on a pool: the rows here as they are.
     expect(sql).toContain(
       "WHEN a.quantity IS NULL THEN shared.manual + shared.kit"
     );

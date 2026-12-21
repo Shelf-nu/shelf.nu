@@ -41,6 +41,7 @@ async function valueByHelper(locationId: string): Promise<number> {
     where: { organizationId, archivedAt: null },
     select: {
       valuation: true,
+      type: true,
       quantity: true,
       assetLocations: {
         select: { locationId: true, quantity: true, assetKitId: true },
@@ -52,6 +53,7 @@ async function valueByHelper(locationId: string): Promise<number> {
       sum +
       (asset.valuation ?? 0) *
         getUnitsAtLocation({
+          tracksQuantity: asset.type === "QUANTITY_TRACKED",
           stock: asset.quantity,
           placements: asset.assetLocations,
           locationId,

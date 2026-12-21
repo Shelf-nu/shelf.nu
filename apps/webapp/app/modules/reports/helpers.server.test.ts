@@ -876,6 +876,7 @@ describe("assetDistributionReport — quantity-aware bucket values", () => {
         categoryId: null,
         status: "AVAILABLE",
         valuation: 5,
+        type: "QUANTITY_TRACKED",
         quantity: 10,
         assetLocations: [
           {
@@ -919,6 +920,7 @@ describe("assetDistributionReport — quantity-aware bucket values", () => {
         status: "AVAILABLE",
         outOfServiceAt: null,
         valuation: 1.5,
+        type: "QUANTITY_TRACKED",
         quantity: 100,
         assetLocations: [
           {
@@ -964,6 +966,7 @@ describe("assetDistributionReport — quantity-aware bucket values", () => {
         status: "AVAILABLE",
         outOfServiceAt: null,
         valuation: 3,
+        type: "QUANTITY_TRACKED",
         quantity: 10,
         assetLocations: [
           {
@@ -1009,6 +1012,7 @@ describe("assetDistributionReport — quantity-aware bucket values", () => {
         status: "AVAILABLE",
         outOfServiceAt: null,
         valuation: 5,
+        type: "QUANTITY_TRACKED",
         quantity: null,
         assetLocations: [
           {

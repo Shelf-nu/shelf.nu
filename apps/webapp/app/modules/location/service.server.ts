@@ -799,8 +799,9 @@ export async function getLocations(params: {
  *   taking at most the smaller of its hand-placed and kit units. The window
  *   sum `shareable_before` is what earlier locations could take.
  * - Units here are the rows here minus the shared units this location took,
- *   never more than the stock. An asset with no stock recorded has its rows
- *   here added up as they are (1 for an INDIVIDUAL asset).
+ *   never more than the stock. An INDIVIDUAL asset counts 1 whatever its
+ *   row carries, and a pool with no stock recorded has its rows here added
+ *   up as they are.
  *
  * @param locationId - The location to value
  * @param organizationId - The workspace that owns the location; rows outside it are ignored
@@ -854,6 +855,7 @@ export async function getLocationTotalValuation({
       )
       SELECT COALESCE(SUM(
         COALESCE(a.value, 0) * CASE
+          WHEN a."type" = 'INDIVIDUAL' THEN LEAST(1, shared.manual + shared.kit)
           WHEN a.quantity IS NULL THEN shared.manual + shared.kit
           ELSE LEAST(
             a.quantity,
@@ -918,6 +920,7 @@ export async function getPoolUnitsAtLocationByAsset({
       pools.map((pool) => [
         pool.id,
         getUnitsAtLocation({
+          tracksQuantity: true,
           stock: pool.quantity,
           placements: rowsByAssetId.get(pool.id) ?? [],
           locationId,
@@ -2692,7 +2695,15 @@ export async function updateLocationAssets({
        * `updateKitAssets` pattern.
        */
       if (qtyEditedAssetIds.length > 0) {
+        // An INDIVIDUAL asset is one item: its row stays at 1 whatever
+        // quantity is submitted for it.
+        const quantityTrackedIds = new Set(
+          modifiedAssets
+            .filter((asset) => asset.type === AssetType.QUANTITY_TRACKED)
+            .map((asset) => asset.id)
+        );
         for (const assetId of qtyEditedAssetIds) {
+          if (!quantityTrackedIds.has(assetId)) continue;
           const submitted = assetQuantities[assetId];
           if (submitted == null) continue;
           // Manual-row only. The (assetId, locationId) composite isn't
