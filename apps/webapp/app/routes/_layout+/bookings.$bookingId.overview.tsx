@@ -1,6 +1,5 @@
 import {
   AssetStatus,
-  AssetType,
   BookingStatus,
   TagUseFor,
   type Prisma,
@@ -46,18 +45,14 @@ import {
   computeBookingSliceUnitCounts,
   type QtyBookingAssetRow,
 } from "~/modules/booking/booking-slice-unit-counts.server";
-import {
-  isManualSourceSlice,
-  parseSourceLocationsFromFormData,
-} from "~/modules/booking/checkout-source-location";
+import { parseSourceLocationsFromFormData } from "~/modules/booking/checkout-source-location";
 import {
   assertNoCheckoutSourceQuestions,
   getCheckoutSourceQuestions,
-  loadMultiPlacedPoolIds,
-  loadSliceSourceLocations,
 } from "~/modules/booking/checkout-source-location.server";
 import { sendBookingUpdatedEmail } from "~/modules/booking/email-helpers";
 import { isExtendableStatus } from "~/modules/booking/extend-eligibility";
+import { getBookingIdsWithItemsToCheckOut } from "~/modules/booking/list-flags.server";
 import {
   loadNextReservations,
   NO_NEXT_RESERVATIONS,
@@ -88,6 +83,15 @@ import {
 } from "~/modules/booking/service.server";
 import { shapeBookingAssets } from "~/modules/booking/shape-booking-assets";
 import { getBookingSliceAttribution } from "~/modules/booking/slice-attribution.server";
+import {
+  getSliceSourceSummaries,
+  type SliceSourceSummary,
+} from "~/modules/booking/sources/booking-sources.server";
+import {
+  isStandalonePoolSlice,
+  selectPoolSourceCell,
+  type PoolSourceCell,
+} from "~/modules/booking/sources/pool-source-cell";
 import {
   buildArchivedAssets,
   buildOutOfServiceAssets,
@@ -126,6 +130,10 @@ import {
   canSeeBooking,
   validateBookingOwnership,
 } from "~/utils/booking-authorization.server";
+import {
+  legacySourceLocationsBySlice,
+  loadLegacySourceLocations,
+} from "~/utils/booking-legacy-source-line.server";
 import { canAssignModelUnits } from "~/utils/booking-model-requests";
 import {
   BOOKING_WRITE_RULE_SELECT,
@@ -472,6 +480,17 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       .filter((ba) => ba.asset?.type === "QUANTITY_TRACKED")
       .map((ba) => ba.assetId);
 
+    /**
+     * The Location cell's source summaries are read only when some standalone
+     * pool slice is allocated by source (`AUTO` or `MANUAL`), so a booking
+     * whose slices are all `LEGACY` or kit-driven costs no extra query.
+     */
+    const hasSourcedPoolSlice = booking.bookingAssets.some(
+      (ba) =>
+        isStandalonePoolSlice(ba) &&
+        (ba.sourceAllocation === "AUTO" || ba.sourceAllocation === "MANUAL")
+    );
+
     // Execute all necessary queries in parallel. Asset + kit enrichment now
     // covers ALL booking assets/kits (not just the current page) so the
     // clientLoader can re-shape from cache without a server round-trip.
@@ -483,6 +502,8 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       rawKits,
       modelShortfalls,
       nextReservations,
+      sliceSourceSummaries,
+      legacySourceLocationsById,
       outOfServiceKitMembers,
     ] = await Promise.all([
       /**
@@ -700,6 +721,21 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
           })
         : NO_NEXT_RESERVATIONS,
 
+      /** Location cell sources per slice; see `hasSourcedPoolSlice`. */
+      hasSourcedPoolSlice
+        ? getSliceSourceSummaries({ organizationId, bookingId })
+        : new Map<string, SliceSourceSummary>(),
+
+      /**
+       * Names of the locations checked-out `LEGACY` pool slices left from,
+       * for their "from <Location>" line. Sends no query when the booking
+       * has no such slice.
+       */
+      loadLegacySourceLocations({
+        organizationId,
+        bookingAssets: booking.bookingAssets,
+      }),
+
       /**
        * The out-of-service members of the kits still to go out, slice or
        * not: `bookingFlags.hasOutOfServiceAssets` counts them, so
@@ -755,25 +791,39 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     );
 
     /**
-     * Where each checked-out pool slice's units left from, for the "from
-     * <Location>" line on its row. Shown only on standalone slices of pools
-     * at two or more placements: a pool at one location, or a kit's units,
-     * shows nothing new.
+     * Location cell sources for standalone pool slices, keyed by
+     * `bookingAssetId` (summaries read in the batch above, only when needed).
+     * Rows without an entry keep their primary location (see
+     * `selectPoolSourceCell`).
      */
-    const poolSliceAssetIds = booking.bookingAssets
-      .filter(
-        (ba) =>
-          ba.asset.type === AssetType.QUANTITY_TRACKED &&
-          isManualSourceSlice(ba)
-      )
-      .map((ba) => ba.assetId);
-    const [sourceLocationsById, multiPlacedPoolIds] = await Promise.all([
-      loadSliceSourceLocations({
-        organizationId,
-        locationIds: booking.bookingAssets.map((ba) => ba.sourceLocationId),
-      }),
-      loadMultiPlacedPoolIds({ organizationId, assetIds: poolSliceAssetIds }),
-    ]);
+    const poolSourcesBySlice: Record<string, PoolSourceCell> = {};
+    if (hasSourcedPoolSlice) {
+      for (const ba of booking.bookingAssets) {
+        const cell = selectPoolSourceCell({
+          summary: sliceSourceSummaries.get(ba.id),
+          isStandalonePoolSlice: isStandalonePoolSlice(ba),
+          // Any placement, kit-driven included: see `selectPoolSourceCell`.
+          hasPlacements:
+            (assetDetailsMap.get(ba.assetId)?.assetLocations.length ?? 0) > 0,
+        });
+        if (cell) poolSourcesBySlice[ba.id] = cell;
+      }
+    }
+
+    /**
+     * The "from <Location>" line per checked-out `LEGACY` pool slice of a
+     * pool at two or more manual placements, keyed by `bookingAssetId`. A
+     * slice whose Location cell shows its sources never gets it.
+     */
+    const sourceLocationsBySlice = legacySourceLocationsBySlice({
+      bookingAssets: booking.bookingAssets,
+      sourceLocationsById: legacySourceLocationsById,
+      manualPlacementCount: (assetId) =>
+        assetDetailsMap
+          .get(assetId)
+          ?.assetLocations.filter((al) => al.assetKitId === null).length ?? 0,
+      hasSourceCell: (bookingAssetId) => bookingAssetId in poolSourcesBySlice,
+    });
 
     const enrichedAssetsForView = booking.bookingAssets.map((ba) => {
       const detail = assetDetailsMap.get(ba.assetId);
@@ -848,6 +898,17 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         kitId: matchedAssetKit?.kitId ?? snapshotKit?.id ?? null,
         kit: matchedAssetKit?.kit ?? snapshotKit,
         location: getPrimaryLocation(base) ?? null,
+        /**
+         * The location names a pool row's Location cell shows in place of the
+         * primary location (its sources, "Unplaced" included), so the
+         * in-memory search finds the row by what it displays. Carried on
+         * `rawAssets`, so the clientLoader search sees it too.
+         */
+        searchLocationNames: (poolSourcesBySlice[ba.id]?.parts ?? [])
+          .filter(
+            (part) => part.kind === "LOCATION" || part.kind === "UNPLACED"
+          )
+          .map((part) => part.label),
         bookingAssetId: ba.id,
         bookedQuantity: ba.quantity ?? 1,
         isRemovedFromKit,
@@ -869,17 +930,6 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         fulfilsModelName: ba.bookingModelRequestId
           ? modelNameByRequestId.get(ba.bookingModelRequestId) ?? null
           : null,
-        /**
-         * The location this pool slice's units left from, recorded at
-         * check-out. `null` unless the slice is a standalone slice of a pool
-         * at two or more placements (see above). Derived here for the same
-         * reason as the markers above: the cached row projection does not
-         * carry `sourceLocationId`.
-         */
-        sourceLocation:
-          isManualSourceSlice(ba) && multiPlacedPoolIds.has(ba.assetId)
-            ? sourceLocationsById.get(ba.sourceLocationId) ?? null
-            : null,
       };
     });
 
@@ -967,6 +1017,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         assetKitId: ba.assetKitId ?? null,
         checkedOutAt: ba.checkedOutAt,
         checkedOutQuantity: ba.checkedOutQuantity,
+        sourceAllocation: ba.sourceAllocation,
       });
       bookingAssetRowsByAsset.set(ba.assetId, arr);
       assetStatusByAsset.set(ba.assetId, ba.asset.status);
@@ -1312,18 +1363,29 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     // Always use teamMembersForForm from getTeamMemberForForm - it handles all cases correctly
     const teamMembersForForm = teamMembersForFormData.teamMembers;
 
-    const checkoutSourceQuestions = (
-      [
-        BookingStatus.RESERVED,
-        BookingStatus.ONGOING,
-        BookingStatus.OVERDUE,
-      ] as BookingStatus[]
-    ).includes(booking.status)
-      ? await getCheckoutSourceQuestions({
-          organizationId,
-          bookingId: booking.id,
-        })
-      : [];
+    const [checkoutSourceQuestions, itemsLeftToCheckOut] = await Promise.all([
+      (
+        [
+          BookingStatus.RESERVED,
+          BookingStatus.ONGOING,
+          BookingStatus.OVERDUE,
+        ] as BookingStatus[]
+      ).includes(booking.status)
+        ? getCheckoutSourceQuestions({
+            organizationId,
+            bookingId: booking.id,
+            withPlannedSummary: true,
+          })
+        : Promise.resolve([]),
+      // Whether "Check out remaining" on an underway booking would send
+      // anything, by the same rule as the bookings list and the action.
+      isActiveBooking
+        ? getBookingIdsWithItemsToCheckOut({
+            bookingIds: [booking.id],
+            organizationId,
+          }).then((ids) => ids.has(booking.id))
+        : Promise.resolve(false),
+    ]);
 
     // Only a request still waiting for a decision needs the version.
     const requestVersion =
@@ -1420,6 +1482,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         lifecycleProgress,
         checkedOutAssetIds,
         remainingToCheckOutByAsset,
+        itemsLeftToCheckOut,
         /**
          * Pools on this booking that sit at two or more locations and have
          * not gone out yet: the check-out dialogs render one "From location"
@@ -1440,6 +1503,19 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
          * consumers can rely on the key.
          */
         availableUnitsByAsset,
+        /**
+         * Location cell sources per standalone pool slice, keyed by
+         * `bookingAssetId`; read by `list-asset-content.tsx`. Always
+         * serialised, empty `{}` when no slice shows its sources.
+         */
+        poolSourcesBySlice,
+        /**
+         * Where each checked-out `LEGACY` pool slice's units left from,
+         * keyed by `bookingAssetId`; read by `list-asset-content.tsx` for the
+         * "from <Location>" line. Always serialised, empty `{}` when no slice
+         * shows it.
+         */
+        sourceLocationsBySlice,
         partialCheckoutDetails,
         sliceAttribution,
         // Pivot-projected, view-ready raw assets + raw kits + shaping inputs

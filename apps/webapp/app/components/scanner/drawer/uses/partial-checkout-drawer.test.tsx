@@ -172,6 +172,8 @@ function makeLoaderData(
     statusByAssetId?: Record<string, AssetStatus>;
     /** Pools at two or more locations still to go out, see the loader. */
     checkoutSourceQuestions?: CheckoutSourceQuestion[];
+    /** Pools whose slice is short at its source, see the loader. */
+    shortSourceAssetIds?: string[];
   } = {}
 ) {
   const bookingAssets = assets.map((a) => ({
@@ -209,6 +211,7 @@ function makeLoaderData(
     remainingToCheckOutByAsset: overrides.remainingToCheckOutByAsset ?? {},
     checkoutSourceQuestions: overrides.checkoutSourceQuestions ?? [],
     kitsBookedElsewhere: [] as { id: string; assetIds: string[] }[],
+    shortSourceAssetIds: overrides.shortSourceAssetIds ?? ([] as string[]),
   };
 }
 
@@ -376,6 +379,7 @@ function makeLoaderDataFromExpected(
     remainingToCheckOutByAsset,
     checkoutSourceQuestions: [] as CheckoutSourceQuestion[],
     kitsBookedElsewhere: [] as { id: string; assetIds: string[] }[],
+    shortSourceAssetIds: [] as string[],
   };
 }
 
@@ -738,6 +742,32 @@ describe("PartialCheckoutDrawer", () => {
     ).toBeDisabled();
   });
 
+  it("blocks a scanned pool the loader reports short at its source", () => {
+    const sandbag: ScannedAssetFixture = {
+      id: "sandbag-id",
+      title: "Sandbag",
+      kind: "QUANTITY_TRACKED",
+      bookedQuantity: 4,
+      unitOfMeasure: "pcs",
+    };
+    useLoaderDataMock.mockReturnValue(
+      makeLoaderData([sandbag], {
+        remainingToCheckOutByAsset: { "sandbag-id": 4 },
+        shortSourceAssetIds: ["sandbag-id"],
+      })
+    );
+
+    const store = seedStore({ "qr-sandbag": scannedAsset(sandbag) });
+    renderDrawer(store);
+
+    expect(
+      screen.getByText(/short at its source location/i)
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Check out assets" })
+    ).toBeDisabled();
+  });
+
   /* ---- a scanned pool's quantity ----------------------------------- */
 
   /**
@@ -874,6 +904,52 @@ describe("PartialCheckoutDrawer", () => {
       expect(Number(input.max)).toBe(3);
       expect(postedCheckouts()).toEqual([
         { assetId: "sandbag-id", bookingAssetId: "ba-b", quantity: 3 },
+      ]);
+    });
+
+    it("caps each slice at what the loader says that slice has left, not a greedy split", () => {
+      // One pool on two slices: the kit's `ba-a` (sorts first) booked 3 and
+      // all 3 already out, the loose `ba-b` booked 2 and none out. The pool
+      // has 2 left, and they belong to `ba-b`. Splitting the asset's 2 in
+      // slice-id order would hand them to the exhausted kit slice, which the
+      // server refuses.
+      const loaderData = makeLoaderData([sandbag], {
+        remainingToCheckOutByAsset: { "sandbag-id": 2 },
+      });
+      const [slice] = loaderData.booking.bookingAssets;
+      loaderData.booking.bookingAssets = [
+        { ...slice, id: "ba-a", quantity: 3, assetKitId: "ak-1" },
+        { ...slice, id: "ba-b", quantity: 2, assetKitId: null },
+      ];
+      useLoaderDataMock.mockReturnValue(loaderData);
+      const expected = [
+        qtyExpected({
+          id: "sandbag-id",
+          bookingAssetId: "ba-a",
+          title: "Sandbag",
+          kitId: "kit-1",
+          booked: 3,
+          logged: 3,
+          remaining: 0,
+        }),
+        qtyExpected({
+          id: "sandbag-id",
+          bookingAssetId: "ba-b",
+          title: "Sandbag",
+          booked: 2,
+          remaining: 2,
+        }),
+      ];
+      renderDrawer(
+        seedStore({ "qr-sandbag": scannedAsset(sandbag) }, expected)
+      );
+
+      const input = screen.getByLabelText(
+        /check out quantity/i
+      ) as HTMLInputElement;
+      expect(Number(input.max)).toBe(2);
+      expect(postedCheckouts()).toEqual([
+        { assetId: "sandbag-id", bookingAssetId: "ba-b", quantity: 2 },
       ]);
     });
 

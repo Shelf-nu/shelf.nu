@@ -91,6 +91,7 @@ import {
 import type { AuditSchedulerData } from "./types";
 import { recordEvent, recordEvents } from "../activity-event/service.server";
 import { resolveAssetImage } from "../asset/image-resolution";
+import { unitsPlacedOnce } from "../asset/placed-units";
 import { getPrimaryLocation, isQuantityTracked } from "../asset/utils";
 import { TAG_WITH_COLOR_SELECT } from "../tag/constants";
 const label: ErrorLabel = "Audit";
@@ -464,10 +465,11 @@ type SnapshotForRow = (
  *
  * A scoped audit expects the units in its scope: placed at its locations
  * (`AssetLocation.quantity`), held in its kits (`AssetKit.quantity`) or held
- * by its person (`Custody.quantity`). Never more than the pool: manual and
+ * by its person (`Custody.quantity`). Never more than the pool. Manual and
  * kit-driven placements are separate views of the same units, each bounded by
- * `Asset.quantity` on its own, so their sum can exceed it. A pool with no units
- * in scope, and every pool of an unscoped audit, expects the whole pool (see
+ * `Asset.quantity` on its own, so a location audit counts the units both
+ * claim once (see `unitsPlacedOnce`). A pool with no units in scope, and
+ * every pool of an unscoped audit, expects the whole pool (see
  * `scopedExpectedUnits`). Individual assets get null.
  *
  * @param assets - the assets getting rows, with their type and stock
@@ -490,14 +492,43 @@ async function snapshotExpectedQuantities(
   if (!scope || pools.length === 0) return snapshots;
 
   const poolIds = { in: pools.map((asset) => asset.id) };
+  if (scope.kind === "locations") {
+    // Every placement of the pools, not only those in scope: how many units
+    // the two axes both claim depends on the totals.
+    const placements = await client.assetLocation.findMany({
+      where: { assetId: poolIds },
+      select: {
+        assetId: true,
+        locationId: true,
+        assetKitId: true,
+        quantity: true,
+      },
+    });
+    const placementsByPool = new Map<string, typeof placements>();
+    for (const placement of placements) {
+      const rows = placementsByPool.get(placement.assetId) ?? [];
+      rows.push(placement);
+      placementsByPool.set(placement.assetId, rows);
+    }
+    const locationIds = new Set(scope.locationIds);
+    for (const pool of pools) {
+      const poolUnits = pool.quantity ?? 0;
+      snapshots.set(
+        pool.id,
+        scopedExpectedUnits(
+          unitsPlacedOnce({
+            placements: placementsByPool.get(pool.id) ?? [],
+            pool: poolUnits,
+            locationIds,
+          }),
+          poolUnits
+        )
+      );
+    }
+    return snapshots;
+  }
   const sums =
-    scope.kind === "locations"
-      ? await client.assetLocation.groupBy({
-          by: ["assetId"],
-          where: { assetId: poolIds, locationId: { in: scope.locationIds } },
-          _sum: { quantity: true },
-        })
-      : scope.kind === "kits"
+    scope.kind === "kits"
       ? await client.assetKit.groupBy({
           by: ["assetId"],
           where: { assetId: poolIds, kitId: { in: scope.kitIds } },

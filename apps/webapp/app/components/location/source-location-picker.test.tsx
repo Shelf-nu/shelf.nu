@@ -55,3 +55,56 @@ describe("SourceLocationPicker list scrolling", () => {
     }
   );
 });
+
+describe("SourceLocationPicker disabled options", () => {
+  const options = [
+    { value: "loc-wh", label: "Demo Warehouse · 8 of 8 pcs available" },
+    {
+      value: "loc-st",
+      label: "Demo Studio · 2 of 5 pcs available, not enough for 10",
+      detail: "3 on a booking",
+      disabled: true,
+    },
+  ];
+
+  it("lists a disabled option with its reason but never picks it", () => {
+    const onChange = vi.fn();
+    render(
+      <SourceLocationPicker
+        id="source"
+        options={options}
+        value="loc-wh"
+        onChange={onChange}
+        listLabel="From location"
+        triggerAriaLabel="From location"
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "From location" }));
+
+    const studio = screen.getByRole("option", { name: /Demo Studio/ });
+    expect(studio).toHaveAttribute("aria-disabled", "true");
+    expect(studio).toHaveTextContent("3 on a booking");
+
+    fireEvent.click(studio);
+    fireEvent.keyDown(studio, { key: "Enter" });
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("still picks an enabled option", () => {
+    const onChange = vi.fn();
+    render(
+      <SourceLocationPicker
+        id="source"
+        options={options}
+        value="loc-st"
+        onChange={onChange}
+        listLabel="From location"
+        triggerAriaLabel="From location"
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "From location" }));
+    fireEvent.click(screen.getByRole("option", { name: /Demo Warehouse/ }));
+
+    expect(onChange).toHaveBeenCalledWith("loc-wh");
+  });
+});

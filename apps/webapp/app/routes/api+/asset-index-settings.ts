@@ -2,11 +2,11 @@ import { AssetIndexMode } from "@prisma/client";
 import { data, redirect, type ActionFunctionArgs } from "react-router";
 import { z } from "zod";
 import { db } from "~/database/db.server";
-import type {
-  Column,
-  ColumnLabelKey,
+import type { ColumnLabelKey } from "~/modules/asset-index-settings/helpers";
+import {
+  generateColumnsSchema,
+  withCustomFieldTypes,
 } from "~/modules/asset-index-settings/helpers";
-import { generateColumnsSchema } from "~/modules/asset-index-settings/helpers";
 import {
   changeMode,
   updateColumns,
@@ -88,13 +88,16 @@ export async function action({ context, request }: ActionFunctionArgs) {
           shouldBeCaptured: false,
         });
 
-        // Ensure the parsed columns match the Column type
-        const typedColumns: Column[] = parsedData.columns.map((column) => ({
-          name: column.name as ColumnLabelKey,
-          visible: column.visible,
-          position: column.position,
-          cfType: column.cfType,
-        }));
+        // The submitted `cfType` is not used: each column's type comes from
+        // the workspace's custom fields.
+        const typedColumns = withCustomFieldTypes(
+          parsedData.columns.map((column) => ({
+            name: column.name as ColumnLabelKey,
+            visible: column.visible,
+            position: column.position,
+          })),
+          customFields
+        );
 
         await updateColumns({
           userId,

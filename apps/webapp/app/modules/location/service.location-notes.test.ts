@@ -54,6 +54,11 @@ const dbMocks = vi.hoisted(() => ({
   custody: {
     findMany: vi.fn().mockResolvedValue([]),
   },
+  // why: the same re-home reads booking slices with units out from each
+  // source; no booking holds units in these tests.
+  bookingAsset: {
+    findMany: vi.fn().mockResolvedValue([]),
+  },
   // why: the asset-move lines of the location activity log are written in
   // one batch; the rows handed over are the output under test.
   locationNote: {
@@ -76,6 +81,7 @@ const dbMocks = vi.hoisted(() => ({
       kit: dbMocks.kit,
       user: dbMocks.user,
       custody: dbMocks.custody,
+      bookingAsset: dbMocks.bookingAsset,
     };
     return cb(txClient);
   }),
@@ -827,6 +833,46 @@ describe("location service activity logging", () => {
       });
       // No createMany because the asset is already at this location.
       expect(dbMocks.assetLocation.createMany).not.toHaveBeenCalled();
+    });
+
+    it("leaves an INDIVIDUAL asset's row at 1 when a higher quantity is submitted for it", async () => {
+      // A camera already at loc-1. The request carries a quantity of 50
+      // for it; one item is one unit, so the row is not rewritten.
+      dbMocks.location.findUniqueOrThrow.mockResolvedValueOnce({
+        id: "loc-1",
+        organizationId: "org-1",
+        address: null,
+        latitude: null,
+        longitude: null,
+        assetLocations: [{ assetId: "camera", quantity: 1 }],
+        kits: [],
+      });
+      dbMocks.asset.findMany.mockResolvedValueOnce([
+        modifiedAssetRow({
+          id: "camera",
+          type: "INDIVIDUAL",
+          quantity: 1,
+          assetLocations: [
+            {
+              locationId: "loc-1",
+              quantity: 1,
+              location: { id: "loc-1", name: "Office" },
+            },
+          ],
+        }),
+      ]);
+
+      await updateLocationAssets({
+        assetIds: ["camera"],
+        organizationId: "org-1",
+        locationId: "loc-1",
+        userId: "user-1",
+        request: new Request("https://example.com"),
+        removedAssetIds: [],
+        assetQuantities: { camera: 50 },
+      });
+
+      expect(dbMocks.assetLocation.updateMany).not.toHaveBeenCalled();
     });
   });
 

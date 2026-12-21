@@ -391,7 +391,10 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         const { kit, detachmentImpact, slice } = await lockOrderedTransaction(
           async (tx) => {
             const assetKitRows = await tx.assetKit.findMany({
-              where: { kitId, assetId },
+              // `kitId` comes from the URL: scoped to the workspace, so a
+              // foreign kit id reads nothing and the helpers below touch
+              // nothing.
+              where: { kitId, assetId, organizationId },
               // type + unitOfMeasure label the qty-tracked unit count in
               // the membership-remove note ("removed 50 units from …");
               // quantity is the per-row AssetKit.quantity actually being
@@ -452,12 +455,17 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
               throw new LockSetChangedError();
             }
             const impact = await fetchAssetKitDetachmentImpact(tx, assetKitIds);
-            await mergeStandaloneCollisionsForKitDetachment(tx, assetKitIds);
+            await mergeStandaloneCollisionsForKitDetachment(
+              tx,
+              assetKitIds,
+              organizationId
+            );
             // `AssetLocation.assetKit` is `onDelete: Cascade`, so the
-            // `assetKits: { deleteMany }` below would take the kit-driven
-            // placement with it and silently unplace the asset. Every sibling
-            // detach path already converts those rows to manual placements
-            // first; this one was missing the call.
+            // `assetKits: { deleteMany }` below takes the kit-driven placement
+            // with it. An INDIVIDUAL member keeps its placement: this call
+            // converts its kit-driven row to a manual placement first. A
+            // QUANTITY_TRACKED member's kit-driven row goes by the cascade, and
+            // those units become unplaced.
             await preserveKitDrivenPlacements(tx, assetKitIds);
 
             const updatedKit = await tx.kit.update({

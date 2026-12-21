@@ -876,10 +876,12 @@ describe("assetDistributionReport — quantity-aware bucket values", () => {
         categoryId: null,
         status: "AVAILABLE",
         valuation: 5,
+        type: "QUANTITY_TRACKED",
         quantity: 10,
         assetLocations: [
           {
             quantity: 6,
+            assetKitId: null,
             location: { id: "loc-1", name: "Warehouse" },
           },
         ],
@@ -918,10 +920,19 @@ describe("assetDistributionReport — quantity-aware bucket values", () => {
         status: "AVAILABLE",
         outOfServiceAt: null,
         valuation: 1.5,
+        type: "QUANTITY_TRACKED",
         quantity: 100,
         assetLocations: [
-          { quantity: 100, location: { id: "loc-1", name: "Warehouse" } },
-          { quantity: 50, location: { id: "loc-1", name: "Warehouse" } },
+          {
+            quantity: 100,
+            assetKitId: null,
+            location: { id: "loc-1", name: "Warehouse" },
+          },
+          {
+            quantity: 50,
+            assetKitId: "ak-1",
+            location: { id: "loc-1", name: "Warehouse" },
+          },
         ],
       },
     ];
@@ -941,6 +952,90 @@ describe("assetDistributionReport — quantity-aware bucket values", () => {
     );
     expect(warehouse?.totalValue).toBe(150);
     expect(warehouse?.assetCount).toBe(1);
+  });
+
+  it("counts a kit's units once at its location when hand placements elsewhere claim the rest", async () => {
+    // 10 filters at $3: Warehouse 8 and Van 2 by hand, a 2-unit kit at Van.
+    // All 10 are placed by hand, so the kit's 2 are the 2 at Van: Van is
+    // worth 2 units, not 4, and the two locations add up to the stock.
+    const assets: DistributionAsset[] = [
+      {
+        id: "a-filters",
+        categoryId: null,
+        assetModelId: null,
+        status: "AVAILABLE",
+        outOfServiceAt: null,
+        valuation: 3,
+        type: "QUANTITY_TRACKED",
+        quantity: 10,
+        assetLocations: [
+          {
+            quantity: 8,
+            assetKitId: null,
+            location: { id: "loc-wh", name: "Warehouse" },
+          },
+          {
+            quantity: 2,
+            assetKitId: null,
+            location: { id: "loc-van", name: "Van" },
+          },
+          {
+            quantity: 2,
+            assetKitId: "ak-1",
+            location: { id: "loc-van", name: "Van" },
+          },
+        ],
+      },
+    ];
+    vi.mocked(db.asset.findMany).mockResolvedValue(
+      assets as unknown as Awaited<ReturnType<typeof db.asset.findMany>>
+    );
+
+    const result = await assetDistributionReport({
+      organizationId: "org-1",
+      currency: "USD",
+    });
+
+    const byLocation = result.distributionBreakdown!.byLocation;
+    expect(byLocation.find((b) => b.id === "loc-van")?.totalValue).toBe(6);
+    expect(byLocation.find((b) => b.id === "loc-wh")?.totalValue).toBe(24);
+  });
+
+  it("values a pool with no quantity recorded at the units placed, as the location page does", async () => {
+    // 20 units at $5 placed at Van on a pool whose quantity is empty: there
+    // is no stock to cap against, and it is not a single item either.
+    const assets: DistributionAsset[] = [
+      {
+        id: "a-no-quantity",
+        categoryId: null,
+        assetModelId: null,
+        status: "AVAILABLE",
+        outOfServiceAt: null,
+        valuation: 5,
+        type: "QUANTITY_TRACKED",
+        quantity: null,
+        assetLocations: [
+          {
+            quantity: 20,
+            assetKitId: null,
+            location: { id: "loc-van", name: "Van" },
+          },
+        ],
+      },
+    ];
+    vi.mocked(db.asset.findMany).mockResolvedValue(
+      assets as unknown as Awaited<ReturnType<typeof db.asset.findMany>>
+    );
+
+    const result = await assetDistributionReport({
+      organizationId: "org-1",
+      currency: "USD",
+    });
+
+    expect(
+      result.distributionBreakdown!.byLocation.find((b) => b.id === "loc-van")
+        ?.totalValue
+    ).toBe(100);
   });
 
   it("reads the asset table once for all four breakdowns", async () => {
