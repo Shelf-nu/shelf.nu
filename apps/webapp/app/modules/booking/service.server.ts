@@ -7288,15 +7288,33 @@ async function reconcilePoolPlacementDrop({
     context,
     additionalData: { assetId, bookingId },
   });
+  // Each membership's reduction is shared by its events in order: two events
+  // of one kit slice must not each claim the whole of it.
   const kitReductions = kitPlacementReductions(reconcile);
-  return drop.events.flatMap((event) =>
-    checkinStockEvents({
-      ...event,
-      kitPlacement: event.slice?.assetKitId
-        ? kitReductions.get(event.slice.assetKitId)
-        : undefined,
-    })
+  const kitUnitsLeft = new Map(
+    [...kitReductions].map(([assetKitId, reduction]) => [
+      assetKitId,
+      reduction.units,
+    ])
   );
+  return drop.events.flatMap((event) => {
+    const assetKitId = event.slice?.assetKitId;
+    const reduction = assetKitId ? kitReductions.get(assetKitId) : undefined;
+    if (!assetKitId || !reduction) {
+      return checkinStockEvents({ ...event, kitPlacement: undefined });
+    }
+    const destroyed =
+      (event.disposition.consumed ?? 0) +
+      (event.disposition.lost ?? 0) +
+      (event.disposition.damaged ?? 0);
+    const units = Math.min(destroyed, kitUnitsLeft.get(assetKitId) ?? 0);
+    kitUnitsLeft.set(assetKitId, (kitUnitsLeft.get(assetKitId) ?? 0) - units);
+    return checkinStockEvents({
+      ...event,
+      kitPlacement:
+        units > 0 ? { locationId: reduction.locationId, units } : undefined,
+    });
+  });
 }
 
 /**

@@ -28747,6 +28747,52 @@ describe("partialCheckinBooking: units destroyed out of a kit slice leave the ki
       ]);
     });
 
+    it("a partial check-in shares a kit's placement reduction between two dispositions on its slice", async () => {
+      expect.assertions(5);
+
+      // Pool 10: Warehouse 5 and Van 3 by hand, a 4-unit kit at Van; 2 of
+      // the hand units are the kit's. A named and an untagged disposition
+      // each use up 2 of the kit's units: Van loses 2, so one event's units
+      // come off Van and the other's are unplaced.
+      arrange([poolSlice("ba-kit", "kit-a", 4), fillerSlice]);
+      const placements = installStatefulPlacements([
+        { id: "al-warehouse", locationId: "loc-warehouse", quantity: 5 },
+        { id: "al-van", locationId: "loc-van", quantity: 3 },
+        {
+          id: "al-kit-van",
+          locationId: "loc-van",
+          quantity: 4,
+          assetKitId: "ak-kit-a",
+        },
+      ]);
+
+      await partialCheckinBooking(
+        params([
+          { assetId: "asset-pool", bookingAssetId: "ba-kit", consumed: 2 },
+          { assetId: "asset-pool", consumed: 2 },
+        ])
+      );
+
+      expect(handPlacements(placements)).toEqual({
+        "loc-warehouse": 5,
+        "loc-van": 1,
+      });
+      expectOneLedgerWrite([
+        {
+          category: "CONSUME",
+          change: -2,
+          locationId: "loc-van",
+          bookingAssetId: "ba-kit",
+        },
+        {
+          category: "CONSUME",
+          change: -2,
+          locationId: null,
+          bookingAssetId: "ba-kit",
+        },
+      ]);
+    });
+
     it("a partial check-in that names no slice takes each kit share off the hand placement at its own kit's location", async () => {
       expect.assertions(5);
 
