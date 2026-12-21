@@ -3,7 +3,10 @@
  * clear controls. Used by the batch scan modes and the booking scan modes.
  *
  * A row can carry a quantity (quantity-tracked assets in the custody modes):
- * it then shows a "n / max" chip that opens the caller's quantity sheet. A row
+ * it then shows a "n / max" chip that opens the caller's quantity sheet. In the
+ * flows that move a whole row at once (check-out, check-in, release) the chip
+ * reads "n of max" with an "All" button that fills the row, and the header
+ * offers "Count all" for every row below full. A row
  * the last submit refused shows the server's reason under its title.
  *
  * Tapping the header collapses the list so the camera is free again during a
@@ -49,6 +52,7 @@ import {
   formatStatus,
 } from "@/lib/constants";
 import { formatQuantity } from "@/lib/quantity-format";
+import { rowsBelowFull } from "@/lib/scan-count";
 import { useTheme } from "@/lib/theme-context";
 import { BatchBlockers } from "./batch-blockers";
 
@@ -70,7 +74,13 @@ type ScannedItem = {
    * Quantity rows only: the units this row will move, out of `max`. When set,
    * the row shows a chip that calls `onEditQuantity`.
    */
-  quantity?: { value: number; max: number; unitOfMeasure: string | null };
+  quantity?: {
+    value: number;
+    max: number;
+    unitOfMeasure: string | null;
+    /** The row can be filled to `max` in one tap ("All", "Count all"). */
+    fillable?: boolean;
+  };
   /** Why the last submit did not move this row, shown under its title. */
   error?: string;
 };
@@ -100,6 +110,10 @@ type BatchDrawerProps = {
   onResolveAllBlockers?: () => void;
   /** Opens the quantity sheet for a row, by its key field. */
   onEditQuantity?: (id: string) => void;
+  /** Fills one fillable row to its full amount, by its key field. */
+  onFillQuantity?: (id: string) => void;
+  /** Fills every fillable row to its full amount. */
+  onFillAll?: () => void;
 };
 
 /**
@@ -121,6 +135,8 @@ export function BatchDrawer({
   onResolveBlocker,
   onResolveAllBlockers,
   onEditQuantity,
+  onFillQuantity,
+  onFillAll,
 }: BatchDrawerProps) {
   const styles = useStyles();
   const { colors } = useTheme();
@@ -132,6 +148,10 @@ export function BatchDrawer({
     keyField,
     title,
     collapsed
+  );
+  /** Fillable rows that still count less than their full amount. */
+  const belowFull = rowsBelowFull(
+    items.map((item) => (item.quantity?.fillable ? item.quantity : null))
   );
   const toggleCollapsed = () => {
     if (collapsed) clearFlash();
@@ -175,13 +195,30 @@ export function BatchDrawer({
             {flashTitle ?? title}
           </Text>
         </View>
-        <TouchableOpacity
-          onPress={onClear}
-          accessibilityLabel="Clear all scanned items"
-          accessibilityRole="button"
-        >
-          <Text style={styles.drawerClear}>Clear all</Text>
-        </TouchableOpacity>
+        <View style={styles.drawerHeaderActions}>
+          {onFillAll && belowFull > 0 ? (
+            <TouchableOpacity
+              testID="batch-count-all"
+              onPress={onFillAll}
+              disabled={isSubmitting}
+              hitSlop={hitSlop.md}
+              accessibilityRole="button"
+              accessibilityState={{ disabled: isSubmitting }}
+              accessibilityLabel={`Count all units of ${belowFull} item${
+                belowFull === 1 ? "" : "s"
+              }`}
+            >
+              <Text style={styles.drawerCountAll}>Count all</Text>
+            </TouchableOpacity>
+          ) : null}
+          <TouchableOpacity
+            onPress={onClear}
+            accessibilityLabel="Clear all scanned items"
+            accessibilityRole="button"
+          >
+            <Text style={styles.drawerClear}>Clear all</Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       {/* Item list, unmounted while collapsed */}
@@ -260,9 +297,29 @@ export function BatchDrawer({
                     {item.quantity.value}
                   </Text>
                   <Text style={styles.quantityChipMax}>
-                    {`/ ${maxLabel(item.quantity)}`}
+                    {item.quantity.fillable
+                      ? `of ${maxLabel(item.quantity)}`
+                      : `/ ${maxLabel(item.quantity)}`}
                   </Text>
                   <Ionicons name="pencil" size={12} color={colors.muted} />
+                </TouchableOpacity>
+              ) : null}
+              {item.quantity?.fillable &&
+              item.quantity.value < item.quantity.max &&
+              onFillQuantity ? (
+                <TouchableOpacity
+                  testID={`batch-fill-${item[keyField]}`}
+                  style={styles.fillButton}
+                  onPress={() => onFillQuantity(item[keyField])}
+                  disabled={isSubmitting}
+                  hitSlop={hitSlop.md}
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: isSubmitting }}
+                  accessibilityLabel={`All ${maxLabel(item.quantity)} of ${
+                    item.title
+                  }`}
+                >
+                  <Text style={styles.fillButtonText}>All</Text>
                 </TouchableOpacity>
               ) : null}
               <TouchableOpacity
@@ -423,6 +480,29 @@ const useStyles = createStyles((colors, shadows) => ({
     fontSize: fontSize.sm,
     color: colors.error,
     fontWeight: "600",
+  },
+  drawerHeaderActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.lg,
+  },
+  drawerCountAll: {
+    fontSize: fontSize.sm,
+    color: colors.primaryText,
+    fontWeight: "600",
+  },
+  fillButton: {
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 6,
+    borderRadius: borderRadius.md,
+    borderWidth: 1,
+    borderColor: colors.primary,
+    backgroundColor: colors.primaryBg,
+  },
+  fillButtonText: {
+    fontSize: fontSize.sm,
+    fontWeight: "600",
+    color: colors.primaryText,
   },
   blockersScroll: {
     flexGrow: 0,

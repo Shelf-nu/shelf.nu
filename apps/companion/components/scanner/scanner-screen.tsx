@@ -124,8 +124,14 @@ import {
 } from "@/lib/custody-scan-quantities";
 import { formatQuantity } from "@/lib/quantity-format";
 import {
+  allCountedMessage,
   countAfterScan,
+  fillToFull,
   countedScanMessage,
+  partialCountLines,
+  withPartialLines,
+  type CountedRowSummary,
+  type FillableCountMode,
   createCameraPresenceGate,
   NOT_IN_WORKSPACE_MESSAGE,
   scanLimitMessage,
@@ -523,23 +529,85 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   const hardwareQueueRef = useRef<HardwareScanQueue | null>(null);
   /** True from a post-send refresh until its booking is applied. */
   const bookingRefreshPendingRef = useRef(false);
+  /**
+   * Set when the post-send refresh itself has applied its booking. Only then
+   * may the hold lift: another booking read (the screen's first one, a
+   * check-out's fresh read) landing during the hold carries an older booking.
+   */
+  const postSendBookingAppliedRef = useRef(false);
+  /** Shows "Refreshing booking..." while that refresh runs. */
+  const [refreshingBooking, setRefreshingBooking] = useState(false);
+  /** False once the scanner has unmounted, for continuations that outlive it. */
+  const scannerMountedRef = useRef(true);
+  useEffect(
+    () => () => {
+      scannerMountedRef.current = false;
+    },
+    []
+  );
   const leaveAfterSubmit = () => {
     const queue = hardwareQueueRef.current;
     if (queue && queue.backlog() > 0) {
-      bookingRefreshPendingRef.current = true;
-      void fetchBookingCtx().then((applied) => {
-        if (applied) return;
-        bookingRefreshPendingRef.current = false;
-        queue.clear();
-        Alert.alert(
-          "Could not refresh the booking",
-          "Scans made while it was being sent were not added. Scan them again."
-        );
-      });
+      refreshAfterSend();
       return;
     }
     bookingLeaveRef.current = BOOKING_SCAN_SENT;
     returnToBooking(navigation);
+
+    /**
+     * Reads the booking again with scanner input and submits held, and lets
+     * the waiting codes run once it is applied (the effect on `bookingCtx`
+     * releases the hold). If the read fails the operator retries or goes
+     * back: the scanner never stays open on the booking from before the send.
+     */
+    function refreshAfterSend() {
+      bookingRefreshPendingRef.current = true;
+      postSendBookingAppliedRef.current = false;
+      setRefreshingBooking(true);
+      const originOrgId = activeOrgIdRef.current;
+      void fetchBookingCtx().then((applied) => {
+        // The scanner closed meanwhile: its queue is gone and a message would
+        // land on another screen.
+        if (!scannerMountedRef.current) return;
+        setRefreshingBooking(false);
+        if (applied) {
+          postSendBookingAppliedRef.current = true;
+          return;
+        }
+        // A workspace switch already emptied the queue and the list; the new
+        // workspace's scanning must not stay held.
+        if (activeOrgIdRef.current !== originOrgId) {
+          bookingRefreshPendingRef.current = false;
+          return;
+        }
+        const unsent = bookingLeaveRef.current.itemCount;
+        Alert.alert(
+          "Could not refresh the booking",
+          `Scans made during the send are waiting and run once it refreshes. Going back discards them${
+            unsent > 0
+              ? ` and the ${unsent} item${
+                  unsent === 1 ? "" : "s"
+                } scanned since`
+              : ""
+          }.`,
+          [
+            {
+              text: "Back to booking",
+              style: "destructive",
+              onPress: () => {
+                bookingLeaveRef.current = BOOKING_SCAN_SENT;
+                returnToBooking(navigation);
+              },
+            },
+            { text: "Try again", onPress: refreshAfterSend },
+          ],
+          // Android: Back or a tap outside must not close it without a
+          // choice, or scanner input would stay held (also React Native's
+          // default; stated so it cannot change unnoticed).
+          { cancelable: false }
+        );
+      });
+    }
   };
   /**
    * The booking list row (by targetId) whose count pad is open, or null. It
@@ -910,11 +978,16 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   /**
    * Shows what one more scan of a counted row did: its new count with the
    * +1, or the limit it has reached. The caller updates the row.
+   *
+   * @param fillable - The row is counted toward a full amount (check-out,
+   *   check-in, release): at it, the card says "All N counted" rather than
+   *   naming a limit.
    */
   const showCountStep = (
     title: string,
     step: ScanCountStep,
-    unitOfMeasure: string | null | undefined
+    unitOfMeasure: string | null | undefined,
+    fillable = false
   ) => {
     if (step.kind === "counted") {
       const message = countedScanMessage(step.value, unitOfMeasure);
@@ -926,7 +999,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       expireResult(1200);
       return;
     }
-    const message = scanLimitMessage(step.max, unitOfMeasure);
+    const message = fillable
+      ? allCountedMessage(step.max, unitOfMeasure)
+      : scanLimitMessage(step.max, unitOfMeasure);
     flashFrame("duplicate");
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
     announce(`${title}, ${message}`);
@@ -983,7 +1058,12 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       );
       setRowQuantity(row.qrId, step.value);
     }
-    showCountStep(row.title, step, facts.unitOfMeasure);
+    showCountStep(
+      row.title,
+      step,
+      facts.unitOfMeasure,
+      mode === "release_custody"
+    );
   };
 
   /**
@@ -1031,8 +1111,116 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       );
       setBookingRowCount(row.targetId, step.value);
     }
-    showCountStep(row.title, step, row.unitOfMeasure);
+    showCountStep(row.title, step, row.unitOfMeasure, !isBookingQuantityMode);
   };
+
+  /**
+   * The flow whose counted rows can be filled to their full amount in one
+   * tap, or null: check-out and check-in on the booking scanner, release on
+   * the Scan tab. Assign, booking add and the audit count scans only.
+   */
+  const fillableMode: FillableCountMode | null = isBookingCheckoutMode
+    ? "checkout"
+    : isBookingCheckinMode
+    ? "checkin"
+    : !isBookingMode && action === "release_custody"
+    ? "release"
+    : null;
+
+  /**
+   * Fills counted rows to their full amount: the rows named by key, or all
+   * of them. Booking rows are keyed by targetId, custody rows by qrId.
+   *
+   * @param key - One row's key; omitted for every row.
+   */
+  const fillRows = (key?: string) => {
+    if (fillableMode === "release") {
+      const next = fillToFull(
+        latestScannedItemsRef.current,
+        (item) =>
+          item.quantityFacts
+            ? unitsFor("release_custody", item.quantityFacts)
+            : null,
+        (item, value) => ({
+          ...item,
+          chosenQuantity: value,
+          submitError: undefined,
+        }),
+        key === undefined ? undefined : (item) => item.qrId === key
+      );
+      latestScannedItemsRef.current = next;
+      setScannedItems(next);
+      return;
+    }
+    if (fillableMode === "checkout" || fillableMode === "checkin") {
+      const next = fillToFull(
+        latestBookingItemsRef.current,
+        (item) =>
+          item.scanCount === undefined
+            ? null
+            : item.scanCountMax ?? item.scanCount,
+        (item, value) => ({
+          ...item,
+          scanCount: value,
+          submitError: undefined,
+        }),
+        key === undefined ? undefined : (item) => item.targetId === key
+      );
+      latestBookingItemsRef.current = next;
+      setBookingCheckinItems(next);
+    }
+  };
+
+  /**
+   * The counted rows of the list being confirmed, for the lines that name a
+   * row sent below its full amount.
+   */
+  const countedRowSummaries = (): CountedRowSummary[] => {
+    if (fillableMode === "release") {
+      return latestScannedItemsRef.current.flatMap((item) =>
+        item.quantityFacts
+          ? [
+              {
+                title: item.title,
+                value: chosenQuantity(
+                  "release_custody",
+                  item.quantityFacts,
+                  item.chosenQuantity
+                ),
+                max: unitsFor("release_custody", item.quantityFacts),
+                unitOfMeasure: item.quantityFacts.unitOfMeasure,
+              },
+            ]
+          : []
+      );
+    }
+    return latestBookingItemsRef.current.flatMap((item) =>
+      item.scanCount !== undefined
+        ? [
+            {
+              title: item.title,
+              value: item.scanCount,
+              max: item.scanCountMax ?? item.scanCount,
+              unitOfMeasure: item.unitOfMeasure,
+            },
+          ]
+        : []
+    );
+  };
+
+  /**
+   * A confirm message with a line for each counted row sent below its full
+   * amount ("Checking out 3 of 12 ...; 9 stay on the booking.").
+   *
+   * @param message - The confirm's own message.
+   */
+  const withCountedRowLines = (message: string) =>
+    fillableMode
+      ? withPartialLines(
+          message,
+          partialCountLines(fillableMode, countedRowSummaries())
+        )
+      : message;
 
   /**
    * Claim an unclaimed QR into the current workspace, then continue into the
@@ -2540,6 +2728,14 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    * @returns True when the submit must not start.
    */
   const refuseWhileScanning = () => {
+    if (bookingRefreshPendingRef.current) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+      Alert.alert(
+        "Refreshing booking",
+        "Wait for the booking to refresh, then try again."
+      );
+      return true;
+    }
     // A quantity row's availability lookup holds the scan lock too.
     if (!isProcessingRef.current) return false;
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
@@ -2559,6 +2755,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   // A post-send refresh is applied once this commit has the new booking (and
   // the queue's scan handler with it): codes waiting for it may run now.
   useEffect(() => {
+    if (!postSendBookingAppliedRef.current) return;
+    postSendBookingAppliedRef.current = false;
     bookingRefreshPendingRef.current = false;
   }, [bookingCtx]);
 
@@ -2614,7 +2812,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         isSelfService: takesCustodyForSelfOnly,
       };
       const confirm = describeCustodyConfirm("release_custody", plan, audience);
-      Alert.alert(confirm.title, confirm.message, [
+      Alert.alert(confirm.title, withCountedRowLines(confirm.message), [
         { text: "Cancel", style: "cancel" },
         {
           text: confirm.confirmLabel,
@@ -3399,11 +3597,13 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     const batch = bookingBatchCounts;
     Alert.alert(
       "Check In Assets",
-      describeBatchConfirm({
-        direction: "checkin",
-        counts: batch,
-        bookingName,
-      }),
+      withCountedRowLines(
+        describeBatchConfirm({
+          direction: "checkin",
+          counts: batch,
+          bookingName,
+        })
+      ),
       [
         { text: "Cancel", style: "cancel" },
         {
@@ -3711,20 +3911,26 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     };
 
     if (unassignedConfirm) {
-      Alert.alert(unassignedConfirm.title, unassignedConfirm.message, [
-        { text: "Cancel", style: "cancel" },
-        { text: unassignedConfirm.confirmLabel, onPress: send },
-      ]);
+      Alert.alert(
+        unassignedConfirm.title,
+        withCountedRowLines(unassignedConfirm.message),
+        [
+          { text: "Cancel", style: "cancel" },
+          { text: unassignedConfirm.confirmLabel, onPress: send },
+        ]
+      );
       return;
     }
 
     Alert.alert(
       "Check Out Assets",
-      describeBatchConfirm({
-        direction: "checkout",
-        counts: batch,
-        bookingName,
-      }),
+      withCountedRowLines(
+        describeBatchConfirm({
+          direction: "checkout",
+          counts: batch,
+          bookingName,
+        })
+      ),
       [
         { text: "Cancel", style: "cancel" },
         { text: "Check Out", onPress: send },
@@ -3843,6 +4049,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               value: chosenQuantity(custodyMode, facts, item.chosenQuantity),
               max: cap,
               unitOfMeasure: facts.unitOfMeasure,
+              // A release usually gives everything back: "All" is one tap.
+              fillable: custodyMode === "release_custody",
             }
           : undefined,
       error: item.submitError,
@@ -3872,6 +4080,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             value: item.scanCount,
             max: item.scanCountMax ?? item.scanCount,
             unitOfMeasure: item.unitOfMeasure ?? null,
+            // Check-out and check-in rows fill to their full amount in a tap.
+            fillable: true,
           }
         : undefined,
     error: item.submitError,
@@ -3903,7 +4113,12 @@ function ScannerContent({ booking }: ScannerScreenProps) {
 
   /** The lookup spinner or the result card; null while idle. */
   const scanStatus =
-    isProcessing && !scanResult ? (
+    refreshingBooking && !scanResult ? (
+      <View style={styles.statusRow}>
+        <ActivityIndicator size="small" color="#fff" />
+        <Text style={styles.instructionText}>Refreshing booking...</Text>
+      </View>
+    ) : isProcessing && !scanResult ? (
       <View style={styles.statusRow}>
         <ActivityIndicator size="small" color="#fff" />
         <Text style={styles.instructionText}>Looking up asset...</Text>
@@ -4403,6 +4618,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               onResolveBlocker={resolveBlocker}
               onResolveAllBlockers={resolveAllBlockers}
               onEditQuantity={setQuantityEditQrId}
+              onFillQuantity={fillableMode ? fillRows : undefined}
+              onFillAll={fillableMode ? () => fillRows() : undefined}
             />
           )}
 
@@ -4414,6 +4631,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               onEditQuantity={
                 isBookingFulfilMode ? undefined : editBookingItemCount
               }
+              onFillQuantity={fillableMode ? fillRows : undefined}
+              onFillAll={fillableMode ? () => fillRows() : undefined}
               title={
                 isBookingFulfilMode
                   ? `${bookingCheckinItems.length} unit${
