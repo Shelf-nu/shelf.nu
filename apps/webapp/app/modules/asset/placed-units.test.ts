@@ -150,6 +150,35 @@ describe("unitsPlacedOnce", () => {
     ).toBe(8);
   });
 
+  it("spends the overlap in location id order, whatever order the rows come in", () => {
+    // Pool 8: A holds 4 by hand and a 2-unit kit, B 1 by hand and a 5-unit
+    // kit. 12 claims, 4 claimed twice. A (first by id) takes 2 of the
+    // overlap, B the 1 its hand unit allows; rows arrive with B first.
+    const placements = [
+      manual("b", 1),
+      kit("b", 5),
+      manual("a", 4),
+      kit("a", 2),
+    ];
+    const count = (id: string) =>
+      unitsPlacedOnce({ placements, pool: 8, locationIds: new Set([id]) });
+
+    expect(count("a")).toBe(4);
+    expect(count("b")).toBe(5);
+  });
+
+  it("counts a kit with no hand placement at its location apart from hand placements that cover the pool", () => {
+    // Pool 10: 10 by hand at A, a 2-unit kit at B. The separate counts do not
+    // add up: A 10, B 2, both together capped at the pool.
+    const placements = [manual("a", 10), kit("b", 2)];
+    const count = (ids: string[]) =>
+      unitsPlacedOnce({ placements, pool: 10, locationIds: new Set(ids) });
+
+    expect(count(["a"])).toBe(10);
+    expect(count(["b"])).toBe(2);
+    expect(count(["a", "b"])).toBe(10);
+  });
+
   it("keeps hand placements over the pool beside a kit at the same location", () => {
     // Pool 10: 12 by hand at Van and a 2-unit kit there. The kit's units are
     // among the 12; the over-placed 12 stays for the warning.

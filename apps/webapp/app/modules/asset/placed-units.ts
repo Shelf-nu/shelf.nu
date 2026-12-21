@@ -46,11 +46,15 @@ export type PlacedUnitsInput = {
  * from.
  *
  * The overlap is spent once over every location of the pool, in location id
- * order, before the counted locations are picked. Counts of separate
- * locations then add up to the count of those locations together, so audits
- * of each location expect every placed unit between them. Nothing records
- * which location's shared units are the overlap; the order keeps the choice
- * the same on every read.
+ * order, before the counted locations are picked. Nothing records which
+ * location's shared units are the overlap; the order keeps the choice the
+ * same on every read. Counts of separate locations add up to the count of
+ * those locations together whenever the overlap can be spent where both kinds
+ * of units sit. When it cannot (a kit at a location with no hand placement
+ * while the hand placements elsewhere already cover the pool, or more overlap
+ * than shared units), each location still counts its own units and only the
+ * count of several together is capped at the pool: 10 by hand at A and a kit
+ * of 2 at B count 10 at A, 2 at B, and 10 together.
  *
  * The result never exceeds the pool, except when the manual placements
  * alone exceed it, which callers show as over-placed.

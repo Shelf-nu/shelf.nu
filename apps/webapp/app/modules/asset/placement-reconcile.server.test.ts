@@ -301,7 +301,12 @@ function txWithRows(
       live
         .filter(
           (row) =>
-            (assetKitId === undefined || row.assetKitId === assetKitId) &&
+            (assetKitId === undefined ||
+              (assetKitId !== null &&
+              typeof assetKitId === "object" &&
+              "not" in assetKitId
+                ? row.assetKitId !== null
+                : row.assetKitId === assetKitId)) &&
             (locationId === undefined || row.locationId === locationId)
         )
         .map(({ id, locationId: at, quantity }) => ({
@@ -544,6 +549,66 @@ describe("reconcileManualPlacementsForStockDecrease bounds on the kit step", () 
       deficit: 3,
       locationIds: ["warehouse", "van"],
     });
+  });
+
+  it("leaves a loose loss with no recorded source to the ambiguous rule when the hand placements do not claim the kit's units", async () => {
+    // Pool 10: Warehouse 5 and Van 2 by hand, a 2-unit kit at Van: 9 units
+    // claimed, so no hand unit is the kit's. A loose slice loses 2 and the
+    // kit slice uses up 2. The excess (7 by hand on 6) comes from the loose
+    // loss, which nothing places, so Van keeps its 2.
+    const { tx, update, destroy } = txWithRows([
+      { id: "wh", locationId: "warehouse", assetKitId: null, quantity: 5 },
+      { id: "van", locationId: "van", assetKitId: null, quantity: 2 },
+      { id: "kit-van", locationId: "van", assetKitId: "ak-1", quantity: 2 },
+    ]);
+
+    const result = await reconcileManualPlacementsForStockDecrease({
+      assetId: "asset-1",
+      previousTotal: 10,
+      newTotal: 6,
+      tx,
+      kitSlices: [{ assetKitId: "ak-1", quantity: 2 }],
+    });
+
+    expect(update).not.toHaveBeenCalled();
+    expect(destroy).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      outcome: "ambiguous",
+      deficit: 1,
+      locationIds: ["warehouse", "van"],
+    });
+  });
+
+  it("caps a kit named twice once by its placement", async () => {
+    // Pool 10: Warehouse 5, Van 3 and Depot 2 by hand, a 2-unit kit at Van
+    // and one at Depot, both claimed by hand (overlap 4). One check-in names
+    // the Van kit twice (a named and an untagged disposition), 2 units each.
+    // Van loses no more than its kit's 2.
+    const { tx, update, destroy } = txWithRows([
+      { id: "wh", locationId: "warehouse", assetKitId: null, quantity: 5 },
+      { id: "van", locationId: "van", assetKitId: null, quantity: 3 },
+      { id: "depot", locationId: "depot", assetKitId: null, quantity: 2 },
+      { id: "kit-van", locationId: "van", assetKitId: "ak-1", quantity: 2 },
+      { id: "kit-depot", locationId: "depot", assetKitId: "ak-2", quantity: 2 },
+    ]);
+
+    await reconcileManualPlacementsForStockDecrease({
+      assetId: "asset-1",
+      previousTotal: 10,
+      newTotal: 6,
+      tx,
+      kitSlices: [
+        { assetKitId: "ak-1", quantity: 2 },
+        { assetKitId: "ak-1", quantity: 2 },
+      ],
+    });
+
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledWith({
+      where: { id: "van" },
+      data: { quantity: 1 },
+    });
+    expect(destroy).not.toHaveBeenCalled();
   });
 
   it("lowers the kit's location by no more than its hand placement holds", async () => {

@@ -463,16 +463,27 @@ function installStatefulPlacements(
   (
     db.assetLocation.findMany as ReturnType<typeof vitest.fn>
   ).mockImplementation(
-    (args?: { where?: { locationId?: string; assetKitId?: string | null } }) =>
+    (args?: {
+      where?: {
+        locationId?: string;
+        assetKitId?: string | null | { not: null };
+      };
+    }) =>
       Promise.resolve(
         live
-          .filter(
-            (row) =>
+          .filter((row) => {
+            const kitFilter = args?.where?.assetKitId;
+            const kitMatches =
+              kitFilter === undefined ||
+              (kitFilter !== null && typeof kitFilter === "object"
+                ? (row.assetKitId ?? null) !== null
+                : (row.assetKitId ?? null) === kitFilter);
+            return (
               (!args?.where?.locationId ||
                 row.locationId === args.where.locationId) &&
-              (args?.where?.assetKitId === undefined ||
-                (row.assetKitId ?? null) === args.where.assetKitId)
-          )
+              kitMatches
+            );
+          })
           .map(({ id, locationId, quantity }) => ({ id, locationId, quantity }))
       )
   );
@@ -28500,6 +28511,17 @@ describe("partialCheckinBooking: units destroyed out of a kit slice leave the ki
           consumptionType: ConsumptionType.ONE_WAY,
         })
       );
+      // why: each stock read is numbered, so a test can tell which read a
+      // ledger write was recorded against.
+      let stockReads = 0;
+      vitest.mocked(readStockState).mockImplementation(() =>
+        Promise.resolve({
+          total: poolQuantity,
+          placed: new Map(),
+          ledgerStartedAt: null,
+          read: ++stockReads,
+        } as Awaited<ReturnType<typeof readStockState>>)
+      );
       // why: the decrement the check-in writes is what the next lock reads.
       (db.asset.update as ReturnType<typeof vitest.fn>).mockImplementation(
         (args: { data?: { quantity?: { decrement?: number } } }) => {
@@ -28513,8 +28535,45 @@ describe("partialCheckinBooking: units destroyed out of a kit slice leave the ki
             typeof vitest.fn
           >
         ).mockReset();
+        vitest.mocked(readStockState).mockResolvedValue({
+          total: 0,
+          placed: new Map(),
+          ledgerStartedAt: null,
+        } as Awaited<ReturnType<typeof readStockState>>);
       });
     });
+
+    type LedgerRow = {
+      category: string;
+      change: number;
+      locationId: string | null;
+      bookingAssetId: string;
+    };
+
+    /**
+     * The check-in wrote the pool's ledger once: one `recordStockChanges`
+     * call with one change, recorded against the first stock read (the pool
+     * of 10 before any write), holding exactly `rows` (4 assertions).
+     */
+    function expectOneLedgerWrite(rows: LedgerRow[]) {
+      const calls = vitest.mocked(recordStockChanges).mock.calls;
+      expect(calls).toHaveLength(1);
+      const { changes } = calls[0][1];
+      expect(changes).toHaveLength(1);
+      expect(changes[0].before).toMatchObject({ total: 10, read: 1 });
+      const byKey = (row: {
+        bookingAssetId: string | null;
+        category: string;
+      }) => `${row.bookingAssetId}:${row.category}`;
+      const sorted = <
+        T extends { bookingAssetId: string | null; category: string },
+      >(
+        list: T[]
+      ) => [...list].sort((a, b) => byKey(a).localeCompare(byKey(b)));
+      expect(sorted([...(changes[0].events ?? [])])).toEqual(
+        sorted(rows.map((row) => ({ ...row, bookingId: "booking-1" })))
+      );
+    }
 
     function placeKitAtVan() {
       return installStatefulPlacements([
@@ -28547,19 +28606,35 @@ describe("partialCheckinBooking: units destroyed out of a kit slice leave the ki
     ];
 
     /** The ledger rows: the kit's unit at Van, the loose unit unplaced. */
-    const expectedLedgerRows = [
-      expect.objectContaining({
+    const expectedLedgerRows: LedgerRow[] = [
+      {
         category: "LOSS",
         change: -1,
         locationId: null,
         bookingAssetId: "ba-loose",
-      }),
-      expect.objectContaining({
+      },
+      {
         category: "CONSUME",
         change: -1,
         locationId: "loc-van",
         bookingAssetId: "ba-kit",
-      }),
+      },
+    ];
+
+    /** One unit used up out of each of the two kits, at each kit's location. */
+    const twoKitRows: LedgerRow[] = [
+      {
+        category: "CONSUME",
+        change: -1,
+        locationId: "loc-van",
+        bookingAssetId: "ba-kit-a",
+      },
+      {
+        category: "CONSUME",
+        change: -1,
+        locationId: "loc-studio",
+        bookingAssetId: "ba-kit-b",
+      },
     ];
 
     // The loop runs a pool's loose slice before its kit slices whatever
@@ -28570,7 +28645,7 @@ describe("partialCheckinBooking: units destroyed out of a kit slice leave the ki
     ])(
       "a full check-in (%s) takes the kit's unit off the hand placement at Van",
       async (_order, slices) => {
-        expect.assertions(2);
+        expect.assertions(5);
 
         arrange(slices);
         const placements = placeKitAtVan();
@@ -28581,14 +28656,12 @@ describe("partialCheckinBooking: units destroyed out of a kit slice leave the ki
           "loc-warehouse": 8,
           "loc-van": 1,
         });
-        expect(recordedStockEvents()).toEqual(
-          expect.arrayContaining(expectedLedgerRows)
-        );
+        expectOneLedgerWrite(expectedLedgerRows);
       }
     );
 
     it("a partial check-in of the same units, one disposition per slice, leaves the same placements and rows", async () => {
-      expect.assertions(2);
+      expect.assertions(5);
 
       arrange([looseSlice, kitSlice, fillerSlice]);
       const placements = placeKitAtVan();
@@ -28599,13 +28672,11 @@ describe("partialCheckinBooking: units destroyed out of a kit slice leave the ki
         "loc-warehouse": 8,
         "loc-van": 1,
       });
-      expect(recordedStockEvents()).toEqual(
-        expect.arrayContaining(expectedLedgerRows)
-      );
+      expectOneLedgerWrite(expectedLedgerRows);
     });
 
     it("a partial check-in keeps a kit's claim for a later disposition of the same pool", async () => {
-      expect.assertions(2);
+      expect.assertions(5);
 
       // Warehouse 7 and Van 2 by hand on a pool of 10 (1 unplaced), a kit of
       // 2 at Van. The kit's unit comes first: on its own the stock still
@@ -28634,9 +28705,7 @@ describe("partialCheckinBooking: units destroyed out of a kit slice leave the ki
         "loc-warehouse": 7,
         "loc-van": 1,
       });
-      expect(recordedStockEvents()).toEqual(
-        expect.arrayContaining(expectedLedgerRows)
-      );
+      expectOneLedgerWrite(expectedLedgerRows);
     });
 
     it("a second partial check-in leaves alone the hand placements an earlier one left over stock", async () => {
@@ -28679,7 +28748,7 @@ describe("partialCheckinBooking: units destroyed out of a kit slice leave the ki
     });
 
     it("a partial check-in that names no slice takes each kit share off the hand placement at its own kit's location", async () => {
-      expect.assertions(2);
+      expect.assertions(5);
 
       // Two kits of one unit each, at Van and Studio; one untagged disposition
       // uses up both units, one share per kit.
@@ -28717,22 +28786,81 @@ describe("partialCheckinBooking: units destroyed out of a kit slice leave the ki
             .map((row) => [row.locationId, row.quantity])
         )
       ).toEqual({ "loc-warehouse": 6, "loc-van": 1, "loc-studio": 1 });
-      expect(recordedStockEvents()).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            category: "CONSUME",
-            change: -1,
-            locationId: "loc-van",
-            bookingAssetId: "ba-kit-a",
-          }),
-          expect.objectContaining({
-            category: "CONSUME",
-            change: -1,
-            locationId: "loc-studio",
-            bookingAssetId: "ba-kit-b",
-          }),
+      expectOneLedgerWrite(twoKitRows);
+    });
+
+    /** Two one-unit kits of the pool, at Van and Studio, claimed by hand. */
+    function placeTwoKits() {
+      return installStatefulPlacements([
+        { id: "al-warehouse", locationId: "loc-warehouse", quantity: 6 },
+        { id: "al-van", locationId: "loc-van", quantity: 2 },
+        { id: "al-studio", locationId: "loc-studio", quantity: 2 },
+        {
+          id: "al-kit-a",
+          locationId: "loc-van",
+          quantity: 1,
+          assetKitId: "ak-kit-a",
+        },
+        {
+          id: "al-kit-b",
+          locationId: "loc-studio",
+          quantity: 1,
+          assetKitId: "ak-kit-b",
+        },
+      ]);
+    }
+
+    it("a partial check-in with a named disposition per kit takes each off its own kit's location, in one ledger write", async () => {
+      expect.assertions(5);
+
+      arrange([
+        poolSlice("ba-kit-a", "kit-a", 1),
+        poolSlice("ba-kit-b", "kit-b", 1),
+        fillerSlice,
+      ]);
+      const placements = placeTwoKits();
+
+      await partialCheckinBooking(
+        params([
+          { assetId: "asset-pool", bookingAssetId: "ba-kit-a", consumed: 1 },
+          { assetId: "asset-pool", bookingAssetId: "ba-kit-b", consumed: 1 },
         ])
       );
+
+      expect(handPlacements(placements)).toEqual({
+        "loc-warehouse": 6,
+        "loc-van": 1,
+        "loc-studio": 1,
+      });
+      expectOneLedgerWrite(twoKitRows);
+    });
+
+    it("a partial check-in takes a loose loss off the slice's recorded source", async () => {
+      expect.assertions(5);
+
+      arrange([
+        { ...looseSlice, sourceLocationId: "loc-warehouse" },
+        kitSlice,
+        fillerSlice,
+      ]);
+      const placements = placeKitAtVan();
+
+      await partialCheckinBooking(
+        params([{ assetId: "asset-pool", bookingAssetId: "ba-loose", lost: 1 }])
+      );
+
+      expect(handPlacements(placements)).toEqual({
+        "loc-warehouse": 7,
+        "loc-van": 2,
+      });
+      expectOneLedgerWrite([
+        {
+          category: "LOSS",
+          change: -1,
+          locationId: "loc-warehouse",
+          bookingAssetId: "ba-loose",
+        },
+      ]);
     });
   });
 });

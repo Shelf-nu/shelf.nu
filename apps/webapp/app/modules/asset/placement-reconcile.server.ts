@@ -329,12 +329,16 @@ async function reduceSourcePlacements({
 
 /**
  * Lowers the manual placement at each kit's location by the units destroyed
- * out of that kit, while the manual placements exceed `newTotal`: only then
- * do they claim the kit's units (see
- * {@link reconcileManualPlacementsForStockDecrease}). Never by more than the
- * excess, the units destroyed out of the kit, or the kit's placement there.
+ * out of that kit, as far as the manual placements claimed the kit's units
+ * before the decrease. That claim is the overlap `unitsPlacedOnce` counts
+ * once: `manual + kit units - previousTotal`. The step never takes more than
+ * the overlap, the excess over `newTotal`, the units destroyed out of the
+ * kit, or the kit's placement there; excess the overlap does not cover (loose
+ * units destroyed with no recorded source) stays with the ambiguous rule.
  * Lowers nothing when the manual placements exceeded `previousTotal` before
  * the decrease, or for a kit with no location or no manual placement at it.
+ * A membership named more than once is merged first, so each is capped once
+ * by its kit's placement.
  *
  * @param unitsAlreadyRemoved - Units the recorded-source step took off the
  *   manual placements in this decrease, to recover their sum before it
@@ -367,10 +371,30 @@ async function reducePlacementsCoveringKits({
   );
   if (manualSum + unitsAlreadyRemoved > previousTotal) return [];
 
-  let excess = manualSum - newTotal;
+  const kitRows = await tx.assetLocation.findMany({
+    where: { assetId, assetKitId: { not: null } },
+    select: { id: true, locationId: true, quantity: true },
+  });
+  const kitUnits = kitRows.reduce((sum, row) => sum + row.quantity, 0);
+  const overlap = Math.max(
+    0,
+    manualSum + unitsAlreadyRemoved + kitUnits - previousTotal
+  );
+
+  /** Destroyed units per membership, each named once. */
+  const byMembership = new Map<string, number>();
+  for (const slice of kitSlices) {
+    byMembership.set(
+      slice.assetKitId,
+      (byMembership.get(slice.assetKitId) ?? 0) + slice.quantity
+    );
+  }
+
+  let excess = Math.min(manualSum - newTotal, overlap);
   const reductions: PlacementReduction[] = [];
 
-  for (const slice of kitSlices) {
+  for (const [assetKitId, quantity] of byMembership) {
+    const slice = { assetKitId, quantity };
     if (excess <= 0) break;
     if (slice.quantity <= 0) continue;
 
