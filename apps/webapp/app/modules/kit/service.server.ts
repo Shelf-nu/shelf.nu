@@ -37,6 +37,7 @@ import {
   updateBarcodes,
   validateBarcodeUniqueness,
 } from "~/modules/barcode/service.server";
+import { assertNoShelfQrBarcodes } from "~/modules/barcode/shelf-qr-guard.server";
 import { normalizeBarcodeValue } from "~/modules/barcode/validation";
 import { findKitsHeldByOtherBookings } from "~/modules/booking/kit-conflicts.server";
 import {
@@ -2294,6 +2295,7 @@ export async function createKit({
 }) {
   // Before the try: its catch rewrites errors into a generic message.
   assertBarcodeCountWithinLimit({ barcodes: barcodes ?? [], item: "new" });
+  await assertNoShelfQrBarcodes(barcodes ?? []);
 
   try {
     /** User connection data */

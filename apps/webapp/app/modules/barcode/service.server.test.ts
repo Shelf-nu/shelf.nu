@@ -1,7 +1,7 @@
 import { BarcodeType } from "@prisma/client";
 
 import { db } from "~/database/db.server";
-import { ShelfError } from "~/utils/error";
+import { ShelfError, VALIDATION_ERROR } from "~/utils/error";
 
 import { MAX_BARCODES_PER_ITEM } from "./constants";
 import {
@@ -47,6 +47,10 @@ vitest.mock("~/database/db.server", () => ({
       delete: vitest.fn().mockResolvedValue({}),
       deleteMany: vitest.fn().mockResolvedValue({}),
       findFirst: vitest.fn().mockResolvedValue(null),
+      findMany: vitest.fn().mockResolvedValue([]),
+    },
+    // Which Shelf QR ids exist; none by default.
+    qr: {
       findMany: vitest.fn().mockResolvedValue([]),
     },
   },
@@ -826,6 +830,57 @@ describe("updateBarcodes", () => {
     });
   });
 
+  it("refuses a new ExternalQR that is a Shelf QR code and writes nothing", async () => {
+    //@ts-expect-error missing vitest type
+    db.barcode.findMany.mockResolvedValue([]);
+    //@ts-expect-error missing vitest type
+    db.qr.findMany.mockResolvedValue([{ id: "cm4abc1234" }]);
+
+    const error = await updateBarcodes({
+      barcodes: [
+        {
+          type: BarcodeType.ExternalQR,
+          value: "http://localhost:3000/qr/cm4abc1234/",
+        },
+      ],
+      assetId: "asset-1",
+      organizationId: "org-1",
+      userId: "user-1",
+    }).catch((e) => e);
+
+    expect(error).toMatchObject({
+      status: 400,
+      message: "This is a Shelf QR code. It cannot be added as an extra code.",
+    });
+    expect(error.additionalData[VALIDATION_ERROR]).toHaveProperty([
+      "barcodes[0].value",
+    ]);
+    expect(db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("still saves an item that already holds a Shelf QR as an ExternalQR", async () => {
+    const value = "http://localhost:3000/qr/cm4abc1234";
+    //@ts-expect-error missing vitest type
+    db.barcode.findMany.mockResolvedValue([
+      { id: "barcode-1", type: BarcodeType.ExternalQR, value },
+    ]);
+    //@ts-expect-error missing vitest type
+    db.qr.findMany.mockResolvedValue([{ id: "cm4abc1234" }]);
+    //@ts-expect-error missing vitest type
+    db.$transaction.mockImplementation((operations) =>
+      Promise.all(operations.map(() => ({ success: true })))
+    );
+
+    await expect(
+      updateBarcodes({
+        barcodes: [{ id: "barcode-1", type: BarcodeType.ExternalQR, value }],
+        kitId: "kit-1",
+        organizationId: "org-1",
+        userId: "user-1",
+      })
+    ).resolves.toBeUndefined();
+  });
+
   it("writes through the caller's transaction, one query after another", async () => {
     expect.assertions(4);
     const order: string[] = [];
@@ -1481,6 +1536,28 @@ describe("parseBarcodesFromImportData", () => {
 
   beforeEach(() => {
     vitest.clearAllMocks();
+  });
+
+  it("refuses an ExternalQR value that is a Shelf QR code, naming the row", async () => {
+    //@ts-expect-error missing vitest type
+    db.qr.findMany.mockResolvedValue([{ id: "cm4abc1234" }]);
+
+    const error = await parseBarcodesFromImportData({
+      data: [
+        { key: "asset-1", title: "ZZ Test Asset", barcode_ExternalQR: "ok-1" },
+        {
+          key: "asset-2",
+          title: "ZZ Test Kit Part",
+          barcode_ExternalQR: "http://localhost:3000/qr/cm4abc1234",
+        },
+      ] as never,
+      userId: "user-1",
+      organizationId: "org-1",
+    }).catch((e) => e);
+
+    expect(error.message).toContain("Shelf QR codes");
+    expect(error.message).toContain('asset "ZZ Test Kit Part" (row 3)');
+    expect(error.message).not.toContain("ZZ Test Asset");
   });
 
   it("refuses an asset with more barcodes than it may hold", async () => {

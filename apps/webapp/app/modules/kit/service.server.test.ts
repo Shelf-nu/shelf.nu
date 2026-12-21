@@ -173,6 +173,8 @@ vitest.mock("~/database/db.server", () => ({
     },
     qr: {
       update: vitest.fn().mockResolvedValue({}),
+      // Which Shelf QR ids exist, asked for ExternalQR barcodes; none by default.
+      findMany: vitest.fn().mockResolvedValue([]),
     },
     teamMember: {
       // bulkAssignKitCustody now resolves the custodian via findFirst scoped
@@ -654,6 +656,28 @@ describe("createKit", () => {
         category: undefined,
       },
     });
+  });
+
+  it("refuses a Shelf QR code offered as an ExternalQR barcode and creates nothing", async () => {
+    //@ts-expect-error missing vitest type
+    db.qr.findMany.mockResolvedValueOnce([{ id: "cm4abc1234" }]);
+
+    const error = await createKit({
+      ...mockCreateParams,
+      barcodes: [
+        {
+          type: BarcodeType.ExternalQR,
+          value: "http://localhost:3000/qr/cm4abc1234",
+        },
+      ],
+      locationId: null,
+    }).catch((e) => e);
+
+    expect(error).toMatchObject({
+      status: 400,
+      message: "This is a Shelf QR code. It cannot be added as an extra code.",
+    });
+    expect(db.kit.create).not.toHaveBeenCalled();
   });
 
   it("frees unattached barcodes holding the submitted values before creating the kit", async () => {

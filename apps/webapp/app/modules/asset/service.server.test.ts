@@ -193,6 +193,8 @@ vitest.mock("~/database/db.server", () => ({
     },
     qr: {
       update: vitest.fn().mockResolvedValue({}),
+      // Which Shelf QR ids exist, asked for ExternalQR barcodes; none by default.
+      findMany: vitest.fn().mockResolvedValue([]),
     },
     // why: createAsset retypes the orphaned barcodes it reuses, and frees the
     // unattached ones holding a value it writes, inside its create
@@ -3311,6 +3313,26 @@ describe("createAsset cross-org guards", () => {
 describe("createAsset reused barcodes", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
+  });
+
+  it("refuses a Shelf QR code offered as an ExternalQR barcode and creates nothing", async () => {
+    //@ts-expect-error missing vitest type
+    db.qr.findMany.mockResolvedValueOnce([{ id: "cm4abc1234" }]);
+
+    const error = await createAsset({
+      title: "ZZ Test Asset",
+      userId: "user-1",
+      organizationId: "org-A",
+      barcodes: [
+        { type: "ExternalQR", value: "http://localhost:3000/qr/cm4abc1234" },
+      ],
+    } as any).catch((e) => e);
+
+    expect(error).toMatchObject({
+      status: 400,
+      message: "This is a Shelf QR code. It cannot be added as an extra code.",
+    });
+    expect(db.asset.create).not.toHaveBeenCalled();
   });
 
   it("gives a reused orphaned barcode the type the import asked for", async () => {
