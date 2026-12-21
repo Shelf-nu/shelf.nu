@@ -31,12 +31,18 @@ export const NOTIFICATIONS_UNREAD_COUNT_PATH =
 /** What the server publishes when a person's notifications change. */
 export type NotificationsChangedPayload = {
   type: typeof NOTIFICATIONS_CHANGED_TYPE;
-  /** The person whose tabs are told; the stream sends it to no one else. */
-  senderId: string;
   /**
-   * Everyone whose tabs are told, when one change reaches many people at
-   * once (a role mention). Always includes `senderId`. The stream sends the
-   * payload to each person in it and to no one else.
+   * The person a browser's copy is for. Set only by the stream, on the copy
+   * it sends one person; never on the bus. A build that predates this signal
+   * shows any bus payload naming the signed-in person as a `senderId` as a
+   * toast, which this payload cannot render, so the bus copy names nobody
+   * there.
+   */
+  senderId?: string;
+  /**
+   * Everyone whose tabs are told: one person, or many when one change
+   * reaches many at once (a role mention). Set on the bus; the stream sends
+   * the payload to each person in it, without the list, and to no one else.
    */
   recipientUserIds?: string[];
   /** The workspace the change is in. */
@@ -76,10 +82,10 @@ export type UnreadNotificationCount = {
 };
 
 /**
- * Whether a bus payload is for a person: they are its `senderId`, or, for a
- * "notifications changed" signal only, they are in its `recipientUserIds`.
- * Any other payload, such as a toast, goes to its `senderId` alone, whatever
- * list it carries. The stream sends a payload only to its people.
+ * Whether a bus payload is for a person: for a "notifications changed"
+ * signal, they are in its `recipientUserIds`; for any other payload, such as
+ * a toast, they are its `senderId`, whatever list it carries. The stream
+ * sends a payload only to its people.
  *
  * @param payload - A parsed bus payload
  * @param userId - The signed-in person the stream is for
@@ -89,9 +95,10 @@ export function isPayloadFor(
   payload: { senderId?: unknown; recipientUserIds?: unknown },
   userId: string
 ): boolean {
-  if (payload.senderId === userId) return true;
+  if (!isNotificationsChangedPayload(payload)) {
+    return payload.senderId === userId;
+  }
   return (
-    isNotificationsChangedPayload(payload) &&
     Array.isArray(payload.recipientUserIds) &&
     payload.recipientUserIds.includes(userId)
   );

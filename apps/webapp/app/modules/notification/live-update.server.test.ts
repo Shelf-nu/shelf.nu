@@ -62,12 +62,16 @@ describe("publishNotificationsChanged", () => {
     expect(published()).toEqual([
       {
         type: NOTIFICATIONS_CHANGED_TYPE,
-        senderId: "user-1",
+        recipientUserIds: ["user-1"],
         organizationId: "org-1",
         time: expect.any(Number),
         reason: "created",
       },
     ]);
+    // A build without this signal forwards a bus payload naming the
+    // signed-in person as `senderId` as a toast, which this one cannot
+    // render: the bus copy names nobody there.
+    expect(published()[0]).not.toHaveProperty("senderId");
     expect(isNotificationsChangedPayload(published()[0])).toBe(true);
   });
 
@@ -136,6 +140,7 @@ describe("publishNotificationsChangedToMany", () => {
         organizationId: "org-1",
         reason: "created",
       });
+      expect(payload).not.toHaveProperty("senderId");
       expect(isNotificationsChangedPayload(payload)).toBe(true);
     }
   });
@@ -152,13 +157,19 @@ describe("publishNotificationsChangedToMany", () => {
   it("is for each listed person and nobody else", () => {
     const payload = {
       type: NOTIFICATIONS_CHANGED_TYPE,
-      senderId: "a",
       recipientUserIds: ["a", "b"],
     };
     expect(isPayloadFor(payload, "a")).toBe(true);
     expect(isPayloadFor(payload, "b")).toBe(true);
     expect(isPayloadFor(payload, "c")).toBe(false);
     expect(isPayloadFor({ senderId: "c" }, "c")).toBe(true);
+    // A changed signal is addressed by its list alone.
+    const unlisted = {
+      type: NOTIFICATIONS_CHANGED_TYPE,
+      senderId: "c",
+      recipientUserIds: [],
+    };
+    expect(isPayloadFor(unlisted, "c")).toBe(false);
   });
 
   it("sends a toast to its sender only, whatever list it carries", () => {

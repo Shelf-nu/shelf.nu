@@ -47,7 +47,7 @@ export function publishNotificationsChanged({
     const originTabId = reason === "read" ? getTabId() : undefined;
     const payload: NotificationsChangedPayload = {
       type: NOTIFICATIONS_CHANGED_TYPE,
-      senderId: userId,
+      recipientUserIds: [userId],
       organizationId,
       time: Date.now(),
       reason,
@@ -92,16 +92,14 @@ export function publishNotificationsChangedToMany({
     const build = (chunk: string[]): string =>
       JSON.stringify({
         type: NOTIFICATIONS_CHANGED_TYPE,
-        senderId: chunk[0],
         recipientUserIds: chunk,
         organizationId,
         time: Date.now(),
         reason,
       } satisfies NotificationsChangedPayload);
     const encoder = new TextEncoder();
-    // The payload with no ids (plus room for `senderId`, which repeats the
-    // first id), then each id's quoted length and its comma.
-    const baseBytes = encoder.encode(build([])).length + 64;
+    // The payload with no ids, then each id's quoted length and its comma.
+    const baseBytes = encoder.encode(build([])).length;
     let chunk: string[] = [];
     let bytes = baseBytes;
     for (const userId of recipients) {

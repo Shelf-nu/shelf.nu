@@ -219,6 +219,11 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
 }
 
+/**
+ * The Notifications inbox: one page of the reader's notifications in the
+ * current workspace, newest first, with the "New notifications" button,
+ * "Mark all as read" and the links to newer and older pages.
+ */
 export default function NotificationsPage() {
   const { items, isFirstPage } = useLoaderData<typeof loader>();
 

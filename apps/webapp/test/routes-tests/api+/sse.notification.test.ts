@@ -46,10 +46,10 @@ async function openStream(userId: string, tabId?: string) {
   return { received };
 }
 
-const changed = (senderId: string) =>
+const changed = (userId: string) =>
   JSON.stringify({
     type: NOTIFICATIONS_CHANGED_TYPE,
-    senderId,
+    recipientUserIds: [userId],
     organizationId: "org-1",
     time: 1,
   });
@@ -84,13 +84,11 @@ describe("notification stream", () => {
     const listed = await openStream("user-2", "tab-a");
     const unlisted = await openStream("user-9", "tab-b");
 
-    // A role mention's packed payload: the stream must read the list, not
-    // only `senderId`, which names its first person.
+    // A role mention's packed payload: the stream reads the list.
     emitter.emit(
       "notification",
       JSON.stringify({
         type: NOTIFICATIONS_CHANGED_TYPE,
-        senderId: "user-1",
         recipientUserIds: ["user-1", "user-2", "user-3"],
         organizationId: "org-1",
         time: 1,
