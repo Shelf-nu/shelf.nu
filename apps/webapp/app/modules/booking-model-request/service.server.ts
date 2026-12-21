@@ -3626,10 +3626,9 @@ export async function removeBookingModelRequest({
      * The cancelled reservation, or `null` on the idempotent no-op path.
      *
      * Returns the `quantity` alongside the name because the note is written
-     * after the tx and the row is gone by then. Every sibling note in this
-     * file states the count ("reserved **3 × Model**", "decreased … from **5**
-     * to **2**"), and `updateBookingAssets` was reworked for exactly this on
-     * the concrete-asset side — cancellation was the one outlier.
+     * after the tx and the row is gone by then. Every note in this file
+     * states the count ("reserved **3 × Model**", "decreased … from **5** to
+     * **2**"), and the cancellation note does too.
      */
     const cancelled = await db.$transaction(async (tx) => {
       await touchBookingVersion(tx, { bookingId, organizationId });
@@ -4179,13 +4178,12 @@ export async function fulfilModelRequestsForAssets({
    * Short-circuit the overwhelmingly common case: the booking has no
    * outstanding reservations, so no asset can discharge one.
    *
-   * Without this, the loop below costs one sequential `findUnique` per
-   * model-tagged asset INSIDE the caller's interactive transaction. An
-   * assets-index select-all through `api/assets.add-to-booking` can carry
-   * hundreds of them, and Prisma's default interactive-transaction timeout is
-   * 5s — so a bulk add that worked before this PR could start failing with
-   * P2028 and roll the whole thing back. One indexed count up front is the
-   * difference between one round-trip and N.
+   * The loop below costs one sequential `findUnique` per model-tagged asset
+   * INSIDE the caller's interactive transaction. An assets-index select-all
+   * through `api/assets.add-to-booking` can carry hundreds of them, and
+   * Prisma's default interactive-transaction timeout is 5s, so without this
+   * check a bulk add fails with P2028 and rolls the whole thing back. One
+   * indexed count up front is the difference between one round-trip and N.
    */
   if (assets.length === 0) return fulfilledRequestIdByAssetId;
 
