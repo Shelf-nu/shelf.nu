@@ -8096,6 +8096,49 @@ async function assertCheckinSlicesUnchangedSinceRead(
 }
 
 /**
+ * Refuses a partial check-in when the slices of its quantity-tracked assets
+ * read under the locks are not the ones the read before the transaction saw.
+ *
+ * A partial check-in tags each return to a slice and caps it by what that
+ * slice sent, working over the slice list it read before the transaction.
+ * A slice removed in between would still be tagged (a log naming a slice that
+ * no longer exists); a slice added would be left out of the spread. The
+ * booking row lock keeps every slice insert and removal waiting, so the read
+ * under it is the set the writes below act on.
+ *
+ * @param args.bookingId - The booking, for the error's context
+ * @param args.readSliceIds - Slices of the session's pools as read before the
+ *   transaction
+ * @param args.lockedSliceIds - The same pools' slices as read under the locks
+ * @throws {ShelfError} 400 when the two sets differ
+ */
+function assertSessionSlicesStillOnBooking({
+  bookingId,
+  readSliceIds,
+  lockedSliceIds,
+}: {
+  bookingId: string;
+  readSliceIds: string[];
+  lockedSliceIds: string[];
+}): void {
+  const read = new Set(readSliceIds);
+  const locked = new Set(lockedSliceIds);
+  const changedSliceId =
+    readSliceIds.find((sliceId) => !locked.has(sliceId)) ??
+    lockedSliceIds.find((sliceId) => !read.has(sliceId));
+  if (changedSliceId === undefined) return;
+  throw new ShelfError({
+    cause: null,
+    label: "Booking",
+    status: 400,
+    shouldBeCaptured: false,
+    message:
+      "The booking changed while you were checking it in. Reload it and try again.",
+    additionalData: { bookingId, sliceId: changedSliceId },
+  });
+}
+
+/**
  * Checks a booking in. See {@link checkinBookingAndCountUnits}, which this
  * runs, for the arguments.
  *
@@ -10626,6 +10669,13 @@ export async function partialCheckinBooking({
         ownBookingId: id,
         organizationId,
       });
+      // Whether the batch completes the booking is decided from the slices
+      // read before the transaction; refuse when one joined since.
+      await assertNoSliceAddedSinceRead(tx, {
+        bookingIds: [id],
+        knownSliceIds: bookingFound.bookingAssets.map((ba) => ba.id),
+        organizationId,
+      });
 
       /**
        * Per-asset quantity dispositions for QUANTITY_TRACKED assets.
@@ -10758,6 +10808,13 @@ export async function partialCheckinBooking({
           : []
         ).map((row) => [row.id, row])
       );
+      assertSessionSlicesStillOnBooking({
+        bookingId: id,
+        readSliceIds: bookingFound.bookingAssets
+          .filter((slice) => qtyAssetIdsInSession.includes(slice.assetId))
+          .map((slice) => slice.id),
+        lockedSliceIds: [...dispatchBySliceId.keys()],
+      });
       const lockedSlices = bookingFound.bookingAssets.map((slice) => ({
         ...slice,
         ...dispatchBySliceId.get(slice.id),
