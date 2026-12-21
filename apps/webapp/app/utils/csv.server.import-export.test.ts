@@ -144,6 +144,42 @@ describe("exportAssetsForImportToCsv", () => {
     expect(csv.split("\r\n")[0]).toContain('"category"');
   });
 
+  it("refuses a select-all export that does not say which view it covers", async () => {
+    vi.mocked(getAdvancedPaginatedAndFilterableAssets).mockClear();
+
+    await expect(
+      exportAssetsForImportToCsv({
+        request: new Request("http://localhost/assets/export/x.csv"),
+        userId: "user-1",
+        assetIds: ALL_SELECTED_KEY,
+        settings: { mode: "ADVANCED", columns: [] } as never,
+        currentOrganization: ORG,
+        assetIndexCurrentSearchParams: null,
+        columnScope: "all",
+        access: ACCESS,
+      })
+    ).rejects.toMatchObject({ status: 400, shouldBeCaptured: false });
+
+    expect(getAdvancedPaginatedAndFilterableAssets).not.toHaveBeenCalled();
+  });
+
+  it("exports every asset for a select-all on an unfiltered index", async () => {
+    await exportAssetsForImportToCsv({
+      request: new Request("http://localhost/assets/export/x.csv"),
+      userId: "user-1",
+      assetIds: ALL_SELECTED_KEY,
+      settings: { mode: "ADVANCED", columns: [] } as never,
+      currentOrganization: ORG,
+      assetIndexCurrentSearchParams: "",
+      columnScope: "all",
+      access: ACCESS,
+    });
+
+    expect(getAdvancedPaginatedAndFilterableAssets).toHaveBeenLastCalledWith(
+      expect.objectContaining({ takeAll: true, filters: "" })
+    );
+  });
+
   it("exports hand-picked rows whatever their archive state", async () => {
     await exportAssetsForImportToCsv({
       request: new Request("http://localhost/assets/export/x.csv"),
