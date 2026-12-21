@@ -11,10 +11,14 @@
 -- for every converted group a transaction touches, so that cost grows with the
 -- asset's whole booking history.
 --
--- Check 2 now asks the same question as two lookups, one per partial index:
--- standalone slices ("assetKitId" IS NULL) and kit slices (an "assetKitId" of
--- this asset's kit memberships). `booking_source_group_is_converted` already
--- splits its lookup this way.
+-- Check 2 runs as two lookups, one per partial index: standalone slices
+-- ("assetKitId" IS NULL, through "BookingAsset_manual_unique") and kit slices
+-- ("assetKitId" IS NOT NULL, through "BookingAsset_kit_unique" on its leading
+-- "bookingId", so the scan stays within one booking's kit slices). Together
+-- they cover every slice of the group, exactly as the single lookup did: the
+-- kit half matches on the slice's own "assetId", never on the asset's kit
+-- memberships, so a kit slice whose membership row belongs to another asset
+-- is still caught.
 --
 -- Only check 2 changes. Every other statement of the function, and every
 -- trigger that calls it, is as in 20261112100100_booking_source_contract.
@@ -45,11 +49,8 @@ BEGIN
       AND "sourceAllocation" = 'LEGACY'
   ) OR EXISTS (
     SELECT 1 FROM "BookingAsset"
-    WHERE "bookingId" = p_booking_id
-      AND "assetKitId" IN (
-        SELECT ak.id FROM "AssetKit" ak WHERE ak."assetId" = p_asset_id
-      )
-      AND "assetId" = p_asset_id
+    WHERE "bookingId" = p_booking_id AND "assetId" = p_asset_id
+      AND "assetKitId" IS NOT NULL
       AND "sourceAllocation" = 'LEGACY'
   ) THEN
     RAISE EXCEPTION 'booking_source_check_2: converted group (booking %, asset %) has a LEGACY slice',
