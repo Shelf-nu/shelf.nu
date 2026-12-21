@@ -28639,6 +28639,45 @@ describe("partialCheckinBooking: units destroyed out of a kit slice leave the ki
       );
     });
 
+    it("a second partial check-in leaves alone the hand placements an earlier one left over stock", async () => {
+      expect.assertions(3);
+
+      // The first check-in loses a loose unit with no recorded source: the
+      // hand placements (10) are now over the stock (9) at two locations, so
+      // nothing says which lost it and the excess is reported, not guessed.
+      arrange([looseSlice, kitSlice, fillerSlice]);
+      const placements = placeKitAtVan();
+      await partialCheckinBooking(
+        params([{ assetId: "asset-pool", bookingAssetId: "ba-loose", lost: 1 }])
+      );
+      expect(handPlacements(placements)).toEqual({
+        "loc-warehouse": 8,
+        "loc-van": 2,
+      });
+
+      // The second check-in uses up a kit unit. The hand placements were
+      // already over the stock it found, so Van's hand units are drift no data
+      // ties to the kit: they stay, and the unit is recorded unplaced.
+      vitest.mocked(recordStockChanges).mockClear();
+      await partialCheckinBooking(
+        params([
+          { assetId: "asset-pool", bookingAssetId: "ba-kit", consumed: 1 },
+        ])
+      );
+      expect(handPlacements(placements)).toEqual({
+        "loc-warehouse": 8,
+        "loc-van": 2,
+      });
+      expect(recordedStockEvents()).toEqual([
+        expect.objectContaining({
+          category: "CONSUME",
+          change: -1,
+          locationId: null,
+          bookingAssetId: "ba-kit",
+        }),
+      ]);
+    });
+
     it("a partial check-in that names no slice takes each kit share off the hand placement at its own kit's location", async () => {
       expect.assertions(2);
 

@@ -128,6 +128,28 @@ describe("unitsPlacedOnce", () => {
     expect(count(["a"]) + count(["b"])).toBe(10);
   });
 
+  it("expects at a location no more than the units a kit elsewhere leaves for it", () => {
+    // Pool 10: B holds 5 by hand and a 3-unit kit; a 5-unit kit sits at C.
+    // The kits hold 8 of the 10 units, 5 of them at C, so B can hold at most
+    // 5: its kit's 3 and 2 loose units. A second kit at C lowers B's
+    // expectation from 8 to 5 because those units are at C, not at B.
+    const placements = [manual("b", 5), kit("b", 3), kit("c", 5)];
+    const count = (ids: string[]) =>
+      unitsPlacedOnce({ placements, pool: 10, locationIds: new Set(ids) });
+
+    expect(count(["b"])).toBe(5);
+    expect(count(["c"])).toBe(5);
+    expect(count(["b", "c"])).toBe(10);
+    // Before the kit at C was packed, B's 8 claims fitted the pool.
+    expect(
+      unitsPlacedOnce({
+        placements: [manual("b", 5), kit("b", 3)],
+        pool: 10,
+        locationIds: new Set(["b"]),
+      })
+    ).toBe(8);
+  });
+
   it("keeps hand placements over the pool beside a kit at the same location", () => {
     // Pool 10: 12 by hand at Van and a 2-unit kit there. The kit's units are
     // among the 12; the over-placed 12 stays for the warning.
