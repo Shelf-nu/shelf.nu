@@ -760,3 +760,74 @@ describe("a refused recount of a saved scan", () => {
     expect(refs.persistedItemsRef.current.has("pool-1")).toBe(true);
   });
 });
+
+describe("a recount whose row was removed and scanned again", () => {
+  it("takes the new scan's refusal for a refused scan, not a recount", () => {
+    const refs = makeRefs();
+    refs.persistedItemsRef.current.add("pool-1");
+    const onCountFailed = vi.fn();
+    const onScanRefused = vi.fn();
+    const pool: ScanListItems = {
+      "qr-pool": {
+        data: { id: "pool-1", title: "Sandbag" } as unknown as AssetFromQr,
+        type: "asset",
+      },
+    };
+    const counts = {
+      "pool-1": {
+        expectedQuantity: 14,
+        foundQuantity: 5,
+        unitOfMeasure: "pcs",
+        unsaved: true,
+      },
+    };
+    let fetcher = makeFetcher();
+    let scannedItems: ScanListItems = pool;
+
+    const { result, rerender } = renderHook(() =>
+      useAuditScanPersistence({
+        auditSession,
+        scannedItems,
+        expectedAssets: [],
+        scanPersistFetcher: fetcher,
+        ...refs,
+        auditCounts: counts,
+        onCountFailed,
+        onScanRefused,
+      })
+    );
+    act(() => result.current.resendSaved("pool-1"));
+
+    // The row is removed (the drawer forgets it) while the recount is on its
+    // way, then the code is scanned again.
+    fetcher = makeFetcher({ state: "submitting" });
+    refs.pendingPersistsRef.current.delete("pool-1");
+    refs.persistedItemsRef.current.delete("pool-1");
+    scannedItems = {};
+    rerender();
+    scannedItems = pool;
+    rerender();
+
+    // The recount's own answer arrives, then the new scan is sent.
+    fetcher = makeFetcher({ state: "idle", data: { success: true } });
+    rerender();
+    expect(refs.pendingPersistsRef.current.has("pool-1")).toBe(true);
+
+    // The new scan is refused for good.
+    fetcher = makeFetcher({
+      state: "idle",
+      data: {
+        error: { message: "Archived audits are read-only." },
+        refused: true,
+      },
+    });
+    rerender();
+
+    expect(onScanRefused).toHaveBeenCalledWith(
+      ["pool-1"],
+      "Archived audits are read-only."
+    );
+    expect(onCountFailed).not.toHaveBeenCalled();
+    expect(refs.persistedItemsRef.current.has("pool-1")).toBe(false);
+  });
+});

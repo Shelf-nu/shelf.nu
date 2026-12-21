@@ -266,6 +266,14 @@ it("the audit scanner applies a refused scan or recount to its rows", () => {
     /countsAfterRefusal\(\s*store\.get\(auditCountsAtom\),\s*assetIds,\s*storedCountsRef\.current/
   );
   expect(route).toMatch(/onScanRefused: handleScanRefused/);
+  // The count the audit holds is kept before the recount is written over it,
+  // so a refused recount puts back the stored count, not the refused one.
+  expect(route).toMatch(
+    /storedCountsRef\.current\.set\([\s\S]*?\n\s*\}\n\s*mergeAuditCounts\(\{\s*\[prompt\.assetId\]/
+  );
+  expect(route).toMatch(
+    /storedCountsRef\.current\.delete\(assetId\);\n\s*\}\}/
+  );
 });
 
 it("the audit scanner says when a removal was refused", () => {

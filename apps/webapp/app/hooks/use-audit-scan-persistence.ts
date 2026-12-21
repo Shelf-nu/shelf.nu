@@ -179,6 +179,13 @@ export function useAuditScanPersistence({
     refusedRef.current.forEach((_message, assetId) => {
       if (!listedAssetIds.has(assetId)) refusedRef.current.delete(assetId);
     });
+    // Likewise a recount whose row was removed: scanning the code again is a
+    // new scan, and its answer must not be taken for the recount's.
+    resendingSavedRef.current.forEach((assetId) => {
+      if (!listedAssetIds.has(assetId)) {
+        resendingSavedRef.current.delete(assetId);
+      }
+    });
 
     // Only submit when fetcher is idle to avoid aborting in-flight requests
     if (scanPersistFetcher.state !== "idle") {

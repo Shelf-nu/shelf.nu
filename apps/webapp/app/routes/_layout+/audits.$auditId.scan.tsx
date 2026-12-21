@@ -536,6 +536,18 @@ export default function AuditSessionRoute() {
         setCountPrompt(null);
         return;
       }
+      // A saved scan sent again with a count replaces its count. The count
+      // the audit holds is kept first, before the new one is written over it,
+      // to put back if the server refuses the recount. A second recount while
+      // the first is on its way keeps the count the audit holds, not the first
+      // recount's.
+      const isSaved = persistedItemsRef.current.has(prompt.assetId);
+      if (isSaved && !storedCountsRef.current.has(prompt.assetId)) {
+        storedCountsRef.current.set(
+          prompt.assetId,
+          store.get(auditCountsAtom)[prompt.assetId]?.foundQuantity ?? null
+        );
+      }
       mergeAuditCounts({
         [prompt.assetId]: {
           expectedQuantity: prompt.expectedQuantity,
@@ -544,15 +556,7 @@ export default function AuditSessionRoute() {
           unsaved: true,
         },
       });
-      // A saved scan sent again with a count replaces its count. Its stored
-      // count is kept, to put back if the server refuses the recount.
-      if (persistedItemsRef.current.has(prompt.assetId)) {
-        storedCountsRef.current.set(
-          prompt.assetId,
-          store.get(auditCountsAtom)[prompt.assetId]?.foundQuantity ?? null
-        );
-        resendSaved(prompt.assetId);
-      }
+      if (isSaved) resendSaved(prompt.assetId);
       setCountPrompt(null);
     },
     [
@@ -696,6 +700,7 @@ export default function AuditSessionRoute() {
         onScanRemoved={(assetId) => {
           persistedItemsRef.current.delete(assetId);
           pendingPersistsRef.current.delete(assetId);
+          storedCountsRef.current.delete(assetId);
         }}
       />
 
