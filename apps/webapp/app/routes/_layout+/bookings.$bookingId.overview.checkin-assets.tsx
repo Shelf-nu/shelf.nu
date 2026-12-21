@@ -24,6 +24,10 @@ import {
   computeBookingSliceUnitCounts,
   type QtyBookingAssetRow,
 } from "~/modules/booking/booking-slice-unit-counts.server";
+import {
+  computeAssetIdsStillOut,
+  computeUnitsStillOutByAsset,
+} from "~/modules/booking/checkout-attribution";
 import { isOthersDraft } from "~/modules/booking/draft-visibility";
 import {
   checkinAssets,
@@ -199,13 +203,23 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     // The booking's progressive check-out sessions. Together with each
     // slice's own markers they say how many units the slice has sent out
     // over all its trips.
-    const checkoutSessions =
-      qtyAssetIds.length > 0
-        ? await db.partialBookingCheckout.findMany({
-            where: { bookingId: booking.id },
-            select: { assetIds: true, quantities: true, bookingAssetIds: true },
-          })
-        : [];
+    // The timestamps date each session against the departure it answers,
+    // which is how an INDIVIDUAL slice is judged still out.
+    const [checkoutSessions, checkinSessions] = await Promise.all([
+      db.partialBookingCheckout.findMany({
+        where: { bookingId: booking.id },
+        select: {
+          assetIds: true,
+          quantities: true,
+          bookingAssetIds: true,
+          checkoutTimestamp: true,
+        },
+      }),
+      db.partialBookingCheckin.findMany({
+        where: { bookingId: booking.id },
+        select: { assetIds: true, checkinTimestamp: true },
+      }),
+    ]);
 
     const bookingAssetRowsByAsset = new Map<string, QtyBookingAssetRow[]>();
     for (const ba of qtyTrackedAssets) {
@@ -216,6 +230,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         assetKitId: ba.assetKitId ?? null,
         checkedOutAt: ba.checkedOutAt,
         checkedOutQuantity: ba.checkedOutQuantity,
+        sourceAllocation: ba.sourceAllocation,
       });
       bookingAssetRowsByAsset.set(ba.assetId, rows);
     }
@@ -311,6 +326,42 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       aggregate.out += out;
       qtyRemainingByAssetId[ba.assetId] = aggregate;
     }
+
+    /**
+     * Units each quantity-tracked asset still has out on the booking, keyed
+     * by `assetId`: sent out minus already accounted for, across all of its
+     * slices. The drawer compares the units an operator enters against this
+     * to tell whether a check-in completes the booking, so it reads the same
+     * figure the server's completion rule reads. A slice's `remaining` above
+     * is booked minus logged and also counts units that never left.
+     */
+    const unitsOutByAssetId = computeUnitsStillOutByAsset({
+      slices: qtyTrackedAssets.map((ba) => ({
+        id: ba.id,
+        assetId: ba.assetId,
+        quantity: ba.quantity,
+        assetKitId: ba.assetKitId ?? null,
+        checkedOutAt: ba.checkedOutAt,
+        checkedOutQuantity: ba.checkedOutQuantity,
+        sourceAllocation: ba.sourceAllocation,
+      })),
+      checkoutSessions,
+      dispositionLogs,
+    });
+    const qtyUnitsOutByAssetId = Object.fromEntries(unitsOutByAssetId);
+
+    /**
+     * The assets the booking still has out, each counted once however many
+     * slices it has, judged by the server's completion rule. A check-in that
+     * covers all of them, with every unit accounted for, completes the
+     * booking, which is when the drawer offers the early check-in dialog.
+     */
+    const assetIdsStillOut = computeAssetIdsStillOut({
+      slices: booking.bookingAssets,
+      checkinSessions,
+      checkoutSessions,
+      unitsOutByAssetId,
+    });
 
     /**
      * Drawer "expected assets" list — one entry per BookingAsset row.
@@ -435,6 +486,8 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       partialCheckinDetails,
       qtyRemainingByAssetId,
       qtyRemainingByBookingAssetId,
+      qtyUnitsOutByAssetId,
+      assetIdsStillOut,
       expectedAssets,
       expectedKits,
     });

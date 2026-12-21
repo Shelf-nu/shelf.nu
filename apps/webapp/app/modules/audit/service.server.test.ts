@@ -213,7 +213,7 @@ vi.mock("~/database/db.server", () => {
     },
     // why: a scoped audit snapshots the units in its scope: placed at its
     // locations, held in its kits, or held by its person.
-    assetLocation: { groupBy: vi.fn().mockResolvedValue([]) },
+    assetLocation: { findMany: vi.fn().mockResolvedValue([]) },
     assetKit: { groupBy: vi.fn().mockResolvedValue([]) },
     custody: { groupBy: vi.fn().mockResolvedValue([]) },
     $transaction: vi.fn(),
@@ -318,7 +318,7 @@ const mockDb = db as unknown as {
     findMany: ReturnType<typeof vi.fn>;
     findUnique: ReturnType<typeof vi.fn>;
   };
-  assetLocation: { groupBy: ReturnType<typeof vi.fn> };
+  assetLocation: { findMany: ReturnType<typeof vi.fn> };
   assetKit: { groupBy: ReturnType<typeof vi.fn> };
   custody: { groupBy: ReturnType<typeof vi.fn> };
   $transaction: ReturnType<typeof vi.fn>;
@@ -5603,7 +5603,7 @@ describe("audit unit counts: surplus and location scope", () => {
     // why: with no user the asset-note helpers return early; notes are not
     // under test here.
     mockDb.user.findUnique.mockResolvedValue(null);
-    mockDb.assetLocation.groupBy.mockResolvedValue([]);
+    mockDb.assetLocation.findMany.mockResolvedValue([]);
     // why: an earlier describe may leave a raw-query answer behind; the scan
     // needs its session lock to find the audit.
     answerMembershipLockFromFixture();
@@ -5660,8 +5660,19 @@ describe("audit unit counts: surplus and location scope", () => {
       },
       { id: "camera-1", title: "Camera", type: "INDIVIDUAL", quantity: null },
     ]);
-    mockDb.assetLocation.groupBy.mockResolvedValue([
-      { assetId: "pool-1", _sum: { quantity: 10 } },
+    mockDb.assetLocation.findMany.mockResolvedValue([
+      {
+        assetId: "pool-1",
+        locationId: "studio-a",
+        assetKitId: null,
+        quantity: 10,
+      },
+      {
+        assetId: "pool-1",
+        locationId: "studio-b",
+        assetKitId: null,
+        quantity: 4,
+      },
     ]);
     mockCreate();
 
@@ -5673,13 +5684,8 @@ describe("audit unit counts: surplus and location scope", () => {
       scopeMeta: { locationIds: ["studio-a"] },
     });
 
-    expect(mockDb.assetLocation.groupBy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: {
-          assetId: { in: ["pool-1"] },
-          locationId: { in: ["studio-a"] },
-        },
-      })
+    expect(mockDb.assetLocation.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { assetId: { in: ["pool-1"] } } })
     );
     expect(mockDb.auditAsset.createMany).toHaveBeenCalledWith({
       data: [
@@ -5703,8 +5709,19 @@ describe("audit unit counts: surplus and location scope", () => {
         quantity: 14,
       },
     ]);
-    mockDb.assetLocation.groupBy.mockResolvedValue([
-      { assetId: "pool-1", _sum: { quantity: 18 } },
+    mockDb.assetLocation.findMany.mockResolvedValue([
+      {
+        assetId: "pool-1",
+        locationId: "studio",
+        assetKitId: null,
+        quantity: 14,
+      },
+      {
+        assetId: "pool-1",
+        locationId: "studio",
+        assetKitId: "asset-kit-1",
+        quantity: 4,
+      },
     ]);
     mockCreate();
 
@@ -5719,6 +5736,118 @@ describe("audit unit counts: surplus and location scope", () => {
     expect(mockDb.auditAsset.createMany).toHaveBeenCalledWith({
       data: [
         expect.objectContaining({ assetId: "pool-1", expectedQuantity: 14 }),
+      ],
+    });
+  });
+
+  it("counts a kit's units once where hand placements at its location already claim them", async () => {
+    // A pool of 10 placed by hand at Warehouse (8) and Van (2), with 2 units
+    // in a kit at Van. The hand-placed 2 at Van are the kit's units.
+    mockDb.asset.findMany.mockResolvedValue([
+      { id: "pool-1", title: "Filter", type: "QUANTITY_TRACKED", quantity: 10 },
+    ]);
+    mockDb.assetLocation.findMany.mockResolvedValue([
+      {
+        assetId: "pool-1",
+        locationId: "warehouse",
+        assetKitId: null,
+        quantity: 8,
+      },
+      { assetId: "pool-1", locationId: "van", assetKitId: null, quantity: 2 },
+      {
+        assetId: "pool-1",
+        locationId: "van",
+        assetKitId: "asset-kit-1",
+        quantity: 2,
+      },
+    ]);
+    mockCreate();
+
+    await createAuditSession({
+      name: "Van check",
+      assetIds: ["pool-1"],
+      organizationId: "org-1",
+      createdById: "user-1",
+      scopeMeta: { locationIds: ["van"] },
+    });
+
+    expect(mockDb.auditAsset.createMany).toHaveBeenCalledWith({
+      data: [
+        expect.objectContaining({ assetId: "pool-1", expectedQuantity: 2 }),
+      ],
+    });
+  });
+
+  it("adds a kit's units at its location when no hand placement claims them", async () => {
+    // 6 of 10 placed by hand at Warehouse, 2 more in a kit at Van.
+    mockDb.asset.findMany.mockResolvedValue([
+      { id: "pool-1", title: "Filter", type: "QUANTITY_TRACKED", quantity: 10 },
+    ]);
+    mockDb.assetLocation.findMany.mockResolvedValue([
+      {
+        assetId: "pool-1",
+        locationId: "warehouse",
+        assetKitId: null,
+        quantity: 6,
+      },
+      {
+        assetId: "pool-1",
+        locationId: "van",
+        assetKitId: "asset-kit-1",
+        quantity: 2,
+      },
+    ]);
+    mockCreate();
+
+    await createAuditSession({
+      name: "Warehouse and Van check",
+      assetIds: ["pool-1"],
+      organizationId: "org-1",
+      createdById: "user-1",
+      scopeMeta: { locationIds: ["warehouse", "van"] },
+    });
+
+    expect(mockDb.auditAsset.createMany).toHaveBeenCalledWith({
+      data: [
+        expect.objectContaining({ assetId: "pool-1", expectedQuantity: 8 }),
+      ],
+    });
+  });
+
+  it("takes nothing off hand-placed units at a location with no kit", async () => {
+    // A pool of 10 placed by hand at Warehouse (8) and Van (2), with 2 units
+    // in a kit at Depot. Warehouse holds 8 and Depot the kit's 2.
+    mockDb.asset.findMany.mockResolvedValue([
+      { id: "pool-1", title: "Filter", type: "QUANTITY_TRACKED", quantity: 10 },
+    ]);
+    mockDb.assetLocation.findMany.mockResolvedValue([
+      {
+        assetId: "pool-1",
+        locationId: "warehouse",
+        assetKitId: null,
+        quantity: 8,
+      },
+      { assetId: "pool-1", locationId: "van", assetKitId: null, quantity: 2 },
+      {
+        assetId: "pool-1",
+        locationId: "depot",
+        assetKitId: "asset-kit-1",
+        quantity: 2,
+      },
+    ]);
+    mockCreate();
+
+    await createAuditSession({
+      name: "Warehouse and Depot check",
+      assetIds: ["pool-1"],
+      organizationId: "org-1",
+      createdById: "user-1",
+      scopeMeta: { locationIds: ["warehouse", "depot"] },
+    });
+
+    expect(mockDb.auditAsset.createMany).toHaveBeenCalledWith({
+      data: [
+        expect.objectContaining({ assetId: "pool-1", expectedQuantity: 10 }),
       ],
     });
   });
@@ -5829,7 +5958,7 @@ describe("audit unit counts: surplus and location scope", () => {
       createdById: "user-1",
     });
 
-    expect(mockDb.assetLocation.groupBy).not.toHaveBeenCalled();
+    expect(mockDb.assetLocation.findMany).not.toHaveBeenCalled();
     expect(mockDb.assetKit.groupBy).not.toHaveBeenCalled();
     expect(mockDb.custody.groupBy).not.toHaveBeenCalled();
     expect(mockDb.auditAsset.createMany).toHaveBeenCalledWith({
@@ -5855,8 +5984,13 @@ describe("audit unit counts: surplus and location scope", () => {
         { id: "pool-1", type: "QUANTITY_TRACKED", quantity: 14 },
       ])
       .mockResolvedValue([]);
-    mockDb.assetLocation.groupBy.mockResolvedValue([
-      { assetId: "pool-1", _sum: { quantity: 10 } },
+    mockDb.assetLocation.findMany.mockResolvedValue([
+      {
+        assetId: "pool-1",
+        locationId: "studio-a",
+        assetKitId: null,
+        quantity: 10,
+      },
     ]);
 
     await addAssetsToAudit({
@@ -5889,7 +6023,7 @@ describe("audit unit counts: surplus and location scope", () => {
         { id: "pool-1", type: "QUANTITY_TRACKED", quantity: 14 },
       ])
       .mockResolvedValue([]);
-    mockDb.assetLocation.groupBy.mockResolvedValue([]);
+    mockDb.assetLocation.findMany.mockResolvedValue([]);
 
     await addAssetsToAudit({
       auditId: "audit-1",
@@ -5917,8 +6051,13 @@ describe("audit unit counts: surplus and location scope", () => {
       unexpectedAssetCount: 0,
     });
     mockDb.asset.findUnique.mockResolvedValue(pool);
-    mockDb.assetLocation.groupBy.mockResolvedValue([
-      { assetId: "pool-1", _sum: { quantity: 3 } },
+    mockDb.assetLocation.findMany.mockResolvedValue([
+      {
+        assetId: "pool-1",
+        locationId: "studio-a",
+        assetKitId: null,
+        quantity: 3,
+      },
     ]);
     mockDb.auditScan.findFirst.mockResolvedValue(null);
     mockDb.auditScan.create.mockResolvedValue({ id: "scan-1" });
@@ -5964,7 +6103,7 @@ describe("audit unit counts: surplus and location scope", () => {
       unexpectedAssetCount: 0,
     });
     mockDb.asset.findUnique.mockResolvedValue(pool);
-    mockDb.assetLocation.groupBy.mockResolvedValue([]);
+    mockDb.assetLocation.findMany.mockResolvedValue([]);
     mockDb.auditScan.findFirst.mockResolvedValue(null);
     mockDb.auditScan.create.mockResolvedValue({ id: "scan-1" });
     mockDb.auditSession.update.mockResolvedValue({

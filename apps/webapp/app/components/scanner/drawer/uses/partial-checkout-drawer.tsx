@@ -2,6 +2,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useState,
 } from "react";
@@ -31,6 +32,7 @@ import { InfoTooltip } from "~/components/shared/info-tooltip";
 import { Progress } from "~/components/shared/progress";
 import { useAutoFocus } from "~/hooks/use-auto-focus";
 import { isQuantityTracked } from "~/modules/asset/utils";
+import { unitsLeavingNow } from "~/modules/booking/checkout-source-location";
 import {
   countRemainingCheckoutAssets,
   isAssetCheckoutEligible,
@@ -51,6 +53,7 @@ import {
   assetLabelPresets,
 } from "../availability-label-factory";
 import { createBlockers } from "../blockers-factory";
+import { CheckoutRefusal } from "./checkout-refusal";
 import ConfigurableDrawer from "../configurable-drawer";
 import { GenericItemRow, DefaultLoadingState } from "../generic-item-row";
 import { ScanItemGroup } from "../scan-item-group";
@@ -59,13 +62,18 @@ import {
   ScanSubmitFailureAlert,
 } from "../scan-submit-failure-alert";
 import {
+  assetIdsWithPickedSource,
+  questionsAtSubmittedQuantities,
+  withoutSourcePick,
   buildPartialCheckoutBlockers,
   isAssetFullyCheckedOut,
 } from "./partial-checkout-blockers";
 import { PendingItemsList } from "./pending-items-list";
 import {
+  findAssetScansCoveredByKits,
   isOutOfServiceNotArchived,
   outOfServiceMemberTitlesOf,
+  sliceKitIdsByAssetId,
 } from "./scan-blocker-helpers";
 
 /** Narrowed alias used when classifying expected qty-tracked slices below. */
@@ -194,6 +202,10 @@ type CheckoutDispositionContextValue = {
   /** Map of `bookingAssetId` → slice info (remaining units, unitOfMeasure). */
   qtyByBookingAssetId: Record<string, CheckoutQtyInfo>;
   updateQuantity: (bookingAssetId: string, value: string) => void;
+  /** Records the operator's "From location" answer for a slice. */
+  pickSource: (bookingAssetId: string, value: string) => void;
+  /** Forgets a slice's "From location" answer; called when its row unmounts. */
+  clearSourcePick: (bookingAssetId: string) => void;
 };
 
 /**
@@ -275,6 +287,8 @@ export default function PartialCheckoutDrawer({
     checkedInAssetIds,
     remainingToCheckOutByAsset,
     kitsBookedElsewhere,
+    shortSourceAssetIds,
+    checkoutSourceQuestions,
   } = useLoaderData<typeof loader>();
 
   // Per-asset units-still-to-check-out map for QUANTITY_TRACKED assets,
@@ -320,6 +334,19 @@ export default function PartialCheckoutDrawer({
       [bookingAssetId]: { quantity: value },
     }));
   };
+
+  // The operator's "From location" answers, keyed by `bookingAssetId`. The
+  // selects post them on their own; the drawer keeps a copy because the
+  // `short-source` blocker depends on where the units leave from.
+  const [sourcePicks, setSourcePicks] = useState<Record<string, string>>({});
+  const pickSource = (bookingAssetId: string, value: string) => {
+    setSourcePicks((prev) => ({ ...prev, [bookingAssetId]: value }));
+  };
+  // Stable, because a row's unmount cleanup depends on it: a new function
+  // each render would run that cleanup (and drop the pick) on every render.
+  const clearSourcePick = useCallback((bookingAssetId: string) => {
+    setSourcePicks((prev) => withoutSourcePick(prev, bookingAssetId));
+  }, []);
 
   // Filter and prepare data for component rendering
   const assets = Object.values(items)
@@ -394,67 +421,52 @@ export default function PartialCheckoutDrawer({
     ])
   );
 
-  // Build the per-slice qty-info map from the booking's QUANTITY_TRACKED
-  // BookingAsset rows. The map is keyed by `bookingAssetId` (slice id),
-  // not asset id, so two slices of the same asset (kit-driven +
-  // standalone) get independent rows. Slices whose asset is already
-  // returned via partial check-in are skipped (terminal for that asset
-  // on this booking).
-  //
-  // Per-slice `remaining` is derived from the asset-level
-  // `remainingByAssetId` via a deterministic greedy allocation across
-  // the asset's slices (ordered by `bookingAsset.id`). Each slice
-  // claims up to its booked `quantity` from the asset's remaining
-  // budget. This caps the qty input correctly under partial top-off
-  // (5 of 50 already out → next scan's input maxes at 45) WITHOUT
-  // letting a multi-slice asset over-commit by treating each slice as
-  // having the full remaining budget. Slices that fall outside the
-  // budget (or assets with no remaining) are omitted, which gates the
-  // qty input off in `AssetRow`. Falls back to the booked quantity sum
-  // when the loader didn't ship a value (older deploys / tests).
+  /**
+   * Per-slice quantity info for the booking's QUANTITY_TRACKED rows, keyed by
+   * `bookingAssetId`, so two slices of one asset (kit-driven and standalone)
+   * get independent rows. Slices of an asset already returned through a
+   * partial check-in are left out: that asset is done on this booking.
+   *
+   * Each slice's `remaining` is the loader's own per-slice figure
+   * (`expectedAssets[].remaining`, from
+   * `computeBookingAssetSliceRemainingToCheckOut`), which attributes units
+   * already out the way the server does when it checks the batch. A slice
+   * the expected list does not carry falls back to its booked quantity. Both
+   * are capped by the asset's remaining, so the quantity input never offers
+   * more than the pool has left. A slice with nothing left is omitted, which
+   * turns its quantity input off in `AssetRow`.
+   */
   const qtyByBookingAssetId = useMemo<Record<string, CheckoutQtyInfo>>(() => {
     const out: Record<string, CheckoutQtyInfo> = {};
-    // Group QT slices by asset id so the greedy allocation sees them
-    // together.
-    const slicesByAsset = new Map<
-      string,
-      (typeof booking.bookingAssets)[number][]
-    >();
+    const sliceRemainingById = new Map<string, number>();
+    for (const entry of expectedAssets) {
+      if (entry.kind === "QUANTITY_TRACKED") {
+        sliceRemainingById.set(entry.bookingAssetId, entry.remaining);
+      }
+    }
     for (const ba of booking.bookingAssets) {
       if (ba.asset.type !== AssetType.QUANTITY_TRACKED) continue;
       if (alreadyReturned.has(ba.asset.id)) continue;
-      const list = slicesByAsset.get(ba.asset.id) ?? [];
-      list.push(ba);
-      slicesByAsset.set(ba.asset.id, list);
-    }
-    for (const [assetId, slices] of slicesByAsset) {
-      const fallbackTotal = slices.reduce(
-        (acc, s) => acc + (s.quantity ?? 0),
-        0
-      );
-      let assetRemaining = remainingByAssetId[assetId] ?? fallbackTotal;
-      if (assetRemaining <= 0) continue;
-      // Stable allocation order across renders — slice ids are
-      // immutable so this is deterministic.
-      const ordered = [...slices].sort((a, b) => a.id.localeCompare(b.id));
-      for (const ba of ordered) {
-        if (assetRemaining <= 0) break;
-        const booked = ba.quantity ?? 0;
-        if (booked <= 0) continue;
-        const sliceRemaining = Math.min(booked, assetRemaining);
-        if (sliceRemaining <= 0) continue;
-        out[ba.id] = {
-          remaining: sliceRemaining,
-          unitOfMeasure: ba.asset.unitOfMeasure ?? null,
-        };
-        assetRemaining -= sliceRemaining;
-      }
+      const booked = ba.quantity ?? 0;
+      const sliceRemaining = sliceRemainingById.get(ba.id) ?? booked;
+      const assetRemaining = remainingByAssetId[ba.asset.id] ?? sliceRemaining;
+      const remaining = Math.min(sliceRemaining, assetRemaining);
+      if (remaining <= 0) continue;
+      out[ba.id] = {
+        remaining,
+        unitOfMeasure: ba.asset.unitOfMeasure ?? null,
+      };
     }
     return out;
     // `booking.bookingAssets` is stable per loader response; the
     // remaining map and `Set`s only change when the loader refreshes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [booking.bookingAssets, checkedInAssetIds, remainingToCheckOutByAsset]);
+  }, [
+    booking.bookingAssets,
+    checkedInAssetIds,
+    remainingToCheckOutByAsset,
+    expectedAssets,
+  ]);
 
   // Resolve which qty-tracked slices the operator is actively checking
   // out by intersecting (a) scanned-asset / scanned-kit membership with
@@ -640,6 +652,14 @@ export default function PartialCheckoutDrawer({
     return zeroed;
   }, [activeQtySliceIds, booking.bookingAssets, checkoutsPayload]);
 
+  // A pick only has to cover the units that leave, not the slice's full
+  // quantity, so the questions are judged at the submitted quantities.
+  const sourceQuestionsAtSubmit = useMemo(
+    () =>
+      questionsAtSubmittedQuantities(checkoutSourceQuestions, checkoutsPayload),
+    [checkoutSourceQuestions, checkoutsPayload]
+  );
+
   /** What the form submits: the scanned assets less the zeroed pools. */
   const submittedAssetIds = assetIdsForCheckout.filter(
     (assetId) => !zeroedQtyAssetIds.has(assetId)
@@ -683,6 +703,7 @@ export default function PartialCheckoutDrawer({
   const { blockerConfigs } = buildPartialCheckoutBlockers({
     items,
     bookingAssetIds,
+    sliceKitIdsByAssetId: sliceKitIdsByAssetId(expectedAssets),
     remainingByAssetId,
     alreadyCheckedOut,
     alreadyReturned,
@@ -690,6 +711,12 @@ export default function PartialCheckoutDrawer({
     assetsInKitsBookedElsewhere: new Set(
       kitsBookedElsewhere.flatMap((kit) => kit.assetIds)
     ),
+    shortSourceAssetIds: new Set(shortSourceAssetIds),
+    pickedSourceAssetIds: assetIdsWithPickedSource(
+      sourceQuestionsAtSubmit,
+      sourcePicks
+    ),
+    omittedAssetIds: zeroedQtyAssetIds,
     removeAssetsFromList,
     removeItemsFromList,
   });
@@ -877,6 +904,8 @@ export default function PartialCheckoutDrawer({
     dispositions: checkoutDispositions,
     qtyByBookingAssetId,
     updateQuantity: updateCheckoutQuantity,
+    pickSource,
+    clearSourcePick,
   };
 
   return (
@@ -981,15 +1010,19 @@ export function AssetRow({ asset }: { asset: AssetFromQr }) {
   // pivot row's kitId for the customer-facing 1-asset-1-kit semantics here.
   const assetKitId = asset.assetKits?.[0]?.kitId ?? null;
 
-  // Check if this asset is redundant (kit is also scanned)
+  // Redundant when the scanned kits cover every slice this asset has on the
+  // booking; a standalone pool slice still needs the asset's own scan.
+  const rowExpectedAssets = useAtomValue(bookingExpectedAssetsAtom);
   const isRedundant =
-    !!assetKitId &&
-    (() => {
-      const kits = Object.values(items)
-        .filter((item) => !!item && item.data && item.type === "kit")
-        .map((item) => item?.data as any);
-      return kits.some((kit) => kit.id === assetKitId);
-    })();
+    findAssetScansCoveredByKits({
+      assetIds: [asset.id],
+      scannedKitIds: new Set(
+        Object.values(items)
+          .filter((item) => item?.type === "kit")
+          .map((item) => (item?.data as { id: string }).id)
+      ),
+      sliceKitIdsByAssetId: sliceKitIdsByAssetId(rowExpectedAssets),
+    }).length > 0;
 
   // Check if this is the last asset of a kit in this booking
   const isLastKitAssetInBooking =
@@ -1226,7 +1259,14 @@ function QuantityCheckoutBlock({
   bookingAssetId: string;
   info: CheckoutQtyInfo;
 }) {
-  const { dispositions, updateQuantity } = useCheckoutDispositionContext();
+  const { dispositions, updateQuantity, pickSource, clearSourcePick } =
+    useCheckoutDispositionContext();
+  // The pick lives in the drawer; a row that leaves the list takes its pick
+  // with it, so a removed row can never clear a `short-source` blocker.
+  useEffect(
+    () => () => clearSourcePick(bookingAssetId),
+    [bookingAssetId, clearSourcePick]
+  );
   // A pool at two or more locations going out for the first time asks
   // where its units leave from. The select lives in this row, outside the
   // footer form, so it joins the submission through `form=`.
@@ -1252,7 +1292,7 @@ function QuantityCheckoutBlock({
         // Match the check-IN block's box: full width on mobile, fixed
         // 256px right column on desktop with `shrink-0` so inputs
         // don't squish when the title wraps.
-        "w-full rounded-md border border-gray-200 bg-white px-3 py-2 sm:w-64 sm:shrink-0"
+        "w-full whitespace-normal rounded-md border border-gray-200 bg-white px-3 py-2 sm:w-64 sm:shrink-0"
       )}
     >
       <label className="flex items-center justify-between gap-3">
@@ -1290,6 +1330,10 @@ function QuantityCheckoutBlock({
           formId={PARTIAL_CHECKOUT_FORM_ID}
           variant="inline"
           className="mt-2"
+          onPick={(value) => pickSource(bookingAssetId, value)}
+          onPickCleared={() => clearSourcePick(bookingAssetId)}
+          // A source is measured against the units typed for this scan.
+          quantity={unitsLeavingNow(value, info.remaining)}
         />
       ) : null}
     </div>
@@ -1479,9 +1523,19 @@ const CustomForm = ({
     <Form
       ref={setFormElement}
       id={PARTIAL_CHECKOUT_FORM_ID}
-      className="flex max-h-full w-full"
+      className="flex max-h-full w-full flex-col"
       method="post"
     >
+      {/* A refusal only the server can make, such as units leaving from a
+          source that is short for the slice. Dismissed once the submitted
+          list changes. */}
+      <CheckoutRefusal
+        listKey={JSON.stringify([
+          assetIdsForCheckout,
+          selectedBookingAssetIds,
+          checkoutsPayload,
+        ])}
+      />
       <div className="flex w-full gap-2 px-3 py-2">
         {/* Hidden form fields */}
         {assetIdsForCheckout.map((assetId, index) => (
