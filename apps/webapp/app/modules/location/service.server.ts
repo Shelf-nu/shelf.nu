@@ -74,6 +74,7 @@ import {
 import {
   formatLocationLink,
   buildKitListMarkup,
+  getPoolUnitsAtLocation,
   LOCATION_SORTING_OPTIONS,
 } from "./utils";
 import {
@@ -785,11 +786,11 @@ export async function getLocations(params: {
  *
  * Each asset is valued at the units it has HERE, not its whole stock: a pool
  * of 14 with 10 here and 4 elsewhere is worth 10 units at this location.
- * Units here follow `getUnitsAtLocation` (`./utils`): every `AssetLocation`
- * row of the asset at this location (manual and kit-driven) is summed, then
- * capped at `Asset.quantity`, because a kit slice and a manual placement
- * describe the same physical units. An INDIVIDUAL asset has one row and
- * counts as 1.
+ * An INDIVIDUAL asset has one row and counts as 1. A quantity-tracked pool's
+ * units here follow `getPoolUnitsAtLocation` (`./utils`), which counts the
+ * units a hand placement and a kit slice share once; that rule reads the
+ * pool's rows at every location, so pools are valued from their rows and not
+ * in SQL.
  *
  * @param locationId - The location to value
  * @param organizationId - The workspace that owns the location; rows outside it are ignored
@@ -802,29 +803,118 @@ export async function getLocationTotalValuation({
   locationId: Location["id"];
   organizationId: Location["organizationId"];
 }) {
-  // Prisma's `aggregate({_sum})` cannot multiply across the join, hence
-  // `$queryRaw`. Column is `value` (Asset.valuation is `@map("value")`).
-  // No `::bigint` cast, it truncates floats.
   // Archived assets are out of service, so they add nothing to the value
   // stored here, matching the dashboard and the inventory reports.
-  const rows = await db.$queryRaw<{ total: number | null }[]>(
-    Prisma.sql`
-      SELECT COALESCE(SUM(
-        COALESCE(a.value, 0) * LEAST(COALESCE(a.quantity, 1), placed.units)
-      ), 0) AS total
-      FROM (
-        SELECT al."assetId", SUM(al."quantity") AS units
-        FROM "AssetLocation" al
-        WHERE al."locationId" = ${locationId}
-        AND al."organizationId" = ${organizationId}
-        GROUP BY al."assetId"
-      ) placed
-      JOIN "Asset" a ON a.id = placed."assetId"
-      WHERE a."archivedAt" IS NULL
-    `
+  const [rows, pools] = await Promise.all([
+    // Prisma's `aggregate({_sum})` cannot sum across the join, hence
+    // `$queryRaw`. Column is `value` (Asset.valuation is `@map("value")`).
+    // No `::bigint` cast, it truncates floats.
+    db.$queryRaw<{ total: number | null }[]>(
+      Prisma.sql`
+        SELECT COALESCE(SUM(COALESCE(a.value, 0)), 0) AS total
+        FROM "Asset" a
+        WHERE a."organizationId" = ${organizationId}
+        AND a."archivedAt" IS NULL
+        AND a."type" = 'INDIVIDUAL'
+        AND EXISTS (
+          SELECT 1 FROM "AssetLocation" al
+          WHERE al."assetId" = a.id
+          AND al."locationId" = ${locationId}
+          AND al."organizationId" = ${organizationId}
+        )
+      `
+    ),
+    db.asset.findMany({
+      where: {
+        organizationId,
+        archivedAt: null,
+        type: AssetType.QUANTITY_TRACKED,
+        valuation: { not: null },
+        assetLocations: { some: { locationId } },
+      },
+      select: {
+        valuation: true,
+        quantity: true,
+        assetLocations: {
+          select: { locationId: true, quantity: true, assetKitId: true },
+        },
+      },
+    }),
+  ]);
+
+  const poolValue = pools.reduce(
+    (sum, pool) =>
+      sum +
+      (pool.valuation ?? 0) *
+        getPoolUnitsAtLocation({
+          quantity: pool.quantity,
+          placements: pool.assetLocations,
+          locationId,
+        }),
+    0
   );
 
-  return Number(rows[0]?.total ?? 0);
+  return Number(rows[0]?.total ?? 0) + poolValue;
+}
+
+/**
+ * Units each quantity-tracked pool holds at one location, for the "N units
+ * at this location" a location's asset list prints.
+ *
+ * The count follows `getPoolUnitsAtLocation` (`./utils`), which needs each
+ * pool's rows at every location, so they are read here in one query and the
+ * list keeps loading only the rows at its own location.
+ *
+ * @param args.pools - The pools on the page, with `Asset.quantity`
+ * @param args.locationId - The location being viewed
+ * @param args.organizationId - The workspace; rows outside it are ignored
+ * @returns Units at the location per asset id; a pool with no row there is 0
+ * @throws {ShelfError} If the placements cannot be read
+ */
+export async function getPoolUnitsAtLocationByAsset({
+  pools,
+  locationId,
+  organizationId,
+}: {
+  pools: Array<{ id: string; quantity: number | null }>;
+  locationId: Location["id"];
+  organizationId: Location["organizationId"];
+}): Promise<Map<string, number>> {
+  if (pools.length === 0) return new Map();
+  try {
+    const rows = await db.assetLocation.findMany({
+      where: { organizationId, assetId: { in: pools.map((pool) => pool.id) } },
+      select: {
+        assetId: true,
+        locationId: true,
+        quantity: true,
+        assetKitId: true,
+      },
+    });
+    const rowsByAssetId = new Map<string, typeof rows>();
+    for (const row of rows) {
+      const assetRows = rowsByAssetId.get(row.assetId) ?? [];
+      assetRows.push(row);
+      rowsByAssetId.set(row.assetId, assetRows);
+    }
+    return new Map(
+      pools.map((pool) => [
+        pool.id,
+        getPoolUnitsAtLocation({
+          quantity: pool.quantity,
+          placements: rowsByAssetId.get(pool.id) ?? [],
+          locationId,
+        }),
+      ])
+    );
+  } catch (cause) {
+    throw new ShelfError({
+      cause,
+      message: "Something went wrong while counting the units at the location",
+      additionalData: { locationId, organizationId },
+      label,
+    });
+  }
 }
 
 /**

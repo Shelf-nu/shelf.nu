@@ -880,6 +880,7 @@ describe("assetDistributionReport — quantity-aware bucket values", () => {
         assetLocations: [
           {
             quantity: 6,
+            assetKitId: null,
             location: { id: "loc-1", name: "Warehouse" },
           },
         ],
@@ -920,8 +921,16 @@ describe("assetDistributionReport — quantity-aware bucket values", () => {
         valuation: 1.5,
         quantity: 100,
         assetLocations: [
-          { quantity: 100, location: { id: "loc-1", name: "Warehouse" } },
-          { quantity: 50, location: { id: "loc-1", name: "Warehouse" } },
+          {
+            quantity: 100,
+            assetKitId: null,
+            location: { id: "loc-1", name: "Warehouse" },
+          },
+          {
+            quantity: 50,
+            assetKitId: "ak-1",
+            location: { id: "loc-1", name: "Warehouse" },
+          },
         ],
       },
     ];
@@ -941,6 +950,52 @@ describe("assetDistributionReport — quantity-aware bucket values", () => {
     );
     expect(warehouse?.totalValue).toBe(150);
     expect(warehouse?.assetCount).toBe(1);
+  });
+
+  it("counts a kit's units once at its location when hand placements elsewhere claim the rest", async () => {
+    // 10 filters at $3: Warehouse 8 and Van 2 by hand, a 2-unit kit at Van.
+    // All 10 are placed by hand, so the kit's 2 are the 2 at Van: Van is
+    // worth 2 units, not 4, and the two locations add up to the stock.
+    const assets: DistributionAsset[] = [
+      {
+        id: "a-filters",
+        categoryId: null,
+        assetModelId: null,
+        status: "AVAILABLE",
+        outOfServiceAt: null,
+        valuation: 3,
+        quantity: 10,
+        assetLocations: [
+          {
+            quantity: 8,
+            assetKitId: null,
+            location: { id: "loc-wh", name: "Warehouse" },
+          },
+          {
+            quantity: 2,
+            assetKitId: null,
+            location: { id: "loc-van", name: "Van" },
+          },
+          {
+            quantity: 2,
+            assetKitId: "ak-1",
+            location: { id: "loc-van", name: "Van" },
+          },
+        ],
+      },
+    ];
+    vi.mocked(db.asset.findMany).mockResolvedValue(
+      assets as unknown as Awaited<ReturnType<typeof db.asset.findMany>>
+    );
+
+    const result = await assetDistributionReport({
+      organizationId: "org-1",
+      currency: "USD",
+    });
+
+    const byLocation = result.distributionBreakdown!.byLocation;
+    expect(byLocation.find((b) => b.id === "loc-van")?.totalValue).toBe(6);
+    expect(byLocation.find((b) => b.id === "loc-wh")?.totalValue).toBe(24);
   });
 
   it("reads the asset table once for all four breakdowns", async () => {
