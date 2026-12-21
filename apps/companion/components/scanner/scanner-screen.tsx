@@ -174,7 +174,7 @@ import {
   HardwareScanCatcher,
   useHardwareScanQueue,
 } from "@/components/scanner/hardware-scan-catcher";
-import type { ScanSource } from "@/lib/hardware-scanner";
+import type { HardwareScanQueue, ScanSource } from "@/lib/hardware-scanner";
 import { ScanFrame } from "@/components/scanner/scan-frame";
 import { ScanResultCard } from "@/components/scanner/scan-result-card";
 import type { IoniconName } from "@/components/scanner/scan-result-card";
@@ -490,13 +490,27 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    * would ask to discard scans that are already on the booking.
    *
    * Scanner codes typed during the send may still be waiting: then the
-   * scanner stays, with the booking refreshed, so they are looked up here
-   * instead of being dropped with the screen.
+   * scanner stays and refreshes the booking, and the codes wait until the
+   * refreshed booking is applied, so they are judged against what the send
+   * changed. If the refresh fails they are dropped with a message: judged
+   * against the old booking they could add rows the send already took.
    */
-  const hardwareBacklogRef = useRef<() => number>(() => 0);
+  const hardwareQueueRef = useRef<HardwareScanQueue | null>(null);
+  /** True from a post-send refresh until its booking is applied. */
+  const bookingRefreshPendingRef = useRef(false);
   const leaveAfterSubmit = () => {
-    if (hardwareBacklogRef.current() > 0) {
-      fetchBookingCtx();
+    const queue = hardwareQueueRef.current;
+    if (queue && queue.backlog() > 0) {
+      bookingRefreshPendingRef.current = true;
+      void fetchBookingCtx().then((applied) => {
+        if (applied) return;
+        bookingRefreshPendingRef.current = false;
+        queue.clear();
+        Alert.alert(
+          "Could not refresh the booking",
+          "Scans made while it was being sent were not added. Scan them again."
+        );
+      });
       return;
     }
     bookingLeaveRef.current = BOOKING_SCAN_SENT;
@@ -616,23 +630,47 @@ function ScannerContent({ booking }: ScannerScreenProps) {
 
   /** Numbers the booking reads: only the newest one's answer is applied. */
   const bookingReadSeqRef = useRef(0);
+  /** The newest booking read, which an older one defers to. */
+  const latestBookingReadRef = useRef<Promise<boolean>>(Promise.resolve(false));
   /**
    * Pools whose counted send got no answer it could trust: until a booking
    * read succeeds, the units they have left are unknown, so a scan of one is
    * refused rather than counted against the old numbers.
    */
   const unconfirmedPoolsRef = useRef(new Set<string>());
-  const fetchBookingCtx = useCallback(() => {
-    if (!isBookingMode || !bookingId || !currentOrg) return;
+  /**
+   * Reads the booking and applies it. Only the newest read is applied: an
+   * older read that answers late must not replace a newer one's counts, and
+   * it answers with the newer read's result instead.
+   *
+   * @returns Whether a fresh booking was applied (false when not in booking
+   *   mode, on a failed read, or when the workspace changed meanwhile).
+   */
+  const fetchBookingCtx = useCallback((): Promise<boolean> => {
+    if (!isBookingMode || !bookingId || !currentOrg) {
+      return Promise.resolve(false);
+    }
     const originOrgId = currentOrg.id;
     const seq = ++bookingReadSeqRef.current;
-    api.booking(bookingId, currentOrg.id).then(({ data }) => {
-      // A failed fetch leaves the previous context in place, and an older
-      // read that answers late must not replace a newer one's counts.
-      if (!data || seq !== bookingReadSeqRef.current) return;
-      unconfirmedPoolsRef.current.clear();
-      applyBookingCtx(data, originOrgId);
-    });
+    /** The newer read's result, or false when no newer read started. */
+    const deferToNewer = (): Promise<boolean> | boolean => {
+      const newer = latestBookingReadRef.current;
+      return newer === read ? false : newer;
+    };
+    const read: Promise<boolean> = api.booking(bookingId, currentOrg.id).then(
+      ({ data }) => {
+        if (seq !== bookingReadSeqRef.current) return deferToNewer();
+        // A failed fetch leaves the previous context in place.
+        if (!data) return false;
+        if (activeOrgIdRef.current !== originOrgId) return false;
+        unconfirmedPoolsRef.current.clear();
+        applyBookingCtx(data, originOrgId);
+        return true;
+      },
+      () => (seq !== bookingReadSeqRef.current ? deferToNewer() : false)
+    );
+    latestBookingReadRef.current = read;
+    return read;
   }, [isBookingMode, bookingId, currentOrg, applyBookingCtx]);
 
   useEffect(() => {
@@ -2363,7 +2401,10 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   /** Whether a hardware scan may start now (see useHardwareScanQueue). */
   const canTakeHardwareScan = useCallback(
     () =>
-      !isProcessingRef.current && !ackPendingRef.current && !sendingRef.current,
+      !isProcessingRef.current &&
+      !ackPendingRef.current &&
+      !sendingRef.current &&
+      !bookingRefreshPendingRef.current,
     [isProcessingRef]
   );
 
@@ -2435,8 +2476,14 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   // leaveAfterSubmit (above) reads the queue through this ref: the queue is
   // created after it.
   useEffect(() => {
-    hardwareBacklogRef.current = hardwareScans.backlog;
+    hardwareQueueRef.current = hardwareScans;
   }, [hardwareScans]);
+
+  // A post-send refresh is applied once this commit has the new booking (and
+  // the queue's scan handler with it): codes waiting for it may run now.
+  useEffect(() => {
+    bookingRefreshPendingRef.current = false;
+  }, [bookingCtx]);
 
   // ── Batch Actions ──────────────────────────────────
 

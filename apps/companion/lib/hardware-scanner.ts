@@ -204,9 +204,12 @@ export type HardwareScanQueue = {
   push: (raw: string) => void;
   /** Tries to send waiting codes now, e.g. when a sheet has closed. */
   wake: () => void;
-  /** Drops waiting codes (workspace or action switch). */
+  /** Drops waiting codes and the double-send memory (workspace or action switch). */
   clear: () => void;
-  /** Drops waiting codes and stops retrying (on unmount). */
+  /**
+   * Drops waiting codes and stops for good (on unmount): a code handed over
+   * afterwards, e.g. one a catcher flushes as it unmounts, is ignored.
+   */
   dispose: () => void;
   /** Codes waiting or being looked up right now. */
   backlog: () => number;
@@ -253,12 +256,14 @@ export function createHardwareScanQueue({
   let submitting = false;
   let retry: ReturnType<typeof setTimeout> | null = null;
   let last: { code: string; at: number } | null = null;
+  /** Set by `dispose()`: the screen is gone and nothing may run any more. */
+  let disposed = false;
 
   const pause = () =>
     new Promise<void>((resolve) => setTimeout(resolve, settleMs));
 
   async function drain() {
-    if (draining) return;
+    if (draining || disposed) return;
     draining = true;
     try {
       while (pending.length > 0) {
@@ -287,6 +292,7 @@ export function createHardwareScanQueue({
 
   return {
     push(raw) {
+      if (disposed) return;
       const code = raw.trim();
       if (!code) return;
       const at = now();
@@ -302,8 +308,13 @@ export function createHardwareScanQueue({
     },
     clear() {
       pending.length = 0;
+      // A press in the new workspace or action is a new press, even of the
+      // same code.
+      last = null;
     },
     dispose() {
+      disposed = true;
+      last = null;
       pending.length = 0;
       if (retry) clearTimeout(retry);
       retry = null;
