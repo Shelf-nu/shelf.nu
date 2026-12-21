@@ -240,8 +240,9 @@ export type AssetWithBooking = Asset & {
   checkedOutQuantity?: number | null;
   /**
    * The `BookingAsset` slice this row renders. Set by the booking-overview
-   * loader, where one asset can fill several rows; absent on surfaces that
-   * don't project it.
+   * loader, where one asset can fill several rows, so per-slice data (such as
+   * the Location cell's sources) can be looked up for the row; absent on
+   * surfaces that don't project it.
    */
   bookingAssetId?: string | null;
   /**
@@ -275,12 +276,6 @@ export type AssetWithBooking = Asset & {
    * the row); absent on surfaces that don't project it.
    */
   fulfilsModelName?: string | null;
-  /**
-   * The `BookingAsset` slice this row renders. Set by the booking-overview
-   * loader so per-slice data (such as the Location cell's sources) can be
-   * looked up for this row; absent on surfaces that don't project it.
-   */
-  bookingAssetId?: string | null;
   // Pickup location rendered in the booking Location column. On the
   // pivot model this comes from `assetLocations[0].location` via the
   // loader's `getPrimaryLocation` normalisation.
