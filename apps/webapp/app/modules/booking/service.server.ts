@@ -7297,7 +7297,7 @@ async function reconcilePoolPlacementDrop({
       reduction.units,
     ])
   );
-  return drop.events.flatMap((event) => {
+  const events = drop.events.flatMap((event) => {
     const assetKitId = event.slice?.assetKitId;
     const reduction = assetKitId ? kitReductions.get(assetKitId) : undefined;
     if (!assetKitId || !reduction) {
@@ -7315,6 +7315,12 @@ async function reconcilePoolPlacementDrop({
         units > 0 ? { locationId: reduction.locationId, units } : undefined,
     });
   });
+  // Located rows first: the ledger gives a row with no location the first
+  // place that moved, so an unplaced loose loss listed before a kit's row
+  // would take the kit's location and push the kit's units elsewhere.
+  return [...events].sort(
+    (a, b) => Number(!a.locationId) - Number(!b.locationId)
+  );
 }
 
 /**

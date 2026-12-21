@@ -40,6 +40,7 @@ import type { Prisma } from "@prisma/client";
 import type { ErrorLabel } from "~/utils/error";
 import { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
+import { overlapByLocation } from "./placed-units";
 
 const label: ErrorLabel = "Assets";
 
@@ -332,7 +333,8 @@ async function reduceSourcePlacements({
  * out of that kit, as far as the manual placements claimed the kit's units
  * before the decrease. That claim is the overlap `unitsPlacedOnce` counts
  * once: `manual + kit units - previousTotal`. The step never takes more than
- * the overlap, the excess over `newTotal`, the units destroyed out of the
+ * the overlap, the part of it {@link overlapByLocation} gives the kit's
+ * location, the excess over `newTotal`, the units destroyed out of the
  * kit, or the kit's placement there; excess the overlap does not cover (loose
  * units destroyed with no recorded source) stays with the ambiguous rule.
  * Lowers nothing when the manual placements exceeded `previousTotal` before
@@ -380,6 +382,21 @@ async function reducePlacementsCoveringKits({
     0,
     manualSum + unitsAlreadyRemoved + kitUnits - previousTotal
   );
+  /**
+   * The units each location's hand placements share with its kits, as the
+   * audit snapshot and overview count them: a kit's units come off the hand
+   * placement at its location only as far as that location holds overlap.
+   */
+  const sharedAt = overlapByLocation(
+    [
+      ...manual.map((row) => ({ ...row, assetKitId: null })),
+      ...kitRows.map((row) => ({ ...row, assetKitId: "kit" })),
+    ],
+    previousTotal - unitsAlreadyRemoved
+  );
+  const sharedLeft = new Map(
+    [...sharedAt].map(([locationId, units]) => [locationId, units.claimedTwice])
+  );
 
   /** Destroyed units per membership, each named once. */
   const byMembership = new Map<string, number>();
@@ -412,12 +429,17 @@ async function reducePlacementsCoveringKits({
       slice.quantity,
       excess,
       row.quantity,
-      kitRow.quantity
+      kitRow.quantity,
+      sharedLeft.get(kitRow.locationId) ?? 0
     );
     if (reducedBy <= 0) continue;
     await lowerPlacement({ row, by: reducedBy, tx });
     row.quantity -= reducedBy;
     excess -= reducedBy;
+    sharedLeft.set(
+      kitRow.locationId,
+      (sharedLeft.get(kitRow.locationId) ?? 0) - reducedBy
+    );
     reductions.push({
       locationId: row.locationId,
       reducedBy,

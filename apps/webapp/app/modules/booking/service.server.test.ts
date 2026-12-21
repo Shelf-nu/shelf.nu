@@ -54,6 +54,10 @@ import * as lowStockService from "~/modules/consumption-log/low-stock.server";
 import * as quantityLock from "~/modules/consumption-log/quantity-lock.server";
 import * as consumptionLogService from "~/modules/consumption-log/service.server";
 import {
+  diffStockStates,
+  planStockLedgerRows,
+} from "~/modules/consumption-log/stock-ledger";
+import {
   readStockState,
   recordStockChanges,
 } from "~/modules/consumption-log/stock-ledger.server";
@@ -426,6 +430,8 @@ vitest.mock("~/database/db.server", () => ({
     assetLocation: {
       findMany: vitest.fn().mockResolvedValue([]),
       update: vitest.fn().mockResolvedValue({}),
+      // why: a placement lowered to zero is deleted rather than kept empty.
+      delete: vitest.fn().mockResolvedValue({}),
     },
   },
 }));
@@ -494,6 +500,13 @@ function installStatefulPlacements(
       return Promise.resolve(row);
     }
   );
+  (db.assetLocation.delete as ReturnType<typeof vitest.fn>).mockImplementation(
+    (args: { where: { id: string } }) => {
+      const index = live.findIndex((r) => r.id === args.where.id);
+      const [row] = index >= 0 ? live.splice(index, 1) : [];
+      return Promise.resolve(row);
+    }
+  );
   // `clearAllMocks` keeps implementations, so hand the next test the empty
   // defaults the module mock starts with.
   onTestFinished(() => {
@@ -501,6 +514,9 @@ function installStatefulPlacements(
       db.assetLocation.findMany as ReturnType<typeof vitest.fn>
     ).mockResolvedValue([]);
     (db.assetLocation.update as ReturnType<typeof vitest.fn>).mockResolvedValue(
+      {}
+    );
+    (db.assetLocation.delete as ReturnType<typeof vitest.fn>).mockResolvedValue(
       {}
     );
   });
@@ -28575,6 +28591,52 @@ describe("partialCheckinBooking: units destroyed out of a kit slice leave the ki
       );
     }
 
+    /**
+     * The ledger rows the real planner writes for the check-in's events,
+     * from the hand placements before it to the live ones after, on a pool
+     * that went from 10 to `poolQuantity`. `unexplained` is 0 when the events
+     * account for every unit.
+     */
+    function plannedLedgerRows(
+      before: Array<{
+        locationId: string;
+        quantity: number;
+        assetKitId?: string | null;
+      }>,
+      live: Array<{
+        locationId: string;
+        quantity: number;
+        assetKitId?: string | null;
+      }>
+    ) {
+      const placed = (rows: typeof before) =>
+        new Map(
+          rows
+            .filter((row) => !row.assetKitId)
+            .map((row) => [row.locationId, row.quantity])
+        );
+      const events = vitest
+        .mocked(recordStockChanges)
+        .mock.calls.flatMap(([, { changes }]) =>
+          changes.flatMap((change) => change.events ?? [])
+        );
+      const { rows, unexplained } = planStockLedgerRows({
+        changes: diffStockStates(
+          { total: 10, placed: placed(before), ledgerStartedAt: null },
+          { total: poolQuantity, placed: placed(live), ledgerStartedAt: null }
+        ),
+        events,
+      });
+      return {
+        unexplained,
+        rows: rows.map((row) => ({
+          category: row.category,
+          locationId: row.locationId,
+          stockChange: row.stockChange,
+        })),
+      };
+    }
+
     function placeKitAtVan() {
       return installStatefulPlacements([
         { id: "al-warehouse", locationId: "loc-warehouse", quantity: 8 },
@@ -28745,6 +28807,84 @@ describe("partialCheckinBooking: units destroyed out of a kit slice leave the ki
           bookingAssetId: "ba-kit",
         }),
       ]);
+    });
+
+    it.each([
+      ["loose loss listed first", true],
+      ["kit consume listed first", false],
+    ])(
+      "the real ledger records the kit's units at the kit's location and the loose loss where the reconcile took it (%s)",
+      async (_order, looseFirst) => {
+        expect.assertions(2);
+
+        // Pool 10: A holds 2 by hand and a 2-unit kit, Z 8 by hand; A's hand
+        // units are the kit's. A loose unit is lost with no source and the
+        // kit's 2 are used up: the kit step empties A, and Z, the one hand
+        // placement left, absorbs the loose loss.
+        const kitSliceAtA = poolSlice("ba-kit", "kit-a", 2);
+        arrange([looseSlice, kitSliceAtA, fillerSlice]);
+        const start = [
+          { id: "al-a", locationId: "loc-a", quantity: 2 },
+          { id: "al-z", locationId: "loc-z", quantity: 8 },
+          {
+            id: "al-kit-a",
+            locationId: "loc-a",
+            quantity: 2,
+            assetKitId: "ak-kit-a",
+          },
+        ];
+        const placements = installStatefulPlacements(start);
+        const loose = {
+          assetId: "asset-pool",
+          bookingAssetId: "ba-loose",
+          lost: 1,
+        };
+        const kitUse = {
+          assetId: "asset-pool",
+          bookingAssetId: "ba-kit",
+          consumed: 2,
+        };
+
+        await partialCheckinBooking(
+          params(looseFirst ? [loose, kitUse] : [kitUse, loose])
+        );
+
+        expect(handPlacements(placements)).toEqual({ "loc-z": 7 });
+        expect(plannedLedgerRows(start, placements)).toEqual({
+          unexplained: 0,
+          rows: [
+            { category: "CONSUME", locationId: "loc-a", stockChange: -2 },
+            { category: "LOSS", locationId: "loc-z", stockChange: -1 },
+          ],
+        });
+      }
+    );
+
+    it("the real ledger balances a full check-in of a loose and a kit unit", async () => {
+      expect.assertions(1);
+
+      arrange([looseSlice, kitSlice]);
+      const start = [
+        { id: "al-warehouse", locationId: "loc-warehouse", quantity: 8 },
+        { id: "al-van", locationId: "loc-van", quantity: 2 },
+        {
+          id: "al-kit-van",
+          locationId: "loc-van",
+          quantity: 2,
+          assetKitId: "ak-kit-a",
+        },
+      ];
+      const placements = installStatefulPlacements(start);
+
+      await checkinBooking(params(oneFromEach));
+
+      expect(plannedLedgerRows(start, placements)).toEqual({
+        unexplained: 0,
+        rows: [
+          { category: "CONSUME", locationId: "loc-van", stockChange: -1 },
+          { category: "LOSS", locationId: null, stockChange: -1 },
+        ],
+      });
     });
 
     it("a partial check-in shares a kit's placement reduction between two dispositions on its slice", async () => {

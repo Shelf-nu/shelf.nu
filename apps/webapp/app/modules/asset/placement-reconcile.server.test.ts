@@ -579,6 +579,35 @@ describe("reconcileManualPlacementsForStockDecrease bounds on the kit step", () 
     });
   });
 
+  it("takes a kit's unit off its location only as far as that location shares units with the kit", async () => {
+    // Pool 10: A holds 5 by hand and a 2-unit kit, B 4 by hand and a 1-unit
+    // kit. 12 claims, 2 shared; the count gives both to A (first by id), so
+    // B's hand units are not its kit's. Kit B uses up 1 and a loose unit is
+    // lost with no source: B keeps its 4 and the excess is reported.
+    const { tx, update, destroy } = txWithRows([
+      { id: "a", locationId: "a", assetKitId: null, quantity: 5 },
+      { id: "b", locationId: "b", assetKitId: null, quantity: 4 },
+      { id: "kit-a", locationId: "a", assetKitId: "ak-a", quantity: 2 },
+      { id: "kit-b", locationId: "b", assetKitId: "ak-b", quantity: 1 },
+    ]);
+
+    const result = await reconcileManualPlacementsForStockDecrease({
+      assetId: "asset-1",
+      previousTotal: 10,
+      newTotal: 8,
+      tx,
+      kitSlices: [{ assetKitId: "ak-b", quantity: 1 }],
+    });
+
+    expect(update).not.toHaveBeenCalled();
+    expect(destroy).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      outcome: "ambiguous",
+      deficit: 1,
+      locationIds: ["a", "b"],
+    });
+  });
+
   it("caps a kit named twice once by its placement", async () => {
     // Pool 10: Warehouse 5, Van 3 and Depot 2 by hand, a 2-unit kit at Van
     // and one at Depot, both claimed by hand (overlap 4). One check-in names
