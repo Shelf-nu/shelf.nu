@@ -56,6 +56,10 @@ export function BookingLifecycleProgress({ progress }: { progress: Progress }) {
 
   if (totalUnits === 0) return null;
 
+  // The headline follows the bar's own buckets, so its phase and count always
+  // describe the segments beside it. Whether check-out is still offered is a
+  // separate question (`hasItemsToCheckOut`): with kits counted as one item, a
+  // Partial kit can still hold a member to send.
   const isCheckoutPhase = bookedCount > 0;
   const headlineLabel = isCheckoutPhase
     ? "Check-out progress"
@@ -82,7 +86,7 @@ export function BookingLifecycleProgress({ progress }: { progress: Progress }) {
                 )}
                 <p>
                   Partial means a quantity-tracked asset has some, but not all,
-                  units out.
+                  units out, or some, but not all, units back.
                 </p>
               </>
             }

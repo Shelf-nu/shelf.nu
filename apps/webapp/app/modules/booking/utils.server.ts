@@ -385,8 +385,38 @@ export type BookingLifecycleProgress = {
   checkinProgressPercentage: number;
   hasPartialCheckouts: boolean;
   hasPartialCheckins: boolean;
+  /**
+   * True while any asset, kit members included, still has to go out. Read
+   * this, not `bookedCount`, to decide whether check-out is still on offer: in
+   * unit mode a kit counts once, so a kit that reads Partial can still hold a
+   * member that never left.
+   */
+  hasItemsToCheckOut: boolean;
   countMode: "assets" | "units";
 };
+
+/**
+ * Says how much a check-in brought back, for its success message.
+ *
+ * Counts each asset once (each individual asset and each pool, however many
+ * slices it returned on) and adds the units when they differ, so a camera and
+ * two battery units read "2 assets (3 units)".
+ *
+ * @param args.assetCount - Distinct assets checked in, each pool once
+ * @param args.unitCount - One per individual asset plus every pool unit
+ * @returns The count phrase, e.g. "1 asset" or "2 assets (3 units)"
+ */
+export function describeCheckedInCount({
+  assetCount,
+  unitCount,
+}: {
+  assetCount: number;
+  unitCount: number;
+}): string {
+  const assets = `${assetCount} asset${assetCount === 1 ? "" : "s"}`;
+  if (unitCount === assetCount) return assets;
+  return `${assets} (${unitCount} unit${unitCount === 1 ? "" : "s"})`;
+}
 
 /**
  * Compute the four lifecycle buckets (Booked / Partial / Checked out /
@@ -402,10 +432,12 @@ export type BookingLifecycleProgress = {
  * 2. **Checked out** (fully out):
  *    - INDIVIDUAL: `status === CHECKED_OUT`.
  *    - QUANTITY_TRACKED: `checkedOutQuantity >= bookedQuantity` AND
- *      `dispositionedQuantity < bookedQuantity` (every unit out, none back).
- * 3. **Partial** (QT only — INDIVIDUAL can never land here):
+ *      `dispositionedQuantity === 0` (every unit out, none back).
+ * 3. **Partial** (QT only, INDIVIDUAL can never land here):
  *    - QUANTITY_TRACKED with `0 < checkedOutQuantity < bookedQuantity` OR
- *      `0 < dispositionedQuantity < bookedQuantity` (mid-flight).
+ *      `0 < dispositionedQuantity < bookedQuantity` (mid-flight: some units
+ *      out but not all, or some back but not all). A pool with every unit out
+ *      and some back is Partial, as its row badge says.
  * 4. **Booked**: anything else (reserved, nothing out yet).
  *
  * In unit mode (`countKitsAsSingleUnit`), each standalone asset is one item
@@ -535,8 +567,9 @@ export function calculateBookingLifecycleProgress({
    *
    * - B = bookedQuantity, C = checkedOutQuantity, D = dispositionedQuantity
    * - Returned:    D >= B (every booked unit accounted for as returned/etc.)
-   * - CheckedOut:  C >= B AND D < B  (every unit out, none returned yet)
-   * - Partial:     0 < C < B  OR  0 < D < B  (mid-flight)
+   * - CheckedOut:  C >= B AND D === 0  (every unit out, none back yet)
+   * - Partial:     0 < C < B  OR  0 < D < B  (mid-flight: some units out, or
+   *                some back, including every unit out with some back)
    * - Booked:      everything else (nothing out, nothing returned)
    *
    * At COMPLETE/ARCHIVED the row is judged against its dispatched units, not
@@ -606,7 +639,7 @@ export function calculateBookingLifecycleProgress({
       return D > 0 ? "partial" : "checkedOut";
     }
     if (B > 0 && D >= B) return "returned";
-    if (B > 0 && C >= B && D < B) return "checkedOut";
+    if (B > 0 && C >= B && D === 0) return "checkedOut";
     if ((C > 0 && C < B) || (D > 0 && D < B)) return "partial";
     return "booked";
   };
@@ -668,6 +701,10 @@ export function calculateBookingLifecycleProgress({
     }
   }
 
+  const hasItemsToCheckOut = bookingAssets.some(
+    (a) => resolveBucket(a) === "booked"
+  );
+
   // `totalUnits` is the number of ITEMS counted (assets in asset mode,
   // standalone assets + distinct kits in unit mode) — NOT a sum of physical
   // unit quantities. Each item contributes exactly one count to one bucket.
@@ -693,6 +730,7 @@ export function calculateBookingLifecycleProgress({
       checkinProgressCount: returned,
       checkinProgressPercentage: pctFinal(returned),
       hasPartialCheckouts: checkoutProgressCount > 0,
+      hasItemsToCheckOut,
       hasPartialCheckins: returned > 0,
       countMode,
     };
@@ -713,6 +751,7 @@ export function calculateBookingLifecycleProgress({
     checkinProgressCount: returned,
     checkinProgressPercentage: pct(returned),
     hasPartialCheckouts: checkoutProgressCount > 0,
+    hasItemsToCheckOut,
     hasPartialCheckins: returned > 0,
     countMode,
   };
@@ -1137,6 +1176,49 @@ function toWriteRuleBooking(row: LockedBookingWriteRow) {
       ? { userId: row.custodianTeamMemberUserId }
       : null,
   };
+}
+
+/**
+ * Takes the same row-level lock as {@link lockBookingForStatusCheck}, then
+ * returns the booking's status together with its live window.
+ *
+ * Use it when a write depends on the window as well as the status (a
+ * check-out that admits or dispatches pool sources over the booking's
+ * dates): read in the same locked statement, the window cannot be moved by a
+ * concurrent extension or check-out between the read and the write. Same
+ * transaction requirement and org scoping as the status-only lock.
+ *
+ * @param tx - Prisma interactive transaction client
+ * @param bookingId - Booking to lock
+ * @param organizationId - Caller's validated organization; scopes the lock
+ * @returns The locked booking's current status, `from` and `to`
+ * @throws {ShelfError} 404 when the booking is missing or cross-org
+ */
+export async function lockBookingWithWindow(
+  tx: RawQueryClient,
+  bookingId: Booking["id"],
+  organizationId: Booking["organizationId"]
+): Promise<{ status: BookingStatus; from: Date; to: Date }> {
+  // `status`, `from` and `to` carry no `@map`, so the Prisma field names ARE
+  // the column names; `from` and `to` are quoted because both are SQL keywords.
+  const rows = await tx.$queryRaw<
+    { status: BookingStatus; from: Date; to: Date }[]
+  >`
+    SELECT status, "from", "to" FROM "Booking" WHERE id = ${bookingId} AND "organizationId" = ${organizationId} FOR UPDATE
+  `;
+
+  if (!rows || rows.length === 0) {
+    throw new ShelfError({
+      cause: null,
+      message: "Booking not found",
+      additionalData: { bookingId, organizationId },
+      label,
+      status: 404,
+    });
+  }
+
+  const [row] = rows;
+  return { status: row.status, from: row.from, to: row.to };
 }
 
 /**

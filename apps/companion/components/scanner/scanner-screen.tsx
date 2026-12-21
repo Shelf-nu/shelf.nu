@@ -309,6 +309,9 @@ type ScannedItem = {
   scanCountMax?: number;
 };
 
+/** How a booking read ended, for callers that wait on it. */
+type BookingReadResult = "applied" | "superseded" | "failed";
+
 /** The custody mode for an action, or null for the other scanner actions. */
 function custodyModeOf(action: ScannerAction): CustodyScanMode | null {
   return action === "assign_custody" || action === "release_custody"
@@ -489,18 +492,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     // list just before it goes back, possibly before the guard's update lands.
     ...bookingLeaveGuard,
   });
-  /**
-   * Returns to the booking after a flow sent its scans. The guard's ref is
-   * set here, synchronously: the effect above only follows state after a
-   * commit, which can land after the next frame's back, and then the guard
-   * would ask to discard scans that are already on the booking.
-   *
-   * Scanner codes typed during the send may still be waiting: then the
-   * scanner stays and refreshes the booking, and the codes wait until the
-   * refreshed booking is applied, so they are judged against what the send
-   * changed. If the refresh fails they are dropped with a message: judged
-   * against the old booking they could add rows the send already took.
-   */
+  /** The screen's hardware scan queue, for leaveAfterSubmit (created later). */
   const hardwareQueueRef = useRef<HardwareScanQueue | null>(null);
   /** True from a post-send refresh until its booking is applied. */
   const bookingRefreshPendingRef = useRef(false);
@@ -520,6 +512,18 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     },
     []
   );
+  /**
+   * Returns to the booking after a flow sent its scans. The guard's ref is
+   * set here, synchronously: the effect above only follows state after a
+   * commit, which can land after the next frame's back, and then the guard
+   * would ask to discard scans that are already on the booking.
+   *
+   * Scanner codes typed during the send may still be waiting: then the
+   * scanner stays and refreshes the booking, and the codes wait until the
+   * refreshed booking is applied, so they are judged against what the send
+   * changed. If the refresh fails the operator tries again or goes back to
+   * the booking; the waiting codes are never judged against the old booking.
+   */
   const leaveAfterSubmit = () => {
     const queue = hardwareQueueRef.current;
     if (queue && queue.backlog() > 0) {
@@ -540,13 +544,22 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       postSendBookingAppliedRef.current = false;
       setRefreshingBooking(true);
       const originOrgId = activeOrgIdRef.current;
-      void fetchBookingCtx().then((applied) => {
+      void fetchBookingCtx().then((result) => {
         // The scanner closed meanwhile: its queue is gone and a message would
         // land on another screen.
         if (!scannerMountedRef.current) return;
         setRefreshingBooking(false);
-        if (applied) {
+        if (result === "applied") {
+          // The effect on bookingCtx lifts the hold in the commit that
+          // applies this booking.
           postSendBookingAppliedRef.current = true;
+          return;
+        }
+        if (result === "superseded") {
+          // A newer read owns the context but may fail or carry nothing new
+          // for this send: read again as the newest, so only an applied
+          // post-send booking lifts the hold and a failure still asks.
+          refreshAfterSend();
           return;
         }
         // A workspace switch already emptied the queue and the list; the new
@@ -668,6 +681,12 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   // remounts on a booking change (see the keyed default export), so this
   // closure and its state setter belong to a single booking's mount.
   /**
+   * Numbers every booking read. Only the newest read's answer replaces the
+   * booking context: an older read (the screen's first one, say) resolving
+   * after a newer one would put an older booking back.
+   */
+  const bookingReadSeqRef = useRef(0);
+  /**
    * Store a booking payload as this screen's scan-time context.
    *
    * Shared by the mount fetch and by the read the fulfil submit makes, so one
@@ -696,10 +715,6 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     []
   );
 
-  /** Numbers the booking reads: only the newest one's answer is applied. */
-  const bookingReadSeqRef = useRef(0);
-  /** The newest booking read, which an older one defers to. */
-  const latestBookingReadRef = useRef<Promise<boolean>>(Promise.resolve(false));
   /**
    * Pools whose counted send got no answer it could trust: until a booking
    * read succeeds, the units they have left are unknown, so a scan of one is
@@ -708,37 +723,33 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   const unconfirmedPoolsRef = useRef(new Set<string>());
   /**
    * Reads the booking and applies it. Only the newest read is applied: an
-   * older read that answers late must not replace a newer one's counts, and
-   * it answers with the newer read's result instead.
+   * older read that answers late must not replace a newer one's counts.
    *
-   * @returns Whether a fresh booking was applied (false when not in booking
-   *   mode, on a failed read, or when the workspace changed meanwhile).
+   * @returns "applied" when this read replaced the booking context,
+   *   "superseded" when a read issued after it owns the context, "failed"
+   *   when not in booking mode, on a failed read, or when the workspace
+   *   changed meanwhile.
    */
-  const fetchBookingCtx = useCallback((): Promise<boolean> => {
+  const fetchBookingCtx = useCallback((): Promise<BookingReadResult> => {
     if (!isBookingMode || !bookingId || !currentOrg) {
-      return Promise.resolve(false);
+      return Promise.resolve("failed");
     }
     const originOrgId = currentOrg.id;
-    const seq = ++bookingReadSeqRef.current;
-    /** The newer read's result, or false when no newer read started. */
-    const deferToNewer = (): Promise<boolean> | boolean => {
-      const newer = latestBookingReadRef.current;
-      return newer === read ? false : newer;
-    };
-    const read: Promise<boolean> = api.booking(bookingId, currentOrg.id).then(
+    const read = ++bookingReadSeqRef.current;
+    return api.booking(bookingId, currentOrg.id).then(
       ({ data }) => {
-        if (seq !== bookingReadSeqRef.current) return deferToNewer();
         // A failed fetch leaves the previous context in place.
-        if (!data) return false;
-        if (activeOrgIdRef.current !== originOrgId) return false;
+        if (!data) return "failed";
+        if (activeOrgIdRef.current !== originOrgId) return "failed";
+        // A read issued later owns the context: this answer is older and is
+        // not applied; the later read carries what this one would have.
+        if (read !== bookingReadSeqRef.current) return "superseded";
         unconfirmedPoolsRef.current.clear();
         applyBookingCtx(data, originOrgId);
-        return true;
+        return "applied";
       },
-      () => (seq !== bookingReadSeqRef.current ? deferToNewer() : false)
+      () => "failed"
     );
-    latestBookingReadRef.current = read;
-    return read;
   }, [isBookingMode, bookingId, currentOrg, applyBookingCtx]);
 
   useEffect(() => {
@@ -872,6 +883,10 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     setBookingCtx(null);
     // A count pad open for the previous workspace's asset closes with it.
     setBookingCountEditId(null);
+    // A post-send hold belongs to the previous workspace's booking.
+    bookingRefreshPendingRef.current = false;
+    postSendBookingAppliedRef.current = false;
+    setRefreshingBooking(false);
     // Also invalidates any in-flight claim continuation: claimQrAndProceed
     // compares its originating org against this ref after its awaits and
     // drops the follow-up navigation when they differ (the claim itself may
@@ -1290,6 +1305,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     // `source` tells camera and hardware scans apart for the callers; every
     // scan is handled the same way here.
     async ({ data }: { data: string; source?: ScanSource }) => {
+      // During the post-send refresh the booking in hand is the one from
+      // before the send, so scans are dropped until it is applied.
+      if (bookingRefreshPendingRef.current) return;
       if (!tryBeginScan(isProcessingRef, lastScanRef, data)) return;
       // Any source: a label a trigger press counted must not be counted
       // again by the camera that also sees it.
@@ -2582,7 +2600,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    * would not be in the request, so hardware scans wait for it to finish.
    */
   const sendingRef = useRef(false);
-  useEffect(() => {
+  // A layout effect: it runs in the commit that starts the send, before any
+  // timer, so a waiting scanner code cannot start in between.
+  useLayoutEffect(() => {
     sendingRef.current = isSubmitting || isBookingSubmitting;
   }, [isSubmitting, isBookingSubmitting]);
 
@@ -3351,6 +3371,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
      * the snapshot, and the response also refreshes what is on screen.
      */
     setIsBookingSubmitting(true);
+    const freshRead = ++bookingReadSeqRef.current;
     const { data: fresh } = await api.booking(bookingId, currentOrg.id);
     setIsBookingSubmitting(false);
 
@@ -3360,7 +3381,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         bookingCheckinItems,
         toOutstandingReservations(fresh.booking.modelRequests)
       );
-      applyBookingCtx(fresh, currentOrg.id);
+      if (freshRead === bookingReadSeqRef.current) {
+        applyBookingCtx(fresh, currentOrg.id);
+      }
     }
 
     // The "From location" questions this check-out reaches, mirroring the web
@@ -3798,10 +3821,13 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     let allQuestions = bookingCtx?.checkoutSourceQuestions ?? [];
     if (bookingCtx?.bookingStatus === "RESERVED") {
       setIsBookingSubmitting(true);
+      const freshRead = ++bookingReadSeqRef.current;
       const { data: fresh } = await api.booking(bookingId, currentOrg.id);
       setIsBookingSubmitting(false);
       if (fresh) {
-        applyBookingCtx(fresh, currentOrg.id);
+        if (freshRead === bookingReadSeqRef.current) {
+          applyBookingCtx(fresh, currentOrg.id);
+        }
         allQuestions = fresh.checkoutSourceQuestions ?? [];
       }
       unassignedConfirm = unassignedCheckoutConfirm(
