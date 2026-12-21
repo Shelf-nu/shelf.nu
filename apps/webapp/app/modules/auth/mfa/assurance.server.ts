@@ -97,9 +97,9 @@ export function isSignInStrongEnough({
 }
 
 /**
- * The machine-readable reason a companion session is refused for a missing
- * second step. Carried on the error's `additionalData`; the companion app
- * mirrors this value, so it must not change.
+ * The wire value of the reason a companion session is refused for a missing
+ * second step, carried on the error's `additionalData`. It must not change once
+ * released.
  */
 export const MFA_REQUIRED_REASON = "mfa_required";
 
@@ -113,9 +113,11 @@ export const MFA_REQUIRED_MESSAGE =
  *
  * Status 403, because companion builds that predate two-factor sign-in handle
  * a 403 as "signed in, but refused": they show the server's message as the
- * screen's error, keep the session and do not navigate away. Their only side
- * effect is a quiet, throttled re-read of `/api/mobile/me` (never for `/me`
- * itself), which answers with the same refusal. A 401 is wrong here: those
+ * screen's error and keep the session. After a refusal they re-read
+ * `/api/mobile/me` quietly and throttled, which answers with the same refusal.
+ * Some released builds also do that re-read when `/me` itself is refused, so it
+ * repeats about every 15 seconds while the app is open: bounded, and without
+ * signing out. A 401 is wrong here: those
  * builds replace its message with "Session expired. Please sign in again.",
  * and signing in again with the password yields the same `aal1` session, so
  * the person is sent round in a loop without ever learning why. Other 4xx
