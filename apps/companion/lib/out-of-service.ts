@@ -687,3 +687,44 @@ export function outOfServiceReasonError(text: string): string | null {
   }
   return null;
 }
+
+/** How the booking screen draws "Check Out All Assets". */
+export type FullCheckoutButton = "hidden" | "enabled" | "blocked";
+
+/**
+ * How the booking screen draws "Check Out All Assets": hidden, enabled, or
+ * disabled with the out-of-service sentence above it.
+ *
+ * The server turns `canCheckout` off when a kit on the booking holds an
+ * out-of-service member still to go out, so that flag alone would hide the
+ * button and its reason. A caller who may check this booking out therefore
+ * sees the disabled button with the sentence whenever one is set.
+ *
+ * @param args.status - The booking's status; only RESERVED offers it
+ * @param args.canCheckout - The server's answer for a full check-out
+ * @param args.canQuickCheckout - False when the workspace makes this role
+ *   check out by scan or selection
+ * @param args.mayCheckOut - Whether the caller may check this booking out
+ *   at all (permission, write rule, approval, assets left)
+ * @param args.outOfServiceReason - From {@link bookingOutOfServiceRefusal}
+ * @returns How to draw the button
+ */
+export function fullCheckoutButton({
+  status,
+  canCheckout,
+  canQuickCheckout,
+  mayCheckOut,
+  outOfServiceReason,
+}: {
+  status: string;
+  canCheckout: boolean;
+  canQuickCheckout: boolean;
+  mayCheckOut: boolean;
+  outOfServiceReason: string | null;
+}): FullCheckoutButton {
+  if (status !== "RESERVED" || !canQuickCheckout) return "hidden";
+  if (outOfServiceReason) {
+    return canCheckout || mayCheckOut ? "blocked" : "hidden";
+  }
+  return canCheckout ? "enabled" : "hidden";
+}

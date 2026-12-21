@@ -58,6 +58,7 @@ import {
   activeOutOfServiceMembers,
   assetStateWords,
   bookingOutOfServiceRefusal,
+  fullCheckoutButton,
 } from "@/lib/out-of-service";
 import { duplicateLeftOutNote } from "@/lib/booking-duplicate-note";
 import {
@@ -2061,6 +2062,16 @@ function BookingDetailScreen({ id }: { id: string }) {
     mayWriteThisBooking &&
     approvalView.mayCheckOutNow;
 
+  // "Check Out All Assets": shown blocked with its reason also when the server
+  // sends `canCheckout` false because a kit holds an out-of-service member.
+  const checkoutButton = fullCheckoutButton({
+    status: booking.status,
+    canCheckout,
+    canQuickCheckout,
+    mayCheckOut: canUseProgressiveCheckout,
+    outOfServiceReason: checkoutOutOfServiceReason,
+  });
+
   // Item changes (add, remove, model reservations, fulfil) go through endpoints
   // that all ask the booking write rule, then a status rule per direction.
   const canAddItems =
@@ -2403,8 +2414,10 @@ function BookingDetailScreen({ id }: { id: string }) {
                 requires explicit check-out for this role, which leaves
                 "Select to Check Out" below as the way to check out.
                 Unassigned reservations don't hide it: handleCheckout names
-                them and asks before checking out. */}
-            {canCheckout && canQuickCheckout && checkoutOutOfServiceReason ? (
+                them and asks before checking out. `fullCheckoutButton`
+                decides it, so a kit held back by an out-of-service member
+                shows the disabled button with its reason. */}
+            {checkoutButton === "blocked" ? (
               <Text
                 style={styles.reserveBlockedNote}
                 testID="checkout-out-of-service-reason"
@@ -2412,7 +2425,7 @@ function BookingDetailScreen({ id }: { id: string }) {
                 {checkoutOutOfServiceReason}
               </Text>
             ) : null}
-            {canCheckout && canQuickCheckout && (
+            {checkoutButton !== "hidden" && (
               <TouchableOpacity
                 style={[
                   styles.actionButton,

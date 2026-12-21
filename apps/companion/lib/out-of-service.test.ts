@@ -25,6 +25,7 @@ import {
   auditRowStateWord,
   bookingOutOfServiceRefusal,
   bookingsHoldingAssetSentence,
+  fullCheckoutButton,
   kitOutOfServiceAssets,
   listCarriesOutOfService,
   markOutOfServiceRows,
@@ -763,6 +764,65 @@ describe("the take-out sheet and its results", () => {
     assert.equal(
       outOfServiceReasonError("\u0000ab\u0000"),
       "Give a reason of at least 3 characters."
+    );
+  });
+});
+
+describe("fullCheckoutButton", () => {
+  const base = {
+    status: "RESERVED",
+    canCheckout: true,
+    canQuickCheckout: true,
+    mayCheckOut: true,
+    outOfServiceReason: null,
+  };
+
+  test("a booking the server lets go out shows the button enabled", () => {
+    assert.equal(fullCheckoutButton(base), "enabled");
+  });
+
+  test("a standalone out-of-service asset shows the button blocked", () => {
+    assert.equal(
+      fullCheckoutButton({ ...base, outOfServiceReason: "Held back." }),
+      "blocked"
+    );
+  });
+
+  test("a kit with an out-of-service member shows the button blocked though the server sends canCheckout false", () => {
+    assert.equal(
+      fullCheckoutButton({
+        ...base,
+        canCheckout: false,
+        outOfServiceReason: "Camera Kit holds Lens 1.",
+      }),
+      "blocked"
+    );
+  });
+
+  test("a caller who may not check the booking out sees nothing", () => {
+    assert.equal(
+      fullCheckoutButton({
+        ...base,
+        canCheckout: false,
+        mayCheckOut: false,
+        outOfServiceReason: "Held back.",
+      }),
+      "hidden"
+    );
+  });
+
+  test("only a RESERVED booking offers it", () => {
+    assert.equal(fullCheckoutButton({ ...base, status: "ONGOING" }), "hidden");
+  });
+
+  test("a role that must scan or select sees no button", () => {
+    assert.equal(
+      fullCheckoutButton({
+        ...base,
+        canQuickCheckout: false,
+        outOfServiceReason: "Held back.",
+      }),
+      "hidden"
     );
   });
 });
