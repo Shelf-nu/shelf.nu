@@ -25713,6 +25713,81 @@ describe("addScannedAssetsToBooking", () => {
       expect(db.booking.update).not.toHaveBeenCalled();
     });
 
+    /** One unit of the given type on the shelf, held by no other booking. */
+    function mockFreeAsset(type: AssetType) {
+      (db.booking.findFirst as ReturnType<typeof vitest.fn>).mockResolvedValue({
+        from: plannedFrom,
+        to: plannedTo,
+      });
+      const assetFindMany = restoreMockImplementationAfterTest(
+        db.asset.findMany
+      );
+      // why: one stub serves the org guard, the conflict read and the model
+      // read; the unit has a model and no other booking holds it
+      assetFindMany.fn.mockResolvedValue([
+        {
+          id: "asset-1",
+          title: "Projector",
+          type,
+          status: AssetStatus.AVAILABLE,
+          assetModelId: "am-projector",
+          unitOfMeasure: null,
+          quantity: 10,
+          bookingAssets: [],
+        },
+      ]);
+    }
+
+    it("measures the stretch before the start as the check-out does, a unit that fills a request included", async () => {
+      expect.assertions(2);
+      mockFreeAsset(AssetType.INDIVIDUAL);
+
+      await addScannedAssetsToBooking({ ...addArgs, departureFrom: now }).catch(
+        () => undefined
+      );
+
+      // The stored window keeps the ordinary rule.
+      expect(assertModelUnitsNotReservedElsewhere).toHaveBeenCalledWith(
+        expect.objectContaining({ from: plannedFrom, to: plannedTo })
+      );
+      // The stretch before the start charges the units leaving, whatever
+      // request they answer.
+      expect(assertModelUnitsNotReservedElsewhere).toHaveBeenCalledWith(
+        expect.objectContaining({
+          assets: [expect.objectContaining({ id: "asset-1" })],
+          departingUnitsOnly: true,
+          from: now,
+          to: plannedFrom,
+        })
+      );
+    });
+
+    it("reads a pool's reservations from the check-out instant", async () => {
+      expect.assertions(1);
+      mockFreeAsset(AssetType.QUANTITY_TRACKED);
+
+      await addScannedAssetsToBooking({
+        ...addArgs,
+        quantities: { "asset-1": 2 },
+        departureFrom: now,
+      }).catch(() => undefined);
+
+      // The reservations read windows other bookings by `to > window.from`.
+      const windowFroms = (
+        db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+      ).mock.calls
+        .map(
+          ([args]) =>
+            (
+              args?.where?.booking?.OR as
+                | Array<{ AND?: [unknown, { to: { gt: Date } }] }>
+                | undefined
+            )?.find((branch) => branch.AND)?.AND?.[1].to.gt
+        )
+        .filter(Boolean);
+      expect(windowFroms).toEqual([now]);
+    });
+
     it("judges the stored window for an ordinary add", async () => {
       expect.assertions(1);
       mockAssetHeldTomorrow();

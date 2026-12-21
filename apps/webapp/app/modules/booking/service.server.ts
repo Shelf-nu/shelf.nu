@@ -23210,9 +23210,14 @@ async function addScannedAssetsToBookingWithinTx(
       {
         organizationId,
         tx,
+        // From the check-out instant when the add is the first step of a
+        // check-out before the start: the units leave now.
         window:
           bookingWindow?.from && bookingWindow?.to
-            ? { from: bookingWindow.from, to: bookingWindow.to }
+            ? {
+                from: departureFrom ?? bookingWindow.from,
+                to: bookingWindow.to,
+              }
             : null,
         excludeBookingId: bookingId,
       }
@@ -23314,6 +23319,11 @@ async function addScannedAssetsToBookingWithinTx(
    * Quantity-tracked scans stay out: they are judged by the pool guard above
    * and are not model units. Runs before fulfilment, while this booking's own
    * requests are still outstanding and therefore still exempt their model.
+   *
+   * Measured over the stored window. The stretch before the start, for an
+   * add that is the first step of a check-out, is measured by the check-out
+   * writer in the same transaction, or by `addScannedAssetsToBooking` when
+   * the add commits on its own.
    */
   await assertModelUnitsNotReservedElsewhere({
     assets: fulfilmentCandidates.filter(
@@ -23322,7 +23332,7 @@ async function addScannedAssetsToBookingWithinTx(
     bookingId,
     bookingStatus: scanTargetStatus,
     organizationId,
-    from: departureFrom ?? bookingWindow?.from,
+    from: bookingWindow?.from,
     to: bookingWindow?.to,
     tx,
     hints,
@@ -23797,6 +23807,47 @@ export async function addScannedAssetsToBooking({
         departureFrom,
         alsoLockAssetIds,
       });
+      /**
+       * An add that is the first step of a check-out before the start commits
+       * before the check-out does, so the stretch before the start is measured
+       * here, as the check-out will measure it: the scanned units and the
+       * ones already out are charged, a unit that fulfils this booking's own
+       * request included, and units held for later are not. A unit refused
+       * there is never assigned.
+       */
+      if (departureFrom) {
+        const stored = await tx.booking.findFirst({
+          where: { id: bookingId, organizationId },
+          select: { from: true },
+        });
+        const alreadyOut = (
+          await tx.bookingAsset.findMany({
+            // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: the booking was read org-scoped above in this transaction
+            where: { bookingId },
+            select: { assetId: true, checkedOutAt: true, checkedInAt: true },
+          })
+        )
+          .filter(isSliceOutByMarker)
+          .map((slice) => slice.assetId);
+        await assertEarlyDepartureLeavesModelReservations(tx, {
+          assetIds: [
+            ...new Set([
+              ...assetIds,
+              ...kitSlices.map((slice) => slice.assetId),
+              ...alreadyOut,
+            ]),
+          ],
+          bookingId,
+          bookingStatus: result.booking.status,
+          organizationId,
+          departure: departureFrom,
+          plannedFrom: stored?.from,
+          hints,
+          userId,
+          revealOtherBookings:
+            seesAllBookings ?? access?.bookings.seeAll ?? false,
+        });
+      }
       if (atCheckout) {
         if (result.approvalCleared) {
           throw requestGrowthRefusal({
