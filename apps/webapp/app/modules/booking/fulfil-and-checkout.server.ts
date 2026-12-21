@@ -413,6 +413,13 @@ async function checkOutScannedUnits(
         booking.from,
         departureStart(booking.from)
       )?.from,
+      // The whole scan leaves with the check-out below, the units already
+      // on the booking included, so the add judges all of it before the
+      // start and assigns nothing the check-out would refuse.
+      departing: {
+        assetIds: scannedKits.looseAssetIds,
+        assetKitIds: scannedKits.assetKitIds,
+      },
       hints: args.hints,
       seesAllBookings: args.seesAllBookings,
     });

@@ -4238,6 +4238,133 @@ async function assertEarlyDepartureLeavesModelReservations(
 }
 
 /**
+ * Refuses a check-out ahead of the planned start whose departing units
+ * another booking holds before that start: an asset booked or out there, a
+ * kit reserved or out there, or a model unit another booking reserved there.
+ * The same judgment the check-out makes over that stretch, for a caller that
+ * must refuse before a write the check-out cannot roll back.
+ *
+ * The caller holds the asset rows and model locks of `assetIds`, taken in its
+ * ordered lock pass.
+ *
+ * @param tx - The caller's transaction
+ * @param args.gap - The stretch before the start, from {@link earlyDepartureGap}
+ * @param args.assetIds - Every unit leaving, and every unit already out
+ * @param args.kitRows - The kit-driven booking rows leaving
+ * @throws {ShelfError} 400 naming the assets, kits or models held before the
+ *   start
+ */
+async function assertDepartureLeavesEarlierHolds(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  tx: any,
+  {
+    bookingId,
+    bookingStatus,
+    organizationId,
+    gap,
+    plannedFrom,
+    departure,
+    assetIds,
+    kitRows,
+    hints,
+    userId,
+    revealOtherBookings,
+  }: {
+    bookingId: string;
+    bookingStatus: BookingStatus;
+    organizationId: string;
+    gap: { from: Date; to: Date };
+    plannedFrom: Date;
+    departure: Date;
+    assetIds: string[];
+    kitRows: Array<{
+      assetId: string;
+      assetKitId: string | null;
+      sourceKitId: string | null;
+    }>;
+    hints?: ClientHint;
+    userId?: string;
+    revealOtherBookings?: boolean;
+  }
+): Promise<void> {
+  if (assetIds.length > 0) {
+    const candidates: Array<{
+      id: string;
+      title: string;
+      status: string;
+      type: string;
+      bookingAssets: Array<{ booking: { id: string; status: string } }>;
+    }> = await tx.asset.findMany({
+      // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: units on the booking and leaving now; the in-service guard has already judged them
+      where: { id: { in: assetIds }, organizationId },
+      select: {
+        id: true,
+        title: true,
+        status: true,
+        type: true,
+        bookingAssets: {
+          ...createBookingConflictConditions({
+            currentBookingId: bookingId,
+            fromDate: gap.from,
+            toDate: gap.to,
+          }),
+          select: { booking: { select: { id: true, status: true } } },
+        },
+      },
+    });
+    const conflicted = candidates.filter((asset) =>
+      hasAssetBookingConflicts(asset, bookingId)
+    );
+    if (conflicted.length > 0) {
+      const names = conflicted
+        .slice(0, 3)
+        .map((asset) => asset.title)
+        .join(", ");
+      const more =
+        conflicted.length > 3 ? ` and ${conflicted.length - 3} more` : "";
+      throw new ShelfError({
+        cause: null,
+        status: 400,
+        label,
+        title: "Booking conflict",
+        message: `Cannot check out. Some assets are already booked or checked out elsewhere: ${names}${more}.${earlyCheckoutConflictNote(
+          plannedFrom,
+          departure
+        )}`,
+        shouldBeCaptured: false,
+      });
+    }
+  }
+
+  if (kitRows.length > 0) {
+    await assertKitsNotBookedElsewhere(
+      {
+        slices: kitRows,
+        bookingId,
+        from: gap.from,
+        to: gap.to,
+        organizationId,
+        action: "check out",
+        plannedFrom,
+      },
+      tx
+    );
+  }
+
+  await assertEarlyDepartureLeavesModelReservations(tx, {
+    assetIds,
+    bookingId,
+    bookingStatus,
+    organizationId,
+    departure,
+    plannedFrom,
+    hints,
+    userId,
+    revealOtherBookings,
+  });
+}
+
+/**
  * The models whose locks {@link assertEarlyDepartureLeavesModelReservations}
  * needs, or none when the check-out is not ahead of the planned start.
  *
@@ -22825,6 +22952,7 @@ async function addScannedAssetsToBookingWithinTx(
     departureFrom,
     sourcesInPlay: givenSourcesInPlay,
     alsoLockAssetIds = [],
+    departing,
   }: {
     /**
      * For a caller that checks the booking out in the same transaction: the
@@ -22895,6 +23023,15 @@ async function addScannedAssetsToBookingWithinTx(
      * asset lock, so the transaction takes its asset locks in one batch.
      */
     alsoLockAssetIds?: Asset["id"][];
+    /**
+     * For an add that commits before the check-out it is the first step of:
+     * everything that check-out sends out, the scanned units already on the
+     * booking included (`assetIds` for loose units, `assetKitIds` for the
+     * scanned kits' memberships). Before the start the whole of it is judged
+     * over the stretch ahead of the start, so a scan the check-out would
+     * refuse assigns nothing.
+     */
+    departing?: { assetIds: Asset["id"][]; assetKitIds: string[] };
   }
 ) {
   // The deduped union of standalone + kit-slice asset ids. Model-request
@@ -22978,6 +23115,56 @@ async function addScannedAssetsToBookingWithinTx(
    * left out and counted for the caller's message. A kit with no active member
    * left has nothing to book and is refused.
    */
+  /**
+   * The stretch before the start that a check-out following this add takes
+   * its units for, and the booking rows it judges there: the ones the scan
+   * names and the ones already out. Read under the booking lock, so the lock
+   * pass below takes their models and rows in its one ordered pass.
+   */
+  const departingGap =
+    departing && departureFrom
+      ? earlyDepartureGap(bookingWindow?.from, departureFrom)
+      : null;
+  const departingRows: Array<{
+    assetId: string;
+    assetKitId: string | null;
+    sourceKitId: string | null;
+    checkedOutAt: Date | null;
+    checkedInAt: Date | null;
+  }> =
+    departing && departingGap
+      ? (
+          await tx.bookingAsset.findMany({
+            // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: the booking was org-checked and locked above in this transaction
+            where: { bookingId },
+            select: {
+              assetId: true,
+              assetKitId: true,
+              sourceKitId: true,
+              checkedOutAt: true,
+              checkedInAt: true,
+            },
+          })
+        ).filter(
+          (row: {
+            assetId: string;
+            assetKitId: string | null;
+            checkedOutAt: Date | null;
+            checkedInAt: Date | null;
+          }) =>
+            isSliceOutByMarker(row) ||
+            (row.assetKitId === null
+              ? departing.assetIds.includes(row.assetId)
+              : departing.assetKitIds.includes(row.assetKitId))
+        )
+      : [];
+  const departingAssetIds = [
+    ...new Set([
+      ...(departingGap ? allScannedAssetIds : []),
+      ...departingRows.map((row) => row.assetId),
+    ]),
+  ];
+
   let archivedKitMembersLeftOut = 0;
   if (allScannedAssetIds.length === 0 && alsoLockAssetIds.length > 0) {
     // Nothing scanned, so the guard below takes no lock: the caller's
@@ -23009,12 +23196,13 @@ async function addScannedAssetsToBookingWithinTx(
       {
         // The caller's further assets join the guard's one sorted asset
         // lock, so a later lock of theirs only re-takes a row already held.
-        assetIds: alsoLockAssetIds,
+        // So do the departing units judged before the start, below.
+        assetIds: [...alsoLockAssetIds, ...departingAssetIds],
         lockModels: async () =>
           lockAssetModelsForReservation(
             tx,
             await findAssetModelIdsOfAssets(tx, {
-              assetIds: allScannedAssetIds,
+              assetIds: [...allScannedAssetIds, ...departingAssetIds],
               organizationId,
             }),
             organizationId
@@ -23229,6 +23417,24 @@ async function addScannedAssetsToBookingWithinTx(
       },
       tx
     );
+
+    if (departingGap && bookingWindow?.from) {
+      await assertDepartureLeavesEarlierHolds(tx, {
+        bookingId,
+        bookingStatus: scanTargetStatus,
+        organizationId,
+        gap: departingGap,
+        plannedFrom: bookingWindow.from,
+        departure: departureFrom ?? departingGap.from,
+        assetIds: departingAssetIds,
+        kitRows: departingRows.filter(
+          (row) => row.assetKitId !== null && !isSliceOutByMarker(row)
+        ),
+        hints,
+        userId,
+        revealOtherBookings,
+      });
+    }
   }
 
   /**
@@ -23495,8 +23701,8 @@ async function addScannedAssetsToBookingWithinTx(
    *
    * Measured over the stored window. The stretch before the start, for an
    * add that is the first step of a check-out, is measured by the check-out
-   * writer in the same transaction, or by `addScannedAssetsToBooking` when
-   * the add commits on its own.
+   * writer in the same transaction, or by the departing check above when the
+   * add commits on its own.
    */
   await assertModelUnitsNotReservedElsewhere({
     assets: fulfilmentCandidates.filter(
@@ -23854,6 +24060,7 @@ export async function addScannedAssetsToBooking({
   seesAllBookings,
   atCheckout = false,
   departureFrom,
+  departing,
 }: {
   assetIds: Asset["id"][];
   kitIds?: string[];
@@ -23866,6 +24073,14 @@ export async function addScannedAssetsToBooking({
    * add, and for a check-out at or after the start.
    */
   departureFrom?: Date | null;
+  /**
+   * Everything the check-out that follows this add sends out, the scanned
+   * units already on the booking included. With `departureFrom` ahead of the
+   * start, the whole of it is judged over the stretch before the start in
+   * the add's transaction, so a scan that check-out would refuse assigns
+   * nothing.
+   */
+  departing?: { assetIds: Asset["id"][]; assetKitIds: string[] };
   organizationId: Booking["organizationId"];
   userId: string;
   /** Acting user's locale and time zone, for the day a pool refusal names. */
@@ -23978,49 +24193,9 @@ export async function addScannedAssetsToBooking({
         revealOtherBookings:
           seesAllBookings ?? access?.bookings.seeAll ?? false,
         departureFrom,
+        departing,
         alsoLockAssetIds,
       });
-      /**
-       * An add that is the first step of a check-out before the start commits
-       * before the check-out does, so the stretch before the start is measured
-       * here, as the check-out will measure it: the scanned units and the
-       * ones already out are charged, a unit that fulfils this booking's own
-       * request included, and units held for later are not. A unit refused
-       * there is never assigned.
-       */
-      if (departureFrom) {
-        const stored = await tx.booking.findFirst({
-          where: { id: bookingId, organizationId },
-          select: { from: true },
-        });
-        const alreadyOut = (
-          await tx.bookingAsset.findMany({
-            // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: the booking was read org-scoped above in this transaction
-            where: { bookingId },
-            select: { assetId: true, checkedOutAt: true, checkedInAt: true },
-          })
-        )
-          .filter(isSliceOutByMarker)
-          .map((slice) => slice.assetId);
-        await assertEarlyDepartureLeavesModelReservations(tx, {
-          assetIds: [
-            ...new Set([
-              ...assetIds,
-              ...kitSlices.map((slice) => slice.assetId),
-              ...alreadyOut,
-            ]),
-          ],
-          bookingId,
-          bookingStatus: result.booking.status,
-          organizationId,
-          departure: departureFrom,
-          plannedFrom: stored?.from,
-          hints,
-          userId,
-          revealOtherBookings:
-            seesAllBookings ?? access?.bookings.seeAll ?? false,
-        });
-      }
       if (atCheckout) {
         if (result.approvalCleared) {
           throw requestGrowthRefusal({

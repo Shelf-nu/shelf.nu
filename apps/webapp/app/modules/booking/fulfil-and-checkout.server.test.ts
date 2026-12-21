@@ -316,8 +316,12 @@ describe("fulfilAndCheckOut", () => {
 
       await fulfilAndCheckOut({ ...baseArgs, requireExplicitCheckout: true });
 
+      // The whole scan leaves, so the add judges all of it.
       expect(addScannedAssetsToBooking).toHaveBeenCalledWith(
-        expect.objectContaining({ departureFrom: now })
+        expect.objectContaining({
+          departureFrom: now,
+          departing: { assetIds: ["dell-1"], assetKitIds: [] },
+        })
       );
     });
 
@@ -382,6 +386,9 @@ describe("fulfilAndCheckOut", () => {
       // A scanned extra that asks for more than was approved is refused in the
       // add's own transaction.
       atCheckout: true,
+      // Everything the check-out below sends out, judged by the add only
+      // when the check-out comes before the start.
+      departing: { assetIds: ["dell-1"], assetKitIds: [] },
       // With no access to ask, the caller's reach and client hints travel
       // explicitly, for the model-pool refusal the add may raise.
       hints,

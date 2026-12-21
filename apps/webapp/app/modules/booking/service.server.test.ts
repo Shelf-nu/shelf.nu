@@ -25783,9 +25783,11 @@ describe("addScannedAssetsToBooking", () => {
       expect.assertions(2);
       mockFreeAsset(AssetType.INDIVIDUAL);
 
-      await addScannedAssetsToBooking({ ...addArgs, departureFrom: now }).catch(
-        () => undefined
-      );
+      await addScannedAssetsToBooking({
+        ...addArgs,
+        departureFrom: now,
+        departing: { assetIds: ["asset-1"], assetKitIds: [] },
+      }).catch(() => undefined);
 
       // The stored window keeps the ordinary rule.
       expect(assertModelUnitsNotReservedElsewhere).toHaveBeenCalledWith(
@@ -25801,6 +25803,126 @@ describe("addScannedAssetsToBooking", () => {
           to: plannedFrom,
         })
       );
+    });
+
+    /**
+     * The booking's rows as the departing check reads them: a unit already on
+     * it that this scan sends out, and one an earlier scan sent out.
+     */
+    function mockBookingRows() {
+      const bookingAssetFindMany = restoreMockImplementationAfterTest(
+        db.bookingAsset.findMany
+      );
+      // why: the departing check reads the booking's rows under its lock;
+      // every other read keeps the suite's default
+      bookingAssetFindMany.fn.mockImplementation(
+        (args?: { select?: { sourceKitId?: boolean } }) =>
+          Promise.resolve(
+            args?.select?.sourceKitId
+              ? [
+                  {
+                    assetId: "asset-held",
+                    assetKitId: null,
+                    sourceKitId: null,
+                    checkedOutAt: null,
+                    checkedInAt: null,
+                  },
+                  {
+                    assetId: "asset-out",
+                    assetKitId: null,
+                    sourceKitId: null,
+                    checkedOutAt: new Date("2026-06-30T09:00:00Z"),
+                    checkedInAt: null,
+                  },
+                ]
+              : []
+          )
+      );
+    }
+
+    /**
+     * Each asset asked about, as the database returns it. `asset-held` is
+     * held by another booking until the day before this one starts, so it
+     * shows only for a window reaching back before that.
+     */
+    function mockAssetsHeldUntilTomorrow() {
+      (db.booking.findFirst as ReturnType<typeof vitest.fn>).mockResolvedValue({
+        from: plannedFrom,
+        to: plannedTo,
+      });
+      const assetFindMany = restoreMockImplementationAfterTest(
+        db.asset.findMany
+      );
+      assetFindMany.fn.mockImplementation(
+        (args?: {
+          where?: { id?: { in?: string[] } };
+          select?: { bookingAssets?: unknown };
+        }) => {
+          const windowStart = args?.select?.bookingAssets
+            ? conflictWindowStart(args.select.bookingAssets)
+            : null;
+          return Promise.resolve(
+            (args?.where?.id?.in ?? ["asset-1"]).map((id) => ({
+              id,
+              title: id === "asset-held" ? "Held projector" : "Projector",
+              type: AssetType.INDIVIDUAL,
+              status: AssetStatus.AVAILABLE,
+              assetModelId: "am-projector",
+              unitOfMeasure: null,
+              bookingAssets:
+                id === "asset-held" &&
+                windowStart &&
+                windowStart <= otherBookingEnds
+                  ? [
+                      {
+                        booking: {
+                          id: "booking-other",
+                          status: BookingStatus.RESERVED,
+                        },
+                      },
+                    ]
+                  : [],
+            }))
+          );
+        }
+      );
+    }
+
+    it("refuses, with nothing written, a scanned unit already on the booking that another booking holds before the start", async () => {
+      expect.assertions(2);
+      mockBookingRows();
+      mockAssetsHeldUntilTomorrow();
+
+      await expect(
+        addScannedAssetsToBooking({
+          ...addArgs,
+          departureFrom: now,
+          departing: { assetIds: ["asset-1", "asset-held"], assetKitIds: [] },
+        })
+      ).rejects.toThrow(
+        /Cannot check out\. Some assets are already booked or checked out elsewhere: Held projector\./
+      );
+      expect(db.booking.update).not.toHaveBeenCalled();
+    });
+
+    it("takes the departing units' models in the first model lock, the ones already out included", async () => {
+      expect.assertions(1);
+      mockBookingRows();
+      mockFreeAsset(AssetType.INDIVIDUAL);
+
+      await addScannedAssetsToBooking({
+        ...addArgs,
+        departureFrom: now,
+        departing: { assetIds: ["asset-1", "asset-held"], assetKitIds: [] },
+      }).catch(() => undefined);
+
+      const [, firstLock] = vitest.mocked(findAssetModelIdsOfAssets).mock
+        .calls[0] as [unknown, { assetIds: string[] }];
+      expect([...new Set(firstLock.assetIds)].sort()).toEqual([
+        "asset-1",
+        "asset-held",
+        "asset-out",
+      ]);
     });
 
     it("reads a pool's reservations from the check-out instant", async () => {
