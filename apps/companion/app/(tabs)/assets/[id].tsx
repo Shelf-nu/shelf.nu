@@ -521,6 +521,8 @@ export default function AssetDetailScreen() {
     isPuttingBack,
     performTakeOutOfService,
     handlePutBackInService,
+    isTakeOutSheetClosing,
+    onTakeOutSheetDismissed,
   } = useServiceActions({ asset, currentOrg, reloadAsset });
 
   /** Runs the entry picked from the "More" menu (iOS sheet or Android modal). */
@@ -1395,8 +1397,12 @@ export default function AssetDetailScreen() {
           />
           {/* Stays mounted while open even when the asset no longer offers
               take-out: a refusal reloads the asset (now out of service), and
-              the sheet must stay up to show the server's sentence. */}
-          {(serviceAction === "take-out" || showTakeOutSheet) && (
+              the sheet must stay up to show the server's sentence. After an
+              accepted take-out it stays mounted until it reports it has
+              closed, which shows the result alert. */}
+          {(serviceAction === "take-out" ||
+            showTakeOutSheet ||
+            isTakeOutSheetClosing) && (
             <TakeOutOfServiceSheet
               visible={showTakeOutSheet}
               orgId={currentOrg.id}
@@ -1404,6 +1410,7 @@ export default function AssetDetailScreen() {
               assetTitle={asset.title}
               onSubmit={performTakeOutOfService}
               onClose={() => setShowTakeOutSheet(false)}
+              onDismissed={onTakeOutSheetDismissed}
             />
           )}
           <ConfirmDeleteSheet

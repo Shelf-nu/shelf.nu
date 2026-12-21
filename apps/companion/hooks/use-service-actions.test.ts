@@ -32,8 +32,10 @@ const lib = (path: string) =>
 
 // why: Alert is a native dialog. The mock records it so a test can press the
 // confirm button and read the refusal.
+// Platform is iOS, where the take-out result waits for the sheet to close.
 mock.module("react-native", {
   namedExports: {
+    Platform: { OS: "ios" },
     Alert: {
       alert: (title: string, message: string, buttons?: AlertButton[]) => {
         alerts.push({ title, message, buttons });
@@ -141,7 +143,7 @@ describe("taking an asset out of service", () => {
     assert.equal(actions.current!.showTakeOutSheet, true);
   });
 
-  it("an accepted take-out closes the sheet, marks the asset changed, reloads and confirms", async () => {
+  it("an accepted take-out closes the sheet, marks the asset changed and reloads, and confirms only once the sheet has closed", async () => {
     const actions = renderActions();
     act(() => actions.current!.setShowTakeOutSheet(true));
     await act(async () => {
@@ -150,12 +152,38 @@ describe("taking an asset out of service", () => {
         until: null,
       });
     });
+    assert.deepEqual(log, ["request", "reload (asset marked)"]);
+    assert.equal(actions.current!.showTakeOutSheet, false);
+    // The sheet is still animating away: it stays mounted and no alert is up.
+    assert.equal(actions.current!.isTakeOutSheetClosing, true);
+
+    act(() => actions.current!.onTakeOutSheetDismissed());
     assert.deepEqual(log, [
       "request",
       "reload (asset marked)",
       "alert: Asset out of service",
     ]);
-    assert.equal(actions.current!.showTakeOutSheet, false);
+    assert.equal(actions.current!.isTakeOutSheetClosing, false);
+  });
+
+  it("an accepted take-out confirms from the fallback timer when the sheet never reports it closed", async () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      const actions = renderActions();
+      act(() => actions.current!.setShowTakeOutSheet(true));
+      await act(async () => {
+        await actions.current!.performTakeOutOfService({
+          reason: "Leg clamp broken",
+          until: null,
+        });
+      });
+      assert.equal(log.includes("alert: Asset out of service"), false);
+      act(() => mock.timers.tick(1000));
+      assert.equal(log.at(-1), "alert: Asset out of service");
+      assert.equal(actions.current!.isTakeOutSheetClosing, false);
+    } finally {
+      mock.timers.reset();
+    }
   });
 });
 

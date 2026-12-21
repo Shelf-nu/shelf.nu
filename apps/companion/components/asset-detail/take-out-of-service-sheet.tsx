@@ -69,6 +69,11 @@ type Props = {
   onSubmit: (input: TakeOutOfServiceInput) => Promise<string | null>;
   /** Called when the member dismisses the sheet. Never while submitting. */
   onClose: () => void;
+  /**
+   * Called once the sheet has finished closing (iOS only, where the Modal
+   * reports it). The result alert of an accepted take-out waits for it.
+   */
+  onDismissed?: () => void;
 };
 
 /** Whether the bookings count is known yet. */
@@ -158,6 +163,7 @@ export function TakeOutOfServiceSheet({
   assetTitle,
   onSubmit,
   onClose,
+  onDismissed,
 }: Props) {
   const { colors } = useTheme();
   const styles = useStyles();
@@ -226,6 +232,7 @@ export function TakeOutOfServiceSheet({
       animationType="slide"
       presentationStyle="pageSheet"
       onRequestClose={requestClose}
+      onDismiss={onDismissed}
       // why: imperative focus once the sheet has presented; an autoFocus prop
       // fires before the modal animation and misses the keyboard.
       onShow={() => reasonRef.current?.focus()}

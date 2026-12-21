@@ -10,8 +10,8 @@
  * @see {@link file://./../app/(tabs)/assets/[id].tsx} the screen
  * @see {@link file://./use-service-actions.test.ts}
  */
-import { useState } from "react";
-import { Alert } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { Alert, Platform } from "react-native";
 import * as Haptics from "expo-haptics";
 import {
   OUT_OF_SERVICE_ACTION_LABELS,
@@ -24,6 +24,10 @@ import {
   takeOutOfServiceResult,
 } from "@/lib/out-of-service";
 import { sendThenReload } from "@/lib/refresh-on-refusal";
+import {
+  createSelectAfterDismiss,
+  type SelectAfterDismiss,
+} from "@/lib/select-after-dismiss";
 import type { TakeOutOfServiceInput } from "@/components/asset-detail/take-out-of-service-sheet";
 
 /** What the hook needs from the screen. */
@@ -59,6 +63,14 @@ type UseServiceActionsReturn = {
   ) => Promise<string | null>;
   /** Asks to confirm, then puts the asset back in service. */
   handlePutBackInService: () => void;
+  /**
+   * True from an accepted take-out until its result alert is shown. The
+   * screen keeps the sheet mounted meanwhile, so it can report that it has
+   * closed.
+   */
+  isTakeOutSheetClosing: boolean;
+  /** Pass to the sheet's `onDismissed`: shows a held result alert. */
+  onTakeOutSheetDismissed: () => void;
 };
 
 /**
@@ -74,6 +86,26 @@ export function useServiceActions({
 }: UseServiceActionsParams): UseServiceActionsReturn {
   const [showTakeOutSheet, setShowTakeOutSheet] = useState(false);
   const [isPuttingBack, setIsPuttingBack] = useState(false);
+  const [isTakeOutSheetClosing, setIsTakeOutSheetClosing] = useState(false);
+
+  // On iOS an alert presented while the page sheet is still animating away
+  // can stall the UI or leave an invisible window that swallows taps (see
+  // lib/select-after-dismiss.ts), so the result waits for the sheet to report
+  // it has closed, with a fallback timer.
+  const resultAfterClose = useRef<SelectAfterDismiss<{
+    title: string;
+    message: string;
+  }> | null>(null);
+  if (!resultAfterClose.current) {
+    resultAfterClose.current = createSelectAfterDismiss({
+      waitForDismiss: Platform.OS === "ios",
+      deliver: (result) => {
+        setIsTakeOutSheetClosing(false);
+        Alert.alert(result.title, result.message);
+      },
+    });
+  }
+  useEffect(() => () => resultAfterClose.current?.cancel(), []);
 
   const performTakeOutOfService = async (
     input: TakeOutOfServiceInput
@@ -91,11 +123,14 @@ export function useServiceActions({
       await reloadAsset();
       return err ?? "Something went wrong.";
     }
-    setShowTakeOutSheet(false);
-    await reloadAsset();
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    const result = takeOutOfServiceResult(data.modelReservationsShort);
-    Alert.alert(result.title, result.message);
+    setIsTakeOutSheetClosing(true);
+    setShowTakeOutSheet(false);
+    // Held until the sheet has closed (iOS), delivered at once elsewhere.
+    resultAfterClose.current?.select(
+      takeOutOfServiceResult(data.modelReservationsShort)
+    );
+    await reloadAsset();
     return null;
   };
 
@@ -145,5 +180,7 @@ export function useServiceActions({
     isPuttingBack,
     performTakeOutOfService,
     handlePutBackInService,
+    isTakeOutSheetClosing,
+    onTakeOutSheetDismissed: () => resultAfterClose.current?.dismissed(),
   };
 }
