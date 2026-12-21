@@ -18,6 +18,7 @@ import {
   countExpectation,
   countScansToSave,
   countsAfterRefusal,
+  countsAfterScanRefusal,
   hasUnsavedCounts,
   isWaitingForCount,
   markScansRefused,
@@ -351,6 +352,22 @@ describe("countsAfterRefusal", () => {
       countsAfterRefusal({ "pool-1": entered }, ["pool-1"], new Map())
     ).toEqual({
       "pool-1": { ...entered, unsaved: false },
+    });
+  });
+});
+
+describe("countsAfterScanRefusal", () => {
+  it("clears a refused first scan's count, so scanning again asks for one", () => {
+    const entered = {
+      expectedQuantity: 14,
+      foundQuantity: 5,
+      unitOfMeasure: "pcs",
+      unsaved: true,
+    };
+    expect(
+      countsAfterScanRefusal({ "pool-1": entered }, ["pool-1", "cam-1"])
+    ).toEqual({
+      "pool-1": { ...entered, foundQuantity: null, unsaved: false },
     });
   });
 });

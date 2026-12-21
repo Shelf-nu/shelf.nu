@@ -739,7 +739,7 @@ describe("a refused recount of a saved scan", () => {
         onScanRefused,
       })
     );
-    act(() => result.current.resendSaved("pool-1"));
+    act(() => result.current.resendSaved("pool-1", 8));
     expect(fetcher.submit).toHaveBeenCalledTimes(1);
 
     fetcher = makeFetcher({
@@ -751,9 +751,11 @@ describe("a refused recount of a saved scan", () => {
     });
     rerender();
 
+    // The count the audit holds comes back with the refusal.
     expect(onCountFailed).toHaveBeenCalledWith(
       ["pool-1"],
-      "Archived audits are read-only."
+      "Archived audits are read-only.",
+      new Map([["pool-1", 8]])
     );
     expect(onScanRefused).not.toHaveBeenCalled();
     expect(result.current.refusedScans.has("pool-1")).toBe(false);
@@ -796,7 +798,7 @@ describe("a recount whose row was removed and scanned again", () => {
         onScanRefused,
       })
     );
-    act(() => result.current.resendSaved("pool-1"));
+    act(() => result.current.resendSaved("pool-1", 8));
 
     // The row is removed (the drawer forgets it) while the recount is on its
     // way, then the code is scanned again.
@@ -829,5 +831,115 @@ describe("a recount whose row was removed and scanned again", () => {
     );
     expect(onCountFailed).not.toHaveBeenCalled();
     expect(refs.persistedItemsRef.current.has("pool-1")).toBe(false);
+  });
+});
+
+describe("a count edited while its save is on its way", () => {
+  const pool: ScanListItems = {
+    "qr-pool": {
+      data: { id: "pool-1", title: "Sandbag" } as unknown as AssetFromQr,
+      type: "asset",
+    },
+  };
+  const count = (foundQuantity: number) => ({
+    "pool-1": {
+      expectedQuantity: 14,
+      foundQuantity,
+      unitOfMeasure: "pcs",
+      unsaved: true,
+    },
+  });
+  const archived = {
+    error: { message: "Archived audits are read-only." },
+    refused: true,
+  };
+
+  it("treats a refused resend of an accepted first count as a refused recount", () => {
+    const refs = makeRefs();
+    const onCountFailed = vi.fn();
+    const onScanRefused = vi.fn();
+    let counts = count(6);
+    let fetcher = makeFetcher();
+
+    const { result, rerender } = renderHook(() =>
+      useAuditScanPersistence({
+        auditSession,
+        scannedItems: pool,
+        expectedAssets: [],
+        scanPersistFetcher: fetcher,
+        ...refs,
+        auditCounts: counts,
+        onCountFailed,
+        onScanRefused,
+      })
+    );
+    // The first count (6) is on its way; the auditor changes it to 9.
+    counts = count(9);
+    fetcher = makeFetcher({ state: "submitting" });
+    rerender();
+
+    // The server saves 6; the hook sends 9 again.
+    fetcher = makeFetcher({
+      state: "idle",
+      data: { success: true, foundQuantity: 6 },
+    });
+    rerender();
+    expect(refs.pendingPersistsRef.current.has("pool-1")).toBe(true);
+
+    // The resend is refused: the audit still holds the scan with 6.
+    fetcher = makeFetcher({ state: "idle", data: archived });
+    rerender();
+
+    expect(onCountFailed).toHaveBeenCalledWith(
+      ["pool-1"],
+      "Archived audits are read-only.",
+      new Map([["pool-1", 6]])
+    );
+    expect(onScanRefused).not.toHaveBeenCalled();
+    expect(result.current.refusedScans.has("pool-1")).toBe(false);
+    expect(refs.persistedItemsRef.current.has("pool-1")).toBe(true);
+  });
+
+  it("puts back the count a first recount saved when a second one is refused", () => {
+    const refs = makeRefs();
+    refs.persistedItemsRef.current.add("pool-1");
+    const onCountFailed = vi.fn();
+    let counts = count(3);
+    let fetcher = makeFetcher();
+
+    const { result, rerender } = renderHook(() =>
+      useAuditScanPersistence({
+        auditSession,
+        scannedItems: pool,
+        expectedAssets: [],
+        scanPersistFetcher: fetcher,
+        ...refs,
+        auditCounts: counts,
+        onCountFailed,
+      })
+    );
+    // Saved at 5; recount to 3 is sent.
+    act(() => result.current.resendSaved("pool-1", 5));
+    // A second recount (7) while the first is on its way.
+    counts = count(7);
+    fetcher = makeFetcher({ state: "submitting" });
+    rerender();
+
+    // The server saves 3; the hook sends 7.
+    fetcher = makeFetcher({
+      state: "idle",
+      data: { success: true, foundQuantity: 3 },
+    });
+    rerender();
+
+    // 7 is refused: the audit holds 3, not the 5 from before.
+    fetcher = makeFetcher({ state: "idle", data: archived });
+    rerender();
+
+    expect(onCountFailed).toHaveBeenCalledWith(
+      ["pool-1"],
+      "Archived audits are read-only.",
+      new Map([["pool-1", 3]])
+    );
   });
 });

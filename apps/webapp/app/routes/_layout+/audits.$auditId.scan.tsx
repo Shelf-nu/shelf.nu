@@ -36,6 +36,7 @@ import {
   cancelDiscardsScan,
   countScansToSave,
   countsAfterRefusal,
+  countsAfterScanRefusal,
   markScansRefused,
   nextFirstCountPrompt,
   refusedRecountMessage,
@@ -314,9 +315,6 @@ export default function AuditSessionRoute() {
   const persistedItemsRef = useRef<Set<string>>(new Set());
   const isRestoringRef = useRef(true); // Start true, set false after initialization
   const pendingPersistsRef = useRef<Map<string, string>>(new Map()); // Maps assetId -> qrId
-  // The stored count of a saved scan being recounted, by assetId, to put back
-  // if the server refuses the recount.
-  const storedCountsRef = useRef(new Map<string, number | null>());
 
   // Fills the screen below wherever the layout's chrome ends, measured rather
   // than subtracted, so the page itself never scrolls behind the drawer.
@@ -377,7 +375,6 @@ export default function AuditSessionRoute() {
   /** A count was saved: show the stored count and stop preferring ours. */
   const handleCountSaved = useCallback(
     (assetId: string, foundQuantity: number | null, refused: boolean) => {
-      storedCountsRef.current.delete(assetId);
       const count = store.get(auditCountsAtom)[assetId];
       if (!count) return;
       mergeAuditCounts({
@@ -405,16 +402,15 @@ export default function AuditSessionRoute() {
    * audit was archived): stop holding "Complete audit" for them and say why.
    */
   const handleCountFailed = useCallback(
-    (assetIds: string[], message: string) => {
-      // A refused recount of a saved scan puts back the stored count.
+    (
+      assetIds: string[],
+      message: string,
+      storedCounts: ReadonlyMap<string, number | null>
+    ) => {
+      // A refused recount of a saved scan puts back the count the audit holds.
       mergeAuditCounts(
-        countsAfterRefusal(
-          store.get(auditCountsAtom),
-          assetIds,
-          storedCountsRef.current
-        )
+        countsAfterRefusal(store.get(auditCountsAtom), assetIds, storedCounts)
       );
-      assetIds.forEach((assetId) => storedCountsRef.current.delete(assetId));
       showNotification({
         title: "Count not saved",
         message,
@@ -437,6 +433,10 @@ export default function AuditSessionRoute() {
         scannedItemsAtom,
         markScansRefused(store.get(scannedItemsAtom), assetIds, message)
       );
+      // A count entered with a refused first scan was never saved.
+      mergeAuditCounts(
+        countsAfterScanRefusal(store.get(auditCountsAtom), assetIds)
+      );
       showNotification({
         title: "Scan not saved",
         message,
@@ -444,7 +444,7 @@ export default function AuditSessionRoute() {
         senderId: null,
       });
     },
-    [store, showNotification]
+    [store, showNotification, mergeAuditCounts]
   );
 
   /** The server refused a scan for want of a count: ask for one. */
@@ -537,17 +537,11 @@ export default function AuditSessionRoute() {
         return;
       }
       // A saved scan sent again with a count replaces its count. The count
-      // the audit holds is kept first, before the new one is written over it,
-      // to put back if the server refuses the recount. A second recount while
-      // the first is on its way keeps the count the audit holds, not the first
-      // recount's.
+      // the audit holds is read before the recount is written over it, so a
+      // refused recount can put it back (the hook keeps it current).
       const isSaved = persistedItemsRef.current.has(prompt.assetId);
-      if (isSaved && !storedCountsRef.current.has(prompt.assetId)) {
-        storedCountsRef.current.set(
-          prompt.assetId,
-          store.get(auditCountsAtom)[prompt.assetId]?.foundQuantity ?? null
-        );
-      }
+      const heldCount =
+        store.get(auditCountsAtom)[prompt.assetId]?.foundQuantity ?? null;
       mergeAuditCounts({
         [prompt.assetId]: {
           expectedQuantity: prompt.expectedQuantity,
@@ -556,7 +550,7 @@ export default function AuditSessionRoute() {
           unsaved: true,
         },
       });
-      if (isSaved) resendSaved(prompt.assetId);
+      if (isSaved) resendSaved(prompt.assetId, heldCount);
       setCountPrompt(null);
     },
     [
@@ -700,7 +694,6 @@ export default function AuditSessionRoute() {
         onScanRemoved={(assetId) => {
           persistedItemsRef.current.delete(assetId);
           pendingPersistsRef.current.delete(assetId);
-          storedCountsRef.current.delete(assetId);
         }}
       />
 

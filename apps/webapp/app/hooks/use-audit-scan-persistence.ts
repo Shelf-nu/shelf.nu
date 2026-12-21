@@ -65,13 +65,17 @@ type UseAuditScanPersistenceProps = {
   /**
    * Called when the server refuses for good (no permission any more, the
    * audit archived: the response says `refused`) a recount of a scan the
-   * audit already holds (see `resendSaved`), with those assets and the
-   * server's message. The scan stays saved; the caller stops treating the new
-   * count as about to be saved. A refused scan that was never saved goes to
+   * audit already holds, with those assets, the server's message and the
+   * count the audit holds for each. The scan stays saved; the caller puts
+   * that count back. A refused scan that was never saved goes to
    * `onScanRefused` instead, with or without a count. A transient failure (a
    * 5xx) calls neither: it is retried and still holds completion.
    */
-  onCountFailed?: (assetIds: string[], message: string) => void;
+  onCountFailed?: (
+    assetIds: string[],
+    message: string,
+    storedCounts: ReadonlyMap<string, number | null>
+  ) => void;
   /**
    * Called when the server refuses a scan without a count with a final answer
    * (the response says `refused`: the asset is gone, no permission any more,
@@ -92,11 +96,12 @@ export type AuditScanPersistence = {
    */
   refusedScans: ReadonlyMap<string, string>;
   /**
-   * Sends a saved scan again, for a recount. If the server refuses it for
-   * good, the scan stays saved (only its new count was refused, through
-   * `onCountFailed`), so it is not taken for a refused scan.
+   * Sends a saved scan again, for a recount, with the count the audit holds
+   * for it (read before the recount is written over it). If the server
+   * refuses the recount for good, the scan stays saved and `onCountFailed`
+   * gets that count back, so it is not taken for a refused scan.
    */
-  resendSaved: (assetId: string) => void;
+  resendSaved: (assetId: string, storedCount: number | null) => void;
 };
 
 /**
@@ -145,8 +150,10 @@ export function useAuditScanPersistence({
   // current one, nothing new is submitted: the answer belongs to the scan in
   // `pendingPersistsRef`, and a scan submitted first would take it.
   const consumedDataRef = useRef<unknown>(undefined);
-  // Saved scans being sent again with a recount (see `resendSaved`).
-  const resendingSavedRef = useRef(new Set<string>());
+  // Saved scans being sent again with a recount, with the count the audit
+  // holds for each (see `resendSaved`). Kept current: a recount the server
+  // saves while a later one is queued becomes the held count.
+  const resendingSavedRef = useRef(new Map<string, number | null>());
   // Bumped after we mutate `persistedItemsRef` or `refusedRef` so the
   // consuming component re-renders and any derived value (e.g.
   // pendingScanCount, read during render) reflects the new membership. Refs
@@ -181,7 +188,7 @@ export function useAuditScanPersistence({
     });
     // Likewise a recount whose row was removed: scanning the code again is a
     // new scan, and its answer must not be taken for the recount's.
-    resendingSavedRef.current.forEach((assetId) => {
+    resendingSavedRef.current.forEach((_stored, assetId) => {
       if (!listedAssetIds.has(assetId)) {
         resendingSavedRef.current.delete(assetId);
       }
@@ -317,7 +324,13 @@ export function useAuditScanPersistence({
             current !== undefined &&
             current !== sent
           ) {
-            // Recounted while this request was in flight: send it again.
+            // Recounted while this request was in flight: send it again. The
+            // audit now holds this scan with the count it kept, so a refusal
+            // of the resend is a refused recount that puts that count back.
+            resendingSavedRef.current.set(
+              assetId,
+              storedCount !== undefined ? storedCount : sent ?? null
+            );
             return;
           }
           persistedItemsRef.current.add(assetId);
@@ -350,9 +363,14 @@ export function useAuditScanPersistence({
           // its new count was refused. Anything else was never saved: a
           // refused scan, whether or not it carried a first count.
           const refusedRecounts: string[] = [];
+          const heldCounts = new Map<string, number | null>();
           const refusedScans: string[] = [];
           pendingPersistsRef.current.forEach((_qrId, assetId) => {
             if (resendingSavedRef.current.has(assetId)) {
+              heldCounts.set(
+                assetId,
+                resendingSavedRef.current.get(assetId) ?? null
+              );
               resendingSavedRef.current.delete(assetId);
               persistedItemsRef.current.add(assetId);
               refusedRecounts.push(assetId);
@@ -362,7 +380,7 @@ export function useAuditScanPersistence({
             }
           });
           if (refusedRecounts.length > 0) {
-            onCountFailed?.(refusedRecounts, message);
+            onCountFailed?.(refusedRecounts, message, heldCounts);
           }
           if (refusedScans.length > 0) {
             onScanRefused?.(refusedScans, message);
@@ -392,8 +410,8 @@ export function useAuditScanPersistence({
   ]);
 
   const resendSaved = useCallback(
-    (assetId: string) => {
-      resendingSavedRef.current.add(assetId);
+    (assetId: string, storedCount: number | null) => {
+      resendingSavedRef.current.set(assetId, storedCount);
       persistedItemsRef.current.delete(assetId);
       bumpPersistedVersion();
     },

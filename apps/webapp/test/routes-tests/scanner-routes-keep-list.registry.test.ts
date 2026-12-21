@@ -263,16 +263,17 @@ it("the audit scanner applies a refused scan or recount to its rows", () => {
     /markScansRefused\(store\.get\(scannedItemsAtom\), assetIds, message\)/
   );
   expect(route).toMatch(
-    /countsAfterRefusal\(\s*store\.get\(auditCountsAtom\),\s*assetIds,\s*storedCountsRef\.current/
+    /countsAfterRefusal\(store\.get\(auditCountsAtom\), assetIds, storedCounts\)/
+  );
+  // A refused first scan's count was never saved, so it is cleared.
+  expect(route).toMatch(
+    /countsAfterScanRefusal\(store\.get\(auditCountsAtom\), assetIds\)/
   );
   expect(route).toMatch(/onScanRefused: handleScanRefused/);
-  // The count the audit holds is kept before the recount is written over it,
-  // so a refused recount puts back the stored count, not the refused one.
+  // The count the audit holds is read before the recount is written over
+  // it, and handed to the hook, so a refused recount puts it back.
   expect(route).toMatch(
-    /storedCountsRef\.current\.set\([\s\S]*?\n\s*\}\n\s*mergeAuditCounts\(\{\s*\[prompt\.assetId\]/
-  );
-  expect(route).toMatch(
-    /storedCountsRef\.current\.delete\(assetId\);\n\s*\}\}/
+    /const heldCount =[\s\S]*?mergeAuditCounts\(\{\s*\[prompt\.assetId\][\s\S]*?resendSaved\(prompt\.assetId, heldCount\)/
   );
 });
 

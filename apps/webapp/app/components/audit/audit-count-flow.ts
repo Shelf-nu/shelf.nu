@@ -332,3 +332,26 @@ export function countsAfterRefusal(
       })
   );
 }
+
+/**
+ * The count entries to merge after the server refused these scans for good:
+ * a count entered with a refused first scan was never saved, so it is
+ * cleared. Scanning the code again then asks for a count instead of sending
+ * the refused one.
+ *
+ * @param auditCounts - the counts by asset id
+ * @param assetIds - the assets whose scan was refused
+ */
+export function countsAfterScanRefusal(
+  auditCounts: Record<string, AuditCount>,
+  assetIds: readonly string[]
+): Record<string, AuditCount> {
+  return Object.fromEntries(
+    assetIds
+      .filter((assetId) => auditCounts[assetId])
+      .map((assetId) => [
+        assetId,
+        { ...auditCounts[assetId], foundQuantity: null, unsaved: false },
+      ])
+  );
+}
