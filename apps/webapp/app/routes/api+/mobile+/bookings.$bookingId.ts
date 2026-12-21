@@ -886,6 +886,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         status: booking.status,
         creatorId: booking.creator?.id ?? null,
         custodianUserId: booking.custodianUserId,
+        custodianTeamMember: booking.custodianTeamMember,
       },
       userId: user.id,
       access,

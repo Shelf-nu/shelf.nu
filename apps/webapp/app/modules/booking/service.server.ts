@@ -160,6 +160,7 @@ import {
   BOOKING_APPROVAL_ENABLED_WHERE,
   PENDING_APPROVAL_NOTE_STATUS,
   type BookingApprovalSwitches,
+  bookingCustodianIsSelf,
 } from "~/utils/bookings";
 import { getStatusClasses, isOneDayEvent } from "~/utils/calendar";
 import { getClientHint, type ClientHint } from "~/utils/client-hints";
@@ -225,7 +226,10 @@ import {
   PermissionEntity,
 } from "~/utils/permissions/permission.data";
 import { hasPermission } from "~/utils/permissions/permission.validator.server";
-import type { RoleAccess } from "~/utils/permissions/role-access";
+import {
+  canRemoveBookingItems,
+  type RoleAccess,
+} from "~/utils/permissions/role-access";
 import { QueueNames, scheduler } from "~/utils/scheduler.server";
 import { resolveUserDisplayName } from "~/utils/user";
 import type { MergeInclude } from "~/utils/utils";
@@ -279,6 +283,7 @@ import {
   BOOKING_WITH_ASSETS_INCLUDE,
   BOOKINGS_LIST_ASSETS_INCLUDE,
   bookingStatusFilterWhereParams,
+  BULK_BOOKING_TX_OPTIONS,
 } from "./constants";
 import type {
   ReservationEmailAsset,
@@ -1867,7 +1872,7 @@ export async function updateBasicBooking({
     userId: User["id"];
     /**
      * The member's access: under the booking lock, a member without
-     * `bookings.writeAll` must still have created or hold the booking.
+     * `bookings.writeAll` must still hold the booking, or have created it and still see it.
      */
     access: RoleAccess;
     hints?: ClientHint;
@@ -1965,6 +1970,9 @@ export async function updateBasicBooking({
       });
     }
 
+    /** The user linked to the custodian this edit writes, once it is known. */
+    let requestedCustodianUserId: string | null = null;
+
     /**
      * Changing of booking dates and custodian is only allowed for DRAFT status
      */
@@ -1995,6 +2003,7 @@ export async function updateBasicBooking({
           teamMemberId: custodianTeamMemberId,
           organizationId,
         });
+        requestedCustodianUserId = custodian.userId ?? null;
 
         dataToUpdate.custodianTeamMember = {
           connect: { id: custodianTeamMemberId },
@@ -2065,6 +2074,38 @@ export async function updateBasicBooking({
             status: 409,
             shouldBeCaptured: false,
           });
+        }
+
+        // The self-only custodian rule, on the locked row. Callers apply it
+        // to the read they took before the lock, where keeping the current
+        // custodian is not an assignment. A save that committed in between may
+        // have changed that custodian, so "keeping" it can mean handing the
+        // draft to someone else.
+        if (
+          custodianTeamMemberId &&
+          bookingCustodianIsSelf(access) &&
+          requestedCustodianUserId !== userId
+        ) {
+          // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: scoped by id + organizationId
+          const locked = await tx.booking.findUniqueOrThrow({
+            where: { id: booking.id, organizationId },
+            select: { custodianTeamMemberId: true },
+          });
+          if (locked.custodianTeamMemberId !== custodianTeamMemberId) {
+            throw new ShelfError({
+              cause: null,
+              title: "Not allowed",
+              message: "Self user can assign booking to themselves only.",
+              additionalData: {
+                bookingId: booking.id,
+                userId,
+                custodianTeamMemberId,
+              },
+              label,
+              status: 403,
+              shouldBeCaptured: false,
+            });
+          }
         }
       }
 
@@ -2516,7 +2557,7 @@ export async function reserveBooking({
     userId: User["id"];
     /**
      * The member's access: under the booking lock, a member without
-     * `bookings.writeAll` must still have created or hold the booking.
+     * `bookings.writeAll` must still hold the booking, or have created it and still see it.
      */
     access: RoleAccess;
     /**
@@ -4791,7 +4832,7 @@ export async function checkoutBooking({
   userId: string;
   /**
    * The member's access: under the booking lock, a member without
-   * `bookings.writeAll` must still have created or hold the booking.
+   * `bookings.writeAll` must still hold the booking, or have created it and still see it.
    */
   access: RoleAccess;
   /**
@@ -5469,7 +5510,7 @@ export async function fulfilModelRequestsAndCheckout({
   userId: string;
   /**
    * The member's access: under the booking lock, a member without
-   * `bookings.writeAll` must still have created or hold the booking.
+   * `bookings.writeAll` must still hold the booking, or have created it and still see it.
    */
   access: RoleAccess;
   /**
@@ -11008,7 +11049,7 @@ export async function partialCheckoutBooking({
   userId: User["id"];
   /**
    * The member's access: under the booking lock, a member without
-   * `bookings.writeAll` must still have created or hold the booking.
+   * `bookings.writeAll` must still hold the booking, or have created it and still see it.
    */
   access: RoleAccess;
   hints: ClientHint;
@@ -14403,7 +14444,7 @@ export async function cancelBooking({
   userId: User["id"];
   /**
    * The member's access: under the booking lock, a member without
-   * `bookings.writeAll` must still have created or hold the booking.
+   * `bookings.writeAll` must still hold the booking, or have created it and still see it.
    */
   access: RoleAccess;
   cancellationReason?: string;
@@ -15008,7 +15049,8 @@ export async function revertBookingToDraft({
   userId?: User["id"];
   /**
    * The acting member's access. A member who does not write every booking may
-   * revert only one they created or hold, decided by the guarded write below.
+   * revert only one they hold, or created and still see, decided by the
+   * guarded write below.
    */
   access: RoleAccess;
   /** Acting user's client hints, the fallback prefs for the notification emails. */
@@ -15294,6 +15336,7 @@ export async function extendBooking({
           from: true,
           creatorId: true,
           custodianUserId: true,
+          custodianTeamMember: { select: { userId: true } },
           partialCheckins: { select: { assetIds: true } },
         },
       })
@@ -16940,7 +16983,7 @@ export async function removeAssets({
   userId: string;
   /**
    * The member's access: under the booking lock, a member without
-   * `bookings.writeAll` must still have created or hold the booking.
+   * `bookings.writeAll` must still hold the booking, or have created it and still see it.
    */
   access: RoleAccess;
   kitIds?: Kit["id"][];
@@ -17048,6 +17091,28 @@ export async function removeAssets({
           message:
             "Removing items is not allowed for the current status of the booking.",
           additionalData: { bookingId: id, status: sourceBooking.status },
+          label,
+          status: 403,
+          shouldBeCaptured: false,
+        });
+      }
+
+      // The caller's own status rule (`bookings.removableItemStatuses`), on
+      // the same locked read. Callers check it before calling, but a check-out
+      // committing in between would otherwise let a role that stops at DRAFT
+      // or RESERVED remove from a live booking and reset assets that are out.
+      if (
+        !canRemoveBookingItems({ access, bookingStatus: sourceBooking.status })
+      ) {
+        throw new ShelfError({
+          cause: null,
+          message:
+            "Removing items is not allowed for the current status of the booking.",
+          additionalData: {
+            bookingId: id,
+            role: access.role,
+            status: sourceBooking.status,
+          },
           label,
           status: 403,
           shouldBeCaptured: false,
@@ -17674,7 +17739,8 @@ export async function assertBookingDeleteConfirmed({
  * @param userId - The member deleting: the write rule is re-checked for them
  *          under the booking lock, and they are not notified of their own act
  * @param access - The member's access: without `bookings.writeAll` they must
- *          still have created or hold the booking, decided under the lock
+ *          still hold the booking, or have created it and still see it,
+ *          decided under the lock
  * @returns The deleted booking row (with the includes needed for email
  *          rendering and the post-tx caller).
  * @throws {ShelfError} 404 if the booking does not exist; 403 when it is a
@@ -19385,7 +19451,7 @@ export async function assertSelectAllWithinOwnership({
   throw new ShelfError({
     cause: null,
     title: "Nothing was changed",
-    message: `You can only ${action} bookings you created or hold, and this list also shows other bookings. Select your bookings one by one instead. Nothing was changed.`,
+    message: `You can only ${action} bookings you hold, or created and can still see, and this list also shows other bookings. Select your bookings one by one instead. Nothing was changed.`,
     additionalData: { organizationId, listCount, matchedCount },
     label,
     status: 403,
@@ -19627,7 +19693,7 @@ export async function bulkDeleteBookings({
         .flat() satisfies Prisma.NoteCreateManyInput[];
 
       await tx.note.createMany({ data: notesData });
-    });
+    }, BULK_BOOKING_TX_OPTIONS);
     announceRemoved();
 
     /** Cancelling scheduler */
@@ -20212,7 +20278,7 @@ export async function bulkCancelBookings({
         })),
         tx
       );
-    });
+    }, BULK_BOOKING_TX_OPTIONS);
 
     /**
      * One status transition note per cancelled booking, written after the
@@ -20647,8 +20713,8 @@ async function addScannedAssetsToBookingWithinTx(
     callerAccess?: RoleAccess;
     /**
      * The acting user's access, for the write rule asked under the booking
-     * lock: a member without `bookings.writeAll` must have created or hold
-     * the booking. Required on every path, including fulfil and check out.
+     * lock: a member without `bookings.writeAll` must hold the booking, or
+     * have created it and still see it. Required on every path, including fulfil and check out.
      */
     actorAccess: RoleAccess;
     /** Acting user's locale and time zone, for the day a pool refusal names. */
@@ -21733,10 +21799,11 @@ export async function getExistingBookingDetails(
       select: {
         id: true,
         status: true,
-        // Needed so callers can enforce per-user ownership (SELF_SERVICE/BASE
-        // may only add to bookings they created or are custodian of).
+        // Needed so callers can enforce the booking write rule
+        // (`validateBookingOwnership`): both custody links and the creator.
         creatorId: true,
         custodianUserId: true,
+        custodianTeamMember: { select: { userId: true } },
         bookingAssets: {
           include: {
             asset: { select: { id: true, title: true } },
@@ -21910,13 +21977,14 @@ export async function processBooking(
     ]);
 
     // Cross-user IDOR guard: a caller who does not write every booking may
-    // only add to bookings they created or are custodian of. Runs before any
+    // only add to bookings they hold, or created and still see. Runs before any
     // mutation-shaping logic below.
     validateBookingOwnership({
       booking: {
         status: bookingInfo.status,
         creatorId: bookingInfo.creatorId,
         custodianUserId: bookingInfo.custodianUserId,
+        custodianTeamMember: bookingInfo.custodianTeamMember,
       },
       userId: auth.userId,
       access: auth.access,

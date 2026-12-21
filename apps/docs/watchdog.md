@@ -182,6 +182,8 @@ signals, so you notice it while working in another tab:
   is the first thing you see when you switch to the tab.
 - **Notification:** a desktop (and, with Remote Control, phone) notification.
 
+The watcher's `QUIESCENT` event carries this step in its `next` field, so a
+session that has lost the skill's text to context compaction still runs it.
 The check is pinned to the commit the loop found quiet, so a later push is
 never announced as ready. Conflicts, a branch behind `main`, a pending or
 failed check, requested changes or mergeability GitHub still has not computed

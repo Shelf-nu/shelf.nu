@@ -5,7 +5,8 @@
  * Pins that a slice which came back in full and went out again reads as still
  * to check in, with nothing logged on its current trip. Its earlier trip's
  * returns must not count, or the drawer files the slice under "Already checked
- * in" and offers no way to bring its units back.
+ * in" and offers no way to bring its units back. Pins too that the drawer is
+ * told each slice's units out, the most the server accepts on a check-in.
  *
  * @see {@link file://./../../../app/routes/_layout+/bookings.$bookingId.overview.checkin-assets.tsx}
  */
@@ -116,11 +117,18 @@ async function slicePassedToDrawer(sent: number, returned: number) {
       logged?: number;
       remaining?: number;
     }>;
+    qtyRemainingByBookingAssetId: Record<string, { out: number }>;
+    qtyRemainingByAssetId: Record<string, { out: number }>;
   };
 
-  return response.expectedAssets.find(
-    (asset) => asset.bookingAssetId === "ba-boards"
-  );
+  return {
+    ...response.expectedAssets.find(
+      (asset) => asset.bookingAssetId === "ba-boards"
+    ),
+    out: response.qtyRemainingByBookingAssetId["ba-boards"]?.out,
+    /** The pool's units out, summed over its slices (one here). */
+    assetOut: response.qtyRemainingByAssetId["boards"]?.out,
+  };
 }
 
 describe("checkin-assets loader", () => {
@@ -129,6 +137,8 @@ describe("checkin-assets loader", () => {
     expect(await slicePassedToDrawer(6, 3)).toMatchObject({
       logged: 0,
       remaining: 3,
+      out: 3,
+      assetOut: 3,
     });
   });
 
@@ -136,6 +146,26 @@ describe("checkin-assets loader", () => {
     expect(await slicePassedToDrawer(3, 2)).toMatchObject({
       logged: 2,
       remaining: 1,
+      out: 1,
+      assetOut: 1,
+    });
+  });
+
+  it("offers only the units that went out when the slice was partly checked out", async () => {
+    // 3 booked, 2 sent: the server refuses a check-in of more than 2. The
+    // slice still has 3 to reconcile, so it stays listed as pending.
+    expect(await slicePassedToDrawer(2, 0)).toMatchObject({
+      remaining: 3,
+      out: 2,
+      assetOut: 2,
+    });
+  });
+
+  it("offers only the units out on a second trip that sent part of the slice", async () => {
+    // Out 3, back 3, out 1 again.
+    expect(await slicePassedToDrawer(4, 3)).toMatchObject({
+      out: 1,
+      assetOut: 1,
     });
   });
 });

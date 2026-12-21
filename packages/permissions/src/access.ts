@@ -201,6 +201,57 @@ export function canRemoveBookingItems({
 }
 
 /**
+ * The booking write rule: whether the caller may change this booking (edit
+ * it, add or remove items, reserve, check out, cancel, ...).
+ *
+ * Someone else's DRAFT is refused for every role, as the lists hide it. Past
+ * that, roles with `bookings.writeAll` write every booking. Everyone else
+ * writes a booking they hold through the user custody link, or one they
+ * created and can still see: the workspace lets their role see every booking
+ * (`bookings.seeAll`), or they hold it through the team-member link. Writing
+ * never reaches a booking the read rule hides, and neither the see-toggle nor
+ * the team-member link alone grants writing someone else's booking.
+ *
+ * One function for every surface: the webapp's guards and the booking lock
+ * re-check, the mobile endpoints, and the companion's affordances. A surface
+ * that answers differently either offers an action that 403s or hides one the
+ * server accepts.
+ *
+ * @param args.access - The caller's access
+ * @param args.userId - The caller; missing while a client is still loading
+ * @param args.booking - The booking's status, creator and both custody links
+ *   (`custodianTeamMember` is `null` when no team member holds it)
+ * @returns `true` when the caller may write this booking
+ */
+export function canWriteBooking({
+  access,
+  userId,
+  booking,
+}: {
+  access: Pick<RoleAccess, "bookings">;
+  userId: string | undefined;
+  booking: {
+    status: string;
+    creatorId: string | null | undefined;
+    custodianUserId: string | null | undefined;
+    custodianTeamMember: { userId: string | null } | null;
+  };
+}): boolean {
+  // An unknown caller is nobody's creator, so an absent id never matches one.
+  if (booking.status === "DRAFT" && (!userId || booking.creatorId !== userId)) {
+    return false;
+  }
+  if (access.bookings.writeAll) return true;
+  if (!userId) return false;
+  if (booking.custodianUserId === userId) return true;
+  if (booking.creatorId !== userId) return false;
+  // The creator, only while the read rule still shows them the booking.
+  return (
+    access.bookings.seeAll || booking.custodianTeamMember?.userId === userId
+  );
+}
+
+/**
  * The partial-scan pages' rule (web check-out/check-in pages, mobile partial
  * check-in): the manage-items rule, or, for roles with `partialScanAsCustodian`,
  * a live booking the caller is the custodian of. Only the partial check-out

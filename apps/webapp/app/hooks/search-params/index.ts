@@ -63,8 +63,31 @@ export function cleanParamsForCookie(params: URLSearchParams | string): string {
 export const FREE_TEXT_SEARCH_KEYS = ["s"] as const;
 
 /**
+ * Filter keys that name exact records: the `id` filter of a "view these assets
+ * in the index" link. Like a typed search, it answers one question at one
+ * moment, so a filter cookie never stores it and a later visit never restores
+ * it.
+ */
+export const EXACT_RECORD_FILTER_KEYS = ["id"] as const;
+
+/**
+ * Whether a list URL names exact records (see {@link EXACT_RECORD_FILTER_KEYS}).
+ *
+ * Such a URL is a visit, not a filter choice. Nothing in it is remembered, not
+ * even the filters travelling with the ids, and the filters remembered before
+ * it stay as they are: leaving the linked list returns to them.
+ *
+ * @param params - The list's current params
+ * @returns True when the params carry an exact-record filter
+ */
+export function namesExactRecords(params: URLSearchParams | string): boolean {
+  const searchParams = new URLSearchParams(params);
+  return EXACT_RECORD_FILTER_KEYS.some((key) => searchParams.has(key));
+}
+
+/**
  * Reduces a list's params to what its filter cookie may remember: no
- * pagination or one-off keys, and no typed search.
+ * pagination or one-off keys, no typed search and no exact-record filter.
  *
  * Every reader and writer of a list filter cookie goes through this, on the
  * server and in the browser, so an older cookie that still holds a search is
@@ -78,11 +101,13 @@ export function cleanParamsForFilterCookie(
 ): string {
   // Copy, so a caller's URLSearchParams is never mutated
   const searchParams = new URLSearchParams(params);
-  [...SEARCH_PARAMS_KEYS_TO_EXCLUDE, ...FREE_TEXT_SEARCH_KEYS].forEach(
-    (key) => {
-      searchParams.delete(key);
-    }
-  );
+  [
+    ...SEARCH_PARAMS_KEYS_TO_EXCLUDE,
+    ...FREE_TEXT_SEARCH_KEYS,
+    ...EXACT_RECORD_FILTER_KEYS,
+  ].forEach((key) => {
+    searchParams.delete(key);
+  });
   return searchParams.toString();
 }
 

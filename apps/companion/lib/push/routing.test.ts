@@ -224,6 +224,7 @@ test("a push never opens a screen that is not a detail", () => {
     "/assets/new?qrId=q1",
     "/assets/edit",
     "/assets/link-qr",
+    "/assets/add-barcode",
     "/bookings/new",
     "/bookings/edit",
     "/bookings/add-assets",
