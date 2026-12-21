@@ -403,6 +403,35 @@ describe("kits/$kitId removeAsset action", () => {
     expect(order(vi.mocked(preserveKitDrivenPlacements))).toBeLessThan(
       dbMocks.kit.update.mock.invocationCallOrder[0]
     );
+    expect(mergeStandaloneCollisionsForKitDetachment).toHaveBeenCalledWith(
+      expect.anything(),
+      ["ak-1"],
+      "org-1"
+    );
+  });
+
+  it("reads the kit membership inside the acting workspace only", async () => {
+    // `kitId` comes from the URL. A foreign kit id must match no membership,
+    // so the removal is refused before any detach helper reads, locks or
+    // writes anything.
+    dbMocks.kit.update.mockResolvedValue({
+      name: "Available Kit",
+      custody: null,
+    });
+    dbMocks.assetKit.findMany.mockResolvedValue([]);
+
+    const response = (await action(
+      createActionArgs(buildRemoveAssetRequest("asset-free"))
+    )) as Response;
+
+    expect(dbMocks.assetKit.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ organizationId: "org-1" }),
+      })
+    );
+    expect(response.status).toBe(400);
+    expect(removeKitSlicesFromPlanningBookings).not.toHaveBeenCalled();
+    expect(mergeStandaloneCollisionsForKitDetachment).not.toHaveBeenCalled();
   });
 
   it("refuses, and writes nothing, when the asset is no longer in the kit", async () => {
