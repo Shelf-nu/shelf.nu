@@ -13,10 +13,19 @@ appId: com.shelf.companion.carlos
     visible: "Filter: Out of service.*"
     timeout: 15000
 - tapOn: "Filter: Out of service.*"
+# Searched by title, so the row is found however many out-of-service assets
+# the workspace holds.
+- tapOn: "Search assets.*"
+- inputText: ${SHELF_TEST_OOS_TITLE}
+- hideKeyboard
 - extendedWaitUntil:
     visible: ".*${SHELF_TEST_OOS_TITLE}.*"
     timeout: 15000
 - takeScreenshot: out-of-service-list-filter
+# Clear the search, so "Available" lists the workspace's other assets.
+- tapOn: "Search assets.*"
+- eraseText
+- hideKeyboard
 
 - tapOn: "Filter: Available.*"
 # A row reading Available is the filter's own answer (an out-of-service row
