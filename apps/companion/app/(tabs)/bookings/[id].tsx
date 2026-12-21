@@ -72,6 +72,7 @@ import {
   canWriteBooking,
 } from "@/lib/role-access";
 import { useRoleAccess } from "@/hooks/use-role-access";
+import { loadErrorPlacement } from "@/lib/refresh-on-refusal";
 import { fontSize, spacing, borderRadius, formatStatus } from "@/lib/constants";
 import { FORM_MAX_WIDTH } from "@/lib/content-column";
 import { useDateFormatter } from "@/lib/use-date-formatter";
@@ -1879,7 +1880,11 @@ function BookingDetailScreen({ id }: { id: string }) {
     return <BookingDetailSkeleton />;
   }
 
-  if (error || !booking) {
+  // A failed reload keeps a loaded booking (and its selection) on screen, with
+  // the error in a banner over it; the full error view is only for a booking
+  // that never loaded.
+  const errorPlacement = loadErrorPlacement(error, booking !== null);
+  if (errorPlacement === "screen" || !booking) {
     return (
       <View style={styles.centered}>
         <Ionicons name="alert-circle-outline" size={48} color={colors.error} />
@@ -2108,6 +2113,20 @@ function BookingDetailScreen({ id }: { id: string }) {
           <ActivityIndicator size="large" color="#fff" />
         </View>
       )}
+
+      {errorPlacement === "banner" ? (
+        <View style={styles.reloadErrorBanner} testID="booking-reload-error">
+          <Text style={styles.reloadErrorText}>{error}</Text>
+          <TouchableOpacity
+            onPress={onRefresh}
+            accessibilityLabel="Retry loading booking"
+            accessibilityRole="button"
+            hitSlop={8}
+          >
+            <Text style={styles.reloadErrorRetry}>Retry</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
 
       <FlatList
         ref={listRef}
@@ -3520,6 +3539,24 @@ const useStyles = createStyles((colors, shadows) => ({
   // metadata. `warningText` is the token picked for WCAG AA contrast on light
   // surfaces (see theme-colors.ts); `muted` at xs read as a caption nobody
   // looked at.
+  reloadErrorBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm,
+    backgroundColor: colors.warningBg,
+  },
+  reloadErrorText: {
+    flex: 1,
+    fontSize: fontSize.sm,
+    color: colors.warningText,
+  },
+  reloadErrorRetry: {
+    fontSize: fontSize.sm,
+    fontWeight: "600",
+    color: colors.warningText,
+  },
   reserveBlockedNote: {
     fontSize: fontSize.sm,
     color: colors.warningText,

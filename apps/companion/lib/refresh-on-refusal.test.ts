@@ -13,7 +13,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { sendThenReload, showsLoadErrorScreen } from "./refresh-on-refusal";
+import {
+  loadErrorPlacement,
+  sendThenReload,
+  showsLoadErrorScreen,
+} from "./refresh-on-refusal";
 
 /**
  * Runs one action against a server that answers with `error`, logging what
@@ -77,4 +81,17 @@ test("a failed reload keeps a record that is already on screen", () => {
 test("a failed first load shows the error view", () => {
   assert.equal(showsLoadErrorScreen("Failed to load kit", false), true);
   assert.equal(showsLoadErrorScreen(null, false), false);
+});
+
+test("a failed reload with a record on screen shows a banner over it", () => {
+  assert.equal(loadErrorPlacement("Failed to load booking", true), "banner");
+});
+
+test("a failed first load shows the full error view", () => {
+  assert.equal(loadErrorPlacement("Failed to load booking", false), "screen");
+});
+
+test("no error shows nothing", () => {
+  assert.equal(loadErrorPlacement(null, true), "none");
+  assert.equal(loadErrorPlacement(null, false), "none");
 });

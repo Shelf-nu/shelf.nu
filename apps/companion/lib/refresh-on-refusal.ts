@@ -63,3 +63,24 @@ export function showsLoadErrorScreen(
 ): boolean {
   return error !== null && !loaded;
 }
+
+/** Where a detail screen shows its last load error. */
+export type LoadErrorPlacement = "none" | "screen" | "banner";
+
+/**
+ * Where a detail screen shows its last load error: nowhere when there is
+ * none, as the full error view while no record is on screen, and as a banner
+ * over the record when one is, so a failed reload (after a refused action, or
+ * on focus) keeps the record and the operator's selection visible.
+ *
+ * @param error - The last load error, or null
+ * @param loaded - Whether a record is on screen
+ * @returns Where to show the error
+ */
+export function loadErrorPlacement(
+  error: string | null,
+  loaded: boolean
+): LoadErrorPlacement {
+  if (error === null) return "none";
+  return showsLoadErrorScreen(error, loaded) ? "screen" : "banner";
+}
