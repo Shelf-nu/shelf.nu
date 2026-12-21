@@ -531,8 +531,8 @@ export function selectableKitMembers(
  * A reload after an asset changed elsewhere, or after the server refused a
  * check-out, keeps what the operator picked unless the row can no longer be
  * acted on: a row gone from the booking, checked out or back already, or taken
- * out of service. A kit member stays only while its kit header still offers it,
- * so a kit is never left half picked.
+ * out of service. A kit stays picked only while exactly the members its header
+ * offers are picked, so a kit is never left half picked.
  *
  * @param selected - the ids picked before the reload
  * @param assets - the booking's assets as reloaded
@@ -558,15 +558,29 @@ export function keepSelectableSelection(
     ]);
   }
   for (const item of assets) {
-    if (!selected.has(item.id)) continue;
-    const stillOffered = item.kitId
-      ? selectableKitMembers(
-          membersByKitId.get(item.kitId) ?? [],
-          selectMode,
-          checkedInAssetIds
-        ).some((member) => member.id === item.id)
-      : isBookingAssetSelectable(item, selectMode, checkedInAssetIds);
-    if (stillOffered) kept.add(item.id);
+    if (!selected.has(item.id) || item.kitId) continue;
+    if (isBookingAssetSelectable(item, selectMode, checkedInAssetIds)) {
+      kept.add(item.id);
+    }
+  }
+  // A kit stays picked only whole: when its header now offers a member that
+  // was not picked (one added to the kit, or back from elsewhere), or no
+  // longer offers one that was, the kit's picks are dropped and the operator
+  // picks the kit again.
+  for (const members of membersByKitId.values()) {
+    const offered = selectableKitMembers(
+      members,
+      selectMode,
+      checkedInAssetIds
+    );
+    const picked = members.filter((member) => selected.has(member.id));
+    if (picked.length === 0 || offered.length === 0) continue;
+    const pickedWhole =
+      picked.length === offered.length &&
+      offered.every((member) => selected.has(member.id));
+    if (pickedWhole) {
+      for (const member of offered) kept.add(member.id);
+    }
   }
   return kept;
 }

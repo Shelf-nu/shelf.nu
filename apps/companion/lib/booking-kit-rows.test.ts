@@ -1619,6 +1619,31 @@ test("a check-in reload drops a picked row that is already back", () => {
   assert.deepEqual([...kept], ["a1"]);
 });
 
+test("a reload keeps a kit picked whole", () => {
+  const kept = keepSelectableSelection(
+    new Set(["m1", "m2"]),
+    [inKit("m1", "kit-1", "Camera Kit"), inKit("m2", "kit-1", "Camera Kit")],
+    "checkout",
+    []
+  );
+  assert.deepEqual([...kept].sort(), ["m1", "m2"]);
+});
+
+test("a reload that adds a member to a picked kit drops the kit's picks", () => {
+  const kept = keepSelectableSelection(
+    new Set(["m1", "m2", "a1"]),
+    [
+      inKit("m1", "kit-1", "Camera Kit"),
+      inKit("m2", "kit-1", "Camera Kit"),
+      inKit("m3", "kit-1", "Camera Kit"),
+      asset({ id: "a1" }),
+    ],
+    "checkout",
+    []
+  );
+  assert.deepEqual([...kept], ["a1"]);
+});
+
 test("a reload that leaves selection mode keeps nothing", () => {
   assert.equal(
     keepSelectableSelection(new Set(["a1"]), [asset({ id: "a1" })], null, [])

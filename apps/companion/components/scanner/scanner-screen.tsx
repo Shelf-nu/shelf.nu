@@ -2226,8 +2226,14 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     const outOfServiceAssetSet = new Set(outOfServiceAssets.assetIds);
     const outOfServiceKitSet = new Set(outOfServiceKits.kitIds);
     // A refusal means those assets or kits changed elsewhere (taken out of
-    // service): screens that show them reload on return.
-    for (const assetId of outOfServiceAssetSet) markAssetChanged(assetId);
+    // service): screens that show them reload on return, including the
+    // out-of-service members the kit refusal names.
+    for (const assetId of [
+      ...outOfServiceAssets.assetIds,
+      ...outOfServiceKits.assetIds,
+    ]) {
+      markAssetChanged(assetId);
+    }
     for (const kitId of outOfServiceKitSet) markKitChanged(kitId);
 
     const summary = summarizeCustodySubmit(

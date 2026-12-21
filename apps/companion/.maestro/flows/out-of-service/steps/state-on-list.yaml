@@ -16,7 +16,7 @@ appId: com.shelf.companion.carlos
 # Searched by title, so the row is found however many out-of-service assets
 # the workspace holds.
 - tapOn: "Search assets.*"
-- inputText: ${SHELF_TEST_OOS_TITLE}
+- inputText: ${SHELF_TEST_OOS_SEARCH}
 - hideKeyboard
 - extendedWaitUntil:
     visible: ".*${SHELF_TEST_OOS_TITLE}.*"
