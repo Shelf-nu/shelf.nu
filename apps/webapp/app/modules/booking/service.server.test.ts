@@ -2755,6 +2755,71 @@ describe("updateBasicBooking", () => {
     expect(db.booking.update).not.toHaveBeenCalled();
   });
 
+  describe("the self-only custodian rule on the locked row", () => {
+    /**
+     * A self-service editor whose role sees every booking, so they may write
+     * the draft they created for someone else and the custodian rule decides.
+     */
+    const SELF_SERVICE_SEEING_ALL = accessFor(
+      [OrganizationRoles.SELF_SERVICE],
+      {
+        selfServiceCanSeeBookings: true,
+      }
+    );
+
+    /** The draft as read before the lock: held by team-member-2 (user-2). */
+    const snapshot = {
+      id: "booking-1",
+      status: BookingStatus.DRAFT,
+      custodianUserId: "user-2",
+      custodianTeamMemberId: "team-member-2",
+      name: "Old Name",
+      tags: [],
+    };
+
+    it("refuses keeping a custodian the locked draft no longer has", async () => {
+      expect.assertions(2);
+      // The editor's own concurrent save made themself the custodian between
+      // the read and the lock; re-sending the old custodian would hand the
+      // draft back to someone else.
+      vitest
+        .mocked(db.booking.findUniqueOrThrow)
+        .mockResolvedValueOnce(snapshot as never)
+        .mockResolvedValueOnce({
+          custodianTeamMemberId: "team-member-self",
+        } as never);
+
+      await expect(
+        updateBasicBooking({
+          ...mockUpdateBookingParams,
+          access: SELF_SERVICE_SEEING_ALL,
+        })
+      ).rejects.toMatchObject({
+        status: 403,
+        message: "Self user can assign booking to themselves only.",
+      });
+      expect(db.booking.update).not.toHaveBeenCalled();
+    });
+
+    it("keeps a custodian the locked draft still has", async () => {
+      vitest
+        .mocked(db.booking.findUniqueOrThrow)
+        .mockResolvedValueOnce(snapshot as never)
+        .mockResolvedValueOnce({
+          custodianTeamMemberId: "team-member-2",
+        } as never);
+      //@ts-expect-error missing vitest type
+      db.booking.update.mockResolvedValue(mockBookingData);
+
+      await updateBasicBooking({
+        ...mockUpdateBookingParams,
+        access: SELF_SERVICE_SEEING_ALL,
+      });
+
+      expect(db.booking.update).toHaveBeenCalledTimes(1);
+    });
+  });
+
   const mockUpdateBookingParams = {
     access: ADMIN_ACCESS,
     id: "booking-1",
@@ -12981,7 +13046,15 @@ describe("revertBookingToDraft", () => {
           id: "booking-1",
           status: BookingStatus.RESERVED,
           AND: [
-            { OR: [{ creatorId: "user-1" }, { custodianUserId: "user-1" }] },
+            {
+              OR: [
+                { custodianUserId: "user-1" },
+                {
+                  creatorId: "user-1",
+                  custodianTeamMember: { userId: "user-1" },
+                },
+              ],
+            },
           ],
         },
       })
@@ -14756,7 +14829,7 @@ describe("extendBooking", () => {
     ).resolves.toBeDefined();
   });
 
-  it("should allow self service user who is creator (not custodian) to extend", async () => {
+  it("should allow self service user who is creator (not custodian) and sees the booking to extend", async () => {
     expect.assertions(1);
 
     const mockBooking = {
@@ -14764,6 +14837,7 @@ describe("extendBooking", () => {
       status: BookingStatus.ONGOING,
       creatorId: "user-1", // User is creator
       custodianUserId: "user-2", // But different custodian
+      custodianTeamMember: { userId: "user-2" },
       bookingAssets: [
         {
           asset: { id: "asset-1", status: AssetStatus.CHECKED_OUT },
@@ -14795,7 +14869,11 @@ describe("extendBooking", () => {
         newEndDate: new Date("2025-01-02T17:00:00Z"),
         hints: mockClientHints,
         userId: "user-1",
-        access: accessFor([OrganizationRoles.SELF_SERVICE]),
+        // A creator writes the booking only while they still see it; the
+        // workspace see-toggle keeps it visible without custody.
+        access: accessFor([OrganizationRoles.SELF_SERVICE], {
+          selfServiceCanSeeBookings: true,
+        }),
         roles: [OrganizationRoles.SELF_SERVICE],
       })
     ).resolves.toBeDefined();
@@ -16036,6 +16114,64 @@ describe("removeAssets", () => {
       ).rejects.toMatchObject({ status: 403 });
       expect(db.bookingAsset.deleteMany).not.toHaveBeenCalled();
     });
+
+    it.each([
+      [OrganizationRoles.SELF_SERVICE, BookingStatus.ONGOING],
+      [OrganizationRoles.BASE, BookingStatus.RESERVED],
+    ])(
+      "refuses %s once the locked booking is %s, a status its role may not remove from",
+      async (role, status) => {
+        expect.assertions(2);
+        nothingRemains(status);
+        // why: the ownership re-check is the one raw read here; the caller
+        // created and holds the booking, so only the status rule can refuse.
+        vitest
+          .mocked(db.$queryRaw)
+          .mockResolvedValueOnce([
+            { status, creatorId: "user-1", custodianUserId: "user-1" },
+          ] as never);
+
+        await expect(
+          removeAssets({
+            booking: emptyingBooking,
+            ...baseArgs,
+            access: accessFor([role]),
+          })
+        ).rejects.toMatchObject({ status: 403 });
+        expect(db.bookingAsset.deleteMany).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each([
+      [OrganizationRoles.SELF_SERVICE, BookingStatus.DRAFT],
+      [OrganizationRoles.SELF_SERVICE, BookingStatus.RESERVED],
+      [OrganizationRoles.BASE, BookingStatus.DRAFT],
+    ])(
+      "lets %s remove from its own %s booking, a status its role allows",
+      async (role, status) => {
+        nothingRemains(status);
+        // Something stays on the booking, so the RESERVED emptiness guard is
+        // not what decides.
+        //@ts-expect-error missing vitest type
+        db.bookingAsset.count.mockResolvedValue(1);
+        // why: the ownership re-check is the one raw read here; the caller
+        // created and holds the booking.
+        vitest
+          .mocked(db.$queryRaw)
+          .mockResolvedValueOnce([
+            { status, creatorId: "user-1", custodianUserId: "user-1" },
+          ] as never);
+
+        await expect(
+          removeAssets({
+            booking: emptyingBooking,
+            ...baseArgs,
+            access: accessFor([role]),
+          })
+        ).resolves.not.toThrow();
+        expect(db.bookingAsset.deleteMany).toHaveBeenCalled();
+      }
+    );
 
     it("refuses when the booking is RESERVED", async () => {
       expect.assertions(1);
@@ -22114,7 +22250,15 @@ describe("bulk ends re-ask the write rule on the locked rows", () => {
         where: expect.objectContaining({
           status: BookingStatus.COMPLETE,
           AND: [
-            { OR: [{ creatorId: "user-1" }, { custodianUserId: "user-1" }] },
+            {
+              OR: [
+                { custodianUserId: "user-1" },
+                {
+                  creatorId: "user-1",
+                  custodianTeamMember: { userId: "user-1" },
+                },
+              ],
+            },
           ],
         }),
       })
@@ -22125,6 +22269,40 @@ describe("bulk ends re-ask the write rule on the locked rows", () => {
 describe("bulkCancelBookings", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
+  });
+
+  it("runs its transaction with the bulk booking timeout", async () => {
+    expect.assertions(1);
+
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([
+      {
+        id: "bk-canc-tx",
+        name: "Booking",
+        status: BookingStatus.RESERVED,
+        custodianUserId: null,
+        activeSchedulerReference: null,
+        bookingAssets: [],
+        from: new Date("2025-01-01T09:00:00Z"),
+        to: new Date("2025-01-02T17:00:00Z"),
+        organization: { customEmailFooter: null },
+        custodianUser: null,
+        custodianTeamMember: null,
+        _count: { bookingAssets: 0 },
+      },
+    ]);
+
+    await bulkCancelBookings({
+      bookingIds: ["bk-canc-tx"],
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.OWNER]),
+      hints: mockClientHints,
+    });
+
+    expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      timeout: 15_000,
+    });
   });
 
   it("emits one BOOKING_CANCELLED event per cancelled booking inside the tx", async () => {
@@ -22535,6 +22713,42 @@ describe("bulkCancelBookings", () => {
 describe("bulkDeleteBookings", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
+  });
+
+  it("runs its transaction with the bulk booking timeout", async () => {
+    expect.assertions(1);
+
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([
+      {
+        id: "bk-del-tx",
+        name: "Booking",
+        status: BookingStatus.RESERVED,
+        creatorId: "user-1",
+        custodianUserId: "user-1",
+        activeSchedulerReference: null,
+        bookingAssets: [],
+        from: new Date("2025-01-01T09:00:00Z"),
+        to: new Date("2025-01-02T17:00:00Z"),
+        organization: { customEmailFooter: null },
+        custodianUser: null,
+        custodianTeamMember: null,
+        _count: { bookingAssets: 0 },
+      },
+    ]);
+
+    await bulkDeleteBookings({
+      bookingIds: ["bk-del-tx"],
+      confirmation: "1",
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.OWNER]),
+      hints: mockClientHints,
+    });
+
+    expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      timeout: 15_000,
+    });
   });
 
   /**
@@ -23003,7 +23217,8 @@ describe("addScannedAssetsToBooking", () => {
         })
       ).rejects.toMatchObject({
         status: 403,
-        message: "You can only change bookings you created or hold.",
+        message:
+          "You can only change bookings you hold, or created and can still see.",
       });
     } finally {
       (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValue([
@@ -24578,13 +24793,24 @@ describe("processBooking — checked-out guard for active bookings", () => {
     ownership: {
       creatorId?: string | null;
       custodianUserId?: string | null;
+      /** The custodian team member's user; defaults to the creator. */
+      custodianTeamMemberUserId?: string | null;
     } = {}
   ) {
+    const creatorId = ownership.creatorId ?? "user-1";
     (db.booking.findFirst as ReturnType<typeof vitest.fn>).mockResolvedValue({
       id: "booking-1",
       status,
-      creatorId: ownership.creatorId ?? "user-1",
+      creatorId,
       custodianUserId: ownership.custodianUserId ?? null,
+      // The booking is held through the team-member link, so a creator who
+      // is also that member still sees it with the workspace see-toggle off.
+      custodianTeamMember: {
+        userId:
+          ownership.custodianTeamMemberUserId === undefined
+            ? creatorId
+            : ownership.custodianTeamMemberUserId,
+      },
       bookingAssets: existingAssetIds.map((assetId) => ({
         assetId,
         assetKitId: null,

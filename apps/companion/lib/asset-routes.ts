@@ -1,10 +1,10 @@
 /**
- * Where the asset screens (asset detail, edit asset, kit detail) live in each
- * tab stack that shows them.
+ * Where the asset screens (asset detail, edit asset, kit detail, add code)
+ * live in each tab stack that shows them.
  *
  * The Assets tab owns these screens. The Audits stack mounts the very same
  * components under its own routes (`app/(tabs)/audits/asset/[id].tsx`,
- * `asset/edit.tsx`, `kit/[id].tsx`), so an asset opened from an audit row is
+ * `asset/edit.tsx`, `kit/[id].tsx`, `asset/add-barcode.tsx`), so an asset opened from an audit row is
  * pushed on top of that audit. The header back button, the iOS swipe and the
  * Android back button are then all a plain pop back to the audit, with its
  * filter and scroll intact. The Assets tab's route would switch tabs instead,
@@ -37,11 +37,13 @@ export const ASSET_SCREEN_ROUTES = {
     detail: "/(tabs)/assets/[id]",
     edit: "/(tabs)/assets/edit",
     kit: "/(tabs)/assets/kits/[id]",
+    addBarcode: "/(tabs)/assets/add-barcode",
   },
   audits: {
     detail: "/(tabs)/audits/asset/[id]",
     edit: "/(tabs)/audits/asset/edit",
     kit: "/(tabs)/audits/kit/[id]",
+    addBarcode: "/(tabs)/audits/asset/add-barcode",
   },
 } as const;
 
@@ -75,6 +77,27 @@ export function assetEditHref(stack: AssetHostStack, assetId: string) {
   return {
     pathname: ASSET_SCREEN_ROUTES[stack].edit,
     params: { id: assetId },
+  };
+}
+
+/**
+ * Href of the add-code screen inside the given stack. The screen reads the
+ * asset or kit id and the record's name from its search params and returns
+ * with `router.back()`, so it lands on the detail it was opened from.
+ *
+ * @param stack - The stack the navigation starts from and must stay in
+ * @param target - The asset or the kit to add a code to
+ * @param name - The record's name, shown in the screen's heading
+ * @returns An expo-router href object for `router.push`
+ */
+export function addBarcodeHref(
+  stack: AssetHostStack,
+  target: { assetId: string } | { kitId: string },
+  name: string
+) {
+  return {
+    pathname: ASSET_SCREEN_ROUTES[stack].addBarcode,
+    params: { ...target, name },
   };
 }
 

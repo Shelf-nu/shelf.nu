@@ -239,6 +239,12 @@ export type AssetWithBooking = Asset & {
    */
   checkedOutQuantity?: number | null;
   /**
+   * The `BookingAsset` slice this row renders. Set by the booking-overview
+   * loader, where one asset can fill several rows; absent on surfaces that
+   * don't project it.
+   */
+  bookingAssetId?: string | null;
+  /**
    * True when this row is detached kit residue: the booking slice was created
    * as part of a kit (`BookingAsset.sourceKitId`) but its membership row is
    * gone (`assetKitId IS NULL`, `ON DELETE SET NULL`). The row still renders
@@ -389,7 +395,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     /**
      * `booking: update` is held by every role, so it settles nothing about
      * THIS booking: a caller who does not write every booking may only change
-     * one they created or hold. Judged before the status, so a caller with no
+     * one they hold, or created and still see. Judged before the status, so a caller with no
      * claim on the booking does not learn what state it is in.
      */
     validateBookingOwnership({
@@ -834,6 +840,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         bookableScope: null,
         honorArchivedView: false,
         honorLowStockFilter: false,
+        honorIdFilter: false,
       });
 
       const allAssets = await db.asset.findMany({
@@ -883,9 +890,11 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           id: true,
           name: true,
           status: true,
-          // Both custody links, needed by the ownership check below.
+          // The creator and both custody links, needed by the ownership
+          // check below.
           creatorId: true,
           custodianUserId: true,
+          custodianTeamMember: { select: { userId: true } },
           /**
            * We need the original assets and their quantities so we can
            * compare and detect changes. Asset `title` and `type` are
@@ -919,7 +928,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
     /**
      * `booking: update` is held by every role, so it settles nothing about
      * THIS booking: a caller who does not write every booking may only change
-     * one they created or hold. Judged before the status, so a caller with no
+     * one they hold, or created and still see. Judged before the status, so a caller with no
      * claim on the booking does not learn what state it is in.
      */
     validateBookingOwnership({

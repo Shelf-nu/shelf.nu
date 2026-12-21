@@ -32,6 +32,7 @@
     "@react-native-community/datetimepicker": "9.2.1",
     "@react-native-community/netinfo": "12.0.1",
     "@sentry/react-native": "~8.28.0",
+    "@shelf/barcodes": "workspace:*",
     "@shelf/datetime": "workspace:*",
     "@shelf/labels": "workspace:*",
     "@shelf/links": "workspace:*",

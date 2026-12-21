@@ -1355,7 +1355,8 @@ describe("upsertBookingModelRequest", () => {
       })
     ).rejects.toMatchObject({
       status: 403,
-      message: "You can only change bookings you created or hold.",
+      message:
+        "You can only change bookings you hold, or created and can still see.",
     });
 
     expect(db.bookingModelRequest.upsert).not.toHaveBeenCalled();

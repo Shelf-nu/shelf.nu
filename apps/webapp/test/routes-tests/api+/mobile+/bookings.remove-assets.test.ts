@@ -146,7 +146,6 @@ beforeEach(() => {
     from: new Date("2026-01-01T00:00:00.000Z"),
     to: new Date("2026-01-02T00:00:00.000Z"),
     custodianUserId: "user-1",
-    custodianTeamMember: { userId: "user-1" },
   } as never);
   world({ inOrg: [], onBooking: [] });
 });
@@ -321,7 +320,6 @@ describe("POST /api/mobile/bookings/remove-assets: someone else's draft", () => 
       from: new Date("2026-01-01T00:00:00.000Z"),
       to: new Date("2026-01-02T00:00:00.000Z"),
       custodianUserId: "user-1",
-      custodianTeamMember: { userId: "user-1" },
     } as never);
     world({ inOrg: ["a1"], onBooking: ["a1"] });
 
@@ -330,5 +328,93 @@ describe("POST /api/mobile/bookings/remove-assets: someone else's draft", () => 
     assertIsDataWithResponseInit(response);
     expect(response.init?.status).toBe(403);
     expect(removeAssetsMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /api/mobile/bookings/remove-assets: whose booking", () => {
+  /**
+   * A RESERVED booking, which SELF_SERVICE may remove items from. Extra
+   * fields, such as the `custodianTeamMember` link, pass through as given.
+   */
+  function reservedBooking(links: {
+    creatorId: string;
+    custodianUserId: string | null;
+    [field: string]: unknown;
+  }) {
+    findFirstMock.mockResolvedValue({
+      id: BOOKING_ID,
+      status: "RESERVED",
+      from: new Date("2026-01-01T00:00:00.000Z"),
+      to: new Date("2026-01-02T00:00:00.000Z"),
+      ...links,
+    } as never);
+  }
+
+  beforeEach(() => {
+    vi.mocked(getMobileUserContext).mockResolvedValue(
+      mobileUserContext({ roles: [OrganizationRoles.SELF_SERVICE] })
+    );
+    world({ inOrg: ["a1"], onBooking: ["a1"] });
+  });
+
+  it("refuses a custodian held only through the team-member link, as the service does", async () => {
+    // The team-member link names the caller, but the write rule reads only
+    // the user link, so the route refuses as the service would.
+    reservedBooking({
+      creatorId: "someone-else",
+      custodianUserId: null,
+      custodianTeamMember: { userId: "user-1" },
+    });
+
+    const response = await post({ assetIds: ["a1"] });
+
+    assertIsDataWithResponseInit(response);
+    expect(response.init?.status).toBe(403);
+    expect(removeAssetsMock).not.toHaveBeenCalled();
+  });
+
+  it("lets the booking's creator remove items while they see it, as the service does", async () => {
+    // The custody is someone else's, so the creator sees the booking only
+    // through the workspace see-toggle.
+    vi.mocked(getMobileUserContext).mockResolvedValue(
+      mobileUserContext({
+        roles: [OrganizationRoles.SELF_SERVICE],
+        workspace: { selfServiceCanSeeBookings: true },
+      })
+    );
+    reservedBooking({
+      creatorId: "user-1",
+      custodianUserId: "someone-else",
+      custodianTeamMember: { userId: "someone-else" },
+    });
+
+    await post({ assetIds: ["a1"] });
+
+    expect(removeAssetsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses the booking's creator once they no longer see it", async () => {
+    reservedBooking({
+      creatorId: "user-1",
+      custodianUserId: "someone-else",
+      custodianTeamMember: { userId: "someone-else" },
+    });
+
+    const response = await post({ assetIds: ["a1"] });
+
+    assertIsDataWithResponseInit(response);
+    expect(response.init?.status).toBe(403);
+    expect(removeAssetsMock).not.toHaveBeenCalled();
+  });
+
+  it("lets the custodian on the user link remove items", async () => {
+    reservedBooking({
+      creatorId: "someone-else",
+      custodianUserId: "user-1",
+    });
+
+    await post({ assetIds: ["a1"] });
+
+    expect(removeAssetsMock).toHaveBeenCalledTimes(1);
   });
 });

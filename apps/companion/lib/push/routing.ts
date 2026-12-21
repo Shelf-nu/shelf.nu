@@ -92,7 +92,7 @@ export const NOT_A_DETAIL: Record<
   "assets" | "kits" | "bookings" | "audits",
   readonly string[]
 > = {
-  assets: ["new", "edit", "link-qr"],
+  assets: ["new", "edit", "link-qr", "add-barcode"],
   kits: [],
   bookings: ["new", "edit", "add-assets", "scan"],
   audits: ["scan", "asset", "kit"],

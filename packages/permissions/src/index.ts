@@ -64,6 +64,7 @@ export {
   canManageBookingItems,
   canPartialCheckInOut,
   canRemoveBookingItems,
+  canWriteBooking,
   isExplicitScanRequired,
   isWorkspaceOwner,
   labelToRole,

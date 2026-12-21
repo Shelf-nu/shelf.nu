@@ -41,11 +41,11 @@ describe("quantityTrackedSkipMessage", () => {
     );
   });
 
-  it("treats the loaded page's count as a floor under select all", () => {
+  it("treats the loaded rows' count as a floor under select all", () => {
     expect(
       quantityTrackedSkipMessage([individual, pool, selectAll], INSTEAD)
     ).toBe(
-      "Quantity-tracked assets in your selection will be skipped (1 on this page, and any on others). Set their placements on each asset's page."
+      "Quantity-tracked assets in your selection will be skipped (at least 1). Set their placements on each asset's page."
     );
   });
 });
@@ -61,7 +61,7 @@ describe("QuantityTrackedSkipWarning", () => {
 
     expect(
       screen.getByText(
-        "Quantity-tracked assets in your selection will be skipped (1 on this page, and any on others). Set their placements on each asset's page."
+        "Quantity-tracked assets in your selection will be skipped (at least 1). Set their placements on each asset's page."
       )
     ).toBeTruthy();
   });

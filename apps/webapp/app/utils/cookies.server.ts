@@ -7,8 +7,15 @@ import {
   ADVANCED_ASSET_FILTER_COOKIE_SUFFIX,
   ALLOWED_FILTER_PATHNAMES,
   cleanParamsForFilterCookie,
+  namesExactRecords,
 } from "~/hooks/search-params";
 import { hasUnknownEnumFilterValue } from "~/modules/asset/enum-filter-values";
+import {
+  countFilterValues,
+  MAX_FILTER_LIST_VALUES,
+  MAX_FILTER_VALUES_PER_REQUEST,
+  splitFilterParam,
+} from "~/modules/asset/filter-param";
 import { advancedFilterFormatSchema } from "~/modules/asset/utils.server";
 import type { Column } from "~/modules/asset-index-settings/helpers";
 import { COOKIE_DOMAIN } from "./env";
@@ -325,6 +332,12 @@ export async function getFiltersFromRequest(
   // CASE 1: URL has filters
   // Save them to cookie and return (no redirect needed, URL already has filters)
   if (filters) {
+    // A link to exact records is a visit: it is answered as typed and leaves
+    // the remembered filters untouched.
+    if (namesExactRecords(filters)) {
+      return { filters, serializedCookie: null };
+    }
+
     // Remove pagination, one-off keys and the typed search before saving
     const serializedCookie = await serializeFilterCookieForUrl(
       filterCookie,
@@ -447,20 +460,44 @@ function normalizeAdvancedFilterParams(
 
 /**
  * The Advanced filters worth remembering: the cookie-clean params without any
- * enum filter the query rejects (e.g. `status=is:ARCHIVED`). The URL that
- * carries such a filter still reaches the query and gets its explaining 400;
- * only the cookie forgets it, so it is never restored onto a plain `/assets`.
+ * filter the query rejects, which is an unknown enum value (e.g.
+ * `status=is:ARCHIVED`) or a list over the value limits (see
+ * `MAX_FILTER_LIST_VALUES`). The URL that carries such a filter still reaches
+ * the query and gets its explaining 400; only the cookie forgets it, so it is
+ * never restored onto a plain `/assets`.
  *
  * @param params - Normalized Advanced filter params
+ * @param columns - The index's columns, which say which filters are on an
+ *   OPTION custom field (their lists are counted as the query reads them)
  * @returns The params string to store or restore
  */
-function cleanAdvancedParamsForFilterCookie(params: string): string {
+function cleanAdvancedParamsForFilterCookie(
+  params: string,
+  columns: Column[]
+): string {
+  const optionColumns = new Set<string>(
+    columns
+      // A custom field column only: the query reads JSON for those alone.
+      .filter((col) => col.name.startsWith("cf_") && col.cfType === "OPTION")
+      .map((col) => col.name)
+  );
   const searchParams = new URLSearchParams(cleanParamsForFilterCookie(params));
   const remembered = new URLSearchParams();
+  let totalValues = 0;
   searchParams.forEach((value, key) => {
-    if (!hasUnknownEnumFilterValue(key, value)) remembered.append(key, value);
+    if (hasUnknownEnumFilterValue(key, value)) return;
+    const [operator, filterValue] = splitFilterParam(value);
+    const count = countFilterValues(operator, filterValue, {
+      optionList: optionColumns.has(key),
+    });
+    if (count > MAX_FILTER_LIST_VALUES) return;
+    totalValues += count;
+    remembered.append(key, value);
   });
-  return remembered.toString();
+  // Together over the request limit, no subset is the view the person built.
+  return totalValues > MAX_FILTER_VALUES_PER_REQUEST
+    ? ""
+    : remembered.toString();
 }
 
 /**
@@ -499,11 +536,18 @@ export async function getAdvancedFiltersFromRequest(
       dropParam
     );
     const validatedParamsString = validatedParams.toString();
-    const serializedCookie = await serializeFilterCookieForUrl(
-      advancedAssetFilterCookie,
-      cleanAdvancedParamsForFilterCookie(validatedParamsString),
-      cookieHeader
-    );
+    // A link to exact records is a visit: it is answered as typed and leaves
+    // the remembered filters untouched.
+    const serializedCookie = namesExactRecords(validatedParamsString)
+      ? null
+      : await serializeFilterCookieForUrl(
+          advancedAssetFilterCookie,
+          cleanAdvancedParamsForFilterCookie(
+            validatedParamsString,
+            settings.columns as Column[]
+          ),
+          cookieHeader
+        );
 
     return {
       filters: validatedParamsString,
@@ -527,7 +571,8 @@ export async function getAdvancedFiltersFromRequest(
       );
       const validatedParamsString = validatedParams.toString();
       const cleanedFilters = cleanAdvancedParamsForFilterCookie(
-        validatedParamsString
+        validatedParamsString,
+        settings.columns as Column[]
       );
 
       return {
