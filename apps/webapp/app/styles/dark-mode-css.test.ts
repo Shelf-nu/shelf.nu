@@ -55,6 +55,14 @@ describe("a dark page prints light", () => {
       "var(--user-color-text-light)"
     );
   });
+
+  it("prints placeholder images without the dark-theme inversion", () => {
+    const reset = block(
+      print,
+      '.dark img[src$="/static/images/asset-placeholder.jpg"],\n  .dark img[src$="/static/images/default_pfp.jpg"]'
+    );
+    expect(reset).toContain("filter: none");
+  });
 });
 
 describe("Markdown text in dark mode", () => {
@@ -67,7 +75,7 @@ describe("Markdown text in dark mode", () => {
     });
   }
 
-  it("inverts every prose container, whose colours are fixed light-theme values", () => {
+  it("inverts every prose container on screen only: its colours are fixed light-theme values and paper stays light", () => {
     const proseClassNames = sourceFiles(APP_DIR).flatMap((file) =>
       [...readFileSync(file, "utf8").matchAll(/className="([^"]*)"/g)]
         .map((m) => m[1])
@@ -77,7 +85,12 @@ describe("Markdown text in dark mode", () => {
 
     expect(proseClassNames.length).toBeGreaterThan(0);
     for (const { file, classes } of proseClassNames) {
-      expect({ file, invert: classes.includes("dark:prose-invert") }).toEqual({
+      expect({
+        file,
+        invert: classes
+          .split(/\s+/)
+          .includes("[@media_screen]:dark:prose-invert"),
+      }).toEqual({
         file,
         invert: true,
       });

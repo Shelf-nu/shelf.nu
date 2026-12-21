@@ -477,7 +477,8 @@ div[data-radix-popper-content-wrapper] > div[data-side="bottom"] {
  * page prints with the light theme: the colour variables are restated in
  * tailwind's base layer (buildThemeBaseStyles), and the rules below restate
  * what CSS here switches on `.dark` (sidebar tokens, the theme-only logos,
- * user-colour chips).
+ * user-colour chips, the placeholder image inversion). Markdown inverts on
+ * screens only (`[@media_screen]:dark:prose-invert`).
  */
 @media print {
   .dark {
@@ -500,5 +501,10 @@ div[data-radix-popper-content-wrapper] > div[data-side="bottom"] {
   .dark .user-color-chip {
     color: var(--user-color-text-light);
     mix-blend-mode: multiply;
+  }
+
+  .dark img[src$="/static/images/asset-placeholder.jpg"],
+  .dark img[src$="/static/images/default_pfp.jpg"] {
+    filter: none;
   }
 }
