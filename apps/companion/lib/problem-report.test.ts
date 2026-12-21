@@ -17,6 +17,7 @@ import {
   reportFailureMessage,
   reportFormReducer,
   reportProblemEntry,
+  shouldReloadAfterReport,
   startReportSend,
   type ReportFormState,
 } from "./problem-report";
@@ -349,4 +350,15 @@ test("Send moves valid text to sending and holds text the server would refuse", 
   const held = startReportSend(editing("x"), false);
   assert.equal(held.kind, "held");
   assert.equal(held.kind === "held" && held.form.phase, "editing");
+});
+
+test("the screen reloads only after a send that may have saved a report", () => {
+  // Saved: the screen reloads on success itself.
+  assert.equal(shouldReloadAfterReport({ data: { emailed: true } }), false);
+  // Unconfirmed: no answer.
+  assert.equal(shouldReloadAfterReport({ data: null }), true);
+  // Never left the phone.
+  assert.equal(shouldReloadAfterReport({ data: null, notSent: true }), false);
+  // Refused.
+  assert.equal(shouldReloadAfterReport({ data: null, status: 429 }), false);
 });

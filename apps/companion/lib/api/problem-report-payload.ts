@@ -123,22 +123,52 @@ export const REPORT_SEND_DEADLINE_MS = 30_000;
 
 /**
  * Settles with `answer` when it arrives before the deadline, else with no
- * answer at all, which reads as an unconfirmed send: the request may still go
- * out and save the report.
+ * answer at all, which reads as an unconfirmed send. When the deadline wins,
+ * `onDeadline` runs so the caller can abort the request: a call still waiting
+ * on its session read must not post a report the sheet already gave up on.
+ * The timer is cleared once the answer arrives.
  *
  * @param answer - What `apiFetch` will return
- * @param deadlineMs - How long to wait
+ * @param options.deadlineMs - How long to wait; defaults to
+ *   {@link REPORT_SEND_DEADLINE_MS}
+ * @param options.onDeadline - Runs once if the deadline passes first
  * @returns The answer, or `{ data: null, error: null }` once the deadline passes
  */
 export function withReportDeadline<
   T extends { data: unknown; error: string | null },
 >(
   answer: Promise<T>,
-  deadlineMs: number = REPORT_SEND_DEADLINE_MS
+  {
+    deadlineMs = REPORT_SEND_DEADLINE_MS,
+    onDeadline,
+  }: { deadlineMs?: number; onDeadline?: () => void } = {}
 ): Promise<T | { data: null; error: null }> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<{ data: null; error: null }>((resolve) => {
-    timer = setTimeout(() => resolve({ data: null, error: null }), deadlineMs);
+    timer = setTimeout(() => {
+      onDeadline?.();
+      resolve({ data: null, error: null });
+    }, deadlineMs);
   });
   return Promise.race([answer, deadline]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * The request options of one report: a POST of {@link reportProblemBody},
+ * never retried, because each call saves a report and emails people, so a
+ * request that timed out after the server had written it would leave two.
+ *
+ * @param assetId - The asset the report is about
+ * @param content - The text as typed
+ * @returns The options for `apiFetch`, without the abort signal
+ */
+export function reportProblemRequest(
+  assetId: string,
+  content: string
+): { method: "POST"; body: string; retry: false } {
+  return {
+    method: "POST",
+    body: JSON.stringify(reportProblemBody(assetId, content)),
+    retry: false,
+  };
 }

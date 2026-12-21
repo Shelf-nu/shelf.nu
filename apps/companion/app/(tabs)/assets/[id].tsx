@@ -71,7 +71,10 @@ import { LinkedParagraph } from "@/components/links/linked-paragraph";
 import { QuickActions } from "@/components/asset-detail/quick-actions";
 import { ReportProblemButton } from "@/components/asset-detail/report-problem-button";
 import { ReportProblemSheet } from "@/components/asset-detail/report-problem-sheet";
-import { isUnconfirmedReport, reportProblemEntry } from "@/lib/problem-report";
+import {
+  reportProblemEntry,
+  shouldReloadAfterReport,
+} from "@/lib/problem-report";
 import { NotesSection } from "@/components/asset-detail/notes-section";
 import { CodeSection } from "@/components/shared/code-section";
 import { addCodeAccess } from "@/lib/add-barcode";
@@ -1336,7 +1339,7 @@ export default function AssetDetailScreen() {
               // An unconfirmed send may have saved the report, and the sheet
               // sends the member to the activity to check: reload it so what
               // they find there is fresh.
-              if (!result.data && isUnconfirmedReport(result)) {
+              if (shouldReloadAfterReport(result)) {
                 void refetchQuietly();
               }
               return result;

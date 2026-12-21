@@ -10,13 +10,15 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { isUnconfirmedReport } from "../problem-report";
 import { extractErrorDetails } from "./error-details";
 import {
   readReportProblemAnswer,
   reportProblemBody,
   reportProblemResult,
+  REPORT_SEND_DEADLINE_MS,
+  reportProblemRequest,
   withReportDeadline,
 } from "./problem-report-payload";
 
@@ -99,20 +101,60 @@ test("a refusal is read by the app's error reader and keeps its message and stat
   );
 });
 
-test("a send with no answer by the deadline settles as unconfirmed", async () => {
-  const never = new Promise<{ data: unknown; error: string | null }>(() => {});
+test("a send with no answer by the deadline settles as unconfirmed and aborts the request", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    let aborts = 0;
+    const never = new Promise<{ data: unknown; error: string | null }>(
+      () => {}
+    );
 
-  const answer = await withReportDeadline(never, 5);
+    const pending = withReportDeadline(never, {
+      onDeadline: () => {
+        aborts += 1;
+      },
+    });
+    mock.timers.tick(REPORT_SEND_DEADLINE_MS);
+    const answer = await pending;
 
-  assert.deepEqual(answer, { data: null, error: null });
-  assert.equal(isUnconfirmedReport(reportProblemResult(answer)), true);
+    assert.equal(aborts, 1);
+    assert.deepEqual(answer, { data: null, error: null });
+    assert.equal(isUnconfirmedReport(reportProblemResult(answer)), true);
+  } finally {
+    mock.timers.reset();
+  }
 });
 
-test("an answer before the deadline passes through", async () => {
-  const answer = await withReportDeadline(
-    Promise.resolve({ data: { emailed: true }, error: null }),
-    1000
-  );
+test("an answer before the deadline passes through, clears the timer and aborts nothing", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    let aborts = 0;
 
-  assert.deepEqual(answer, { data: { emailed: true }, error: null });
+    const answer = await withReportDeadline(
+      Promise.resolve({ data: { emailed: true }, error: null }),
+      {
+        onDeadline: () => {
+          aborts += 1;
+        },
+      }
+    );
+    // A timer left pending would fire here and call onDeadline.
+    mock.timers.tick(REPORT_SEND_DEADLINE_MS * 2);
+
+    assert.deepEqual(answer, { data: { emailed: true }, error: null });
+    assert.equal(aborts, 0);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a report is sent as a POST of its body, never retried", () => {
+  assert.deepEqual(reportProblemRequest("asset-zz", "The hinge is broken"), {
+    method: "POST",
+    body: JSON.stringify({
+      assetId: "asset-zz",
+      content: "The hinge is broken",
+    }),
+    retry: false,
+  });
 });

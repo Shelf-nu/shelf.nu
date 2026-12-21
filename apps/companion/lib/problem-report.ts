@@ -200,6 +200,23 @@ export function isUnconfirmedReport({
   return status === undefined || status >= 500;
 }
 
+/**
+ * Whether the asset screen reloads after a send: only for one that saved no
+ * confirmed report but may have saved one, so the activity the member is
+ * sent to check is fresh. Not for a saved report (the screen reloads on
+ * success itself), a refusal, or a send that never left the phone.
+ *
+ * @param result - The send's result
+ * @returns true for an unconfirmed send
+ */
+export function shouldReloadAfterReport(result: {
+  data: unknown;
+  status?: number;
+  notSent?: boolean;
+}): boolean {
+  return !result.data && isUnconfirmedReport(result);
+}
+
 /** Said when the server is too old to take reports from the app. */
 export const REPORT_SERVER_NEEDS_UPDATE =
   "This Shelf server needs an update before the app can send reports. Ask your administrator, or report the issue from the website.";

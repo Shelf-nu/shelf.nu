@@ -14,7 +14,7 @@ import { apiFetch, apiUpload } from "./client";
 import { mobilePaths } from "./paths";
 import { cachedApiFetch, invalidateResponseCache } from "./cache";
 import {
-  reportProblemBody,
+  reportProblemRequest,
   reportProblemResult,
   withReportDeadline,
   type ReportProblemResult,
@@ -197,21 +197,21 @@ export const assetMutationsApi = {
     orgId: string,
     assetId: string,
     content: string
-  ): Promise<ReportProblemResult> =>
-    reportProblemResult(
+  ): Promise<ReportProblemResult> => {
+    const controller = new AbortController();
+    return reportProblemResult(
       // why: a bounded wait, session check included, so the sheet always
-      // leaves its sending state; past it the send reads as unconfirmed.
+      // leaves its sending state; past it the send reads as unconfirmed and
+      // the request is aborted, so it cannot post after the sheet gave up.
       await withReportDeadline(
         apiFetch<unknown>(`/api/mobile/asset/report-problem?orgId=${orgId}`, {
-          method: "POST",
-          body: JSON.stringify(reportProblemBody(assetId, content)),
-          // why: not retried. Each call saves a report and emails people, so a
-          // request that timed out after the server had already written it
-          // would leave two.
-          retry: false,
-        })
+          ...reportProblemRequest(assetId, content),
+          signal: controller.signal,
+        }),
+        { onDeadline: () => controller.abort() }
       )
-    ),
+    );
+  },
 
   /**
    * Adjust total stock of a QUANTITY_TRACKED asset (restock / remove /
