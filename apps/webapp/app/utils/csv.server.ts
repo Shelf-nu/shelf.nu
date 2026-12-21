@@ -280,8 +280,8 @@ async function resolveExportAssets({
     });
   }
 
-  // Hand-picked rows are decided by their ids; the filters only come along
-  // for the columns the query computes from them.
+  // Hand-picked rows: the query keeps the picked ids that also match these
+  // filters, read from the request and, failing that, the remembered view.
   const filtersToUse = takeAll
     ? assetIndexCurrentSearchParams ?? undefined
     : (
