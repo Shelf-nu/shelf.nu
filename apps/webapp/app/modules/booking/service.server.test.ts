@@ -4927,6 +4927,28 @@ type HeldKitSlice = {
 };
 
 /**
+ * The window starts the kit conflict lookup asked for: the `to >= …` bound
+ * `createBookingConflictConditions` puts on another booking's end, read from
+ * every slice read that names a kit membership.
+ */
+function kitLookupWindowStarts(): Date[] {
+  const starts: Date[] = [];
+  const visit = (value: unknown) => {
+    if (!value || typeof value !== "object") return;
+    const record = value as Record<string, unknown>;
+    const to = record.to as { gte?: unknown } | undefined;
+    if (to && to.gte instanceof Date) starts.push(to.gte);
+    Object.values(record).forEach(visit);
+  };
+  for (const [args] of (
+    db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+  ).mock.calls) {
+    if (args?.where?.assetKitId) visit(args.where);
+  }
+  return starts;
+}
+
+/**
  * Stands in for the two reads the kit conflict lookup makes: the kit's
  * memberships (`assetKit.findMany` by `kitId`) and the other bookings' slices of
  * them (`bookingAsset.findMany` by `assetKitId`). A membership read by `id`
@@ -8359,6 +8381,31 @@ describe("checkoutBooking", () => {
       ],
     };
 
+    it("judges a kit from now when the check-out comes before the start", async () => {
+      expect.assertions(2);
+      // why: the kit lookup's window starts at the check-out instant
+      const now = new Date(futureFromDate.getTime() - 2 * 24 * 60 * 60 * 1000);
+      vitest.useFakeTimers({ toFake: ["Date"] });
+      vitest.setSystemTime(now);
+      onTestFinished(() => {
+        vitest.useRealTimers();
+      });
+      mockHeldKitElsewhere([
+        {
+          checkedOutAt: null,
+          checkedInAt: null,
+          booking: { id: "booking-other", status: BookingStatus.RESERVED },
+        },
+      ]);
+      //@ts-expect-error missing vitest type
+      db.booking.findUniqueOrThrow.mockResolvedValue(reservedHoldingKit);
+
+      await expect(checkoutBooking(mockCheckoutParams)).rejects.toThrow(
+        /Some kits are already booked or checked out for an overlapping period: Camera case\./
+      );
+      expect(kitLookupWindowStarts()).toContainEqual(now);
+    });
+
     it("refuses to check out a kit another booking still has out", async () => {
       expect.assertions(2);
 
@@ -10951,6 +10998,36 @@ describe("fulfilModelRequestsAndCheckout", () => {
       (db.bookingAsset.findMany as ReturnType<typeof vitest.fn>)
         .mockReset()
         .mockResolvedValue([]);
+    });
+
+    it("judges a kit from now when the check-out comes before the start", async () => {
+      expect.assertions(2);
+      // why: the kit lookup's window starts at the check-out instant
+      const now = new Date(futureFromDate.getTime() - 2 * 24 * 60 * 60 * 1000);
+      vitest.useFakeTimers({ toFake: ["Date"] });
+      vitest.setSystemTime(now);
+      onTestFinished(() => {
+        vitest.useRealTimers();
+      });
+      mockHeldKitElsewhere([
+        {
+          checkedOutAt: null,
+          checkedInAt: null,
+          booking: { id: "booking-other", status: BookingStatus.RESERVED },
+        },
+      ]);
+      //@ts-expect-error missing vitest type
+      db.booking.findUniqueOrThrow.mockResolvedValue({
+        ...reservedHoldingKit,
+        from: futureFromDate,
+      });
+
+      await expect(
+        fulfilModelRequestsAndCheckout({ ...mockFulfilParams, assetIds: [] })
+      ).rejects.toThrow(
+        /Some kits are already booked or checked out for an overlapping period: Camera case\./
+      );
+      expect(kitLookupWindowStarts()).toContainEqual(now);
     });
 
     it("refuses to check out a kit another booking has reserved for the same period", async () => {
@@ -25923,6 +26000,80 @@ describe("addScannedAssetsToBooking", () => {
         "asset-held",
         "asset-out",
       ]);
+    });
+
+    it("does not refuse a scan over a clash on a unit an earlier scan already sent out", async () => {
+      expect.assertions(1);
+      mockBookingRows();
+      mockFreeAsset(AssetType.INDIVIDUAL);
+
+      await addScannedAssetsToBooking({
+        ...addArgs,
+        departureFrom: now,
+        departing: { assetIds: ["asset-1"], assetKitIds: [] },
+      }).catch(() => undefined);
+
+      // The asset check before the start reads only the units leaving now: a
+      // unit already out cannot be handed back to clear a clash.
+      const gapReads = (
+        db.asset.findMany as ReturnType<typeof vitest.fn>
+      ).mock.calls
+        .map(([args]) => args)
+        .filter(
+          (args) =>
+            args?.select?.bookingAssets &&
+            conflictWindowStart(args.select.bookingAssets)?.getTime() ===
+              now.getTime() &&
+            args.where?.id?.in?.includes("asset-1")
+        );
+      expect(gapReads.map((args) => args.where.id.in.sort())).toEqual([
+        ["asset-1"],
+        ["asset-1"],
+      ]);
+    });
+
+    it("refuses, with nothing written, a scanned kit on the booking that another booking holds before the start", async () => {
+      expect.assertions(2);
+      (db.booking.findFirst as ReturnType<typeof vitest.fn>).mockResolvedValue({
+        from: plannedFrom,
+        to: plannedTo,
+      });
+      mockFreeAsset(AssetType.INDIVIDUAL);
+      mockHeldKitElsewhere(
+        [
+          {
+            checkedOutAt: null,
+            checkedInAt: null,
+            booking: { id: "booking-other", status: BookingStatus.RESERVED },
+          },
+        ],
+        (args) =>
+          args?.select?.sourceKitId
+            ? [
+                {
+                  assetId: "asset-cables",
+                  assetKitId: HELD_KIT.membershipId,
+                  sourceKitId: HELD_KIT.id,
+                  checkedOutAt: null,
+                  checkedInAt: null,
+                },
+              ]
+            : []
+      );
+
+      await expect(
+        addScannedAssetsToBooking({
+          ...addArgs,
+          departureFrom: now,
+          departing: {
+            assetIds: ["asset-1"],
+            assetKitIds: [HELD_KIT.membershipId],
+          },
+        })
+      ).rejects.toThrow(
+        /Some kits are already booked or checked out for an overlapping period: Camera case\./
+      );
+      expect(db.booking.update).not.toHaveBeenCalled();
     });
 
     it("reads a pool's reservations from the check-out instant", async () => {

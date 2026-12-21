@@ -4249,14 +4249,21 @@ async function assertEarlyDepartureLeavesModelReservations(
  *
  * @param tx - The caller's transaction
  * @param args.gap - The stretch before the start, from {@link earlyDepartureGap}
- * @param args.assetIds - Every unit leaving, and every unit already out
+ * @param args.plannedFrom - The booking's stored `from` as read under the lock,
+ *   the start the check-out is ahead of (not `originalFrom`)
+ * @param args.leavingAssetIds - The units leaving with this check-out: the
+ *   asset check judges these alone, since a unit already out cannot be
+ *   handed back to clear a clash
+ * @param args.assetIds - The units leaving and the units already out: the
+ *   model check charges both, as the check-out does, since both are off the
+ *   shelf before the start
  * @param args.kitRows - The kit-driven booking rows leaving
  * @throws {ShelfError} 400 naming the assets, kits or models held before the
  *   start
  */
 async function assertDepartureLeavesEarlierHolds(
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  tx: any,
+  tx: ModelReservationGuardClient &
+    Pick<ExtendedPrismaClient, "asset" | "assetKit" | "bookingAsset">,
   {
     bookingId,
     bookingStatus,
@@ -4264,6 +4271,7 @@ async function assertDepartureLeavesEarlierHolds(
     gap,
     plannedFrom,
     departure,
+    leavingAssetIds,
     assetIds,
     kitRows,
     hints,
@@ -4276,6 +4284,7 @@ async function assertDepartureLeavesEarlierHolds(
     gap: { from: Date; to: Date };
     plannedFrom: Date;
     departure: Date;
+    leavingAssetIds: string[];
     assetIds: string[];
     kitRows: Array<{
       assetId: string;
@@ -4287,16 +4296,10 @@ async function assertDepartureLeavesEarlierHolds(
     revealOtherBookings?: boolean;
   }
 ): Promise<void> {
-  if (assetIds.length > 0) {
-    const candidates: Array<{
-      id: string;
-      title: string;
-      status: string;
-      type: string;
-      bookingAssets: Array<{ booking: { id: string; status: string } }>;
-    }> = await tx.asset.findMany({
+  if (leavingAssetIds.length > 0) {
+    const candidates = await tx.asset.findMany({
       // eslint-disable-next-line local-rules/require-archived-at-check-on-asset-queries -- why: units on the booking and leaving now; the in-service guard has already judged them
-      where: { id: { in: assetIds }, organizationId },
+      where: { id: { in: leavingAssetIds }, organizationId },
       select: {
         id: true,
         title: true,
@@ -13592,6 +13595,13 @@ export async function partialCheckoutBooking({
           operation: "check out",
           bookingId: id,
         });
+        /**
+         * The check-out instant and the stretch before the start, from the
+         * dates read under the lock: the guards in this transaction judge
+         * those, so a start moved since the earlier read is judged as it is.
+         */
+        const lockedScanFrom = departureStart(locked.from);
+        const lockedEarlyGap = earlyDepartureGap(locked.from, lockedScanFrom);
         if (lockedStatus === BookingStatus.DRAFT) {
           throw new ShelfError({
             cause: null,
@@ -13631,7 +13641,7 @@ export async function partialCheckoutBooking({
          * slice markers are read here, under the booking lock, so a scan or a
          * check-in that committed since the read above is seen.
          */
-        const offShelfAssetIds = earlyGap
+        const offShelfAssetIds = lockedEarlyGap
           ? [
               ...new Set([
                 ...assetIdsToCheckOut,
@@ -13753,8 +13763,8 @@ export async function partialCheckoutBooking({
                 await earlyDepartureModelIds(tx, {
                   assetIds: offShelfAssetIds,
                   organizationId,
-                  departure: scanFrom,
-                  plannedFrom: bookingFound.from,
+                  departure: lockedScanFrom,
+                  plannedFrom: locked.from,
                 }),
                 organizationId
               ),
@@ -13769,8 +13779,8 @@ export async function partialCheckoutBooking({
           bookingId: id,
           bookingStatus: bookingFound.status,
           organizationId,
-          departure: scanFrom,
-          plannedFrom: bookingFound.from,
+          departure: lockedScanFrom,
+          plannedFrom: locked.from,
           hints,
           userId,
           revealOtherBookings: access.bookings.seeAll,
@@ -13873,8 +13883,8 @@ export async function partialCheckoutBooking({
             // commits when that is earlier (it is stored to the minute).
             window: {
               from:
-                scanFrom && scanFrom < committedWindow.from
-                  ? scanFrom
+                lockedScanFrom && lockedScanFrom < committedWindow.from
+                  ? lockedScanFrom
                   : committedWindow.from,
               to: committedWindow.to,
             },
@@ -13888,12 +13898,12 @@ export async function partialCheckoutBooking({
          * while those inside its planned window do not.
          */
         const availabilityBeforeStartByAsset =
-          inFlight && earlyGap && bookingFound.from
+          inFlight && lockedEarlyGap && locked.from
             ? await getAssetAvailabilityBatch(qtyDispositionAssetIds, {
                 organizationId,
                 // The read is half-open, so it ends at the planned start
                 // itself: a reservation starting 1 ms before it still counts.
-                window: { from: earlyGap.from, to: bookingFound.from },
+                window: { from: lockedEarlyGap.from, to: locked.from },
                 excludeBookingId: id,
                 db: tx,
               })
@@ -14529,8 +14539,8 @@ export async function partialCheckoutBooking({
             message: `Some quantity-tracked assets have insufficient availability:\n${freeStockShortfalls.join(
               "\n"
             )}\nThe rest are in custody, in kits, or out on or reserved for other bookings. Release custody, check units in or adjust quantities, then try again.${earlyCheckoutConflictNote(
-              bookingFound.from,
-              scanFrom
+              locked.from,
+              lockedScanFrom
             )}`,
             additionalData: { bookingId: id, organizationId },
           });
@@ -23109,13 +23119,6 @@ async function addScannedAssetsToBookingWithinTx(
     });
 
   /**
-   * Archived assets (issue #382). A directly scanned one is refused by name, so
-   * the operator can take it off the list. A scanned kit is booked with its
-   * active members, as every other kit-add path does: its archived members are
-   * left out and counted for the caller's message. A kit with no active member
-   * left has nothing to book and is refused.
-   */
-  /**
    * The stretch before the start that a check-out following this add takes
    * its units for, and the booking rows it judges there: the ones the scan
    * names and the ones already out. Read under the booking lock, so the lock
@@ -23165,6 +23168,13 @@ async function addScannedAssetsToBookingWithinTx(
     ]),
   ];
 
+  /**
+   * Archived assets (issue #382). A directly scanned one is refused by name, so
+   * the operator can take it off the list. A scanned kit is booked with its
+   * active members, as every other kit-add path does: its archived members are
+   * left out and counted for the caller's message. A kit with no active member
+   * left has nothing to book and is refused.
+   */
   let archivedKitMembersLeftOut = 0;
   if (allScannedAssetIds.length === 0 && alsoLockAssetIds.length > 0) {
     // Nothing scanned, so the guard below takes no lock: the caller's
@@ -23426,6 +23436,14 @@ async function addScannedAssetsToBookingWithinTx(
         gap: departingGap,
         plannedFrom: bookingWindow.from,
         departure: departureFrom ?? departingGap.from,
+        leavingAssetIds: [
+          ...new Set([
+            ...allScannedAssetIds,
+            ...departingRows
+              .filter((row) => !isSliceOutByMarker(row))
+              .map((row) => row.assetId),
+          ]),
+        ],
         assetIds: departingAssetIds,
         kitRows: departingRows.filter(
           (row) => row.assetKitId !== null && !isSliceOutByMarker(row)

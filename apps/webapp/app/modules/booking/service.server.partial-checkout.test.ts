@@ -1874,13 +1874,43 @@ describe("partialCheckoutBooking", () => {
       expect([...locked].sort()).toEqual(["am-camera", "am-lens"]);
     });
 
-    it("never measures a scan once the planned start has passed", async () => {
-      expect.assertions(2);
+    it("judges the stretch before the start the booking has under the lock", async () => {
+      expect.assertions(1);
+      // Read with the start two days ahead; moved a day later since.
       (
         db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
-      ).mockResolvedValue(
-        bookingStartingAt(new Date(now.getTime() - 60 * 60 * 1000))
+      ).mockResolvedValue(bookingStartingAt(futureFrom));
+      const movedFrom = new Date(futureFrom.getTime() + 24 * 60 * 60 * 1000);
+      // why: the booking row lock answers with the dates as they are now
+      (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
+        lockedBookingRow(BookingStatus.ONGOING, {
+          from: movedFrom,
+          to: new Date(movedFrom.getTime() + 24 * 60 * 60 * 1000),
+        }),
+      ]);
+
+      await partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] });
+
+      expect(assertModelUnitsNotReservedElsewhere).toHaveBeenCalledWith(
+        expect.objectContaining({ from: now, to: movedFrom })
       );
+    });
+
+    it("never measures a scan once the planned start has passed", async () => {
+      expect.assertions(2);
+      const started = bookingStartingAt(
+        new Date(now.getTime() - 60 * 60 * 1000)
+      );
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue(started);
+      // why: the booking row lock answers with the same dates
+      (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
+        lockedBookingRow(BookingStatus.ONGOING, {
+          from: started.from,
+          to: started.to,
+        }),
+      ]);
 
       await partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] });
 
