@@ -154,10 +154,12 @@ describe("booking submits on the scan screen", () => {
     );
   });
 
-  it("lifts the post-send hold when a later read owns the booking", () => {
+  it("reads again when a later read owns the booking", () => {
+    // The hold lifts only after a post-send read applied; a superseded one
+    // is re-issued as the newest read instead of lifting it.
     assert.match(
       source,
-      /if \(result === "superseded"\) \{[\s\S]{0,200}bookingRefreshPendingRef\.current = false;/
+      /if \(result === "superseded"\) \{[\s\S]{0,300}refreshAfterSend\(\);\s*return;/
     );
   });
 

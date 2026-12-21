@@ -527,9 +527,10 @@ function ScannerContent({ booking }: ScannerScreenProps) {
           return;
         }
         if (result === "superseded") {
-          // A read issued after the send owns the context (applied or about
-          // to be): nothing older can come back, so the hold lifts now.
-          bookingRefreshPendingRef.current = false;
+          // A newer read owns the context but may fail or carry nothing new
+          // for this send: read again as the newest, so only an applied
+          // post-send booking lifts the hold and a failure still asks.
+          refreshAfterSend();
           return;
         }
         // A workspace switch already emptied the queue and the list; the new
