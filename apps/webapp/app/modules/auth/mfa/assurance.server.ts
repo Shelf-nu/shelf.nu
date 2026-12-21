@@ -5,7 +5,10 @@
  * purposes. Callers ask `isSignInStrongEnough` instead of inspecting claims.
  *
  * @see {@link file://./../../../utils/sso.server.ts}
+ * @see {@link file://./../../api/mobile-auth.server.ts} `requireMobileAuth`, which refuses a
+ *   companion session that has not completed the second step
  */
+import { ShelfError } from "~/utils/error";
 
 /**
  * The `amr` method GoTrue records for a sign-in completed through a SAML IdP.
@@ -91,4 +94,49 @@ export function isSignInStrongEnough({
   if (methods.includes(SSO_SAML_AMR_METHOD)) return true;
   if (!hasVerifiedFactor) return true;
   return aal === "aal2";
+}
+
+/**
+ * The machine-readable reason a companion session is refused for a missing
+ * second step. Carried on the error's `additionalData`; the companion app
+ * mirrors this value, so it must not change.
+ */
+export const MFA_REQUIRED_REASON = "mfa_required";
+
+/** What a companion build is told when its session lacks the second step. */
+export const MFA_REQUIRED_MESSAGE =
+  "Update the Shelf app to sign in with two-factor authentication.";
+
+/**
+ * Builds the refusal for a mobile API request whose session belongs to a user
+ * with an authenticator but has not completed the second step (`aal1`).
+ *
+ * Status 403, because companion builds that predate two-factor sign-in handle
+ * a 403 as "signed in, but refused": they show the server's message as the
+ * screen's error, keep the session and do not navigate away. Their only side
+ * effect is a quiet, throttled re-read of `/api/mobile/me` (never for `/me`
+ * itself), which answers with the same refusal. A 401 is wrong here: those
+ * builds replace its message with "Session expired. Please sign in again.",
+ * and signing in again with the password yields the same `aal1` session, so
+ * the person is sent round in a loop without ever learning why. Other 4xx
+ * statuses would also show the message, but 403 is the status the
+ * single-sign-on refusal already uses on this path, so every build is known to
+ * show it.
+ *
+ * Sessions are left alone, unlike the single-sign-on refusal: the person is
+ * legitimate and only owes a code.
+ *
+ * @returns a 403 `ShelfError` with `reason: "mfa_required"`, not captured: an
+ *   expected refusal, not a fault
+ */
+export function createMfaRequiredError(): ShelfError {
+  return new ShelfError({
+    cause: null,
+    status: 403,
+    title: "Two-factor authentication required",
+    message: MFA_REQUIRED_MESSAGE,
+    label: "Auth",
+    shouldBeCaptured: false,
+    additionalData: { reason: MFA_REQUIRED_REASON },
+  });
 }
