@@ -507,8 +507,10 @@ function cleanAdvancedParamsForFilterCookie(
  * @param organizationId - The organization ID for the request
  * @param settings - The asset index settings containing column configuration
  * @param dropParam - Params the caller may not use. They are removed from both
- *   the URL (with a redirect, and from the saved cookie) and a restored cookie.
- * @returns Object containing filters, serialized cookie, and redirect status
+ *   the URL (with a redirect) and a restored cookie.
+ * @returns Object containing filters, serialized cookie, and redirect status.
+ *   A redirect for URL filters carries no cookie: the cleaned URL it lands on
+ *   is the request that saves the view.
  */
 export async function getAdvancedFiltersFromRequest(
   request: Request,
@@ -536,25 +538,30 @@ export async function getAdvancedFiltersFromRequest(
       dropParam
     );
     const validatedParamsString = validatedParams.toString();
-    // A link to exact records is a visit: it is answered as typed and leaves
-    // the remembered filters untouched.
-    const serializedCookie = namesExactRecords(validatedParamsString)
-      ? null
-      : await serializeFilterCookieForUrl(
-          advancedAssetFilterCookie,
-          cleanAdvancedParamsForFilterCookie(
-            validatedParamsString,
-            settings.columns as Column[]
-          ),
-          cookieHeader
-        );
+    // Redirect needed if validation changed the params
+    const redirectNeeded = validatedParamsString !== filters;
+    // Nothing is saved in two cases. A link to exact records is a visit: it
+    // is answered as typed and leaves the remembered filters untouched. And a
+    // redirect only moves the browser to the cleaned URL: the request it
+    // lands on saves the view, once the query has accepted it. Saving here
+    // would replace the remembered view with one that may yet be refused.
+    const serializedCookie =
+      redirectNeeded || namesExactRecords(validatedParamsString)
+        ? null
+        : await serializeFilterCookieForUrl(
+            advancedAssetFilterCookie,
+            cleanAdvancedParamsForFilterCookie(
+              validatedParamsString,
+              settings.columns as Column[]
+            ),
+            cookieHeader
+          );
 
     return {
       filters: validatedParamsString,
       // Save validated filters to cookie for next visit
       serializedCookie: serializedCookie ?? undefined,
-      // Redirect needed if validation changed the params
-      redirectNeeded: validatedParamsString !== filters,
+      redirectNeeded,
     };
   }
   // CASE 2: No URL filters, but cookie exists

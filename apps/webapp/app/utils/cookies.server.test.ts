@@ -299,17 +299,50 @@ describe("filter cookies never keep a typed search", () => {
         isLastAuditDateParam
       );
 
-    // The redirect lands on the cleaned URL, which is also what gets saved.
     expect(redirectNeeded).toBe(true);
     expect(new URLSearchParams(filters)).toEqual(
       new URLSearchParams("status=is:AVAILABLE&sortBy=name:desc")
     );
+    // The redirect itself saves nothing.
+    expect(serializedCookie).toBeUndefined();
+
+    // The cleaned URL the redirect lands on is what gets saved.
+    const landed = await getAdvancedFiltersFromRequest(
+      listRequest(`http://localhost/assets?${filters}`),
+      "org-1",
+      settings,
+      isLastAuditDateParam
+    );
+    expect(landed.redirectNeeded).toBe(false);
     const saved = await createAdvancedAssetFilterCookie("org-1").parse(
-      storedValue(serializedCookie as string)
+      storedValue(landed.serializedCookie as string)
     );
     expect(new URLSearchParams(saved)).toEqual(
       new URLSearchParams("status=is:AVAILABLE&sortBy=name:desc")
     );
+  });
+
+  it("leaves the remembered view alone while a URL is only being redirected", async () => {
+    // The view behind the redirect has not been accepted by the query yet.
+    const remembered = storedValue(
+      await createAdvancedAssetFilterCookie("org-1").serialize(
+        "status=is:AVAILABLE"
+      )
+    );
+
+    const { redirectNeeded, serializedCookie } =
+      await getAdvancedFiltersFromRequest(
+        listRequest(
+          "http://localhost/assets?lastAuditDate=isEmpty:&type=is:INDIVIDUAL",
+          [remembered]
+        ),
+        "org-1",
+        settings,
+        isLastAuditDateParam
+      );
+
+    expect(redirectNeeded).toBe(true);
+    expect(serializedCookie).toBeUndefined();
   });
 
   it("drops params the caller may not use from a restored cookie", async () => {
@@ -608,6 +641,26 @@ describe("the Advanced assets cookie never keeps an enum value the query rejects
     );
   });
 
+  it("keeps the saved filters when a bad value arrives in a URL that is redirected", async () => {
+    // The simple-grammar value is rewritten with a redirect. The query refuses
+    // the URL it lands on, so the remembered view must still be there.
+    const remembered = storedValue(
+      await createAdvancedAssetFilterCookie("org-1").serialize(
+        "status=is:AVAILABLE"
+      )
+    );
+
+    const { redirectNeeded, serializedCookie } =
+      await getAdvancedFiltersFromRequest(
+        listRequest("http://localhost/assets?status=ARCHIVED", [remembered]),
+        "org-1",
+        settings
+      );
+
+    expect(redirectNeeded).toBe(true);
+    expect(serializedCookie).toBeUndefined();
+  });
+
   it("forgets the saved filters when the bad value was all the URL held", async () => {
     const remembered = storedValue(
       await createAdvancedAssetFilterCookie("org-1").serialize(
@@ -616,7 +669,7 @@ describe("the Advanced assets cookie never keeps an enum value the query rejects
     );
 
     const { serializedCookie } = await getAdvancedFiltersFromRequest(
-      listRequest("http://localhost/assets?status=ARCHIVED", [remembered]),
+      listRequest("http://localhost/assets?status=is:ARCHIVED", [remembered]),
       "org-1",
       settings
     );
@@ -752,14 +805,21 @@ describe("filter cookies keep the Out of service status filter", () => {
   });
 
   it("the Advanced assets cookie saves a simple-grammar link to Out of service as `is`", async () => {
-    const { filters, serializedCookie } = await getAdvancedFiltersFromRequest(
+    const statusColumn = { columns: [{ name: "status" }] } as never;
+    const { filters } = await getAdvancedFiltersFromRequest(
       listRequest("http://localhost/assets?status=OUT_OF_SERVICE"),
       "org-1",
-      { columns: [{ name: "status" }] } as never
+      statusColumn
     );
 
     expect(new URLSearchParams(filters)).toEqual(
       new URLSearchParams("status=is:OUT_OF_SERVICE")
+    );
+    // The rewritten URL the redirect lands on is the request that saves.
+    const { serializedCookie } = await getAdvancedFiltersFromRequest(
+      listRequest(`http://localhost/assets?${filters}`),
+      "org-1",
+      statusColumn
     );
     const saved = await createAdvancedAssetFilterCookie("org-1").parse(
       storedValue(serializedCookie as string)
