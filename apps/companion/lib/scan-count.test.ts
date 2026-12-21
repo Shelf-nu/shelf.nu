@@ -236,6 +236,14 @@ describe("filling a row to its full amount", () => {
     assert.deepEqual(partialCountLines("release", rows.slice(0, 1)), [
       "Releasing 3 of 12 ZZ Batteries; 9 stay with them.",
     ]);
+    assert.deepEqual(
+      partialCountLines("checkout", [{ title: "ZZ Cable", value: 1, max: 2 }]),
+      ["Checking out 1 of 2 ZZ Cable; 1 stays on the booking."]
+    );
+    assert.deepEqual(
+      partialCountLines("checkin", [{ title: "ZZ Cable", value: 1, max: 2 }]),
+      ["Checking in 1 of 2 ZZ Cable; 1 stays out."]
+    );
   });
 
   it("adds nothing when every row is full", () => {

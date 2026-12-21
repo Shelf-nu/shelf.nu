@@ -155,7 +155,7 @@ tags:
     text: "Close dev scanner"
     optional: true
 - waitForAnimationToEnd
-- tapOn: "Release All"
+- tapOn: "Release Custody"
 
 - tapOn: "Release"
 - extendedWaitUntil:

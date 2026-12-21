@@ -4005,7 +4005,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     assign_custody: takesCustodyForSelfOnly
       ? "Take Custody"
       : "Choose Custodian",
-    release_custody: "Release All",
+    // A row may give back part of what is held (its count says how much),
+    // so the button does not promise "all".
+    release_custody: "Release Custody",
     update_location: "Choose Location",
   };
 

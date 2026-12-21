@@ -323,8 +323,11 @@ export function partialCountLines(
     .map((row) => {
       const unit = row.unitOfMeasure?.trim() || null;
       const full = formatQuantity(row.max, unit) ?? String(row.max);
-      const left = formatQuantity(row.max - row.value, unit);
-      return `${verb} ${row.value} of ${full} ${row.title}; ${left} ${rest}.`;
+      const leftCount = row.max - row.value;
+      const left = formatQuantity(leftCount, unit);
+      // "1 stays", "9 stay": the verb agrees with the units left.
+      const agreed = leftCount === 1 ? rest.replace(/^stay\b/, "stays") : rest;
+      return `${verb} ${row.value} of ${full} ${row.title}; ${left} ${agreed}.`;
     });
 }
 
