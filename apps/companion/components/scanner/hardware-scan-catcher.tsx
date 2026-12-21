@@ -86,7 +86,13 @@ export function useHardwareScanQueue({
     if (active) queue.wake();
   }, [active, queue]);
 
-  useEffect(() => () => queue.dispose(), [queue]);
+  useEffect(
+    () => () => {
+      activeRef.current = false;
+      queue.dispose();
+    },
+    [queue]
+  );
 
   return queue;
 }

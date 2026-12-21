@@ -93,15 +93,18 @@ describe("booking submits on the scan screen", () => {
     // Every finished flow leaves through leaveAfterSubmit
     // (booking-scan-route.test.ts), so the check lives there.
     const start = source.indexOf("const leaveAfterSubmit = ");
-    const body = source.slice(start, source.indexOf("};", start));
-    assert.match(body, /if \(hardwareBacklogRef\.current\(\) > 0\)/);
-    assert.ok(
-      body.indexOf("hardwareBacklogRef") < body.indexOf("returnToBooking")
-    );
-    assert.match(
-      source,
-      /hardwareBacklogRef\.current = hardwareScans\.backlog/
-    );
+    const body = source.slice(start, source.indexOf("returnToBooking", start));
+    assert.match(body, /queue\.backlog\(\) > 0/);
+    assert.match(source, /hardwareQueueRef\.current = hardwareScans;/);
+  });
+
+  it("holds waiting codes until the refreshed booking is applied", () => {
+    const start = source.indexOf("const leaveAfterSubmit = ");
+    const body = source.slice(start, source.indexOf("returnToBooking", start));
+    assert.match(body, /bookingRefreshPendingRef\.current = true;/);
+    // A failed refresh drops them rather than judging them on the old booking.
+    assert.match(body, /queue\.clear\(\);/);
+    assert.match(source, /!bookingRefreshPendingRef\.current,/);
   });
 });
 

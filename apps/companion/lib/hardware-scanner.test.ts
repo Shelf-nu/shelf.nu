@@ -343,6 +343,36 @@ describe("createHardwareScanQueue", () => {
     assert.deepEqual(calls, []);
   });
 
+  it("ignores codes handed over after it was disposed", async () => {
+    // A catcher that unmounts after the screen's queue flushes its last code
+    // into the disposed queue; nothing may run against the gone screen.
+    const calls: string[] = [];
+    const queue = queueFor((code) => calls.push(code));
+    queue.dispose();
+    queue.push("LATE");
+    queue.wake();
+    await tick();
+    assert.deepEqual(calls, []);
+    assert.equal(queue.backlog(), 0);
+  });
+
+  it("takes the same code again right after a switch", async () => {
+    let t = 1_000;
+    const calls: string[] = [];
+    const queue = queueFor(
+      (code) => calls.push(code),
+      () => true,
+      () => t
+    );
+    queue.push("X");
+    await tick();
+    queue.clear();
+    t += 100;
+    queue.push("X");
+    await tick();
+    assert.deepEqual(calls, ["X", "X"]);
+  });
+
   it("drops waiting codes on a switch and takes new ones after", async () => {
     // A workspace or action switch: a code typed before it must not run in
     // the new context, and the queue keeps working for the next press.

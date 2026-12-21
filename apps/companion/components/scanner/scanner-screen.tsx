@@ -152,7 +152,7 @@ import {
   HardwareScanCatcher,
   useHardwareScanQueue,
 } from "@/components/scanner/hardware-scan-catcher";
-import type { ScanSource } from "@/lib/hardware-scanner";
+import type { HardwareScanQueue, ScanSource } from "@/lib/hardware-scanner";
 import { ScanFrame } from "@/components/scanner/scan-frame";
 import { ScanResultCard } from "@/components/scanner/scan-result-card";
 import type { IoniconName } from "@/components/scanner/scan-result-card";
@@ -460,13 +460,27 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    * would ask to discard scans that are already on the booking.
    *
    * Scanner codes typed during the send may still be waiting: then the
-   * scanner stays, with the booking refreshed, so they are looked up here
-   * instead of being dropped with the screen.
+   * scanner stays and refreshes the booking, and the codes wait until the
+   * refreshed booking is applied, so they are judged against what the send
+   * changed. If the refresh fails they are dropped with a message: judged
+   * against the old booking they could add rows the send already took.
    */
-  const hardwareBacklogRef = useRef<() => number>(() => 0);
+  const hardwareQueueRef = useRef<HardwareScanQueue | null>(null);
+  /** True from a post-send refresh until its booking is applied. */
+  const bookingRefreshPendingRef = useRef(false);
   const leaveAfterSubmit = () => {
-    if (hardwareBacklogRef.current() > 0) {
-      fetchBookingCtx();
+    const queue = hardwareQueueRef.current;
+    if (queue && queue.backlog() > 0) {
+      bookingRefreshPendingRef.current = true;
+      void fetchBookingCtx().then((applied) => {
+        if (applied) return;
+        bookingRefreshPendingRef.current = false;
+        queue.clear();
+        Alert.alert(
+          "Could not refresh the booking",
+          "Scans made while it was being sent were not added. Scan them again."
+        );
+      });
       return;
     }
     bookingLeaveRef.current = BOOKING_SCAN_SENT;
@@ -584,14 +598,27 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     []
   );
 
-  const fetchBookingCtx = useCallback(() => {
-    if (!isBookingMode || !bookingId || !currentOrg) return;
+  /**
+   * Reads the booking and applies it.
+   *
+   * @returns Whether a fresh booking was applied (false when not in booking
+   *   mode, on a failed read, or when the workspace changed meanwhile).
+   */
+  const fetchBookingCtx = useCallback((): Promise<boolean> => {
+    if (!isBookingMode || !bookingId || !currentOrg) {
+      return Promise.resolve(false);
+    }
     const originOrgId = currentOrg.id;
-    api.booking(bookingId, currentOrg.id).then(({ data }) => {
-      // A failed fetch leaves the previous context in place.
-      if (!data) return;
-      applyBookingCtx(data, originOrgId);
-    });
+    return api.booking(bookingId, currentOrg.id).then(
+      ({ data }) => {
+        // A failed fetch leaves the previous context in place.
+        if (!data) return false;
+        if (activeOrgIdRef.current !== originOrgId) return false;
+        applyBookingCtx(data, originOrgId);
+        return true;
+      },
+      () => false
+    );
   }, [isBookingMode, bookingId, currentOrg, applyBookingCtx]);
 
   useEffect(() => {
@@ -2068,7 +2095,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       !isProcessingRef.current &&
       qtyPromptLookupsRef.current === 0 &&
       !ackPendingRef.current &&
-      !sendingRef.current,
+      !sendingRef.current &&
+      !bookingRefreshPendingRef.current,
     [isProcessingRef]
   );
 
@@ -2141,8 +2169,14 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   // leaveAfterSubmit (above) reads the queue through this ref: the queue is
   // created after it.
   useEffect(() => {
-    hardwareBacklogRef.current = hardwareScans.backlog;
+    hardwareQueueRef.current = hardwareScans;
   }, [hardwareScans]);
+
+  // A post-send refresh is applied once this commit has the new booking (and
+  // the queue's scan handler with it): codes waiting for it may run now.
+  useEffect(() => {
+    bookingRefreshPendingRef.current = false;
+  }, [bookingCtx]);
 
   // ── Batch Actions ──────────────────────────────────
 
