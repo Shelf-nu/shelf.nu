@@ -61,6 +61,8 @@ function makeRefs() {
     pendingPersistsRef: { current: new Map<string, string>() },
     isRestoringRef: { current: false },
     auditCounts: {},
+    // why: the route owns what these callbacks do; spies let a test see
+    // whether the hook called them, without the drawer's atoms.
     onCountRequired: vi.fn(),
     onCountSaved: vi.fn(),
   };
@@ -239,6 +241,8 @@ describe("useAuditScanPersistence", () => {
   });
 
   it("hands a count-required answer to the caller and frees the scan to retry", () => {
+    // why: the drawer owns what a callback does with the answer; a spy
+    // records which callback the hook chose and with what.
     const onCountRequired = vi.fn();
     const refs = makeRefs();
     refs.pendingPersistsRef.current.set("pool-1", "qr-pool");
@@ -348,7 +352,11 @@ describe("useAuditScanPersistence", () => {
 
   it("reports a refused first scan with a count as a refused scan, with its message", () => {
     const refs = makeRefs();
+    // why: the drawer owns what a callback does with the answer; a spy
+    // records which callback the hook chose and with what.
     const onCountFailed = vi.fn();
+    // why: the drawer owns what a callback does with the answer; a spy
+    // records which callback the hook chose and with what.
     const onScanRefused = vi.fn();
     const counts = {
       "pool-1": {
@@ -395,6 +403,8 @@ describe("useAuditScanPersistence", () => {
 
   it("keeps a count pending through a transient server failure", () => {
     const refs = makeRefs();
+    // why: the drawer owns what a callback does with the answer; a spy
+    // records which callback the hook chose and with what.
     const onCountFailed = vi.fn();
     const counts = {
       "pool-1": {
@@ -437,6 +447,8 @@ describe("useAuditScanPersistence", () => {
 
   it("reports the count the server kept when it differs from the one sent", () => {
     const refs = makeRefs();
+    // why: the drawer owns what a callback does with the answer; a spy
+    // records which callback the hook chose and with what.
     const onCountSaved = vi.fn();
     refs.pendingPersistsRef.current.set("pool-1", "qr-pool");
     const counts = {
@@ -511,6 +523,8 @@ describe("a scan the server refuses for good", () => {
 
   it("stops holding Complete audit, says why, and is not sent again", () => {
     const refs = makeRefs();
+    // why: the drawer owns what a callback does with the answer; a spy
+    // records which callback the hook chose and with what.
     const onScanRefused = vi.fn();
     let fetcher = makeFetcher();
     let scannedItems = camera;
@@ -593,6 +607,8 @@ describe("a scan the server refuses for good", () => {
 
   it("keeps holding Complete audit through a transient failure, and retries", () => {
     const refs = makeRefs();
+    // why: the drawer owns what a callback does with the answer; a spy
+    // records which callback the hook chose and with what.
     const onScanRefused = vi.fn();
     let fetcher = makeFetcher();
 
@@ -646,6 +662,8 @@ describe("an answer applies only to the scan it belongs to", () => {
 
   it("refuses only the scan whose request was refused; the next stays pending", () => {
     const refs = makeRefs();
+    // why: the drawer owns what a callback does with the answer; a spy
+    // records which callback the hook chose and with what.
     const onScanRefused = vi.fn();
     let fetcher = makeFetcher();
 
@@ -709,7 +727,11 @@ describe("a refused recount of a saved scan", () => {
   it("keeps the scan saved and reports only the count as refused", () => {
     const refs = makeRefs();
     refs.persistedItemsRef.current.add("pool-1");
+    // why: the drawer owns what a callback does with the answer; a spy
+    // records which callback the hook chose and with what.
     const onCountFailed = vi.fn();
+    // why: the drawer owns what a callback does with the answer; a spy
+    // records which callback the hook chose and with what.
     const onScanRefused = vi.fn();
     const pool: ScanListItems = {
       "qr-pool": {
@@ -767,7 +789,11 @@ describe("a recount whose row was removed and scanned again", () => {
   it("takes the new scan's refusal for a refused scan, not a recount", () => {
     const refs = makeRefs();
     refs.persistedItemsRef.current.add("pool-1");
+    // why: the drawer owns what a callback does with the answer; a spy
+    // records which callback the hook chose and with what.
     const onCountFailed = vi.fn();
+    // why: the drawer owns what a callback does with the answer; a spy
+    // records which callback the hook chose and with what.
     const onScanRefused = vi.fn();
     const pool: ScanListItems = {
       "qr-pool": {
@@ -856,7 +882,11 @@ describe("a count edited while its save is on its way", () => {
 
   it("treats a refused resend of an accepted first count as a refused recount", () => {
     const refs = makeRefs();
+    // why: the drawer owns what a callback does with the answer; a spy
+    // records which callback the hook chose and with what.
     const onCountFailed = vi.fn();
+    // why: the drawer owns what a callback does with the answer; a spy
+    // records which callback the hook chose and with what.
     const onScanRefused = vi.fn();
     let counts = count(6);
     let fetcher = makeFetcher();
@@ -903,6 +933,8 @@ describe("a count edited while its save is on its way", () => {
   it("puts back the count a first recount saved when a second one is refused", () => {
     const refs = makeRefs();
     refs.persistedItemsRef.current.add("pool-1");
+    // why: the drawer owns what a callback does with the answer; a spy
+    // records which callback the hook chose and with what.
     const onCountFailed = vi.fn();
     let counts = count(3);
     let fetcher = makeFetcher();
