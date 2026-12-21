@@ -18,6 +18,7 @@ database and are named `*.db.test.ts`.
 | `apps/webapp/test/db/booking-sources-rollout.db.test.ts`   | Rollout compatibility: pre-deploy-1 writes, mixed adoption flags |
 | `apps/webapp/test/db/booking-sources-benchmark.db.test.ts` | Booking sources benchmark, opt-in with `RUN_BENCHMARKS=1`        |
 | `apps/webapp/test/db/fixtures-large.ts`                    | Large fixture the benchmark builds (bulk inserts)                |
+| `apps/webapp/test/db/location-valuation.db.test.ts`        | A location's value in SQL against the shared unit count          |
 
 The main suite (`pnpm webapp:test`) excludes `test/db/**`, so these files
 never run without a database. Older `*.db.test.ts` files under `app/` gate

@@ -9,9 +9,12 @@
  * `manual + kit - pool`. Where a location holds both, its manual units and
  * the kit's units are the same units up to that overlap.
  *
- * Pure module, shared by the audit snapshot and the asset overview.
+ * Pure module, shared by the audit snapshot, the asset overview and the
+ * per-location counts (a location's asset list, its value, the distribution
+ * report).
  *
  * @see {@link file://./quantity-overview.server.ts}
+ * @see {@link file://../location/utils.ts} `getUnitsAtLocation`
  * @see {@link file://../audit/service.server.ts} `snapshotExpectedQuantities`
  */
 
