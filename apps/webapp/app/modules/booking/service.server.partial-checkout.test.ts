@@ -1929,15 +1929,36 @@ describe("partialCheckoutBooking", () => {
     (
       db.partialBookingCheckout.findMany as ReturnType<typeof vitest.fn>
     ).mockResolvedValue([{ assetIds: ["asset-1"] }]);
+    // why: the session getter reads the slices' departure markers to keep
+    // only records of slices still on the booking; answer that read with
+    // asset-1's departed slice, every other read with the default slice.
+    const findSlices = db.bookingAsset.findMany as ReturnType<typeof vitest.fn>;
+    findSlices.mockImplementation((args?: { select?: object }) =>
+      Promise.resolve(
+        args?.select && "checkedOutById" in args.select
+          ? [
+              {
+                assetId: "asset-1",
+                checkedOutAt: new Date("2026-10-01T09:00:00Z"),
+                checkedOutById: "user-1",
+              },
+            ]
+          : [{ quantity: 1 }]
+      )
+    );
 
     // Re-scan only asset-1 (already recorded) → nothing left to check out, so
     // the idempotency guard rejects before creating any new record.
-    await expect(
-      partialCheckoutBooking({
-        ...baseParams,
-        assetIds: ["asset-1"],
-      })
-    ).rejects.toThrow("already checked out for this booking");
+    try {
+      await expect(
+        partialCheckoutBooking({
+          ...baseParams,
+          assetIds: ["asset-1"],
+        })
+      ).rejects.toThrow("already checked out for this booking");
+    } finally {
+      findSlices.mockResolvedValue([{ quantity: 1 }]);
+    }
 
     expect(db.partialBookingCheckout.create).not.toHaveBeenCalled();
   });

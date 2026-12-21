@@ -15,6 +15,7 @@
  * @see {@link file://./../../routes/_layout+/bookings.$bookingId.overview.manage-assets.tsx}
  * @see {@link file://./../../routes/_layout+/bookings.$bookingId.overview.manage-kits.tsx}
  */
+import { isSliceOutByMarker } from "./slice-return";
 
 /** A slice's two markers, as dates on the server or ISO strings on the client. */
 export type SliceMarkerDates = {
@@ -27,22 +28,6 @@ export type PickerRemovalSlice = SliceMarkerDates & {
   asset: { title: string };
 };
 
-/**
- * Whether a slice is out on its booking by its own markers: it left and has
- * not come back since. The same rule as `isSliceOutByMarker`, for markers the
- * client receives as strings.
- *
- * @param slice - The slice's markers
- */
-export function isSliceOutOnBooking(slice: SliceMarkerDates): boolean {
-  if (!slice.checkedOutAt) return false;
-  return (
-    !slice.checkedInAt ||
-    new Date(slice.checkedInAt).getTime() <
-      new Date(slice.checkedOutAt).getTime()
-  );
-}
-
 /** How many titles the refusal names before it counts the rest. */
 const NAMED_TITLES = 3;
 
@@ -50,7 +35,7 @@ const NAMED_TITLES = 3;
  * Why the picker may not remove these slices, or `null` when it may.
  *
  * A slice blocks when it is out by its own markers
- * ({@link isSliceOutOnBooking}): it left and has not come back since. Session
+ * ({@link isSliceOutByMarker}): it left and has not come back since. Session
  * records are not read here: they name assets, and an asset removed and added
  * again would carry its old trip onto a slice that never left.
  *
@@ -62,7 +47,7 @@ export function describePickerRemovalBlock(
 ): string | null {
   const titles = [
     ...new Set(
-      slices.filter(isSliceOutOnBooking).map((slice) => slice.asset.title)
+      slices.filter(isSliceOutByMarker).map((slice) => slice.asset.title)
     ),
   ];
   if (titles.length === 0) return null;
@@ -81,4 +66,24 @@ export function describePickerRemovalBlock(
   } cannot be removed here. Check ${
     titles.length === 1 ? "it" : "them"
   } in first, or use Remove on the booking page.`;
+}
+
+/**
+ * The picker selection with every attached item that is out ticked again.
+ *
+ * Manage assets keeps such items ticked whatever clears the selection (the
+ * header checkbox, the "N selected" clear): unticking one would take it off
+ * the booking while it is out.
+ *
+ * @param selected - The selection as it stands
+ * @param outItems - Attached items that are out on the booking
+ * @returns `selected` itself when nothing is missing, else it plus the missing items
+ */
+export function withOutItemsTicked<T extends { id: string }>(
+  selected: T[],
+  outItems: T[]
+): T[] {
+  const selectedIds = new Set(selected.map((item) => item.id));
+  const missing = outItems.filter((item) => !selectedIds.has(item.id));
+  return missing.length > 0 ? [...selected, ...missing] : selected;
 }

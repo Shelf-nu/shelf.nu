@@ -97,7 +97,7 @@ import { getPrimaryLocation, isQuantityTracked } from "~/modules/asset/utils";
 import { resolveDisplayCode } from "~/modules/barcode/display";
 import { sendBookingUpdatedEmail } from "~/modules/booking/email-helpers";
 import { buildAddToActiveBookingBlockerWhere } from "~/modules/booking/helpers";
-import { isSliceOutOnBooking } from "~/modules/booking/picker-removal-guard";
+import { withOutItemsTicked } from "~/modules/booking/picker-removal-guard";
 import { assertPickerRemovalKeepsOutSlices } from "~/modules/booking/picker-removal-guard.server";
 import {
   getBooking,
@@ -106,6 +106,7 @@ import {
   removeAssets,
   updateBookingAssets,
 } from "~/modules/booking/service.server";
+import { isSliceOutByMarker } from "~/modules/booking/slice-return";
 import {
   findModelsReservedByOtherBookings,
   getAssetModelAvailability,
@@ -1506,7 +1507,7 @@ export default function AddAssetsToNewBooking() {
   const outAssets = useMemo(
     () =>
       booking.bookingAssets
-        .filter((ba) => isSliceOutOnBooking(ba))
+        .filter((ba) => isSliceOutByMarker(ba))
         .map((ba) => ba.asset),
     [booking.bookingAssets]
   );
@@ -1518,11 +1519,7 @@ export default function AddAssetsToNewBooking() {
   useEffect(() => {
     // Decided on the atom's current value, not this render's copy: the first
     // render reads the selection before the seed below fills it.
-    setSelectedItems((prev) => {
-      const selectedIds = new Set(prev.map((item) => item.id));
-      const unticked = outAssets.filter((asset) => !selectedIds.has(asset.id));
-      return unticked.length > 0 ? [...prev, ...unticked] : prev;
-    });
+    setSelectedItems((prev) => withOutItemsTicked(prev, outAssets));
   }, [outAssets, selectedBulkItems, setSelectedItems]);
 
   const removedAssets = useMemo(

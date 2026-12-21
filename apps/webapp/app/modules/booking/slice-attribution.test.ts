@@ -6,7 +6,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildSliceAttribution,
-  keepCheckinRecordsOfCurrentSlices,
+  firstCheckinRecordsOfCurrentSlices,
   keepCheckoutRecordsOfCurrentSlices,
   hasCheckedInSlice,
   hasCheckedOutSlice,
@@ -399,22 +399,24 @@ describe("session records of an asset removed and added back", () => {
     ).toEqual({ "asset-tripod": 2 });
   });
 
-  it("drops a check-in older than the asset's recorded departure, keeps a later one", () => {
+  it("skips a check-in older than the asset's recorded departure and keeps the first one after it", () => {
     const leftAgain = { ...outSlice, checkedOutAt: inAt };
     const earlier = { checkinDate: outAt };
     const later = { checkinDate: new Date(inAt.getTime() + 60_000) };
 
     expect(
-      keepCheckinRecordsOfCurrentSlices([leftAgain], {
-        "asset-tripod": earlier,
+      firstCheckinRecordsOfCurrentSlices([leftAgain], {
+        "asset-tripod": [earlier],
       })
     ).toEqual({});
     expect(
-      keepCheckinRecordsOfCurrentSlices([leftAgain], { "asset-tripod": later })
+      firstCheckinRecordsOfCurrentSlices([leftAgain], {
+        "asset-tripod": [earlier, later],
+      })
     ).toEqual({ "asset-tripod": later });
   });
 
-  it("keeps a check-in when the departure is a placeholder that names no one", () => {
+  it("keeps the first check-in when the departure is a placeholder that names no one", () => {
     const placeholder = {
       ...outSlice,
       checkedOutAt: inAt,
@@ -423,17 +425,74 @@ describe("session records of an asset removed and added back", () => {
     const record = { checkinDate: outAt };
 
     expect(
-      keepCheckinRecordsOfCurrentSlices([placeholder], {
-        "asset-tripod": record,
+      firstCheckinRecordsOfCurrentSlices([placeholder], {
+        "asset-tripod": [record],
       })
     ).toEqual({ "asset-tripod": record });
   });
 
-  it("drops a check-in of an asset whose current slice never left", () => {
+  it("drops the check-ins of an asset whose current slice never left", () => {
     expect(
-      keepCheckinRecordsOfCurrentSlices([untouchedSlice], {
-        "asset-light": { checkinDate: outAt },
+      firstCheckinRecordsOfCurrentSlices([untouchedSlice], {
+        "asset-light": [{ checkinDate: outAt }],
       })
     ).toEqual({});
+  });
+
+  it("dates a re-added slice checked out again from its new trip, not the old session", () => {
+    const backOutAt = new Date("2026-12-04T10:00:00.000Z");
+    const readded = {
+      ...untouchedSlice,
+      checkedOutAt: backOutAt,
+      checkedOutById: "user-out",
+    };
+    const sessions = [
+      {
+        bookingAssetIds: [""],
+        assetIds: ["asset-light"],
+        at: outAt,
+        byId: "user-out",
+      },
+      {
+        bookingAssetIds: [""],
+        assetIds: ["asset-light"],
+        at: backOutAt,
+        byId: "user-out",
+      },
+    ];
+
+    const row = resolveSliceRowAttribution(
+      buildSliceAttribution([readded], [operator], sessions),
+      "ba-untouched"
+    );
+
+    expect(row?.checkedOut?.at).toEqual(backOutAt);
+  });
+
+  it("keeps the marker's new time when only the old session names the re-added slice", () => {
+    const backOutAt = new Date("2026-12-04T10:00:00.000Z");
+    const readded = {
+      ...untouchedSlice,
+      checkedOutAt: backOutAt,
+      checkedOutById: "user-out",
+    };
+
+    const row = resolveSliceRowAttribution(
+      buildSliceAttribution(
+        [readded],
+        [operator],
+        [
+          {
+            bookingAssetIds: [""],
+            assetIds: ["asset-light"],
+            at: outAt,
+            byId: "user-out",
+          },
+        ]
+      ),
+      "ba-untouched"
+    );
+
+    expect(row?.checkedOut?.at).toEqual(backOutAt);
   });
 });

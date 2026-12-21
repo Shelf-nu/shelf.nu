@@ -337,24 +337,26 @@ export function keepCheckoutRecordsOfCurrentSlices<T>(
 }
 
 /**
- * Keeps the check-in session records that may describe a slice on the booking
- * now.
+ * The first check-in record of each asset that may describe a slice on the
+ * booking now.
  *
- * An asset's record counts only when one of its slices has left, and, when
- * its slices carry recorded departures (a marker naming who moved it), only
- * when the record is not older than the earliest of them. A check-in older
- * than every departure of the asset's current slices answers a trip of a slice
- * that has since been removed. Placeholder markers (a time with no user) date
- * nothing, so an asset with only those keeps its record.
+ * An asset's records count only when one of its slices has left. When its
+ * slices carry recorded departures (a marker naming who moved it), a record
+ * older than the earliest of them answers a trip of a slice since removed
+ * from the booking and is skipped, so the first record from the current trip
+ * is the one kept. Placeholder markers (a time with no user) date nothing, so
+ * an asset with only those keeps its first record.
  *
  * @param slices - Every slice of the booking, with its departure marker
- * @param details - Per-asset check-in records keyed by asset id, each with
- *   the date of the asset's first check-in
- * @returns `details` without the records no current slice can explain
+ * @param recordsByAsset - Each asset's check-in records, oldest first
+ * @returns The first current record per asset; assets with none are left out
  */
-export function keepCheckinRecordsOfCurrentSlices<
+export function firstCheckinRecordsOfCurrentSlices<
   T extends { checkinDate: Date | string },
->(slices: SliceDeparture[], details: Record<string, T>): Record<string, T> {
+>(
+  slices: SliceDeparture[],
+  recordsByAsset: Record<string, T[]>
+): Record<string, T> {
   const departed = assetIdsWithDepartedSlice(slices);
   const earliestRecordedDeparture = new Map<string, number>();
   for (const slice of slices) {
@@ -365,14 +367,16 @@ export function keepCheckinRecordsOfCurrentSlices<
       earliestRecordedDeparture.set(slice.assetId, at);
     }
   }
-  return Object.fromEntries(
-    Object.entries(details).filter(([assetId, record]) => {
-      if (!departed.has(assetId)) return false;
-      const departure = earliestRecordedDeparture.get(assetId);
-      return (
+  const kept: Record<string, T> = {};
+  for (const [assetId, records] of Object.entries(recordsByAsset)) {
+    if (!departed.has(assetId)) continue;
+    const departure = earliestRecordedDeparture.get(assetId);
+    const current = records.find(
+      (record) =>
         departure === undefined ||
         new Date(record.checkinDate).getTime() >= departure
-      );
-    })
-  );
+    );
+    if (current) kept[assetId] = current;
+  }
+  return kept;
 }

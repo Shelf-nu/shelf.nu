@@ -4,7 +4,10 @@
  * @see {@link file://./picker-removal-guard.ts}
  */
 import { describe, expect, it } from "vitest";
-import { describePickerRemovalBlock } from "./picker-removal-guard";
+import {
+  describePickerRemovalBlock,
+  withOutItemsTicked,
+} from "./picker-removal-guard";
 
 const outAt = new Date("2026-12-21T07:27:00Z");
 const backAt = new Date("2026-12-21T09:00:00Z");
@@ -49,5 +52,29 @@ describe("describePickerRemovalBlock", () => {
     expect(message).toBe(
       '"ZZ A", "ZZ B", "ZZ C" and 2 more are checked out on this booking, so they cannot be removed here. Check them in first, or use Remove on the booking page.'
     );
+  });
+});
+
+describe("withOutItemsTicked", () => {
+  type Item = { id: string };
+  const camera: Item = { id: "asset-camera" };
+  const lens: Item = { id: "asset-lens" };
+  const tripod: Item = { id: "asset-tripod" };
+
+  it("ticks again the out items a bulk clear unticked", () => {
+    expect(withOutItemsTicked<Item>([tripod], [camera, lens])).toEqual([
+      tripod,
+      camera,
+      lens,
+    ]);
+  });
+
+  it("returns the same selection when every out item is ticked", () => {
+    const selected = [camera, tripod];
+    expect(withOutItemsTicked<Item>(selected, [camera])).toBe(selected);
+  });
+
+  it("never ticks an out item twice", () => {
+    expect(withOutItemsTicked<Item>([camera], [camera])).toEqual([camera]);
   });
 });

@@ -351,7 +351,7 @@ import {
 } from "./request-change.server";
 import { readBookingRequestVersion } from "./request-version.server";
 import {
-  keepCheckinRecordsOfCurrentSlices,
+  firstCheckinRecordsOfCurrentSlices,
   keepCheckoutRecordsOfCurrentSlices,
 } from "./slice-attribution";
 import { resolveSliceKitIds } from "./slice-kit-attribution";
@@ -25029,7 +25029,7 @@ export async function getPartiallyCheckedInAssetIds(
 /**
  * The departure markers of every slice of a booking, which decide which of
  * its session records still describe a slice on it (see
- * `keepCheckoutRecordsOfCurrentSlices` and `keepCheckinRecordsOfCurrentSlices`).
+ * `keepCheckoutRecordsOfCurrentSlices` and `firstCheckinRecordsOfCurrentSlices`).
  *
  * @param bookingId - The booking, already scoped to the caller's workspace
  */
@@ -25041,15 +25041,18 @@ function readSliceDepartures(bookingId: string) {
 }
 
 /**
- * The first check-in of every asset a booking's check-in sessions name, with
- * who did it: it dates a return. A pool sent out again after a full return
- * keeps the date of that earlier return, so a pool here may have units out
- * again. Use {@link getDetailedPartialCheckinData} to ask whether an asset is
- * checked in.
+ * The first check-in of each asset's current trip on a booking, with who did
+ * it: it dates a return. A check-in older than the asset's recorded departure
+ * answers an earlier trip (a slice since removed and added back, or a slice
+ * the Check out button sent out again) and is skipped, so an asset out again
+ * has no entry until it comes back. A pool sent out again by a progressive
+ * check-out keeps its first departure marker, so it keeps the date of its
+ * earlier return and may have units out again. Use
+ * {@link getDetailedPartialCheckinData} to ask whether an asset is checked in.
  *
  * @param bookingId - The booking, already scoped to the caller's workspace
- * @returns Per asset id, its first check-in date and the user who did it, in
- *   check-in order
+ * @returns Per asset id, its current trip's first check-in date and the user
+ *   who did it, in check-in order
  */
 export async function getPartialCheckinDetails(bookingId: string) {
   const partialCheckins = await db.partialBookingCheckin.findMany({
@@ -25068,38 +25071,35 @@ export async function getPartialCheckinDetails(bookingId: string) {
     orderBy: { checkinTimestamp: "asc" },
   });
 
-  const assetCheckinRecord: Record<
-    string,
-    {
-      checkinDate: Date;
-      checkedInBy: {
-        id: string;
-        firstName: string | null;
-        lastName: string | null;
-        displayName: string | null;
-        profilePicture: string | null;
-      };
-    }
-  > = {};
+  type CheckinRecord = {
+    checkinDate: Date;
+    checkedInBy: {
+      id: string;
+      firstName: string | null;
+      lastName: string | null;
+      displayName: string | null;
+      profilePicture: string | null;
+    };
+  };
 
+  // Every check-in of each asset, oldest first.
+  const recordsByAsset: Record<string, CheckinRecord[]> = {};
   partialCheckins.forEach((checkin) => {
     checkin.assetIds.forEach((assetId) => {
-      // Only store the first (earliest) check-in for each asset
-      if (!assetCheckinRecord[assetId]) {
-        assetCheckinRecord[assetId] = {
-          checkinDate: checkin.checkinTimestamp,
-          checkedInBy: checkin.checkedInBy,
-        };
-      }
+      (recordsByAsset[assetId] ??= []).push({
+        checkinDate: checkin.checkinTimestamp,
+        checkedInBy: checkin.checkedInBy,
+      });
     });
   });
 
-  // Sessions outlive the slices they describe: drop the records of an asset
-  // removed from the booking and added back since.
-  if (partialCheckins.length === 0) return assetCheckinRecord;
-  return keepCheckinRecordsOfCurrentSlices(
+  if (partialCheckins.length === 0) return {};
+  // The first check-in of each asset's current trip: sessions outlive the
+  // slices they describe, so a check-in of a slice removed from the booking
+  // since must not stand in for the asset added back.
+  return firstCheckinRecordsOfCurrentSlices(
     await readSliceDepartures(bookingId),
-    assetCheckinRecord
+    recordsByAsset
   );
 }
 

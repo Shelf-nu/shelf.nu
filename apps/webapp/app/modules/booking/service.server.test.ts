@@ -2819,6 +2819,43 @@ describe("session records of an asset removed from the booking and added back", 
 
     expect(Object.keys(result.partialCheckinDetails)).toEqual(["asset-back"]);
   });
+
+  it("dates a re-added asset's return from its new trip, not the old check-in", async () => {
+    expect.assertions(2);
+    const oldReturn = new Date("2026-12-21T09:00:00Z");
+    const newReturn = new Date("2026-12-21T18:00:00Z");
+    //@ts-expect-error missing vitest type
+    db.partialBookingCheckin.findMany.mockResolvedValue([
+      {
+        assetIds: ["asset-readded"],
+        checkinTimestamp: oldReturn,
+        checkedInBy: user,
+      },
+      {
+        assetIds: ["asset-readded"],
+        checkinTimestamp: newReturn,
+        checkedInBy: user,
+      },
+    ]);
+    (db.bookingAsset.findMany as ReturnType<typeof vitest.fn>)
+      // Added back and sent out again at 16:00, between the two check-ins.
+      .mockResolvedValueOnce([
+        {
+          assetId: "asset-readded",
+          checkedOutAt: new Date("2026-12-21T16:00:00Z"),
+          checkedOutById: "user-1",
+        },
+      ])
+      // Not a pool.
+      .mockResolvedValueOnce([]);
+
+    const result = await getDetailedPartialCheckinData("booking-1");
+
+    expect(result.partialCheckinDetails["asset-readded"]?.checkinDate).toEqual(
+      newReturn
+    );
+    expect(result.checkedInAssetIds).toEqual(["asset-readded"]);
+  });
 });
 
 describe("getKitIdsByAssets", () => {
