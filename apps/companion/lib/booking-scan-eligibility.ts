@@ -93,13 +93,15 @@ function outOfServiceAtNow(
 }
 
 /**
- * Decide whether a scanned asset can be checked out on this booking.
+ * Decide whether a booked asset can be checked out on this booking, judging
+ * its own row only. A kit scan judges the kit's members first (from the kit
+ * scan's own out-of-service list) and then each member with this.
  *
  * @param scanned Identity from the resolved QR code.
  * @param ctx The booking's membership sets and asset rows.
  * @returns `null` when the asset is eligible, otherwise the reason to show.
  */
-export function checkoutBlocker(
+function rowBlocker(
   scanned: ScannedAssetIdentity,
   ctx: CheckoutEligibilityContext
 ): ScanBlockReason | null {
@@ -179,6 +181,56 @@ export function checkoutBlocker(
     };
   }
 
+  return null;
+}
+
+/**
+ * Decide whether a scanned asset can be checked out on this booking.
+ *
+ * Its own row decides first. A kit goes out whole, so a kit member whose
+ * kit holds another booked member that is out of service and still to go out
+ * is refused too, naming that member, as the server refuses the batch over
+ * the kit. The sibling is judged from the booking rows as last loaded; the
+ * server's refusal stays the final word, and its kit refusal marks the
+ * scanned member rows (`markOutOfServiceRows`).
+ *
+ * @param scanned Identity from the resolved QR code.
+ * @param ctx The booking's membership sets and asset rows.
+ * @returns `null` when the asset is eligible, otherwise the reason to show.
+ */
+export function checkoutBlocker(
+  scanned: ScannedAssetIdentity,
+  ctx: CheckoutEligibilityContext
+): ScanBlockReason | null {
+  const own = rowBlocker(scanned, ctx);
+  if (own) return own;
+  const row = ctx.bookedAssets.find((a) => a.id === scanned.id);
+  // A kit goes out whole: a member of a kit whose other booked member is out
+  // of service and still to go out is refused here, naming that member, as
+  // the server refuses the batch over the kit.
+  if (row?.kitId) {
+    const heldBack = ctx.bookedAssets.filter(
+      (member) =>
+        member.kitId === row.kitId &&
+        member.id !== row.id &&
+        outOfServiceStillToGoOut(member)
+    );
+    if (heldBack.length > 0) {
+      return {
+        title: OUT_OF_SERVICE_TITLE,
+        message: kitsWithOutOfServiceAssetsRefusal({
+          kits: [
+            {
+              name: row.kit?.name ?? "This kit",
+              outOfServiceTitles: heldBack.map((member) => member.title),
+            },
+          ],
+          action: "checkout",
+          canPutBack: ctx.canPutBack === true,
+        }),
+      };
+    }
+  }
   return null;
 }
 
@@ -287,7 +339,7 @@ export function eligibleKitMembers(
     };
   }
 
-  const blockers = members.map((row) => checkoutBlocker(asScanned(row), ctx));
+  const blockers = members.map((row) => rowBlocker(asScanned(row), ctx));
   const checkoutable = members.filter((_, i) => blockers[i] === null);
 
   if (checkoutable.length === 0) {

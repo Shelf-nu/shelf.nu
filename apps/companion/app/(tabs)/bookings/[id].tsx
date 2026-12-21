@@ -384,10 +384,17 @@ function BookingDetailScreen({ id }: { id: string }) {
    */
   const bookingSubmitLock = useRef(false);
 
+  // Number of the newest booking load. Loads overlap (a focus reload, a pull,
+  // the reloads after a refused action, a workspace switch) and can answer in
+  // any order; only the newest one writes the screen's state.
+  const latestBookingLoad = useRef(0);
+
   const fetchBooking = useCallback(async () => {
     if (!id || !currentOrg) return;
+    const load = ++latestBookingLoad.current;
     const assetVersion = assetChangeVersion();
     const { data, error: fetchErr } = await api.booking(id, currentOrg.id);
+    if (load !== latestBookingLoad.current) return;
     // Request cancelled (navigation): ignore
     if (!data && !fetchErr) return;
     if (fetchErr || !data) {
@@ -436,6 +443,21 @@ function BookingDetailScreen({ id }: { id: string }) {
         ),
       })
         ? null
+        : // Removal mode ends the same way once the reloaded booking no longer
+        // lets this member remove items (a status change, a lost write right).
+        selectModeRef.current === "remove" &&
+          !(
+            canWriteBooking({
+              ...callerRef.current,
+              booking: writeFactsOf(data.booking),
+            }) &&
+            canRemoveItemsFromBooking(
+              callerRef.current.access,
+              data.booking.status,
+              currentOrg.roles
+            )
+          )
+        ? null
         : selectModeRef.current;
     if (mode !== selectModeRef.current) setSelectMode(mode);
     // Keep what the operator picked, minus rows that can no longer be acted
@@ -476,7 +498,9 @@ function BookingDetailScreen({ id }: { id: string }) {
   useFocusEffect(
     useCallback(() => {
       const refetch = shouldRefetchBookingOnFocus({
-        loaded: booking !== null,
+        // A booking loaded in another workspace counts as not loaded, so a
+        // workspace switch always reloads it.
+        loaded: booking !== null && bookingOrgId === currentOrg?.id,
         dirty: consumeBookingDirty(id),
         ageMs: Date.now() - lastFetchedAt.current,
         assetChanged: assetChangeVersion() !== seenAssetVersion.current,
@@ -484,7 +508,7 @@ function BookingDetailScreen({ id }: { id: string }) {
       if (!refetch) return;
       setIsLoading(!booking); // show skeleton only on first load
       fetchBooking().finally(() => setIsLoading(false));
-    }, [fetchBooking, booking, id])
+    }, [fetchBooking, booking, bookingOrgId, currentOrg?.id, id])
   );
 
   // True while a push to the booking scanner is in flight, so a second fast
