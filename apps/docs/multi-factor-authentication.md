@@ -1,0 +1,145 @@
+# Multi-factor authentication
+
+Two-factor authentication (2FA) is an optional second sign-in step. A user who
+turns it on enters a 6-digit code from an authenticator app after their first
+sign-in step, so a stolen or guessed password is not enough to get in.
+
+- It uses authenticator apps (TOTP) through Supabase Auth. There is no SMS and
+  no email code as a second step.
+- It is per user and opt-in.
+- Users who sign in with single sign-on (SSO) are never asked by Shelf: their
+  identity provider owns that step, and they do not see the Security settings.
+
+## For users
+
+### Turning it on
+
+1. Open **Account settings** and go to the **Security** tab.
+2. Choose **Add authenticator**, give it a name, and scan the QR code (or type
+   the manual key) into an authenticator app.
+3. Enter the 6-digit code the app shows to confirm.
+4. Shelf shows ten backup codes once. Save them somewhere safe.
+
+Shelf also offers this setup once, right after onboarding, with a clear skip.
+
+### Adding and removing authenticators
+
+A user can have several authenticators, and any of them is accepted at
+sign-in. Adding another authenticator, or removing one, needs a current code
+from an authenticator the user already has. Removing the last authenticator
+turns two-factor off and deletes the backup codes.
+
+### Backup codes
+
+- Ten codes per set, each usable once, shown once as `XXXXX-XXXXX`.
+- They are stored hashed. The Security tab shows how many are left and can
+  generate a new set (which replaces the old one and needs a current code).
+- A backup code is a way out for a lost phone, not a second factor. Using one
+  **removes every authenticator, ends all sessions and turns two-factor off**.
+  The user is sent to the login page and can sign in with their first step
+  alone, then set two-factor up again.
+
+### Emails
+
+Shelf emails the user when an authenticator is added or removed, when backup
+codes are regenerated, when a backup code is used, and when support resets
+their two-factor setup. The template is `app/emails/mfa-changed.tsx` and the
+sender is `app/modules/auth/mfa/notify.server.ts`. A mail failure is logged and
+never blocks the action.
+
+## How sign-in works
+
+Every web sign-in (password, email code, invite, SSO) ends in one shared step,
+`completeSignIn` in `apps/webapp/app/modules/auth/mfa/complete-sign-in.server.ts`:
+
+1. The visitor completes the first step: password, email code, invite or SSO.
+2. The route hands the session Supabase issued to `completeSignIn`.
+3. If the user has no authenticator, or the sign-in is an SSO sign-in, or the
+   session is already strong enough, the session becomes the full session and
+   the visitor goes to their destination.
+4. Otherwise the session is parked in a separate `pendingAuth` slot of the
+   session cookie and the visitor is sent to `/mfa-challenge`
+   (`apps/webapp/app/routes/_auth+/mfa-challenge.tsx`).
+5. A correct code gives Supabase's upgraded session, whose new tokens replace
+   the pending ones as the full session. A backup code does what is described
+   above instead.
+
+The pending slot grants nothing: `protect()`, `isAuthenticated` and
+`getSession()` never read it. It expires 10 minutes after it is created, after
+which the visitor starts again from the login page.
+
+"Strong enough" is decided in one place,
+`apps/webapp/app/modules/auth/mfa/assurance.server.ts`. All Supabase MFA calls
+live in `factors.server.ts` in the same folder.
+
+## Wrong-code limit
+
+Five wrong codes lock code entry for that user for 15 minutes. The count is
+shared by authenticator codes and backup codes, is reset by a correct code, and
+is taken before the code is checked. It is stored in the database, so it holds
+across browsers and server instances: the `MfaCodeLock` table, handled by
+`apps/webapp/app/modules/auth/mfa/attempts.server.ts`.
+
+This limit lives in Shelf and applies to Shelf's own pages and API. Supabase
+applies its own per-address rate limit to calls made to it directly.
+
+## The mobile app
+
+- The companion app asks for the code right after the password. The code is
+  checked with Supabase from the device. Setting up two-factor and backup codes
+  stay on the web (the app links to them). The sign-in code lives in
+  `apps/companion/lib/` and the screens in `apps/companion/app/(auth)/`.
+- The mobile API refuses a password-only session of a user who has an
+  authenticator: HTTP 403 with the message "Update the Shelf app to sign in with
+  two-factor authentication." (`requireMobileAuth` in
+  `apps/webapp/app/modules/api/mobile-auth.server.ts`).
+- App builds released before this feature cannot ask for a code, so they show
+  that message. Updating the app fixes it.
+- The check "does this user have an authenticator" is cached for 60 seconds per
+  server instance, so a change to a user's authenticators can take up to a
+  minute to reach the mobile API.
+
+## Support
+
+On the admin dashboard user page (`/admin-dashboard/<userId>`), staff can
+**Reset two-factor**. It removes all the user's authenticators and backup codes,
+clears their wrong-code lock, ends every session of that user, and emails the
+user.
+
+A user who lost both their authenticator and their backup codes cannot get in
+by themselves. Ask staff to reset two-factor for that account after confirming
+the person's identity through your usual support process. After the reset the
+user signs in with their first step alone and can set two-factor up again.
+
+## Self-hosting
+
+Turn TOTP on in Supabase:
+
+- **Hosted dashboard:** Authentication, Multi-Factor, TOTP enabled. It is on by
+  default on hosted projects and in the Docker self-hosting setup.
+- **Local CLI and self-hosted config:** it is off by default. In
+  `supabase/config.toml` (this repo does not ship one) set:
+
+```toml
+[auth.mfa.totp]
+enroll_enabled = true
+verify_enabled = true
+```
+
+No extra paid Supabase feature is required. TOTP is available on every plan.
+
+A database migration (`MfaBackupCode` and `MfaCodeLock`) ships with the release.
+The normal startup migration step applies it, so there is nothing to run by
+hand.
+
+> [!WARNING] > **`SESSION_SECRET` hashes the backup codes.** Rotating `SESSION_SECRET`
+> invalidates every user's backup codes. Their authenticators keep working, and
+> users generate new codes from the Security tab.
+
+> [!WARNING] > **Keep Supabase Auth (GoTrue) current.** The feature relies on Supabase ending
+> a user's other sessions when two-factor is switched on or reset.
+
+## Not included yet
+
+- Requiring two-factor for a whole workspace is planned as separate work.
+- Passkeys are planned as separate work.
