@@ -5,7 +5,13 @@ import {
   type Prisma,
 } from "@prisma/client";
 import { DateTime } from "luxon";
-import { Outlet, useMatches, data, redirect } from "react-router";
+import {
+  Outlet,
+  useMatches,
+  data,
+  redirect,
+  redirectDocument,
+} from "react-router";
 import type {
   ActionFunctionArgs,
   LinksFunction,
@@ -58,6 +64,10 @@ import {
   NO_NEXT_RESERVATIONS,
 } from "~/modules/booking/next-reservations.server";
 import { readBookingRequestVersion } from "~/modules/booking/request-version.server";
+import {
+  REVERTED_NOTICE_MAX_AGE_SECONDS,
+  revertedOutOfSightNotice,
+} from "~/modules/booking/revert-to-draft-notice";
 import {
   assertBookingDeleteConfirmed,
   archiveBooking,
@@ -158,6 +168,7 @@ import {
   isZodValidationError,
   makeShelfError,
 } from "~/utils/error";
+import { serializeFlashNoticeCookie } from "~/utils/flash-notice";
 import {
   payload,
   error,
@@ -2494,6 +2505,11 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
          * A draft is visible only to its creator, so reverting someone else's
          * booking takes it out of the caller's sight. Reloading this page would
          * then refuse them; send them to the bookings list and say why.
+         *
+         * The reason rides in the flash-notice cookie, not the live toast: the
+         * caller cannot reopen the draft to find out what happened, so the
+         * explanation must not depend on the notification stream being up. The
+         * layout reads that cookie when it mounts, hence a document redirect.
          */
         if (
           revertToDraftHidesBooking({
@@ -2502,15 +2518,20 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
             userId,
           })
         ) {
-          sendNotification({
-            title: "Booking reverted",
-            message:
-              "The booking is back in draft. Only the person who created it can see a draft, so it is no longer in your list.",
-            icon: { name: "success", variant: "success" },
-            senderId: userId,
+          return redirectDocument("/bookings", {
+            headers: [
+              ...headers,
+              setCookie(
+                serializeFlashNoticeCookie(
+                  revertedOutOfSightNotice({ userId, organizationId }),
+                  {
+                    secure: process.env.NODE_ENV === "production",
+                    maxAgeSeconds: REVERTED_NOTICE_MAX_AGE_SECONDS,
+                  }
+                )
+              ),
+            ],
           });
-
-          return redirect("/bookings", { headers });
         }
 
         sendNotification({

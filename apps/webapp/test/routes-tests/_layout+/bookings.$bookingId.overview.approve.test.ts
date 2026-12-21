@@ -15,6 +15,7 @@ import { OrganizationRoles } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { permissionContext } from "@helpers/role-access";
 import { ShelfError } from "~/utils/error";
+import { FLASH_NOTICE_COOKIE, readFlashNotice } from "~/utils/flash-notice";
 import type {
   PermissionAction,
   PermissionEntity,
@@ -79,9 +80,11 @@ vi.mock("~/modules/user/service.server", () => ({
     displayName: null,
   }),
 }));
-// why: the action toasts its outcome; the toast itself is not under test.
+// why: the action toasts its outcome over the live stream; the test only
+// checks whether it was used.
+const sendNotificationMock = vi.hoisted(() => vi.fn());
 vi.mock("~/utils/emitter/send-notification.server", () => ({
-  sendNotification: vi.fn(),
+  sendNotification: sendNotificationMock,
 }));
 // why: the action sets the workspace cookie on its response; no real cookie.
 vi.mock("~/modules/organization/context.server", () => ({
@@ -261,6 +264,29 @@ describe("booking page revert-to-draft intent: a draft only its creator sees", (
     expect(response.status).toBe(302);
     expect(response.headers.get("Location")).toBe("/bookings");
     expect(revertBookingToDraftMock).toHaveBeenCalledOnce();
+  });
+
+  it("carries the reason to the bookings list in the redirect, not in a live toast", async () => {
+    actAs([OrganizationRoles.OWNER]);
+
+    const response = await post({ intent: "revert-to-draft" });
+
+    // A document load, so the layout mounts and reads the notice cookie once.
+    expect(response.headers.get("X-Remix-Reload-Document")).toBe("true");
+    const notice = readFlashNotice(
+      response.headers
+        .getSetCookie()
+        .find((cookie) => cookie.startsWith(`${FLASH_NOTICE_COOKIE}=`))
+        ?.split(";")[0]
+    );
+    expect(notice).toMatchObject({
+      title: "Booking reverted to draft",
+      userId: CALLER,
+      organizationId: "org-1",
+    });
+    expect(notice?.message).toContain("Only the person who created a draft");
+    // The live stream may be down; the explanation must not depend on it.
+    expect(sendNotificationMock).not.toHaveBeenCalled();
   });
 
   it("keeps an owner who reverts their own booking on the page", async () => {
