@@ -830,6 +830,8 @@ describe("manage-assets route validation", () => {
           bookings: expect.objectContaining({ writeAll: true }),
         }),
         organizationId: "org123",
+        // An item left unticked must not leave while it is out.
+        refuseOutSlices: true,
       });
     });
 
@@ -865,13 +867,14 @@ describe("manage-assets route validation", () => {
       expect(JSON.stringify(response.data)).toContain(
         '\\"ZZ Camera\\" is checked out on this booking'
       );
-      // Only the standalone slices of the unticked assets are read.
+      // The slices the save would delete are read.
       expect(db.bookingAsset.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: expect.objectContaining({
             bookingId: "booking123",
             booking: { organizationId: "org123" },
-            OR: [{ assetId: { in: ["asset2"] }, assetKitId: null }],
+            // Every slice of the asset: the save removes kit-driven ones too.
+            OR: [{ assetId: { in: ["asset2"] } }],
           }),
         })
       );

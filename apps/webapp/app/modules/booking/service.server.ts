@@ -339,6 +339,7 @@ import type {
   NotificationRecipient,
 } from "./notification-recipients.server";
 import { nextOverdueReminderAt } from "./overdue-reminder";
+import { assertNoOutSlice } from "./picker-removal-guard.server";
 import {
   sendBookingPushToCustodian,
   sendBookingPushToReplacedCustodian,
@@ -349,7 +350,10 @@ import {
   requestGrowthRefusal,
 } from "./request-change.server";
 import { readBookingRequestVersion } from "./request-version.server";
-import { assetIdsWithDepartedSlice } from "./slice-attribution";
+import {
+  keepCheckinRecordsOfCurrentSlices,
+  keepCheckoutRecordsOfCurrentSlices,
+} from "./slice-attribution";
 import { resolveSliceKitIds } from "./slice-kit-attribution";
 import {
   isSliceOutByMarker,
@@ -12744,20 +12748,7 @@ export async function partialCheckoutBooking({
       bookingId: id,
       organizationId,
     });
-    // A session names an asset, not a slice, and outlives the slice it sent
-    // out: an asset removed from the booking and added back has a slice that
-    // never left. Only an asset with a departed slice here keeps its records.
-    const departedAssetIds = assetIdsWithDepartedSlice(
-      bookingFound.bookingAssets.map((ba) => ({
-        assetId: ba.asset.id,
-        checkedOutAt: ba.checkedOutAt,
-      }))
-    );
-    const recordedAssetIdSet = new Set(
-      alreadyCheckedOutAssetIds.filter((assetId) =>
-        departedAssetIds.has(assetId)
-      )
-    );
+    const recordedAssetIdSet = new Set(alreadyCheckedOutAssetIds);
     // An asset is out on THIS booking when its sessions say so or every one of
     // its slices here carries the checkout marker, which the all-at-once
     // checkout stamps without writing a session. Never `Asset.status`: it is
@@ -18650,6 +18641,7 @@ export async function removeAssets({
   kits = [],
   assets = [],
   standaloneAssetIds,
+  refuseOutSlices = false,
   organizationId,
 }: {
   booking: Pick<Booking, "id"> & {
@@ -18690,6 +18682,14 @@ export async function removeAssets({
    * remove endpoint) should pass it.
    */
   standaloneAssetIds?: Asset["id"][];
+  /**
+   * Refuse the whole removal, under the booking lock, when a slice it would
+   * delete is checked out on the booking. The booking pickers pass it: an
+   * item left unticked there must not leave while it is out. The explicit
+   * Remove on the booking page leaves it off, as taking an item that is out
+   * off a booking is a correction it offers on purpose.
+   */
+  refuseOutSlices?: boolean;
   organizationId: Booking["organizationId"];
 }) {
   try {
@@ -18967,9 +18967,14 @@ export async function removeAssets({
           quantity: true,
           bookingModelRequestId: true,
           sourceAllocation: true,
-          asset: { select: { type: true } },
+          checkedOutAt: true,
+          checkedInAt: true,
+          asset: { select: { type: true, title: true } },
         },
       });
+      if (refuseOutSlices) {
+        assertNoOutSlice(rowsBeingDeleted, { bookingId: id, assetIds, kitIds });
+      }
       for (const row of rowsBeingDeleted) {
         removedQtyByAssetId.set(
           row.assetId,
@@ -25017,14 +25022,22 @@ export async function keepFullyCheckedInAssetIdsByBooking(
 export async function getPartiallyCheckedInAssetIds(
   bookingId: string
 ): Promise<string[]> {
-  const partialCheckins = await db.partialBookingCheckin.findMany({
-    where: { bookingId },
-    select: { assetIds: true },
-  });
+  const details = await getPartialCheckinDetails(bookingId);
+  return keepFullyCheckedInAssetIds(db, bookingId, Object.keys(details));
+}
 
-  // Flatten all asset ID arrays and get unique values
-  const allAssetIds = partialCheckins.flatMap((pc) => pc.assetIds);
-  return keepFullyCheckedInAssetIds(db, bookingId, [...new Set(allAssetIds)]);
+/**
+ * The departure markers of every slice of a booking, which decide which of
+ * its session records still describe a slice on it (see
+ * `keepCheckoutRecordsOfCurrentSlices` and `keepCheckinRecordsOfCurrentSlices`).
+ *
+ * @param bookingId - The booking, already scoped to the caller's workspace
+ */
+function readSliceDepartures(bookingId: string) {
+  return db.bookingAsset.findMany({
+    where: { bookingId },
+    select: { assetId: true, checkedOutAt: true, checkedOutById: true },
+  });
 }
 
 /**
@@ -25081,7 +25094,13 @@ export async function getPartialCheckinDetails(bookingId: string) {
     });
   });
 
-  return assetCheckinRecord;
+  // Sessions outlive the slices they describe: drop the records of an asset
+  // removed from the booking and added back since.
+  if (partialCheckins.length === 0) return assetCheckinRecord;
+  return keepCheckinRecordsOfCurrentSlices(
+    await readSliceDepartures(bookingId),
+    assetCheckinRecord
+  );
 }
 
 /**
@@ -25254,7 +25273,14 @@ export async function getPartiallyCheckedOutAssetIds({
 
   // Flatten all asset ID arrays and get unique values
   const allAssetIds = partialCheckouts.flatMap((pc) => pc.assetIds);
-  return [...new Set(allAssetIds)];
+  if (allAssetIds.length === 0) return [];
+  // Sessions outlive the slices they sent out: an asset removed from the
+  // booking and added back has a slice that never left.
+  const current = keepCheckoutRecordsOfCurrentSlices(
+    await readSliceDepartures(bookingId),
+    Object.fromEntries(allAssetIds.map((assetId) => [assetId, true]))
+  );
+  return Object.keys(current);
 }
 
 /**
@@ -25325,9 +25351,21 @@ export async function getDetailedPartialCheckoutData({
     });
   });
 
+  if (checkedOutAssetIds.length === 0) {
+    return { checkedOutAssetIds, partialCheckoutDetails: assetCheckoutRecord };
+  }
+  // Sessions outlive the slices they sent out: an asset removed from the
+  // booking and added back has a slice that never left, so its old records
+  // must not mark it checked out.
+  const partialCheckoutDetails = keepCheckoutRecordsOfCurrentSlices(
+    await readSliceDepartures(bookingId),
+    assetCheckoutRecord
+  );
   return {
-    checkedOutAssetIds,
-    partialCheckoutDetails: assetCheckoutRecord,
+    checkedOutAssetIds: checkedOutAssetIds.filter(
+      (assetId) => assetId in partialCheckoutDetails
+    ),
+    partialCheckoutDetails,
   };
 }
 

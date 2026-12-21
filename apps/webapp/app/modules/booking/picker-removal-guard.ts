@@ -15,14 +15,33 @@
  * @see {@link file://./../../routes/_layout+/bookings.$bookingId.overview.manage-assets.tsx}
  * @see {@link file://./../../routes/_layout+/bookings.$bookingId.overview.manage-kits.tsx}
  */
-import { isSliceOutByMarker } from "./slice-return";
+
+/** A slice's two markers, as dates on the server or ISO strings on the client. */
+export type SliceMarkerDates = {
+  checkedOutAt: Date | string | null;
+  checkedInAt: Date | string | null;
+};
 
 /** A booked slice the picker would remove, with the title it is shown by. */
-export type PickerRemovalSlice = {
-  checkedOutAt: Date | null;
-  checkedInAt: Date | null;
+export type PickerRemovalSlice = SliceMarkerDates & {
   asset: { title: string };
 };
+
+/**
+ * Whether a slice is out on its booking by its own markers: it left and has
+ * not come back since. The same rule as `isSliceOutByMarker`, for markers the
+ * client receives as strings.
+ *
+ * @param slice - The slice's markers
+ */
+export function isSliceOutOnBooking(slice: SliceMarkerDates): boolean {
+  if (!slice.checkedOutAt) return false;
+  return (
+    !slice.checkedInAt ||
+    new Date(slice.checkedInAt).getTime() <
+      new Date(slice.checkedOutAt).getTime()
+  );
+}
 
 /** How many titles the refusal names before it counts the rest. */
 const NAMED_TITLES = 3;
@@ -31,7 +50,7 @@ const NAMED_TITLES = 3;
  * Why the picker may not remove these slices, or `null` when it may.
  *
  * A slice blocks when it is out by its own markers
- * ({@link isSliceOutByMarker}): it left and has not come back since. Session
+ * ({@link isSliceOutOnBooking}): it left and has not come back since. Session
  * records are not read here: they name assets, and an asset removed and added
  * again would carry its old trip onto a slice that never left.
  *
@@ -43,7 +62,7 @@ export function describePickerRemovalBlock(
 ): string | null {
   const titles = [
     ...new Set(
-      slices.filter(isSliceOutByMarker).map((slice) => slice.asset.title)
+      slices.filter(isSliceOutOnBooking).map((slice) => slice.asset.title)
     ),
   ];
   if (titles.length === 0) return null;

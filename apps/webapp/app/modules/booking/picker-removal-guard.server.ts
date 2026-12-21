@@ -4,23 +4,55 @@
  * Reads the slices a booking picker's save would delete and refuses the save
  * when any of them is checked out on the booking.
  *
+ * The pickers call it before their first write, so a refused save adds
+ * nothing either. `removeAssets` applies the same rule again under the booking
+ * lock (`refuseOutSlices`), so a check-out that lands between this read and
+ * the delete is refused too.
+ *
  * @see {@link file://./picker-removal-guard.ts} the rule and its message
  */
 import { db } from "~/database/db.server";
+import type { AdditionalData } from "~/utils/error";
 import { ShelfError } from "~/utils/error";
+import type { PickerRemovalSlice } from "./picker-removal-guard";
 import { describePickerRemovalBlock } from "./picker-removal-guard";
+
+/**
+ * Throws a 400 naming the slices that are out, when any is.
+ *
+ * @param slices - The slices a save would delete
+ * @param additionalData - Context for the error
+ * @throws {ShelfError} 400 naming the checked-out items
+ */
+export function assertNoOutSlice(
+  slices: PickerRemovalSlice[],
+  additionalData: AdditionalData
+): void {
+  const message = describePickerRemovalBlock(slices);
+  if (message) {
+    throw new ShelfError({
+      cause: null,
+      status: 400,
+      label: "Booking",
+      message,
+      additionalData,
+      shouldBeCaptured: false,
+    });
+  }
+}
 
 /**
  * Throws when the picker's save would remove a slice that is out.
  *
- * Manage assets removes standalone slices (`assetKitId` null) of
- * `assetIds`; Manage kits removes the slices booked under `kitIds`. Pass the
- * set the route is about to hand to `removeAssets`.
+ * Reads the rows `removeAssets` deletes for each picker. Manage assets passes
+ * `assetIds` with no kit, so every slice of those assets on the booking goes,
+ * kit-driven ones included. Manage kits passes `kitIds`, so the slices booked
+ * through the kits' current memberships (`assetKitId`) go.
  *
  * @param args.bookingId - The booking being saved
- * @param args.organizationId - The caller's workspace; slices outside it are not read
- * @param args.assetIds - Assets whose standalone slice the save removes
- * @param args.kitIds - Kits whose slices the save removes
+ * @param args.organizationId - The caller's workspace; rows outside it are not read
+ * @param args.assetIds - Assets the save removes, every slice of each
+ * @param args.kitIds - Kits the save removes
  * @throws {ShelfError} 400 naming the checked-out items
  */
 export async function assertPickerRemovalKeepsOutSlices({
@@ -36,15 +68,26 @@ export async function assertPickerRemovalKeepsOutSlices({
 }): Promise<void> {
   if (assetIds.length === 0 && kitIds.length === 0) return;
 
+  const kitMembershipIds =
+    kitIds.length > 0
+      ? (
+          await db.assetKit.findMany({
+            where: { kitId: { in: kitIds }, organizationId },
+            select: { id: true },
+          })
+        ).map((membership) => membership.id)
+      : [];
+  if (assetIds.length === 0 && kitMembershipIds.length === 0) return;
+
   const slices = await db.bookingAsset.findMany({
     where: {
       bookingId,
       booking: { organizationId },
       OR: [
-        ...(assetIds.length > 0
-          ? [{ assetId: { in: assetIds }, assetKitId: null }]
+        ...(assetIds.length > 0 ? [{ assetId: { in: assetIds } }] : []),
+        ...(kitMembershipIds.length > 0
+          ? [{ assetKitId: { in: kitMembershipIds } }]
           : []),
-        ...(kitIds.length > 0 ? [{ sourceKitId: { in: kitIds } }] : []),
       ],
     },
     select: {
@@ -54,15 +97,5 @@ export async function assertPickerRemovalKeepsOutSlices({
     },
   });
 
-  const message = describePickerRemovalBlock(slices);
-  if (message) {
-    throw new ShelfError({
-      cause: null,
-      status: 400,
-      label: "Booking",
-      message,
-      additionalData: { bookingId, assetIds, kitIds },
-      shouldBeCaptured: false,
-    });
-  }
+  assertNoOutSlice(slices, { bookingId, assetIds, kitIds });
 }

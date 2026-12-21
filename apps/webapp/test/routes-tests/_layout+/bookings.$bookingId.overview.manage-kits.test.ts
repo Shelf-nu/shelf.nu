@@ -33,12 +33,21 @@ vi.mock("~/database/db.server", () => ({
     kit: {
       findMany: vi.fn(),
     },
+    // why: the removal guard reads the removed kits' memberships and the
+    // slices booked through them. Nothing is out unless a case stages it.
+    assetKit: {
+      findMany: vi.fn().mockResolvedValue([]),
+    },
+    bookingAsset: {
+      findMany: vi.fn().mockResolvedValue([]),
+    },
   },
 }));
 
 vi.mock("~/modules/booking/service.server", () => ({
   getPartialCheckinDetails: vi.fn(),
   updateBookingAssets: vi.fn(),
+  removeAssets: vi.fn(),
   createKitBookingNote: vi.fn(),
   buildKitSlicesForBooking: vi.fn(),
   countArchivedKitMembers: vi.fn(),
@@ -227,6 +236,90 @@ describe("manage-kits route validation", () => {
     // why: a count query over `AssetKit`; no case here has archived members
     // unless it says so.
     vi.mocked(bookingService.countArchivedKitMembers).mockResolvedValue(0);
+  });
+
+  describe("removing a kit whose items are out", () => {
+    const removedKit = {
+      id: "kit-out",
+      name: "ZZ Out Kit",
+      status: KitStatus.CHECKED_OUT,
+      assetKits: [{ id: "ak-out", quantity: 1, asset: { id: "asset1" } }],
+    };
+
+    beforeEach(() => {
+      vi.mocked(httpServer.parseData).mockReturnValue({
+        kitIds: [],
+        removedKitIds: ["kit-out"],
+        redirectTo: null,
+      });
+      // why: the action reads the selected kits and then the removed ones by
+      // id; answer each read with the kits it names.
+      vi.mocked(db.kit.findMany).mockImplementation((async (args: any) =>
+        args?.where?.id?.in?.includes("kit-out") ? [removedKit] : []) as any);
+      vi.mocked(db.assetKit.findMany).mockResolvedValue([
+        { id: "ak-out" },
+      ] as any);
+    });
+
+    it("refuses before any write when a slice booked through the kit is out", async () => {
+      vi.mocked(db.bookingAsset.findMany).mockResolvedValue([
+        {
+          checkedOutAt: new Date("2026-12-21T07:27:00Z"),
+          checkedInAt: null,
+          asset: { title: "ZZ Kit Camera" },
+        },
+      ] as never);
+
+      const response = await action(
+        createActionArgs({
+          context: mockContext,
+          request: mockRequest,
+          params: mockParams,
+        })
+      );
+
+      assertIsDataWithResponseInit(response);
+      expect(response.init?.status).toBe(400);
+      expect(JSON.stringify(response.data)).toContain(
+        "is checked out on this booking"
+      );
+      // The slices of the kit's current memberships are the ones read.
+      expect(db.bookingAsset.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            bookingId: "booking123",
+            OR: [{ assetKitId: { in: ["ak-out"] } }],
+          }),
+        })
+      );
+      expect(bookingService.removeAssets).not.toHaveBeenCalled();
+      expect(bookingService.updateBookingAssets).not.toHaveBeenCalled();
+    });
+
+    it("removes the kit when its items came back, refusing out slices under the lock too", async () => {
+      vi.mocked(db.bookingAsset.findMany).mockResolvedValue([
+        {
+          checkedOutAt: new Date("2026-12-21T07:27:00Z"),
+          checkedInAt: new Date("2026-12-21T09:00:00Z"),
+          asset: { title: "ZZ Kit Camera" },
+        },
+      ] as never);
+
+      await action(
+        createActionArgs({
+          context: mockContext,
+          request: mockRequest,
+          params: mockParams,
+        })
+      );
+
+      expect(bookingService.removeAssets).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kitIds: ["kit-out"],
+          refuseOutSlices: true,
+        })
+      );
+    });
   });
 
   describe("archived kit members", () => {

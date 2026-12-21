@@ -97,6 +97,7 @@ import { getPrimaryLocation, isQuantityTracked } from "~/modules/asset/utils";
 import { resolveDisplayCode } from "~/modules/barcode/display";
 import { sendBookingUpdatedEmail } from "~/modules/booking/email-helpers";
 import { buildAddToActiveBookingBlockerWhere } from "~/modules/booking/helpers";
+import { isSliceOutOnBooking } from "~/modules/booking/picker-removal-guard";
 import { assertPickerRemovalKeepsOutSlices } from "~/modules/booking/picker-removal-guard.server";
 import {
   getBooking,
@@ -1337,6 +1338,8 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         access,
         organizationId,
         assets: removedAssets,
+        // A slice that is out stays: unticking it here is not a removal.
+        refuseOutSlices: true,
       });
     }
 
@@ -1492,6 +1495,35 @@ export default function AddAssetsToNewBooking() {
     () => booking.bookingAssets.map((ba) => ba.asset),
     [booking.bookingAssets]
   );
+
+  /**
+   * Attached items that are checked out on this booking. They stay ticked:
+   * unticking one here would take it off the booking while it is out. A row
+   * click cannot untick them, and a bulk clear (the header checkbox or the
+   * "N selected" clear) puts them back. Checking an item in, or Remove on the
+   * booking page, is how it leaves; the server refuses the rest.
+   */
+  const outAssets = useMemo(
+    () =>
+      booking.bookingAssets
+        .filter((ba) => isSliceOutOnBooking(ba))
+        .map((ba) => ba.asset),
+    [booking.bookingAssets]
+  );
+  const outAssetIds = useMemo(
+    () => new Set(outAssets.map((asset) => asset.id)),
+    [outAssets]
+  );
+  const setSelectedItems = useSetAtom(selectedBulkItemsAtom);
+  useEffect(() => {
+    // Decided on the atom's current value, not this render's copy: the first
+    // render reads the selection before the seed below fills it.
+    setSelectedItems((prev) => {
+      const selectedIds = new Set(prev.map((item) => item.id));
+      const unticked = outAssets.filter((asset) => !selectedIds.has(asset.id));
+      return unticked.length > 0 ? [...prev, ...unticked] : prev;
+    });
+  }, [outAssets, selectedBulkItems, setSelectedItems]);
 
   const removedAssets = useMemo(
     () =>
@@ -1807,6 +1839,11 @@ export default function AddAssetsToNewBooking() {
             const isCurrentlySelected = selectedBulkItems.some(
               (item) => item.id === asset.id
             );
+
+            /** An item that is out stays on the booking: see `outAssets`. */
+            if (isCurrentlySelected && outAssetIds.has(asset.id)) {
+              return;
+            }
 
             if (isCurrentlySelected) {
               /** Clean up quantity state when a QUANTITY_TRACKED asset is deselected */

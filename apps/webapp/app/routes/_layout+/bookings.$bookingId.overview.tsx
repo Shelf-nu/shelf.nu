@@ -82,10 +82,6 @@ import {
   updateBookingNotificationRecipients,
 } from "~/modules/booking/service.server";
 import { shapeBookingAssets } from "~/modules/booking/shape-booking-assets";
-import {
-  assetIdsWithDepartedSlice,
-  keepSessionRecordsOfDepartedAssets,
-} from "~/modules/booking/slice-attribution";
 import { getBookingSliceAttribution } from "~/modules/booking/slice-attribution.server";
 import {
   getSliceSourceSummaries,
@@ -419,43 +415,28 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       "ARCHIVED",
     ].includes(booking.status);
 
-    const [checkinRecords, checkoutRecords, sliceAttribution] =
-      await Promise.all([
-        // Fetch partial check-in data if there are already partial check-ins OR
-        // if the booking could have them
-        hasAvailableAssets || canHavePartialCheckins
-          ? getDetailedPartialCheckinData(booking.id)
-          : { checkedInAssetIds: [] as string[], partialCheckinDetails: {} },
-        hasCheckedOutAssets || canHavePartialCheckouts
-          ? getDetailedPartialCheckoutData({
-              bookingId: booking.id,
-              organizationId,
-            })
-          : { checkedOutAssetIds: [] as string[], partialCheckoutDetails: {} },
-        // Who checked each row out and in, and when, from the slice markers
-        // that every check-out and check-in path writes. Feeds the "Checked out
-        // on/by" and "Checked in on/by" cells; the session details above remain
-        // their fallback for slices the markers do not answer for.
-        getBookingSliceAttribution({ bookingId: booking.id, organizationId }),
-      ]);
-
-    // The session records name assets and outlive the slices they describe.
-    // An asset removed from this booking and added back has a slice that never
-    // left, so its old records must not mark it checked out or returned: that
-    // would fill its "Checked out on" cell and refuse its check-out.
-    const departedAssetIds = assetIdsWithDepartedSlice(booking.bookingAssets);
-    const { assetIds: checkedInAssetIds, details: partialCheckinDetails } =
-      keepSessionRecordsOfDepartedAssets({
-        departed: departedAssetIds,
-        assetIds: checkinRecords.checkedInAssetIds,
-        details: checkinRecords.partialCheckinDetails,
-      });
-    const { assetIds: checkedOutAssetIds, details: partialCheckoutDetails } =
-      keepSessionRecordsOfDepartedAssets({
-        departed: departedAssetIds,
-        assetIds: checkoutRecords.checkedOutAssetIds,
-        details: checkoutRecords.partialCheckoutDetails,
-      });
+    const [
+      { checkedInAssetIds, partialCheckinDetails },
+      { checkedOutAssetIds, partialCheckoutDetails },
+      sliceAttribution,
+    ] = await Promise.all([
+      // Fetch partial check-in data if there are already partial check-ins OR
+      // if the booking could have them
+      hasAvailableAssets || canHavePartialCheckins
+        ? getDetailedPartialCheckinData(booking.id)
+        : { checkedInAssetIds: [] as string[], partialCheckinDetails: {} },
+      hasCheckedOutAssets || canHavePartialCheckouts
+        ? getDetailedPartialCheckoutData({
+            bookingId: booking.id,
+            organizationId,
+          })
+        : { checkedOutAssetIds: [] as string[], partialCheckoutDetails: {} },
+      // Who checked each row out and in, and when, from the slice markers
+      // that every check-out and check-in path writes. Feeds the "Checked out
+      // on/by" and "Checked in on/by" cells; the session details above remain
+      // their fallback for slices the markers do not answer for.
+      getBookingSliceAttribution({ bookingId: booking.id, organizationId }),
+    ]);
 
     // `booking` already has full asset+kit light data via the BookingAsset pivot.
     // Derive all asset IDs and all (current-booking) kit IDs from the

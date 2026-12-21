@@ -5,9 +5,9 @@
  */
 import { describe, expect, it } from "vitest";
 import {
-  assetIdsWithDepartedSlice,
   buildSliceAttribution,
-  keepSessionRecordsOfDepartedAssets,
+  keepCheckinRecordsOfCurrentSlices,
+  keepCheckoutRecordsOfCurrentSlices,
   hasCheckedInSlice,
   hasCheckedOutSlice,
   resolveSliceRowAttribution,
@@ -390,14 +390,50 @@ describe("session records of an asset removed and added back", () => {
     expect(attribution.slices["ba-untouched"]).toBeUndefined();
   });
 
-  it("keeps session records only for assets with a departed slice", () => {
-    const departed = assetIdsWithDepartedSlice([untouchedSlice, outSlice]);
+  it("keeps check-out records only for assets with a departed slice", () => {
     expect(
-      keepSessionRecordsOfDepartedAssets({
-        departed,
-        assetIds: ["asset-light", "asset-tripod"],
-        details: { "asset-light": 1, "asset-tripod": 2 },
+      keepCheckoutRecordsOfCurrentSlices([untouchedSlice, outSlice], {
+        "asset-light": 1,
+        "asset-tripod": 2,
       })
-    ).toEqual({ assetIds: ["asset-tripod"], details: { "asset-tripod": 2 } });
+    ).toEqual({ "asset-tripod": 2 });
+  });
+
+  it("drops a check-in older than the asset's recorded departure, keeps a later one", () => {
+    const leftAgain = { ...outSlice, checkedOutAt: inAt };
+    const earlier = { checkinDate: outAt };
+    const later = { checkinDate: new Date(inAt.getTime() + 60_000) };
+
+    expect(
+      keepCheckinRecordsOfCurrentSlices([leftAgain], {
+        "asset-tripod": earlier,
+      })
+    ).toEqual({});
+    expect(
+      keepCheckinRecordsOfCurrentSlices([leftAgain], { "asset-tripod": later })
+    ).toEqual({ "asset-tripod": later });
+  });
+
+  it("keeps a check-in when the departure is a placeholder that names no one", () => {
+    const placeholder = {
+      ...outSlice,
+      checkedOutAt: inAt,
+      checkedOutById: null,
+    };
+    const record = { checkinDate: outAt };
+
+    expect(
+      keepCheckinRecordsOfCurrentSlices([placeholder], {
+        "asset-tripod": record,
+      })
+    ).toEqual({ "asset-tripod": record });
+  });
+
+  it("drops a check-in of an asset whose current slice never left", () => {
+    expect(
+      keepCheckinRecordsOfCurrentSlices([untouchedSlice], {
+        "asset-light": { checkinDate: outAt },
+      })
+    ).toEqual({});
   });
 });
