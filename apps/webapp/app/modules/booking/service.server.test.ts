@@ -21412,7 +21412,11 @@ describe("checkinBooking — qty-tracked auto-default", () => {
       | ((args: unknown) => Promise<unknown>)
       | undefined;
     // why: the completion check reads every slice of the booking by
-    // `bookingId` alone; the other reads keep the answers they had.
+    // `bookingId` alone; the other reads keep the answers they had. The branch
+    // below mirrors the `outstandingBookingAssets` read in
+    // `partialCheckinBooking` (`where: { bookingId: id }`, no other filter).
+    // Keep the two in step: a filter added there needs matching here, or this
+    // answer is never served and the batch reads as completing the booking.
     findMany.mockImplementation(
       (args: { where?: { bookingId?: unknown; assetId?: unknown } }) => {
         if (
