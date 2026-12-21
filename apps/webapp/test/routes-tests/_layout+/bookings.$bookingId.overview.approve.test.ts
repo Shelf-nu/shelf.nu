@@ -289,6 +289,17 @@ describe("booking page revert-to-draft intent: a draft only its creator sees", (
     expect(sendNotificationMock).not.toHaveBeenCalled();
   });
 
+  it("leaves the selected workspace alone on that redirect", async () => {
+    actAs([OrganizationRoles.OWNER]);
+
+    const response = await post({ intent: "revert-to-draft" });
+
+    // A late redirect must not undo a workspace picked in another tab since.
+    const cookies = response.headers.getSetCookie();
+    expect(cookies).toHaveLength(1);
+    expect(cookies[0]).toMatch(new RegExp(`^${FLASH_NOTICE_COOKIE}=`));
+  });
+
   it("keeps an owner who reverts their own booking on the page", async () => {
     actAs([OrganizationRoles.OWNER]);
     findBookingMock.mockResolvedValue({

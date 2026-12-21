@@ -2518,9 +2518,10 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
             userId,
           })
         ) {
+          // Only the notice cookie: re-sending the selected workspace here
+          // could undo a workspace switch made in another tab meanwhile.
           return redirectDocument("/bookings", {
             headers: [
-              ...headers,
               setCookie(
                 serializeFlashNoticeCookie(
                   revertedOutOfSightNotice({ userId, organizationId }),
