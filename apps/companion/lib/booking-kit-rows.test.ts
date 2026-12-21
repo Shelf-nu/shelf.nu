@@ -1606,6 +1606,19 @@ test("a reload drops a whole kit once one of its members is out of service", () 
   assert.deepEqual([...kept], ["a1"]);
 });
 
+test("a check-in reload drops a picked row that is already back", () => {
+  const kept = keepSelectableSelection(
+    new Set(["a1", "a2"]),
+    [
+      asset({ id: "a1", status: "CHECKED_OUT" }),
+      asset({ id: "a2", status: "CHECKED_OUT" }),
+    ],
+    "checkin",
+    ["a2"]
+  );
+  assert.deepEqual([...kept], ["a1"]);
+});
+
 test("a reload that leaves selection mode keeps nothing", () => {
   assert.equal(
     keepSelectableSelection(new Set(["a1"]), [asset({ id: "a1" })], null, [])
