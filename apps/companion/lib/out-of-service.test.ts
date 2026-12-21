@@ -861,6 +861,18 @@ describe("fullCheckoutButton", () => {
     assert.equal(fullCheckoutButton({ ...base, canCheckout: false }), "hidden");
   });
 
+  test("a booking the server lets go out shows blocked when an out-of-service reason is set, even for a caller the phone's own gate would not offer it", () => {
+    assert.equal(
+      fullCheckoutButton({
+        ...base,
+        canCheckout: true,
+        mayCheckOut: false,
+        outOfServiceReason: "x",
+      }),
+      "blocked"
+    );
+  });
+
   test("only a RESERVED booking offers it", () => {
     assert.equal(fullCheckoutButton({ ...base, status: "ONGOING" }), "hidden");
   });
