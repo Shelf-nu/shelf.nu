@@ -27,18 +27,17 @@
  * scanned one; the requirement exists so a person handles every item that
  * leaves.
  *
- * The scanned-only flow runs two transactions. If the check-out step fails, the
- * units stay assigned but not out, the state Manage assets leaves, and the
- * operator finishes with "Scan to check out" or submits the same scan again:
- * units already on the booking are not assigned twice. A scan naming an
- * out-of-service unit, or a kit holding one, is refused before the first of
- * the two, so it never leaves the scan half done.
+ * The scanned-only flow assigns, claims and checks out in one transaction, so
+ * a scan the check-out refuses assigns nothing and stamps no reservation. A
+ * scan naming an out-of-service unit, or a kit holding one, is refused before
+ * that transaction opens.
  *
  * @see {@link file://./service.server.ts}
  * @see {@link file://./../booking-settings/explicit-checkout.ts}
  */
 import { AssetType, BookingStatus, type Booking } from "@prisma/client";
 import { db } from "~/database/db.server";
+import { LONG_TRANSACTION_OPTIONS } from "~/database/transaction-options.server";
 import { departureStart, earlyDepartureGap } from "~/modules/booking/helpers";
 import { assertScannedUnitsAreNotKitMembers } from "~/modules/booking/kit-member-scan-guard.server";
 import { assertBookingStartIsInService } from "~/modules/booking/out-of-service-guard.server";
@@ -152,6 +151,16 @@ export async function fulfilAndCheckOut({
 
 /** The booking's status and window, as {@link readBookingStatus} reads them. */
 type BookingWindowRow = Pick<Booking, "status" | "from" | "to">;
+
+/**
+ * Options for scan to check out's one transaction. It holds the assign (a
+ * 15 s body on its own) and the partial check-out (another 15 s), and waits
+ * for a pooled connection as long as other long writes do.
+ */
+const SCAN_CHECKOUT_TX_OPTIONS = {
+  maxWait: LONG_TRANSACTION_OPTIONS.maxWait,
+  timeout: 30_000,
+};
 
 /**
  * Answers the expired-reservation gate before anything is written, so a scan
@@ -342,10 +351,9 @@ async function checkOutScannedUnits(
     bookingId,
   });
 
-  // A refused check-out leaves the scanned units assigned, and the booking
-  // allows one standalone row per asset, so a retry of the same scan assigns
-  // only the units not already on the booking. The check-out below still
-  // takes every scanned id.
+  // The booking allows one standalone row per asset, so a scan assigns only
+  // the units not already on the booking. The check-out below still takes
+  // every scanned id.
   const alreadyOnBooking = await db.bookingAsset.findMany({
     where: {
       bookingId,
@@ -390,191 +398,206 @@ async function checkOutScannedUnits(
     (id) => !alreadyAssignedIds.has(id)
   );
 
-  if (assetIdsToAssign.length > 0 || scannedKits.newSlices.length > 0) {
-    await addScannedAssetsToBooking({
-      assetIds: assetIdsToAssign,
-      kitIds,
-      kitSlices: scannedKits.newSlices,
-      bookingId,
-      organizationId,
-      userId,
-      // The route authorized this flow under the check-out rule, which lets a
-      // caller fulfil a RESERVED booking; the add-items rule would refuse it.
-      access: null,
-      // The write rule still runs under the lock, for the member checking out.
-      actorAccess: args.access,
-      // A scanned extra that asks for more than was approved is refused here,
-      // with the add rolled back, rather than left as a pending request.
-      atCheckout: true,
-      // Before the start the units leave now, so the add judges them from
-      // now, as the check-out below does. A unit held elsewhere until the
-      // start is refused here, before anything is assigned.
-      departureFrom: earlyDepartureGap(
-        booking.from,
-        departureStart(booking.from)
-      )?.from,
-      // The whole scan leaves with the check-out below, the units already
-      // on the booking included, so the add judges all of it before the
-      // start and assigns nothing the check-out would refuse.
-      departing: {
-        assetIds: scannedKits.looseAssetIds,
-        assetKitIds: scannedKits.assetKitIds,
-      },
-      hints: args.hints,
-      seesAllBookings: args.seesAllBookings,
-    });
-  }
-
   /**
-   * The scans that were NOT assigned above still get to answer a reservation.
-   *
-   * Their rows exist but may carry no stamp, which is what a unit added before
-   * the reservation existed looks like. `addScannedAssetsToBooking` stamps only
-   * the rows it inserts, and the branch above does not even run when the whole
-   * scan is already on the booking, so this is the only thing that reaches
-   * them. Assets whose row is already stamped, or which match nothing, are
-   * filtered out inside the claim.
-   *
-   * Its own transaction: the decrement and the stamp have to commit together,
-   * and the assign above manages its own.
-   *
-   * It opens on the booking row, which every path reaching the claim holds
-   * first: the scan-to-add path takes it in `lockBookingForStatusCheck` before
-   * locking any reservation row, so a claim that took `BookingAsset` first
-   * would invert that order and deadlock the two against each other. Booking
-   * outermost keeps the order the same everywhere, and rows for different
-   * bookings never overlap.
+   * The assign, the claim and the check-out run in one transaction: a
+   * refusal from any of them, the check-out's included, rolls back every
+   * write, so a scan that cannot go out assigns nothing and stamps no
+   * reservation. The work that must follow a commit (notes, reminders) is
+   * collected and run once it has committed.
    */
-  const assetIdsAlreadyOnBooking = scannedKits.looseAssetIds.filter((id) =>
-    alreadyAssignedIds.has(id)
-  );
-
-  if (assetIdsAlreadyOnBooking.length > 0) {
-    await db.$transaction(async (tx) => {
-      await lockBookingForStatusCheck(tx, bookingId, organizationId);
-      // The write rule, decided under the same lock.
-      await assertCanWriteBookingUnderLock(tx, {
+  const afterCommit: Array<() => Promise<unknown>> = [];
+  const result = await db.$transaction(async (tx) => {
+    if (assetIdsToAssign.length > 0 || scannedKits.newSlices.length > 0) {
+      const added = await addScannedAssetsToBooking({
+        assetIds: assetIdsToAssign,
+        kitIds,
+        kitSlices: scannedKits.newSlices,
         bookingId,
         organizationId,
         userId,
-        access: args.access,
+        // The route authorized this flow under the check-out rule, which lets a
+        // caller fulfil a RESERVED booking; the add-items rule would refuse it.
+        access: null,
+        // The write rule still runs under the lock, for the member checking out.
+        actorAccess: args.access,
+        // A scanned extra that asks for more than was approved is refused here,
+        // with the add rolled back, rather than left as a pending request.
+        atCheckout: true,
+        // Before the start the units leave now, so the add names a new unit
+        // held elsewhere before the start as soon as it is scanned.
+        departureFrom: earlyDepartureGap(
+          booking.from,
+          departureStart(booking.from)
+        )?.from,
+        hints: args.hints,
+        seesAllBookings: args.seesAllBookings,
+        tx,
       });
-      // The preflight ran before this transaction: a request that is pending
-      // again since (a requester's change cleared its approval) is refused
-      // under the lock, before the claim stamps or fulfils anything.
-      await assertRequestApprovedWithinTx(tx, {
-        bookingId,
-        organizationId,
-        actorUserId: userId,
-      });
-      await claimUnstampedBookingRows(
-        {
+      if ("afterCommit" in added && added.afterCommit) {
+        afterCommit.push(added.afterCommit);
+      }
+    }
+
+    /**
+     * The scans that were NOT assigned above still get to answer a reservation.
+     *
+     * Their rows exist but may carry no stamp, which is what a unit added before
+     * the reservation existed looks like. `addScannedAssetsToBooking` stamps only
+     * the rows it inserts, and the branch above does not even run when the whole
+     * scan is already on the booking, so this is the only thing that reaches
+     * them. Assets whose row is already stamped, or which match nothing, are
+     * filtered out inside the claim.
+     *
+     * In the same transaction as the assign and the check-out: the decrement
+     * and the stamp commit with them, or roll back with them.
+     *
+     * It opens on the booking row, which every path reaching the claim holds
+     * first: the scan-to-add path takes it in `lockBookingForStatusCheck` before
+     * locking any reservation row, so a claim that took `BookingAsset` first
+     * would invert that order and deadlock the two against each other. Booking
+     * outermost keeps the order the same everywhere, and rows for different
+     * bookings never overlap.
+     */
+    const assetIdsAlreadyOnBooking = scannedKits.looseAssetIds.filter((id) =>
+      alreadyAssignedIds.has(id)
+    );
+
+    if (assetIdsAlreadyOnBooking.length > 0) {
+      {
+        await lockBookingForStatusCheck(tx, bookingId, organizationId);
+        // The write rule, decided under the same lock.
+        await assertCanWriteBookingUnderLock(tx, {
           bookingId,
-          assetIds: assetIdsAlreadyOnBooking,
           organizationId,
           userId,
-        },
-        tx
-      );
-    });
-  }
-
-  /**
-   * What a scanned kit sends out, resolved to the rows it owns.
-   *
-   * A bare asset id claims that asset's WHOLE remaining quantity on the
-   * booking, summed across every slice it holds. For an INDIVIDUAL member that
-   * is exact — it has one row. For a QUANTITY_TRACKED member it is not: the
-   * same asset can sit in this kit, in another kit, and in the free pool at
-   * once, so an asset-wide claim sends out units the operator never scanned
-   * and stamps `checkedOutAt` on slices that never left.
-   *
-   * So QT members are named per slice instead, by `bookingAssetId` and the
-   * units that slice still owes. Read after the assign above, because a
-   * membership added by this very scan has no row before it.
-   * @see {@link file://./../../../../../.claude/rules/booking-checkout-is-recorded-per-slice.md}
-   */
-  const scannedKitRows =
-    scannedKits.assetKitIds.length > 0
-      ? await db.bookingAsset.findMany({
-          where: {
+          access: args.access,
+        });
+        // The preflight ran before this transaction: a request that is pending
+        // again since (a requester's change cleared its approval) is refused
+        // under the lock, before the claim stamps or fulfils anything.
+        await assertRequestApprovedWithinTx(tx, {
+          bookingId,
+          organizationId,
+          actorUserId: userId,
+        });
+        await claimUnstampedBookingRows(
+          {
             bookingId,
-            booking: { organizationId },
-            assetKitId: { in: scannedKits.assetKitIds },
+            assetIds: assetIdsAlreadyOnBooking,
+            organizationId,
+            userId,
           },
-          select: {
-            id: true,
-            assetId: true,
-            checkedInAt: true,
-            asset: { select: { type: true } },
-          },
-        })
-      : [];
-
-  const kitSliceCheckouts: CheckoutDispositionInput[] = [];
-  const individualKitMemberAssetIds: string[] = [];
-  for (const row of scannedKitRows) {
-    if (row.asset.type !== AssetType.QUANTITY_TRACKED) {
-      // A member already returned on this booking cannot go out again, and
-      // naming one refuses the WHOLE check-out — including the loose assets
-      // scanned alongside it. A kit holding one returned member and one still
-      // to go is ordinary on an ongoing booking, so the row is skipped rather
-      // than left to fail the batch.
-      if (row.checkedInAt) continue;
-      individualKitMemberAssetIds.push(row.assetId);
-      continue;
+          tx
+        );
+      }
     }
-    // Remaining, never booked: a slice already partly out would otherwise
-    // over-claim and trip the per-asset cap.
-    const sliceRemaining = await computeBookingAssetSliceRemainingToCheckOut(
-      db,
-      bookingId,
-      row.id
-    );
-    if (sliceRemaining > 0) {
-      kitSliceCheckouts.push({
-        assetId: row.assetId,
-        bookingAssetId: row.id,
-        quantity: sliceRemaining,
-      });
+
+    /**
+     * What a scanned kit sends out, resolved to the rows it owns.
+     *
+     * A bare asset id claims that asset's WHOLE remaining quantity on the
+     * booking, summed across every slice it holds. For an INDIVIDUAL member that
+     * is exact — it has one row. For a QUANTITY_TRACKED member it is not: the
+     * same asset can sit in this kit, in another kit, and in the free pool at
+     * once, so an asset-wide claim sends out units the operator never scanned
+     * and stamps `checkedOutAt` on slices that never left.
+     *
+     * So QT members are named per slice instead, by `bookingAssetId` and the
+     * units that slice still owes. Read after the assign above, because a
+     * membership added by this very scan has no row before it.
+     * @see {@link file://./../../../../../.claude/rules/booking-checkout-is-recorded-per-slice.md}
+     */
+    const scannedKitRows =
+      scannedKits.assetKitIds.length > 0
+        ? await tx.bookingAsset.findMany({
+            where: {
+              bookingId,
+              booking: { organizationId },
+              assetKitId: { in: scannedKits.assetKitIds },
+            },
+            select: {
+              id: true,
+              assetId: true,
+              checkedInAt: true,
+              asset: { select: { type: true } },
+            },
+          })
+        : [];
+
+    const kitSliceCheckouts: CheckoutDispositionInput[] = [];
+    const individualKitMemberAssetIds: string[] = [];
+    for (const row of scannedKitRows) {
+      if (row.asset.type !== AssetType.QUANTITY_TRACKED) {
+        // A member already returned on this booking cannot go out again, and
+        // naming one refuses the WHOLE check-out — including the loose assets
+        // scanned alongside it. A kit holding one returned member and one still
+        // to go is ordinary on an ongoing booking, so the row is skipped rather
+        // than left to fail the batch.
+        if (row.checkedInAt) continue;
+        individualKitMemberAssetIds.push(row.assetId);
+        continue;
+      }
+      // Remaining, never booked: a slice already partly out would otherwise
+      // over-claim and trip the per-asset cap.
+      const sliceRemaining = await computeBookingAssetSliceRemainingToCheckOut(
+        tx,
+        bookingId,
+        row.id
+      );
+      if (sliceRemaining > 0) {
+        kitSliceCheckouts.push({
+          assetId: row.assetId,
+          bookingAssetId: row.id,
+          quantity: sliceRemaining,
+        });
+      }
     }
-  }
 
-  /**
-   * The scans that may be named asset-wide.
-   *
-   * Built from `looseAssetIds`, never the raw scan: an asset named both loose
-   * and through a scanned kit is already covered above — by its slice if it is
-   * quantity-tracked, by `individualKitMemberAssetIds` if it is not. Naming it
-   * here as well would add a bare claim on top, and a bare claim takes the
-   * asset's whole remaining across every slice it holds, which is the
-   * over-checkout the per-slice dispositions exist to avoid.
-   *
-   * A quantity-tracked asset scanned both ways therefore sends out its kit
-   * slice and not its free-pool one. The kit slice owns the member, the same
-   * precedence the assign side applies; the free-pool units stay booked for a
-   * scan that names them alone.
-   *
-   * Deduped so an asset reachable twice is checked out once.
-   */
-  const assetIdsToCheckOut = [
-    ...new Set([...scannedKits.looseAssetIds, ...individualKitMemberAssetIds]),
-  ];
+    /**
+     * The scans that may be named asset-wide.
+     *
+     * Built from `looseAssetIds`, never the raw scan: an asset named both loose
+     * and through a scanned kit is already covered above — by its slice if it is
+     * quantity-tracked, by `individualKitMemberAssetIds` if it is not. Naming it
+     * here as well would add a bare claim on top, and a bare claim takes the
+     * asset's whole remaining across every slice it holds, which is the
+     * over-checkout the per-slice dispositions exist to avoid.
+     *
+     * A quantity-tracked asset scanned both ways therefore sends out its kit
+     * slice and not its free-pool one. The kit slice owns the member, the same
+     * precedence the assign side applies; the free-pool units stay booked for a
+     * scan that names them alone.
+     *
+     * Deduped so an asset reachable twice is checked out once.
+     */
+    const assetIdsToCheckOut = [
+      ...new Set([
+        ...scannedKits.looseAssetIds,
+        ...individualKitMemberAssetIds,
+      ]),
+    ];
 
-  const result = await partialCheckoutBooking({
-    id: bookingId,
-    organizationId,
-    assetIds: assetIdsToCheckOut,
-    checkouts: kitSliceCheckouts.length > 0 ? kitSliceCheckouts : undefined,
-    userId,
-    access: args.access,
-    hints: args.hints,
-    intentChoice: args.checkoutIntentChoice,
-    provenance: args.provenance,
-    sourceLocations: args.sourceLocations,
-    clientSupportsSources: args.clientSupportsSources,
-    onDispatched: args.onDispatched,
-  });
+    const result = await partialCheckoutBooking({
+      id: bookingId,
+      organizationId,
+      assetIds: assetIdsToCheckOut,
+      checkouts: kitSliceCheckouts.length > 0 ? kitSliceCheckouts : undefined,
+      userId,
+      access: args.access,
+      hints: args.hints,
+      intentChoice: args.checkoutIntentChoice,
+      provenance: args.provenance,
+      sourceLocations: args.sourceLocations,
+      clientSupportsSources: args.clientSupportsSources,
+      onDispatched: args.onDispatched,
+      tx,
+    });
+    if ("afterCommit" in result && result.afterCommit) {
+      afterCommit.push(result.afterCommit);
+    }
+    return result;
+  }, SCAN_CHECKOUT_TX_OPTIONS);
+  for (const run of afterCommit) await run();
 
   return {
     booking: {

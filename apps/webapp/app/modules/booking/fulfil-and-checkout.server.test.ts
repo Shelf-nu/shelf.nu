@@ -37,19 +37,20 @@ const ADMIN_ACCESS = accessFor([OrganizationRoles.ADMIN]);
 // already on the booking; the database is the boundary, and each case sets the
 // rows it needs. `bookingModelRequest` is mocked so a case can stage open
 // reservations and prove the orchestrator never consults them.
-vi.mock("~/database/db.server", () => ({
-  db: {
+vi.mock("~/database/db.server", () => {
+  const db = {
     booking: { findFirst: vi.fn() },
     bookingAsset: { findMany: vi.fn() },
     // why: the kit-member guard asks which loose scans belong to a kit. Default
     // to none so only the cases about that rule have to stage memberships.
     asset: { findMany: vi.fn() },
     bookingModelRequest: { findMany: vi.fn() },
-    // why: the claim step runs in its own transaction, since the assign above
-    // manages one of its own. Hand the callback the same stub.
-    $transaction: vi.fn((cb: (tx: unknown) => unknown) => cb({})),
-  },
-}));
+    // why: the assign, the claim and the check-out share one transaction.
+    // Hand its callback the same stub, so reads inside it answer as outside.
+    $transaction: vi.fn((cb: (tx: unknown) => unknown) => cb(db)),
+  };
+  return { db };
+});
 
 // why: the out-of-service guard has its own suites
 // (out-of-service-guard.server.test.ts and the booking start and end tables in
@@ -131,6 +132,9 @@ beforeEach(() => {
   vi.mocked(computeBookingAssetSliceRemainingToCheckOut).mockResolvedValue(0);
   vi.mocked(db.asset.findMany).mockResolvedValue([]);
   vi.mocked(claimUnstampedBookingRows).mockResolvedValue(new Map());
+  // why: the assign's own result is covered by its suite; here it only has
+  // to be a result, with no work left for after the commit.
+  vi.mocked(addScannedAssetsToBooking).mockResolvedValue({} as never);
 });
 
 /** One `AssetKit` membership, in the shape `buildKitSlicesForBooking` returns. */
@@ -316,12 +320,8 @@ describe("fulfilAndCheckOut", () => {
 
       await fulfilAndCheckOut({ ...baseArgs, requireExplicitCheckout: true });
 
-      // The whole scan leaves, so the add judges all of it.
       expect(addScannedAssetsToBooking).toHaveBeenCalledWith(
-        expect.objectContaining({
-          departureFrom: now,
-          departing: { assetIds: ["dell-1"], assetKitIds: [] },
-        })
+        expect.objectContaining({ departureFrom: now })
       );
     });
 
@@ -384,15 +384,14 @@ describe("fulfilAndCheckOut", () => {
       // The write rule still runs under the lock, for the member checking out.
       actorAccess: ADMIN_ACCESS,
       // A scanned extra that asks for more than was approved is refused in the
-      // add's own transaction.
+      // shared transaction.
       atCheckout: true,
-      // Everything the check-out below sends out, judged by the add only
-      // when the check-out comes before the start.
-      departing: { assetIds: ["dell-1"], assetKitIds: [] },
       // With no access to ask, the caller's reach and client hints travel
       // explicitly, for the model-pool refusal the add may raise.
       hints,
       seesAllBookings: true,
+      // The assign and the check-out share one transaction.
+      tx: db,
     });
     expect(partialCheckoutBooking).toHaveBeenCalledWith({
       id: "booking-1",
@@ -402,6 +401,7 @@ describe("fulfilAndCheckOut", () => {
       access: ADMIN_ACCESS,
       hints,
       intentChoice: undefined,
+      tx: db,
     });
     // Assigned before checked out: the check-out reads the assigned rows.
     expect(
@@ -551,6 +551,111 @@ describe("fulfilAndCheckOut", () => {
     );
     expect(claimUnstampedBookingRows).not.toHaveBeenCalled();
     expect(partialCheckoutBooking).not.toHaveBeenCalled();
+  });
+
+  describe("one transaction for the assign, the claim and the check-out", () => {
+    /** A scan of one unit already on the booking and one new unit. */
+    function primeMixedScan() {
+      primeRulePath();
+      vi.mocked(db.bookingAsset.findMany).mockResolvedValue([
+        { assetId: "dell-1", assetKitId: null, asset: { type: "INDIVIDUAL" } },
+      ] as never);
+    }
+
+    it("runs all three in it, waiting for a connection and running as long as both bodies need", async () => {
+      primeMixedScan();
+
+      await fulfilAndCheckOut({
+        ...baseArgs,
+        assetIds: ["dell-1", "dell-2"],
+        requireExplicitCheckout: true,
+      });
+
+      expect(db.$transaction).toHaveBeenCalledTimes(1);
+      expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+        maxWait: 6000,
+        timeout: 30_000,
+      });
+      expect(addScannedAssetsToBooking).toHaveBeenCalledWith(
+        expect.objectContaining({ tx: db })
+      );
+      expect(claimUnstampedBookingRows).toHaveBeenCalledWith(
+        expect.anything(),
+        db
+      );
+      expect(partialCheckoutBooking).toHaveBeenCalledWith(
+        expect.objectContaining({ tx: db })
+      );
+    });
+
+    it("runs the assign's and the check-out's after-commit work once it has committed", async () => {
+      primeMixedScan();
+      const addNotes = vi.fn().mockResolvedValue(undefined);
+      const checkoutNotes = vi.fn().mockResolvedValue(undefined);
+      vi.mocked(addScannedAssetsToBooking).mockResolvedValueOnce({
+        afterCommit: addNotes,
+      } as never);
+      vi.mocked(partialCheckoutBooking).mockResolvedValueOnce({
+        booking: { id: "booking-1", name: "Load-in", status: "ONGOING" },
+        remainingAssetCount: 0,
+        afterCommit: checkoutNotes,
+      } as never);
+
+      await fulfilAndCheckOut({
+        ...baseArgs,
+        assetIds: ["dell-1", "dell-2"],
+        requireExplicitCheckout: true,
+      });
+
+      expect(addNotes).toHaveBeenCalledTimes(1);
+      expect(checkoutNotes).toHaveBeenCalledTimes(1);
+    });
+
+    // Each of these refusals comes from the check-out step, after the assign
+    // and the claim have run in the same transaction, so the database rolls
+    // them back with it; the real rollback is pinned in
+    // early-checkout-conflict.db.test.ts.
+    it.each([
+      ["a kit-held unit scanned loose", "Some kits are already booked"],
+      ["pool units already on the booking", "insufficient availability"],
+      ["a unit in custody", "Some assets are currently in custody"],
+      ["a returned kit member", "already checked in"],
+      ["a model reservation the claim answered", "reserved by model elsewhere"],
+      [
+        "a unit an earlier scan already sent out",
+        "already booked or checked out",
+      ],
+    ])(
+      "writes no after-commit work when the check-out refuses over %s",
+      async (_case, refusal) => {
+        primeMixedScan();
+        const addNotes = vi.fn().mockResolvedValue(undefined);
+        vi.mocked(addScannedAssetsToBooking).mockResolvedValueOnce({
+          afterCommit: addNotes,
+        } as never);
+        vi.mocked(partialCheckoutBooking).mockRejectedValueOnce(
+          new Error(refusal)
+        );
+
+        await expect(
+          fulfilAndCheckOut({
+            ...baseArgs,
+            assetIds: ["dell-1", "dell-2"],
+            requireExplicitCheckout: true,
+          })
+        ).rejects.toThrow(refusal);
+
+        // The assign and the claim ran inside the transaction that threw.
+        expect(addScannedAssetsToBooking).toHaveBeenCalledWith(
+          expect.objectContaining({ tx: db })
+        );
+        expect(claimUnstampedBookingRows).toHaveBeenCalledWith(
+          expect.anything(),
+          db
+        );
+        expect(addNotes).not.toHaveBeenCalled();
+      }
+    );
   });
 
   it("offers the claim step only the units it did not add", async () => {

@@ -248,5 +248,118 @@ describe.skipIf(!DATABASE_URL)(
       expect(after.assetStatus).toBe("CHECKED_OUT");
       expect(after.from!.getTime()).toBeLessThan(start.getTime());
     }, 60_000);
+
+    it("refuses a scan to check out over an item already on the booking that another booking holds before the start, and assigns nothing new", async () => {
+      const { assetId, second } = await backToBack("ZZ Rolled back pump");
+      const freeAssetId = (
+        await db.asset.create({
+          data: { title: "ZZ Free light", userId, organizationId },
+        })
+      ).id;
+      const { fulfilAndCheckOut } = await import(
+        "./fulfil-and-checkout.server"
+      );
+
+      // The pump is on the second booking already and the first job holds it
+      // until the second starts; the light is free and new to the booking.
+      await expect(
+        fulfilAndCheckOut({
+          bookingId: second.id,
+          organizationId,
+          userId,
+          assetIds: [assetId, freeAssetId],
+          kitIds: [],
+          hints: HINTS,
+          access: accessFor([OrganizationRoles.ADMIN]),
+          checkoutIntentChoice: CheckoutIntentEnum["without-adjusted-date"],
+          requireExplicitCheckout: true,
+        })
+      ).rejects.toThrow(/already booked or checked out/);
+
+      // The assign ran in the check-out's transaction and rolled back with it.
+      expect(
+        await db.bookingAsset.count({
+          where: { bookingId: second.id, assetId: freeAssetId },
+        })
+      ).toBe(0);
+      expect((await stateOf(second.id, assetId)).bookingStatus).toBe(
+        BookingStatus.RESERVED
+      );
+    }, 60_000);
+
+    it("refuses a scan to check out of a kit member scanned loose whose kit is held before the start, and assigns nothing new", async () => {
+      const cameraId = (
+        await db.asset.create({
+          data: { title: "ZZ Kit camera", userId, organizationId },
+        })
+      ).id;
+      const kit = await db.kit.create({
+        data: { name: "ZZ Camera case", organizationId, createdById: userId },
+      });
+      const membership = await db.assetKit.create({
+        data: { assetId: cameraId, kitId: kit.id, organizationId },
+      });
+      const kitSlice = {
+        assetId: cameraId,
+        assetKitId: membership.id,
+        sourceKitId: kit.id,
+      };
+      const firstStart = new Date(Date.now() + 3 * HOUR);
+      const bookingWithKit = (name: string, from: Date, to: Date) =>
+        db.booking.create({
+          data: {
+            name,
+            status: BookingStatus.RESERVED,
+            creatorId: userId,
+            organizationId,
+            custodianTeamMemberId: teamMemberId,
+            from,
+            to,
+            bookingAssets: { create: kitSlice },
+          },
+        });
+      await bookingWithKit(
+        "ZZ First shoot",
+        firstStart,
+        new Date(firstStart.getTime() + HOUR)
+      );
+      const second = await bookingWithKit(
+        "ZZ Second shoot",
+        new Date(firstStart.getTime() + HOUR + MINUTE),
+        new Date(firstStart.getTime() + 2 * HOUR)
+      );
+      const freeAssetId = (
+        await db.asset.create({
+          data: { title: "ZZ Free tripod", userId, organizationId },
+        })
+      ).id;
+      const { fulfilAndCheckOut } = await import(
+        "./fulfil-and-checkout.server"
+      );
+
+      // The camera is on the second shoot only through its case, which the
+      // first shoot holds until the second starts. It is scanned on its own,
+      // with a tripod that is new to the booking.
+      await expect(
+        fulfilAndCheckOut({
+          bookingId: second.id,
+          organizationId,
+          userId,
+          assetIds: [cameraId, freeAssetId],
+          kitIds: [],
+          hints: HINTS,
+          access: accessFor([OrganizationRoles.ADMIN]),
+          checkoutIntentChoice: CheckoutIntentEnum["without-adjusted-date"],
+          requireExplicitCheckout: true,
+        })
+      ).rejects.toThrow(/already booked or checked out/);
+
+      // The assign ran in the check-out's transaction and rolled back with it.
+      expect(
+        await db.bookingAsset.count({
+          where: { bookingId: second.id, assetId: freeAssetId },
+        })
+      ).toBe(0);
+    }, 60_000);
   }
 );
