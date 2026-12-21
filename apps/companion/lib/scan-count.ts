@@ -259,3 +259,117 @@ export function applyCountPadKey(
   const next = `${replace ? "" : value}${key}`.replace(/^0+(?=\d)/, "");
   return next.length > COUNT_PAD_MAX_DIGITS ? value : next;
 }
+
+/**
+ * The flows where a row can be filled to its full amount in one tap ("All",
+ * "Count all"), next to counting each scan: check-out (booked units still to
+ * go), check-in (units still out) and custody release (units held). Some
+ * operators scan every unit, others take the whole row; both are supported,
+ * with no setting.
+ */
+export type FillableCountMode = "checkout" | "checkin" | "release";
+
+/**
+ * The result card line for a scan of a row that already counts its full
+ * amount in a fillable flow, e.g. "All 12 pcs counted".
+ *
+ * @param max - The row's full amount.
+ * @param unitOfMeasure - The asset's display unit, if any.
+ */
+export function allCountedMessage(
+  max: number,
+  unitOfMeasure: string | null | undefined
+): string {
+  return `All ${formatQuantity(max, unitOfMeasure) ?? max} counted`;
+}
+
+/** A counted row as the confirm step names it. */
+export type CountedRowSummary = {
+  title: string;
+  /** The units this send moves. */
+  value: number;
+  /** The row's full amount. */
+  max: number;
+  unitOfMeasure?: string | null;
+};
+
+/** How each fillable flow names the units a send leaves behind. */
+const PARTIAL_WORDING: Record<
+  FillableCountMode,
+  { verb: string; rest: string }
+> = {
+  checkout: { verb: "Checking out", rest: "stay on the booking" },
+  checkin: { verb: "Checking in", rest: "stay out" },
+  release: { verb: "Releasing", rest: "stay with them" },
+};
+
+/**
+ * One line per row the send moves only part of, for the confirm step, e.g.
+ * "Checking out 3 of 12 ZZ Batteries; 9 stay on the booking." Rows at their
+ * full amount need no line. Nothing left behind is recorded as lost: the
+ * units stay where they are.
+ *
+ * @param mode - The flow.
+ * @param rows - The counted rows being sent.
+ * @returns The lines, in list order; empty when every row is full.
+ */
+export function partialCountLines(
+  mode: FillableCountMode,
+  rows: readonly CountedRowSummary[]
+): string[] {
+  const { verb, rest } = PARTIAL_WORDING[mode];
+  return rows
+    .filter((row) => row.value < row.max)
+    .map((row) => {
+      const unit = row.unitOfMeasure?.trim() || null;
+      const full = formatQuantity(row.max, unit) ?? String(row.max);
+      const left = formatQuantity(row.max - row.value, unit);
+      return `${verb} ${row.value} of ${full} ${row.title}; ${left} ${rest}.`;
+    });
+}
+
+/**
+ * A confirm message with the partial-row lines under it.
+ *
+ * @param message - The confirm's own message.
+ * @param lines - From {@link partialCountLines}.
+ */
+export function withPartialLines(message: string, lines: string[]): string {
+  return lines.length > 0 ? `${message}\n\n${lines.join("\n")}` : message;
+}
+
+/**
+ * Fills counted rows to their full amount: "All" on one row, "Count all" on
+ * every row. A row with no full amount (not counted, or nothing to move) is
+ * left as it is.
+ *
+ * @param rows - The list.
+ * @param full - A row's full amount, or null when it is not counted.
+ * @param set - The row with its count set to a value.
+ * @param only - When given, only rows it accepts are filled ("All").
+ * @returns The list with those rows at their full amount.
+ */
+export function fillToFull<T>(
+  rows: readonly T[],
+  full: (row: T) => number | null,
+  set: (row: T, value: number) => T,
+  only?: (row: T) => boolean
+): T[] {
+  return rows.map((row) => {
+    if (only && !only(row)) return row;
+    const amount = full(row);
+    return amount !== null && amount > 0 ? set(row, amount) : row;
+  });
+}
+
+/**
+ * How many fillable rows count less than their full amount: "Count all" is
+ * offered while this is above zero.
+ *
+ * @param rows - Each row's count and full amount, or none when not counted.
+ */
+export function rowsBelowFull(
+  rows: readonly ({ value: number; max: number } | null | undefined)[]
+): number {
+  return rows.filter((row) => row != null && row.value < row.max).length;
+}

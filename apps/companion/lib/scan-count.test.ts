@@ -9,13 +9,18 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  allCountedMessage,
   applyCountPadKey,
   countAfterScan,
   countedScanMessage,
   createCameraPresenceGate,
+  fillToFull,
   readValueForDisplay,
   readValueLine,
+  rowsBelowFull,
+  partialCountLines,
   scanLimitMessage,
+  withPartialLines,
   withReadValue,
 } from "./scan-count";
 
@@ -196,5 +201,100 @@ describe("applyCountPadKey", () => {
       typeof applyCountPadKey
     >[1][];
     assert.equal(press("", keys), "2147483647");
+  });
+});
+
+describe("filling a row to its full amount", () => {
+  it("says a scan at the full amount counted everything", () => {
+    assert.equal(allCountedMessage(12, null), "All 12 counted");
+    assert.equal(allCountedMessage(12, "pcs"), "All 12 pcs counted");
+  });
+
+  it("stops scans at the row's full amount", () => {
+    let count: number | undefined;
+    const kinds = [1, 2, 3, 4].map(() => {
+      const step = countAfterScan(count, 3);
+      count = step.value;
+      return step.kind;
+    });
+    assert.deepEqual(kinds, ["counted", "counted", "counted", "at-limit"]);
+  });
+
+  it("names each row below full, per flow", () => {
+    const rows = [
+      { title: "ZZ Batteries", value: 3, max: 12 },
+      { title: "ZZ Cable", value: 2, max: 2 },
+      { title: "ZZ Tape", value: 1, max: 4, unitOfMeasure: "m" },
+    ];
+    assert.deepEqual(partialCountLines("checkout", rows), [
+      "Checking out 3 of 12 ZZ Batteries; 9 stay on the booking.",
+      "Checking out 1 of 4 m ZZ Tape; 3 m stay on the booking.",
+    ]);
+    assert.deepEqual(partialCountLines("checkin", rows.slice(0, 1)), [
+      "Checking in 3 of 12 ZZ Batteries; 9 stay out.",
+    ]);
+    assert.deepEqual(partialCountLines("release", rows.slice(0, 1)), [
+      "Releasing 3 of 12 ZZ Batteries; 9 stay with them.",
+    ]);
+  });
+
+  it("adds nothing when every row is full", () => {
+    const lines = partialCountLines("checkout", [
+      { title: "ZZ Cable", value: 2, max: 2 },
+    ]);
+    assert.deepEqual(lines, []);
+    assert.equal(
+      withPartialLines("Check out 1 asset?", lines),
+      "Check out 1 asset?"
+    );
+  });
+
+  it("puts the lines under the confirm message", () => {
+    assert.equal(
+      withPartialLines("Check out 2 assets?", [
+        "Checking out 3 of 12 X; 9 stay on the booking.",
+      ]),
+      "Check out 2 assets?\n\nChecking out 3 of 12 X; 9 stay on the booking."
+    );
+  });
+});
+
+describe("All and Count all", () => {
+  type Row = { id: string; count?: number; full?: number };
+  const rows: Row[] = [
+    { id: "bat", count: 3, full: 12 },
+    { id: "cable", count: 1, full: 2 },
+    { id: "camera" },
+  ];
+  const full = (row: Row) => row.full ?? null;
+  const set = (row: Row, value: number): Row => ({ ...row, count: value });
+
+  it("fills one row with All", () => {
+    const after = fillToFull(rows, full, set, (row) => row.id === "bat");
+    assert.deepEqual(
+      after.map((row) => row.count),
+      [12, 1, undefined]
+    );
+  });
+
+  it("fills every counted row with Count all and leaves the rest", () => {
+    const after = fillToFull(rows, full, set);
+    assert.deepEqual(
+      after.map((row) => row.count),
+      [12, 2, undefined]
+    );
+  });
+
+  it("leaves a row with nothing to move", () => {
+    const after = fillToFull([{ id: "x", count: 0, full: 0 }], full, set);
+    assert.equal(after[0].count, 0);
+  });
+
+  it("offers Count all only while a row is below full", () => {
+    assert.equal(
+      rowsBelowFull([{ value: 3, max: 12 }, { value: 2, max: 2 }, null]),
+      1
+    );
+    assert.equal(rowsBelowFull([{ value: 2, max: 2 }, undefined]), 0);
   });
 });

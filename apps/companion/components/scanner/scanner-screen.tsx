@@ -123,8 +123,14 @@ import {
 } from "@/lib/custody-scan-quantities";
 import { formatQuantity } from "@/lib/quantity-format";
 import {
+  allCountedMessage,
   countAfterScan,
+  fillToFull,
   countedScanMessage,
+  partialCountLines,
+  withPartialLines,
+  type CountedRowSummary,
+  type FillableCountMode,
   createCameraPresenceGate,
   NOT_IN_WORKSPACE_MESSAGE,
   scanLimitMessage,
@@ -904,11 +910,16 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   /**
    * Shows what one more scan of a counted row did: its new count with the
    * +1, or the limit it has reached. The caller updates the row.
+   *
+   * @param fillable - The row is counted toward a full amount (check-out,
+   *   check-in, release): at it, the card says "All N counted" rather than
+   *   naming a limit.
    */
   const showCountStep = (
     title: string,
     step: ScanCountStep,
-    unitOfMeasure: string | null | undefined
+    unitOfMeasure: string | null | undefined,
+    fillable = false
   ) => {
     if (step.kind === "counted") {
       const message = countedScanMessage(step.value, unitOfMeasure);
@@ -920,7 +931,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       expireResult(1200);
       return;
     }
-    const message = scanLimitMessage(step.max, unitOfMeasure);
+    const message = fillable
+      ? allCountedMessage(step.max, unitOfMeasure)
+      : scanLimitMessage(step.max, unitOfMeasure);
     flashFrame("duplicate");
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
     announce(`${title}, ${message}`);
@@ -977,7 +990,12 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       );
       setRowQuantity(row.qrId, step.value);
     }
-    showCountStep(row.title, step, facts.unitOfMeasure);
+    showCountStep(
+      row.title,
+      step,
+      facts.unitOfMeasure,
+      mode === "release_custody"
+    );
   };
 
   /**
@@ -1025,8 +1043,116 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       );
       setBookingRowCount(row.targetId, step.value);
     }
-    showCountStep(row.title, step, row.unitOfMeasure);
+    showCountStep(row.title, step, row.unitOfMeasure, !isBookingQuantityMode);
   };
+
+  /**
+   * The flow whose counted rows can be filled to their full amount in one
+   * tap, or null: check-out and check-in on the booking scanner, release on
+   * the Scan tab. Assign, booking add and the audit count scans only.
+   */
+  const fillableMode: FillableCountMode | null = isBookingCheckoutMode
+    ? "checkout"
+    : isBookingCheckinMode
+    ? "checkin"
+    : !isBookingMode && action === "release_custody"
+    ? "release"
+    : null;
+
+  /**
+   * Fills counted rows to their full amount: the rows named by key, or all
+   * of them. Booking rows are keyed by targetId, custody rows by qrId.
+   *
+   * @param key - One row's key; omitted for every row.
+   */
+  const fillRows = (key?: string) => {
+    if (fillableMode === "release") {
+      const next = fillToFull(
+        latestScannedItemsRef.current,
+        (item) =>
+          item.quantityFacts
+            ? unitsFor("release_custody", item.quantityFacts)
+            : null,
+        (item, value) => ({
+          ...item,
+          chosenQuantity: value,
+          submitError: undefined,
+        }),
+        key === undefined ? undefined : (item) => item.qrId === key
+      );
+      latestScannedItemsRef.current = next;
+      setScannedItems(next);
+      return;
+    }
+    if (fillableMode === "checkout" || fillableMode === "checkin") {
+      const next = fillToFull(
+        latestBookingItemsRef.current,
+        (item) =>
+          item.scanCount === undefined
+            ? null
+            : item.scanCountMax ?? item.scanCount,
+        (item, value) => ({
+          ...item,
+          scanCount: value,
+          submitError: undefined,
+        }),
+        key === undefined ? undefined : (item) => item.targetId === key
+      );
+      latestBookingItemsRef.current = next;
+      setBookingCheckinItems(next);
+    }
+  };
+
+  /**
+   * The counted rows of the list being confirmed, for the lines that name a
+   * row sent below its full amount.
+   */
+  const countedRowSummaries = (): CountedRowSummary[] => {
+    if (fillableMode === "release") {
+      return latestScannedItemsRef.current.flatMap((item) =>
+        item.quantityFacts
+          ? [
+              {
+                title: item.title,
+                value: chosenQuantity(
+                  "release_custody",
+                  item.quantityFacts,
+                  item.chosenQuantity
+                ),
+                max: unitsFor("release_custody", item.quantityFacts),
+                unitOfMeasure: item.quantityFacts.unitOfMeasure,
+              },
+            ]
+          : []
+      );
+    }
+    return latestBookingItemsRef.current.flatMap((item) =>
+      item.scanCount !== undefined
+        ? [
+            {
+              title: item.title,
+              value: item.scanCount,
+              max: item.scanCountMax ?? item.scanCount,
+              unitOfMeasure: item.unitOfMeasure,
+            },
+          ]
+        : []
+    );
+  };
+
+  /**
+   * A confirm message with a line for each counted row sent below its full
+   * amount ("Checking out 3 of 12 ...; 9 stay on the booking.").
+   *
+   * @param message - The confirm's own message.
+   */
+  const withCountedRowLines = (message: string) =>
+    fillableMode
+      ? withPartialLines(
+          message,
+          partialCountLines(fillableMode, countedRowSummaries())
+        )
+      : message;
 
   /**
    * Claim an unclaimed QR into the current workspace, then continue into the
@@ -2565,7 +2691,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         isSelfService: takesCustodyForSelfOnly,
       };
       const confirm = describeCustodyConfirm("release_custody", plan, audience);
-      Alert.alert(confirm.title, confirm.message, [
+      Alert.alert(confirm.title, withCountedRowLines(confirm.message), [
         { text: "Cancel", style: "cancel" },
         {
           text: confirm.confirmLabel,
@@ -3350,11 +3476,13 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     const batch = bookingBatchCounts;
     Alert.alert(
       "Check In Assets",
-      describeBatchConfirm({
-        direction: "checkin",
-        counts: batch,
-        bookingName,
-      }),
+      withCountedRowLines(
+        describeBatchConfirm({
+          direction: "checkin",
+          counts: batch,
+          bookingName,
+        })
+      ),
       [
         { text: "Cancel", style: "cancel" },
         {
@@ -3662,20 +3790,26 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     };
 
     if (unassignedConfirm) {
-      Alert.alert(unassignedConfirm.title, unassignedConfirm.message, [
-        { text: "Cancel", style: "cancel" },
-        { text: unassignedConfirm.confirmLabel, onPress: send },
-      ]);
+      Alert.alert(
+        unassignedConfirm.title,
+        withCountedRowLines(unassignedConfirm.message),
+        [
+          { text: "Cancel", style: "cancel" },
+          { text: unassignedConfirm.confirmLabel, onPress: send },
+        ]
+      );
       return;
     }
 
     Alert.alert(
       "Check Out Assets",
-      describeBatchConfirm({
-        direction: "checkout",
-        counts: batch,
-        bookingName,
-      }),
+      withCountedRowLines(
+        describeBatchConfirm({
+          direction: "checkout",
+          counts: batch,
+          bookingName,
+        })
+      ),
       [
         { text: "Cancel", style: "cancel" },
         { text: "Check Out", onPress: send },
@@ -3743,6 +3877,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               value: chosenQuantity(custodyMode, facts, item.chosenQuantity),
               max: cap,
               unitOfMeasure: facts.unitOfMeasure,
+              // A release usually gives everything back: "All" is one tap.
+              fillable: custodyMode === "release_custody",
             }
           : undefined,
       error: item.submitError,
@@ -3772,6 +3908,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             value: item.scanCount,
             max: item.scanCountMax ?? item.scanCount,
             unitOfMeasure: item.unitOfMeasure ?? null,
+            // Check-out and check-in rows fill to their full amount in a tap.
+            fillable: true,
           }
         : undefined,
     error: item.submitError,
@@ -4237,6 +4375,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               onResolveBlocker={resolveBlocker}
               onResolveAllBlockers={resolveAllBlockers}
               onEditQuantity={setQuantityEditQrId}
+              onFillQuantity={fillableMode ? fillRows : undefined}
+              onFillAll={fillableMode ? () => fillRows() : undefined}
             />
           )}
 
@@ -4248,6 +4388,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               onEditQuantity={
                 isBookingFulfilMode ? undefined : editBookingItemCount
               }
+              onFillQuantity={fillableMode ? fillRows : undefined}
+              onFillAll={fillableMode ? () => fillRows() : undefined}
               title={
                 isBookingFulfilMode
                   ? `${bookingCheckinItems.length} unit${
