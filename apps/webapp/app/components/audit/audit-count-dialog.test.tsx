@@ -1,9 +1,10 @@
 /**
  * Focus around {@link AuditCountDialog}.
  *
- * A keyboard barcode scanner types into whatever has focus. The dialog opens
- * on a scan, so when it closes, focus must go back to the scan box, or the
- * next scanned code is typed into nothing.
+ * A keyboard barcode scanner types into whatever has focus. When the dialog
+ * closes, focus must land in the scan box whenever there is one, however the
+ * dialog was opened, or the next scanned code goes nowhere. Only in camera
+ * mode, with no scan box, does focus go back to the row's "Edit count" button.
  *
  * @see {@link file://./audit-count-dialog.tsx}
  */
@@ -38,12 +39,28 @@ const queuedPrompt: AuditCountPrompt = {
   assetTitle: "Tape",
 };
 
+/** The same pool counted already, reopened from its row's "Edit count". */
+const recountPrompt: AuditCountPrompt = {
+  ...prompt,
+  foundQuantity: 10,
+  mode: "recount",
+};
+
+/** How the test scan page is set up. */
+type ScanPageOptions = {
+  /** Saving the first count opens the next one straight away. */
+  queue?: boolean;
+  /** Scanner mode renders the scan box; camera mode has none. */
+  scanBox?: boolean;
+};
+
 /**
- * The scan page: a scan box, and the dialog the scan route mounts. With
- * `queue`, saving the first count opens the next one straight away, the way
- * the route hands on to the next quantity scan waiting for its count.
+ * The scan page: a scan box (Scanner mode only), a counted row's "Edit count"
+ * button, and the dialog the scan route mounts. With `queue`, saving the first
+ * count opens the next one straight away, the way the route hands on to the
+ * next quantity scan waiting for its count.
  */
-function ScanPage({ queue = false }: { queue?: boolean }) {
+function ScanPage({ queue = false, scanBox = true }: ScanPageOptions) {
   const setPrompt = useSetAtom(auditCountPromptAtom);
   const close = () =>
     setPrompt((open) =>
@@ -56,20 +73,40 @@ function ScanPage({ queue = false }: { queue?: boolean }) {
 
   return (
     <>
-      <input name="code" aria-label="Scan box" className="scanner-mode-input" />
+      {scanBox ? (
+        <input
+          name="code"
+          aria-label="Scan box"
+          className="scanner-mode-input"
+        />
+      ) : null}
+      <button type="button" onClick={() => setPrompt(recountPrompt)}>
+        Edit count
+      </button>
       <AuditCountDialog onSave={close} onCancel={close} />
     </>
   );
 }
 
-function renderScanPage({ queue = false }: { queue?: boolean } = {}) {
+function renderScanPage(options: ScanPageOptions = {}) {
   const store = createStore();
   render(
     <Provider store={store}>
-      <ScanPage queue={queue} />
+      <ScanPage {...options} />
     </Provider>
   );
   return store;
+}
+
+/** Opens the recount from the row's button, so the button is the opener. */
+async function openRecountFromRow() {
+  const user = userEvent.setup();
+  const editCount = screen.getByRole("button", { name: "Edit count" });
+  await user.click(editCount);
+  await waitFor(() =>
+    expect(document.activeElement).toBe(screen.getByLabelText("Units found"))
+  );
+  return { user, editCount };
 }
 
 describe("AuditCountDialog focus", () => {
@@ -130,5 +167,41 @@ describe("AuditCountDialog focus", () => {
 
     await waitFor(() => expect(store.get(auditCountPromptAtom)).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(scanBox));
+  });
+
+  describe("after a recount opened from Edit count", () => {
+    it("puts focus in the scan box after the count is saved", async () => {
+      const store = renderScanPage();
+      const { user } = await openRecountFromRow();
+
+      await user.keyboard("{Enter}");
+
+      await waitFor(() => expect(store.get(auditCountPromptAtom)).toBeNull());
+      await waitFor(() =>
+        expect(document.activeElement).toBe(screen.getByLabelText("Scan box"))
+      );
+    });
+
+    it("puts focus in the scan box after the recount is cancelled", async () => {
+      const store = renderScanPage();
+      const { user } = await openRecountFromRow();
+
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+      await waitFor(() => expect(store.get(auditCountPromptAtom)).toBeNull());
+      await waitFor(() =>
+        expect(document.activeElement).toBe(screen.getByLabelText("Scan box"))
+      );
+    });
+
+    it("gives focus back to Edit count in camera mode, with no scan box", async () => {
+      const store = renderScanPage({ scanBox: false });
+      const { user, editCount } = await openRecountFromRow();
+
+      await user.keyboard("{Enter}");
+
+      await waitFor(() => expect(store.get(auditCountPromptAtom)).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(editCount));
+    });
   });
 });

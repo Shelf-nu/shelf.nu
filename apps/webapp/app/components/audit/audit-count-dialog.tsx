@@ -18,8 +18,10 @@
  * State lives in `auditCountPromptAtom`; the scan route owns what happens on
  * save and cancel, because it owns the persistence refs.
  *
- * On close, focus goes back to what had it when the dialog opened (the scan
- * box after a scan), so a keyboard barcode scanner can go on scanning.
+ * On close, focus goes to the scanner's text field whenever the page has one,
+ * so a keyboard barcode scanner can go on scanning, however the dialog was
+ * opened (a scan or a row's "Edit count" button). Only in camera mode, with no
+ * text field, does focus go back to what had it when the dialog opened.
  *
  * @see {@link file://./../../routes/_layout+/audits.$auditId.scan.tsx}
  * @see {@link file://./../../modules/audit/quantity.ts}
@@ -78,15 +80,25 @@ export function AuditCountDialog({ onSave, onCancel }: AuditCountDialogProps) {
 }
 
 /**
- * Where focus goes when a count dialog closes: what had focus when it opened,
- * or else the scanner's text field. The fallback matters when prompts queue:
- * the next dialog opens as the previous one unmounts, while focus sits on the
- * page body, so the element it captured is the body or a field already gone.
+ * Where focus goes when a count dialog closes.
+ *
+ * The scanner's text field wins whenever it is on the page (Scanner mode): a
+ * keyboard barcode scanner types the next code into whatever has focus, and
+ * ends it with Enter. Handing focus back to an "Edit count" button instead
+ * would drop the code and let that Enter reopen the dialog.
+ *
+ * With no text field (camera mode), focus goes back to what had it when the
+ * dialog opened, such as the row's "Edit count" button, unless that is the
+ * page body or no longer on the page.
  *
  * @param opener - `document.activeElement` read when the dialog opened
- * @returns The element to focus, or `null` when there is none (camera mode)
+ * @returns The element to focus, or `null` to leave focus where Radix puts it
  */
 function focusTargetAfterCount(opener: Element | null): HTMLElement | null {
+  const scanBox = document.querySelector<HTMLInputElement>(
+    ".scanner-mode-input"
+  );
+  if (scanBox) return scanBox;
   if (
     opener instanceof HTMLElement &&
     opener !== document.body &&
@@ -94,7 +106,7 @@ function focusTargetAfterCount(opener: Element | null): HTMLElement | null {
   ) {
     return opener;
   }
-  return document.querySelector<HTMLInputElement>(".scanner-mode-input");
+  return null;
 }
 
 /** Props for {@link AuditCountDialogContent}. */
@@ -128,7 +140,7 @@ function AuditCountDialogContent({
   const [value, setValue] = useState(initial === null ? "" : String(initial));
   // What had focus when the dialog opened: the scan box after a scan, or the
   // row's "Edit count" button. Read during the first render, before the
-  // dialog moves focus to its own field.
+  // dialog moves focus to its own field. Used only in camera mode.
   const [returnFocusTo] = useState(() =>
     typeof document === "undefined" ? null : document.activeElement
   );
@@ -157,7 +169,7 @@ function AuditCountDialogContent({
       <AlertDialogContent
         // why: this dialog has no trigger, so Radix would hand focus to the
         // page body on close and a barcode scanner's next code would go
-        // nowhere. Give focus back to what had it when the dialog opened.
+        // nowhere. See focusTargetAfterCount for where it goes instead.
         onCloseAutoFocus={(event) => {
           const target = focusTargetAfterCount(returnFocusTo);
           if (!target) return;
