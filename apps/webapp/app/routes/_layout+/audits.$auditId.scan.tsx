@@ -312,6 +312,9 @@ export default function AuditSessionRoute() {
   const persistedItemsRef = useRef<Set<string>>(new Set());
   const isRestoringRef = useRef(true); // Start true, set false after initialization
   const pendingPersistsRef = useRef<Map<string, string>>(new Map()); // Maps assetId -> qrId
+  // The stored count of a saved scan being recounted, by assetId, to put back
+  // if the server refuses the recount.
+  const storedCountsRef = useRef(new Map<string, number | null>());
 
   // Fills the screen below wherever the layout's chrome ends, measured rather
   // than subtracted, so the page itself never scrolls behind the drawer.
@@ -372,6 +375,7 @@ export default function AuditSessionRoute() {
   /** A count was saved: show the stored count and stop preferring ours. */
   const handleCountSaved = useCallback(
     (assetId: string, foundQuantity: number | null, refused: boolean) => {
+      storedCountsRef.current.delete(assetId);
       const count = store.get(auditCountsAtom)[assetId];
       if (!count) return;
       mergeAuditCounts({
@@ -405,7 +409,19 @@ export default function AuditSessionRoute() {
         Object.fromEntries(
           assetIds
             .filter((assetId) => counts[assetId])
-            .map((assetId) => [assetId, { ...counts[assetId], unsaved: false }])
+            .map((assetId) => {
+              // A refused recount of a saved scan puts back the stored count.
+              const stored = storedCountsRef.current.get(assetId);
+              storedCountsRef.current.delete(assetId);
+              return [
+                assetId,
+                {
+                  ...counts[assetId],
+                  ...(stored !== undefined ? { foundQuantity: stored } : {}),
+                  unsaved: false,
+                },
+              ];
+            })
         )
       );
       showNotification({
@@ -483,7 +499,7 @@ export default function AuditSessionRoute() {
   );
 
   // Persist scans to database as they are resolved
-  const { refusedScans } = useAuditScanPersistence({
+  const { refusedScans, resendSaved } = useAuditScanPersistence({
     auditSession,
     scannedItems,
     expectedAssets: expectedItems,
@@ -545,11 +561,25 @@ export default function AuditSessionRoute() {
           unsaved: true,
         },
       });
-      // A saved scan sent again with a count replaces its count.
-      persistedItemsRef.current.delete(prompt.assetId);
+      // A saved scan sent again with a count replaces its count. Its stored
+      // count is kept, to put back if the server refuses the recount.
+      if (persistedItemsRef.current.has(prompt.assetId)) {
+        storedCountsRef.current.set(
+          prompt.assetId,
+          store.get(auditCountsAtom)[prompt.assetId]?.foundQuantity ?? null
+        );
+        resendSaved(prompt.assetId);
+      }
       setCountPrompt(null);
     },
-    [store, mergeAuditCounts, setCountPrompt, refusedScans, showNotification]
+    [
+      store,
+      mergeAuditCounts,
+      setCountPrompt,
+      refusedScans,
+      showNotification,
+      resendSaved,
+    ]
   );
 
   /** Closing a first count discards the scan; a recount keeps the old count. */

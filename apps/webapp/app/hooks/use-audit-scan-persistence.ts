@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useRef } from "react";
+import { useCallback, useEffect, useReducer, useRef } from "react";
 import { type FetcherWithComponents } from "react-router";
 import type {
   AuditCount,
@@ -91,6 +91,12 @@ export type AuditScanPersistence = {
    * again sends it again.
    */
   refusedScans: ReadonlyMap<string, string>;
+  /**
+   * Sends a saved scan again, for a recount. If the server refuses it for
+   * good, the scan stays saved (only its new count was refused, through
+   * `onCountFailed`), so it is not taken for a refused scan.
+   */
+  resendSaved: (assetId: string) => void;
 };
 
 /**
@@ -139,6 +145,8 @@ export function useAuditScanPersistence({
   // current one, nothing new is submitted: the answer belongs to the scan in
   // `pendingPersistsRef`, and a scan submitted first would take it.
   const consumedDataRef = useRef<unknown>(undefined);
+  // Saved scans being sent again with a recount (see `resendSaved`).
+  const resendingSavedRef = useRef(new Set<string>());
   // Bumped after we mutate `persistedItemsRef` or `refusedRef` so the
   // consuming component re-renders and any derived value (e.g.
   // pendingScanCount, read during render) reflects the new membership. Refs
@@ -306,6 +314,7 @@ export function useAuditScanPersistence({
             return;
           }
           persistedItemsRef.current.add(assetId);
+          resendingSavedRef.current.delete(assetId);
           if (isCount) {
             onCountSaved(
               assetId,
@@ -334,10 +343,18 @@ export function useAuditScanPersistence({
               ? refusal.message
               : "The server refused it.";
           const refusedScans = [...pendingPersistsRef.current.keys()].filter(
-            (assetId) => !refusedCounts.includes(assetId)
+            (assetId) =>
+              !refusedCounts.includes(assetId) &&
+              !resendingSavedRef.current.has(assetId)
           );
           pendingPersistsRef.current.forEach((_qrId, assetId) => {
-            refusedRef.current.set(assetId, message);
+            if (resendingSavedRef.current.has(assetId)) {
+              // The audit still holds this scan; only its recount was refused.
+              resendingSavedRef.current.delete(assetId);
+              persistedItemsRef.current.add(assetId);
+            } else {
+              refusedRef.current.set(assetId, message);
+            }
           });
           if (refusedCounts.length > 0) {
             onCountFailed?.(refusedCounts, message);
@@ -369,5 +386,14 @@ export function useAuditScanPersistence({
     onScanRefused,
   ]);
 
-  return { refusedScans: refusedRef.current };
+  const resendSaved = useCallback(
+    (assetId: string) => {
+      resendingSavedRef.current.add(assetId);
+      persistedItemsRef.current.delete(assetId);
+      bumpPersistedVersion();
+    },
+    [persistedItemsRef]
+  );
+
+  return { refusedScans: refusedRef.current, resendSaved };
 }

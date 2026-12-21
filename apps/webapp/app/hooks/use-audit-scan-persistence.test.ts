@@ -16,7 +16,7 @@
  * @see {@link file://./use-audit-scan-persistence.ts}
  * @see {@link file://../components/scanner/drawer/generic-item-row.tsx}
  */
-import { renderHook } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import type { FetcherWithComponents } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
@@ -697,5 +697,61 @@ describe("an answer applies only to the scan it belongs to", () => {
 
     expect([...refs.persistedItemsRef.current]).toEqual(["asset-a"]);
     expect(sentAssetIds(fetcher)).toEqual(["asset-b"]);
+  });
+});
+
+describe("a refused recount of a saved scan", () => {
+  it("keeps the scan saved and reports only the count as refused", () => {
+    const refs = makeRefs();
+    refs.persistedItemsRef.current.add("pool-1");
+    const onCountFailed = vi.fn();
+    const onScanRefused = vi.fn();
+    const pool: ScanListItems = {
+      "qr-pool": {
+        data: { id: "pool-1", title: "Sandbag" } as unknown as AssetFromQr,
+        type: "asset",
+      },
+    };
+    const counts = {
+      "pool-1": {
+        expectedQuantity: 14,
+        foundQuantity: 5,
+        unitOfMeasure: "pcs",
+        unsaved: true,
+      },
+    };
+    let fetcher = makeFetcher();
+
+    const { result, rerender } = renderHook(() =>
+      useAuditScanPersistence({
+        auditSession,
+        scannedItems: pool,
+        expectedAssets: [],
+        scanPersistFetcher: fetcher,
+        ...refs,
+        auditCounts: counts,
+        onCountFailed,
+        onScanRefused,
+      })
+    );
+    act(() => result.current.resendSaved("pool-1"));
+    expect(fetcher.submit).toHaveBeenCalledTimes(1);
+
+    fetcher = makeFetcher({
+      state: "idle",
+      data: {
+        error: { message: "Archived audits are read-only." },
+        refused: true,
+      },
+    });
+    rerender();
+
+    expect(onCountFailed).toHaveBeenCalledWith(
+      ["pool-1"],
+      "Archived audits are read-only."
+    );
+    expect(onScanRefused).not.toHaveBeenCalled();
+    expect(result.current.refusedScans.has("pool-1")).toBe(false);
+    expect(refs.persistedItemsRef.current.has("pool-1")).toBe(true);
   });
 });

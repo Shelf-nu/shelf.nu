@@ -36,7 +36,12 @@ export function buildAuditBlockers({
   items: ScanListItems;
   removeItems: (qrIds: string[]) => void;
 }): { blockerConfigs: BlockerConfig[] } {
-  const errored = Object.entries(items).filter(([, item]) => !!item?.error);
+  // A code that failed to resolve has an error and no asset. A scan the
+  // server refused keeps its asset and carries the refusal as its error: it
+  // is a known asset that was not saved, not a bad code, so it blocks nothing.
+  const errored = Object.entries(items).filter(
+    ([, item]) => !!item?.error && !item.data
+  );
   const kitQrIds = errored
     .filter(([, item]) => item?.error === AUDIT_KIT_REJECTED_MESSAGE)
     .map(([qrId]) => qrId);
