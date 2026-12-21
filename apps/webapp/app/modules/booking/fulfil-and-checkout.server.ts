@@ -40,7 +40,10 @@ import { db } from "~/database/db.server";
 import { LONG_TRANSACTION_OPTIONS } from "~/database/transaction-options.server";
 import { departureStart, earlyDepartureGap } from "~/modules/booking/helpers";
 import { assertScannedUnitsAreNotKitMembers } from "~/modules/booking/kit-member-scan-guard.server";
-import { assertBookingStartIsInService } from "~/modules/booking/out-of-service-guard.server";
+import {
+  assertBookingStartIsInService,
+  lockAndAssertBookingStartIsInService,
+} from "~/modules/booking/out-of-service-guard.server";
 import {
   addScannedAssetsToBooking,
   assertRequestApprovedWithinTx,
@@ -59,8 +62,13 @@ import {
   assertCanWriteBookingUnderLock,
   lockBookingForStatusCheck,
 } from "~/modules/booking/utils.server";
-import { claimUnstampedBookingRows } from "~/modules/booking-model-request/service.server";
+import {
+  claimUnstampedBookingRows,
+  findAssetModelIdsOfAssets,
+  lockAssetModelsForReservation,
+} from "~/modules/booking-model-request/service.server";
 import { ShelfError } from "~/utils/error";
+import { Logger } from "~/utils/logger";
 
 const label = "Booking";
 
@@ -405,8 +413,61 @@ async function checkOutScannedUnits(
    * reservation. The work that must follow a commit (notes, reminders) is
    * collected and run once it has committed.
    */
-  const afterCommit: Array<() => Promise<unknown>> = [];
+  let addAfterCommit: (() => Promise<unknown>) | undefined;
+  let checkoutAfterCommit: (() => Promise<unknown>) | undefined;
   const result = await db.$transaction(async (tx) => {
+    /**
+     * Every row the assign, the claim and the check-out below lock is locked
+     * here first, in the order every booking start takes: this booking, then
+     * kits, then models, then asset rows. The steps below then only re-take
+     * rows this transaction already holds. The scanned items are judged
+     * here; the booking's other kits, models and items are only locked, since
+     * a scan sends out only what it names.
+     */
+    await lockBookingForStatusCheck(tx, bookingId, organizationId);
+    const bookingRows = await tx.bookingAsset.findMany({
+      where: { bookingId, booking: { organizationId } },
+      select: { assetId: true, sourceKitId: true },
+    });
+    const scannedAssetIds = [
+      ...new Set([
+        ...scannedKits.looseAssetIds,
+        ...scannedKits.newSlices.map((slice) => slice.assetId),
+      ]),
+    ];
+    const bookingAssetIds = [...new Set(bookingRows.map((row) => row.assetId))];
+    await lockAndAssertBookingStartIsInService(
+      tx,
+      {
+        assetIds: scannedAssetIds,
+        kitIds,
+        organizationId,
+        action: "checkout",
+        fix: "remove-from-list",
+        actorUserId: userId,
+        bookingId,
+      },
+      {
+        kitIds: [
+          ...new Set(
+            bookingRows
+              .map((row) => row.sourceKitId)
+              .filter((kitId): kitId is string => Boolean(kitId))
+          ),
+        ],
+        assetIds: bookingAssetIds,
+        lockModels: async () =>
+          lockAssetModelsForReservation(
+            tx,
+            await findAssetModelIdsOfAssets(tx, {
+              assetIds: [...bookingAssetIds, ...scannedAssetIds],
+              organizationId,
+            }),
+            organizationId
+          ),
+      }
+    );
+
     if (assetIdsToAssign.length > 0 || scannedKits.newSlices.length > 0) {
       const added = await addScannedAssetsToBooking({
         assetIds: assetIdsToAssign,
@@ -433,9 +494,7 @@ async function checkOutScannedUnits(
         seesAllBookings: args.seesAllBookings,
         tx,
       });
-      if ("afterCommit" in added && added.afterCommit) {
-        afterCommit.push(added.afterCommit);
-      }
+      if ("afterCommit" in added) addAfterCommit = added.afterCommit;
     }
 
     /**
@@ -463,33 +522,31 @@ async function checkOutScannedUnits(
     );
 
     if (assetIdsAlreadyOnBooking.length > 0) {
-      {
-        await lockBookingForStatusCheck(tx, bookingId, organizationId);
-        // The write rule, decided under the same lock.
-        await assertCanWriteBookingUnderLock(tx, {
+      await lockBookingForStatusCheck(tx, bookingId, organizationId);
+      // The write rule, decided under the same lock.
+      await assertCanWriteBookingUnderLock(tx, {
+        bookingId,
+        organizationId,
+        userId,
+        access: args.access,
+      });
+      // The preflight ran before this transaction: a request that is pending
+      // again since (a requester's change cleared its approval) is refused
+      // under the lock, before the claim stamps or fulfils anything.
+      await assertRequestApprovedWithinTx(tx, {
+        bookingId,
+        organizationId,
+        actorUserId: userId,
+      });
+      await claimUnstampedBookingRows(
+        {
           bookingId,
+          assetIds: assetIdsAlreadyOnBooking,
           organizationId,
           userId,
-          access: args.access,
-        });
-        // The preflight ran before this transaction: a request that is pending
-        // again since (a requester's change cleared its approval) is refused
-        // under the lock, before the claim stamps or fulfils anything.
-        await assertRequestApprovedWithinTx(tx, {
-          bookingId,
-          organizationId,
-          actorUserId: userId,
-        });
-        await claimUnstampedBookingRows(
-          {
-            bookingId,
-            assetIds: assetIdsAlreadyOnBooking,
-            organizationId,
-            userId,
-          },
-          tx
-        );
-      }
+        },
+        tx
+      );
     }
 
     /**
@@ -497,7 +554,7 @@ async function checkOutScannedUnits(
      *
      * A bare asset id claims that asset's WHOLE remaining quantity on the
      * booking, summed across every slice it holds. For an INDIVIDUAL member that
-     * is exact — it has one row. For a QUANTITY_TRACKED member it is not: the
+     * is exact: it has one row. For a QUANTITY_TRACKED member it is not: the
      * same asset can sit in this kit, in another kit, and in the free pool at
      * once, so an asset-wide claim sends out units the operator never scanned
      * and stamps `checkedOutAt` on slices that never left.
@@ -529,7 +586,7 @@ async function checkOutScannedUnits(
     for (const row of scannedKitRows) {
       if (row.asset.type !== AssetType.QUANTITY_TRACKED) {
         // A member already returned on this booking cannot go out again, and
-        // naming one refuses the WHOLE check-out — including the loose assets
+        // naming one refuses the WHOLE check-out, including the loose assets
         // scanned alongside it. A kit holding one returned member and one still
         // to go is ordinary on an ongoing booking, so the row is skipped rather
         // than left to fail the batch.
@@ -557,7 +614,7 @@ async function checkOutScannedUnits(
      * The scans that may be named asset-wide.
      *
      * Built from `looseAssetIds`, never the raw scan: an asset named both loose
-     * and through a scanned kit is already covered above — by its slice if it is
+     * and through a scanned kit is already covered above: by its slice if it is
      * quantity-tracked, by `individualKitMemberAssetIds` if it is not. Naming it
      * here as well would add a bare claim on top, and a bare claim takes the
      * asset's whole remaining across every slice it holds, which is the
@@ -592,12 +649,30 @@ async function checkOutScannedUnits(
       onDispatched: args.onDispatched,
       tx,
     });
-    if ("afterCommit" in result && result.afterCommit) {
-      afterCommit.push(result.afterCommit);
-    }
+    if ("afterCommit" in result) checkoutAfterCommit = result.afterCommit;
     return result;
   }, SCAN_CHECKOUT_TX_OPTIONS);
-  for (const run of afterCommit) await run();
+  // The check-out has committed: each step after it runs on its own, so a
+  // note that fails to write never holds back the reminders and the status
+  // event, and the operator is not told a check-out that went through failed.
+  // The check-out's own step (reminders, status event) runs first.
+  for (const [step, run] of [
+    ["check-out", checkoutAfterCommit],
+    ["assign notes", addAfterCommit],
+  ] as const) {
+    try {
+      await run?.();
+    } catch (cause) {
+      Logger.error(
+        new ShelfError({
+          cause,
+          label,
+          message: `Scan to check out committed, but its ${step} step failed afterwards.`,
+          additionalData: { bookingId, organizationId },
+        })
+      );
+    }
+  }
 
   return {
     booking: {

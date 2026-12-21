@@ -1554,6 +1554,58 @@ describe("partialCheckoutBooking", () => {
     expect(result.isComplete).toBe(true);
   });
 
+  it("runs in the caller's transaction, never delegates, and leaves the after-commit work to the caller", async () => {
+    expect.assertions(4);
+
+    // One asset covers everything outstanding, which alone would delegate.
+    (
+      db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+    ).mockResolvedValue({
+      ...reservedBooking,
+      _count: { bookingAssets: 1 },
+      bookingAssets: [
+        {
+          asset: {
+            id: "asset-1",
+            status: AssetStatus.AVAILABLE,
+            assetKits: [],
+          },
+        },
+      ],
+    });
+    const onDispatched = vitest.fn();
+
+    // why: the suite's db stub stands in for the caller's transaction, with
+    // the acting user it reads through it
+    const tx = {
+      ...db,
+      user: {
+        findUniqueOrThrow: vitest.fn().mockResolvedValue({
+          id: "user-1",
+          firstName: "ZZ",
+          lastName: "Tester",
+          displayName: null,
+        }),
+      },
+    };
+    const result = await partialCheckoutBooking({
+      ...baseParams,
+      assetIds: ["asset-1"],
+      onDispatched,
+      tx: tx as never,
+    });
+
+    // Neither its own transaction nor the full check-out's was opened.
+    expect(db.$transaction).not.toHaveBeenCalled();
+    // The work that must follow a commit waits for the caller.
+    expect(onDispatched).not.toHaveBeenCalled();
+    const afterCommit = (result as { afterCommit?: () => Promise<void> })
+      .afterCommit;
+    expect(afterCommit).toEqual(expect.any(Function));
+    await afterCommit?.();
+    expect(onDispatched).toHaveBeenCalledTimes(1);
+  });
+
   it("dates the delegated session row from the submission, never from the row write", async () => {
     expect.assertions(3);
 
@@ -1848,7 +1900,8 @@ describe("partialCheckoutBooking", () => {
         expect.objectContaining({
           departingUnitsOnly: true,
           from: now,
-          to: futureFrom,
+          // Just before the start: a reservation starting at it is not before it.
+          to: new Date(futureFrom.getTime() - 1),
         })
       );
       const { assets } = vitest.mocked(assertModelUnitsNotReservedElsewhere)
@@ -1892,7 +1945,10 @@ describe("partialCheckoutBooking", () => {
       await partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] });
 
       expect(assertModelUnitsNotReservedElsewhere).toHaveBeenCalledWith(
-        expect.objectContaining({ from: now, to: movedFrom })
+        expect.objectContaining({
+          from: now,
+          to: new Date(movedFrom.getTime() - 1),
+        })
       );
     });
 

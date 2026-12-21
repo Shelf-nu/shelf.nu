@@ -4229,7 +4229,9 @@ async function assertEarlyDepartureLeavesModelReservations(
     departingUnitsOnly: true,
     organizationId,
     from: gap.from,
-    to: plannedFrom,
+    // The overlap read includes its end, so the stretch stops just before
+    // the start: a reservation starting at it is not before it.
+    to: gap.to,
     tx,
     hints,
     userId,
@@ -12576,9 +12578,6 @@ export async function partialCheckinBooking({
   }
 }
 
-/** The transaction client `db.$transaction` hands its callback. */
-export type BookingTransaction = BookingTx;
-
 /**
  * Runs `body` in the caller's transaction when there is one, otherwise in a
  * transaction of its own with `options`.
@@ -12589,8 +12588,8 @@ export type BookingTransaction = BookingTx;
  * @returns What `body` returns
  */
 function runInBookingTransaction<T>(
-  outerTx: BookingTransaction | undefined,
-  body: (tx: BookingTransaction) => Promise<T>,
+  outerTx: BookingTx | undefined,
+  body: (tx: BookingTx) => Promise<T>,
   options: { timeout: number; maxWait?: number }
 ): Promise<T> {
   return outerTx ? body(outerTx) : db.$transaction(body, options);
@@ -12647,7 +12646,7 @@ export async function partialCheckoutBooking({
    * a commit (notes, reminders, the status event) comes back as
    * `afterCommit` for the caller to run once its transaction has committed.
    */
-  tx?: BookingTransaction;
+  tx?: BookingTx;
   /** Legacy payload — asset IDs only, no per-asset quantities. INDIVIDUAL rows
    *  implicitly carry quantity = 1. */
   assetIds?: Asset["id"][];
@@ -12731,22 +12730,34 @@ export async function partialCheckoutBooking({
       });
     }
 
-    const user = await getUserByID(userId, {
-      select: {
-        id: true,
-        firstName: true,
-        lastName: true,
-        displayName: true,
-      } satisfies Prisma.UserSelect,
-    });
+    // Every read goes through the caller's transaction when there is one: it
+    // must see the caller's uncommitted rows, and a second pooled connection
+    // would be held while that transaction keeps its locks.
+    const client = outerTx ?? db;
+    const userSelect = {
+      id: true,
+      firstName: true,
+      lastName: true,
+      displayName: true,
+    } satisfies Prisma.UserSelect;
+    const user = outerTx
+      ? await outerTx.user.findUniqueOrThrow({
+          where: { id: userId },
+          select: userSelect,
+        })
+      : await getUserByID(userId, {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            displayName: true,
+          } satisfies Prisma.UserSelect,
+        });
     // First, validate the booking exists and get its current assets via the
     // BookingAsset pivot. `status` is needed for the custody/CHECKED_OUT
     // guards below; `assetKits` carries kit membership in the pivot world.
     // Wave B: `id` + `quantity` on the pivot row + `type`/`title`/`unitOfMeasure`
     // on the asset feed the per-slice qty-tracked checkout loop below.
-    // Reads that must see the caller's uncommitted rows go through its
-    // transaction when there is one.
-    const client = outerTx ?? db;
     const bookingFound = await client.booking
       .findUniqueOrThrow({
         where: { id, organizationId },
@@ -12901,12 +12912,15 @@ export async function partialCheckoutBooking({
     // An archived asset is out of service and must never go out (issue #382).
     // Partial check-out is its own path, so it needs the same backstop the
     // full check-out has.
-    await assertAssetsAreNotArchived({
-      assetIds: effectiveAssetIds,
-      organizationId,
-      fix: "remove-from-booking",
-      actorUserId: userId,
-    });
+    await assertAssetsAreNotArchived(
+      {
+        assetIds: effectiveAssetIds,
+        organizationId,
+        fix: "remove-from-booking",
+        actorUserId: userId,
+      },
+      outerTx
+    );
 
     // QUANTITY_TRACKED dispositions must carry a positive `quantity`. INDIVIDUAL
     // rows always get implicit `quantity = 1` upstream, so this guard only fires
@@ -12992,6 +13006,7 @@ export async function partialCheckoutBooking({
     const alreadyCheckedOutAssetIds = await getPartiallyCheckedOutAssetIds({
       bookingId: id,
       organizationId,
+      client,
     });
     const recordedAssetIdSet = new Set(alreadyCheckedOutAssetIds);
     // An asset is out on THIS booking when its sessions say so or every one of
@@ -13323,15 +13338,18 @@ export async function partialCheckoutBooking({
         sourceKitId: ba.sourceKitId,
       }));
     refuseKitsBookedElsewhere(
-      await findKitsBookedElsewhereAtCheckout({
-        slices: scannedSlices,
-        bookingId: id,
-        departure: scanFrom,
-        plannedFrom: bookingFound.from,
-        to: bookingFound.to,
-        inFlight,
-        organizationId,
-      }),
+      await findKitsBookedElsewhereAtCheckout(
+        {
+          slices: scannedSlices,
+          bookingId: id,
+          departure: scanFrom,
+          plannedFrom: bookingFound.from,
+          to: bookingFound.to,
+          inFlight,
+          organizationId,
+        },
+        client
+      ),
       {
         action: "check out",
         bookingId: id,
@@ -13375,6 +13393,7 @@ export async function partialCheckoutBooking({
     const acquireKitIdsBySliceId = await getKitIdsToAcquireBySlice({
       slices: bookingFound.bookingAssets,
       organizationId,
+      client,
     });
 
     const sliceIdsByKitId = new Map<string, Set<string>>();
@@ -14903,7 +14922,7 @@ export async function partialCheckoutBooking({
        * per-slice summaries, so a multi-slice checkout of one asset writes one
        * note per slice with slice-level `remainingAfter` (tagged slices) or the
        * asset-level remaining (legacy/untagged dispositions). Wrapped in
-       * try/catch — a markdoc hiccup here must not roll back the already-
+       * try/catch: a markdoc hiccup here must not roll back the already-
        * committed checkout.
        */
       try {
@@ -24002,12 +24021,15 @@ export async function addScannedAssetsToBooking({
 
     // A scanned kit's members arrive as `kitSlices`, never in `assetIds`, so no
     // kit exempts a loose member here: one in `assetIds` would be booked alone.
-    await assertScannedUnitsAreNotKitMembers({
-      bookingId,
-      organizationId,
-      looseAssetIds: assetIds,
-      exemptKitIds: [],
-    });
+    await assertScannedUnitsAreNotKitMembers(
+      {
+        bookingId,
+        organizationId,
+        looseAssetIds: assetIds,
+        exemptKitIds: [],
+      },
+      outerTx
+    );
 
     /**
      * Step 1: Add assets to booking inside a transaction so we can mirror the
@@ -24058,7 +24080,9 @@ export async function addScannedAssetsToBooking({
       addedAssetIds,
       claimedAssetIds,
       archivedKitMembersLeftOut,
-    } = await (outerTx ? runAdd(outerTx) : assetBatchTx(runAdd));
+    } = await runInBookingTransaction(outerTx, runAdd, {
+      timeout: RESERVATION_BATCH_TX_TIMEOUT_MS,
+    });
 
     /**
      * Step 2: Create activity notes, for the assets that actually arrived.
@@ -25710,11 +25734,14 @@ export async function checkinAssets({
 export async function getPartiallyCheckedOutAssetIds({
   bookingId,
   organizationId,
+  client = db,
 }: {
   bookingId: string;
   organizationId: string;
+  /** Pass the caller's transaction to read inside it. */
+  client?: Pick<ExtendedPrismaClient, "partialBookingCheckout">;
 }): Promise<string[]> {
-  const partialCheckouts = await db.partialBookingCheckout.findMany({
+  const partialCheckouts = await client.partialBookingCheckout.findMany({
     where: { bookingId, booking: { organizationId } },
     select: { assetIds: true },
   });

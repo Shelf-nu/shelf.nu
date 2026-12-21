@@ -7050,7 +7050,8 @@ describe("checkoutBooking", () => {
       expect(assertModelUnitsNotReservedElsewhere).toHaveBeenCalledWith(
         expect.objectContaining({
           departingUnitsOnly: true,
-          to: futureFromDate,
+          // Just before the start: a reservation starting at it is not before it.
+          to: new Date(futureFromDate.getTime() - 1),
         })
       );
     });
@@ -9912,7 +9913,8 @@ describe("fulfilModelRequestsAndCheckout", () => {
       expect.objectContaining({
         departingUnitsOnly: true,
         from: now,
-        to: futureFromDate,
+        // Just before the start: a reservation starting at it is not before it.
+        to: new Date(futureFromDate.getTime() - 1),
       })
     );
     expect(assertModelUnitsNotReservedElsewhere).not.toHaveBeenCalledWith(
@@ -25419,12 +25421,16 @@ describe("addScannedAssetsToBooking", () => {
       status: 400,
       shouldBeCaptured: false,
     });
-    expect(assertScannedUnitsAreNotKitMembers).toHaveBeenCalledWith({
-      bookingId: "booking-1",
-      organizationId: "org-1",
-      looseAssetIds: ["camera-1"],
-      exemptKitIds: [],
-    });
+    expect(assertScannedUnitsAreNotKitMembers).toHaveBeenCalledWith(
+      {
+        bookingId: "booking-1",
+        organizationId: "org-1",
+        looseAssetIds: ["camera-1"],
+        exemptKitIds: [],
+      },
+      // No caller's transaction: an ordinary add.
+      undefined
+    );
     // Refused before the transaction opens, so nothing is written.
     expect(db.$transaction).not.toHaveBeenCalled();
   });
@@ -26726,6 +26732,62 @@ describe("addScannedAssetsToBooking asset notes", () => {
    * insert per scanned asset, awaited in sequence, makes that wait grow with
    * the size of the scan. The whole batch goes out in a single call.
    */
+  it("runs in the caller's transaction and writes its notes only once the caller has committed", async () => {
+    expect.assertions(4);
+    for (const mock of [
+      db.booking.findFirst,
+      db.asset.findMany,
+      db.bookingAsset.findMany,
+      db.booking.update,
+    ]) {
+      restoreMockImplementationAfterTest(mock);
+    }
+    // why: skips the overlap-conflict guard so the test can focus on the
+    // transaction and the notes.
+    //@ts-expect-error missing vitest type
+    db.booking.findFirst.mockResolvedValue(null);
+    // why: serves the org-scope guard and the scanned-asset metadata read.
+    //@ts-expect-error missing vitest type
+    db.asset.findMany.mockImplementation(
+      (args?: { where?: { id?: { in?: string[] } } }) =>
+        Promise.resolve(
+          (args?.where?.id?.in ?? []).map((id) => ({
+            id,
+            title: id,
+            type: AssetType.INDIVIDUAL,
+            assetModelId: null,
+            unitOfMeasure: null,
+          }))
+        )
+    );
+    // why: nothing is on the booking yet, so the scan is an arrival.
+    //@ts-expect-error missing vitest type
+    db.bookingAsset.findMany.mockResolvedValue([]);
+    //@ts-expect-error missing vitest type
+    db.booking.update.mockResolvedValue({
+      id: "booking-scan",
+      name: "Scan Booking",
+      status: BookingStatus.RESERVED,
+    });
+
+    // why: the suite's db stub stands in for the caller's transaction
+    const result = await addScannedAssetsToBooking({
+      assetIds: ["asset-1"],
+      kitIds: [],
+      bookingId: "booking-scan",
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.ADMIN]),
+      tx: db as never,
+    });
+
+    expect(db.$transaction).not.toHaveBeenCalled();
+    expect(noteService.createNotesPerAsset).not.toHaveBeenCalled();
+    expect(result.afterCommit).toEqual(expect.any(Function));
+    await result.afterCommit?.();
+    expect(noteService.createNotesPerAsset).toHaveBeenCalledTimes(1);
+  });
+
   it("writes the asset notes for a whole scan in one call", async () => {
     expect.assertions(6);
 

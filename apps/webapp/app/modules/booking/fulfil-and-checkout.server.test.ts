@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { accessFor } from "@helpers/role-access";
 import { CheckoutIntentEnum } from "~/components/booking/checkout-dialog";
 import { db } from "~/database/db.server";
+import { lockAndAssertBookingStartIsInService } from "~/modules/booking/out-of-service-guard.server";
 import {
   addScannedAssetsToBooking,
   assertRequestApprovedWithinTx,
@@ -20,8 +21,13 @@ import {
   partialCheckoutBooking,
   resolveExpiredCheckoutState,
 } from "~/modules/booking/service.server";
-import { claimUnstampedBookingRows } from "~/modules/booking-model-request/service.server";
+import {
+  claimUnstampedBookingRows,
+  findAssetModelIdsOfAssets,
+  lockAssetModelsForReservation,
+} from "~/modules/booking-model-request/service.server";
 import { ShelfError } from "~/utils/error";
+import { Logger } from "~/utils/logger";
 
 import { fulfilAndCheckOut } from "./fulfil-and-checkout.server";
 
@@ -58,6 +64,17 @@ vi.mock("~/database/db.server", () => {
 // above are not staged for; here no scanned unit is out of service.
 vi.mock("~/modules/booking/out-of-service-guard.server", () => ({
   assertBookingStartIsInService: vi.fn(),
+  // why: the shared transaction's first lock pass; its lock order is pinned in
+  // its own suite. Here it only takes the model locks it is handed.
+  lockAndAssertBookingStartIsInService: vi.fn(
+    async (
+      _tx: unknown,
+      _args: unknown,
+      locks?: { lockModels?: () => Promise<void> }
+    ) => {
+      await locks?.lockModels?.();
+    }
+  ),
 }));
 
 // why: the claim's transaction opens on the booking row, so lock order is the
@@ -106,6 +123,10 @@ vi.mock("~/modules/booking/service.server", () => ({
 // which assets this module offers it matters.
 vi.mock("~/modules/booking-model-request/service.server", () => ({
   claimUnstampedBookingRows: vi.fn(),
+  // why: the model locks of the shared transaction's first pass are raw
+  // `FOR UPDATE` reads; here only which models it is asked for matters.
+  findAssetModelIdsOfAssets: vi.fn().mockResolvedValue([]),
+  lockAssetModelsForReservation: vi.fn().mockResolvedValue(undefined),
 }));
 
 const hints = { timeZone: "Europe/Sofia", locale: "en-US" } as never;
@@ -341,7 +362,7 @@ describe("fulfilAndCheckOut", () => {
       );
     });
 
-    it("assigns nothing it then cannot send out", async () => {
+    it("does not attempt the check-out when the assign refuses", async () => {
       const now = freezeNow();
       primeRulePath();
       vi.mocked(db.booking.findFirst).mockResolvedValue({
@@ -611,51 +632,100 @@ describe("fulfilAndCheckOut", () => {
       expect(checkoutNotes).toHaveBeenCalledTimes(1);
     });
 
-    // Each of these refusals comes from the check-out step, after the assign
-    // and the claim have run in the same transaction, so the database rolls
-    // them back with it; the real rollback is pinned in
-    // early-checkout-conflict.db.test.ts.
-    it.each([
-      ["a kit-held unit scanned loose", "Some kits are already booked"],
-      ["pool units already on the booking", "insufficient availability"],
-      ["a unit in custody", "Some assets are currently in custody"],
-      ["a returned kit member", "already checked in"],
-      ["a model reservation the claim answered", "reserved by model elsewhere"],
-      [
-        "a unit an earlier scan already sent out",
-        "already booked or checked out",
-      ],
-    ])(
-      "writes no after-commit work when the check-out refuses over %s",
-      async (_case, refusal) => {
-        primeMixedScan();
-        const addNotes = vi.fn().mockResolvedValue(undefined);
-        vi.mocked(addScannedAssetsToBooking).mockResolvedValueOnce({
-          afterCommit: addNotes,
-        } as never);
-        vi.mocked(partialCheckoutBooking).mockRejectedValueOnce(
-          new Error(refusal)
-        );
+    // A refusal from the check-out step comes after the assign and the claim
+    // in the same transaction, so the database rolls them back with it (pinned
+    // on a real database in test/db/early-checkout-conflict.db.test.ts).
+    it("locks every kit, model and item first, before the assign takes any row", async () => {
+      primeMixedScan();
+      vi.mocked(findAssetModelIdsOfAssets).mockResolvedValueOnce([
+        "model-laptop",
+      ]);
 
-        await expect(
-          fulfilAndCheckOut({
-            ...baseArgs,
-            assetIds: ["dell-1", "dell-2"],
-            requireExplicitCheckout: true,
-          })
-        ).rejects.toThrow(refusal);
+      await fulfilAndCheckOut({
+        ...baseArgs,
+        assetIds: ["dell-1", "dell-2"],
+        requireExplicitCheckout: true,
+      });
 
-        // The assign and the claim ran inside the transaction that threw.
-        expect(addScannedAssetsToBooking).toHaveBeenCalledWith(
-          expect.objectContaining({ tx: db })
-        );
-        expect(claimUnstampedBookingRows).toHaveBeenCalledWith(
-          expect.anything(),
-          db
-        );
-        expect(addNotes).not.toHaveBeenCalled();
-      }
-    );
+      expect(lockAndAssertBookingStartIsInService).toHaveBeenCalledWith(
+        db,
+        expect.objectContaining({ assetIds: ["dell-1", "dell-2"] }),
+        expect.objectContaining({ assetIds: ["dell-1"] })
+      );
+      // The booking's items and the scanned ones, in one model lock.
+      expect(findAssetModelIdsOfAssets).toHaveBeenCalledWith(db, {
+        assetIds: ["dell-1", "dell-1", "dell-2"],
+        organizationId: "org-1",
+      });
+      expect(lockAssetModelsForReservation).toHaveBeenCalledWith(
+        db,
+        ["model-laptop"],
+        "org-1"
+      );
+      expect(
+        vi.mocked(lockAndAssertBookingStartIsInService).mock
+          .invocationCallOrder[0]
+      ).toBeLessThan(
+        vi.mocked(addScannedAssetsToBooking).mock.invocationCallOrder[0]
+      );
+    });
+
+    it("still runs the check-out's after-commit work when the assign's notes fail, and reports the check-out", async () => {
+      primeMixedScan();
+      const checkoutStep = vi.fn().mockResolvedValue(undefined);
+      vi.mocked(addScannedAssetsToBooking).mockResolvedValueOnce({
+        afterCommit: vi.fn().mockRejectedValue(new Error("note write failed")),
+      } as never);
+      vi.mocked(partialCheckoutBooking).mockResolvedValueOnce({
+        booking: { id: "booking-1", name: "Load-in", status: "ONGOING" },
+        remainingAssetCount: 0,
+        afterCommit: checkoutStep,
+      } as never);
+      // why: the failed step is logged, which also reports to Sentry
+      const logged = vi.spyOn(Logger, "error").mockImplementation(() => {});
+      onTestFinished(() => logged.mockRestore());
+
+      await expect(
+        fulfilAndCheckOut({
+          ...baseArgs,
+          assetIds: ["dell-1", "dell-2"],
+          requireExplicitCheckout: true,
+        })
+      ).resolves.toMatchObject({ remainingAssetCount: 0 });
+      expect(checkoutStep).toHaveBeenCalledTimes(1);
+      expect(logged).toHaveBeenCalledTimes(1);
+    });
+
+    it("writes no after-commit work when the check-out refuses after the assign", async () => {
+      const refusal = "Some kits are already booked";
+
+      primeMixedScan();
+      const addNotes = vi.fn().mockResolvedValue(undefined);
+      vi.mocked(addScannedAssetsToBooking).mockResolvedValueOnce({
+        afterCommit: addNotes,
+      } as never);
+      vi.mocked(partialCheckoutBooking).mockRejectedValueOnce(
+        new Error(refusal)
+      );
+
+      await expect(
+        fulfilAndCheckOut({
+          ...baseArgs,
+          assetIds: ["dell-1", "dell-2"],
+          requireExplicitCheckout: true,
+        })
+      ).rejects.toThrow(refusal);
+
+      // The assign and the claim ran inside the transaction that threw.
+      expect(addScannedAssetsToBooking).toHaveBeenCalledWith(
+        expect.objectContaining({ tx: db })
+      );
+      expect(claimUnstampedBookingRows).toHaveBeenCalledWith(
+        expect.anything(),
+        db
+      );
+      expect(addNotes).not.toHaveBeenCalled();
+    });
   });
 
   it("offers the claim step only the units it did not add", async () => {
