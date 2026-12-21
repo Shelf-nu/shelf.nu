@@ -39,6 +39,7 @@
  */
 import { AssetType, BookingStatus, type Booking } from "@prisma/client";
 import { db } from "~/database/db.server";
+import { departureStart, earlyDepartureGap } from "~/modules/booking/helpers";
 import { assertScannedUnitsAreNotKitMembers } from "~/modules/booking/kit-member-scan-guard.server";
 import { assertBookingStartIsInService } from "~/modules/booking/out-of-service-guard.server";
 import {
@@ -405,6 +406,13 @@ async function checkOutScannedUnits(
       // A scanned extra that asks for more than was approved is refused here,
       // with the add rolled back, rather than left as a pending request.
       atCheckout: true,
+      // Before the start the units leave now, so the add judges them from
+      // now, as the check-out below does. A unit held elsewhere until the
+      // start is refused here, before anything is assigned.
+      departureFrom: earlyDepartureGap(
+        booking.from,
+        departureStart(booking.from)
+      )?.from,
       hints: args.hints,
       seesAllBookings: args.seesAllBookings,
     });

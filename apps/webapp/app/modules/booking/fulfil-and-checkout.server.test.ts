@@ -5,7 +5,7 @@
  * @see {@link file://./fulfil-and-checkout.server.ts}
  */
 import { AssetType, BookingStatus, OrganizationRoles } from "@prisma/client";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { accessFor } from "@helpers/role-access";
 import { CheckoutIntentEnum } from "~/components/booking/checkout-dialog";
@@ -289,6 +289,74 @@ describe("fulfilAndCheckOut", () => {
     expect(partialCheckoutBooking).toHaveBeenCalledWith(
       expect.objectContaining({ assetIds: ["dell-1"] })
     );
+  });
+
+  describe("assigning scanned units before the planned start", () => {
+    const DAY = 24 * 60 * 60 * 1000;
+
+    /** Freezes the clock, so the instant the units leave is known. */
+    function freezeNow() {
+      const now = new Date("2026-12-21T09:00:00.000Z");
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(now);
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      return now;
+    }
+
+    it("judges the units it assigns from now while the start is ahead", async () => {
+      const now = freezeNow();
+      primeRulePath();
+      vi.mocked(db.booking.findFirst).mockResolvedValue({
+        status: BookingStatus.RESERVED,
+        from: new Date(now.getTime() + 2 * DAY),
+        to: new Date(now.getTime() + 3 * DAY),
+      } as never);
+
+      await fulfilAndCheckOut({ ...baseArgs, requireExplicitCheckout: true });
+
+      expect(addScannedAssetsToBooking).toHaveBeenCalledWith(
+        expect.objectContaining({ departureFrom: now })
+      );
+    });
+
+    it("judges the stored window once the start has passed", async () => {
+      const now = freezeNow();
+      primeRulePath();
+      vi.mocked(db.booking.findFirst).mockResolvedValue({
+        status: BookingStatus.ONGOING,
+        from: new Date(now.getTime() - DAY),
+        to: new Date(now.getTime() + DAY),
+      } as never);
+
+      await fulfilAndCheckOut({ ...baseArgs, requireExplicitCheckout: true });
+
+      expect(addScannedAssetsToBooking).toHaveBeenCalledWith(
+        expect.objectContaining({ departureFrom: undefined })
+      );
+    });
+
+    it("assigns nothing it then cannot send out", async () => {
+      const now = freezeNow();
+      primeRulePath();
+      vi.mocked(db.booking.findFirst).mockResolvedValue({
+        status: BookingStatus.RESERVED,
+        from: new Date(now.getTime() + 2 * DAY),
+        to: new Date(now.getTime() + 3 * DAY),
+      } as never);
+      // why: the add refuses the unit held before the start in its own
+      // transaction, as its service suite shows; here only that the check-out
+      // is never reached.
+      vi.mocked(addScannedAssetsToBooking).mockRejectedValueOnce(
+        new Error("Some assets are already booked")
+      );
+
+      await expect(
+        fulfilAndCheckOut({ ...baseArgs, requireExplicitCheckout: true })
+      ).rejects.toThrow("Some assets are already booked");
+      expect(partialCheckoutBooking).not.toHaveBeenCalled();
+    });
   });
 
   it("assigns the scanned units, then checks out only those, under the rule", async () => {

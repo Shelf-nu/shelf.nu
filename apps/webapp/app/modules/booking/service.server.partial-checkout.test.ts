@@ -21,6 +21,11 @@ import {
 } from "~/modules/asset/availability.server";
 import { lockAndAssertBookingStartIsInService } from "~/modules/booking/out-of-service-guard.server";
 import {
+  assertModelUnitsNotReservedElsewhere,
+  lockAssetModelsForReservation,
+} from "~/modules/booking-model-request/service.server";
+import type * as ModelRequestService from "~/modules/booking-model-request/service.server";
+import {
   createSystemBookingNote,
   createSystemBookingNotes,
 } from "~/modules/booking-note/service.server";
@@ -333,6 +338,25 @@ vitest.mock("~/modules/booking/out-of-service-guard.server", async () => ({
     }
   ),
 }));
+
+// why: the early model check's model locks and pool read sit behind these two.
+// They keep their real behaviour; the spies let a case see what they were
+// asked, and a case that has a model to measure answers them itself.
+vitest.mock(
+  "~/modules/booking-model-request/service.server",
+  async (importOriginal) => {
+    const actual = await importOriginal<typeof ModelRequestService>();
+    return {
+      ...actual,
+      lockAssetModelsForReservation: vitest.fn(
+        actual.lockAssetModelsForReservation
+      ),
+      assertModelUnitsNotReservedElsewhere: vitest.fn(
+        actual.assertModelUnitsNotReservedElsewhere
+      ),
+    };
+  }
+);
 
 // why: lockAssetForQuantityUpdate uses $queryRaw (FOR UPDATE), which the
 // per-model db mock cannot express. Stub it to return a minimal Asset row
@@ -1664,6 +1688,148 @@ describe("partialCheckoutBooking", () => {
 
     // No partial record written when conflict validation rejects.
     expect(db.partialBookingCheckout.create).not.toHaveBeenCalled();
+  });
+
+  /**
+   * A scan ahead of the planned start takes its units for the stretch before
+   * it, where another booking may have reserved their model. Three units, each
+   * of its own model: one this scan sends out, one an earlier scan sent out,
+   * and one held for later.
+   */
+  describe("the early model check of a scan", () => {
+    const now = new Date(futureFrom.getTime() - 2 * 24 * 60 * 60 * 1000);
+    const MODEL_BY_ASSET: Record<string, string> = {
+      "asset-1": "am-camera",
+      "asset-2": "am-lens",
+      "asset-3": "am-tripod",
+    };
+
+    /** The booking, out since an earlier scan sent asset-2 on its way. */
+    function bookingStartingAt(from: Date) {
+      return {
+        ...reservedBooking,
+        status: BookingStatus.ONGOING,
+        from,
+        to: new Date(from.getTime() + 24 * 60 * 60 * 1000),
+      };
+    }
+
+    beforeEach(() => {
+      // why: the stretch before the start runs from the scan instant
+      vitest.useFakeTimers({ toFake: ["Date"] });
+      vitest.setSystemTime(now);
+
+      const assetModelFindMany = db.assetModel.findMany as ReturnType<
+        typeof vitest.fn
+      >;
+      // why: the models of the units asked about, as the database joins them
+      assetModelFindMany.mockImplementation(
+        (args?: {
+          where?: { assets?: { some?: { id?: { in?: string[] } } } };
+        }) =>
+          Promise.resolve(
+            (args?.where?.assets?.some?.id?.in ?? []).map((id) => ({
+              id: MODEL_BY_ASSET[id],
+            }))
+          )
+      );
+
+      const bookingAssetFindMany = db.bookingAsset.findMany as Mock<
+        (args?: { select?: { checkedInAt?: boolean } }) => Promise<unknown[]>
+      >;
+      const prior = bookingAssetFindMany.getMockImplementation();
+      // why: the slice markers read under the booking lock; every other read
+      // keeps the suite's default
+      bookingAssetFindMany.mockImplementation(
+        (args?: { select?: { checkedInAt?: boolean } }) =>
+          args?.select?.checkedInAt
+            ? Promise.resolve([
+                { assetId: "asset-1", checkedOutAt: null, checkedInAt: null },
+                {
+                  assetId: "asset-2",
+                  checkedOutAt: new Date(now.getTime() - 60 * 60 * 1000),
+                  checkedInAt: null,
+                },
+                { assetId: "asset-3", checkedOutAt: null, checkedInAt: null },
+              ])
+            : prior
+            ? prior(args)
+            : Promise.resolve([])
+      );
+
+      // why: the lock is a raw `FOR UPDATE` and the pool read spans models
+      // this suite's model-shaped stubs do not hold; both are asked, not run
+      const lock = vitest.mocked(lockAssetModelsForReservation);
+      const guard = vitest.mocked(assertModelUnitsNotReservedElsewhere);
+      const realLock = lock.getMockImplementation();
+      const realGuard = guard.getMockImplementation();
+      lock.mockResolvedValue(undefined);
+      guard.mockResolvedValue(undefined);
+
+      onTestFinished(() => {
+        vitest.useRealTimers();
+        assetModelFindMany.mockResolvedValue([]);
+        if (prior) bookingAssetFindMany.mockImplementation(prior);
+        if (realLock) lock.mockImplementation(realLock);
+        if (realGuard) guard.mockImplementation(realGuard);
+      });
+    });
+
+    it("measures this scan's units and the ones already out, from now to the planned start", async () => {
+      expect.assertions(2);
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue(bookingStartingAt(futureFrom));
+
+      await partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] });
+
+      expect(assertModelUnitsNotReservedElsewhere).toHaveBeenCalledWith(
+        expect.objectContaining({
+          departingUnitsOnly: true,
+          from: now,
+          to: futureFrom,
+        })
+      );
+      const { assets } = vitest.mocked(assertModelUnitsNotReservedElsewhere)
+        .mock.calls[0][0];
+      // The unit held for later (asset-3) is not off the shelf yet.
+      expect(assets.map((asset) => asset.id).sort()).toEqual([
+        "asset-1",
+        "asset-2",
+      ]);
+    });
+
+    it("locks the models of those units before measuring them", async () => {
+      expect.assertions(1);
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue(bookingStartingAt(futureFrom));
+
+      await partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] });
+
+      const locked = vitest
+        .mocked(lockAssetModelsForReservation)
+        .mock.calls.flatMap(([, ids]) => ids);
+      expect([...locked].sort()).toEqual(["am-camera", "am-lens"]);
+    });
+
+    it("never measures a scan once the planned start has passed", async () => {
+      expect.assertions(2);
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue(
+        bookingStartingAt(new Date(now.getTime() - 60 * 60 * 1000))
+      );
+
+      await partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] });
+
+      expect(assertModelUnitsNotReservedElsewhere).not.toHaveBeenCalled();
+      expect(
+        vitest
+          .mocked(lockAssetModelsForReservation)
+          .mock.calls.flatMap(([, ids]) => ids)
+      ).toEqual([]);
+    });
   });
 
   describe("a scan two days before the planned start", () => {

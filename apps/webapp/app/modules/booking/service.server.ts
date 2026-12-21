@@ -12259,22 +12259,6 @@ export async function partialCheckoutBooking({
         }
 
         /**
-         * An out-of-service asset does not leave. Only the assets this batch
-         * sends out are judged, so the other items of a booking that holds an
-         * out-of-service asset can still be scanned out, and a batch naming
-         * one (a scan, or "Check out remaining") is refused with it named. A
-         * kit the batch takes is judged first, so a member of it is refused
-         * with its kit named, never as a loose asset.
-         *
-         * Kit rows first, then asset rows: the order the kit custody and kit
-         * membership paths lock in, so none of them deadlocks against this
-         * one. Every kit the batch may take is locked, with every current
-         * member of it, so the second kit check below reads only locked rows.
-         * The asset lock is the one taking an asset out of service takes, and
-         * comes before the quantity locks below, which cover a subset of these
-         * rows.
-         */
-        /**
          * The units off the shelf before the planned start once this scan
          * lands: the ones it sends out and the ones an earlier scan sent out.
          * The early model guard below charges these and nothing else. The
@@ -12301,6 +12285,22 @@ export async function partialCheckoutBooking({
               ]),
             ]
           : [];
+        /**
+         * An out-of-service asset does not leave. Only the assets this batch
+         * sends out are judged, so the other items of a booking that holds an
+         * out-of-service asset can still be scanned out, and a batch naming
+         * one (a scan, or "Check out remaining") is refused with it named. A
+         * kit the batch takes is judged first, so a member of it is refused
+         * with its kit named, never as a loose asset.
+         *
+         * Kit rows first, then asset rows: the order the kit custody and kit
+         * membership paths lock in, so none of them deadlocks against this
+         * one. Every kit the batch may take is locked, with every current
+         * member of it, so the second kit check below reads only locked rows.
+         * The asset lock is the one taking an asset out of service takes, and
+         * comes before the quantity locks below, which cover a subset of these
+         * rows.
+         */
         await lockAndAssertBookingStartIsInService(
           tx,
           {
@@ -22127,10 +22127,19 @@ export async function addScannedAssetsToBooking({
   hints,
   seesAllBookings,
   atCheckout = false,
+  departureFrom,
 }: {
   assetIds: Asset["id"][];
   kitIds?: string[];
   bookingId: Booking["id"];
+  /**
+   * For an add that is the first step of a check-out before the booking's
+   * start: the instant the assets leave (`departureStart`). The asset, kit and
+   * model guards then judge from it, so a unit another booking holds before
+   * the start is refused here, with nothing assigned. Absent for an ordinary
+   * add, and for a check-out at or after the start.
+   */
+  departureFrom?: Date | null;
   organizationId: Booking["organizationId"];
   userId: string;
   /** Acting user's locale and time zone, for the day a pool refusal names. */
@@ -22234,6 +22243,7 @@ export async function addScannedAssetsToBooking({
         hints,
         revealOtherBookings:
           seesAllBookings ?? access?.bookings.seeAll ?? false,
+        departureFrom,
       });
       if (atCheckout) {
         if (result.approvalCleared) {

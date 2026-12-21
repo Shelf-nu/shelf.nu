@@ -6617,7 +6617,12 @@ describe("checkoutBooking", () => {
 
     it("measures a draft's unassigned reservations from now when the check-out moves its start", async () => {
       expect.assertions(1);
-      const now = new Date(futureFromDate.getTime() - 2 * 24 * 60 * 60 * 1000);
+      // On a whole minute: the moved start is stored to the minute.
+      const now = new Date(
+        Math.floor(
+          (futureFromDate.getTime() - 2 * 24 * 60 * 60 * 1000) / 60_000
+        ) * 60_000
+      );
       // why: the adjusted start is the check-out instant
       vitest.useFakeTimers({ toFake: ["Date"] });
       vitest.setSystemTime(now);
@@ -6633,7 +6638,7 @@ describe("checkoutBooking", () => {
 
       const { from } = vitest.mocked(assertOutstandingModelRequestsFit).mock
         .calls[0][0] as { from: Date };
-      expect(from.getTime()).toBeLessThan(futureFromDate.getTime());
+      expect(from).toEqual(now);
     });
 
     it("locks the models of the departing units when a reservation leaves ahead of its start", async () => {
@@ -9074,6 +9079,68 @@ describe("fulfilModelRequestsAndCheckout", () => {
       expect.objectContaining({
         assets: [expect.objectContaining({ id: "dell-1" })],
         from: now,
+      })
+    );
+  });
+
+  it("locks the model of a unit already on the booking when it leaves ahead of the start", async () => {
+    expect.assertions(1);
+    // why: the early model check runs only while the start is ahead of now
+    const now = new Date(futureFromDate.getTime() - 2 * 24 * 60 * 60 * 1000);
+    vitest.useFakeTimers({ toFake: ["Date"] });
+    vitest.setSystemTime(now);
+    onTestFinished(() => {
+      vitest.useRealTimers();
+    });
+    // A lens already on the booking leaves with the scanned laptop.
+    const mockBooking = buildPreTxBooking({
+      bookingAssets: [
+        {
+          asset: {
+            id: "lens-1",
+            assetKits: [],
+            title: "Lens",
+            status: AssetStatus.AVAILABLE,
+            bookingAssets: [],
+          },
+          assetId: "lens-1",
+          quantity: 1,
+          id: "ba-lens",
+        },
+      ],
+    });
+    // why: no database in unit tests; the pre-tx load, then the post-tx
+    // hydrate.
+    (db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>)
+      .mockResolvedValueOnce(mockBooking)
+      .mockResolvedValueOnce({ ...mockBooking, status: BookingStatus.ONGOING });
+    // why: each unit's model, as the database joins them
+    const modelByAsset: Record<string, string> = {
+      "dell-1": "am-dell",
+      "lens-1": "am-lens",
+    };
+    vitest
+      .mocked(findAssetModelIdsOfAssets)
+      .mockImplementation((_tx, { assetIds }) =>
+        Promise.resolve(
+          [...new Set(assetIds.map((id) => modelByAsset[id]))].filter(Boolean)
+        )
+      );
+    onTestFinished(() => {
+      vitest.mocked(findAssetModelIdsOfAssets).mockResolvedValue([]);
+    });
+
+    // Only the lock is asked about; what follows it is covered above.
+    await fulfilModelRequestsAndCheckout({
+      ...mockFulfilParams,
+      assetIds: ["dell-1"],
+    }).catch(() => undefined);
+
+    // The lens is not in the scan, so only the early check reaches its model.
+    expect(lockModelsForOutstandingRequests).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        alsoLockAssetModelIds: expect.arrayContaining(["am-lens"]),
       })
     );
   });
@@ -24334,6 +24401,94 @@ describe("addScannedAssetsToBooking", () => {
     // The conflicting asset must never be connected to the booking — the guard
     // runs before the connect transaction.
     expect(db.booking.update).not.toHaveBeenCalled();
+  });
+
+  describe("as the first step of a check-out before the planned start", () => {
+    const now = new Date("2026-07-01T09:00:00Z");
+    const plannedFrom = new Date("2026-07-03T09:00:00Z");
+    const plannedTo = new Date("2026-07-03T17:00:00Z");
+    /** Another booking holds the asset tomorrow, ending before the start. */
+    const otherBookingEnds = new Date("2026-07-02T17:00:00Z");
+
+    /**
+     * The asset as the conflict read returns it: with the other booking only
+     * when the window asked about reaches back before that booking's end.
+     */
+    function mockAssetHeldTomorrow() {
+      (db.booking.findFirst as ReturnType<typeof vitest.fn>).mockResolvedValue({
+        from: plannedFrom,
+        to: plannedTo,
+      });
+      const assetFindMany = restoreMockImplementationAfterTest(
+        db.asset.findMany
+      );
+      // why: one stub serves the org guard and the conflict read; only the
+      // conflict read carries a window, and it decides whether the hold shows.
+      assetFindMany.fn.mockImplementation(
+        (args?: { select?: { bookingAssets?: unknown } }) => {
+          const windowStart = args?.select?.bookingAssets
+            ? conflictWindowStart(args.select.bookingAssets)
+            : null;
+          return Promise.resolve([
+            {
+              id: "asset-1",
+              title: "Projector",
+              type: AssetType.INDIVIDUAL,
+              status: AssetStatus.AVAILABLE,
+              assetModelId: null,
+              unitOfMeasure: null,
+              bookingAssets:
+                windowStart && windowStart <= otherBookingEnds
+                  ? [
+                      {
+                        booking: {
+                          id: "booking-other",
+                          status: BookingStatus.RESERVED,
+                        },
+                      },
+                    ]
+                  : [],
+            },
+          ]);
+        }
+      );
+    }
+
+    const addArgs = {
+      assetIds: ["asset-1"],
+      kitIds: [],
+      bookingId: "booking-1",
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.ADMIN]),
+    };
+
+    it("refuses, with nothing written, a unit another booking holds before the start", async () => {
+      expect.assertions(2);
+      mockAssetHeldTomorrow();
+
+      await expect(
+        addScannedAssetsToBooking({ ...addArgs, departureFrom: now })
+      ).rejects.toThrow(
+        /Cannot add to booking\. Some assets are already booked or checked out for an overlapping period: Projector\./
+      );
+      // The add writes its rows through the booking; nothing reached it.
+      expect(db.booking.update).not.toHaveBeenCalled();
+    });
+
+    it("judges the stored window for an ordinary add", async () => {
+      expect.assertions(1);
+      mockAssetHeldTomorrow();
+
+      await addScannedAssetsToBooking(addArgs).catch(() => undefined);
+
+      const conflictRead = (
+        db.asset.findMany as ReturnType<typeof vitest.fn>
+      ).mock.calls.find(([args]) => args?.select?.bookingAssets)?.[0];
+      expect(conflictWindowStart(conflictRead.select.bookingAssets)).toEqual(
+        plannedFrom
+      );
+    });
   });
 
   /**
