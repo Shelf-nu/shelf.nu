@@ -403,8 +403,9 @@ export async function action({ context, request }: ActionFunctionArgs) {
         });
         context.setSession(afterRemoval);
 
-        const remaining = await listVerifiedFactors(userId);
-        if (remaining.length === 0) {
+        // The list loaded before the removal decides whether this was the
+        // last authenticator; the codes go only once the removal succeeded.
+        if (factors.length === 1) {
           await clearBackupCodes(userId);
         }
 

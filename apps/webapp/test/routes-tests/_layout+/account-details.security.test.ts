@@ -38,6 +38,7 @@ import {
 import { sendMfaChangedEmail } from "~/modules/auth/mfa/notify.server";
 import { getUserByID } from "~/modules/user/service.server";
 import { action, loader } from "~/routes/_layout+/account-details.security";
+import { ShelfError } from "~/utils/error";
 
 // why: the factor calls are Supabase MFA network calls; each test sets how
 // Supabase answers.
@@ -568,9 +569,8 @@ describe("account-details.security action: remove-authenticator", () => {
   });
 
   it("removes the last authenticator with the new session and clears the backup codes", async () => {
-    vi.mocked(listVerifiedFactors)
-      .mockResolvedValueOnce([phone])
-      .mockResolvedValueOnce([]);
+    // The list loaded before the removal decides whether it was the last one.
+    vi.mocked(listVerifiedFactors).mockResolvedValue([phone]);
     vi.mocked(verifyAnyFactorCode).mockResolvedValue(verifiedSession);
     vi.mocked(removeFactor).mockResolvedValue(afterRemovalSession);
 
@@ -595,6 +595,7 @@ describe("account-details.security action: remove-authenticator", () => {
     });
     expect(store.get(authSessionKey)).toEqual(afterRemovalSession);
     expect(clearBackupCodes).toHaveBeenCalledWith(USER_ID);
+    expect(listVerifiedFactors).toHaveBeenCalledTimes(1);
     expect(sendMfaChangedEmail).toHaveBeenCalledWith({
       userId: USER_ID,
       change: "authenticator-removed",
@@ -602,9 +603,7 @@ describe("account-details.security action: remove-authenticator", () => {
   });
 
   it("keeps the backup codes while another authenticator remains", async () => {
-    vi.mocked(listVerifiedFactors)
-      .mockResolvedValueOnce([phone, tablet])
-      .mockResolvedValueOnce([tablet]);
+    vi.mocked(listVerifiedFactors).mockResolvedValue([phone, tablet]);
     vi.mocked(verifyAnyFactorCode).mockResolvedValue(verifiedSession);
     vi.mocked(removeFactor).mockResolvedValue(afterRemovalSession);
 
@@ -615,6 +614,24 @@ describe("account-details.security action: remove-authenticator", () => {
     });
 
     expect(removeFactor).toHaveBeenCalled();
+    expect(clearBackupCodes).not.toHaveBeenCalled();
+    expect(listVerifiedFactors).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the backup codes when removing the last authenticator fails", async () => {
+    vi.mocked(listVerifiedFactors).mockResolvedValue([phone]);
+    vi.mocked(verifyAnyFactorCode).mockResolvedValue(verifiedSession);
+    vi.mocked(removeFactor).mockRejectedValue(
+      new ShelfError({ cause: null, message: "unenroll failed", label: "Auth" })
+    );
+
+    const { result } = await post({
+      intent: "remove-authenticator",
+      factorId: phone.id,
+      code: "123456",
+    });
+
+    expect(read(result).status).toBe(500);
     expect(clearBackupCodes).not.toHaveBeenCalled();
   });
 });

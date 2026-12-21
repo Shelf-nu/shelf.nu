@@ -13,7 +13,11 @@
  */
 import { useState } from "react";
 import type { Prisma } from "@prisma/client";
-import type { LoaderFunctionArgs, MetaFunction } from "react-router";
+import type {
+  LoaderFunctionArgs,
+  MetaFunction,
+  ShouldRevalidateFunctionArgs,
+} from "react-router";
 import { data, redirect, useLoaderData } from "react-router";
 import { EnrollAuthenticator } from "~/components/mfa/enroll-authenticator";
 import { Button } from "~/components/shared/button";
@@ -60,6 +64,25 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     const reason = makeShelfError(cause, { userId });
     throw data(error(reason), { status: reason.status });
   }
+}
+
+/**
+ * Keeps this loader from re-running after a form or fetcher submission.
+ *
+ * Confirming the enrollment posts to the Security tab's action, which then
+ * revalidates this route. The loader would see the new verified factor and
+ * redirect to `next` before the one-time backup codes are shown, so a
+ * submission never revalidates here. Plain navigations keep the default.
+ *
+ * @param args - The revalidation arguments React Router passes
+ * @returns `false` after a submission, otherwise React Router's default
+ */
+export function shouldRevalidate({
+  formMethod,
+  defaultShouldRevalidate,
+}: ShouldRevalidateFunctionArgs) {
+  if (formMethod) return false;
+  return defaultShouldRevalidate;
 }
 
 /** The step's page: the enrollment flow with a way out at every point. */

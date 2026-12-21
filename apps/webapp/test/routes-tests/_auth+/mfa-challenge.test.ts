@@ -36,7 +36,9 @@ import {
   verifyAnyFactorCode,
 } from "~/modules/auth/mfa/factors.server";
 import { sendMfaChangedEmail } from "~/modules/auth/mfa/notify.server";
+import { endSessionByRefreshToken } from "~/modules/auth/service.server";
 import { action, loader } from "~/routes/_auth+/mfa-challenge";
+import { SESSION_REFUSED_REASON } from "~/integrations/supabase/client";
 import { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
 
@@ -65,6 +67,11 @@ vi.mock("~/modules/auth/mfa/backup-codes.server", () => ({
 // why: the security email sends mail; the tests only check it is asked for.
 vi.mock("~/modules/auth/mfa/notify.server", () => ({
   sendMfaChangedEmail: vi.fn(),
+}));
+
+// why: ending a Supabase session deletes its row in the auth schema.
+vi.mock("~/modules/auth/service.server", () => ({
+  endSessionByRefreshToken: vi.fn(),
 }));
 
 // why: importing the route loads ~/database/db.server, whose module-level
@@ -249,6 +256,71 @@ describe("mfa-challenge action: verify-code", () => {
     expect(store.get(authSessionKey)).toEqual(aal2Session);
     expect(store.has(pendingAuthSessionKey)).toBe(false);
     expect(clearFailedCodeAttempts).toHaveBeenCalledWith(USER_ID);
+  });
+
+  it("still signs in when resetting the wrong-code counter fails", async () => {
+    vi.mocked(verifyAnyFactorCode).mockResolvedValue(aal2Session);
+    vi.mocked(clearFailedCodeAttempts).mockRejectedValueOnce(
+      new Error("database down")
+    );
+    // why: the failure is reported through the logger; the test checks it is
+    // reported, without writing a log line.
+    const logged = vi.spyOn(Logger, "error").mockImplementation(() => {});
+    const { context, store } = contextWith({ pending: pendingSignIn() });
+
+    const result = await post(context, {
+      intent: "verify-code",
+      code: "123456",
+    });
+
+    expect(redirectTarget(result)).toBe("/assets");
+    expect(store.get(authSessionKey)).toEqual(aal2Session);
+    expect(store.has(pendingAuthSessionKey)).toBe(false);
+    expect(logged).toHaveBeenCalled();
+    logged.mockRestore();
+  });
+
+  it("sends the visitor back to login when Supabase no longer accepts the pending session", async () => {
+    vi.mocked(verifyAnyFactorCode).mockRejectedValue(
+      new ShelfError({
+        cause: null,
+        message: "Your session could not be restored. Please sign in again.",
+        additionalData: { userId: USER_ID, reason: SESSION_REFUSED_REASON },
+        label: "Auth",
+        shouldBeCaptured: false,
+      })
+    );
+    const { context, store } = contextWith({ pending: pendingSignIn() });
+
+    const result = await post(context, {
+      intent: "verify-code",
+      code: "123456",
+    });
+
+    expect(redirectTarget(result)).toBe("/login?mfa_expired=true");
+    expect(store.has(pendingAuthSessionKey)).toBe(false);
+    expect(store.has(authSessionKey)).toBe(false);
+    expect(clearFailedCodeAttempts).not.toHaveBeenCalled();
+  });
+
+  it("keeps the pending sign-in and answers 500 when Supabase fails for another reason", async () => {
+    vi.mocked(verifyAnyFactorCode).mockRejectedValue(
+      new ShelfError({
+        cause: null,
+        message: "Your session could not be restored. Please sign in again.",
+        additionalData: { userId: USER_ID },
+        label: "Auth",
+      })
+    );
+    const { context, store } = contextWith({ pending: pendingSignIn() });
+
+    const result = await post(context, {
+      intent: "verify-code",
+      code: "123456",
+    });
+
+    expect(dataResult(result).status).toBe(500);
+    expect(store.has(pendingAuthSessionKey)).toBe(true);
   });
 
   it("lands on / when the carried redirect points off-site", async () => {
@@ -489,5 +561,22 @@ describe("mfa-challenge action: cancel", () => {
     expect(redirectTarget(result)).toBe("/login");
     expect(store.has(pendingAuthSessionKey)).toBe(false);
     expect(store.has(authSessionKey)).toBe(false);
+  });
+
+  it("ends the pending Supabase session", async () => {
+    const { context } = contextWith({ pending: pendingSignIn() });
+
+    await post(context, { intent: "cancel" });
+
+    expect(endSessionByRefreshToken).toHaveBeenCalledWith("aal1-refresh");
+  });
+
+  it("goes back to login without ending anything when there is no pending sign-in", async () => {
+    const { context } = contextWith();
+
+    const result = await post(context, { intent: "cancel" });
+
+    expect(redirectTarget(result)).toBe("/login");
+    expect(endSessionByRefreshToken).not.toHaveBeenCalled();
   });
 });

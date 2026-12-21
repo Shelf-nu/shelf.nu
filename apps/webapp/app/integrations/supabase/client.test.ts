@@ -17,7 +17,11 @@ import { http, HttpResponse } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { server } from "@mocks";
 import { SUPABASE_URL } from "@mocks/handlers";
-import { getSupabaseAdmin, getSupabaseForSession } from "./client";
+import {
+  getSupabaseAdmin,
+  getSupabaseForSession,
+  isSessionRefusedError,
+} from "./client";
 
 const keys = vi.hoisted(() => ({
   SUPABASE_SECRET_KEY: undefined as string | undefined,
@@ -196,5 +200,78 @@ describe("getSupabaseForSession", () => {
     await expect(
       getSupabaseForSession(authSessionWith(accessTokenExpiringIn(3600)))
     ).rejects.toMatchObject({ name: "ShelfError", label: "Auth" });
+  });
+});
+
+/**
+ * Restores a session against the given Supabase answer and returns what was
+ * thrown.
+ *
+ * @param accessToken - The access token to restore (expired ones refresh)
+ * @returns The thrown value
+ */
+async function refusal(accessToken: string) {
+  try {
+    await getSupabaseForSession(authSessionWith(accessToken));
+  } catch (cause) {
+    return cause;
+  }
+  throw new Error("getSupabaseForSession did not throw");
+}
+
+describe("isSessionRefusedError", () => {
+  it("recognises an ended session (session_not_found)", async () => {
+    server.use(
+      http.get(`${SUPABASE_URL}/auth/v1/user`, () =>
+        HttpResponse.json(
+          { code: "session_not_found", msg: "Session not found" },
+          { status: 403, headers: { "X-Supabase-Api-Version": "2024-01-01" } }
+        )
+      )
+    );
+
+    const cause = await refusal(accessTokenExpiringIn(3600));
+
+    expect(isSessionRefusedError(cause)).toBe(true);
+    expect(cause).toMatchObject({ shouldBeCaptured: false });
+  });
+
+  it("recognises a refresh token Supabase no longer accepts", async () => {
+    server.use(
+      http.post(`${SUPABASE_URL}/auth/v1/token`, () =>
+        HttpResponse.json(
+          {
+            code: "refresh_token_not_found",
+            msg: "Invalid Refresh Token: Refresh Token Not Found",
+          },
+          { status: 400, headers: { "X-Supabase-Api-Version": "2024-01-01" } }
+        )
+      )
+    );
+
+    const cause = await refusal(accessTokenExpiringIn(-60));
+
+    expect(isSessionRefusedError(cause)).toBe(true);
+  });
+
+  it.each([
+    ["a Supabase outage", 503],
+    ["a rate limit", 429],
+  ])("does not treat %s as a refused session", async (_case, status) => {
+    server.use(
+      http.get(`${SUPABASE_URL}/auth/v1/user`, () =>
+        HttpResponse.json({ msg: "unavailable" }, { status })
+      )
+    );
+
+    const cause = await refusal(accessTokenExpiringIn(3600));
+
+    expect(cause).toMatchObject({ name: "ShelfError" });
+    expect(isSessionRefusedError(cause)).toBe(false);
+  });
+
+  it("is false for anything that is not a ShelfError", () => {
+    expect(isSessionRefusedError(new Error("x"))).toBe(false);
+    expect(isSessionRefusedError(null)).toBe(false);
   });
 });

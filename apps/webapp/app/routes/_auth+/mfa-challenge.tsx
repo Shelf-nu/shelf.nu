@@ -12,11 +12,16 @@
  * - `use-backup-code`: a single-use backup code. A correct one turns
  *   two-factor authentication off (every authenticator, every remaining code,
  *   every session) and sends the visitor back to log in and set it up again.
- * - `cancel`: drops the pending sign-in and goes back to `/login`.
+ * - `cancel`: drops the pending sign-in, ends its Supabase session (best
+ *   effort) and goes back to `/login`.
  *
  * Both code intents share the wrong-code limit: an attempt is reserved before
  * the code is checked, and a refused reservation is answered 429 without
  * checking anything.
+ *
+ * When Supabase no longer accepts the pending session (it was ended, for
+ * example by a sign-in finished elsewhere), the pending slot is cleared and
+ * the visitor goes back to log in: retrying could never succeed.
  *
  * @see {@link file://./../../modules/auth/mfa/complete-sign-in.server.ts}
  * @see {@link file://./../../modules/auth/mfa/attempts.server.ts}
@@ -37,6 +42,7 @@ import { Button } from "~/components/shared/button";
 import { DateS } from "~/components/shared/date";
 import { useAutoFocus } from "~/hooks/use-auto-focus";
 import { useDisabled } from "~/hooks/use-disabled";
+import { isSessionRefusedError } from "~/integrations/supabase/client";
 import {
   clearFailedCodeAttempts,
   getCodeLock,
@@ -51,6 +57,7 @@ import {
   verifyAnyFactorCode,
 } from "~/modules/auth/mfa/factors.server";
 import { sendMfaChangedEmail } from "~/modules/auth/mfa/notify.server";
+import { endSessionByRefreshToken } from "~/modules/auth/service.server";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import { getClientIpFromHeaders } from "~/utils/client-ip.server";
 import { ShelfError, makeShelfError, notAllowedMethod } from "~/utils/error";
@@ -166,7 +173,12 @@ export async function action({ context, request }: ActionFunctionArgs) {
         });
 
         if (intent === "cancel") {
+          const pendingToEnd = context.getPendingSession();
           context.clearPendingSession();
+          if (pendingToEnd) {
+            // Best effort: it logs a failure and never throws.
+            await endSessionByRefreshToken(pendingToEnd.auth.refreshToken);
+          }
           return redirect("/login");
         }
 
@@ -188,21 +200,39 @@ export async function action({ context, request }: ActionFunctionArgs) {
             throw lockedError();
           }
 
-          const aal2Session = await verifyAnyFactorCode({
-            authSession: pending.auth,
-            code,
-            clientIp: getClientIpFromHeaders(request.headers),
-          });
+          let aal2Session: Awaited<ReturnType<typeof verifyAnyFactorCode>>;
+          try {
+            aal2Session = await verifyAnyFactorCode({
+              authSession: pending.auth,
+              code,
+              clientIp: getClientIpFromHeaders(request.headers),
+            });
+          } catch (cause) {
+            // The pending session is gone on Supabase's side, so no code can
+            // ever be accepted for it. The attempt reserved above stays
+            // counted.
+            if (isSessionRefusedError(cause)) {
+              context.clearPendingSession();
+              return redirect(EXPIRED_REDIRECT);
+            }
+            throw cause;
+          }
           if (!aal2Session) {
             throw rejectedCode(
               "That code is not valid. Check your authenticator app and try again."
             );
           }
 
-          await clearFailedCodeAttempts(userId);
           // The tokens Supabase issued for the verified code replace the
-          // pending ones; this also clears the pending slot.
+          // pending ones; this also clears the pending slot. The session is
+          // written first so a failing counter reset never drops a correct
+          // code.
           context.setSession(aal2Session);
+          await runBestEffort(
+            () => clearFailedCodeAttempts(userId),
+            "Could not reset the wrong-code counter after a correct authenticator code",
+            userId
+          );
           return redirect(safeRedirect(pending.redirectTo, "/"));
         }
 

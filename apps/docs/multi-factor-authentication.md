@@ -80,15 +80,15 @@ is taken before the code is checked. It is stored in the database, so it holds
 across browsers and server instances: the `MfaCodeLock` table, handled by
 `apps/webapp/app/modules/auth/mfa/attempts.server.ts`.
 
-This limit lives in Shelf and applies to Shelf's own pages and API. Supabase
-applies its own per-address rate limit to calls made to it directly.
+Supabase applies its own rate limits to authentication requests as well.
 
 ## The mobile app
 
 - The companion app asks for the code right after the password. The code is
   checked with Supabase from the device. Setting up two-factor and backup codes
-  stay on the web (the app links to them). The sign-in code lives in
-  `apps/companion/lib/` and the screens in `apps/companion/app/(auth)/`.
+  stay on the web: the app's settings link to the web Security tab. The
+  sign-in code lives in `apps/companion/lib/` and the screens in
+  `apps/companion/app/(auth)/`.
 - The mobile API refuses a password-only session of a user who has an
   authenticator: HTTP 403 with the message "Update the Shelf app to sign in with
   two-factor authentication." (`requireMobileAuth` in
@@ -128,6 +128,9 @@ verify_enabled = true
 
 No extra paid Supabase feature is required. TOTP is available on every plan.
 
+Self-hosted Supabase projects can add their own per-user limit on code attempts
+with the MFA Verification Attempt hook.
+
 A database migration (`MfaBackupCode` and `MfaCodeLock`) ships with the release.
 The normal startup migration step applies it, so there is nothing to run by
 hand.
@@ -140,8 +143,8 @@ hand.
 
 <!-- prettier-ignore -->
 > [!WARNING]
-> **Keep Supabase Auth (GoTrue) current.** The feature relies on Supabase ending
-> a user's other password-only sessions when two-factor is switched on.
+> **Keep Supabase Auth (GoTrue) current.** Two-factor authentication depends on
+> current Supabase Auth session handling.
 
 ## Not included yet
 

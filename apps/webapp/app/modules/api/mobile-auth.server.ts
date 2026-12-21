@@ -55,21 +55,9 @@ const VERIFIED_FACTOR_CACHE_MAX_ENTRIES = 5000;
  * Per-process cache of `hasVerifiedFactor` answers, keyed by user id, so the
  * mobile API does not ask Supabase on every request.
  *
- * Each answer can be up to 60 seconds old, with these accepted limits:
- *
- * - A cached "no factor" answer: verifying a first authenticator ends the
- *   user's existing password-only sessions, but a NEW password sign-in made
- *   within the window gets a fresh session that `auth.getUser` accepts, so it
- *   can pass this check until the entry expires. Accepted: the window is at
- *   most 60 seconds in total (entries on every instance predate the
- *   enrollment), and it only helps someone who had the password and full
- *   access a moment earlier.
- * - A cached "has a factor" answer: after the user's factors are removed (last
- *   authenticator removed, a backup code used, a staff reset), a fresh password
- *   sign-in can be refused with the two-factor message for up to 60 seconds on
- *   an instance that still holds the entry. It fails safe and clears by itself.
- *
- * Failed lookups are never cached: they still fail the request.
+ * Each answer is cached per user for 60 seconds on each server instance, so a
+ * change to a user's authenticators can take up to 60 seconds to be seen here.
+ * Lookups that fail are never cached and fail the request.
  */
 const verifiedFactorCache = new Map<
   string,

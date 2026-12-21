@@ -6,12 +6,15 @@
  *
  * @see {@link file://./../../../app/routes/_welcome+/secure-account.tsx}
  */
-import type { LoaderFunctionArgs } from "react-router";
+import type {
+  LoaderFunctionArgs,
+  ShouldRevalidateFunctionArgs,
+} from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { hasVerifiedFactor } from "~/modules/auth/mfa/factors.server";
 import { getUserByID } from "~/modules/user/service.server";
-import { loader } from "~/routes/_welcome+/secure-account";
+import { loader, shouldRevalidate } from "~/routes/_welcome+/secure-account";
 
 // why: preventing Prisma from trying to connect to a real database in tests
 vi.mock("~/database/db.server", () => ({ db: {} }));
@@ -71,5 +74,39 @@ describe("secure-account loader", () => {
     expect(response.status).toBe(302);
     expect(response.headers.get("Location")).toBe("/assets");
     expect(hasVerifiedFactor).not.toHaveBeenCalled();
+  });
+});
+
+describe("secure-account shouldRevalidate", () => {
+  /** Builds the arguments React Router passes, with the given extras. */
+  function args(
+    extra: Partial<ShouldRevalidateFunctionArgs>
+  ): ShouldRevalidateFunctionArgs {
+    const url = new URL("http://localhost:3000/secure-account?next=/assets");
+    return {
+      currentUrl: url,
+      currentParams: {},
+      nextUrl: url,
+      nextParams: {},
+      defaultShouldRevalidate: true,
+      ...extra,
+    };
+  }
+
+  it("keeps the page after a form or fetcher submission so backup codes stay on screen", () => {
+    expect(
+      shouldRevalidate(
+        args({ formMethod: "POST", actionStatus: 200, actionResult: {} })
+      )
+    ).toBe(false);
+  });
+
+  it("follows the default for a plain navigation", () => {
+    expect(shouldRevalidate(args({ defaultShouldRevalidate: true }))).toBe(
+      true
+    );
+    expect(shouldRevalidate(args({ defaultShouldRevalidate: false }))).toBe(
+      false
+    );
   });
 });

@@ -476,10 +476,13 @@ export const action = async ({
       case "resetMfa": {
         // `shelfUserId` is the viewed profile, never the signed-in admin
         // (`userId`): staff reset the other person's second factor.
-        // Removing the factors also ends every session of that user.
-        await removeAllFactors(shelfUserId);
+        // The codes and the counter are cleared first: while a factor is
+        // left, the reset button stays visible, so a failure here leaves a
+        // clean retry. Removing the factors also ends every session of that
+        // user.
         await clearBackupCodes(shelfUserId);
         await clearFailedCodeAttempts(shelfUserId);
+        await removeAllFactors(shelfUserId);
         void sendMfaChangedEmail({
           userId: shelfUserId,
           change: "reset-by-support",

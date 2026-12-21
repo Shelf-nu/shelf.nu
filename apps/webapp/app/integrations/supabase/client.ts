@@ -15,7 +15,11 @@
  * @see {@link file://./../../utils/client-ip.server.ts} for where the visitor IP
  *   comes from
  */
-import { createClient, isAuthApiError } from "@supabase/supabase-js";
+import {
+  createClient,
+  isAuthApiError,
+  isAuthSessionMissingError,
+} from "@supabase/supabase-js";
 import type { AuthSession } from "@server/session";
 
 import {
@@ -108,6 +112,47 @@ function getSupabaseAdmin({ clientIp }: SupabaseAdminOptions = {}) {
   return getSupabaseClient(SUPABASE_SERVICE_ROLE);
 }
 
+/**
+ * The `additionalData.reason` on the error {@link getSupabaseForSession}
+ * throws when Supabase no longer accepts the session (it was ended, or its
+ * refresh token was revoked or already used).
+ */
+const SESSION_REFUSED_REASON = "session_refused";
+
+/**
+ * Whether Supabase answered a session restore by refusing the session itself.
+ * An ended session comes back as `AuthSessionMissingError`; a refused refresh
+ * or access token as a 4xx `AuthApiError`. A rate limit (429), a 5xx answer
+ * and a network failure are not refusals: the session may still be good.
+ *
+ * @param error - The error `setSession` returned
+ * @returns `true` when the session is no longer accepted
+ */
+function isRefusedSession(error: unknown) {
+  if (isAuthSessionMissingError(error)) return true;
+  return (
+    isAuthApiError(error) &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 429
+  );
+}
+
+/**
+ * Whether an error is the one {@link getSupabaseForSession} throws when
+ * Supabase no longer accepts the session, as opposed to an outage, a rate
+ * limit or a network failure.
+ *
+ * @param cause - Any thrown value
+ * @returns `true` for a refused-session `ShelfError`
+ */
+function isSessionRefusedError(cause: unknown) {
+  return (
+    cause instanceof ShelfError &&
+    cause.additionalData?.reason === SESSION_REFUSED_REASON
+  );
+}
+
 /** Options for {@link getSupabaseForSession}. */
 type SupabaseForSessionOptions = {
   /** The visitor's IP (from `getClientIpFromHeaders`); see {@link SupabaseAdminOptions}. */
@@ -133,7 +178,8 @@ type SupabaseForSessionOptions = {
  * @returns The client, and the Supabase session it holds (the input tokens,
  *   or refreshed ones)
  * @throws {ShelfError} When called in the browser, or when Supabase refuses
- *   the session
+ *   the session; a session Supabase no longer accepts is marked so
+ *   {@link isSessionRefusedError} recognises it
  */
 async function getSupabaseForSession(
   authSession: AuthSession,
@@ -169,14 +215,21 @@ async function getSupabaseForSession(
   });
 
   if (error || !data.session) {
+    const refused = isRefusedSession(error);
     throw new ShelfError({
       cause: error,
       message: "Your session could not be restored. Please sign in again.",
-      additionalData: { userId: authSession.userId },
+      additionalData: {
+        userId: authSession.userId,
+        ...(refused ? { reason: SESSION_REFUSED_REASON } : {}),
+      },
       label: "Auth",
       // A revoked or expired session is an expected answer; a Supabase
       // outage is not.
-      shouldBeCaptured: !(isAuthApiError(error) && error.status < 500),
+      shouldBeCaptured: !(
+        refused ||
+        (isAuthApiError(error) && error.status < 500)
+      ),
     });
   }
 
@@ -186,6 +239,8 @@ async function getSupabaseForSession(
 export {
   getSupabaseAdmin,
   getSupabaseForSession,
+  isSessionRefusedError,
+  SESSION_REFUSED_REASON,
   supabaseClient,
   visitorIpHeaders,
 };

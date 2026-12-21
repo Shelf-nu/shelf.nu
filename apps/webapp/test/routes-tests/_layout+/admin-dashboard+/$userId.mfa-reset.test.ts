@@ -138,6 +138,32 @@ describe("admin user route: resetMfa", () => {
     expect(removeAllFactors).not.toHaveBeenCalledWith(ADMIN_ID);
   });
 
+  it("clears the backup codes and the wrong-code counter before removing the factors", async () => {
+    await action(actionArgs({ intent: "resetMfa" }));
+
+    const removedAt = vi.mocked(removeAllFactors).mock.invocationCallOrder[0];
+    expect(
+      vi.mocked(clearBackupCodes).mock.invocationCallOrder[0]
+    ).toBeLessThan(removedAt);
+    expect(
+      vi.mocked(clearFailedCodeAttempts).mock.invocationCallOrder[0]
+    ).toBeLessThan(removedAt);
+  });
+
+  it("leaves the factors in place when clearing the backup codes fails", async () => {
+    vi.mocked(clearBackupCodes).mockRejectedValueOnce(
+      new ShelfError({ cause: null, message: "database down", label: "Auth" })
+    );
+
+    const response = (await action(
+      actionArgs({ intent: "resetMfa" })
+    )) as unknown as Response;
+
+    expect(response.status).toBe(500);
+    expect(removeAllFactors).not.toHaveBeenCalled();
+    expect(sendMfaChangedEmail).not.toHaveBeenCalled();
+  });
+
   it("emails the viewed user that support reset it", async () => {
     await action(actionArgs({ intent: "resetMfa" }));
 
