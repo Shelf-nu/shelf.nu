@@ -259,6 +259,29 @@ function makeLoaderData(
       expectedAssets,
       qtyRemainingByBookingAssetId
     ),
+    // Every pool's units out, summed across its slices, and every asset not
+    // yet back, each once: what the loader derives for the final check-in
+    // test from a booking checked out all at once.
+    qtyUnitsOutByAssetId: expectedAssets.reduce<Record<string, number>>(
+      (acc, a) => {
+        if (a.kind === "QUANTITY_TRACKED") {
+          acc[a.id] =
+            (acc[a.id] ?? 0) +
+            (qtyRemainingByBookingAssetId[a.bookingAssetId]?.out ?? 0);
+        }
+        return acc;
+      },
+      {}
+    ),
+    assetIdsStillOut: [
+      ...new Set(
+        expectedAssets
+          .filter((a) =>
+            a.kind === "INDIVIDUAL" ? !a.alreadyCheckedIn : a.remaining > 0
+          )
+          .map((a) => a.id)
+      ),
+    ],
     expectedKits: [],
   };
 }

@@ -2680,10 +2680,14 @@ export const assetQueryFragment = (options: AssetQueryOptions = {}) => {
  *   again keeps its second trip.
  * - **What is still out is what left minus what came back**, per slice, as
  *   `computeUnitsStillOutBySlice` (`modules/booking/checkout-attribution.ts`)
- *   computes it. What left: the larger of one trip's reading (the slice's
- *   session claims capped at the booked quantity; with no claim, the whole
- *   slice when its own `checkedOutAt` is set, which the all-at-once checkout
- *   stamps; otherwise nothing) and its stored, cumulative `checkedOutQuantity`.
+ *   computes it. What left, on a LEGACY slice: the larger of one trip's
+ *   reading (the slice's session claims capped at the booked quantity; with no
+ *   claim, the whole slice when its own `checkedOutAt` is set, which the
+ *   all-at-once checkout stamps; otherwise nothing) and its stored, cumulative
+ *   `checkedOutQuantity`. On a converted slice (KIT / AUTO / MANUAL): its
+ *   `checkedOutQuantity` alone. That counter is exact, units the slice gained
+ *   while out are pending, not departed, and its claims cannot be trusted: the
+ *   untagged pool is spread by current booked quantities.
  *   Never `Asset.status`: it is global, so an asset out on one booking would
  *   read as out on every booking holding a slice of it.
  *   Untagged claims and untagged returns both fill
@@ -2713,7 +2717,8 @@ export const POOL_AGGREGATE_JOIN = Prisma.sql`
         (ba."assetKitId" IS NULL) AS standalone,
         ba.quantity,
         ba."checkedOutAt" AS checked_out_at,
-        ba."checkedOutQuantity" AS counter
+        ba."checkedOutQuantity" AS counter,
+        ba."sourceAllocation"::text AS mode
       FROM public."BookingAsset" ba
       -- One primary-key lookup per slice of THIS asset. OFFSET 0 keeps the
       -- planner from flattening the lookup into a join that scans every
@@ -2764,6 +2769,7 @@ export const POOL_AGGREGATE_JOIN = Prisma.sql`
         act.quantity,
         act.checked_out_at,
         act.counter,
+        act.mode,
         COALESCE((SELECT c.q FROM claims c WHERE c."bookingId" = act."bookingId" AND c.tag = act.slice_id), 0) AS claim_tagged,
         COALESCE((SELECT c.q FROM claims c WHERE c."bookingId" = act."bookingId" AND c.tag IS NULL), 0) AS claim_pool,
         COALESCE((SELECT l.q FROM logs l WHERE l."bookingId" = act."bookingId" AND l.tag = act.slice_id), 0) AS disp_tagged,
@@ -2787,17 +2793,24 @@ export const POOL_AGGREGATE_JOIN = Prisma.sql`
         ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
       )
     ),
+    -- A converted slice's counter is exact, and its claims are not: the
+    -- untagged pool is spread by each slice's current booked quantity, which
+    -- stops matching where the units went once a slice grows while out. A
+    -- LEGACY slice takes the larger of one trip's reading and its counter.
     out_departed AS (
       SELECT
         oc.*,
-        GREATEST(
-          CASE
-            WHEN oc.claimed > 0 THEN LEAST(oc.quantity, oc.claimed)
-            WHEN oc.checked_out_at IS NOT NULL THEN oc.quantity
-            ELSE 0
-          END,
-          oc.counter
-        ) AS departed
+        CASE
+          WHEN oc.mode IN ('KIT', 'AUTO', 'MANUAL') THEN COALESCE(oc.counter, 0)
+          ELSE GREATEST(
+            CASE
+              WHEN oc.claimed > 0 THEN LEAST(oc.quantity, oc.claimed)
+              WHEN oc.checked_out_at IS NOT NULL THEN oc.quantity
+              ELSE 0
+            END,
+            oc.counter
+          )
+        END AS departed
       FROM out_claimed oc
     ),
     -- Untagged returns fill in the same order, each slice up to what it has out.
@@ -2818,14 +2831,16 @@ export const POOL_AGGREGATE_JOIN = Prisma.sql`
       )
     ),
     -- Logged units per slice, for what each slice still owes. sent is what
-    -- the slice sent out: its cumulative counter, or its whole booked quantity
-    -- when it is marked out with no counter, else nothing.
+    -- the slice sent out: its cumulative counter, or for a LEGACY slice its
+    -- whole booked quantity when it is marked out with no counter, else
+    -- nothing. A converted slice's counter is exact, so it is read alone.
     logged_base AS (
       SELECT
         act.slice_id,
         act."bookingId",
         act.standalone,
         CASE
+          WHEN act.mode IN ('KIT', 'AUTO', 'MANUAL') THEN COALESCE(act.counter, 0)
           WHEN COALESCE(act.counter, 0) > 0 THEN act.counter
           WHEN act.checked_out_at IS NOT NULL THEN act.quantity
           ELSE 0
