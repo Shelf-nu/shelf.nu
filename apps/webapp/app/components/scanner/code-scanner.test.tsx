@@ -145,6 +145,28 @@ describe("handleScannerInputValue", () => {
   });
 });
 
+/** Renders the scanner with its mode switch (no forced mode). */
+function renderScanner() {
+  const Scanner = CodeScanner!;
+  return render(
+    <MemoryRouter>
+      <Scanner
+        onCodeDetectionSuccess={() => {}}
+        paused={false}
+        setPaused={() => {}}
+        scanMessage=""
+        errorMessage=""
+      />
+    </MemoryRouter>
+  );
+}
+
+/** Sets the window width the scanner reads for its default mode. */
+function setWindowWidth(value: number) {
+  // why: the switch and the default mode follow the window width
+  Object.defineProperty(window, "innerWidth", { configurable: true, value });
+}
+
 describe("CodeScanner", () => {
   it("shows a custom error title when provided", () => {
     const Scanner = CodeScanner!;
@@ -264,35 +286,13 @@ describe("CodeScanner", () => {
 
     beforeEach(() => {
       window.localStorage.clear();
-      // why: the switch and the default mode follow the window width
-      Object.defineProperty(window, "innerWidth", {
-        configurable: true,
-        value: 375,
-      });
+      setWindowWidth(375);
     });
 
     afterEach(() => {
-      Object.defineProperty(window, "innerWidth", {
-        configurable: true,
-        value: originalWidth,
-      });
+      setWindowWidth(originalWidth);
       window.localStorage.clear();
     });
-
-    function renderScanner() {
-      const Scanner = CodeScanner!;
-      return render(
-        <MemoryRouter>
-          <Scanner
-            onCodeDetectionSuccess={() => {}}
-            paused={false}
-            setPaused={() => {}}
-            scanMessage=""
-            errorMessage=""
-          />
-        </MemoryRouter>
-      );
-    }
 
     it("offers Scanner mode and remembers the pick for the next scan page", async () => {
       const { unmount } = renderScanner();
@@ -314,6 +314,54 @@ describe("CodeScanner", () => {
         "aria-selected",
         "true"
       );
+    });
+  });
+
+  /** Which mode a scan page opens in: a saved pick first, then the width. */
+  describe("starting mode", () => {
+    const originalWidth = window.innerWidth;
+
+    beforeEach(() => {
+      window.localStorage.clear();
+      setWindowWidth(1280);
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      setWindowWidth(originalWidth);
+      window.localStorage.clear();
+    });
+
+    /** The mode the scanner rendered, from its `data-mode` attribute. */
+    function renderedMode(container: HTMLElement) {
+      return container.querySelector("[data-mode]")?.getAttribute("data-mode");
+    }
+
+    it("opens a wide screen with no saved pick in Scanner mode", () => {
+      const { container } = renderScanner();
+
+      expect(renderedMode(container)).toBe("scanner");
+      expect(screen.getByRole("textbox")).toHaveAttribute("name", "code");
+    });
+
+    it("opens a wide screen in Camera mode when Camera was the saved pick", async () => {
+      window.localStorage.setItem("shelf.scannerMode", "camera");
+
+      const { container } = renderScanner();
+
+      expect(renderedMode(container)).toBe("camera");
+      await waitFor(() => expect(webcamMockProps.current).toBeTruthy());
+    });
+
+    it("falls back to the width default when storage throws", () => {
+      // why: a private window or blocked site data makes storage throw
+      vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+        throw new Error("blocked");
+      });
+
+      const { container } = renderScanner();
+
+      expect(renderedMode(container)).toBe("scanner");
     });
   });
 });
