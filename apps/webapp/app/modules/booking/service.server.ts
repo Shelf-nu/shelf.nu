@@ -4767,7 +4767,7 @@ async function checkoutBookingWritesWithinTx(
    * Windowed from the check-out instant to the end of the window this
    * check-out writes (`from`/`to` above), via {@link getAssetAvailability},
    * not a global all-time sum: three non-overlapping bookings of 7 against a
-   * 10-qty asset do not block each other's checkout (#2724). Peak-concurrent
+   * 10-qty asset do not block each other's checkout. Peak-concurrent
    * sweeping (inside {@link getAssetAvailability}) only counts reservations
    * that overlap that window. A check-out before the planned start takes the
    * units now, with or without an adjusted date, so a reservation between
@@ -21409,7 +21409,7 @@ export async function getBookingFlags(
    * `Asset.status = CHECKED_OUT` only means at least ONE unit is out
    * somewhere — the rest of the pool is still allocatable. The
    * per-booking quantity availability is enforced at the service layer
-   * via `computeBookingAvailableQuantity()` when assets are added /
+   * via `assertAssetQuantitiesAvailable` when assets are added /
    * quantities adjusted. Matches the logic in `hasAssetBookingConflicts`
    * which already returns false for qty-tracked.
    */

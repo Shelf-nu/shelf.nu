@@ -674,8 +674,8 @@ vitest.mock("~/modules/booking/sources/booking-sources.server", () => ({
   commitSettlement: vitest.fn().mockResolvedValue(undefined),
 }));
 
-// why: partial-mock so real helpers (computeBookingAvailableQuantity and
-// friends) keep their behavior, but ConsumptionLog writes are stubbed so
+// why: partial-mock so the real availability helpers keep their behavior,
+// but ConsumptionLog writes are stubbed so
 // we can assert on calls without running real Prisma writes.
 vitest.mock(
   "~/modules/consumption-log/service.server",

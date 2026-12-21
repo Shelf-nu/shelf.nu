@@ -736,9 +736,6 @@ describe.skipIf(!DATABASE_URL)("stock ledger replay (real database)", () => {
             })
           ).entries(),
         ],
-        bookingAvailable: await consumption.computeBookingAvailableQuantity(
-          pool.id
-        ),
         checkedOut: await checkedOut.computeCheckedOutForAsset(
           db,
           pool.id,
@@ -793,8 +790,8 @@ describe.skipIf(!DATABASE_URL)("stock ledger replay (real database)", () => {
     const split = await readAll();
     expect(split.remaining).toBe(5);
     expect(split.sliceRemaining).toBe(5);
-    expect(split.bookingAvailable).toEqual(
-      expect.objectContaining({ total: 15, reserved: 5, available: 10 })
+    expect(split.availability).toEqual(
+      expect.objectContaining({ total: 15, reserved: 5 })
     );
 
     // The same disposition as one row, the shape the log had before the
