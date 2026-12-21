@@ -468,17 +468,40 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   const hardwareQueueRef = useRef<HardwareScanQueue | null>(null);
   /** True from a post-send refresh until its booking is applied. */
   const bookingRefreshPendingRef = useRef(false);
+  /** False once the scanner has unmounted, for continuations that outlive it. */
+  const scannerMountedRef = useRef(true);
+  useEffect(
+    () => () => {
+      scannerMountedRef.current = false;
+    },
+    []
+  );
   const leaveAfterSubmit = () => {
     const queue = hardwareQueueRef.current;
     if (queue && queue.backlog() > 0) {
       bookingRefreshPendingRef.current = true;
+      const originOrgId = activeOrgIdRef.current;
       void fetchBookingCtx().then((applied) => {
         if (applied) return;
-        bookingRefreshPendingRef.current = false;
         queue.clear();
+        // The scanner closed or the workspace changed meanwhile: its queue
+        // and list are gone already, and a message would land elsewhere.
+        if (!scannerMountedRef.current) return;
+        if (activeOrgIdRef.current !== originOrgId) return;
+        // The booking in hand is the one from before the send, so scanning
+        // stays held and the flow goes back, as it does with nothing waiting.
         Alert.alert(
           "Could not refresh the booking",
-          "Scans made while it was being sent were not added. Scan them again."
+          "Scans made while it was being sent were not added. Open the scanner again to scan them.",
+          [
+            {
+              text: "OK",
+              onPress: () => {
+                bookingLeaveRef.current = BOOKING_SCAN_SENT;
+                returnToBooking(navigation);
+              },
+            },
+          ]
         );
       });
       return;

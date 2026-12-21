@@ -104,6 +104,11 @@ describe("booking submits on the scan screen", () => {
     assert.match(body, /bookingRefreshPendingRef\.current = true;/);
     // A failed refresh drops them rather than judging them on the old booking.
     assert.match(body, /queue\.clear\(\);/);
+    // ...and goes back instead of reopening scanning on the pre-send booking,
+    // unless the scanner already closed or the workspace changed.
+    assert.match(body, /if \(!scannerMountedRef\.current\) return;/);
+    assert.match(body, /activeOrgIdRef\.current !== originOrgId\) return;/);
+    assert.doesNotMatch(body, /bookingRefreshPendingRef\.current = false/);
     assert.match(source, /!bookingRefreshPendingRef\.current,/);
   });
 });
