@@ -13,7 +13,7 @@
  */
 
 import type { ActivityAction, BookingStatus, Currency } from "@prisma/client";
-import { AssetStatus, Prisma } from "@prisma/client";
+import { AssetStatus, AssetType, Prisma } from "@prisma/client";
 import {
   ASSET_DISPLAY_STATE_LABELS,
   toOutOfServiceDateString,
@@ -3326,9 +3326,13 @@ export type DistributionAsset = {
   /** Set while the asset is out of service; decides its status bucket. */
   outOfServiceAt: Date | null;
   valuation: number | null;
+  /** Decides how the asset's units at a location are counted. */
+  type: AssetType;
   quantity: number | null;
   assetLocations: {
     quantity: number;
+    /** Set on a kit-driven row, null on a row placed by hand. */
+    assetKitId: string | null;
     location: { id: string; name: string };
   }[];
 };
@@ -3354,10 +3358,12 @@ async function fetchDistributionAssets(
       status: true,
       outOfServiceAt: true,
       valuation: true,
+      type: true,
       quantity: true,
       assetLocations: {
         select: {
           quantity: true,
+          assetKitId: true,
           location: { select: { id: true, name: true } },
         },
       },
@@ -3417,8 +3423,8 @@ function computeDistributionByLocation(
 ): AssetDistributionRow[] {
   // A QUANTITY_TRACKED asset can span multiple locations, so it may
   // contribute to several buckets; value weighs the per-unit valuation by
-  // the UNITS AT THAT LOCATION (`getUnitsAtLocation`), counted once per
-  // location even when a manual row and kit slices share it.
+  // the UNITS AT THAT LOCATION (`getUnitsAtLocation`), where units a manual
+  // row and a kit slice share are counted once.
   //
   // "No Location" holds only assets with no placement rows at all: the
   // donut slice drills down to `/assets?location=without-location`, whose
@@ -3455,24 +3461,26 @@ function computeDistributionByLocation(
       continue;
     }
     // One bucket entry per location, not per row: a manual row and a kit
-    // slice at the same location are the same physical units, so they are
-    // combined by `getUnitsAtLocation` rather than added up.
-    const rowsByLocation = new Map<
-      string,
-      { name: string; quantities: number[] }
-    >();
-    for (const pivot of asset.assetLocations) {
-      const entry = rowsByLocation.get(pivot.location.id) ?? {
-        name: pivot.location.name,
-        quantities: [],
-      };
-      entry.quantities.push(pivot.quantity);
-      rowsByLocation.set(pivot.location.id, entry);
-    }
-    for (const [locationId, { name, quantities }] of rowsByLocation) {
+    // slice at the same location can be the same physical units, so
+    // `getUnitsAtLocation` counts them from the asset's rows at every
+    // location rather than adding them up.
+    const placements = asset.assetLocations.map((pivot) => ({
+      locationId: pivot.location.id,
+      quantity: pivot.quantity,
+      assetKitId: pivot.assetKitId,
+    }));
+    const locationNames = new Map(
+      asset.assetLocations.map((pivot) => [
+        pivot.location.id,
+        pivot.location.name,
+      ])
+    );
+    for (const [locationId, name] of locationNames) {
       const units = getUnitsAtLocation({
+        tracksQuantity: asset.type === AssetType.QUANTITY_TRACKED,
         stock: asset.quantity,
-        placedQuantities: quantities,
+        placements,
+        locationId,
       });
       addToBucket(
         locationId,
