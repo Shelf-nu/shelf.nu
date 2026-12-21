@@ -468,6 +468,12 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   const hardwareQueueRef = useRef<HardwareScanQueue | null>(null);
   /** True from a post-send refresh until its booking is applied. */
   const bookingRefreshPendingRef = useRef(false);
+  /**
+   * Set when the post-send refresh itself has applied its booking. Only then
+   * may the hold lift: another booking read (the screen's first one, a
+   * check-out's fresh read) landing during the hold carries an older booking.
+   */
+  const postSendBookingAppliedRef = useRef(false);
   /** Shows "Refreshing booking..." while that refresh runs. */
   const [refreshingBooking, setRefreshingBooking] = useState(false);
   /** False once the scanner has unmounted, for continuations that outlive it. */
@@ -495,6 +501,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
      */
     function refreshAfterSend() {
       bookingRefreshPendingRef.current = true;
+      postSendBookingAppliedRef.current = false;
       setRefreshingBooking(true);
       const originOrgId = activeOrgIdRef.current;
       void fetchBookingCtx().then((applied) => {
@@ -502,7 +509,10 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         // land on another screen.
         if (!scannerMountedRef.current) return;
         setRefreshingBooking(false);
-        if (applied) return;
+        if (applied) {
+          postSendBookingAppliedRef.current = true;
+          return;
+        }
         // A workspace switch already emptied the queue and the list; the new
         // workspace's scanning must not stay held.
         if (activeOrgIdRef.current !== originOrgId) {
@@ -529,7 +539,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               },
             },
             { text: "Try again", onPress: refreshAfterSend },
-          ]
+          ],
+          // Android: Back or a tap outside must not close it without a
+          // choice, or scanner input would stay held (also React Native's
+          // default; stated so it cannot change unnoticed).
+          { cancelable: false }
         );
       });
     }
@@ -2231,6 +2245,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   // A post-send refresh is applied once this commit has the new booking (and
   // the queue's scan handler with it): codes waiting for it may run now.
   useEffect(() => {
+    if (!postSendBookingAppliedRef.current) return;
+    postSendBookingAppliedRef.current = false;
     bookingRefreshPendingRef.current = false;
   }, [bookingCtx]);
 

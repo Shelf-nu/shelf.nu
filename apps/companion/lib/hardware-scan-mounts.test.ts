@@ -109,6 +109,13 @@ describe("booking submits on the scan screen", () => {
       /const refuseWhileScanning = \(\) => \{\s*if \(bookingRefreshPendingRef\.current\)/
     );
     assert.match(source, /Refreshing booking\.\.\./);
+    // Only the post-send refresh itself lifts the hold, not an older read.
+    assert.match(
+      source,
+      /if \(!postSendBookingAppliedRef\.current\) return;\s*postSendBookingAppliedRef\.current = false;\s*bookingRefreshPendingRef\.current = false;/
+    );
+    // The failed-refresh alert cannot be dismissed without a choice.
+    assert.match(source, /\{ cancelable: false \}/);
   });
 
   it("never leaves the scanner open on the pre-send booking", () => {
