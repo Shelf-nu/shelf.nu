@@ -134,8 +134,8 @@ export type NotificationRecordsToDelete =
 
 /**
  * Reads who has unread notifications about records that are about to be
- * deleted, and returns a function that tells them once the delete has
- * committed. Deleting a comment or a booking deletes its notifications too
+ * deleted, and returns a function that tells them, in as few bus messages as
+ * fit, once the delete has committed. Deleting a comment or a booking deletes its notifications too
  * (database cascades), and a cascade publishes nothing, so without this the
  * readers' open tabs would keep a count that is too high.
  *
@@ -166,15 +166,12 @@ export async function prepareNotificationsRemovedAnnouncement({
       select: { recipientUserId: true },
       distinct: ["recipientUserId"],
     });
-    return () => {
-      for (const { recipientUserId } of rows) {
-        publishNotificationsChanged({
-          userId: recipientUserId,
-          organizationId,
-          reason: "updated",
-        });
-      }
-    };
+    return () =>
+      publishNotificationsChangedToMany({
+        userIds: rows.map(({ recipientUserId }) => recipientUserId),
+        organizationId,
+        reason: "updated",
+      });
   } catch (cause) {
     Logger.warn(
       new ShelfError({

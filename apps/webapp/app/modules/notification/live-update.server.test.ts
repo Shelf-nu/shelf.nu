@@ -169,7 +169,7 @@ describe("publishNotificationsChangedToMany", () => {
 });
 
 describe("prepareNotificationsRemovedAnnouncement", () => {
-  it("reads the unread readers of a comment before the delete and tells each after", async () => {
+  it("reads the unread readers of a comment before the delete and tells them after", async () => {
     vi.mocked(db.notification.findMany).mockResolvedValue([
       { recipientUserId: "user-1" },
       { recipientUserId: "user-2" },
@@ -193,9 +193,12 @@ describe("prepareNotificationsRemovedAnnouncement", () => {
 
     announce();
 
+    // One message names every reader, rather than one message each.
     expect(published()).toEqual([
-      expect.objectContaining({ senderId: "user-1", reason: "updated" }),
-      expect.objectContaining({ senderId: "user-2", reason: "updated" }),
+      expect.objectContaining({
+        recipientUserIds: ["user-1", "user-2"],
+        reason: "updated",
+      }),
     ]);
   });
 

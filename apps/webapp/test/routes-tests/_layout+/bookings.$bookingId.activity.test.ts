@@ -699,4 +699,41 @@ describe("bookings.$bookingId.activity loader — custody scoping", () => {
     });
     expect(response.unreadMentionIds).toEqual(["n-1", "n-2"]);
   });
+
+  it("still returns the comments when the unread notification read fails", async () => {
+    vi.mocked(rolesServer.requirePermission).mockResolvedValue(
+      permissionFixture({
+        roles: ["ADMIN"],
+        organizationId: "org-from-session",
+      })
+    );
+    vi.mocked(bookingService.getBooking).mockResolvedValue({
+      id: "victim-booking",
+      name: "Shoot day",
+      custodianUserId: "user-victim",
+      custodianTeamMember: { userId: "user-victim" },
+    } as never);
+    const notes = [{ id: "note-1", type: "COMMENT", content: "hi" }];
+    vi.mocked(bookingNoteService.getBookingNotes).mockResolvedValue(
+      notes as never
+    );
+    vi.mocked(
+      notificationService.getUnreadNotificationIdsForNotes
+    ).mockRejectedValueOnce(new Error("notification read failed"));
+
+    const response = (await loader(
+      createLoaderArgs({
+        request: makeLoaderRequest(),
+        params: { bookingId: "victim-booking" },
+        context: mockContext,
+      })
+    )) as unknown as {
+      booking: { notes: unknown[] };
+      unreadMentionIds: string[];
+    };
+
+    expect(response.booking.notes).toEqual(notes);
+    // Nothing is marked read when the page could not tell what was unread.
+    expect(response.unreadMentionIds).toEqual([]);
+  });
 });

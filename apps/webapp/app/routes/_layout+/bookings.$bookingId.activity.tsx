@@ -37,6 +37,7 @@ import {
   getParams,
   parseData,
 } from "~/utils/http.server";
+import { Logger } from "~/utils/logger";
 import {
   PermissionAction,
   PermissionEntity,
@@ -120,12 +121,16 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
        * The reader's unread notifications about the comments read above,
        * which are the ones this page shows and so the only ones it clears.
        * Only read here: the page marks them read with an action call once
-       * it shows.
+       * it shows. A failed read leaves them unread rather than failing the
+       * page: the comments are already authorized and read.
        */
       getUnreadNotificationIdsForNotes({
         userId,
         organizationId,
         bookingNoteIds: bookingNotes.map((note) => note.id),
+      }).catch((cause: unknown) => {
+        Logger.warn(cause);
+        return [] as string[];
       }),
     ]);
 
