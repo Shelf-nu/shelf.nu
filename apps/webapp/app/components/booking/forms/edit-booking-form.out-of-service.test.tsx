@@ -198,6 +198,9 @@ const HEALTHY_FLAGS = {
 /**
  * Mounts the form for a booking in `status` with the given flags and named
  * out-of-service rows. Dates are a week out, so the start never blocks.
+ * `hasItemsToCheckOut` defaults to `bookedCount > 0`; pass it to tell the two
+ * apart, as a kit counted as one item can. `itemsLeftToCheckOut` is the
+ * loader's answer from the bookings list's rule, false by default.
  */
 function renderForm({
   status,
@@ -205,6 +208,7 @@ function renderForm({
   outOfServiceAssets = [],
   unavailableAssets = [],
   bookedCount = 0,
+  hasItemsToCheckOut = bookedCount > 0,
   itemsLeftToCheckOut = false,
   modelRequests = [],
 }: {
@@ -213,6 +217,7 @@ function renderForm({
   outOfServiceAssets?: UnavailableAssetRow[];
   unavailableAssets?: UnavailableAssetRow[];
   bookedCount?: number;
+  hasItemsToCheckOut?: boolean;
   itemsLeftToCheckOut?: boolean;
   modelRequests?: (typeof OUTSTANDING_MODEL_REQUEST)[];
 }) {
@@ -232,7 +237,7 @@ function renderForm({
       custodianUserId: "user-1",
       custodianTeamMember: null,
     },
-    lifecycleProgress: { bookedCount },
+    lifecycleProgress: { bookedCount, hasItemsToCheckOut },
     itemsLeftToCheckOut,
     checkoutSourceQuestions: [],
     requestVersion: 1,
@@ -367,12 +372,36 @@ describe("EditBookingForm: out-of-service assets", () => {
     ).toBeEmptyDOMElement();
   });
 
-  it("offers Check out remaining on an ongoing booking with nothing Booked while units are still to go", () => {
+  it("offers check-out on an ongoing booking whose Partial kit still has a member to send, with nothing counted as Booked", () => {
+    // Kits counted as one item: the kit reads Partial, so Booked is 0, while
+    // one of its members never went out.
+    renderForm({
+      status: BookingStatus.ONGOING,
+      bookedCount: 0,
+      hasItemsToCheckOut: true,
+    });
+
+    expect(
+      screen.getByTestId("check-out-remaining-reason")
+    ).toBeInTheDocument();
+  });
+
+  it("hides check-out on an ongoing booking with nothing left to send, whatever Booked counts", () => {
+    renderForm({
+      status: BookingStatus.ONGOING,
+      bookedCount: 1,
+      hasItemsToCheckOut: false,
+    });
+
+    expect(screen.queryByTestId("check-out-remaining-reason")).toBeNull();
+  });
+
+  it("offers Check out remaining on an ongoing booking with every asset gone out in part while units are still to go", () => {
     // A pool sent out in part sits in Partial, not Booked: the server rule
     // (the bookings list's) decides whether anything is left to send.
     renderForm({
       status: BookingStatus.ONGOING,
-      bookedCount: 0,
+      hasItemsToCheckOut: false,
       itemsLeftToCheckOut: true,
     });
     expect(
@@ -382,7 +411,7 @@ describe("EditBookingForm: out-of-service assets", () => {
 
     renderForm({
       status: BookingStatus.ONGOING,
-      bookedCount: 0,
+      hasItemsToCheckOut: false,
       itemsLeftToCheckOut: false,
     });
     expect(

@@ -275,10 +275,11 @@ function EditBookingFormInner({
   ).length;
 
   // Progressive checkout is only offered while something is still to go out:
-  // an item that has not left at all, or what "Check out remaining" would
-  // still send (the bookings list's rule). Otherwise hide the actions.
+  // an asset (kit members included) that has not left at all, or what
+  // "Check out remaining" would still send (the bookings list's rule).
+  // Otherwise hide the actions.
   const hasItemsToCheckOut = bookingHasItemsToCheckOut({
-    bookedCount: lifecycleProgress?.bookedCount ?? 0,
+    anyAssetNotLeft: lifecycleProgress?.hasItemsToCheckOut ?? false,
     itemsLeftToCheckOut,
   });
 
