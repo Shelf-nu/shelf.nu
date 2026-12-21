@@ -1,26 +1,23 @@
 /**
- * Asset Quantity Overview — display mapper
+ * Asset Quantity Overview: display mapper
  *
  * Maps the shared `getAssetAvailability` primitive
- * (`~/modules/asset/availability.server`) into the `QuantityData` shape the
- * asset overview sidebar's `<QuantityOverviewCard>` renders.
+ * (`~/modules/asset/availability.server`) and the asset's placement rows into
+ * the `QuantityData` shape the asset overview sidebar's
+ * `<QuantityOverviewCard>` renders.
  *
- * Extracted into its own module (rather than living inline in the asset
- * overview loader) purely for unit-testability: the loader
- * (`routes/_layout+/assets.$assetId.overview.tsx`) has over a dozen
- * unrelated collaborators (auth, custom fields, reminders, QR/scan lookups)
- * that would need mocking just to reach this ~10-line mapping if it stayed
- * inline. Isolating it lets the #2724 regression test ("Available" must
- * never go negative from all-time reservations) run fast and mock-free
- * beyond its one direct input.
+ * It lives apart from the asset overview loader so it can be tested without
+ * the loader's many unrelated collaborators (auth, custom fields, reminders,
+ * QR/scan lookups).
  *
  * @see {@link file://./availability.server.ts} - The primitive this module maps from
  * @see {@link file://./../../routes/_layout+/assets.$assetId.overview.tsx} - The loader that calls this
  * @see {@link file://./../../components/assets/quantity-overview-card.tsx} - The component this feeds
- * @see superpowers/2026-07-27-qt-availability-unification-plan.md - Task 6/7
+ * @see {@link file://./placed-units.ts} - How the two placement axes are counted once
  */
 
 import type { AssetAvailability } from "~/modules/asset/availability.server";
+import { unitsPlacedOnce } from "~/modules/asset/placed-units";
 
 /**
  * The quantity breakdown surfaced on the asset overview sidebar's Quantity
@@ -44,10 +41,12 @@ export type QuantityData = {
    */
   inKits: number;
   /**
-   * Sum of `AssetLocation.quantity` across every location this asset is
-   * placed at. Surfaced on the sidebar Quantity Overview so users see the
-   * placed / unplaced split at a glance. Does NOT subtract from
-   * `available` — placements are orthogonal to custody / bookings.
+   * Units placed at any location, manual and kit-driven, with the units both
+   * axes claim counted once (see `unitsPlacedOnce`). Never more than the
+   * total unless the manual placements alone exceed it, which the card shows
+   * as over-placed. Surfaced so users see the placed / unplaced split at a
+   * glance. Does not subtract from `available`: placements are orthogonal to
+   * custody and bookings.
    */
   inLocations: number;
   /**
@@ -98,29 +97,47 @@ export type QuantityData = {
   custodyAvailable: number;
 };
 
+/** One `AssetLocation` row of the asset, as {@link buildQuantityData} reads it. */
+export type QuantityPlacement = {
+  locationId: string;
+  /** Set on a kit-driven row (the kit's slice at the kit's location), null on a manual one. */
+  assetKitId: string | null;
+  quantity: number | null;
+};
+
 /** Arguments for {@link buildQuantityData}. */
 type BuildQuantityDataArgs = {
   /** Result of `getAssetAvailability({ assetId, organizationId })`, called with NO window (current-state mode). */
   availability: AssetAvailability;
-  /** Sum of `AssetLocation.quantity` for this asset — not returned by the primitive, computed separately by the loader. */
-  inLocations: number;
-  /** Sum of MANUAL (`assetKitId IS NULL`) `AssetLocation.quantity` — the axis the location trigger bounds. */
-  inLocationsManual: number;
+  /** Every `AssetLocation` row of the asset, manual and kit-driven. */
+  placements: ReadonlyArray<QuantityPlacement>;
 };
 
 /**
  * Maps the shared {@link AssetAvailability} primitive's current-state
- * (unwindowed) result — plus the already-loaded location-placement total —
- * into the {@link QuantityData} shape the asset overview sidebar renders.
+ * (unwindowed) result, plus the asset's placement rows, into the
+ * {@link QuantityData} shape the asset overview sidebar renders.
  *
  * @param args - See {@link BuildQuantityDataArgs}.
  * @returns The `QuantityData` shape consumed by `<QuantityOverviewCard>`.
  */
 export function buildQuantityData({
   availability,
-  inLocations,
-  inLocationsManual,
+  placements,
 }: BuildQuantityDataArgs): QuantityData {
+  const rows = placements.map((placement) => ({
+    locationId: placement.locationId,
+    assetKitId: placement.assetKitId,
+    quantity: placement.quantity ?? 0,
+  }));
+  const inLocationsManual = rows.reduce(
+    (sum, row) => sum + (row.assetKitId === null ? row.quantity : 0),
+    0
+  );
+  const inLocations = unitsPlacedOnce({
+    placements: rows,
+    pool: availability.total,
+  });
   return {
     total: availability.total,
     inCustody: availability.inCustody,
@@ -130,8 +147,8 @@ export function buildQuantityData({
     reserved: availability.reservedTotal,
     reservingBookingCount: availability.reservingBookingCount,
     checkedOut: availability.checkedOut,
-    // Current-state headline — never dragged negative by all-time
-    // reservations. See the #2724 fix note on `QuantityData.available`.
+    // Current-state headline, never dragged negative by all-time
+    // reservations. See `QuantityData.available`.
     available: availability.physicalAvailable,
     custodyAvailable: availability.physicalAvailable,
   };
