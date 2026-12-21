@@ -32,10 +32,17 @@ const lib = (path: string) =>
 
 // why: Alert is a native dialog. The mock records it so a test can press the
 // confirm button and read the refusal.
-// Platform is iOS, where the take-out result waits for the sheet to close.
+/**
+ * The platform the hook reads. iOS by default, where the take-out result waits
+ * for the sheet to close; a test sets "android" before rendering the hook.
+ */
+const platform = { OS: "ios" as "ios" | "android" };
+
+// why: Platform decides whether the result waits for the sheet's close event,
+// and a test switches it.
 mock.module("react-native", {
   namedExports: {
-    Platform: { OS: "ios" },
+    Platform: platform,
     Alert: {
       alert: (title: string, message: string, buttons?: AlertButton[]) => {
         alerts.push({ title, message, buttons });
@@ -111,6 +118,7 @@ beforeEach(() => {
   log.length = 0;
   alerts.length = 0;
   server.refusal = null;
+  platform.OS = "ios";
 });
 
 /** Renders the hook and exposes its latest result. */
@@ -199,6 +207,29 @@ describe("taking an asset out of service", () => {
     } finally {
       mock.timers.reset();
     }
+  });
+});
+
+describe("taking an asset out of service on Android", () => {
+  it("shows the result right away, since Android reports no sheet close", async () => {
+    platform.OS = "android";
+    const actions = renderActions();
+    act(() => actions.current!.setShowTakeOutSheet(true));
+    await act(async () => {
+      await actions.current!.performTakeOutOfService({
+        reason: "Leg clamp broken",
+        until: null,
+      });
+    });
+    // No close event to wait for: the result shows as the sheet closes, and
+    // the reload runs behind it.
+    assert.deepEqual(log, [
+      "request",
+      "alert: Asset out of service",
+      "reload (asset marked)",
+    ]);
+    assert.equal(actions.current!.isTakeOutSheetClosing, false);
+    assert.equal(actions.current!.showTakeOutSheet, false);
   });
 });
 
