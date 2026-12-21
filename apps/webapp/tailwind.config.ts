@@ -3,7 +3,9 @@ import plugin from "tailwindcss/plugin";
 import {
   buildTailwindColors,
   buildBadgeTailwindColors,
-  buildThemeVariables,
+  buildDarkTremorColors,
+  buildTextTailwindColors,
+  buildThemeBaseStyles,
   tokenColor,
 } from "./app/config/theme-palette";
 
@@ -148,36 +150,9 @@ export default {
             inverted: "#ffffff", // white
           },
         },
-        // dark mode
-        "dark-tremor": {
-          brand: {
-            faint: "#0B1229", // custom
-            muted: "#172554", // blue-950
-            subtle: "#1e40af", // blue-800
-            DEFAULT: "#3b82f6", // blue-500
-            emphasis: "#60a5fa", // blue-400
-            inverted: "#030712", // gray-950
-          },
-          background: {
-            muted: "#131A2B", // custom
-            subtle: "#1f2937", // gray-800
-            DEFAULT: "#111827", // gray-900
-            emphasis: "#d1d5db", // gray-300
-          },
-          border: {
-            DEFAULT: "#1f2937", // gray-800
-          },
-          ring: {
-            DEFAULT: "#1f2937", // gray-800
-          },
-          content: {
-            subtle: "#4b5563", // gray-600
-            DEFAULT: "#6b7280", // gray-500
-            emphasis: "#e5e7eb", // gray-200
-            strong: "#f9fafb", // gray-50
-            inverted: "#000000", // black
-          },
-        },
+        // Tremor's `dark:` classes apply under `.dark`; these read the
+        // palette so charts match the cards around them in dark mode.
+        "dark-tremor": buildDarkTremorColors(),
         sidebar: {
           DEFAULT: tokenColor("surface"),
           foreground: "hsl(var(--sidebar-foreground))",
@@ -200,8 +175,12 @@ export default {
         // gray-700, gray-900 and slate-800.
         backdrop: { DEFAULT: "#344054", deep: "#101828", slate: "#1e293b" },
       },
+      // Text-only dark values for the 500 and 600 shades that are too faint
+      // as text on the dark surface (TEXT_SHADES in theme-palette.ts). Fills
+      // and borders keep the shared colour.
       textColor: {
         black: tokenColor("ink"),
+        ...buildTextTailwindColors(),
       },
       // White outlines separate stacked avatars and focus rings from the
       // surface they sit on, so they follow the surface too.
@@ -336,26 +315,10 @@ export default {
   ],
   plugins: [
     // Defines the colour variables every token above reads: light on :root,
-    // dark on .dark. The .dark rule comes last so it wins on <html>.
-    // .theme-light and .pdf-wrapper (every printed document's root) restate
-    // the light set, so printed, labelled and emailed previews stay light
-    // inside a dark page without any change to the markup they print.
+    // dark on .dark, light again on printed roots and in print. See
+    // buildThemeBaseStyles in app/config/theme-palette.ts.
     plugin(({ addBase }) => {
-      addBase({
-        ":root, .theme-light, .pdf-wrapper": {
-          ...buildThemeVariables("light"),
-          colorScheme: "light",
-        },
-        ".dark": {
-          ...buildThemeVariables("dark"),
-          colorScheme: "dark",
-        },
-        // Text colour is inherited already computed, so a light preview
-        // inside a dark page must restate the body text colour too.
-        ".theme-light, .pdf-wrapper": {
-          color: "rgb(var(--color-gray-900))",
-        },
-      });
+      addBase(buildThemeBaseStyles());
     }),
     require("@tailwindcss/typography"),
     require("@tailwindcss/forms"),

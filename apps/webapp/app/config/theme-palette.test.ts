@@ -6,11 +6,17 @@
  */
 import defaultColors from "tailwindcss/colors";
 import { describe, expect, it } from "vitest";
+import { BADGE_PALETTE, BADGE_PHONE_SOURCES } from "~/utils/badge-colors";
 import { getContrastRatio } from "~/utils/color-contrast";
 import {
+  buildTextTailwindColors,
+  buildThemeBaseStyles,
   buildThemeVariables,
+  DARK_TREMOR_TOKENS,
   getThemeColor,
   PHONE_SOURCES,
+  TEXT_SHADES,
+  THEME_SCALES,
 } from "./theme-palette";
 import { darkColors } from "../../../companion/lib/theme-colors";
 
@@ -170,6 +176,90 @@ describe("dark theme text contrast (WCAG 2.1 AA, 4.5:1)", () => {
           hex(`${scale}-50`, "dark")
         )
       ).toBeGreaterThanOrEqual(4.5);
+    }
+  );
+});
+
+describe("coloured text stays readable in dark mode", () => {
+  const darkSurfaces = ["surface", "canvas"];
+  /** Every 500 and 600 shade, read as text in dark mode. */
+  const textShades = Object.keys(THEME_SCALES).flatMap((scale) =>
+    ["500", "600"]
+      .filter((shade) => THEME_SCALES[scale][shade])
+      .map((shade) => [scale, shade] as const)
+  );
+
+  it.each(
+    textShades.flatMap(([scale, shade]) =>
+      darkSurfaces.map((bg) => [`${scale}-${shade}`, bg] as const)
+    )
+  )("text-%s on %s reaches 4.5:1", (token, bg) => {
+    const cut = token.lastIndexOf("-");
+    const [scale, shade] = [token.slice(0, cut), token.slice(cut + 1)];
+    const text = TEXT_SHADES[scale]?.[shade]?.dark ?? hex(token, "dark");
+    expect(getContrastRatio(text, hex(bg, "dark"))).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("keeps the shared value for fills and the light theme", () => {
+    for (const [scale, shades] of Object.entries(TEXT_SHADES)) {
+      for (const [shade, color] of Object.entries(shades)) {
+        expect(color.light).toBe(hex(`${scale}-${shade}`, "light"));
+        expect(hex(`${scale}-${shade}`, "dark")).toBe(
+          THEME_SCALES[scale][shade].dark
+        );
+      }
+    }
+    // error-600 fills destructive buttons behind a white label.
+    expect(TEXT_SHADES.error["600"].dark).not.toBe(hex("error-600", "dark"));
+    expect(hex("error-600", "dark")).toBe("#D92D20");
+  });
+
+  it("points text utilities at the text-only variables", () => {
+    expect(buildTextTailwindColors().error["600"]).toBe(
+      "rgb(var(--text-error-600) / <alpha-value>)"
+    );
+    expect(buildThemeVariables("dark")["--text-error-600"]).toBeDefined();
+  });
+
+  it.each(
+    Object.entries(DARK_TREMOR_TOKENS.content)
+      .filter(([name]) => name !== "inverted")
+      .map(([name, token]) => [name, token] as const)
+  )("Tremor's dark %s text (%s) reaches 4.5:1", (_name, token) => {
+    expect(
+      getContrastRatio(hex(token, "dark"), hex("surface", "dark"))
+    ).toBeGreaterThanOrEqual(4.5);
+  });
+});
+
+describe("printed output stays light", () => {
+  const styles = buildThemeBaseStyles();
+  const keys = Object.keys(styles);
+  const light = buildThemeVariables("light");
+
+  it("restates the light colours on printed document roots, before .dark", () => {
+    const lightRoot = ":root, .theme-light, .pdf-wrapper";
+    expect(styles[lightRoot]).toMatchObject(light);
+    expect(keys.indexOf(lightRoot)).toBeLessThan(keys.indexOf(".dark"));
+  });
+
+  it("prints a dark page with the light colours", () => {
+    expect(styles["@media print"]).toMatchObject({
+      ".dark": { ...light, colorScheme: "light" },
+    });
+    expect(keys.at(-1)).toBe("@media print");
+  });
+});
+
+describe("dark badges match the phone app", () => {
+  it.each(Object.entries(BADGE_PHONE_SOURCES))(
+    "%s badge is the phone's %j",
+    (name, sources) => {
+      const [bgKey, textKey] = sources as [string, string];
+      const pair = BADGE_PALETTE[name as keyof typeof BADGE_PALETTE].dark;
+      const phone = darkColors as Record<string, string>;
+      expect(pair.bg.toLowerCase()).toBe(phone[bgKey].toLowerCase());
+      expect(pair.text.toLowerCase()).toBe(phone[textKey].toLowerCase());
     }
   );
 });

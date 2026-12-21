@@ -11,6 +11,8 @@ import {
   overlayColor,
   getAccessibleTextColor,
   darkenColor,
+  lightenColor,
+  userColorChipStyle,
 } from "./color-contrast";
 
 /** The light hex value of every badge pair, as the light theme draws it. */
@@ -365,5 +367,31 @@ describe("Color Contrast Utilities", () => {
     it("should fail for moderate contrast", () => {
       expect(meetsWCAG_AAA("#666666", "#ffffff")).toBe(false);
     });
+  });
+});
+
+describe("chips in a user-chosen colour", () => {
+  it("lightenColor moves a colour toward white by the factor", () => {
+    expect(lightenColor("#000000", 0.5)).toBe("#808080");
+    expect(lightenColor("#1E88E5", 0)).toBe("#1e88e5");
+    expect(lightenColor("#1E88E5", 1)).toBe("#ffffff");
+  });
+
+  it("lightenColor returns input it cannot read unchanged", () => {
+    expect(lightenColor("not-a-colour")).toBe("not-a-colour");
+  });
+
+  it("userColorChipStyle gives a 20% tint and a readable text shade per theme", () => {
+    const style = userColorChipStyle("#1E88E5");
+
+    expect(style.backgroundColor).toBe("#1E88E533");
+    expect(style["--user-color-text-light"]).toBe(darkenColor("#1E88E5", 0.5));
+    expect(style["--user-color-text-dark"]).toBe(lightenColor("#1E88E5", 0.55));
+    // The dark-theme text is lighter than the colour, the light-theme text darker.
+    const lum = (hex: string) => getLuminance(hexToRgb(hex));
+    expect(lum(style["--user-color-text-dark"])).toBeGreaterThan(
+      lum("#1E88E5")
+    );
+    expect(lum(style["--user-color-text-light"])).toBeLessThan(lum("#1E88E5"));
   });
 });

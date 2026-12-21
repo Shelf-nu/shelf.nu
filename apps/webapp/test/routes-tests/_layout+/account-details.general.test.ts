@@ -20,7 +20,10 @@ import {
 } from "~/modules/auth/sso-enforcement.server";
 import { ShelfError } from "~/utils/error";
 
-import { action } from "~/routes/_layout+/account-details.general";
+import {
+  action,
+  clientAction,
+} from "~/routes/_layout+/account-details.general";
 
 // @vitest-environment node
 
@@ -433,5 +436,34 @@ describe("account-details.general action: updateAppearance", () => {
     expect(result.data.error?.additionalData?.validationErrors).toHaveProperty(
       "theme"
     );
+  });
+});
+
+describe("account-details.general clientAction", () => {
+  /** A submission of the appearance card, as its fetcher posts it. */
+  function appearanceRequest() {
+    return new Request("http://localhost/account-details/general", {
+      method: "POST",
+      body: new URLSearchParams({
+        intent: "updateAppearance",
+        type: "updateAppearance",
+        theme: "dark",
+      }),
+    });
+  }
+
+  it("answers a theme save that got no response with a failure the card can show", async () => {
+    const result = await clientAction({
+      request: appearanceRequest(),
+      params: {},
+      serverAction: () => Promise.reject(new TypeError("Failed to fetch")),
+    } as unknown as Parameters<typeof clientAction>[0]);
+
+    const { getAppearanceSaveFailure } = await import(
+      "~/utils/appearance-save-failure"
+    );
+    const response = result as { data: unknown; init: { status: number } };
+    expect(getAppearanceSaveFailure(response.data)).not.toBeNull();
+    expect(response.init.status).toBe(503);
   });
 });

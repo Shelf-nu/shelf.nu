@@ -47,7 +47,7 @@ export const BADGE_PALETTE: Record<
   gray: {
     light: { bg: "#F8F9FA", text: "#343A40" },
     // The phone's neutral tone: `borderLight` / `muted`.
-    dark: { bg: "#21262D", text: "#A8B5C4" },
+    dark: { bg: "#21262D", text: "#8B949E" },
   },
   orange: {
     // The design system's brand-orange text shade.
@@ -94,6 +94,24 @@ export const BADGE_PALETTE: Record<
     light: { bg: "#FFE0B2", text: "#8A4A22" },
     dark: { bg: "#2E1E12", text: "#E0A877" },
   },
+};
+
+/**
+ * Which phone colours (keys of the companion's `darkColors`) each badge pair
+ * takes in dark mode, as `[bg, text]`. A test asserts they stay equal, so a
+ * status looks the same on web and phone. Pairs in
+ * {@link INVENTED_DARK_BADGES} have no phone source.
+ */
+export const BADGE_PHONE_SOURCES: Partial<
+  Record<BadgeColorName, [bg: string, text: string]>
+> = {
+  gray: ["borderLight", "muted"],
+  orange: ["primaryBg", "primaryText"],
+  red: ["errorBg", "errorText"],
+  amber: ["warningBg", "warningText"],
+  green: ["availableBg", "available"],
+  blue: ["inCustodyBg", "inCustody"],
+  violet: ["checkedOutBg", "checkedOut"],
 };
 
 /** Badge pairs whose dark values were picked by hand (the phone has none). */

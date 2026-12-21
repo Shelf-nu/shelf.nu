@@ -25,7 +25,11 @@
  */
 import defaultColors from "tailwindcss/colors";
 import { BADGE_PALETTE } from "../utils/badge-colors";
-import { hexToRgb, overlayColor } from "../utils/color-contrast";
+import {
+  getContrastRatio,
+  hexToRgb,
+  overlayColor,
+} from "../utils/color-contrast";
 
 /** A `#RRGGBB` colour. */
 type Hex = string;
@@ -276,6 +280,90 @@ export const THEME_TOKENS: Record<string, ThemeColor> = {
   shadow: { light: "#101828", dark: "#000000" },
 };
 
+/** WCAG AA for normal text, the size most coloured text in the app is set at. */
+const TEXT_CONTRAST_AA = 4.5;
+
+/** The scale shades used both as solid fills and as text. */
+const FILL_AND_TEXT_SHADES = ["500", "600"] as const;
+
+/**
+ * Dark values for coloured text that would be too faint on the dark surface.
+ *
+ * {@link deriveDarkScale} keeps the 500 and 600 shades as they are, because
+ * they also fill buttons and dots behind white labels. As text on the dark
+ * surface some of them fall below 4.5:1 (`text-error-600` is 3.6:1). For each
+ * such shade this table holds a text-only value: the first of the scale's own
+ * 400, 300 and 200 shades that reaches 4.5:1 on both the surface and the
+ * canvas. Only `text-*` utilities read it, so `bg-error-600` stays deep red.
+ * Shades that already pass are left out and keep one value for fill and text.
+ */
+export const TEXT_SHADES: Record<
+  string,
+  Record<string, ThemeColor>
+> = Object.fromEntries(
+  Object.entries(THEME_SCALES)
+    .map(([scale, shades]) => {
+      const lifted: Record<string, ThemeColor> = {};
+      for (const shade of FILL_AND_TEXT_SHADES) {
+        const color = shades[shade];
+        if (!color || readsOnDarkSurfaces(color.dark)) continue;
+        const candidate = ["400", "300", "200"]
+          .map((lighter) => shades[lighter]?.light)
+          .find((hex): hex is Hex => !!hex && readsOnDarkSurfaces(hex));
+        if (candidate) lifted[shade] = { light: color.light, dark: candidate };
+      }
+      return [scale, lifted] as const;
+    })
+    .filter(([, lifted]) => Object.keys(lifted).length > 0)
+);
+
+/**
+ * Whether a text colour reaches 4.5:1 on both dark backgrounds text sits on.
+ *
+ * @param hex - The text colour
+ */
+function readsOnDarkSurfaces(hex: Hex): boolean {
+  return (
+    getContrastRatio(hex, THEME_TOKENS.surface.dark) >= TEXT_CONTRAST_AA &&
+    getContrastRatio(hex, THEME_TOKENS.canvas.dark) >= TEXT_CONTRAST_AA
+  );
+}
+
+/**
+ * The palette token each of Tremor's `dark-tremor-*` colours reads.
+ *
+ * Tremor's chart parts carry `dark:` classes (tooltips, legends, axis labels,
+ * badges) that apply whenever `.dark` is on <html>. They point at these
+ * tokens, so charts take the same dark surface and greys as the cards around
+ * them. The values are palette token names: a scale shade (`gray-500`) or a
+ * single token (`surface`).
+ */
+export const DARK_TREMOR_TOKENS = {
+  brand: {
+    faint: "blue-50",
+    muted: "blue-100",
+    subtle: "blue-300",
+    DEFAULT: "blue-500",
+    emphasis: "blue-400",
+    inverted: "canvas",
+  },
+  background: {
+    muted: "canvas",
+    subtle: "gray-100",
+    DEFAULT: "surface",
+    emphasis: "gray-700",
+  },
+  border: { DEFAULT: "gray-200" },
+  ring: { DEFAULT: "gray-200" },
+  content: {
+    subtle: "gray-500",
+    DEFAULT: "gray-600",
+    emphasis: "gray-700",
+    strong: "gray-900",
+    inverted: "canvas",
+  },
+} as const;
+
 /**
  * Dark values chosen by hand: the phone app has no matching colour and the
  * derivation rule does not apply. Derived shades are not listed here (see
@@ -352,7 +440,40 @@ export function buildThemeVariables(
     vars[`--badge-${name}-bg`] = hexToTriplet(pair[theme].bg);
     vars[`--badge-${name}-text`] = hexToTriplet(pair[theme].text);
   }
+  for (const [scale, shades] of Object.entries(TEXT_SHADES)) {
+    for (const [shade, color] of Object.entries(shades)) {
+      vars[`--text-${scale}-${shade}`] = hexToTriplet(color[theme]);
+    }
+  }
   return vars;
+}
+
+/**
+ * The base CSS rules that define every colour variable, for Tailwind's
+ * `addBase`.
+ *
+ * - Light values on `:root`, and again on `.theme-light` and `.pdf-wrapper`
+ *   (every printed document's root), so previews of printed, labelled and
+ *   emailed output stay light inside a dark page.
+ * - Dark values on `.dark`, which comes after `:root` so it wins on <html>.
+ * - Light values on `.dark` under `@media print`: browsers drop backgrounds
+ *   when printing, so a dark page would print pale text on white paper.
+ *
+ * @returns Selector to declarations, in the order they must be emitted
+ */
+export function buildThemeBaseStyles(): Record<
+  string,
+  Record<string, string | Record<string, string>>
+> {
+  const light = { ...buildThemeVariables("light"), colorScheme: "light" };
+  return {
+    ":root, .theme-light, .pdf-wrapper": light,
+    ".dark": { ...buildThemeVariables("dark"), colorScheme: "dark" },
+    // Text colour is inherited already computed, so a light preview inside a
+    // dark page must restate the body text colour too.
+    ".theme-light, .pdf-wrapper": { color: "rgb(var(--color-gray-900))" },
+    "@media print": { ".dark": light },
+  };
 }
 
 /** The Tailwind colour value for a CSS variable holding a channel triplet. */
@@ -390,6 +511,50 @@ export function buildBadgeTailwindColors(): Record<string, string> {
     }
   }
   return colors;
+}
+
+/**
+ * The `theme.textColor` entries for Tailwind: `text-<scale>-<shade>` for each
+ * shade in {@link TEXT_SHADES}, reading its text-only variable. Tailwind
+ * merges these over the shared colours, so only text utilities change.
+ */
+export function buildTextTailwindColors(): Record<
+  string,
+  Record<string, string>
+> {
+  return Object.fromEntries(
+    Object.entries(TEXT_SHADES).map(([scale, shades]) => [
+      scale,
+      Object.fromEntries(
+        Object.keys(shades).map((shade) => [
+          shade,
+          cssVarColor(`--text-${scale}-${shade}`),
+        ])
+      ),
+    ])
+  );
+}
+
+/**
+ * The `theme.colors["dark-tremor"]` entries for Tailwind, built from
+ * {@link DARK_TREMOR_TOKENS} so Tremor's `dark:` classes read the palette.
+ */
+export function buildDarkTremorColors(): Record<
+  string,
+  Record<string, string>
+> {
+  return Object.fromEntries(
+    Object.entries(DARK_TREMOR_TOKENS).map(([group, shades]) => [
+      group,
+      Object.fromEntries(
+        Object.entries(shades).map(([shade, token]) => [
+          shade,
+          // Scale shades and single tokens share the `--color-<name>` form.
+          cssVarColor(`--color-${token}`),
+        ])
+      ),
+    ])
+  );
 }
 
 /**

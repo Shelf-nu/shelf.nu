@@ -6,10 +6,10 @@
  */
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createRoutesStub } from "react-router";
+import { createRoutesStub, Link, Outlet, useFetcher } from "react-router";
 import { describe, expect, it } from "vitest";
 import { keepAppearanceOnSaveFailure } from "~/utils/appearance-save-failure";
-import type { ThemePreference } from "~/utils/theme";
+import { APPEARANCE_FETCHER_KEY, type ThemePreference } from "~/utils/theme";
 import { AppearanceForm } from "./appearance-form";
 
 /**
@@ -80,6 +80,81 @@ describe("AppearanceForm", () => {
       "aria-describedby",
       "appearance-description appearance-error"
     );
+  });
+
+  it("says a pick was not confirmed when the server answers with its own error", async () => {
+    renderForm("light", { error: { message: "Something went wrong" } });
+
+    await userEvent.click(await screen.findByRole("radio", { name: /Dark/ }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not confirm that Dark was saved."
+    );
+    expect(screen.getByRole("button", { name: "Try again" })).toBeVisible();
+  });
+});
+
+describe("AppearanceForm after leaving the page", () => {
+  /**
+   * Renders the app shape that keeps the keyed fetcher alive: a root layout
+   * that reads the `appearance` fetcher (as root.tsx does) around the
+   * settings page and a second page. Every save is dropped in transit.
+   */
+  function renderApp() {
+    function Layout() {
+      useFetcher({ key: APPEARANCE_FETCHER_KEY });
+      return <Outlet />;
+    }
+    function Settings() {
+      return (
+        <>
+          <AppearanceForm />
+          <Link to="/assets">Assets</Link>
+        </>
+      );
+    }
+    const Stub = createRoutesStub([
+      {
+        id: "root",
+        path: "/",
+        loader: () => ({ theme: "dark" as ThemePreference }),
+        Component: Layout,
+        children: [
+          {
+            index: true,
+            Component: Settings,
+            action: ({ request }) =>
+              keepAppearanceOnSaveFailure({
+                request,
+                serverAction: () => {
+                  throw new TypeError("Failed to fetch");
+                },
+              }),
+          },
+          {
+            path: "assets",
+            Component: () => <Link to="/">Account details</Link>,
+          },
+        ],
+      },
+    ]);
+    render(<Stub />);
+  }
+
+  it("does not show an earlier visit's failed save again", async () => {
+    renderApp();
+    await userEvent.click(await screen.findByRole("radio", { name: /Light/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not confirm that Light was saved."
+    );
+
+    await userEvent.click(screen.getByRole("link", { name: "Assets" }));
+    await userEvent.click(
+      await screen.findByRole("link", { name: "Account details" })
+    );
+
+    expect(await screen.findByRole("radio", { name: /Dark/ })).toBeChecked();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
 

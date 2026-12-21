@@ -14,7 +14,6 @@ import {
   Outlet,
   Scripts,
   ScrollRestoration,
-  useFetcher,
   useLoaderData,
   useRouteLoaderData,
 } from "react-router";
@@ -30,8 +29,8 @@ import { Button } from "./components/shared/button";
 import { TooltipProvider } from "./components/shared/tooltip";
 import { config } from "./config/shelf.config";
 import { db } from "./database/db.server";
+import { useDocumentTheme } from "./hooks/use-document-theme";
 import { useNprogress } from "./hooks/use-nprogress";
-import { useThemeClass } from "./hooks/use-theme-class";
 import { detectAndPersistFormatPrefs } from "./modules/user/format-prefs.server";
 import fontsStylesheetUrl from "./styles/fonts.css?url";
 import globalStylesheetUrl from "./styles/global.css?url";
@@ -62,16 +61,8 @@ import {
 import { useNonce } from "./utils/nonce-provider";
 import { isAdmin } from "./utils/roles.server";
 import { splashScreenLinks } from "./utils/splash-screen-links";
-import {
-  APPEARANCE_FETCHER_KEY,
-  parseThemePreference,
-  serverThemeClass,
-  THEME_ATTRIBUTE,
-  THEME_AUTO_SCRIPT,
-  UPDATE_APPEARANCE_INTENT,
-} from "./utils/theme";
+import { THEME_AUTO_SCRIPT, UPDATE_APPEARANCE_INTENT } from "./utils/theme";
 import { getThemePreference } from "./utils/theme.server";
-import { tw } from "./utils/tw";
 
 export interface RootData {
   env: typeof getBrowserEnv;
@@ -219,13 +210,7 @@ const getCookieEnabledServerSnapshot = () => true;
 export function Layout({ children }: { children: ReactNode }) {
   const data = useRouteLoaderData<typeof loader>("root");
   const nonce = useNonce();
-  // The pick being saved wins over the saved one, so the page switches the
-  // moment the person clicks instead of after the round trip.
-  const appearanceFetcher = useFetcher({ key: APPEARANCE_FETCHER_KEY });
-  const theme = parseThemePreference(
-    appearanceFetcher.formData?.get("theme") ?? data?.theme
-  );
-  useThemeClass(theme);
+  const { htmlProps } = useDocumentTheme("overflow-hidden");
   const hasCookies = useSyncExternalStore(
     subscribeCookieEnabled,
     getCookieEnabledSnapshot,
@@ -241,8 +226,7 @@ export function Layout({ children }: { children: ReactNode }) {
   return (
     <html
       lang="en"
-      className={tw("overflow-hidden", serverThemeClass(theme))}
-      {...{ [THEME_ATTRIBUTE]: theme }}
+      {...htmlProps}
       // why: under Auto the head script adds `dark` before hydration, which
       // the server could not render; `useThemeClass` owns the class after.
       suppressHydrationWarning

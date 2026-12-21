@@ -80,4 +80,33 @@ describe("keepAppearanceOnSaveFailure", () => {
     });
     expect(theme).toBe("light");
   });
+
+  it("leaves the multipart My details form's body, photo included, for the server", async () => {
+    const form = new FormData();
+    form.set("intent", "updateUser");
+    form.set("firstName", "ZZ");
+    form.set(
+      "profilePicture",
+      new File(["photo"], "zz.png", { type: "image/png" })
+    );
+    const request = new Request("http://localhost/account-details/general", {
+      method: "POST",
+      body: form,
+    });
+
+    let received: FormData | null = null;
+    await keepAppearanceOnSaveFailure({
+      request,
+      serverAction: async () => {
+        received = await request.formData();
+        return null;
+      },
+    });
+
+    const body = received as unknown as FormData;
+    expect(body.get("intent")).toBe("updateUser");
+    const photo = body.get("profilePicture") as File;
+    expect(photo.name).toBe("zz.png");
+    expect(await photo.text()).toBe("photo");
+  });
 });

@@ -116,16 +116,20 @@ export function AppearanceForm() {
   /** The last pick sent, so Try again can send it once more. */
   const [attempted, setAttempted] = useState<ThemePreference | null>(null);
 
+  // The root layout keeps this keyed fetcher mounted for the whole page, so
+  // its last response outlives the card. Only a pick sent from this card's
+  // visit gets an answer here; `attempted` starts empty on every visit.
+  const answered = attempted !== null ? fetcher.data : undefined;
   // The pick is checked on the server only; its field error shows here.
   const validationErrors = getValidationErrors<typeof AppearanceFormSchema>(
-    fetcher.data?.error
+    answered?.error
   );
   // A save that got no answer, or one the server answered with an error of
   // its own. Neither saved the pick.
   const saveFailed =
     fetcher.state === "idle" &&
-    (getAppearanceSaveFailure(fetcher.data) !== null ||
-      (Boolean(fetcher.data?.error) && !validationErrors));
+    (getAppearanceSaveFailure(answered) !== null ||
+      (Boolean(answered?.error) && !validationErrors));
   const errorId = validationErrors?.theme
     ? "appearance-error"
     : saveFailed
