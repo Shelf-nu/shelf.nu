@@ -475,6 +475,29 @@ export function settledPlacementSlice(settled: SettledDisposition): {
 }
 
 /**
+ * Units a disposition used up out of a slice's KIT rows: kit units, which
+ * leave the kit and are left to the placement reconcile's kit step, since a
+ * KIT row names no location of its own.
+ *
+ * @param planned - The pieces this disposition planned
+ * @param sliceId - The slice
+ * @returns The consumed, lost and damaged units planned on its KIT rows
+ */
+export function kitRowUnitsDestroyed(
+  planned: ReadonlyArray<PlannedSettleShare>,
+  sliceId: string
+): number {
+  return planned
+    .filter(
+      (piece) =>
+        piece.sliceId === sliceId &&
+        piece.kind === "KIT" &&
+        DESTROY_CATEGORIES.has(piece.category)
+    )
+    .reduce((sum, piece) => sum + piece.units, 0);
+}
+
+/**
  * Units consumed, lost or damaged per slice in this settlement so far.
  *
  * @param settlement - The open settlement

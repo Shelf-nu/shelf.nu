@@ -22,8 +22,9 @@ import {
   settleUnits,
   slicesUnderLock,
   unitsOutInSettlement,
+  kitRowUnitsDestroyed,
 } from "./settlement";
-import type { Settlement, UnsharedLog } from "./settlement";
+import type { PlannedSettleShare, Settlement, UnsharedLog } from "./settlement";
 
 const POOL = "pool-1";
 
@@ -79,6 +80,35 @@ function settlementOf(slices: WorkingSlice[]): Settlement {
     groups: new Map([[POOL, group]]),
   };
 }
+
+describe("kitRowUnitsDestroyed", () => {
+  const piece = (
+    sliceId: string,
+    kind: "KIT" | "LOCATION" | "UNPLACED",
+    category: "CONSUME" | "LOSS" | "DAMAGE" | "RETURN",
+    units: number
+  ): PlannedSettleShare => ({
+    assetId: "asset-pool",
+    category,
+    sliceId,
+    sourceKey: `${sliceId}:${kind}`,
+    kind,
+    locationId: kind === "LOCATION" ? "loc-a" : null,
+    units,
+  });
+
+  it("counts the units a slice used up out of its KIT rows only", () => {
+    const planned = [
+      piece("ba-kit", "KIT", "CONSUME", 2),
+      piece("ba-kit", "KIT", "LOSS", 1),
+      piece("ba-kit", "KIT", "RETURN", 4),
+      piece("ba-kit", "LOCATION", "CONSUME", 3),
+      piece("ba-loose", "KIT", "CONSUME", 5),
+    ];
+
+    expect(kitRowUnitsDestroyed(planned, "ba-kit")).toBe(3);
+  });
+});
 
 describe("settleUnits", () => {
   it("Reserve 10 at A, dispatch 5, return 1: 9 stay protected at A", () => {
