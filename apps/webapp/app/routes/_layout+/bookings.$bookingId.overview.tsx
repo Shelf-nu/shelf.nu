@@ -123,6 +123,7 @@ import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import {
   assertCanDeleteBooking,
   canSeeBooking,
+  revertToDraftHidesBooking,
   validateBookingOwnership,
 } from "~/utils/booking-authorization.server";
 import { canAssignModelUnits } from "~/utils/booking-model-requests";
@@ -1327,6 +1328,15 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         header,
         booking,
         requestVersion,
+        /**
+         * Whether reverting this booking to draft would hide it from the
+         * viewer (someone else's draft). The revert dialog warns about it.
+         */
+        revertHidesBooking: revertToDraftHidesBooking({
+          access,
+          booking,
+          userId: authSession.userId,
+        }),
         modelShortfalls,
         modelName,
         /**
@@ -2391,6 +2401,29 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           reason: revertReason,
           access,
         });
+
+        /**
+         * A draft is visible only to its creator, so reverting someone else's
+         * booking takes it out of the caller's sight. Reloading this page would
+         * then refuse them; send them to the bookings list and say why.
+         */
+        if (
+          revertToDraftHidesBooking({
+            access,
+            booking: basicBookingInfo,
+            userId,
+          })
+        ) {
+          sendNotification({
+            title: "Booking reverted",
+            message:
+              "The booking is back in draft. Only the person who created it can see a draft, so it is no longer in your list.",
+            icon: { name: "success", variant: "success" },
+            senderId: userId,
+          });
+
+          return redirect("/bookings", { headers });
+        }
 
         sendNotification({
           title: "Booking reverted",

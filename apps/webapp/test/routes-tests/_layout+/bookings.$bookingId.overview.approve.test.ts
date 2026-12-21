@@ -4,7 +4,9 @@
  * Approving asks for `booking:approve`, which the requesting roles do not
  * hold, so a Base member posting the intent on their own request is refused
  * before the service runs. Reverting carries the optional reason through to
- * the service, where the custodian's email reads it.
+ * the service, where the custodian's email reads it. A revert that leaves
+ * someone else's draft moves the caller to the bookings list, since the page
+ * would refuse to show them that draft.
  *
  * @see {@link file://./../../../app/routes/_layout+/bookings.$bookingId.overview.tsx}
  */
@@ -205,6 +207,20 @@ describe("booking page approve-booking intent: the version reviewed", () => {
 });
 
 describe("booking page revert-to-draft intent", () => {
+  beforeEach(() => {
+    // The caller's own booking, so the action answers on the page rather than
+    // moving them to the list (covered below).
+    findBookingMock.mockResolvedValue({
+      id: "booking-1",
+      name: "Camera kit",
+      status: "RESERVED",
+      from: new Date("2030-01-01T09:00:00.000Z"),
+      to: new Date("2030-01-01T17:00:00.000Z"),
+      creatorId: CALLER,
+      custodianUserId: "student-1",
+    });
+  });
+
   it("passes the reason through to the service", async () => {
     actAs([OrganizationRoles.MANAGER]);
 
@@ -230,5 +246,39 @@ describe("booking page revert-to-draft intent", () => {
     expect(revertBookingToDraftMock).toHaveBeenCalledWith(
       expect.objectContaining({ reason: undefined })
     );
+  });
+});
+
+describe("booking page revert-to-draft intent: a draft only its creator sees", () => {
+  it("moves an owner who reverts someone else's booking to the bookings list", async () => {
+    actAs([OrganizationRoles.OWNER]);
+
+    const response = await post({ intent: "revert-to-draft" });
+
+    // The booking is now someone else's draft, which the page would refuse
+    // to show the owner, so the action leaves the page instead of reloading it.
+    expect(response).toBeInstanceOf(Response);
+    expect(response.status).toBe(302);
+    expect(response.headers.get("Location")).toBe("/bookings");
+    expect(revertBookingToDraftMock).toHaveBeenCalledOnce();
+  });
+
+  it("keeps an owner who reverts their own booking on the page", async () => {
+    actAs([OrganizationRoles.OWNER]);
+    findBookingMock.mockResolvedValue({
+      id: "booking-1",
+      name: "Camera kit",
+      status: "RESERVED",
+      from: new Date("2030-01-01T09:00:00.000Z"),
+      to: new Date("2030-01-01T17:00:00.000Z"),
+      creatorId: CALLER,
+      custodianUserId: null,
+      custodianTeamMember: { userId: null },
+    });
+
+    const response = await post({ intent: "revert-to-draft" });
+
+    expect(response instanceof Response ? response.status : 200).toBe(200);
+    expect(response).toMatchObject({ success: true });
   });
 });
