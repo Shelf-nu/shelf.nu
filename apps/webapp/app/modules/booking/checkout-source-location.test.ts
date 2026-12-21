@@ -1,3 +1,7 @@
+import {
+  AS_PLANNED_SOURCE,
+  asPlannedSourceLabel,
+} from "@shelf/quantity-control";
 import { describe, expect, it } from "vitest";
 
 import type {
@@ -5,10 +9,15 @@ import type {
   SliceSourceInput,
 } from "./checkout-source-location";
 import {
+  unitsLeavingNow,
+  UNPLACED_SOURCE_FORM_VALUE,
+  ALLOCATION_SOURCE_FORM_VALUE,
+  asPlannedLabel,
   checkinPlacementSources,
   checkinStockEvents,
   isManualSourceSlice,
   checkoutSourceOptions,
+  plannedDispatchSummary,
   defaultSourceLocationId,
   parseSourceLocationsFromFormData,
   poolAsksForSource,
@@ -287,6 +296,20 @@ describe("submissions", () => {
       ["asset-3", null],
     ]);
     expect(sourceSubmissionFromRecord(undefined).size).toBe(0);
+  });
+
+  it('drops "as planned" from a form and from the mobile record, as if nothing was picked', () => {
+    const formData = new FormData();
+    formData.set(sourceLocationFieldName("ba-1"), ALLOCATION_SOURCE_FORM_VALUE);
+    formData.set(sourceLocationFieldName("ba-2"), "loc-studio");
+    expect([...parseSourceLocationsFromFormData(formData).entries()]).toEqual([
+      ["ba-2", "loc-studio"],
+    ]);
+    expect([
+      ...sourceSubmissionFromRecord({
+        "ba-1": ALLOCATION_SOURCE_FORM_VALUE,
+      }).entries(),
+    ]).toEqual([]);
   });
 
   it("prefers a slice-keyed answer over an asset-keyed one", () => {
@@ -577,6 +600,90 @@ describe("sliceForDisposition", () => {
 });
 
 describe("checkoutSourceOptions", () => {
+  it("leads each source with what the booking can take, and disables one that cannot cover it", () => {
+    const options = checkoutSourceOptions({
+      unitOfMeasure: "pcs",
+      quantity: 10,
+      unplaced: 6,
+      unplacedAvailable: 6,
+      placements: [
+        {
+          ...cameraRoom,
+          name: "Demo Warehouse",
+          placed: 8,
+          left: 8,
+          available: 8,
+        },
+        {
+          ...studio,
+          name: "Demo Studio",
+          placed: 5,
+          onBooking: 3,
+          left: 2,
+          available: 2,
+        },
+      ],
+    });
+
+    expect(options).toEqual([
+      {
+        value: cameraRoom.locationId,
+        label: "Demo Warehouse · 8 of 8 pcs available, not enough for 10",
+        disabled: true,
+      },
+      {
+        value: studio.locationId,
+        label: "Demo Studio · 2 of 5 pcs available, not enough for 10",
+        detail: "3 on a booking",
+        disabled: true,
+      },
+      {
+        value: UNPLACED_SOURCE_FORM_VALUE,
+        label: "Unplaced · 6 of 6 pcs available, not enough for 10",
+        disabled: true,
+      },
+    ]);
+  });
+
+  it("keeps a source that can cover the quantity choosable", () => {
+    const [option] = checkoutSourceOptions({
+      unitOfMeasure: "pcs",
+      quantity: 4,
+      unplaced: 0,
+      placements: [
+        {
+          ...cameraRoom,
+          name: "Demo Warehouse",
+          placed: 8,
+          left: 8,
+          available: 8,
+        },
+      ],
+    });
+
+    expect(option).toEqual({
+      value: cameraRoom.locationId,
+      label: "Demo Warehouse · 8 of 8 pcs available",
+    });
+  });
+
+  it("never disables the as-planned option", () => {
+    const [asPlanned] = checkoutSourceOptions({
+      unitOfMeasure: "pcs",
+      quantity: 10,
+      unplaced: 6,
+      unplacedAvailable: 6,
+      placements: [{ ...cameraRoom, available: 0 }],
+      defaultLocationId: ALLOCATION_SOURCE_FORM_VALUE,
+      plannedSummary: "Demo Warehouse 4 · Unplaced 6",
+    });
+
+    expect(asPlanned).toEqual({
+      value: ALLOCATION_SOURCE_FORM_VALUE,
+      label: "As planned: Demo Warehouse 4 · Unplaced 6",
+    });
+  });
+
   it("names custody and bookings on a location the same way the location page does", () => {
     expect(
       checkoutSourceOptions({
@@ -591,6 +698,61 @@ describe("checkoutSourceOptions", () => {
       "Camera Room · 60 pcs · 10 in custody · 20 on a booking",
       "Studio · 40 pcs",
       "Unplaced · 5 pcs",
+    ]);
+  });
+
+  it('lists "As planned" first when the question defaults to the plan', () => {
+    const options = checkoutSourceOptions({
+      unitOfMeasure: "pcs",
+      unplaced: 5,
+      placements: [cameraRoom, studio],
+      defaultLocationId: ALLOCATION_SOURCE_FORM_VALUE,
+    });
+    expect(options[0]).toEqual({
+      value: ALLOCATION_SOURCE_FORM_VALUE,
+      label: "As planned",
+    });
+    expect(options).toHaveLength(4);
+  });
+
+  it('names the plan in the "As planned" option when the question carries one', () => {
+    const options = checkoutSourceOptions({
+      unitOfMeasure: "pcs",
+      unplaced: 5,
+      placements: [cameraRoom, studio],
+      defaultLocationId: ALLOCATION_SOURCE_FORM_VALUE,
+      plannedSummary: "Studio 8 · Unplaced 7",
+    });
+    expect(options[0]).toEqual({
+      value: ALLOCATION_SOURCE_FORM_VALUE,
+      label: "As planned: Studio 8 · Unplaced 7",
+    });
+  });
+
+  it('names what a partial check-out takes in the "As planned" option', () => {
+    const [asPlanned] = checkoutSourceOptions({
+      unitOfMeasure: "pcs",
+      quantity: 2,
+      unplaced: 6,
+      placements: [cameraRoom],
+      defaultLocationId: ALLOCATION_SOURCE_FORM_VALUE,
+      plannedSummary: "Unplaced 4",
+      plannedPending: [{ label: "Unplaced", pending: 4 }],
+    });
+    expect(asPlanned.label).toBe("As planned: Unplaced 2");
+  });
+
+  it("offers no plan option to a question that defaults to a location", () => {
+    const options = checkoutSourceOptions({
+      unitOfMeasure: "pcs",
+      unplaced: 0,
+      placements: [cameraRoom, studio],
+      defaultLocationId: cameraRoom.locationId,
+      plannedSummary: "Studio 8 · Unplaced 7",
+    });
+    expect(options.map((option) => option.value)).toEqual([
+      cameraRoom.locationId,
+      studio.locationId,
     ]);
   });
 });
@@ -675,6 +837,19 @@ describe("placementSourcesForShares", () => {
         consumed: 6,
       })
     ).toEqual([{ locationId: "loc-studio", quantity: 6 }]);
+  });
+});
+
+describe("as planned", () => {
+  it("is the value and the words the companion uses", () => {
+    // why: the web select and the phone sheet send the same sentinel and
+    // name the plan the same way; both read the shared package.
+    expect(ALLOCATION_SOURCE_FORM_VALUE).toBe(AS_PLANNED_SOURCE);
+    expect(asPlannedLabel).toBe(asPlannedSourceLabel);
+    expect(asPlannedLabel("Demo Warehouse 8 · Unplaced 7")).toBe(
+      "As planned: Demo Warehouse 8 · Unplaced 7"
+    );
+    expect(asPlannedLabel()).toBe("As planned");
   });
 });
 
@@ -797,5 +972,59 @@ describe("spreadUntaggedCheckin", () => {
       share("ba-kit", { returned: 6 }),
       share(null, { returned: 2 }),
     ]);
+  });
+});
+
+describe("plannedDispatchSummary", () => {
+  const plan = {
+    plannedSummary: "Demo Warehouse 4 · Unplaced 6",
+    plannedPending: [
+      { label: "Demo Warehouse", pending: 4 },
+      { label: "Unplaced", pending: 6 },
+    ],
+  };
+
+  it("takes units in dispatch order, as far as the quantity reaches", () => {
+    expect(plannedDispatchSummary({ ...plan, quantity: 3 })).toBe(
+      "Demo Warehouse 3"
+    );
+    expect(plannedDispatchSummary({ ...plan, quantity: 7 })).toBe(
+      "Demo Warehouse 4 · Unplaced 3"
+    );
+  });
+
+  it("names the whole pending plan for the full quantity", () => {
+    expect(plannedDispatchSummary({ ...plan, quantity: 10 })).toBe(
+      "Demo Warehouse 4 · Unplaced 6"
+    );
+  });
+
+  it("falls back to the plan without a pending list or past its pending units", () => {
+    expect(
+      plannedDispatchSummary({ plannedSummary: "Unplaced 4", quantity: 2 })
+    ).toBe("Unplaced 4");
+    expect(plannedDispatchSummary({ ...plan, quantity: 12 })).toBe(
+      plan.plannedSummary
+    );
+    expect(plannedDispatchSummary({ plannedSummary: undefined })).toBe(
+      undefined
+    );
+  });
+});
+
+describe("unitsLeavingNow", () => {
+  it("uses the typed amount when it is a whole number of at least 1", () => {
+    expect(unitsLeavingNow("2", 4)).toBe(2);
+    expect(unitsLeavingNow(3, 4)).toBe(3);
+  });
+
+  it("caps the typed amount at the remaining units, as the submitted payload does", () => {
+    expect(unitsLeavingNow("13", 12)).toBe(12);
+  });
+
+  it("falls back to the remaining units while the field is empty or half typed", () => {
+    expect(unitsLeavingNow("", 4)).toBe(4);
+    expect(unitsLeavingNow("0", 4)).toBe(4);
+    expect(unitsLeavingNow("1.5", 4)).toBe(4);
   });
 });

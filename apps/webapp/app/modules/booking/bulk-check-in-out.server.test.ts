@@ -5,7 +5,8 @@
  * then hand each booking to the one-click service the booking page uses.
  * Those services are mocked here: what this suite pins is the batch rule
  * around them (status refusal, ownership refusal, the check-out-only refusals
- * for unassigned units and from-location questions, the explicit-mode guard),
+ * for unassigned units, from-location questions and plans already short at a
+ * source, the explicit-mode guard),
  * the size cap, the arguments each booking is handed (dates kept, web quick
  * provenance), that the batch writes no asset notes of its own (the services
  * write them), and how a mid-batch failure is reported.
@@ -26,6 +27,7 @@ import {
   bulkCheckoutBookings,
   listBookingNames,
 } from "./bulk-check-in-out.server";
+import { ALLOCATION_SOURCE_FORM_VALUE } from "./checkout-source-location";
 import { getCheckoutSourceQuestions } from "./checkout-source-location.server";
 import { MAX_BULK_CHECK_IN_OUT_BOOKINGS } from "./constants";
 import {
@@ -34,6 +36,7 @@ import {
   checkoutBooking,
   getBulkBookingsWhereInput,
 } from "./service.server";
+import { getSliceSourceSummaries } from "./sources/booking-sources.server";
 
 // @vitest-environment node
 
@@ -70,6 +73,12 @@ vi.mock("./checkout-source-location.server", () => ({
   getCheckoutSourceQuestions: vi.fn().mockResolvedValue([]),
 }));
 
+// why: the source summaries sweep capacity and competing holds over raw
+// source rows; the batch only asks whether any slice is short.
+vi.mock("./sources/booking-sources.server", () => ({
+  getSliceSourceSummaries: vi.fn().mockResolvedValue(new Map()),
+}));
+
 // why: asserted never called. The one-click services write the asset notes,
 // so a note from the batch itself would be a second copy on every asset.
 vi.mock("~/modules/note/service.server", () => ({
@@ -93,6 +102,7 @@ const settingsMock = vi.mocked(getBookingSettingsForOrganization);
 const checkoutMock = vi.mocked(checkoutBooking);
 const checkinMock = vi.mocked(checkinBooking);
 const questionsMock = vi.mocked(getCheckoutSourceQuestions);
+const summariesMock = vi.mocked(getSliceSourceSummaries);
 const notesMock = vi.mocked(createNotes);
 
 /**
@@ -147,6 +157,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   settingsMock.mockResolvedValue(NO_EXPLICIT_SCAN as never);
   questionsMock.mockResolvedValue([]);
+  summariesMock.mockResolvedValue(new Map());
   vi.mocked(getBulkBookingsWhereInput).mockResolvedValue({});
   // A failed step left its booking where it was, unless a test says otherwise.
   findFirstMock.mockResolvedValue(null);
@@ -308,6 +319,77 @@ describe("bulkCheckoutBookings", () => {
       /"Booking b2" needs a from-location choice/
     );
     expect(checkoutMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses the whole batch, before any check-out, when a booking's plan is already short at a source", async () => {
+    // b2's planned source no longer holds its units: its check-out would fail
+    // inside the dispatch after b1 had already committed.
+    findManyMock.mockResolvedValue([
+      selected("b1", BookingStatus.RESERVED),
+      selected("b2", BookingStatus.RESERVED),
+    ] as never);
+    summariesMock.mockImplementation(({ bookingId }) =>
+      Promise.resolve(
+        new Map([
+          [
+            `s-${bookingId}`,
+            { parts: [], short: bookingId === "b2", mode: "AUTO" as const },
+          ],
+        ])
+      )
+    );
+
+    await expect(
+      bulkCheckoutBookings(args(["b1", "b2"]))
+    ).rejects.toMatchObject({
+      status: 400,
+      message: expect.stringMatching(
+        /^"Booking b2" is short at a planned source.*Nothing was changed\.$/
+      ),
+    });
+    expect(summariesMock).toHaveBeenCalledWith({
+      organizationId: ORG,
+      bookingId: "b2",
+    });
+    expect(checkoutMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses a LEGACY slice whose default is a shelf location (adoption off)", async () => {
+    findManyMock.mockResolvedValue([
+      selected("b1", BookingStatus.RESERVED),
+    ] as never);
+    // The question adoption off builds for a LEGACY slice: no plan, and a
+    // shelf default nobody chose.
+    questionsMock.mockResolvedValue([
+      { sliceId: "s1", fromAllocation: false, defaultLocationId: "loc-1" },
+    ] as never);
+
+    await expect(bulkCheckoutBookings(args(["b1"]))).rejects.toThrow(
+      /"Booking b1" needs a from-location choice/
+    );
+    expect(checkoutMock).not.toHaveBeenCalled();
+  });
+
+  it("checks out a LEGACY slice that defaults to as planned (adoption on): it converts and goes out by allocation", async () => {
+    findManyMock.mockResolvedValue([
+      selected("b1", BookingStatus.RESERVED),
+    ] as never);
+    // The question adoption on builds for a LEGACY slice: not converted yet,
+    // but its unanswered default dispatches by allocation.
+    questionsMock.mockResolvedValue([
+      {
+        sliceId: "s1",
+        fromAllocation: false,
+        defaultLocationId: ALLOCATION_SOURCE_FORM_VALUE,
+      },
+    ] as never);
+    checkoutMock.mockResolvedValueOnce(processed("b1", ["a1"]));
+
+    await bulkCheckoutBookings(args(["b1"]));
+
+    expect(checkoutMock).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "b1" })
+    );
   });
 
   it("refuses the whole batch with 403 when the workspace requires explicit check-out for the caller", async () => {
