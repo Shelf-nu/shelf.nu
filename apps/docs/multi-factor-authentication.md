@@ -15,7 +15,7 @@ sign-in step, so a stolen or guessed password is not enough to get in.
 ### Turning it on
 
 1. Open **Account settings** and go to the **Security** tab.
-2. Choose **Add authenticator**, give it a name, and scan the QR code (or type
+2. Choose **Set up authenticator app**, give it a name, and scan the QR code (or type
    the manual key) into an authenticator app.
 3. Enter the 6-digit code the app shows to confirm.
 4. Shelf shows ten backup codes once. Save them somewhere safe.
@@ -115,8 +115,8 @@ user signs in with their first step alone and can set two-factor up again.
 
 Turn TOTP on in Supabase:
 
-- **Hosted dashboard:** Authentication, Multi-Factor, TOTP enabled. It is on by
-  default on hosted projects and in the Docker self-hosting setup.
+- **Hosted dashboard:** Authentication, Multi-Factor, TOTP enabled. Check the
+  switch: it is usually already on for hosted projects.
 - **Local CLI and self-hosted config:** it is off by default. In
   `supabase/config.toml` (this repo does not ship one) set:
 
@@ -132,12 +132,16 @@ A database migration (`MfaBackupCode` and `MfaCodeLock`) ships with the release.
 The normal startup migration step applies it, so there is nothing to run by
 hand.
 
-> [!WARNING] > **`SESSION_SECRET` hashes the backup codes.** Rotating `SESSION_SECRET`
+<!-- prettier-ignore -->
+> [!WARNING]
+> **`SESSION_SECRET` hashes the backup codes.** Rotating `SESSION_SECRET`
 > invalidates every user's backup codes. Their authenticators keep working, and
 > users generate new codes from the Security tab.
 
-> [!WARNING] > **Keep Supabase Auth (GoTrue) current.** The feature relies on Supabase ending
-> a user's other sessions when two-factor is switched on or reset.
+<!-- prettier-ignore -->
+> [!WARNING]
+> **Keep Supabase Auth (GoTrue) current.** The feature relies on Supabase ending
+> a user's other password-only sessions when two-factor is switched on.
 
 ## Not included yet
 
