@@ -369,12 +369,14 @@ describe("reconcileManualPlacementsForStockDecrease with kit units", () => {
       kitSlices: [{ assetKitId: "ak-1", quantity: 1 }],
     });
 
-    // No kit rows are read when nothing is over the new total.
-    expect(tx.assetLocation.findMany).not.toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ assetKitId: "ak-1" }),
-      })
+    // No kit rows are read when nothing is over the new total: neither the
+    // pool's kit rows nor any one membership's.
+    const kitReads = tx.assetLocation.findMany.mock.calls.filter(
+      ([args]) =>
+        args?.where?.assetKitId !== null &&
+        args?.where?.assetKitId !== undefined
     );
+    expect(kitReads).toEqual([]);
     expect(result).toEqual({ outcome: "within_total" });
     expect(update).not.toHaveBeenCalled();
     expect(destroy).not.toHaveBeenCalled();
