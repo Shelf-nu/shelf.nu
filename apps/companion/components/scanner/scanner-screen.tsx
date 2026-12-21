@@ -483,11 +483,12 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       const originOrgId = activeOrgIdRef.current;
       void fetchBookingCtx().then((applied) => {
         if (applied) return;
-        queue.clear();
         // The scanner closed or the workspace changed meanwhile: its queue
-        // and list are gone already, and a message would land elsewhere.
+        // and list are gone already (a new workspace's codes may be waiting
+        // in the same queue), and a message would land elsewhere.
         if (!scannerMountedRef.current) return;
         if (activeOrgIdRef.current !== originOrgId) return;
+        queue.clear();
         // The booking in hand is the one from before the send, so scanning
         // stays held and the flow goes back, as it does with nothing waiting.
         Alert.alert(
@@ -497,7 +498,11 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             {
               text: "OK",
               onPress: () => {
-                bookingLeaveRef.current = BOOKING_SCAN_SENT;
+                // Camera scans made while the refresh ran are rows not sent
+                // yet: leave them to the discard guard, which asks first.
+                if (bookingLeaveRef.current.itemCount === 0) {
+                  bookingLeaveRef.current = BOOKING_SCAN_SENT;
+                }
                 returnToBooking(navigation);
               },
             },

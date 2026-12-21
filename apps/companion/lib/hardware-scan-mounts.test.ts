@@ -109,6 +109,16 @@ describe("booking submits on the scan screen", () => {
     assert.match(body, /if \(!scannerMountedRef\.current\) return;/);
     assert.match(body, /activeOrgIdRef\.current !== originOrgId\) return;/);
     assert.doesNotMatch(body, /bookingRefreshPendingRef\.current = false/);
+    // The queue is cleared only after those checks, and rows the camera
+    // added meanwhile still go through the discard guard.
+    assert.ok(
+      body.indexOf("queue.clear()") >
+        body.indexOf("activeOrgIdRef.current !== originOrgId")
+    );
+    assert.match(
+      body,
+      /if \(bookingLeaveRef\.current\.itemCount === 0\) \{\s*bookingLeaveRef\.current = BOOKING_SCAN_SENT;/
+    );
     assert.match(source, /!bookingRefreshPendingRef\.current,/);
   });
 });
