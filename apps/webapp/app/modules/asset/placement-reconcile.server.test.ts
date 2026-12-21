@@ -371,10 +371,9 @@ describe("reconcileManualPlacementsForStockDecrease with kit units", () => {
 
     // No kit rows are read when nothing is over the new total: neither the
     // pool's kit rows nor any one membership's.
+    // Every read but an explicit manual-only one can return kit rows.
     const kitReads = tx.assetLocation.findMany.mock.calls.filter(
-      ([args]) =>
-        args?.where?.assetKitId !== null &&
-        args?.where?.assetKitId !== undefined
+      ([args]) => args?.where?.assetKitId !== null
     );
     expect(kitReads).toEqual([]);
     expect(result).toEqual({ outcome: "within_total" });
