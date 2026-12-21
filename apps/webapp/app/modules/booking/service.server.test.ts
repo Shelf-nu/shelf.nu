@@ -12201,6 +12201,26 @@ describe("cancelBooking", () => {
   });
 });
 
+/**
+ * Records when the next `db.$transaction` commits and when the removal
+ * announcement runs, so a test can assert the announcement follows the
+ * commit rather than the delete call inside the transaction.
+ */
+function recordCommitAndAnnouncement() {
+  const order: string[] = [];
+  (db.$transaction as ReturnType<typeof vitest.fn>).mockImplementationOnce(
+    async (work: (tx: typeof db) => Promise<unknown>) => {
+      const result = await work(db);
+      order.push("transaction committed");
+      return result;
+    }
+  );
+  announceRemovedNotifications.mockImplementationOnce(() => {
+    order.push("announced");
+  });
+  return order;
+}
+
 describe("deleteBooking", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
@@ -12211,6 +12231,7 @@ describe("deleteBooking", () => {
     db.booking.findUnique.mockResolvedValue(mockBookingData);
     //@ts-expect-error missing vitest type
     db.booking.delete.mockResolvedValue(mockBookingData);
+    const order = recordCommitAndAnnouncement();
 
     await deleteBooking(
       { id: "booking-1", organizationId: "org-1" },
@@ -12224,18 +12245,21 @@ describe("deleteBooking", () => {
       records: { bookingIds: ["booking-1"] },
     });
     expect(announceRemovedNotifications).toHaveBeenCalledTimes(1);
-    const deletedAt = (db.booking.delete as ReturnType<typeof vitest.fn>).mock
-      .invocationCallOrder[0];
-    expect(
-      announceRemovedNotifications.mock.invocationCallOrder[0]
-    ).toBeGreaterThan(deletedAt);
+    expect(order).toEqual(["transaction committed", "announced"]);
   });
 
-  it("tells nobody when the delete fails", async () => {
+  it("tells nobody when the transaction does not commit", async () => {
     //@ts-expect-error missing vitest type
     db.booking.findUnique.mockResolvedValue(mockBookingData);
     //@ts-expect-error missing vitest type
-    db.booking.delete.mockRejectedValue(new Error("delete failed"));
+    db.booking.delete.mockResolvedValue(mockBookingData);
+    // The delete inside succeeds; the commit is what fails.
+    (db.$transaction as ReturnType<typeof vitest.fn>).mockImplementationOnce(
+      async (work: (tx: typeof db) => Promise<unknown>) => {
+        await work(db);
+        throw new Error("commit failed");
+      }
+    );
 
     await expect(
       deleteBooking(
@@ -24499,6 +24523,8 @@ describe("bulkDeleteBookings", () => {
       },
     ]);
 
+    const order = recordCommitAndAnnouncement();
+
     await bulkDeleteBookings({
       bookingIds: ["bk-del-1"],
       confirmation: "1",
@@ -24513,11 +24539,7 @@ describe("bulkDeleteBookings", () => {
       records: { bookingIds: ["bk-del-1"] },
     });
     expect(announceRemovedNotifications).toHaveBeenCalledTimes(1);
-    const deletedAt = (db.booking.deleteMany as ReturnType<typeof vitest.fn>)
-      .mock.invocationCallOrder[0];
-    expect(
-      announceRemovedNotifications.mock.invocationCallOrder[0]
-    ).toBeGreaterThan(deletedAt);
+    expect(order).toEqual(["transaction committed", "announced"]);
   });
 
   it("keeps a URL-shaped booking name inside a name tag in the asset notes", async () => {
