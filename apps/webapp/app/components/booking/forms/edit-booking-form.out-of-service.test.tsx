@@ -198,6 +198,8 @@ const HEALTHY_FLAGS = {
 /**
  * Mounts the form for a booking in `status` with the given flags and named
  * out-of-service rows. Dates are a week out, so the start never blocks.
+ * `hasItemsToCheckOut` defaults to `bookedCount > 0`; pass it to tell the two
+ * apart, as a kit counted as one item can.
  */
 function renderForm({
   status,
@@ -205,6 +207,7 @@ function renderForm({
   outOfServiceAssets = [],
   unavailableAssets = [],
   bookedCount = 0,
+  hasItemsToCheckOut = bookedCount > 0,
   modelRequests = [],
 }: {
   status: BookingStatus;
@@ -212,6 +215,7 @@ function renderForm({
   outOfServiceAssets?: UnavailableAssetRow[];
   unavailableAssets?: UnavailableAssetRow[];
   bookedCount?: number;
+  hasItemsToCheckOut?: boolean;
   modelRequests?: (typeof OUTSTANDING_MODEL_REQUEST)[];
 }) {
   const from = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
@@ -230,7 +234,7 @@ function renderForm({
       custodianUserId: "user-1",
       custodianTeamMember: null,
     },
-    lifecycleProgress: { bookedCount },
+    lifecycleProgress: { bookedCount, hasItemsToCheckOut },
     checkoutSourceQuestions: [],
     requestVersion: 1,
   });
@@ -362,6 +366,30 @@ describe("EditBookingForm: out-of-service assets", () => {
     expect(
       screen.getByTestId("check-out-remaining-reason")
     ).toBeEmptyDOMElement();
+  });
+
+  it("offers check-out on an ongoing booking whose Partial kit still has a member to send, with nothing counted as Booked", () => {
+    // Kits counted as one item: the kit reads Partial, so Booked is 0, while
+    // one of its members never went out.
+    renderForm({
+      status: BookingStatus.ONGOING,
+      bookedCount: 0,
+      hasItemsToCheckOut: true,
+    });
+
+    expect(
+      screen.getByTestId("check-out-remaining-reason")
+    ).toBeInTheDocument();
+  });
+
+  it("hides check-out on an ongoing booking with nothing left to send, whatever Booked counts", () => {
+    renderForm({
+      status: BookingStatus.ONGOING,
+      bookedCount: 1,
+      hasItemsToCheckOut: false,
+    });
+
+    expect(screen.queryByTestId("check-out-remaining-reason")).toBeNull();
   });
 
   describe("a reservation with model units still to assign, which checks out through the fulfil scanner", () => {
