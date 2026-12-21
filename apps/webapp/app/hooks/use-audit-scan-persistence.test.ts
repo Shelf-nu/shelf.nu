@@ -21,6 +21,10 @@ import type { FetcherWithComponents } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
 import type { AuditSessionInfo, ScanListItems } from "~/atoms/qr-scanner";
+import {
+  completeAuditDisabledReason,
+  countScansToSave,
+} from "~/components/audit/audit-count-flow";
 import type {
   AssetFromQr,
   KitFromQr,
@@ -466,5 +470,124 @@ describe("useAuditScanPersistence", () => {
 
     expect(onCountSaved).toHaveBeenCalledWith("pool-1", 6, true);
     expect(refs.persistedItemsRef.current.has("pool-1")).toBe(true);
+  });
+});
+
+describe("a scan the server refuses for good", () => {
+  const camera: ScanListItems = {
+    "qr-camera": {
+      data: { id: "camera-1", title: "Camera" } as unknown as AssetFromQr,
+      type: "asset",
+    },
+  };
+
+  /** What "Complete audit" says after the hook answered. */
+  function completionHold(
+    scannedItems: ScanListItems,
+    refs: ReturnType<typeof makeRefs>,
+    refusedAssetIds: ReadonlySet<string>
+  ) {
+    const pendingScanCount = countScansToSave(
+      scannedItems,
+      {},
+      refs.persistedItemsRef.current,
+      refusedAssetIds
+    );
+    return {
+      pendingScanCount,
+      reason: completeAuditDisabledReason({
+        removeRefusal: null,
+        pendingScanCount,
+        isRemovingScan: false,
+        hasUnsavedCount: false,
+      }),
+    };
+  }
+
+  it("stops holding Complete audit, says why, and is not sent again", () => {
+    const refs = makeRefs();
+    const onScanRefused = vi.fn();
+    let fetcher = makeFetcher();
+    let scannedItems = camera;
+
+    const { result, rerender } = renderHook(() =>
+      useAuditScanPersistence({
+        auditSession,
+        scannedItems,
+        expectedAssets: [],
+        scanPersistFetcher: fetcher,
+        ...refs,
+        onScanRefused,
+      })
+    );
+    expect(fetcher.submit).toHaveBeenCalledTimes(1);
+    // While it is on its way, the button is held and says so.
+    expect(
+      completionHold(camera, refs, result.current.refusedAssetIds)
+    ).toEqual({
+      pendingScanCount: 1,
+      reason: "Saving 1 scan. You can complete the audit once it is saved.",
+    });
+
+    fetcher = makeFetcher({
+      state: "idle",
+      data: { error: { message: "Asset not found" }, refused: true },
+    });
+    rerender();
+
+    expect(onScanRefused).toHaveBeenCalledWith(["camera-1"], "Asset not found");
+    expect(
+      completionHold(camera, refs, result.current.refusedAssetIds)
+    ).toEqual({
+      pendingScanCount: 0,
+      reason: null,
+    });
+
+    // The next idle render does not send it again.
+    fetcher = makeFetcher();
+    rerender();
+    expect(fetcher.submit).not.toHaveBeenCalled();
+
+    // Removing the row and scanning the code again sends it again.
+    scannedItems = {};
+    rerender();
+    scannedItems = camera;
+    fetcher = makeFetcher();
+    rerender();
+    expect(fetcher.submit).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps holding Complete audit through a transient failure, and retries", () => {
+    const refs = makeRefs();
+    const onScanRefused = vi.fn();
+    let fetcher = makeFetcher();
+
+    const { result, rerender } = renderHook(() =>
+      useAuditScanPersistence({
+        auditSession,
+        scannedItems: camera,
+        expectedAssets: [],
+        scanPersistFetcher: fetcher,
+        ...refs,
+        onScanRefused,
+      })
+    );
+    fetcher = makeFetcher({
+      state: "idle",
+      data: {
+        error: { message: "Failed to record audit scan" },
+        refused: false,
+      },
+    });
+    rerender();
+
+    expect(onScanRefused).not.toHaveBeenCalled();
+    // Sent again at once, and still holding Complete audit.
+    expect(fetcher.submit).toHaveBeenCalledTimes(1);
+    expect(refs.pendingPersistsRef.current.has("camera-1")).toBe(true);
+    expect(
+      completionHold(camera, refs, result.current.refusedAssetIds)
+        .pendingScanCount
+    ).toBe(1);
   });
 });

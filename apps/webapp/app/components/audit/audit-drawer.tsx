@@ -27,6 +27,7 @@ import {
 } from "~/atoms/qr-scanner";
 import { buildAuditBlockers } from "~/components/audit/audit-blockers";
 import {
+  completeAuditDisabledReason,
   hasUnsavedCounts,
   recountPromptFor,
 } from "~/components/audit/audit-count-flow";
@@ -663,13 +664,14 @@ export default function AuditDrawer({
   // confirm its totals. A reload clears it.
   // Also while a scan or a removal is still being saved: the dialog shows the
   // saved result, which does not hold it yet.
+  const waitReason = completeAuditDisabledReason({
+    removeRefusal,
+    pendingScanCount,
+    isRemovingScan: removeScanFetcher.state !== "idle",
+    hasUnsavedCount: hasUnsavedCounts(auditCounts, scannedAssetIds),
+  });
   const shouldDisableSubmit =
-    hasBlockers ||
-    !auditSession ||
-    removeRefusal !== null ||
-    pendingScanCount > 0 ||
-    removeScanFetcher.state !== "idle" ||
-    hasUnsavedCounts(auditCounts, scannedAssetIds);
+    hasBlockers || !auditSession || waitReason !== null;
 
   return (
     <ConfigurableDrawer
@@ -718,11 +720,7 @@ export default function AuditDrawer({
           ) : null}
           <AuditDrawerFooter
             disabled={shouldDisableSubmit}
-            disabledReason={
-              removeRefusal
-                ? `The server refused to remove a scan: ${removeRefusal} Reload to see the audit as it is before you complete it.`
-                : null
-            }
+            disabledReason={waitReason}
             auditName={auditSession?.name || ""}
             portalContainer={portalContainer}
             result={completionResult}

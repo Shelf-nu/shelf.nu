@@ -417,6 +417,23 @@ export default function AuditSessionRoute() {
     [store, mergeAuditCounts, showNotification]
   );
 
+  /**
+   * The server refused these scans for good (the asset is gone, no permission
+   * any more, the audit archived): they stop holding "Complete audit", and the
+   * auditor is told why.
+   */
+  const handleScanRefused = useCallback(
+    (_assetIds: string[], message: string) => {
+      showNotification({
+        title: "Scan not saved",
+        message,
+        icon: { name: "x", variant: "error" },
+        senderId: null,
+      });
+    },
+    [showNotification]
+  );
+
   /** The server refused a scan for want of a count: ask for one. */
   const handleCountRequired = useCallback(
     (request: {
@@ -452,7 +469,7 @@ export default function AuditSessionRoute() {
   );
 
   // Persist scans to database as they are resolved
-  useAuditScanPersistence({
+  const { refusedAssetIds } = useAuditScanPersistence({
     auditSession,
     scannedItems,
     expectedAssets: expectedItems,
@@ -464,6 +481,7 @@ export default function AuditSessionRoute() {
     onCountRequired: handleCountRequired,
     onCountSaved: handleCountSaved,
     onCountFailed: handleCountFailed,
+    onScanRefused: handleScanRefused,
   });
 
   /**
@@ -517,11 +535,13 @@ export default function AuditSessionRoute() {
     setCountPrompt(null);
   }, [store, removeScannedItem, setCountPrompt]);
 
-  // Resolved scans not saved yet. One waiting for its count is not "saving".
+  // Resolved scans not saved yet. One waiting for its count, or refused for
+  // good, is not "saving".
   const pendingScanCount = countScansToSave(
     scannedItems,
     auditCounts,
-    persistedItemsRef.current
+    persistedItemsRef.current,
+    refusedAssetIds
   );
 
   const scopeMeta =

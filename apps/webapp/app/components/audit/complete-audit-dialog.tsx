@@ -87,7 +87,14 @@ export default function CompleteAuditDialog({
   return (
     <AlertDialog open={open} onOpenChange={setOpen}>
       <AlertDialogTrigger asChild>
-        <Button disabled={disabled} variant="primary" type="button">
+        <Button
+          // A reason shows on hover and focus, so a held button says why.
+          disabled={
+            disabled && disabledReason ? { reason: disabledReason } : disabled
+          }
+          variant="primary"
+          type="button"
+        >
           Complete Audit
         </Button>
       </AlertDialogTrigger>

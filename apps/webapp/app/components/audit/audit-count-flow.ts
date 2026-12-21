@@ -66,20 +66,24 @@ export function isWaitingForCount(
 
 /**
  * How many resolved scans are not saved yet. A scan waiting for its count is
- * not counted: nothing is being saved for it.
+ * not counted, nor is one the server refused for good: nothing is being saved
+ * for either.
  *
  * @param scannedItems - the scanned list, keyed by code
  * @param auditCounts - the counts by asset id
  * @param savedAssetIds - assets whose scan the server already has
+ * @param refusedAssetIds - assets whose scan the server refused for good
  */
 export function countScansToSave(
   scannedItems: ScanListItems,
   auditCounts: Record<string, AuditCount>,
-  savedAssetIds: ReadonlySet<string>
+  savedAssetIds: ReadonlySet<string>,
+  refusedAssetIds: ReadonlySet<string> = new Set()
 ): number {
   return Object.values(scannedItems).filter((item) => {
     if (!item?.data?.id || item.error) return false;
     if (savedAssetIds.has(item.data.id)) return false;
+    if (refusedAssetIds.has(item.data.id)) return false;
     return !isWaitingForCount(item, auditCounts);
   }).length;
 }
@@ -193,4 +197,45 @@ export function hasUnsavedCounts(
   return Object.entries(auditCounts).some(
     ([assetId, count]) => count.unsaved === true && listedAssetIds.has(assetId)
   );
+}
+
+/**
+ * Why "Complete audit" is held while something the auditor did is still on
+ * its way to the server, or null when nothing of that kind holds it. The
+ * dialog shows the saved result, so completing before these land would
+ * confirm totals without them.
+ *
+ * A refused removal comes first: it needs a reload, not a wait.
+ *
+ * @param args.removeRefusal - the server's message for a refused removal
+ * @param args.pendingScanCount - scans not saved yet (see `countScansToSave`)
+ * @param args.isRemovingScan - a scan removal is in flight
+ * @param args.hasUnsavedCount - an entered count is not saved yet
+ */
+export function completeAuditDisabledReason({
+  removeRefusal,
+  pendingScanCount,
+  isRemovingScan,
+  hasUnsavedCount,
+}: {
+  removeRefusal: string | null;
+  pendingScanCount: number;
+  isRemovingScan: boolean;
+  hasUnsavedCount: boolean;
+}): string | null {
+  if (removeRefusal !== null) {
+    return `The server refused to remove a scan: ${removeRefusal} Reload to see the audit as it is before you complete it.`;
+  }
+  if (pendingScanCount > 0) {
+    return pendingScanCount === 1
+      ? "Saving 1 scan. You can complete the audit once it is saved."
+      : `Saving ${pendingScanCount} scans. You can complete the audit once they are saved.`;
+  }
+  if (isRemovingScan) {
+    return "Removing a scan. You can complete the audit once it is removed.";
+  }
+  if (hasUnsavedCount) {
+    return "Saving a count. You can complete the audit once it is saved.";
+  }
+  return null;
 }

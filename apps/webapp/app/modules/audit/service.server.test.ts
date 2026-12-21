@@ -3,7 +3,6 @@ import type { Prisma } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { db } from "~/database/db.server";
-import { LONG_TRANSACTION_OPTIONS } from "~/database/transaction-options.server";
 import {
   recordEvent,
   recordEvents,
@@ -42,6 +41,7 @@ import {
   updateAuditSession,
   addAssetsToAudit,
   removeAssetFromAudit,
+  AUDIT_LOCK_TRANSACTION_OPTIONS,
   removeAssetsFromAudit,
   getAuditsForOrganization,
   getAuditSessionDetails,
@@ -217,9 +217,16 @@ vi.mock("~/database/db.server", () => {
     assetKit: { groupBy: vi.fn().mockResolvedValue([]) },
     custody: { groupBy: vi.fn().mockResolvedValue([]) },
     $transaction: vi.fn(),
-    // why: updateAuditSession and comment writes lock the audit row with a
-    // raw SELECT ... FOR UPDATE; the mock only needs to resolve.
-    $queryRaw: vi.fn().mockResolvedValue([]),
+    // why: audit writes lock the audit's session row with a raw SELECT ...
+    // FOR (NO KEY) UPDATE, which answers the audit's status; it finds an
+    // active audit unless a test says otherwise. Other raw queries answer [].
+    $queryRaw: vi.fn((strings: TemplateStringsArray) =>
+      Promise.resolve(
+        strings.join("").includes('FROM "AuditSession"')
+          ? [{ id: "audit-1", status: "ACTIVE" }]
+          : []
+      )
+    ),
   };
 
   // why: the interactive form runs its callback on the mock; the batch form
@@ -332,13 +339,18 @@ function expectRecorded(
  * Inside a transaction the membership guards read members from their
  * `SELECT "userId" ... FOR SHARE` statement. Route that statement to
  * `mockDb.userOrganization.findMany`, the membership fixture these tests set
- * per case, so one mock describes who is a member; every other raw query
+ * per case, so one mock describes who is a member. The audit's session lock
+ * finds an active audit unless a test says otherwise; every other raw query
  * answers `[]`.
  */
 function answerMembershipLockFromFixture() {
   mockDb.$queryRaw.mockImplementation(
     (strings: TemplateStringsArray, ...values: unknown[]) => {
-      if (!strings.join("").includes('FROM "UserOrganization"')) {
+      const sql = strings.join("");
+      if (sql.includes('FROM "AuditSession"')) {
+        return Promise.resolve([{ id: "audit-1", status: "ACTIVE" }]);
+      }
+      if (!sql.includes('FROM "UserOrganization"')) {
         return Promise.resolve([]);
       }
       const [organizationId, ids] = values as [string, { values: string[] }];
@@ -352,6 +364,20 @@ function answerMembershipLockFromFixture() {
       });
     }
   );
+}
+
+/**
+ * When the audit's session row was locked, as an invocation order comparable
+ * with the other mocks' `invocationCallOrder`. Fails the test when no lock ran.
+ */
+function sessionLockCallOrder(): number {
+  const lockIndex = mockDb.$queryRaw.mock.calls.findIndex((call) =>
+    /FROM "AuditSession"\s+WHERE id = .* FOR NO KEY UPDATE/s.test(
+      (call[0] as string[]).join("")
+    )
+  );
+  expect(lockIndex).toBeGreaterThanOrEqual(0);
+  return mockDb.$queryRaw.mock.invocationCallOrder[lockIndex];
 }
 
 /** Every asset read finds exactly the ids it asked for, all in the workspace. */
@@ -1458,6 +1484,33 @@ describe("audit service", () => {
       );
     });
 
+    it("locks the audit's session row before reading the audit", async () => {
+      mockDb.auditSession.findUnique.mockResolvedValue({
+        id: "audit-1",
+        name: "Test Audit",
+        status: "PENDING",
+      });
+      mockDb.auditAsset.findFirst.mockResolvedValue({
+        assetId: "asset-1",
+        expected: true,
+      });
+
+      await removeAssetFromAudit({
+        auditId: "audit-1",
+        auditAssetId: "audit-asset-1",
+        organizationId: "org-1",
+        userId: "user-1",
+      });
+
+      expect(sessionLockCallOrder()).toBeLessThan(
+        mockDb.auditSession.findUnique.mock.invocationCallOrder[0]
+      );
+      expect(mockDb.$transaction).toHaveBeenCalledWith(
+        expect.any(Function),
+        AUDIT_LOCK_TRANSACTION_OPTIONS
+      );
+    });
+
     it("removes unexpected asset without decrementing counts", async () => {
       mockDb.auditSession.findUnique.mockResolvedValue({
         id: "audit-1",
@@ -1595,10 +1648,34 @@ describe("audit service", () => {
         mockDb
       );
 
-      // The body grows with the asset list, so it gets the long budget.
+      // It takes the session lock, so it gets the lock-waiting budget.
       expect(mockDb.$transaction).toHaveBeenCalledWith(
         expect.any(Function),
-        LONG_TRANSACTION_OPTIONS
+        AUDIT_LOCK_TRANSACTION_OPTIONS
+      );
+    });
+
+    it("locks the audit's session row before reading the audit", async () => {
+      mockDb.auditSession.findUnique.mockResolvedValue({
+        id: "audit-1",
+        name: "Test Audit",
+        status: "PENDING",
+      });
+      mockDb.auditAsset.findMany.mockResolvedValue([
+        { id: "audit-asset-1", assetId: "asset-1", expected: true },
+        { id: "audit-asset-2", assetId: "asset-2", expected: true },
+        { id: "audit-asset-3", assetId: "asset-3", expected: false },
+      ]);
+
+      await removeAssetsFromAudit({
+        auditId: "audit-1",
+        auditAssetIds: ["audit-asset-1", "audit-asset-2", "audit-asset-3"],
+        organizationId: "org-1",
+        userId: "user-1",
+      });
+
+      expect(sessionLockCallOrder()).toBeLessThan(
+        mockDb.auditSession.findUnique.mock.invocationCallOrder[0]
       );
     });
 
@@ -3333,6 +3410,26 @@ describe("audit service", () => {
       expect(mockDb.auditAsset.updateMany).not.toHaveBeenCalled();
     });
 
+    it("refuses the scan when the audit is gone by the time the lock is granted", async () => {
+      mockDb.asset.findUnique.mockResolvedValue({
+        id: "asset-1",
+        title: "Valid camera",
+        organizationId: "org-1",
+      });
+      // The pre-transaction read found the audit; the lock finds no row (it
+      // was archived and deleted in between).
+      mockDb.$queryRaw.mockImplementation(() => Promise.resolve([]));
+
+      await expect(recordAuditScan(scanInput)).rejects.toMatchObject({
+        message: "Audit session not found",
+        status: 404,
+        shouldBeCaptured: false,
+      });
+      expect(mockDb.auditScan.create).not.toHaveBeenCalled();
+      expect(mockDb.auditSession.updateMany).not.toHaveBeenCalled();
+      expect(mockDb.auditAsset.updateMany).not.toHaveBeenCalled();
+    });
+
     it("converts a TOCTOU asset-FK violation into a non-captured 404", async () => {
       // Guard passes (asset valid at check time)...
       mockDb.asset.findUnique.mockResolvedValue({
@@ -3490,6 +3587,24 @@ describe("audit service", () => {
       expect(createAuditStartedNote).toHaveBeenCalledTimes(1);
       // A first start is not also a resume.
       expect(createAuditResumedNote).not.toHaveBeenCalled();
+    });
+
+    it("locks the audit's session row before the scan writes anything", async () => {
+      mockPendingSession({ first: 1 });
+
+      expectRecorded(await recordAuditScan(scanInput));
+
+      // The first write of a first scan is the start claim; the scan row and
+      // the audit row come after it. The lock precedes all of them.
+      const lockOrder = sessionLockCallOrder();
+      const firstWrites = [
+        mockDb.auditSession.updateMany,
+        mockDb.auditScan.create,
+        mockDb.auditAsset.updateMany,
+        mockDb.auditSession.update,
+      ].flatMap((write) => write.mock.invocationCallOrder);
+      expect(firstWrites.length).toBeGreaterThan(0);
+      expect(lockOrder).toBeLessThan(Math.min(...firstWrites));
     });
 
     it("keeps the original startedAt when a started audit is scanned again", async () => {
@@ -5441,6 +5556,9 @@ describe("audit unit counts: surplus and location scope", () => {
     // under test here.
     mockDb.user.findUnique.mockResolvedValue(null);
     mockDb.assetLocation.groupBy.mockResolvedValue([]);
+    // why: an earlier describe may leave a raw-query answer behind; the scan
+    // needs its session lock to find the audit.
+    answerMembershipLockFromFixture();
   });
 
   it("records a count above the expectation", async () => {
@@ -6175,6 +6293,16 @@ describe("completeAuditSession, result", () => {
     expect(lockIndex).toBeGreaterThanOrEqual(0);
     expect(mockDb.$queryRaw.mock.invocationCallOrder[lockIndex]).toBeLessThan(
       mockDb.auditSession.findUnique.mock.invocationCallOrder[0]
+    );
+    // Waiting for that lock counts toward the transaction's timeout, so it
+    // gets a budget longer than any lock holder's 15 s.
+    expect(mockDb.$transaction).toHaveBeenCalledWith(
+      expect.any(Function),
+      AUDIT_LOCK_TRANSACTION_OPTIONS
+    );
+    expect(AUDIT_LOCK_TRANSACTION_OPTIONS.timeout).toBeGreaterThan(15_000);
+    expect(AUDIT_LOCK_TRANSACTION_OPTIONS.maxWait).toBeGreaterThanOrEqual(
+      15_000
     );
   });
 });
