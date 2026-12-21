@@ -109,26 +109,33 @@ describe("booking submits on the scan screen", () => {
 
   it("holds waiting codes until the refreshed booking is applied", () => {
     const start = source.indexOf("const leaveAfterSubmit = ");
-    const body = source.slice(start, source.indexOf("returnToBooking", start));
+    const body = source.slice(start, source.indexOf("\n  };\n", start));
     assert.match(body, /bookingRefreshPendingRef\.current = true;/);
-    // A failed refresh drops them rather than judging them on the old booking.
-    assert.match(body, /queue\.clear\(\);/);
-    // ...and goes back instead of reopening scanning on the pre-send booking,
-    // unless the scanner already closed or the workspace changed.
-    assert.match(body, /if \(!scannerMountedRef\.current\) return;/);
-    assert.match(body, /activeOrgIdRef\.current !== originOrgId\) return;/);
-    assert.doesNotMatch(body, /bookingRefreshPendingRef\.current = false/);
-    // The queue is cleared only after those checks, and rows the camera
-    // added meanwhile still go through the discard guard.
-    assert.ok(
-      body.indexOf("queue.clear()") >
-        body.indexOf("activeOrgIdRef.current !== originOrgId")
-    );
-    assert.match(
-      body,
-      /if \(bookingLeaveRef\.current\.itemCount === 0\) \{\s*bookingLeaveRef\.current = BOOKING_SCAN_SENT;/
-    );
     assert.match(source, /!bookingRefreshPendingRef\.current,/);
+    // Submits are held too, and the wait is visible.
+    assert.match(
+      source,
+      /const refuseWhileScanning = \(\) => \{\s*if \(bookingRefreshPendingRef\.current\)/
+    );
+    assert.match(source, /Refreshing booking\.\.\./);
+    // Only the post-send refresh itself lifts the hold, not an older read.
+    assert.match(
+      source,
+      /if \(!postSendBookingAppliedRef\.current\) return;\s*postSendBookingAppliedRef\.current = false;\s*bookingRefreshPendingRef\.current = false;/
+    );
+    // The failed-refresh alert cannot be dismissed without a choice.
+    assert.match(source, /\{ cancelable: false \}/);
+  });
+
+  it("never leaves the scanner open on the pre-send booking", () => {
+    // A failed refresh offers only a retry (the same refresh again) or going
+    // back; it does not drop the waiting codes and reopen scanning.
+    const start = source.indexOf("const leaveAfterSubmit = ");
+    const body = source.slice(start, source.indexOf("\n  };\n", start));
+    assert.match(body, /\{ text: "Try again", onPress: refreshAfterSend \}/);
+    assert.doesNotMatch(body, /queue\.clear\(\)/);
+    assert.match(body, /if \(!scannerMountedRef\.current\) return;/);
+    assert.match(body, /activeOrgIdRef\.current !== originOrgId/);
   });
 });
 

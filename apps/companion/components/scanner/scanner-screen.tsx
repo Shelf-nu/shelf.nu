@@ -504,6 +504,14 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   const hardwareQueueRef = useRef<HardwareScanQueue | null>(null);
   /** True from a post-send refresh until its booking is applied. */
   const bookingRefreshPendingRef = useRef(false);
+  /**
+   * Set when the post-send refresh itself has applied its booking. Only then
+   * may the hold lift: another booking read (the screen's first one, a
+   * check-out's fresh read) landing during the hold carries an older booking.
+   */
+  const postSendBookingAppliedRef = useRef(false);
+  /** Shows "Refreshing booking..." while that refresh runs. */
+  const [refreshingBooking, setRefreshingBooking] = useState(false);
   /** False once the scanner has unmounted, for continuations that outlive it. */
   const scannerMountedRef = useRef(true);
   useEffect(
@@ -515,40 +523,66 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   const leaveAfterSubmit = () => {
     const queue = hardwareQueueRef.current;
     if (queue && queue.backlog() > 0) {
-      bookingRefreshPendingRef.current = true;
-      const originOrgId = activeOrgIdRef.current;
-      void fetchBookingCtx().then((applied) => {
-        if (applied) return;
-        // The scanner closed or the workspace changed meanwhile: its queue
-        // and list are gone already (a new workspace's codes may be waiting
-        // in the same queue), and a message would land elsewhere.
-        if (!scannerMountedRef.current) return;
-        if (activeOrgIdRef.current !== originOrgId) return;
-        queue.clear();
-        // The booking in hand is the one from before the send, so scanning
-        // stays held and the flow goes back, as it does with nothing waiting.
-        Alert.alert(
-          "Could not refresh the booking",
-          "Scans made while it was being sent were not added. Open the scanner again to scan them.",
-          [
-            {
-              text: "OK",
-              onPress: () => {
-                // Camera scans made while the refresh ran are rows not sent
-                // yet: leave them to the discard guard, which asks first.
-                if (bookingLeaveRef.current.itemCount === 0) {
-                  bookingLeaveRef.current = BOOKING_SCAN_SENT;
-                }
-                returnToBooking(navigation);
-              },
-            },
-          ]
-        );
-      });
+      refreshAfterSend();
       return;
     }
     bookingLeaveRef.current = BOOKING_SCAN_SENT;
     returnToBooking(navigation);
+
+    /**
+     * Reads the booking again with scanner input and submits held, and lets
+     * the waiting codes run once it is applied (the effect on `bookingCtx`
+     * releases the hold). If the read fails the operator retries or goes
+     * back: the scanner never stays open on the booking from before the send.
+     */
+    function refreshAfterSend() {
+      bookingRefreshPendingRef.current = true;
+      postSendBookingAppliedRef.current = false;
+      setRefreshingBooking(true);
+      const originOrgId = activeOrgIdRef.current;
+      void fetchBookingCtx().then((applied) => {
+        // The scanner closed meanwhile: its queue is gone and a message would
+        // land on another screen.
+        if (!scannerMountedRef.current) return;
+        setRefreshingBooking(false);
+        if (applied) {
+          postSendBookingAppliedRef.current = true;
+          return;
+        }
+        // A workspace switch already emptied the queue and the list; the new
+        // workspace's scanning must not stay held.
+        if (activeOrgIdRef.current !== originOrgId) {
+          bookingRefreshPendingRef.current = false;
+          return;
+        }
+        const unsent = bookingLeaveRef.current.itemCount;
+        Alert.alert(
+          "Could not refresh the booking",
+          `Scans made during the send are waiting and run once it refreshes. Going back discards them${
+            unsent > 0
+              ? ` and the ${unsent} item${
+                  unsent === 1 ? "" : "s"
+                } scanned since`
+              : ""
+          }.`,
+          [
+            {
+              text: "Back to booking",
+              style: "destructive",
+              onPress: () => {
+                bookingLeaveRef.current = BOOKING_SCAN_SENT;
+                returnToBooking(navigation);
+              },
+            },
+            { text: "Try again", onPress: refreshAfterSend },
+          ],
+          // Android: Back or a tap outside must not close it without a
+          // choice, or scanner input would stay held (also React Native's
+          // default; stated so it cannot change unnoticed).
+          { cancelable: false }
+        );
+      });
+    }
   };
   /**
    * The booking list row (by targetId) whose count pad is open, or null. It
@@ -2617,6 +2651,14 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    * @returns True when the submit must not start.
    */
   const refuseWhileScanning = () => {
+    if (bookingRefreshPendingRef.current) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+      Alert.alert(
+        "Refreshing booking",
+        "Wait for the booking to refresh, then try again."
+      );
+      return true;
+    }
     // A quantity row's availability lookup holds the scan lock too.
     if (!isProcessingRef.current) return false;
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
@@ -2636,6 +2678,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   // A post-send refresh is applied once this commit has the new booking (and
   // the queue's scan handler with it): codes waiting for it may run now.
   useEffect(() => {
+    if (!postSendBookingAppliedRef.current) return;
+    postSendBookingAppliedRef.current = false;
     bookingRefreshPendingRef.current = false;
   }, [bookingCtx]);
 
@@ -3941,7 +3985,12 @@ function ScannerContent({ booking }: ScannerScreenProps) {
 
   /** The lookup spinner or the result card; null while idle. */
   const scanStatus =
-    isProcessing && !scanResult ? (
+    refreshingBooking && !scanResult ? (
+      <View style={styles.statusRow}>
+        <ActivityIndicator size="small" color="#fff" />
+        <Text style={styles.instructionText}>Refreshing booking...</Text>
+      </View>
+    ) : isProcessing && !scanResult ? (
       <View style={styles.statusRow}>
         <ActivityIndicator size="small" color="#fff" />
         <Text style={styles.instructionText}>Looking up asset...</Text>
