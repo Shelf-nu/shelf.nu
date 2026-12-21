@@ -1,0 +1,341 @@
+/**
+ * Tests for the second sign-in step in `AuthProvider`: a session that still
+ * owes the code from an authenticator app is held back (`session` null,
+ * `mfaPending` true) after a password sign-in, on launch and after a refused
+ * request, and handed out once the code is verified.
+ *
+ * Runs under `node --test`; the provider renders in a plain React test tree.
+ * `lib/mfa.ts`, the session-storage sign-in helper and the 403 listeners run
+ * for real; only Supabase, the server module and Sentry are faked.
+ *
+ * @see {@link file://./auth-context.tsx}
+ */
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterEach, before, beforeEach, describe, it, mock } from "node:test";
+import { act, createElement } from "react";
+import { create } from "react-test-renderer";
+// The real 403 listeners, so the test refuses requests the way the API
+// client does and the provider hears them through its real subscription.
+import * as forbidden from "./api/forbidden";
+
+// why: React Native defines `__DEV__`; the provider and lib/mfa.ts log behind it.
+(globalThis as unknown as { __DEV__: boolean }).__DEV__ = false;
+
+/** A session as the fake Supabase client stores it. */
+type FakeSession = {
+  access_token: string;
+  /** The level the access token carries. */
+  aal: "aal1" | "aal2";
+  user: {
+    id: string;
+    is_sso_user?: boolean;
+    /** The verified authenticators the stored copy of the user knows of. */
+    factors: { id: string; status: "verified" }[];
+  };
+};
+
+/** Builds a session for `test-user`. */
+function session(
+  aal: "aal1" | "aal2",
+  options: { factors?: number; sso?: boolean } = {}
+): FakeSession {
+  return {
+    access_token: `token-${aal}`,
+    aal,
+    user: {
+      id: "test-user",
+      is_sso_user: options.sso,
+      factors: Array.from({ length: options.factors ?? 0 }, (_, i) => ({
+        id: `factor_${i}`,
+        status: "verified" as const,
+      })),
+    },
+  };
+}
+
+/** The fake Supabase client's state, reset before each test. */
+const fake = {
+  stored: null as FakeSession | null,
+  /** Whether the server knows of an authenticator (fresh lookups). */
+  serverHasFactor: false,
+  listener: null as null | ((event: string, s: FakeSession | null) => void),
+  /** The JWT of each assurance lookup; undefined for a stored-session read. */
+  assuranceJwts: [] as (string | undefined)[],
+  /** The session the next password sign-in produces, or an error. */
+  nextSignIn: null as FakeSession | null,
+};
+
+/** Emits an auth event as supabase-js does, storing its session first. */
+function emit(event: string, next: FakeSession | null) {
+  fake.stored = next;
+  fake.listener?.(event, next);
+}
+
+// why: the Supabase client reads SecureStore and talks to the network; the
+// fake keeps one stored session and answers assurance lookups from it (or,
+// for a fresh lookup, from what the "server" knows).
+mock.module(pathToFileURL(join(__dirname, "supabase.ts")).href, {
+  namedExports: {
+    getSupabase: () => ({
+      auth: {
+        getSession: async () => ({
+          data: { session: fake.stored },
+          error: null,
+        }),
+        onAuthStateChange: (
+          listener: (event: string, s: FakeSession | null) => void
+        ) => {
+          fake.listener = listener;
+          return { data: { subscription: { unsubscribe: () => {} } } };
+        },
+        startAutoRefresh: async () => {},
+        signInWithPassword: async () => {
+          const next = fake.nextSignIn;
+          if (!next) {
+            return {
+              data: { session: null },
+              error: { message: "Invalid login credentials" },
+            };
+          }
+          emit("SIGNED_IN", next);
+          return { data: { session: next }, error: null };
+        },
+        mfa: {
+          getAuthenticatorAssuranceLevel: async (jwt?: string) => {
+            fake.assuranceJwts.push(jwt);
+            const current = fake.stored;
+            if (!current) {
+              return {
+                data: { currentLevel: null, nextLevel: null },
+                error: null,
+              };
+            }
+            const hasFactor = jwt
+              ? fake.serverHasFactor
+              : current.user.factors.length > 0;
+            return {
+              data: {
+                currentLevel: current.aal,
+                nextLevel: hasFactor ? "aal2" : current.aal,
+              },
+              error: null,
+            };
+          },
+        },
+      },
+    }),
+    getSupabaseClientUrl: () => "https://project.supabase.test",
+    blockStoredSession: async () => true,
+    currentSessionStorageKey: () => "test-session-key",
+    persistedSessionRemover: () => async () => true,
+    prepareStoredSessionForSignIn: async () => true,
+  },
+});
+
+// why: the server module loads AsyncStorage and Expo config; one server that
+// never changes is all these tests need, and the sign-out ends the session
+// the way a local sign-out does (a SIGNED_OUT event).
+mock.module(pathToFileURL(join(__dirname, "server", "index.ts")).href, {
+  namedExports: {
+    getServerVersion: () => 1,
+    subscribeToServerChange: () => () => {},
+    runBeforeSessionEnd: async () => {},
+    endSessionOnDevice: async () => {
+      emit("SIGNED_OUT", null);
+      return "complete";
+    },
+    signOutMayClearState: () => true,
+  },
+});
+
+// why: Sentry is a native SDK; sign-out reports are not under test here.
+mock.module(pathToFileURL(join(__dirname, "sentry.ts")).href, {
+  namedExports: { reportSignOutIncomplete: () => {} },
+});
+
+let authContext: typeof import("./auth-context");
+before(async () => {
+  authContext = await import("./auth-context");
+});
+
+beforeEach(() => {
+  fake.stored = null;
+  fake.serverHasFactor = false;
+  fake.listener = null;
+  fake.assuranceJwts = [];
+  fake.nextSignIn = null;
+});
+
+/** Renders the provider and returns a handle to what it provides. */
+async function renderProvider() {
+  const latest: {
+    current: ReturnType<typeof authContext.useAuth> | null;
+  } = { current: null };
+  function Probe() {
+    latest.current = authContext.useAuth();
+    return null;
+  }
+  let renderer!: ReturnType<typeof create>;
+  await act(async () => {
+    renderer = create(
+      createElement(authContext.AuthProvider, null, createElement(Probe))
+    );
+  });
+  // Let the session restore and its second-step check settle.
+  await act(async () => {});
+  return {
+    auth: () => latest.current!,
+    unmount: () => act(() => renderer.unmount()),
+  };
+}
+
+let mounted: Awaited<ReturnType<typeof renderProvider>> | null = null;
+afterEach(() => {
+  mounted?.unmount();
+  mounted = null;
+});
+
+describe("AuthProvider on launch", () => {
+  it("holds back a restored session that owes the code", async () => {
+    fake.stored = session("aal1", { factors: 1 });
+
+    mounted = await renderProvider();
+
+    assert.equal(mounted.auth().isLoading, false);
+    assert.equal(mounted.auth().mfaPending, true);
+    assert.equal(mounted.auth().session, null);
+    assert.equal(mounted.auth().user, null);
+  });
+
+  it("hands out a restored session that needs no code", async () => {
+    fake.stored = session("aal1");
+
+    mounted = await renderProvider();
+
+    assert.equal(mounted.auth().mfaPending, false);
+    assert.equal(mounted.auth().session?.user.id, "test-user");
+  });
+
+  it("hands out a restored session that already passed the code step", async () => {
+    fake.stored = session("aal2", { factors: 1 });
+
+    mounted = await renderProvider();
+
+    assert.equal(mounted.auth().mfaPending, false);
+    assert.equal(mounted.auth().session?.user.id, "test-user");
+  });
+
+  it("never asks an SSO session for a code, and does not look it up", async () => {
+    fake.stored = session("aal1", { factors: 1, sso: true });
+
+    mounted = await renderProvider();
+
+    assert.equal(mounted.auth().mfaPending, false);
+    assert.equal(mounted.auth().session?.user.id, "test-user");
+    assert.deepEqual(fake.assuranceJwts, []);
+  });
+});
+
+describe("AuthProvider sign-in", () => {
+  it("reports mfaRequired and holds the session back when the code is owed", async () => {
+    mounted = await renderProvider();
+    fake.nextSignIn = session("aal1", { factors: 1 });
+
+    let result: unknown;
+    await act(async () => {
+      result = await mounted!.auth().signIn("test@example.com", "password");
+    });
+
+    assert.deepEqual(result, { error: null, mfaRequired: true });
+    assert.equal(mounted.auth().mfaPending, true);
+    assert.equal(mounted.auth().session, null);
+  });
+
+  it("reports no code owed for a person without an authenticator", async () => {
+    mounted = await renderProvider();
+    fake.nextSignIn = session("aal1");
+
+    let result: unknown;
+    await act(async () => {
+      result = await mounted!.auth().signIn("test@example.com", "password");
+    });
+
+    assert.deepEqual(result, { error: null, mfaRequired: false });
+    assert.equal(mounted.auth().session?.user.id, "test-user");
+  });
+
+  it("returns the error of a failed sign-in", async () => {
+    mounted = await renderProvider();
+
+    let result: unknown;
+    await act(async () => {
+      result = await mounted!.auth().signIn("test@example.com", "wrong");
+    });
+
+    assert.deepEqual(result, {
+      error: "Invalid login credentials",
+      mfaRequired: false,
+    });
+    assert.equal(mounted.auth().mfaPending, false);
+  });
+
+  it("hands the session out once the code is verified", async () => {
+    fake.stored = session("aal1", { factors: 1 });
+    mounted = await renderProvider();
+    assert.equal(mounted.auth().mfaPending, true);
+
+    await act(async () => {
+      emit("MFA_CHALLENGE_VERIFIED", session("aal2", { factors: 1 }));
+    });
+
+    assert.equal(mounted.auth().mfaPending, false);
+    assert.equal(mounted.auth().session?.access_token, "token-aal2");
+  });
+
+  it("signs out of a session that owes the code, back to signed out", async () => {
+    fake.stored = session("aal1", { factors: 1 });
+    mounted = await renderProvider();
+
+    await act(async () => {
+      await mounted!.auth().signOut();
+    });
+
+    assert.equal(mounted.auth().mfaPending, false);
+    assert.equal(mounted.auth().session, null);
+  });
+});
+
+describe("AuthProvider and a refused request", () => {
+  it("asks the server once for a burst of refusals and holds the session back when a code is owed", async () => {
+    // The stored copy of the user predates an authenticator added on the web.
+    fake.stored = session("aal1");
+    mounted = await renderProvider();
+    assert.equal(mounted.auth().session?.user.id, "test-user");
+    fake.assuranceJwts = [];
+    fake.serverHasFactor = true;
+
+    await act(async () => {
+      forbidden.notifyForbidden("/api/mobile/me");
+      forbidden.notifyForbidden("/api/mobile/dashboard?orgId=org_1");
+      forbidden.notifyForbidden("/api/mobile/assets?orgId=org_1");
+    });
+
+    assert.deepEqual(fake.assuranceJwts, ["token-aal1"]);
+    assert.equal(mounted.auth().mfaPending, true);
+    assert.equal(mounted.auth().session, null);
+  });
+
+  it("keeps the session when the refusal had another cause", async () => {
+    fake.stored = session("aal1");
+    mounted = await renderProvider();
+
+    await act(async () => {
+      forbidden.notifyForbidden("/api/mobile/dashboard?orgId=org_1");
+    });
+
+    assert.equal(mounted.auth().mfaPending, false);
+    assert.equal(mounted.auth().session?.user.id, "test-user");
+  });
+});
