@@ -8096,20 +8096,24 @@ async function assertCheckinSlicesUnchangedSinceRead(
 }
 
 /**
- * Refuses a partial check-in when the slices of its quantity-tracked assets
- * read under the locks are not the ones the read before the transaction saw.
+ * Refuses a partial check-in when the slices of the assets it checks in, read
+ * under the booking lock, are not the ones the read before the transaction
+ * saw.
  *
- * A partial check-in tags each return to a slice and caps it by what that
- * slice sent, working over the slice list it read before the transaction.
- * A slice removed in between would still be tagged (a log naming a slice that
- * no longer exists); a slice added would be left out of the spread. The
- * booking row lock keeps every slice insert and removal waiting, so the read
- * under it is the set the writes below act on.
+ * A partial check-in works over the slice list it read before the
+ * transaction: it tags each return to a slice, caps it by what that slice
+ * sent, and frees an individual asset as back from this booking. A slice
+ * removed in between would still be tagged or freed; a slice added would be
+ * left out of the spread. An insert waits on the booking row lock through its
+ * foreign key, and every path that removes a slice locks the booking first
+ * (`removeAssets`, and kit detachment through `lockForKitSliceRemoval`), so the
+ * read under that lock is the set the writes below act on. Slices of other
+ * assets are not compared: completion is read again under the lock.
  *
  * @param args.bookingId - The booking, for the error's context
- * @param args.readSliceIds - Slices of the session's pools as read before the
- *   transaction
- * @param args.lockedSliceIds - The same pools' slices as read under the locks
+ * @param args.readSliceIds - Slices of the session's assets as read before
+ *   the transaction
+ * @param args.lockedSliceIds - The same assets' slices as read under the lock
  * @throws {ShelfError} 400 when the two sets differ
  */
 function assertSessionSlicesStillOnBooking({
@@ -10669,13 +10673,6 @@ export async function partialCheckinBooking({
         ownBookingId: id,
         organizationId,
       });
-      // Whether the batch completes the booking is decided from the slices
-      // read before the transaction; refuse when one joined since.
-      await assertNoSliceAddedSinceRead(tx, {
-        bookingIds: [id],
-        knownSliceIds: bookingFound.bookingAssets.map((ba) => ba.id),
-        organizationId,
-      });
 
       /**
        * Per-asset quantity dispositions for QUANTITY_TRACKED assets.
@@ -10742,6 +10739,10 @@ export async function partialCheckinBooking({
             .map((d) => d.assetId)
         ),
       ].sort();
+      /** Every asset this session checks in, whatever its type. */
+      const sessionAssetIds = [
+        ...new Set(dispositions.map((d) => d.assetId)),
+      ].sort();
 
       /**
        * Lock order: the booking first, then every asset of the session up
@@ -10792,11 +10793,12 @@ export async function partialCheckinBooking({
        * settles a slice reads these rows.
        */
       const dispatchBySliceId = new Map(
-        (qtyAssetIdsInSession.length > 0
+        (sessionAssetIds.length > 0
           ? await tx.bookingAsset.findMany({
-              where: { bookingId: id, assetId: { in: qtyAssetIdsInSession } },
+              where: { bookingId: id, assetId: { in: sessionAssetIds } },
               select: {
                 id: true,
+                assetId: true,
                 quantity: true,
                 checkedOutAt: true,
                 checkedOutQuantity: true,
@@ -10811,9 +10813,11 @@ export async function partialCheckinBooking({
       assertSessionSlicesStillOnBooking({
         bookingId: id,
         readSliceIds: bookingFound.bookingAssets
-          .filter((slice) => qtyAssetIdsInSession.includes(slice.assetId))
+          .filter((slice) => sessionAssetIds.includes(slice.assetId))
           .map((slice) => slice.id),
-        lockedSliceIds: [...dispatchBySliceId.keys()],
+        lockedSliceIds: [...dispatchBySliceId.values()]
+          .filter((slice) => sessionAssetIds.includes(slice.assetId))
+          .map((slice) => slice.id),
       });
       const lockedSlices = bookingFound.bookingAssets.map((slice) => ({
         ...slice,
