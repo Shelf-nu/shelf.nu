@@ -373,6 +373,8 @@ async function reducePlacementsCoveringKits({
     0
   );
   if (manualSum + unitsAlreadyRemoved > previousTotal) return [];
+  // Hand placements that fit the new total claim nothing to take off.
+  if (manualSum <= newTotal) return [];
 
   const kitRows = await tx.assetLocation.findMany({
     where: { assetId, assetKitId: { not: null } },
@@ -415,6 +417,10 @@ async function reducePlacementsCoveringKits({
     );
   }
 
+  let excess = Math.min(manualSum - newTotal, overlap);
+  // No excess the kits can explain: no membership lookups inside the lock.
+  if (excess <= 0) return [];
+
   /**
    * Each membership with its kit's placement, in the allocation's own order
    * (location id, then membership id), so the excess is shared out the same
@@ -442,7 +448,6 @@ async function reducePlacementsCoveringKits({
       : 1
   );
 
-  let excess = Math.min(manualSum - newTotal, overlap);
   const reductions: PlacementReduction[] = [];
 
   for (const { slice, kitRow } of memberships) {

@@ -369,6 +369,12 @@ describe("reconcileManualPlacementsForStockDecrease with kit units", () => {
       kitSlices: [{ assetKitId: "ak-1", quantity: 1 }],
     });
 
+    // No kit rows are read when nothing is over the new total.
+    expect(tx.assetLocation.findMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ assetKitId: "ak-1" }),
+      })
+    );
     expect(result).toEqual({ outcome: "within_total" });
     expect(update).not.toHaveBeenCalled();
     expect(destroy).not.toHaveBeenCalled();
