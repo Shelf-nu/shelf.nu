@@ -374,6 +374,24 @@ describe("filterBookingAssets", () => {
     ]);
   });
 
+  it("matches a pool's source location names, not only its primary location", () => {
+    const assets = [
+      asset({
+        id: "pool",
+        location: { name: "Alpha Room" },
+        searchLocationNames: ["Beta Store", "Unplaced"],
+      }),
+      asset({ id: "other", location: { name: "Alpha Room" } }),
+    ];
+    expect(filterBookingAssets(assets, "beta").map((a) => a.id)).toEqual([
+      "pool",
+    ]);
+    expect(filterBookingAssets(assets, "alpha").map((a) => a.id)).toEqual([
+      "pool",
+      "other",
+    ]);
+  });
+
   it("treats commas as OR across terms", () => {
     const assets = [
       asset({ id: "a1", title: "laptop" }),
@@ -414,6 +432,29 @@ describe("filterBookingAssets", () => {
     // Neither asset title matches; the hit comes from kit.location.name.
     const result = filterBookingAssets(assets, "studio");
     expect(result.map((a) => a.id)).toEqual(["k1", "k2"]);
+  });
+
+  it("keeps a direct match per slice row, not every row sharing its asset id", () => {
+    // One quantity-tracked asset booked as a standalone slice and inside kit-1.
+    const xStandalone = asset({
+      id: "x",
+      kitId: null,
+      title: "Cable pool",
+      searchLocationNames: ["Beta Store"],
+    });
+    const xInKit1 = asset({ id: "x", kitId: "kit-1", title: "Cable pool" });
+    const kit1Sibling = asset({ id: "k1b", kitId: "kit-1", title: "Mixer" });
+    const kit2Member = asset({
+      id: "k2a",
+      kitId: "kit-2",
+      title: "Gamma lens",
+    });
+    const kit2Sibling = asset({ id: "k2b", kitId: "kit-2", title: "Hood" });
+    const assets = [xStandalone, xInKit1, kit1Sibling, kit2Member, kit2Sibling];
+
+    // "beta" matches only X's standalone slice; "gamma" pulls in all of kit-2.
+    const result = filterBookingAssets(assets, "beta, gamma");
+    expect(result).toEqual([xStandalone, kit2Member, kit2Sibling]);
   });
 
   it("returns an empty array when nothing matches", () => {

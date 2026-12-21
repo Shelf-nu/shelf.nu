@@ -94,6 +94,10 @@ import {
 } from "../scan-submit-failure-alert";
 import { buildPartialCheckinBlockers } from "./partial-checkin-blockers";
 import {
+  isFinalScannerCheckin,
+  parseDispositionState,
+} from "./partial-checkin-final";
+import {
   hasUnitsOut,
   isInCheckinBatch,
   isKitMemberCheckedIn,
@@ -103,7 +107,12 @@ import {
 } from "./partial-checkin-pools";
 import type { OutByBookingAssetId } from "./partial-checkin-pools";
 import { PendingItemsList } from "./pending-items-list";
-import { isOutOfServiceNotArchived } from "./scan-blocker-helpers";
+import {
+  findAssetScansCoveredByKits,
+  isOutOfServiceNotArchived,
+  kitsOf,
+  sliceKitIdsByAssetId,
+} from "./scan-blocker-helpers";
 
 /**
  * Shape of a single per-asset disposition submitted by the check-in drawer.
@@ -221,24 +230,6 @@ function useDispositionContext(): DispositionContextValue {
     );
   }
   return ctx;
-}
-
-/**
- * Parse a disposition state into numeric fields. Empty strings become 0.
- * Used both for blocker detection (is-zero?) and for serializing the
- * submit payload.
- */
-function parseDispositionState(state: QtyDispositionState | undefined) {
-  const primary = Number(state?.primary ?? "");
-  const returned = Number(state?.returned ?? "");
-  const lost = Number(state?.lost ?? "");
-  const damaged = Number(state?.damaged ?? "");
-  return {
-    primary: Number.isFinite(primary) ? primary : 0,
-    returned: Number.isFinite(returned) ? returned : 0,
-    lost: Number.isFinite(lost) ? lost : 0,
-    damaged: Number.isFinite(damaged) ? damaged : 0,
-  };
 }
 
 // Export the schema so it can be reused
@@ -367,6 +358,8 @@ export default function PartialCheckinDrawer({
     partialCheckinDetails,
     qtyRemainingByAssetId,
     qtyRemainingByBookingAssetId,
+    qtyUnitsOutByAssetId,
+    assetIdsStillOut,
     expectedKits,
   } = useLoaderData<typeof loader>();
 
@@ -651,12 +644,16 @@ export default function PartialCheckinDrawer({
     });
   }, [activatedQtyBookingAssetIds, qtyRemainingByBookingAssetId]);
 
-  // Check if this would be a final check-in (all remaining assets are being checked in)
-  const remainingAssetCount =
-    partialCheckinProgress?.uncheckedCount || booking.bookingAssets.length;
-  const isFinalCheckin =
-    assetIdsForCheckin.length === remainingAssetCount &&
-    remainingAssetCount > 0;
+  // Final when it covers every asset still out and every unit those assets
+  // still have out; a partial return keeps it open.
+  const isFinalCheckin = isFinalScannerCheckin({
+    assetIdsForCheckin,
+    assetIdsStillOut: assetIdsStillOut ?? [],
+    dispositions,
+    consumptionTypeBySliceId: qtyRemainingByBookingAssetId ?? {},
+    assetIdBySliceId: assetIdByBookingAssetId,
+    unitsOutByAssetId: qtyUnitsOutByAssetId ?? {},
+  });
 
   // Check if it's an early check-in (only relevant for final check-ins)
   const isEarlyCheckin = Boolean(
@@ -819,33 +816,21 @@ export default function PartialCheckinDrawer({
     })
     .map(([qrId]) => qrId);
 
-  // Assets that are redundant because their kit is also scanned
-  const redundantAssetIds: string[] = [];
-  const qrIdsOfRedundantAssets: string[] = [];
-
-  // Check for assets that belong to scanned kits
-  assets.forEach((asset) => {
-    // Optional chaining on `assetKits` itself keeps stale fixtures that
-    // never populated the relation from crashing the drawer.
-    const assetKitId = asset.assetKits?.[0]?.kitId;
-    if (!assetKitId) return;
-
-    // Check if this asset's kit is also scanned
-    const kitIsScanned = kits.some((kit) => kit.id === assetKitId);
-    if (kitIsScanned && bookingAssetIds.has(asset.id)) {
-      redundantAssetIds.push(asset.id);
-
-      // Find the QR ID for this asset
-      const assetQrId = Object.entries(items).find(
-        ([, item]) =>
-          item?.type === "asset" && (item?.data as any)?.id === asset.id
-      )?.[0];
-
-      if (assetQrId) {
-        qrIdsOfRedundantAssets.push(assetQrId);
-      }
-    }
+  // Assets whose every slice on the booking comes through a scanned kit: the
+  // kit scan already covers them. A pool asset with a standalone slice keeps
+  // its own scan, which is what reaches that slice.
+  const redundantAssetIds = findAssetScansCoveredByKits({
+    assetIds: assets.map((asset) => asset.id),
+    scannedKitIds: new Set(kits.map((kit) => kit.id)),
+    sliceKitIdsByAssetId: sliceKitIdsByAssetId(expectedAssets),
   });
+  const qrIdsOfRedundantAssets = Object.entries(items)
+    .filter(
+      ([, item]) =>
+        item?.type === "asset" &&
+        redundantAssetIds.includes((item.data as { id?: string })?.id ?? "")
+    )
+    .map(([qrId]) => qrId);
 
   /**
    * Phase 3c: qty-tracked assets that were scanned but have zero
@@ -1859,15 +1844,14 @@ export function AssetRow({ asset }: { asset: AssetFromQr }) {
   // `assetKits` itself tolerates fixtures without the pivot relation.
   const assetKitId = asset.assetKits?.[0]?.kitId;
 
-  // Check if this asset is redundant (kit is also scanned)
+  // Redundant when the scanned kits cover every slice this asset has on the
+  // booking; a standalone pool slice still needs the asset's own scan.
   const isRedundant =
-    !!assetKitId &&
-    (() => {
-      const kits = Object.values(items)
-        .filter((item) => !!item && item.data && item.type === "kit")
-        .map((item) => item?.data as any);
-      return kits.some((kit) => kit.id === assetKitId);
-    })();
+    findAssetScansCoveredByKits({
+      assetIds: [asset.id],
+      scannedKitIds: new Set(kitsOf(items).map((kit) => kit.id)),
+      sliceKitIdsByAssetId: sliceKitIdsByAssetId(expectedAssets),
+    }).length > 0;
 
   // Check if this is the last asset of a kit in this booking
   const isLastKitAssetInBooking =

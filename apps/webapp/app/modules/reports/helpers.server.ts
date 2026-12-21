@@ -1444,6 +1444,8 @@ async function fetchOverdueRows(
           checkedOutAt: true,
           checkedInAt: true,
           checkedOutQuantity: true,
+          // A converted slice's departures are its counter alone.
+          sourceAllocation: true,
           asset: {
             select: { id: true, type: true, valuation: true },
           },
@@ -1547,6 +1549,8 @@ async function computeOverdueKpis(
           checkedOutAt: true,
           checkedInAt: true,
           checkedOutQuantity: true,
+          // A converted slice's departures are its counter alone.
+          sourceAllocation: true,
           asset: {
             select: { id: true, type: true, valuation: true },
           },
