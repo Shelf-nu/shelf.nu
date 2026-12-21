@@ -388,7 +388,9 @@ describe("markAllNotificationsRead", () => {
         recipientUserId: READER,
         organizationId: ORG,
         readAt: null,
-        createdAt: { lte: listedAt },
+        // A row stamped in the last few seconds before the list was read
+        // may have committed after it, unseen: it stays unread.
+        createdAt: { lte: new Date("2026-12-01T09:59:55.000Z") },
       },
       data: { readAt: expect.any(Date) },
     });

@@ -390,10 +390,21 @@ export async function getNotificationInbox({
 }
 
 /**
+ * How long a transaction that writes notifications can stay open: Prisma's
+ * default interactive transaction timeout, which the comment save and the
+ * fan-out both use. A row's `createdAt` is its transaction's start, and the
+ * row is visible only once that transaction commits, so a row stamped up to
+ * this long before a list was read can still have been missing from it.
+ */
+export const NOTIFICATION_WRITE_MAX_MS = 5_000;
+
+/**
  * Marks read every unread notification the person has in a workspace that
- * existed when they last read their list: a row created after `listedAt` was
- * never shown to them, so it stays unread (and keeps its email). When any
- * row changes, their open tabs are told to fetch their count.
+ * was committed when they last read their list. A row created after
+ * `listedAt`, or within {@link NOTIFICATION_WRITE_MAX_MS} before it, may not
+ * have been shown, so it stays unread (and keeps its email): leaving a seen
+ * row unread costs one more click, marking an unseen one read loses it. When
+ * any row changes, their open tabs are told to fetch their count.
  *
  * @param args.userId - The signed-in person; only their own rows change
  * @param args.organizationId - Their current workspace
@@ -416,7 +427,9 @@ export async function markAllNotificationsRead({
         recipientUserId: userId,
         organizationId,
         readAt: null,
-        createdAt: { lte: listedAt },
+        createdAt: {
+          lte: new Date(listedAt.getTime() - NOTIFICATION_WRITE_MAX_MS),
+        },
       },
       data: { readAt: new Date() },
     });

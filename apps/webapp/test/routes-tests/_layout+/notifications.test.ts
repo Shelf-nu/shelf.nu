@@ -12,7 +12,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createActionArgs, createLoaderArgs } from "@mocks/remix";
 import { ALL_TOGGLES_OFF } from "@helpers/role-access";
 import { db } from "~/database/db.server";
-import { encodeInboxCursor } from "~/modules/notification/inbox.server";
+import {
+  encodeInboxCursor,
+  NOTIFICATION_WRITE_MAX_MS,
+} from "~/modules/notification/inbox.server";
 import { getSelectedOrganization } from "~/modules/organization/context.server";
 import { action, loader } from "~/routes/_layout+/notifications";
 
@@ -178,7 +181,9 @@ describe("notifications page action", () => {
       where: {
         ...own,
         readAt: null,
-        createdAt: { lte: new Date(listedAt) },
+        // Rows stamped just before the list was read may have committed
+        // after it, unseen, and stay unread.
+        createdAt: { lte: new Date(listedAt - NOTIFICATION_WRITE_MAX_MS) },
       },
       data: { readAt: expect.any(Date) },
     });

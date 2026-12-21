@@ -342,10 +342,11 @@ describe.skipIf(!DATABASE_URL)("notification inbox (real database)", () => {
   });
 
   it("marks all the reader's rows in the workspace read, and nobody else's", async () => {
+    // A list read a minute after the seeded rows' transactions closed.
     const marked = await inbox.markAllNotificationsRead({
       userId: users.reader,
       organizationId: orgs.main,
-      listedAt: new Date(),
+      listedAt: new Date(Date.now() + 60_000),
     });
 
     expect(marked).toBe(3);
@@ -360,7 +361,7 @@ describe.skipIf(!DATABASE_URL)("notification inbox (real database)", () => {
     await inbox.markAllNotificationsRead({
       userId: users.reader,
       organizationId: orgs.main,
-      listedAt: new Date(),
+      listedAt: new Date(Date.now() + 60_000),
     });
     const listedAt = new Date(Date.now() - 60_000);
     await db.notification.updateMany({
