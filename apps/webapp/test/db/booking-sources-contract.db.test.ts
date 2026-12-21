@@ -27,7 +27,12 @@ import { afterAll, describe, expect, it } from "vitest";
 
 import { cleanupPools } from "./booking-sources-helpers";
 import type { CommitResult, TxClient } from "./client";
-import { commitAndExpect, disconnectTestDb, getTestDb } from "./client";
+import {
+  commitAndExpect,
+  disconnectTestDb,
+  getTestDb,
+  withRollback,
+} from "./client";
 import type { SeededOrgWithPool } from "./fixtures";
 import { seedBooking, seedOrgWithPool } from "./fixtures";
 
@@ -448,6 +453,136 @@ describe("booking source contract", () => {
     } finally {
       await cleanupPools(created);
     }
+  });
+
+  it("check 2 LEGACY kit slice next to a converted standalone slice of the same asset fails", async () => {
+    // The group is converted only through its standalone slice, and the LEGACY
+    // slice is the kit one, so this pins the kit half of check 2's lookup.
+    const result = await commitAndExpect(async (tx) => {
+      const pool = await seedPool(tx);
+      const [locationId] = pool.locationIds;
+      const kit = await tx.kit.create({
+        data: {
+          name: "Kit A",
+          organizationId: pool.organizationId,
+          createdById: pool.userId,
+        },
+        select: { id: true },
+      });
+      const assetKit = await tx.assetKit.create({
+        data: {
+          assetId: pool.assetId,
+          kitId: kit.id,
+          organizationId: pool.organizationId,
+          quantity: 3,
+        },
+        select: { id: true },
+      });
+      const booking = await seedBooking(tx, {
+        organizationId: pool.organizationId,
+        userId: pool.userId,
+        status: "RESERVED",
+        from: FROM,
+        to: TO,
+        slices: [
+          { assetId: pool.assetId, quantity: 2 },
+          { assetId: pool.assetId, quantity: 3, assetKitId: assetKit.id },
+        ],
+      });
+      const standaloneSliceId = firstSlice(booking.sliceIds);
+      // A valid AUTO slice: one LOCATION row planning both units.
+      await convertSlice(tx, standaloneSliceId, "AUTO");
+      await insertSource(tx, {
+        organizationId: pool.organizationId,
+        sliceId: standaloneSliceId,
+        kind: "LOCATION",
+        locationId,
+        quantity: 2,
+      });
+    });
+    expectCheckFailure(result, 2);
+  });
+
+  it("check 2 LEGACY kit slice whose membership row belongs to another asset fails", async () => {
+    // A kit slice of this asset pointing at another asset's membership row:
+    // check 2 matches kit slices on their own assetId, not on this asset's
+    // memberships, so the group still may not hold it as LEGACY.
+    const result = await commitAndExpect(async (tx) => {
+      const pool = await seedPool(tx);
+      const [locationId] = pool.locationIds;
+      const otherAsset = await tx.asset.create({
+        data: {
+          title: "Other pool asset",
+          type: "QUANTITY_TRACKED",
+          quantity: 10,
+          consumptionType: "TWO_WAY",
+          userId: pool.userId,
+          organizationId: pool.organizationId,
+        },
+        select: { id: true },
+      });
+      const kit = await tx.kit.create({
+        data: {
+          name: "Kit A",
+          organizationId: pool.organizationId,
+          createdById: pool.userId,
+        },
+        select: { id: true },
+      });
+      const otherAssetKit = await tx.assetKit.create({
+        data: {
+          assetId: otherAsset.id,
+          kitId: kit.id,
+          organizationId: pool.organizationId,
+          quantity: 3,
+        },
+        select: { id: true },
+      });
+      const booking = await seedBooking(tx, {
+        organizationId: pool.organizationId,
+        userId: pool.userId,
+        status: "RESERVED",
+        from: FROM,
+        to: TO,
+        slices: [
+          { assetId: pool.assetId, quantity: 2 },
+          { assetId: pool.assetId, quantity: 3, assetKitId: otherAssetKit.id },
+        ],
+      });
+      const standaloneSliceId = firstSlice(booking.sliceIds);
+      // A valid AUTO slice: one LOCATION row planning both units.
+      await convertSlice(tx, standaloneSliceId, "AUTO");
+      await insertSource(tx, {
+        organizationId: pool.organizationId,
+        sliceId: standaloneSliceId,
+        kind: "LOCATION",
+        locationId,
+        quantity: 2,
+      });
+    });
+    expectCheckFailure(result, 2);
+  });
+
+  it("check 2 keeps one lookup per partial index", async () => {
+    // A lookup by (bookingId, assetId) that leaves assetKitId out can use
+    // neither BookingAsset_manual_unique nor BookingAsset_kit_unique, and
+    // falls back to every slice of the asset in every booking. Pins both
+    // halves in the function the database actually runs.
+    const definition = await withRollback(async (tx) => {
+      const rows = await tx.$queryRaw<Array<{ definition: string }>>`
+        SELECT pg_get_functiondef(
+          'check_booking_source_group(text, text)'::regprocedure
+        ) AS "definition"
+      `;
+      return rows[0]?.definition ?? "";
+    });
+    const checkTwo = definition.slice(
+      definition.indexOf("Check 2:"),
+      definition.indexOf("booking_source_check_2")
+    );
+
+    expect(checkTwo).toMatch(/"assetKitId" IS NULL/);
+    expect(checkTwo).toMatch(/"assetKitId" IS NOT NULL/);
   });
 
   it("check 2 LEGACY standalone slice next to a KIT slice of the same asset fails", async () => {
