@@ -306,5 +306,8 @@ describe("booking page revert-to-draft intent: a draft only its creator sees", (
 
     expect(response instanceof Response ? response.status : 200).toBe(200);
     expect(response).toMatchObject({ success: true });
+    expect(sendNotificationMock).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Booking reverted" })
+    );
   });
 });
