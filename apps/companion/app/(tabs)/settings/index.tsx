@@ -53,6 +53,8 @@ import {
   isWorkspaceInactive,
 } from "@/lib/workspace-access";
 import { usePushSettings } from "@/hooks/use-push-settings";
+import { useScannerMode } from "@/hooks/use-scanner-mode";
+import { forgetMissingCamera, setScannerMode } from "@/lib/scanner-mode";
 import { notificationsRowValue } from "@/lib/push/preferences";
 
 const appVersion =
@@ -83,6 +85,10 @@ export default function SettingsScreen() {
   const [isSwitchingServer, setIsSwitchingServer] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
   const notificationsValue = notificationsRowValue(usePushSettings().state);
+  const scannerMode = useScannerMode();
+  // A device with no camera is always in scanner mode; the switch shows it.
+  const cameraMissing = scannerMode.camera === "missing";
+  const scannerModeOn = scannerMode.modeOn || cameraMissing;
 
   // Subscribed, not read once: this screen is where a signed-in user changes
   // servers, so it is mounted across the switch it starts and must re-render
@@ -409,6 +415,55 @@ export default function SettingsScreen() {
               accessibilityRole="switch"
             />
           </View>
+
+          <View style={styles.separator} />
+
+          {/* Scanner mode: the Scan tab shows "Ready to scan" instead of the
+              camera, for a handheld's trigger or a Bluetooth scanner. */}
+          <View style={styles.settingRow}>
+            <View style={styles.settingLeft}>
+              <Ionicons
+                name="barcode-outline"
+                size={20}
+                color={colors.foreground}
+              />
+              <View style={styles.settingText}>
+                <Text style={styles.settingLabel}>Scanner mode</Text>
+                <Text style={styles.settingHint}>
+                  {cameraMissing
+                    ? "No camera found on this device"
+                    : "For a handheld or Bluetooth scanner: Ready to scan instead of the camera"}
+                </Text>
+                {cameraMissing && (
+                  <TouchableOpacity
+                    onPress={forgetMissingCamera}
+                    accessibilityRole="button"
+                    testID="scanner-mode-check-camera"
+                  >
+                    <Text style={styles.settingLink}>
+                      Check for a camera again
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            </View>
+            <Switch
+              testID="scanner-mode-switch"
+              value={scannerModeOn}
+              disabled={!scannerMode.loaded || cameraMissing}
+              onValueChange={(value) => {
+                Haptics.selectionAsync();
+                setScannerMode(value);
+              }}
+              trackColor={{
+                false: colors.borderLight,
+                true: colors.primary + "60",
+              }}
+              thumbColor={scannerModeOn ? colors.primary : colors.mutedLight}
+              accessibilityLabel="Scanner mode"
+              accessibilityRole="switch"
+            />
+          </View>
         </View>
       </View>
 
@@ -700,6 +755,15 @@ const useStyles = createStyles((colors, shadows) => ({
     color: colors.foreground,
     fontWeight: "500",
     flexShrink: 1,
+  },
+  settingText: {
+    flexShrink: 1,
+  },
+  settingLink: {
+    fontSize: fontSize.xs,
+    color: colors.primary,
+    fontWeight: "600",
+    marginTop: spacing.xs,
   },
   settingHint: {
     fontSize: fontSize.xs,
