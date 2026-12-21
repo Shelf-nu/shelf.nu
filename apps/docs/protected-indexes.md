@@ -14,6 +14,8 @@ newest migration and prints what it kept.
 ## Protected indexes
 
 - `_AssetToTag_asset_idx`: optimizes asset filtering by tags
+- `BookingAssetSource_slice_kind_location_key`: one source row per booking
+  slice, kind and location, `NULLS NOT DISTINCT` (Prisma cannot express it)
 - `Mention_bookingNoteId_mentionedUserId_key`,
   `Mention_noteId_mentionedUserId_key`,
   `Mention_auditNoteId_mentionedUserId_key`,
@@ -33,25 +35,34 @@ extended client's generics past TypeScript's instantiation limit (TS2321). The
 migration that adds each column creates its foreign key by hand, so the database
 keeps the `ON DELETE` behaviour while Prisma does not know the key exists.
 
-| Foreign key                                       | On delete of the target                         |
-| ------------------------------------------------- | ----------------------------------------------- |
-| `AssetModelCustomFieldDefault_customFieldId_fkey` | `CASCADE`: the model's default goes with it     |
-| `BookingAsset_assetKitId_fkey`                    | `SET NULL`                                      |
-| `BookingAsset_bookingModelRequestId_fkey`         | `SET NULL`                                      |
-| `BookingAsset_sourceKitId_fkey`                   | `SET NULL`                                      |
-| `BookingAsset_sourceLocationId_fkey`              | `SET NULL`                                      |
-| `ConsumptionLog_bookingAssetId_fkey`              | `SET NULL`                                      |
-| `Mention_auditNoteId_fkey`                        | `CASCADE`: a mention goes with its comment      |
-| `Mention_bookingNoteId_fkey`                      | `CASCADE`: a mention goes with its comment      |
-| `Mention_locationNoteId_fkey`                     | `CASCADE`: a mention goes with its comment      |
-| `Mention_mentionedUserId_fkey`                    | `CASCADE`                                       |
-| `Mention_noteId_fkey`                             | `CASCADE`: a mention goes with its comment      |
-| `Notification_recipientUserId_fkey`               | `CASCADE`                                       |
-| `RoleMention_auditNoteId_fkey`                    | `CASCADE`: a role mention goes with its comment |
-| `RoleMention_authorUserId_fkey`                   | `CASCADE`                                       |
-| `RoleMention_bookingNoteId_fkey`                  | `CASCADE`: a role mention goes with its comment |
-| `RoleMention_locationNoteId_fkey`                 | `CASCADE`: a role mention goes with its comment |
-| `RoleMention_noteId_fkey`                         | `CASCADE`: a role mention goes with its comment |
+| Foreign key                                         | On delete of the target                                             |
+| --------------------------------------------------- | ------------------------------------------------------------------- |
+| `AssetModelCustomFieldDefault_customFieldId_fkey`   | `CASCADE`: the model's default goes with it                         |
+| `BookingAsset_assetKitId_fkey`                      | `SET NULL`                                                          |
+| `BookingAsset_bookingModelRequestId_fkey`           | `SET NULL`                                                          |
+| `BookingAsset_sourceKitId_fkey`                     | `SET NULL`                                                          |
+| `BookingAsset_sourceLocationId_fkey`                | `SET NULL`                                                          |
+| `ConsumptionLog_bookingAssetId_fkey`                | `SET NULL`                                                          |
+| `BookingAssetSource_bookingAssetId_fkey`            | `CASCADE`                                                           |
+| `BookingAssetSource_locationId_fkey`                | `NO ACTION`: the delete fails while a source row names the location |
+| `BookingAssetSource_organizationId_fkey`            | `CASCADE`                                                           |
+| `BookingDispositionShare_consumptionLogId_fkey`     | `CASCADE`                                                           |
+| `BookingDispositionShare_bookingId_fkey`            | `CASCADE`                                                           |
+| `BookingDispositionShare_assetId_fkey`              | `CASCADE`                                                           |
+| `BookingDispositionShare_bookingAssetId_fkey`       | `SET NULL`: the share becomes orphaned                              |
+| `BookingDispositionShare_bookingAssetSourceId_fkey` | `SET NULL`                                                          |
+| `BookingDispositionShare_organizationId_fkey`       | `CASCADE`                                                           |
+| `Mention_auditNoteId_fkey`                          | `CASCADE`: a mention goes with its comment                          |
+| `Mention_bookingNoteId_fkey`                        | `CASCADE`: a mention goes with its comment                          |
+| `Mention_locationNoteId_fkey`                       | `CASCADE`: a mention goes with its comment                          |
+| `Mention_mentionedUserId_fkey`                      | `CASCADE`                                                           |
+| `Mention_noteId_fkey`                               | `CASCADE`: a mention goes with its comment                          |
+| `Notification_recipientUserId_fkey`                 | `CASCADE`                                                           |
+| `RoleMention_auditNoteId_fkey`                      | `CASCADE`: a role mention goes with its comment                     |
+| `RoleMention_authorUserId_fkey`                     | `CASCADE`                                                           |
+| `RoleMention_bookingNoteId_fkey`                    | `CASCADE`: a role mention goes with its comment                     |
+| `RoleMention_locationNoteId_fkey`                   | `CASCADE`: a role mention goes with its comment                     |
+| `RoleMention_noteId_fkey`                           | `CASCADE`: a role mention goes with its comment                     |
 
 ## Adding a new one
 
