@@ -272,10 +272,9 @@ function EditBookingFormInner({
     loaderBooking.modelRequests
   ).length;
 
-  // Progressive checkout is only offered while there are still items that
-  // haven't been checked out yet (the Booked bucket). Once everything has been
-  // checked out, hide the "Scan to check out" entry point.
-  const hasItemsToCheckOut = (lifecycleProgress?.bookedCount ?? 0) > 0;
+  // Progressive checkout is only offered while some asset has not gone out
+  // yet. Once everything has, hide the "Scan to check out" entry point.
+  const hasItemsToCheckOut = lifecycleProgress?.hasItemsToCheckOut ?? false;
 
   /**
    * Approval: while a reservation request is pending, the checkout controls
