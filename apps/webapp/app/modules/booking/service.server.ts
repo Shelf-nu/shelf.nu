@@ -8376,6 +8376,53 @@ async function assertCheckinSlicesUnchangedSinceRead(
 }
 
 /**
+ * Refuses a partial check-in when the slices of the assets it checks in, read
+ * under the booking lock, are not the ones the read before the transaction
+ * saw.
+ *
+ * A partial check-in works over the slice list it read before the
+ * transaction: it tags each return to a slice, caps it by what that slice
+ * sent, and frees an individual asset as back from this booking. A slice
+ * removed in between would still be tagged or freed; a slice added would be
+ * left out of the spread. An insert waits on the booking row lock through its
+ * foreign key, and every path that removes a slice locks the booking first
+ * (`removeAssets`, and kit detachment through `lockForKitSliceRemoval`), so the
+ * read under that lock is the set the writes below act on. Slices of other
+ * assets are not compared: completion is read again under the lock.
+ *
+ * @param args.bookingId - The booking, for the error's context
+ * @param args.readSliceIds - Slices of the session's assets as read before
+ *   the transaction
+ * @param args.lockedSliceIds - The same assets' slices as read under the lock
+ * @throws {ShelfError} 400 when the two sets differ
+ */
+function assertSessionSlicesStillOnBooking({
+  bookingId,
+  readSliceIds,
+  lockedSliceIds,
+}: {
+  bookingId: string;
+  readSliceIds: string[];
+  lockedSliceIds: string[];
+}): void {
+  const read = new Set(readSliceIds);
+  const locked = new Set(lockedSliceIds);
+  const changedSliceId =
+    readSliceIds.find((sliceId) => !locked.has(sliceId)) ??
+    lockedSliceIds.find((sliceId) => !read.has(sliceId));
+  if (changedSliceId === undefined) return;
+  throw new ShelfError({
+    cause: null,
+    label: "Booking",
+    status: 400,
+    shouldBeCaptured: false,
+    message:
+      "The booking changed while you were checking it in. Reload it and try again.",
+    additionalData: { bookingId, sliceId: changedSliceId },
+  });
+}
+
+/**
  * Checks a booking in. See {@link checkinBookingAndCountUnits}, which this
  * runs, for the arguments.
  *
@@ -10972,6 +11019,10 @@ export async function partialCheckinBooking({
             .map((d) => d.assetId)
         ),
       ].sort();
+      /** Every asset this session checks in, whatever its type. */
+      const sessionAssetIds = [
+        ...new Set(dispositions.map((d) => d.assetId)),
+      ].sort();
 
       /**
        * Lock order: the booking first, then every asset of the session up
@@ -11022,11 +11073,12 @@ export async function partialCheckinBooking({
        * settles a slice reads these rows.
        */
       const dispatchBySliceId = new Map(
-        (qtyAssetIdsInSession.length > 0
+        (sessionAssetIds.length > 0
           ? await tx.bookingAsset.findMany({
-              where: { bookingId: id, assetId: { in: qtyAssetIdsInSession } },
+              where: { bookingId: id, assetId: { in: sessionAssetIds } },
               select: {
                 id: true,
+                assetId: true,
                 quantity: true,
                 checkedOutAt: true,
                 checkedOutQuantity: true,
@@ -11038,6 +11090,15 @@ export async function partialCheckinBooking({
           : []
         ).map((row) => [row.id, row])
       );
+      assertSessionSlicesStillOnBooking({
+        bookingId: id,
+        readSliceIds: bookingFound.bookingAssets
+          .filter((slice) => sessionAssetIds.includes(slice.assetId))
+          .map((slice) => slice.id),
+        lockedSliceIds: [...dispatchBySliceId.values()]
+          .filter((slice) => sessionAssetIds.includes(slice.assetId))
+          .map((slice) => slice.id),
+      });
       const lockedSlices = bookingFound.bookingAssets.map((slice) => ({
         ...slice,
         ...dispatchBySliceId.get(slice.id),
