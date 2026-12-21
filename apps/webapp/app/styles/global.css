@@ -471,3 +471,34 @@ div[data-radix-popper-content-wrapper] > div[data-side="bottom"] {
 .dark :is(.theme-light, .pdf-wrapper) .only-light-theme {
   display: revert;
 }
+
+/**
+ * Paper is always light. Browsers drop backgrounds when printing, so a dark
+ * page prints with the light theme: the colour variables are restated in
+ * tailwind's base layer (buildThemeBaseStyles), and the rules below restate
+ * what CSS here switches on `.dark` (sidebar tokens, the theme-only logos,
+ * user-colour chips).
+ */
+@media print {
+  .dark {
+    --sidebar-foreground: 240 5.3% 26.1%;
+    --sidebar-primary: 240 5.9% 10%;
+    --sidebar-primary-foreground: 0 0% 98%;
+    --sidebar-accent: 240 4.8% 95.9%;
+    --sidebar-accent-foreground: 240 5.9% 10%;
+    --sidebar-border: 220 13% 91%;
+  }
+
+  .dark .only-light-theme {
+    display: revert;
+  }
+
+  .dark .only-dark-theme {
+    display: none;
+  }
+
+  .dark .user-color-chip {
+    color: var(--user-color-text-light);
+    mix-blend-mode: multiply;
+  }
+}
