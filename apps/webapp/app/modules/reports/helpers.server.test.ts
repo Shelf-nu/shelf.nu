@@ -998,6 +998,42 @@ describe("assetDistributionReport — quantity-aware bucket values", () => {
     expect(byLocation.find((b) => b.id === "loc-wh")?.totalValue).toBe(24);
   });
 
+  it("values a pool with no quantity recorded at the units placed, as the location page does", async () => {
+    // 20 units at $5 placed at Van on a pool whose quantity is empty: there
+    // is no stock to cap against, and it is not a single item either.
+    const assets: DistributionAsset[] = [
+      {
+        id: "a-no-quantity",
+        categoryId: null,
+        assetModelId: null,
+        status: "AVAILABLE",
+        outOfServiceAt: null,
+        valuation: 5,
+        quantity: null,
+        assetLocations: [
+          {
+            quantity: 20,
+            assetKitId: null,
+            location: { id: "loc-van", name: "Van" },
+          },
+        ],
+      },
+    ];
+    vi.mocked(db.asset.findMany).mockResolvedValue(
+      assets as unknown as Awaited<ReturnType<typeof db.asset.findMany>>
+    );
+
+    const result = await assetDistributionReport({
+      organizationId: "org-1",
+      currency: "USD",
+    });
+
+    expect(
+      result.distributionBreakdown!.byLocation.find((b) => b.id === "loc-van")
+        ?.totalValue
+    ).toBe(100);
+  });
+
   it("reads the asset table once for all four breakdowns", async () => {
     vi.mocked(db.asset.findMany).mockResolvedValue([] as any);
 

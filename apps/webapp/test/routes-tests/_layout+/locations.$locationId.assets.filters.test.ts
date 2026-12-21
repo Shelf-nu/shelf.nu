@@ -462,8 +462,12 @@ describe("locations.$locationId.assets loader: source figures", () => {
   it("hands each pool the units it holds here, counted by the shared rule", async () => {
     vi.mocked(getLocation).mockResolvedValue({
       location: { id: "location-1", name: "Shelf B2" },
-      totalAssetsWithinLocation: 1,
-      assets: [poolPlacedHere("cables", 11)],
+      totalAssetsWithinLocation: 2,
+      assets: [
+        poolPlacedHere("cables", 11),
+        // An individual asset is one unit and is left out of the pool count.
+        { id: "camera", type: "INDIVIDUAL", quantity: null, custody: [] },
+      ],
     } as never);
     vi.mocked(getPoolUnitsAtLocationByAsset).mockResolvedValueOnce(
       new Map([["cables", 9]])
@@ -476,8 +480,9 @@ describe("locations.$locationId.assets loader: source figures", () => {
       locationId: "location-1",
       organizationId: expect.any(String),
     });
-    const [row] = loaderData(result).items as Row[];
-    expect(row.unitsAtLocation).toBe(9);
+    const [cables, camera] = loaderData(result).items as Row[];
+    expect(cables.unitsAtLocation).toBe(9);
+    expect(camera.unitsAtLocation).toBeUndefined();
   });
 
   it("keeps the row of a placement reduced to 0 with pending units held there", async () => {

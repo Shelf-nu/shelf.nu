@@ -1,14 +1,16 @@
 import { describe, expect, it, beforeEach, vi } from "vitest";
 
-// why: testing location valuation and unit counts without a database. The
-// individual assets are summed in SQL (`$queryRaw`, because Prisma's
-// `aggregate({_sum})` cannot sum across the join) and the pools are read as
-// rows, so the mock surface mirrors both reads. (Column is `value`, not
-// `valuation`: `Asset.valuation` is `@map("value")` in schema.prisma.)
+import { ShelfError } from "~/utils/error";
+
+// why: testing the location's value and unit counts without a database. The
+// value is one aggregate (`$queryRaw`, because Prisma's `aggregate({_sum})`
+// cannot multiply across the join); the per-pool count reads placement rows.
+// The mock surface mirrors both reads. The SQL itself runs against a real
+// database in `test/db/location-valuation.db.test.ts`. (Column is `value`,
+// not `valuation`: `Asset.valuation` is `@map("value")` in schema.prisma.)
 vi.mock("~/database/db.server", () => ({
   db: {
     $queryRaw: vi.fn(),
-    asset: { findMany: vi.fn() },
     assetLocation: { findMany: vi.fn() },
   },
 }));
@@ -18,33 +20,10 @@ const { getLocationTotalValuation, getPoolUnitsAtLocationByAsset } =
   await import("./service.server");
 
 const queryRawMock = vi.mocked(db.$queryRaw);
-const poolsMock = vi.mocked(db.asset.findMany);
 const placementsMock = vi.mocked(db.assetLocation.findMany);
 
-/** The narrow pool row the valuation reads. */
-type PoolRow = {
-  valuation: number | null;
-  quantity: number | null;
-  assetLocations: Array<{
-    locationId: string;
-    quantity: number;
-    assetKitId: string | null;
-  }>;
-};
-
-/**
- * Sets the pools the valuation reads. The fixture is the narrow select;
- * `findMany`'s declared type is the full Asset row, so it is widened only at
- * the mock boundary.
- */
-function mockPools(pools: PoolRow[]) {
-  poolsMock.mockResolvedValue(
-    pools as unknown as Awaited<ReturnType<typeof db.asset.findMany>>
-  );
-}
-
-/** The SQL text of the individual-assets query. */
-function individualsSql() {
+/** The SQL text of the valuation query. */
+function valuationSql() {
   // `Prisma.sql` is a template object; its joined strings are the SQL text.
   return (queryRawMock.mock.calls[0][0] as { strings: string[] }).strings.join(
     "?"
@@ -54,11 +33,10 @@ function individualsSql() {
 describe("getLocationTotalValuation", () => {
   beforeEach(() => {
     queryRawMock.mockReset();
-    poolsMock.mockReset();
-    mockPools([]);
   });
 
-  it("returns the value of the individual assets at the location", async () => {
+  it("returns the total the query sums for the location", async () => {
+    // Postgres returns `double precision` for SUM(float * int).
     queryRawMock.mockResolvedValue([{ total: 1234 }]);
 
     const total = await getLocationTotalValuation({
@@ -79,10 +57,10 @@ describe("getLocationTotalValuation", () => {
     });
 
     expect(total).toBe(99.5);
-    expect(individualsSql()).not.toContain("::bigint");
+    expect(valuationSql()).not.toContain("::bigint");
   });
 
-  it("returns 0 when nothing is placed at the location", async () => {
+  it("returns 0 when the raw query returns no rows", async () => {
     queryRawMock.mockResolvedValue([]);
 
     const total = await getLocationTotalValuation({
@@ -101,13 +79,10 @@ describe("getLocationTotalValuation", () => {
       organizationId: "org-1",
     });
 
-    expect(individualsSql()).toContain('a."archivedAt" IS NULL');
-    expect(poolsMock.mock.calls[0][0]?.where).toMatchObject({
-      archivedAt: null,
-    });
+    expect(valuationSql()).toContain('a."archivedAt" IS NULL');
   });
 
-  it("sums each individual asset once, by its mapped value column", async () => {
+  it("values the units at this location, with shared units counted once", async () => {
     queryRawMock.mockResolvedValue([{ total: 490 }]);
 
     await getLocationTotalValuation({
@@ -115,15 +90,25 @@ describe("getLocationTotalValuation", () => {
       organizationId: "org-1",
     });
 
-    const sql = individualsSql();
-    expect(sql).toContain("SUM(COALESCE(a.value, 0))");
-    expect(sql).toContain(`a."type" = 'INDIVIDUAL'`);
-    // An EXISTS, not a join: an asset is summed once whatever its rows.
-    expect(sql).toMatch(/EXISTS \(\s+SELECT 1 FROM "AssetLocation" al/);
-    expect(sql).toMatch(/al\."locationId" = \?/);
+    const sql = valuationSql();
+    // The mapped column, not the Prisma field name.
+    expect(sql).toContain("COALESCE(a.value, 0)");
+    // Hand-placed and kit units are told apart per location.
+    expect(sql).toContain('FILTER (WHERE al."assetKitId" IS NULL)');
+    expect(sql).toContain('FILTER (WHERE al."assetKitId" IS NOT NULL)');
+    expect(sql).toContain('GROUP BY al."assetId", al."locationId"');
+    // Shared units are handed out in location id order, as the helper does.
+    expect(sql).toContain('ORDER BY placed."locationId" COLLATE "C"');
+    // Only this location's units are valued, never more than the stock.
+    expect(sql).toMatch(/WHERE shared\."locationId" = \?/);
+    expect(sql).toMatch(/LEAST\(\s+a\.quantity,/);
+    // No stock recorded: the rows here as they are.
+    expect(sql).toContain(
+      "WHEN a.quantity IS NULL THEN shared.manual + shared.kit"
+    );
   });
 
-  it("scopes both reads to the caller's workspace and the location", async () => {
+  it("scopes the placements to the caller's workspace", async () => {
     queryRawMock.mockResolvedValue([{ total: 0 }]);
 
     await getLocationTotalValuation({
@@ -135,60 +120,10 @@ describe("getLocationTotalValuation", () => {
       strings: string[];
       values: unknown[];
     };
-    expect(query.strings.join("?")).toContain('a."organizationId" = ?');
-    expect(query.strings.join("?")).toContain('al."organizationId" = ?');
-    expect(query.values).toEqual(["org-1", "loc-123", "org-1"]);
-    expect(poolsMock.mock.calls[0][0]?.where).toMatchObject({
-      organizationId: "org-1",
-      type: "QUANTITY_TRACKED",
-      assetLocations: { some: { locationId: "loc-123" } },
-    });
-  });
-
-  it("values a pool at the units placed at this location only", async () => {
-    // A pool of 14 at $5 with 10 here and 4 elsewhere is worth 10 units here.
-    queryRawMock.mockResolvedValue([{ total: 0 }]);
-    mockPools([
-      {
-        valuation: 5,
-        quantity: 14,
-        assetLocations: [
-          { locationId: "loc-123", quantity: 10, assetKitId: null },
-          { locationId: "loc-other", quantity: 4, assetKitId: null },
-        ],
-      },
-    ]);
-
-    const total = await getLocationTotalValuation({
-      locationId: "loc-123",
-      organizationId: "org-1",
-    });
-
-    expect(total).toBe(50);
-  });
-
-  it("values a kit's units once when the hand placements already claim them", async () => {
-    // Pool 10 at $3: Warehouse 8 and Van 2 by hand, a 2-unit kit at Van. Van
-    // holds 2 units, not 4. An individual asset worth $100 is there too.
-    queryRawMock.mockResolvedValue([{ total: 100 }]);
-    mockPools([
-      {
-        valuation: 3,
-        quantity: 10,
-        assetLocations: [
-          { locationId: "warehouse", quantity: 8, assetKitId: null },
-          { locationId: "van", quantity: 2, assetKitId: null },
-          { locationId: "van", quantity: 2, assetKitId: "ak-1" },
-        ],
-      },
-    ]);
-
-    const total = await getLocationTotalValuation({
-      locationId: "van",
-      organizationId: "org-1",
-    });
-
-    expect(total).toBe(106);
+    const sql = query.strings.join("?");
+    expect(sql).toContain('al."organizationId" = ?');
+    expect(sql).toContain('here."organizationId" = ?');
+    expect(query.values).toEqual(["org-1", "loc-123", "org-1", "loc-123"]);
   });
 });
 
@@ -250,5 +185,17 @@ describe("getPoolUnitsAtLocationByAsset", () => {
 
     expect(units).toEqual(new Map());
     expect(placementsMock).not.toHaveBeenCalled();
+  });
+
+  it("reports a failed read as a ShelfError", async () => {
+    placementsMock.mockRejectedValue(new Error("connection lost"));
+
+    await expect(
+      getPoolUnitsAtLocationByAsset({
+        pools: [{ id: "filters", quantity: 10 }],
+        locationId: "van",
+        organizationId: "org-1",
+      })
+    ).rejects.toBeInstanceOf(ShelfError);
   });
 });

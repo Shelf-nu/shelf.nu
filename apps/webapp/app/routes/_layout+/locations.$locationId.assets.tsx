@@ -52,6 +52,7 @@ import { Filters } from "~/components/list/filters";
 import { SortBy } from "~/components/list/filters/sort-by";
 import AssetRowActionsDropdown from "~/components/location/asset-row-actions-dropdown";
 import ListBulkActionsDropdown from "~/components/location/list-bulk-actions-dropdown";
+import { PlacementBreakdown } from "~/components/location/placement-breakdown";
 import { Button } from "~/components/shared/button";
 import { EmptyTableValue } from "~/components/shared/empty-table-value";
 import { GrayBadge } from "~/components/shared/gray-badge";
@@ -831,38 +832,15 @@ const ListAssetContent = ({
                                     side="top"
                                     className="max-w-xs"
                                   >
-                                    <p className="text-xs font-semibold text-gray-700">
-                                      {countText}
-                                    </p>
-                                    <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-gray-500">
-                                      {placedByHand > 0 ? (
-                                        <li>
-                                          Placed here
-                                          <span className="ml-1 tabular-nums">
-                                            ({placedByHand} {unit})
-                                          </span>
-                                        </li>
-                                      ) : null}
-                                      {kitEntries.map((e) => (
-                                        <li key={e.kit.id}>
-                                          In kit {e.kit.name}
-                                          <span className="ml-1 tabular-nums">
-                                            ({e.quantity} {unit})
-                                          </span>
-                                        </li>
-                                      ))}
-                                    </ul>
-                                    <p className="mt-1 text-xs text-gray-500">
-                                      Kit units are here because the kit is at
-                                      this location. Change the kit&apos;s
-                                      location to move them.
-                                    </p>
-                                    {countsSharedUnitsOnce ? (
-                                      <p className="mt-1 text-xs text-gray-500">
-                                        Some kit units are among the ones placed
-                                        here, so they are counted once.
-                                      </p>
-                                    ) : null}
+                                    <PlacementBreakdown
+                                      countText={countText}
+                                      unit={unit}
+                                      placedByHand={placedByHand}
+                                      kits={kitEntries}
+                                      countsSharedUnitsOnce={
+                                        countsSharedUnitsOnce
+                                      }
+                                    />
                                   </TooltipContent>
                                 </Tooltip>
                               </TooltipProvider>

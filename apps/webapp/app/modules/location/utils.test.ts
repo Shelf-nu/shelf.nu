@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  getPlacementBreakdownAtLocation,
-  getPoolUnitsAtLocation,
-  getUnitsAtLocation,
-} from "./utils";
+import { getPlacementBreakdownAtLocation, getUnitsAtLocation } from "./utils";
 
 /** A row placed by hand. */
 const manual = (locationId: string, quantity: number) => ({
@@ -101,6 +97,17 @@ describe("getUnitsAtLocation", () => {
     ).toBe(1);
   });
 
+  it("adds up the rows of a pool with no quantity recorded as they are", () => {
+    // Nothing to measure shared units against, and not one unit either.
+    expect(
+      getUnitsAtLocation({
+        stock: null,
+        placements: [manual("van", 20), kit("van", 5), manual("warehouse", 3)],
+        locationId: "van",
+      })
+    ).toBe(25);
+  });
+
   it("returns 0 when nothing is placed at the location", () => {
     expect(
       getUnitsAtLocation({
@@ -109,39 +116,6 @@ describe("getUnitsAtLocation", () => {
         locationId: "van",
       })
     ).toBe(0);
-  });
-});
-
-describe("getPoolUnitsAtLocation", () => {
-  it("counts hand-placed and kit units at one location once", () => {
-    // 14 placed by hand at the studio, and a 5-unit kit slice there too.
-    expect(
-      getPoolUnitsAtLocation({
-        quantity: 14,
-        placements: [manual("loc-studio", 14), kit("loc-studio", 5)],
-        locationId: "loc-studio",
-      })
-    ).toBe(14);
-  });
-
-  it("leaves out rows at other locations", () => {
-    expect(
-      getPoolUnitsAtLocation({
-        quantity: 14,
-        placements: [manual("loc-studio", 4), manual("loc-store", 10)],
-        locationId: "loc-studio",
-      })
-    ).toBe(4);
-  });
-
-  it("shows the placed units as they are when the pool has no quantity", () => {
-    expect(
-      getPoolUnitsAtLocation({
-        quantity: null,
-        placements: [manual("loc-studio", 20), kit("loc-studio", 5)],
-        locationId: "loc-studio",
-      })
-    ).toBe(25);
   });
 });
 

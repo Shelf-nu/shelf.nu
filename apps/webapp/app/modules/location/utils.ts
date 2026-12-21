@@ -40,10 +40,15 @@ type AssetPlacement = {
  * at Van, Van holds 2. The rule needs the asset's rows at every location,
  * because rows elsewhere decide how many units the two share here.
  *
- * `getLocationTotalValuation`, the distribution report and the location's
- * asset list all read this function; none carries its own copy of the rule.
+ * An asset with no stock recorded has nothing to measure shared units
+ * against, so its rows at the location are added up as they are. That is 1
+ * for an INDIVIDUAL asset, which has one row of 1.
  *
- * @param args.stock - `Asset.quantity`; null for INDIVIDUAL assets, which count as 1
+ * The distribution report and the location's asset list read this function.
+ * `getLocationTotalValuation` applies the same rule in SQL; keep the two in
+ * step (`test/db/location-valuation.db.test.ts` compares them).
+ *
+ * @param args.stock - `Asset.quantity`; null for INDIVIDUAL assets and for a pool with no quantity recorded
  * @param args.placements - Every placement row of the asset, at any location
  * @param args.locationId - The location to count
  * @returns The units at that location, never more than the stock
@@ -58,10 +63,9 @@ export function getUnitsAtLocation({
   locationId: string;
 }): number {
   if (stock === null) {
-    const placedHere = placements
+    return placements
       .filter((row) => row.locationId === locationId)
       .reduce((sum, row) => sum + (row.quantity ?? 0), 0);
-    return Math.min(1, placedHere);
   }
   return Math.min(
     stock,
@@ -75,37 +79,6 @@ export function getUnitsAtLocation({
       locationIds: new Set([locationId]),
     })
   );
-}
-
-/**
- * Units of a quantity-tracked asset that one location holds: the "N units at
- * this location" a location page prints.
- *
- * Follows {@link getUnitsAtLocation}. A pool with no quantity recorded has
- * nothing to measure shared units against, so its rows at the location are
- * added up as they are (it is not an individual asset, which is what a null
- * stock means to `getUnitsAtLocation`).
- *
- * @param args.quantity - `Asset.quantity`, the pool's total
- * @param args.placements - Every placement row of the asset, at any location
- * @param args.locationId - The location being viewed
- * @returns The units at that location
- */
-export function getPoolUnitsAtLocation({
-  quantity,
-  placements,
-  locationId,
-}: {
-  quantity: number | null;
-  placements: AssetPlacement[];
-  locationId: string;
-}): number {
-  if (quantity === null) {
-    return placements
-      .filter((row) => row.locationId === locationId)
-      .reduce((sum, row) => sum + (row.quantity ?? 0), 0);
-  }
-  return getUnitsAtLocation({ stock: quantity, placements, locationId });
 }
 
 /** One placement row of an asset, as a location page loads it. */
@@ -122,11 +95,11 @@ type PlacementRow = {
  *
  * The parts are what is recorded, so they can add up to more than `total`: a
  * kit's units may be among the hand-placed ones, and `total` counts those
- * once (see {@link getPoolUnitsAtLocation}). `countsSharedUnitsOnce` says
+ * once (see {@link getUnitsAtLocation}). `countsSharedUnitsOnce` says
  * when that happened, so the reader of the breakdown can be told why.
  *
  * @param args.unitsAtLocation - The asset's units here, from
- *   {@link getPoolUnitsAtLocation} over its rows at every location
+ *   {@link getUnitsAtLocation} over its rows at every location
  * @param args.assetLocations - The asset's placement rows; rows at other
  *   locations are ignored
  * @param args.locationId - The location being viewed

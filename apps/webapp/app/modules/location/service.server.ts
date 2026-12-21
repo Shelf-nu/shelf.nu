@@ -74,7 +74,7 @@ import {
 import {
   formatLocationLink,
   buildKitListMarkup,
-  getPoolUnitsAtLocation,
+  getUnitsAtLocation,
   LOCATION_SORTING_OPTIONS,
 } from "./utils";
 import {
@@ -786,11 +786,21 @@ export async function getLocations(params: {
  *
  * Each asset is valued at the units it has HERE, not its whole stock: a pool
  * of 14 with 10 here and 4 elsewhere is worth 10 units at this location.
- * An INDIVIDUAL asset has one row and counts as 1. A quantity-tracked pool's
- * units here follow `getPoolUnitsAtLocation` (`./utils`), which counts the
- * units a hand placement and a kit slice share once; that rule reads the
- * pool's rows at every location, so pools are valued from their rows and not
- * in SQL.
+ *
+ * Units here follow `getUnitsAtLocation` (`./utils`), written in SQL so the
+ * value stays one aggregate query however many assets the location holds.
+ * Keep the two in step; `test/db/location-valuation.db.test.ts` compares
+ * them on a real database. The rule, per asset:
+ *
+ * - `placed`: its hand-placed and kit units at each of its locations.
+ * - The units both kinds claim are `claimed - Asset.quantity`, when positive.
+ *   They are handed out over the asset's locations in location id order
+ *   (`COLLATE "C"`, the order JavaScript compares ids in), each location
+ *   taking at most the smaller of its hand-placed and kit units. The window
+ *   sum `shareable_before` is what earlier locations could take.
+ * - Units here are the rows here minus the shared units this location took,
+ *   never more than the stock. An asset with no stock recorded has its rows
+ *   here added up as they are (1 for an INDIVIDUAL asset).
  *
  * @param locationId - The location to value
  * @param organizationId - The workspace that owns the location; rows outside it are ignored
@@ -803,65 +813,72 @@ export async function getLocationTotalValuation({
   locationId: Location["id"];
   organizationId: Location["organizationId"];
 }) {
+  // Prisma's `aggregate({_sum})` cannot multiply across the join, hence
+  // `$queryRaw`. Column is `value` (Asset.valuation is `@map("value")`).
+  // No `::bigint` cast, it truncates floats.
   // Archived assets are out of service, so they add nothing to the value
   // stored here, matching the dashboard and the inventory reports.
-  const [rows, pools] = await Promise.all([
-    // Prisma's `aggregate({_sum})` cannot sum across the join, hence
-    // `$queryRaw`. Column is `value` (Asset.valuation is `@map("value")`).
-    // No `::bigint` cast, it truncates floats.
-    db.$queryRaw<{ total: number | null }[]>(
-      Prisma.sql`
-        SELECT COALESCE(SUM(COALESCE(a.value, 0)), 0) AS total
-        FROM "Asset" a
-        WHERE a."organizationId" = ${organizationId}
-        AND a."archivedAt" IS NULL
-        AND a."type" = 'INDIVIDUAL'
-        AND EXISTS (
-          SELECT 1 FROM "AssetLocation" al
-          WHERE al."assetId" = a.id
-          AND al."locationId" = ${locationId}
-          AND al."organizationId" = ${organizationId}
+  const rows = await db.$queryRaw<{ total: number | null }[]>(
+    Prisma.sql`
+      WITH placed AS (
+        SELECT
+          al."assetId",
+          al."locationId",
+          COALESCE(SUM(al."quantity") FILTER (WHERE al."assetKitId" IS NULL), 0) AS manual,
+          COALESCE(SUM(al."quantity") FILTER (WHERE al."assetKitId" IS NOT NULL), 0) AS kit
+        FROM "AssetLocation" al
+        WHERE al."organizationId" = ${organizationId}
+        AND al."assetId" IN (
+          SELECT here."assetId"
+          FROM "AssetLocation" here
+          WHERE here."locationId" = ${locationId}
+          AND here."organizationId" = ${organizationId}
         )
-      `
-    ),
-    db.asset.findMany({
-      where: {
-        organizationId,
-        archivedAt: null,
-        type: AssetType.QUANTITY_TRACKED,
-        valuation: { not: null },
-        assetLocations: { some: { locationId } },
-      },
-      select: {
-        valuation: true,
-        quantity: true,
-        assetLocations: {
-          select: { locationId: true, quantity: true, assetKitId: true },
-        },
-      },
-    }),
-  ]);
-
-  const poolValue = pools.reduce(
-    (sum, pool) =>
-      sum +
-      (pool.valuation ?? 0) *
-        getPoolUnitsAtLocation({
-          quantity: pool.quantity,
-          placements: pool.assetLocations,
-          locationId,
-        }),
-    0
+        GROUP BY al."assetId", al."locationId"
+      ),
+      shared AS (
+        SELECT
+          placed."assetId",
+          placed."locationId",
+          placed.manual,
+          placed.kit,
+          SUM(placed.manual + placed.kit) OVER (
+            PARTITION BY placed."assetId"
+          ) AS claimed,
+          COALESCE(SUM(LEAST(placed.manual, placed.kit)) OVER (
+            PARTITION BY placed."assetId"
+            ORDER BY placed."locationId" COLLATE "C"
+            ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+          ), 0) AS shareable_before
+        FROM placed
+      )
+      SELECT COALESCE(SUM(
+        COALESCE(a.value, 0) * CASE
+          WHEN a.quantity IS NULL THEN shared.manual + shared.kit
+          ELSE LEAST(
+            a.quantity,
+            shared.manual + shared.kit - LEAST(
+              LEAST(shared.manual, shared.kit),
+              GREATEST(shared.claimed - a.quantity - shared.shareable_before, 0)
+            )
+          )
+        END
+      ), 0) AS total
+      FROM shared
+      JOIN "Asset" a ON a.id = shared."assetId"
+      WHERE shared."locationId" = ${locationId}
+      AND a."archivedAt" IS NULL
+    `
   );
 
-  return Number(rows[0]?.total ?? 0) + poolValue;
+  return Number(rows[0]?.total ?? 0);
 }
 
 /**
  * Units each quantity-tracked pool holds at one location, for the "N units
  * at this location" a location's asset list prints.
  *
- * The count follows `getPoolUnitsAtLocation` (`./utils`), which needs each
+ * The count follows `getUnitsAtLocation` (`./utils`), which needs each
  * pool's rows at every location, so they are read here in one query and the
  * list keeps loading only the rows at its own location.
  *
@@ -900,8 +917,8 @@ export async function getPoolUnitsAtLocationByAsset({
     return new Map(
       pools.map((pool) => [
         pool.id,
-        getPoolUnitsAtLocation({
-          quantity: pool.quantity,
+        getUnitsAtLocation({
+          stock: pool.quantity,
           placements: rowsByAssetId.get(pool.id) ?? [],
           locationId,
         }),
