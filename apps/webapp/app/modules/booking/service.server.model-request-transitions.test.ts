@@ -635,6 +635,39 @@ describe("checkoutBooking", () => {
     );
   });
 
+  it("sends nothing out when a reserved booking's open units do not fit the time before its start", async () => {
+    expect.assertions(3);
+    // @ts-expect-error mocked
+    db.booking.findUniqueOrThrow.mockResolvedValue(
+      bookingRow(BookingStatus.RESERVED)
+    );
+    // @ts-expect-error mocked
+    db.$queryRaw.mockResolvedValue([
+      { status: BookingStatus.RESERVED, from, to },
+    ]);
+    const tx = openTx();
+    tx.booking.update.mockResolvedValue({ id: BOOKING_ID });
+    vitest.mocked(assertOutstandingModelRequestsFit).mockRejectedValue(
+      new ShelfError({
+        cause: null,
+        label: "Booking",
+        status: 400,
+        shouldBeCaptured: false,
+        message:
+          "Cannot check out booking. Some model reservations no longer fit",
+      })
+    );
+
+    await expect(
+      checkoutBooking({
+        ...checkoutParams,
+        intentChoice: CheckoutIntentEnum["with-adjusted-date"],
+      })
+    ).rejects.toThrow("Some model reservations no longer fit");
+    expect(tx.booking.update).not.toHaveBeenCalled();
+    expect(tx.asset.updateMany).not.toHaveBeenCalled();
+  });
+
   it("sends nothing out when a draft's reservation no longer fits", async () => {
     expect.assertions(3);
     const tx = openTx();

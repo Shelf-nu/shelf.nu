@@ -707,19 +707,45 @@ type GetAssetModelAvailabilitiesArgs = Omit<
  * @returns One {@link AssetModelAvailability} per distinct id asked for
  * @throws {ShelfError} When any of the reads fails
  */
-export async function getAssetModelAvailabilities({
+export async function getAssetModelAvailabilities(
+  args: GetAssetModelAvailabilitiesArgs
+): Promise<Map<string, AssetModelAvailability>> {
+  return (await readModelPools(args)).availabilities;
+}
+
+/** What {@link readModelPools} reads for a set of models. */
+type ModelPools = {
+  /** One entry per distinct model asked for. */
+  availabilities: Map<string, AssetModelAvailability>;
+  /**
+   * Per model, what each OTHER booking overlapping the window takes from the
+   * pool. A model nobody else touches has no entry.
+   */
+  claimsByModel: Map<string, ModelPoolClaim[]>;
+};
+
+/**
+ * The reads behind {@link getAssetModelAvailabilities}, with the other
+ * bookings' claims the availability was measured from.
+ *
+ * {@link measureModelPoolFits} needs the claims themselves: a unit the
+ * measured booking names can be the very unit another claim names (two
+ * bookings holding it back to back), and only the claims say so.
+ *
+ * @throws {ShelfError} When any of the reads fails
+ */
+async function readModelPools({
   assetModelIds,
   organizationId,
   bookingId,
   from,
   to,
   db: dbClient,
-}: GetAssetModelAvailabilitiesArgs): Promise<
-  Map<string, AssetModelAvailability>
-> {
+}: GetAssetModelAvailabilitiesArgs): Promise<ModelPools> {
   const ids = [...new Set(assetModelIds)];
   const availabilities = new Map<string, AssetModelAvailability>();
-  if (ids.length === 0) return availabilities;
+  const claimsByModel = new Map<string, ModelPoolClaim[]>();
+  if (ids.length === 0) return { availabilities, claimsByModel };
 
   const client = dbClient ?? db;
 
@@ -818,12 +844,15 @@ export async function getAssetModelAvailabilities({
     // model (a unit holding both a standalone and a kit row counts once) plus
     // what it is still owed of it.
     type MutableClaim = Omit<ModelPoolClaim, "named"> & { named: Set<string> };
-    const claimsByModel = new Map<string, Map<string, MutableClaim>>();
+    const claimsByModelAndBooking = new Map<
+      string,
+      Map<string, MutableClaim>
+    >();
     const claimFor = (assetModelId: string, booking: PoolBookingRow) => {
-      let byBooking = claimsByModel.get(assetModelId);
+      let byBooking = claimsByModelAndBooking.get(assetModelId);
       if (!byBooking) {
         byBooking = new Map();
-        claimsByModel.set(assetModelId, byBooking);
+        claimsByModelAndBooking.set(assetModelId, byBooking);
       }
       let claim = byBooking.get(booking.id);
       if (!claim) {
@@ -859,10 +888,11 @@ export async function getAssetModelAvailabilities({
     for (const assetModelId of ids) {
       const total = totalByModel.get(assetModelId) ?? 0;
       const inCustody = inCustodyByModel.get(assetModelId) ?? 0;
-      const peak = measureModelPoolPeak(
-        [...(claimsByModel.get(assetModelId)?.values() ?? [])],
-        { from, to }
-      );
+      const claims = [
+        ...(claimsByModelAndBooking.get(assetModelId)?.values() ?? []),
+      ];
+      if (claims.length > 0) claimsByModel.set(assetModelId, claims);
+      const peak = measureModelPoolPeak(claims, { from, to });
       const reservedConcrete = peak.named;
       const reservedViaRequest = peak.requested;
       const reserved = reservedConcrete + reservedViaRequest;
@@ -876,7 +906,7 @@ export async function getAssetModelAvailabilities({
         peak: { at: peak.at, requestedBy: peak.requestedBy },
       });
     }
-    return availabilities;
+    return { availabilities, claimsByModel };
   } catch (cause) {
     throw new ShelfError({
       cause,
@@ -1226,6 +1256,8 @@ type OwnNamedUnits = {
   unitIds: Set<string>;
   /** How many of those units a custodian is holding. */
   inCustody: number;
+  /** Those units: the subset of `unitIds` a custodian is holding. */
+  inCustodyUnitIds: Set<string>;
   /**
    * The units the booking holds that are out of service. They are not part of
    * the pool, so they are charged to neither side of a pool comparison.
@@ -1293,13 +1325,17 @@ export async function readOwnNamedUnits({
     const entry = byModel.get(row.assetModelId) ?? {
       unitIds: new Set<string>(),
       inCustody: 0,
+      inCustodyUnitIds: new Set<string>(),
       outOfServiceUnitIds: new Set<string>(),
     };
     if (isOutOfService(row)) {
       entry.outOfServiceUnitIds.add(row.id);
     } else if (!entry.unitIds.has(row.id)) {
       entry.unitIds.add(row.id);
-      if (row.custody.length > 0) entry.inCustody += 1;
+      if (row.custody.length > 0) {
+        entry.inCustody += 1;
+        entry.inCustodyUnitIds.add(row.id);
+      }
     }
     byModel.set(row.assetModelId, entry);
   }
@@ -1754,7 +1790,7 @@ export async function measureModelPoolFits({
   const assetModelIds = [...outstandingByModel.keys()];
   if (assetModelIds.length === 0) return fits;
 
-  const availabilities = await getAssetModelAvailabilities({
+  const { availabilities, claimsByModel } = await readModelPools({
     assetModelIds,
     organizationId,
     bookingId,
@@ -1774,13 +1810,42 @@ export async function measureModelPoolFits({
     // The batch returns an entry for every id it is asked about.
     const availability = availabilities.get(assetModelId)!;
     const held = heldByModel.get(assetModelId);
-    const namedNotInCustody =
-      (held?.unitIds.size ?? 0) - (held?.inCustody ?? 0);
+    const ownUnits = new Set(
+      [...(held?.unitIds ?? [])].filter(
+        (unitId) => !held?.inCustodyUnitIds.has(unitId)
+      )
+    );
+    /**
+     * The booking's claim is swept with everyone else's, so a unit it names
+     * that another claim also names in the window counts once. That happens
+     * when a window grows over a neighbour's: two bookings holding one unit
+     * back to back share it for the time they now overlap, and that unit is
+     * one unit of demand on the pool, not two. Whether the booking may hold
+     * the unit over that time is the per-asset conflict rule's question.
+     * When no unit is shared this is the booking's footprint on top of the
+     * others' peak, the same as comparing it with `availability.available`.
+     */
+    const peak = measureModelPoolPeak(
+      [
+        ...(claimsByModel.get(assetModelId) ?? []),
+        {
+          bookingId,
+          bookingName: "",
+          from: null,
+          to: null,
+          named: ownUnits,
+          outstanding,
+        },
+      ],
+      { from, to }
+    );
     fits.set(assetModelId, {
       availability,
-      namedNotInCustody,
+      namedNotInCustody: ownUnits.size,
       outstanding,
-      fits: namedNotInCustody + outstanding <= availability.available,
+      fits:
+        peak.named + peak.requested <=
+        availability.total - availability.inCustody,
     });
   }
   return fits;

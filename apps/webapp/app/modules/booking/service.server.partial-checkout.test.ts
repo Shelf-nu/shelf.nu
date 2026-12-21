@@ -19,6 +19,11 @@ import {
   getAssetAvailabilityBatch,
 } from "~/modules/asset/availability.server";
 import { lockAndAssertBookingStartIsInService } from "~/modules/booking/out-of-service-guard.server";
+import type * as ModelRequestService from "~/modules/booking-model-request/service.server";
+import {
+  assertOutstandingModelRequestsFit,
+  lockModelsForOutstandingRequests,
+} from "~/modules/booking-model-request/service.server";
 import {
   createSystemBookingNote,
   createSystemBookingNotes,
@@ -340,6 +345,25 @@ vitest.mock("~/modules/booking/out-of-service-guard.server", async () => ({
     }
   ),
 }));
+
+// why: the model-reservation guard and its lock are observed, not replaced:
+// both run for real against the db fake (which holds no open request, so the
+// guard passes), and the cases that need a refusal stage one.
+vitest.mock(
+  "~/modules/booking-model-request/service.server",
+  async (importOriginal) => {
+    const actual = await importOriginal<typeof ModelRequestService>();
+    return {
+      ...actual,
+      assertOutstandingModelRequestsFit: vitest.fn(
+        actual.assertOutstandingModelRequestsFit
+      ),
+      lockModelsForOutstandingRequests: vitest.fn(
+        actual.lockModelsForOutstandingRequests
+      ),
+    };
+  }
+);
 
 // why: lockAssetForQuantityUpdate uses $queryRaw (FOR UPDATE), which the
 // per-model db mock cannot express. Stub it to return a minimal Asset row
@@ -1013,54 +1037,80 @@ describe("partialCheckoutBooking", () => {
     );
   });
 
-  it("does not measure open model requests on a first scan that keeps the reserved start", async () => {
-    expect.assertions(1);
-    const openRequests = db.bookingModelRequest.findMany as ReturnType<
-      typeof vitest.fn
-    >;
-    (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
-      lockedBookingRow(BookingStatus.RESERVED),
-    ]);
-    (
-      db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
-    ).mockResolvedValue(reservedBooking);
-    openRequests.mockClear();
+  describe("open model requests on an early first scan", () => {
+    const guard = assertOutstandingModelRequestsFit as unknown as Mock;
+    const lockModels = lockModelsForOutstandingRequests as unknown as Mock;
 
-    // The booking claims no time it was not already measured over.
-    await partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] });
-
-    expect(openRequests).not.toHaveBeenCalled();
-  });
-
-  it("reads the booking's open model requests on an adjusted early first scan, to measure them", async () => {
-    expect.assertions(1);
-    const openRequests = db.bookingModelRequest.findMany as ReturnType<
-      typeof vitest.fn
-    >;
-    (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
-      lockedBookingRow(BookingStatus.RESERVED),
-    ]);
-    (
-      db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
-    ).mockResolvedValue(reservedBooking);
-    openRequests.mockClear();
-
-    // Moving the start to now claims the time before it, where the units
-    // still owed by model have never been measured.
-    await partialCheckoutBooking({
-      ...baseParams,
-      assetIds: ["asset-1"],
-      intentChoice: CheckoutIntentEnum["with-adjusted-date"],
+    beforeEach(() => {
+      guard.mockClear();
+      lockModels.mockClear();
+      (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
+        lockedBookingRow(BookingStatus.RESERVED),
+      ]);
+      // reservedBooking.from is in the future, so this is an early checkout.
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue(reservedBooking);
     });
 
-    expect(openRequests).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          bookingId: reservedBooking.id,
-          fulfilledAt: null,
-        }),
-      })
-    );
+    it("measures nothing when the first scan keeps the reserved start", async () => {
+      expect.assertions(2);
+
+      // The booking claims no time it was not already measured over.
+      await partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] });
+
+      expect(guard).not.toHaveBeenCalled();
+      expect(lockModels).not.toHaveBeenCalled();
+    });
+
+    it("measures them from now to the reserved start when the scan moves the start", async () => {
+      expect.assertions(4);
+      const before = Date.now();
+
+      await partialCheckoutBooking({
+        ...baseParams,
+        assetIds: ["asset-1"],
+        intentChoice: CheckoutIntentEnum["with-adjusted-date"],
+      });
+
+      // Only the time the booking newly claims: the reserved window was
+      // measured when the booking was reserved.
+      expect(guard).toHaveBeenCalledTimes(1);
+      const [args] = guard.mock.calls[0];
+      expect(Math.abs(args.from.getTime() - before)).toBeLessThan(
+        5 * 60 * 1000
+      );
+      expect(args.to).toEqual(reservedBooking.from);
+      // The models are locked before their pools are read.
+      expect(lockModels.mock.invocationCallOrder[0]).toBeLessThan(
+        guard.mock.invocationCallOrder[0]
+      );
+    });
+
+    it("sends nothing out when they do not fit the time before the start", async () => {
+      expect.assertions(2);
+      guard.mockRejectedValueOnce(
+        new ShelfError({
+          cause: null,
+          label: "Booking",
+          status: 400,
+          shouldBeCaptured: false,
+          message:
+            "Cannot check out booking. Some model reservations no longer fit",
+        })
+      );
+      (db.booking.update as ReturnType<typeof vitest.fn>).mockClear();
+
+      await expect(
+        partialCheckoutBooking({
+          ...baseParams,
+          assetIds: ["asset-1"],
+          intentChoice: CheckoutIntentEnum["with-adjusted-date"],
+        })
+      ).rejects.toThrow("Some model reservations no longer fit");
+
+      expect(db.booking.update).not.toHaveBeenCalled();
+    });
   });
 
   describe("first scan of an expired reservation", () => {
