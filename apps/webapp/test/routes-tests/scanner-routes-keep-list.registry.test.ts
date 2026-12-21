@@ -251,8 +251,12 @@ it("the audit scanner says when a removal was refused", () => {
     "utf8"
   );
   expect(drawer).toMatch(/refusedRemovalMessage\(removeAnswer\)/);
-  // Completing waits for a reload: the list may be out of date.
-  expect(drawer).toMatch(/removeRefusal !== null \|\|/);
+  // Completing waits for a reload: the list may be out of date. The refusal
+  // feeds the reason that holds Complete Audit (see
+  // `completeAuditDisabledReason` in audit-count-flow.test.ts).
+  expect(drawer).toMatch(/completeAuditDisabledReason\(\{\s*removeRefusal,/);
+  expect(drawer).toMatch(/waitReason !== null;/);
+  expect(drawer).toMatch(/disabledReason=\{waitReason\}/);
   // Shown only on the audit whose removal was refused, read once, and
   // cleared when the audit changes.
   expect(drawer).toMatch(

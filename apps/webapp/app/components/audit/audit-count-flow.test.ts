@@ -14,6 +14,7 @@ import { describe, expect, it } from "vitest";
 import type { AuditCount, ScanListItems } from "~/atoms/qr-scanner";
 import {
   cancelDiscardsScan,
+  completeAuditDisabledReason,
   countExpectation,
   countScansToSave,
   hasUnsavedCounts,
@@ -215,5 +216,48 @@ describe("countExpectation", () => {
     expect(countExpectation({ isExpected: false, expectedQuantity: 50 })).toBe(
       "unlisted"
     );
+  });
+});
+
+describe("completeAuditDisabledReason", () => {
+  const idle = {
+    removeRefusal: null,
+    pendingScanCount: 0,
+    isRemovingScan: false,
+    hasUnsavedCount: false,
+  };
+
+  it("holds nothing when nothing is on its way", () => {
+    expect(completeAuditDisabledReason(idle)).toBeNull();
+  });
+
+  it("names a refused removal first: it needs a reload, not a wait", () => {
+    expect(
+      completeAuditDisabledReason({
+        ...idle,
+        removeRefusal: "This audit is no longer live.",
+        pendingScanCount: 2,
+      })
+    ).toBe(
+      "The server refused to remove a scan: This audit is no longer live. Reload to see the audit as it is before you complete it."
+    );
+  });
+
+  it("says how many scans are still saving", () => {
+    expect(completeAuditDisabledReason({ ...idle, pendingScanCount: 1 })).toBe(
+      "Saving 1 scan. You can complete the audit once it is saved."
+    );
+    expect(completeAuditDisabledReason({ ...idle, pendingScanCount: 3 })).toBe(
+      "Saving 3 scans. You can complete the audit once they are saved."
+    );
+  });
+
+  it("waits for a removal or a count in flight", () => {
+    expect(completeAuditDisabledReason({ ...idle, isRemovingScan: true })).toBe(
+      "Removing a scan. You can complete the audit once it is removed."
+    );
+    expect(
+      completeAuditDisabledReason({ ...idle, hasUnsavedCount: true })
+    ).toBe("Saving a count. You can complete the audit once it is saved.");
   });
 });
