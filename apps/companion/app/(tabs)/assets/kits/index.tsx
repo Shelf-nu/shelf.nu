@@ -38,7 +38,13 @@ import { KitStatusBadge } from "@/components/asset-status-badge";
 import { kitOutOfServiceAssets } from "@/lib/out-of-service";
 import { assetChangeVersion } from "@/lib/asset-refresh";
 import { listErrorView } from "@/lib/asset-list-refresh";
-import { kitsFocusReloadPages } from "@/lib/kit-list-refresh";
+import {
+  FIRST_KIT_PAGE_CURSOR,
+  kitsFocusReloadPages,
+  mayLoadMoreKits,
+  mergeKitPages,
+  type KitListLoadMode,
+} from "@/lib/kit-list-refresh";
 import { createLatestRequest } from "@/lib/latest-request";
 import { InventorySegment } from "@/components/kits/inventory-segment";
 
@@ -81,8 +87,13 @@ export default function KitsListScreen() {
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [activeFilter, setActiveFilter] = useState(0);
-  const nextPageRef = useRef(2);
-  const hasMoreRef = useRef(true);
+  const nextPageRef = useRef(FIRST_KIT_PAGE_CURSOR.nextPage);
+  const hasMoreRef = useRef(FIRST_KIT_PAGE_CURSOR.hasMore);
+  // The rows on screen, for merging a load-more into them.
+  const kitsRef = useRef<KitListItem[]>([]);
+  // Set when a next page fails, cleared when the operator drags the list,
+  // taps Retry or a load succeeds (see `mayLoadMoreKits`).
+  const moreFailedRef = useRef(false);
   // Re-entrancy guard for pagination. A ref (not the isLoadingMore state) so
   // the check is always current inside fetchKits without putting the value in
   // the callback's deps (which would re-create it mid-pagination).
@@ -117,26 +128,40 @@ export default function KitsListScreen() {
    *   keeps its depth.
    * - `more`: the next page, appended.
    *
-   * A failure leaves the rows of a refresh, quiet reload or load-more on
-   * screen; `listErrorView` then shows the error above them.
+   * `mergeKitPages` decides the rows, error and cursor. A failure leaves the
+   * rows of a refresh, quiet reload or load-more on screen, and
+   * `listErrorView` shows the error above them; a failed `initial` load also
+   * resets the cursor to one page. After a failed load-more the next page
+   * waits until the operator drags the list or taps Retry (`mayLoadMoreKits`).
    */
   const fetchKits = useCallback(
-    async (mode: "initial" | "refresh" | "quiet" | "more", pageCount = 1) => {
+    async (mode: KitListLoadMode, pageCount = 1) => {
       if (!currentOrg) return;
-      if (mode === "initial") setIsLoading(true);
-      if (mode === "refresh") setIsRefreshing(true);
       if (mode === "more") {
-        if (!hasMoreRef.current || isLoadingMoreRef.current) return;
-        // A page fetched while a reload is on its way would belong to the
-        // rows being replaced.
-        if (latestRequest.isResetPending()) return;
+        if (
+          !mayLoadMoreKits({
+            hasMore: hasMoreRef.current,
+            loadingMore: isLoadingMoreRef.current,
+            // A page fetched while a reload is on its way would belong to
+            // the rows being replaced.
+            resetPending: latestRequest.isResetPending(),
+            failedSinceDrag: moreFailedRef.current,
+          })
+        ) {
+          return;
+        }
         isLoadingMoreRef.current = true;
         setIsLoadingMore(true);
       }
+      if (mode === "initial") setIsLoading(true);
+      if (mode === "refresh") setIsRefreshing(true);
       const signal =
         mode === "more" ? latestRequest.begin() : latestRequest.beginReset();
       if (mode === "initial") queryLoadPending.current = true;
-      setError(null);
+      // A load-more keeps the banner of a failed page up until a load
+      // succeeds; clearing it here would change the content height and fire
+      // the end-reached callback again.
+      if (mode !== "more") setError(null);
 
       const pages =
         mode === "more"
@@ -166,11 +191,19 @@ export default function KitsListScreen() {
       // Any page-1 load that answers loads the current query, so a pull that
       // replaced the query load ends the wait too.
       if (mode !== "more" && !signal.aborted) queryLoadPending.current = false;
+
+      const outcome = mergeKitPages({
+        mode,
+        answers,
+        aborted: signal.aborted,
+        previous: kitsRef.current,
+        cursor: {
+          nextPage: nextPageRef.current,
+          hasMore: hasMoreRef.current,
+        },
+      });
       // Abandoned for a newer load: that load owns the rows and the spinners.
-      if (
-        signal.aborted ||
-        answers.some((answer) => !answer.data && !answer.error)
-      ) {
+      if (outcome.kind === "aborted") {
         if (mode === "more") {
           isLoadingMoreRef.current = false;
           setIsLoadingMore(false);
@@ -178,28 +211,14 @@ export default function KitsListScreen() {
         return;
       }
 
-      const failed = answers.find((answer) => answer.error || !answer.data);
-      if (failed) {
-        setError(failed.error || "Failed to load kits");
-        if (mode === "initial") setKits([]);
-      } else {
-        // Rows can shift between pages while they load; keep the first.
-        const seen = new Set<string>();
-        const loaded: KitListItem[] = [];
-        for (const kit of answers.flatMap(
-          (answer) => answer.data?.kits ?? []
-        )) {
-          if (seen.has(kit.id)) continue;
-          seen.add(kit.id);
-          loaded.push(kit);
-        }
-        setError(null);
-        setKits((prev) => (mode === "more" ? [...prev, ...loaded] : loaded));
-        const last = answers[answers.length - 1].data!;
-        hasMoreRef.current = last.page < last.totalPages;
-        nextPageRef.current = last.page + 1;
-        if (mode !== "more") seenAssetVersion.current = assetVersion;
-      }
+      kitsRef.current = outcome.rows;
+      setKits(outcome.rows);
+      setError(outcome.error);
+      nextPageRef.current = outcome.cursor.nextPage;
+      hasMoreRef.current = outcome.cursor.hasMore;
+      if (outcome.error === null) moreFailedRef.current = false;
+      else if (mode === "more") moreFailedRef.current = true;
+      if (outcome.fresh) seenAssetVersion.current = assetVersion;
 
       setIsLoading(false);
       setIsRefreshing(false);
@@ -208,6 +227,19 @@ export default function KitsListScreen() {
     },
     [currentOrg, debouncedSearch, activeFilter, latestRequest]
   );
+
+  /**
+   * Retries after a failure: the next page when a load-more failed with rows
+   * on screen, page 1 otherwise.
+   */
+  const retry = useCallback(() => {
+    if (moreFailedRef.current) {
+      moreFailedRef.current = false;
+      void fetchKits("more");
+    } else {
+      void fetchKits("refresh");
+    }
+  }, [fetchKits]);
 
   // Initial load + reload on search/filter change
   useEffect(() => {
@@ -400,6 +432,10 @@ export default function KitsListScreen() {
           windowSize={5}
           initialNumToRender={10}
           onEndReached={() => fetchKits("more")}
+          // A drag is the operator asking again after a failed page.
+          onScrollBeginDrag={() => {
+            moreFailedRef.current = false;
+          }}
           onEndReachedThreshold={0.5}
           refreshControl={
             <RefreshControl
@@ -422,7 +458,7 @@ export default function KitsListScreen() {
                 />
                 <Text style={styles.errorBannerText}>{error}</Text>
                 <TouchableOpacity
-                  onPress={() => fetchKits("refresh")}
+                  onPress={retry}
                   hitSlop={hitSlop.md}
                   accessibilityLabel="Retry loading kits"
                   accessibilityRole="button"
