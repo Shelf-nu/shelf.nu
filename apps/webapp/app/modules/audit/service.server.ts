@@ -1873,7 +1873,19 @@ export async function recordAuditScan(
       async (tx) => {
         // Session row first, as every audit write takes it (see
         // lockAuditSession).
-        await lockAuditSession(tx, { auditSessionId, organizationId });
+        const lockedStatus = await lockAuditSession(tx, {
+          auditSessionId,
+          organizationId,
+        });
+        // The status checked before this transaction can predate an archive
+        // that committed since, so archived audits are refused again on the
+        // locked row. Completed audits still take scans.
+        if (lockedStatus) {
+          assertAuditNotArchived(lockedStatus, {
+            auditSessionId,
+            organizationId,
+          });
+        }
 
         // Activate a PENDING audit on its first scan.
         //
@@ -2995,6 +3007,8 @@ export async function getAuditScans({
  * @param tx - the caller's transaction, which holds the lock until it ends
  * @param auditSessionId - the audit to lock
  * @param organizationId - its organization; another one's audit locks nothing
+ * @returns the audit's status as committed when the lock was granted, or null
+ *   when no audit matched
  */
 async function lockAuditSession(
   tx: Omit<ExtendedPrismaClient, ITXClientDenyList>,
@@ -3002,12 +3016,13 @@ async function lockAuditSession(
     auditSessionId,
     organizationId,
   }: { auditSessionId: string; organizationId: string }
-): Promise<void> {
-  await tx.$queryRaw`
-    SELECT id FROM "AuditSession"
+): Promise<AuditStatus | null> {
+  const rows = await tx.$queryRaw<{ status: AuditStatus }[]>`
+    SELECT id, status FROM "AuditSession"
     WHERE id = ${auditSessionId} AND "organizationId" = ${organizationId}
     FOR NO KEY UPDATE
   `;
+  return rows?.[0]?.status ?? null;
 }
 
 /**

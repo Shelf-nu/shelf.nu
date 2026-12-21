@@ -3310,6 +3310,29 @@ describe("audit service", () => {
       });
     });
 
+    it("refuses the scan when the audit was archived before the lock was granted", async () => {
+      mockDb.asset.findUnique.mockResolvedValue({
+        id: "asset-1",
+        title: "Valid camera",
+        organizationId: "org-1",
+      });
+      // The pre-transaction read saw ACTIVE (beforeEach); the session row lock
+      // returns the status committed since, ARCHIVED.
+      mockDb.$queryRaw.mockImplementation((strings: TemplateStringsArray) =>
+        Promise.resolve(
+          strings.join("").includes('FROM "AuditSession"')
+            ? [{ id: "audit-1", status: AuditStatus.ARCHIVED }]
+            : []
+        )
+      );
+
+      await expect(recordAuditScan(scanInput)).rejects.toMatchObject({
+        message: "Archived audits are read-only.",
+      });
+      expect(mockDb.auditScan.create).not.toHaveBeenCalled();
+      expect(mockDb.auditAsset.updateMany).not.toHaveBeenCalled();
+    });
+
     it("converts a TOCTOU asset-FK violation into a non-captured 404", async () => {
       // Guard passes (asset valid at check time)...
       mockDb.asset.findUnique.mockResolvedValue({
