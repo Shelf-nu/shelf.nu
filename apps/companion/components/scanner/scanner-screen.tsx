@@ -26,12 +26,14 @@ import {
   Animated,
   ScrollView,
   Alert,
+  Keyboard,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
 import { useRouter, useIsFocused, useNavigation } from "expo-router";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { Ionicons } from "@expo/vector-icons";
+import { StatusBar } from "expo-status-bar";
 import { api, getApiBaseUrl } from "@/lib/api";
 import { BOOKING_METHOD } from "@/lib/booking-method";
 import { useDiscardGuard } from "@/hooks/use-discard-guard";
@@ -182,6 +184,17 @@ import {
 } from "@/components/scanner/hardware-scan-catcher";
 import type { HardwareScanQueue, ScanSource } from "@/lib/hardware-scanner";
 import { ScanFrame } from "@/components/scanner/scan-frame";
+import { ScannerReadyView } from "@/components/scanner/scanner-ready-view";
+import { ScannerModeBanner } from "@/components/scanner/scanner-mode-banner";
+import { useScannerMode } from "@/hooks/use-scanner-mode";
+import {
+  declineScannerModeOffer,
+  noteCameraEvent,
+  noteHardwareScan,
+  scannerViewOn,
+  setScannerMode,
+  shouldOfferScannerMode,
+} from "@/lib/scanner-mode";
 import { ScanResultCard } from "@/components/scanner/scan-result-card";
 import type { IoniconName } from "@/components/scanner/scan-result-card";
 import { ActionPills, ModeDots } from "@/components/scanner/action-pills";
@@ -330,6 +343,19 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   const { colors } = useTheme();
   const styles = useStyles();
   const [permission, requestPermission] = useCameraPermissions();
+
+  /**
+   * Scanner mode (see lib/scanner-mode.ts). In the scanner view the camera is
+   * not mounted and needs no permission; "Use camera" mounts it for one scan
+   * (`oneShotCamera`), after which the scanner view comes back.
+   */
+  const scannerMode = useScannerMode();
+  const [oneShotCamera, setOneShotCamera] = useState(false);
+  const cameraMissing = scannerMode.camera === "missing";
+  const scannerView =
+    scannerMode.loaded &&
+    scannerViewOn(scannerMode) &&
+    !(oneShotCamera && !cameraMissing);
 
   /**
    * Prime scan geolocation on scanner use: lazily requests location
@@ -823,13 +849,22 @@ function ScannerContent({ booking }: ScannerScreenProps) {
 
   // Inactivity auto-pause (shared hook)
   const { resetTimer: resetInactivityTimer } = useInactivityTimer({
-    isFocused,
+    // The scanner view has no camera to save battery on.
+    isFocused: isFocused && !scannerView,
     isPaused,
     onTimeout: onInactivityTimeout,
   });
 
   // Wire up the resetTimer ref so useScanProcessing.togglePause can call it
   resetTimerRef.current = resetInactivityTimer;
+
+  // A camera paused before the switch to the scanner view must not come back
+  // paused under "Use camera", and the paused layer must not sit over the
+  // scanner view.
+  const setIsPaused = scanProcessing.setIsPaused;
+  useEffect(() => {
+    if (scannerView) setIsPaused(false);
+  }, [scannerView, setIsPaused]);
 
   const dismissResult = useCallback(() => {
     dismissResultBase();
@@ -2569,9 +2604,17 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       // The label left the view and came back: a new scan, so the cooldown's
       // same-code memory must not drop it.
       if (lastScanRef.current === event.data) lastScanRef.current = "";
+      // "Use camera" is for one scan: the scanner view comes back.
+      if (oneShotCamera) setOneShotCamera(false);
       return handleBarCodeScanned(event);
     },
-    [cameraPresence, cameraHeld, handleBarCodeScanned, lastScanRef]
+    [
+      cameraPresence,
+      cameraHeld,
+      handleBarCodeScanned,
+      lastScanRef,
+      oneShotCamera,
+    ]
   );
   // Frames are never dropped before handleCameraFrame: it decides itself, so
   // the presence memory sees every one.
@@ -2585,6 +2628,12 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   useEffect(() => {
     sendingRef.current = isSubmitting || isBookingSubmitting;
   }, [isSubmitting, isBookingSubmitting]);
+
+  /** The scanner view, for callbacks that must not change identity with it. */
+  const scannerViewRef = useRef(scannerView);
+  useLayoutEffect(() => {
+    scannerViewRef.current = scannerView;
+  }, [scannerView]);
 
   /** Whether a hardware scan may start now (see useHardwareScanQueue). */
   const canTakeHardwareScan = useCallback(
@@ -2608,6 +2657,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       // mid-lookup and let a camera frame of the same label straight in.
       cancelCooldown();
       lastScanRef.current = "";
+      // A scanner used while the camera shows: the hint to offer scanner mode.
+      if (!scannerViewRef.current) noteHardwareScan();
       return handleBarCodeScanned({ data: code, source: "hardware" });
     },
     [handleBarCodeScanned, lastScanRef, cancelCooldown]
@@ -2635,6 +2686,33 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     canScan: canTakeHardwareScan,
     onScan: handleHardwareScan,
   });
+
+  /**
+   * Whether the hidden scan field holds focus. In the scanner view, when the
+   * screen wants scans but the field has lost focus for longer than a
+   * refocus takes, the view says "Scanner paused. Tap to resume".
+   */
+  const [catcherFocused, setCatcherFocused] = useState(true);
+  const [scannerPaused, setScannerPaused] = useState(false);
+  /** Bumped by "Tap to resume": the catcher takes focus back. */
+  const [resumeCount, setResumeCount] = useState(0);
+  const wantsScannerFocus = scannerView && hardwareScanActive;
+  useEffect(() => {
+    if (!wantsScannerFocus || catcherFocused) {
+      setScannerPaused(false);
+      return;
+    }
+    // Longer than the catcher's own refocus, so a blur it recovers from by
+    // itself never shows the message.
+    const timer = setTimeout(() => setScannerPaused(true), 800);
+    return () => clearTimeout(timer);
+  }, [wantsScannerFocus, catcherFocused]);
+
+  /** "Tap to resume": close whatever keyboard holds focus and take it back. */
+  const resumeScanner = useCallback(() => {
+    Keyboard.dismiss();
+    setResumeCount((count) => count + 1);
+  }, []);
 
   // A waiting code belongs to the workspace and action it was typed in: a
   // switch drops it instead of replaying it elsewhere.
@@ -3862,8 +3940,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   };
 
   // ── Permission states ───────────────────────────────
+  // The scanner view needs no camera, so no camera permission either.
 
-  if (!permission) {
+  if (!scannerMode.loaded || (!scannerView && !permission)) {
     return (
       <View style={styles.centered}>
         <ActivityIndicator size="large" color={colors.muted} />
@@ -3871,7 +3950,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     );
   }
 
-  if (!permission.granted) {
+  if (!scannerView && permission && !permission.granted) {
     return (
       <View style={styles.centered}>
         <Ionicons name="camera-outline" size={64} color={colors.mutedLight} />
@@ -3895,9 +3974,59 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             <Text style={styles.actionButtonText}>Open Settings</Text>
           </TouchableOpacity>
         )}
+        {oneShotCamera && (
+          <TouchableOpacity onPress={() => setOneShotCamera(false)}>
+            <Text style={styles.messageBody}>Back to scanner</Text>
+          </TouchableOpacity>
+        )}
       </View>
     );
   }
+
+  /**
+   * "Use camera": the camera for one scan. Asks for camera permission first,
+   * so a refusal keeps the scanner view instead of a permission screen.
+   */
+  const openCameraOnce = async () => {
+    if (!permission?.granted) {
+      if (permission && !permission.canAskAgain) {
+        Alert.alert(
+          "Camera access needed",
+          "Allow camera access in Settings to scan with the camera.",
+          [
+            { text: "Cancel", style: "cancel" },
+            {
+              text: "Open Settings",
+              onPress: () => void openAppSettings(CAMERA_SETTINGS_FALLBACK),
+            },
+          ]
+        );
+        return;
+      }
+      const answer = await requestPermission();
+      if (!answer.granted) return;
+    }
+    setOneShotCamera(true);
+  };
+
+  /** The camera failed to start; see cameraStateAfter in lib/scanner-mode. */
+  const handleCameraMountError = () => {
+    noteCameraEvent("mountError");
+    if (oneShotCamera) {
+      setOneShotCamera(false);
+      Alert.alert(
+        "Camera unavailable",
+        "The camera could not start. Scan with the scanner or enter the code."
+      );
+    }
+  };
+
+  /** Why the banner offers scanner mode, or null when it doesn't show. */
+  const scannerModeOffer = shouldOfferScannerMode(scannerMode)
+    ? scannerMode.handheld
+      ? ("handheld" as const)
+      : ("hardware" as const)
+    : null;
 
   // ── Camera view ──────────────────────────────────────
 
@@ -4091,36 +4220,66 @@ function ScannerContent({ booking }: ScannerScreenProps) {
             <Text style={styles.devScanToggleText}>Enter code</Text>
           </TouchableOpacity>
         ))}
-      <TouchableOpacity
-        testID="camera-pause"
-        style={[styles.controlButton, isPaused && styles.controlButtonActive]}
-        onPress={togglePause}
-        accessibilityLabel={isPaused ? "Resume camera" : "Pause camera"}
-        accessibilityRole="button"
-        activeOpacity={0.7}
-      >
-        <Ionicons name={isPaused ? "play" : "pause"} size={20} color="#fff" />
-      </TouchableOpacity>
-      <TouchableOpacity
-        testID="camera-torch"
-        style={[
-          styles.controlButton,
-          torchEnabled && styles.controlButtonActive,
-        ]}
-        onPress={toggleTorch}
-        accessibilityLabel={
-          torchEnabled ? "Turn off flashlight" : "Turn on flashlight"
-        }
-        accessibilityRole="button"
-        accessibilityState={{ selected: torchEnabled }}
-        activeOpacity={0.7}
-      >
-        <Ionicons
-          name={torchEnabled ? "flash" : "flash-outline"}
-          size={20}
-          color={torchEnabled ? "#FFD600" : "#fff"}
-        />
-      </TouchableOpacity>
+      {scannerView && !cameraMissing && (
+        <TouchableOpacity
+          testID="scanner-use-camera"
+          style={styles.devScanToggle}
+          onPress={() => void openCameraOnce()}
+          accessibilityLabel="Use camera for one scan"
+          accessibilityRole="button"
+          activeOpacity={0.7}
+        >
+          <Ionicons name="camera-outline" size={16} color="#fff" />
+          <Text style={styles.devScanToggleText}>Use camera</Text>
+        </TouchableOpacity>
+      )}
+      {oneShotCamera && !scannerView && (
+        <TouchableOpacity
+          testID="scanner-close-camera"
+          style={styles.devScanToggle}
+          onPress={() => setOneShotCamera(false)}
+          accessibilityLabel="Close camera, back to scanner"
+          accessibilityRole="button"
+          activeOpacity={0.7}
+        >
+          <Ionicons name="close" size={16} color="#fff" />
+          <Text style={styles.devScanToggleText}>Close camera</Text>
+        </TouchableOpacity>
+      )}
+      {!scannerView && (
+        <TouchableOpacity
+          testID="camera-pause"
+          style={[styles.controlButton, isPaused && styles.controlButtonActive]}
+          onPress={togglePause}
+          accessibilityLabel={isPaused ? "Resume camera" : "Pause camera"}
+          accessibilityRole="button"
+          activeOpacity={0.7}
+        >
+          <Ionicons name={isPaused ? "play" : "pause"} size={20} color="#fff" />
+        </TouchableOpacity>
+      )}
+      {!scannerView && (
+        <TouchableOpacity
+          testID="camera-torch"
+          style={[
+            styles.controlButton,
+            torchEnabled && styles.controlButtonActive,
+          ]}
+          onPress={toggleTorch}
+          accessibilityLabel={
+            torchEnabled ? "Turn off flashlight" : "Turn on flashlight"
+          }
+          accessibilityRole="button"
+          accessibilityState={{ selected: torchEnabled }}
+          activeOpacity={0.7}
+        >
+          <Ionicons
+            name={torchEnabled ? "flash" : "flash-outline"}
+            size={20}
+            color={torchEnabled ? "#FFD600" : "#fff"}
+          />
+        </TouchableOpacity>
+      )}
     </View>
   );
 
@@ -4129,12 +4288,17 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       <HardwareScanCatcher
         active={hardwareScanActive}
         onCode={hardwareScans.push}
-        // A cleared result card: take focus back for the next scan.
-        reclaimKey={scanResult === null}
+        // A cleared result card or "Tap to resume": take focus back.
+        reclaimKey={`${scanResult === null}:${resumeCount}`}
+        onFocusChange={setCatcherFocused}
         // A code typed before a workspace or action switch never runs after.
         resetKey={hardwareScanScope}
       />
-      {isFocused && !isPaused && (
+      {/* The scanner view replaces the camera: a plain dark backdrop. */}
+      {scannerView && <View style={styles.scannerBackdrop} />}
+      {/* Light status bar icons on the dark backdrop, while this tab shows. */}
+      {scannerView && isFocused && <StatusBar style="light" />}
+      {isFocused && !isPaused && !scannerView && (
         <CameraView
           style={StyleSheet.absoluteFill}
           facing="back"
@@ -4146,11 +4310,13 @@ function ScannerContent({ booking }: ScannerScreenProps) {
           // iOS capture session and switches the torch off. The gate drops
           // frames instead (see lib/camera-frame-gate.ts).
           onBarcodeScanned={handleCameraScan}
+          onCameraReady={() => noteCameraEvent("ready")}
+          onMountError={handleCameraMountError}
         />
       )}
 
       {/* Paused overlay (inspired by Scandit freeze-frame pattern) */}
-      {isPaused && (
+      {isPaused && !scannerView && (
         <TouchableOpacity
           style={styles.pausedOverlay}
           onPress={togglePause}
@@ -4262,11 +4428,19 @@ function ScannerContent({ booking }: ScannerScreenProps) {
           {...panResponder.panHandlers}
         >
           <View style={styles.overlaySection} />
-          <ScanFrame
-            scanLineAnim={scanLineAnim}
-            frameHighlight={frameHighlight}
-            showScanLine={!scanResult && !isPaused}
-          />
+          {scannerView ? (
+            <ScannerReadyView
+              size={SCAN_FRAME_SIZE}
+              paused={scannerPaused}
+              onResume={resumeScanner}
+            />
+          ) : (
+            <ScanFrame
+              scanLineAnim={scanLineAnim}
+              frameHighlight={frameHighlight}
+              showScanLine={!scanResult && !isPaused}
+            />
+          )}
           <View style={styles.overlaySection} />
         </View>
 
@@ -4383,6 +4557,30 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               {scanStatus}
             </Animated.View>
           </ScrollView>
+        </View>
+      )}
+
+      {/* One-time offer of scanner mode, under the camera controls, over the
+          top of the frame. With a drawer open the lookup and the result card
+          move up into that space, so it makes way for them then. */}
+      {scannerModeOffer && isFocused && !(scanStatus && drawerHeight > 0) && (
+        <View
+          style={[
+            styles.scannerModeBanner,
+            sideInsetStyle,
+            { top: controlsBottom + spacing.sm },
+          ]}
+          pointerEvents="box-none"
+        >
+          <ScannerModeBanner
+            reason={scannerModeOffer}
+            onSwitch={() => {
+              Haptics.selectionAsync();
+              setScannerMode(true);
+              announce("Scanner mode on. Ready to scan");
+            }}
+            onDismiss={declineScannerModeOffer}
+          />
         </View>
       )}
 
@@ -4710,6 +4908,14 @@ const useStyles = createStyles((colors) => ({
     zIndex: 10,
   },
   // Paused overlay
+  scannerBackdrop: {
+    ...StyleSheet.absoluteFill,
+    backgroundColor: "#101828",
+  },
+  scannerModeBanner: {
+    position: "absolute",
+    paddingHorizontal: spacing.lg,
+  },
   pausedOverlay: {
     ...StyleSheet.absoluteFill,
     backgroundColor: "rgba(0,0,0,0.8)",

@@ -113,6 +113,11 @@ type CatcherProps = {
    * action switch), so a code started before the switch never runs after it.
    */
   resetKey?: unknown;
+  /**
+   * Called with true when the field takes focus and false when it loses it,
+   * so the screen can say when scans won't land.
+   */
+  onFocusChange?: (focused: boolean) => void;
   /** Test id, for e2e flows. */
   testID?: string;
 };
@@ -135,13 +140,16 @@ export function HardwareScanCatcher({
   onCode,
   reclaimKey,
   resetKey,
+  onFocusChange,
   testID = "hardware-scan-catcher",
 }: CatcherProps) {
   const inputRef = useRef<TextInputInstance>(null);
   const onCodeRef = useRef(onCode);
+  const onFocusChangeRef = useRef(onFocusChange);
   useLayoutEffect(() => {
     onCodeRef.current = onCode;
-  }, [onCode]);
+    onFocusChangeRef.current = onFocusChange;
+  }, [onCode, onFocusChange]);
 
   const [collector] = useState(() =>
     createKeystrokeCollector({
@@ -245,7 +253,11 @@ export function HardwareScanCatcher({
       submitBehavior="submit"
       onSubmitEditing={collector.submit}
       onChangeText={collector.change}
-      onBlur={keeper.reclaim}
+      onFocus={() => onFocusChangeRef.current?.(true)}
+      onBlur={() => {
+        onFocusChangeRef.current?.(false);
+        keeper.reclaim();
+      }}
       autoCapitalize="none"
       autoCorrect={false}
       autoComplete="off"
