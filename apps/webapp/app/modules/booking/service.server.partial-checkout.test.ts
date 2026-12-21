@@ -1013,6 +1013,56 @@ describe("partialCheckoutBooking", () => {
     );
   });
 
+  it("does not measure open model requests on a first scan that keeps the reserved start", async () => {
+    expect.assertions(1);
+    const openRequests = db.bookingModelRequest.findMany as ReturnType<
+      typeof vitest.fn
+    >;
+    (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
+      lockedBookingRow(BookingStatus.RESERVED),
+    ]);
+    (
+      db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+    ).mockResolvedValue(reservedBooking);
+    openRequests.mockClear();
+
+    // The booking claims no time it was not already measured over.
+    await partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] });
+
+    expect(openRequests).not.toHaveBeenCalled();
+  });
+
+  it("reads the booking's open model requests on an adjusted early first scan, to measure them", async () => {
+    expect.assertions(1);
+    const openRequests = db.bookingModelRequest.findMany as ReturnType<
+      typeof vitest.fn
+    >;
+    (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
+      lockedBookingRow(BookingStatus.RESERVED),
+    ]);
+    (
+      db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+    ).mockResolvedValue(reservedBooking);
+    openRequests.mockClear();
+
+    // Moving the start to now claims the time before it, where the units
+    // still owed by model have never been measured.
+    await partialCheckoutBooking({
+      ...baseParams,
+      assetIds: ["asset-1"],
+      intentChoice: CheckoutIntentEnum["with-adjusted-date"],
+    });
+
+    expect(openRequests).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          bookingId: reservedBooking.id,
+          fulfilledAt: null,
+        }),
+      })
+    );
+  });
+
   describe("first scan of an expired reservation", () => {
     /** The reservation's 8-hour window ended three weeks ago. */
     const expiredFrom = new Date(Date.now() - 21 * 24 * 60 * 60 * 1000);

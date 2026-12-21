@@ -35,6 +35,7 @@ import { db } from "~/database/db.server";
 import {
   assertModelUnitsNotReservedElsewhere,
   assertOutstandingModelRequestsFit,
+  lockModelsForOutstandingRequests,
 } from "~/modules/booking-model-request/service.server";
 import { ShelfError } from "~/utils/error";
 
@@ -573,6 +574,65 @@ describe("checkoutBooking", () => {
     // not cause, and the units stay open on the ongoing booking either way.
     expect(assertOutstandingModelRequestsFit).not.toHaveBeenCalled();
     expect(tx.booking.update).toHaveBeenCalled();
+  });
+
+  it("measures a reserved booking checked out early over the time before its start only", async () => {
+    expect.assertions(4);
+    // @ts-expect-error mocked
+    db.booking.findUniqueOrThrow.mockResolvedValue(
+      bookingRow(BookingStatus.RESERVED)
+    );
+    // @ts-expect-error mocked
+    db.$queryRaw.mockResolvedValue([
+      { status: BookingStatus.RESERVED, from, to },
+    ]);
+    const tx = openTx();
+    tx.booking.update.mockResolvedValue({ id: BOOKING_ID });
+    const before = Date.now();
+
+    await checkoutBooking({
+      ...checkoutParams,
+      intentChoice: CheckoutIntentEnum["with-adjusted-date"],
+    });
+
+    // The reserved window was measured on the way into RESERVED. The time
+    // from now to that start is new, and another booking's reservation there
+    // competes for the units this one still owes.
+    expect(assertOutstandingModelRequestsFit).toHaveBeenCalledTimes(1);
+    const [args] = vitest.mocked(assertOutstandingModelRequestsFit).mock
+      .calls[0];
+    const measuredFrom = args.from;
+    if (!measuredFrom) throw new Error("Expected the guard to get a start");
+    expect(Math.abs(measuredFrom.getTime() - before)).toBeLessThan(
+      5 * 60 * 1000
+    );
+    expect(args.to).toEqual(from);
+    expect(firstCallOrder(assertOutstandingModelRequestsFit)).toBeLessThan(
+      firstCallOrder(tx.booking.update)
+    );
+  });
+
+  it("locks the models of a reserved booking checked out early before measuring", async () => {
+    expect.assertions(1);
+    // @ts-expect-error mocked
+    db.booking.findUniqueOrThrow.mockResolvedValue(
+      bookingRow(BookingStatus.RESERVED)
+    );
+    // @ts-expect-error mocked
+    db.$queryRaw.mockResolvedValue([
+      { status: BookingStatus.RESERVED, from, to },
+    ]);
+    const tx = openTx();
+    tx.booking.update.mockResolvedValue({ id: BOOKING_ID });
+
+    await checkoutBooking({
+      ...checkoutParams,
+      intentChoice: CheckoutIntentEnum["with-adjusted-date"],
+    });
+
+    expect(firstCallOrder(lockModelsForOutstandingRequests)).toBeLessThan(
+      firstCallOrder(assertOutstandingModelRequestsFit)
+    );
   });
 
   it("sends nothing out when a draft's reservation no longer fits", async () => {

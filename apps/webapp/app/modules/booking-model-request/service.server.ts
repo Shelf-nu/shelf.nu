@@ -2114,8 +2114,8 @@ export async function findAssetModelIdsOfAssets(
 type OutstandingModelShortfall = ModelPoolFit & { assetModelId: string };
 
 /**
- * Refuses a booking's exit from DRAFT when the units it still owes by model no
- * longer fit their pools.
+ * Refuses a booking's claim on a window when the units it still owes by model
+ * do not fit their pools over it.
  *
  * A DRAFT's reservations claim nothing: `ACTIVE_BOOKING_STATUSES` covers
  * RESERVED, ONGOING and OVERDUE, so no other booking's availability is reduced
@@ -2124,10 +2124,13 @@ type OutstandingModelShortfall = ModelPoolFit & { assetModelId: string };
  * the only point at which they can be measured against each other, so every
  * outstanding request on the booking is checked here.
  *
- * Call on a DRAFT exit only. An active booking's reservations are already on
- * the pool and were measured when it got there; measuring again at check-out
- * would refuse an operator holding the physical units, over a pool that shrank
- * for reasons the booking did not cause.
+ * Call it over time the booking has not been measured over: a DRAFT exit's
+ * whole window, or the span an active booking newly claims when its window
+ * grows (an early check-out that moves the start to now). An active booking's
+ * reservations are already on the pool for the window it holds and were
+ * measured when it got there; measuring that window again at check-out would
+ * refuse an operator holding the physical units, over a pool that shrank for
+ * reasons the booking did not cause.
  *
  * **No model may be skipped.** The by-name guard in
  * {@link assertModelUnitsNotReservedElsewhere} measures only models another
