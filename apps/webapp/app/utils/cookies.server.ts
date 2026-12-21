@@ -510,7 +510,8 @@ function cleanAdvancedParamsForFilterCookie(
  *   the URL (with a redirect) and a restored cookie.
  * @returns Object containing filters, serialized cookie, and redirect status.
  *   A redirect for URL filters carries no cookie: the cleaned URL it lands on
- *   is the request that saves the view.
+ *   is the request that saves the view. A URL cleaned down to nothing expires
+ *   the cookie with the redirect, so the landing is the unfiltered index.
  */
 export async function getAdvancedFiltersFromRequest(
   request: Request,
@@ -545,8 +546,14 @@ export async function getAdvancedFiltersFromRequest(
     // redirect only moves the browser to the cleaned URL: the request it
     // lands on saves the view, once the query has accepted it. Saving here
     // would replace the remembered view with one that may yet be refused.
+    // A URL cleaned down to nothing is the exception. There is no filter left
+    // to refuse, and a parameterless landing would restore the remembered
+    // view in place of the unfiltered one that was asked for, so the
+    // remembered view is expired here.
+    const savesOnTheLandingRequest =
+      redirectNeeded && validatedParamsString !== "";
     const serializedCookie =
-      redirectNeeded || namesExactRecords(validatedParamsString)
+      savesOnTheLandingRequest || namesExactRecords(validatedParamsString)
         ? null
         : await serializeFilterCookieForUrl(
             advancedAssetFilterCookie,

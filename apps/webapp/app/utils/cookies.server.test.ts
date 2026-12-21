@@ -1,15 +1,12 @@
 // @vitest-environment node
 /**
- * Tests for the host-only `user-prefs` expiry shim.
+ * Tests for the cookie helpers in `cookies.server.ts`.
  *
- * The shim exists to clear a leftover host-only cookie once `user-prefs`
- * became domain-scoped. It is emitted on every authenticated page load, so
- * when there is no domain to scope to it targets the same cookie the response
- * is writing — and every stored preference (sidebar notice card, the Team
- * upgrade banner's fold) is discarded on the next request.
- *
- * That is the state of any deployment leaving `COOKIE_DOMAIN` unset, local
- * development included.
+ * Two groups. The host-only `user-prefs` expiry shim: it clears a leftover
+ * host-only cookie and is emitted only when `COOKIE_DOMAIN` is set, because
+ * without a domain the real cookie is host-only too and the shim would delete
+ * it. And the list filter cookies: what a request saves, restores, cleans and
+ * forgets for the simple and the Advanced asset index.
  *
  * @see {@link file://./cookies.server.ts}
  */
@@ -319,6 +316,32 @@ describe("filter cookies never keep a typed search", () => {
     );
     expect(new URLSearchParams(saved)).toEqual(
       new URLSearchParams("status=is:AVAILABLE&sortBy=name:desc")
+    );
+  });
+
+  it("forgets the remembered view when the URL is cleaned down to nothing", async () => {
+    // A parameterless landing would otherwise restore the remembered view in
+    // place of the unfiltered index the cleaned URL stands for.
+    const remembered = storedValue(
+      await createAdvancedAssetFilterCookie("org-1").serialize(
+        "status=is:AVAILABLE"
+      )
+    );
+
+    const { filters, redirectNeeded, serializedCookie } =
+      await getAdvancedFiltersFromRequest(
+        listRequest("http://localhost/assets?lastAuditDate=isEmpty:", [
+          remembered,
+        ]),
+        "org-1",
+        settings,
+        isLastAuditDateParam
+      );
+
+    expect(redirectNeeded).toBe(true);
+    expect(filters).toBe("");
+    expect(serializedCookie).toMatch(
+      /^org-1_advancedAssetFilter_v2=;.*Max-Age=0/
     );
   });
 
