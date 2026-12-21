@@ -23,10 +23,11 @@ vi.mock("~/database/db.server", () => ({
     asset: { count: vi.fn() },
   },
 }));
-// why: getLocation runs the asset queries; this test only checks what the
-// loader asks it for.
+// why: getLocation and the per-pool unit count run their own queries; this
+// test only checks what the loader asks them for and hands the page.
 vi.mock("~/modules/location/service.server", () => ({
   getLocation: vi.fn(),
+  getPoolUnitsAtLocationByAsset: vi.fn().mockResolvedValue(new Map()),
   updateLocationAssets: vi.fn(),
 }));
 // why: the per-pool custody and booking counts run their own queries and are
@@ -72,7 +73,10 @@ import {
   loadReservedNextAtLocation,
 } from "~/modules/booking/sources/location-holds.server";
 import { countUnitsOnBookingsFromLocation } from "~/modules/booking/units-out-by-source.server";
-import { getLocation } from "~/modules/location/service.server";
+import {
+  getLocation,
+  getPoolUnitsAtLocationByAsset,
+} from "~/modules/location/service.server";
 import { getTeamMemberForCustodianFilter } from "~/modules/team-member/service.server";
 import { requirePermission } from "~/utils/roles.server";
 
@@ -340,6 +344,7 @@ describe("locations.$locationId.assets loader: source figures", () => {
   /** The rows the loader hands the page. */
   type Row = {
     id: string;
+    unitsAtLocation?: number;
     reservedNextHere: number;
     onBookingFromHere: number;
     inCustodyHere: number;
@@ -452,6 +457,32 @@ describe("locations.$locationId.assets loader: source figures", () => {
       inCustodyHere: 0,
       sourceFiguresMeasured: false,
     });
+  });
+
+  it("hands each pool the units it holds here, counted by the shared rule", async () => {
+    vi.mocked(getLocation).mockResolvedValue({
+      location: { id: "location-1", name: "Shelf B2" },
+      totalAssetsWithinLocation: 2,
+      assets: [
+        poolPlacedHere("cables", 11),
+        // An individual asset is one unit and is left out of the pool count.
+        { id: "camera", type: "INDIVIDUAL", quantity: null, custody: [] },
+      ],
+    } as never);
+    vi.mocked(getPoolUnitsAtLocationByAsset).mockResolvedValueOnce(
+      new Map([["cables", 9]])
+    );
+
+    const result = await loader(buildArgs(""));
+
+    expect(getPoolUnitsAtLocationByAsset).toHaveBeenCalledWith({
+      pools: [expect.objectContaining({ id: "cables", quantity: 20 })],
+      locationId: "location-1",
+      organizationId: expect.any(String),
+    });
+    const [cables, camera] = loaderData(result).items as Row[];
+    expect(cables.unitsAtLocation).toBe(9);
+    expect(camera.unitsAtLocation).toBeUndefined();
   });
 
   it("keeps the row of a placement reduced to 0 with pending units held there", async () => {

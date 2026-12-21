@@ -1742,9 +1742,9 @@ export type DestroyedKitUnitsResult = {
  * trip `enforce_asset_kit_sum_within_total` at commit and roll back a check-in
  * that physically happened. That asset's kits are left as they are and the
  * drift is reported to Sentry, since only someone fixing the data can clear it.
- * The same holds when the asset's hand-placed units exceed its stock and a kit
- * of it has a location: writing the kit's location row would trip
- * `enforce_asset_location_sum_within_total` the same way.
+ * Hand-placed units above the stock do not hold the kits back: the kit's
+ * location row is kit-driven, and `enforce_asset_location_sum_within_total`
+ * checks only writes that can raise the hand-placed total.
  *
  * Call it AFTER the stock decrement, in the same transaction, and after every
  * read the check-in makes of its own booking's slices: the collision merge can
@@ -1900,65 +1900,6 @@ export async function removeDestroyedUnitsFromKits(
             assetId: membership.assetId,
             bookingId,
             kitUnitsAfter,
-            stockAfter,
-          },
-          label,
-        })
-      );
-    }
-  }
-
-  // The kit's own location row is an `AssetLocation` row, and writing it (the
-  // update below, or the cascade when a membership is deleted) fires the
-  // deferred `enforce_asset_location_sum_within_total`, which re-checks the
-  // hand-placed total against the stock. The check-in's placement reconcile
-  // cannot always bring that total down (it writes nothing when it cannot tell
-  // which of several locations lost the units), so a kit-row write would fail
-  // the commit and roll back a check-in that physically happened. Such an
-  // asset's kits are left alone, like a drifted one.
-  const kitPlacedAssetIds = new Set<string>(
-    (
-      (await tx.assetLocation.findMany({
-        where: {
-          assetKitId: {
-            in: memberships
-              .filter((membership) => !driftedAssetIds.has(membership.assetId))
-              .map((membership) => membership.id),
-          },
-        },
-        select: { assetId: true },
-      })) as Array<{ assetId: string }>
-    ).map((row) => row.assetId)
-  );
-  if (kitPlacedAssetIds.size > 0) {
-    const manualSums: Array<{
-      assetId: string;
-      _sum: { quantity: number | null };
-    }> = await tx.assetLocation.groupBy({
-      by: ["assetId"],
-      where: { assetId: { in: [...kitPlacedAssetIds] }, assetKitId: null },
-      _sum: { quantity: true },
-    });
-    const stockByAssetId = new Map(
-      memberships.map((membership) => [
-        membership.assetId,
-        membership.asset.quantity ?? 0,
-      ])
-    );
-    for (const row of manualSums) {
-      const placedByHand = row._sum.quantity ?? 0;
-      const stockAfter = stockByAssetId.get(row.assetId) ?? 0;
-      if (placedByHand <= stockAfter) continue;
-      driftedAssetIds.add(row.assetId);
-      Logger.error(
-        new ShelfError({
-          cause: null,
-          message:
-            "Check-in destroyed units out of a kit, but the asset's hand-placed units exceed its stock, so the kit's location could not be updated. Its kits were not shrunk.",
-          additionalData: {
-            assetId: row.assetId,
-            bookingId,
-            placedByHand,
             stockAfter,
           },
           label,
