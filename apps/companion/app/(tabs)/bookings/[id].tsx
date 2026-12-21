@@ -458,6 +458,9 @@ function BookingDetailScreen({ id }: { id: string }) {
             )
           )
         ? null
+        : // Check-in mode ends once the server no longer offers check-in.
+        selectModeRef.current === "checkin" && !data.canCheckin
+        ? null
         : selectModeRef.current;
     if (mode !== selectModeRef.current) setSelectMode(mode);
     // Keep what the operator picked, minus rows that can no longer be acted
