@@ -211,6 +211,11 @@ function BookingDetailScreen({ id }: { id: string }) {
   const { formatDateTime, prefs } = useDateFormatter();
 
   const [booking, setBooking] = useState<BookingDetail | null>(null);
+  // The workspace the booking on screen was loaded in. After a workspace
+  // switch the booking counts as loaded only once a reload in the new
+  // workspace answers, so a failed reload never leaves the other workspace's
+  // booking on screen.
+  const [bookingOrgId, setBookingOrgId] = useState<string | null>(null);
   const [checkedInAssetIds, setCheckedInAssetIds] = useState<string[]>([]);
   // Which assets this booking sent out, from the per-slice check-out markers.
   // Empty when the server does not send the field — an older one does not — and
@@ -391,6 +396,7 @@ function BookingDetailScreen({ id }: { id: string }) {
     }
     setError(null);
     setBooking(data.booking);
+    setBookingOrgId(currentOrg.id);
     setCheckedInAssetIds(data.checkedInAssetIds);
     setCheckedOutAssetIds(data.checkedOutAssetIds ?? []);
     setCanCheckout(data.canCheckout);
@@ -1883,8 +1889,15 @@ function BookingDetailScreen({ id }: { id: string }) {
   // A failed reload keeps a loaded booking (and its selection) on screen, with
   // the error in a banner over it; the full error view is only for a booking
   // that never loaded.
-  const errorPlacement = loadErrorPlacement(error, booking !== null);
-  if (errorPlacement === "screen" || !booking) {
+  const bookingInWorkspace =
+    booking !== null && bookingOrgId === currentOrg?.id;
+  const errorPlacement = loadErrorPlacement(error, bookingInWorkspace);
+  // Switched workspace, reload still on its way: nothing from the other
+  // workspace is shown meanwhile.
+  if (booking && !bookingInWorkspace && errorPlacement === "none") {
+    return <BookingDetailSkeleton />;
+  }
+  if (errorPlacement === "screen" || !booking || !bookingInWorkspace) {
     return (
       <View style={styles.centered}>
         <Ionicons name="alert-circle-outline" size={48} color={colors.error} />
