@@ -2,7 +2,9 @@
  * useServiceActions: taking an asset out of service and putting it back, for
  * the asset detail screen.
  *
- * Both actions tell other screens the asset changed (`markAssetChanged`), after
+ * Both actions tell other screens the asset changed (`markAssetChanged`, and
+ * `markKitChanged` for the kit it belongs to, whose block follows its
+ * members), after
  * a refusal too, and read the asset again behind the result: a refusal usually
  * means the asset changed elsewhere (the web, another phone), and the screen
  * must show the state the server's sentence describes.
@@ -19,6 +21,7 @@ import {
 } from "@shelf/labels";
 import { api } from "@/lib/api";
 import { markAssetChanged } from "@/lib/asset-refresh";
+import { markKitChanged } from "@/lib/kit-refresh";
 import {
   putBackInServiceConfirmMessage,
   takeOutOfServiceResult,
@@ -33,7 +36,12 @@ import type { TakeOutOfServiceInput } from "@/components/asset-detail/take-out-o
 /** What the hook needs from the screen. */
 type UseServiceActionsParams = {
   /** The asset on screen; the actions do nothing without one. */
-  asset: { id: string; title: string } | null;
+  asset: {
+    id: string;
+    title: string;
+    /** The kit the asset belongs to, told too: its block follows members. */
+    kit?: { id: string } | null;
+  } | null;
   currentOrg: { id: string } | null;
   /**
    * Reads the asset again without swapping the screen for an error state when
@@ -119,6 +127,7 @@ export function useServiceActions({
     // The list skips refetches while its rows are fresh, so it is told the
     // asset changed, after a refusal too.
     markAssetChanged(asset.id);
+    if (asset.kit) markKitChanged(asset.kit.id);
     if (err || !data) {
       await reloadAsset();
       return err ?? "Something went wrong.";
@@ -149,6 +158,7 @@ export function useServiceActions({
         request: async () => {
           const response = await api.putBackInService(currentOrg.id, asset.id);
           markAssetChanged(asset.id);
+          if (asset.kit) markKitChanged(asset.kit.id);
           return response;
         },
         reload: reloadAsset,

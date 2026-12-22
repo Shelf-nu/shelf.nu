@@ -16,6 +16,7 @@ import { before, beforeEach, describe, it, mock } from "node:test";
 import { act, createElement } from "react";
 import { create } from "react-test-renderer";
 import { assetChangeVersion } from "../lib/asset-refresh";
+import { kitChangeVersion } from "../lib/kit-refresh";
 
 type AlertButton = { text: string; onPress?: () => void };
 
@@ -128,13 +129,13 @@ beforeEach(() => {
 });
 
 /** Renders the hook and exposes its latest result. */
-function renderActions() {
+function renderActions(kit: { id: string } | null = null) {
   const latest: { current: ReturnType<typeof useServiceActions> | null } = {
     current: null,
   };
   function Probe() {
     latest.current = useServiceActions({
-      asset: { id: "asset_1", title: "ZZ Tripod" },
+      asset: { id: "asset_1", title: "ZZ Tripod", kit },
       currentOrg: { id: "org_1" },
       reloadAsset: async () => {
         log.push(`reload (asset ${markedState()})`);
@@ -213,6 +214,32 @@ describe("taking an asset out of service", () => {
     } finally {
       mock.timers.reset();
     }
+  });
+});
+
+describe("an asset in a kit", () => {
+  it("taking it out or putting it back tells the kit too", async () => {
+    const kitBefore = kitChangeVersion("kit_1");
+    const actions = renderActions({ id: "kit_1" });
+    await act(async () => {
+      await actions.current!.performTakeOutOfService({
+        reason: "Leg clamp broken",
+        until: null,
+      });
+    });
+    const afterTakeOut = kitChangeVersion("kit_1");
+    assert.ok(afterTakeOut > kitBefore);
+
+    act(() => actions.current!.handlePutBackInService());
+    const confirm = alerts
+      .filter((alert) => alert.buttons)
+      .at(-1)!
+      .buttons!.find((b) => b.text === "Put back in service")!;
+    await act(async () => {
+      confirm.onPress!();
+      await settle();
+    });
+    assert.ok(kitChangeVersion("kit_1") > afterTakeOut);
   });
 });
 

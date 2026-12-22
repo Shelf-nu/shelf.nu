@@ -502,10 +502,12 @@ function BookingDetailScreen({ id }: { id: string }) {
    * confirmation that is about to name them.
    *
    * Deliberately does NOT apply the response to the screen. `fetchBooking`
-   * clears the selection, and the selection is what a "Select to Check Out"
-   * confirm is built from — refreshing there would wipe what the operator is
-   * checking out. A failed read answers `null` and the caller falls back to
-   * what the screen already holds.
+   * reconciles the selection with the reloaded rows (it drops rows that can
+   * no longer be acted on), and the selection is what a "Select to Check Out"
+   * confirm is built from: applying a reload while the confirm is being
+   * prepared could change what the operator is checking out under them. A
+   * failed read answers `null` and the caller falls back to what the screen
+   * already holds.
    *
    * @returns The reservations, or `null` when the read failed.
    */
@@ -525,15 +527,19 @@ function BookingDetailScreen({ id }: { id: string }) {
   };
   const bookingLoadedHere = recordLoadedHere(heldBooking);
 
-  // A workspace switch drops the previous workspace's load error: the new
-  // workspace's reload decides what shows, and the other workspace's error
-  // is never drawn under it.
+  // Every workspace switch, back to the booking's own workspace included,
+  // drops the load error (it answered for the workspace left behind) and
+  // marks the booking stale, so the focus reload below always runs for the
+  // workspace now selected. Declared before that reload on purpose: React
+  // runs effects in declaration order.
   const currentOrgId = currentOrg?.id;
+  const lastOrgId = useRef(currentOrgId);
   useEffect(() => {
-    if (bookingOrgId !== null && bookingOrgId !== currentOrgId) {
-      setError(null);
-    }
-  }, [bookingOrgId, currentOrgId]);
+    if (lastOrgId.current === currentOrgId) return;
+    lastOrgId.current = currentOrgId;
+    setError(null);
+    lastFetchedAt.current = 0;
+  }, [currentOrgId]);
 
   // Stale-while-revalidate on focus. The rules (dirty flag, asset changed
   // elsewhere, age) live in lib/booking-refresh.ts.

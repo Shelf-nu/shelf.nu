@@ -463,9 +463,8 @@ export type BookingSelectMode = "checkin" | "checkout" | "remove" | null;
  * individual asset is AVAILABLE again too, so check-out excludes the ones
  * already checked in rather than re-offering them.
  *
- * The two directions read different counters, and swapping them is the bug
- * this comment exists to prevent. Check-out asks what is still reserved and has
- * not gone out ({@link BookingAsset.remainingToCheckOut}); check-in asks what
+ * The two directions read different counters. Check-out asks what is still
+ * reserved and has not gone out ({@link BookingAsset.remainingToCheckOut}); check-in asks what
  * went out and is not back ({@link unitsStillOut}). Booked-but-never-dispatched
  * units belong to the first question and not the second.
  *
