@@ -139,12 +139,10 @@ export function bookingCommentAuthorName(comment: BookingComment): string {
 }
 
 /** The comments call's result: a page, or an error with the server's status. */
-export type BookingActivityResult = {
-  data: BookingActivityPage | null;
-  error: string | null;
-  /** The HTTP status, only when the server answered with its own error. */
-  status?: number;
-};
+export type BookingActivityResult =
+  | { data: BookingActivityPage | null; error: string | null; status?: never }
+  /** The server answered with its own error, which always has a message. */
+  | { data: null; error: string; status: number };
 
 /** What the comments screen shows when the server has no comments route. */
 export const COMMENTS_UNSUPPORTED_MESSAGE =

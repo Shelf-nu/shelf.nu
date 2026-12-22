@@ -8,7 +8,10 @@
  *
  * @see {@link file://../app/(tabs)/bookings/activity.tsx}
  */
-import { appendBookingActivityPage } from "./api/booking-activity-payload";
+import {
+  appendBookingActivityPage,
+  COMMENTS_UNREADABLE_MESSAGE,
+} from "./api/booking-activity-payload";
 import type { BookingActivityPage } from "./api/types";
 
 /** What the comments screen shows. */
@@ -100,7 +103,9 @@ export function bookingCommentsReducer(
         return {
           ...INITIAL_BOOKING_COMMENTS_STATE,
           loading: false,
-          error: action.error,
+          // The server's refusal always carries its message; the fallback only
+          // guards the type.
+          error: action.error ?? COMMENTS_UNREADABLE_MESSAGE,
         };
       }
       return { ...state, loadingMore: false, loadMoreFailed: true };
