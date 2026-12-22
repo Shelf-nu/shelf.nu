@@ -52,6 +52,7 @@ import { Filters } from "~/components/list/filters";
 import { SortBy } from "~/components/list/filters/sort-by";
 import AssetRowActionsDropdown from "~/components/location/asset-row-actions-dropdown";
 import ListBulkActionsDropdown from "~/components/location/list-bulk-actions-dropdown";
+import { PlacementBreakdown } from "~/components/location/placement-breakdown";
 import { Button } from "~/components/shared/button";
 import { EmptyTableValue } from "~/components/shared/empty-table-value";
 import { GrayBadge } from "~/components/shared/gray-badge";
@@ -91,6 +92,7 @@ import { getPrimaryCustody } from "~/modules/custody/utils";
 import { resolveLocationAssetIds } from "~/modules/location/bulk-select.server";
 import {
   getLocation,
+  getPoolUnitsAtLocationByAsset,
   updateLocationAssets,
 } from "~/modules/location/service.server";
 import { getPlacementBreakdownAtLocation } from "~/modules/location/utils";
@@ -250,52 +252,55 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
      */
     const pools = assets.filter((asset) => isQuantityTracked(asset));
     const poolIds = pools.map((asset) => asset.id);
-    const [custodyFromHere, sourceFigures] = await Promise.all([
-      getCustodyFromLocationByPool({
-        locationId,
-        organizationId,
-        pools: pools.map((asset) => ({
-          id: asset.id,
-          total: asset.quantity ?? 0,
-        })),
-      }),
-      Promise.all([
-        loadMultiPlacedPoolIds({ organizationId, assetIds: poolIds }),
-        loadReservedNextAtLocation({
-          organizationId,
+    const [unitsAtLocation, custodyFromHere, sourceFigures] = await Promise.all(
+      [
+        getPoolUnitsAtLocationByAsset({ pools, locationId, organizationId }),
+        getCustodyFromLocationByPool({
           locationId,
-          assetIds: poolIds,
+          organizationId,
+          pools: pools.map((asset) => ({
+            id: asset.id,
+            total: asset.quantity ?? 0,
+          })),
         }),
-      ]).then(async ([multiPlaced, holds]) => {
-        const singlePlacedConverted = [...holds.convertedAssetIds].filter(
-          (assetId) => !multiPlaced.has(assetId)
-        );
-        const measured = new Set([...multiPlaced, ...singlePlacedConverted]);
-        // Nothing measured, nothing to read.
-        const [onBooking, singlePlacedCustody] = await Promise.all([
-          measured.size === 0
-            ? new Map<string, number>()
-            : countUnitsOnBookingsFromLocation({
-                organizationId,
-                locationId,
-                assetIds: [...measured],
-              }),
-          singlePlacedConverted.length === 0
-            ? new Map<string, number>()
-            : loadOperatorCustodyByPool({
-                organizationId,
-                locationId,
-                assetIds: singlePlacedConverted,
-              }),
-        ]);
-        return {
-          measured,
-          onBooking,
-          singlePlacedCustody,
-          reservedNext: holds.reservedNext,
-        };
-      }),
-    ]);
+        Promise.all([
+          loadMultiPlacedPoolIds({ organizationId, assetIds: poolIds }),
+          loadReservedNextAtLocation({
+            organizationId,
+            locationId,
+            assetIds: poolIds,
+          }),
+        ]).then(async ([multiPlaced, holds]) => {
+          const singlePlacedConverted = [...holds.convertedAssetIds].filter(
+            (assetId) => !multiPlaced.has(assetId)
+          );
+          const measured = new Set([...multiPlaced, ...singlePlacedConverted]);
+          // Nothing measured, nothing to read.
+          const [onBooking, singlePlacedCustody] = await Promise.all([
+            measured.size === 0
+              ? new Map<string, number>()
+              : countUnitsOnBookingsFromLocation({
+                  organizationId,
+                  locationId,
+                  assetIds: [...measured],
+                }),
+            singlePlacedConverted.length === 0
+              ? new Map<string, number>()
+              : loadOperatorCustodyByPool({
+                  organizationId,
+                  locationId,
+                  assetIds: singlePlacedConverted,
+                }),
+          ]);
+          return {
+            measured,
+            onBooking,
+            singlePlacedCustody,
+            reservedNext: holds.reservedNext,
+          };
+        }),
+      ]
+    );
     // Rows carry each custodian's name and email whether or not the UI draws
     // them, so a viewer without custody visibility could read them out of the
     // route's data payload. Redact here, not in the component.
@@ -317,6 +322,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       onBookingFromHere: sourceFigures.onBooking.get(asset.id) ?? 0,
       reservedNextHere: sourceFigures.reservedNext.get(asset.id) ?? 0,
       sourceFiguresMeasured: sourceFigures.measured.has(asset.id),
+      unitsAtLocation: unitsAtLocation.get(asset.id),
     }));
 
     const header: HeaderData = {
@@ -672,6 +678,12 @@ const ListAssetContent = ({
      * loader.
      */
     sourceFiguresMeasured?: boolean;
+    /**
+     * Units of this pool at this location, with units a hand placement and
+     * a kit share counted once (see `getPoolUnitsAtLocationByAsset`). Unset
+     * for individual assets.
+     */
+    unitsAtLocation?: number;
     custody: Array<{
       quantity: number;
       custodian: {
@@ -752,9 +764,9 @@ const ListAssetContent = ({
                        *
                        * An asset can have both a manual row and one or
                        * more kit-driven rows at the same location. They
-                       * describe the same physical units, so the count is
-                       * summed and never more than the pool
-                       * (`getPlacementBreakdownAtLocation`). It is the
+                       * can describe the same physical units, so the
+                       * loader counts shared units once
+                       * (`getPoolUnitsAtLocationByAsset`). It is the
                        * figure the location's value is built on.
                        *
                        * When a kit put units here, the count is underlined
@@ -766,9 +778,9 @@ const ListAssetContent = ({
                         total: atLocation,
                         placedByHand,
                         kits: kitEntries,
-                        exceedsPool,
+                        countsSharedUnitsOnce,
                       } = getPlacementBreakdownAtLocation({
-                        quantity: item.quantity,
+                        unitsAtLocation: item.unitsAtLocation ?? 0,
                         assetLocations: item.assetLocations,
                         locationId,
                       });
@@ -820,39 +832,15 @@ const ListAssetContent = ({
                                     side="top"
                                     className="max-w-xs"
                                   >
-                                    <p className="text-xs font-semibold text-gray-700">
-                                      {countText}
-                                    </p>
-                                    <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-gray-500">
-                                      {placedByHand > 0 ? (
-                                        <li>
-                                          Placed here
-                                          <span className="ml-1 tabular-nums">
-                                            ({placedByHand} {unit})
-                                          </span>
-                                        </li>
-                                      ) : null}
-                                      {kitEntries.map((e) => (
-                                        <li key={e.kit.id}>
-                                          In kit {e.kit.name}
-                                          <span className="ml-1 tabular-nums">
-                                            ({e.quantity} {unit})
-                                          </span>
-                                        </li>
-                                      ))}
-                                    </ul>
-                                    <p className="mt-1 text-xs text-gray-500">
-                                      Kit units are here because the kit is at
-                                      this location. Change the kit&apos;s
-                                      location to move them.
-                                    </p>
-                                    {exceedsPool ? (
-                                      <p className="mt-1 text-xs text-gray-500">
-                                        A kit&apos;s units can be among the ones
-                                        placed here, so the count stops at the{" "}
-                                        {item.quantity} {unit} this asset has.
-                                      </p>
-                                    ) : null}
+                                    <PlacementBreakdown
+                                      countText={countText}
+                                      unit={unit}
+                                      placedByHand={placedByHand}
+                                      kits={kitEntries}
+                                      countsSharedUnitsOnce={
+                                        countsSharedUnitsOnce
+                                      }
+                                    />
                                   </TooltipContent>
                                 </Tooltip>
                               </TooltipProvider>

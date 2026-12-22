@@ -39,6 +39,7 @@ export const ActionsDropdown = () => {
     hasDispositionedUnits,
     hasRemovedSliceDispositions,
     nextReservations,
+    revertHidesBooking,
   } = useLoaderData<typeof loader>();
 
   // The PDFs list assets in the order the page is showing them.
@@ -72,7 +73,10 @@ export const ActionsDropdown = () => {
     // `grow` on the trigger itself: the header row stretches it on mobile.
     <BookingActionsMenu trigger="button" triggerClassName="grow">
       {actions.revertToDraft.visible ? (
-        <RevertToDraftDialog booking={booking} />
+        <RevertToDraftDialog
+          booking={booking}
+          hidesBooking={revertHidesBooking}
+        />
       ) : null}
       {actions.cancel.visible ? (
         <CancelBookingDialog booking={booking} />

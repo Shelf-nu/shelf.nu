@@ -673,8 +673,8 @@ vitest.mock("~/modules/booking/sources/booking-sources.server", () => ({
   commitSettlement: vitest.fn().mockResolvedValue(undefined),
 }));
 
-// why: partial-mock so real helpers (computeBookingAvailableQuantity and
-// friends) keep their behavior, but ConsumptionLog writes are stubbed so
+// why: partial-mock so the real availability helpers keep their behavior,
+// but ConsumptionLog writes are stubbed so
 // we can assert on calls without running real Prisma writes.
 vitest.mock(
   "~/modules/consumption-log/service.server",
@@ -1283,6 +1283,11 @@ describe("createBooking", () => {
 describe("partialCheckinBooking", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
+    // why: the check-in reads the slices of its assets again under the
+    // booking lock; by default they are the ones the booking was loaded with.
+    vitest
+      .mocked(db.bookingAsset.findMany)
+      .mockImplementation(sliceReadUnderLocksFromLoadedBooking as never);
     // Default: no progressive-checkout records (an all-at-once checkout), so
     // check-in eligibility falls back to all booking assets. Tests that need a
     // genuine progressive-checkout history override this per-test.
@@ -1298,6 +1303,48 @@ describe("partialCheckinBooking", () => {
     userId: "user-1",
     hints: mockClientHints,
   };
+
+  it("refuses when an asset it checks in was removed from the booking after it was read, freeing nothing", async () => {
+    expect.assertions(3);
+
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue({
+      ...mockBookingData,
+      status: BookingStatus.ONGOING,
+      bookingAssets: ["asset-1", "asset-2"].map((assetId, i) => ({
+        asset: { id: assetId, assetKits: [], type: AssetType.INDIVIDUAL },
+        assetId,
+        quantity: 1,
+        id: `ba-${i + 1}`,
+        checkedOutAt: new Date("2026-01-01T10:00:00.000Z"),
+        checkedInAt: null,
+      })),
+    });
+    // why: under the booking lock asset-1's slice is gone: it was removed
+    // from the booking (and may be out elsewhere) between the read and the
+    // lock, so freeing it as back from this booking would be wrong.
+    const { fn } = restoreMockImplementationAfterTest(db.bookingAsset.findMany);
+    fn.mockImplementation(((args?: { where?: { assetId?: unknown } }) =>
+      Promise.resolve(
+        typeof args?.where?.assetId === "object"
+          ? [{ id: "ba-2", assetId: "asset-2" }]
+          : []
+      )) as never);
+
+    await expect(
+      partialCheckinBooking({
+        ...mockPartialCheckinParams,
+        // One of two: a batch, not the whole booking's return.
+        assetIds: ["asset-1"],
+      })
+    ).rejects.toMatchObject({
+      status: 400,
+      message:
+        "The booking changed while you were checking it in. Reload it and try again.",
+    });
+    expect(db.asset.updateMany).not.toHaveBeenCalled();
+    expect(db.booking.update).not.toHaveBeenCalled();
+  });
 
   it("should perform partial check-in successfully", async () => {
     expect.assertions(5);
@@ -1359,6 +1406,7 @@ describe("partialCheckinBooking", () => {
     //@ts-expect-error missing vitest type
     db.bookingAsset.findMany.mockResolvedValue([
       {
+        id: "ba-1",
         assetId: "asset-1",
         quantity: 1,
         checkedOutAt: new Date("2026-01-01T10:00:00.000Z"),
@@ -1366,6 +1414,7 @@ describe("partialCheckinBooking", () => {
         asset: { id: "asset-1", type: AssetType.INDIVIDUAL },
       },
       {
+        id: "ba-2",
         assetId: "asset-2",
         quantity: 1,
         checkedOutAt: new Date("2026-01-01T10:00:00.000Z"),
@@ -1373,6 +1422,7 @@ describe("partialCheckinBooking", () => {
         asset: { id: "asset-2", type: AssetType.INDIVIDUAL },
       },
       {
+        id: "ba-3",
         assetId: "asset-3",
         quantity: 1,
         checkedOutAt: new Date("2026-01-01T10:00:00.000Z"),
@@ -1791,9 +1841,21 @@ describe("partialCheckinBooking", () => {
     ).mockResolvedValue([]);
     //@ts-expect-error missing vitest type
     db.bookingAsset.findMany.mockResolvedValue([
-      { assetId: "asset-1", asset: { type: AssetType.INDIVIDUAL } },
-      { assetId: "asset-2", asset: { type: AssetType.INDIVIDUAL } },
-      { assetId: "asset-3", asset: { type: AssetType.INDIVIDUAL } },
+      {
+        id: "ba-went-out",
+        assetId: "asset-1",
+        asset: { type: AssetType.INDIVIDUAL },
+      },
+      {
+        id: "ba-still-out",
+        assetId: "asset-2",
+        asset: { type: AssetType.INDIVIDUAL },
+      },
+      {
+        id: "ba-added-later",
+        assetId: "asset-3",
+        asset: { type: AssetType.INDIVIDUAL },
+      },
     ]);
     //@ts-expect-error missing vitest type
     db.partialBookingCheckin.findMany.mockResolvedValue([]);
@@ -19666,6 +19728,46 @@ function mockCheckinLogged(
   );
 }
 
+/**
+ * Answers the batched slice read a partial check-in takes under its locks
+ * (one booking, the session's pools) with the slices of the booking the test
+ * loaded, so by default nothing joined or left between the two reads. Any
+ * other `bookingAsset.findMany` answers nothing.
+ *
+ * @param args - The `findMany` arguments
+ * @returns The loaded booking's slices of the named assets
+ */
+async function sliceReadUnderLocksFromLoadedBooking(args?: {
+  where?: { bookingId?: unknown; assetId?: { in?: string[] } | string };
+}): Promise<unknown[]> {
+  const assetFilter = args?.where?.assetId;
+  if (
+    typeof args?.where?.bookingId !== "string" ||
+    !assetFilter ||
+    typeof assetFilter !== "object"
+  ) {
+    return [];
+  }
+  // why: read the fixture the test gave the booking load, through the mock's
+  // implementation so the load's own call count is untouched.
+  const load = vitest
+    .mocked(db.booking.findUniqueOrThrow)
+    .getMockImplementation() as
+    | (() => Promise<{ bookingAssets?: Array<{ assetId: string }> } | null>)
+    | undefined;
+  if (!load) {
+    throw new Error(
+      "Load the booking with findUniqueOrThrow.mockResolvedValue (not ...Once): " +
+        "the slice read under the locks answers from that fixture."
+    );
+  }
+  const booking = await load();
+  const assetIds = assetFilter.in ?? [];
+  return (booking?.bookingAssets ?? []).filter((slice) =>
+    assetIds.includes(slice.assetId)
+  );
+}
+
 describe("partialCheckinBooking — qty-tracked dispositions", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
@@ -19673,9 +19775,12 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
     // implementations. Tests in this block mutate several shared mocks
     // (bookingAsset.findMany, consumptionLog.aggregate, etc.) — reset
     // them to their original "empty" defaults so ordering doesn't leak.
+    // why: the check-in reads its assets' slices again under the locks; by
+    // default they are the ones the booking was loaded with (nothing joined
+    // or left in between). Every other slice read answers nothing.
     (db.bookingAsset.findMany as ReturnType<typeof vitest.fn>)
       .mockReset()
-      .mockResolvedValue([]);
+      .mockImplementation(sliceReadUnderLocksFromLoadedBooking);
     (db.bookingAsset.findUnique as ReturnType<typeof vitest.fn>)
       .mockReset()
       .mockResolvedValue(null);
@@ -19817,19 +19922,13 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
         }) => {
           const assetFilter = args.where?.assetId;
           // The batched check-in read names one booking and asks for several
-          // assets at once; it needs each slice's id and asset back.
+          // assets at once: it answers the loaded booking's own slices.
           if (
             assetFilter &&
             typeof assetFilter === "object" &&
             typeof args.where?.bookingId === "string"
           ) {
-            return Promise.resolve(
-              (assetFilter.in ?? []).map((assetId) => ({
-                id: `ba-${assetId}`,
-                assetId,
-                quantity: 10,
-              }))
-            );
+            return sliceReadUnderLocksFromLoadedBooking(args);
           }
           if (assetFilter) {
             return Promise.resolve([{ quantity: 10 }]);
@@ -19996,6 +20095,102 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
       expect.objectContaining({
         data: expect.objectContaining({ status: BookingStatus.COMPLETE }),
       })
+    );
+  });
+
+  /** Asserts the batch wrote nothing: no log, no status, no stamp. */
+  function expectNothingWritten() {
+    expect(consumptionLogService.createConsumptionLog).not.toHaveBeenCalled();
+    expect(db.booking.update).not.toHaveBeenCalled();
+    expect(db.bookingAsset.updateMany).not.toHaveBeenCalled();
+    expect(db.asset.update).not.toHaveBeenCalled();
+  }
+
+  it("refuses when a slice of the pool joined the booking after it was read, writing nothing", async () => {
+    expect.assertions(5);
+
+    setupTwoPensSlices();
+    // why: under the locks the pens hold a third slice, added and sent out
+    // after the booking was read; an untagged return would be spread over
+    // two slices while three are out.
+    mockCheckinSlices([
+      { id: "ba-pens", assetId: mockQtyAssetId, quantity: 10 },
+      { id: "ba-pens-kit", assetId: mockQtyAssetId, quantity: 10 },
+      { id: "ba-pens-late", assetId: mockQtyAssetId, quantity: 4 },
+    ]);
+
+    await expect(
+      partialCheckinBooking({
+        ...baseParams,
+        checkins: [{ assetId: mockQtyAssetId, returned: 5 }],
+      })
+    ).rejects.toMatchObject({
+      status: 400,
+      message:
+        "The booking changed while you were checking it in. Reload it and try again.",
+    });
+    expectNothingWritten();
+  });
+
+  it("checks in when an unrelated asset joined the booking after it was read", async () => {
+    expect.assertions(1);
+
+    setupTwoPensSlices();
+    // why: a slice of another asset joined the booking in between; the pens'
+    // slices are the ones read, and completion is read again under the lock.
+    restoreMockImplementationAfterTest(
+      db.bookingAsset.findFirst
+    ).fn.mockResolvedValue({
+      bookingId: mockQtyBookingId,
+      assetId: "asset-markers",
+    });
+
+    await partialCheckinBooking({
+      ...baseParams,
+      checkins: [{ assetId: mockQtyAssetId, returned: 5 }],
+    });
+
+    expect(consumptionLogService.createConsumptionLog).toHaveBeenCalledWith(
+      expect.objectContaining({ category: "RETURN", quantity: 5 })
+    );
+  });
+
+  it("refuses when a slice it read was removed before the locks, writing nothing", async () => {
+    expect.assertions(5);
+
+    setupTwoPensSlices();
+    // why: under the locks only the standalone slice is left; the kit slice
+    // was removed in between, so an untagged return could be spread onto a
+    // slice that no longer exists.
+    mockCheckinSlices([
+      { id: "ba-pens", assetId: mockQtyAssetId, quantity: 10 },
+    ]);
+
+    await expect(
+      partialCheckinBooking({
+        ...baseParams,
+        checkins: [{ assetId: mockQtyAssetId, returned: 5 }],
+      })
+    ).rejects.toMatchObject({
+      status: 400,
+      message:
+        "The booking changed while you were checking it in. Reload it and try again.",
+    });
+    expectNothingWritten();
+  });
+
+  it("checks in when the slices under the locks are the ones it read", async () => {
+    expect.assertions(1);
+
+    setupTwoPensSlices();
+
+    await partialCheckinBooking({
+      ...baseParams,
+      checkins: [{ assetId: mockQtyAssetId, returned: 5 }],
+    });
+
+    expect(consumptionLogService.createConsumptionLog).toHaveBeenCalledWith(
+      expect.objectContaining({ category: "RETURN", quantity: 5 })
     );
   });
 
@@ -20490,12 +20685,20 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
       // completion gate and the remaining count read every slice by booking.
       (db.bookingAsset.findMany as ReturnType<typeof vitest.fn>)
         .mockReset()
-        .mockImplementation((args: { where: { assetId?: string } }) =>
-          Promise.resolve(
-            args.where?.assetId
-              ? [{ quantity: booking.bookingAssets[0].quantity }]
-              : booking.bookingAssets
-          )
+        .mockImplementation(
+          (args: {
+            where: {
+              bookingId?: unknown;
+              assetId?: string | { in?: string[] };
+            };
+          }) =>
+            typeof args.where?.assetId === "object"
+              ? sliceReadUnderLocksFromLoadedBooking(args)
+              : Promise.resolve(
+                  args.where?.assetId
+                    ? [{ quantity: booking.bookingAssets[0].quantity }]
+                    : booking.bookingAssets
+                )
         );
       // why: the sessions each test's history leaves on record, followed by
       // whatever the check-in under test records.
@@ -21220,6 +21423,22 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
         .filter((log) => log.category === "RETURN")
         .map((log) => [log.bookingAssetId, log.quantity]);
 
+    /**
+     * The kit slice as the read under the locks finds it: unchanged since the
+     * booking was loaded. Tests that change the loose slice under the locks
+     * answer with this beside it, as the database would.
+     */
+    const kitSliceUnderLocks: Record<string, unknown> = {
+      id: "ba-kit",
+      assetId: mockQtyAssetId,
+      quantity: 6,
+      checkedOutQuantity: 6,
+      checkedOutAt: new Date("2026-01-01T10:00:00.000Z"),
+      checkedInAt: null,
+      sourceLocationId: "loc-kit-shelf",
+      sourceKitId: "kit-1",
+    };
+
     it("tags each RETURN with the slice it is split onto, loose slice first", async () => {
       arrangeLooseAndKitSlices();
 
@@ -21459,12 +21678,14 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
             ? Promise.resolve([
                 {
                   id: "ba-loose",
+                  assetId: mockQtyAssetId,
                   quantity: 8,
                   checkedOutQuantity: 8,
                   checkedOutAt: new Date("2026-01-05T09:00:00.000Z"),
                   sourceLocationId: "loc-studio",
                   sourceKitId: null,
                 },
+                kitSliceUnderLocks,
               ])
             : genericRows?.(args)
       );
@@ -21494,6 +21715,7 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
         | undefined;
       const looseNow: Record<string, unknown> = {
         id: "ba-loose",
+        assetId: mockQtyAssetId,
         quantity: 4,
         checkedOutQuantity: 4,
         checkedOutAt: new Date("2026-01-07T09:00:00.000Z"),
@@ -21509,8 +21731,13 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
         (args: { select?: Record<string, boolean> }) =>
           args.select?.sourceLocationId
             ? Promise.resolve([
-                Object.fromEntries(
-                  Object.keys(args.select).map((key) => [key, looseNow[key]])
+                ...[looseNow, kitSliceUnderLocks].map((slice) =>
+                  Object.fromEntries(
+                    Object.keys(args.select ?? {}).map((key) => [
+                      key,
+                      slice[key],
+                    ])
+                  )
                 ),
               ])
             : genericRows?.(args)
@@ -21646,6 +21873,7 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
             ? Promise.resolve([
                 {
                   id: "ba-loose",
+                  assetId: mockQtyAssetId,
                   quantity: 4,
                   checkedOutQuantity: 4,
                   checkedOutAt: new Date("2026-01-07T09:00:00.000Z"),
@@ -21653,6 +21881,7 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
                   sourceLocationId: "loc-store",
                   sourceKitId: null,
                 },
+                kitSliceUnderLocks,
               ])
             : genericRows?.(args)
       );
@@ -31830,7 +32059,8 @@ describe("check-in and check-out method on activity events", () => {
     db.booking.findUniqueOrThrow.mockResolvedValue(bookingWithAssets);
     //@ts-expect-error missing vitest type
     db.bookingAsset.findMany.mockResolvedValue(
-      ["asset-1", "asset-2", "asset-3"].map((assetId) => ({
+      ["asset-1", "asset-2", "asset-3"].map((assetId, i) => ({
+        id: `ba-m${i + 4}`,
         assetId,
         quantity: 1,
         checkedOutAt: new Date("2026-01-01T10:00:00.000Z"),

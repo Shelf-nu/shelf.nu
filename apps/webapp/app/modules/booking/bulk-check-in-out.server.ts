@@ -53,6 +53,7 @@ import {
 import type { ClientHint } from "~/utils/client-hints";
 import type { ErrorLabel } from "~/utils/error";
 import { isLikeShelfError, ShelfError } from "~/utils/error";
+import { ALL_SELECTED_KEY } from "~/utils/list";
 import type { RoleAccess } from "~/utils/permissions/role-access";
 import type { BookingMethodProvenance } from "./checkout-method";
 import { questionNeedsBookingPage } from "./checkout-source-location";
@@ -139,11 +140,29 @@ async function loadBulkSelection(
     userId,
   });
 
+  // "Select all" stands for every booking the list's filters match. It is
+  // read one row past the batch size and refused on that alone, before the
+  // ownership checks count the rows: past the batch size the read is cut
+  // short, so its length is no longer the size of the selection.
+  const selectAll = bookingIds.includes(ALL_SELECTED_KEY);
   const bookings = await db.booking.findMany({
     where,
     select: BULK_SELECTION_SELECT,
     orderBy: { name: "asc" },
+    ...(selectAll ? { take: MAX_BULK_CHECK_IN_OUT_BOOKINGS + 1 } : {}),
   });
+
+  if (selectAll && bookings.length > MAX_BULK_CHECK_IN_OUT_BOOKINGS) {
+    throw new ShelfError({
+      cause: null,
+      title: "Nothing was changed",
+      message: `You can ${action} at most ${MAX_BULK_CHECK_IN_OUT_BOOKINGS} bookings at once, and this selection holds more. Narrow the selection and try again. Nothing was changed.`,
+      additionalData: { organizationId },
+      label,
+      status: 400,
+      shouldBeCaptured: false,
+    });
+  }
 
   // A foreign id is filtered out by the ownership scope above; refuse the
   // selection instead of acting on the rest and reporting success.
@@ -166,6 +185,7 @@ async function loadBulkSelection(
 
   // Every booking runs in this one request, so the batch size bounds how long
   // it takes. Refused before the first write, like every other batch rule.
+  // Reached by a hand-picked selection; select-all is refused above.
   if (bookings.length > MAX_BULK_CHECK_IN_OUT_BOOKINGS) {
     throw new ShelfError({
       cause: null,
