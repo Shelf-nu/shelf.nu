@@ -29,6 +29,7 @@ import { getKitAvailabilityStatus } from "~/components/booking/availability-labe
 import { AvailabilitySelect } from "~/components/booking/availability-select";
 import { KitPickerStatus } from "~/components/booking/kit-picker-status";
 import { ManageModelRequests } from "~/components/booking/manage-model-requests";
+import { PickerSaveError } from "~/components/booking/picker-save-error";
 import styles from "~/components/booking/styles.css?url";
 import KitImage from "~/components/kits/kit-image";
 import LineBreakText from "~/components/layout/line-break-text";
@@ -54,6 +55,10 @@ import { isQuantityTracked } from "~/modules/asset/utils";
 import { resolveDisplayCode } from "~/modules/barcode/display";
 import { ASSET_OUT_OF_SERVICE_SELECT } from "~/modules/booking/constants";
 import { sendBookingUpdatedEmail } from "~/modules/booking/email-helpers";
+import {
+  assertPickerRemovalKeepsOutSlices,
+  refusalAfterSavedChanges,
+} from "~/modules/booking/picker-removal-guard.server";
 import {
   buildKitSlicesForBooking,
   countArchivedKitMembers,
@@ -484,6 +489,13 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       });
     }
 
+    // Refused before any write, so a refused save adds nothing either.
+    await assertPickerRemovalKeepsOutSlices({
+      bookingId,
+      organizationId,
+      kitIds: removedKitIds,
+    });
+
     const user = await getUserByID(userId, {
       select: {
         id: true,
@@ -711,6 +723,14 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       );
     }
 
+    /**
+     * What the removal threw, if it failed. The kits added above are already
+     * written; they stay and their update email still goes out. A refusal (a
+     * 400) then says they were saved; any other error is rethrown as it is
+     * (see `refusalAfterSavedChanges`).
+     */
+    let removalError: unknown = null;
+
     /** If some kits were removed, we also need to handle those */
     if (removedKitIds.length > 0) {
       const removedKits = await db.kit.findMany({
@@ -727,17 +747,23 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         k.assetKits.map((ak) => ak.asset.id)
       );
 
-      await removeAssets({
-        booking: { id: bookingId, assetIds: allRemovedAssetIds },
-        firstName: user?.firstName || "",
-        lastName: user?.lastName || "",
-        displayName: user?.displayName ?? null,
-        userId,
-        access,
-        kitIds: removedKitIds,
-        kits: removedKits.map((kit) => ({ id: kit.id, name: kit.name })),
-        organizationId,
-      });
+      try {
+        await removeAssets({
+          booking: { id: bookingId, assetIds: allRemovedAssetIds },
+          firstName: user?.firstName || "",
+          lastName: user?.lastName || "",
+          displayName: user?.displayName ?? null,
+          userId,
+          access,
+          kitIds: removedKitIds,
+          kits: removedKits.map((kit) => ({ id: kit.id, name: kit.name })),
+          organizationId,
+          // A slice that is out stays: unticking it here is not a removal.
+          refuseOutSlices: true,
+        });
+      } catch (cause) {
+        removalError = cause;
+      }
     }
 
     // Send email to custodian about kit changes
@@ -745,7 +771,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
     if (newAssetIds.length > 0) {
       kitChanges.push("Kits were added to the booking");
     }
-    if (removedKitIds.length > 0) {
+    if (removedKitIds.length > 0 && !removalError) {
       kitChanges.push("Kits were removed from the booking");
     }
     if (kitChanges.length > 0) {
@@ -757,6 +783,10 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         changes: kitChanges,
         hints: getClientHint(request),
       });
+    }
+
+    if (removalError) {
+      throw refusalAfterSavedChanges(removalError, newAssetIds.length > 0);
     }
 
     /**
@@ -1039,8 +1069,9 @@ export default function AddKitsToBooking() {
         )}
       >
         {activeTab === "kits" ? (
-          <div className="flex flex-col justify-center gap-1">
-            {selectedBulkItems.length} kits selected
+          <div className="flex min-w-0 flex-col justify-center gap-1 pr-3">
+            <p>{selectedBulkItems.length} kits selected</p>
+            <PickerSaveError />
           </div>
         ) : null}
         <div className="flex gap-3">

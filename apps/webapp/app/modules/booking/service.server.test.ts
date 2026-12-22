@@ -94,6 +94,7 @@ import {
   getTotalPartialCheckinCount,
   getPartiallyCheckedInAssetIds,
   getDetailedPartialCheckinData,
+  getDetailedPartialCheckoutData,
   keepFullyCheckedInAssetIdsByBooking,
   getKitIdsByAssets,
   getKitIdsByBookingSlices,
@@ -2507,6 +2508,9 @@ describe("getTotalPartialCheckinCount", () => {
   });
 });
 
+/** A departure marker that names no one: it dates nothing, so no record is dated against it. */
+const OUT_AT = new Date("2026-11-01T09:00:00Z");
+
 describe("getPartiallyCheckedInAssetIds", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
@@ -2521,6 +2525,15 @@ describe("getPartiallyCheckedInAssetIds", () => {
     ];
     //@ts-expect-error missing vitest type
     db.partialBookingCheckin.findMany.mockResolvedValue(mockPartialCheckins);
+    // The slices' departure markers: every named asset left on this booking.
+    (
+      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([
+      { assetId: "asset-1", checkedOutAt: OUT_AT, checkedOutById: null },
+      { assetId: "asset-2", checkedOutAt: OUT_AT, checkedOutById: null },
+      { assetId: "asset-3", checkedOutAt: OUT_AT, checkedOutById: null },
+      { assetId: "asset-4", checkedOutAt: OUT_AT, checkedOutById: null },
+    ]);
     // None of them is a pool.
     (
       db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
@@ -2528,10 +2541,9 @@ describe("getPartiallyCheckedInAssetIds", () => {
 
     const result = await getPartiallyCheckedInAssetIds("booking-1");
 
-    expect(db.partialBookingCheckin.findMany).toHaveBeenCalledWith({
-      where: { bookingId: "booking-1" },
-      select: { assetIds: true },
-    });
+    expect(db.partialBookingCheckin.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { bookingId: "booking-1" } })
+    );
     expect(result).toEqual(["asset-1", "asset-2", "asset-3", "asset-4"]);
     // With no pool among them, nothing more is read.
     expect(db.consumptionLog.groupBy).not.toHaveBeenCalled();
@@ -2555,6 +2567,14 @@ describe("getPartiallyCheckedInAssetIds", () => {
     //@ts-expect-error missing vitest type
     db.partialBookingCheckin.findMany.mockResolvedValue([
       { assetIds: ["asset-pens", "asset-clips", "asset-drill"] },
+    ]);
+    // The slices' departure markers: every named asset left on this booking.
+    (
+      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([
+      { assetId: "asset-pens", checkedOutAt: OUT_AT, checkedOutById: null },
+      { assetId: "asset-clips", checkedOutAt: OUT_AT, checkedOutById: null },
+      { assetId: "asset-drill", checkedOutAt: OUT_AT, checkedOutById: null },
     ]);
     // The pool slices among the named assets: the drill is not a pool.
     (
@@ -2684,6 +2704,13 @@ describe("getDetailedPartialCheckinData", () => {
         checkedInBy,
       },
     ]);
+    // The slices' departure markers: every named asset left on this booking.
+    (
+      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([
+      { assetId: "asset-pens", checkedOutAt: OUT_AT, checkedOutById: null },
+      { assetId: "asset-drill", checkedOutAt: OUT_AT, checkedOutById: null },
+    ]);
     // Pens: all 5 back on the first trip, out again, 3 reconciled since.
     (
       db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
@@ -2713,6 +2740,160 @@ describe("getDetailedPartialCheckinData", () => {
       "asset-pens",
       "asset-drill",
     ]);
+  });
+});
+
+describe("session records of an asset removed from the booking and added back", () => {
+  beforeEach(() => {
+    vitest.clearAllMocks();
+  });
+
+  const user = {
+    id: "user-1",
+    firstName: "Ada",
+    lastName: "Lovelace",
+    displayName: null,
+    profilePicture: null,
+  };
+
+  it("does not mark a re-added asset checked out from the old session", async () => {
+    expect.assertions(4);
+    //@ts-expect-error missing vitest type
+    db.partialBookingCheckout.findMany.mockResolvedValue([
+      {
+        assetIds: ["asset-readded", "asset-out"],
+        checkoutTimestamp: new Date("2026-12-21T07:27:00Z"),
+        checkedOutBy: user,
+      },
+    ]);
+    // The re-added asset's slice never left; the other one did.
+    (
+      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([
+      { assetId: "asset-readded", checkedOutAt: null, checkedOutById: null },
+      {
+        assetId: "asset-out",
+        checkedOutAt: new Date("2026-12-21T07:27:00Z"),
+        checkedOutById: "user-1",
+      },
+    ]);
+
+    const result = await getDetailedPartialCheckoutData({
+      bookingId: "booking-1",
+      organizationId: "org-1",
+    });
+
+    expect(result.checkedOutAssetIds).toEqual(["asset-out"]);
+    expect(Object.keys(result.partialCheckoutDetails)).toEqual(["asset-out"]);
+    // The booking did check out by session, whatever the filter left.
+    expect(result.hasCheckoutSessions).toBe(true);
+    // The slices are read inside the caller's workspace, like the sessions.
+    expect(db.bookingAsset.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { bookingId: "booking-1", booking: { organizationId: "org-1" } },
+      })
+    );
+  });
+
+  it("still reports check-out sessions when none of them names an asset whose slice left", async () => {
+    expect.assertions(3);
+    //@ts-expect-error missing vitest type
+    db.partialBookingCheckout.findMany.mockResolvedValue([
+      {
+        assetIds: ["asset-readded"],
+        checkoutTimestamp: new Date("2026-12-21T07:27:00Z"),
+        checkedOutBy: user,
+      },
+    ]);
+    // The only asset the session names was removed and added back: its slice
+    // never left, and another item on the booking was never scanned.
+    (
+      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([
+      { assetId: "asset-readded", checkedOutAt: null, checkedOutById: null },
+      { assetId: "asset-never", checkedOutAt: null, checkedOutById: null },
+    ]);
+
+    const result = await getDetailedPartialCheckoutData({
+      bookingId: "booking-1",
+      organizationId: "org-1",
+    });
+
+    expect(result.checkedOutAssetIds).toEqual([]);
+    expect(result.partialCheckoutDetails).toEqual({});
+    // An empty record is not an all-at-once check-out: the rows read this
+    // flag to tell the two apart.
+    expect(result.hasCheckoutSessions).toBe(true);
+  });
+
+  it("drops a check-in from before the re-added slice left again", async () => {
+    expect.assertions(1);
+    //@ts-expect-error missing vitest type
+    db.partialBookingCheckin.findMany.mockResolvedValue([
+      {
+        assetIds: ["asset-readded", "asset-back"],
+        checkinTimestamp: new Date("2026-12-21T09:00:00Z"),
+        checkedInBy: user,
+      },
+    ]);
+    (db.bookingAsset.findMany as ReturnType<typeof vitest.fn>)
+      // The re-added slice left at 16:00, after that check-in; the other
+      // slice left at 07:27 and came back at 09:00.
+      .mockResolvedValueOnce([
+        {
+          assetId: "asset-readded",
+          checkedOutAt: new Date("2026-12-21T16:00:00Z"),
+          checkedOutById: "user-1",
+        },
+        {
+          assetId: "asset-back",
+          checkedOutAt: new Date("2026-12-21T07:27:00Z"),
+          checkedOutById: "user-1",
+        },
+      ])
+      // No pool among them.
+      .mockResolvedValueOnce([]);
+
+    const result = await getDetailedPartialCheckinData("booking-1");
+
+    expect(Object.keys(result.partialCheckinDetails)).toEqual(["asset-back"]);
+  });
+
+  it("dates a re-added asset's return from its new trip, not the old check-in", async () => {
+    expect.assertions(2);
+    const oldReturn = new Date("2026-12-21T09:00:00Z");
+    const newReturn = new Date("2026-12-21T18:00:00Z");
+    //@ts-expect-error missing vitest type
+    db.partialBookingCheckin.findMany.mockResolvedValue([
+      {
+        assetIds: ["asset-readded"],
+        checkinTimestamp: oldReturn,
+        checkedInBy: user,
+      },
+      {
+        assetIds: ["asset-readded"],
+        checkinTimestamp: newReturn,
+        checkedInBy: user,
+      },
+    ]);
+    (db.bookingAsset.findMany as ReturnType<typeof vitest.fn>)
+      // Added back and sent out again at 16:00, between the two check-ins.
+      .mockResolvedValueOnce([
+        {
+          assetId: "asset-readded",
+          checkedOutAt: new Date("2026-12-21T16:00:00Z"),
+          checkedOutById: "user-1",
+        },
+      ])
+      // Not a pool.
+      .mockResolvedValueOnce([]);
+
+    const result = await getDetailedPartialCheckinData("booking-1");
+
+    expect(result.partialCheckinDetails["asset-readded"]?.checkinDate).toEqual(
+      newReturn
+    );
+    expect(result.checkedInAssetIds).toEqual(["asset-readded"]);
   });
 });
 
@@ -17172,6 +17353,38 @@ describe("removeAssets", () => {
       expect(db.bookingAsset.deleteMany).not.toHaveBeenCalled();
     });
 
+    it("refuses a picker removal, under the lock, when a slice it deletes is out", async () => {
+      expect.assertions(3);
+      nothingRemains(BookingStatus.ONGOING);
+      // why: the snapshot of the rows the delete covers; the one slice left
+      // this morning and is still out.
+      //@ts-expect-error missing vitest type
+      db.bookingAsset.findMany.mockResolvedValue([
+        {
+          id: "ba-1",
+          assetId: "asset-1",
+          quantity: 1,
+          bookingModelRequestId: null,
+          sourceAllocation: "LEGACY",
+          checkedOutAt: new Date("2026-12-21T07:27:00Z"),
+          checkedInAt: null,
+          asset: { type: "INDIVIDUAL", title: "ZZ Camera" },
+        },
+      ]);
+
+      const removal = removeAssets({
+        booking: emptyingBooking,
+        ...baseArgs,
+        refuseOutSlices: true,
+      });
+
+      await expect(removal).rejects.toMatchObject({ status: 400 });
+      await expect(removal).rejects.toThrow(
+        '"ZZ Camera" is checked out on this booking'
+      );
+      expect(db.bookingAsset.deleteMany).not.toHaveBeenCalled();
+    });
+
     it.each([
       [OrganizationRoles.SELF_SERVICE, BookingStatus.ONGOING],
       [OrganizationRoles.BASE, BookingStatus.RESERVED],
@@ -18204,6 +18417,54 @@ describe("removeAssets", () => {
         data: { status: AssetStatus.CHECKED_OUT },
       });
       // Defence: NOT the old blanket flip-to-AVAILABLE.
+      expect(db.asset.updateMany).not.toHaveBeenCalledWith({
+        where: { id: { in: ["asset-1"] }, organizationId: "org-1" },
+        data: { status: AssetStatus.AVAILABLE },
+      });
+    });
+
+    it("removes only the standalone row and keeps the asset CHECKED_OUT while its kit slice on this booking is out", async () => {
+      expect.assertions(3);
+
+      const mockBooking = { id: "booking-1", assetIds: ["asset-1"] };
+
+      //@ts-expect-error missing vitest type
+      db.bookingAsset.deleteMany.mockResolvedValue({ count: 1 });
+      //@ts-expect-error missing vitest type
+      db.booking.findUniqueOrThrow.mockResolvedValue({
+        ...mockBooking,
+        name: "Test Booking",
+        status: BookingStatus.ONGOING,
+      });
+      // The asset's kit-driven slice on this booking survives the delete and
+      // is still out; the reconciler finds it.
+      mockReconciliationCounts({ "asset-1": 1 }, { "asset-1": 0 });
+
+      await removeAssets({
+        access: ADMIN_ACCESS,
+        booking: mockBooking,
+        firstName: "Test",
+        lastName: "User",
+        displayName: null,
+        userId: "user-1",
+        organizationId: "org-1",
+        // As Manage assets calls it.
+        standaloneAssetIds: ["asset-1"],
+        refuseOutSlices: true,
+      });
+
+      // Only the free-pool row goes; the kit-driven slice stays.
+      expect(db.bookingAsset.deleteMany).toHaveBeenCalledWith({
+        where: {
+          bookingId: "booking-1",
+          assetId: { in: ["asset-1"] },
+          assetKitId: null,
+        },
+      });
+      expect(db.asset.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: ["asset-1"] }, organizationId: "org-1" },
+        data: { status: AssetStatus.CHECKED_OUT },
+      });
       expect(db.asset.updateMany).not.toHaveBeenCalledWith({
         where: { id: { in: ["asset-1"] }, organizationId: "org-1" },
         data: { status: AssetStatus.AVAILABLE },
