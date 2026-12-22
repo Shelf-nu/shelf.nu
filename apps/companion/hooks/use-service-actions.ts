@@ -186,16 +186,23 @@ export function useServiceActions({
         onReloadFailed: () => {
           reloadFailed = true;
         },
-        onRefused: (message) =>
-          Alert.alert("Couldn't put it back in service", message),
+        // A screen left while the put-back ran shows nothing over the next
+        // one: no refusal, no error, no result.
+        onRefused: (message) => {
+          if (mounted.current) {
+            Alert.alert("Couldn't put it back in service", message);
+          }
+        },
       });
     } catch {
       // A throw (a dropped connection) says nothing about the asset: tell the
       // member it did not go through, and leave the action to try again.
-      Alert.alert(
-        "Couldn't put it back in service",
-        "Something went wrong. Try again."
-      );
+      if (mounted.current) {
+        Alert.alert(
+          "Couldn't put it back in service",
+          "Something went wrong. Try again."
+        );
+      }
       return;
     } finally {
       // Released even if the request or the reload throws, so the action is
@@ -203,7 +210,6 @@ export function useServiceActions({
       putBackLock.current = false;
       setIsPuttingBack(false);
     }
-    // A screen left while the put-back ran shows no result over the next one.
     if (err || !mounted.current) return;
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     const result = withReloadNote(
