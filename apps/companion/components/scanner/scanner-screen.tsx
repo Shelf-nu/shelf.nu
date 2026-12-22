@@ -137,6 +137,7 @@ import {
   checkoutBlockerAfterReread,
   eligibleKitMembersAfterReread,
 } from "@/lib/booking-scan-eligibility";
+import { createContextWrites } from "@/lib/context-writes";
 import { canOfferQuickCheckout } from "@/lib/booking-quick-actions";
 import {
   canFulfilCheckOut,
@@ -563,9 +564,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   // submit's local patch (what it just sent out, checked in or saw refused).
   // A read that started before a write answers from older data, so it is not
   // stored over it (see `applyBookingCtx`).
-  const bookingCtxWrites = useRef(0);
+  const bookingCtxWrites = useRef(createContextWrites()).current;
   const patchBookingCtx: typeof setBookingCtx = (update) => {
-    bookingCtxWrites.current += 1;
+    bookingCtxWrites.write();
     setBookingCtx(update);
   };
 
@@ -583,9 +584,10 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    * @param data A booking detail response for the booking this screen is on.
    * @param originOrgId The workspace the request was made for: a response that
    *   outlived its workspace must not replace the current context.
-   * @param writesAtStart `bookingCtxWrites` when the request started: a
-   *   response that a later write overtook is not stored.
-   * @returns The stored context, or null when nothing was stored
+   * @param writesAtStart `bookingCtxWrites.begin()` when the request
+   *   started: a response that a later write overtook is not stored.
+   * @returns The context the response describes, stored or not (a caller may
+   *   still judge on it), or null for a workspace left behind
    */
   const applyBookingCtx = useCallback(
     (
@@ -594,8 +596,6 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       writesAtStart: number
     ) => {
       if (activeOrgIdRef.current !== originOrgId) return null;
-      if (bookingCtxWrites.current !== writesAtStart) return null;
-      bookingCtxWrites.current += 1;
       const ctx: NonNullable<typeof bookingCtx> = {
         name: data.booking.name,
         bookedAssetIds: new Set(data.booking.assets.map((a) => a.id)),
@@ -608,22 +608,22 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         requireExplicitCheckout: !canOfferQuickCheckout(data),
         checkoutSourceQuestions: data.checkoutSourceQuestions ?? [],
       };
-      setBookingCtx(ctx);
+      if (bookingCtxWrites.accept(writesAtStart)) setBookingCtx(ctx);
       return ctx;
     },
-    []
+    [bookingCtxWrites]
   );
 
   const fetchBookingCtx = useCallback(() => {
     if (!isBookingMode || !bookingId || !currentOrg) return;
     const originOrgId = currentOrg.id;
-    const writesAtStart = bookingCtxWrites.current;
+    const writesAtStart = bookingCtxWrites.begin();
     api.booking(bookingId, currentOrg.id).then(({ data }) => {
       // A failed fetch leaves the previous context in place.
       if (!data) return;
       applyBookingCtx(data, originOrgId, writesAtStart);
     });
-  }, [isBookingMode, bookingId, currentOrg, applyBookingCtx]);
+  }, [isBookingMode, bookingId, currentOrg, applyBookingCtx, bookingCtxWrites]);
 
   useEffect(() => {
     fetchBookingCtx();
@@ -637,14 +637,15 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    * Reads the booking context again and stores it, for a check-out scan
    * refused as out of service (see `checkoutBlockerAfterReread`).
    *
-   * @returns The new context, or null when the read failed, answered for a
-   *   workspace left behind, or was overtaken by a later write
+   * @returns The context the read answered (stored unless a later write
+   *   overtook it), or null when the read failed or answered for a workspace
+   *   left behind
    */
   const rereadBookingCtx = useCallback(() => {
     if (!bookingId || !currentOrg) return Promise.resolve(null);
     if (bookingCtxReread.current) return bookingCtxReread.current;
     const originOrgId = currentOrg.id;
-    const writesAtStart = bookingCtxWrites.current;
+    const writesAtStart = bookingCtxWrites.begin();
     const reread = api
       .booking(bookingId, originOrgId)
       .then(({ data }) =>
@@ -656,7 +657,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       });
     bookingCtxReread.current = reread;
     return reread;
-  }, [bookingId, currentOrg, applyBookingCtx]);
+  }, [bookingId, currentOrg, applyBookingCtx, bookingCtxWrites]);
 
   /** {@link rereadBookingCtx} as a check-out scan judges it, with the put-back right. */
   const rereadCheckoutCtx = useCallback(async () => {
@@ -2832,7 +2833,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
      * the snapshot, and the response also refreshes what is on screen.
      */
     setIsBookingSubmitting(true);
-    const writesAtStart = bookingCtxWrites.current;
+    const writesAtStart = bookingCtxWrites.begin();
     const { data: fresh } = await api.booking(bookingId, currentOrg.id);
     setIsBookingSubmitting(false);
 
@@ -3213,7 +3214,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     let allQuestions = bookingCtx?.checkoutSourceQuestions ?? [];
     if (bookingCtx?.bookingStatus === "RESERVED") {
       setIsBookingSubmitting(true);
-      const writesAtStart = bookingCtxWrites.current;
+      const writesAtStart = bookingCtxWrites.begin();
       const { data: fresh } = await api.booking(bookingId, currentOrg.id);
       setIsBookingSubmitting(false);
       if (fresh) {
