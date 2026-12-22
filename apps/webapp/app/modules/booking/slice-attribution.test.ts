@@ -431,6 +431,27 @@ describe("session records of an asset removed and added back", () => {
     ).toEqual({ "asset-tripod": record });
   });
 
+  it("dates an asset with two departed slices from the earlier departure", () => {
+    const kitSlice = {
+      ...outSlice,
+      id: "ba-kit",
+      checkedOutAt: new Date("2026-12-01T10:00:00.000Z"),
+    };
+    const looseSlice = {
+      ...outSlice,
+      id: "ba-loose",
+      checkedOutAt: new Date("2026-12-01T14:00:00.000Z"),
+    };
+    // Returned between the two departures: it answers the kit slice's trip.
+    const between = { checkinDate: new Date("2026-12-01T12:00:00.000Z") };
+
+    expect(
+      firstCheckinRecordsOfCurrentSlices([kitSlice, looseSlice], {
+        "asset-tripod": [between],
+      })
+    ).toEqual({ "asset-tripod": between });
+  });
+
   it("drops the check-ins of an asset whose current slice never left", () => {
     expect(
       firstCheckinRecordsOfCurrentSlices([untouchedSlice], {

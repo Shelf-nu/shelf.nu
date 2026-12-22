@@ -15,6 +15,7 @@
  * @see {@link file://./../../routes/_layout+/bookings.$bookingId.overview.manage-assets.tsx}
  * @see {@link file://./../../routes/_layout+/bookings.$bookingId.overview.manage-kits.tsx}
  */
+import { formatNameList } from "~/utils/format-name-list";
 import { isSliceOutByMarker } from "./slice-return";
 
 /** A slice's two markers, as dates on the server or ISO strings on the client. */
@@ -28,9 +29,6 @@ export type PickerRemovalSlice = SliceMarkerDates & {
   asset: { title: string };
 };
 
-/** How many titles the refusal names before it counts the rest. */
-const NAMED_TITLES = 3;
-
 /**
  * Why the picker may not remove these slices, or `null` when it may.
  *
@@ -40,7 +38,8 @@ const NAMED_TITLES = 3;
  * again would carry its old trip onto a slice that never left.
  *
  * @param slices - The slices the save would delete
- * @returns The message to show, naming the first few titles, or `null`
+ * @returns The message to show, naming the first few titles as
+ *   `formatNameList` does, or `null`
  */
 export function describePickerRemovalBlock(
   slices: PickerRemovalSlice[]
@@ -52,16 +51,10 @@ export function describePickerRemovalBlock(
   ];
   if (titles.length === 0) return null;
 
-  const named = titles
-    .slice(0, NAMED_TITLES)
-    .map((title) => `"${title}"`)
-    .join(", ");
-  const more =
-    titles.length > NAMED_TITLES
-      ? ` and ${titles.length - NAMED_TITLES} more`
-      : "";
   const verb = titles.length === 1 ? "is" : "are";
-  return `${named}${more} ${verb} checked out on this booking, so ${
+  return `${formatNameList(
+    titles.map((title) => `"${title}"`)
+  )} ${verb} checked out on this booking, so ${
     titles.length === 1 ? "it" : "they"
   } cannot be removed here. Check ${
     titles.length === 1 ? "it" : "them"
