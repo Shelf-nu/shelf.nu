@@ -8,6 +8,7 @@
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 // @vitest-environment node
@@ -66,6 +67,8 @@ describe("a dark page prints light", () => {
 });
 
 describe("Markdown text in dark mode", () => {
+  const INVERT = "[@media_screen]:dark:prose-invert";
+
   /** Every .tsx file under app/, outside tests. */
   function sourceFiles(dir: string): string[] {
     return readdirSync(dir).flatMap((name) => {
@@ -76,88 +79,95 @@ describe("Markdown text in dark mode", () => {
   }
 
   /**
-   * The value of every `className` attribute in `source`, whatever its form:
-   * a quoted string, or an expression in braces (`cn(...)`, `tw(...)`, a
-   * template literal), read to its matching closing brace. Braces inside
-   * single- or double-quoted strings do not count.
+   * Every string written inside a `className` attribute of `source`: the
+   * attribute's own string, and each string literal or template text in its
+   * expression (`cn(...)`, `tw(...)`, a ternary). Parsed by TypeScript, so
+   * quotes, escapes and braces inside strings are read as the compiler does.
    */
-  function classNameValues(source: string): string[] {
-    const values: string[] = [];
-    for (const match of source.matchAll(/className=(["'{])/g)) {
-      const open = match[1];
-      const start = match.index + match[0].length;
-      if (open !== "{") {
-        values.push(source.slice(start, source.indexOf(open, start)));
-        continue;
+  function classNameStrings(source: string): string[] {
+    const file = ts.createSourceFile(
+      "source.tsx",
+      source,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TSX
+    );
+    const strings: string[] = [];
+    const collect = (node: ts.Node) => {
+      if (
+        ts.isStringLiteral(node) ||
+        ts.isNoSubstitutionTemplateLiteral(node) ||
+        ts.isTemplateHead(node) ||
+        ts.isTemplateMiddle(node) ||
+        ts.isTemplateTail(node)
+      ) {
+        strings.push(node.text);
       }
-      let depth = 1;
-      let end = start;
-      while (depth > 0 && end < source.length) {
-        const char = source[end];
-        const close =
-          char === '"' || char === "'" ? source.indexOf(char, end + 1) : -1;
-        if (close !== -1) end = close;
-        else if (char === "{") depth++;
-        else if (char === "}") depth--;
-        end++;
+      ts.forEachChild(node, collect);
+    };
+    const visit = (node: ts.Node) => {
+      if (
+        ts.isJsxAttribute(node) &&
+        node.name.getText(file) === "className" &&
+        node.initializer
+      ) {
+        collect(node.initializer);
       }
-      values.push(source.slice(start, end - 1));
-    }
-    return values;
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+    return strings;
   }
+
+  /** The whole class tokens of one class string. */
+  const classTokens = (classes: string) => classes.split(/\s+/);
 
   /**
-   * The whole class tokens of a className value: split on whitespace, quotes
-   * and the punctuation of cn() calls and template literals, so `prose-gray`
-   * or `hover:dark:prose-invert` never match a shorter token.
+   * A string holding a bare `prose` class must hold the screen-only invert
+   * class too. Requiring both in the same string keeps them in the same
+   * branch of a ternary or `cn()` condition.
    */
-  function classTokens(value: string): string[] {
-    return value.split(/[\s"'`,(){}$]+/).filter(Boolean);
-  }
+  const missesInvert = (classes: string) =>
+    classTokens(classes).includes("prose") &&
+    !classTokens(classes).includes(INVERT);
 
-  const INVERT = "[@media_screen]:dark:prose-invert";
+  it("reads className strings in every form and flags prose without the invert", () => {
+    const flagged = (jsx: string) =>
+      classNameStrings(jsx).filter(missesInvert).length;
 
-  it("finds prose classes in quoted, cn() and template literal classNames", () => {
-    const sample = [
-      `<div className="prose max-w-none" />`,
-      `<div className='text-sm prose' />`,
-      `<div className={cn("prose", open && "p-2")} />`,
-      "<div className={`prose ${size}`} />",
-      `<div className={cn("}", "prose")} />`,
-      `<div className="prose-gray text-sm" />`,
-    ].join("\n");
-
+    expect(flagged(`<div className="prose ${INVERT}" />`)).toBe(0);
     expect(
-      classNameValues(sample).filter((value) =>
-        classTokens(value).includes("prose")
+      flagged(`<div className={cn("prose ${INVERT}", open && "p-2")} />`)
+    ).toBe(0);
+    expect(flagged(`<div className='text-sm prose' />`)).toBe(1);
+    expect(flagged("<div className={`prose ${size}`} />")).toBe(1);
+    expect(flagged(`<div className={cn("}", "prose")} />`)).toBe(1);
+    expect(flagged(`<div className={cn("a\\"}", "prose")} />`)).toBe(1);
+    expect(
+      flagged(
+        '<><p className={`it\'s ${x}`} /><div className="prose" /><div className="' +
+          INVERT +
+          '" /></>'
       )
-    ).toHaveLength(5);
-  });
-
-  it("counts only the exact screen-only invert class", () => {
-    const inverts = (value: string) => classTokens(value).includes(INVERT);
-
-    expect(inverts(`prose ${INVERT}`)).toBe(true);
-    expect(inverts(`cn("prose", "${INVERT}")`)).toBe(true);
-    expect(inverts(`prose hover:${INVERT}`)).toBe(false);
-    expect(inverts("prose dark:prose-invert")).toBe(false);
+    ).toBe(1);
+    expect(flagged(`<div className={open ? "prose" : "${INVERT}"} />`)).toBe(1);
+    expect(flagged(`<div className="prose hover:${INVERT}" />`)).toBe(1);
+    expect(flagged(`<div className="prose dark:prose-invert" />`)).toBe(1);
+    expect(flagged(`<div className="prose-gray text-sm" />`)).toBe(0);
   });
 
   it("inverts every prose container on screen only: its colours are fixed light-theme values and paper stays light", () => {
-    const proseClassNames = sourceFiles(APP_DIR).flatMap((file) =>
-      classNameValues(readFileSync(file, "utf8"))
-        .filter((value) => classTokens(value).includes("prose"))
-        .map((value) => ({ file, value }))
+    const prose = sourceFiles(APP_DIR).flatMap((file) =>
+      classNameStrings(readFileSync(file, "utf8"))
+        .filter((classes) => classTokens(classes).includes("prose"))
+        .map((classes) => ({ file, classes }))
     );
 
-    expect(proseClassNames.length).toBeGreaterThan(0);
-    for (const { file, value } of proseClassNames) {
-      expect({
+    expect(prose.length).toBeGreaterThan(0);
+    for (const { file, classes } of prose) {
+      expect({ file, missesInvert: missesInvert(classes) }).toEqual({
         file,
-        invert: classTokens(value).includes(INVERT),
-      }).toEqual({
-        file,
-        invert: true,
+        missesInvert: false,
       });
     }
   });
