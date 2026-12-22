@@ -37,10 +37,9 @@ import {
   kitsFocusReloadPages,
   mayLoadMoreKits,
   mergeKitPages,
-  kitRetryMode,
-  nextMoreFailed,
   type KitListLoadMode,
 } from "@/lib/kit-list-refresh";
+import { useKitListRetry } from "@/hooks/use-kit-list-retry";
 import { createLatestRequest } from "@/lib/latest-request";
 import { InventorySegment } from "@/components/kits/inventory-segment";
 import { LoadErrorBanner } from "@/components/shared/load-error-banner";
@@ -88,13 +87,13 @@ export default function KitsListScreen() {
   const hasMoreRef = useRef(FIRST_KIT_PAGE_CURSOR.hasMore);
   // The rows on screen, for merging a load-more into them.
   const kitsRef = useRef<KitListItem[]>([]);
-  // Set when a next page fails, cleared when the operator drags the list,
-  // taps Retry or a load succeeds (see `mayLoadMoreKits`).
-  const moreFailedRef = useRef(false);
   // Re-entrancy guard for pagination. A ref (not the isLoadingMore state) so
   // the check is always current inside fetchKits without putting the value in
   // the callback's deps (which would re-create it mid-pagination).
   const isLoadingMoreRef = useRef(false);
+  // Whether the last failure was a next page: it holds back the next page
+  // until the operator asks again, and decides what Retry loads.
+  const { record, moreFailed, takeRetryMode } = useKitListRetry();
   // Only the newest load answers. A reload (focus, pull, search, filter or a
   // workspace switch) abandons whatever is in flight, so a late page or an
   // answer about the workspace being left never lands on the new rows.
@@ -142,7 +141,7 @@ export default function KitsListScreen() {
             // A page fetched while a reload is on its way would belong to
             // the rows being replaced.
             resetPending: latestRequest.isResetPending(),
-            failedSinceDrag: moreFailedRef.current,
+            failedSinceDrag: moreFailed(),
           })
         ) {
           return;
@@ -160,7 +159,7 @@ export default function KitsListScreen() {
       // the end-reached callback again.
       if (mode !== "more") {
         setError(null);
-        moreFailedRef.current = nextMoreFailed("reload-started");
+        record("reload-started");
       }
 
       const pages =
@@ -217,9 +216,9 @@ export default function KitsListScreen() {
       nextPageRef.current = outcome.cursor.nextPage;
       hasMoreRef.current = outcome.cursor.hasMore;
       if (outcome.error === null) {
-        moreFailedRef.current = nextMoreFailed("load-succeeded");
+        record("load-succeeded");
       } else if (mode === "more") {
-        moreFailedRef.current = nextMoreFailed("more-failed");
+        record("more-failed");
       }
       if (outcome.fresh) seenAssetVersion.current = assetVersion;
 
@@ -228,18 +227,22 @@ export default function KitsListScreen() {
       setIsLoadingMore(false);
       isLoadingMoreRef.current = false;
     },
-    [currentOrg, debouncedSearch, activeFilter, latestRequest]
+    [
+      currentOrg,
+      debouncedSearch,
+      activeFilter,
+      latestRequest,
+      record,
+      moreFailed,
+    ]
   );
 
-  /**
-   * Retries after a failure: the next page when a load-more failed with rows
-   * on screen, page 1 otherwise.
-   */
-  const retry = useCallback(() => {
-    const mode = kitRetryMode(moreFailedRef.current);
-    moreFailedRef.current = nextMoreFailed("retry");
-    void fetchKits(mode);
-  }, [fetchKits]);
+  // Retry after a failure: the next page when a load-more failed with rows on
+  // screen, page 1 otherwise.
+  const retry = useCallback(
+    () => void fetchKits(takeRetryMode()),
+    [fetchKits, takeRetryMode]
+  );
 
   // Initial load + reload on search/filter change
   useEffect(() => {
@@ -434,7 +437,7 @@ export default function KitsListScreen() {
           onEndReached={() => fetchKits("more")}
           // A drag is the operator asking again after a failed page.
           onScrollBeginDrag={() => {
-            moreFailedRef.current = nextMoreFailed("drag");
+            record("drag");
           }}
           onEndReachedThreshold={0.5}
           refreshControl={

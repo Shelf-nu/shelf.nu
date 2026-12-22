@@ -212,6 +212,8 @@ test("no next page, a page on its way, or a pending reload loads nothing", () =>
 
 test("only a failed next page makes Retry load the next page", () => {
   assert.equal(nextMoreFailed("more-failed"), true);
+  assert.equal(kitRetryMode(true), "more");
+  assert.equal(kitRetryMode(false), "refresh");
 });
 
 test("a reload starting, a success, a drag or a Retry clears it", () => {
@@ -223,21 +225,4 @@ test("a reload starting, a success, a drag or a Retry clears it", () => {
   ] as const) {
     assert.equal(nextMoreFailed(event), false, event);
   }
-});
-
-/** The Retry mode after a sequence of list events, as the screen tracks it. */
-const retryAfter = (events: Parameters<typeof nextMoreFailed>[0][]) =>
-  kitRetryMode(events.reduce((_, event) => nextMoreFailed(event), false));
-
-test("Retry after a failed load-more loads the next page", () => {
-  assert.equal(retryAfter(["more-failed"]), "more");
-});
-
-test("Retry after a failed load-more and then a failed reload redoes the reload", () => {
-  // The reload starting clears the flag, and its own failure leaves it clear.
-  assert.equal(retryAfter(["more-failed", "reload-started"]), "refresh");
-});
-
-test("Retry after a failed load-more and a drag redoes page 1", () => {
-  assert.equal(retryAfter(["more-failed", "drag"]), "refresh");
 });
