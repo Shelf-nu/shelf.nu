@@ -605,63 +605,100 @@ describe("a scan the server refuses for good", () => {
     expect(fetcher.submit).toHaveBeenCalledTimes(1);
   });
 
-  it("treats an answer of no known shape as transient and sends the scan again", () => {
-    const refs = makeRefs();
-    let fetcher = makeFetcher();
+  it("treats an answer of no known shape as transient and sends the scan again after a pause", () => {
+    // why: the retry waits on a timer; fake timers let the test step past it.
+    vi.useFakeTimers();
+    try {
+      const refs = makeRefs();
+      let fetcher = makeFetcher();
 
-    const { rerender } = renderHook(() =>
-      useAuditScanPersistence({
-        auditSession,
-        scannedItems: camera,
-        expectedAssets: [],
-        scanPersistFetcher: fetcher,
-        ...refs,
-      })
-    );
-    expect(fetcher.submit).toHaveBeenCalledTimes(1);
+      const { rerender } = renderHook(() =>
+        useAuditScanPersistence({
+          auditSession,
+          scannedItems: camera,
+          expectedAssets: [],
+          scanPersistFetcher: fetcher,
+          ...refs,
+        })
+      );
+      expect(fetcher.submit).toHaveBeenCalledTimes(1);
 
-    fetcher = makeFetcher({ state: "idle", data: {} });
-    rerender();
+      fetcher = makeFetcher({ state: "idle", data: {} });
+      rerender();
 
-    // Nothing is left pending for the old request, and the scan is sent again.
-    expect(fetcher.submit).toHaveBeenCalledTimes(1);
-    expect(refs.persistedItemsRef.current.has("camera-1")).toBe(false);
-    expect(refs.pendingPersistsRef.current.get("camera-1")).toBe("qr-camera");
+      // Nothing is left pending for the old request, and nothing is sent yet.
+      expect(refs.pendingPersistsRef.current.size).toBe(0);
+      expect(fetcher.submit).not.toHaveBeenCalled();
+
+      // After the pause the scan is sent again.
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      expect(fetcher.submit).toHaveBeenCalledTimes(1);
+      expect(refs.persistedItemsRef.current.has("camera-1")).toBe(false);
+      expect(refs.pendingPersistsRef.current.get("camera-1")).toBe("qr-camera");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it("keeps holding Complete audit through a transient failure, and retries", () => {
-    const refs = makeRefs();
-    // why: the drawer owns what a callback does with the answer; a spy
-    // records which callback the hook chose and with what.
-    const onScanRefused = vi.fn();
-    let fetcher = makeFetcher();
+  it("keeps holding Complete audit through transient failures, retrying after a pause that doubles", () => {
+    // why: the retry waits on a timer; fake timers let the test step past it.
+    vi.useFakeTimers();
+    try {
+      const refs = makeRefs();
+      // why: the drawer owns what a callback does with the answer; a spy
+      // records which callback the hook chose and with what.
+      const onScanRefused = vi.fn();
+      let fetcher = makeFetcher();
+      const failure = () =>
+        makeFetcher({
+          state: "idle",
+          data: {
+            error: { message: "Failed to record audit scan" },
+            refused: false,
+          },
+        });
 
-    const { result, rerender } = renderHook(() =>
-      useAuditScanPersistence({
-        auditSession,
-        scannedItems: camera,
-        expectedAssets: [],
-        scanPersistFetcher: fetcher,
-        ...refs,
-        onScanRefused,
-      })
-    );
-    fetcher = makeFetcher({
-      state: "idle",
-      data: {
-        error: { message: "Failed to record audit scan" },
-        refused: false,
-      },
-    });
-    rerender();
+      const { result, rerender } = renderHook(() =>
+        useAuditScanPersistence({
+          auditSession,
+          scannedItems: camera,
+          expectedAssets: [],
+          scanPersistFetcher: fetcher,
+          ...refs,
+          onScanRefused,
+        })
+      );
+      fetcher = failure();
+      rerender();
 
-    expect(onScanRefused).not.toHaveBeenCalled();
-    // Sent again at once, and still holding Complete audit.
-    expect(fetcher.submit).toHaveBeenCalledTimes(1);
-    expect(refs.pendingPersistsRef.current.has("camera-1")).toBe(true);
-    expect(
-      completionHold(camera, refs, result.current.refusedScans).pendingScanCount
-    ).toBe(1);
+      expect(onScanRefused).not.toHaveBeenCalled();
+      // Not sent again at once, and still holding Complete audit.
+      expect(fetcher.submit).not.toHaveBeenCalled();
+      expect(
+        completionHold(camera, refs, result.current.refusedScans)
+          .pendingScanCount
+      ).toBe(1);
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      expect(fetcher.submit).toHaveBeenCalledTimes(1);
+
+      // A second failure in a row waits twice as long.
+      fetcher = failure();
+      rerender();
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      expect(fetcher.submit).not.toHaveBeenCalled();
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      expect(fetcher.submit).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

@@ -614,6 +614,32 @@ describe("auditResultFigures", () => {
     ]);
   });
 
+  it("adds Not counted beside Found when a pool was located without a count", () => {
+    expect(
+      auditResultFigures(
+        summarizeAudit({
+          isAuditCompleted: true,
+          lines: { expected: 1, found: 1, missing: 0, unexpected: 0 },
+          rows: [
+            {
+              expected: true,
+              status: "FOUND",
+              expectedQuantity: 2,
+              foundQuantity: null,
+            },
+          ],
+        }),
+        { isAuditCompleted: true }
+      ).map(({ label, value }) => [label, value])
+    ).toEqual([
+      ["Expected", 1],
+      ["Found", 0],
+      ["Not counted", 1],
+      ["Missing", 0],
+      ["Unexpected", 0],
+    ]);
+  });
+
   it("keeps the four figures when nothing was short", () => {
     expect(
       auditResultFigures(

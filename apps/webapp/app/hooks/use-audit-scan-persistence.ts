@@ -10,6 +10,11 @@ import { isQuantityTracked } from "~/modules/asset/utils";
 import type { AuditScanCountRequired } from "~/modules/audit/service.server";
 import type { AssetFromQr } from "~/routes/api+/get-scanned-item.$qrId";
 
+/** First pause before a scan is sent again after a transient failure. */
+const RETRY_BASE_MS = 1_000;
+/** Longest pause between attempts after transient failures in a row. */
+const RETRY_MAX_MS = 30_000;
+
 /**
  * Whether a scanned item is a quantity-tracked asset, and so needs a count
  * before it is saved. Restored rows carry no asset type, so a count entry
@@ -163,6 +168,29 @@ export function useAuditScanPersistence({
     (n: number) => n + 1,
     0
   );
+  // A transient failure (a 5xx, or an answer of no known shape) is retried
+  // after a pause that doubles with each failure in a row, from 1 s to 30 s,
+  // so a server that keeps failing is not sent the same scan in a tight loop
+  // (each attempt takes the audit's session lock). Any success resets it.
+  const transientFailuresRef = useRef(0);
+  const retryAtRef = useRef(0);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scheduleRetry = useCallback(() => {
+    transientFailuresRef.current += 1;
+    const delay = Math.min(
+      RETRY_BASE_MS * 2 ** (transientFailuresRef.current - 1),
+      RETRY_MAX_MS
+    );
+    retryAtRef.current = Date.now() + delay;
+    if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    retryTimerRef.current = setTimeout(bumpPersistedVersion, delay);
+  }, []);
+  useEffect(
+    () => () => {
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    },
+    []
+  );
   /**
    * Monitor scanned items and persist new ones to the database.
    *
@@ -196,6 +224,11 @@ export function useAuditScanPersistence({
 
     // Only submit when fetcher is idle to avoid aborting in-flight requests
     if (scanPersistFetcher.state !== "idle") {
+      return;
+    }
+
+    // Pausing after a transient failure; the retry timer re-runs this.
+    if (Date.now() < retryAtRef.current) {
       return;
     }
 
@@ -309,6 +342,8 @@ export function useAuditScanPersistence({
         bumpPersistedVersion();
         onCountRequired(data);
       } else if ("success" in data && data.success) {
+        transientFailuresRef.current = 0;
+        retryAtRef.current = 0;
         const storedCount =
           "foundQuantity" in data ? data.foundQuantity : undefined;
         pendingPersistsRef.current.forEach((_qrId, assetId) => {
@@ -386,13 +421,16 @@ export function useAuditScanPersistence({
             onScanRefused?.(refusedScans, message);
           }
         }
-        // Clear pending: a transient failure is retried, a refused scan is not
+        // Clear pending: a transient failure is retried after a pause, a
+        // refused scan is not retried.
+        if (!isFinalRefusal) scheduleRetry();
         pendingPersistsRef.current.clear();
         sentCountsRef.current.clear();
         bumpPersistedVersion();
       } else {
-        // An answer of no known shape: treat it as transient, so the queue
-        // moves on and the scan is sent again.
+        // An answer of no known shape: treat it as transient, so the scan is
+        // sent again after a pause.
+        scheduleRetry();
         pendingPersistsRef.current.clear();
         sentCountsRef.current.clear();
         bumpPersistedVersion();
@@ -407,6 +445,7 @@ export function useAuditScanPersistence({
     onCountSaved,
     onCountFailed,
     onScanRefused,
+    scheduleRetry,
   ]);
 
   const resendSaved = useCallback(

@@ -3671,6 +3671,15 @@ describe("audit service", () => {
       ].flatMap((write) => write.mock.invocationCallOrder);
       expect(firstWrites.length).toBeGreaterThan(0);
       expect(lockOrder).toBeLessThan(Math.min(...firstWrites));
+      // The lock is scoped to the workspace: another one's audit locks
+      // nothing and reads no status.
+      const lockCall = mockDb.$queryRaw.mock.calls.find((call) =>
+        (call[0] as string[]).join("").includes('FROM "AuditSession"')
+      ) as [TemplateStringsArray, ...unknown[]];
+      expect(lockCall[0].join("?").replace(/\s+/g, " ").trim()).toBe(
+        'SELECT id, status FROM "AuditSession" WHERE id = ? AND "organizationId" = ? FOR NO KEY UPDATE'
+      );
+      expect(lockCall.slice(1)).toEqual(["audit-1", "org-1"]);
       // Waiting for that lock counts toward the scan's timeout.
       expect(mockDb.$transaction).toHaveBeenCalledWith(
         expect.any(Function),

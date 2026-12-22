@@ -2271,11 +2271,9 @@ export async function recordAuditScan(
       // Update the audit session counts.
       //
       // Every field is written as a RELATIVE increment, 0 for the ones this
-      // scan does not move. `session` is a pre-transaction snapshot, so
-      // writing its absolute values back for the untouched fields let two
-      // concurrent scanners clobber each other: an unexpected scan committing
-      // `unexpectedAssetCount` 0 -> 1 was immediately undone by an expected
-      // scan writing its own stale `unexpectedAssetCount: 0` back.
+      // scan does not move: `session` is a pre-transaction snapshot, so
+      // writing its absolute values back would undo a concurrent scanner's
+      // change to a field this scan does not touch.
       const updatedSession = await tx.auditSession.update({
         // eslint-disable-next-line local-rules/require-org-scope-on-id-queries -- idor-safe: auditSessionId proven org-owned by the db.auditSession.findFirst({ where: { id: auditSessionId, organizationId } }) guard earlier in this fn (throws 404 otherwise); update() requires a unique-only where.
         where: { id: auditSessionId },
