@@ -122,14 +122,19 @@ describe("Markdown text in dark mode", () => {
   /** The whole class tokens of one class string. */
   const classTokens = (classes: string) => classes.split(/\s+/);
 
+  /** A `prose` class, bare or behind a variant such as `md:prose`. */
+  const hasProse = (classes: string) =>
+    classTokens(classes).some(
+      (token) => token === "prose" || token.endsWith(":prose")
+    );
+
   /**
-   * A string holding a bare `prose` class must hold the screen-only invert
+   * A string holding a `prose` class must hold the screen-only invert
    * class too. Requiring both in the same string keeps them in the same
    * branch of a ternary or `cn()` condition.
    */
   const missesInvert = (classes: string) =>
-    classTokens(classes).includes("prose") &&
-    !classTokens(classes).includes(INVERT);
+    hasProse(classes) && !classTokens(classes).includes(INVERT);
 
   it("reads className strings in every form and flags prose without the invert", () => {
     const flagged = (jsx: string) =>
@@ -153,13 +158,15 @@ describe("Markdown text in dark mode", () => {
     expect(flagged(`<div className={open ? "prose" : "${INVERT}"} />`)).toBe(1);
     expect(flagged(`<div className="prose hover:${INVERT}" />`)).toBe(1);
     expect(flagged(`<div className="prose dark:prose-invert" />`)).toBe(1);
+    expect(flagged(`<div className="md:prose text-sm" />`)).toBe(1);
+    expect(flagged(`<div className="md:prose ${INVERT}" />`)).toBe(0);
     expect(flagged(`<div className="prose-gray text-sm" />`)).toBe(0);
   });
 
   it("inverts every prose container on screen only: its colours are fixed light-theme values and paper stays light", () => {
     const prose = sourceFiles(APP_DIR).flatMap((file) =>
       classNameStrings(readFileSync(file, "utf8"))
-        .filter((classes) => classTokens(classes).includes("prose"))
+        .filter(hasProse)
         .map((classes) => ({ file, classes }))
     );
 
