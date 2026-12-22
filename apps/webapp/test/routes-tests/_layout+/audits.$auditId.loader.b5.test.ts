@@ -215,6 +215,32 @@ describe("audit layout shouldRevalidate", () => {
     ).toBe(false);
   });
 
+  it("skips it under the scanner too (the asset details overlay)", () => {
+    expect(
+      shouldRevalidate(
+        args({
+          formAction: "/api/audits/record-scan",
+          currentUrl: new URL(
+            "http://localhost/audits/audit-1/scan/asset-1/details"
+          ),
+        })
+      )
+    ).toBe(false);
+  });
+
+  it("reads again for a scan saved after the scanner was left", () => {
+    expect(
+      shouldRevalidate(
+        args({
+          formAction: "/api/audits/record-scan",
+          currentUrl: overview,
+          nextUrl: overview,
+          defaultShouldRevalidate: true,
+        })
+      )
+    ).toBe(true);
+  });
+
   it("reads again when the scanner is left, so the overview is current", () => {
     expect(
       shouldRevalidate(

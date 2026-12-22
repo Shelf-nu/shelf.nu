@@ -5,6 +5,8 @@ import {
   auditAssetStatusLabel,
   type AuditAssetStatusLabel,
 } from "@shelf/labels";
+import { locatedLineKind } from "./quantity";
+import type { AuditRowQuantity } from "./quantity";
 
 /**
  * The overview's list filters (`?auditStatus=`). FOUND lists every expected
@@ -161,10 +163,13 @@ export function getAuditFilterMetadata(
 }
 
 /**
- * Canonical per-asset audit status label, owned by `@shelf/labels` so the
- * companion app renders the exact same words.
+ * Per-asset audit status label, with the words owned by `@shelf/labels`: the
+ * row's status, or for an expected pool located short of its count or without
+ * one, the result split the audit's statistics use.
  */
-export type AuditStatusLabel = AuditAssetStatusLabel;
+export type AuditStatusLabel =
+  | AuditAssetStatusLabel
+  | (typeof AUDIT_RESULT_LABELS)[keyof typeof AUDIT_RESULT_LABELS];
 
 /**
  * Determine the audit status label for an asset based on its audit data.
@@ -178,13 +183,26 @@ export type AuditStatusLabel = AuditAssetStatusLabel;
  * @param isAuditCompleted - Whether the audit has been completed (default: false)
  */
 export function getAuditStatusLabel(
-  auditData: { expected: boolean; auditStatus: AuditAssetStatus } | null,
+  auditData:
+    | ({
+        expected: boolean;
+        auditStatus: AuditAssetStatus;
+      } & Partial<AuditRowQuantity>)
+    | null,
   isAuditCompleted: boolean = false
 ): AuditStatusLabel {
   if (!auditData) return auditAssetStatusLabel("PENDING", isAuditCompleted);
 
-  // Found: Expected asset that was scanned
+  // An expected asset that was scanned reads as the statistics split it
+  // (`locatedLineKind`): a pool counted below what was expected is counted
+  // short, one without a count is not counted, anything else is found.
   if (auditData.expected && auditData.auditStatus === "FOUND") {
+    const kind = locatedLineKind({
+      expectedQuantity: auditData.expectedQuantity,
+      foundQuantity: auditData.foundQuantity,
+    });
+    if (kind === "countedShort") return AUDIT_RESULT_LABELS.countedShort;
+    if (kind === "notCounted") return AUDIT_RESULT_LABELS.notCounted;
     return AUDIT_ASSET_STATUS_LABELS.FOUND;
   }
 

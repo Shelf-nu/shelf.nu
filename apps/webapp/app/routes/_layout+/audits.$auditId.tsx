@@ -256,8 +256,8 @@ const SCANNER_PATH = /\/audits\/[^/]+\/scan(\/|$)/;
 /**
  * When this layout's loader runs again.
  *
- * A scan saved from the scanner (`/api/audits/record-scan`) does not re-run
- * it: on the scanner this layout renders a bare outlet, and the only data the
+ * A scan save (`/api/audits/record-scan`) that answers while the scanner is
+ * open does not re-run it: on the scanner this layout renders a bare outlet, and the only data the
  * scanner reads from it is the audit's result for the drawer's Complete Audit
  * dialog, which refreshes when the dialog opens (another auditor's scans
  * included). The loader reads every row of the audit, so skipping it saves a
@@ -273,7 +273,14 @@ export function shouldRevalidate({
   nextUrl,
   defaultShouldRevalidate,
 }: ShouldRevalidateFunctionArgs) {
-  if (formAction?.startsWith("/api/audits/record-scan")) return false;
+  // Only while the scanner is open: the save's fetcher outlives the scanner,
+  // so an answer that lands after the auditor left re-reads the figures.
+  if (
+    formAction?.startsWith("/api/audits/record-scan") &&
+    SCANNER_PATH.test(currentUrl.pathname)
+  ) {
+    return false;
+  }
   if (
     SCANNER_PATH.test(currentUrl.pathname) &&
     !SCANNER_PATH.test(nextUrl.pathname)

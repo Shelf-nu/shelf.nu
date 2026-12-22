@@ -1,6 +1,6 @@
 import type React from "react";
 import { useEffect, useRef, useState } from "react";
-import type { AuditStatus, AuditAssetStatus } from "@prisma/client";
+import type { AuditStatus } from "@prisma/client";
 import { auditCountLabel, isAuditCompleted } from "@shelf/labels";
 import { AUDIT_PHOTO_KEY } from "@shelf/labels";
 import { useReactToPrint } from "react-to-print";
@@ -673,16 +673,17 @@ export const AuditPDFContent = ({
                       )}
                     </td>
                     <td className="border border-gray-300 px-1.5 py-2.5 align-top text-xs">
-                      {/* Convert AuditAssetStatus to AuditStatusLabel for badge
-                          display. Pass the audit's completion state so these
-                          rows agree with the Statistics tile above them. */}
+                      {/* The row's label, split as the Statistics above it
+                          split located lines (a pool counted short reads
+                          Counted short), with the audit's completion state
+                          deciding Not scanned or Missing. */}
                       <AuditAssetStatusBadge
                         status={getAuditStatusLabel(
                           asset.auditData.auditStatus
-                            ? (asset.auditData as {
-                                expected: boolean;
-                                auditStatus: AuditAssetStatus;
-                              })
+                            ? {
+                                ...asset.auditData,
+                                auditStatus: asset.auditData.auditStatus,
+                              }
                             : null,
                           auditIsCompleted
                         )}

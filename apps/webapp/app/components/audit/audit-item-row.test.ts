@@ -6,7 +6,10 @@
  * @see {@link file://./audit-item-row.tsx}
  */
 import { describe, expect, it } from "vitest";
-import { scannedAssetServiceBadges } from "./audit-item-row";
+import {
+  SAVING_SCAN_REMOVE_REASON,
+  scannedAssetServiceBadges,
+} from "./audit-item-row";
 
 const BROKEN_SINCE = new Date("2026-11-30T09:00:00.000Z");
 
@@ -33,5 +36,13 @@ describe("scannedAssetServiceBadges", () => {
     expect(
       scannedAssetServiceBadges({ archivedAt: null, outOfServiceAt: null })
     ).toEqual({ archived: false, outOfService: false });
+  });
+});
+
+describe("SAVING_SCAN_REMOVE_REASON", () => {
+  it("says why the row can't be removed yet, and when it can", () => {
+    expect(SAVING_SCAN_REMOVE_REASON).toBe(
+      "Saving this scan. You can remove it once it is saved."
+    );
   });
 });

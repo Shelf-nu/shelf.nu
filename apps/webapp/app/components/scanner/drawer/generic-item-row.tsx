@@ -83,7 +83,7 @@ type GenericItemRowProps<T> = {
   rejectItemMessage?: string;
   /**
    * When set, the remove button is disabled and this says why (on hover,
-   * focus and to screen readers). Unset, the row can be removed as before.
+   * focus and to screen readers). Unset, the remove button is enabled.
    */
   removeDisabledReason?: string;
 };

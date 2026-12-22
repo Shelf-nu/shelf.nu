@@ -3871,6 +3871,52 @@ describe("audit service", () => {
       });
     });
 
+    it("writes nothing for a scan of the asset recorded while it waited for the lock", async () => {
+      // The early check finds no scan; the read under the lock finds one.
+      mockDb.auditScan.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({
+          id: "scan-first",
+          auditAssetId: "audit-asset-1",
+          auditAsset: { expectedQuantity: 10, foundQuantity: 3 },
+        });
+      mockDb.asset.findUnique.mockResolvedValue({
+        id: "asset-1",
+        title: "Pool",
+        organizationId: "org-1",
+        type: "QUANTITY_TRACKED",
+      });
+      mockDb.auditSession.findFirstOrThrow.mockResolvedValue({
+        foundAssetCount: 5,
+        unexpectedAssetCount: 3,
+      });
+
+      const result = await recordAuditScan({ ...scanInput, foundQuantity: 4 });
+
+      // The first scan's count stays and is what the client is told, with the
+      // session's counts read under the lock (5), not the earlier snapshot (4).
+      expect(result).toEqual({
+        status: "recorded",
+        scanId: "scan-first",
+        auditAssetId: "audit-asset-1",
+        foundAssetCount: 5,
+        unexpectedAssetCount: 3,
+        expectedQuantity: 10,
+        foundQuantity: 3,
+      });
+      expect(mockDb.auditScan.create).not.toHaveBeenCalled();
+      expect(mockDb.auditAsset.updateMany).not.toHaveBeenCalled();
+      expect(mockDb.auditAsset.update).not.toHaveBeenCalled();
+      expect(mockDb.auditSession.update).not.toHaveBeenCalled();
+      expect(mockDb.auditNote.create).not.toHaveBeenCalled();
+      expect(recordEvent).not.toHaveBeenCalled();
+      expect(recordAuditScanNonFatal).not.toHaveBeenCalled();
+      // The read under the lock comes after the lock.
+      expect(mockDb.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        mockDb.auditScan.findFirst.mock.invocationCallOrder[1]
+      );
+    });
+
     it("treats an asset with no audit row as unexpected, whatever the client believed", async () => {
       // why: an admin can remove an asset from a still-PENDING audit after a
       // device cached the expected list. The device then posts isExpected:true,
@@ -4701,7 +4747,7 @@ describe("updateAuditSession", () => {
     ];
     const sql = sqlParts.join("?").replace(/\s+/g, " ").trim();
     expect(sql).toBe(
-      'SELECT id FROM "AuditSession" WHERE id = ? AND "organizationId" = ? FOR NO KEY UPDATE'
+      'SELECT id, status FROM "AuditSession" WHERE id = ? AND "organizationId" = ? FOR NO KEY UPDATE'
     );
     expect(values).toEqual(["audit-1", "org-1"]);
     // The lock comes first: a second editor must wait before it reads the

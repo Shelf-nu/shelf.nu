@@ -1,5 +1,6 @@
 import {
   AUDIT_ASSET_STATUS_LABELS,
+  AUDIT_RESULT_LABELS,
   AUDIT_UNASSIGNED_LABELS,
   auditAssetStatusLabel,
   isAuditCompleted,
@@ -122,6 +123,30 @@ describe("audit filter utils", () => {
           auditStatus: "FOUND",
         });
         expect(status).toBe(AUDIT_ASSET_STATUS_LABELS.FOUND);
+      });
+
+      it("reads a located pool as the statistics split it", () => {
+        const pool = (foundQuantity: number | null) =>
+          getAuditStatusLabel({
+            expected: true,
+            auditStatus: "FOUND",
+            expectedQuantity: 2,
+            foundQuantity,
+          });
+        expect(pool(0)).toBe(AUDIT_RESULT_LABELS.countedShort);
+        expect(pool(1)).toBe(AUDIT_RESULT_LABELS.countedShort);
+        expect(pool(2)).toBe(AUDIT_ASSET_STATUS_LABELS.FOUND);
+        expect(pool(3)).toBe(AUDIT_ASSET_STATUS_LABELS.FOUND);
+        expect(pool(null)).toBe(AUDIT_RESULT_LABELS.notCounted);
+        // An individual asset carries no counts: found.
+        expect(
+          getAuditStatusLabel({
+            expected: true,
+            auditStatus: "FOUND",
+            expectedQuantity: null,
+            foundQuantity: null,
+          })
+        ).toBe(AUDIT_ASSET_STATUS_LABELS.FOUND);
       });
 
       it("returns Missing for expected asset that wasn't scanned", () => {
