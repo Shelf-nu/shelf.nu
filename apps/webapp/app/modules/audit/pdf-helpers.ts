@@ -168,27 +168,19 @@ export async function fetchAllAuditPdfRelatedData(
   _request: Request
 ): Promise<AuditPdfDbResult> {
   try {
-    // Fetch audit session with creator and assignee information
-    const session = await db.auditSession.findUnique({
-      where: {
-        id: auditSessionId,
-        organizationId,
-      },
-      include: {
-        createdBy: {
-          select: {
-            firstName: true,
-            lastName: true,
-            displayName: true,
-            email: true,
-            profilePicture: true,
+    // The session (its completion state) and the audit's rows come from one
+    // RepeatableRead snapshot, so a completion committing between two reads
+    // cannot pair MISSING rows with an open audit's labels.
+    const [session, auditAssets] = await db.$transaction(
+      [
+        db.auditSession.findUnique({
+          where: {
+            id: auditSessionId,
+            organizationId,
           },
-        },
-        assignments: {
           include: {
-            user: {
+            createdBy: {
               select: {
-                id: true,
                 firstName: true,
                 lastName: true,
                 displayName: true,
@@ -196,10 +188,35 @@ export async function fetchAllAuditPdfRelatedData(
                 profilePicture: true,
               },
             },
+            assignments: {
+              include: {
+                user: {
+                  select: {
+                    id: true,
+                    firstName: true,
+                    lastName: true,
+                    displayName: true,
+                    email: true,
+                    profilePicture: true,
+                  },
+                },
+              },
+            },
           },
-        },
-      },
-    });
+        }),
+        db.auditAsset.findMany({
+          where: { auditSessionId },
+          select: {
+            assetId: true,
+            expected: true,
+            status: true,
+            expectedQuantity: true,
+            foundQuantity: true,
+          },
+        }),
+      ],
+      { isolationLevel: "RepeatableRead" }
+    );
 
     if (!session) {
       throw new ShelfError({
@@ -228,18 +245,6 @@ export async function fetchAllAuditPdfRelatedData(
         });
       }
     }
-
-    // Fetch all audit assets (both expected and unexpected)
-    const auditAssets = await db.auditAsset.findMany({
-      where: { auditSessionId },
-      select: {
-        assetId: true,
-        expected: true,
-        status: true,
-        expectedQuantity: true,
-        foundQuantity: true,
-      },
-    });
 
     const assetIds = auditAssets.map((aa) => aa.assetId);
 

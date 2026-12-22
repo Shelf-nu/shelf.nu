@@ -25,6 +25,9 @@ vi.mock("~/database/db.server", () => ({
     auditNote: { findMany: vi.fn() },
     asset: { findMany: vi.fn() },
     organization: { findUnique: vi.fn() },
+    // why: the session and rows are read in one batch transaction; running
+    // the batched reads in order keeps each query's own mock.
+    $transaction: vi.fn((queries: Promise<unknown>[]) => Promise.all(queries)),
   },
 }));
 
@@ -226,6 +229,17 @@ describe("audit receipt — the printed asset code", () => {
       expectedQuantity: 14,
       foundQuantity: 8,
     });
+  });
+
+  it("reads the session and the rows in one RepeatableRead snapshot", async () => {
+    await run({ qrIdDisplayPreference: "QR_ID", barcodesEnabled: false });
+
+    // A completion committing between two reads would pair MISSING rows with
+    // an open audit's labels; one snapshot rules that out.
+    expect(db.$transaction).toHaveBeenCalledWith(
+      [expect.anything(), expect.anything()],
+      { isolationLevel: "RepeatableRead" }
+    );
   });
 
   it("asks the database for the columns the resolver reads", async () => {

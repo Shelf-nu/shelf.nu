@@ -49,6 +49,19 @@ describe("auditOverviewResult", () => {
     ).toBe(POOL_SHORT);
   });
 
+  it("falls back to the session's counters when the layout's read straddles a completion", () => {
+    // The layout read the audit open; this page's read finds it completed.
+    expect(
+      auditOverviewResult({
+        layoutResult: POOL_SHORT,
+        counts: COUNTERS,
+        isAuditCompleted: true,
+      })
+    ).toEqual(
+      expect.objectContaining({ countedShort: 0, isAuditCompleted: true })
+    );
+  });
+
   it("falls back to the session's counters, every located line found and no units", () => {
     expect(
       auditOverviewResult({

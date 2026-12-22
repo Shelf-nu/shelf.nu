@@ -368,10 +368,7 @@ export default function AuditOverview() {
             </div>
             <AuditStatistics
               result={result}
-              // The result's own read decides its labels: the layout reads
-              // the result apart from this page's session, and a completion
-              // can commit between the two.
-              isAuditCompleted={result.isAuditCompleted}
+              isAuditCompleted={auditIsCompleted}
               currentFilter={currentFilter}
               onSelectFilter={(filter) =>
                 setSearchParams((prev) => {

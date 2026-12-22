@@ -38,13 +38,15 @@ export const STAT_FILTERS: Record<AuditResultFigure["key"], AuditFilterType> = {
 
 /**
  * The result the overview shows: the audit layout's result, read from the
- * audit's rows, or, when the layout has none, the session's line counts on
- * their own. Without rows every located line reads as found and there is no
- * units line.
+ * audit's rows, or the session's line counts on their own when the layout has
+ * none, or when its read and the page's own read disagree on whether the
+ * audit is completed (a completion committed between the two). The page then
+ * shows one read throughout: its figures, labels, filter and list. Without
+ * rows every located line reads as found and there is no units line.
  *
  * @param args.layoutResult - `auditResult` from the audit layout's loader
  * @param args.counts - the session's counters, for the fallback
- * @param args.isAuditCompleted - whether the audit is completed
+ * @param args.isAuditCompleted - whether the audit is completed, in the page's own read
  * @returns the result to show
  */
 export function auditOverviewResult({
@@ -61,7 +63,9 @@ export function auditOverviewResult({
   };
   isAuditCompleted: boolean;
 }): AuditResult {
-  if (layoutResult) return layoutResult;
+  if (layoutResult && layoutResult.isAuditCompleted === isAuditCompleted) {
+    return layoutResult;
+  }
   const lines: AuditLineCounts = {
     expected: counts.expectedAssetCount || 0,
     found: counts.foundAssetCount || 0,
