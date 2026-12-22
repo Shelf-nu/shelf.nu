@@ -501,7 +501,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   // disables it, and the check-out must not go out twice.
   const bookingSubmitLock = useRef(false);
   // "Where do the units come from?", when open: the pools it asks about and
-  // the send its answers ride on. Stays open until the server accepts.
+  // the send its answers ride on. Stays open until the server accepts, or
+  // refuses rows by name (archived or out of service), which must go first.
   const [sourcePrompt, setSourcePrompt] = useState<{
     questions: CheckoutSourceQuestion[];
     onConfirm: (sourceLocations: Record<string, string | null>) => void;
@@ -2620,7 +2621,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    * Run a check-out send, first asking "Where do the units come from?" when
    * `questions` is non-empty. The answers ride on the send; the sheet stays
    * open until the send succeeds (the send closes it), so a refusal keeps
-   * every answer for a retry. No other sheet is open here: both callers run
+   * every answer for a retry. A refusal that names rows (archived or out of
+   * service) closes it too: the same list would be refused again until those
+   * rows are removed. No other sheet is open here: both callers run
    * from the drawer's submit, through an Alert.
    *
    * @param questions The source questions this check-out reaches.
@@ -3929,7 +3932,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
 
       {/* "Where do the units come from?": asked after the check-out confirm
           for scanned pools kept at two or more locations. Stays open until
-          the server accepts. */}
+          the server accepts, or refuses rows by name. */}
       <CheckoutSourceSheet
         visible={sourcePrompt != null}
         questions={sourcePrompt?.questions ?? []}
