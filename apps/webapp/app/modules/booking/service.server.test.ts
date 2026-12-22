@@ -107,6 +107,7 @@ import {
   reserveBooking,
   checkoutBooking,
   getBookingFlags,
+  findReservationsAScanOverrides,
   fulfilModelRequestsAndCheckout,
   checkinBooking,
   checkinAssets,
@@ -9446,6 +9447,89 @@ describe("checkoutBooking", () => {
  * the behaviour that matters for that composition — they don't re-cover
  * ground the individual helpers already cover in their own describes.
  */
+describe("findReservationsAScanOverrides", () => {
+  // why: the stretch before the planned start runs from now
+  const now = new Date("2030-06-01T08:00:00Z");
+  const plannedFrom = new Date("2030-06-03T08:00:00Z");
+  const end = new Date("2030-06-05T08:00:00Z");
+
+  beforeEach(() => {
+    vitest.useFakeTimers({ toFake: ["Date"] });
+    vitest.setSystemTime(now);
+  });
+  afterEach(() => {
+    vitest.useRealTimers();
+  });
+
+  /** A client whose booking read answers `status`, and whose asset read answers `assets`. */
+  function clientWith(status: BookingStatus, assets: unknown[]) {
+    return {
+      booking: {
+        findFirst: vitest
+          .fn()
+          .mockResolvedValue({ status, from: plannedFrom, to: end }),
+      },
+      asset: { findMany: vitest.fn().mockResolvedValue(assets) },
+    };
+  }
+
+  const held = (
+    id: string,
+    status: BookingStatus,
+    from: Date = new Date("2030-06-04T08:00:00Z")
+  ) => ({ booking: { id, status, from } });
+
+  it("overrides only another booking's reservation of an item, inside the planned window", async () => {
+    const client = clientWith(BookingStatus.ONGOING, [
+      {
+        type: AssetType.INDIVIDUAL,
+        bookingAssets: [
+          held("booking-1", BookingStatus.ONGOING),
+          held("booking-inside", BookingStatus.RESERVED),
+          held("booking-out", BookingStatus.ONGOING),
+          // Starts before the planned start: it refuses the scan instead.
+          held(
+            "booking-early",
+            BookingStatus.RESERVED,
+            new Date("2030-06-02T08:00:00Z")
+          ),
+        ],
+      },
+      // A pool is judged by its units, never overridden.
+      {
+        type: AssetType.QUANTITY_TRACKED,
+        bookingAssets: [held("booking-pool", BookingStatus.RESERVED)],
+      },
+    ]);
+
+    await expect(
+      findReservationsAScanOverrides(client as never, {
+        bookingId: "booking-1",
+        organizationId: "org-1",
+        assetIds: ["camera-1", "pens-1"],
+      })
+    ).resolves.toEqual(["booking-inside"]);
+  });
+
+  it("overrides nothing for a booking not yet out", async () => {
+    const client = clientWith(BookingStatus.RESERVED, [
+      {
+        type: AssetType.INDIVIDUAL,
+        bookingAssets: [held("booking-inside", BookingStatus.RESERVED)],
+      },
+    ]);
+
+    await expect(
+      findReservationsAScanOverrides(client as never, {
+        bookingId: "booking-1",
+        organizationId: "org-1",
+        assetIds: ["camera-1"],
+      })
+    ).resolves.toEqual([]);
+    expect(client.asset.findMany).not.toHaveBeenCalled();
+  });
+});
+
 describe("fulfilModelRequestsAndCheckout", () => {
   /** The arguments of the first slice read, when a test made one. */
   let firstSliceRead: unknown;

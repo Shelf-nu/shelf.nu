@@ -519,10 +519,7 @@ async function checkOutScannedUnits(
         .map((row) => row.assetId)
     );
     const departingAssetIds = scannedAssetIds.filter(
-      (assetId) =>
-        scannedKits.looseAssetIds.includes(assetId) ||
-        scannedKits.newSlices.some((slice) => slice.assetId === assetId) ||
-        !outRowAssetIds.has(assetId)
+      (assetId) => !outRowAssetIds.has(assetId)
     );
     // The kits the check-out takes for these rows, resolved the way it
     // resolves them, a loose item's current kit included.
@@ -554,7 +551,8 @@ async function checkOutScannedUnits(
       },
       {
         kitIds: preLockedKitIds,
-        assetIds: [...new Set([...lockedAssetIds, ...scannedAssetIds])],
+        // The judged items above are locked too, so this adds the rest.
+        assetIds: lockedAssetIds,
         // The open reservations an adjusted start measures, and the models of
         // every unit locked, in one sorted lock.
         lockModels: async () =>

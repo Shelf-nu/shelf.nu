@@ -954,6 +954,57 @@ describe("fulfilAndCheckOut", () => {
       );
     });
 
+    it("still judges a scanned kit's pool member that already sent units", async () => {
+      primeRulePath();
+      primeScannedKit({ bookedAssetKitIds: ["ak-1", "ak-2"] });
+      const findMany = db.bookingAsset.findMany as unknown as ReturnType<
+        typeof vi.fn
+      >;
+      const prior = findMany.getMockImplementation();
+      // why: the scan transaction's read of the booking's rows; `dell-2` went
+      // out on an earlier scan, `dell-3` is still to go.
+      findMany.mockImplementation(
+        (args?: { select?: { id?: unknown; asset?: unknown } }) =>
+          args?.select?.id && args.select.asset
+            ? Promise.resolve([
+                {
+                  id: "ba-ak-1",
+                  assetId: "dell-2",
+                  assetKitId: "ak-1",
+                  sourceKitId: "kit-1",
+                  checkedOutAt: new Date("2026-12-20T09:00:00Z"),
+                  checkedInAt: null,
+                  // A pool can still have units to send.
+                  asset: { type: "QUANTITY_TRACKED", assetKits: [] },
+                },
+                {
+                  id: "ba-ak-2",
+                  assetId: "dell-3",
+                  assetKitId: "ak-2",
+                  sourceKitId: "kit-1",
+                  checkedOutAt: null,
+                  checkedInAt: null,
+                  asset: { type: "INDIVIDUAL", assetKits: [] },
+                },
+              ])
+            : (prior as ((a?: unknown) => unknown) | undefined)?.(args)
+      );
+
+      await fulfilAndCheckOut({
+        ...baseArgs,
+        assetIds: [],
+        kitIds: ["kit-1"],
+        requireExplicitCheckout: true,
+      });
+
+      const [, judged, locks] = vi.mocked(lockAndAssertBookingStartIsInService)
+        .mock.calls[0];
+      expect(judged.assetIds).toEqual(["dell-2", "dell-3"]);
+      expect(locks?.assetIds).toEqual(
+        expect.arrayContaining(["dell-2", "dell-3"])
+      );
+    });
+
     it("locks the whole booking on a first scan of a reservation", async () => {
       primeRulePath();
       vi.mocked(db.bookingAsset.findMany).mockResolvedValue([
@@ -1008,11 +1059,12 @@ describe("fulfilAndCheckOut", () => {
           sourceKitId: "kit-case",
           asset: { type: "INDIVIDUAL" },
         },
-        // Out since an earlier scan: its model is measured, so it is locked.
+        // Out from a case since an earlier scan: its model is measured, so it
+        // is locked, but its case is not taken again.
         {
           assetId: "lens-1",
-          assetKitId: null,
-          sourceKitId: null,
+          assetKitId: "ak-lens",
+          sourceKitId: "kit-lens",
           checkedOutAt: new Date("2026-12-20T09:00:00Z"),
           checkedInAt: null,
           asset: { type: "INDIVIDUAL" },
@@ -1217,6 +1269,12 @@ describe("fulfilAndCheckOut", () => {
     expect(partialCheckoutBooking).toHaveBeenCalledWith(
       expect.objectContaining({ assetIds: ["dell-1", "dell-2", "dell-3"] })
     );
+    // A kit this scan puts on the booking has no row before the lock, so its
+    // id comes from the scan; the check-out may take it.
+    expect([
+      ...(vi.mocked(partialCheckoutBooking).mock.calls[0][0].lockedKitIds ??
+        []),
+    ]).toContain("kit-1");
   });
 
   it("adds a kit-only scan even though no loose asset needs assigning", async () => {

@@ -6616,9 +6616,7 @@ export async function fulfilModelRequestsAndCheckout({
                       (ba) => ba.asset.id
                     ),
                     organizationId,
-                    departure: departureStart(
-                      windowAfterUpdate(dataToUpdate, storedWindow).from
-                    ),
+                    departure: departureStart(storedWindow.from),
                     plannedFrom: storedWindow.from,
                   })),
                 ],
@@ -12736,10 +12734,7 @@ export async function findReservationsAScanOverrides(
   });
   const overridden = new Set<string>();
   for (const asset of assets) {
-    for (const other of reservationsOverriddenOn(asset, {
-      bookingId,
-      earlyGap,
-    })) {
+    for (const other of reservationsOverriddenOn(asset, earlyGap)) {
       overridden.add(other.id);
     }
   }
@@ -12748,30 +12743,29 @@ export async function findReservationsAScanOverrides(
 
 /**
  * The reservations a check-out by a booking in flight overrides on one asset:
- * another booking's `RESERVED` claim, unless it starts in the stretch before
- * this booking's planned start, where it refuses the check-out instead. A
- * quantity-tracked asset overrides none: its pool is judged by the per-slice
- * caps. {@link findReservationsAScanOverrides} and
- * {@link partialCheckoutBooking} both use it, so the bookings a scan locks are
- * the ones the check-out overrides.
+ * a `RESERVED` claim, unless it starts in the stretch before this booking's
+ * planned start, where it refuses the check-out instead. A quantity-tracked
+ * asset overrides none: its pool is judged by the per-slice caps. The rows
+ * come from a conflict read that leaves this booking out.
+ * {@link findReservationsAScanOverrides} and {@link partialCheckoutBooking}
+ * both use it, so the bookings a scan locks are the ones the check-out
+ * overrides.
  *
- * @param asset - The asset with the conflicting booking rows read for it
- * @param args.bookingId - The booking checking out
- * @param args.earlyGap - The stretch before the planned start, if any
+ * @param asset - The asset with the other bookings' rows read for it
+ * @param earlyGap - The stretch before the planned start, if any
  * @returns The overridden bookings, in read order
  */
 function reservationsOverriddenOn<
-  B extends { id: string; status: BookingStatus; from: Date | null },
+  B extends { status: BookingStatus; from: Date | null },
 >(
   asset: { type: AssetType; bookingAssets: Array<{ booking: B }> },
-  { bookingId, earlyGap }: { bookingId: string; earlyGap: { to: Date } | null }
+  earlyGap: { to: Date } | null
 ): B[] {
   if (isQuantityTracked(asset)) return [];
   return asset.bookingAssets
     .map(({ booking }) => booking)
     .filter(
       (other) =>
-        other.id !== bookingId &&
         other.status === BookingStatus.RESERVED &&
         !startsInEarlyGap(other, earlyGap)
     );
@@ -13459,10 +13453,7 @@ export async function partialCheckoutBooking({
     >();
     if (inFlight && bookingFound.from && bookingFound.to) {
       for (const asset of scannedAssetsWithConflicts) {
-        for (const booking of reservationsOverriddenOn(asset, {
-          bookingId: id,
-          earlyGap,
-        })) {
+        for (const booking of reservationsOverriddenOn(asset, earlyGap)) {
           const entry = overriddenReservations.get(booking.id) ?? {
             id: booking.id,
             name: booking.name,
