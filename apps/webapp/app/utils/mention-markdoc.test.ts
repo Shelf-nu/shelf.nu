@@ -16,7 +16,6 @@ import {
   buildNoteContentWithMentions,
   extractMentionedUserIds,
   isMentionUserId,
-  sanitizeStoredNoteContentKeepingMentions,
   buildMentionRoleTag,
   extractMentionedRoles,
   ROLE_MENTIONED_TWICE_MESSAGE,
@@ -375,55 +374,7 @@ describe("extractMentionedUserIds", () => {
   });
 });
 
-describe("sanitizeStoredNoteContentKeepingMentions", () => {
-  it("keeps mention tags and the spaces around them", () => {
-    const stored = `thanks ${buildMentionTag(ALICE)} and ${buildMentionTag(
-      BOB
-    )}!`;
-
-    expect(sanitizeStoredNoteContentKeepingMentions(stored)).toBe(stored);
-  });
-
-  it("strips every other delimiter", () => {
-    const stored = `{% audit_images count=1 ids="x" /%} ${buildMentionTag(
-      ALICE
-    )} {{% link to="javascript:alert(1)" text="x" /%}}`;
-
-    const sanitized = sanitizeStoredNoteContentKeepingMentions(stored);
-
-    expect(tagNamesIn(sanitized)).toEqual(["mention"]);
-    expect(extractMentionedUserIds(sanitized)).toEqual([ALICE]);
-  });
-
-  it("does not keep a tag that is not exactly the server's shape", () => {
-    const sanitized = sanitizeStoredNoteContentKeepingMentions(
-      `{% mention id="${ALICE}" name="x" /%} {%mention id="${ALICE}"/%}`
-    );
-
-    expect(tagNamesIn(sanitized)).toEqual([]);
-  });
-
-  it("treats nullish content as empty", () => {
-    expect(sanitizeStoredNoteContentKeepingMentions(null)).toBe("");
-    expect(sanitizeStoredNoteContentKeepingMentions(undefined)).toBe("");
-  });
-});
-
 describe("role mention tags", () => {
-  it("keeps a stored role tag when the note is rewritten", () => {
-    const stored = `ask ${buildMentionRoleTag("BASE")} now`;
-
-    expect(sanitizeStoredNoteContentKeepingMentions(stored)).toBe(stored);
-  });
-
-  it("drops a stored tag for a role that is not offered", () => {
-    expect(
-      sanitizeStoredNoteContentKeepingMentions(
-        'ask {% mention role="OWNER" /%}'
-      )
-    ).toBe("ask");
-  });
-
   it("reads roles and people apart", () => {
     const stored = `${buildMentionTag(ALICE)} ${buildMentionRoleTag("ADMIN")}`;
 

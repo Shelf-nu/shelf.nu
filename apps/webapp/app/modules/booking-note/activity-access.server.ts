@@ -10,19 +10,22 @@
  * @see {@link file://../../routes/_layout+/bookings.$bookingId.activity.tsx}
  * @see {@link file://../../routes/_layout+/bookings.$bookingId.activity[.csv].ts}
  */
-import type { BookingStatus } from "@prisma/client";
+import type { BookingStatus, Prisma } from "@prisma/client";
 import { canReadBookingActivity } from "~/modules/notification/mention-eligibility.server";
 import type { MentionWorkspace } from "~/modules/notification/mention-eligibility.server";
 import type { BookingCustodyLinks } from "~/utils/booking-authorization.server";
 
-/** The booking fields the rule reads. */
+/**
+ * The booking fields the rule reads. The mention rules read the same ones, so
+ * every caller of either selects this.
+ */
 export const BOOKING_ACTIVITY_ACCESS_SELECT = {
   status: true,
   creatorId: true,
   custodianUserId: true,
   // Custody can be recorded on the team-member link alone.
   custodianTeamMember: { select: { userId: true } },
-} as const;
+} satisfies Prisma.BookingSelect;
 
 /**
  * Whether the signed-in member may read a booking's activity log.

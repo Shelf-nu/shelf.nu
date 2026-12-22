@@ -39,6 +39,7 @@
 import type { OrganizationRoles, Prisma } from "@prisma/client";
 import type PgBoss from "pg-boss";
 import { db } from "~/database/db.server";
+import { BOOKING_ACTIVITY_ACCESS_SELECT } from "~/modules/booking-note/activity-access.server";
 import { ShelfError } from "~/utils/error";
 import type { ErrorLabel } from "~/utils/error";
 import { Logger } from "~/utils/logger";
@@ -119,15 +120,6 @@ export const MENTION_WORKSPACE_SELECT = {
   baseUserCanSeeCustody: true,
   managersCanEditAssets: true,
 } satisfies Prisma.OrganizationSelect;
-
-/** The booking fields the mention rules read. */
-export const BOOKING_MENTION_SELECT = {
-  status: true,
-  creatorId: true,
-  custodianUserId: true,
-  // Custody can be recorded on the team-member link alone.
-  custodianTeamMember: { select: { userId: true } },
-} satisfies Prisma.BookingSelect;
 
 /**
  * Minimal Prisma surface {@link createMentionNotifications} and
@@ -537,7 +529,7 @@ async function loadMentionRecord({
   if (mention.bookingId) {
     const booking = await client.booking.findFirst({
       where: { id: mention.bookingId, organizationId },
-      select: BOOKING_MENTION_SELECT,
+      select: BOOKING_ACTIVITY_ACCESS_SELECT,
     });
     return booking ? { kind: "booking", ...booking } : null;
   }
@@ -1061,7 +1053,7 @@ export async function loadBookingMentionContext({
       }),
       db.booking.findFirst({
         where: { id: bookingId, organizationId },
-        select: BOOKING_MENTION_SELECT,
+        select: BOOKING_ACTIVITY_ACCESS_SELECT,
       }),
       db.userOrganization.findMany({
         where: {

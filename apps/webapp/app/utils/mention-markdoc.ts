@@ -23,10 +23,7 @@
  * @see {@link file://./../modules/notification/service.server.ts} the rows a mention writes
  */
 import Markdoc from "@markdoc/markdoc";
-import {
-  removeMarkdocDelimiters,
-  stripMarkdocDelimiters,
-} from "./markdoc-sanitize";
+import { stripMarkdocDelimiters } from "./markdoc-sanitize";
 import {
   isOrganizationRole,
   mentionableRoleGroups,
@@ -113,13 +110,6 @@ const PROBE_ID_PREFIX = "probe-";
 
 /** A numbered placeholder as the editor sends it: `@[0]`, `@[12]`. */
 const PLACEHOLDER = /@\[(\d{1,3})\]/g;
-
-/**
- * A mention tag exactly as {@link buildMentionTag} writes it. Capturing, so
- * `String.split` keeps the ids between the text pieces.
- */
-const STORED_MENTION_TAG =
-  /\{% mention (?:id="([A-Za-z0-9_-]{1,64})"|role="([A-Z_]{1,32})") \/%\}/;
 
 /**
  * Whether a value is a user id that may go into a mention tag.
@@ -370,43 +360,4 @@ export function extractMentionedRoles(content: string): MentionRole[] {
       )
     ),
   ];
-}
-
-/**
- * Strips Markdoc delimiters from STORED note content while keeping its
- * mention tags, for code that rewrites a note (appending images to it, for
- * example). A plain {@link stripMarkdocDelimiters} would break every mention
- * in the note.
- *
- * Only for content read back from the database. There, a mention tag can only
- * be one the server built, because everything a person submits is stripped
- * before it is stored. Never pass fresh request input: a typed tag would
- * survive.
- *
- * Each stretch of text between two mention tags is stripped on its own and the
- * tags are rebuilt from their ids, so the text can neither forge a tag nor
- * complete one across a kept tag.
- *
- * @param stored - Note content as stored
- * @returns The content with every delimiter removed except its mention tags',
- *   trimmed
- */
-export function sanitizeStoredNoteContentKeepingMentions(
-  stored: string | null | undefined
-): string {
-  // With two capture groups, the pieces repeat in threes: text, then the
-  // tag's id or undefined, then its role or undefined. A role tag is kept
-  // only for a mentionable role.
-  const pieces = (stored ?? "").split(
-    new RegExp(STORED_MENTION_TAG.source, "g")
-  );
-  return pieces
-    .map((piece: string | undefined, index) => {
-      if (index % 3 === 0) return removeMarkdocDelimiters(piece ?? "");
-      if (piece === undefined) return "";
-      if (index % 3 === 1) return buildMentionTag(piece);
-      return isMentionRole(piece) ? buildMentionRoleTag(piece) : "";
-    })
-    .join("")
-    .trim();
 }

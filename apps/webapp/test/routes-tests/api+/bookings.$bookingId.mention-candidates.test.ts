@@ -73,7 +73,7 @@ describe("mention candidates loader", () => {
     });
   });
 
-  it("emits the people as `users` and the groups as `groups`, in the shape the picker reads", async () => {
+  it("emits the people as `users` and the role groups as `roles`, in the shape the picker reads", async () => {
     const response = (await load()) as unknown as { data: unknown };
 
     expect(response.data).toEqual({

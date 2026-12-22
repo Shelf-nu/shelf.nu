@@ -9,7 +9,7 @@
  * What a row shows is decided when the page is read, not when the row was
  * written: the booking's name, its link and the comment's excerpt are shown
  * only while the recipient may read that booking's activity, by the gate the
- * activity log applies (`canReadBookingActivity`). Otherwise the row only
+ * activity log applies (`mayReadBookingActivity`). Otherwise the row only
  * says that the booking can no longer be opened.
  *
  * Pages are read by keyset, newest first on (createdAt, id): a row that
@@ -20,6 +20,10 @@
  */
 import type { Prisma } from "@prisma/client";
 import { db } from "~/database/db.server";
+import {
+  BOOKING_ACTIVITY_ACCESS_SELECT,
+  mayReadBookingActivity,
+} from "~/modules/booking-note/activity-access.server";
 import { bookingCommentPath } from "~/modules/booking-note/comment-link";
 import { resolveUserFormatPrefsById } from "~/utils/date-format.server";
 import { ShelfError } from "~/utils/error";
@@ -27,9 +31,7 @@ import { isMentionRole, mentionRoleLabel } from "~/utils/mention-markdoc";
 import { sanitizeNoteContent } from "~/utils/note-sanitizer.server";
 import { publishNotificationsChanged } from "./live-update.server";
 import type { MentionWorkspace } from "./mention-eligibility.server";
-import { canReadBookingActivity } from "./mention-eligibility.server";
 import {
-  BOOKING_MENTION_SELECT,
   getMentionNames,
   getMentionNamesForNotes,
   markNotificationsRead,
@@ -146,35 +148,8 @@ export function toNotificationExcerpt(
 const INBOX_BOOKING_SELECT = {
   id: true,
   name: true,
-  ...BOOKING_MENTION_SELECT,
+  ...BOOKING_ACTIVITY_ACCESS_SELECT,
 } satisfies Prisma.BookingSelect;
-
-type InboxBooking = Prisma.BookingGetPayload<{
-  select: typeof INBOX_BOOKING_SELECT;
-}>;
-
-/**
- * Whether a member may read a booking's activity now, by the gate the
- * activity log itself applies ({@link canReadBookingActivity}). Who may be
- * told about a comment is a different question and is not asked here.
- */
-function mayReadBookingActivity({
-  userId,
-  roles,
-  workspace,
-  booking,
-}: {
-  userId: string;
-  roles: readonly string[];
-  workspace: MentionWorkspace;
-  booking: InboxBooking;
-}): boolean {
-  return canReadBookingActivity({
-    member: { userId, roles },
-    record: { ...booking, kind: "booking" },
-    workspace,
-  });
-}
 
 /**
  * Reads one page of a person's notifications in their current workspace,
