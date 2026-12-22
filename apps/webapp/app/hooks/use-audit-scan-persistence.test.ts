@@ -1467,3 +1467,110 @@ describe("the pause after a transient failure", () => {
     }
   });
 });
+
+describe("a saved scan and its row", () => {
+  const camera: ScanListItems = {
+    "qr-camera": {
+      data: { id: "camera-1", title: "Camera" } as unknown as AssetFromQr,
+      type: "asset",
+    },
+  };
+
+  it("asks for the scan to be removed again when it is saved after its row was removed", () => {
+    const refs = makeRefs();
+    // why: the route removes the scan through its own fetcher; a spy shows
+    // the hook asks for it, for the asset the answer belongs to.
+    const onSavedAfterRemoval = vi.fn();
+    let fetcher = makeFetcher();
+    let scannedItems = camera;
+    const { rerender } = renderHook(() =>
+      useAuditScanPersistence({
+        auditSession,
+        scannedItems,
+        expectedAssets: [],
+        scanPersistFetcher: fetcher,
+        ...refs,
+        onSavedAfterRemoval,
+      })
+    );
+    expect(fetcher.submit).toHaveBeenCalledTimes(1);
+
+    // The row is removed while the save is on its way (the drawer forgets
+    // it at once), then the save comes back saved.
+    fetcher = makeFetcher({ state: "submitting" });
+    refs.pendingPersistsRef.current.delete("camera-1");
+    scannedItems = {};
+    rerender();
+    fetcher = makeFetcher({ state: "idle", data: { success: true } });
+    rerender();
+
+    expect(onSavedAfterRemoval).toHaveBeenCalledWith("camera-1");
+    expect(refs.persistedItemsRef.current.has("camera-1")).toBe(false);
+  });
+
+  it("does not ask for a removal when the saved scan's row is still listed", () => {
+    const refs = makeRefs();
+    // why: a spy shows the removal is asked for only when the row is gone.
+    const onSavedAfterRemoval = vi.fn();
+    let fetcher = makeFetcher();
+    const { rerender } = renderHook(() =>
+      useAuditScanPersistence({
+        auditSession,
+        scannedItems: camera,
+        expectedAssets: [],
+        scanPersistFetcher: fetcher,
+        ...refs,
+        onSavedAfterRemoval,
+      })
+    );
+    fetcher = makeFetcher({ state: "idle", data: { success: true } });
+    rerender();
+
+    expect(onSavedAfterRemoval).not.toHaveBeenCalled();
+    expect(refs.persistedItemsRef.current.has("camera-1")).toBe(true);
+  });
+
+  it("names a failing recount of a saved scan apart from a failing scan", () => {
+    // why: the pause waits on a timer; fake timers keep it from firing.
+    vi.useFakeTimers();
+    try {
+      const refs = makeRefs();
+      refs.persistedItemsRef.current.add("camera-1");
+      const counts = {
+        "camera-1": {
+          expectedQuantity: 14,
+          foundQuantity: 4,
+          unitOfMeasure: "pcs",
+          unsaved: true,
+        },
+      };
+      let fetcher = makeFetcher();
+      const { result, rerender } = renderHook(() =>
+        useAuditScanPersistence({
+          auditSession,
+          scannedItems: camera,
+          expectedAssets: [],
+          scanPersistFetcher: fetcher,
+          ...refs,
+          auditCounts: counts,
+        })
+      );
+      act(() => result.current.resendSaved("camera-1", 5));
+      fetcher = makeFetcher({
+        state: "idle",
+        data: {
+          error: { message: "Failed to record audit scan" },
+          refused: false,
+        },
+      });
+      rerender();
+
+      // The audit holds this scan: it is a failing recount, never a scan
+      // whose row should be removed.
+      expect(result.current.failingRecountAssetIds).toEqual(["camera-1"]);
+      expect(result.current.failingAssetIds).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

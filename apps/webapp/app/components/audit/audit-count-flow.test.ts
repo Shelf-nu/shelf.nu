@@ -505,6 +505,17 @@ describe("the reason a failing scan holds Complete Audit", () => {
     );
   });
 
+  it("offers a reload, never removing the row, for a failing recount of a saved scan", () => {
+    expect(
+      completeAuditDisabledReason({
+        ...idle,
+        failingRecountNames: failingScanNames(items, ["asset-a"]),
+      })
+    ).toBe(
+      'The new count for "Camera A" could not be saved and is being retried. Reload the page to keep the count the audit holds.'
+    );
+  });
+
   it("counts several failing scans", () => {
     expect(
       completeAuditDisabledReason({

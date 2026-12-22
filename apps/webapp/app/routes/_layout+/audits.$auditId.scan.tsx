@@ -297,6 +297,9 @@ export default function AuditSessionRoute() {
     "routes/_layout+/audits.$auditId"
   )?.auditResult;
   const scanPersistFetcher = useFetcher({ key: "audit-scan-persist" });
+  // Removes a scan that was saved after its row had been removed (see
+  // `onSavedAfterRemoval`), so the audit records what the list shows.
+  const lateRemovalFetcher = useFetcher({ key: "audit-late-scan-removal" });
 
   const addItem = useSetAtom(addScannedItemAtom);
   const auditSession = useAtomValue(auditSessionAtom);
@@ -482,8 +485,23 @@ export default function AuditSessionRoute() {
     [store, mergeAuditCounts, setCountPrompt, expectedAssetIds]
   );
 
+  const handleSavedAfterRemoval = useCallback(
+    (assetId: string) => {
+      const sessionId = store.get(auditSessionAtom)?.id;
+      if (!sessionId) return;
+      const formData = new FormData();
+      formData.append("intent", "remove-scan");
+      formData.append("assetId", assetId);
+      void lateRemovalFetcher.submit(formData, {
+        method: "post",
+        action: `/audits/${sessionId}/scan`,
+      });
+    },
+    [store, lateRemovalFetcher]
+  );
+
   // Persist scans to database as they are resolved
-  const { refusedScans, resendSaved, failingAssetIds } =
+  const { refusedScans, resendSaved, failingAssetIds, failingRecountAssetIds } =
     useAuditScanPersistence({
       auditSession,
       scannedItems,
@@ -497,6 +515,7 @@ export default function AuditSessionRoute() {
       onCountSaved: handleCountSaved,
       onCountFailed: handleCountFailed,
       onScanRefused: handleScanRefused,
+      onSavedAfterRemoval: handleSavedAfterRemoval,
     });
 
   /**
@@ -691,6 +710,10 @@ export default function AuditSessionRoute() {
         savedResult={savedResult}
         pendingScanCount={pendingScanCount}
         failingScanNames={failingScanNames(scannedItems, failingAssetIds)}
+        failingRecountNames={failingScanNames(
+          scannedItems,
+          failingRecountAssetIds
+        )}
         portalContainer={
           typeof document !== "undefined" ? document.body : undefined
         }

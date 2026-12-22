@@ -217,6 +217,10 @@ export function hasUnsavedCounts(
  *   being retried, by name
  * @param args.isRefreshingResult - the dialog is reading the saved result
  *   fresh, so its summary may not include the latest scans yet
+ * @param args.failingRecountNames - saved scans whose new count failed to
+ *   save and is being retried; removing such a row would remove a scan the
+ *   audit holds, so the way out offered is a reload, which keeps the count
+ *   the audit holds
  */
 export function completeAuditDisabledReason({
   removeRefusal,
@@ -225,6 +229,7 @@ export function completeAuditDisabledReason({
   hasUnsavedCount,
   failingScanNames = [],
   isRefreshingResult = false,
+  failingRecountNames = [],
 }: {
   removeRefusal: string | null;
   pendingScanCount: number;
@@ -232,6 +237,7 @@ export function completeAuditDisabledReason({
   hasUnsavedCount: boolean;
   failingScanNames?: readonly string[];
   isRefreshingResult?: boolean;
+  failingRecountNames?: readonly string[];
 }): string | null {
   if (removeRefusal !== null) {
     return `The server refused to remove a scan: ${removeRefusal} Reload to see the audit as it is before you complete it.`;
@@ -241,6 +247,12 @@ export function completeAuditDisabledReason({
   }
   if (failingScanNames.length > 1) {
     return `${failingScanNames.length} scans could not be saved and are being retried. Remove their rows to complete the audit without them.`;
+  }
+  if (failingRecountNames.length === 1) {
+    return `The new count for "${failingRecountNames[0]}" could not be saved and is being retried. Reload the page to keep the count the audit holds.`;
+  }
+  if (failingRecountNames.length > 1) {
+    return `${failingRecountNames.length} new counts could not be saved and are being retried. Reload the page to keep the counts the audit holds.`;
   }
   if (pendingScanCount > 0) {
     return pendingScanCount === 1

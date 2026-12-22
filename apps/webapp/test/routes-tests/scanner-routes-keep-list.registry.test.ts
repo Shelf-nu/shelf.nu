@@ -257,25 +257,14 @@ it("the audit scanner says when a removal was refused", () => {
   expect(drawer).toMatch(/completeAuditDisabledReason\(\{\s*removeRefusal,/);
   expect(drawer).toMatch(/waitReason !== null;/);
   expect(drawer).toMatch(/disabledReason=\{waitReason\}/);
-  // The saved result is not re-read after each scan, so the Complete Audit
-  // dialog reads it fresh when it opens.
+  // The saved result is not re-read after each scan: the drawer refreshes it
+  // for the Complete Audit dialog through useCompletionResultRefresh (tested
+  // in use-completion-result-refresh.test.ts) and holds completion meanwhile.
+  expect(drawer).toMatch(/useCompletionResultRefresh\(\{\s*pendingScanCount,/);
   expect(drawer).toMatch(
     /onDialogOpenChange=\{handleCompleteDialogOpenChange\}/
   );
-  expect(drawer).toMatch(/if \(open\) refreshResult\(\);/);
-  // And again when a scan saved while the dialog is open leaves the queue.
-  expect(drawer).toMatch(
-    /if \(isCompleteDialogOpen && pendingScanCount < wasPending\) \{\s*refreshResult\(\);/
-  );
-  // Until that read is back, completion is held (the reason says so).
-  expect(drawer).toMatch(/void revalidator\.revalidate\(\)\.finally\(/);
-  expect(drawer).toMatch(
-    /isRefreshingResult: isRefreshingResult \|\| isRefreshDue,\n\s*\}\);/
-  );
-  // Only the latest of overlapping refreshes ends the hold.
-  expect(drawer).toMatch(
-    /if \(latestRefreshRef\.current === refresh\) setIsRefreshingResult\(false\);/
-  );
+  expect(drawer).toMatch(/isRefreshingResult,\n\s*\}\);/);
   // A row with an error was never saved: removing it touches the list only,
   // so the documented retry (remove it, scan again) needs no server answer.
   expect(drawer).toMatch(/scannedItem\.data\?\.id &&\s*!scannedItem\.error/);
@@ -316,6 +305,13 @@ it("the audit scanner applies a refused scan or recount to its rows", () => {
     /countsAfterScanRefusal\(store\.get\(auditCountsAtom\), assetIds\)/
   );
   expect(route).toMatch(/onScanRefused: handleScanRefused/);
+  // A scan saved after its row was removed is removed again.
+  expect(route).toMatch(/onSavedAfterRemoval: handleSavedAfterRemoval/);
+  expect(route).toMatch(/formData\.append\("intent", "remove-scan"\);/);
+  // A failing recount gets its own reason, which never offers removal.
+  expect(route).toMatch(
+    /failingRecountNames=\{failingScanNames\(\s*scannedItems,\s*failingRecountAssetIds/
+  );
   // A count prompt opened before its scan was refused cannot save a count
   // that would never be sent (see refusedRecountMessage).
   expect(route).toMatch(

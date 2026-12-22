@@ -89,6 +89,13 @@ type UseAuditScanPersistenceProps = {
    * it cannot hold "Complete audit".
    */
   onScanRefused?: (assetIds: string[], message: string) => void;
+  /**
+   * Called when a scan is saved after its row was removed from the list: the
+   * removal reached the server before the save, found nothing, and the save
+   * then recorded the scan. The caller removes it from the audit again, so
+   * what the list shows is what the audit records.
+   */
+  onSavedAfterRemoval?: (assetId: string) => void;
 };
 
 /** What the persistence hook reports back to the drawer. */
@@ -113,6 +120,12 @@ export type AuditScanPersistence = {
    * drawer says which ones, and that removing a row lets the audit complete.
    */
   failingAssetIds: string[];
+  /**
+   * Saved scans whose recount has failed at least once for a transient
+   * reason and is being retried. Unlike `failingAssetIds`, removing such a
+   * row would remove a scan the audit holds, so the drawer never offers that.
+   */
+  failingRecountAssetIds: string[];
 };
 
 /** The retry state of one scan whose save failed for a transient reason. */
@@ -158,11 +171,20 @@ export function useAuditScanPersistence({
   onCountSaved,
   onCountFailed,
   onScanRefused,
+  onSavedAfterRemoval,
 }: UseAuditScanPersistenceProps): AuditScanPersistence {
   // The count each in-flight scan carried, keyed by assetId. A recount saved
   // while that request is in flight differs from it, and the scan is sent again.
   const sentCountsRef = useRef(new Map<string, number | null>());
   const latestCountsRef = useRef(auditCounts);
+  // The list as it is now, for the result effect, which must not re-run on
+  // every list change.
+  const latestItemsRef = useRef(scannedItems);
+  latestItemsRef.current = scannedItems;
+  // The asset whose request is in flight. Kept apart from
+  // `pendingPersistsRef`, which forgets a removed row at once: the answer
+  // still belongs to that asset.
+  const inFlightAssetRef = useRef<string | null>(null);
   latestCountsRef.current = auditCounts;
   // Assets whose scan the server refused with a final answer, with its
   // message (see `refusedScans`).
@@ -314,6 +336,7 @@ export function useAuditScanPersistence({
 
       // Mark as pending
       pendingPersistsRef.current.set(assetId, qrId);
+      inFlightAssetRef.current = assetId;
 
       const isExpected = expectedAssetIds.has(assetId);
 
@@ -361,6 +384,8 @@ export function useAuditScanPersistence({
       scanPersistFetcher.data !== consumedDataRef.current
     ) {
       consumedDataRef.current = scanPersistFetcher.data;
+      const inFlightAsset = inFlightAssetRef.current;
+      inFlightAssetRef.current = null;
       const data = scanPersistFetcher.data as
         | {
             success?: boolean;
@@ -381,6 +406,13 @@ export function useAuditScanPersistence({
         bumpPersistedVersion();
         onCountRequired(data);
       } else if ("success" in data && data.success) {
+        // Saved, but its row was removed while the request was on its way.
+        const isStillListed = Object.values(latestItemsRef.current).some(
+          (item) => item?.data?.id === inFlightAsset
+        );
+        if (inFlightAsset && !isStillListed) {
+          onSavedAfterRemoval?.(inFlightAsset);
+        }
         const storedCount =
           "foundQuantity" in data ? data.foundQuantity : undefined;
         pendingPersistsRef.current.forEach((_qrId, assetId) => {
@@ -494,6 +526,7 @@ export function useAuditScanPersistence({
     onCountSaved,
     onCountFailed,
     onScanRefused,
+    onSavedAfterRemoval,
     scheduleRetry,
     clearRetry,
   ]);
@@ -507,9 +540,22 @@ export function useAuditScanPersistence({
     [persistedItemsRef]
   );
 
-  // Scans whose save has failed for a transient reason and is being retried.
-  // A save, a final answer or removing the row clears the entry.
-  const failingAssetIds = [...retriesRef.current.keys()];
+  // Scans whose save has failed for a transient reason and is being retried,
+  // split by whether the audit already holds the scan (a recount) or not. A
+  // save, a final answer or removing the row clears the entry.
+  const failingAssetIds: string[] = [];
+  const failingRecountAssetIds: string[] = [];
+  retriesRef.current.forEach((_retry, assetId) => {
+    (resendingSavedRef.current.has(assetId)
+      ? failingRecountAssetIds
+      : failingAssetIds
+    ).push(assetId);
+  });
 
-  return { refusedScans: refusedRef.current, resendSaved, failingAssetIds };
+  return {
+    refusedScans: refusedRef.current,
+    resendSaved,
+    failingAssetIds,
+    failingRecountAssetIds,
+  };
 }

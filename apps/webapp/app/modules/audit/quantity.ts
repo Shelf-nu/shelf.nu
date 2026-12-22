@@ -654,9 +654,9 @@ export function describeAuditCompletion(result: AuditResult): string {
  */
 export function auditResultEmailLines(result: AuditResult): string[] {
   const lines = [
-    `Found: ${result.found} of ${result.expected} expected ${
-      result.expected === 1 ? "asset" : "assets"
-    }`,
+    `${AUDIT_ASSET_STATUS_LABELS.FOUND}: ${result.found} of ${
+      result.expected
+    } expected ${result.expected === 1 ? "asset" : "assets"}`,
   ];
   if (result.countedShort > 0) {
     lines.push(`${AUDIT_RESULT_LABELS.countedShort}: ${result.countedShort}`);

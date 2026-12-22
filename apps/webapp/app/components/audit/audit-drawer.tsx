@@ -51,6 +51,7 @@ import { ScanItemGroup } from "~/components/scanner/drawer/scan-item-group";
 import { Button } from "~/components/shared/button";
 import { Progress } from "~/components/shared/progress";
 import { Spinner } from "~/components/shared/spinner";
+import { useCompletionResultRefresh } from "~/hooks/use-completion-result-refresh";
 import type { AuditResult } from "~/modules/audit/quantity";
 import {
   auditDrawerResult,
@@ -103,6 +104,11 @@ type AuditDrawerProps = {
    * Complete Audit is held names them and says removing a row frees it.
    */
   failingScanNames?: string[];
+  /**
+   * Names of the saved scans whose new count failed to save and is being
+   * retried; the reason offers a reload, never removing the row.
+   */
+  failingRecountNames?: string[];
   isLoading?: boolean;
   defaultExpanded?: boolean;
   className?: string;
@@ -308,6 +314,7 @@ function AuditDrawerEmptyState({
  * @param props.expectedAssets - Assets expected to be found in this audit.
  * @param props.pendingScanCount - Count of scans still being processed.
  * @param props.failingScanNames - Scans whose save is failing and retried.
+ * @param props.failingRecountNames - Saved scans whose recount is failing.
  * @param props.onScanRemoved - Called when a scanned item is removed from the list.
  * @param props.getAdditionalBlockers - Supplies extra "cannot complete" blockers.
  * @param props.emptyStateContent - Overrides the default empty-state render.
@@ -321,6 +328,7 @@ export default function AuditDrawer({
   savedResult,
   pendingScanCount = 0,
   failingScanNames,
+  failingRecountNames,
   isLoading,
   defaultExpanded,
   className,
@@ -378,42 +386,15 @@ export default function AuditDrawer({
   const removeItemsFromList = useSetAtom(removeMultipleScannedItemsAtom);
   const removeScanFetcher = useFetcher();
   const revalidator = useRevalidator();
-  // The saved result is read fresh when the Complete Audit dialog opens; until
-  // that read is back, completion is held so it never confirms an old summary.
-  const [isRefreshingResult, setIsRefreshingResult] = useState(false);
-  // Refreshes can overlap (one on opening, one per scan saved while open):
-  // only the latest one to start may end the hold.
-  const latestRefreshRef = useRef(0);
-  const refreshResult = useCallback(() => {
-    latestRefreshRef.current += 1;
-    const refresh = latestRefreshRef.current;
-    setIsRefreshingResult(true);
-    void revalidator.revalidate().finally(() => {
-      if (latestRefreshRef.current === refresh) setIsRefreshingResult(false);
-    });
-  }, [revalidator]);
-  const [isCompleteDialogOpen, setIsCompleteDialogOpen] = useState(false);
-  const handleCompleteDialogOpenChange = useCallback(
-    (open: boolean) => {
-      setIsCompleteDialogOpen(open);
-      if (open) refreshResult();
-    },
-    [refreshResult]
-  );
-  // The scanner keeps scanning while the dialog is open: when a scan saved
-  // meanwhile leaves the queue, read the result again so the summary has it.
-  const previousPendingRef = useRef(pendingScanCount);
-  // In the render where such a scan leaves the queue, before the effect below
-  // starts its refresh, completion is already held.
-  const isRefreshDue =
-    isCompleteDialogOpen && pendingScanCount < previousPendingRef.current;
-  useEffect(() => {
-    const wasPending = previousPendingRef.current;
-    previousPendingRef.current = pendingScanCount;
-    if (isCompleteDialogOpen && pendingScanCount < wasPending) {
-      refreshResult();
-    }
-  }, [pendingScanCount, isCompleteDialogOpen, refreshResult]);
+  // The Complete Audit dialog's saved result is read fresh when it opens and
+  // for scans saved while it is open; completion waits for the latest read.
+  const {
+    isRefreshing: isRefreshingResult,
+    onDialogOpenChange: handleCompleteDialogOpenChange,
+  } = useCompletionResultRefresh({
+    pendingScanCount,
+    revalidate: revalidator.revalidate,
+  });
   // The server's reason when it refused a removal: the list may be out of
   // date until the page is reloaded. It belongs to the list on screen, so a
   // change of audit (which rebuilds the list from the server) clears it.
@@ -689,7 +670,8 @@ export default function AuditDrawer({
     isRemovingScan: removeScanFetcher.state !== "idle",
     hasUnsavedCount: hasUnsavedCounts(auditCounts, scannedAssetIds),
     failingScanNames,
-    isRefreshingResult: isRefreshingResult || isRefreshDue,
+    failingRecountNames,
+    isRefreshingResult,
   });
   const shouldDisableSubmit =
     hasBlockers || !auditSession || waitReason !== null;
