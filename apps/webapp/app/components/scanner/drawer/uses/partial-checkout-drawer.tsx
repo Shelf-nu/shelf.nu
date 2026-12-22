@@ -1226,6 +1226,7 @@ export function AssetRow({ asset }: { asset: AssetFromQr }) {
         <QuantityCheckoutBlock
           bookingAssetId={bookingAssetId!}
           info={qtyInfo!}
+          focusOnMount={isQuickCheckout}
         />
       ) : null}
     </div>
@@ -1251,13 +1252,20 @@ export function AssetRow({ asset }: { asset: AssetFromQr }) {
  *
  * Renders nothing for INDIVIDUAL assets or fully-reconciled slices —
  * the caller guards on `showQtyControls`.
+ *
+ * The input takes focus only when `focusOnMount` is set: a row added with
+ * "Check out without scanning". A scanned row leaves focus in the scan box,
+ * so a keyboard barcode scanner's next code is not typed into this field.
+ * Mirrors check-in's `QuantityDispositionBlock`.
  */
 function QuantityCheckoutBlock({
   bookingAssetId,
   info,
+  focusOnMount = false,
 }: {
   bookingAssetId: string;
   info: CheckoutQtyInfo;
+  focusOnMount?: boolean;
 }) {
   const { dispositions, updateQuantity, pickSource, clearSourcePick } =
     useCheckoutDispositionContext();
@@ -1279,12 +1287,10 @@ function QuantityCheckoutBlock({
   const state = dispositions[bookingAssetId];
   const value = state === undefined ? String(info.remaining) : state.quantity;
 
-  // Focus the input on mount via the shared hook (per
-  // `.claude/rules/use-auto-focus-hook.md`). The drawer renders one
-  // block per scanned qty asset; on mount we draw the operator's
-  // attention to the latest row so they can dial the qty down without
-  // hunting for the field.
-  const inputRef = useAutoFocus<HTMLInputElement>();
+  // Focus the input on mount only for a row added without scanning (per
+  // `.claude/rules/use-auto-focus-hook.md`). A scanned row must not take
+  // focus: the scan box keeps it for the next code.
+  const inputRef = useAutoFocus<HTMLInputElement>({ when: focusOnMount });
 
   return (
     <div

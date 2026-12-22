@@ -1,5 +1,7 @@
 import { forwardRef } from "react";
 import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router";
 import {
   afterEach,
   beforeAll,
@@ -143,6 +145,28 @@ describe("handleScannerInputValue", () => {
   });
 });
 
+/** Renders the scanner with its mode switch (no forced mode). */
+function renderScanner() {
+  const Scanner = CodeScanner!;
+  return render(
+    <MemoryRouter>
+      <Scanner
+        onCodeDetectionSuccess={() => {}}
+        paused={false}
+        setPaused={() => {}}
+        scanMessage=""
+        errorMessage=""
+      />
+    </MemoryRouter>
+  );
+}
+
+/** Sets the window width the scanner reads for its default mode. */
+function setWindowWidth(value: number) {
+  // why: the switch and the default mode follow the window width
+  Object.defineProperty(window, "innerWidth", { configurable: true, value });
+}
+
 describe("CodeScanner", () => {
   it("shows a custom error title when provided", () => {
     const Scanner = CodeScanner!;
@@ -251,5 +275,116 @@ describe("CodeScanner", () => {
 
     expect(enumerateDevicesMock).toHaveBeenCalled();
     expect(screen.queryByText(/Camera error/i)).not.toBeInTheDocument();
+  });
+
+  /**
+   * A phone or a rugged handheld with a built-in scanner types codes like a
+   * keyboard, so it needs Scanner mode as much as a laptop does.
+   */
+  describe("mode switch at phone width", () => {
+    const originalWidth = window.innerWidth;
+
+    beforeEach(() => {
+      window.localStorage.clear();
+      setWindowWidth(375);
+    });
+
+    afterEach(() => {
+      setWindowWidth(originalWidth);
+      window.localStorage.clear();
+    });
+
+    it("offers Scanner mode and remembers the pick for the next scan page", async () => {
+      const { unmount } = renderScanner();
+
+      // A phone opens on the camera, with the switch next to it.
+      await waitFor(() => expect(webcamMockProps.current).toBeTruthy());
+      act(() => webcamMockProps.current?.onUserMedia?.());
+      const scannerTab = screen.getByRole("tab", { name: "Scanner" });
+
+      await userEvent.setup().click(scannerTab);
+
+      expect(screen.getByRole("textbox")).toHaveAttribute("name", "code");
+      unmount();
+
+      // The next scan page opens in Scanner mode without asking again.
+      renderScanner();
+      expect(screen.getByRole("textbox")).toHaveAttribute("name", "code");
+      expect(screen.getByRole("tab", { name: "Scanner" })).toHaveAttribute(
+        "aria-selected",
+        "true"
+      );
+    });
+  });
+
+  /** Which mode a scan page opens in: a saved pick first, then the width. */
+  describe("starting mode", () => {
+    const originalWidth = window.innerWidth;
+
+    beforeEach(() => {
+      window.localStorage.clear();
+      setWindowWidth(1280);
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      setWindowWidth(originalWidth);
+      window.localStorage.clear();
+    });
+
+    /** The mode the scanner rendered, from its `data-mode` attribute. */
+    function renderedMode(container: HTMLElement) {
+      return container.querySelector("[data-mode]")?.getAttribute("data-mode");
+    }
+
+    it("opens a wide screen with no saved pick in Scanner mode", () => {
+      const { container } = renderScanner();
+
+      expect(renderedMode(container)).toBe("scanner");
+      expect(screen.getByRole("textbox")).toHaveAttribute("name", "code");
+    });
+
+    it("opens a wide screen in Camera mode when Camera was the saved pick", async () => {
+      window.localStorage.setItem("shelf.scannerMode", "camera");
+
+      const { container } = renderScanner();
+
+      expect(renderedMode(container)).toBe("camera");
+      await waitFor(() => expect(webcamMockProps.current).toBeTruthy());
+    });
+
+    it("keeps a forced mode over the saved pick, and saves nothing", async () => {
+      window.localStorage.setItem("shelf.scannerMode", "scanner");
+      const Scanner = CodeScanner!;
+
+      const { container } = render(
+        <MemoryRouter>
+          <Scanner
+            onCodeDetectionSuccess={() => {}}
+            paused={false}
+            setPaused={() => {}}
+            scanMessage=""
+            errorMessage=""
+            forceMode="camera"
+          />
+        </MemoryRouter>
+      );
+
+      expect(renderedMode(container)).toBe("camera");
+      expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+      await waitFor(() => expect(webcamMockProps.current).toBeTruthy());
+      expect(window.localStorage.getItem("shelf.scannerMode")).toBe("scanner");
+    });
+
+    it("falls back to the width default when storage throws", () => {
+      // why: a private window or blocked site data makes storage throw
+      vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+        throw new Error("blocked");
+      });
+
+      const { container } = renderScanner();
+
+      expect(renderedMode(container)).toBe("scanner");
+    });
   });
 });
