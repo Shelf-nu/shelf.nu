@@ -33,6 +33,10 @@ import { ALL_SELECTED_KEY } from "~/utils/list";
 import type { RoleAccess } from "~/utils/permissions/role-access";
 import { requirePermission } from "~/utils/roles.server";
 import {
+  MAX_SELECT_ALL_ITEMS,
+  SELECT_ALL_TAKE,
+} from "~/utils/select-all-limit";
+import {
   bulkArchiveBookings,
   bulkCancelBookings,
   bulkDeleteBookings,
@@ -710,6 +714,76 @@ describe.each(Object.keys(BULK_ACTIONS) as Array<keyof typeof BULK_ACTIONS>)(
       });
 
       expect(countMock).not.toHaveBeenCalled();
+    });
+  }
+);
+
+describe.each(Object.keys(BULK_ACTIONS) as Array<keyof typeof BULK_ACTIONS>)(
+  "a %s select all larger than one bulk action works on",
+  (action) => {
+    afterEach(() => {
+      findManyMock.mockResolvedValue([]);
+    });
+
+    it("reads one row past the cap, so an oversized selection shows", async () => {
+      await BULK_ACTIONS[action]({
+        bookingIds: [ALL_SELECTED_KEY],
+        organizationId: ORG,
+        userId: ME,
+        access: ADMIN,
+        currentSearchParams: "",
+        list: { kind: "index" },
+      }).catch(() => {
+        // An empty selection may be refused further on; only the read matters.
+      });
+
+      expect(findManyMock).toHaveBeenCalledWith(
+        expect.objectContaining({ take: SELECT_ALL_TAKE })
+      );
+    });
+
+    it("is refused whole, before anything is written", async () => {
+      // One booking more than the cap: the read came back cut short.
+      findManyMock.mockResolvedValue(
+        Array.from({ length: SELECT_ALL_TAKE }, (_, index) => ({
+          id: `b-${index}`,
+          status: BookingStatus.RESERVED,
+          creatorId: ME,
+        }))
+      );
+
+      await expect(
+        BULK_ACTIONS[action]({
+          bookingIds: [ALL_SELECTED_KEY],
+          organizationId: ORG,
+          userId: ME,
+          access: ADMIN,
+          currentSearchParams: "",
+          list: { kind: "index" },
+        })
+      ).rejects.toMatchObject({
+        status: 400,
+        message: expect.stringContaining(
+          `up to ${MAX_SELECT_ALL_ITEMS.toLocaleString("en-US")} items`
+        ),
+      });
+      // The refusal comes from the read alone: one statement, no write.
+      expect(findManyMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves a hand-picked selection uncapped by the read: the request schema caps it", async () => {
+      await BULK_ACTIONS[action]({
+        bookingIds: ["b-1", "b-2"],
+        organizationId: ORG,
+        userId: ME,
+        access: ADMIN,
+        currentSearchParams: "",
+        list: { kind: "index" },
+      }).catch(() => {
+        // Two ids that match nothing may be refused; only the read matters.
+      });
+
+      expect(findManyMock.mock.calls[0][0]).not.toHaveProperty("take");
     });
   }
 );
