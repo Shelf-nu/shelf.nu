@@ -87,7 +87,7 @@ test("a failed load more keeps the list and offers a retry", () => {
   });
   const failed = bookingCommentsReducer(
     bookingCommentsReducer(shown, { type: "more_start" }),
-    { type: "more_error" }
+    { type: "more_error", error: "Network request failed" }
   );
 
   assert.deepEqual(failed.page?.comments.map((c) => c.id), ["c2", "c1"]);

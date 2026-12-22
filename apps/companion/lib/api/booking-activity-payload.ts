@@ -180,12 +180,13 @@ export function bookingActivityResult(answer: {
   error: string | null;
   status?: number;
   errorDetails?: unknown;
+  unreadableSuccess?: true;
 }): BookingActivityResult {
   if (answer.error !== null) {
-    const status = answer.status ?? 0;
     const serverLacksRoute =
-      !answer.errorDetails &&
-      (status === 404 || status === 405 || (status >= 200 && status < 300));
+      answer.unreadableSuccess === true ||
+      (!answer.errorDetails &&
+        (answer.status === 404 || answer.status === 405));
     if (serverLacksRoute) {
       return { data: null, error: COMMENTS_UNSUPPORTED_MESSAGE };
     }

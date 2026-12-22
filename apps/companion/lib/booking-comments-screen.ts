@@ -21,7 +21,7 @@ export type BookingCommentsState = {
   page: BookingActivityPage | null;
   /** A "load more" is in flight. */
   loadingMore: boolean;
-  /** The last "load more" failed; the comments shown stay. */
+  /** The last "load more" failed; the comments shown stay (unless refused). */
   loadMoreFailed: boolean;
 };
 
@@ -32,7 +32,7 @@ export type BookingCommentsAction =
   | { type: "load_error"; error: string; status?: number }
   | { type: "more_start" }
   | { type: "more_success"; page: BookingActivityPage }
-  | { type: "more_error"; error?: string | null; status?: number };
+  | { type: "more_error"; error: string | null; status?: number };
 
 /** The screen before anything has loaded. */
 export const INITIAL_BOOKING_COMMENTS_STATE: BookingCommentsState = {
@@ -46,7 +46,8 @@ export const INITIAL_BOOKING_COMMENTS_STATE: BookingCommentsState = {
 /**
  * The comments screen's reducer. A failed load keeps the comments already
  * shown: the screen then says the list could not be refreshed
- * ({@link bookingCommentsRefreshFailed}) instead of replacing it.
+ * ({@link bookingCommentsRefreshFailed}) instead of replacing it. A refusal
+ * ({@link bookingCommentsRefused}) is the exception: it clears them.
  *
  * @param state - The current state
  * @param action - What happened
@@ -99,7 +100,7 @@ export function bookingCommentsReducer(
         return {
           ...INITIAL_BOOKING_COMMENTS_STATE,
           loading: false,
-          error: action.error ?? "You can no longer see this booking.",
+          error: action.error,
         };
       }
       return { ...state, loadingMore: false, loadMoreFailed: true };

@@ -185,7 +185,7 @@ test("the comments call's answer becomes a page, an error, or nothing", () => {
     bookingActivityResult({
       data: null,
       error: "Invalid response from server",
-      status: 200,
+      unreadableSuccess: true,
     }),
     { data: null, error: COMMENTS_UNSUPPORTED_MESSAGE }
   );

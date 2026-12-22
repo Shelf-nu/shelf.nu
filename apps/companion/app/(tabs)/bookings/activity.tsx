@@ -9,9 +9,10 @@
  * is on the first page; when it is not, the list simply opens at the top.
  *
  * The server decides who may read the comments, with the same rule as the web
- * activity page; a refusal shows as the error state. The app-wide offline
- * banner covers a lost connection; a failed load offers a retry, and a failed
- * "load more" keeps the comments already shown.
+ * activity page; a refusal (403 or 404) takes the comments off the screen and
+ * shows the server's message. The app-wide offline banner covers a lost
+ * connection; any other failed load offers a retry, and keeps the comments
+ * already shown.
  *
  * @see {@link file://../../../lib/api/booking-activity-payload.ts} the answer reader
  * @see {@link file://../../../components/bookings/booking-comment-row.tsx} one comment
