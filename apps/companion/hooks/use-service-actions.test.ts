@@ -143,8 +143,16 @@ beforeEach(() => {
   platform.OS = "ios";
 });
 
-/** Renders the hook and exposes its latest result. */
-function renderActions(kit: { id: string } | null = null) {
+/**
+ * Renders the hook and exposes its latest result.
+ *
+ * @param kit - The kit the asset belongs to, if any
+ * @param reload - Replaces the logged reload, to hold it open
+ */
+function renderActions(
+  kit: { id: string } | null = null,
+  reload?: () => Promise<void>
+) {
   const latest: { current: ReturnType<typeof useServiceActions> | null } = {
     current: null,
   };
@@ -152,9 +160,11 @@ function renderActions(kit: { id: string } | null = null) {
     latest.current = useServiceActions({
       asset: { id: "asset_1", title: "ZZ Tripod", kit },
       currentOrg: { id: "org_1" },
-      reloadAsset: async () => {
-        log.push(`reload (asset ${markedState()})`);
-      },
+      reloadAsset:
+        reload ??
+        (async () => {
+          log.push(`reload (asset ${markedState()})`);
+        }),
     });
     return null;
   }
@@ -306,6 +316,34 @@ describe("taking an asset out of service on Android", () => {
     ]);
     assert.equal(actions.current!.isTakeOutSheetClosing, false);
     assert.equal(actions.current!.showTakeOutSheet, false);
+  });
+
+  it("shows no result once the screen is gone before the reload answers", async () => {
+    platform.OS = "android";
+    let finishReload: () => void = () => {};
+    const actions = renderActions(
+      null,
+      () =>
+        new Promise<void>((resolve) => {
+          finishReload = resolve;
+        })
+    );
+    let done: Promise<string | null> | null = null;
+    await act(async () => {
+      done = actions.current!.performTakeOutOfService({
+        reason: "Leg clamp broken",
+        until: null,
+      });
+      await settle();
+    });
+    // The member leaves while the reload is still on its way.
+    act(() => {
+      for (const tree of rendered.splice(0)) tree.unmount();
+    });
+    finishReload();
+    await done;
+    await settle();
+    assert.equal(log.includes("alert: Asset out of service"), false);
   });
 });
 

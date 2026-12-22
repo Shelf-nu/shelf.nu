@@ -118,7 +118,16 @@ export function useServiceActions({
       },
     });
   }
-  useEffect(() => () => resultAfterClose.current?.cancel(), []);
+  // False once the screen is gone: a take-out whose reload answers after
+  // that shows no result over another screen.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      resultAfterClose.current?.cancel();
+    };
+  }, []);
 
   const performTakeOutOfService = async (
     input: TakeOutOfServiceInput
@@ -144,6 +153,7 @@ export function useServiceActions({
     // screen is not current. Held until the sheet has closed (iOS), delivered
     // at once elsewhere.
     const reloaded = await reloadAsset();
+    if (!mounted.current) return null;
     resultAfterClose.current?.select(
       withReloadNote(
         takeOutOfServiceResult(data.modelReservationsShort),
