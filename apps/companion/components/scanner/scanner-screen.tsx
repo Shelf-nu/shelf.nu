@@ -134,7 +134,7 @@ import {
   type SelectionCounts,
 } from "@/lib/booking-kit-rows";
 import {
-  checkoutBlocker,
+  checkoutBlockerAfterReread,
   eligibleKitMembers,
 } from "@/lib/booking-scan-eligibility";
 import { canOfferQuickCheckout } from "@/lib/booking-quick-actions";
@@ -576,8 +576,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
    */
   const applyBookingCtx = useCallback(
     (data: BookingDetailResponse, originOrgId: string) => {
-      if (activeOrgIdRef.current !== originOrgId) return;
-      setBookingCtx({
+      if (activeOrgIdRef.current !== originOrgId) return null;
+      const ctx: NonNullable<typeof bookingCtx> = {
         name: data.booking.name,
         bookedAssetIds: new Set(data.booking.assets.map((a) => a.id)),
         bookingStatus: data.booking.status,
@@ -588,7 +588,9 @@ function ScannerContent({ booking }: ScannerScreenProps) {
         ),
         requireExplicitCheckout: !canOfferQuickCheckout(data),
         checkoutSourceQuestions: data.checkoutSourceQuestions ?? [],
-      });
+      };
+      setBookingCtx(ctx);
+      return ctx;
     },
     []
   );
@@ -606,6 +608,32 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   useEffect(() => {
     fetchBookingCtx();
   }, [fetchBookingCtx]);
+
+  // One reread at a time: scans that arrive while it runs share its answer.
+  const bookingCtxReread = useRef<Promise<NonNullable<
+    typeof bookingCtx
+  > | null> | null>(null);
+  /**
+   * Reads the booking context again and stores it, for a check-out scan
+   * refused only over a kit sibling (see `checkoutBlockerAfterReread`).
+   *
+   * @returns The new context, or null when the read failed or answered for
+   *   a workspace left behind
+   */
+  const rereadBookingCtx = useCallback(() => {
+    if (!bookingId || !currentOrg) return Promise.resolve(null);
+    if (bookingCtxReread.current) return bookingCtxReread.current;
+    const originOrgId = currentOrg.id;
+    const reread = api
+      .booking(bookingId, originOrgId)
+      .then(({ data }) => (data ? applyBookingCtx(data, originOrgId) : null))
+      .catch(() => null)
+      .finally(() => {
+        bookingCtxReread.current = null;
+      });
+    bookingCtxReread.current = reread;
+    return reread;
+  }, [bookingId, currentOrg, applyBookingCtx]);
 
   // Blockers for the add-to-booking list (the check-in flow has its own
   // eligibility rule at scan time and no blockers). Computed before the
@@ -1795,10 +1823,17 @@ function ScannerContent({ booking }: ScannerScreenProps) {
           // the quantity counts a scanned QR does not, so eligibility is
           // decided there rather than on the asset's global status alone.
           if (isBookingCheckoutMode) {
-            const blocker = checkoutBlocker(asset, {
-              ...bookingCtx,
-              canPutBack: canManageService,
-            });
+            // A refusal over a kit sibling reads the booking once more: the
+            // sibling may be back in service since the screen loaded.
+            const checked = await checkoutBlockerAfterReread(
+              asset,
+              { ...bookingCtx, canPutBack: canManageService },
+              async () => {
+                const fresh = await rereadBookingCtx();
+                return fresh && { ...fresh, canPutBack: canManageService };
+              }
+            );
+            const blocker = checked.blocker;
             if (blocker) {
               flashFrame("error");
               Haptics.notificationAsync(
@@ -1809,7 +1844,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               return;
             }
 
-            const row = bookingCtx.bookedAssets.find((a) => a.id === asset.id);
+            const row = checked.ctx.bookedAssets.find((a) => a.id === asset.id);
             // Submitting a bare id takes every remaining unit, so name the
             // count that implies.
             const unitSuffix =

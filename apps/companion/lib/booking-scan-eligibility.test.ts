@@ -18,6 +18,7 @@ import { test } from "node:test";
 
 import {
   checkoutBlocker,
+  checkoutBlockerAfterReread,
   eligibleKitMembers,
   type CheckoutEligibilityContext,
 } from "./booking-scan-eligibility";
@@ -540,4 +541,90 @@ test("lets a kit member go when its out-of-service sibling already went out on t
     }),
   ]);
   assert.equal(checkoutBlocker({ id: "m1", title: "Body" }, ctx), null);
+});
+
+// ── checkoutBlockerAfterReread ──────────────────────────
+
+/** A booking whose kit holds a healthy member and, maybe, a broken one. */
+function kitBooking(lensOutOfService: boolean) {
+  const kit = { id: "kit-1", name: "Camera Kit" };
+  return ctxOf([
+    row({ id: "m1", title: "Body", kitId: "kit-1", kit }),
+    row({
+      id: "m2",
+      title: "Lens",
+      kitId: "kit-1",
+      kit,
+      outOfServiceAt: lensOutOfService ? OUT_AT : null,
+    }),
+  ]);
+}
+
+test("reads the booking again when a sibling refuses, and lets the member go once it is back in service", async () => {
+  let reads = 0;
+  const result = await checkoutBlockerAfterReread(
+    { id: "m1", title: "Body" },
+    kitBooking(true),
+    async () => {
+      reads += 1;
+      return kitBooking(false);
+    }
+  );
+  assert.equal(reads, 1);
+  assert.equal(result.blocker, null);
+  assert.equal(result.ctx.bookedAssets[1].outOfServiceAt, null);
+});
+
+test("keeps the sibling refusal when the reread still shows it out of service", async () => {
+  let reads = 0;
+  const result = await checkoutBlockerAfterReread(
+    { id: "m1", title: "Body" },
+    kitBooking(true),
+    async () => {
+      reads += 1;
+      return kitBooking(true);
+    }
+  );
+  assert.equal(reads, 1);
+  assert.equal(result.blocker?.title, "Out of Service");
+  assert.match(result.blocker!.message, /Lens/);
+});
+
+test("keeps the sibling refusal when the reread fails", async () => {
+  const stale = kitBooking(true);
+  const result = await checkoutBlockerAfterReread(
+    { id: "m1", title: "Body" },
+    stale,
+    async () => null
+  );
+  assert.equal(result.blocker?.title, "Out of Service");
+  assert.equal(result.ctx, stale);
+});
+
+test("sends no request for a scan that goes through or a refusal of the row itself", async () => {
+  let reads = 0;
+  const reread = async () => {
+    reads += 1;
+    return null;
+  };
+  const healthy = await checkoutBlockerAfterReread(
+    { id: "m1", title: "Body" },
+    kitBooking(false),
+    reread
+  );
+  assert.equal(healthy.blocker, null);
+  // The broken member itself: its own row refuses it.
+  const own = await checkoutBlockerAfterReread(
+    { id: "m2", title: "Lens" },
+    kitBooking(true),
+    reread
+  );
+  assert.equal(own.blocker?.title, "Out of Service");
+  const elsewhere = await checkoutBlockerAfterReread(
+    { id: "other", title: "Tripod" },
+    kitBooking(true),
+    reread
+  );
+  assert.equal(elsewhere.blocker?.title, "Not in This Booking");
+  assert.equal(reads, 0);
 });

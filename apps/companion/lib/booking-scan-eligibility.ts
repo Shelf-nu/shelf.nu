@@ -234,6 +234,36 @@ export function checkoutBlocker(
   return null;
 }
 
+/**
+ * Decide a check-out scan, reading the booking again once when only a kit
+ * sibling refuses it.
+ *
+ * The sibling rule judges the other members from the booking rows as last
+ * loaded, and a sibling may have been put back in service since. So when the
+ * scanned row itself is fine and only a sibling holds it back, `reread` is
+ * called once and the scan is judged again on what it answers. The refusal
+ * stays when the reread fails or still shows the sibling out of service. Any
+ * other refusal is final without a request.
+ *
+ * @param scanned Identity from the resolved QR code.
+ * @param ctx The booking context as last loaded.
+ * @param reread Reads the booking context again; null when that read failed.
+ * @returns The reason to refuse, or null, and the context it was judged on.
+ */
+export async function checkoutBlockerAfterReread<
+  TContext extends CheckoutEligibilityContext,
+>(
+  scanned: ScannedAssetIdentity,
+  ctx: TContext,
+  reread: () => Promise<TContext | null>
+): Promise<{ blocker: ScanBlockReason | null; ctx: TContext }> {
+  const blocker = checkoutBlocker(scanned, ctx);
+  if (!blocker || rowBlocker(scanned, ctx)) return { blocker, ctx };
+  const fresh = await reread();
+  if (!fresh) return { blocker, ctx };
+  return { blocker: checkoutBlocker(scanned, fresh), ctx: fresh };
+}
+
 /** The kit shape a scan yields, carrying its own membership. */
 export type ScannedKitIdentity = {
   id: string;
