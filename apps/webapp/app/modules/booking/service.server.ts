@@ -4066,9 +4066,9 @@ export type CheckoutDispatchOptions = {
  * first (`approveBooking`, which checks the request version they saw).
  *
  * Every check-out decides this again inside its own transaction, under the
- * booking row lock (`assertRequestApprovedWithinTx`). This preflight is for
- * the flows that commit other writes first, such as assigning scanned units
- * before checking them out, so a refused request leaves nothing changed.
+ * booking row lock (`assertRequestApprovedWithinTx`). This preflight only
+ * refuses earlier, before a transaction opens, for the flows that do more in
+ * that transaction than the check-out, such as scan to check out.
  *
  * It is the same gate as `assertRequestApprovedWithinTx`, read through `db`
  * with no acting user, so the two can never disagree about what is pending.
@@ -4094,11 +4094,10 @@ export async function assertRequestMayBeCheckedOut({
 
 /**
  * The approval gate every check-out runs inside its transaction, after the
- * booking row lock, and every write a check-out commits on its own before it
- * (the scanned-only fulfil steps): a pending request is refused for everyone,
- * so a request that became pending again after a preflight leaves nothing
- * changed. A draft
- * checked out straight away is refused for a member whose own reservation
+ * booking row lock, and the scan's add that shares that transaction: a
+ * pending request is refused for everyone, so a request that became pending
+ * again after a preflight rolls the whole transaction back. A draft checked
+ * out straight away is refused for a member whose own reservation
  * would be a request. The reads go through `tx`, so a revert that cleared the
  * approval after the caller's pre-transaction read is seen here.
  *
@@ -4210,6 +4209,7 @@ async function assertEarlyDepartureLeavesModelReservations(
     hints,
     userId,
     revealOtherBookings,
+    measuredModelsOf,
   }: {
     assetIds: string[];
     bookingId: string;
@@ -4220,6 +4220,12 @@ async function assertEarlyDepartureLeavesModelReservations(
     hints?: ClientHint;
     userId?: string;
     revealOtherBookings?: boolean;
+    /**
+     * When given, only the models of these units are measured, with every
+     * unit of `assetIds` of those models: a scan answers for what it takes,
+     * not for a model it does not touch.
+     */
+    measuredModelsOf?: string[];
   }
 ): Promise<void> {
   const gap = earlyDepartureGap(plannedFrom, departure);
@@ -4234,8 +4240,17 @@ async function assertEarlyDepartureLeavesModelReservations(
     },
     select: { id: true, title: true, assetModelId: true },
   });
+  const measured = measuredModelsOf
+    ? new Set(
+        units
+          .filter((unit) => measuredModelsOf.includes(unit.id))
+          .map((unit) => unit.assetModelId)
+      )
+    : null;
   await assertModelUnitsNotReservedElsewhere({
-    assets: units,
+    assets: measured
+      ? units.filter((unit) => measured.has(unit.assetModelId))
+      : units,
     bookingId,
     bookingStatus,
     departingUnitsOnly: true,
@@ -13934,6 +13949,9 @@ export async function partialCheckoutBooking({
           hints,
           userId,
           revealOtherBookings: access.bookings.seeAll,
+          // The units an earlier scan sent out count for this scan's models
+          // only: a model short since then does not hold back other items.
+          measuredModelsOf: assetIdsToCheckOut,
         });
 
         /**

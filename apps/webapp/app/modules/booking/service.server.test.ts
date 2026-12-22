@@ -26694,6 +26694,31 @@ describe("addScannedAssetsToBooking", () => {
       expect(db.booking.update).not.toHaveBeenCalled();
     });
 
+    it("judges a kit from the check-out instant when the add is the first step of an early check-out", async () => {
+      expect.assertions(1);
+      mockScanTarget();
+      mockHeldKitElsewhere([]);
+      const departure = new Date("2026-06-30T09:00:00Z");
+
+      await addScannedAssetsToBooking({
+        ...scanCase,
+        departureFrom: departure,
+      }).catch(() => undefined);
+
+      // The kit holder read starts at the departure, not the planned start.
+      const kitReadStarts = (
+        db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+      ).mock.calls
+        .filter(([args]) => args?.where?.assetKitId?.in)
+        .map(
+          ([args]) =>
+            args.where.OR?.[0]?.booking?.OR?.[0]?.OR?.[0]?.to?.gte as
+              | Date
+              | undefined
+        );
+      expect(kitReadStarts[0]).toEqual(departure);
+    });
+
     it("adds a kit whose overlapping booking has already returned it", async () => {
       expect.assertions(2);
 

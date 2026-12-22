@@ -1066,7 +1066,8 @@ describe("fulfilAndCheckOut", () => {
           assetKitId: "ak-lens",
           sourceKitId: "kit-lens",
           checkedOutAt: new Date("2026-12-20T09:00:00Z"),
-          checkedInAt: null,
+          // Back from an earlier trip, then out again: out by its markers.
+          checkedInAt: new Date("2026-12-18T09:00:00Z"),
           asset: { type: "INDIVIDUAL" },
         },
       ] as never);

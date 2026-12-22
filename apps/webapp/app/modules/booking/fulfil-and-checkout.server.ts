@@ -63,6 +63,7 @@ import type {
   CheckoutDispositionInput,
   KitSliceSpec,
 } from "~/modules/booking/service.server";
+import { isSliceOutByMarker } from "~/modules/booking/slice-return";
 import {
   assertCanWriteBookingUnderLock,
   lockBookingForStatusCheck,
@@ -497,16 +498,15 @@ async function checkOutScannedUnits(
     const lockedRows = lockWholeBooking
       ? bookingRows
       : bookingRows.filter(
-          (row) =>
-            scannedSet.has(row.assetId) ||
-            (Boolean(row.checkedOutAt) && !row.checkedInAt)
+          (row) => scannedSet.has(row.assetId) || isSliceOutByMarker(row)
         );
     const lockedAssetIds = [...new Set(lockedRows.map((row) => row.assetId))];
     /**
      * The scanned items the in-service check judges: the ones still to go
      * out. A member of a scanned kit that already left on this booking is
-     * only locked, as the kit guard leaves it alone too; a pool member is
-     * judged while it has units to send.
+     * only locked, as the kit guard leaves it alone too. A pool member is
+     * always judged: it may still have units to send, and the check passes it
+     * whatever its rows, since a pool cannot be taken out of service.
      */
     const outRowAssetIds = new Set(
       bookingRows
