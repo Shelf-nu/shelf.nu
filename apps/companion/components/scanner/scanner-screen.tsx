@@ -615,7 +615,7 @@ function ScannerContent({ booking }: ScannerScreenProps) {
   > | null> | null>(null);
   /**
    * Reads the booking context again and stores it, for a check-out scan
-   * refused only over a kit sibling (see `checkoutBlockerAfterReread`).
+   * refused as out of service (see `checkoutBlockerAfterReread`).
    *
    * @returns The new context, or null when the read failed or answered for
    *   a workspace left behind
@@ -1823,8 +1823,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
           // the quantity counts a scanned QR does not, so eligibility is
           // decided there rather than on the asset's global status alone.
           if (isBookingCheckoutMode) {
-            // A refusal over a kit sibling reads the booking once more: the
-            // sibling may be back in service since the screen loaded.
+            // An out-of-service refusal (the asset or a kit sibling) reads the
+            // booking once more: it may be back in service since it loaded.
             const checked = await checkoutBlockerAfterReread(
               asset,
               { ...bookingCtx, canPutBack: canManageService },

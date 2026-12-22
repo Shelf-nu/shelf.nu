@@ -601,7 +601,22 @@ test("keeps the sibling refusal when the reread fails", async () => {
   assert.equal(result.ctx, stale);
 });
 
-test("sends no request for a scan that goes through or a refusal of the row itself", async () => {
+test("reads the booking again for the scanned asset's own out-of-service refusal", async () => {
+  let reads = 0;
+  // Refused from the rows as loaded; the reread shows it back in service.
+  const result = await checkoutBlockerAfterReread(
+    { id: "m2", title: "Lens" },
+    kitBooking(true),
+    async () => {
+      reads += 1;
+      return kitBooking(false);
+    }
+  );
+  assert.equal(reads, 1);
+  assert.equal(result.blocker, null);
+});
+
+test("sends no request for a scan that goes through or any other refusal", async () => {
   let reads = 0;
   const reread = async () => {
     reads += 1;
@@ -613,13 +628,6 @@ test("sends no request for a scan that goes through or a refusal of the row itse
     reread
   );
   assert.equal(healthy.blocker, null);
-  // The broken member itself: its own row refuses it.
-  const own = await checkoutBlockerAfterReread(
-    { id: "m2", title: "Lens" },
-    kitBooking(true),
-    reread
-  );
-  assert.equal(own.blocker?.title, "Out of Service");
   const elsewhere = await checkoutBlockerAfterReread(
     { id: "other", title: "Tripod" },
     kitBooking(true),
