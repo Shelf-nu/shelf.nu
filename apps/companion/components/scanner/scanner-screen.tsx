@@ -559,8 +559,8 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     checkoutSourceQuestions: CheckoutSourceQuestion[];
   } | null>(null);
   const bookingName = bookingCtx?.name;
-  // Counts every write to the context: a stored read, a submit's local patch
-  // (what it just sent out, checked in or saw refused), the workspace reset.
+  // Counts every write to the context in this workspace: a stored read, and a
+  // submit's local patch (what it just sent out, checked in or saw refused).
   // A read that started before a write answers from older data, so it is not
   // stored over it (see `applyBookingCtx`).
   const bookingCtxWrites = useRef(0);
@@ -783,7 +783,10 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     setBookingCheckinItems([]);
     // The booking belongs to the workspace that was open. Its refetch bails
     // on failure, so without this a stale context would survive the switch.
-    patchBookingCtx(null);
+    // Not counted as a write: a read made for the workspace left behind is
+    // already dropped by `applyBookingCtx`, and counting this reset, which
+    // also runs on mount, would drop the first read of the booking.
+    setBookingCtx(null);
     // A quantity sheet open for the previous workspace's asset closes with it.
     setQtyPrompt(null);
     // Also invalidates any in-flight claim continuation: claimQrAndProceed
