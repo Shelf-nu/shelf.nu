@@ -66,6 +66,7 @@ describe("auditOverviewResult", () => {
       unexpected: 1,
       units: null,
       unitsAtCompletion: null,
+      isAuditCompleted: false,
     });
   });
 

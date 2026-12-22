@@ -6459,6 +6459,7 @@ describe("getAuditResult", () => {
         unexpected: 1,
         units,
         unitsAtCompletion: units,
+        isAuditCompleted: true,
       }
     );
   });

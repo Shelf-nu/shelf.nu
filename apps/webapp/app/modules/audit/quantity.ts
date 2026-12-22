@@ -338,6 +338,12 @@ export type AuditResult = {
    * The Complete Audit dialog shows these.
    */
   unitsAtCompletion: AuditUnitTotals | null;
+  /**
+   * Whether the audit was completed in the read this result comes from. A
+   * surface labels the result with this (unlocated lines read Missing only
+   * once completed), not with a session read at another moment.
+   */
+  isAuditCompleted: boolean;
 };
 
 /**
@@ -446,6 +452,7 @@ export function summarizeAudit({
       ),
       { isAuditCompleted: true }
     ),
+    isAuditCompleted,
   };
 }
 

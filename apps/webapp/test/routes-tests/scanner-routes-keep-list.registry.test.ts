@@ -346,3 +346,22 @@ it("the audit scanner keeps a row whose save is on its way from being removed", 
   expect(rows).toMatch(/removeDisabledReason=\{removeDisabledReason\}/);
   expect(route).toMatch(/isSavingScan=\{isSavingScan\}/);
 });
+
+/**
+ * The overview labels its statistics with the completion state of the read
+ * its result comes from (the layout's), not with its own session read: a
+ * completion can commit between the two. `summarizeAudit` carries the flag
+ * (quantity.test.ts); this pins that the overview uses it.
+ */
+it("the audit overview labels its result by the result's own read", () => {
+  const overview = readFileSync(
+    path.resolve(
+      __dirname,
+      "../../app/routes/_layout+/audits.$auditId.overview.tsx"
+    ),
+    "utf8"
+  );
+  expect(overview).toMatch(
+    /<AuditStatistics\s+result=\{result\}[\s\S]*?isAuditCompleted=\{result\.isAuditCompleted\}/
+  );
+});

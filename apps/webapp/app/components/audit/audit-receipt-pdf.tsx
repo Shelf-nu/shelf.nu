@@ -129,11 +129,9 @@ export const AuditReceiptPDF = ({
     },
   });
 
-  // Derive the loading state at render time from the query's inputs/outputs
-  // instead of mirroring it into a setState chained inside a useEffect.
-  // This removes the previous cascading setState pair (and the
-  // effect-event-handler it lived in) — dialog close now only resets the
-  // cached meta; loading visibility falls out of this expression.
+  // The loading state is derived at render time from the query's inputs and
+  // outputs, not mirrored into state: closing the dialog only resets the
+  // cached meta, and loading visibility follows from this expression.
   const isFetchingReceipt = open && !pdfMeta && !error;
 
   // When the dialog closes we still need to discard the cached meta so the
@@ -292,11 +290,9 @@ export const AuditPDFContent = ({
    * One entry per asset somebody recorded something about, holding BOTH what
    * they wrote and what they photographed.
    *
-   * why merged: a note about the Laerdal and a photo of the Laerdal are one
-   * observation. Printing them in two separate sections made the reader join
-   * them up by asset name across pages, which is work the receipt should have
-   * done. Notes led that split badly — they had no section of their own at
-   * all, and arrived mixed into a fifteen-row "Activity Log".
+   * why merged: a note about an asset and a photo of the same asset are one
+   * observation, so the receipt prints them together instead of leaving the
+   * reader to join them up by asset name across pages.
    */
   type Finding = {
     assetName: string;
@@ -476,13 +472,9 @@ export const AuditPDFContent = ({
       </section>
 
       {/*
-        Findings — what people RECORDED, grouped by the asset they recorded it
-        about, notes and photographs together.
-
-        why this replaced the old "Images" section: a note and a photo of the
-        same asset are one observation, and printing them apart made the reader
-        rejoin them by name. Notes had it worse — no section at all, folded
-        into a fifteen-row "Activity Log" that the system trail crowded out.
+        Findings: what people recorded, grouped by the asset they recorded it
+        about, notes and photographs together (one observation per asset).
+        The system trail stays in the Activity Log below.
       */}
       <When truthy={hasFindings}>
         <section className="mb-5">

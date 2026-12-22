@@ -145,6 +145,7 @@ describe("audits.$auditId loader, audit result", () => {
       unexpected: 0,
       units: null,
       unitsAtCompletion: null,
+      isAuditCompleted: false,
     };
     vi.mocked(getAuditResult).mockResolvedValue(result);
 
