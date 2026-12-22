@@ -240,6 +240,10 @@ import {
   type RoleAccess,
 } from "~/utils/permissions/role-access";
 import { QueueNames, scheduler } from "~/utils/scheduler.server";
+import {
+  SELECT_ALL_TAKE,
+  assertWithinSelectAllLimit,
+} from "~/utils/select-all-limit";
 import { resolveUserDisplayName } from "~/utils/user";
 import type { MergeInclude } from "~/utils/utils";
 import { planSliceNaming } from "./booking-slice-unit-counts.server";
@@ -21882,6 +21886,47 @@ export async function assertSelectAllWithinOwnership({
 }
 
 /**
+ * The `take` a bulk booking read adds for "Select all".
+ *
+ * Select-all stands for every booking a list's filters match, and the bulk
+ * action then writes all of them in one request: delete and cancel inside
+ * one transaction that may run for {@link BULK_BOOKING_TX_OPTIONS}, archive
+ * as guarded updates over the whole selection. Hand-picked ids are capped at
+ * the same number by the request schema, so select-all reads one row past
+ * the cap and {@link assertSelectAllWithinLimit} refuses the overflow.
+ *
+ * @param bookingIds - The submitted ids, or `[ALL_SELECTED_KEY]`
+ * @returns `{ take }` for select-all, nothing for explicit ids
+ */
+function selectAllTake(bookingIds: Booking["id"][]): { take?: number } {
+  return bookingIds.includes(ALL_SELECTED_KEY) ? { take: SELECT_ALL_TAKE } : {};
+}
+
+/**
+ * Refuses a "Select all" that matched more bookings than one bulk action
+ * works on. Called on the rows read with {@link selectAllTake}, before any
+ * other check counts them: past the cap the read is cut short, so its length
+ * is no longer the size of the selection.
+ *
+ * @param params.bookingIds - The submitted ids, or `[ALL_SELECTED_KEY]`
+ * @param params.matchedCount - How many rows the capped read returned
+ * @param params.organizationId - The caller's workspace
+ * @throws {ShelfError} 400 when select-all matched more than the cap
+ */
+function assertSelectAllWithinLimit({
+  bookingIds,
+  matchedCount,
+  organizationId,
+}: {
+  bookingIds: Booking["id"][];
+  matchedCount: number;
+  organizationId: Organization["id"];
+}): void {
+  if (!bookingIds.includes(ALL_SELECTED_KEY)) return;
+  assertWithinSelectAllLimit(matchedCount, { organizationId });
+}
+
+/**
  * Deletes a selection of bookings in one request.
  *
  * The selection is the explicit ids, or with select-all every booking the
@@ -21941,6 +21986,7 @@ export async function bulkDeleteBookings({
     const [bookings, user] = await Promise.all([
       db.booking.findMany({
         where,
+        ...selectAllTake(bookingIds),
         include: {
           ...BOOKING_INCLUDE_FOR_EMAIL,
           bookingAssets: {
@@ -21967,6 +22013,12 @@ export async function bulkDeleteBookings({
         } satisfies Prisma.UserSelect,
       }),
     ]);
+
+    assertSelectAllWithinLimit({
+      bookingIds,
+      matchedCount: bookings.length,
+      organizationId,
+    });
 
     // A foreign id is filtered out by the ownership scope above; refuse the
     // selection instead of acting on the rest and reporting success.
@@ -22232,6 +22284,7 @@ export async function bulkArchiveBookings({
 
     const selectedBookings = await db.booking.findMany({
       where,
+      ...selectAllTake(bookingIds),
       select: {
         id: true,
         status: true,
@@ -22240,6 +22293,12 @@ export async function bulkArchiveBookings({
         custodianUserId: true,
         activeSchedulerReference: true,
       },
+    });
+
+    assertSelectAllWithinLimit({
+      bookingIds,
+      matchedCount: selectedBookings.length,
+      organizationId,
     });
 
     // A foreign id is filtered out by the ownership scope above; refuse the
@@ -22468,6 +22527,7 @@ export async function bulkCancelBookings({
     const [bookings, user] = await Promise.all([
       db.booking.findMany({
         where,
+        ...selectAllTake(bookingIds),
         include: {
           ...BOOKING_INCLUDE_FOR_EMAIL,
           bookingAssets: {
@@ -22494,6 +22554,12 @@ export async function bulkCancelBookings({
         } satisfies Prisma.UserSelect,
       }),
     ]);
+
+    assertSelectAllWithinLimit({
+      bookingIds,
+      matchedCount: bookings.length,
+      organizationId,
+    });
 
     // A foreign id is filtered out by the ownership scope above; refuse the
     // selection instead of acting on the rest and reporting success.
