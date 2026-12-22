@@ -118,8 +118,8 @@ export function useServiceActions({
       },
     });
   }
-  // False once the screen is gone: a take-out whose reload answers after
-  // that shows no result over another screen.
+  // False once the screen is gone: a take-out or put-back whose reload
+  // answers after that shows no result over another screen.
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -203,7 +203,8 @@ export function useServiceActions({
       putBackLock.current = false;
       setIsPuttingBack(false);
     }
-    if (err) return;
+    // A screen left while the put-back ran shows no result over the next one.
+    if (err || !mounted.current) return;
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     const result = withReloadNote(
       PUT_BACK_IN_SERVICE_RESULT,

@@ -348,6 +348,33 @@ describe("taking an asset out of service on Android", () => {
 });
 
 describe("putting an asset back in service", () => {
+  it("shows no result once the screen is gone before the reload answers", async () => {
+    let finishReload: () => void = () => {};
+    const actions = renderActions(
+      null,
+      () =>
+        new Promise<void>((resolve) => {
+          finishReload = resolve;
+        })
+    );
+    act(() => actions.current!.handlePutBackInService());
+    const confirm = alerts[0].buttons!.find(
+      (b) => b.text === "Put back in service"
+    )!;
+    await act(async () => {
+      confirm.onPress!();
+      await settle();
+    });
+    // The member leaves while the reload is still on its way.
+    act(() => {
+      for (const tree of rendered.splice(0)) tree.unmount();
+    });
+    finishReload();
+    await settle();
+    await settle();
+    assert.equal(log.includes("alert: Asset back in service"), false);
+  });
+
   it("a refusal shows the server's sentence, marks the asset changed, then reloads it", async () => {
     server.refusal = '"ZZ Tripod" is already in service.';
     const actions = renderActions();
