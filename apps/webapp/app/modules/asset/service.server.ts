@@ -80,6 +80,7 @@ import {
   reconcileManualPlacementsForStockDecrease,
   reportAmbiguousPlacementReconcile,
 } from "~/modules/asset/placement-reconcile.server";
+import { attachUnitsOutOnHolderBookings } from "~/modules/asset/quantity-breakdown.server";
 import {
   canDuplicateAsset,
   getPrimaryLocation,
@@ -10257,6 +10258,12 @@ export async function getUserAssetsTabLoaderData({
         userId: viewerId,
       }),
       filters: filtersSearchParams.toString(),
+    });
+
+    await attachUnitsOutOnHolderBookings(db, {
+      assets,
+      organizationId,
+      holderUserId: userId,
     });
 
     const modelName = {
