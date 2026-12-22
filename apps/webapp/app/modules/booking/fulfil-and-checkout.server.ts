@@ -45,6 +45,7 @@ import {
   lockAndAssertBookingStartIsInService,
   lockBookingsForUpdate,
   lockOrderedTransaction,
+  LockSetChangedError,
 } from "~/modules/booking/out-of-service-guard.server";
 import {
   addScannedAssetsToBooking,
@@ -52,6 +53,7 @@ import {
   assertRequestMayBeCheckedOut,
   buildKitSlicesForBooking,
   findReservationsAScanOverrides,
+  getKitIdsToAcquireBySlice,
   computeBookingAssetSliceRemainingToCheckOut,
   fulfilModelRequestsAndCheckout,
   partialCheckoutBooking,
@@ -429,22 +431,28 @@ async function checkOutScannedUnits(
      * in one sorted pass. The check-out refuses an override this read did not
      * find (`LockSetChangedError`), and the transaction runs again.
      */
-    const bookingRows = await tx.bookingAsset.findMany({
-      where: { bookingId, booking: { organizationId } },
-      select: {
-        assetId: true,
-        assetKitId: true,
-        sourceKitId: true,
-        checkedOutAt: true,
-        checkedInAt: true,
-      },
-    });
-    const scannedAssetIds = [
+    const readRows = () =>
+      tx.bookingAsset.findMany({
+        where: { bookingId, booking: { organizationId } },
+        select: {
+          id: true,
+          assetId: true,
+          assetKitId: true,
+          sourceKitId: true,
+          checkedOutAt: true,
+          checkedInAt: true,
+          asset: {
+            select: { type: true, assetKits: { select: { kitId: true } } },
+          },
+        },
+      });
+    /** The items the scan sends out: the scanned ones and members of a scanned kit. */
+    const scannedAssetIdsOf = (rows: Awaited<ReturnType<typeof readRows>>) => [
       ...new Set([
         ...scannedKits.looseAssetIds,
         ...scannedKits.newSlices.map((slice) => slice.assetId),
         // Members of a scanned kit already on the booking leave too.
-        ...bookingRows
+        ...rows
           .filter(
             (row) =>
               row.assetKitId != null &&
@@ -453,10 +461,11 @@ async function checkOutScannedUnits(
           .map((row) => row.assetId),
       ]),
     ];
+    const scannedBeforeLock = scannedAssetIdsOf(await readRows());
     const overriddenBookingIds = await findReservationsAScanOverrides(tx, {
       bookingId,
       organizationId,
-      assetIds: scannedAssetIds,
+      assetIds: scannedBeforeLock,
     });
     await lockBookingsForUpdate(tx, {
       bookingIds: [bookingId, ...overriddenBookingIds],
@@ -467,6 +476,17 @@ async function checkOutScannedUnits(
       bookingId,
       organizationId
     );
+    // Read again under the booking lock: no slice can join it or go out from
+    // now on, so the kits, models and items below are the ones the steps after
+    // will touch. A scan that now reaches an item the override read did not
+    // see runs again, so that read covers it.
+    const bookingRows = await readRows();
+    const scannedAssetIds = scannedAssetIdsOf(bookingRows);
+    if (
+      scannedAssetIds.some((assetId) => !scannedBeforeLock.includes(assetId))
+    ) {
+      throw new LockSetChangedError();
+    }
 
     /**
      * Kits, models and items. A first scan of a reservation can move the
@@ -485,10 +505,32 @@ async function checkOutScannedUnits(
             (Boolean(row.checkedOutAt) && !row.checkedInAt)
         );
     const lockedAssetIds = [...new Set(lockedRows.map((row) => row.assetId))];
+    /**
+     * The scanned items the in-service check judges: the ones still to go
+     * out. A member of a scanned kit that already left on this booking is
+     * only locked, as the kit guard leaves it alone too; a pool member is
+     * judged while it has units to send.
+     */
+    const outRowAssetIds = new Set(
+      bookingRows
+        .filter(
+          (row) =>
+            row.assetKitId != null &&
+            row.checkedOutAt &&
+            row.asset?.type !== AssetType.QUANTITY_TRACKED
+        )
+        .map((row) => row.assetId)
+    );
+    const departingAssetIds = scannedAssetIds.filter(
+      (assetId) =>
+        scannedKits.looseAssetIds.includes(assetId) ||
+        scannedKits.newSlices.some((slice) => slice.assetId === assetId) ||
+        !outRowAssetIds.has(assetId)
+    );
     await lockAndAssertBookingStartIsInService(
       tx,
       {
-        assetIds: scannedAssetIds,
+        assetIds: departingAssetIds,
         kitIds,
         organizationId,
         action: "checkout",
@@ -497,15 +539,24 @@ async function checkOutScannedUnits(
         bookingId,
       },
       {
+        // The kits the check-out takes for these rows, resolved the way it
+        // resolves them, a loose item's current kit included.
         kitIds: [
           ...new Set(
-            lockedRows
-              .filter((row) => lockWholeBooking || scannedSet.has(row.assetId))
-              .map((row) => row.sourceKitId)
-              .filter((kitId): kitId is string => Boolean(kitId))
+            [
+              ...(
+                await getKitIdsToAcquireBySlice({
+                  slices: lockedRows.filter(
+                    (row) => lockWholeBooking || scannedSet.has(row.assetId)
+                  ),
+                  organizationId,
+                  client: tx,
+                })
+              ).values(),
+            ].flatMap((kitIdSet) => [...kitIdSet])
           ),
         ],
-        assetIds: lockedAssetIds,
+        assetIds: [...new Set([...lockedAssetIds, ...scannedAssetIds])],
         // The open reservations an adjusted start measures, and the models of
         // every unit locked, in one sorted lock.
         lockModels: async () =>

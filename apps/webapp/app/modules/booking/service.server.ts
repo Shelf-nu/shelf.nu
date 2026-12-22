@@ -12897,9 +12897,7 @@ export async function partialCheckoutBooking({
     const client = outerTx ?? db;
     const userSelect = {
       id: true,
-      firstName: true,
-      lastName: true,
-      displayName: true,
+      ...USER_NAME_SELECT,
     } satisfies Prisma.UserSelect;
     const user = outerTx
       ? await outerTx.user.findUniqueOrThrow({
@@ -12907,12 +12905,7 @@ export async function partialCheckoutBooking({
           select: userSelect,
         })
       : await getUserByID(userId, {
-          select: {
-            id: true,
-            firstName: true,
-            lastName: true,
-            displayName: true,
-          } satisfies Prisma.UserSelect,
+          select: { id: true, ...USER_NAME_SELECT } satisfies Prisma.UserSelect,
         });
     // First, validate the booking exists and get its current assets via the
     // BookingAsset pivot. `status` is needed for the custody/CHECKED_OUT
@@ -15121,7 +15114,7 @@ export async function partialCheckoutBooking({
       /**
        * Per-slice qty-tracked asset-timeline notes (post-tx, best-effort). Uses
        * `wrapAssetWithCountForNote` so qty-tracked rows render as
-       * "You checked out 10 boxes of {asset} on {booking}". Layer 3: iterates the
+       * "You checked out 10 boxes of {asset} on {booking}". Iterates the
        * per-slice summaries, so a multi-slice checkout of one asset writes one
        * note per slice with slice-level `remainingAfter` (tagged slices) or the
        * asset-level remaining (legacy/untagged dispositions). Wrapped in
