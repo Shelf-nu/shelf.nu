@@ -298,6 +298,7 @@ function ScanStep({
             name={zo.fields.code()}
             inputRef={codeRef}
             disabled={disabled || isLocked}
+            resetKey={fetcher.data}
             error={codeError}
           />
         </div>

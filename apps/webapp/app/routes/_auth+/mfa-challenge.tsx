@@ -431,6 +431,7 @@ export default function MfaChallengePage() {
             name={codeZo.fields.code()}
             inputRef={codeInputRef}
             disabled={disabled || isLocked}
+            resetKey={actionData}
             error={
               codeErrors?.code?.message ||
               codeZo.errors.code()?.message ||
