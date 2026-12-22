@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import {
   describePickerRemovalBlock,
   withOutItemsTicked,
+  withOutQuantitiesShown,
 } from "./picker-removal-guard";
 
 const outAt = new Date("2026-12-21T07:27:00Z");
@@ -76,5 +77,36 @@ describe("withOutItemsTicked", () => {
 
   it("never ticks an out item twice", () => {
     expect(withOutItemsTicked<Item>([camera], [camera])).toEqual([camera]);
+  });
+});
+
+describe("withOutQuantitiesShown", () => {
+  const gloves = {
+    assetId: "asset-gloves",
+    quantity: 5,
+    checkedOutAt: outAt,
+    checkedInAt: null,
+  };
+
+  it("shows the booked quantity of an out row whose entry was dropped on untick", () => {
+    expect(withOutQuantitiesShown({ "asset-tape": 2 }, [gloves])).toEqual({
+      "asset-tape": 2,
+      "asset-gloves": 5,
+    });
+  });
+
+  it("keeps an unsaved edit on a row that is out", () => {
+    const quantities = { "asset-gloves": 3 };
+    expect(withOutQuantitiesShown(quantities, [gloves])).toBe(quantities);
+  });
+
+  it("leaves an unticked row that is not out without a quantity", () => {
+    const quantities = {};
+    expect(
+      withOutQuantitiesShown(quantities, [
+        { ...gloves, checkedOutAt: null },
+        { ...gloves, assetId: "asset-back", checkedInAt: backAt },
+      ])
+    ).toBe(quantities);
   });
 });

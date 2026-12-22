@@ -80,3 +80,41 @@ export function withOutItemsTicked<T extends { id: string }>(
   const missing = outItems.filter((item) => !selectedIds.has(item.id));
   return missing.length > 0 ? [...selected, ...missing] : selected;
 }
+
+/** A booked quantity-tracked row: its slice markers and the units it books. */
+export type PickerQuantityRow = SliceMarkerDates & {
+  assetId: string;
+  quantity: number;
+};
+
+/**
+ * The picker's quantities, with the booked quantity shown for every row that
+ * is out and has no entry of its own.
+ *
+ * The picker drops a row's quantity when the row is unticked. A row that is
+ * out is ticked again (see {@link withOutItemsTicked}), and without its
+ * quantity the input would read 1 for a row that books more. An entry the
+ * picker already holds always wins, so an unsaved edit is kept.
+ *
+ * For display and change detection only. Submit the picker's own quantities:
+ * a row the user did not edit must send nothing, so it cannot overwrite a
+ * quantity someone else changed.
+ *
+ * @param quantities - The picker's quantities, keyed by asset id
+ * @param rows - The booking's quantity-tracked rows, as last loaded
+ * @returns `quantities` itself when nothing is missing, else a copy with the
+ *   missing out rows filled in
+ */
+export function withOutQuantitiesShown(
+  quantities: Record<string, number>,
+  rows: PickerQuantityRow[]
+): Record<string, number> {
+  const missing = rows.filter(
+    (row) => isSliceOutByMarker(row) && quantities[row.assetId] === undefined
+  );
+  if (missing.length === 0) return quantities;
+  return {
+    ...quantities,
+    ...Object.fromEntries(missing.map((row) => [row.assetId, row.quantity])),
+  };
+}

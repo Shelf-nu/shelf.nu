@@ -100,6 +100,7 @@ import { getPrimaryLocation, isQuantityTracked } from "~/modules/asset/utils";
 import { resolveDisplayCode } from "~/modules/barcode/display";
 import { sendBookingUpdatedEmail } from "~/modules/booking/email-helpers";
 import { buildAddToActiveBookingBlockerWhere } from "~/modules/booking/helpers";
+import { withOutQuantitiesShown } from "~/modules/booking/picker-removal-guard";
 import {
   assertPickerRemovalKeepsOutSlices,
   refusalAfterSavedChanges,
@@ -1545,6 +1546,29 @@ export default function AddAssetsToNewBooking() {
   );
   const { isLocked: isOutOnBooking } = useKeepOutItemsTicked(pickerRows);
 
+  /**
+   * The quantities the picker shows and compares. A quantity-tracked row that
+   * is out is ticked again after it was unticked, which dropped its entry in
+   * `quantities`; it reads its booked quantity from the booking as last
+   * loaded. The form still submits `quantities`: a row the user did not edit
+   * sends nothing.
+   */
+  const shownQuantities = useMemo(
+    () =>
+      withOutQuantitiesShown(
+        quantities,
+        booking.bookingAssets
+          .filter((ba) => isQuantityTracked(ba.asset))
+          .map((ba) => ({
+            assetId: ba.asset.id,
+            quantity: ba.quantity,
+            checkedOutAt: ba.checkedOutAt,
+            checkedInAt: ba.checkedInAt,
+          }))
+      ),
+    [quantities, booking.bookingAssets]
+  );
+
   const removedAssets = useMemo(
     () =>
       bookingAssets.filter(
@@ -1576,13 +1600,14 @@ export default function AddAssetsToNewBooking() {
   const hasQuantityChanges = useMemo(() => {
     const keys = new Set([
       ...Object.keys(initialQuantities),
-      ...Object.keys(quantities),
+      ...Object.keys(shownQuantities),
     ]);
     for (const k of keys) {
-      if ((initialQuantities[k] ?? 1) !== (quantities[k] ?? 1)) return true;
+      if ((initialQuantities[k] ?? 1) !== (shownQuantities[k] ?? 1))
+        return true;
     }
     return false;
-  }, [initialQuantities, quantities]);
+  }, [initialQuantities, shownQuantities]);
 
   const hasUnsavedChanges =
     selectedBulkItemsCount !== bookingAssets.length || hasQuantityChanges;
@@ -1883,7 +1908,7 @@ export default function AddAssetsToNewBooking() {
             newButtonContent: "New asset",
           }}
           extraItemComponentProps={{
-            quantities,
+            quantities: shownQuantities,
             onQuantityChange: handleQuantityChange,
           }}
           bulkActions={<> </>}
