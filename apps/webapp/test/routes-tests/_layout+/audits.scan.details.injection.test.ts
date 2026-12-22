@@ -156,6 +156,7 @@ vi.mock("~/utils/error", () => ({
 }));
 
 import type * as AuditService from "~/modules/audit/service.server";
+import { AUDIT_LOCK_TRANSACTION_OPTIONS } from "~/modules/audit/service.server";
 import { action } from "~/routes/_layout+/audits.$auditId.scan.$auditAssetId.details";
 import { requirePermission } from "~/utils/roles.server";
 import { uploadAuditImage } from "~/modules/audit/image.service.server";
@@ -398,8 +399,12 @@ describe("audits.$auditId.scan.$auditAssetId.details action — upload-image inj
       })
     );
 
-    // The raw concat path must NOT be taken.
-    expect(db.$transaction).toHaveBeenCalled();
+    // The raw concat path must NOT be taken. The note transaction locks the
+    // audit's session row, so it waits on the shared lock budget.
+    expect(db.$transaction).toHaveBeenCalledWith(
+      expect.any(Function),
+      AUDIT_LOCK_TRANSACTION_OPTIONS
+    );
 
     // A browser upload is always WEB_UPLOAD, and the rebuilt request keeps
     // the original hints so an offset-less date is read in the right zone.

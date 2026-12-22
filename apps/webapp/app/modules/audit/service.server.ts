@@ -103,18 +103,24 @@ import { TAG_WITH_COLOR_SELECT } from "../tag/constants";
 const label: ErrorLabel = "Audit";
 
 /**
- * Options for every transaction that takes {@link lockAuditSession}.
+ * Options for every transaction that locks or writes an audit's session row:
+ * the writers that take {@link lockAuditSession} (scans, recounts, scan
+ * removals, completion, add-assets chunks, removing assets), the audit edit
+ * in `updateAuditSession`, comments and photo notes (the
+ * `assertAuditAcceptsCommentsOnLockedRow` transactions, including
+ * `createWhileAuditAcceptsComments`), and archiving or deleting audits.
  *
- * Waiting for the lock counts toward the transaction's `timeout`, and the
- * writer ahead may be a scan or an add-assets chunk using these same options,
- * or an audit edit (15 s). So the budget is twice the 15 s the other audit
- * transactions get: a writer queued behind one of them still has time for its
- * own work. `maxWait` is the wait for a pooled connection before the
- * transaction starts.
+ * Waiting for the row counts toward the transaction's `timeout`, and the one
+ * ahead uses these same options, so no writer of the row is held to Prisma's
+ * 5 s default behind a longer one. Together `maxWait` (the wait for a pooled
+ * connection) and `timeout` stay under the companion's 20 s request timeout
+ * (`REQUEST_TIMEOUT_MS` in `apps/companion/lib/api/client.ts`): the phone
+ * retries a timed-out scan, removal or completion once, and that retry must
+ * not queue behind its own first attempt, which has already given up.
  */
 export const AUDIT_LOCK_TRANSACTION_OPTIONS = {
-  maxWait: 15_000,
-  timeout: 30_000,
+  maxWait: 2_000,
+  timeout: 17_000,
 } as const;
 
 /**
@@ -194,7 +200,7 @@ export async function createWhileAuditAcceptsComments<T>(
     });
 
     return write(tx);
-  });
+  }, AUDIT_LOCK_TRANSACTION_OPTIONS);
 }
 
 /**
@@ -1050,9 +1056,9 @@ export async function updateAuditSession({
 
       return { audit: updatedAudit, addedAssigneeIds, removedAssigneeIds };
     },
-    // A ten-person change is two lookups and a few inserts; the Prisma default
-    // 5s is tight when the pool is busy, so match recordAuditScan's budget.
-    { timeout: 15_000 }
+    // It locks the audit's session row, so it waits like every writer of
+    // that row (see AUDIT_LOCK_TRANSACTION_OPTIONS).
+    AUDIT_LOCK_TRANSACTION_OPTIONS
   );
 }
 
@@ -4774,7 +4780,7 @@ export async function archiveAuditSession({
         },
         tx
       );
-    });
+    }, AUDIT_LOCK_TRANSACTION_OPTIONS);
   } catch (cause) {
     if (isLikeShelfError(cause)) throw cause;
     throw new ShelfError({
@@ -4998,7 +5004,7 @@ export async function bulkArchiveAudits({
         })),
         tx
       );
-    });
+    }, AUDIT_LOCK_TRANSACTION_OPTIONS);
   } catch (cause) {
     if (isLikeShelfError(cause)) throw cause;
     throw new ShelfError({
@@ -5395,7 +5401,7 @@ export async function bulkDeleteAudits({
       }
 
       return deleted;
-    });
+    }, AUDIT_LOCK_TRANSACTION_OPTIONS);
 
     // Permanent deletion leaves no AuditNote trail for any of these rows
     // (cascade wipes them). Structured info log retains a trace.

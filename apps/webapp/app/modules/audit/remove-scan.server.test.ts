@@ -149,7 +149,8 @@ describe("removeAuditScan", () => {
     ).toMatch(/FROM "AuditSession"\s+WHERE id = .* FOR NO KEY UPDATE/s);
     expect(queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(db.auditSession.findFirst).mock.invocationCallOrder[0]
-    ); // Waiting for that lock counts toward the removal's timeout.
+    );
+    // Waiting for that lock counts toward the removal's timeout.
     expect(db.$transaction).toHaveBeenCalledWith(
       expect.any(Function),
       AUDIT_LOCK_TRANSACTION_OPTIONS

@@ -605,6 +605,30 @@ describe("a scan the server refuses for good", () => {
     expect(fetcher.submit).toHaveBeenCalledTimes(1);
   });
 
+  it("treats an answer of no known shape as transient and sends the scan again", () => {
+    const refs = makeRefs();
+    let fetcher = makeFetcher();
+
+    const { rerender } = renderHook(() =>
+      useAuditScanPersistence({
+        auditSession,
+        scannedItems: camera,
+        expectedAssets: [],
+        scanPersistFetcher: fetcher,
+        ...refs,
+      })
+    );
+    expect(fetcher.submit).toHaveBeenCalledTimes(1);
+
+    fetcher = makeFetcher({ state: "idle", data: {} });
+    rerender();
+
+    // Nothing is left pending for the old request, and the scan is sent again.
+    expect(fetcher.submit).toHaveBeenCalledTimes(1);
+    expect(refs.persistedItemsRef.current.has("camera-1")).toBe(false);
+    expect(refs.pendingPersistsRef.current.get("camera-1")).toBe("qr-camera");
+  });
+
   it("keeps holding Complete audit through a transient failure, and retries", () => {
     const refs = makeRefs();
     // why: the drawer owns what a callback does with the answer; a spy

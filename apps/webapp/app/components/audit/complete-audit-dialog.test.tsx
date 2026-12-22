@@ -134,6 +134,30 @@ describe("CompleteAuditDialog", () => {
     );
   });
 
+  it("holds its trigger with the reason when completion is disabled", () => {
+    mockActionData.mockReturnValue(undefined);
+    render(
+      <CompleteAuditDialog
+        auditName="ZZ Test Audit"
+        result={RESULT}
+        disabled
+        disabledReason="Saving 1 scan. You can complete the audit once it is saved."
+      />
+    );
+
+    const trigger = screen.getByRole("button", { name: "Complete Audit" });
+    // The reason is on the trigger itself, not only inside the open dialog.
+    expect(trigger.getAttribute("aria-disabled")).toBe("true");
+    const reasonId = trigger.getAttribute("aria-describedby");
+    expect(reasonId).toBeTruthy();
+    expect(document.getElementById(reasonId!)?.textContent).toBe(
+      "Saving 1 scan. You can complete the audit once it is saved."
+    );
+    // And it does not open the dialog.
+    fireEvent.click(trigger);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
   /**
    * The drawer can disable completion while the dialog is already open (a
    * scan removal was refused, so the list is stale). The open dialog's own

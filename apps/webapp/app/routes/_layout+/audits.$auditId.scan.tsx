@@ -37,6 +37,7 @@ import {
   countScansToSave,
   countsAfterRefusal,
   countsAfterScanRefusal,
+  duplicateScanNotice,
   markScansRefused,
   nextFirstCountPrompt,
   refusedRecountMessage,
@@ -620,9 +621,9 @@ export default function AuditSessionRoute() {
   }
 
   /**
-   * Answers a duplicate scan once per event: a counted quantity-tracked asset
-   * opens its count to correct it, anything else gets an "Already scanned"
-   * toast. Same-code duplicates arrive from `handleCodeDetectionSuccess`; a
+   * Answers a duplicate scan once per event: a row the server refused says
+   * to remove it first, a counted quantity-tracked asset opens its count to
+   * correct it, anything else gets an "Already scanned" toast. Same-code duplicates arrive from `handleCodeDetectionSuccess`; a
    * second code of an asset already listed (a barcode after its QR) is only
    * known once it resolves, and arrives through the effect below.
    */
@@ -635,8 +636,21 @@ export default function AuditSessionRoute() {
     }
     lastHandledDuplicateTimestampRef.current = duplicate.timestamp;
 
-    const duplicateAssetId =
-      store.get(scannedItemsAtom)[duplicate.qrId]?.data?.id;
+    const listed = store.get(scannedItemsAtom)[duplicate.qrId];
+    const notice = duplicateScanNotice(listed, duplicate.assetTitle);
+    // A refused row changes nothing until it is removed: say so, and open no
+    // recount (a recount on it would be refused too).
+    if (notice.refused) {
+      showNotification({
+        title: notice.title,
+        message: notice.message,
+        icon: { name: "x", variant: "error" },
+        senderId: null,
+      });
+      return;
+    }
+
+    const duplicateAssetId = listed?.data?.id;
     const recount = duplicateAssetId
       ? recountPromptFor({
           assetId: duplicateAssetId,
@@ -652,8 +666,8 @@ export default function AuditSessionRoute() {
     }
 
     showNotification({
-      title: "Already scanned",
-      message: `Asset "${duplicate.assetTitle}" has already been scanned`,
+      title: notice.title,
+      message: notice.message,
       icon: { name: "scan", variant: "gray" },
       senderId: null,
     });

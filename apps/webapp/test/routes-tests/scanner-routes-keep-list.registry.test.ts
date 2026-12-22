@@ -242,9 +242,36 @@ it("the location scanner marks a kits failure after its assets saved", () => {
  * Removing an audit scan is sent in the background after the row is gone. When
  * the server refuses the removal, the drawer reports it, says the list may be
  * out of date, and offers a reload. The decision is tested in
- * audit-remove-scan.test.ts;
- * this pins that the drawer reads the removal's answer and shows the notice.
+ * audit-remove-scan.test.ts; this pins that the drawer reads the removal's
+ * answer and shows the notice.
  */
+it("the audit scanner says when a removal was refused", () => {
+  const drawer = readFileSync(
+    path.resolve(__dirname, "../../app/components/audit/audit-drawer.tsx"),
+    "utf8"
+  );
+  expect(drawer).toMatch(/refusedRemovalMessage\(removeAnswer\)/);
+  // Completing waits for a reload: the list may be out of date. The refusal
+  // feeds the reason that holds Complete Audit (see
+  // `completeAuditDisabledReason` in audit-count-flow.test.ts).
+  expect(drawer).toMatch(/completeAuditDisabledReason\(\{\s*removeRefusal,/);
+  expect(drawer).toMatch(/waitReason !== null;/);
+  expect(drawer).toMatch(/disabledReason=\{waitReason\}/);
+  // A row with an error was never saved: removing it touches the list only,
+  // so the documented retry (remove it, scan again) needs no server answer.
+  expect(drawer).toMatch(/scannedItem\.data\?\.id &&\s*!scannedItem\.error/);
+  // Shown only on the audit whose removal was refused, read once, and
+  // cleared when the audit changes.
+  expect(drawer).toMatch(
+    /if \(message && removalAuditIdRef\.current === auditSession\?\.id\)/
+  );
+  expect(drawer).toMatch(/removalAuditIdRef\.current = auditSession\.id;/);
+  // Reload warns about unsaved work instead of being disabled.
+  expect(drawer).toMatch(
+    /unsavedWork=\{\s*removeScanFetcher\.state !== "idle" \|\|\s*reloadWouldLoseWork\(\{/
+  );
+});
+
 /**
  * A scan or recount the server refuses for good: the route turns the scan's
  * row into an error row and puts back a refused recount's stored count. The
@@ -270,36 +297,11 @@ it("the audit scanner applies a refused scan or recount to its rows", () => {
     /countsAfterScanRefusal\(store\.get\(auditCountsAtom\), assetIds\)/
   );
   expect(route).toMatch(/onScanRefused: handleScanRefused/);
+  // Scanning a refused row again says to remove it first.
+  expect(route).toMatch(/duplicateScanNotice\(listed, duplicate\.assetTitle\)/);
   // The count the audit holds is read before the recount is written over
   // it, and handed to the hook, so a refused recount puts it back.
   expect(route).toMatch(
     /const heldCount =[\s\S]*?mergeAuditCounts\(\{\s*\[prompt\.assetId\][\s\S]*?resendSaved\(prompt\.assetId, heldCount\)/
-  );
-});
-
-it("the audit scanner says when a removal was refused", () => {
-  const drawer = readFileSync(
-    path.resolve(__dirname, "../../app/components/audit/audit-drawer.tsx"),
-    "utf8"
-  );
-  expect(drawer).toMatch(/refusedRemovalMessage\(removeAnswer\)/);
-  // Completing waits for a reload: the list may be out of date. The refusal
-  // feeds the reason that holds Complete Audit (see
-  // `completeAuditDisabledReason` in audit-count-flow.test.ts).
-  expect(drawer).toMatch(/completeAuditDisabledReason\(\{\s*removeRefusal,/);
-  expect(drawer).toMatch(/waitReason !== null;/);
-  expect(drawer).toMatch(/disabledReason=\{waitReason\}/);
-  // A row with an error was never saved: removing it touches the list only,
-  // so the documented retry (remove it, scan again) needs no server answer.
-  expect(drawer).toMatch(/scannedItem\.data\?\.id &&\s*!scannedItem\.error/);
-  // Shown only on the audit whose removal was refused, read once, and
-  // cleared when the audit changes.
-  expect(drawer).toMatch(
-    /if \(message && removalAuditIdRef\.current === auditSession\?\.id\)/
-  );
-  expect(drawer).toMatch(/removalAuditIdRef\.current = auditSession\.id;/);
-  // Reload warns about unsaved work instead of being disabled.
-  expect(drawer).toMatch(
-    /unsavedWork=\{\s*removeScanFetcher\.state !== "idle" \|\|\s*reloadWouldLoseWork\(\{/
   );
 });

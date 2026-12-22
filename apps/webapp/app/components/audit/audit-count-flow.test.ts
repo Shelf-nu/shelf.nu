@@ -11,7 +11,11 @@
 
 import { describe, expect, it } from "vitest";
 
-import type { AuditCount, ScanListItems } from "~/atoms/qr-scanner";
+import type {
+  AuditCount,
+  ScanListItem,
+  ScanListItems,
+} from "~/atoms/qr-scanner";
 import {
   cancelDiscardsScan,
   completeAuditDisabledReason,
@@ -19,6 +23,7 @@ import {
   countScansToSave,
   countsAfterRefusal,
   countsAfterScanRefusal,
+  duplicateScanNotice,
   hasUnsavedCounts,
   isWaitingForCount,
   markScansRefused,
@@ -368,6 +373,39 @@ describe("countsAfterScanRefusal", () => {
       countsAfterScanRefusal({ "pool-1": entered }, ["pool-1", "cam-1"])
     ).toEqual({
       "pool-1": { ...entered, foundQuantity: null, unsaved: false },
+    });
+  });
+});
+
+describe("duplicateScanNotice", () => {
+  it("tells the auditor to remove a refused row before scanning it again", () => {
+    expect(
+      duplicateScanNotice(
+        {
+          data: { id: "asset-1" },
+          type: "asset",
+          error: "Not saved: Archived audits are read-only.",
+        } as unknown as ScanListItem,
+        "Camera"
+      )
+    ).toEqual({
+      title: "Scan not saved",
+      message:
+        'Asset "Camera" was not saved (Archived audits are read-only). Remove its row, then scan it again.',
+      refused: true,
+    });
+  });
+
+  it("says Already scanned for a row that was saved", () => {
+    expect(
+      duplicateScanNotice(
+        { data: { id: "asset-1" }, type: "asset" } as unknown as ScanListItem,
+        "Camera"
+      )
+    ).toEqual({
+      title: "Already scanned",
+      message: 'Asset "Camera" has already been scanned',
+      refused: false,
     });
   });
 });

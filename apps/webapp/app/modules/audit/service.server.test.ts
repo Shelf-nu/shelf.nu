@@ -47,6 +47,7 @@ import {
   getAuditSessionDetails,
   getPendingAuditsForOrganization,
   getAuditWhereInput,
+  archiveAuditSession,
   bulkArchiveAudits,
   cancelAuditSession,
   deleteAuditSession,
@@ -1852,6 +1853,19 @@ describe("audit service", () => {
         });
       });
 
+      it("writes the audits' session rows on the shared lock budget", async () => {
+        await bulkArchiveAudits({
+          auditIds: ["a1", "a2"],
+          organizationId: "org-1",
+          userId: "user-1",
+        });
+
+        expect(mockDb.$transaction).toHaveBeenCalledWith(
+          expect.any(Function),
+          AUDIT_LOCK_TRANSACTION_OPTIONS
+        );
+      });
+
       it("archives explicit terminal audits and writes an activity note per audit", async () => {
         await bulkArchiveAudits({
           auditIds: ["a1", "a2"],
@@ -2211,6 +2225,20 @@ describe("audit service", () => {
         mockDb.auditSession.deleteMany.mockResolvedValue({
           count: archivedAudits.length,
         });
+      });
+
+      it("deletes the audits' session rows on the shared lock budget", async () => {
+        await bulkDeleteAudits({
+          auditIds: ["a1", "a2"],
+          confirmation: "2",
+          organizationId: "org-1",
+          userId: "user-1",
+        });
+
+        expect(mockDb.$transaction).toHaveBeenCalledWith(
+          expect.any(Function),
+          AUDIT_LOCK_TRANSACTION_OPTIONS
+        );
       });
 
       it("deletes archived audits narrowed by ARCHIVED status on the write", async () => {
@@ -3416,8 +3444,8 @@ describe("audit service", () => {
     });
 
     it("still records a scan when the locked row reads COMPLETED", async () => {
-      // Only archived audits refuse scans; a scan that waited on a completion
-      // is recorded, as before the lock (a product call, not this guard's).
+      // Only archived audits refuse scans. A completed audit still takes them
+      // (a product decision, not this guard's).
       mockDb.asset.findUnique.mockResolvedValue({
         id: "asset-1",
         title: "Valid camera",
@@ -4407,6 +4435,19 @@ describe("createWhileAuditAcceptsComments", () => {
     expect(sql).toContain("FOR UPDATE");
   });
 
+  it("waits for the audit's session row on the shared lock budget", async () => {
+    mockDb.$queryRaw.mockResolvedValue([{ status: "ACTIVE" }]);
+
+    await run();
+
+    // A writer holding the row may run for its whole budget; a comment queued
+    // behind it gets the same one, not Prisma's 5 s default.
+    expect(mockDb.$transaction).toHaveBeenCalledWith(
+      expect.any(Function),
+      AUDIT_LOCK_TRANSACTION_OPTIONS
+    );
+  });
+
   it("writes through the transaction while the audit is open", async () => {
     mockDb.$queryRaw.mockResolvedValue([{ status: "PENDING" }]);
     const write = vi.fn().mockResolvedValue("note");
@@ -4429,6 +4470,37 @@ describe("createWhileAuditAcceptsComments", () => {
 
     await expect(run(write)).rejects.toMatchObject({ status: 404 });
     expect(write).not.toHaveBeenCalled();
+  });
+});
+
+describe("archiveAuditSession", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockDb.$transaction.mockImplementation(
+      (cb: (tx: typeof mockDb) => unknown) => cb(mockDb)
+    );
+    mockDb.auditSession.updateMany.mockResolvedValue({ count: 1 });
+    // why: the activity note names the archiving user; any identity will do.
+    mockDb.user.findFirst.mockResolvedValue({
+      firstName: "ZZ",
+      lastName: "Owner",
+      displayName: null,
+    });
+  });
+
+  it("writes the audit's session row on the shared lock budget", async () => {
+    await archiveAuditSession({
+      auditSessionId: "audit-1",
+      organizationId: "org-1",
+      userId: "user-1",
+    });
+
+    // A scan or recount holding the row may run for its whole budget; the
+    // archive queued behind it gets the same one.
+    expect(mockDb.$transaction).toHaveBeenCalledWith(
+      expect.any(Function),
+      AUDIT_LOCK_TRANSACTION_OPTIONS
+    );
   });
 });
 
@@ -4584,6 +4656,20 @@ describe("updateAuditSession", () => {
       select: { userId: true },
     });
     expect(mockDb.auditAssignment.createMany).not.toHaveBeenCalled();
+  });
+
+  it("waits for the audit's session row on the shared lock budget", async () => {
+    await updateAuditSession({
+      id: "audit-1",
+      organizationId: "org-1",
+      userId: "user-1",
+      data: { assigneeUserIds: ["user-2"] },
+    });
+
+    expect(mockDb.$transaction).toHaveBeenCalledWith(
+      expect.any(Function),
+      AUDIT_LOCK_TRANSACTION_OPTIONS
+    );
   });
 
   it("locks the audit row, scoped to the workspace, before reading it", async () => {
@@ -6482,15 +6568,19 @@ describe("completeAuditSession, result", () => {
       mockDb.auditSession.findUnique.mock.invocationCallOrder[0]
     );
     // Waiting for that lock counts toward the transaction's timeout, so it
-    // gets a budget longer than any lock holder's 15 s.
+    // gets the budget every writer of the row shares.
     expect(mockDb.$transaction).toHaveBeenCalledWith(
       expect.any(Function),
       AUDIT_LOCK_TRANSACTION_OPTIONS
     );
-    expect(AUDIT_LOCK_TRANSACTION_OPTIONS.timeout).toBeGreaterThan(15_000);
-    expect(AUDIT_LOCK_TRANSACTION_OPTIONS.maxWait).toBeGreaterThanOrEqual(
-      15_000
-    );
+    // Longer than Prisma's 5 s default, and over before the companion's 20 s
+    // request timeout (REQUEST_TIMEOUT_MS), so the phone's single retry never
+    // queues behind its own first attempt.
+    expect(AUDIT_LOCK_TRANSACTION_OPTIONS.timeout).toBeGreaterThan(5_000);
+    expect(
+      AUDIT_LOCK_TRANSACTION_OPTIONS.maxWait +
+        AUDIT_LOCK_TRANSACTION_OPTIONS.timeout
+    ).toBeLessThan(20_000);
   });
 });
 

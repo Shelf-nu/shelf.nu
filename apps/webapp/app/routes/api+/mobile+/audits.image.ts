@@ -11,6 +11,7 @@ import { uploadAuditImage } from "~/modules/audit/image.service.server";
 import { requireAuditAssetInSession } from "~/modules/audit/mobile-evidence.server";
 import {
   assertAuditAcceptsComments,
+  AUDIT_LOCK_TRANSACTION_OPTIONS,
   assertAuditAcceptsCommentsOnLockedRow,
 } from "~/modules/audit/service.server";
 import { makeShelfError } from "~/utils/error";
@@ -150,7 +151,9 @@ export async function action({ request }: ActionFunctionArgs) {
         imageIds: [image.id],
         content,
       });
-    });
+      // It locks the audit's session row, so it waits like every writer of
+      // that row.
+    }, AUDIT_LOCK_TRANSACTION_OPTIONS);
 
     return data({ image });
   } catch (cause) {

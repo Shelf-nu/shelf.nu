@@ -355,3 +355,33 @@ export function countsAfterScanRefusal(
       ])
   );
 }
+
+/**
+ * What to tell the auditor who scans a code already on the list. A row the
+ * server refused for good carries its refusal as its error: scanning it again
+ * changes nothing until the row is removed, so the notice says so instead of
+ * "Already scanned".
+ *
+ * @param listed - the row already on the list for that asset
+ * @param assetTitle - the asset's title, for the message
+ */
+export function duplicateScanNotice(
+  listed: ScanListItem | undefined,
+  assetTitle: string
+): { title: string; message: string; refused: boolean } {
+  if (listed?.data && listed.error) {
+    const reason = listed.error
+      .replace(/^Not saved:\s*/, "")
+      .replace(/\.$/, "");
+    return {
+      title: "Scan not saved",
+      message: `Asset "${assetTitle}" was not saved (${reason}). Remove its row, then scan it again.`,
+      refused: true,
+    };
+  }
+  return {
+    title: "Already scanned",
+    message: `Asset "${assetTitle}" has already been scanned`,
+    refused: false,
+  };
+}
