@@ -609,13 +609,6 @@ function ScannerContent({ booking }: ScannerScreenProps) {
     fetchBookingCtx();
   }, [fetchBookingCtx]);
 
-  // The context the last sibling reread stored, and when. A refusal judged on
-  // that context stands without another read for SIBLING_REREAD_MS, so
-  // scanning the other members of a kit still held back reads once.
-  const lastSiblingReread = useRef<{ ctx: object | null; at: number }>({
-    ctx: null,
-    at: 0,
-  });
   // One reread at a time: scans that arrive while it runs share its answer.
   const bookingCtxReread = useRef<Promise<NonNullable<
     typeof bookingCtx
@@ -1836,20 +1829,15 @@ function ScannerContent({ booking }: ScannerScreenProps) {
               asset,
               { ...bookingCtx, canPutBack: canManageService },
               async () => {
-                const last = lastSiblingReread.current;
-                if (
-                  last.ctx === bookingCtx &&
-                  Date.now() - last.at < SIBLING_REREAD_MS
-                ) {
-                  return null;
-                }
                 const fresh = await rereadBookingCtx();
-                if (fresh) {
-                  lastSiblingReread.current = { ctx: fresh, at: Date.now() };
-                }
                 return fresh && { ...fresh, canPutBack: canManageService };
               }
             );
+            // The reread may have outlived its workspace.
+            if (isStaleScan()) {
+              finalizeScan();
+              return;
+            }
             const blocker = checked.blocker;
             if (blocker) {
               flashFrame("error");
@@ -3044,13 +3032,19 @@ function ScannerContent({ booking }: ScannerScreenProps) {
       });
 
     if (error) {
-      // The source sheet, if open, stays up with its answers for a retry. An
-      // out-of-service refusal names its rows: mark those, so the operator
-      // removes them and checks out the rest, as the add and fulfil paths do.
+      // The source sheet, if open, stays up with its answers for a retry of
+      // any other refusal. An out-of-service refusal names its rows: mark
+      // those, so the operator removes them and checks out the rest, as the
+      // add and fulfil paths do.
       const refused = outOfServiceIdsFromError(errorDetails);
       setBookingCheckinItems((prev) =>
         markOutOfServiceRows(prev, refused, error)
       );
+      // The source sheet would send the same refused list again: it closes,
+      // and the marked rows must go before the next check-out.
+      if (refused.assetIds.length > 0 || refused.kitIds.length > 0) {
+        setSourcePrompt(null);
+      }
       // A scan of a refused asset, or of its kit's other members, is refused
       // at scan time from now on.
       const refusedIds = new Set(refused.assetIds);
@@ -3968,12 +3962,6 @@ export function ScannerScreen({ booking }: ScannerScreenProps) {
 // ── Styles ────────────────────────────────────────────────
 
 /** Touch target edge for the camera controls (Apple HIG minimum). */
-/**
- * How long a check-out refusal over a kit sibling, judged on a booking just
- * read again, stands before the next such scan reads the booking again.
- */
-const SIBLING_REREAD_MS = 15_000;
-
 const CONTROL_SIZE = 44;
 
 const useStyles = createStyles((colors) => ({
