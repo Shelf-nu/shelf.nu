@@ -327,6 +327,8 @@ describe("GenericItemRow removeDisabledReason", () => {
   }
 
   it("disables the remove button, says why, and ignores a click", () => {
+    // why: the owner drawer provides the removal; a spy shows whether the
+    // row calls it.
     const onRemove = vi.fn();
     renderRow(resolvedStore(), {
       onRemove,
@@ -345,6 +347,8 @@ describe("GenericItemRow removeDisabledReason", () => {
   });
 
   it("keeps the remove button working when no reason is given", () => {
+    // why: the owner drawer provides the removal; a spy shows whether the
+    // row calls it.
     const onRemove = vi.fn();
     renderRow(resolvedStore(), { onRemove });
 
