@@ -1,6 +1,14 @@
 import type { Prisma } from "@prisma/client";
 import { WITHHELD_CUSTODIAN_NAME } from "@shelf/labels";
-import { bookingCustodianIsSelf, canWriteBooking } from "./bookings";
+import {
+  type BookingDraftFields,
+  isOthersDraft,
+} from "~/modules/booking/draft-visibility";
+import {
+  bookingCustodianIsSelf,
+  canWriteBooking,
+  restrictedWritableBookingsWhere,
+} from "./bookings";
 import { ShelfError } from "./error";
 import { canManageBookingItems } from "./permissions/role-access";
 import type { BookingStatusName, RoleAccess } from "./permissions/role-access";
@@ -38,12 +46,13 @@ export type BookingCustodyLinks = {
  * lists a row that the detail gate then refuses, the user sees a booking that
  * 403s on click.
  *
- * This does not widen access beyond the index — it grants only where the
- * booking's custodian team-member row IS the requester.
+ * This does not widen access beyond the index: it grants only where the
+ * booking's custodian team-member row IS the requester. Someone else's DRAFT is
+ * refused for every role, as the index hides it (`isOthersDraft`).
  *
  * @param params.access - The caller's access; `bookings.seeAll` covers roles
  *   that see every booking and restricted roles whose workspace toggle is on.
- * @param params.booking - The booking's two custody links.
+ * @param params.booking - The booking's two custody links, status and creator.
  * @param params.userId - The requester.
  * @returns `true` if the requester may see this booking.
  */
@@ -53,10 +62,44 @@ export function canSeeBooking({
   userId,
 }: {
   access: RoleAccess;
-  booking: BookingCustodyLinks;
+  booking: BookingCustodyLinks & BookingDraftFields;
   userId: string;
 }): boolean {
+  // Someone else's draft is hidden from every role, as in the lists.
+  if (isOthersDraft({ booking, userId })) {
+    return false;
+  }
   return access.bookings.seeAll || isBookingCustodian({ booking, userId });
+}
+
+/**
+ * Whether reverting this booking to DRAFT takes it out of the caller's sight.
+ *
+ * A draft is visible only to its creator (`isOthersDraft`), so a member who
+ * may revert any booking, such as an owner or admin sending a request back,
+ * can no longer open it once it is a draft. The booking page warns before the
+ * revert and moves the caller to the bookings list after it, instead of
+ * reloading a page that now refuses them.
+ *
+ * @param params.access - The caller's access
+ * @param params.booking - The booking's creator and both custody links
+ * @param params.userId - The caller
+ * @returns `true` when the caller could not see the booking as a draft
+ */
+export function revertToDraftHidesBooking({
+  access,
+  booking,
+  userId,
+}: {
+  access: RoleAccess;
+  booking: BookingCustodyLinks & Pick<BookingDraftFields, "creatorId">;
+  userId: string;
+}): boolean {
+  return !canSeeBooking({
+    access,
+    booking: { ...booking, status: "DRAFT" },
+    userId,
+  });
 }
 
 /**
@@ -90,10 +133,10 @@ export function isBookingCustodian({
  * Roles whose policy grants `bookings.documentsForOthers` download any
  * booking's documents; everyone else only a booking they are the custodian of
  * (the user link). Creating the booking is not enough, and the booking
- * see-toggle does not widen this.
+ * see-toggle does not widen this. Someone else's DRAFT is refused for every role.
  *
  * @param params.access - The caller's access
- * @param params.booking - The booking's user custody link
+ * @param params.booking - The booking's status, creator and user custody link
  * @param params.userId - The caller
  * @param params.action - Verb phrase for the refusal ("view", "download the calendar for")
  * @throws {ShelfError} 403 when the caller may not download this booking's documents
@@ -105,13 +148,14 @@ export function assertCanDownloadBookingDocuments({
   action,
 }: {
   access: RoleAccess;
-  booking: { custodianUserId: string | null };
+  booking: BookingDraftFields & { custodianUserId: string | null };
   userId: string;
   action: string;
 }): void {
   if (
-    access.policy.bookings.documentsForOthers ||
-    booking.custodianUserId === userId
+    !isOthersDraft({ booking, userId }) &&
+    (access.policy.bookings.documentsForOthers ||
+      booking.custodianUserId === userId)
   ) {
     return;
   }
@@ -131,12 +175,9 @@ export function assertCanDownloadBookingDocuments({
  *
  * A picker whose whole purpose is to choose a mutation target has to offer the
  * SAME set the submit-time gate accepts, or the user selects a row the action
- * then refuses. Both read `access.bookings.writeAll`, which the workspace
- * see-toggles never widen.
- *
- * Matches only `custodianUserId`, like the gate, not the team-member custody
- * link: offering a row the gate refuses would restore the 403. Widening both
- * together has to sweep every `validateBookingOwnership` call site.
+ * then refuses. Both come from the one write rule (`canWriteBooking` and its
+ * query form `restrictedWritableBookingsWhere`), so a change to the rule moves
+ * the picker and the gate together.
  *
  * @param params.userId - The caller
  * @param params.access - The caller's access
@@ -153,16 +194,19 @@ export function bookingWriteScopeClause({
   if (access.bookings.writeAll) {
     return undefined;
   }
-  return { OR: [{ creatorId: userId }, { custodianUserId: userId }] };
+  return restrictedWritableBookingsWhere({ userId, access });
 }
 
 interface ValidateBookingOwnershipParams {
-  booking: {
-    creatorId: string | null;
+  booking: BookingDraftFields & {
     custodianUserId: string | null;
+    custodianTeamMember: { userId: string | null } | null;
   };
   userId: string;
-  /** The caller's access; `bookings.writeAll` skips the ownership check. */
+  /**
+   * The caller's access. `bookings.writeAll` skips the ownership check;
+   * someone else's draft is refused to every role.
+   */
   access: RoleAccess;
   /** Verb phrase for the refusal message ("check out", "cancel", ...). */
   action: string;
@@ -174,11 +218,13 @@ export { canWriteBooking };
 /**
  * Refuses a write to a booking the caller does not own.
  *
- * A caller whose access writes every booking passes. Everyone else must have
- * created the booking or hold it through the user custody link. The workspace
- * see-toggles do not widen this: seeing a booking never grants writing it.
+ * A caller whose access writes every booking passes, except on someone else's
+ * DRAFT, which no role may touch. Everyone else must hold the booking through
+ * the user custody link, or have created it and still see it (see
+ * `canWriteBooking`). Seeing a booking alone never grants writing it.
  *
- * @param params.booking - The booking's creator and user custody link
+ * @param params.booking - The booking's status, creator and both custody
+ *   links (`BOOKING_WRITE_RULE_SELECT`)
  * @param params.userId - The caller
  * @param params.access - The caller's access
  * @param params.action - Verb phrase for the refusal message
@@ -208,10 +254,10 @@ export function validateBookingOwnership({
  * it, so this is what keeps a copy inside the caller's reach. The source must
  * be one the caller may write ({@link validateBookingOwnership}). The copy also
  * keeps the source's custodian, so a caller who may only book for themself must
- * be that custodian: otherwise, as the creator alone, they would mint a booking
+ * be that custodian, on either custody link: otherwise, as the creator alone, they would mint a booking
  * in someone else's custody. Both the web and mobile duplicate routes run it.
  *
- * @param params.booking - The source booking's creator and user custody link
+ * @param params.booking - The source booking's status, creator and both custody links
  * @param params.userId - The caller
  * @param params.access - The caller's access
  * @throws {ShelfError} 403 when the caller may not duplicate this booking
@@ -223,7 +269,10 @@ export function assertCanDuplicateBooking({
 }: Omit<ValidateBookingOwnershipParams, "action">): void {
   validateBookingOwnership({ booking, userId, access, action: "duplicate" });
 
-  if (bookingCustodianIsSelf(access) && booking.custodianUserId !== userId) {
+  if (
+    bookingCustodianIsSelf(access) &&
+    !isBookingCustodian({ booking, userId })
+  ) {
     throw new ShelfError({
       cause: null,
       label: "Booking",
@@ -321,10 +370,7 @@ export function assertCanDeleteBooking({
   userId,
 }: {
   access: RoleAccess;
-  booking: {
-    creatorId: string | null;
-    custodianUserId: string | null;
-  };
+  booking: ValidateBookingOwnershipParams["booking"];
   userId: string;
 }): void {
   validateBookingOwnership({ booking, userId, access, action: "delete" });

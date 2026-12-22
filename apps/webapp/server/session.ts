@@ -32,6 +32,15 @@ export type PendingAuthSession = {
 /** How long a pending sign-in stays valid: 10 minutes after creation. */
 export const PENDING_AUTH_MAX_AGE_MS = 10 * 60 * 1000;
 
+/**
+ * Context flag `protect` sets once it has checked the request's session with
+ * the auth server. Only a private page's request carries it: `protect` lets a
+ * public page through without that check, so on a public page a session in
+ * the cookie may already have been ended elsewhere. Middleware that acts on
+ * the signed-in person reads this flag, not the bare cookie.
+ */
+export const SESSION_VALIDATED_KEY = "shelf.sessionValidated";
+
 export type SessionData = {
   [authSessionKey]: AuthSession;
   [pendingAuthSessionKey]: PendingAuthSession;

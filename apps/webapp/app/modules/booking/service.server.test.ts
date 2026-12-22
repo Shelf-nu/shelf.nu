@@ -22,6 +22,7 @@ import {
   BOOKING_EMPTY_RESERVED_MESSAGE,
   BOOKING_RESERVE_BLOCKED_LABELS,
 } from "@shelf/labels";
+import type { SourceKind } from "@shelf/quantity-control";
 import { onTestFinished } from "vitest";
 import { createBookingSettings } from "@factories";
 import { URL_SHAPED_VALUE, expectValueOnlyInTag } from "@helpers/note-tags";
@@ -39,6 +40,12 @@ import {
 } from "~/modules/booking/kit-holds.server";
 import { assertScannedUnitsAreNotKitMembers } from "~/modules/booking/kit-member-scan-guard.server";
 import { lockAndAssertBookingStartIsInService } from "~/modules/booking/out-of-service-guard.server";
+import * as bookingSources from "~/modules/booking/sources/booking-sources.server";
+import type {
+  WorkingGroup,
+  WorkingSlice,
+} from "~/modules/booking/sources/conversion.server";
+import type { Settlement } from "~/modules/booking/sources/settlement";
 import {
   assertModelUnitsNotReservedElsewhere,
   assertOutstandingModelRequestsFit,
@@ -54,6 +61,10 @@ import * as lowStockService from "~/modules/consumption-log/low-stock.server";
 import * as quantityLock from "~/modules/consumption-log/quantity-lock.server";
 import * as consumptionLogService from "~/modules/consumption-log/service.server";
 import {
+  diffStockStates,
+  planStockLedgerRows,
+} from "~/modules/consumption-log/stock-ledger";
+import {
   readStockState,
   recordStockChanges,
 } from "~/modules/consumption-log/stock-ledger.server";
@@ -63,6 +74,7 @@ import {
 } from "~/modules/kit/service.server";
 import * as noteService from "~/modules/note/service.server";
 import { sendPush } from "~/modules/push/service.server";
+import { sendNotification } from "~/utils/emitter/send-notification.server";
 import { ShelfError } from "~/utils/error";
 import { Logger } from "~/utils/logger";
 import { wrapBookingStatusForNote } from "~/utils/markdoc-wrappers";
@@ -81,6 +93,8 @@ import {
   getPartialCheckinHistory,
   getTotalPartialCheckinCount,
   getPartiallyCheckedInAssetIds,
+  getDetailedPartialCheckinData,
+  keepFullyCheckedInAssetIdsByBooking,
   getKitIdsByAssets,
   getKitIdsByBookingSlices,
   getKitIdsToAcquire,
@@ -93,6 +107,7 @@ import {
   getBookingFlags,
   fulfilModelRequestsAndCheckout,
   checkinBooking,
+  checkinAssets,
   archiveBooking,
   cancelBooking,
   deleteBooking,
@@ -132,6 +147,12 @@ import {
   resolveExpiredCheckoutState,
   scheduleNextBookingJob,
 } from "./service.server";
+
+/**
+ * An acting member who may write every booking, so the write rule asked under
+ * the booking lock comes down to the draft rule alone.
+ */
+const ADMIN_ACCESS = accessFor([OrganizationRoles.ADMIN]);
 
 // @vitest-environment node
 // 👋 see https://vitest.dev/guide/environment.html#environments-for-specific-files
@@ -185,6 +206,11 @@ vitest.mock("~/database/db.server", () => ({
       create: vitest.fn().mockResolvedValue({}),
       update: vitest.fn().mockResolvedValue({}),
       updateMany: vitest.fn().mockResolvedValue({ count: 0 }),
+      // Answers as if every row the guarded write names was updated.
+      updateManyAndReturn: vitest.fn(
+        (args: { where: { id: { in: string[] } } }) =>
+          Promise.resolve(args.where.id.in.map((id) => ({ id })))
+      ),
       findFirstOrThrow: vitest.fn().mockResolvedValue({}),
       findUnique: vitest.fn().mockResolvedValue(null),
       findUniqueOrThrow: vitest.fn().mockResolvedValue({}),
@@ -413,6 +439,8 @@ vitest.mock("~/database/db.server", () => ({
     assetLocation: {
       findMany: vitest.fn().mockResolvedValue([]),
       update: vitest.fn().mockResolvedValue({}),
+      // why: a placement lowered to zero is deleted rather than kept empty.
+      delete: vitest.fn().mockResolvedValue({}),
     },
   },
 }));
@@ -431,32 +459,60 @@ vitest.mock("~/modules/kit/service.server", () => ({
 
 /**
  * Placement rows that behave like the table for the reconcile: reads honour
- * the `locationId` filter and see earlier updates, so a test can assert the
- * end state of every location after a check-in.
+ * the `locationId` and `assetKitId` filters and see earlier updates, so a test
+ * can assert the end state of every location after a check-in. A row without
+ * `assetKitId` is a manual placement; one with it is a kit's.
  *
- * @param rows - The pool's manual placements
+ * @param rows - The pool's placements
  * @returns The live rows, for assertions
  */
 function installStatefulPlacements(
-  rows: Array<{ id: string; locationId: string; quantity: number }>
+  rows: Array<{
+    id: string;
+    locationId: string;
+    quantity: number;
+    assetKitId?: string | null;
+  }>
 ) {
   const live = rows.map((row) => ({ ...row }));
   (
     db.assetLocation.findMany as ReturnType<typeof vitest.fn>
-  ).mockImplementation((args?: { where?: { locationId?: string } }) =>
-    Promise.resolve(
-      live
-        .filter(
-          (row) =>
-            !args?.where?.locationId || row.locationId === args.where.locationId
-        )
-        .map((row) => ({ ...row }))
-    )
+  ).mockImplementation(
+    (args?: {
+      where?: {
+        locationId?: string;
+        assetKitId?: string | null | { not: null };
+      };
+    }) =>
+      Promise.resolve(
+        live
+          .filter((row) => {
+            const kitFilter = args?.where?.assetKitId;
+            const kitMatches =
+              kitFilter === undefined ||
+              (kitFilter !== null && typeof kitFilter === "object"
+                ? (row.assetKitId ?? null) !== null
+                : (row.assetKitId ?? null) === kitFilter);
+            return (
+              (!args?.where?.locationId ||
+                row.locationId === args.where.locationId) &&
+              kitMatches
+            );
+          })
+          .map(({ id, locationId, quantity }) => ({ id, locationId, quantity }))
+      )
   );
   (db.assetLocation.update as ReturnType<typeof vitest.fn>).mockImplementation(
     (args: { where: { id: string }; data: { quantity: number } }) => {
       const row = live.find((r) => r.id === args.where.id);
       if (row) row.quantity = args.data.quantity;
+      return Promise.resolve(row);
+    }
+  );
+  (db.assetLocation.delete as ReturnType<typeof vitest.fn>).mockImplementation(
+    (args: { where: { id: string } }) => {
+      const index = live.findIndex((r) => r.id === args.where.id);
+      const [row] = index >= 0 ? live.splice(index, 1) : [];
       return Promise.resolve(row);
     }
   );
@@ -467,6 +523,9 @@ function installStatefulPlacements(
       db.assetLocation.findMany as ReturnType<typeof vitest.fn>
     ).mockResolvedValue([]);
     (db.assetLocation.update as ReturnType<typeof vitest.fn>).mockResolvedValue(
+      {}
+    );
+    (db.assetLocation.delete as ReturnType<typeof vitest.fn>).mockResolvedValue(
       {}
     );
   });
@@ -578,8 +637,44 @@ vitest.mock("~/modules/consumption-log/quantity-lock.server", () => {
   };
 });
 
-// why: partial-mock so real helpers (computeBookingAvailableQuantity and
-// friends) keep their behavior, but ConsumptionLog writes are stubbed so
+// why: the booking sources facade reads and locks through raw SQL and its own
+// repository, which this model-shaped db mock cannot serve. Its behaviour is
+// covered by `sources/booking-sources.server.test.ts`, and the writers' calls
+// into it by `service.server.sources.test.ts`; here it accepts everything.
+vitest.mock("~/modules/booking/sources/booking-sources.server", () => ({
+  // Sources take part, so every writer still hands its slices to the facade
+  // spies below; the LEGACY skip has its own cases in the sources suite.
+  bookingSourcesInPlay: vitest.fn().mockResolvedValue(true),
+  allocateNewSlices: vitest.fn().mockResolvedValue(undefined),
+  resizeSlices: vitest.fn().mockResolvedValue(undefined),
+  admitWindowChange: vitest.fn().mockResolvedValue(undefined),
+  // Every pick is reported LEGACY and nothing is dispatched, so check-outs
+  // record their source through `recordCheckoutSourceLocations`.
+  dispatchUnits: vitest
+    .fn()
+    .mockImplementation(
+      (_tx: unknown, args: { picks: { sliceId: string }[] }) =>
+        Promise.resolve({
+          dispatched: [],
+          legacySliceIds: args.picks.map((pick) => pick.sliceId),
+        })
+    ),
+  // The settlement holds no converted group, so check-ins write their logs
+  // on the LEGACY path and the commit writes nothing.
+  openSettlement: vitest.fn().mockImplementation(() =>
+    Promise.resolve({
+      organizationId: "",
+      bookingId: "",
+      groups: new Map(),
+      planned: [],
+      session: null,
+    })
+  ),
+  commitSettlement: vitest.fn().mockResolvedValue(undefined),
+}));
+
+// why: partial-mock so the real availability helpers keep their behavior,
+// but ConsumptionLog writes are stubbed so
 // we can assert on calls without running real Prisma writes.
 vitest.mock(
   "~/modules/consumption-log/service.server",
@@ -605,6 +700,32 @@ vitest.mock("~/modules/consumption-log/stock-ledger.server", () => ({
   readStockStates: vitest.fn().mockResolvedValue(new Map()),
   recordStockChanges: vitest.fn().mockResolvedValue(undefined),
 }));
+
+/**
+ * The ids of every slice a `bookingAsset.updateMany` stamped with a
+ * `checkedInAt` date, across all calls, sorted. A stamp that names no ids
+ * reads as `"(every slice)"`, so a broad write cannot slip past the check.
+ */
+function slicesStampedCheckedIn(): string[] {
+  const calls = (
+    db.bookingAsset.updateMany as unknown as {
+      mock: {
+        calls: Array<
+          [
+            {
+              where?: { id?: { in?: string[] } };
+              data?: { checkedInAt?: Date | null };
+            },
+          ]
+        >;
+      };
+    }
+  ).mock.calls;
+  return calls
+    .filter(([call]) => call?.data?.checkedInAt instanceof Date)
+    .flatMap(([call]) => call.where?.id?.in ?? ["(every slice)"])
+    .sort();
+}
 
 /** Every ledger event the mocked `recordStockChanges` was handed, with its asset. */
 function recordedStockEvents() {
@@ -633,6 +754,12 @@ vitest.mock("~/modules/activity-event/service.server", () => ({
 // low-stock.server.test.ts).
 vitest.mock("~/modules/consumption-log/low-stock.server", () => ({
   checkAndNotifyLowStock: vitest.fn().mockResolvedValue(undefined),
+}));
+
+// why: the toast goes out over the server's event emitter; the check-in tests
+// read the message the action builds, not its delivery
+vitest.mock("~/utils/emitter/send-notification.server", () => ({
+  sendNotification: vitest.fn(),
 }));
 
 // why: preventing actual email sending during tests
@@ -823,6 +950,27 @@ const mockCreateBookingParams = {
   assetIds: ["asset-1", "asset-2"],
   hints: mockClientHints,
 };
+
+/**
+ * Answers the booking row locks for a booking in `status` created by
+ * `creatorId`: the status lock reads `{ status }`, the draft re-check reads
+ * `{ status, creatorId }`.
+ *
+ * why: both are raw `SELECT ... FOR UPDATE` reads on one `$queryRaw` stub, so
+ * the answer is routed on the statement. The answer persists for every read
+ * that follows; a case that needs a different answer queues `Once` answers,
+ * which are used first.
+ */
+function answerBookingLocks(status: BookingStatus, creatorId: string) {
+  vitest
+    .mocked(db.$queryRaw)
+    .mockImplementation(((strings: TemplateStringsArray) =>
+      Promise.resolve(
+        strings.join("").includes('"creatorId"')
+          ? [{ status, creatorId }]
+          : [{ status }]
+      )) as never);
+}
 
 /**
  * Points the custodian guard (`teamMember.findFirst`) at fixed team member
@@ -1135,6 +1283,11 @@ describe("createBooking", () => {
 describe("partialCheckinBooking", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
+    // why: the check-in reads the slices of its assets again under the
+    // booking lock; by default they are the ones the booking was loaded with.
+    vitest
+      .mocked(db.bookingAsset.findMany)
+      .mockImplementation(sliceReadUnderLocksFromLoadedBooking as never);
     // Default: no progressive-checkout records (an all-at-once checkout), so
     // check-in eligibility falls back to all booking assets. Tests that need a
     // genuine progressive-checkout history override this per-test.
@@ -1150,6 +1303,48 @@ describe("partialCheckinBooking", () => {
     userId: "user-1",
     hints: mockClientHints,
   };
+
+  it("refuses when an asset it checks in was removed from the booking after it was read, freeing nothing", async () => {
+    expect.assertions(3);
+
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue({
+      ...mockBookingData,
+      status: BookingStatus.ONGOING,
+      bookingAssets: ["asset-1", "asset-2"].map((assetId, i) => ({
+        asset: { id: assetId, assetKits: [], type: AssetType.INDIVIDUAL },
+        assetId,
+        quantity: 1,
+        id: `ba-${i + 1}`,
+        checkedOutAt: new Date("2026-01-01T10:00:00.000Z"),
+        checkedInAt: null,
+      })),
+    });
+    // why: under the booking lock asset-1's slice is gone: it was removed
+    // from the booking (and may be out elsewhere) between the read and the
+    // lock, so freeing it as back from this booking would be wrong.
+    const { fn } = restoreMockImplementationAfterTest(db.bookingAsset.findMany);
+    fn.mockImplementation(((args?: { where?: { assetId?: unknown } }) =>
+      Promise.resolve(
+        typeof args?.where?.assetId === "object"
+          ? [{ id: "ba-2", assetId: "asset-2" }]
+          : []
+      )) as never);
+
+    await expect(
+      partialCheckinBooking({
+        ...mockPartialCheckinParams,
+        // One of two: a batch, not the whole booking's return.
+        assetIds: ["asset-1"],
+      })
+    ).rejects.toMatchObject({
+      status: 400,
+      message:
+        "The booking changed while you were checking it in. Reload it and try again.",
+    });
+    expect(db.asset.updateMany).not.toHaveBeenCalled();
+    expect(db.booking.update).not.toHaveBeenCalled();
+  });
 
   it("should perform partial check-in successfully", async () => {
     expect.assertions(5);
@@ -1211,6 +1406,7 @@ describe("partialCheckinBooking", () => {
     //@ts-expect-error missing vitest type
     db.bookingAsset.findMany.mockResolvedValue([
       {
+        id: "ba-1",
         assetId: "asset-1",
         quantity: 1,
         checkedOutAt: new Date("2026-01-01T10:00:00.000Z"),
@@ -1218,6 +1414,7 @@ describe("partialCheckinBooking", () => {
         asset: { id: "asset-1", type: AssetType.INDIVIDUAL },
       },
       {
+        id: "ba-2",
         assetId: "asset-2",
         quantity: 1,
         checkedOutAt: new Date("2026-01-01T10:00:00.000Z"),
@@ -1225,6 +1422,7 @@ describe("partialCheckinBooking", () => {
         asset: { id: "asset-2", type: AssetType.INDIVIDUAL },
       },
       {
+        id: "ba-3",
         assetId: "asset-3",
         quantity: 1,
         checkedOutAt: new Date("2026-01-01T10:00:00.000Z"),
@@ -1312,9 +1510,52 @@ describe("partialCheckinBooking", () => {
     expect(result).toEqual({
       booking: bookingWithAssets, // Assets remain in booking with new approach
       checkedInAssetCount: 2,
+      checkedInUnitCount: 2,
       remainingAssetCount: 1, // 3 total - 2 checked in = 1 remaining
       isComplete: false,
     });
+  });
+
+  it("refuses a booking cancelled since the read, on the locked status, with no writes", async () => {
+    const outSlice = (assetId: string, id: string) => ({
+      asset: { id: assetId, assetKits: [], type: AssetType.INDIVIDUAL },
+      assetId,
+      quantity: 1,
+      id,
+      checkedOutAt: new Date("2026-01-01T10:00:00.000Z"),
+      checkedInAt: null,
+    });
+    // The unlocked read still sees the booking ONGOING.
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue({
+      ...mockBookingData,
+      status: BookingStatus.ONGOING,
+      bookingAssets: [
+        outSlice("asset-1", "ba-1"),
+        outSlice("asset-2", "ba-2"),
+        outSlice("asset-3", "ba-3"),
+      ],
+    });
+    //@ts-expect-error missing vitest type
+    db.asset.findMany.mockResolvedValue([
+      { id: "asset-1", title: "Asset 1", status: AssetStatus.CHECKED_OUT },
+      { id: "asset-2", title: "Asset 2", status: AssetStatus.CHECKED_OUT },
+    ]);
+    // why: the row lock decides the status; it reads CANCELLED, written by a
+    // concurrent cancel between the read and the lock
+    restoreMockImplementationAfterTest(db.$queryRaw).fn.mockImplementation(() =>
+      Promise.resolve([{ status: BookingStatus.CANCELLED }])
+    );
+
+    await expect(
+      partialCheckinBooking(mockPartialCheckinParams)
+    ).rejects.toThrow(/cannot check in a booking that is cancelled/);
+
+    expect(db.asset.updateMany).not.toHaveBeenCalled();
+    expect(db.bookingAsset.update).not.toHaveBeenCalled();
+    expect(db.bookingAsset.updateMany).not.toHaveBeenCalled();
+    expect(db.partialBookingCheckin.create).not.toHaveBeenCalled();
+    expect(db.booking.update).not.toHaveBeenCalled();
   });
 
   it("should reject checking in assets that were never checked out (progressive checkout guard)", async () => {
@@ -1600,9 +1841,21 @@ describe("partialCheckinBooking", () => {
     ).mockResolvedValue([]);
     //@ts-expect-error missing vitest type
     db.bookingAsset.findMany.mockResolvedValue([
-      { assetId: "asset-1", asset: { type: AssetType.INDIVIDUAL } },
-      { assetId: "asset-2", asset: { type: AssetType.INDIVIDUAL } },
-      { assetId: "asset-3", asset: { type: AssetType.INDIVIDUAL } },
+      {
+        id: "ba-went-out",
+        assetId: "asset-1",
+        asset: { type: AssetType.INDIVIDUAL },
+      },
+      {
+        id: "ba-still-out",
+        assetId: "asset-2",
+        asset: { type: AssetType.INDIVIDUAL },
+      },
+      {
+        id: "ba-added-later",
+        assetId: "asset-3",
+        asset: { type: AssetType.INDIVIDUAL },
+      },
     ]);
     //@ts-expect-error missing vitest type
     db.partialBookingCheckin.findMany.mockResolvedValue([]);
@@ -1619,15 +1872,16 @@ describe("partialCheckinBooking", () => {
     // The progressive write is the one scoped by slice id; the full check-in
     // delegate writes booking-wide, and matching that instead would test a
     // guard this code path does not own.
-    const markerCall = vitest
+    const markerCalls = vitest
       .mocked(db.bookingAsset.updateMany)
-      .mock.calls.find(
-        ([args]) =>
-          "checkedInAt" in (args?.data ?? {}) && "id" in (args?.where ?? {})
-      )?.[0];
+      .mock.calls.map(([args]) => args)
+      .filter(
+        (args) =>
+          args?.data?.checkedInAt instanceof Date && "id" in (args?.where ?? {})
+      );
 
-    expect(markerCall).toBeDefined();
-    expect(markerCall?.where).toEqual(
+    expect(markerCalls).toHaveLength(1);
+    expect(markerCalls[0]?.where).toEqual(
       expect.objectContaining({
         id: { in: ["ba-went-out"] },
         checkedOutAt: { not: null },
@@ -1774,6 +2028,8 @@ describe("partialCheckinBooking", () => {
           id: "ba-1",
           checkedOutAt: new Date("2026-01-01T10:00:00.000Z"),
           checkedInAt: null,
+          // Two trips out: the button at 10:00 and the scan at 14:00.
+          checkedOutQuantity: 2,
         },
         {
           asset: { id: "asset-2", assetKits: [], type: AssetType.INDIVIDUAL },
@@ -1782,6 +2038,7 @@ describe("partialCheckinBooking", () => {
           id: "ba-2",
           checkedOutAt: new Date("2026-01-01T10:00:00.000Z"),
           checkedInAt: null,
+          checkedOutQuantity: 1,
         },
       ],
     };
@@ -1835,7 +2092,7 @@ describe("partialCheckinBooking", () => {
           assetKitId: null,
           checkedOutAt: ba.checkedOutAt,
           checkedInAt: ba.checkedInAt,
-          checkedOutQuantity: ba.assetId === "asset-1" ? 2 : 1,
+          checkedOutQuantity: ba.checkedOutQuantity,
           asset: { id: ba.assetId, type: AssetType.INDIVIDUAL },
         }))
       );
@@ -2256,7 +2513,7 @@ describe("getPartiallyCheckedInAssetIds", () => {
   });
 
   it("should return unique asset IDs from partial check-ins", async () => {
-    expect.assertions(2);
+    expect.assertions(3);
     const mockPartialCheckins = [
       { assetIds: ["asset-1", "asset-2"] },
       { assetIds: ["asset-2", "asset-3"] },
@@ -2264,6 +2521,10 @@ describe("getPartiallyCheckedInAssetIds", () => {
     ];
     //@ts-expect-error missing vitest type
     db.partialBookingCheckin.findMany.mockResolvedValue(mockPartialCheckins);
+    // None of them is a pool.
+    (
+      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([]);
 
     const result = await getPartiallyCheckedInAssetIds("booking-1");
 
@@ -2272,6 +2533,8 @@ describe("getPartiallyCheckedInAssetIds", () => {
       select: { assetIds: true },
     });
     expect(result).toEqual(["asset-1", "asset-2", "asset-3", "asset-4"]);
+    // With no pool among them, nothing more is read.
+    expect(db.consumptionLog.groupBy).not.toHaveBeenCalled();
   });
 
   it("should return empty array when no partial check-ins exist", async () => {
@@ -2282,6 +2545,174 @@ describe("getPartiallyCheckedInAssetIds", () => {
     const result = await getPartiallyCheckedInAssetIds("booking-1");
 
     expect(result).toEqual([]);
+  });
+
+  it("leaves out a pool the booking still has units of to check in", async () => {
+    expect.assertions(2);
+    // An earlier session named both pools and the drill. The pens went out
+    // again and 2 of their 5 are still to check in on this trip; the clips
+    // are all back.
+    //@ts-expect-error missing vitest type
+    db.partialBookingCheckin.findMany.mockResolvedValue([
+      { assetIds: ["asset-pens", "asset-clips", "asset-drill"] },
+    ]);
+    // The pool slices among the named assets: the drill is not a pool.
+    (
+      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([
+      {
+        id: "ba-pens",
+        bookingId: "booking-1",
+        assetId: "asset-pens",
+        quantity: 5,
+      },
+      {
+        id: "ba-clips",
+        bookingId: "booking-1",
+        assetId: "asset-clips",
+        quantity: 4,
+      },
+    ]);
+    (
+      db.consumptionLog.groupBy as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([
+      {
+        bookingId: "booking-1",
+        assetId: "asset-pens",
+        bookingAssetId: "ba-pens",
+        _sum: { quantity: 3 },
+      },
+      {
+        bookingId: "booking-1",
+        assetId: "asset-clips",
+        bookingAssetId: "ba-clips",
+        _sum: { quantity: 4 },
+      },
+    ]);
+
+    const result = await getPartiallyCheckedInAssetIds("booking-1");
+
+    expect(result).toEqual(["asset-clips", "asset-drill"]);
+    // Only quantity-tracked slices of the named assets on this booking.
+    expect(db.bookingAsset.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          bookingId: { in: ["booking-1"] },
+          assetId: { in: ["asset-pens", "asset-clips", "asset-drill"] },
+          asset: { type: AssetType.QUANTITY_TRACKED },
+        },
+      })
+    );
+  });
+});
+
+describe("keepFullyCheckedInAssetIdsByBooking", () => {
+  beforeEach(() => {
+    vitest.clearAllMocks();
+  });
+
+  it("judges each booking's pool by that booking's own units", async () => {
+    expect.assertions(2);
+    // Pens on two bookings, each named by an earlier session: A has all 2
+    // back, B sent its pens out again and has 1 of 3 back on this trip.
+    (
+      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([
+      {
+        id: "ba-a",
+        bookingId: "booking-a",
+        assetId: "asset-pens",
+        quantity: 2,
+      },
+      {
+        id: "ba-b",
+        bookingId: "booking-b",
+        assetId: "asset-pens",
+        quantity: 3,
+      },
+    ]);
+    (
+      db.consumptionLog.groupBy as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([
+      {
+        bookingId: "booking-a",
+        assetId: "asset-pens",
+        bookingAssetId: "ba-a",
+        _sum: { quantity: 2 },
+      },
+      {
+        bookingId: "booking-b",
+        assetId: "asset-pens",
+        bookingAssetId: "ba-b",
+        _sum: { quantity: 1 },
+      },
+    ]);
+
+    const result = await keepFullyCheckedInAssetIdsByBooking(
+      db,
+      new Map([
+        ["booking-a", ["asset-pens"]],
+        ["booking-b", ["asset-pens", "asset-drill"]],
+      ])
+    );
+
+    expect(result.get("booking-a")).toEqual(["asset-pens"]);
+    expect(result.get("booking-b")).toEqual(["asset-drill"]);
+  });
+});
+
+describe("getDetailedPartialCheckinData", () => {
+  beforeEach(() => {
+    vitest.clearAllMocks();
+  });
+
+  it("keeps a pool's earlier return date but leaves it off the checked-in list once it is out again", async () => {
+    expect.assertions(2);
+    const at = new Date("2026-11-05T09:00:00Z");
+    const checkedInBy = {
+      id: "user-1",
+      firstName: "Ada",
+      lastName: "Lovelace",
+      displayName: null,
+      profilePicture: null,
+    };
+    //@ts-expect-error missing vitest type
+    db.partialBookingCheckin.findMany.mockResolvedValue([
+      {
+        assetIds: ["asset-pens", "asset-drill"],
+        checkinTimestamp: at,
+        checkedInBy,
+      },
+    ]);
+    // Pens: all 5 back on the first trip, out again, 3 reconciled since.
+    (
+      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([
+      {
+        id: "ba-pens",
+        bookingId: "booking-1",
+        assetId: "asset-pens",
+        quantity: 5,
+      },
+    ]);
+    (
+      db.consumptionLog.groupBy as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([
+      {
+        bookingId: "booking-1",
+        assetId: "asset-pens",
+        bookingAssetId: "ba-pens",
+        _sum: { quantity: 3 },
+      },
+    ]);
+
+    const result = await getDetailedPartialCheckinData("booking-1");
+
+    expect(result.checkedInAssetIds).toEqual(["asset-drill"]);
+    expect(Object.keys(result.partialCheckinDetails)).toEqual([
+      "asset-pens",
+      "asset-drill",
+    ]);
   });
 });
 
@@ -2501,10 +2932,9 @@ describe("updateBasicBooking", () => {
       "team-member-1": "user-1",
       "team-member-2": "user-2",
     });
-    // The row lock reads the booking as the tests' snapshot has it: a draft.
-    vitest
-      .mocked(db.$queryRaw)
-      .mockResolvedValue([{ status: BookingStatus.DRAFT }]);
+    // The row locks read the booking as the tests' snapshot has it: a draft,
+    // created by the member editing it.
+    answerBookingLocks(BookingStatus.DRAFT, "editor-1");
   });
 
   it("refuses a draft-only edit when the booking left DRAFT before the write", async () => {
@@ -2528,7 +2958,93 @@ describe("updateBasicBooking", () => {
     expect(db.booking.update).not.toHaveBeenCalled();
   });
 
+  it("refuses an edit once the booking has become someone else's draft", async () => {
+    expect.assertions(2);
+    // Read as RESERVED, then reverted to a draft another member created
+    // before the write locked the row.
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue({
+      id: "booking-1",
+      status: BookingStatus.RESERVED,
+      custodianUserId: "user-1",
+      name: "Old Name",
+      tags: [],
+    });
+    answerBookingLocks(BookingStatus.DRAFT, "someone-else");
+
+    await expect(
+      updateBasicBooking(mockUpdateBookingParams)
+    ).rejects.toMatchObject({ status: 403 });
+    expect(db.booking.update).not.toHaveBeenCalled();
+  });
+
+  describe("the self-only custodian rule on the locked row", () => {
+    /**
+     * A self-service editor whose role sees every booking, so they may write
+     * the draft they created for someone else and the custodian rule decides.
+     */
+    const SELF_SERVICE_SEEING_ALL = accessFor(
+      [OrganizationRoles.SELF_SERVICE],
+      {
+        selfServiceCanSeeBookings: true,
+      }
+    );
+
+    /** The draft as read before the lock: held by team-member-2 (user-2). */
+    const snapshot = {
+      id: "booking-1",
+      status: BookingStatus.DRAFT,
+      custodianUserId: "user-2",
+      custodianTeamMemberId: "team-member-2",
+      name: "Old Name",
+      tags: [],
+    };
+
+    it("refuses keeping a custodian the locked draft no longer has", async () => {
+      expect.assertions(2);
+      // The editor's own concurrent save made themself the custodian between
+      // the read and the lock; re-sending the old custodian would hand the
+      // draft back to someone else.
+      vitest
+        .mocked(db.booking.findUniqueOrThrow)
+        .mockResolvedValueOnce(snapshot as never)
+        .mockResolvedValueOnce({
+          custodianTeamMemberId: "team-member-self",
+        } as never);
+
+      await expect(
+        updateBasicBooking({
+          ...mockUpdateBookingParams,
+          access: SELF_SERVICE_SEEING_ALL,
+        })
+      ).rejects.toMatchObject({
+        status: 403,
+        message: "Self user can assign booking to themselves only.",
+      });
+      expect(db.booking.update).not.toHaveBeenCalled();
+    });
+
+    it("keeps a custodian the locked draft still has", async () => {
+      vitest
+        .mocked(db.booking.findUniqueOrThrow)
+        .mockResolvedValueOnce(snapshot as never)
+        .mockResolvedValueOnce({
+          custodianTeamMemberId: "team-member-2",
+        } as never);
+      //@ts-expect-error missing vitest type
+      db.booking.update.mockResolvedValue(mockBookingData);
+
+      await updateBasicBooking({
+        ...mockUpdateBookingParams,
+        access: SELF_SERVICE_SEEING_ALL,
+      });
+
+      expect(db.booking.update).toHaveBeenCalledTimes(1);
+    });
+  });
+
   const mockUpdateBookingParams = {
+    access: ADMIN_ACCESS,
     id: "booking-1",
     organizationId: "org-1",
     name: "Updated Booking Name",
@@ -2537,6 +3053,7 @@ describe("updateBasicBooking", () => {
     to: new Date("2024-02-01T17:00:00Z"),
     custodianTeamMemberId: "team-member-2",
     tags: [{ id: "tag-1" }, { id: "tag-2" }],
+    userId: "editor-1",
   };
 
   it("cannot be used to inject a Markdoc tag via the booking name", async () => {
@@ -2863,6 +3380,12 @@ describe("updateBasicBooking", () => {
       name: "New Name",
     });
 
+    // The draft's new dates are written under the booking lock, which must
+    // still read DRAFT.
+    (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
+      { status: BookingStatus.DRAFT, creatorId: "editor-1" },
+    ]);
+
     await updateBasicBooking({
       ...mockUpdateBookingParams,
       name: "New Name",
@@ -2909,6 +3432,12 @@ describe("updateBasicBooking", () => {
 
     //@ts-expect-error missing vitest type
     db.booking.update.mockResolvedValue({ id: "booking-1" });
+
+    // The draft's new dates are written under the booking lock, which must
+    // still read DRAFT.
+    (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
+      { status: BookingStatus.DRAFT, creatorId: "editor-1" },
+    ]);
 
     await updateBasicBooking({
       ...mockUpdateBookingParams,
@@ -3047,7 +3576,14 @@ describe("updateBasicBooking", () => {
     //@ts-expect-error missing vitest type
     db.booking.update.mockResolvedValue({ id: "booking-1" });
 
+    // The draft's new dates are written under the booking lock, which must
+    // still read DRAFT.
+    (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
+      { status: BookingStatus.DRAFT, creatorId: "editor-1" },
+    ]);
+
     await updateBasicBooking({
+      access: ADMIN_ACCESS,
       id: "booking-1",
       organizationId: "org-1",
       name: "Same Name",
@@ -3172,6 +3708,31 @@ describe("updateBookingAssets", () => {
     }
   );
 
+  it("refuses an admin once the booking has become someone else's draft", async () => {
+    // The route checked the draft rule on an unlocked read; by the time the
+    // write locks the row the booking was reverted to a draft another member
+    // created. Someone else's draft is out of reach for every role, so the add
+    // refuses before any write.
+    // why: two raw reads run under the lock (status, then status and creator);
+    // answer both once with the reverted draft.
+    (db.$queryRaw as ReturnType<typeof vitest.fn>)
+      .mockResolvedValueOnce([{ status: BookingStatus.DRAFT }])
+      .mockResolvedValueOnce([
+        { status: BookingStatus.DRAFT, creatorId: "someone-else" },
+      ]);
+
+    await expect(
+      updateBookingAssets({
+        id: "booking-1",
+        organizationId: "org-1",
+        access: accessFor([OrganizationRoles.ADMIN]),
+        assetIds: ["asset-1"],
+        userId: "user-1",
+      })
+    ).rejects.toMatchObject({ status: 403 });
+    expect(db.asset.findMany).not.toHaveBeenCalled();
+  });
+
   /**
    * The booking activity feed must record one add as ONE event.
    *
@@ -3287,6 +3848,7 @@ describe("updateBookingAssets", () => {
     organizationId: "org-1",
     assetIds: ["asset-1", "asset-2"],
     access: accessFor([OrganizationRoles.ADMIN]),
+    userId: "user-1",
   };
 
   it("should update booking assets successfully for DRAFT booking", async () => {
@@ -3299,6 +3861,10 @@ describe("updateBookingAssets", () => {
     };
     //@ts-expect-error missing vitest type
     db.booking.findUniqueOrThrow.mockResolvedValue(mockBooking);
+    // why: the row lock decides the status; it reads the draft
+    restoreMockImplementationAfterTest(db.$queryRaw).fn.mockImplementation(
+      lockReadsStagedBooking()
+    );
 
     //@ts-expect-error missing vitest type
     db.asset.findMany.mockResolvedValue([
@@ -3310,9 +3876,8 @@ describe("updateBookingAssets", () => {
 
     expect(db.booking.findUniqueOrThrow).toHaveBeenCalledWith({
       where: { id: "booking-1", organizationId: "org-1" },
-      // `from`/`to` are selected for the QUANTITY_TRACKED windowed-availability
-      // guard (skipped here since the booking is DRAFT, not ACTIVE).
-      select: { id: true, name: true, status: true, from: true, to: true },
+      // The window and the status the guards use come from the row lock.
+      select: { id: true, name: true, status: true },
     });
     expect(db.$executeRaw).toHaveBeenCalled();
     expect(result).toEqual(mockBooking);
@@ -3551,6 +4116,7 @@ describe("updateBookingAssets", () => {
       id: "booking-1",
       organizationId: "org-1",
       access: accessFor([OrganizationRoles.ADMIN]),
+      userId: "user-1",
       // No standalone assets — this mirrors a kit-add submission.
       assetIds: [] as string[],
       // `kitIds` is always passed on the kit-add path; it skips the
@@ -3658,6 +4224,7 @@ describe("updateBookingAssets", () => {
       kitSlices: [
         { assetId: "asset-1", assetKitId: "ak-1", kitId: "kit-1", quantity: 1 },
       ],
+      userId: "user-1",
     });
 
     // The kit-driven raw INSERT must NOT run for the skipped slice — no
@@ -3687,6 +4254,9 @@ describe("updateBookingAssets", () => {
    * `bookingAsset.findMany` with `assetId: { in: [...] }`).
    */
   describe("QUANTITY_TRACKED availability guard on ACTIVE bookings", () => {
+    // The guard reads the status and window the booking lock returns.
+    lockReadsStagedBookingInEachTest();
+
     const QT_ASSET_ID = "asset-qty-add";
 
     const qtyParams = {
@@ -3695,6 +4265,7 @@ describe("updateBookingAssets", () => {
       access: accessFor([OrganizationRoles.ADMIN]),
       assetIds: [QT_ASSET_ID],
       quantities: { [QT_ASSET_ID]: 7 },
+      userId: "user-1",
     };
 
     /**
@@ -3914,6 +4485,88 @@ describe("updateBookingAssets", () => {
       const result = await updateBookingAssets(qtyParams);
 
       expect(result).toEqual(mockBooking);
+    });
+
+    it("measures the window read under the booking lock when an extension moved the end after the earlier read", async () => {
+      expect.assertions(1);
+
+      const mockBooking = {
+        id: "booking-1",
+        name: "Test Booking",
+        status: BookingStatus.RESERVED,
+        from: futureFromDate,
+        to: futureToDate,
+      };
+      //@ts-expect-error missing vitest type
+      db.booking.findUniqueOrThrow.mockResolvedValue(mockBooking);
+      // This booking holds none of the pool yet, so the 7 are an increase.
+      (
+        db.bookingAsset.groupBy as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue([]);
+      // A concurrent extension committed two days more before the lock.
+      const extendedTo = new Date(
+        futureToDate.getTime() + 2 * 24 * 60 * 60 * 1000
+      );
+      (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
+        {
+          status: BookingStatus.RESERVED,
+          from: futureFromDate,
+          to: extendedTo,
+        },
+      ]);
+
+      // Another booking holds 5 of the 10 units, only inside the added days.
+      const otherFrom = new Date(futureToDate.getTime() + 24 * 60 * 60 * 1000);
+      mockOtherReservations([
+        {
+          bookingId: "other-booking",
+          quantity: 5,
+          from: otherFrom,
+          to: new Date(otherFrom.getTime() + 60 * 60 * 1000),
+        },
+      ]);
+
+      await expect(updateBookingAssets(qtyParams)).rejects.toThrow(
+        '"Folding Chairs": requested 7, only 5'
+      );
+    });
+
+    it("guards a draft that was reserved between the earlier read and the booking lock", async () => {
+      expect.assertions(1);
+
+      const mockBooking = {
+        id: "booking-1",
+        name: "Test Booking",
+        status: BookingStatus.DRAFT,
+        from: futureFromDate,
+        to: futureToDate,
+      };
+      //@ts-expect-error missing vitest type
+      db.booking.findUniqueOrThrow.mockResolvedValue(mockBooking);
+      // This booking holds none of the pool yet, so the 7 are an increase.
+      (
+        db.bookingAsset.groupBy as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue([]);
+      // The row lock reads the booking RESERVED: it holds stock now.
+      (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
+        {
+          status: BookingStatus.RESERVED,
+          from: futureFromDate,
+          to: futureToDate,
+        },
+      ]);
+      mockOtherReservations([
+        {
+          bookingId: "other-booking",
+          quantity: 5,
+          from: futureFromDate,
+          to: futureToDate,
+        },
+      ]);
+
+      await expect(updateBookingAssets(qtyParams)).rejects.toThrow(
+        '"Folding Chairs": requested 7, only 5'
+      );
     });
   });
 });
@@ -4209,6 +4862,63 @@ describe("buildKitSlicesForBooking", () => {
 });
 
 /**
+ * An answer for the booking row locks (raw `SELECT ... FOR UPDATE` reads of
+ * the status and window, and the write rule's creator and custodian): the
+ * booking the last `booking.findUniqueOrThrow` returned, with `status` (that
+ * booking's own status when omitted). The locks then see the row the service
+ * read before them, unchanged, as with no concurrent writer. A staged booking
+ * without a creator reads as created by the acting member, `user-1`.
+ *
+ * @param status - The status the lock reads; omitted, the staged booking's
+ * @returns An implementation for `db.$queryRaw`
+ */
+function lockReadsStagedBooking(status?: string) {
+  return async () => {
+    const reads = (db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>)
+      .mock.results;
+    const staged = (await reads.at(-1)?.value) as
+      | {
+          status?: string;
+          from?: Date;
+          to?: Date;
+          creatorId?: string | null;
+          custodianUserId?: string | null;
+        }
+      | undefined;
+    return [
+      {
+        status: status ?? staged?.status,
+        from: staged?.from,
+        to: staged?.to,
+        creatorId: staged?.creatorId ?? "user-1",
+        custodianUserId: staged?.custodianUserId ?? null,
+      },
+    ];
+  };
+}
+
+/**
+ * Answers the booking row lock with {@link lockReadsStagedBooking} in every
+ * test of the calling `describe`, and puts the prior answer back after each
+ * one. Writers that lock the window refuse or measure by it, so the lock must
+ * read the staged booking's window.
+ *
+ * @param status - The status the lock reads; omitted, the staged booking's
+ */
+function lockReadsStagedBookingInEachTest(status?: string) {
+  const queryRaw = db.$queryRaw as ReturnType<typeof vitest.fn>;
+  let prior: ReturnType<typeof queryRaw.getMockImplementation>;
+  beforeEach(() => {
+    prior = queryRaw.getMockImplementation();
+    queryRaw.mockImplementation(lockReadsStagedBooking(status));
+  });
+  afterEach(() => {
+    if (prior) queryRaw.mockImplementation(prior);
+    else queryRaw.mockReset();
+  });
+}
+
+/**
  * Puts `mock`'s current implementation back when the running test finishes.
  *
  * The `beforeEach` blocks in this file call `clearAllMocks`, which resets call
@@ -4348,9 +5058,9 @@ describe("reserveBooking", () => {
     db.bookingAsset.findFirst.mockResolvedValue(null);
     //@ts-expect-error missing vitest type
     db.bookingModelRequest.count.mockResolvedValue(1);
-    // The row lock reads the booking still DRAFT: nothing reserved it since.
-    //@ts-expect-error missing vitest type
-    db.$queryRaw.mockResolvedValue([{ status: "DRAFT" }]);
+    // The row locks read the booking still DRAFT, nothing reserved it since,
+    // and created by the member reserving it.
+    answerBookingLocks(BookingStatus.DRAFT, "user-1");
     stubCustodianTeamMembers({ "team-1": "user-1" });
   });
 
@@ -4414,6 +5124,7 @@ describe("reserveBooking", () => {
   }
 
   const mockReserveParams = {
+    access: ADMIN_ACCESS,
     id: "booking-1",
     name: "Reserved Booking",
     organizationId: "org-1",
@@ -4425,6 +5136,7 @@ describe("reserveBooking", () => {
     alertsOrgOnReservation: false,
     actorApprovalSetting: "none" as const,
     tags: [],
+    userId: "user-1",
   };
 
   /**
@@ -4571,6 +5283,8 @@ describe("reserveBooking", () => {
 
       it("lands a Base reservation as a pending request", async () => {
         // why: the actor's role picks the switch; Base is gated here.
+        // The draft being reserved is the actor's own.
+        answerBookingLocks(BookingStatus.DRAFT, "user-2");
         await reserveBooking({
           ...mockReserveParams,
           alertsOrgOnReservation: true,
@@ -4612,6 +5326,8 @@ describe("reserveBooking", () => {
           requireApprovalForSelfService: fresh.requireApprovalForSelfService,
         });
 
+        // The draft being reserved is the actor's own.
+        answerBookingLocks(BookingStatus.DRAFT, "user-2");
         await reserveBooking({
           ...mockReserveParams,
           alertsOrgOnReservation: true,
@@ -4632,6 +5348,8 @@ describe("reserveBooking", () => {
       });
 
       it("approves an administrator's own reservation in the same write", async () => {
+        // The draft being reserved is the actor's own.
+        answerBookingLocks(BookingStatus.DRAFT, "admin-1");
         await reserveBooking({
           ...mockReserveParams,
           alertsOrgOnReservation: false,
@@ -4667,6 +5385,8 @@ describe("reserveBooking", () => {
           requireApprovalForSelfService: false,
         });
 
+        // The draft being reserved is the actor's own.
+        answerBookingLocks(BookingStatus.DRAFT, "user-2");
         await reserveBooking({
           ...mockReserveParams,
           alertsOrgOnReservation: true,
@@ -5764,6 +6484,8 @@ describe("reserveBooking", () => {
   });
 });
 describe("checkoutBooking", () => {
+  lockReadsStagedBookingInEachTest("ONGOING");
+
   beforeEach(() => {
     vitest.clearAllMocks();
     // why: checkoutBooking now runs assertAssetsBelongToOrg over the booking's
@@ -5799,11 +6521,13 @@ describe("checkoutBooking", () => {
   });
 
   const mockCheckoutParams = {
+    access: ADMIN_ACCESS,
     id: "booking-1",
     organizationId: "org-1",
     hints: mockClientHints,
     from: futureFromDate,
     to: futureToDate,
+    userId: "user-1",
   };
 
   it("aborts checkout and performs no writes when an attached asset is not in the caller's org", async () => {
@@ -5883,6 +6607,48 @@ describe("checkoutBooking", () => {
     expect(db.asset.updateMany).not.toHaveBeenCalled();
   });
 
+  it("refuses a slice added between the read and the booking lock, with no writes", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue({
+      ...mockBookingData,
+      status: BookingStatus.RESERVED,
+      bookingAssets: [
+        {
+          asset: {
+            id: "asset-1",
+            assetKits: [],
+            title: "Asset 1",
+            status: "AVAILABLE",
+            bookingAssets: [],
+          },
+          assetId: "asset-1",
+          quantity: 1,
+          id: "ba-read",
+          checkedOutAt: null,
+          checkedInAt: null,
+        },
+      ],
+    });
+    // why: the probe under the booking lock finds a slice another writer
+    // added after the booking was read; it would go out unjudged
+    restoreMockImplementationAfterTest(
+      db.bookingAsset.findFirst
+    ).fn.mockResolvedValue({ id: "ba-added-meanwhile" });
+
+    await expect(checkoutBooking(mockCheckoutParams)).rejects.toMatchObject({
+      status: 400,
+      message:
+        "The booking changed while you were checking it out. Reload it and try again.",
+    });
+    expect(db.bookingAsset.findFirst).toHaveBeenCalledWith({
+      where: { bookingId: "booking-1", id: { notIn: ["ba-read"] } },
+      select: { id: true },
+    });
+    expect(db.booking.update).not.toHaveBeenCalled();
+    expect(db.asset.updateMany).not.toHaveBeenCalled();
+    expect(db.bookingAsset.updateMany).not.toHaveBeenCalled();
+  });
+
   it("refuses an approver's check-out of a pending request too: approving comes first", async () => {
     // why: approving and checking out are two steps. Only Approve approves a
     // request (with the version the approver saw); a check-out never does,
@@ -5959,8 +6725,9 @@ describe("checkoutBooking", () => {
       status: BookingStatus.DRAFT,
       approvedAt: null,
     });
-    //@ts-expect-error missing vitest type
-    db.$queryRaw.mockResolvedValueOnce([{ status: "DRAFT" }]);
+    (db.$queryRaw as ReturnType<typeof vitest.fn>).mockImplementationOnce(
+      lockReadsStagedBooking("DRAFT")
+    );
 
     await expect(
       checkoutBooking({ ...mockCheckoutParams, userId: "user-1" })
@@ -6014,8 +6781,9 @@ describe("checkoutBooking", () => {
       status: BookingStatus.DRAFT,
       approvedAt: null,
     });
-    //@ts-expect-error missing vitest type
-    db.$queryRaw.mockResolvedValueOnce([{ status: "DRAFT" }]);
+    (db.$queryRaw as ReturnType<typeof vitest.fn>).mockImplementationOnce(
+      lockReadsStagedBooking("DRAFT")
+    );
     //@ts-expect-error missing vitest type
     db.booking.update.mockResolvedValue({ id: "booking-1" });
 
@@ -6067,8 +6835,9 @@ describe("checkoutBooking", () => {
       status: BookingStatus.DRAFT,
       approvedAt: null,
     });
-    //@ts-expect-error missing vitest type
-    db.$queryRaw.mockResolvedValueOnce([{ status: "DRAFT" }]);
+    (db.$queryRaw as ReturnType<typeof vitest.fn>).mockImplementationOnce(
+      lockReadsStagedBooking("DRAFT")
+    );
     //@ts-expect-error missing vitest type
     db.booking.update.mockResolvedValue({ id: "booking-1" });
 
@@ -6174,7 +6943,11 @@ describe("checkoutBooking", () => {
       db.booking.update.mockResolvedValue({ id: "booking-1" });
       // why: the check-out transaction reads the booking's status under its
       // row lock; that status decides whether the model guard runs.
-      vitest.mocked(db.$queryRaw).mockResolvedValueOnce([{ status }] as never);
+      vitest
+        .mocked(db.$queryRaw)
+        .mockResolvedValueOnce([
+          { status, from: booking.from, to: booking.to },
+        ] as never);
     }
 
     // The booking start lock takes kit rows, then the models handed to it,
@@ -6304,6 +7077,10 @@ describe("checkoutBooking", () => {
 
   it("guards the overdue handler of a booking ending within the hour", async () => {
     expect.assertions(2);
+    // why: the check-out's booking lock reads the window too
+    restoreMockImplementationAfterTest(db.$queryRaw).fn.mockImplementation(
+      lockReadsStagedBooking()
+    );
     const endsSoon = new Date(Date.now() + 30 * 60 * 1000);
     const mockBooking = reservedBookingForGuard({
       from: new Date(Date.now() - 60 * 60 * 1000),
@@ -6346,6 +7123,8 @@ describe("checkoutBooking", () => {
   });
 
   describe("expired reservation", () => {
+    lockReadsStagedBookingInEachTest();
+
     /** A reservation whose 8-hour window ended three weeks ago. */
     const expiredFrom = new Date(Date.now() - 21 * 24 * 60 * 60 * 1000);
     const expiredTo = new Date(expiredFrom.getTime() + 8 * 60 * 60 * 1000);
@@ -6416,9 +7195,9 @@ describe("checkoutBooking", () => {
     function lockReadsReserved() {
       // why: the shared mock defaults the `SELECT … FOR UPDATE` to ONGOING;
       // an expired-reservation answer is only honoured for a RESERVED row.
-      (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
-        { status: BookingStatus.RESERVED },
-      ]);
+      (db.$queryRaw as ReturnType<typeof vitest.fn>).mockImplementationOnce(
+        lockReadsStagedBooking(BookingStatus.RESERVED)
+      );
     }
 
     it("lands in OVERDUE with the dates untouched when checked out as overdue", async () => {
@@ -6677,9 +7456,9 @@ describe("checkoutBooking", () => {
       (
         db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
       ).mockResolvedValueOnce(expiredBooking());
-      (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
-        { status: BookingStatus.OVERDUE },
-      ]);
+      (db.$queryRaw as ReturnType<typeof vitest.fn>).mockImplementationOnce(
+        lockReadsStagedBooking(BookingStatus.OVERDUE)
+      );
 
       await expect(
         checkoutBooking({
@@ -7170,6 +7949,181 @@ describe("checkoutBooking", () => {
       where: { id: { in: ["ba-qty"] } },
       data: { checkedOutQuantity: { increment: 8 } },
     });
+  });
+
+  it("dispatches each pool slice by the units its counter grows by: whole slices by quantity, partly-sent ones by residue, once each", async () => {
+    expect.assertions(4);
+
+    // Three kit-driven pool slices (kit-driven keeps the free-pool sweep out):
+    // - ba-whole never left: departs whole, 6 units;
+    // - ba-part sent 3 of 8 by a scan: only its residue of 5 leaves;
+    // - ba-both sent 1 of 4, came back in full and departs again whole: it is
+    //   both a departure and a top-up, and goes out once, by its quantity.
+    const preTxSlice = (
+      id: string,
+      assetId: string,
+      quantity: number,
+      checkedOutAt: Date | null,
+      checkedInAt: Date | null
+    ) => ({
+      asset: {
+        id: assetId,
+        assetKits: [{ kitId: "kit-1" }],
+        title: assetId,
+        type: AssetType.QUANTITY_TRACKED,
+        status: "AVAILABLE",
+        bookingAssets: [],
+      },
+      assetId,
+      quantity,
+      id,
+      assetKitId: `ak-${id}`,
+      checkedOutAt,
+      checkedInAt,
+    });
+    const sentAt = new Date("2026-01-01T10:00:00.000Z");
+    const mockBooking = {
+      ...mockBookingData,
+      status: BookingStatus.RESERVED,
+      bookingAssets: [
+        preTxSlice("ba-whole", "asset-a", 6, null, null),
+        preTxSlice("ba-part", "asset-b", 8, sentAt, null),
+        preTxSlice(
+          "ba-both",
+          "asset-c",
+          4,
+          sentAt,
+          new Date("2026-01-02T10:00:00.000Z")
+        ),
+      ],
+    };
+    // why: the pre-tx load, then the post-commit read, which must report
+    // ONGOING for the flow to continue past the status write.
+    (db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>)
+      .mockResolvedValueOnce(mockBooking)
+      .mockResolvedValueOnce({ ...mockBooking, status: BookingStatus.ONGOING });
+    // why: the status write only has to resolve; it is not what this asserts.
+    //@ts-expect-error missing vitest type
+    db.booking.update.mockResolvedValue({ id: "booking-1" });
+    // why: the slice reads are told apart by their filters: pre-stamped
+    // slices (`checkedOutAt`), departing slices (`OR`), the LEGACY recorder's
+    // read (`checkedOutQuantity`, nothing to record here) and the booking's
+    // pool slices (`asset.type`).
+    (
+      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+    ).mockImplementation(
+      (args?: {
+        where?: {
+          checkedOutAt?: unknown;
+          OR?: unknown;
+          checkedOutQuantity?: unknown;
+          asset?: { type?: unknown };
+        };
+      }) => {
+        const where = args?.where;
+        if (where?.checkedOutAt) {
+          return Promise.resolve([
+            {
+              id: "ba-part",
+              assetId: "asset-b",
+              quantity: 8,
+              assetKitId: "ak-ba-part",
+            },
+            {
+              id: "ba-both",
+              assetId: "asset-c",
+              quantity: 4,
+              assetKitId: "ak-ba-both",
+            },
+          ]);
+        }
+        if (where?.OR) {
+          return Promise.resolve([
+            {
+              id: "ba-whole",
+              assetId: "asset-a",
+              assetKitId: "ak-ba-whole",
+              quantity: 6,
+            },
+            {
+              id: "ba-both",
+              assetId: "asset-c",
+              assetKitId: "ak-ba-both",
+              quantity: 4,
+            },
+          ]);
+        }
+        if (where?.checkedOutQuantity !== undefined) return Promise.resolve([]);
+        if (where?.asset?.type) {
+          return Promise.resolve([
+            { id: "ba-whole", assetId: "asset-a" },
+            { id: "ba-part", assetId: "asset-b" },
+            { id: "ba-both", assetId: "asset-c" },
+          ]);
+        }
+        return Promise.resolve([]);
+      }
+    );
+    onTestFinished(() => {
+      (db.bookingAsset.findMany as ReturnType<typeof vitest.fn>)
+        .mockReset()
+        .mockResolvedValue([]);
+    });
+    // why: the earlier scan recorded 3 units of ba-part and 1 of ba-both.
+    //@ts-expect-error missing vitest type
+    db.partialBookingCheckout.findMany.mockResolvedValue([
+      {
+        assetIds: ["asset-b", "asset-c"],
+        quantities: [3, 1],
+        bookingAssetIds: ["ba-part", "ba-both"],
+      },
+    ]);
+
+    await checkoutBooking(mockCheckoutParams);
+
+    // One dispatch call, carrying every slice once.
+    const dispatchCalls = vitest.mocked(bookingSources.dispatchUnits).mock
+      .calls;
+    expect(dispatchCalls).toHaveLength(1);
+    const picks = dispatchCalls[0][1].picks;
+    expect(picks).toEqual([
+      { sliceId: "ba-whole", units: 6 },
+      { sliceId: "ba-both", units: 4 },
+      { sliceId: "ba-part", units: 5 },
+    ]);
+
+    // The same units the counters grow by, so the rows' dispatched totals
+    // keep summing to `checkedOutQuantity`.
+    const counterIncrements = new Map<string, number>();
+    const updateManyCalls = (
+      db.bookingAsset.updateMany as unknown as {
+        mock: {
+          calls: Array<
+            [
+              {
+                where?: { id?: { in?: string[] } };
+                data?: { checkedOutQuantity?: { increment?: number } };
+              },
+            ]
+          >;
+        };
+      }
+    ).mock.calls;
+    /** Increments whose `where` names no slice id: none may exist. */
+    let untargetedIncrements = 0;
+    for (const [call] of updateManyCalls) {
+      const increment = call?.data?.checkedOutQuantity?.increment;
+      if (increment === undefined) continue;
+      const ids = call.where?.id?.in ?? [];
+      if (ids.length === 0) untargetedIncrements += 1;
+      for (const id of ids) {
+        counterIncrements.set(id, (counterIncrements.get(id) ?? 0) + increment);
+      }
+    }
+    expect(untargetedIncrements).toBe(0);
+    expect(counterIncrements).toEqual(
+      new Map(picks.map((pick) => [pick.sliceId, pick.units]))
+    );
   });
 
   it("clears the stale check-in marker on a slice that departs a second time", async () => {
@@ -7995,6 +8949,87 @@ describe("checkoutBooking", () => {
 
       await expect(checkoutBooking(mockCheckoutParams)).resolves.toBeDefined();
     });
+
+    /**
+     * Another booking's reservation of 5 of the 10 units, tomorrow: before
+     * this booking's planned start (30 days out), so only a window that starts
+     * now meets it.
+     */
+    function reservationBeforePlannedStart() {
+      const otherFrom = new Date(Date.now() + 24 * 60 * 60 * 1000);
+      return {
+        assetId: CAMERA_ID,
+        bookingId: "other-booking",
+        quantity: 5,
+        from: otherFrom,
+        to: new Date(
+          otherFrom.getTime() + HOURS_BETWEEN_FROM_AND_TO * 60 * 60 * 1000
+        ),
+      };
+    }
+
+    it("(g) refuses an early check-out with an adjusted date when a reservation between now and the planned start leaves too few units", async () => {
+      expect.assertions(2);
+
+      // The check-out writes `from` = now, so the window it commits starts
+      // today and meets tomorrow's reservation: 10 - 5 = 5 left for 7.
+      const thisBooking = {
+        ...mockBookingData,
+        status: BookingStatus.RESERVED,
+        bookingAssets: [qtyBookingAssetRow(CAMERA_ID, "Camera", 7, "ba-cam")],
+      };
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue(thisBooking);
+      (db.assetKit.aggregate as ReturnType<typeof vitest.fn>).mockResolvedValue(
+        { _sum: { quantity: 0 } }
+      );
+      mockReservedRows([reservationBeforePlannedStart()]);
+
+      await expect(
+        checkoutBooking({
+          ...mockCheckoutParams,
+          intentChoice: CheckoutIntentEnum["with-adjusted-date"],
+        })
+      ).rejects.toThrow(
+        '"Camera": requested 7, only 5 available in this window'
+      );
+      expect(db.booking.update).not.toHaveBeenCalled();
+    });
+
+    it("(h) checks out early without adjusting the date over the planned window, which that reservation does not meet", async () => {
+      expect.assertions(1);
+
+      // The stored window stays: tomorrow's reservation ends long before it
+      // starts, so all 10 units are bookable for it.
+      const thisBooking = {
+        ...mockBookingData,
+        status: BookingStatus.RESERVED,
+        bookingAssets: [qtyBookingAssetRow(CAMERA_ID, "Camera", 7, "ba-cam")],
+      };
+      (db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>)
+        .mockResolvedValueOnce(thisBooking)
+        .mockResolvedValueOnce({
+          ...thisBooking,
+          status: BookingStatus.ONGOING,
+        });
+      //@ts-expect-error missing vitest type
+      db.booking.update.mockResolvedValue({ id: "booking-1" });
+      (db.assetKit.aggregate as ReturnType<typeof vitest.fn>).mockResolvedValue(
+        { _sum: { quantity: 0 } }
+      );
+      mockReservedRows([reservationBeforePlannedStart()]);
+
+      await checkoutBooking({
+        ...mockCheckoutParams,
+        intentChoice: CheckoutIntentEnum["without-adjusted-date"],
+      });
+
+      expect(db.asset.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: [CAMERA_ID] }, organizationId: "org-1" },
+        data: { status: AssetStatus.CHECKED_OUT },
+      });
+    });
   });
 });
 
@@ -8012,6 +9047,13 @@ describe("fulfilModelRequestsAndCheckout", () => {
 
   beforeEach(() => {
     vitest.clearAllMocks();
+    // why: the booking row lock is a raw `FOR UPDATE` read that returns the
+    // status and the window it locked. By default it answers ONGOING with the
+    // window every pre-transaction fixture carries, i.e. nothing changed
+    // between the read and the lock; a race case overrides it.
+    (db.$queryRaw as unknown as ReturnType<typeof vitest.fn>).mockResolvedValue(
+      [{ status: "ONGOING", from: futureFromDate, to: futureToDate }]
+    );
     firstSliceRead = undefined;
     // why: the out-of-service guard reads the booking's slices still to go
     // out inside the transaction, before every other `bookingAsset.findMany`
@@ -8029,6 +9071,10 @@ describe("fulfilModelRequestsAndCheckout", () => {
   });
 
   afterEach(() => {
+    vitest.useRealTimers();
+    (db.$queryRaw as unknown as ReturnType<typeof vitest.fn>).mockResolvedValue(
+      [{ status: "ONGOING" }]
+    );
     // The chains below are queued in call order, so they hold only while the
     // guard's read comes first. Say so plainly when it does not.
     if (firstSliceRead === undefined) return;
@@ -8045,6 +9091,7 @@ describe("fulfilModelRequestsAndCheckout", () => {
   });
 
   const mockFulfilParams = {
+    access: ADMIN_ACCESS,
     bookingId: "booking-1",
     organizationId: "org-1",
     userId: "user-1",
@@ -8166,6 +9213,55 @@ describe("fulfilModelRequestsAndCheckout", () => {
     }
   });
 
+  it("refuses a slice added between the read and the booking lock, before the scan writes anything", async () => {
+    (
+      db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce(
+      buildPreTxBooking({
+        bookingAssets: [
+          {
+            asset: {
+              id: "hp-1",
+              assetKits: [],
+              title: "HP LaserJet 2020",
+              status: AssetStatus.AVAILABLE,
+              bookingAssets: [],
+            },
+            assetId: "hp-1",
+            quantity: 1,
+            id: "ba-hp",
+            checkedOutAt: null,
+            checkedInAt: null,
+          },
+        ],
+      })
+    );
+    // why: the probe under the booking lock finds a slice another writer
+    // added after the booking was read; the guards before the lock never
+    // judged it
+    restoreMockImplementationAfterTest(
+      db.bookingAsset.findFirst
+    ).fn.mockResolvedValue({ id: "ba-added-meanwhile" });
+
+    await expect(
+      fulfilModelRequestsAndCheckout({
+        ...mockFulfilParams,
+        assetIds: ["dell-1"],
+      })
+    ).rejects.toMatchObject({
+      status: 400,
+      message:
+        "The booking changed while you were checking it out. Reload it and try again.",
+    });
+    expect(db.bookingAsset.findFirst).toHaveBeenCalledWith({
+      where: { bookingId: "booking-1", id: { notIn: ["ba-hp"] } },
+      select: { id: true },
+    });
+    // Neither the scan's append nor the status transition ran.
+    expect(db.booking.update).not.toHaveBeenCalled();
+    expect(db.asset.updateMany).not.toHaveBeenCalled();
+  });
+
   /**
    * Stages an approved (or pending) request whose scan adds `dell-1`, a unit
    * that answers no model reservation: an extra on top of what was asked for.
@@ -8206,9 +9302,11 @@ describe("fulfilModelRequestsAndCheckout", () => {
         assetModelId: null,
       },
     ]);
-    (
-      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
-    ).mockResolvedValueOnce([]);
+    // The check-out's quantity-tracked slice read under the booking lock
+    // (none here), then the scan's read of rows the booking already holds.
+    (db.bookingAsset.findMany as ReturnType<typeof vitest.fn>)
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([]);
     //@ts-expect-error missing vitest type
     db.booking.update.mockResolvedValue({ id: "booking-1" });
   }
@@ -8380,15 +9478,20 @@ describe("fulfilModelRequestsAndCheckout", () => {
         assetModelId: "am-dell",
       },
     ]);
-    // why: post-scan snapshot inside the tx. All 4 BookingAssets are on the
+    // why: the check-out first reads the booking's quantity-tracked slices,
+    // under the booking lock, to lock their assets with the scan's. None here.
+    (
+      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([]);
     // why: `addScannedAssetsToBookingWithinTx` first reads which scanned assets
     // ALREADY hold a standalone row, so only newly-arrived ones can discharge a
     // reservation. None do here, so this queued value is empty. It must come
-    // first — the chain below is order-dependent.
+    // first: the chain below is order-dependent.
     (
       db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
     ).mockResolvedValueOnce([]);
 
+    // why: post-scan snapshot inside the tx. All 4 BookingAssets are on the
     // booking by this point (1 pre-existing HP + 3 newly materialized Dells).
     (
       db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
@@ -8480,9 +9583,11 @@ describe("fulfilModelRequestsAndCheckout", () => {
           args?.where?.archivedAt?.not === null ? [] : [scannedUnit]
         )
     );
-    // why: first the rows the scan already holds (none), then the post-scan
-    // snapshot the check-out reads.
+    // why: first the booking's quantity-tracked slices (none), read to lock
+    // their assets, then the rows the scan already holds (none), then the
+    // post-scan snapshot the check-out reads.
     (db.bookingAsset.findMany as ReturnType<typeof vitest.fn>)
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([
         {
@@ -8639,6 +9744,11 @@ describe("fulfilModelRequestsAndCheckout", () => {
         assetModelId: "am-dell",
       },
     ]);
+    // why: the check-out first reads the booking's quantity-tracked slices,
+    // under the booking lock, to lock their assets with the scan's. None here.
+    (
+      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([]);
     // why: post-scan snapshot inside the tx. All 4 BookingAssets are on the
     // why: `addScannedAssetsToBookingWithinTx` first reads which scanned assets
     // ALREADY hold a standalone row, so only newly-arrived ones can discharge a
@@ -8729,10 +9839,12 @@ describe("fulfilModelRequestsAndCheckout", () => {
         assetModelId: "am-dell",
       },
     ]);
-    // why: the rows the scan already holds (none), then the post-scan
+    // why: the booking's quantity-tracked slices (none), read to lock their
+    // assets, the rows the scan already holds (none), then the post-scan
     // snapshot. Every later pivot read is routed by its shape: the departing
     // slices answer the `OR` read, and nothing else is pre-stamped.
     (db.bookingAsset.findMany as ReturnType<typeof vitest.fn>)
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([
         {
@@ -8830,6 +9942,11 @@ describe("fulfilModelRequestsAndCheckout", () => {
           }))
         )
     );
+    // why: the check-out first reads the booking's quantity-tracked slices,
+    // under the booking lock, to lock their assets with the scan's. None here.
+    (
+      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([]);
     // why: the scan helper first reads which scanned assets already hold a
     // standalone row: the printer does, so no row is added for it.
     (
@@ -8915,7 +10032,9 @@ describe("fulfilModelRequestsAndCheckout", () => {
     // added and the post-commit note pass has no arrivals to narrate. This
     // test is about the two locks that open the transaction, which both run
     // before any of that.
+    // The booking's quantity-tracked slices come first (none).
     (db.bookingAsset.findMany as ReturnType<typeof vitest.fn>)
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ assetId: "hp-1", assetKitId: null }])
       .mockResolvedValueOnce([
         {
@@ -8974,6 +10093,11 @@ describe("fulfilModelRequestsAndCheckout", () => {
       .mockResolvedValueOnce([scannedDell])
       .mockResolvedValueOnce([scannedDell])
       .mockResolvedValueOnce([scannedDell]);
+    // why: the check-out first reads the booking's quantity-tracked slices,
+    // under the booking lock, to lock their assets with the scan's. None here.
+    (
+      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([]);
     // why: `addScannedAssetsToBookingWithinTx` first reads which scanned
     // assets already hold a standalone row; none do.
     (
@@ -9052,6 +10176,11 @@ describe("fulfilModelRequestsAndCheckout", () => {
     (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValueOnce(
       []
     );
+    // why: the check-out first reads the booking's quantity-tracked slices,
+    // under the booking lock, to lock their assets with the scan's. None here.
+    (
+      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([]);
     (
       db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
     ).mockResolvedValueOnce([
@@ -9144,14 +10273,17 @@ describe("fulfilModelRequestsAndCheckout", () => {
     (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValueOnce(
       []
     );
-    (
-      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
-    ).mockResolvedValueOnce([
-      {
-        quantity: 1,
-        asset: { id: "hp-1", title: "HP", type: AssetType.INDIVIDUAL },
-      },
-    ]);
+    (db.bookingAsset.findMany as ReturnType<typeof vitest.fn>)
+      // why: the adjusted start moves the window, so before the scan the
+      // check-out reads the booking's quantity-tracked slices to lock their
+      // assets for the source admission. This booking has none.
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          quantity: 1,
+          asset: { id: "hp-1", title: "HP", type: AssetType.INDIVIDUAL },
+        },
+      ]);
     //@ts-expect-error missing vitest type
     db.booking.update.mockResolvedValue({ id: "booking-1" });
 
@@ -9213,6 +10345,11 @@ describe("fulfilModelRequestsAndCheckout", () => {
     (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValueOnce(
       []
     );
+    // why: the check-out first reads the booking's quantity-tracked slices,
+    // under the booking lock, to lock their assets with the scan's. None here.
+    (
+      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([]);
     (
       db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
     ).mockResolvedValueOnce([
@@ -9232,7 +10369,7 @@ describe("fulfilModelRequestsAndCheckout", () => {
 
     const updateCall = findStatusUpdateCall();
     // "Don't Adjust Date" must leave the original `from` + `originalFrom`
-    // untouched — the booking window is preserved even though checkout
+    // untouched: the booking window is preserved even though checkout
     // happened early.
     expect(updateCall?.data?.originalFrom).toBeUndefined();
     expect(updateCall?.data?.from).toBeUndefined();
@@ -9253,6 +10390,257 @@ describe("fulfilModelRequestsAndCheckout", () => {
     await expect(refused).rejects.toMatchObject({ status: 400 });
     await expect(refused).rejects.toThrow(/at least one item/);
     expect(hasStatusUpdate()).toBe(false);
+  });
+
+  it("locks a pool the booking holds only through a kit, read under the booking lock, together with the scan and before it", async () => {
+    expect.assertions(6);
+
+    // The pre-transaction read sees no pool slice at all: the kit's pool is
+    // known only from the read made under the booking lock.
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValueOnce(buildPreTxBooking());
+    // why: the first slice read inside the transaction is the pool read under
+    // the booking lock; it finds a pool held only through a kit slice
+    (
+      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([{ id: "ba-kit-cables", assetId: "asset-cables" }]);
+    // why: the scan's first read is its org guard; answering "not found" stops
+    // the flow right there, so the assertions see only what ran before the scan
+    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValueOnce(
+      []
+    );
+
+    await expect(
+      fulfilModelRequestsAndCheckout({
+        ...mockFulfilParams,
+        assetIds: ["dell-1"],
+      })
+    ).rejects.toThrow(/do not exist in your workspace/);
+
+    // One sorted lock over the scanned asset and the kit-only pool.
+    expect(lockAssetsForArchiveGuard).toHaveBeenCalledTimes(1);
+    expect(lockAssetsForArchiveGuard).toHaveBeenCalledWith(
+      db,
+      ["dell-1", "asset-cables"],
+      "org-1"
+    );
+    // Taken before the scan's first read.
+    expect(
+      vitest.mocked(lockAssetsForArchiveGuard).mock.invocationCallOrder[0]
+    ).toBeLessThan(
+      (db.asset.findMany as ReturnType<typeof vitest.fn>).mock
+        .invocationCallOrder[0]
+    );
+    // The pool read asks for every quantity-tracked slice of the booking, kit
+    // slices included: a standalone-only filter would never have found the
+    // kit slice the staged answer returns.
+    const poolRead = (db.bookingAsset.findMany as ReturnType<typeof vitest.fn>)
+      .mock.calls[0][0] as { where: Record<string, unknown> };
+    expect(poolRead.where).toMatchObject({
+      bookingId: "booking-1",
+      booking: { organizationId: "org-1" },
+    });
+    expect(JSON.stringify(poolRead.where)).not.toContain('"assetKitId":null');
+  });
+
+  it("decides the pool lock from the window read under the booking lock, not the earlier read", async () => {
+    expect.assertions(3);
+
+    // why: an early check-out moves `from` to now; pinning now makes that
+    // instant exact, so the case can stage a locked window that already starts
+    // there.
+    vitest.useFakeTimers({ toFake: ["Date"] });
+    const now = new Date("2030-03-04T15:00:00.000Z");
+    vitest.setSystemTime(now);
+    const to = new Date("2030-03-06T15:00:00.000Z");
+
+    // The earlier read sees a start a day away, so the check-out is early and
+    // moves `from` to now. A concurrent edit has already moved the stored
+    // start to now by the time the lock is taken: the window does not move,
+    // and no pool outside the scan needs locking.
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValueOnce({
+      ...buildPreTxBooking({ from: new Date("2030-03-05T15:00:00.000Z") }),
+      to,
+    });
+    // why: the booking row lock answers with the window a concurrent edit
+    // committed before it; every later raw statement is a lock whose rows
+    // this flow does not read.
+    (db.$queryRaw as unknown as ReturnType<typeof vitest.fn>)
+      .mockResolvedValueOnce([{ status: "ONGOING", from: now, to }])
+      .mockResolvedValue([]);
+    // why: the pool read under the booking lock finds no quantity-tracked slice
+    (
+      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([]);
+    // why: the scan's first read is its org guard; answering "not found" stops
+    // the flow right there, after the lock decision under test
+    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValueOnce(
+      []
+    );
+
+    await expect(
+      fulfilModelRequestsAndCheckout({
+        ...mockFulfilParams,
+        assetIds: ["dell-1"],
+        checkoutIntentChoice: CheckoutIntentEnum["with-adjusted-date"],
+      })
+    ).rejects.toThrow(/do not exist in your workspace/);
+
+    // The lock statement reads the window together with the status.
+    const queryRaw = db.$queryRaw as unknown as ReturnType<typeof vitest.fn>;
+    const bookingLock = (queryRaw.mock.calls[0]?.[0] as readonly string[]).join(
+      ""
+    );
+    expect(bookingLock).toContain('"from", "to"');
+    // Measured against the locked window the start does not move, so the
+    // scan's own locks suffice.
+    expect(lockAssetsForArchiveGuard).not.toHaveBeenCalled();
+  });
+
+  /**
+   * The windowed pool guard runs the real `getAssetAvailability` over the
+   * window the check-out writes. The booking holds 7 of a 10-unit pool, 30
+   * days out; another booking reserves 5 of them tomorrow, which only a
+   * window that starts now meets.
+   */
+  describe("pool guard over the window the check-out writes", () => {
+    const CAMERA_ID = "asset-camera";
+    const cameraSlice = {
+      asset: {
+        id: CAMERA_ID,
+        assetKits: [],
+        title: "Camera",
+        type: AssetType.QUANTITY_TRACKED,
+        status: AssetStatus.AVAILABLE,
+        unitOfMeasure: null,
+        bookingAssets: [],
+      },
+      assetId: CAMERA_ID,
+      quantity: 7,
+      id: "ba-cam",
+      assetKitId: null,
+      sourceKitId: null,
+      checkedOutAt: null,
+      checkedInAt: null,
+    };
+    const reservedHoldingCamera = {
+      ...buildPreTxBooking(),
+      bookingAssets: [cameraSlice],
+      _count: { bookingAssets: 1 },
+    };
+
+    /** Stages the pool, its reservations and the booking's slice reads. */
+    function stagePool() {
+      // why: `getAssetAvailability` reads the pool size from the asset row
+      // and the units held in kits from the pivot; none are in a kit.
+      restoreMockImplementationAfterTest(
+        db.asset.findUniqueOrThrow
+      ).fn.mockResolvedValue({ quantity: 10 });
+      restoreMockImplementationAfterTest(
+        db.assetKit.aggregate
+      ).fn.mockResolvedValue({ _sum: { quantity: 0 } });
+
+      const otherFrom = new Date(Date.now() + 24 * 60 * 60 * 1000);
+      const otherTo = new Date(otherFrom.getTime() + 8 * 60 * 60 * 1000);
+      // why: one stub answers every slice read. The post-scan snapshot is the
+      // only one that projects the asset; the reservations read answers the
+      // other booking's row when the queried window meets it, applying the
+      // overlap test Postgres would; every other read finds nothing.
+      restoreMockImplementationAfterTest(
+        db.bookingAsset.findMany
+      ).fn.mockImplementation((args?: any) => {
+        if (args?.select?.asset) {
+          return Promise.resolve([
+            {
+              id: cameraSlice.id,
+              sourceKitId: null,
+              quantity: cameraSlice.quantity,
+              assetKitId: null,
+              asset: {
+                id: CAMERA_ID,
+                title: "Camera",
+                type: AssetType.QUANTITY_TRACKED,
+                unitOfMeasure: null,
+              },
+            },
+          ]);
+        }
+        const statuses: string[] = args?.where?.booking?.status?.in ?? [];
+        if (
+          statuses.includes(BookingStatus.RESERVED) &&
+          args?.where?.assetId === CAMERA_ID
+        ) {
+          const dateBranch = (
+            (args.where.booking.OR ?? []) as Array<{
+              AND?: [{ from: { lt: Date } }, { to: { gt: Date } }];
+            }>
+          ).find((branch) => branch.AND)?.AND;
+          const meets =
+            !dateBranch ||
+            (otherFrom < dateBranch[0].from.lt &&
+              otherTo > dateBranch[1].to.gt);
+          return Promise.resolve(
+            meets
+              ? [
+                  {
+                    bookingId: "other-booking",
+                    quantity: 5,
+                    booking: { from: otherFrom, to: otherTo },
+                  },
+                ]
+              : []
+          );
+        }
+        return Promise.resolve([]);
+      });
+    }
+
+    it("refuses an early check-out with an adjusted date when a reservation between now and the planned start leaves too few units", async () => {
+      expect.assertions(2);
+      stagePool();
+      //@ts-expect-error missing vitest type
+      db.booking.findUniqueOrThrow.mockResolvedValue(reservedHoldingCamera);
+      (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValueOnce(
+        []
+      );
+
+      await expect(
+        fulfilModelRequestsAndCheckout({
+          ...mockFulfilParams,
+          assetIds: [],
+          checkoutIntentChoice: CheckoutIntentEnum["with-adjusted-date"],
+        })
+      ).rejects.toThrow(
+        '"Camera": requested 7, only 5 available in this window'
+      );
+      expect(hasStatusUpdate()).toBe(false);
+    });
+
+    it("checks out early without adjusting the date over the planned window, which that reservation does not meet", async () => {
+      expect.assertions(1);
+      stagePool();
+      // why: the pre-tx load, then the post-commit hydration.
+      (db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>)
+        .mockResolvedValueOnce(reservedHoldingCamera)
+        .mockResolvedValueOnce({
+          ...reservedHoldingCamera,
+          status: BookingStatus.ONGOING,
+        });
+      //@ts-expect-error missing vitest type
+      db.booking.update.mockResolvedValue({ id: "booking-1" });
+      (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValueOnce(
+        []
+      );
+
+      await fulfilModelRequestsAndCheckout({
+        ...mockFulfilParams,
+        assetIds: [],
+        checkoutIntentChoice: CheckoutIntentEnum["without-adjusted-date"],
+      });
+
+      expect(hasStatusUpdate()).toBe(true);
+    });
   });
 
   /**
@@ -10418,11 +11806,57 @@ describe("archiveBooking", () => {
       discardDraft: true,
     });
 
-    // A discarded draft never went out, so return reports must skip it.
+    // A discarded draft never went out, so return reports must skip it. The
+    // write also matches the creator, so a draft that changed hands between
+    // the read and the write is not archived.
     expect(db.booking.update).toHaveBeenCalledWith({
-      where: { id: "booking-1", status: BookingStatus.DRAFT },
+      where: {
+        id: "booking-1",
+        status: BookingStatus.DRAFT,
+        creatorId: "user-1",
+      },
       data: { status: BookingStatus.ARCHIVED, archivedWithoutCheckin: true },
     });
+  });
+
+  it("refuses a discard that names no member", async () => {
+    expect.assertions(2);
+
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue({
+      ...mockBookingData,
+      status: BookingStatus.DRAFT,
+    });
+
+    await expect(
+      archiveBooking({
+        id: "booking-1",
+        organizationId: "org-1",
+        discardDraft: true,
+      })
+    ).rejects.toMatchObject({ status: 403 });
+    expect(db.booking.update).not.toHaveBeenCalled();
+  });
+
+  it("refuses to discard a draft someone else created", async () => {
+    expect.assertions(2);
+
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue({
+      ...mockBookingData,
+      status: BookingStatus.DRAFT,
+      creatorId: "someone-else",
+    });
+
+    await expect(
+      archiveBooking({
+        id: "booking-1",
+        organizationId: "org-1",
+        userId: "user-1",
+        discardDraft: true,
+      })
+    ).rejects.toMatchObject({ status: 403 });
+    expect(db.booking.update).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -10484,9 +11918,11 @@ describe("cancelBooking", () => {
     db.booking.update.mockResolvedValue(cancelledBooking);
 
     const result = await cancelBooking({
+      access: ADMIN_ACCESS,
       id: "booking-1",
       organizationId: "org-1",
       hints: mockClientHints,
+      userId: "user-1",
     });
 
     expect(db.booking.update).toHaveBeenCalledWith({
@@ -10516,11 +11952,45 @@ describe("cancelBooking", () => {
 
     await expect(
       cancelBooking({
+        access: ADMIN_ACCESS,
         id: mockBooking.id,
         organizationId: "org-1",
         hints: mockClientHints,
+        userId: "user-1",
       })
     ).rejects.toMatchObject({ status: 400 });
+    expect(db.booking.update).not.toHaveBeenCalled();
+  });
+
+  it("refuses a booking that became someone else's draft since it was read", async () => {
+    // Read as RESERVED; under the lock it is a draft another member created.
+    // Moving to DRAFT keeps the booking on the same side (not checked out),
+    // so only the draft re-check refuses it.
+    const mockBooking = {
+      ...mockBookingData,
+      status: BookingStatus.RESERVED,
+      bookingAssets: [],
+    };
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue(mockBooking);
+    vitest
+      .mocked(db.$queryRaw)
+      .mockResolvedValueOnce([
+        { id: mockBooking.id, status: BookingStatus.DRAFT },
+      ])
+      .mockResolvedValueOnce([
+        { status: BookingStatus.DRAFT, creatorId: "someone-else" },
+      ]);
+
+    await expect(
+      cancelBooking({
+        access: ADMIN_ACCESS,
+        id: mockBooking.id,
+        organizationId: "org-1",
+        hints: mockClientHints,
+        userId: "user-1",
+      })
+    ).rejects.toMatchObject({ status: 403 });
     expect(db.booking.update).not.toHaveBeenCalled();
   });
 
@@ -10533,9 +12003,11 @@ describe("cancelBooking", () => {
 
     await expect(
       cancelBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
+        userId: "user-1",
       })
     ).rejects.toThrow(ShelfError);
   });
@@ -10629,9 +12101,11 @@ describe("cancelBooking", () => {
       mockReconciliationCounts({}, {});
 
       await cancelBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
+        userId: "user-1",
       });
 
       const queryRaw = vitest.mocked(db.$queryRaw);
@@ -10690,9 +12164,11 @@ describe("cancelBooking", () => {
       mockReconciliationCounts({ "asset-1": 1 }, { "asset-1": 0 });
 
       await cancelBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
+        userId: "user-1",
       });
 
       // Per-asset terminal write keeps CHECKED_OUT. NOT the blanket
@@ -10743,9 +12219,11 @@ describe("cancelBooking", () => {
       mockReconciliationCounts({ "asset-1": 0 }, { "asset-1": 1 });
 
       await cancelBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
+        userId: "user-1",
       });
 
       expect(db.asset.updateMany).toHaveBeenCalledWith({
@@ -10795,9 +12273,11 @@ describe("cancelBooking", () => {
       mockReconciliationCounts({ "asset-1": 0 }, { "asset-1": 0 });
 
       await cancelBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
+        userId: "user-1",
       });
 
       expect(db.asset.updateMany).toHaveBeenCalledWith({
@@ -10824,10 +12304,37 @@ describe("deleteBooking", () => {
     await deleteBooking(
       { id: "booking-1", organizationId: "org-1" },
       mockClientHints,
-      "user-1"
+      "user-1",
+      ADMIN_ACCESS
     );
 
     expect(db.booking.findUnique).toHaveBeenCalled();
+  });
+
+  it("refuses a booking that became someone else's draft since it was read", async () => {
+    expect.assertions(2);
+
+    //@ts-expect-error missing vitest type
+    db.booking.findUnique.mockResolvedValue({
+      ...mockBookingData,
+      status: BookingStatus.RESERVED,
+    });
+    // why: the draft re-check is the one raw read before the delete.
+    vitest
+      .mocked(db.$queryRaw)
+      .mockResolvedValueOnce([
+        { status: BookingStatus.DRAFT, creatorId: "someone-else" },
+      ] as never);
+
+    await expect(
+      deleteBooking(
+        { id: "booking-1", organizationId: "org-1" },
+        mockClientHints,
+        "user-1",
+        ADMIN_ACCESS
+      )
+    ).rejects.toMatchObject({ status: 403 });
+    expect(db.booking.delete).not.toHaveBeenCalled();
   });
 
   // why: bug #99 — deleting an ONGOING/OVERDUE booking previously routed
@@ -10907,7 +12414,8 @@ describe("deleteBooking", () => {
       await deleteBooking(
         { id: "booking-1", organizationId: "org-1" },
         mockClientHints,
-        "user-1"
+        "user-1",
+        ADMIN_ACCESS
       );
 
       expect(db.asset.updateMany).toHaveBeenCalledWith({
@@ -10959,7 +12467,8 @@ describe("deleteBooking", () => {
       await deleteBooking(
         { id: "booking-1", organizationId: "org-1" },
         mockClientHints,
-        "user-1"
+        "user-1",
+        ADMIN_ACCESS
       );
 
       expect(db.asset.updateMany).toHaveBeenCalledWith({
@@ -11006,7 +12515,8 @@ describe("deleteBooking", () => {
       await deleteBooking(
         { id: "booking-1", organizationId: "org-1" },
         mockClientHints,
-        "user-1"
+        "user-1",
+        ADMIN_ACCESS
       );
 
       expect(db.asset.updateMany).toHaveBeenCalledWith({
@@ -11267,6 +12777,9 @@ describe("duplicateBooking", () => {
       bookingId: "booking-2",
       organizationId: "org-1",
       userId: "user-1",
+      access: expect.objectContaining({
+        bookings: expect.objectContaining({ writeAll: true }),
+      }),
       requested: [
         { assetModelId: "model-camera", assetModelName: "Camera", quantity: 4 },
       ],
@@ -12534,6 +14047,7 @@ describe("revertBookingToDraft", () => {
     const result = await revertBookingToDraft({
       id: "booking-1",
       organizationId: "org-1",
+      access: ADMIN_ACCESS,
       hints: mockClientHints,
     });
 
@@ -12551,6 +14065,51 @@ describe("revertBookingToDraft", () => {
       include: expect.any(Object),
     });
     expect(result).toEqual(draftBooking);
+  });
+
+  it("guards a restricted member's revert on owning the booking at the write", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue({
+      ...mockBookingData,
+      status: BookingStatus.RESERVED,
+      bookingAssets: [],
+    });
+    //@ts-expect-error missing vitest type
+    db.booking.update.mockResolvedValue({
+      ...mockBookingData,
+      status: BookingStatus.DRAFT,
+      bookingAssets: [],
+    });
+
+    await revertBookingToDraft({
+      id: "booking-1",
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.BASE]),
+      hints: mockClientHints,
+    });
+
+    // The ownership scope rides in the guarded WHERE, so a reservation that
+    // changed hands after the route's check matches no row.
+    expect(db.booking.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id: "booking-1",
+          status: BookingStatus.RESERVED,
+          AND: [
+            {
+              OR: [
+                { custodianUserId: "user-1" },
+                {
+                  creatorId: "user-1",
+                  custodianTeamMember: { userId: "user-1" },
+                },
+              ],
+            },
+          ],
+        },
+      })
+    );
   });
 
   describe("activity note for a request sent back", () => {
@@ -12589,6 +14148,7 @@ describe("revertBookingToDraft", () => {
       await revertBookingToDraft({
         id: "booking-1",
         organizationId: "org-1",
+        access: ADMIN_ACCESS,
         userId: "admin-1",
         hints: mockClientHints,
       });
@@ -12634,11 +14194,12 @@ describe("revertBookingToDraft", () => {
       revertBookingToDraft({
         id: "booking-1",
         organizationId: "org-1",
+        access: ADMIN_ACCESS,
         hints: mockClientHints,
       })
     ).rejects.toMatchObject({
       status: 400,
-      message: expect.stringContaining("status changed"),
+      message: expect.stringContaining("changed before it could be reverted"),
     });
   });
 
@@ -12657,6 +14218,7 @@ describe("revertBookingToDraft", () => {
       await revertBookingToDraft({
         id: "booking-1",
         organizationId: "org-1",
+        access: ADMIN_ACCESS,
         hints: mockClientHints,
       });
     } catch (error) {
@@ -12726,6 +14288,7 @@ describe("revertBookingToDraft", () => {
     await revertBookingToDraft({
       id: "booking-1",
       organizationId: "org-1",
+      access: ADMIN_ACCESS,
       userId: "admin-1",
       hints: mockClientHints,
     });
@@ -12796,6 +14359,7 @@ describe("revertBookingToDraft", () => {
     await revertBookingToDraft({
       id: "booking-1",
       organizationId: "org-1",
+      access: ADMIN_ACCESS,
       userId: "admin-1",
       hints: mockClientHints,
       reason: "Pick a shorter slot, the camera is booked after 15:00",
@@ -13169,8 +14733,8 @@ describe("extendBooking", () => {
     vitest.useFakeTimers({ toFake: ["Date"] });
     vitest.setSystemTime(EXTEND_NOW);
     // why: the booking row lock is a raw `FOR UPDATE` read. By default it
-    // answers with the status the case loaded, i.e. nothing changed between
-    // the read and the lock; the race cases override it.
+    // answers with the status and window the case loaded, i.e. nothing
+    // changed between the read and the lock; the race cases override it.
     (
       db.$queryRaw as unknown as ReturnType<typeof vitest.fn>
     ).mockImplementation(async () => {
@@ -13178,9 +14742,15 @@ describe("extendBooking", () => {
         db.booking.findUniqueOrThrow as unknown as ReturnType<typeof vitest.fn>
       ).mock.results;
       const loaded = (await loads.at(-1)?.value) as
-        | { status?: string }
+        | { status?: string; from?: Date; to?: Date }
         | undefined;
-      return [{ status: loaded?.status ?? "ONGOING" }];
+      return [
+        {
+          status: loaded?.status ?? "ONGOING",
+          from: loaded?.from,
+          to: loaded?.to,
+        },
+      ];
     });
   });
 
@@ -14316,7 +15886,7 @@ describe("extendBooking", () => {
     ).resolves.toBeDefined();
   });
 
-  it("should allow self service user who is creator (not custodian) to extend", async () => {
+  it("should allow self service user who is creator (not custodian) and sees the booking to extend", async () => {
     expect.assertions(1);
 
     const mockBooking = {
@@ -14324,6 +15894,7 @@ describe("extendBooking", () => {
       status: BookingStatus.ONGOING,
       creatorId: "user-1", // User is creator
       custodianUserId: "user-2", // But different custodian
+      custodianTeamMember: { userId: "user-2" },
       bookingAssets: [
         {
           asset: { id: "asset-1", status: AssetStatus.CHECKED_OUT },
@@ -14355,7 +15926,11 @@ describe("extendBooking", () => {
         newEndDate: new Date("2025-01-02T17:00:00Z"),
         hints: mockClientHints,
         userId: "user-1",
-        access: accessFor([OrganizationRoles.SELF_SERVICE]),
+        // A creator writes the booking only while they still see it; the
+        // workspace see-toggle keeps it visible without custody.
+        access: accessFor([OrganizationRoles.SELF_SERVICE], {
+          selfServiceCanSeeBookings: true,
+        }),
         roles: [OrganizationRoles.SELF_SERVICE],
       })
     ).resolves.toBeDefined();
@@ -15572,12 +17147,88 @@ describe("removeAssets", () => {
     }
 
     const baseArgs = {
+      access: ADMIN_ACCESS,
       firstName: "Test",
       lastName: "User",
       displayName: null,
       userId: "user-1",
       organizationId: "org-1",
     };
+
+    it("refuses once the booking has become someone else's draft", async () => {
+      expect.assertions(2);
+      nothingRemains(BookingStatus.DRAFT);
+      // why: the draft re-check is the one raw read here; answered once with
+      // a draft another member created.
+      vitest
+        .mocked(db.$queryRaw)
+        .mockResolvedValueOnce([
+          { status: BookingStatus.DRAFT, creatorId: "someone-else" },
+        ] as never);
+
+      await expect(
+        removeAssets({ booking: emptyingBooking, ...baseArgs })
+      ).rejects.toMatchObject({ status: 403 });
+      expect(db.bookingAsset.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [OrganizationRoles.SELF_SERVICE, BookingStatus.ONGOING],
+      [OrganizationRoles.BASE, BookingStatus.RESERVED],
+    ])(
+      "refuses %s once the locked booking is %s, a status its role may not remove from",
+      async (role, status) => {
+        expect.assertions(2);
+        nothingRemains(status);
+        // why: the ownership re-check is the one raw read here; the caller
+        // created and holds the booking, so only the status rule can refuse.
+        vitest
+          .mocked(db.$queryRaw)
+          .mockResolvedValueOnce([
+            { status, creatorId: "user-1", custodianUserId: "user-1" },
+          ] as never);
+
+        await expect(
+          removeAssets({
+            booking: emptyingBooking,
+            ...baseArgs,
+            access: accessFor([role]),
+          })
+        ).rejects.toMatchObject({ status: 403 });
+        expect(db.bookingAsset.deleteMany).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each([
+      [OrganizationRoles.SELF_SERVICE, BookingStatus.DRAFT],
+      [OrganizationRoles.SELF_SERVICE, BookingStatus.RESERVED],
+      [OrganizationRoles.BASE, BookingStatus.DRAFT],
+    ])(
+      "lets %s remove from its own %s booking, a status its role allows",
+      async (role, status) => {
+        nothingRemains(status);
+        // Something stays on the booking, so the RESERVED emptiness guard is
+        // not what decides.
+        //@ts-expect-error missing vitest type
+        db.bookingAsset.count.mockResolvedValue(1);
+        // why: the ownership re-check is the one raw read here; the caller
+        // created and holds the booking.
+        vitest
+          .mocked(db.$queryRaw)
+          .mockResolvedValueOnce([
+            { status, creatorId: "user-1", custodianUserId: "user-1" },
+          ] as never);
+
+        await expect(
+          removeAssets({
+            booking: emptyingBooking,
+            ...baseArgs,
+            access: accessFor([role]),
+          })
+        ).resolves.not.toThrow();
+        expect(db.bookingAsset.deleteMany).toHaveBeenCalled();
+      }
+    );
 
     it("refuses when the booking is RESERVED", async () => {
       expect.assertions(1);
@@ -15646,6 +17297,7 @@ describe("removeAssets", () => {
     });
 
     await removeAssets({
+      access: ADMIN_ACCESS,
       booking: mockBooking,
       firstName: "Test",
       lastName: "User",
@@ -15747,6 +17399,7 @@ describe("removeAssets", () => {
     });
 
     await removeAssets({
+      access: ADMIN_ACCESS,
       booking: mockBooking,
       firstName: "Test",
       lastName: "User",
@@ -15791,6 +17444,7 @@ describe("removeAssets", () => {
     });
 
     await removeAssets({
+      access: ADMIN_ACCESS,
       booking: mockBooking,
       firstName: "Test",
       lastName: "User",
@@ -15821,6 +17475,7 @@ describe("removeAssets", () => {
     });
 
     await removeAssets({
+      access: ADMIN_ACCESS,
       booking: mockBooking,
       standaloneAssetIds: ["asset-1"],
       firstName: "Test",
@@ -15875,6 +17530,7 @@ describe("removeAssets", () => {
     });
 
     await removeAssets({
+      access: ADMIN_ACCESS,
       booking: mockBooking,
       standaloneAssetIds: ["asset-1"],
       firstName: "Test",
@@ -15904,6 +17560,7 @@ describe("removeAssets", () => {
     });
 
     await removeAssets({
+      access: ADMIN_ACCESS,
       booking: mockBooking,
       firstName: "Test",
       lastName: "User",
@@ -15938,6 +17595,7 @@ describe("removeAssets", () => {
     });
 
     await removeAssets({
+      access: ADMIN_ACCESS,
       booking: mockBooking,
       firstName: "Test",
       lastName: "User",
@@ -15993,6 +17651,7 @@ describe("removeAssets", () => {
     });
 
     await removeAssets({
+      access: ADMIN_ACCESS,
       booking: mockBooking,
       firstName: "Test",
       lastName: "User",
@@ -16043,6 +17702,7 @@ describe("removeAssets", () => {
     });
 
     await removeAssets({
+      access: ADMIN_ACCESS,
       booking: mockBooking,
       firstName: "Test",
       lastName: "User",
@@ -16091,6 +17751,7 @@ describe("removeAssets", () => {
 
     await expect(
       removeAssets({
+        access: ADMIN_ACCESS,
         booking: mockBooking,
         firstName: "Test",
         lastName: "User",
@@ -16132,6 +17793,7 @@ describe("removeAssets", () => {
     });
 
     await removeAssets({
+      access: ADMIN_ACCESS,
       booking: mockBooking,
       firstName: "Test",
       lastName: "User",
@@ -16177,6 +17839,7 @@ describe("removeAssets", () => {
     });
 
     await removeAssets({
+      access: ADMIN_ACCESS,
       booking: mockBooking,
       firstName: "Test",
       lastName: "User",
@@ -16317,6 +17980,7 @@ describe("removeAssets", () => {
       });
 
       await removeAssets({
+        access: ADMIN_ACCESS,
         booking: mockBooking,
         firstName: "Test",
         lastName: "User",
@@ -16361,6 +18025,7 @@ describe("removeAssets", () => {
       );
 
       await removeAssets({
+        access: ADMIN_ACCESS,
         booking: mockBooking,
         firstName: "Test",
         lastName: "User",
@@ -16400,6 +18065,7 @@ describe("removeAssets", () => {
       );
 
       await removeAssets({
+        access: ADMIN_ACCESS,
         booking: mockBooking,
         firstName: "Test",
         lastName: "User",
@@ -16425,6 +18091,7 @@ describe("removeAssets", () => {
       );
 
       await removeAssets({
+        access: ADMIN_ACCESS,
         booking: mockBooking,
         firstName: "Test",
         lastName: "User",
@@ -16449,6 +18116,7 @@ describe("removeAssets", () => {
       });
 
       await removeAssets({
+        access: ADMIN_ACCESS,
         booking: mockBooking,
         firstName: "Test",
         lastName: "User",
@@ -16522,6 +18190,7 @@ describe("removeAssets", () => {
       mockReconciliationCounts({ "asset-1": 1 }, { "asset-1": 0 });
 
       await removeAssets({
+        access: ADMIN_ACCESS,
         booking: mockBooking,
         firstName: "Test",
         lastName: "User",
@@ -16562,6 +18231,7 @@ describe("removeAssets", () => {
       mockReconciliationCounts({ "asset-1": 0 }, { "asset-1": 1 });
 
       await removeAssets({
+        access: ADMIN_ACCESS,
         booking: mockBooking,
         firstName: "Test",
         lastName: "User",
@@ -16597,6 +18267,7 @@ describe("removeAssets", () => {
       mockReconciliationCounts({ "asset-1": 0 }, { "asset-1": 0 });
 
       await removeAssets({
+        access: ADMIN_ACCESS,
         booking: mockBooking,
         firstName: "Test",
         lastName: "User",
@@ -16785,6 +18456,8 @@ describe("getOngoingBookingForAsset", () => {
     id: true,
     name: true,
     custodianUserId: true,
+    status: true,
+    creatorId: true,
     custodianTeamMember: { select: { userId: true } },
   };
 
@@ -17304,6 +18977,60 @@ describe("isBookingFullyCheckedIn", () => {
     const result = await isBookingFullyCheckedIn(db, "booking-1");
 
     expect(result).toBe(true);
+  });
+
+  it.each([
+    ["standalone", null, "AUTO"],
+    ["kit", "ak-1", "KIT"],
+  ])(
+    "completes once the units a raised %s slice sent are back, leaving its pending units",
+    async (_, assetKitId, sourceAllocation) => {
+      // Booked 5, all 5 sent with the Check out button, raised to 8 while out
+      // (3 pending, never sent), then the 5 returned.
+      (
+        db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+      ).mockResolvedValueOnce([
+        {
+          id: "ba-pens",
+          assetId: "asset-pens",
+          quantity: 8,
+          assetKitId,
+          checkedOutAt: new Date("2026-12-01T10:00:00.000Z"),
+          checkedInAt: null,
+          checkedOutQuantity: 5,
+          sourceAllocation,
+          asset: { id: "asset-pens", type: AssetType.QUANTITY_TRACKED },
+        },
+      ]);
+      (
+        db.consumptionLog.aggregate as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue({ _sum: { quantity: 5 } });
+
+      expect(await isBookingFullyCheckedIn(db, "booking-1")).toBe(true);
+    }
+  );
+
+  it("keeps a LEGACY slice sent all at once open until its whole quantity is back", async () => {
+    (
+      db.bookingAsset.findMany as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([
+      {
+        id: "ba-pens",
+        assetId: "asset-pens",
+        quantity: 8,
+        assetKitId: null,
+        checkedOutAt: new Date("2026-12-01T10:00:00.000Z"),
+        checkedInAt: null,
+        checkedOutQuantity: 5,
+        sourceAllocation: "LEGACY",
+        asset: { id: "asset-pens", type: AssetType.QUANTITY_TRACKED },
+      },
+    ]);
+    (
+      db.consumptionLog.aggregate as ReturnType<typeof vitest.fn>
+    ).mockResolvedValue({ _sum: { quantity: 5 } });
+
+    expect(await isBookingFullyCheckedIn(db, "booking-1")).toBe(false);
   });
 
   it("returns false when a slice went out, came back, and went out again", async () => {
@@ -18001,6 +19728,46 @@ function mockCheckinLogged(
   );
 }
 
+/**
+ * Answers the batched slice read a partial check-in takes under its locks
+ * (one booking, the session's pools) with the slices of the booking the test
+ * loaded, so by default nothing joined or left between the two reads. Any
+ * other `bookingAsset.findMany` answers nothing.
+ *
+ * @param args - The `findMany` arguments
+ * @returns The loaded booking's slices of the named assets
+ */
+async function sliceReadUnderLocksFromLoadedBooking(args?: {
+  where?: { bookingId?: unknown; assetId?: { in?: string[] } | string };
+}): Promise<unknown[]> {
+  const assetFilter = args?.where?.assetId;
+  if (
+    typeof args?.where?.bookingId !== "string" ||
+    !assetFilter ||
+    typeof assetFilter !== "object"
+  ) {
+    return [];
+  }
+  // why: read the fixture the test gave the booking load, through the mock's
+  // implementation so the load's own call count is untouched.
+  const load = vitest
+    .mocked(db.booking.findUniqueOrThrow)
+    .getMockImplementation() as
+    | (() => Promise<{ bookingAssets?: Array<{ assetId: string }> } | null>)
+    | undefined;
+  if (!load) {
+    throw new Error(
+      "Load the booking with findUniqueOrThrow.mockResolvedValue (not ...Once): " +
+        "the slice read under the locks answers from that fixture."
+    );
+  }
+  const booking = await load();
+  const assetIds = assetFilter.in ?? [];
+  return (booking?.bookingAssets ?? []).filter((slice) =>
+    assetIds.includes(slice.assetId)
+  );
+}
+
 describe("partialCheckinBooking — qty-tracked dispositions", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
@@ -18008,9 +19775,12 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
     // implementations. Tests in this block mutate several shared mocks
     // (bookingAsset.findMany, consumptionLog.aggregate, etc.) — reset
     // them to their original "empty" defaults so ordering doesn't leak.
+    // why: the check-in reads its assets' slices again under the locks; by
+    // default they are the ones the booking was loaded with (nothing joined
+    // or left in between). Every other slice read answers nothing.
     (db.bookingAsset.findMany as ReturnType<typeof vitest.fn>)
       .mockReset()
-      .mockResolvedValue([]);
+      .mockImplementation(sliceReadUnderLocksFromLoadedBooking);
     (db.bookingAsset.findUnique as ReturnType<typeof vitest.fn>)
       .mockReset()
       .mockResolvedValue(null);
@@ -18152,19 +19922,13 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
         }) => {
           const assetFilter = args.where?.assetId;
           // The batched check-in read names one booking and asks for several
-          // assets at once; it needs each slice's id and asset back.
+          // assets at once: it answers the loaded booking's own slices.
           if (
             assetFilter &&
             typeof assetFilter === "object" &&
             typeof args.where?.bookingId === "string"
           ) {
-            return Promise.resolve(
-              (assetFilter.in ?? []).map((assetId) => ({
-                id: `ba-${assetId}`,
-                assetId,
-                quantity: 10,
-              }))
-            );
+            return sliceReadUnderLocksFromLoadedBooking(args);
           }
           if (assetFilter) {
             return Promise.resolve([{ quantity: 10 }]);
@@ -18212,7 +19976,7 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
     // why: two sessions on different bookings that share pools would deadlock
     // if each locked them in its own payload order. Every booking flow locks
     // in sorted id order, so this one must too, whatever order the phone sends.
-    expect.assertions(2);
+    expect.assertions(3);
 
     setupQtyMocks();
     const booking = makeQtyBooking();
@@ -18235,15 +19999,22 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
       ],
     });
 
-    const lockedIds = (
-      quantityLock.lockAssetForQuantityUpdate as ReturnType<typeof vitest.fn>
-    ).mock.calls.map(([, assetId]) => assetId);
-    expect(lockedIds.slice(0, 2)).toEqual(["asset-alpha", "asset-zeta"]);
-    // No log is written until both locks are held.
+    // One sorted, org-scoped statement takes every asset lock and returns the
+    // rows, after the booking lock (the first raw query).
+    expect(quantityLock.lockAssetRowsForQuantityUpdate).toHaveBeenCalledWith(
+      db,
+      ["asset-alpha", "asset-zeta"],
+      "org-1"
+    );
+    const bulkLockOrder = vitest.mocked(
+      quantityLock.lockAssetRowsForQuantityUpdate
+    ).mock.invocationCallOrder[0];
+    // Held after the booking lock and before any log is written.
     expect(
-      (quantityLock.lockAssetForQuantityUpdate as ReturnType<typeof vitest.fn>)
-        .mock.invocationCallOrder[1]
-    ).toBeLessThan(
+      (db.$queryRaw as unknown as ReturnType<typeof vitest.fn>).mock
+        .invocationCallOrder[0]
+    ).toBeLessThan(bulkLockOrder);
+    expect(bulkLockOrder).toBeLessThan(
       (
         consumptionLogService.createConsumptionLog as ReturnType<
           typeof vitest.fn
@@ -18327,6 +20098,102 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
     );
   });
 
+  /** Asserts the batch wrote nothing: no log, no status, no stamp. */
+  function expectNothingWritten() {
+    expect(consumptionLogService.createConsumptionLog).not.toHaveBeenCalled();
+    expect(db.booking.update).not.toHaveBeenCalled();
+    expect(db.bookingAsset.updateMany).not.toHaveBeenCalled();
+    expect(db.asset.update).not.toHaveBeenCalled();
+  }
+
+  it("refuses when a slice of the pool joined the booking after it was read, writing nothing", async () => {
+    expect.assertions(5);
+
+    setupTwoPensSlices();
+    // why: under the locks the pens hold a third slice, added and sent out
+    // after the booking was read; an untagged return would be spread over
+    // two slices while three are out.
+    mockCheckinSlices([
+      { id: "ba-pens", assetId: mockQtyAssetId, quantity: 10 },
+      { id: "ba-pens-kit", assetId: mockQtyAssetId, quantity: 10 },
+      { id: "ba-pens-late", assetId: mockQtyAssetId, quantity: 4 },
+    ]);
+
+    await expect(
+      partialCheckinBooking({
+        ...baseParams,
+        checkins: [{ assetId: mockQtyAssetId, returned: 5 }],
+      })
+    ).rejects.toMatchObject({
+      status: 400,
+      message:
+        "The booking changed while you were checking it in. Reload it and try again.",
+    });
+    expectNothingWritten();
+  });
+
+  it("checks in when an unrelated asset joined the booking after it was read", async () => {
+    expect.assertions(1);
+
+    setupTwoPensSlices();
+    // why: a slice of another asset joined the booking in between; the pens'
+    // slices are the ones read, and completion is read again under the lock.
+    restoreMockImplementationAfterTest(
+      db.bookingAsset.findFirst
+    ).fn.mockResolvedValue({
+      bookingId: mockQtyBookingId,
+      assetId: "asset-markers",
+    });
+
+    await partialCheckinBooking({
+      ...baseParams,
+      checkins: [{ assetId: mockQtyAssetId, returned: 5 }],
+    });
+
+    expect(consumptionLogService.createConsumptionLog).toHaveBeenCalledWith(
+      expect.objectContaining({ category: "RETURN", quantity: 5 })
+    );
+  });
+
+  it("refuses when a slice it read was removed before the locks, writing nothing", async () => {
+    expect.assertions(5);
+
+    setupTwoPensSlices();
+    // why: under the locks only the standalone slice is left; the kit slice
+    // was removed in between, so an untagged return could be spread onto a
+    // slice that no longer exists.
+    mockCheckinSlices([
+      { id: "ba-pens", assetId: mockQtyAssetId, quantity: 10 },
+    ]);
+
+    await expect(
+      partialCheckinBooking({
+        ...baseParams,
+        checkins: [{ assetId: mockQtyAssetId, returned: 5 }],
+      })
+    ).rejects.toMatchObject({
+      status: 400,
+      message:
+        "The booking changed while you were checking it in. Reload it and try again.",
+    });
+    expectNothingWritten();
+  });
+
+  it("checks in when the slices under the locks are the ones it read", async () => {
+    expect.assertions(1);
+
+    setupTwoPensSlices();
+
+    await partialCheckinBooking({
+      ...baseParams,
+      checkins: [{ assetId: mockQtyAssetId, returned: 5 }],
+    });
+
+    expect(consumptionLogService.createConsumptionLog).toHaveBeenCalledWith(
+      expect.objectContaining({ category: "RETURN", quantity: 5 })
+    );
+  });
+
   /**
    * Two slices of the pens on the one booking, both out: standalone `ba-pens`
    * and kit-driven `ba-pens-kit`. The web scan page can scan one and tick the
@@ -18396,6 +20263,26 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
     expect(partialCheckinEvents()).toEqual([
       [mockQtyAssetId, { method: "selected", surface: "web" }],
     ]);
+  });
+
+  it("reports the units a batch checked in, not just its slices", async () => {
+    expect.assertions(1);
+
+    setupTwoPensSlices();
+
+    const result = await partialCheckinBooking({
+      ...baseParams,
+      checkins: [
+        { assetId: mockQtyAssetId, bookingAssetId: "ba-pens", returned: 5 },
+        { assetId: mockQtyAssetId, bookingAssetId: "ba-pens-kit", returned: 5 },
+      ],
+    });
+
+    // One asset across its two slices, and the 10 units they brought back.
+    expect(result).toMatchObject({
+      checkedInAssetCount: 1,
+      checkedInUnitCount: 10,
+    });
   });
 
   it("says nothing for the asset, and both ways on the activity line, when one slice was ticked and the other scanned", async () => {
@@ -18798,12 +20685,20 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
       // completion gate and the remaining count read every slice by booking.
       (db.bookingAsset.findMany as ReturnType<typeof vitest.fn>)
         .mockReset()
-        .mockImplementation((args: { where: { assetId?: string } }) =>
-          Promise.resolve(
-            args.where?.assetId
-              ? [{ quantity: booking.bookingAssets[0].quantity }]
-              : booking.bookingAssets
-          )
+        .mockImplementation(
+          (args: {
+            where: {
+              bookingId?: unknown;
+              assetId?: string | { in?: string[] };
+            };
+          }) =>
+            typeof args.where?.assetId === "object"
+              ? sliceReadUnderLocksFromLoadedBooking(args)
+              : Promise.resolve(
+                  args.where?.assetId
+                    ? [{ quantity: booking.bookingAssets[0].quantity }]
+                    : booking.bookingAssets
+                )
         );
       // why: the sessions each test's history leaves on record, followed by
       // whatever the check-in under test records.
@@ -19110,7 +21005,11 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
         ],
       })
     ).rejects.toThrow("Only 1 remaining on this booking");
-    expect(vitest.mocked(recordStockChanges)).toHaveBeenCalledTimes(1);
+    // The first slice's 2 were taken before the second was refused.
+    expect(db.asset.update).toHaveBeenCalledWith({
+      where: { id: mockQtyAssetId },
+      data: { quantity: { decrement: 2 } },
+    });
   });
 
   it("starts each disposition of an asset from the pool the one before it left", async () => {
@@ -19524,6 +21423,22 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
         .filter((log) => log.category === "RETURN")
         .map((log) => [log.bookingAssetId, log.quantity]);
 
+    /**
+     * The kit slice as the read under the locks finds it: unchanged since the
+     * booking was loaded. Tests that change the loose slice under the locks
+     * answer with this beside it, as the database would.
+     */
+    const kitSliceUnderLocks: Record<string, unknown> = {
+      id: "ba-kit",
+      assetId: mockQtyAssetId,
+      quantity: 6,
+      checkedOutQuantity: 6,
+      checkedOutAt: new Date("2026-01-01T10:00:00.000Z"),
+      checkedInAt: null,
+      sourceLocationId: "loc-kit-shelf",
+      sourceKitId: "kit-1",
+    };
+
     it("tags each RETURN with the slice it is split onto, loose slice first", async () => {
       arrangeLooseAndKitSlices();
 
@@ -19763,12 +21678,14 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
             ? Promise.resolve([
                 {
                   id: "ba-loose",
+                  assetId: mockQtyAssetId,
                   quantity: 8,
                   checkedOutQuantity: 8,
                   checkedOutAt: new Date("2026-01-05T09:00:00.000Z"),
                   sourceLocationId: "loc-studio",
                   sourceKitId: null,
                 },
+                kitSliceUnderLocks,
               ])
             : genericRows?.(args)
       );
@@ -19798,6 +21715,7 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
         | undefined;
       const looseNow: Record<string, unknown> = {
         id: "ba-loose",
+        assetId: mockQtyAssetId,
         quantity: 4,
         checkedOutQuantity: 4,
         checkedOutAt: new Date("2026-01-07T09:00:00.000Z"),
@@ -19813,8 +21731,13 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
         (args: { select?: Record<string, boolean> }) =>
           args.select?.sourceLocationId
             ? Promise.resolve([
-                Object.fromEntries(
-                  Object.keys(args.select).map((key) => [key, looseNow[key]])
+                ...[looseNow, kitSliceUnderLocks].map((slice) =>
+                  Object.fromEntries(
+                    Object.keys(args.select ?? {}).map((key) => [
+                      key,
+                      slice[key],
+                    ])
+                  )
                 ),
               ])
             : genericRows?.(args)
@@ -19950,6 +21873,7 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
             ? Promise.resolve([
                 {
                   id: "ba-loose",
+                  assetId: mockQtyAssetId,
                   quantity: 4,
                   checkedOutQuantity: 4,
                   checkedOutAt: new Date("2026-01-07T09:00:00.000Z"),
@@ -19957,6 +21881,7 @@ describe("partialCheckinBooking — qty-tracked dispositions", () => {
                   sourceLocationId: "loc-store",
                   sourceKitId: null,
                 },
+                kitSliceUnderLocks,
               ])
             : genericRows?.(args)
       );
@@ -20636,6 +22561,345 @@ describe("checkinBooking — qty-tracked auto-default", () => {
     );
   });
 
+  it("counts only the units that left when a bare check-in hands over to the full check-in", async () => {
+    expect.assertions(2);
+
+    // 10 pens booked, 3 sent out. Selecting the pens closes the booking
+    // through the full check-in, which returns the 3 that left and no more.
+    setupCheckinMocks(ConsumptionType.TWO_WAY);
+    const booking = makeBooking(ConsumptionType.TWO_WAY);
+    const partlySent = {
+      ...booking,
+      bookingAssets: booking.bookingAssets.map((slice) => ({
+        ...slice,
+        checkedOutQuantity: 3,
+      })),
+    };
+    // why: the booking the check-in reads holds the pens with 3 of 10 sent.
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue(partlySent);
+    // why: the batched check-in read takes the slices as they left.
+    mockCheckinSlices(partlySent.bookingAssets);
+    // why: the asset-type read that sorts the batch into pools and items.
+    // The module default echoes ids for the org guard; later tests need it.
+    const echoAssets = (
+      db.asset.findMany as ReturnType<typeof vitest.fn>
+    ).getMockImplementation();
+    onTestFinished(() => {
+      (db.asset.findMany as ReturnType<typeof vitest.fn>).mockImplementation(
+        echoAssets!
+      );
+    });
+    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([
+      {
+        id: mockQtyAssetId,
+        title: "Pens",
+        type: AssetType.QUANTITY_TRACKED,
+        status: AssetStatus.CHECKED_OUT,
+      },
+    ]);
+
+    const result = await partialCheckinBooking({
+      ...baseParams,
+      assetIds: [mockQtyAssetId],
+    });
+
+    expect(consumptionLogService.createConsumptionLog).toHaveBeenCalledWith(
+      expect.objectContaining({ category: "RETURN", quantity: 3 })
+    );
+    expect(result).toMatchObject({
+      isComplete: true,
+      checkedInAssetCount: 1,
+      checkedInUnitCount: 3,
+    });
+  });
+
+  /**
+   * 10 pens booked and sent, and a camera, both still out. A batch naming
+   * both closes the booking through the full check-in.
+   *
+   * @returns The booking the check-in reads
+   */
+  function setupCameraAndPens() {
+    setupCheckinMocks(ConsumptionType.TWO_WAY);
+    const booking = makeBooking(ConsumptionType.TWO_WAY);
+    const withCamera = {
+      ...booking,
+      bookingAssets: [
+        ...booking.bookingAssets,
+        {
+          id: "ba-camera",
+          checkedOutAt: new Date("2026-01-01T10:00:00.000Z"),
+          checkedInAt: null,
+          assetId: "asset-camera",
+          assetKitId: null,
+          quantity: 1,
+          asset: {
+            id: "asset-camera",
+            type: AssetType.INDIVIDUAL,
+            consumptionType: null,
+            title: "Camera",
+            assetKits: [],
+            status: AssetStatus.CHECKED_OUT,
+            bookingAssets: [
+              {
+                booking: { id: mockBookingId, status: BookingStatus.ONGOING },
+              },
+            ],
+          },
+        },
+      ],
+    };
+    // why: the booking the check-in reads holds a camera beside the pens.
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue(withCamera);
+    // why: the batched check-in read takes the slices as they left.
+    mockCheckinSlices(withCamera.bookingAssets);
+    // why: the asset-type read that sorts the batch into pools and items.
+    // The module default echoes ids for the org guard; later tests need it.
+    const echoAssets = (
+      db.asset.findMany as ReturnType<typeof vitest.fn>
+    ).getMockImplementation();
+    onTestFinished(() => {
+      (db.asset.findMany as ReturnType<typeof vitest.fn>).mockImplementation(
+        echoAssets!
+      );
+    });
+    (db.asset.findMany as ReturnType<typeof vitest.fn>).mockResolvedValue([
+      {
+        id: mockQtyAssetId,
+        title: "Pens",
+        type: AssetType.QUANTITY_TRACKED,
+        status: AssetStatus.CHECKED_OUT,
+      },
+      {
+        id: "asset-camera",
+        title: "Camera",
+        type: AssetType.INDIVIDUAL,
+        status: AssetStatus.CHECKED_OUT,
+      },
+    ]);
+    return withCamera;
+  }
+
+  /**
+   * Makes the completion check read the pens as still out after this batch:
+   * their slice left with the booking and no units are logged back on it.
+   */
+  function keepPensOutAfterTheBatch() {
+    const findMany = db.bookingAsset.findMany as ReturnType<typeof vitest.fn>;
+    const previous = findMany.getMockImplementation() as
+      | ((args: unknown) => Promise<unknown>)
+      | undefined;
+    // why: the completion check reads every slice of the booking by
+    // `bookingId` alone; the other reads keep the answers they had. The branch
+    // below mirrors the `outstandingBookingAssets` read in
+    // `partialCheckinBooking` (`where: { bookingId: id }`, no other filter).
+    // Keep the two in step: a filter added there needs matching here, or this
+    // answer is never served and the batch reads as completing the booking.
+    findMany.mockImplementation(
+      (args: { where?: { bookingId?: unknown; assetId?: unknown } }) => {
+        if (
+          typeof args?.where?.bookingId === "string" &&
+          args.where.assetId === undefined
+        ) {
+          return Promise.resolve([
+            {
+              id: "ba-pens-standalone",
+              assetId: mockQtyAssetId,
+              quantity: 10,
+              assetKitId: null,
+              checkedOutAt: new Date("2026-01-01T10:00:00.000Z"),
+              checkedInAt: null,
+              checkedOutQuantity: 10,
+              asset: { id: mockQtyAssetId, type: AssetType.QUANTITY_TRACKED },
+            },
+          ]);
+        }
+        return previous ? previous(args) : Promise.resolve([]);
+      }
+    );
+  }
+
+  it("counts the camera and the pens the full check-in brought back when a bare check-in hands over", async () => {
+    expect.assertions(1);
+
+    setupCameraAndPens();
+
+    // The camera is named twice, once by its slice and once without one.
+    const result = await partialCheckinBooking({
+      ...baseParams,
+      checkins: [
+        { assetId: "asset-camera", bookingAssetId: "ba-camera" },
+        { assetId: "asset-camera" },
+      ],
+      assetIds: [mockQtyAssetId],
+    });
+
+    // One camera and 10 pens came back: two assets, the camera once.
+    expect(result).toMatchObject({
+      isComplete: true,
+      checkedInAssetCount: 2,
+      checkedInUnitCount: 11,
+    });
+  });
+
+  it("leaves out of both counts a named item that another live booking still holds when a bare check-in hands over", async () => {
+    expect.assertions(1);
+
+    // The camera is also out on another ongoing booking, so the full
+    // check-in leaves it alone and brings back only the pens.
+    const withCamera = setupCameraAndPens();
+    const heldElsewhere = {
+      ...withCamera,
+      bookingAssets: withCamera.bookingAssets.map((slice) =>
+        slice.assetId === "asset-camera"
+          ? {
+              ...slice,
+              asset: {
+                ...slice.asset,
+                bookingAssets: [
+                  ...slice.asset.bookingAssets,
+                  {
+                    booking: {
+                      id: "booking-other",
+                      status: BookingStatus.ONGOING,
+                    },
+                  },
+                ],
+              },
+            }
+          : slice
+      ),
+    };
+    // why: the booking the check-in reads, with the camera held elsewhere.
+    //@ts-expect-error missing vitest type
+    db.booking.findUniqueOrThrow.mockResolvedValue(heldElsewhere);
+
+    const result = await partialCheckinBooking({
+      ...baseParams,
+      assetIds: ["asset-camera", mockQtyAssetId],
+    });
+
+    expect(result).toMatchObject({
+      isComplete: true,
+      checkedInAssetCount: 1,
+      checkedInUnitCount: 10,
+    });
+  });
+
+  it("counts an item and the pool units of a batch that leaves pens outstanding", async () => {
+    expect.assertions(1);
+
+    setupCameraAndPens();
+    keepPensOutAfterTheBatch();
+
+    // The camera and 5 of the 10 pens come back; 5 pens are still out.
+    const result = await partialCheckinBooking({
+      ...baseParams,
+      checkins: [
+        { assetId: "asset-camera", bookingAssetId: "ba-camera" },
+        {
+          assetId: mockQtyAssetId,
+          bookingAssetId: "ba-pens-standalone",
+          returned: 5,
+        },
+      ],
+    });
+
+    expect(result).toMatchObject({
+      isComplete: false,
+      checkedInAssetCount: 2,
+      checkedInUnitCount: 6,
+    });
+  });
+
+  describe("checkinAssets: the messages name what the service checked in", () => {
+    /** The action's request; only its headers are read, for client hints. */
+    const request = new Request("https://example.com/bookings/booking-c1");
+    const authSession = {
+      userId: "user-1",
+      email: "zz-test@example.com",
+      accessToken: "test-access-token",
+      refreshToken: "test-refresh-token",
+      expiresIn: 3600,
+      expiresAt: 0,
+    };
+
+    /**
+     * Submits the check-in form with the given fields and reads the toast the
+     * action sent and the message it returned.
+     */
+    async function submit(fields: Record<string, string>) {
+      const formData = new FormData();
+      for (const [key, value] of Object.entries(fields)) {
+        formData.append(key, value);
+      }
+      formData.append("returnJson", "true");
+
+      const response = await checkinAssets({
+        formData,
+        request,
+        bookingId: mockBookingId,
+        organizationId: "org-1",
+        userId: "user-1",
+        authSession,
+        provenance: { surface: "web", method: "selected" },
+      });
+
+      const toast = (sendNotification as ReturnType<typeof vitest.fn>).mock
+        .calls[0]?.[0] as { message: string } | undefined;
+      return {
+        toast: toast?.message,
+        returned: (response as { message?: string }).message,
+      };
+    }
+
+    it("counts assets and units when the batch completes the booking", async () => {
+      expect.assertions(2);
+
+      setupCameraAndPens();
+
+      // The form lists the camera twice and the pens once; the service
+      // brings back one camera and 10 pens.
+      const { toast, returned } = await submit({
+        checkins: JSON.stringify([
+          { assetId: "asset-camera", bookingAssetId: "ba-camera" },
+          { assetId: "asset-camera" },
+        ]),
+        "assetIds[0]": mockQtyAssetId,
+      });
+
+      expect(toast).toBe(
+        "Successfully checked in 2 assets (11 units) and completed the booking."
+      );
+      expect(returned).toBe("Successfully checked in 2 assets (11 units)");
+    });
+
+    it("counts assets and units when the batch leaves something out", async () => {
+      expect.assertions(2);
+
+      setupCameraAndPens();
+      keepPensOutAfterTheBatch();
+
+      const { toast, returned } = await submit({
+        checkins: JSON.stringify([
+          { assetId: "asset-camera", bookingAssetId: "ba-camera" },
+          {
+            assetId: mockQtyAssetId,
+            bookingAssetId: "ba-pens-standalone",
+            returned: 5,
+          },
+        ]),
+      });
+
+      expect(toast).toBe(
+        "Successfully checked in 2 assets (6 units) from booking."
+      );
+      expect(returned).toBe("Successfully checked in 2 assets (6 units)");
+    });
+  });
+
   it("logs and uses up nothing for quantity lines that never left", async () => {
     // why: a booking is often checked out by scanning only some of its items
     // and then closed with the big Check-in button. Only the line that went
@@ -20982,7 +23246,7 @@ describe("checkinBooking — qty-tracked auto-default", () => {
       consumptionLogService.createConsumptionLog as ReturnType<typeof vitest.fn>
     ).mock.calls.map((c) => c[0]);
 
-    // Exactly two RETURN logs — one per slice.
+    // Exactly two RETURN logs: one per slice.
     const returnLogs = logCalls.filter((l) => l.category === "RETURN");
     expect(returnLogs).toHaveLength(2);
 
@@ -21007,6 +23271,240 @@ describe("checkinBooking — qty-tracked auto-default", () => {
 
     // None of the logs are NULL-tagged (the bug).
     expect(returnLogs.every((l) => l.bookingAssetId != null)).toBe(true);
+  });
+
+  it("returns what a converted slice's rows have out, to the location they left from", async () => {
+    expect.assertions(3);
+
+    setupCheckinMocks(ConsumptionType.TWO_WAY);
+    // why: the group is converted; 6 of the 10 booked units are out from
+    // Demo Warehouse, so the auto-default returns 6, not the booked 10.
+    const settlement = convertedSettlement(
+      mockQtyAssetId,
+      [
+        settlementSlice("ba-pens-standalone", null, [
+          { kind: "LOCATION", locationId: "loc-a", quantity: 10, out: 6 },
+        ]),
+      ],
+      mockBookingId
+    );
+    vitest
+      .mocked(bookingSources.openSettlement)
+      .mockResolvedValueOnce(settlement);
+
+    await checkinBooking(baseParams);
+
+    expect(consumptionLogService.createConsumptionLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        category: "RETURN",
+        quantity: 6,
+        bookingAssetId: "ba-pens-standalone",
+        locationId: "loc-a",
+      })
+    );
+    expect(bookingSources.openSettlement).toHaveBeenCalledWith(
+      db,
+      expect.objectContaining({
+        organizationId: "org-1",
+        bookingId: mockBookingId,
+        assetIds: [mockQtyAssetId],
+        // The check-in already holds the sorted asset lock.
+        assetsLocked: true,
+      })
+    );
+    // Lock, open, log, commit, then the booking write.
+    const order = (fn: unknown) =>
+      (fn as ReturnType<typeof vitest.fn>).mock.invocationCallOrder[0] ?? -1;
+    const calls = [
+      order(quantityLock.lockEveryAssetForQuantityUpdate),
+      order(bookingSources.openSettlement),
+      order(consumptionLogService.createConsumptionLog),
+      order(bookingSources.commitSettlement),
+      order(db.booking.update),
+    ];
+    expect(calls.every((c) => c > 0) && calls).toEqual(
+      [...calls].sort((a, b) => a - b)
+    );
+  });
+
+  it("with sources out of play, asks once and takes no source lock or read", async () => {
+    setupCheckinMocks(ConsumptionType.TWO_WAY);
+    // Adoption off and no converted group on the booking.
+    vitest
+      .mocked(bookingSources.bookingSourcesInPlay)
+      .mockResolvedValueOnce(false);
+
+    await checkinBooking(baseParams);
+
+    expect(bookingSources.bookingSourcesInPlay).toHaveBeenCalledTimes(1);
+    // The per-slice locks in the loop are the only asset locks, as on a
+    // booking without sources.
+    expect(quantityLock.lockEveryAssetForQuantityUpdate).not.toHaveBeenCalled();
+    // The facade is told the answer, so it sends no probe of its own.
+    expect(bookingSources.openSettlement).toHaveBeenCalledWith(
+      db,
+      expect.objectContaining({ sourcesInPlay: false })
+    );
+  });
+
+  it("charges units a converted slice used up to the location they left from", async () => {
+    expect.assertions(2);
+
+    setupCheckinMocks(ConsumptionType.ONE_WAY);
+    vitest
+      .mocked(bookingSources.openSettlement)
+      .mockResolvedValueOnce(
+        convertedSettlement(
+          mockQtyAssetId,
+          [
+            settlementSlice("ba-pens-standalone", null, [
+              { kind: "LOCATION", locationId: "loc-a", quantity: 10, out: 6 },
+            ]),
+          ],
+          mockBookingId
+        )
+      );
+
+    await checkinBooking(baseParams);
+
+    expect(recordedStockEvents()).toContainEqual(
+      expect.objectContaining({
+        category: "CONSUME",
+        change: -6,
+        locationId: "loc-a",
+        bookingAssetId: "ba-pens-standalone",
+      })
+    );
+    expect(db.asset.update).toHaveBeenCalledWith({
+      where: { id: mockQtyAssetId },
+      data: { quantity: { decrement: 6 } },
+    });
+  });
+
+  it("refuses a converted slice the read before the locks did not see, settling and writing nothing", async () => {
+    expect.assertions(5);
+
+    setupCheckinMocks(ConsumptionType.TWO_WAY);
+    // why: the booking read before the locks holds only the standalone
+    // slice. By the time the settlement opens under the locks, a kit slice
+    // of the same converted group has joined with 4 units out from another
+    // location; its events and kit release would be missing, so it refuses.
+    vitest
+      .mocked(bookingSources.openSettlement)
+      .mockResolvedValueOnce(
+        convertedSettlement(
+          mockQtyAssetId,
+          [
+            settlementSlice("ba-pens-standalone", null, [
+              { kind: "LOCATION", locationId: "loc-a", quantity: 10, out: 6 },
+            ]),
+            settlementSlice("ba-pens-late-kit", "ak-pens-late", [
+              { kind: "LOCATION", locationId: "loc-b", quantity: 4, out: 4 },
+            ]),
+          ],
+          mockBookingId
+        )
+      );
+
+    await expect(checkinBooking(baseParams)).rejects.toMatchObject({
+      status: 400,
+      message:
+        "The booking changed while you were checking it in. Reload it and try again.",
+    });
+    expect(consumptionLogService.createConsumptionLog).not.toHaveBeenCalled();
+    expect(bookingSources.commitSettlement).not.toHaveBeenCalled();
+    expect(db.booking.update).not.toHaveBeenCalled();
+    expect(db.bookingAsset.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("refuses when a check-out sent out a pool the read before the locks did not see, completing nothing", async () => {
+    expect.assertions(3);
+
+    setupCheckinMocks(ConsumptionType.TWO_WAY);
+    // why: the probe under the booking lock finds a slice of another pool,
+    // added and dispatched after the booking was read. The booking-wide
+    // "slice added since the read" guard refuses it before any write.
+    restoreMockImplementationAfterTest(
+      db.bookingAsset.findFirst
+    ).fn.mockResolvedValue({
+      id: "ba-markers-late",
+      bookingId: mockBookingId,
+      assetId: "asset-markers",
+    });
+
+    await expect(checkinBooking(baseParams)).rejects.toMatchObject({
+      status: 400,
+      message:
+        "A booking changed while this was being saved. Please refresh the page and try again.",
+    });
+    expect(db.booking.update).not.toHaveBeenCalled();
+    expect(consumptionLogService.createConsumptionLog).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["came back", { checkedInAt: new Date("2026-01-02T10:00:00.000Z") }],
+    ["has a different count out", { checkedOutQuantity: 4 }],
+  ])(
+    "refuses when a slice it read %s by the time the booking lock is held, writing nothing",
+    async (_label, change) => {
+      expect.assertions(6);
+
+      setupCheckinMocks(ConsumptionType.TWO_WAY);
+      // why: the slice read under the booking lock differs from the read
+      // before it: a scan session committed in between. Every other slice
+      // read keeps the suite's answers.
+      const { fn, prior } = restoreMockImplementationAfterTest(
+        db.bookingAsset.findMany
+      );
+      fn.mockImplementation(((args?: {
+        where?: { id?: { in?: string[] } };
+        select?: { checkedOutQuantity?: boolean };
+      }) =>
+        args?.select?.checkedOutQuantity && args.where?.id?.in
+          ? Promise.resolve([
+              {
+                id: "ba-pens-standalone",
+                checkedOutAt: new Date("2026-01-01T10:00:00.000Z"),
+                checkedInAt: null,
+                checkedOutQuantity: 0,
+                ...change,
+              },
+            ])
+          : prior
+          ? (prior as (input: unknown) => unknown)(args)
+          : Promise.resolve([])) as never);
+
+      await expect(checkinBooking(baseParams)).rejects.toMatchObject({
+        status: 400,
+        message:
+          "The booking changed while you were checking it in. Reload it and try again.",
+      });
+      expect(bookingSources.openSettlement).not.toHaveBeenCalled();
+      expect(consumptionLogService.createConsumptionLog).not.toHaveBeenCalled();
+      expect(db.booking.update).not.toHaveBeenCalled();
+      expect(db.bookingAsset.updateMany).not.toHaveBeenCalled();
+      expect(db.asset.update).not.toHaveBeenCalled();
+    }
+  );
+
+  it("stamps only the slices it read and reconciled as checked in", async () => {
+    expect.assertions(2);
+
+    setupCheckinMocks(ConsumptionType.TWO_WAY);
+
+    await checkinBooking(baseParams);
+
+    const stamps = vitest
+      .mocked(db.bookingAsset.updateMany)
+      .mock.calls.map(([args]) => args)
+      .filter((args) => args?.data?.checkedInAt instanceof Date);
+    expect(stamps).toHaveLength(1);
+    expect(stamps[0]?.where).toEqual({
+      bookingId: mockBookingId,
+      id: { in: ["ba-pens-standalone"] },
+      checkedOutAt: { not: null },
+      checkedInAt: null,
+    });
   });
 });
 
@@ -21099,13 +23597,14 @@ describe("bulkArchiveBookings", () => {
       access: accessFor([OrganizationRoles.OWNER]),
     });
 
-    expect(db.booking.updateMany).toHaveBeenCalledWith({
+    expect(db.booking.updateManyAndReturn).toHaveBeenCalledWith({
       where: {
         id: { in: ["b1", "b2"] },
         organizationId: "org-1",
         status: BookingStatus.COMPLETE,
       },
       data: { status: BookingStatus.ARCHIVED },
+      select: { id: true },
     });
     // The fix removed the interactive transaction entirely for this path.
     expect(db.$transaction).not.toHaveBeenCalled();
@@ -21150,9 +23649,10 @@ describe("bulkArchiveBookings", () => {
         userId: "user-1",
         access: accessFor([OrganizationRoles.OWNER]),
       })
-    ).resolves.toBeUndefined();
+      // Already archived counts as neither archived now nor skipped.
+    ).resolves.toEqual({ archivedCount: 0, skippedCount: 0 });
 
-    expect(db.booking.updateMany).not.toHaveBeenCalled();
+    expect(db.booking.updateManyAndReturn).not.toHaveBeenCalled();
     expect(bookingNoteService.createSystemBookingNote).not.toHaveBeenCalled();
   });
 
@@ -21173,9 +23673,6 @@ describe("bulkArchiveBookings", () => {
         activeSchedulerReference: null,
       },
     ]);
-    // why: the guarded write flips the one COMPLETE row.
-    //@ts-expect-error mock setup
-    db.booking.updateMany.mockResolvedValue({ count: 1 });
 
     await bulkArchiveBookings({
       bookingIds: ["b-archived", "b-complete"],
@@ -21184,7 +23681,7 @@ describe("bulkArchiveBookings", () => {
       access: accessFor([OrganizationRoles.OWNER]),
     });
 
-    expect(db.booking.updateMany).toHaveBeenCalledWith(
+    expect(db.booking.updateManyAndReturn).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({ id: { in: ["b-complete"] } }),
       })
@@ -21258,7 +23755,7 @@ describe("bulkArchiveBookings", () => {
       access: accessFor([OrganizationRoles.OWNER]),
     });
 
-    expect(db.booking.updateMany).toHaveBeenCalledWith({
+    expect(db.booking.updateManyAndReturn).toHaveBeenCalledWith({
       where: {
         id: { in: ["r1"] },
         organizationId: "org-1",
@@ -21268,6 +23765,7 @@ describe("bulkArchiveBookings", () => {
         status: BookingStatus.ARCHIVED,
         archivedWithoutCheckin: true,
       },
+      select: { id: true },
     });
   });
 
@@ -21292,7 +23790,7 @@ describe("bulkArchiveBookings", () => {
         access: accessFor([OrganizationRoles.OWNER]),
       })
     ).rejects.toThrow(ShelfError);
-    expect(db.booking.updateMany).not.toHaveBeenCalled();
+    expect(db.booking.updateManyAndReturn).not.toHaveBeenCalled();
   });
 
   it("rejects OVERDUE bookings even when past their end date (assets still checked out)", async () => {
@@ -21346,16 +23844,17 @@ describe("bulkArchiveBookings", () => {
     });
 
     // COMPLETE rows archive without the flag…
-    expect(db.booking.updateMany).toHaveBeenCalledWith({
+    expect(db.booking.updateManyAndReturn).toHaveBeenCalledWith({
       where: {
         id: { in: ["c1"] },
         organizationId: "org-1",
         status: BookingStatus.COMPLETE,
       },
       data: { status: BookingStatus.ARCHIVED },
+      select: { id: true },
     });
     // …RESERVED rows archive WITH the never-returned flag.
-    expect(db.booking.updateMany).toHaveBeenCalledWith({
+    expect(db.booking.updateManyAndReturn).toHaveBeenCalledWith({
       where: {
         id: { in: ["r1"] },
         organizationId: "org-1",
@@ -21365,6 +23864,7 @@ describe("bulkArchiveBookings", () => {
         status: BookingStatus.ARCHIVED,
         archivedWithoutCheckin: true,
       },
+      select: { id: true },
     });
   });
 
@@ -21414,8 +23914,39 @@ describe("bulkArchiveBookings", () => {
   // RESERVED booking checked out mid-batch). The follow-up events + notes must
   // reflect only the rows actually flipped — never the originally-fetched set —
   // or we'd log a booking as archived while it is still ONGOING.
+  it("writes nothing for a booking a concurrent request archived first", async () => {
+    // why: answer the main read with one COMPLETE booking; the guarded write
+    // returns no row because another request archived it in between.
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValueOnce([
+      {
+        id: "b1",
+        status: BookingStatus.COMPLETE,
+        to: new Date("2020-01-01T00:00:00Z"),
+        custodianUserId: null,
+        activeSchedulerReference: null,
+      },
+    ]);
+    (
+      db.booking.updateManyAndReturn as unknown as ReturnType<typeof vitest.fn>
+    ).mockResolvedValueOnce([]);
+
+    const result = await bulkArchiveBookings({
+      bookingIds: ["b1"],
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.OWNER]),
+    });
+
+    expect(result).toEqual({ archivedCount: 0, skippedCount: 1 });
+    expect(bookingNoteService.createSystemBookingNote).not.toHaveBeenCalled();
+    expect(activityEventService.recordEvents).not.toHaveBeenCalledWith(
+      expect.arrayContaining([expect.objectContaining({ bookingId: "b1" })])
+    );
+  });
+
   it("emits events + notes only for bookings the status guard actually archived", async () => {
-    expect.assertions(3);
+    expect.assertions(4);
 
     const findMany = db.booking.findMany as unknown as ReturnType<
       typeof vitest.fn
@@ -21437,24 +23968,23 @@ describe("bulkArchiveBookings", () => {
           custodianUserId: null,
           activeSchedulerReference: null,
         },
-      ])
-      // reconcile read: only b1 ended up ARCHIVED — r1 was checked out and its
-      // RESERVED-guarded updateMany matched no row.
-      .mockResolvedValueOnce([{ id: "b1" }]);
+      ]);
 
-    const updateMany = db.booking.updateMany as unknown as ReturnType<
-      typeof vitest.fn
-    >;
-    updateMany
-      .mockResolvedValueOnce({ count: 1 }) // completeIds → b1 archived
-      .mockResolvedValueOnce({ count: 0 }); // reservedIds → r1 skipped
+    const updateManyAndReturn = db.booking
+      .updateManyAndReturn as unknown as ReturnType<typeof vitest.fn>;
+    updateManyAndReturn
+      .mockResolvedValueOnce([{ id: "b1" }]) // completeIds: b1 archived
+      .mockResolvedValueOnce([]); // reservedIds: r1 skipped (checked out)
 
-    await bulkArchiveBookings({
+    const result = await bulkArchiveBookings({
       bookingIds: ["b1", "r1"],
       organizationId: "org-1",
       userId: "user-1",
       access: accessFor([OrganizationRoles.OWNER]),
     });
+
+    // One archived, one skipped by the guard: the route warns on the skip.
+    expect(result).toEqual({ archivedCount: 1, skippedCount: 1 });
 
     // Exactly one BOOKING_ARCHIVED event, for the archived booking only.
     expect(activityEventService.recordEvents).toHaveBeenCalledWith([
@@ -21471,9 +24001,190 @@ describe("bulkArchiveBookings", () => {
   });
 });
 
+/**
+ * Answers the booking row locks a bulk end takes: the status lock reads
+ * `status` as given, and the write-rule lock (the query naming "creatorId")
+ * reads a row someone else created and holds.
+ *
+ * why: both are raw `SELECT ... FOR UPDATE` statements on the one `$queryRaw`
+ * stub; each case states what the locked rows hold at write time.
+ */
+function lockedBookingsHeldBySomeoneElse(id: string, status: BookingStatus) {
+  vitest.mocked(db.$queryRaw).mockImplementation(((strings: string[]) => {
+    const sql = strings.join("?");
+    if (!sql.includes('FROM "Booking"')) return Promise.resolve([]);
+    return Promise.resolve(
+      sql.includes('"creatorId"')
+        ? [
+            {
+              id,
+              status,
+              creatorId: "someone-else",
+              custodianUserId: "someone-else",
+            },
+          ]
+        : [{ id, status }]
+    );
+  }) as never);
+}
+
+/** A reservation, as a restricted member's scoped bulk read returns it. */
+function heldReservation(id: string) {
+  return {
+    id,
+    name: id,
+    status: BookingStatus.RESERVED,
+    custodianUserId: "user-1",
+    activeSchedulerReference: null,
+    bookingAssets: [],
+    from: new Date("2025-01-01T09:00:00Z"),
+    to: new Date("2025-01-02T17:00:00Z"),
+    organization: { customEmailFooter: null },
+    custodianUser: null,
+    custodianTeamMember: null,
+    _count: { bookingAssets: 0 },
+  };
+}
+
+describe("bulk ends re-ask the write rule on the locked rows", () => {
+  beforeEach(() => {
+    vitest.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vitest.mocked(db.$queryRaw).mockResolvedValue([{ status: "ONGOING" }]);
+  });
+
+  it("bulk cancel refuses a reservation that changed hands since the read", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([heldReservation("bk-1")]);
+    lockedBookingsHeldBySomeoneElse("bk-1", BookingStatus.RESERVED);
+
+    await expect(
+      bulkCancelBookings({
+        bookingIds: ["bk-1"],
+        organizationId: "org-1",
+        userId: "user-1",
+        access: accessFor([OrganizationRoles.SELF_SERVICE]),
+        hints: mockClientHints,
+      })
+    ).rejects.toMatchObject({ status: 403 });
+    expect(db.booking.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("bulk cancel refuses a reservation sent back to draft since the read", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([heldReservation("bk-1")]);
+    vitest
+      .mocked(db.$queryRaw)
+      .mockResolvedValue([{ id: "bk-1", status: BookingStatus.DRAFT }]);
+
+    await expect(
+      bulkCancelBookings({
+        bookingIds: ["bk-1"],
+        organizationId: "org-1",
+        userId: "user-1",
+        access: accessFor([OrganizationRoles.OWNER]),
+        hints: mockClientHints,
+      })
+    ).rejects.toMatchObject({ status: 400 });
+    expect(db.booking.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("bulk delete refuses a booking that changed hands since the read", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([heldReservation("bk-1")]);
+    lockedBookingsHeldBySomeoneElse("bk-1", BookingStatus.RESERVED);
+
+    await expect(
+      bulkDeleteBookings({
+        bookingIds: ["bk-1"],
+        confirmation: "1",
+        organizationId: "org-1",
+        userId: "user-1",
+        access: accessFor([OrganizationRoles.BASE]),
+        hints: mockClientHints,
+      })
+    ).rejects.toMatchObject({ status: 403 });
+    expect(db.booking.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it("bulk archive repeats the ownership scope in each guarded write", async () => {
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([
+      {
+        id: "bk-1",
+        status: BookingStatus.COMPLETE,
+        custodianUserId: "user-1",
+        activeSchedulerReference: null,
+      },
+    ]);
+
+    await bulkArchiveBookings({
+      bookingIds: ["bk-1"],
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.BASE]),
+    });
+
+    expect(db.booking.updateManyAndReturn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          status: BookingStatus.COMPLETE,
+          AND: [
+            {
+              OR: [
+                { custodianUserId: "user-1" },
+                {
+                  creatorId: "user-1",
+                  custodianTeamMember: { userId: "user-1" },
+                },
+              ],
+            },
+          ],
+        }),
+      })
+    );
+  });
+});
+
 describe("bulkCancelBookings", () => {
   beforeEach(() => {
     vitest.clearAllMocks();
+  });
+
+  it("runs its transaction with the bulk booking timeout", async () => {
+    expect.assertions(1);
+
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([
+      {
+        id: "bk-canc-tx",
+        name: "Booking",
+        status: BookingStatus.RESERVED,
+        custodianUserId: null,
+        activeSchedulerReference: null,
+        bookingAssets: [],
+        from: new Date("2025-01-01T09:00:00Z"),
+        to: new Date("2025-01-02T17:00:00Z"),
+        organization: { customEmailFooter: null },
+        custodianUser: null,
+        custodianTeamMember: null,
+        _count: { bookingAssets: 0 },
+      },
+    ]);
+
+    await bulkCancelBookings({
+      bookingIds: ["bk-canc-tx"],
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.OWNER]),
+      hints: mockClientHints,
+    });
+
+    expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      timeout: 15_000,
+    });
   });
 
   it("emits one BOOKING_CANCELLED event per cancelled booking inside the tx", async () => {
@@ -21886,6 +24597,42 @@ describe("bulkDeleteBookings", () => {
     vitest.clearAllMocks();
   });
 
+  it("runs its transaction with the bulk booking timeout", async () => {
+    expect.assertions(1);
+
+    //@ts-expect-error missing vitest type
+    db.booking.findMany.mockResolvedValue([
+      {
+        id: "bk-del-tx",
+        name: "Booking",
+        status: BookingStatus.RESERVED,
+        creatorId: "user-1",
+        custodianUserId: "user-1",
+        activeSchedulerReference: null,
+        bookingAssets: [],
+        from: new Date("2025-01-01T09:00:00Z"),
+        to: new Date("2025-01-02T17:00:00Z"),
+        organization: { customEmailFooter: null },
+        custodianUser: null,
+        custodianTeamMember: null,
+        _count: { bookingAssets: 0 },
+      },
+    ]);
+
+    await bulkDeleteBookings({
+      bookingIds: ["bk-del-tx"],
+      confirmation: "1",
+      organizationId: "org-1",
+      userId: "user-1",
+      access: accessFor([OrganizationRoles.OWNER]),
+      hints: mockClientHints,
+    });
+
+    expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      timeout: 15_000,
+    });
+  });
+
   /**
    * Same rule as the bulk cancel: deleting a booking says nothing about the
    * other commitments on its assets. This path deletes the bookings first, so
@@ -22199,6 +24946,7 @@ describe("booking ends refuse a slice that joined after their read", () => {
 
     await expect(
       cancelBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
@@ -22307,6 +25055,58 @@ describe("addScannedAssetsToBooking", () => {
     expect(db.$transaction).toHaveBeenLastCalledWith(expect.any(Function), {
       timeout: RESERVATION_BATCH_TX_TIMEOUT_MS,
     });
+  });
+
+  it("refuses, before any write, a caller that passes neither access", async () => {
+    await expect(
+      addScannedAssetsToBooking({
+        assetIds: ["asset-1"],
+        kitIds: [],
+        bookingId: "booking-1",
+        organizationId: "org-1",
+        userId: "user-1",
+        access: null,
+      })
+    ).rejects.toMatchObject({
+      message: "Cannot tell whether you may change this booking.",
+      status: 500,
+      shouldBeCaptured: true,
+    });
+    expect(db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("asks the write rule with actorAccess when the add rule is skipped", async () => {
+    // why: the write-rule lock is a raw read; answer it with a reservation
+    // someone else created and holds, so only a restricted actorAccess refuses.
+    (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValue([
+      {
+        status: BookingStatus.RESERVED,
+        creatorId: "someone-else",
+        custodianUserId: "someone-else",
+      },
+    ]);
+
+    try {
+      await expect(
+        addScannedAssetsToBooking({
+          assetIds: ["asset-1"],
+          kitIds: [],
+          bookingId: "booking-1",
+          organizationId: "org-1",
+          userId: "user-1",
+          access: null,
+          actorAccess: accessFor([OrganizationRoles.BASE]),
+        })
+      ).rejects.toMatchObject({
+        status: 403,
+        message:
+          "You can only change bookings you hold, or created and can still see.",
+      });
+    } finally {
+      (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValue([
+        { status: "ONGOING" },
+      ]);
+    }
   });
 
   it.each([
@@ -22506,6 +25306,7 @@ describe("addScannedAssetsToBooking", () => {
           userId: "user-1",
           // The fulfil flow authorizes under the check-out rule.
           access: null,
+          actorAccess: ADMIN_ACCESS,
           atCheckout,
         });
         if (atCheckout) {
@@ -22563,6 +25364,7 @@ describe("addScannedAssetsToBooking", () => {
           organizationId: "org-1",
           userId: "user-1",
           access: null,
+          actorAccess: ADMIN_ACCESS,
           atCheckout: true,
         })
       ).rejects.toThrow(/Approve the request first/);
@@ -23873,13 +26675,24 @@ describe("processBooking — checked-out guard for active bookings", () => {
     ownership: {
       creatorId?: string | null;
       custodianUserId?: string | null;
+      /** The custodian team member's user; defaults to the creator. */
+      custodianTeamMemberUserId?: string | null;
     } = {}
   ) {
+    const creatorId = ownership.creatorId ?? "user-1";
     (db.booking.findFirst as ReturnType<typeof vitest.fn>).mockResolvedValue({
       id: "booking-1",
       status,
-      creatorId: ownership.creatorId ?? "user-1",
+      creatorId,
       custodianUserId: ownership.custodianUserId ?? null,
+      // The booking is held through the team-member link, so a creator who
+      // is also that member still sees it with the workspace see-toggle off.
+      custodianTeamMember: {
+        userId:
+          ownership.custodianTeamMemberUserId === undefined
+            ? creatorId
+            : ownership.custodianTeamMemberUserId,
+      },
       bookingAssets: existingAssetIds.map((assetId) => ({
         assetId,
         assetKitId: null,
@@ -24195,6 +27008,11 @@ describe("booking notes + events — qty-tracked axis", () => {
 
     //@ts-expect-error missing vitest type
     db.booking.findUniqueOrThrow.mockResolvedValue(mockBooking);
+    // why: the row lock decides the status; it reads the draft, which the
+    // quantity-tracked pool guard skips
+    restoreMockImplementationAfterTest(db.$queryRaw).fn.mockImplementation(
+      lockReadsStagedBooking()
+    );
 
     // Two findMany calls inside updateBookingAssets: the org-validation
     // call (`select: { id }`) and the event-meta lookup
@@ -24338,6 +27156,7 @@ describe("booking notes + events — qty-tracked axis", () => {
     );
 
     await removeAssets({
+      access: ADMIN_ACCESS,
       booking: mockBooking,
       firstName: "Test",
       lastName: "User",
@@ -24516,9 +27335,11 @@ describe("cancelBooking — handled validation (SHELF-WEBAPP-222)", () => {
     let thrown: unknown;
     try {
       await cancelBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         organizationId: "org-1",
         hints: { timeZone: "UTC", locale: "en-US" } as never,
+        userId: "user-1",
       });
     } catch (error) {
       thrown = error;
@@ -25324,7 +28145,7 @@ describe("partialCheckinBooking — slice-grained kit release", () => {
   });
 
   it("stamps the returned slice and leaves its sibling out", async () => {
-    expect.assertions(1);
+    expect.assertions(2);
 
     const slices = [
       tapeSlice("ba-kit-a", "kit-a", 6),
@@ -25347,11 +28168,13 @@ describe("partialCheckinBooking — slice-grained kit release", () => {
       })
     );
 
-    const markerCall = vitest
+    const markerCalls = vitest
       .mocked(db.bookingAsset.updateMany)
-      .mock.calls.find(([q]) => "checkedInAt" in (q?.data ?? {}))?.[0];
+      .mock.calls.map(([q]) => q)
+      .filter((q) => q?.data?.checkedInAt instanceof Date);
 
-    expect(markerCall?.where).toEqual(
+    expect(markerCalls).toHaveLength(1);
+    expect(markerCalls[0]?.where).toEqual(
       expect.objectContaining({
         id: { in: ["ba-kit-a"] },
         checkedOutAt: { not: null },
@@ -25809,6 +28632,9 @@ describe("model reservation guard — write paths", () => {
       from: futureFromDate,
       to: futureToDate,
     };
+    // The row lock reads the draft and its window: a draft skips the
+    // quantity-tracked pool guard, so these cases see only the model guard.
+    lockReadsStagedBookingInEachTest();
 
     beforeEach(() => {
       //@ts-expect-error missing vitest type
@@ -25848,8 +28674,8 @@ describe("model reservation guard — write paths", () => {
       expect(guard).toHaveBeenCalledWith(
         expect.objectContaining({
           bookingId: "booking-1",
-          // The status the row lock returned, not the one read before it.
-          bookingStatus: BookingStatus.ONGOING,
+          // The status and window the row lock returned.
+          bookingStatus: BookingStatus.DRAFT,
           organizationId: "org-1",
           from: futureFromDate,
           to: futureToDate,
@@ -26053,6 +28879,7 @@ describe("model reservation guard — write paths", () => {
         organizationId: "org-1",
         userId: "user-1",
         access: null,
+        actorAccess: ADMIN_ACCESS,
         hints: mockClientHints,
       });
       await addScannedAssetsToBooking({
@@ -26061,6 +28888,7 @@ describe("model reservation guard — write paths", () => {
         organizationId: "org-1",
         userId: "user-1",
         access: null,
+        actorAccess: ADMIN_ACCESS,
         seesAllBookings: true,
         hints: mockClientHints,
       });
@@ -26283,6 +29111,7 @@ describe("model reservation guard — write paths", () => {
 
   describe("reserveBooking", () => {
     const reserveParams = {
+      access: ADMIN_ACCESS,
       id: "booking-1",
       name: "Reserved Booking",
       organizationId: "org-1",
@@ -26295,6 +29124,7 @@ describe("model reservation guard — write paths", () => {
       alertsOrgOnReservation: false,
       actorApprovalSetting: "none" as const,
       tags: [],
+      userId: "user-1",
     };
 
     /** A draft holding one standalone unit and one kit-driven unit. */
@@ -26671,6 +29501,7 @@ describe("checkinBooking: units destroyed out of a kit slice leave the kit", () 
       organizationId: "org-1",
       actorUserId: "user-1",
       bookingId: BOOKING_ID,
+      finishingBookingIds: [BOOKING_ID],
       lockedBookingIds: expect.any(Set),
     });
     // The check-in's own booking is among the rows it locked first.
@@ -26855,6 +29686,8 @@ describe("checkinBooking: units destroyed out of a kit slice leave the kit", () 
         assetId: s.assetId,
         quantity: s.quantity,
         assetKitId: s.assetKitId,
+        checkedOutAt: s.checkedOutAt,
+        checkedInAt: s.checkedInAt,
         asset: { status: AssetStatus.CHECKED_OUT },
       }))
     );
@@ -27236,6 +30069,11 @@ describe("partialCheckinBooking: units destroyed out of a kit slice leave the ki
                 assetId: s.assetId,
                 quantity: s.quantity,
                 assetKitId: s.assetKitId,
+                // The markers as read, for the full check-in's re-read under
+                // the lock, which refuses a slice that changed since.
+                checkedOutAt: s.checkedOutAt,
+                checkedInAt: s.checkedInAt,
+                checkedOutQuantity: s.checkedOutQuantity,
                 asset: { status: AssetStatus.CHECKED_OUT },
               }))
           );
@@ -27311,6 +30149,7 @@ describe("partialCheckinBooking: units destroyed out of a kit slice leave the ki
       organizationId: ORG,
       actorUserId: "user-1",
       bookingId: "booking-1",
+      finishingBookingIds: [],
       lockedBookingIds: expect.any(Set),
     });
   });
@@ -27522,6 +30361,813 @@ describe("partialCheckinBooking: units destroyed out of a kit slice leave the ki
         where: expect.objectContaining({ assetId: "asset-pool" }),
       })
     );
+  });
+
+  it("settles an untagged CONSUME of a converted group on its slices standalone first, one tagged log per slice", async () => {
+    expect.assertions(5);
+
+    arrange([
+      poolSlice("ba-loose", null, 2),
+      poolSlice("ba-kit", "kit-a", 5),
+      fillerSlice,
+    ]);
+    // why: a pool large enough that the custody guard lets 6 units go.
+    (
+      quantityLock.lockAssetForQuantityUpdate as ReturnType<typeof vitest.fn>
+    ).mockResolvedValue({
+      id: "asset-pool",
+      title: "Batteries",
+      quantity: 20,
+      type: AssetType.QUANTITY_TRACKED,
+      unitOfMeasure: null,
+      consumptionType: ConsumptionType.ONE_WAY,
+    });
+    // why: the group is converted; its rows say 2 units are out on the loose
+    // slice and 5 on the kit slice.
+    const settlement = convertedSettlement("asset-pool", [
+      settlementSlice("ba-loose", null, [
+        { kind: "UNPLACED", locationId: null, quantity: 2, out: 2 },
+      ]),
+      settlementSlice("ba-kit", "ak-kit-a", [
+        { kind: "KIT", locationId: null, quantity: 5, out: 5 },
+      ]),
+    ]);
+    vitest
+      .mocked(bookingSources.openSettlement)
+      .mockResolvedValueOnce(settlement);
+
+    await partialCheckinBooking(
+      params([{ assetId: "asset-pool", consumed: 6 }])
+    );
+
+    // Standalone first, as the LEGACY spread: the loose slice's 2, then 4 of
+    // the kit slice's 5.
+    expect(removeDestroyedUnitsFromKits).toHaveBeenCalledWith(
+      db,
+      expect.objectContaining({
+        destroyedUnitsByAssetKitId: new Map([["ak-kit-a", 4]]),
+      })
+    );
+    // Each ledger row is tagged with the slice its units were settled on, so
+    // `commitSettlement` shares it on that slice's own rows. Exactly these
+    // two rows: no untagged row and no second row per slice.
+    expect(
+      recordedStockEvents().map((e) => [e.category, e.change, e.bookingAssetId])
+    ).toEqual([
+      ["CONSUME", -2, "ba-loose"],
+      ["CONSUME", -4, "ba-kit"],
+    ]);
+    expect(settlement.planned.map((p) => [p.sliceId, p.units])).toEqual([
+      ["ba-loose", 2],
+      ["ba-kit", 4],
+    ]);
+    expect(bookingSources.commitSettlement).toHaveBeenCalledWith(
+      db,
+      settlement
+    );
+    // Only the loose slice has nothing left out; the kit slice keeps 1 out.
+    expect(slicesStampedCheckedIn()).toEqual(["ba-loose"]);
+  });
+
+  it("finishes a converted slice the read before the locks did not see", async () => {
+    expect.assertions(4);
+
+    arrange([poolSlice("ba-loose", null, 2), fillerSlice]);
+    // why: the late kit slice exists only under the locks; the read of the
+    // settled slices the earlier read did not see finds it with its kit.
+    const lateKitSlice = poolSlice("ba-late-kit", "kit-late", 3);
+    const routed = vitest
+      .mocked(db.bookingAsset.findMany)
+      .getMockImplementation();
+    vitest
+      .mocked(db.bookingAsset.findMany)
+      .mockImplementation(((q?: {
+        where?: { id?: { in?: string[] } };
+        select?: { sourceKitId?: boolean };
+      }) =>
+        q?.select?.sourceKitId && q.where?.id?.in?.includes("ba-late-kit")
+          ? Promise.resolve([lateKitSlice])
+          : routed?.(q as never)) as never);
+    // why: a pool large enough that the custody guard lets 5 units go.
+    (
+      quantityLock.lockAssetForQuantityUpdate as ReturnType<typeof vitest.fn>
+    ).mockResolvedValue({
+      id: "asset-pool",
+      title: "Batteries",
+      quantity: 20,
+      type: AssetType.QUANTITY_TRACKED,
+      unitOfMeasure: null,
+      consumptionType: ConsumptionType.ONE_WAY,
+    });
+    // why: the booking read before the locks holds only the loose slice. The
+    // settlement, read under the locks, also holds a kit slice of the same
+    // converted group with 3 units out, which joined in between.
+    vitest
+      .mocked(bookingSources.openSettlement)
+      .mockResolvedValueOnce(
+        convertedSettlement("asset-pool", [
+          settlementSlice("ba-loose", null, [
+            { kind: "UNPLACED", locationId: null, quantity: 2, out: 2 },
+          ]),
+          settlementSlice("ba-late-kit", "ak-late", [
+            { kind: "KIT", locationId: null, quantity: 3, out: 3 },
+          ]),
+        ])
+      );
+
+    await partialCheckinBooking(
+      params([{ assetId: "asset-pool", consumed: 5 }])
+    );
+
+    // Both slices have nothing left out, the late one included.
+    expect(slicesStampedCheckedIn()).toEqual(["ba-late-kit", "ba-loose"]);
+    // Its used-up units leave its kit.
+    expect(removeDestroyedUnitsFromKits).toHaveBeenCalledWith(
+      db,
+      expect.objectContaining({
+        destroyedUnitsByAssetKitId: new Map([["ak-late", 3]]),
+      })
+    );
+    // One ledger row per slice, standalone first, each tagged with its slice.
+    expect(
+      recordedStockEvents().map((e) => [e.category, e.change, e.bookingAssetId])
+    ).toEqual([
+      ["CONSUME", -2, "ba-loose"],
+      ["CONSUME", -3, "ba-late-kit"],
+    ]);
+    // Finishing the late slice releases its kit.
+    expect(db.kit.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: { in: ["kit-late"] } }),
+      })
+    );
+  });
+
+  it("refuses more units than a converted group has out", async () => {
+    expect.assertions(2);
+
+    arrange([poolSlice("ba-loose", null, 5), fillerSlice]);
+    vitest
+      .mocked(bookingSources.openSettlement)
+      .mockResolvedValueOnce(
+        convertedSettlement("asset-pool", [
+          settlementSlice("ba-loose", null, [
+            { kind: "UNPLACED", locationId: null, quantity: 5, out: 2 },
+          ]),
+        ])
+      );
+
+    await expect(
+      partialCheckinBooking(params([{ assetId: "asset-pool", consumed: 3 }]))
+    ).rejects.toThrow(
+      'Cannot check in 3 units for "Batteries". Only 2 are out on this booking.'
+    );
+    expect(bookingSources.commitSettlement).not.toHaveBeenCalled();
+  });
+
+  it("judges a converted group reconciled from its rows after a re-dispatch", async () => {
+    expect.assertions(3);
+
+    arrange([poolSlice("ba-loose", null, 10), fillerSlice]);
+    // why: all 10 booked units went out and came back once, so the logs
+    // already account for the booked 10 and the log-based remaining is 0.
+    (
+      db.consumptionLog.aggregate as ReturnType<typeof vitest.fn>
+    ).mockResolvedValue({ _sum: { quantity: 10 } });
+    // why: a returnable pool, large enough for the custody guard.
+    (
+      quantityLock.lockAssetForQuantityUpdate as ReturnType<typeof vitest.fn>
+    ).mockResolvedValue({
+      id: "asset-pool",
+      title: "Batteries",
+      quantity: 20,
+      type: AssetType.QUANTITY_TRACKED,
+      unitOfMeasure: null,
+      consumptionType: ConsumptionType.TWO_WAY,
+    });
+    // why: the group is converted; 5 of the released units were dispatched
+    // again, so 5 are out from Demo Warehouse and 5 are released.
+    vitest.mocked(bookingSources.openSettlement).mockResolvedValueOnce(
+      convertedSettlement("asset-pool", [
+        settlementSlice("ba-loose", null, [
+          {
+            kind: "LOCATION",
+            locationId: "loc-a",
+            quantity: 10,
+            out: 5,
+            released: 5,
+            // 10 left on the first trip, all came back, 5 left again.
+            dispatched: 15,
+          },
+        ]),
+      ])
+    );
+
+    await partialCheckinBooking(
+      params([{ assetId: "asset-pool", returned: 5 }])
+    );
+
+    // The rows hold nothing unsettled: the asset is fully reconciled, even
+    // though the logs already counted the booked units once.
+    expect(db.partialBookingCheckin.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ assetIds: ["asset-pool"] }),
+      })
+    );
+    expect(consumptionLogService.createConsumptionLog).toHaveBeenCalledWith(
+      expect.objectContaining({ category: "RETURN", quantity: 5 })
+    );
+    expect(slicesStampedCheckedIn()).toEqual(["ba-loose"]);
+  });
+
+  /**
+   * A pool of 10 placed by hand as Warehouse 8 and Van 2, with a kit's 2 units
+   * at Van. The hand placements claim the kit's units, so a unit used up out
+   * of the kit comes off the hand placement at Van.
+   */
+  describe("the hand placement at the kit's location, on both check-in paths", () => {
+    let poolQuantity = 10;
+
+    beforeEach(() => {
+      poolQuantity = 10;
+      // why: each lock reads the pool as the check-in's earlier decrements
+      // left it, the way the row lock reads the committed-in-tx value.
+      (
+        quantityLock.lockAssetForQuantityUpdate as ReturnType<typeof vitest.fn>
+      ).mockImplementation(() =>
+        Promise.resolve({
+          id: "asset-pool",
+          title: "Batteries",
+          quantity: poolQuantity,
+          type: AssetType.QUANTITY_TRACKED,
+          unitOfMeasure: null,
+          consumptionType: ConsumptionType.ONE_WAY,
+        })
+      );
+      // why: each stock read is numbered, so a test can tell which read a
+      // ledger write was recorded against.
+      let stockReads = 0;
+      vitest.mocked(readStockState).mockImplementation(() =>
+        Promise.resolve({
+          total: poolQuantity,
+          placed: new Map(),
+          ledgerStartedAt: null,
+          read: ++stockReads,
+        } as Awaited<ReturnType<typeof readStockState>>)
+      );
+      // why: the decrement the check-in writes is what the next lock reads.
+      (db.asset.update as ReturnType<typeof vitest.fn>).mockImplementation(
+        (args: { data?: { quantity?: { decrement?: number } } }) => {
+          poolQuantity -= args.data?.quantity?.decrement ?? 0;
+          return Promise.resolve({});
+        }
+      );
+      onTestFinished(() => {
+        (
+          quantityLock.lockAssetForQuantityUpdate as ReturnType<
+            typeof vitest.fn
+          >
+        ).mockReset();
+        vitest.mocked(readStockState).mockResolvedValue({
+          total: 0,
+          placed: new Map(),
+          ledgerStartedAt: null,
+        } as Awaited<ReturnType<typeof readStockState>>);
+      });
+    });
+
+    type LedgerRow = {
+      category: string;
+      change: number;
+      locationId: string | null;
+      bookingAssetId: string;
+    };
+
+    /**
+     * The check-in wrote the pool's ledger once: one `recordStockChanges`
+     * call with one change, recorded against the first stock read (the pool
+     * of 10 before any write), holding exactly `rows` (4 assertions).
+     */
+    function expectOneLedgerWrite(rows: LedgerRow[]) {
+      const calls = vitest.mocked(recordStockChanges).mock.calls;
+      expect(calls).toHaveLength(1);
+      const { changes } = calls[0][1];
+      expect(changes).toHaveLength(1);
+      expect(changes[0].before).toMatchObject({ total: 10, read: 1 });
+      const byKey = (row: {
+        bookingAssetId?: string | null;
+        category: string;
+      }) => `${row.bookingAssetId}:${row.category}`;
+      const sorted = <
+        T extends { bookingAssetId?: string | null; category: string },
+      >(
+        list: T[]
+      ) => [...list].sort((a, b) => byKey(a).localeCompare(byKey(b)));
+      expect(sorted([...(changes[0].events ?? [])])).toEqual(
+        sorted(rows.map((row) => ({ ...row, bookingId: "booking-1" })))
+      );
+    }
+
+    /**
+     * The ledger rows the real planner writes for the check-in's events,
+     * from the hand placements before it to the live ones after, on a pool
+     * that went from 10 to `poolQuantity`. `unexplained` is 0 when the events
+     * account for every unit.
+     */
+    function plannedLedgerRows(
+      before: Array<{
+        locationId: string;
+        quantity: number;
+        assetKitId?: string | null;
+      }>,
+      live: Array<{
+        locationId: string;
+        quantity: number;
+        assetKitId?: string | null;
+      }>
+    ) {
+      const placed = (rows: typeof before) =>
+        new Map(
+          rows
+            .filter((row) => !row.assetKitId)
+            .map((row) => [row.locationId, row.quantity])
+        );
+      const events = vitest
+        .mocked(recordStockChanges)
+        .mock.calls.flatMap(([, { changes }]) =>
+          changes.flatMap((change) => change.events ?? [])
+        );
+      const { rows, unexplained } = planStockLedgerRows({
+        changes: diffStockStates(
+          { total: 10, placed: placed(before), ledgerStartedAt: null },
+          { total: poolQuantity, placed: placed(live), ledgerStartedAt: null }
+        ),
+        events,
+      });
+      return {
+        unexplained,
+        rows: rows.map((row) => ({
+          category: row.category,
+          locationId: row.locationId,
+          stockChange: row.stockChange,
+        })),
+      };
+    }
+
+    function placeKitAtVan() {
+      return installStatefulPlacements([
+        { id: "al-warehouse", locationId: "loc-warehouse", quantity: 8 },
+        { id: "al-van", locationId: "loc-van", quantity: 2 },
+        {
+          id: "al-kit-van",
+          locationId: "loc-van",
+          quantity: 2,
+          assetKitId: "ak-kit-a",
+        },
+      ]);
+    }
+
+    /** The hand placements after the check-in, by location. */
+    const handPlacements = (live: ReturnType<typeof placeKitAtVan>) =>
+      Object.fromEntries(
+        live
+          .filter((row) => !row.assetKitId)
+          .map((row) => [row.locationId, row.quantity])
+      );
+
+    const looseSlice = poolSlice("ba-loose", null, 3);
+    const kitSlice = poolSlice("ba-kit", "kit-a", 2);
+
+    /** One unit lost from the loose slice, one used up out of the kit. */
+    const oneFromEach: CheckinDispositionInput[] = [
+      { assetId: "asset-pool", bookingAssetId: "ba-loose", lost: 1 },
+      { assetId: "asset-pool", bookingAssetId: "ba-kit", consumed: 1 },
+    ];
+
+    /** The ledger rows: the kit's unit at Van, the loose unit unplaced. */
+    const expectedLedgerRows: LedgerRow[] = [
+      {
+        category: "LOSS",
+        change: -1,
+        locationId: null,
+        bookingAssetId: "ba-loose",
+      },
+      {
+        category: "CONSUME",
+        change: -1,
+        locationId: "loc-van",
+        bookingAssetId: "ba-kit",
+      },
+    ];
+
+    /** One unit used up out of each of the two kits, at each kit's location. */
+    const twoKitRows: LedgerRow[] = [
+      {
+        category: "CONSUME",
+        change: -1,
+        locationId: "loc-van",
+        bookingAssetId: "ba-kit-a",
+      },
+      {
+        category: "CONSUME",
+        change: -1,
+        locationId: "loc-studio",
+        bookingAssetId: "ba-kit-b",
+      },
+    ];
+
+    // The loop runs a pool's loose slice before its kit slices whatever
+    // order the booking lists them in; both listings must give one result.
+    it.each([
+      ["loose slice listed first", [looseSlice, kitSlice]],
+      ["kit slice listed first", [kitSlice, looseSlice]],
+    ])(
+      "a full check-in (%s) takes the kit's unit off the hand placement at Van",
+      async (_order, slices) => {
+        expect.assertions(5);
+
+        arrange(slices);
+        const placements = placeKitAtVan();
+
+        await checkinBooking(params(oneFromEach));
+
+        expect(handPlacements(placements)).toEqual({
+          "loc-warehouse": 8,
+          "loc-van": 1,
+        });
+        expectOneLedgerWrite(expectedLedgerRows);
+      }
+    );
+
+    it("a partial check-in of the same units, one disposition per slice, leaves the same placements and rows", async () => {
+      expect.assertions(5);
+
+      arrange([looseSlice, kitSlice, fillerSlice]);
+      const placements = placeKitAtVan();
+
+      await partialCheckinBooking(params(oneFromEach));
+
+      expect(handPlacements(placements)).toEqual({
+        "loc-warehouse": 8,
+        "loc-van": 1,
+      });
+      expectOneLedgerWrite(expectedLedgerRows);
+    });
+
+    it("a partial check-in keeps a kit's claim for a later disposition of the same pool", async () => {
+      expect.assertions(5);
+
+      // Warehouse 7 and Van 2 by hand on a pool of 10 (1 unplaced), a kit of
+      // 2 at Van. The kit's unit comes first: on its own the stock still
+      // covers the hand placements. The loose unit after it does not, and
+      // the kit's unit is the one Van's hand units claimed.
+      arrange([looseSlice, kitSlice, fillerSlice]);
+      const placements = installStatefulPlacements([
+        { id: "al-warehouse", locationId: "loc-warehouse", quantity: 7 },
+        { id: "al-van", locationId: "loc-van", quantity: 2 },
+        {
+          id: "al-kit-van",
+          locationId: "loc-van",
+          quantity: 2,
+          assetKitId: "ak-kit-a",
+        },
+      ]);
+
+      await partialCheckinBooking(
+        params([
+          { assetId: "asset-pool", bookingAssetId: "ba-kit", consumed: 1 },
+          { assetId: "asset-pool", bookingAssetId: "ba-loose", lost: 1 },
+        ])
+      );
+
+      expect(handPlacements(placements)).toEqual({
+        "loc-warehouse": 7,
+        "loc-van": 1,
+      });
+      expectOneLedgerWrite(expectedLedgerRows);
+    });
+
+    it("a second partial check-in leaves alone the hand placements an earlier one left over stock", async () => {
+      expect.assertions(3);
+
+      // The first check-in loses a loose unit with no recorded source: the
+      // hand placements (10) are now over the stock (9) at two locations, so
+      // nothing says which lost it and the excess is reported, not guessed.
+      arrange([looseSlice, kitSlice, fillerSlice]);
+      const placements = placeKitAtVan();
+      await partialCheckinBooking(
+        params([{ assetId: "asset-pool", bookingAssetId: "ba-loose", lost: 1 }])
+      );
+      expect(handPlacements(placements)).toEqual({
+        "loc-warehouse": 8,
+        "loc-van": 2,
+      });
+
+      // The second check-in uses up a kit unit. The hand placements were
+      // already over the stock it found, so Van's hand units are drift no data
+      // ties to the kit: they stay, and the unit is recorded unplaced.
+      vitest.mocked(recordStockChanges).mockClear();
+      await partialCheckinBooking(
+        params([
+          { assetId: "asset-pool", bookingAssetId: "ba-kit", consumed: 1 },
+        ])
+      );
+      expect(handPlacements(placements)).toEqual({
+        "loc-warehouse": 8,
+        "loc-van": 2,
+      });
+      expect(recordedStockEvents()).toEqual([
+        expect.objectContaining({
+          category: "CONSUME",
+          change: -1,
+          locationId: null,
+          bookingAssetId: "ba-kit",
+        }),
+      ]);
+    });
+
+    it.each([
+      ["loose loss listed first", true],
+      ["kit consume listed first", false],
+    ])(
+      "the real ledger records the kit's units at the kit's location and the loose loss where the reconcile took it (%s)",
+      async (_order, looseFirst) => {
+        expect.assertions(2);
+
+        // Pool 10: A holds 2 by hand and a 2-unit kit, Z 8 by hand; A's hand
+        // units are the kit's. A loose unit is lost with no source and the
+        // kit's 2 are used up: the kit step empties A, and Z, the one hand
+        // placement left, absorbs the loose loss.
+        const kitSliceAtA = poolSlice("ba-kit", "kit-a", 2);
+        arrange([looseSlice, kitSliceAtA, fillerSlice]);
+        const start = [
+          { id: "al-a", locationId: "loc-a", quantity: 2 },
+          { id: "al-z", locationId: "loc-z", quantity: 8 },
+          {
+            id: "al-kit-a",
+            locationId: "loc-a",
+            quantity: 2,
+            assetKitId: "ak-kit-a",
+          },
+        ];
+        const placements = installStatefulPlacements(start);
+        const loose = {
+          assetId: "asset-pool",
+          bookingAssetId: "ba-loose",
+          lost: 1,
+        };
+        const kitUse = {
+          assetId: "asset-pool",
+          bookingAssetId: "ba-kit",
+          consumed: 2,
+        };
+
+        await partialCheckinBooking(
+          params(looseFirst ? [loose, kitUse] : [kitUse, loose])
+        );
+
+        expect(handPlacements(placements)).toEqual({ "loc-z": 7 });
+        expect(plannedLedgerRows(start, placements)).toEqual({
+          unexplained: 0,
+          rows: [
+            { category: "CONSUME", locationId: "loc-a", stockChange: -2 },
+            { category: "LOSS", locationId: "loc-z", stockChange: -1 },
+          ],
+        });
+      }
+    );
+
+    it("the real ledger balances a full check-in of a loose and a kit unit", async () => {
+      expect.assertions(1);
+
+      arrange([looseSlice, kitSlice]);
+      const start = [
+        { id: "al-warehouse", locationId: "loc-warehouse", quantity: 8 },
+        { id: "al-van", locationId: "loc-van", quantity: 2 },
+        {
+          id: "al-kit-van",
+          locationId: "loc-van",
+          quantity: 2,
+          assetKitId: "ak-kit-a",
+        },
+      ];
+      const placements = installStatefulPlacements(start);
+
+      await checkinBooking(params(oneFromEach));
+
+      expect(plannedLedgerRows(start, placements)).toEqual({
+        unexplained: 0,
+        rows: [
+          { category: "CONSUME", locationId: "loc-van", stockChange: -1 },
+          { category: "LOSS", locationId: null, stockChange: -1 },
+        ],
+      });
+    });
+
+    it("takes a kit unit settled on a converted group's KIT row off the hand placement at Van", async () => {
+      expect.assertions(5);
+
+      // The pool's group is converted to source rows: the kit slice's 2 units
+      // are out on its KIT row, the loose slice's 3 on Unplaced. One kit unit
+      // is used up. The KIT row names no location, so the kit step decides:
+      // Van's hand units are the kit's, and Van loses the unit.
+      arrange([looseSlice, kitSlice, fillerSlice]);
+      const placements = placeKitAtVan();
+      // why: the group is converted; its rows say where each unit is out.
+      vitest
+        .mocked(bookingSources.openSettlement)
+        .mockResolvedValueOnce(
+          convertedSettlement("asset-pool", [
+            settlementSlice("ba-loose", null, [
+              { kind: "UNPLACED", locationId: null, quantity: 3, out: 3 },
+            ]),
+            settlementSlice("ba-kit", "ak-kit-a", [
+              { kind: "KIT", locationId: null, quantity: 2, out: 2 },
+            ]),
+          ])
+        );
+
+      await partialCheckinBooking(
+        params([
+          { assetId: "asset-pool", bookingAssetId: "ba-kit", consumed: 1 },
+        ])
+      );
+
+      expect(handPlacements(placements)).toEqual({
+        "loc-warehouse": 8,
+        "loc-van": 1,
+      });
+      expectOneLedgerWrite([
+        {
+          category: "CONSUME",
+          change: -1,
+          locationId: "loc-van",
+          bookingAssetId: "ba-kit",
+        },
+      ]);
+    });
+
+    it("a partial check-in shares a kit's placement reduction between two dispositions on its slice", async () => {
+      expect.assertions(5);
+
+      // Pool 10: Warehouse 5 and Van 3 by hand, a 4-unit kit at Van; 2 of
+      // the hand units are the kit's. A named and an untagged disposition
+      // each use up 2 of the kit's units: Van loses 2, so one event's units
+      // come off Van and the other's are unplaced.
+      arrange([poolSlice("ba-kit", "kit-a", 4), fillerSlice]);
+      const placements = installStatefulPlacements([
+        { id: "al-warehouse", locationId: "loc-warehouse", quantity: 5 },
+        { id: "al-van", locationId: "loc-van", quantity: 3 },
+        {
+          id: "al-kit-van",
+          locationId: "loc-van",
+          quantity: 4,
+          assetKitId: "ak-kit-a",
+        },
+      ]);
+
+      await partialCheckinBooking(
+        params([
+          { assetId: "asset-pool", bookingAssetId: "ba-kit", consumed: 2 },
+          { assetId: "asset-pool", consumed: 2 },
+        ])
+      );
+
+      expect(handPlacements(placements)).toEqual({
+        "loc-warehouse": 5,
+        "loc-van": 1,
+      });
+      expectOneLedgerWrite([
+        {
+          category: "CONSUME",
+          change: -2,
+          locationId: "loc-van",
+          bookingAssetId: "ba-kit",
+        },
+        {
+          category: "CONSUME",
+          change: -2,
+          locationId: null,
+          bookingAssetId: "ba-kit",
+        },
+      ]);
+    });
+
+    it("a partial check-in that names no slice takes each kit share off the hand placement at its own kit's location", async () => {
+      expect.assertions(5);
+
+      // Two kits of one unit each, at Van and Studio; one untagged disposition
+      // uses up both units, one share per kit.
+      arrange([
+        poolSlice("ba-kit-a", "kit-a", 1),
+        poolSlice("ba-kit-b", "kit-b", 1),
+        fillerSlice,
+      ]);
+      const placements = installStatefulPlacements([
+        { id: "al-warehouse", locationId: "loc-warehouse", quantity: 6 },
+        { id: "al-van", locationId: "loc-van", quantity: 2 },
+        { id: "al-studio", locationId: "loc-studio", quantity: 2 },
+        {
+          id: "al-kit-a",
+          locationId: "loc-van",
+          quantity: 1,
+          assetKitId: "ak-kit-a",
+        },
+        {
+          id: "al-kit-b",
+          locationId: "loc-studio",
+          quantity: 1,
+          assetKitId: "ak-kit-b",
+        },
+      ]);
+
+      await partialCheckinBooking(
+        params([{ assetId: "asset-pool", consumed: 2 }])
+      );
+
+      expect(
+        Object.fromEntries(
+          placements
+            .filter((row) => !row.assetKitId)
+            .map((row) => [row.locationId, row.quantity])
+        )
+      ).toEqual({ "loc-warehouse": 6, "loc-van": 1, "loc-studio": 1 });
+      expectOneLedgerWrite(twoKitRows);
+    });
+
+    /** Two one-unit kits of the pool, at Van and Studio, claimed by hand. */
+    function placeTwoKits() {
+      return installStatefulPlacements([
+        { id: "al-warehouse", locationId: "loc-warehouse", quantity: 6 },
+        { id: "al-van", locationId: "loc-van", quantity: 2 },
+        { id: "al-studio", locationId: "loc-studio", quantity: 2 },
+        {
+          id: "al-kit-a",
+          locationId: "loc-van",
+          quantity: 1,
+          assetKitId: "ak-kit-a",
+        },
+        {
+          id: "al-kit-b",
+          locationId: "loc-studio",
+          quantity: 1,
+          assetKitId: "ak-kit-b",
+        },
+      ]);
+    }
+
+    it("a partial check-in with a named disposition per kit takes each off its own kit's location, in one ledger write", async () => {
+      expect.assertions(5);
+
+      arrange([
+        poolSlice("ba-kit-a", "kit-a", 1),
+        poolSlice("ba-kit-b", "kit-b", 1),
+        fillerSlice,
+      ]);
+      const placements = placeTwoKits();
+
+      await partialCheckinBooking(
+        params([
+          { assetId: "asset-pool", bookingAssetId: "ba-kit-a", consumed: 1 },
+          { assetId: "asset-pool", bookingAssetId: "ba-kit-b", consumed: 1 },
+        ])
+      );
+
+      expect(handPlacements(placements)).toEqual({
+        "loc-warehouse": 6,
+        "loc-van": 1,
+        "loc-studio": 1,
+      });
+      expectOneLedgerWrite(twoKitRows);
+    });
+
+    it("a partial check-in takes a loose loss off the slice's recorded source", async () => {
+      expect.assertions(5);
+
+      arrange([
+        { ...looseSlice, sourceLocationId: "loc-warehouse" },
+        kitSlice,
+        fillerSlice,
+      ]);
+      const placements = placeKitAtVan();
+
+      await partialCheckinBooking(
+        params([{ assetId: "asset-pool", bookingAssetId: "ba-loose", lost: 1 }])
+      );
+
+      expect(handPlacements(placements)).toEqual({
+        "loc-warehouse": 7,
+        "loc-van": 2,
+      });
+      expectOneLedgerWrite([
+        {
+          category: "LOSS",
+          change: -1,
+          locationId: "loc-warehouse",
+          bookingAssetId: "ba-loose",
+        },
+      ]);
+    });
   });
 });
 
@@ -28051,6 +31697,8 @@ describe("getBookingFlags - kits in custody", () => {
 });
 
 describe("check-in and check-out method on activity events", () => {
+  lockReadsStagedBookingInEachTest("ONGOING");
+
   // Every BOOKING_CHECKED_OUT / BOOKING_CHECKED_IN / BOOKING_PARTIAL_CHECKIN
   // event records how the row was handled (`meta.method`) and from where
   // (`meta.surface`), exactly as the route stated it. The service never guesses.
@@ -28122,6 +31770,7 @@ describe("check-in and check-out method on activity events", () => {
     db.booking.update.mockResolvedValue({ id: "booking-1" });
 
     await checkoutBooking({
+      access: ADMIN_ACCESS,
       id: "booking-1",
       organizationId: "org-1",
       hints: mockClientHints,
@@ -28410,7 +32059,8 @@ describe("check-in and check-out method on activity events", () => {
     db.booking.findUniqueOrThrow.mockResolvedValue(bookingWithAssets);
     //@ts-expect-error missing vitest type
     db.bookingAsset.findMany.mockResolvedValue(
-      ["asset-1", "asset-2", "asset-3"].map((assetId) => ({
+      ["asset-1", "asset-2", "asset-3"].map((assetId, i) => ({
+        id: `ba-m${i + 4}`,
         assetId,
         quantity: 1,
         checkedOutAt: new Date("2026-01-01T10:00:00.000Z"),
@@ -28466,6 +32116,8 @@ describe("check-in and check-out method on activity events", () => {
  * asset that moved, saying how the batch was made.
  */
 describe("asset activity lines for a whole-booking check-out and check-in", () => {
+  lockReadsStagedBookingInEachTest("ONGOING");
+
   const ACTOR = '{% link to="/settings/team/users/user-1" text="Test User" /%}';
   const BOOKING_LINK =
     '{% link to="/bookings/booking-1" text="Test Booking" /%}';
@@ -28569,6 +32221,7 @@ describe("asset activity lines for a whole-booking check-out and check-in", () =
       ]);
 
       await checkoutBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
@@ -28600,6 +32253,7 @@ describe("asset activity lines for a whole-booking check-out and check-in", () =
     ]);
 
     await checkoutBooking({
+      access: ADMIN_ACCESS,
       id: "booking-1",
       organizationId: "org-1",
       hints: mockClientHints,
@@ -28818,6 +32472,7 @@ describe("asset activity lines for a whole-booking check-out and check-in", () =
     ]);
 
     await checkoutBooking({
+      access: ADMIN_ACCESS,
       id: "booking-1",
       organizationId: "org-1",
       hints: mockClientHints,
@@ -28922,6 +32577,7 @@ describe("asset activity lines for a whole-booking check-out and check-in", () =
       setupTopUp({ backInFull });
 
       await checkoutBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
@@ -28959,6 +32615,7 @@ describe("asset activity lines for a whole-booking check-out and check-in", () =
 
     await expect(
       checkoutBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
@@ -29064,6 +32721,23 @@ describe("booking emails name who acted", () => {
     ]);
   }
 
+  /**
+   * Answers the booking row lock with the status and window of `booking`, for
+   * this test only. `extendBooking` locks with `lockBookingWithWindow` and
+   * refuses when the locked end differs from the one it read, so the file's
+   * default lock answer (a status alone) would fail it before any email.
+   */
+  function mockLockedBooking(booking: {
+    status: BookingStatus;
+    from: Date;
+    to: Date;
+  }) {
+    // why: the booking row lock is a raw `SELECT ... FOR UPDATE`
+    restoreMockImplementationAfterTest(db.$queryRaw).fn.mockResolvedValue([
+      { status: booking.status, from: booking.from, to: booking.to },
+    ]);
+  }
+
   /** Asserts every sent email carries the actor line, in HTML and text. */
   function expectActorLine(label: string, emailCount = 1) {
     const payloads = vitest.mocked(sendEmail).mock.calls.map(([p]) => p);
@@ -29116,6 +32790,9 @@ describe("booking emails name who acted", () => {
     vitest.useRealTimers();
     //@ts-expect-error missing vitest type
     db.user.findUnique.mockResolvedValue(null);
+    // Back to the factory default, so a stored-job stub here never leaks.
+    //@ts-expect-error missing vitest type
+    db.booking.updateMany.mockResolvedValue({ count: 0 });
   });
 
   it("reserveBooking: Reserved by", async () => {
@@ -29156,6 +32833,7 @@ describe("booking emails name who acted", () => {
       .mocked(db.$queryRaw)
       .mockResolvedValueOnce([{ status: "DRAFT" }] as never);
     await reserveBooking({
+      access: ADMIN_ACCESS,
       id: "booking-1",
       name: "Test Booking",
       organizationId: "org-1",
@@ -29317,6 +32995,7 @@ describe("booking emails name who acted", () => {
     mockBerlinRecipient();
 
     await cancelBooking({
+      access: ADMIN_ACCESS,
       id: "booking-1",
       organizationId: "org-1",
       hints: mockClientHints,
@@ -29354,6 +33033,7 @@ describe("booking emails name who acted", () => {
     await revertBookingToDraft({
       id: "booking-1",
       organizationId: "org-1",
+      access: ADMIN_ACCESS,
       userId: "user-1",
       hints: mockClientHints,
     });
@@ -29383,6 +33063,7 @@ describe("booking emails name who acted", () => {
     const newEndDate = new Date(futureToDate.getTime() + 24 * 60 * 60 * 1000);
     //@ts-expect-error missing vitest type
     db.booking.findUniqueOrThrow.mockResolvedValue(ongoing);
+    mockLockedBooking(ongoing);
     //@ts-expect-error missing vitest type
     db.booking.update.mockResolvedValue({ ...ongoing, to: newEndDate });
     mockBerlinRecipient();
@@ -29424,6 +33105,7 @@ describe("booking emails name who acted", () => {
     const newEndDate = new Date(futureToDate.getTime() - 4 * 60 * 60 * 1000);
     //@ts-expect-error missing vitest type
     db.booking.findUniqueOrThrow.mockResolvedValue(ongoing);
+    mockLockedBooking(ongoing);
     //@ts-expect-error missing vitest type
     db.booking.update.mockResolvedValue({ ...ongoing, to: newEndDate });
     mockBerlinRecipient();
@@ -29460,7 +33142,8 @@ describe("booking emails name who acted", () => {
     await deleteBooking(
       { id: "booking-1", organizationId: "org-1" },
       mockClientHints,
-      "user-1"
+      "user-1",
+      ADMIN_ACCESS
     );
 
     expectActorLine("Deleted by");
@@ -29604,6 +33287,7 @@ describe("booking emails name who acted", () => {
       .mocked(db.$queryRaw)
       .mockResolvedValueOnce([{ status: "DRAFT" }] as never);
     await reserveBooking({
+      access: ADMIN_ACCESS,
       id: "booking-1",
       name: "Test Booking",
       organizationId: "org-1",
@@ -29704,6 +33388,7 @@ describe("booking emails name who acted", () => {
       .mocked(db.$queryRaw)
       .mockResolvedValueOnce([{ status: "DRAFT" }] as never);
     await reserveBooking({
+      access: ADMIN_ACCESS,
       id: "booking-1",
       name: "Test Booking",
       organizationId: "org-1",
@@ -29788,6 +33473,7 @@ describe("booking emails name who acted", () => {
       .mocked(db.$queryRaw)
       .mockResolvedValueOnce([{ status: "DRAFT" }] as never);
     const result = await reserveBooking({
+      access: ADMIN_ACCESS,
       id: "booking-1",
       name: "Test Booking",
       organizationId: "org-1",
@@ -29857,6 +33543,7 @@ describe("booking emails name who acted", () => {
         .mocked(db.$queryRaw)
         .mockResolvedValueOnce([{ status: "DRAFT" }] as never);
       await reserveBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         name: "Test Booking",
         organizationId: "org-1",
@@ -29941,6 +33628,7 @@ describe("booking emails name who acted", () => {
     const newEndDate = new Date(ACTED_AT.getTime() + 30 * 60 * 1000);
     //@ts-expect-error missing vitest type
     db.booking.findUniqueOrThrow.mockResolvedValue(ongoing);
+    mockLockedBooking(ongoing);
     //@ts-expect-error missing vitest type
     db.booking.update.mockResolvedValue({ ...ongoing, to: newEndDate });
     // The stored end is this extension's, so it owns the reminder
@@ -29949,6 +33637,10 @@ describe("booking emails name who acted", () => {
       to: newEndDate,
       activeSchedulerReference: null,
     });
+    // why: the overdue job's guarded write finds the booking unchanged, so
+    // this extension stores its job and owns the reminder.
+    //@ts-expect-error missing vitest type
+    db.booking.updateMany.mockResolvedValue({ count: 1 });
     // The checkin reminder it sends at once, then the extension email: the
     // jobs are rescheduled before the note and the emails
     mockBerlinRecipient();
@@ -30018,6 +33710,10 @@ describe("booking emails name who acted", () => {
       (
         db.partialBookingCheckout.findMany as ReturnType<typeof vitest.fn>
       ).mockResolvedValue([]);
+      // why: the check-out's booking lock reads the window too
+      restoreMockImplementationAfterTest(db.$queryRaw).fn.mockImplementation(
+        lockReadsStagedBooking("ONGOING")
+      );
       // why: the overdue job's guarded write finds the booking unchanged.
       //@ts-expect-error missing vitest type
       db.booking.updateMany.mockResolvedValue({ count: 1 });
@@ -30029,6 +33725,7 @@ describe("booking emails name who acted", () => {
       const reserved = mockReservedBookingEndingSoon();
 
       await checkoutBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
@@ -30046,6 +33743,7 @@ describe("booking emails name who acted", () => {
       const reserved = mockReservedBookingEndingSoon(59);
 
       await checkoutBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
@@ -30071,6 +33769,7 @@ describe("booking emails name who acted", () => {
       try {
         await expect(
           checkoutBooking({
+            access: ADMIN_ACCESS,
             id: "booking-1",
             organizationId: "org-1",
             hints: mockClientHints,
@@ -30102,6 +33801,7 @@ describe("booking emails name who acted", () => {
       db.booking.updateMany.mockResolvedValue({ count: 0 });
 
       await checkoutBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
@@ -30132,6 +33832,7 @@ describe("booking emails name who acted", () => {
 
       try {
         await checkoutBooking({
+          access: ADMIN_ACCESS,
           id: "booking-1",
           organizationId: "org-1",
           hints: mockClientHints,
@@ -30164,6 +33865,7 @@ describe("booking emails name who acted", () => {
 
       try {
         await checkoutBooking({
+          access: ADMIN_ACCESS,
           id: "booking-1",
           organizationId: "org-1",
           hints: mockClientHints,
@@ -30190,6 +33892,7 @@ describe("booking emails name who acted", () => {
       try {
         await expect(
           checkoutBooking({
+            access: ADMIN_ACCESS,
             id: "booking-1",
             organizationId: "org-1",
             hints: mockClientHints,
@@ -30235,6 +33938,7 @@ describe("booking emails name who acted", () => {
       try {
         await expect(
           checkoutBooking({
+            access: ADMIN_ACCESS,
             id: "booking-1",
             organizationId: "org-1",
             hints: mockClientHints,
@@ -30272,6 +33976,7 @@ describe("booking emails name who acted", () => {
       const reserved = mockReservedBookingEndingSoon();
 
       await checkoutBooking({
+        access: ADMIN_ACCESS,
         id: "booking-1",
         organizationId: "org-1",
         hints: mockClientHints,
@@ -30398,6 +34103,88 @@ describe("resolveExpiredCheckoutState", () => {
     ).toThrow(/Use Check out on the booking page/);
   });
 });
+
+/** One source row of a converted slice, for {@link settlementSlice}. */
+type SettlementRowInput = {
+  kind: SourceKind;
+  locationId: string | null;
+  quantity: number;
+  out: number;
+  /** Units that came back or were used up; 0 when omitted. */
+  released?: number;
+  /**
+   * Units sent out from the row over every trip; `out + released` when
+   * omitted. A row re-dispatched after a return sends more than that.
+   */
+  dispatched?: number;
+};
+
+/** A converted slice of a settlement, its rows with `out` units out. */
+function settlementSlice(
+  id: string,
+  assetKitId: string | null,
+  rows: SettlementRowInput[]
+): WorkingSlice {
+  const working = rows.map((r, index) => {
+    const dispatchedTotal = r.dispatched ?? r.out + (r.released ?? 0);
+    return {
+      id: `${id}-row-${index}`,
+      kind: r.kind,
+      locationId: r.locationId,
+      quantity: r.quantity,
+      outQuantity: r.out,
+      releasedQuantity: r.released ?? 0,
+      dispatchedTotal,
+      // Every unit that left and is no longer out came off through a share.
+      sharedQuantity: dispatchedTotal - r.out,
+    };
+  });
+  return {
+    id,
+    assetKitId,
+    quantity: rows.reduce((sum, r) => sum + r.quantity, 0),
+    // The slice counter is cumulative over every trip, like `dispatchedTotal`.
+    checkedOutQuantity: working.reduce((sum, r) => sum + r.dispatchedTotal, 0),
+    originalMode: assetKitId ? "KIT" : "AUTO",
+    mode: assetKitId ? "KIT" : "AUTO",
+    rows: working,
+    originalRows: new Map(),
+  };
+}
+
+/**
+ * A settlement whose one group (the asset on the booking) is converted, as
+ * `openSettlement` returns it; `settleUnits` runs for real on it.
+ *
+ * @param assetId - The group's asset
+ * @param slices - The group's converted slices
+ * @param bookingId - The booking under test, so the settlement and its group
+ *   key name the same booking the service was called for
+ */
+function convertedSettlement(
+  assetId: string,
+  slices: WorkingSlice[],
+  bookingId = "booking-1"
+): Settlement {
+  return {
+    organizationId: "org-1",
+    bookingId,
+    groups: new Map<string, WorkingGroup>([
+      [
+        assetId,
+        {
+          key: { bookingId, assetId },
+          status: "converted",
+          slices,
+          insertShares: [],
+          free: [],
+        },
+      ],
+    ]),
+    planned: [],
+    session: null,
+  };
+}
 
 describe("getPendingApprovalCount", () => {
   const SWITCHES_ON = {

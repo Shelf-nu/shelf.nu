@@ -69,8 +69,15 @@ import { AssetDetailSkeleton } from "@/components/skeleton-loader";
 import { AssetHeader } from "@/components/asset-detail/asset-header";
 import { LinkedParagraph } from "@/components/links/linked-paragraph";
 import { QuickActions } from "@/components/asset-detail/quick-actions";
+import { ReportProblemButton } from "@/components/asset-detail/report-problem-button";
+import { ReportProblemSheet } from "@/components/asset-detail/report-problem-sheet";
+import {
+  reportProblemEntry,
+  shouldReloadAfterReport,
+} from "@/lib/problem-report";
 import { NotesSection } from "@/components/asset-detail/notes-section";
 import { CodeSection } from "@/components/shared/code-section";
+import { addCodeAccess } from "@/lib/add-barcode";
 import { CustomFieldsSection } from "@/components/asset-detail/custom-fields-section";
 import { AssetBookingsSection } from "@/components/asset-detail/asset-bookings-section";
 import { InfoRow } from "@/components/shared/info-row";
@@ -129,6 +136,18 @@ export default function AssetDetailScreen() {
     entity: "asset",
     action: "archive",
   });
+  const canReportProblem = userHasPermission({
+    roles,
+    workspace: currentOrg,
+    entity: "problemReport",
+    action: "create",
+  });
+  const canReadActivity = userHasPermission({
+    roles,
+    workspace: currentOrg,
+    entity: "note",
+    action: "read",
+  });
   // Members whose custody scope is self may only take custody for themselves
   // and release their OWN quantity-custody rows; the server enforces both.
   // The client check only controls affordance visibility. Mirrors scanner.tsx.
@@ -152,6 +171,7 @@ export default function AssetDetailScreen() {
     setError,
     setIsLoading,
     fetchAsset,
+    refetchQuietly,
     onRefresh,
   } = useAssetData(id, currentOrg?.id);
 
@@ -247,6 +267,7 @@ export default function AssetDetailScreen() {
   const [showAdjustSheet, setShowAdjustSheet] = useState(false);
   const [showImageZoom, setShowImageZoom] = useState(false);
   const [isReinstating, setIsReinstating] = useState(false);
+  const [showReportSheet, setShowReportSheet] = useState(false);
 
   // Quantity-custody steps (QUANTITY_TRACKED assets only). Non-null values
   // double as the "sheet visible" flag AND carry the pending target, so the
@@ -512,6 +533,28 @@ export default function AssetDetailScreen() {
       ]);
     }
   };
+
+  // The code section's "Add code" button. Same rule as `canUpdateLiveAsset`
+  // below (update permission on an asset that is not archived), computed
+  // here because a hook cannot follow the early returns. Memoized so the
+  // memoized CodeSection keeps one prop object between renders.
+  const addCodeAssetId = asset?.id;
+  const addCodeAssetName = asset?.title ?? "";
+  const addAccess = addCodeAccess({
+    canUpdate: !!asset && canUpdateAsset && !isArchivedAsset(asset),
+    barcodesEnabled: Boolean(currentOrg?.barcodesEnabled),
+  });
+  const addCode = useMemo(() => {
+    if (addAccess === "hidden" || !addCodeAssetId) return undefined;
+    return {
+      access: addAccess,
+      onPress: () =>
+        assetNavigation.openAddBarcode(
+          { assetId: addCodeAssetId },
+          addCodeAssetName
+        ),
+    };
+  }, [addAccess, addCodeAssetId, addCodeAssetName, assetNavigation]);
 
   // ── Render ──────────────────────────────────────────
 
@@ -890,6 +933,15 @@ export default function AssetDetailScreen() {
             archivedReason={archivedReason}
           />
 
+          <ReportProblemButton
+            entry={reportProblemEntry({
+              workspaceType: currentOrg?.type,
+              canReport: canReportProblem,
+              archivedReason,
+            })}
+            onPress={() => setShowReportSheet(true)}
+          />
+
           {/* ── Details Card ───────────────────────────── */}
           <View style={styles.infoSection}>
             {asset.category && (
@@ -1174,6 +1226,7 @@ export default function AssetDetailScreen() {
             displayCode={asset.displayCode}
             barcodes={asset.barcodes}
             qrCodes={asset.qrCodes}
+            addCode={addCode}
           />
 
           {/* ── Custom Fields ──────────────────────────── */}
@@ -1273,6 +1326,29 @@ export default function AssetDetailScreen() {
             isDeleting={isActionLoading}
             onConfirm={(confirmation) => void performDeleteAsset(confirmation)}
             onClose={() => setShowDeleteSheet(false)}
+          />
+          <ReportProblemSheet
+            visible={showReportSheet}
+            assetTitle={asset.title}
+            onSend={async (content) => {
+              const result = await api.reportProblem(
+                currentOrg.id,
+                asset.id,
+                content
+              );
+              // An unconfirmed send may have saved the report, and the sheet
+              // sends the member to the activity to check: reload it so what
+              // they find there is fresh.
+              if (shouldReloadAfterReport(result)) {
+                void refetchQuietly();
+              }
+              return result;
+            }}
+            canReadActivity={canReadActivity}
+            // Quiet: a failed reload keeps the asset and the confirmation on
+            // screen instead of swapping both for the error state.
+            onSent={() => void refetchQuietly()}
+            onClose={() => setShowReportSheet(false)}
           />
           {/* Quantity steps — mounted only for QUANTITY_TRACKED assets so
               INDIVIDUAL rendering stays byte-identical. */}

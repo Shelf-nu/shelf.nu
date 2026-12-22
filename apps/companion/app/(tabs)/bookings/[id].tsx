@@ -40,7 +40,9 @@ import {
   api,
   type BookingDetail,
   type BookingDetailResponse,
+  type AdjustBookingSourcesInput,
   type BookingAsset,
+  type BookingAssetSlice,
   type CheckoutDisposition,
   type CheckoutSourceQuestion,
   type CheckinDisposition,
@@ -58,8 +60,7 @@ import {
 import {
   canAddItemsToBooking,
   canRemoveItemsFromBooking,
-  mayRemoveBookingItemsAsCustodian,
-  mayWriteBookingItems,
+  canWriteBooking,
 } from "@/lib/role-access";
 import { useRoleAccess } from "@/hooks/use-role-access";
 import { fontSize, spacing, borderRadius, formatStatus } from "@/lib/constants";
@@ -93,6 +94,14 @@ import { CheckoutSourceSheet } from "@/components/checkout-source-sheet";
 import ConfirmDeleteSheet from "@/components/confirm-delete-sheet";
 import { ExtendBookingSheet } from "@/components/bookings/extend-booking-sheet";
 import { questionsForCheckouts } from "@/lib/custody-source-options";
+import {
+  AUTO_SOURCES,
+  adjustSheetSources,
+  describeSourcesForA11y,
+  sliceSourceLine,
+  sourceLineText,
+  standaloneSlice,
+} from "@/lib/booking-sources";
 import {
   hasAssetsLeftToCheckOut,
   unassignedCheckoutConfirm,
@@ -241,6 +250,8 @@ function BookingDetailScreen({ id }: { id: string }) {
    * The quantity-tracked row whose booked quantity is being changed (null =
    * sheet closed). `max` is what the booking's window still has free with this
    * booking excluded — the same cap the web "Adjust quantity" dialog uses.
+   * `sources` is the standalone slice's current split and whether it may be
+   * handed back to Shelf.
    */
   const [qtyEdit, setQtyEdit] = useState<{
     assetId: string;
@@ -248,6 +259,7 @@ function BookingDetailScreen({ id }: { id: string }) {
     current: number;
     max: number;
     unitOfMeasure: string | null;
+    sources: ReturnType<typeof adjustSheetSources>;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -1258,28 +1270,42 @@ function BookingDetailScreen({ id }: { id: string }) {
           })
         ),
         unitOfMeasure: item.unitOfMeasure ?? null,
+        sources: adjustSheetSources(standaloneSlice(item)),
       });
     },
     [booking, currentOrg]
   );
 
-  const handleQtyEditSubmit = async (quantity: number) => {
+  /**
+   * Save the booked quantity. `sources` set to Auto also hands the slice's
+   * hand-set split back to Shelf; left out, the split is not touched.
+   */
+  const handleQtyEditSubmit = async (
+    quantity: number,
+    sources?: AdjustBookingSourcesInput
+  ) => {
     if (!qtyEdit || !booking || !currentOrg) return;
     const target = qtyEdit;
-    setQtyEdit(null);
-    if (quantity === target.current) return;
+    if (quantity === target.current && !sources) {
+      setQtyEdit(null);
+      return;
+    }
+    // The sheet stays open while saving and after a refusal, so the entered
+    // quantity survives an error; it closes only once the server accepts.
     setIsActioning(true);
     const { error: err } = await api.adjustBookingAssetQuantity(
       currentOrg.id,
       booking.id,
       target.assetId,
-      quantity
+      quantity,
+      sources
     );
     setIsActioning(false);
     if (err) {
       Alert.alert("Couldn't change quantity", err);
       return;
     }
+    setQtyEdit(null);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     markBookingsListDirty();
     fetchBooking();
@@ -1400,17 +1426,24 @@ function BookingDetailScreen({ id }: { id: string }) {
   );
 
   /**
-   * Whether the server lets the caller write this booking: any booking with
-   * `bookings.writeAll`, otherwise only one they created or hold. Mirrors the
-   * server's `canWriteBooking` (creator OR custodian), which is wider than the
-   * custodian-only rule the add-items endpoints apply.
+   * Whether the server lets the caller write this booking: the shared booking
+   * write rule (`canWriteBooking`), which every mobile booking write endpoint
+   * asks. Gates check-out, the booked-quantity edit and the item changes.
    */
   const mayWriteThisBooking =
     !!booking &&
-    (access.bookings.writeAll ||
-      (!!user?.id &&
-        (booking.creator.id === user.id ||
-          booking.custodianUser?.id === user.id)));
+    canWriteBooking({
+      access,
+      userId: user?.id,
+      booking: {
+        status: booking.status,
+        creatorId: booking.creator.id,
+        custodianUserId: booking.custodianUser?.id,
+        custodianTeamMember: booking.custodianTeamMember
+          ? { userId: booking.custodianTeamMember.userId ?? null }
+          : null,
+      },
+    });
 
   const renderAsset = useCallback(
     (item: BookingAsset, inKit: boolean) => {
@@ -1487,7 +1520,7 @@ function BookingDetailScreen({ id }: { id: string }) {
           }}
           accessibilityLabel={`${item.title}${
             item.location ? `, at ${item.location.name}` : ""
-          }${describeSliceSourcesForA11y(item)}, ${stateLabel}${
+          }${describeSourcesForA11y(item)}, ${stateLabel}${
             item.type === "QUANTITY_TRACKED" && item.quantity != null
               ? `, ${item.quantity} ${item.unitOfMeasure || "units"} booked`
               : ""
@@ -1553,22 +1586,41 @@ function BookingDetailScreen({ id }: { id: string }) {
             item.slices &&
             item.slices.length > 1 ? (
               <View style={styles.sliceList}>
-                {item.slices.map((slice) => (
-                  <View key={slice.bookingAssetId} style={styles.sliceRow}>
-                    <QuantityBadge
-                      value={slice.quantity}
-                      unitOfMeasure={item.unitOfMeasure}
-                      label="booked"
-                    />
-                    <Text style={styles.assetKit} numberOfLines={1}>
-                      {slice.kit
-                        ? `Kit: ${slice.kit.name}`
-                        : slice.sourceLocation
-                        ? `Standalone · from ${slice.sourceLocation.name}`
-                        : "Standalone"}
-                    </Text>
-                  </View>
-                ))}
+                {item.slices.map((slice) => {
+                  const sourceLine = sliceSourceLine(slice);
+                  return (
+                    <View key={slice.bookingAssetId}>
+                      <View style={styles.sliceRow}>
+                        <QuantityBadge
+                          value={slice.quantity}
+                          unitOfMeasure={item.unitOfMeasure}
+                          label="booked"
+                        />
+                        <Text
+                          style={styles.assetKit}
+                          // A source summary can list several locations, so
+                          // it wraps; every other label stays on one line.
+                          numberOfLines={
+                            sourceLine && !slice.kit ? undefined : 1
+                          }
+                        >
+                          {slice.kit
+                            ? `Kit: ${slice.kit.name}`
+                            : sourceLine
+                            ? `Standalone · ${sourceLine.text}`
+                            : slice.sourceLocation
+                            ? `Standalone · from ${slice.sourceLocation.name}`
+                            : "Standalone"}
+                        </Text>
+                      </View>
+                      {sourceLine?.warnings.map((warning) => (
+                        <Text key={warning} style={styles.sourceWarning}>
+                          {warning}
+                        </Text>
+                      ))}
+                    </View>
+                  );
+                })}
               </View>
             ) : (
               <>
@@ -1598,15 +1650,14 @@ function BookingDetailScreen({ id }: { id: string }) {
                     ) : null}
                   </View>
                 )}
-                {/* Where a checked-out pool's units left from, as the web
-                    booking row shows it. Only a pool kept at two or more
-                    locations has it. */}
+                {/* Where the pool's units come from, as the web booking row
+                    shows it: the planned sources of a slice planned by
+                    source, else the location a checked-out pool's units
+                    left from (only a pool kept at two or more locations has
+                    one). */}
                 {item.type === "QUANTITY_TRACKED" &&
-                item.slices?.length === 1 &&
-                item.slices[0].sourceLocation ? (
-                  <Text style={styles.assetKit} numberOfLines={1}>
-                    From {item.slices[0].sourceLocation.name}
-                  </Text>
+                item.slices?.length === 1 ? (
+                  <SliceSourceLines slice={item.slices[0]} />
                 ) : null}
                 {/* Under a kit header the name is already on screen; naming
                     it again on every member is noise. */}
@@ -1886,29 +1937,13 @@ function BookingDetailScreen({ id }: { id: string }) {
     mayWriteThisBooking &&
     approvalView.mayCheckOutNow;
 
-  /**
-   * Whether the server accepts this member changing this booking's items. A
-   * role whose writes are scoped must be the custodian: the add and
-   * model-request endpoints check the direct custodian user only, while the
-   * remove endpoint also accepts the custodian team member's user. Every item
-   * affordance below requires its own check, so none of them leads to a 403.
-   */
-  const mayAddItems = mayWriteBookingItems({
-    access,
-    userId: user?.id,
-    custodianUserId: booking.custodianUser?.id,
-  });
-  const mayRemoveItems = mayRemoveBookingItemsAsCustodian({
-    access,
-    userId: user?.id,
-    custodianUserId: booking.custodianUser?.id,
-    custodianTeamMemberUserId: booking.custodianTeamMember?.userId,
-  });
+  // Item changes (add, remove, model reservations, fulfil) go through endpoints
+  // that all ask the booking write rule, then a status rule per direction.
   const canAddItems =
-    mayAddItems &&
+    mayWriteThisBooking &&
     canAddItemsToBooking(access, booking.status, currentOrg?.roles);
   const canRemoveItems =
-    mayRemoveItems &&
+    mayWriteThisBooking &&
     canRemoveItemsFromBooking(access, booking.status, currentOrg?.roles);
 
   // Model reservations are item changes, so they share the add gate.
@@ -2900,7 +2935,26 @@ function BookingDetailScreen({ id }: { id: string }) {
           max={qtyEdit.max}
           defaultValue={qtyEdit.current}
           unitOfMeasure={qtyEdit.unitOfMeasure}
+          info={
+            qtyEdit.sources.line
+              ? [
+                  sourceLineText(qtyEdit.sources.line),
+                  ...qtyEdit.sources.line.warnings,
+                ]
+              : undefined
+          }
+          secondaryAction={
+            qtyEdit.sources.canUseAuto
+              ? {
+                  label: "Save and let Shelf choose the sources",
+                  hint: "Replaces the split set by hand. Change a split by hand on the web.",
+                  onPress: (quantity) =>
+                    void handleQtyEditSubmit(quantity, AUTO_SOURCES),
+                }
+              : undefined
+          }
           confirmLabel="Save"
+          isSubmitting={isActioning}
           onSubmit={(quantity) => void handleQtyEditSubmit(quantity)}
           onClose={() => setQtyEdit(null)}
         />
@@ -3527,6 +3581,10 @@ const useStyles = createStyles((colors, shadows) => ({
     alignItems: "center",
     gap: 6,
   },
+  sourceWarning: {
+    fontSize: fontSize.xs,
+    color: colors.warningText,
+  },
   assetCategory: {
     fontSize: fontSize.xs,
     color: colors.muted,
@@ -3610,17 +3668,36 @@ const useStyles = createStyles((colors, shadows) => ({
 }));
 
 /**
- * Where a pool's booked units left from, for the asset card's screen-reader
- * label: ", booked units from Camera Room, Studio". The card's explicit label
- * replaces the text of its children, so the visible "From ..." lines are not
- * announced on their own. Empty when no standalone slice recorded a source.
+ * Where one standalone pool slice's units come from, under the row's
+ * quantity: its planned sources ("From Demo Warehouse 8 · Unplaced 7", with a
+ * "Short at" line per short source) when the slice is planned by source,
+ * else the location its units left from at check-out. Nothing for a slice
+ * with neither. A plan with no place to leave from ("Needs a location",
+ * "Unknown") prints its label alone, in the warning style.
  *
- * @param item - One booking asset row
+ * @param props.slice - The row's only slice
  */
-function describeSliceSourcesForA11y(item: BookingAsset): string {
-  if (item.type !== "QUANTITY_TRACKED") return "";
-  const names = (item.slices ?? []).flatMap((slice) =>
-    !slice.kit && slice.sourceLocation ? [slice.sourceLocation.name] : []
+function SliceSourceLines({ slice }: { slice: BookingAssetSlice }) {
+  const styles = useStyles();
+  const line = sliceSourceLine(slice);
+  if (line) {
+    return (
+      <>
+        <Text style={line.placed ? styles.assetKit : styles.sourceWarning}>
+          {sourceLineText(line)}
+        </Text>
+        {line.warnings.map((warning) => (
+          <Text key={warning} style={styles.sourceWarning}>
+            {warning}
+          </Text>
+        ))}
+      </>
+    );
+  }
+  if (!slice.sourceLocation) return null;
+  return (
+    <Text style={styles.assetKit} numberOfLines={1}>
+      From {slice.sourceLocation.name}
+    </Text>
   );
-  return names.length > 0 ? `, booked units from ${names.join(", ")}` : "";
 }

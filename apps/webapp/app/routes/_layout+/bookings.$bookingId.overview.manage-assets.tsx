@@ -99,8 +99,8 @@ import { sendBookingUpdatedEmail } from "~/modules/booking/email-helpers";
 import { buildAddToActiveBookingBlockerWhere } from "~/modules/booking/helpers";
 import {
   getBooking,
-  getDetailedPartialCheckinData,
   getKitIdsByBookingSlices,
+  getPartialCheckinDetails,
   removeAssets,
   updateBookingAssets,
 } from "~/modules/booking/service.server";
@@ -239,6 +239,13 @@ export type AssetWithBooking = Asset & {
    */
   checkedOutQuantity?: number | null;
   /**
+   * The `BookingAsset` slice this row renders. Set by the booking-overview
+   * loader, where one asset can fill several rows, so per-slice data (such as
+   * the Location cell's sources) can be looked up for the row; absent on
+   * surfaces that don't project it.
+   */
+  bookingAssetId?: string | null;
+  /**
    * True when this row is detached kit residue: the booking slice was created
    * as part of a kit (`BookingAsset.sourceKitId`) but its membership row is
    * gone (`assetKitId IS NULL`, `ON DELETE SET NULL`). The row still renders
@@ -269,14 +276,6 @@ export type AssetWithBooking = Asset & {
    * the row); absent on surfaces that don't project it.
    */
   fulfilsModelName?: string | null;
-  /**
-   * The location a checked-out pool slice's units left from
-   * (`BookingAsset.sourceLocationId`), shown as "from <Location>" under the
-   * title. Resolved by the booking-overview loader, and only for standalone
-   * slices of pools at two or more placements; absent on surfaces that don't
-   * project it.
-   */
-  sourceLocation?: { id: string; name: string } | null;
   // Pickup location rendered in the booking Location column. On the
   // pivot model this comes from `assetLocations[0].location` via the
   // loader's `getPrimaryLocation` normalisation.
@@ -389,7 +388,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
     /**
      * `booking: update` is held by every role, so it settles nothing about
      * THIS booking: a caller who does not write every booking may only change
-     * one they created or hold. Judged before the status, so a caller with no
+     * one they hold, or created and still see. Judged before the status, so a caller with no
      * claim on the booking does not learn what state it is in.
      */
     validateBookingOwnership({
@@ -834,6 +833,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         bookableScope: null,
         honorArchivedView: false,
         honorLowStockFilter: false,
+        honorIdFilter: false,
       });
 
       const allAssets = await db.asset.findMany({
@@ -883,9 +883,11 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
           id: true,
           name: true,
           status: true,
-          // Both custody links, needed by the ownership check below.
+          // The creator and both custody links, needed by the ownership
+          // check below.
           creatorId: true,
           custodianUserId: true,
+          custodianTeamMember: { select: { userId: true } },
           /**
            * We need the original assets and their quantities so we can
            * compare and detect changes. Asset `title` and `type` are
@@ -919,7 +921,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
     /**
      * `booking: update` is held by every role, so it settles nothing about
      * THIS booking: a caller who does not write every booking may only change
-     * one they created or hold. Judged before the status, so a caller with no
+     * one they hold, or created and still see. Judged before the status, so a caller with no
      * claim on the booking does not learn what state it is in.
      */
     validateBookingOwnership({
@@ -962,9 +964,8 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       actorUserId: userId,
     });
 
-    // Get partial check-in details to determine actual availability using context-aware status
-    const { partialCheckinDetails } =
-      await getDetailedPartialCheckinData(bookingId);
+    // Check-in dates, read for the context-aware availability status
+    const partialCheckinDetails = await getPartialCheckinDetails(bookingId);
 
     /**
      * Assets that physically block this add. INDIVIDUAL only — see
@@ -1325,6 +1326,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         lastName: user?.lastName || "",
         displayName: user?.displayName ?? null,
         userId: authSession.userId,
+        access,
         organizationId,
         assets: removedAssets,
       });

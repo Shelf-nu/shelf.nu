@@ -4,10 +4,12 @@ import {
   AssetStatus,
   AssetType,
   KitStatus,
+  OrganizationRoles,
 } from "@prisma/client";
 import { onTestFinished } from "vitest";
 import type { Mock } from "vitest";
 import { URL_SHAPED_VALUE, expectValueOnlyInTag } from "@helpers/note-tags";
+import { accessFor } from "@helpers/role-access";
 import { CheckoutIntentEnum } from "~/components/booking/checkout-dialog";
 
 import { db } from "~/database/db.server";
@@ -17,6 +19,11 @@ import {
   getAssetAvailabilityBatch,
 } from "~/modules/asset/availability.server";
 import { lockAndAssertBookingStartIsInService } from "~/modules/booking/out-of-service-guard.server";
+import type * as ModelRequestService from "~/modules/booking-model-request/service.server";
+import {
+  assertOutstandingModelRequestsFit,
+  lockModelsForOutstandingRequests,
+} from "~/modules/booking-model-request/service.server";
 import {
   createSystemBookingNote,
   createSystemBookingNotes,
@@ -26,14 +33,28 @@ import { createNotes } from "~/modules/note/service.server";
 import { ShelfError } from "~/utils/error";
 import { hasPermission } from "~/utils/permissions/permission.validator.server";
 import { scheduler } from "~/utils/scheduler.server";
+import { sourceSubmissionFromRecord } from "./checkout-source-location";
 import {
   buildOverriddenReservationNotes,
   computeBookingAssetRemainingToCheckOut,
   computeBookingAssetSliceRemainingToCheckOut,
+  computeBookingAssetsRemainingToCheckOut,
+  computeBookingAssetsSliceRemainingToCheckOut,
   getRemainingCheckoutAssetIds,
   getRemainingCheckoutPayload,
   partialCheckoutBooking,
 } from "./service.server";
+import {
+  admitWindowChange,
+  bookingSourcesInPlay,
+  dispatchUnits,
+} from "./sources/booking-sources.server";
+
+/**
+ * An acting member who may write every booking, so the write rule asked under
+ * the booking lock comes down to the draft rule alone.
+ */
+const ADMIN_ACCESS = accessFor([OrganizationRoles.ADMIN]);
 
 // @vitest-environment node
 // 👋 see https://vitest.dev/guide/environment.html#environments-for-specific-files
@@ -200,6 +221,10 @@ vitest.mock("~/database/db.server", () => {
         // sends out, beside the PartialBookingCheckout session row.
         updateMany: vitest.fn().mockResolvedValue({ count: 0 }),
         deleteMany: vitest.fn().mockResolvedValue({ count: 0 }),
+        // why: a batch that covers every remaining item is handed to
+        // `checkoutBooking`, which probes under the booking lock for a slice
+        // its read did not see. Default: none, the booking is unchanged.
+        findFirst: vitest.fn().mockResolvedValue(null),
       },
       // why: the add-assets and remove-assets flows this suite reaches read
       // and drain model reservations. Default to none.
@@ -321,6 +346,25 @@ vitest.mock("~/modules/booking/out-of-service-guard.server", async () => ({
   ),
 }));
 
+// why: the model-reservation guard and its lock are observed, not replaced:
+// both run for real against the db fake (which holds no open request, so the
+// guard passes), and the cases that need a refusal stage one.
+vitest.mock(
+  "~/modules/booking-model-request/service.server",
+  async (importOriginal) => {
+    const actual = await importOriginal<typeof ModelRequestService>();
+    return {
+      ...actual,
+      assertOutstandingModelRequestsFit: vitest.fn(
+        actual.assertOutstandingModelRequestsFit
+      ),
+      lockModelsForOutstandingRequests: vitest.fn(
+        actual.lockModelsForOutstandingRequests
+      ),
+    };
+  }
+);
+
 // why: lockAssetForQuantityUpdate uses $queryRaw (FOR UPDATE), which the
 // per-model db mock cannot express. Stub it to return a minimal Asset row
 // so the qty-tracked partial-checkout loop can read title/type/unitOfMeasure
@@ -333,6 +377,24 @@ vitest.mock("~/modules/consumption-log/quantity-lock.server", () => ({
     unitOfMeasure: null,
     quantity: 0,
   }),
+  // why: a full check-out reached through the delegate locks pools held only
+  // through kits in one raw `SELECT … FOR UPDATE`, which this fake cannot run.
+  lockEveryAssetForQuantityUpdate: vitest.fn().mockResolvedValue(undefined),
+}));
+
+// why: the booking sources facade reads, locks and writes source rows through
+// raw SQL and its own repository, which this model-shaped fake cannot serve;
+// its behaviour is covered by `sources/booking-sources.server.test.ts`. Here
+// it reports every picked slice LEGACY by default, so the LEGACY source path
+// runs as it does without sources, and the dispatch tests below override it.
+vitest.mock("~/modules/booking/sources/booking-sources.server", () => ({
+  // Sources take part, so the session hands its pools to the facade spies;
+  // the skip when they do not is pinned in its own case below.
+  bookingSourcesInPlay: vitest.fn().mockResolvedValue(true),
+  allocateNewSlices: vitest.fn().mockResolvedValue(undefined),
+  resizeSlices: vitest.fn().mockResolvedValue(undefined),
+  admitWindowChange: vitest.fn().mockResolvedValue(undefined),
+  dispatchUnits: vitest.fn(),
 }));
 
 // why: the scan check-out reads each pool's free stock through this batched
@@ -492,6 +554,17 @@ const futureFrom = new Date();
 futureFrom.setDate(futureFrom.getDate() + 30);
 const futureTo = new Date(futureFrom.getTime() + HOURS * 60 * 60 * 1000);
 
+/**
+ * The row the booking lock reads: its status and its live window, which
+ * matches the booking fixtures below unless a test says otherwise.
+ */
+function lockedBookingRow(
+  status: BookingStatus,
+  window: { from: Date; to: Date } = { from: futureFrom, to: futureTo }
+) {
+  return { status, ...window };
+}
+
 const mockHints = {
   timeZone: "America/New_York",
   locale: "en-US",
@@ -527,11 +600,31 @@ const reservedBooking = {
 };
 
 const baseParams = {
+  access: ADMIN_ACCESS,
   id: "booking-1",
   organizationId: "org-1",
   userId: "user-1",
   hints: mockHints,
 };
+
+/** The facade's default answer: every picked slice stays LEGACY. */
+function dispatchAllLegacy() {
+  vitest.mocked(dispatchUnits).mockImplementation((_tx, args) =>
+    Promise.resolve({
+      dispatched: [],
+      legacySliceIds: args.picks.map((pick) => pick.sliceId),
+    })
+  );
+}
+
+beforeEach(() => {
+  dispatchAllLegacy();
+  // why: the check-out's booking lock is a raw `SELECT … FOR UPDATE` that also
+  // reads the window; ONGOING with the fixtures' window serves every path
+  (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValue([
+    lockedBookingRow(BookingStatus.ONGOING),
+  ]);
+});
 
 describe("partialCheckoutBooking", () => {
   beforeEach(() => {
@@ -553,8 +646,9 @@ describe("partialCheckoutBooking", () => {
       requireApprovalForBase: false,
       requireApprovalForSelfService: false,
     });
+    // The lock also reads the booking's live window (lockBookingWithWindow).
     (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValue([
-      { status: BookingStatus.ONGOING },
+      lockedBookingRow(BookingStatus.ONGOING),
     ]);
     (db.booking.findUnique as ReturnType<typeof vitest.fn>).mockResolvedValue({
       status: BookingStatus.RESERVED,
@@ -763,7 +857,7 @@ describe("partialCheckoutBooking", () => {
     expect.assertions(4);
     // The row lock still reads the booking RESERVED.
     (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
-      { status: BookingStatus.RESERVED },
+      lockedBookingRow(BookingStatus.RESERVED),
     ]);
 
     // First lookup loads the still-RESERVED booking; the post-update re-fetch
@@ -829,7 +923,7 @@ describe("partialCheckoutBooking", () => {
     expect.assertions(2);
     // The row lock still reads the booking RESERVED.
     (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
-      { status: BookingStatus.RESERVED },
+      lockedBookingRow(BookingStatus.RESERVED),
     ]);
     const withReminder = {
       ...reservedBooking,
@@ -869,7 +963,7 @@ describe("partialCheckoutBooking", () => {
         db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
       ).mockResolvedValue(reservedBooking);
       (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
-        { status: lockedStatus },
+        lockedBookingRow(lockedStatus),
       ]);
 
       await expect(
@@ -885,7 +979,7 @@ describe("partialCheckoutBooking", () => {
       db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
     ).mockResolvedValue(reservedBooking);
     (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
-      { status: BookingStatus.DRAFT },
+      lockedBookingRow(BookingStatus.DRAFT),
     ]);
 
     await expect(
@@ -900,7 +994,7 @@ describe("partialCheckoutBooking", () => {
       db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
     ).mockResolvedValue(reservedBooking);
     (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
-      { status: BookingStatus.ONGOING },
+      lockedBookingRow(BookingStatus.ONGOING),
     ]);
 
     await partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] });
@@ -916,7 +1010,7 @@ describe("partialCheckoutBooking", () => {
     expect.assertions(1);
     // The row lock still reads the booking RESERVED.
     (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
-      { status: BookingStatus.RESERVED },
+      lockedBookingRow(BookingStatus.RESERVED),
     ]);
 
     // reservedBooking.from is in the future, so this is an early checkout.
@@ -941,6 +1035,82 @@ describe("partialCheckoutBooking", () => {
         }),
       })
     );
+  });
+
+  describe("open model requests on an early first scan", () => {
+    const guard = assertOutstandingModelRequestsFit as unknown as Mock;
+    const lockModels = lockModelsForOutstandingRequests as unknown as Mock;
+
+    beforeEach(() => {
+      guard.mockClear();
+      lockModels.mockClear();
+      (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
+        lockedBookingRow(BookingStatus.RESERVED),
+      ]);
+      // reservedBooking.from is in the future, so this is an early checkout.
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue(reservedBooking);
+    });
+
+    it("measures nothing when the first scan keeps the reserved start", async () => {
+      expect.assertions(2);
+
+      // The booking claims no time it was not already measured over.
+      await partialCheckoutBooking({ ...baseParams, assetIds: ["asset-1"] });
+
+      expect(guard).not.toHaveBeenCalled();
+      expect(lockModels).not.toHaveBeenCalled();
+    });
+
+    it("measures them from now to the reserved start when the scan moves the start", async () => {
+      expect.assertions(4);
+      const before = Date.now();
+
+      await partialCheckoutBooking({
+        ...baseParams,
+        assetIds: ["asset-1"],
+        intentChoice: CheckoutIntentEnum["with-adjusted-date"],
+      });
+
+      // Only the time the booking newly claims: the reserved window was
+      // measured when the booking was reserved.
+      expect(guard).toHaveBeenCalledTimes(1);
+      const [args] = guard.mock.calls[0];
+      expect(Math.abs(args.from.getTime() - before)).toBeLessThan(
+        5 * 60 * 1000
+      );
+      expect(args.to).toEqual(reservedBooking.from);
+      // The models are locked before their pools are read.
+      expect(lockModels.mock.invocationCallOrder[0]).toBeLessThan(
+        guard.mock.invocationCallOrder[0]
+      );
+    });
+
+    it("sends nothing out when they do not fit the time before the start", async () => {
+      expect.assertions(2);
+      guard.mockRejectedValueOnce(
+        new ShelfError({
+          cause: null,
+          label: "Booking",
+          status: 400,
+          shouldBeCaptured: false,
+          message:
+            "Cannot check out booking. Some model reservations no longer fit",
+        })
+      );
+      (db.booking.update as ReturnType<typeof vitest.fn>).mockClear();
+
+      await expect(
+        partialCheckoutBooking({
+          ...baseParams,
+          assetIds: ["asset-1"],
+          intentChoice: CheckoutIntentEnum["with-adjusted-date"],
+        })
+      ).rejects.toThrow("Some model reservations no longer fit");
+
+      expect(db.booking.update).not.toHaveBeenCalled();
+    });
   });
 
   describe("first scan of an expired reservation", () => {
@@ -973,7 +1143,7 @@ describe("partialCheckoutBooking", () => {
       expect.assertions(1);
       // The row lock still reads the booking RESERVED.
       (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
-        { status: BookingStatus.RESERVED },
+        lockedBookingRow(BookingStatus.RESERVED),
       ]);
       (
         db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
@@ -994,7 +1164,7 @@ describe("partialCheckoutBooking", () => {
       expect.assertions(4);
       // The row lock still reads the booking RESERVED.
       (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
-        { status: BookingStatus.RESERVED },
+        lockedBookingRow(BookingStatus.RESERVED),
       ]);
       (
         db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
@@ -1276,7 +1446,7 @@ describe("partialCheckoutBooking", () => {
     expect.assertions(1);
     // The row lock still reads the booking RESERVED.
     (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
-      { status: BookingStatus.RESERVED },
+      lockedBookingRow(BookingStatus.RESERVED),
     ]);
 
     // The post-update re-fetch carries the status the batch wrote.
@@ -3871,6 +4041,47 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
       });
     });
 
+    it("reads the free stock over the window an adjusted early check-out commits", async () => {
+      expect.assertions(4);
+
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue(qtyOnlyBooking);
+      // With sources out of play this read is the only aggregate check, so it
+      // must also cover the hours the moved start adds.
+      vitest.mocked(bookingSourcesInPlay).mockResolvedValueOnce(false);
+      // why: the booking lock is a raw `SELECT … FOR UPDATE` the model mocks
+      // cannot express; this queues the RESERVED row of a first scan
+      (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
+        lockedBookingRow(BookingStatus.RESERVED),
+      ]);
+      freeStock({ "asset-qty-1": { physical: 10 } });
+
+      await partialCheckoutBooking({
+        ...baseParams,
+        checkouts: [
+          { assetId: "asset-qty-1", bookingAssetId: "ba-qty-1", quantity: 5 },
+        ],
+        intentChoice: CheckoutIntentEnum["with-adjusted-date"],
+      });
+
+      const [, options] = vitest.mocked(getAssetAvailabilityBatch).mock
+        .calls[0] as [string[], { window: { from: Date; to: Date } }];
+      // The start moves to now, earlier than the booked start.
+      expect(options.window.from.getTime()).toBeLessThan(futureFrom.getTime());
+      expect(options.window.to).toEqual(futureTo);
+      expect(checkedOutIncrements()).toEqual([["ba-qty-1", 5]]);
+      // The start the status write commits is the one the stock was read over.
+      expect(db.booking.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            status: BookingStatus.ONGOING,
+            from: options.window.from,
+          }),
+        })
+      );
+    });
+
     it("refuses a whole-booking scan that the Check out button's guard handles, when the units are not on the shelf", async () => {
       expect.assertions(2);
 
@@ -4385,6 +4596,430 @@ describe("partialCheckoutBooking - quantity-tracked dispositions", () => {
 
     // Sanity: the batch still records every slice (1 of 10 each → none complete).
     expect(result.isComplete).toBe(false);
+  });
+
+  describe("source dispatch", () => {
+    /** A converted slice's dispatch, as the facade reports it. */
+    const dispatchedFromWarehouse = {
+      sliceId: "ba-qty-1",
+      assetId: "asset-qty-1",
+      sources: [
+        {
+          kind: "LOCATION" as const,
+          locationId: "loc-warehouse",
+          name: "Demo Warehouse",
+          quantity: 5,
+        },
+      ],
+    };
+
+    it("dispatches the pool slice's units through the facade before its counter grows, with the pick and the client's capability", async () => {
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue(qtyOnlyBooking);
+      vitest.mocked(dispatchUnits).mockResolvedValue({
+        dispatched: [dispatchedFromWarehouse],
+        legacySliceIds: [],
+      });
+      const reported: unknown[] = [];
+      /** How many slices had been reported when each transaction returned. */
+      const reportedAtCommit: number[] = [];
+      // why: the shared $transaction mock just runs the callback, so it cannot
+      // tell a report made inside the transaction from one made after the
+      // commit. Recording `reported` as the callback returns pins the report
+      // after the commit. Restored in `finally`.
+      (db.$transaction as ReturnType<typeof vitest.fn>).mockImplementation(
+        async (callback: (tx: unknown) => unknown) => {
+          const result = await callback(db);
+          reportedAtCommit.push(reported.length);
+          return result;
+        }
+      );
+
+      try {
+        await partialCheckoutBooking({
+          ...baseParams,
+          checkouts: [
+            { assetId: "asset-qty-1", bookingAssetId: "ba-qty-1", quantity: 5 },
+          ],
+          sourceLocations: sourceSubmissionFromRecord({
+            "ba-qty-1": "loc-warehouse",
+          }),
+          clientSupportsSources: false,
+          onDispatched: (slices) => reported.push(...slices),
+        });
+
+        expect(dispatchUnits).toHaveBeenCalledTimes(1);
+        expect(vitest.mocked(dispatchUnits).mock.calls[0][1]).toEqual({
+          organizationId: "org-1",
+          bookingId: "booking-1",
+          window: { from: futureFrom, to: futureTo },
+          clientSupportsSources: false,
+          // Asked once for the session, then handed to every source call.
+          sourcesInPlay: true,
+          picks: [
+            { sliceId: "ba-qty-1", units: 5, fromLocationId: "loc-warehouse" },
+          ],
+        });
+        // The rows' dispatchedTotal and the slice counter grow together.
+        const counterWrite = vitest
+          .mocked(db.bookingAsset.updateMany)
+          .mock.calls.findIndex(
+            ([args]) =>
+              (args as { data?: { checkedOutQuantity?: unknown } }).data
+                ?.checkedOutQuantity !== undefined
+          );
+        expect(counterWrite).toBeGreaterThanOrEqual(0);
+        expect(
+          vitest.mocked(dispatchUnits).mock.invocationCallOrder[0]
+        ).toBeLessThan(
+          vitest.mocked(db.bookingAsset.updateMany).mock.invocationCallOrder[
+            counterWrite
+          ]
+        );
+        // A converted slice records no LEGACY source.
+        expect(db.bookingAsset.updateMany).not.toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({
+              sourceLocationId: expect.anything(),
+            }),
+          })
+        );
+        // Reported after the commit, for the phone's response summary.
+        expect(reportedAtCommit.length).toBeGreaterThan(0);
+        expect(reportedAtCommit.every((count) => count === 0)).toBe(true);
+        expect(reported).toEqual([dispatchedFromWarehouse]);
+      } finally {
+        (db.$transaction as ReturnType<typeof vitest.fn>).mockImplementation(
+          (callbackOrArray: unknown) =>
+            typeof callbackOrArray === "function"
+              ? (callbackOrArray as (tx: unknown) => unknown)(db)
+              : Promise.all(callbackOrArray as Promise<unknown>[])
+        );
+      }
+    });
+
+    it("admits an early scan that moves the start to now, then dispatches over the moved window", async () => {
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue(qtyOnlyBooking);
+      // The row lock reads the booking RESERVED: this is its first scan.
+      // why: the booking lock is a raw `SELECT … FOR UPDATE` the model mocks
+      // cannot express; this queues the row it reads
+      (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
+        lockedBookingRow(BookingStatus.RESERVED),
+      ]);
+      // why: the booking's pool slices are read under the booking lock to
+      // lock their assets before the admission; every other slice read keeps
+      // the shared fake's answer.
+      const findMany = vitest.mocked(db.bookingAsset.findMany);
+      const shared = findMany.getMockImplementation();
+      findMany.mockImplementation(((args?: {
+        where?: { id?: unknown; asset?: { type?: unknown } };
+      }) =>
+        args?.where?.asset?.type && !args.where.id
+          ? Promise.resolve([{ id: "ba-qty-1", assetId: "asset-qty-1" }])
+          : shared?.(args as never) ??
+            Promise.resolve([{ quantity: 1 }])) as never);
+      onTestFinished(() => {
+        if (shared) findMany.mockImplementation(shared);
+      });
+
+      await partialCheckoutBooking({
+        ...baseParams,
+        checkouts: [
+          { assetId: "asset-qty-1", bookingAssetId: "ba-qty-1", quantity: 5 },
+        ],
+        intentChoice: CheckoutIntentEnum["with-adjusted-date"],
+      });
+
+      expect(admitWindowChange).toHaveBeenCalledTimes(1);
+      const admitted = vitest.mocked(admitWindowChange).mock.calls[0][1];
+      expect(admitted).toMatchObject({
+        organizationId: "org-1",
+        bookingId: "booking-1",
+        to: futureTo,
+        previous: { from: futureFrom, to: futureTo },
+        kind: "dates",
+      });
+      expect(admitted.from.getTime()).toBeLessThan(futureFrom.getTime());
+      // The dispatch measures the window the booking is written with.
+      expect(vitest.mocked(dispatchUnits).mock.calls[0][1].window).toEqual({
+        from: admitted.from,
+        to: futureTo,
+      });
+      expect(
+        vitest.mocked(admitWindowChange).mock.invocationCallOrder[0]
+      ).toBeLessThan(vitest.mocked(dispatchUnits).mock.invocationCallOrder[0]);
+      expect(db.booking.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ from: admitted.from }),
+        })
+      );
+    });
+
+    it("locks every pool an adjusted first scan admits in the ordered pass, before the quantity lock", async () => {
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue(qtyOnlyBooking);
+      // why: the booking lock is a raw `SELECT … FOR UPDATE` the model mocks
+      // cannot express; this queues the row it reads
+      (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
+        lockedBookingRow(BookingStatus.RESERVED),
+      ]);
+      // why: the pool-slice read finds a second pool on the booking that this
+      // batch does not scan; every other slice read keeps the shared fake.
+      const findMany = vitest.mocked(db.bookingAsset.findMany);
+      const shared = findMany.getMockImplementation();
+      findMany.mockImplementation(((args?: {
+        where?: { id?: unknown; asset?: { type?: unknown } };
+      }) =>
+        args?.where?.asset?.type && !args.where.id
+          ? Promise.resolve([
+              { id: "ba-qty-1", assetId: "asset-qty-1" },
+              { id: "ba-qty-other", assetId: "asset-qty-other" },
+            ])
+          : shared?.(args as never) ??
+            Promise.resolve([{ quantity: 1 }])) as never);
+      onTestFinished(() => {
+        if (shared) findMany.mockImplementation(shared);
+      });
+
+      await partialCheckoutBooking({
+        ...baseParams,
+        checkouts: [
+          { assetId: "asset-qty-1", bookingAssetId: "ba-qty-1", quantity: 5 },
+        ],
+        intentChoice: CheckoutIntentEnum["with-adjusted-date"],
+      });
+
+      // The first call is the ordered pass; a later one re-asks for the kits
+      // an untagged claim reached, under locks already held.
+      const pass = vitest.mocked(lockAndAssertBookingStartIsInService).mock;
+      expect(pass.calls[0][2]?.assetIds).toEqual(
+        expect.arrayContaining(["asset-qty-1", "asset-qty-other"])
+      );
+      expect(pass.invocationCallOrder[0]).toBeLessThan(
+        vitest.mocked(quantityLock.lockEveryAssetForQuantityUpdate).mock
+          .invocationCallOrder[0]
+      );
+      expect(pass.invocationCallOrder[0]).toBeLessThan(
+        vitest.mocked(admitWindowChange).mock.invocationCallOrder[0]
+      );
+    });
+
+    it("adds no pool lock to the ordered pass when the scan keeps the window", async () => {
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue(qtyOnlyBooking);
+
+      await partialCheckoutBooking({
+        ...baseParams,
+        checkouts: [
+          { assetId: "asset-qty-1", bookingAssetId: "ba-qty-1", quantity: 5 },
+        ],
+      });
+
+      // The first call is the ordered pass; a later one re-asks for the kits
+      // an untagged claim reached, under locks already held.
+      const pass = vitest.mocked(lockAndAssertBookingStartIsInService).mock;
+      expect(pass.calls[0][2]?.assetIds ?? []).toEqual([]);
+    });
+
+    it("measures the window read under the booking lock, not the earlier read", async () => {
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue(qtyOnlyBooking);
+      // A concurrent extension committed between the pre-transaction read
+      // (which still ends at futureTo) and the row lock.
+      const extendedTo = new Date(futureTo.getTime() + 24 * 60 * 60 * 1000);
+      // why: the booking lock is a raw `SELECT … FOR UPDATE` the model mocks
+      // cannot express; this queues the row it reads, with the extended end
+      (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
+        lockedBookingRow(BookingStatus.RESERVED, {
+          from: futureFrom,
+          to: extendedTo,
+        }),
+      ]);
+      // why: the booking's pool slices are read under the booking lock to
+      // lock their assets before the admission; every other slice read keeps
+      // the shared fake's answer.
+      const findMany = vitest.mocked(db.bookingAsset.findMany);
+      const shared = findMany.getMockImplementation();
+      findMany.mockImplementation(((args?: {
+        where?: { id?: unknown; asset?: { type?: unknown } };
+      }) =>
+        args?.where?.asset?.type && !args.where.id
+          ? Promise.resolve([{ id: "ba-qty-1", assetId: "asset-qty-1" }])
+          : shared?.(args as never) ??
+            Promise.resolve([{ quantity: 1 }])) as never);
+      onTestFinished(() => {
+        if (shared) findMany.mockImplementation(shared);
+      });
+
+      await partialCheckoutBooking({
+        ...baseParams,
+        checkouts: [
+          { assetId: "asset-qty-1", bookingAssetId: "ba-qty-1", quantity: 5 },
+        ],
+        intentChoice: CheckoutIntentEnum["with-adjusted-date"],
+      });
+
+      expect(admitWindowChange).toHaveBeenCalledTimes(1);
+      expect(vitest.mocked(admitWindowChange).mock.calls[0][1]).toMatchObject({
+        to: extendedTo,
+        previous: { from: futureFrom, to: extendedTo },
+      });
+      expect(vitest.mocked(dispatchUnits).mock.calls[0][1].window.to).toEqual(
+        extendedTo
+      );
+    });
+
+    it("admits nothing when the scan keeps the booking's window", async () => {
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue(qtyOnlyBooking);
+
+      await partialCheckoutBooking({
+        ...baseParams,
+        checkouts: [
+          { assetId: "asset-qty-1", bookingAssetId: "ba-qty-1", quantity: 5 },
+        ],
+      });
+
+      expect(admitWindowChange).not.toHaveBeenCalled();
+    });
+
+    it("with sources out of play, asks once and then reads, admits and dispatches nothing through sources", async () => {
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue(qtyOnlyBooking);
+      // Adoption off and no converted group on the booking.
+      vitest.mocked(bookingSourcesInPlay).mockResolvedValueOnce(false);
+      // An early first scan that moves the start: the admission would run
+      // were sources in play.
+      // why: the booking lock is a raw `SELECT … FOR UPDATE` the model mocks
+      // cannot express; this queues the row it reads
+      (db.$queryRaw as ReturnType<typeof vitest.fn>).mockResolvedValueOnce([
+        lockedBookingRow(BookingStatus.RESERVED),
+      ]);
+
+      await partialCheckoutBooking({
+        ...baseParams,
+        checkouts: [
+          { assetId: "asset-qty-1", bookingAssetId: "ba-qty-1", quantity: 5 },
+        ],
+        intentChoice: CheckoutIntentEnum["with-adjusted-date"],
+      });
+
+      expect(bookingSourcesInPlay).toHaveBeenCalledTimes(1);
+      expect(admitWindowChange).not.toHaveBeenCalled();
+      expect(dispatchUnits).not.toHaveBeenCalled();
+      // No pool-slice read for sources was sent: the asset-type read that
+      // selects only `id` and `assetId`. The LEGACY source recorder's own
+      // read (it also selects `assetKitId`) runs, as it does without sources.
+      const poolSliceReads = vitest
+        .mocked(db.bookingAsset.findMany)
+        .mock.calls.filter(([args]) => {
+          const read = args as
+            | {
+                where?: { asset?: { type?: unknown } };
+                select?: Record<string, unknown>;
+              }
+            | undefined;
+          return (
+            read?.where?.asset?.type !== undefined &&
+            Object.keys(read.select ?? {})
+              .sort()
+              .join(",") === "assetId,id"
+          );
+        });
+      expect(poolSliceReads).toEqual([]);
+    });
+
+    it("dispatches by allocation when nothing was picked", async () => {
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue(qtyOnlyBooking);
+
+      await partialCheckoutBooking({
+        ...baseParams,
+        checkouts: [
+          { assetId: "asset-qty-1", bookingAssetId: "ba-qty-1", quantity: 5 },
+        ],
+      });
+
+      expect(vitest.mocked(dispatchUnits).mock.calls[0][1].picks).toEqual([
+        { sliceId: "ba-qty-1", units: 5 },
+      ]);
+    });
+
+    it("refuses the batch with the facade's reason and writes no counter when a short slice cannot go out", async () => {
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue(qtyOnlyBooking);
+      vitest.mocked(dispatchUnits).mockRejectedValue(
+        new ShelfError({
+          cause: null,
+          label: "Booking",
+          status: 400,
+          shouldBeCaptured: false,
+          message:
+            "Pens is short at Demo Warehouse and needs a location. Change where its units come from, then check out again.",
+        })
+      );
+      const reported: unknown[] = [];
+
+      await expect(
+        partialCheckoutBooking({
+          ...baseParams,
+          checkouts: [
+            {
+              assetId: "asset-qty-1",
+              bookingAssetId: "ba-qty-1",
+              quantity: 5,
+            },
+          ],
+          onDispatched: (slices) => reported.push(...slices),
+        })
+      ).rejects.toMatchObject({
+        status: 400,
+        message: expect.stringContaining("short at Demo Warehouse"),
+      });
+      // No slice write carries a departure count, whatever else it sets.
+      const updateManyCalls = (
+        db.bookingAsset.updateMany as ReturnType<typeof vitest.fn>
+      ).mock.calls as Array<[{ data?: Record<string, unknown> }]>;
+      expect(
+        updateManyCalls.some(
+          ([args]) => "checkedOutQuantity" in (args.data ?? {})
+        )
+      ).toBe(false);
+      expect(reported).toEqual([]);
+    });
+
+    it("hands a slice the facade leaves LEGACY to the LEGACY source path", async () => {
+      (
+        db.booking.findUniqueOrThrow as ReturnType<typeof vitest.fn>
+      ).mockResolvedValue(qtyOnlyBooking);
+
+      await partialCheckoutBooking({
+        ...baseParams,
+        checkouts: [
+          { assetId: "asset-qty-1", bookingAssetId: "ba-qty-1", quantity: 5 },
+        ],
+      });
+
+      // The LEGACY recorder reads the slice still at 0 to give it a source.
+      expect(db.bookingAsset.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            id: { in: ["ba-qty-1"] },
+            checkedOutQuantity: 0,
+          }),
+        })
+      );
+    });
   });
 });
 
@@ -5679,4 +6314,97 @@ describe("buildOverriddenReservationNotes", () => {
       }
     }
   });
+});
+
+describe("a converted slice raised while out keeps its new units to check out", () => {
+  const departed = new Date("2026-12-01T09:00:00Z");
+
+  /**
+   * why: a hand-built client for the four reads the remaining readers issue,
+   * so the source rows (which the shared `db` mock does not model) can be
+   * given. Booked 5, all 5 sent with the Check out button (no session), then
+   * raised to 8: the 3 new units are pending on the slice's source rows.
+   */
+  function clientFor(slice: {
+    id: string;
+    assetKitId: string | null;
+    sourceAllocation: "AUTO" | "MANUAL" | "KIT";
+  }) {
+    const sourceFindMany = vitest.fn().mockResolvedValue([
+      {
+        bookingAssetId: slice.id,
+        quantity: 5,
+        outQuantity: 5,
+        releasedQuantity: 0,
+      },
+      {
+        bookingAssetId: slice.id,
+        quantity: 3,
+        outQuantity: 0,
+        releasedQuantity: 0,
+      },
+    ]);
+    const client = {
+      bookingAsset: {
+        findMany: vitest.fn().mockResolvedValue([
+          {
+            ...slice,
+            assetId: "asset-pens",
+            quantity: 8,
+            checkedOutAt: departed,
+            checkedInAt: null,
+          },
+        ]),
+      },
+      partialBookingCheckout: { findMany: vitest.fn().mockResolvedValue([]) },
+      booking: {
+        findUnique: vitest.fn().mockResolvedValue({
+          status: BookingStatus.ONGOING,
+          organizationId: "org-1",
+        }),
+      },
+      bookingAssetSource: { findMany: sourceFindMany },
+    } as unknown as Parameters<
+      typeof computeBookingAssetsRemainingToCheckOut
+    >[0];
+    return { client, sourceFindMany };
+  }
+
+  it.each([
+    [
+      "standalone",
+      { id: "ba-pens", assetKitId: null, sourceAllocation: "AUTO" as const },
+    ],
+    [
+      "kit",
+      { id: "ba-kit", assetKitId: "ak-1", sourceAllocation: "KIT" as const },
+    ],
+  ])(
+    "reads 3 to check out on a %s slice, per asset and per slice",
+    async (_, slice) => {
+      const { client, sourceFindMany } = clientFor(slice);
+
+      const byAsset = await computeBookingAssetsRemainingToCheckOut(
+        client,
+        "booking-1",
+        ["asset-pens"]
+      );
+      const bySlice = await computeBookingAssetsSliceRemainingToCheckOut(
+        client,
+        "booking-1",
+        [slice.id]
+      );
+
+      expect(byAsset.get("asset-pens")).toBe(3);
+      expect(bySlice.get(slice.id)).toBe(3);
+      expect(sourceFindMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            organizationId: "org-1",
+            bookingAssetId: { in: [slice.id] },
+          },
+        })
+      );
+    }
+  );
 });

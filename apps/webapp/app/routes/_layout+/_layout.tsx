@@ -27,6 +27,7 @@ import {
   CommandPaletteButton,
   CommandPaletteRoot,
 } from "~/components/layout/command-palette";
+import { FlashNoticeToast } from "~/components/layout/flash-notice";
 import { NewVersionPrompt } from "~/components/layout/new-version-prompt";
 import AppSidebar from "~/components/layout/sidebar/app-sidebar";
 import {
@@ -195,6 +196,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       if (!decision.allowed) {
         await revokeAllSessions(authSession.accessToken);
         context.destroySession();
+        // The switch notice stays: the selected workspace outlives this
+        // sign-out.
         return redirect("/login?sso_required=true");
       }
     }
@@ -431,6 +434,7 @@ export default function App() {
     needsSequentialIdMigration,
     currentOrganizationId,
     activeAssetImport,
+    user,
   } = useLoaderData<typeof loader>();
   const isHydrated = useHydrated();
   // Several authenticated routes (assets._index, kits._index, locations.*, …)
@@ -498,6 +502,10 @@ export default function App() {
             </>
           )}
           <Toaster />
+          <FlashNoticeToast
+            userId={user.id}
+            organizationId={currentOrganizationId}
+          />
           {isFullImportPayload(activeAssetImport) ? (
             <AssetImportCard
               key={activeAssetImport.id}

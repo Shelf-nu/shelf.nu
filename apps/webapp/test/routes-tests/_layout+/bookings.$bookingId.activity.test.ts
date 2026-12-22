@@ -13,9 +13,11 @@
  * serve this test file to the client — crashing the dev server on its
  * server-only imports.
  */
+import type { Booking } from "@prisma/client";
+import { BookingStatus, OrganizationRoles } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createActionArgs, createLoaderArgs } from "@mocks/remix";
-import { accessFor } from "@helpers/role-access";
+import { accessFor, permissionContext } from "@helpers/role-access";
 
 import { action, loader } from "~/routes/_layout+/bookings.$bookingId.activity";
 import { db } from "~/database/db.server";
@@ -146,13 +148,16 @@ describe("bookings.$bookingId.activity action — organization scoping", () => {
 
     // And the booking lookup must have been scoped to the attacker's org.
     // Both custody links are selected so the route can also gate self-service /
-    // base callers to their own bookings — custody recorded on the team-member
-    // link alone still belongs to the user behind it.
+    // base callers to their own bookings (custody recorded on the team-member
+    // link alone still belongs to the user behind it), and status and creator
+    // so someone else's draft is refused.
     expect(db.booking.findFirst).toHaveBeenCalledWith({
       where: { id: "victim-booking", organizationId: "org-attacker" },
       select: {
         id: true,
         custodianUserId: true,
+        status: true,
+        creatorId: true,
         custodianTeamMember: { select: { userId: true } },
       },
     });
@@ -317,6 +322,49 @@ describe("bookings.$bookingId.activity action — organization scoping", () => {
     expect((response as any).init?.status).toBe(403);
     expect(bookingNoteService.createBookingNote).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["its custodian", "BASE", "user-attacker"],
+    ["an ADMIN", "ADMIN", "user-victim"],
+  ] as const)(
+    "rejects a POST from %s on a draft someone else created",
+    async (_label, role, custodianUserId) => {
+      vi.mocked(rolesServer.requirePermission).mockResolvedValue(
+        permissionContext({
+          roles: [OrganizationRoles[role]],
+          organizationId: "org-attacker",
+        }) as Awaited<ReturnType<typeof rolesServer.requirePermission>>
+      );
+      /** The row the action's ownership lookup selects. */
+      const draft: Pick<
+        Booking,
+        "id" | "status" | "creatorId" | "custodianUserId"
+      > & { custodianTeamMember: null } = {
+        id: "someone-elses-draft",
+        status: BookingStatus.DRAFT,
+        creatorId: "user-victim",
+        custodianUserId,
+        custodianTeamMember: null,
+      };
+      // `findFirst` is typed as the full row; the action selects only these.
+      vi.mocked(db.booking.findFirst).mockResolvedValue(draft as never);
+      vi.mocked(httpServer.getParams).mockReturnValue({
+        bookingId: "someone-elses-draft",
+      });
+      vi.mocked(httpServer.parseData).mockReturnValue({ content: "hi" });
+
+      const response = await action(
+        createActionArgs({
+          request: makeRequest("POST"),
+          params: { bookingId: "someone-elses-draft" },
+          context: mockContext,
+        })
+      );
+
+      expect(response).toMatchObject({ init: { status: 403 } });
+      expect(bookingNoteService.createBookingNote).not.toHaveBeenCalled();
+    }
+  );
 
   /**
    * A booking assigned to the requester's team member before a user was

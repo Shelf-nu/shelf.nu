@@ -371,6 +371,24 @@ describe("filterBookingAssets", () => {
     ]);
   });
 
+  it("matches a pool's source location names, not only its primary location", () => {
+    const assets = [
+      asset({
+        id: "pool",
+        location: { name: "Alpha Room" },
+        searchLocationNames: ["Beta Store", "Unplaced"],
+      }),
+      asset({ id: "other", location: { name: "Alpha Room" } }),
+    ];
+    expect(filterBookingAssets(assets, "beta").map((a) => a.id)).toEqual([
+      "pool",
+    ]);
+    expect(filterBookingAssets(assets, "alpha").map((a) => a.id)).toEqual([
+      "pool",
+      "other",
+    ]);
+  });
+
   it("treats commas as OR across terms", () => {
     const assets = [
       asset({ id: "a1", title: "laptop" }),
@@ -413,6 +431,29 @@ describe("filterBookingAssets", () => {
     expect(result.map((a) => a.id)).toEqual(["k1", "k2"]);
   });
 
+  it("keeps a direct match per slice row, not every row sharing its asset id", () => {
+    // One quantity-tracked asset booked as a standalone slice and inside kit-1.
+    const xStandalone = asset({
+      id: "x",
+      kitId: null,
+      title: "Cable pool",
+      searchLocationNames: ["Beta Store"],
+    });
+    const xInKit1 = asset({ id: "x", kitId: "kit-1", title: "Cable pool" });
+    const kit1Sibling = asset({ id: "k1b", kitId: "kit-1", title: "Mixer" });
+    const kit2Member = asset({
+      id: "k2a",
+      kitId: "kit-2",
+      title: "Gamma lens",
+    });
+    const kit2Sibling = asset({ id: "k2b", kitId: "kit-2", title: "Hood" });
+    const assets = [xStandalone, xInKit1, kit1Sibling, kit2Member, kit2Sibling];
+
+    // "beta" matches only X's standalone slice; "gamma" pulls in all of kit-2.
+    const result = filterBookingAssets(assets, "beta, gamma");
+    expect(result).toEqual([xStandalone, kit2Member, kit2Sibling]);
+  });
+
   it("returns an empty array when nothing matches", () => {
     const assets = [asset({ id: "a1", title: "laptop" })];
     expect(filterBookingAssets(assets, "zzz")).toEqual([]);
@@ -432,6 +473,27 @@ describe("filterBookingAssets", () => {
 describe("isAssetCheckoutEligible", () => {
   const noneCheckedOut = new Set<string>();
   const noneReturned = new Set<string>();
+
+  it("offers the rest of a pool sent out again after a full return", () => {
+    // Pens: 5 booked, all back on the first trip, 3 out again. The pool has
+    // units to check in, so it is not on the fully-checked-in list.
+    const pens = {
+      id: "pens",
+      status: AssetStatus.AVAILABLE,
+      type: AssetType.QUANTITY_TRACKED,
+    };
+    expect(
+      isAssetCheckoutEligible(pens, new Set(["pens"]), noneReturned, {
+        pens: 2,
+      })
+    ).toBe(true);
+    // Once every unit is reconciled, the pool is on the list and done.
+    expect(
+      isAssetCheckoutEligible(pens, new Set(["pens"]), new Set(["pens"]), {
+        pens: 2,
+      })
+    ).toBe(false);
+  });
 
   it("is eligible when AVAILABLE and not checked out or returned", () => {
     expect(

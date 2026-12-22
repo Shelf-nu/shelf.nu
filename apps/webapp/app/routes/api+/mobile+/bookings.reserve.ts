@@ -24,6 +24,7 @@ import {
 } from "~/modules/booking/service.server";
 import { getBookingSettingsForOrganization } from "~/modules/booking-settings/service.server";
 import { getWorkingHoursForOrganization } from "~/modules/working-hours/service.server";
+import { canWriteBooking } from "~/utils/bookings";
 import { getClientHint, type ClientHint } from "~/utils/client-hints";
 import { DATE_TIME_FORMAT } from "~/utils/constants";
 import { isValidTimeZone } from "~/utils/date-format";
@@ -103,6 +104,7 @@ export async function action({ request }: ActionFunctionArgs) {
       select: {
         id: true,
         status: true,
+        creatorId: true,
         name: true,
         description: true,
         from: true,
@@ -124,9 +126,11 @@ export async function action({ request }: ActionFunctionArgs) {
       );
     }
 
-    // A caller who does not write every booking may only reserve bookings
-    // they are the custodian of.
-    if (!access.bookings.writeAll && booking.custodianUserId !== user.id) {
+    // The booking write rule, as on web: someone else's draft is out of reach
+    // for every role, and a caller who does not write every booking may only
+    // reserve one they hold, or created and still see. The service asks it again under the
+    // booking lock.
+    if (!canWriteBooking({ booking, userId: user.id, access })) {
       throw new ShelfError({
         cause: null,
         message: "You can only reserve your own bookings.",
@@ -317,6 +321,7 @@ export async function action({ request }: ActionFunctionArgs) {
         access.policy.notifications.reservationAlertsAdmins,
       actorApprovalSetting: access.policy.bookings.approvalSetting,
       userId: user.id,
+      access,
       seesAllBookings: access.bookings.seeAll,
     });
 

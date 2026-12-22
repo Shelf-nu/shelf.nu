@@ -45,6 +45,7 @@ import {
   releaseUnattachedBarcodes,
   updateBarcodes,
 } from "../barcode/service.server";
+import { dispatchUnits } from "../booking/sources/booking-sources.server";
 import {
   createSystemBookingNote,
   createSystemBookingNotes,
@@ -153,10 +154,6 @@ vitest.mock("~/database/db.server", () => ({
       // one at a time — both need single-row `update` / `delete`.
       update: vitest.fn().mockResolvedValue({}),
       delete: vitest.fn().mockResolvedValue({}),
-      // why: `removeDestroyedUnitsFromKits` sums the hand-placed units of an
-      // asset whose kit has a location, to stay clear of the location-sum
-      // trigger. Defaults to no rows.
-      groupBy: vitest.fn().mockResolvedValue([]),
     },
     // why: the location activity log lines for moved members are written in
     // one batch; the rows handed over are asserted by the cascade tests.
@@ -217,6 +214,11 @@ vitest.mock("~/database/db.server", () => ({
       createMany: vitest.fn().mockResolvedValue({ count: 0 }),
       deleteMany: vitest.fn().mockResolvedValue({ count: 0 }),
     },
+    // why: kit propagation's source seeding probes for groups converted only
+    // through disposition shares; no fixture here has any.
+    bookingDispositionShare: {
+      findMany: vitest.fn().mockResolvedValue([]),
+    },
     // why: the same helper re-opens any `BookingModelRequest` the deleted
     // slice was fulfilling, mirroring `removeAssets`.
     bookingModelRequest: {
@@ -266,6 +268,22 @@ vitest.mock("~/database/db.server", () => ({
 // a controlled asset snapshot.
 vitest.mock("~/modules/consumption-log/quantity-lock.server", () => ({
   lockAssetForQuantityUpdate: vitest.fn(),
+}));
+
+// why: the booking sources facade reads, locks and writes source rows through
+// raw SQL and its own repository, which this model-shaped db mock cannot
+// serve; its behaviour is covered by `booking-sources.server.test.ts`. Every
+// picked slice is reported LEGACY unless a case says otherwise.
+vitest.mock("~/modules/booking/sources/booking-sources.server", () => ({
+  dispatchUnits: vitest
+    .fn()
+    .mockImplementation(
+      (_tx: unknown, args: { picks: { sliceId: string }[] }) =>
+        Promise.resolve({
+          dispatched: [],
+          legacySliceIds: args.picks.map((pick) => pick.sliceId),
+        })
+    ),
 }));
 
 // why: ensuring predictable ID generation for consistent test assertions
@@ -2054,6 +2072,150 @@ describe("bulkRemoveAssetsFromKits", () => {
     );
   });
 
+  it("releases a kit custody assigned before the removal took its locks", async () => {
+    // The kit's custody changes after the removal resolved its selection and
+    // while it takes its locks (the mocked asset lock, the last one). A
+    // concurrent assignment that commits before the locks are held must be
+    // seen by the read that drives the release.
+    let custodyAssigned = false;
+    vitest.mocked(lockAssetsForArchiveGuard).mockImplementationOnce(() => {
+      custodyAssigned = true;
+      return Promise.resolve();
+    });
+    const assetFindMany = db.asset.findMany as ReturnType<typeof vitest.fn>;
+    const priorAssetFindMany = assetFindMany.getMockImplementation();
+    onTestFinished(() => {
+      assetFindMany.mockImplementation(
+        priorAssetFindMany ?? (() => Promise.resolve([]))
+      );
+    });
+    assetFindMany.mockImplementation(() =>
+      Promise.resolve([
+        {
+          id: "asset-1",
+          title: "Asset 1",
+          assetKits: [
+            {
+              kit: {
+                id: "kit-1",
+                name: "Kit 1",
+                custody: custodyAssigned ? { id: "kit-custody-1" } : null,
+              },
+            },
+          ],
+          custody: custodyAssigned
+            ? [
+                {
+                  id: "custody-1",
+                  teamMemberId: "tm-1",
+                  kitCustodyId: "kit-custody-1",
+                  custodian: {
+                    id: "tm-1",
+                    name: "Custodian",
+                    user: { id: "user-2", firstName: "C", lastName: "U" },
+                  },
+                },
+              ]
+            : [],
+        },
+      ])
+    );
+
+    await bulkRemoveAssetsFromKits({
+      lastAuditDateAccess: "hidden",
+      bookableScope: null,
+      assetIds: ["asset-1"],
+      organizationId: "org-1",
+      userId: "user-1",
+      request: new Request("http://test.com"),
+      currentSearchParams: null,
+      // @ts-expect-error settings shape not relevant
+      settings: {},
+    });
+
+    expect(db.custody.deleteMany).toHaveBeenCalledWith({
+      where: { id: { in: ["custody-1"] } },
+    });
+    expect(recordEvents).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          action: "CUSTODY_RELEASED",
+          assetId: "asset-1",
+          kitId: "kit-1",
+        }),
+      ],
+      expect.anything()
+    );
+  });
+
+  it("writes no custody release for a kit custody released before the locks", async () => {
+    // The kit's custody ends while the removal takes its locks: the read under
+    // the locks finds no custody, so nothing is released and nobody is named
+    // in a release note or event.
+    let custodyReleased = false;
+    vitest.mocked(lockAssetsForArchiveGuard).mockImplementationOnce(() => {
+      custodyReleased = true;
+      return Promise.resolve();
+    });
+    const assetFindMany = db.asset.findMany as ReturnType<typeof vitest.fn>;
+    const priorAssetFindMany = assetFindMany.getMockImplementation();
+    onTestFinished(() => {
+      assetFindMany.mockImplementation(
+        priorAssetFindMany ?? (() => Promise.resolve([]))
+      );
+    });
+    assetFindMany.mockImplementation(() =>
+      Promise.resolve([
+        {
+          id: "asset-1",
+          title: "Asset 1",
+          assetKits: [
+            {
+              kit: {
+                id: "kit-1",
+                name: "Kit 1",
+                custody: custodyReleased ? null : { id: "kit-custody-1" },
+              },
+            },
+          ],
+          custody: custodyReleased
+            ? []
+            : [
+                {
+                  id: "custody-1",
+                  teamMemberId: "tm-1",
+                  kitCustodyId: "kit-custody-1",
+                  custodian: {
+                    id: "tm-1",
+                    name: "Custodian",
+                    user: { id: "user-2", firstName: "C", lastName: "U" },
+                  },
+                },
+              ],
+        },
+      ])
+    );
+
+    await bulkRemoveAssetsFromKits({
+      lastAuditDateAccess: "hidden",
+      bookableScope: null,
+      assetIds: ["asset-1"],
+      organizationId: "org-1",
+      userId: "user-1",
+      request: new Request("http://test.com"),
+      currentSearchParams: null,
+      // @ts-expect-error settings shape not relevant
+      settings: {},
+    });
+
+    const recorded = (recordEvents as ReturnType<typeof vitest.fn>).mock.calls
+      .flatMap(([events]) => events as Array<{ action: string }>)
+      .map((event) => event.action);
+    expect(recorded).not.toContain("CUSTODY_RELEASED");
+    expect(recorded).toContain("ASSET_KIT_CHANGED");
+    expect(db.custody.deleteMany).not.toHaveBeenCalled();
+  });
+
   describe("a quantity-tracked asset in two kits that are both in custody", () => {
     const custodian = (id: string, userId: string) => ({
       id,
@@ -2231,9 +2393,10 @@ describe("bulkRemoveAssetsFromKits", () => {
 
   /**
    * The custody release, notes, events and count all come from the
-   * memberships read before the transaction. A membership that changed since
-   * would be removed without them, or reported though it is not removed, and
-   * a retry would reuse the same read: the removal is refused instead.
+   * memberships read under the locks. A membership that differs from the rows
+   * being deleted would be removed without them, or reported though it is not
+   * removed, so the removal is refused instead, and reported: it means a
+   * write skipped the locks.
    */
   it.each([
     [
@@ -2270,6 +2433,7 @@ describe("bulkRemoveAssetsFromKits", () => {
         })
       ).rejects.toMatchObject({
         status: 400,
+        shouldBeCaptured: true,
         message:
           "A kit changed while this was being saved. Please refresh the page and try again.",
       });
@@ -5422,7 +5586,20 @@ describe("updateKitAssets - check-in floor guard (Polish-7b)", () => {
     });
 
     expect(db.bookingAsset.updateMany).toHaveBeenCalledWith({
-      where: { assetKitId: "ak-pens" },
+      where: {
+        assetKitId: "ak-pens",
+        // Finished bookings are frozen records and never follow the kit.
+        booking: {
+          status: {
+            in: [
+              BookingStatus.DRAFT,
+              BookingStatus.RESERVED,
+              BookingStatus.ONGOING,
+              BookingStatus.OVERDUE,
+            ],
+          },
+        },
+      },
       data: { quantity: 40 },
     });
   });
@@ -7586,7 +7763,11 @@ describe("mergeStandaloneCollisionsForKitDetachment", () => {
     const { mergeStandaloneCollisionsForKitDetachment } = await import(
       "./service.server"
     );
-    await mergeStandaloneCollisionsForKitDetachment(db, ["ak-a", "ak-b"]);
+    await mergeStandaloneCollisionsForKitDetachment(
+      db,
+      ["ak-a", "ak-b"],
+      "org-1"
+    );
 
     expect(db.bookingAsset.update).toHaveBeenCalledTimes(1);
     expect(db.bookingAsset.update).toHaveBeenCalledWith({
@@ -7613,7 +7794,7 @@ describe("mergeStandaloneCollisionsForKitDetachment", () => {
     const { mergeStandaloneCollisionsForKitDetachment } = await import(
       "./service.server"
     );
-    await mergeStandaloneCollisionsForKitDetachment(db, ["ak-a"]);
+    await mergeStandaloneCollisionsForKitDetachment(db, ["ak-a"], "org-1");
 
     expect(db.bookingAsset.update).toHaveBeenCalledWith({
       where: { id: "ba-standalone" },
@@ -7648,7 +7829,7 @@ describe("mergeStandaloneCollisionsForKitDetachment", () => {
     const { mergeStandaloneCollisionsForKitDetachment } = await import(
       "./service.server"
     );
-    await mergeStandaloneCollisionsForKitDetachment(db, ["ak-a"]);
+    await mergeStandaloneCollisionsForKitDetachment(db, ["ak-a"], "org-1");
 
     // The survivor keeps its own stamp — only the quantity changes.
     expect(db.bookingAsset.update).toHaveBeenCalledWith({
@@ -7689,7 +7870,11 @@ describe("mergeStandaloneCollisionsForKitDetachment", () => {
     const { mergeStandaloneCollisionsForKitDetachment } = await import(
       "./service.server"
     );
-    await mergeStandaloneCollisionsForKitDetachment(db, ["ak-a", "ak-b"]);
+    await mergeStandaloneCollisionsForKitDetachment(
+      db,
+      ["ak-a", "ak-b"],
+      "org-1"
+    );
 
     expect(db.bookingAsset.update).toHaveBeenCalledWith({
       where: { id: "ba-standalone" },
@@ -7740,7 +7925,7 @@ describe("mergeStandaloneCollisionsForKitDetachment", () => {
       const { mergeStandaloneCollisionsForKitDetachment } = await import(
         "./service.server"
       );
-      await mergeStandaloneCollisionsForKitDetachment(db, ["ak-a"]);
+      await mergeStandaloneCollisionsForKitDetachment(db, ["ak-a"], "org-1");
 
       expect(db.bookingAsset.update).toHaveBeenCalledWith({
         where: { id: "ba-standalone" },
@@ -7772,7 +7957,7 @@ describe("mergeStandaloneCollisionsForKitDetachment", () => {
       const { mergeStandaloneCollisionsForKitDetachment } = await import(
         "./service.server"
       );
-      await mergeStandaloneCollisionsForKitDetachment(db, ["ak-a"]);
+      await mergeStandaloneCollisionsForKitDetachment(db, ["ak-a"], "org-1");
 
       expect(db.bookingAsset.update).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -7805,7 +7990,7 @@ describe("mergeStandaloneCollisionsForKitDetachment", () => {
       const { mergeStandaloneCollisionsForKitDetachment } = await import(
         "./service.server"
       );
-      await mergeStandaloneCollisionsForKitDetachment(db, ["ak-a"]);
+      await mergeStandaloneCollisionsForKitDetachment(db, ["ak-a"], "org-1");
 
       expect(db.consumptionLog.updateMany).toHaveBeenCalledWith({
         where: { bookingAssetId: { in: ["ba-kit"] } },
@@ -7845,7 +8030,7 @@ describe("mergeStandaloneCollisionsForKitDetachment", () => {
       const { mergeStandaloneCollisionsForKitDetachment } = await import(
         "./service.server"
       );
-      await mergeStandaloneCollisionsForKitDetachment(db, ["ak-a"]);
+      await mergeStandaloneCollisionsForKitDetachment(db, ["ak-a"], "org-1");
 
       expect(db.partialBookingCheckout.update).toHaveBeenCalledWith({
         where: { id: "pco-legacy" },
@@ -9186,9 +9371,19 @@ describe("updateKitAssets - CHECKED_OUT stamp is booking-derived, not Kit.status
        * left, or one whose members have since come back.
        */
       priorSlices?: PriorSlice[];
+      /**
+       * Bookings on which the newcomer's new kit slice has already left: a
+       * scan of the kit that committed between the membership transaction
+       * and the propagation added the slice and sent it out itself.
+       */
+      newcomerAlreadyOutOn?: string[];
     } = {}
   ) {
-    const { extraBookings = [], priorSlices } = options;
+    const {
+      extraBookings = [],
+      priorSlices,
+      newcomerAlreadyOutOn = [],
+    } = options;
 
     // The sitting member's slices of this kit, one per booking that holds it.
     const kitSlices: FixtureKitSlice[] = [
@@ -9215,9 +9410,31 @@ describe("updateKitAssets - CHECKED_OUT stamp is booking-derived, not Kit.status
         checkedInAt: null,
       },
     ];
+    // The departing read (it selects `checkedOutQuantity`) finds the
+    // newcomer's kit slice on each booking it names, less those that left
+    // already when it asks only for slices with no `checkedOutAt`.
+    const departingNewcomerSlices = (where?: Record<string, unknown>) => {
+      const bookingIds =
+        (where?.bookingId as { in?: string[] } | undefined)?.in ?? [];
+      return bookingIds
+        .filter(
+          (bookingId) =>
+            where?.checkedOutAt !== null ||
+            !newcomerAlreadyOutOn.includes(bookingId)
+        )
+        .map((bookingId) => ({
+          id: `ba-newcomer-${bookingId}`,
+          bookingId,
+          assetId: "newcomer",
+          quantity: 1,
+          checkedOutQuantity: 0,
+        }));
+    };
     answerBookingAssetReads((args) =>
       Promise.resolve(
-        args?.select?.checkedOutAt
+        args?.select?.checkedOutQuantity
+          ? departingNewcomerSlices(args.where)
+          : args?.select?.checkedOutAt
           ? slices
           : kitSlicesMatching(kitSlices, args as never)
       )
@@ -9445,11 +9662,19 @@ describe("updateKitAssets - CHECKED_OUT stamp is booking-derived, not Kit.status
 
     const markers = sliceCheckoutMarkers();
     expect(markers).toHaveLength(1);
-    // Keyed on the brand-new AssetKit id, never on assetId: a member can hold
-    // a standalone slice on the same booking that did not go out with the kit.
+    // Keyed on the departing slice ids, read by the brand-new AssetKit id,
+    // never by assetId: a member can hold a standalone slice on the same
+    // booking that did not go out with the kit.
     expect(markers[0][0].where).toEqual({
+      id: { in: ["ba-newcomer-booking-1"] },
+    });
+    const departingRead = vitest
+      .mocked(db.bookingAsset.findMany)
+      .mock.calls.find(([args]) => args?.select?.checkedOutQuantity);
+    expect(departingRead?.[0]?.where).toEqual({
       bookingId: { in: ["booking-1"] },
       assetKitId: { in: ["ak-newcomer"] },
+      checkedOutAt: null,
     });
     expect(markers[0][0].data?.checkedOutById).toBe("user-1");
     expect(markers[0][0].data?.checkedOutAt).toBeInstanceOf(Date);
@@ -9601,7 +9826,61 @@ describe("updateKitAssets - CHECKED_OUT stamp is booking-derived, not Kit.status
 
     const markers = sliceCheckoutMarkers();
     expect(markers).toHaveLength(1);
-    expect(markers[0][0].where?.bookingId).toEqual({ in: ["booking-1"] });
+    expect(markers[0][0].where).toEqual({
+      id: { in: ["ba-newcomer-booking-1"] },
+    });
+  });
+
+  it("leaves a new kit slice that a scan already sent out unmarked and uncounted", async () => {
+    // The membership committed before the propagation opened, and a scan of
+    // the kit on booking-1 landed in between: it added the newcomer's slice
+    // and sent it out. Only booking-2's slice still has to leave here.
+    arrange(BookingStatus.ONGOING, KitStatus.CHECKED_OUT, true, {
+      extraBookings: [{ id: "booking-2", status: BookingStatus.ONGOING }],
+      priorSlices: [
+        { bookingId: "booking-1", checkedOutAt: WENT_OUT, checkedInAt: null },
+        { bookingId: "booking-2", checkedOutAt: WENT_OUT, checkedInAt: null },
+      ],
+      newcomerAlreadyOutOn: ["booking-1"],
+    });
+
+    await act();
+
+    const markers = sliceCheckoutMarkers();
+    expect(markers).toHaveLength(1);
+    expect(markers[0][0].where).toEqual({
+      id: { in: ["ba-newcomer-booking-2"] },
+    });
+    const counterWrites = vitest
+      .mocked(db.bookingAsset.updateMany)
+      .mock.calls.map(([args]) => args as { where?: unknown; data?: object })
+      .filter((args) => args.data && "checkedOutQuantity" in args.data);
+    expect(counterWrites).toEqual([
+      {
+        where: { id: { in: ["ba-newcomer-booking-2"] } },
+        data: { checkedOutQuantity: 1 },
+      },
+    ]);
+  });
+
+  it("writes no marker, status or counter when every new kit slice already left", async () => {
+    arrange(BookingStatus.ONGOING, KitStatus.CHECKED_OUT, true, {
+      newcomerAlreadyOutOn: ["booking-1"],
+    });
+
+    await act();
+
+    expect(sliceCheckoutMarkers()).toEqual([]);
+    expect(checkedOutStamps()).toEqual([]);
+    expect(
+      vitest
+        .mocked(db.bookingAsset.updateMany)
+        .mock.calls.filter(
+          ([args]) =>
+            (args as { data?: object }).data &&
+            "checkedOutQuantity" in (args as { data: object }).data
+        )
+    ).toEqual([]);
   });
 
   it("does NOT stamp when the kit only half left the booking", async () => {
@@ -9751,6 +10030,147 @@ describe("updateKitAssets - CHECKED_OUT stamp is booking-derived, not Kit.status
     expect(insertOrder.length).toBeGreaterThan(0);
     expect(Math.max(...lockOrder)).toBeLessThan(Math.min(...insertOrder));
   });
+
+  /** The window of the booking a pool newcomer is dispatched on. */
+  const POOL_FROM = new Date("2026-08-01T09:00:00Z");
+  const POOL_TO = new Date("2026-08-05T09:00:00Z");
+
+  /**
+   * Arranges a quantity-tracked newcomer joining with 3 units a kit that is
+   * out on booking-1.
+   *
+   * @param alreadyOut - Whether a scan already sent the newcomer's new kit
+   *   slice out before the propagation ran
+   */
+  function arrangePoolNewcomer(alreadyOut = false) {
+    arrange(BookingStatus.ONGOING);
+    const from = POOL_FROM;
+    const to = POOL_TO;
+    // The newcomer is a quantity-tracked pool joining with 3 units.
+    //@ts-expect-error missing vitest type
+    db.asset.findMany.mockImplementation(
+      (args?: {
+        where?: {
+          archivedAt?: { not?: null };
+          outOfServiceAt?: unknown;
+        };
+      }) =>
+        Promise.resolve(
+          args?.where?.archivedAt?.not === null || args?.where?.outOfServiceAt
+            ? []
+            : [
+                {
+                  id: "sitting-member",
+                  title: "Sitting member",
+                  type: AssetType.INDIVIDUAL,
+                  quantity: null,
+                  unitOfMeasure: null,
+                  assetKits: [{ kitId: "kit-1" }],
+                  custody: [],
+                  bookingAssets: [],
+                  assetLocations: [],
+                },
+                {
+                  id: "newcomer",
+                  title: "Cables",
+                  type: AssetType.QUANTITY_TRACKED,
+                  quantity: 20,
+                  unitOfMeasure: null,
+                  assetKits: [],
+                  custody: [],
+                  bookingAssets: [],
+                  assetLocations: [],
+                },
+              ]
+        )
+    );
+    //@ts-expect-error missing vitest type
+    db.assetKit.findMany.mockResolvedValue([
+      { id: "ak-newcomer", assetId: "newcomer", quantity: 3 },
+    ]);
+    // The eligibility read keeps its answer; the departing read finds the new
+    // kit slice this call wrote.
+    const eligibility = vitest
+      .mocked(db.bookingAsset.findMany)
+      .getMockImplementation();
+    //@ts-expect-error missing vitest type
+    db.bookingAsset.findMany.mockImplementation(
+      (args?: {
+        select?: { checkedOutQuantity?: boolean };
+        where?: { checkedOutAt?: null };
+      }) =>
+        args?.select?.checkedOutQuantity
+          ? Promise.resolve(
+              alreadyOut && args.where?.checkedOutAt === null
+                ? []
+                : [
+                    {
+                      id: "ba-newcomer",
+                      bookingId: "booking-1",
+                      assetId: "newcomer",
+                      quantity: 3,
+                      checkedOutQuantity: 0,
+                    },
+                  ]
+            )
+          : eligibility?.(args as never) ?? Promise.resolve([])
+    );
+    // why: the booking windows the dispatch measures over; the shared db mock
+    // has no booking delegate.
+    Object.assign(db, {
+      booking: {
+        findMany: vitest
+          .fn()
+          .mockResolvedValue([{ id: "booking-1", from, to }]),
+      },
+    });
+  }
+
+  it("dispatches a pool member's new kit slice through the facade before its counter is set, never converting a LEGACY group", async () => {
+    arrangePoolNewcomer();
+    const from = POOL_FROM;
+    const to = POOL_TO;
+
+    await act();
+
+    expect(dispatchUnits).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: "org-1",
+      bookingId: "booking-1",
+      window: { from, to },
+      clientSupportsSources: true,
+      adoptionEnabled: false,
+      picks: [{ sliceId: "ba-newcomer", units: 3 }],
+    });
+    // The rows' dispatchedTotal and the slice counter grow together.
+    const counterWrites = vitest
+      .mocked(db.bookingAsset.updateMany)
+      .mock.calls.map(([args], index) => ({ args, index }))
+      .filter(
+        ({ args }) =>
+          (args as { data?: { checkedOutQuantity?: unknown } }).data
+            ?.checkedOutQuantity === 3
+      );
+    expect(counterWrites).toHaveLength(1);
+    expect(
+      vitest.mocked(dispatchUnits).mock.invocationCallOrder[0]
+    ).toBeLessThan(
+      vitest.mocked(db.bookingAsset.updateMany).mock.invocationCallOrder[
+        counterWrites[0].index
+      ]
+    );
+  });
+
+  it("does not dispatch a pool member's new kit slice again when a scan already sent it out", async () => {
+    // In a converted group a second dispatch of the same units overbooks
+    // the KIT row and rolls the propagation back for every booking; in a
+    // LEGACY one it records the slice's source twice.
+    arrangePoolNewcomer(true);
+
+    await act();
+
+    expect(dispatchUnits).not.toHaveBeenCalled();
+    expect(sliceCheckoutMarkers()).toEqual([]);
+  });
 });
 
 /**
@@ -9850,7 +10270,14 @@ describe("removeDestroyedUnitsFromKits", () => {
           status: { in: [BookingStatus.DRAFT, BookingStatus.RESERVED] },
         },
       },
-      select: { id: true, bookingId: true, assetKitId: true, quantity: true },
+      select: {
+        id: true,
+        bookingId: true,
+        assetId: true,
+        assetKitId: true,
+        quantity: true,
+        sourceAllocation: true,
+      },
     });
     expect(db.assetKit.deleteMany).not.toHaveBeenCalled();
     // The units that left the kit are recorded the way a partial move out of a
@@ -10176,72 +10603,31 @@ describe("removeDestroyedUnitsFromKits", () => {
   });
 
   describe("when the kit has a location", () => {
-    const placementReads = () =>
-      db.assetLocation.findMany as unknown as ReturnType<typeof vitest.fn>;
-    const manualSums = () =>
-      db.assetLocation.groupBy as unknown as ReturnType<typeof vitest.fn>;
-
-    beforeEach(() => {
-      manualSums().mockReset().mockResolvedValue([]);
-    });
-
-    it("leaves the kits alone when the hand-placed units exceed the stock", async () => {
+    it("shrinks the kit and its location row when the hand-placed units exceed the stock", async () => {
       // why: 100 in stock, 60 + 40 placed by hand and a kit of 10 at another
-      // location. Using up the kit's 10 leaves 90 in stock, and the check-in's
-      // reconcile cannot tell which location lost them, so 100 stay placed.
-      // Writing the kit's location row would fire the deferred location-sum
-      // trigger and roll the whole check-in back.
-      expect.assertions(4);
+      // location. Using up 3 of the kit's units leaves 97 in stock, and the
+      // check-in's reconcile cannot tell which location lost them, so 100
+      // stay placed by hand. The kit's location row is kit-driven, which the
+      // location-sum trigger does not check, so the kit still shrinks.
+      expect.assertions(2);
 
-      const loggerError = vitest
-        .spyOn(Logger, "error")
-        .mockImplementation(() => undefined);
-      onTestFinished(() => loggerError.mockRestore());
       membershipReads().mockResolvedValueOnce([
-        membership({ quantity: 10, stock: 90 }),
+        membership({ quantity: 10, stock: 97 }),
       ]);
       kitSums().mockResolvedValueOnce([
         { assetId: "asset-pool", _sum: { quantity: 10 } },
-      ]);
-      placementReads().mockResolvedValueOnce([{ assetId: "asset-pool" }]);
-      manualSums().mockResolvedValueOnce([
-        { assetId: "asset-pool", _sum: { quantity: 100 } },
-      ]);
-
-      const { removeDestroyedUnitsFromKits } = await import("./service.server");
-      await removeDestroyedUnitsFromKits(db, args(10));
-
-      expect(db.assetKit.deleteMany).not.toHaveBeenCalled();
-      expect(db.assetKit.update).not.toHaveBeenCalled();
-      expect(db.assetLocation.updateMany).not.toHaveBeenCalled();
-      expect(loggerError).toHaveBeenCalledWith(
-        expect.objectContaining({ shouldBeCaptured: true })
-      );
-    });
-
-    it("shrinks the kit and its location row when the hand-placed units fit the stock", async () => {
-      expect.assertions(2);
-
-      membershipReads().mockResolvedValueOnce([membership({ stock: 7 })]);
-      kitSums().mockResolvedValueOnce([
-        { assetId: "asset-pool", _sum: { quantity: 5 } },
-      ]);
-      placementReads().mockResolvedValueOnce([{ assetId: "asset-pool" }]);
-      manualSums().mockResolvedValueOnce([
-        { assetId: "asset-pool", _sum: { quantity: 4 } },
       ]);
 
       const { removeDestroyedUnitsFromKits } = await import("./service.server");
       await removeDestroyedUnitsFromKits(db, args(3));
 
-      expect(manualSums()).toHaveBeenCalledWith({
-        by: ["assetId"],
-        where: { assetId: { in: ["asset-pool"] }, assetKitId: null },
-        _sum: { quantity: true },
+      expect(db.assetKit.update).toHaveBeenCalledWith({
+        where: { id: "ak-1" },
+        data: { quantity: 7 },
       });
       expect(db.assetLocation.updateMany).toHaveBeenCalledWith({
         where: { assetKitId: "ak-1" },
-        data: { quantity: 2 },
+        data: { quantity: 7 },
       });
     });
   });

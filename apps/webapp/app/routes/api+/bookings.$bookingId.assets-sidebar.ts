@@ -84,6 +84,8 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
       select: {
         id: true,
         custodianUserId: true,
+        status: true,
+        creatorId: true,
         // Custody can be recorded on the team-member link alone; `canSeeBooking`
         // matches on either link, so select both.
         custodianTeamMember: { select: { userId: true } },
@@ -157,6 +159,7 @@ export async function loader({ context, request, params }: LoaderFunctionArgs) {
         assetKitId: slice.assetKitId,
         checkedOutAt: slice.checkedOutAt,
         checkedOutQuantity: slice.checkedOutQuantity,
+        sourceAllocation: slice.sourceAllocation,
       });
       bookingAssetRowsByAsset.set(slice.asset.id, rows);
     }

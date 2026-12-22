@@ -58,6 +58,8 @@ const assetTypePillClass = tw(
 type ModeCopy = {
   /** Label on the secondary action button next to a pending qty row. */
   quickActionButton: string;
+  /** Shown in place of the button on a row the action cannot move. */
+  noQuickActionNote: string;
   /** Tooltip for the "needs N" chip on pending qty rows. */
   needsTooltipTitle: string;
   /**
@@ -79,6 +81,7 @@ type ModeCopy = {
 const COPY_BY_MODE: Record<PendingItemsListMode, ModeCopy> = {
   checkin: {
     quickActionButton: "Check in without scanning",
+    noQuickActionNote: "Nothing out to check in",
     needsTooltipTitle: "Remaining units",
     needsTooltipBody: (remaining) =>
       `${remaining} unit${
@@ -92,6 +95,7 @@ const COPY_BY_MODE: Record<PendingItemsListMode, ModeCopy> = {
   },
   checkout: {
     quickActionButton: "Check out without scanning",
+    noQuickActionNote: "Nothing to check out",
     needsTooltipTitle: "Remaining units",
     needsTooltipBody: (remaining) =>
       `${remaining} unit${
@@ -104,6 +108,38 @@ const COPY_BY_MODE: Record<PendingItemsListMode, ModeCopy> = {
     keyPrefix: "pending-checkout",
   },
 };
+
+/**
+ * The "without scanning" button of a pending qty row, or a note in its place
+ * when the row has nothing the action could move.
+ */
+function QuickAction({
+  onQuickAction,
+  copy,
+}: {
+  onQuickAction: (() => void) | undefined;
+  copy: ModeCopy;
+}) {
+  if (!onQuickAction) {
+    return (
+      <span className="text-xs text-gray-500 sm:shrink-0">
+        {copy.noQuickActionNote}
+      </span>
+    );
+  }
+  return (
+    <Button
+      type="button"
+      variant="secondary"
+      size="xs"
+      onClick={onQuickAction}
+      title="Skip scan: enter the quantities inline below."
+      className="w-full sm:w-auto sm:shrink-0"
+    >
+      {copy.quickActionButton}
+    </Button>
+  );
+}
 
 /**
  * Groups pending assets that belong to the same kit under a foldable kit
@@ -124,7 +160,7 @@ function PendingKitGroup({
 }: {
   kit: { id: string; name: string; mainImage: string | null };
   assets: BookingExpectedAsset[];
-  onQuickAction: (asset: QtyExpectedAsset) => void;
+  onQuickAction: (asset: QtyExpectedAsset) => (() => void) | undefined;
   copy: ModeCopy;
 }) {
   // Collapsed by default — a pending kit is N rows of noise while the
@@ -201,7 +237,7 @@ function PendingKitGroup({
               <PendingKitQtyChild
                 key={`${copy.keyPrefix}-kit-child-${asset.bookingAssetId}`}
                 asset={asset}
-                onQuickAction={() => onQuickAction(asset)}
+                onQuickAction={onQuickAction(asset)}
                 copy={copy}
               />
             ) : (
@@ -254,7 +290,8 @@ function PendingKitQtyChild({
   copy,
 }: {
   asset: QtyExpectedAsset;
-  onQuickAction: () => void;
+  /** Absent when the row has nothing the quick action could move. */
+  onQuickAction: (() => void) | undefined;
   copy: ModeCopy;
 }) {
   const reconciled = Math.max(0, asset.booked - asset.remaining);
@@ -304,16 +341,7 @@ function PendingKitQtyChild({
             </div>
           </div>
 
-          <Button
-            type="button"
-            variant="secondary"
-            size="xs"
-            onClick={onQuickAction}
-            title="Skip scan — enter disposition inline below."
-            className="w-full sm:w-auto sm:shrink-0"
-          >
-            {copy.quickActionButton}
-          </Button>
+          <QuickAction onQuickAction={onQuickAction} copy={copy} />
         </div>
       </td>
       <td>
@@ -388,7 +416,7 @@ function renderPendingIndividualAsset(
 function renderPendingQtyAsset(
   asset: QtyExpectedAsset,
   kit: { id: string; name: string } | undefined,
-  onQuickAction: () => void,
+  onQuickAction: (() => void) | undefined,
   copy: ModeCopy
 ): ReactNode {
   // `booked - remaining` is the already-logged amount (clamped).
@@ -447,16 +475,7 @@ function renderPendingQtyAsset(
             </div>
           </div>
 
-          <Button
-            type="button"
-            variant="secondary"
-            size="xs"
-            onClick={onQuickAction}
-            title="Skip scan — enter disposition inline below."
-            className="w-full sm:w-auto sm:shrink-0"
-          >
-            {copy.quickActionButton}
-          </Button>
+          <QuickAction onQuickAction={onQuickAction} copy={copy} />
         </div>
       </td>
       <td>
@@ -502,6 +521,11 @@ export type PendingItemsListProps = {
    * + any per-mode focus management.
    */
   onQuickAction: (asset: QtyExpectedAsset) => void;
+  /**
+   * Whether a qty row offers the quick action. Rows it refuses show a note
+   * instead of the button. Defaults to every row.
+   */
+  canQuickAct?: (asset: QtyExpectedAsset) => boolean;
 };
 
 /**
@@ -514,8 +538,12 @@ export function PendingItemsList({
   pendingQtyTracked,
   kitMetaById,
   onQuickAction,
+  canQuickAct,
 }: PendingItemsListProps): ReactNode {
   const copy = COPY_BY_MODE[mode];
+  /** The row's quick action, or `undefined` when it offers none. */
+  const quickActionFor = (asset: QtyExpectedAsset) =>
+    canQuickAct && !canQuickAct(asset) ? undefined : () => onQuickAction(asset);
 
   // Partition into kit groups vs loose rows. Mirrors the
   // pre-extract logic in `partial-checkin-drawer.tsx`.
@@ -559,7 +587,7 @@ export function PendingItemsList({
           key={`${copy.keyPrefix}-kit-${kit.id}`}
           kit={kit}
           assets={assets}
-          onQuickAction={onQuickAction}
+          onQuickAction={quickActionFor}
           copy={copy}
         />
       ))}
@@ -567,12 +595,7 @@ export function PendingItemsList({
         renderPendingIndividualAsset(asset, undefined, copy)
       )}
       {looseQty.map((asset) =>
-        renderPendingQtyAsset(
-          asset,
-          undefined,
-          () => onQuickAction(asset),
-          copy
-        )
+        renderPendingQtyAsset(asset, undefined, quickActionFor(asset), copy)
       )}
     </>
   );

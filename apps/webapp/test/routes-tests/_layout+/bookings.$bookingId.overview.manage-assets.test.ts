@@ -74,7 +74,7 @@ vi.mock("~/modules/location/descendants.server", () => ({
 }));
 
 vi.mock("~/modules/booking/service.server", () => ({
-  getDetailedPartialCheckinData: vi.fn(),
+  getPartialCheckinDetails: vi.fn(),
   updateBookingAssets: vi.fn(),
   removeAssets: vi.fn(),
   // Loader-only — used by the F2 loader tests below.
@@ -201,6 +201,8 @@ describe("manage-assets route validation", () => {
   // the action reads `booking.bookingAssets` now, so the mock shape follows.
   const mockBooking = {
     id: "booking123",
+    // The caller created it, so the draft rule never refuses it.
+    creatorId: "user123",
     status: BookingStatus.ONGOING,
     bookingAssets: [
       { asset: { id: "asset1" }, assetId: "asset1", quantity: 1, id: "ba1" },
@@ -238,19 +240,11 @@ describe("manage-assets route validation", () => {
 
     vi.mocked(userService.getUserByID).mockResolvedValue(mockUser);
     vi.mocked(db.booking.findUniqueOrThrow).mockResolvedValue(mockBooking);
-    vi.mocked(bookingService.getDetailedPartialCheckinData).mockResolvedValue({
-      checkedInAssetIds: [],
-      partialCheckinDetails: {},
-    });
+    vi.mocked(bookingService.getPartialCheckinDetails).mockResolvedValue({});
     vi.mocked(bookingService.updateBookingAssets).mockResolvedValue({
       id: "booking123",
       name: "Test Booking",
       status: BookingStatus.ONGOING,
-      // why: updateBookingAssets now selects from/to for its in-tx
-      // QUANTITY_TRACKED availability guard; the mocked resolved value
-      // must satisfy the widened return type.
-      from: new Date("2024-01-01"),
-      to: new Date("2024-01-10"),
     });
     vi.mocked(noteService.createNotes).mockResolvedValue({ count: 0 });
     vi.mocked(bookingService.removeAssets).mockResolvedValue({} as any);
@@ -377,11 +371,8 @@ describe("manage-assets route validation", () => {
       });
 
       vi.mocked(db.asset.findMany).mockResolvedValue(mockAssets);
-      vi.mocked(bookingService.getDetailedPartialCheckinData).mockResolvedValue(
-        {
-          checkedInAssetIds: ["asset3"],
-          partialCheckinDetails: mockPartialCheckinDetails,
-        }
+      vi.mocked(bookingService.getPartialCheckinDetails).mockResolvedValue(
+        mockPartialCheckinDetails
       );
 
       // Mock that asset is partially checked in (available for other bookings)
@@ -700,11 +691,8 @@ describe("manage-assets route validation", () => {
       });
 
       vi.mocked(db.asset.findMany).mockResolvedValue(mockAssets);
-      vi.mocked(bookingService.getDetailedPartialCheckinData).mockResolvedValue(
-        {
-          checkedInAssetIds: ["asset3"],
-          partialCheckinDetails: mockPartialCheckinDetails,
-        }
+      vi.mocked(bookingService.getPartialCheckinDetails).mockResolvedValue(
+        mockPartialCheckinDetails
       );
       vi.mocked(bookingAssets.isAssetPartiallyCheckedIn).mockReturnValue(true);
 
@@ -835,6 +823,9 @@ describe("manage-assets route validation", () => {
         lastName: "Doe",
         displayName: null,
         userId: "user123",
+        access: expect.objectContaining({
+          bookings: expect.objectContaining({ writeAll: true }),
+        }),
         organizationId: "org123",
       });
     });
@@ -1227,7 +1218,12 @@ describe("manage-assets route validation", () => {
     it("allows the creator to manage their own booking's assets", async () => {
       mockRole(OrganizationRoles.SELF_SERVICE);
       vi.mocked(db.booking.findUniqueOrThrow).mockResolvedValue(
-        ownedBooking({ creatorId: "user123", custodianUserId: null })
+        ownedBooking({
+          creatorId: "user123",
+          custodianUserId: null,
+          // The creator holds their booking through the team-member link.
+          custodianTeamMember: { userId: "user123" },
+        })
       );
 
       const response = await action(
@@ -1242,7 +1238,8 @@ describe("manage-assets route validation", () => {
       expect((response as Response).status).toBe(302);
     });
 
-    it("allows the custodian to manage the booking's assets", async () => {
+    it("refuses the custodian of a draft someone else created", async () => {
+      // A draft is visible only to its creator, so custody does not open it.
       mockRole(OrganizationRoles.BASE);
       vi.mocked(db.booking.findUniqueOrThrow).mockResolvedValue(
         ownedBooking({ creatorId: "someone-else", custodianUserId: "user123" })
@@ -1256,8 +1253,9 @@ describe("manage-assets route validation", () => {
         })
       );
 
-      expect(response).toBeInstanceOf(Response);
-      expect((response as Response).status).toBe(302);
+      assertIsDataWithResponseInit(response);
+      expect(response.init?.status).toBe(403);
+      expect(bookingService.updateBookingAssets).not.toHaveBeenCalled();
     });
 
     it.each([OrganizationRoles.ADMIN, OrganizationRoles.OWNER])(
@@ -1321,6 +1319,8 @@ describe("manage-assets loader — Models tab payload", () => {
     // ownership check and the case stays about what the payload carries.
     creatorId: "user123",
     custodianUserId: null,
+    // Held through the caller's team-member link, so they still see it.
+    custodianTeamMember: { userId: "user123" },
     from: new Date("2026-01-01"),
     to: new Date("2026-01-02"),
     bookingAssets: [],
@@ -1616,6 +1616,7 @@ describe("manage-assets loader — units reserved by model elsewhere", () => {
       id: "booking123",
       name: "Test Booking",
       status: BookingStatus.DRAFT,
+      creatorId: "user123",
       from,
       to,
       bookingAssets: [],
@@ -2039,7 +2040,12 @@ describe("manage-assets loader: ownership gate", () => {
   it("allows the creator to open the picker for their own booking", async () => {
     mockRole(OrganizationRoles.SELF_SERVICE);
     vi.mocked(bookingService.getBooking).mockResolvedValue(
-      bookingWith({ creatorId: "user123", custodianUserId: null })
+      bookingWith({
+        creatorId: "user123",
+        custodianUserId: null,
+        // The creator holds their booking through the team-member link.
+        custodianTeamMember: { userId: "user123" },
+      })
     );
 
     await expect(
@@ -2047,26 +2053,40 @@ describe("manage-assets loader: ownership gate", () => {
     ).resolves.toBeTruthy();
   });
 
-  it("allows the custodian to open the picker", async () => {
+  it("refuses the custodian of a draft someone else created", async () => {
+    // A draft is visible only to its creator, so custody does not open it.
     mockRole(OrganizationRoles.BASE);
     vi.mocked(bookingService.getBooking).mockResolvedValue(
       bookingWith({ creatorId: "someone-else", custodianUserId: "user123" })
     );
 
-    await expect(
-      loader(createLoaderArgs({ context: mockContext, params: mockParams }))
-    ).resolves.toBeTruthy();
+    const refusal = await runLoaderExpectingRefusal();
+    expect(refusal.init?.status).toBe(403);
   });
 
   it.each([OrganizationRoles.ADMIN, OrganizationRoles.OWNER])(
     "leaves %s able to open a booking they neither created nor hold custody of",
     async (role) => {
       mockRole(role);
-      vi.mocked(bookingService.getBooking).mockResolvedValue(bookingWith());
+      // Past DRAFT: someone else's draft is refused to every role.
+      vi.mocked(bookingService.getBooking).mockResolvedValue(
+        bookingWith({ status: BookingStatus.RESERVED })
+      );
 
       await expect(
         loader(createLoaderArgs({ context: mockContext, params: mockParams }))
       ).resolves.toBeTruthy();
+    }
+  );
+
+  it.each([OrganizationRoles.ADMIN, OrganizationRoles.OWNER])(
+    "refuses %s a draft someone else created",
+    async (role) => {
+      mockRole(role);
+      vi.mocked(bookingService.getBooking).mockResolvedValue(bookingWith());
+
+      const refusal = await runLoaderExpectingRefusal();
+      expect(refusal.init?.status).toBe(403);
     }
   );
 });
@@ -2151,6 +2171,7 @@ describe("manage-assets: include assets from child locations", () => {
       id: "booking123",
       name: "Test Booking",
       status: BookingStatus.DRAFT,
+      creatorId: "user123",
       from: new Date("2026-01-01"),
       to: new Date("2026-01-02"),
       bookingAssets: [],
@@ -2175,6 +2196,7 @@ describe("manage-assets: include assets from child locations", () => {
       id: "booking123",
       name: "Test Booking",
       status: BookingStatus.DRAFT,
+      creatorId: "user123",
       bookingAssets: [],
       organizationId: "org123",
     } as any);
@@ -2184,10 +2206,7 @@ describe("manage-assets: include assets from child locations", () => {
       lastName: "Doe",
       displayName: null,
     } as any);
-    vi.mocked(bookingService.getDetailedPartialCheckinData).mockResolvedValue({
-      checkedInAssetIds: [],
-      partialCheckinDetails: {},
-    });
+    vi.mocked(bookingService.getPartialCheckinDetails).mockResolvedValue({});
   });
 
   /** Makes the loader and the action read `query` as the request URL. */
@@ -2325,6 +2344,7 @@ describe("manage-assets: include assets from child locations", () => {
       bookableScope: null,
       honorArchivedView: false,
       honorLowStockFilter: false,
+      honorIdFilter: false,
     });
   });
 

@@ -34,6 +34,7 @@ import { securityHeaders } from "./security-headers";
 import { buildSessionContext, createSessionStorage } from "./session";
 import type { FlashData, PendingAuthSession, SessionData } from "./session";
 import { serverTiming } from "./timing.server";
+import { switchWorkspaceFromLink } from "./workspace-switch";
 
 type ServerEnv = {
   Variables: Record<symbol, unknown>;
@@ -291,6 +292,13 @@ export default createHonoServer<ServerEnv>({
         ],
       })
     );
+
+    /**
+     * Select the workspace a link names (`?orgId=`) before the page loads.
+     * After protect(): the switch acts only on a session protect() has
+     * validated, so never on a public page.
+     */
+    server.use("*", switchWorkspaceFromLink());
   },
 });
 
