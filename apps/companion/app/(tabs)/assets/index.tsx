@@ -33,6 +33,7 @@ import { AssetListSkeleton } from "@/components/skeleton-loader";
 import { useSwipeFilters } from "@/lib/use-swipe-filters";
 import { announce } from "@/lib/a11y";
 import { InventorySegment } from "@/components/kits/inventory-segment";
+import { ListErrorBanner } from "@/components/shared/list-error-banner";
 import { isQuantityTracked, formatQuantity } from "@/lib/quantity-format";
 import { createLatestRequest } from "@/lib/latest-request";
 import { assetChangeVersion } from "@/lib/asset-refresh";
@@ -731,26 +732,11 @@ function AssetsListContent() {
               onEndReachedThreshold={0.5}
               ListHeaderComponent={
                 errorView === "banner" ? (
-                  <View
-                    style={styles.errorBanner}
-                    accessibilityRole="alert"
-                    accessibilityLiveRegion="polite"
-                  >
-                    <Ionicons
-                      name="alert-circle-outline"
-                      size={18}
-                      color={colors.error}
-                    />
-                    <Text style={styles.errorBannerText}>{error}</Text>
-                    <TouchableOpacity
-                      onPress={onRefresh}
-                      hitSlop={hitSlop.md}
-                      accessibilityLabel="Retry loading assets"
-                      accessibilityRole="button"
-                    >
-                      <Text style={styles.errorBannerRetry}>Retry</Text>
-                    </TouchableOpacity>
-                  </View>
+                  <ListErrorBanner
+                    message={error ?? ""}
+                    onRetry={onRefresh}
+                    retryAccessibilityLabel="Retry loading assets"
+                  />
                 ) : undefined
               }
               ListFooterComponent={
@@ -967,28 +953,6 @@ const useStyles = createStyles((colors, shadows) => ({
   },
   footer: {
     paddingVertical: spacing.lg,
-  },
-  errorBanner: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.sm,
-    marginBottom: spacing.sm,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderRadius: borderRadius.md,
-    borderWidth: 1,
-    borderColor: colors.error,
-    backgroundColor: colors.white,
-  },
-  errorBannerText: {
-    flex: 1,
-    fontSize: fontSize.sm,
-    color: colors.foreground,
-  },
-  errorBannerRetry: {
-    fontSize: fontSize.sm,
-    fontWeight: "600",
-    color: colors.primary,
   },
 
   // FAB

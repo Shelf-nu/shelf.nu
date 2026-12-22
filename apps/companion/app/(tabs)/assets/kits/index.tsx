@@ -25,13 +25,7 @@ import { Image } from "expo-image";
 import { api } from "@/lib/api";
 import type { KitListItem } from "@/lib/api/types";
 import { useOrg } from "@/lib/org-context";
-import {
-  fontSize,
-  spacing,
-  borderRadius,
-  formatStatus,
-  hitSlop,
-} from "@/lib/constants";
+import { fontSize, spacing, borderRadius, formatStatus } from "@/lib/constants";
 import { useTheme } from "@/lib/theme-context";
 import { createStyles } from "@/lib/create-styles";
 import { KitStatusBadge } from "@/components/asset-status-badge";
@@ -49,6 +43,7 @@ import {
 } from "@/lib/kit-list-refresh";
 import { createLatestRequest } from "@/lib/latest-request";
 import { InventorySegment } from "@/components/kits/inventory-segment";
+import { ListErrorBanner } from "@/components/shared/list-error-banner";
 
 const PAGE_SIZE = 20;
 
@@ -451,26 +446,11 @@ export default function KitsListScreen() {
           }
           ListHeaderComponent={
             errorView === "banner" ? (
-              <View
-                style={styles.errorBanner}
-                accessibilityRole="alert"
-                accessibilityLiveRegion="polite"
-              >
-                <Ionicons
-                  name="alert-circle-outline"
-                  size={18}
-                  color={colors.error}
-                />
-                <Text style={styles.errorBannerText}>{error}</Text>
-                <TouchableOpacity
-                  onPress={retry}
-                  hitSlop={hitSlop.md}
-                  accessibilityLabel="Retry loading kits"
-                  accessibilityRole="button"
-                >
-                  <Text style={styles.errorBannerRetry}>Retry</Text>
-                </TouchableOpacity>
-              </View>
+              <ListErrorBanner
+                message={error ?? ""}
+                onRetry={retry}
+                retryAccessibilityLabel="Retry loading kits"
+              />
             ) : undefined
           }
           ListFooterComponent={
@@ -492,28 +472,6 @@ const useStyles = createStyles((colors, shadows) => ({
   container: {
     flex: 1,
     backgroundColor: colors.background,
-  },
-  errorBanner: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.sm,
-    marginBottom: spacing.sm,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderRadius: borderRadius.md,
-    borderWidth: 1,
-    borderColor: colors.error,
-    backgroundColor: colors.white,
-  },
-  errorBannerText: {
-    flex: 1,
-    fontSize: fontSize.sm,
-    color: colors.foreground,
-  },
-  errorBannerRetry: {
-    fontSize: fontSize.sm,
-    fontWeight: "600",
-    color: colors.primaryText,
   },
   searchContainer: {
     flexDirection: "row",
