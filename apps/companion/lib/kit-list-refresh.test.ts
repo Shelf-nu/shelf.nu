@@ -223,10 +223,3 @@ test("a reload starting, a success, a drag or a Retry clears it", () => {
     assert.equal(nextMoreFailed(event), false, event);
   }
 });
-
-test("a failed load-more then a failed reload leaves Retry redoing the reload", () => {
-  assert.equal(nextMoreFailed("more-failed"), true);
-  // The reload starts and fails: a failure of anything but `more` leaves the
-  // flag where the reload's start put it.
-  assert.equal(nextMoreFailed("reload-started"), false);
-});

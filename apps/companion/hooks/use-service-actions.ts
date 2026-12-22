@@ -143,18 +143,32 @@ export function useServiceActions({
     if (!currentOrg || !asset || putBackLock.current) return;
     putBackLock.current = true;
     setIsPuttingBack(true);
-    const err = await sendThenReload({
-      request: async () => {
-        const response = await api.putBackInService(currentOrg.id, asset.id);
-        markAssetChanged(asset.id);
-        return response;
-      },
-      reload: reloadAsset,
-      onRefused: (message) =>
-        Alert.alert("Couldn't put it back in service", message),
-    });
-    putBackLock.current = false;
-    setIsPuttingBack(false);
+    let err: string | null;
+    try {
+      err = await sendThenReload({
+        request: async () => {
+          const response = await api.putBackInService(currentOrg.id, asset.id);
+          markAssetChanged(asset.id);
+          return response;
+        },
+        reload: reloadAsset,
+        onRefused: (message) =>
+          Alert.alert("Couldn't put it back in service", message),
+      });
+    } catch {
+      // A throw (a dropped connection) says nothing about the asset: tell the
+      // member it did not go through, and leave the action to try again.
+      Alert.alert(
+        "Couldn't put it back in service",
+        "Something went wrong. Try again."
+      );
+      return;
+    } finally {
+      // Released even if the request or the reload throws, so the action is
+      // never left dead until the screen remounts.
+      putBackLock.current = false;
+      setIsPuttingBack(false);
+    }
     if (err) return;
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     Alert.alert(

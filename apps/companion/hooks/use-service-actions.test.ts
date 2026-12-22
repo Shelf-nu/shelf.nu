@@ -25,7 +25,11 @@ const log: string[] = [];
 const alerts: { title: string; message: string; buttons?: AlertButton[] }[] =
   [];
 /** How the fake server answers: an error sentence, or null to accept. */
-const server = { refusal: null as string | null };
+const server = {
+  refusal: null as string | null,
+  /** Makes the put-back request throw instead of answering. */
+  throwOnPutBack: false,
+};
 
 const lib = (path: string) =>
   pathToFileURL(join(__dirname, "..", "lib", path)).href;
@@ -86,6 +90,7 @@ mock.module(lib("api.ts"), {
       },
       putBackInService: async () => {
         log.push("request");
+        if (server.throwOnPutBack) throw new Error("socket closed");
         return server.refusal
           ? { data: null, error: server.refusal }
           : { data: { asset: { id: "asset_1" } }, error: null };
@@ -118,6 +123,7 @@ beforeEach(() => {
   log.length = 0;
   alerts.length = 0;
   server.refusal = null;
+  server.throwOnPutBack = false;
   platform.OS = "ios";
 });
 
@@ -270,6 +276,31 @@ describe("putting an asset back in service", () => {
     });
     assert.equal(log.filter((entry) => entry === "request").length, 1);
     assert.equal(actions.current!.isPuttingBack, false);
+  });
+
+  it("a put-back that throws releases the action, so it can be sent again", async () => {
+    server.throwOnPutBack = true;
+    const actions = renderActions();
+    act(() => actions.current!.handlePutBackInService());
+    const confirm = alerts[0].buttons!.find(
+      (b) => b.text === "Put back in service"
+    )!;
+    await act(async () => {
+      confirm.onPress!();
+      await settle();
+    });
+    assert.equal(actions.current!.isPuttingBack, false);
+
+    server.throwOnPutBack = false;
+    act(() => actions.current!.handlePutBackInService());
+    const again = alerts
+      .at(-1)!
+      .buttons!.find((b) => b.text === "Put back in service")!;
+    await act(async () => {
+      again.onPress!();
+      await settle();
+    });
+    assert.equal(log.filter((entry) => entry === "request").length, 2);
   });
 
   it("an accepted put-back marks the asset changed, reloads it, then confirms", async () => {
