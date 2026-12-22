@@ -5,6 +5,12 @@ import { announce } from "@/lib/a11y";
 import { claimAssetLoad } from "@/lib/asset-load-claim";
 import { assetChangeVersion, subscribeAssetChanged } from "@/lib/asset-refresh";
 
+/**
+ * A seen change version no asset ever has (versions count up from 0), so the
+ * next focus reloads the asset after a quiet reload failed.
+ */
+const STALE_VERSION = -1;
+
 interface UseAssetDataReturn {
   asset: AssetDetail | null;
   setAsset: React.Dispatch<React.SetStateAction<AssetDetail | null>>;
@@ -129,7 +135,12 @@ export function useAssetData(
       if (!data && !fetchErr) return null;
       setIsLoading(false);
       if (fetchErr || !data) {
-        if (quiet && hasAsset.current) return false;
+        if (quiet && hasAsset.current) {
+          // The asset on screen is older than the server's: the next focus
+          // loads it again, whatever the change version says.
+          seenChangeVersion.current = STALE_VERSION;
+          return false;
+        }
         setError(fetchErr || "Failed to load asset details");
         setAsset(null);
         return false;

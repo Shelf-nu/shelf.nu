@@ -53,9 +53,19 @@ mock.module("expo-haptics", {
   },
 });
 
-// why: focus belongs to the native navigator; these tests drive the actions.
+/** The screen's latest focus callback, so a test can bring it back into view. */
+let focusCallback: (() => void | (() => void)) | null = null;
+/** Cleanups of the focus callbacks a test ran: leaving the screen. */
+const focusCleanups: (() => void)[] = [];
+
+// why: focus belongs to the native navigator. The mock keeps the screen's
+// focus callback so a test can run it, as returning to the screen does.
 mock.module("expo-router", {
-  namedExports: { useFocusEffect: () => {} },
+  namedExports: {
+    useFocusEffect: (callback: () => void | (() => void)) => {
+      focusCallback = callback;
+    },
+  },
 });
 
 // why: announcements go to the native screen reader.
@@ -158,6 +168,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   act(() => {
+    for (const cleanup of focusCleanups.splice(0)) cleanup();
     for (const tree of rendered.splice(0)) tree.unmount();
   });
 });
@@ -245,6 +256,22 @@ describe("a change is accepted but the reload after it fails", () => {
     act(() => screen.custody!.handleReleaseCustody());
     await press("Release");
     assert.ok(alerts.some(savedNotice), JSON.stringify(alerts));
+  });
+
+  it("the next focus loads the asset again after the reload failed", async () => {
+    const screen = await renderScreen("held");
+    assetAnswers.push("fail");
+    act(() => screen.custody!.handleReleaseCustody());
+    await press("Release");
+    assert.equal(screen.data!.asset?.status, "IN_CUSTODY");
+    // Back on the screen: the asset on screen is known to be old.
+    assetAnswers.push("ok");
+    await act(async () => {
+      const cleanup = focusCallback?.();
+      if (cleanup) focusCleanups.push(cleanup);
+      await settle();
+    });
+    assert.equal(screen.data!.asset?.status, "AVAILABLE");
   });
 
   it("a quantity assign from the sheet tells the member it was saved", async () => {
