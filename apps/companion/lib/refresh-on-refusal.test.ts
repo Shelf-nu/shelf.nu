@@ -17,8 +17,12 @@ import {
   detailScreenView,
   loadErrorPlacement,
   recordLoadedHere,
+  NOT_REFRESHED_NOTE,
   sendThenReload,
   showsLoadErrorScreen,
+  throwingWhenNotReloaded,
+  withReloadNote,
+  type ReloadResult,
 } from "./refresh-on-refusal";
 
 /**
@@ -57,6 +61,56 @@ test("an accepted action reloads the record and shows no refusal", async () => {
   const { result, log } = await run(null);
   assert.equal(result, null);
   assert.deepEqual(log, ["request", "reload"]);
+});
+
+/**
+ * Whether `sendThenReload` reports a failed reload, for a server answer and
+ * what the reload resolves to.
+ */
+async function reportsReloadFailed(
+  error: string | null,
+  reloaded: ReloadResult
+): Promise<boolean> {
+  let told = false;
+  await sendThenReload({
+    request: async () => ({ error }),
+    reload: async () => reloaded,
+    onRefused: () => {},
+    onReloadFailed: () => {
+      told = true;
+    },
+  });
+  return told;
+}
+
+test("an accepted change whose reload failed is reported, and only that", async () => {
+  assert.equal(await reportsReloadFailed(null, false), true);
+  // A reload a newer one overtook (null), one that worked, or one that
+  // answers nothing: the screen is current or about to be.
+  assert.equal(await reportsReloadFailed(null, null), false);
+  assert.equal(await reportsReloadFailed(null, true), false);
+  assert.equal(await reportsReloadFailed(null, undefined), false);
+  // A refusal already told the member it did not go through.
+  assert.equal(await reportsReloadFailed("Refused", false), false);
+});
+
+test("a result alert gains the note only when the reload failed", () => {
+  const result = { title: "Asset back in service", message: "Done." };
+  assert.equal(
+    withReloadNote(result, false).message,
+    `Done.\n\n${NOT_REFRESHED_NOTE}`
+  );
+  assert.equal(withReloadNote(result, false).title, result.title);
+  for (const reloaded of [true, null, undefined]) {
+    assert.deepEqual(withReloadNote(result, reloaded), result);
+  }
+});
+
+test("a sheet's refresh throws only when the reload failed", async () => {
+  await assert.rejects(throwingWhenNotReloaded(async () => false)());
+  for (const reloaded of [true, null, undefined] as ReloadResult[]) {
+    await throwingWhenNotReloaded(async () => reloaded)();
+  }
 });
 
 test("a request that throws reaches the caller without a reload", async () => {

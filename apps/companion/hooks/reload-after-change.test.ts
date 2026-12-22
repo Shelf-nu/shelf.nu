@@ -300,8 +300,13 @@ describe("a change is accepted but the reload after it fails", () => {
 });
 
 describe("a kit change is accepted but the reload after it fails", () => {
-  /** Renders the kit screen's actions over a reload that fails. */
-  function renderKitActions() {
+  /**
+   * Renders the kit screen's actions over a reload that answers `reloaded`.
+   *
+   * @param reloaded - false: the screen's newest load failed; null: a newer
+   *   load overtook it; true: it worked
+   */
+  function renderKitActions(reloaded: boolean | null = false) {
     const latest: { current: ReturnType<typeof useKitActions> | null } = {
       current: null,
     };
@@ -313,8 +318,7 @@ describe("a kit change is accepted but the reload after it fails", () => {
           custody: { custodian: { id: "tm_1", name: "ZZ Holder" } },
         } as never,
         currentOrg: { id: "org_1" },
-        // The screen's newest load failed.
-        fetchKit: async () => false,
+        fetchKit: async () => reloaded,
       });
       return null;
     }
@@ -336,6 +340,18 @@ describe("a kit change is accepted but the reload after it fails", () => {
     act(() => actions.current!.handleReleaseCustody());
     await press("Release");
     assert.ok(alerts.some(savedNotice), JSON.stringify(alerts));
+  });
+
+  it("says nothing more when the reload worked or a newer one overtook it", async () => {
+    for (const reloaded of [true, null]) {
+      alerts.length = 0;
+      const actions = renderKitActions(reloaded);
+      act(() => actions.current!.handleAssignCustody(member));
+      await press("Assign");
+      act(() => actions.current!.handleReleaseCustody());
+      await press("Release");
+      assert.equal(alerts.some(savedNotice), false, String(reloaded));
+    }
   });
 
   it("a location change tells the member it was saved", async () => {
