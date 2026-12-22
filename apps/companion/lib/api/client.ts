@@ -367,7 +367,13 @@ export async function apiFetch<T>(
           status: response.status,
         };
       }
-      return { data: null, error: "Invalid response from server" };
+      // The status tells a caller that a success answered with something
+      // other than JSON, such as a server's HTML page for a route it lacks.
+      return {
+        data: null,
+        error: "Invalid response from server",
+        status: response.status,
+      };
     }
 
     if (!response.ok) {

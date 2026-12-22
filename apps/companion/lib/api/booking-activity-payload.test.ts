@@ -120,7 +120,7 @@ test("a named comment is found in the list, and a missing one is not an error", 
   assert.equal(indexOfBookingComment([], "note-1"), null);
 });
 
-test("a comment whose author is gone or has no name reads as the web says", () => {
+test("a comment whose author is gone or has a blank name reads Unknown", () => {
   const first = readBookingActivityPage(samples().firstPage);
   assert.ok(first);
   assert.equal(bookingCommentAuthorName(first.comments[0]!), "ZZ Test User");
@@ -168,6 +168,15 @@ test("the comments call's answer becomes a page, an error, or nothing", () => {
       { data: null, error: COMMENTS_UNSUPPORTED_MESSAGE }
     );
   }
+  // An older server answers the missing route with its web page: 200 HTML.
+  assert.deepEqual(
+    bookingActivityResult({
+      data: null,
+      error: "Invalid response from server",
+      status: 200,
+    }),
+    { data: null, error: COMMENTS_UNSUPPORTED_MESSAGE }
+  );
   // An abandoned request reports nothing; its successor does.
   assert.deepEqual(bookingActivityResult({ data: null, error: null }), {
     data: null,

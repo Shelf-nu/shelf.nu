@@ -1,8 +1,10 @@
 /**
  * A booking's comments, newest first, a page at a time.
  *
- * Opened from the booking screen's "Comments" row and from a push about a
- * comment (`lib/push/routing.ts`). Params: `id`, the booking, and an optional
+ * Opened from the booking screen's "Comments" row, from a push about a
+ * comment, and from a Shelf link to a booking's activity page, whether the OS
+ * delivers it or it is tapped in the app. All of them build the route with
+ * `bookingCommentsRoute` (`lib/resource-path.ts`). Params: `id`, the booking, and an optional
  * `comment`, which is scrolled into view and highlighted for a moment when it
  * is on the first page; when it is not, the list simply opens at the top.
  *
@@ -27,7 +29,10 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { Stack, useLocalSearchParams } from "expo-router";
 import { api, type BookingComment } from "@/lib/api";
-import { indexOfBookingComment } from "@/lib/api/booking-activity-payload";
+import {
+  COMMENTS_UNREADABLE_MESSAGE,
+  indexOfBookingComment,
+} from "@/lib/api/booking-activity-payload";
 import {
   bookingCommentsReducer,
   bookingCommentsRefreshFailed,
@@ -114,12 +119,13 @@ function BookingActivityScreen({
     const signal = latestRequest.beginReset();
     const { data, error } = await api.bookingActivity(id, orgId, { signal });
     latestRequest.endReset(signal);
-    // An abandoned request answers with neither; its successor reports.
-    if (signal.aborted || (!data && !error)) return;
+    // Only a cancelled request is silent: its successor reports. An answer
+    // with neither a page nor an error is an empty body, an error.
+    if (signal.aborted) return;
     if (!data) {
       dispatch({
         type: "load_error",
-        error: error ?? "The comments could not be loaded.",
+        error: error ?? COMMENTS_UNREADABLE_MESSAGE,
       });
       return;
     }
@@ -144,11 +150,12 @@ function BookingActivityScreen({
     if (latestRequest.isResetPending()) return;
     dispatch({ type: "more_start" });
     const signal = latestRequest.begin();
-    const { data, error } = await api.bookingActivity(id, orgId, {
+    const { data } = await api.bookingActivity(id, orgId, {
       cursor,
       signal,
     });
-    if (signal.aborted || (!data && !error)) return;
+    // Only a cancelled request is silent; no page is a failed load more.
+    if (signal.aborted) return;
     dispatch(
       data ? { type: "more_success", page: data } : { type: "more_error" }
     );

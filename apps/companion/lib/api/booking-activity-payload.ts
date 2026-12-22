@@ -122,8 +122,8 @@ export function indexOfBookingComment(
 }
 
 /**
- * The name shown above a comment whose author's account is gone or carries no
- * name: the word the web activity page shows for the same comment.
+ * The name shown above a comment whose author's account is gone, the word the
+ * web activity page shows then, and also when the author's name is blank.
  */
 export const UNKNOWN_AUTHOR_NAME = "Unknown";
 
@@ -151,9 +151,10 @@ export const COMMENTS_UNREADABLE_MESSAGE =
  *
  * - The server's own refusal (a 403, or a 404 for a booking the member cannot
  *   open) carries an error body and is shown as it is.
- * - A 404 or 405 without one comes from a server that does not have the
- *   route yet (an older dedicated instance, or an update that reached the
- *   phone before the server): {@link COMMENTS_UNSUPPORTED_MESSAGE}.
+ * - A server that does not have the route yet (an older dedicated instance,
+ *   or an update that reached the phone before the server) answers with its
+ *   web page: a success status with a body that is not JSON, or a 404 or 405
+ *   without an error body. Both read as {@link COMMENTS_UNSUPPORTED_MESSAGE}.
  * - An abandoned request (neither data nor error) stays empty, so the caller
  *   lets its successor report.
  * - A body the reader refuses is an error, never an empty list.
@@ -168,8 +169,10 @@ export function bookingActivityResult(answer: {
   errorDetails?: unknown;
 }): { data: BookingActivityPage | null; error: string | null } {
   if (answer.error !== null) {
+    const status = answer.status ?? 0;
     const serverLacksRoute =
-      (answer.status === 404 || answer.status === 405) && !answer.errorDetails;
+      !answer.errorDetails &&
+      (status === 404 || status === 405 || (status >= 200 && status < 300));
     return {
       data: null,
       error: serverLacksRoute ? COMMENTS_UNSUPPORTED_MESSAGE : answer.error,
