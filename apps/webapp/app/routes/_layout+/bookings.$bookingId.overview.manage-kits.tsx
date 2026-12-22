@@ -11,7 +11,6 @@ import {
   data,
   redirect,
   Form,
-  useActionData,
   useLoaderData,
   useNavigate,
   useNavigation,
@@ -30,6 +29,7 @@ import { getKitAvailabilityStatus } from "~/components/booking/availability-labe
 import { AvailabilitySelect } from "~/components/booking/availability-select";
 import { KitPickerStatus } from "~/components/booking/kit-picker-status";
 import { ManageModelRequests } from "~/components/booking/manage-model-requests";
+import { PickerSaveError } from "~/components/booking/picker-save-error";
 import styles from "~/components/booking/styles.css?url";
 import KitImage from "~/components/kits/kit-image";
 import LineBreakText from "~/components/layout/line-break-text";
@@ -55,7 +55,10 @@ import { isQuantityTracked } from "~/modules/asset/utils";
 import { resolveDisplayCode } from "~/modules/barcode/display";
 import { ASSET_OUT_OF_SERVICE_SELECT } from "~/modules/booking/constants";
 import { sendBookingUpdatedEmail } from "~/modules/booking/email-helpers";
-import { assertPickerRemovalKeepsOutSlices } from "~/modules/booking/picker-removal-guard.server";
+import {
+  assertPickerRemovalKeepsOutSlices,
+  refusalAfterSavedChanges,
+} from "~/modules/booking/picker-removal-guard.server";
 import {
   buildKitSlicesForBooking,
   countArchivedKitMembers,
@@ -88,7 +91,6 @@ import {
   parseData,
   safeRedirect,
 } from "~/utils/http.server";
-import type { DataOrErrorResponse } from "~/utils/http.server";
 import {
   wrapAssetWithCountForNote,
   wrapLinkForNote,
@@ -721,6 +723,13 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
       );
     }
 
+    /**
+     * What the removal threw, if it was refused. The kits added above are
+     * already written; they stay, their update email still goes out, and the
+     * refusal says they were saved.
+     */
+    let removalError: unknown = null;
+
     /** If some kits were removed, we also need to handle those */
     if (removedKitIds.length > 0) {
       const removedKits = await db.kit.findMany({
@@ -737,19 +746,23 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         k.assetKits.map((ak) => ak.asset.id)
       );
 
-      await removeAssets({
-        booking: { id: bookingId, assetIds: allRemovedAssetIds },
-        firstName: user?.firstName || "",
-        lastName: user?.lastName || "",
-        displayName: user?.displayName ?? null,
-        userId,
-        access,
-        kitIds: removedKitIds,
-        kits: removedKits.map((kit) => ({ id: kit.id, name: kit.name })),
-        organizationId,
-        // A slice that is out stays: unticking it here is not a removal.
-        refuseOutSlices: true,
-      });
+      try {
+        await removeAssets({
+          booking: { id: bookingId, assetIds: allRemovedAssetIds },
+          firstName: user?.firstName || "",
+          lastName: user?.lastName || "",
+          displayName: user?.displayName ?? null,
+          userId,
+          access,
+          kitIds: removedKitIds,
+          kits: removedKits.map((kit) => ({ id: kit.id, name: kit.name })),
+          organizationId,
+          // A slice that is out stays: unticking it here is not a removal.
+          refuseOutSlices: true,
+        });
+      } catch (cause) {
+        removalError = cause;
+      }
     }
 
     // Send email to custodian about kit changes
@@ -757,7 +770,7 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
     if (newAssetIds.length > 0) {
       kitChanges.push("Kits were added to the booking");
     }
-    if (removedKitIds.length > 0) {
+    if (removedKitIds.length > 0 && !removalError) {
       kitChanges.push("Kits were removed from the booking");
     }
     if (kitChanges.length > 0) {
@@ -769,6 +782,10 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
         changes: kitChanges,
         hints: getClientHint(request),
       });
+    }
+
+    if (removalError) {
+      throw refusalAfterSavedChanges(removalError, newAssetIds.length > 0);
     }
 
     /**
@@ -800,17 +817,6 @@ export async function action({ context, request, params }: ActionFunctionArgs) {
 export default function AddKitsToBooking() {
   const [isAlertOpen, setIsAlertOpen] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
-
-  /**
-   * A refused save returns `data(error(reason))` instead of the redirect, and
-   * the dialog stays open: the footer says why, so the refusal does not
-   * depend on the toast's event stream.
-   */
-  const actionData = useActionData<DataOrErrorResponse>();
-  const actionError =
-    actionData && "error" in actionData && actionData.error?.message
-      ? actionData.error.message
-      : null;
 
   const {
     booking,
@@ -1064,12 +1070,7 @@ export default function AddKitsToBooking() {
         {activeTab === "kits" ? (
           <div className="flex min-w-0 flex-col justify-center gap-1 pr-3">
             <p>{selectedBulkItems.length} kits selected</p>
-            {/* `role="alert"` announces a refusal that appears after Confirm. */}
-            {actionError ? (
-              <p role="alert" className="text-[12px] text-error-500">
-                {actionError}
-              </p>
-            ) : null}
+            <PickerSaveError />
           </div>
         ) : null}
         <div className="flex gap-3">

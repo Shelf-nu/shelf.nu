@@ -12,6 +12,8 @@ import { db } from "~/database/db.server";
 import { getAssetListWhereForSelectAll } from "~/modules/asset/list-where.server";
 import * as assetService from "~/modules/asset/service.server";
 import * as bookingService from "~/modules/booking/service.server";
+import { sendBookingUpdatedEmail } from "~/modules/booking/email-helpers";
+import { ShelfError } from "~/utils/error";
 import * as modelRequestService from "~/modules/booking-model-request/service.server";
 import * as noteService from "~/modules/note/service.server";
 import * as userService from "~/modules/user/service.server";
@@ -69,6 +71,12 @@ vi.mock("~/database/db.server", () => ({
 
 // why: the descendant lookup is a recursive SQL query against Postgres, which
 // the unit suite cannot reach. Tests stand in a location tree for it.
+// why: the booking-updated email reads the booking and sends mail; these
+// tests only need to see which changes it announces.
+vi.mock("~/modules/booking/email-helpers", () => ({
+  sendBookingUpdatedEmail: vi.fn(),
+}));
+
 vi.mock("~/modules/location/descendants.server", () => ({
   getDescendantIdsOfLocations: vi.fn(),
 }));
@@ -830,6 +838,8 @@ describe("manage-assets route validation", () => {
           bookings: expect.objectContaining({ writeAll: true }),
         }),
         organizationId: "org123",
+        // The standalone row goes, a kit-driven slice of the asset stays.
+        standaloneAssetIds: ["asset2"],
         // An item left unticked must not leave while it is out.
         refuseOutSlices: true,
       });
@@ -873,13 +883,104 @@ describe("manage-assets route validation", () => {
           where: expect.objectContaining({
             bookingId: "booking123",
             booking: { organizationId: "org123" },
-            // Every slice of the asset: the save removes kit-driven ones too.
-            OR: [{ assetId: { in: ["asset2"] } }],
+            // The standalone row only: this picker lists no kit-driven rows.
+            OR: [{ assetId: { in: ["asset2"] }, assetKitId: null }],
           }),
         })
       );
       expect(bookingService.removeAssets).not.toHaveBeenCalled();
       expect(bookingService.updateBookingAssets).not.toHaveBeenCalled();
+    });
+
+    it("accepts unticking a standalone row while a kit-driven slice of the same asset is out", async () => {
+      vi.mocked(httpServer.parseData).mockReturnValue({
+        assetIds: ["asset1"],
+        removedAssetIds: ["asset2"],
+        redirectTo: null,
+      });
+      // why: the guard reads the standalone row only, which never left; the
+      // asset's kit-driven slice is out but is not part of this save.
+      vi.mocked(db.bookingAsset.findMany).mockResolvedValue([
+        { checkedOutAt: null, checkedInAt: null, asset: { title: "ZZ Pool" } },
+      ] as never);
+      vi.mocked(db.asset.findMany).mockResolvedValue([]);
+
+      const { action: actionFunction } = await import(
+        "~/routes/_layout+/bookings.$bookingId.overview.manage-assets"
+      );
+
+      await actionFunction(
+        createActionArgs({
+          context: mockContext,
+          request: mockRequest,
+          params: mockParams,
+        })
+      );
+
+      expect(db.bookingAsset.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            OR: [{ assetId: { in: ["asset2"] }, assetKitId: null }],
+          }),
+        })
+      );
+      expect(bookingService.removeAssets).toHaveBeenCalledWith(
+        expect.objectContaining({
+          booking: { id: "booking123", assetIds: ["asset2"] },
+          standaloneAssetIds: ["asset2"],
+          refuseOutSlices: true,
+        })
+      );
+    });
+
+    it("keeps the additions, announces them and says so when the removal is refused under the lock", async () => {
+      vi.mocked(httpServer.parseData).mockReturnValue({
+        assetIds: ["asset1", "asset3"], // asset3 added, asset2 unticked
+        removedAssetIds: ["asset2"],
+        redirectTo: null,
+      });
+      vi.mocked(db.asset.findMany).mockResolvedValue([]);
+      // why: the early read saw asset2 at rest; a check-out landed before the
+      // removal, so the locked re-check in removeAssets refuses.
+      vi.mocked(bookingService.removeAssets).mockRejectedValue(
+        new ShelfError({
+          cause: null,
+          status: 400,
+          label: "Booking",
+          message:
+            '"ZZ Camera" is checked out on this booking, so it cannot be removed here. Check it in first, or use Remove on the booking page.',
+          shouldBeCaptured: false,
+        })
+      );
+
+      const { action: actionFunction } = await import(
+        "~/routes/_layout+/bookings.$bookingId.overview.manage-assets"
+      );
+
+      const response = await actionFunction(
+        createActionArgs({
+          context: mockContext,
+          request: mockRequest,
+          params: mockParams,
+        })
+      );
+
+      assertIsDataWithResponseInit(response);
+      expect(response.init?.status).toBe(400);
+      const payload = response.data as { message?: string };
+      expect(payload?.message).toEqual(
+        expect.stringContaining("The other changes in this save were saved.")
+      );
+      // The addition was written and is announced; the removal is not.
+      expect(bookingService.updateBookingAssets).toHaveBeenCalled();
+      expect(sendBookingUpdatedEmail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          changes: [
+            "Assets were added to the booking",
+            "View booking activity for full details",
+          ],
+        })
+      );
     });
 
     it("removes a slice that went out and came back", async () => {

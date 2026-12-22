@@ -2757,7 +2757,7 @@ describe("session records of an asset removed from the booking and added back", 
   };
 
   it("does not mark a re-added asset checked out from the old session", async () => {
-    expect.assertions(3);
+    expect.assertions(4);
     //@ts-expect-error missing vitest type
     db.partialBookingCheckout.findMany.mockResolvedValue([
       {
@@ -2785,6 +2785,8 @@ describe("session records of an asset removed from the booking and added back", 
 
     expect(result.checkedOutAssetIds).toEqual(["asset-out"]);
     expect(Object.keys(result.partialCheckoutDetails)).toEqual(["asset-out"]);
+    // The booking did check out by session, whatever the filter left.
+    expect(result.hasCheckoutSessions).toBe(true);
     // The slices are read inside the caller's workspace, like the sessions.
     expect(db.bookingAsset.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -18384,6 +18386,54 @@ describe("removeAssets", () => {
         data: { status: AssetStatus.CHECKED_OUT },
       });
       // Defence: NOT the old blanket flip-to-AVAILABLE.
+      expect(db.asset.updateMany).not.toHaveBeenCalledWith({
+        where: { id: { in: ["asset-1"] }, organizationId: "org-1" },
+        data: { status: AssetStatus.AVAILABLE },
+      });
+    });
+
+    it("removes only the standalone row and keeps the asset CHECKED_OUT while its kit slice on this booking is out", async () => {
+      expect.assertions(3);
+
+      const mockBooking = { id: "booking-1", assetIds: ["asset-1"] };
+
+      //@ts-expect-error missing vitest type
+      db.bookingAsset.deleteMany.mockResolvedValue({ count: 1 });
+      //@ts-expect-error missing vitest type
+      db.booking.findUniqueOrThrow.mockResolvedValue({
+        ...mockBooking,
+        name: "Test Booking",
+        status: BookingStatus.ONGOING,
+      });
+      // The asset's kit-driven slice on this booking survives the delete and
+      // is still out; the reconciler finds it.
+      mockReconciliationCounts({ "asset-1": 1 }, { "asset-1": 0 });
+
+      await removeAssets({
+        access: ADMIN_ACCESS,
+        booking: mockBooking,
+        firstName: "Test",
+        lastName: "User",
+        displayName: null,
+        userId: "user-1",
+        organizationId: "org-1",
+        // As Manage assets calls it.
+        standaloneAssetIds: ["asset-1"],
+        refuseOutSlices: true,
+      });
+
+      // Only the free-pool row goes; the kit-driven slice stays.
+      expect(db.bookingAsset.deleteMany).toHaveBeenCalledWith({
+        where: {
+          bookingId: "booking-1",
+          assetId: { in: ["asset-1"] },
+          assetKitId: null,
+        },
+      });
+      expect(db.asset.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: ["asset-1"] }, organizationId: "org-1" },
+        data: { status: AssetStatus.CHECKED_OUT },
+      });
       expect(db.asset.updateMany).not.toHaveBeenCalledWith({
         where: { id: { in: ["asset-1"] }, organizationId: "org-1" },
         data: { status: AssetStatus.AVAILABLE },

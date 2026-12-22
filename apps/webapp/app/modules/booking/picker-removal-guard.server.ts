@@ -13,7 +13,7 @@
  */
 import { db } from "~/database/db.server";
 import type { AdditionalData } from "~/utils/error";
-import { ShelfError } from "~/utils/error";
+import { isLikeShelfError, ShelfError } from "~/utils/error";
 import type { PickerRemovalSlice } from "./picker-removal-guard";
 import { describePickerRemovalBlock } from "./picker-removal-guard";
 
@@ -44,14 +44,15 @@ export function assertNoOutSlice(
 /**
  * Throws when the picker's save would remove a slice that is out.
  *
- * Reads the rows `removeAssets` deletes for each picker. Manage assets passes
- * `assetIds` with no kit, so every slice of those assets on the booking goes,
- * kit-driven ones included. Manage kits passes `kitIds`, so the slices booked
- * through the kits' current memberships (`assetKitId`) go.
+ * Reads the rows `removeAssets` deletes for each picker. Manage assets lists
+ * and removes standalone rows only (it passes `standaloneAssetIds`), so the
+ * standalone slice (`assetKitId` null) of each of `assetIds` goes and a
+ * kit-driven slice of the same asset stays. Manage kits passes `kitIds`, so
+ * the slices booked through the kits' current memberships (`assetKitId`) go.
  *
  * @param args.bookingId - The booking being saved
  * @param args.organizationId - The caller's workspace; rows outside it are not read
- * @param args.assetIds - Assets the save removes, every slice of each
+ * @param args.assetIds - Assets whose standalone slice the save removes
  * @param args.kitIds - Kits the save removes
  * @throws {ShelfError} 400 naming the checked-out items
  */
@@ -84,7 +85,9 @@ export async function assertPickerRemovalKeepsOutSlices({
       bookingId,
       booking: { organizationId },
       OR: [
-        ...(assetIds.length > 0 ? [{ assetId: { in: assetIds } }] : []),
+        ...(assetIds.length > 0
+          ? [{ assetId: { in: assetIds }, assetKitId: null }]
+          : []),
         ...(kitMembershipIds.length > 0
           ? [{ assetKitId: { in: kitMembershipIds } }]
           : []),
@@ -98,4 +101,36 @@ export async function assertPickerRemovalKeepsOutSlices({
   });
 
   assertNoOutSlice(slices, { bookingId, assetIds, kitIds });
+}
+
+/**
+ * The error a picker save throws when its removal is refused after its other
+ * changes were written.
+ *
+ * The pickers write additions and quantity changes before the removal, which
+ * re-checks under the booking lock (`refuseOutSlices`). A check-out landing in
+ * between makes the removal refuse while the rest of the save stays. The
+ * refusal then says so, so the footer does not read as if nothing happened.
+ *
+ * @param cause - What the removal threw
+ * @param savedChanges - Whether the save wrote anything before the removal
+ * @returns `cause` unchanged, or for a refusal (a 400) after saved changes, the
+ *   same refusal whose message adds that the other changes were saved
+ */
+export function refusalAfterSavedChanges(
+  cause: unknown,
+  savedChanges: boolean
+): unknown {
+  if (!savedChanges || !isLikeShelfError(cause) || cause.status !== 400) {
+    return cause;
+  }
+  return new ShelfError({
+    cause,
+    status: 400,
+    label: cause.label,
+    title: cause.title,
+    message: `${cause.message} The other changes in this save were saved.`,
+    additionalData: cause.additionalData,
+    shouldBeCaptured: false,
+  });
 }
