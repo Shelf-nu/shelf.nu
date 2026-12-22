@@ -54,10 +54,18 @@ mock.module(lib("a11y.ts"), {
   namedExports: { announce: () => {} },
 });
 
-// why: focus belongs to the native navigator; this test drives loads by
-// workspace only.
+/** The screen's latest focus callback, so a test can bring it into view. */
+let focusCallback: (() => void | (() => void)) | null = null;
+
+// why: focus belongs to the native navigator. The mock keeps the screen's
+// focus callback so a test can run it and its cleanup, as entering and
+// leaving the screen do; the other tests never run it.
 mock.module("expo-router", {
-  namedExports: { useFocusEffect: () => {} },
+  namedExports: {
+    useFocusEffect: (callback: () => void | (() => void)) => {
+      focusCallback = callback;
+    },
+  },
 });
 
 let useAssetData: typeof import("./use-asset-data").useAssetData;
@@ -223,5 +231,48 @@ describe("retrying and reloading an asset", () => {
     const shown = latest.current!.asset as { title: string } | null;
     assert.equal(shown?.title, "ZZ Asset");
     assert.equal(latest.current!.error, null);
+  });
+});
+
+describe("leaving the screen while its first load runs", () => {
+  it("the skeleton ends on return after a change mark overtook the first load", async () => {
+    const { markAssetChanged } = await import("../lib/asset-refresh");
+    const { latest } = renderLoader("org_a");
+    let leave: void | (() => void);
+    act(() => {
+      leave = focusCallback?.();
+    });
+    // Another screen marks the asset changed: a quiet load overtakes the
+    // first one. Then the member leaves, which drops that quiet load too.
+    act(() => markAssetChanged("asset_1"));
+    assert.equal(requests.length, 2);
+    act(() => {
+      if (leave) leave();
+    });
+    await act(async () => {
+      requests[0].answer("ZZ First answer");
+      requests[1].answer("ZZ Quiet answer");
+      await settle();
+    });
+    // Neither answer was the newest: the skeleton stays while out of view.
+    assert.equal(latest.current!.isLoading, true);
+
+    // Back on the screen: the change is still unseen, so a load runs and its
+    // answer ends the skeleton.
+    let leaveAgain: void | (() => void);
+    act(() => {
+      leaveAgain = focusCallback?.();
+    });
+    assert.equal(requests.length, 3);
+    await act(async () => {
+      requests[2].answer("ZZ Asset");
+      await settle();
+    });
+    assert.equal(latest.current!.isLoading, false);
+    const shown = latest.current!.asset as { title: string } | null;
+    assert.equal(shown?.title, "ZZ Asset");
+    act(() => {
+      if (leaveAgain) leaveAgain();
+    });
   });
 });

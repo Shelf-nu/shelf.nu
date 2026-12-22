@@ -164,6 +164,20 @@ describe("loading a kit while loads overlap", () => {
   });
 });
 
+describe("a first load that fails", () => {
+  it("ends the spinner and shows the error", async () => {
+    const { latest } = renderLoader("org_a");
+    assert.equal(latest.current!.isLoading, true);
+    await act(async () => {
+      requests[0].fail("Kit not found");
+      await settle();
+    });
+    assert.equal(latest.current!.isLoading, false);
+    assert.equal(kitOn(latest), null);
+    assert.equal(latest.current!.error, "Kit not found");
+  });
+});
+
 describe("a workspace switch", () => {
   it("never shows the kit of the workspace left behind", async () => {
     const { latest, switchTo } = renderLoader("org_a");
