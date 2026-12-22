@@ -25032,10 +25032,14 @@ export async function getPartiallyCheckedInAssetIds(
  * `keepCheckoutRecordsOfCurrentSlices` and `firstCheckinRecordsOfCurrentSlices`).
  *
  * @param bookingId - The booking, already scoped to the caller's workspace
+ * @param organizationId - The caller's workspace, when the caller has it: the
+ *   read is then scoped to it like the session read beside it
  */
-function readSliceDepartures(bookingId: string) {
+function readSliceDepartures(bookingId: string, organizationId?: string) {
   return db.bookingAsset.findMany({
-    where: { bookingId },
+    where: organizationId
+      ? { bookingId, booking: { organizationId } }
+      : { bookingId },
     select: { assetId: true, checkedOutAt: true, checkedOutById: true },
   });
 }
@@ -25277,7 +25281,7 @@ export async function getPartiallyCheckedOutAssetIds({
   // Sessions outlive the slices they sent out: an asset removed from the
   // booking and added back has a slice that never left.
   const current = keepCheckoutRecordsOfCurrentSlices(
-    await readSliceDepartures(bookingId),
+    await readSliceDepartures(bookingId, organizationId),
     Object.fromEntries(allAssetIds.map((assetId) => [assetId, true]))
   );
   return Object.keys(current);
@@ -25358,7 +25362,7 @@ export async function getDetailedPartialCheckoutData({
   // booking and added back has a slice that never left, so its old records
   // must not mark it checked out.
   const partialCheckoutDetails = keepCheckoutRecordsOfCurrentSlices(
-    await readSliceDepartures(bookingId),
+    await readSliceDepartures(bookingId, organizationId),
     assetCheckoutRecord
   );
   return {

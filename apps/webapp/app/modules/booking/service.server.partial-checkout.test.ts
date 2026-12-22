@@ -1906,7 +1906,7 @@ describe("partialCheckoutBooking", () => {
   });
 
   it("rejects and writes no duplicate record when re-scanning an already-checked-out INDIVIDUAL asset", async () => {
-    expect.assertions(2);
+    expect.assertions(3);
 
     // why: this covers ONLY the INDIVIDUAL case — "fully out" is a per-asset
     // boolean (status === CHECKED_OUT or recorded in a PBC session). The
@@ -1956,6 +1956,15 @@ describe("partialCheckoutBooking", () => {
           assetIds: ["asset-1"],
         })
       ).rejects.toThrow("already checked out for this booking");
+      // The departures are read inside the caller's workspace.
+      expect(findSlices).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            bookingId: baseParams.id,
+            booking: { organizationId: baseParams.organizationId },
+          },
+        })
+      );
     } finally {
       findSlices.mockResolvedValue([{ quantity: 1 }]);
     }

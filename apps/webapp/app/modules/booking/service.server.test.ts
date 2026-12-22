@@ -2757,7 +2757,7 @@ describe("session records of an asset removed from the booking and added back", 
   };
 
   it("does not mark a re-added asset checked out from the old session", async () => {
-    expect.assertions(2);
+    expect.assertions(3);
     //@ts-expect-error missing vitest type
     db.partialBookingCheckout.findMany.mockResolvedValue([
       {
@@ -2785,6 +2785,12 @@ describe("session records of an asset removed from the booking and added back", 
 
     expect(result.checkedOutAssetIds).toEqual(["asset-out"]);
     expect(Object.keys(result.partialCheckoutDetails)).toEqual(["asset-out"]);
+    // The slices are read inside the caller's workspace, like the sessions.
+    expect(db.bookingAsset.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { bookingId: "booking-1", booking: { organizationId: "org-1" } },
+      })
+    );
   });
 
   it("drops a check-in from before the re-added slice left again", async () => {
